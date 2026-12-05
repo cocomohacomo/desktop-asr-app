@@ -91,6 +91,51 @@ pub enum Command {
         path: String,
     },
 
+    // ---- 保存履歴・バックアップ・残った一時ファイル（10.1〜10.3・16.4・16.26.4, P4-04）。
+    // 一覧は `ProjectChanged.project.revisions`・`BackupsChanged`・`LeftoversChanged`。
+    /// 保存履歴の Revision へ戻す（16.4）。開いている .vdoc から読み、今の文書と置き換える
+    /// （未保存になる。新しい Revision は作らず、次の保存の親になる）。
+    /// 文書を置き換えるので未保存の変更があれば `UnsavedChanges`。無い ID は `UnknownItem`。
+    #[serde(rename_all = "camelCase")]
+    RestoreRevision {
+        revision_id: Id16,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 開いている .vdoc（保存済みの中身）を今すぐバックアップする。結果は `BackupsChanged` と `Notice`。
+    /// 保存先が無ければ `SaveLocationRequired`、作成中なら `Locked`。
+    BackupProject,
+    /// バックアップを検査してから `path`（省略時はバックアップした元の場所）へ復元して開く。
+    /// 置き換える前のファイルは「(復元前)」の別名で残す。
+    #[serde(rename_all = "camelCase")]
+    RestoreBackup {
+        backup_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// バックアップの周期（分）。10〜60 の 10 分単位（16.19.14）。範囲外は `InvalidSetting`。
+    SetBackupInterval {
+        minutes: u32,
+    },
+    /// 残った保存の一時ファイルを「(復旧)」の別名にして開く（元の .vdoc は変えない）。
+    #[serde(rename_all = "camelCase")]
+    RecoverLeftover {
+        leftover_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 利用者が確かめた残った一時ファイルを消す。
+    #[serde(rename_all = "camelCase")]
+    DiscardLeftover {
+        leftover_id: String,
+    },
+
     // ---- 録音・認識
     StartRecording,
     StopRecording,
@@ -262,6 +307,10 @@ pub enum RejectCode {
     SaveLocationRequired,
     /// .vdoc を安全に読めない（壊れている・形式が違う・新しい版・危険な中身）。ファイルは変えない。
     ProjectUnreadable,
+    /// 指定した Revision・バックアップ・一時ファイルが無い（一覧が古い）。
+    UnknownItem,
+    /// 設定値が範囲外。
+    InvalidSetting,
     /// まだ実装していない操作（開発中のみ）。
     NotImplemented,
 }

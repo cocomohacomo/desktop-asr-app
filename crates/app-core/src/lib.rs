@@ -14,6 +14,7 @@
 //!   暗号化声紋ストアが正本。[`Core`] が受け付けを判断し、アクターの専用スレッドで 1 つずつ行う。
 
 mod actor;
+mod backup;
 mod core;
 pub mod demo;
 mod playback;
@@ -25,6 +26,7 @@ mod rerecognition;
 mod voiceprint;
 
 pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
+pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
 pub use core::{Core, SpeakerEntry};
 pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
 pub use project::{ProjectState, SaveRequest, app_stamp};

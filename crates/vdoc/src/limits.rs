@@ -25,6 +25,8 @@ pub struct Limits {
     pub max_array_items: usize,
     /// 1 つの文字列の長さ（バイト）。
     pub max_string_bytes: usize,
+    /// 保存履歴の件数（書くのは最大 10 件。他のアプリが書いたものも読めるよう余裕を持たせる）。
+    pub max_revisions: usize,
 }
 
 impl Default for Limits {
@@ -40,6 +42,7 @@ impl Default for Limits {
             max_json_depth: 32,
             max_array_items: 5_000_000,
             max_string_bytes: 16 << 20,
+            max_revisions: 1_000,
         }
     }
 }

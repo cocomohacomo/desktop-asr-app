@@ -1,4 +1,4 @@
-//! .vdoc の保存・読み込み（P0-03, P4-01〜P4-03, AT-012, AT-013, AT-017）。
+//! .vdoc の保存・読み込み・保存履歴（P0-03, P4-01〜P4-04, AT-012〜AT-014, AT-017）。
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -11,8 +11,9 @@ use domain::{Id16, LineageKind, LineageRecord, TranscriptDocument};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vdoc::{
-    AppStamp, AudioPayload, Limits, ProjectMeta, ProjectSnapshot, Speaker, VdocErrorKind, open,
-    open_with_limits, save,
+    AppStamp, AudioPayload, BackupOutcome, BackupStore, History, Limits, MAX_BACKUPS,
+    MAX_REVISIONS, OpenedProject, ProjectMeta, ProjectSnapshot, RevisionPlan, Speaker,
+    VdocErrorKind, load_revision, open, open_with_limits, save,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -111,7 +112,16 @@ fn snapshot(audio: Option<AudioPayload>) -> ProjectSnapshot {
         preserved: vdoc::Preserved::default(),
         app: app(),
         expected: None,
+        revision: RevisionPlan {
+            history: History::default(),
+            parent: None,
+            new_id: revision_id(0),
+        },
     }
+}
+
+fn revision_id(n: u32) -> Id16 {
+    Id16::parse(&format!("r{n:015}")).unwrap()
 }
 
 fn original(wav: &Path) -> AudioPayload {
@@ -149,7 +159,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.0");
+    assert_eq!(opened.manifest.format_version, "1.1");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -410,7 +420,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     let list = entries(&target);
     assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
-    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.0");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.1");
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
@@ -628,4 +638,313 @@ fn 参照の切れた文書は拒否する() {
     for (name, file, edit, kind) in cases {
         assert_eq!(fixed(name, file, edit).unwrap_err(), kind, "{name}");
     }
+}
+
+// ---- 保存履歴（P4-04, AT-014） ----
+
+/// 開いたファイルへ、話者の名前を `name` にして保存し直す。
+fn resave(opened: &OpenedProject, name: &str, parent: Option<Id16>, new_id: Id16) -> OpenedProject {
+    let mut snap = snapshot(opened.audio.as_ref().map(|a| AudioPayload::Original {
+        source: a.source(&opened.path),
+        extension: a.extension.clone(),
+        sample_rate: a.meta.sample_rate,
+        channels: a.meta.channels,
+        frames: a.meta.frames,
+        original_name: a.meta.original_name.clone(),
+    }));
+    snap.speakers[0].name = name.into();
+    snap.preserved = opened.preserved.clone();
+    snap.expected = Some(opened.stamp);
+    snap.revision = RevisionPlan {
+        history: opened.history.clone(),
+        parent,
+        new_id,
+    };
+    save(&opened.path, &snap).unwrap().project
+}
+
+fn blob_count(path: &Path) -> usize {
+    entries(path)
+        .iter()
+        .filter(|(n, _, _)| n.starts_with("history/blobs/"))
+        .count()
+}
+
+#[test]
+fn 保存ごとにrevisionを記録し同じ中身は共有する() {
+    let (_dir, target) = saved("revisions");
+    let first = open(&target).unwrap();
+    assert_eq!(first.history.revisions.len(), 1);
+    assert_eq!(first.history.current, Some(revision_id(0)));
+    assert_eq!(first.history.revisions[0].changed.len(), 5);
+    assert_eq!(blob_count(&target), 5);
+
+    // 中身が同じ保存では増やさない。
+    let same = resave(&first, "山田", Some(revision_id(0)), revision_id(1));
+    assert_eq!(same.history, first.history);
+
+    let second = resave(&same, "鈴木", Some(revision_id(0)), revision_id(2));
+    let revisions = &second.history.revisions;
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[1].id, revision_id(2));
+    assert_eq!(revisions[1].parent, Some(revision_id(0)));
+    assert_eq!(revisions[1].generation, 2);
+    assert_eq!(revisions[1].changed, vec!["speakers/speakers.json"]);
+    assert_eq!(second.history.current, Some(revision_id(2)));
+    // 変わったのは話者のファイルだけなので、中身は 1 つ増えるだけ。
+    assert_eq!(blob_count(&target), 6);
+
+    // 前の Revision を読める（ファイルは変えない）。
+    let before = std::fs::read(&target).unwrap();
+    let old = load_revision(&target, revision_id(0)).unwrap();
+    assert_eq!(old.speakers, speakers());
+    assert_eq!(old.document.chunks(), document().chunks());
+    assert_eq!(old.document.segments().len(), document().segments().len());
+    assert_eq!(
+        load_revision(&target, revision_id(2)).unwrap().speakers[0].name,
+        "鈴木"
+    );
+    assert_eq!(
+        load_revision(&target, revision_id(9)).unwrap_err().kind,
+        VdocErrorKind::Reference
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+}
+
+#[test]
+fn revisionは最大10件で戻した基点と親を残し参照切れを作らない() {
+    let (_dir, target) = saved("prune");
+    let mut opened = open(&target).unwrap();
+    for n in 1..=12 {
+        let parent = opened.history.current;
+        opened = resave(&opened, &format!("話者{n}"), parent, revision_id(n));
+    }
+    let history = &opened.history;
+    assert_eq!(history.revisions.len(), MAX_REVISIONS);
+    assert_eq!(history.revisions[0].id, revision_id(3));
+    assert_eq!(history.revisions[0].parent, None, "消した親は指さない");
+    // 古い Revision へ戻して保存: 戻した Revision が親になり、枝刈りでも消えない。
+    let base = history.revisions[0].id;
+    let restored = load_revision(&target, base).unwrap();
+    assert_eq!(restored.speakers[0].name, "話者3");
+    let branched = resave(&opened, "分岐", Some(base), revision_id(20));
+    let history = &branched.history;
+    assert_eq!(history.revisions.len(), MAX_REVISIONS);
+    assert!(history.get(base).is_some(), "戻した基点は残す");
+    assert_eq!(history.get(revision_id(20)).unwrap().parent, Some(base));
+    assert!(
+        history.get(revision_id(4)).is_none(),
+        "最古の別の Revision を消す"
+    );
+    for revision in &history.revisions {
+        if let Some(parent) = revision.parent {
+            assert!(history.get(parent).is_some());
+        }
+        load_revision(&target, revision.id).unwrap();
+    }
+    // 残す Revision の中身だけを持つ。
+    let referenced: std::collections::HashSet<String> = entries(&target)
+        .iter()
+        .filter(|(n, _, _)| n.starts_with("history/blobs/"))
+        .map(|(n, _, _)| n.clone())
+        .collect();
+    assert_eq!(referenced.len(), 4 + history.revisions.len());
+}
+
+#[test]
+fn 壊れた保存履歴は検出する() {
+    let make = |name: &str| {
+        let (_dir, target) = saved(name);
+        let first = open(&target).unwrap();
+        resave(&first, "佐藤", Some(revision_id(0)), revision_id(1));
+        target
+    };
+    let tamper = |name: &str, change: &dyn Fn(&mut Entries)| {
+        let target = make(name);
+        let mut list = entries(&target);
+        change(&mut list);
+        write_entries(&target, &list);
+        open(&target).map(drop).map_err(|e| e.kind)
+    };
+    // 中身を書き換えた（Manifest の SHA-256 と合わない）。
+    assert_eq!(
+        tamper("blob-sha", &|list| {
+            let blob = list
+                .iter_mut()
+                .find(|(n, _, _)| n.starts_with("history/blobs/"))
+                .unwrap();
+            blob.1.push(b' ');
+        }),
+        Err(VdocErrorKind::Corrupt)
+    );
+    // Manifest も合わせて書き換えた（名前の SHA-256 と合わない）。
+    assert_eq!(
+        tamper("blob-name", &|list| {
+            let blob = list
+                .iter_mut()
+                .find(|(n, _, _)| n.starts_with("history/blobs/"))
+                .unwrap();
+            blob.1.push(b' ');
+            fix_manifest(list);
+        }),
+        Err(VdocErrorKind::Corrupt)
+    );
+    // 親が無い・中身が無い・今の Revision が無い。
+    let edits: [fn(&mut Value); 3] = [
+        |h| h["revisions"][1]["parent"] = "zzzzzzzzzzzzzzzz".into(),
+        |h| h["revisions"][0]["files"]["chunks/chunks.json"] = "0".repeat(64).into(),
+        |h| h["current"] = "zzzzzzzzzzzzzzzz".into(),
+    ];
+    for (n, edit) in edits.into_iter().enumerate() {
+        assert_eq!(
+            tamper(&format!("history-{n}"), &|list| {
+                let mut h = json(list, "history/revisions.json");
+                edit(&mut h);
+                set_json(list, "history/revisions.json", &h);
+                fix_manifest(list);
+            }),
+            Err(VdocErrorKind::Reference),
+            "case {n}"
+        );
+    }
+    // 版 1.0（履歴が無い）ファイルは開けて、履歴は空。
+    let target = make("v10");
+    let mut list = entries(&target);
+    list.retain(|(n, _, _)| !n.starts_with("history/blobs/") && n != "history/revisions.json");
+    let mut m = json(&list, "manifest.json");
+    m["formatVersion"] = "1.0".into();
+    m["entries"].as_array_mut().unwrap().retain(|e| {
+        let p = e["path"].as_str().unwrap();
+        !p.starts_with("history/blobs/") && p != "history/revisions.json"
+    });
+    set_json(&mut list, "manifest.json", &m);
+    write_entries(&target, &list);
+    assert_eq!(open(&target).unwrap().history, History::default());
+}
+
+// ---- バックアップ（P4-04, AT-015） ----
+
+#[test]
+fn バックアップは検証して作り変わらなければ作らず最大10世代() {
+    let (dir, target) = saved("backup");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let project = open(&target).unwrap();
+    let id = project.meta.project_id;
+    let BackupOutcome::Created { info, pruned, .. } = store.create(&target, id).unwrap() else {
+        panic!("作る");
+    };
+    assert_eq!(pruned, Vec::<vdoc::BackupInfo>::new());
+    assert_eq!(info.generation, 1);
+    assert_eq!(info.size, std::fs::metadata(&target).unwrap().len());
+    assert_eq!(store.list(id), vec![info.clone()]);
+    store.verify(&info).unwrap();
+    // 変わっていなければ作らない。
+    assert_eq!(
+        store.create(&target, id).unwrap(),
+        BackupOutcome::Unchanged(info.clone())
+    );
+
+    let mut opened = project;
+    let mut created = vec![info];
+    for n in 1..=11 {
+        let parent = opened.history.current;
+        opened = resave(&opened, &format!("話者{n}"), parent, revision_id(n));
+        match store.create(&target, id).unwrap() {
+            BackupOutcome::Created { info, pruned, .. } => {
+                if created.len() >= MAX_BACKUPS {
+                    assert_eq!(pruned, vec![created[created.len() - MAX_BACKUPS].clone()]);
+                }
+                created.push(info);
+            }
+            BackupOutcome::Unchanged(_) => panic!("変わっている"),
+        }
+    }
+    let list = store.list(id);
+    assert_eq!(list.len(), MAX_BACKUPS);
+    assert_eq!(list, created[created.len() - MAX_BACKUPS..]);
+    assert_eq!(list.last().unwrap().generation, 12);
+    // 別のプロジェクトとして作ろうとしたら有効にしない。
+    let other = Id16::parse("zzzzzzzzzzzzzzzz").unwrap();
+    assert_eq!(
+        store.create(&target, other).unwrap_err().kind,
+        VdocErrorKind::Reference
+    );
+    assert_eq!(store.list(other), Vec::<vdoc::BackupInfo>::new());
+}
+
+#[test]
+fn バックアップは検査してから復元し元のファイルを別名で残す() {
+    let (dir, target) = saved("restore");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let first = open(&target).unwrap();
+    let id = first.meta.project_id;
+    let BackupOutcome::Created { info, .. } = store.create(&target, id).unwrap() else {
+        panic!("作る");
+    };
+    let backup_bytes = std::fs::read(store.path_of(&info)).unwrap();
+    resave(&first, "鈴木", Some(revision_id(0)), revision_id(1));
+    let newer = std::fs::read(&target).unwrap();
+
+    let outcome = store.restore(&info, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), backup_bytes);
+    let kept = outcome.kept.unwrap();
+    assert_eq!(kept.file_name().unwrap(), "p (復元前).vdoc");
+    assert_eq!(std::fs::read(&kept).unwrap(), newer);
+    assert_eq!(open(&target).unwrap().speakers, speakers());
+    assert_eq!(vdoc::find_leftovers(&dir), Vec::<PathBuf>::new());
+
+    // 壊れたバックアップは復元しない（復元先は変えない）。
+    let mut broken = backup_bytes.clone();
+    let at = broken.len() / 2;
+    broken[at] ^= 0xff;
+    std::fs::write(store.path_of(&info), &broken).unwrap();
+    let before = std::fs::read(&target).unwrap();
+    assert_eq!(
+        store.verify(&info).unwrap_err().kind,
+        VdocErrorKind::Corrupt
+    );
+    assert_eq!(
+        store
+            .restore(&info, &dir.join("new.vdoc"))
+            .unwrap_err()
+            .kind,
+        VdocErrorKind::Corrupt
+    );
+    assert!(!dir.join("new.vdoc").exists());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+}
+
+// ---- 残った一時ファイルの回収（AT-012） ----
+
+#[test]
+fn 残った一時ファイルを検査して別名で回収し元のvdocは変えない() {
+    let (dir, target) = saved("leftover");
+    let good = dir.join(".vdoc-save-00000000000000aa.tmp");
+    let bad = dir.join(".vdoc-save-00000000000000bb.tmp");
+    std::fs::copy(&target, &good).unwrap();
+    let bytes = std::fs::read(&target).unwrap();
+    std::fs::write(&bad, &bytes[..bytes.len() / 3]).unwrap();
+    std::fs::write(dir.join(".vdoc-save-x.tmp"), b"").unwrap();
+    std::fs::write(dir.join("other.tmp"), b"").unwrap();
+
+    assert_eq!(vdoc::find_leftovers(&dir), vec![good.clone(), bad.clone()]);
+    vdoc::inspect_leftover(&good).unwrap();
+    assert!(vdoc::inspect_leftover(&bad).is_err());
+    assert!(vdoc::recover_leftover(&bad, &target).is_err());
+    assert!(bad.exists(), "検査に通らなくても消さない");
+
+    let before = std::fs::read(&target).unwrap();
+    let recovered = vdoc::recover_leftover(&good, &target).unwrap();
+    assert_eq!(recovered, dir.join("p (復旧).vdoc"));
+    assert!(!good.exists());
+    open(&recovered).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+
+    assert_eq!(
+        vdoc::discard_leftover(&target).unwrap_err().kind,
+        VdocErrorKind::Unsafe
+    );
+    vdoc::discard_leftover(&bad).unwrap();
+    assert_eq!(vdoc::find_leftovers(&dir), Vec::<PathBuf>::new());
+    assert!(target.exists());
 }

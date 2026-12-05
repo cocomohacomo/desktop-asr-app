@@ -42,6 +42,8 @@ pub struct Core {
     pub(crate) playback: crate::playback::PlaybackState,
     pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
     pub(crate) project: crate::project::ProjectState,
+    pub(crate) backups: crate::backup::BackupState,
+    pub(crate) leftovers: Vec<crate::backup::Leftover>,
 }
 
 impl std::fmt::Debug for Core {
@@ -171,6 +173,8 @@ impl Core {
             playback: crate::playback::PlaybackState::default(),
             voiceprints: crate::voiceprint::VoiceprintState::default(),
             project,
+            backups: crate::backup::BackupState::default(),
+            leftovers: Vec::new(),
         }
     }
 
@@ -260,6 +264,8 @@ impl Core {
             self.playback_event(),
             self.voiceprint_event(),
             self.project_event(),
+            self.backups_event(),
+            self.leftovers_event(),
         ]
     }
 

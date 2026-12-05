@@ -8,8 +8,8 @@ use app_core::{
 };
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
 use contract::{Command, CommandResult, CoreEvent, StreamEvent};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State};
 
 /// コアアクターへの窓口（アプリ全体で1つ）。
 struct CoreState(Arc<CoreHandle>);
@@ -85,6 +85,14 @@ fn recording_dir() -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
 }
 
+/// アプリ管理領域（バックアップ・保存の目印, 10.3）。`DESKTOP_ASR_DATA_DIR` で変えられる
+/// （既定は OS の利用者ごとのアプリデータのフォルダ。インストール先とは別）。
+fn data_dir(default: Option<PathBuf>) -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_DATA_DIR")
+        .map(PathBuf::from)
+        .or(default)
+}
+
 /// 声紋ストアのファイル。`DESKTOP_ASR_VOICEPRINT_STORE` で変えられる
 /// （既定はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。
 fn voiceprint_store() -> Option<PathBuf> {
@@ -107,7 +115,7 @@ fn voiceprints(library: &Library, options: &EngineOptions) -> VoiceprintService 
 }
 
 /// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
-fn devices(handle: &CoreHandle) -> Services {
+fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
     let player = audio::DeviceOutput::open_default()
         .map_err(|e| e.to_string())
         .and_then(|output| {
@@ -121,12 +129,13 @@ fn devices(handle: &CoreHandle) -> Services {
         microphone: Some(Arc::new(DefaultMicrophone)),
         recording_dir: recording_dir(),
         player,
+        data_dir,
         ..Services::default()
     }
 }
 
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
-fn start_core() -> CoreHandle {
+fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
     match load_asr() {
         Ok((library, root)) => {
             let document = domain::TranscriptDocument::empty(
@@ -148,7 +157,7 @@ fn start_core() -> CoreHandle {
                 Services {
                     recognizer: Some(Arc::new(engine)),
                     voiceprints,
-                    ..devices(&handle)
+                    ..devices(&handle, data_dir)
                 },
                 EngineAvailability::Preparing,
             );
@@ -161,7 +170,10 @@ fn start_core() -> CoreHandle {
             let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
             let handle = CoreHandle::spawn(core);
             // 音声認識が無くても、取り込み・録音（ジャーナルへの保全）・再生はできる。
-            handle.attach(devices(&handle), EngineAvailability::Unavailable(reason));
+            handle.attach(
+                devices(&handle, data_dir),
+                EngineAvailability::Unavailable(reason),
+            );
             handle
         }
     }
@@ -182,7 +194,11 @@ fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>)
 /// Tauri の起動に失敗した場合。
 pub fn run() {
     tauri::Builder::default()
-        .manage(CoreState(Arc::new(start_core())))
+        .setup(|app| {
+            let data_dir = data_dir(app.path().app_local_data_dir().ok());
+            app.manage(CoreState(Arc::new(start_core(data_dir))));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             contract_version,
             execute_command,

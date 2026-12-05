@@ -19,6 +19,7 @@ use zip::{CompressionMethod, ZipArchive};
 use crate::Speaker;
 use crate::convert::{DocumentFiles, from_files};
 use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
+use crate::history::{self, BLOB_PREFIX, History, REVISIONS, RevisionsFile, blob_name, blob_sha};
 use crate::limits::Limits;
 use crate::model::{
     ALIGNMENT, AudioMeta, CHUNKS, Compression, FORMAT_MAJOR, FORMAT_NAME, LINEAGE, MANIFEST,
@@ -88,6 +89,8 @@ pub struct OpenedProject {
     pub audio: Option<AudioEntry>,
     pub preserved: Preserved,
     pub stamp: FileStamp,
+    /// 保存履歴（版 1.0 のファイルなら空）。
+    pub history: History,
 }
 
 /// 既定の上限で開く。
@@ -404,11 +407,19 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         read(SPEAKERS)?,
         read(LINEAGE)?,
     );
+    let (history, revisions_extra) = read_history(&mut container, &manifest, limits, &mut total)?;
     let known: HashSet<&str> = [
-        MANIFEST, PROJECT, CHUNKS, TRANSCRIPT, ALIGNMENT, SPEAKERS, LINEAGE,
+        MANIFEST, PROJECT, CHUNKS, TRANSCRIPT, ALIGNMENT, SPEAKERS, LINEAGE, REVISIONS,
     ]
     .into_iter()
     .chain(audio.as_ref().map(|a| a.meta.entry.as_str()))
+    .chain(
+        manifest
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .filter(|p| p.starts_with(BLOB_PREFIX)),
+    )
     .collect();
     let unknown_entries = unknown_entries(&mut container, &manifest, &known, limits)?;
 
@@ -432,6 +443,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         (ALIGNMENT, files.alignment.extra),
         (SPEAKERS, files.speakers.extra),
         (LINEAGE, files.lineage.extra),
+        (REVISIONS, revisions_extra),
     ]
     .into_iter()
     .filter(|(_, extra)| !extra.is_empty())
@@ -457,7 +469,126 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         },
         manifest,
         stamp,
+        history,
     })
+}
+
+/// 保存履歴（`history/revisions.json` と中身）を読んで検査する。無ければ空。
+fn read_history(
+    container: &mut Container,
+    manifest: &Manifest,
+    limits: &Limits,
+    total: &mut u64,
+) -> VdocResult<(History, Map<String, Value>)> {
+    // 中身: 名前の SHA-256 と Manifest の SHA-256 が同じで、展開した中身もそれに合うこと。
+    let mut blobs = HashSet::new();
+    for entry in manifest
+        .entries
+        .iter()
+        .filter(|e| e.path.starts_with(BLOB_PREFIX))
+    {
+        if blob_sha(&entry.path) != Some(entry.sha256.as_str()) {
+            return corrupt(format!("{} の名前と中身が合いません。", entry.path));
+        }
+        if entry.size > limits.max_entry_bytes {
+            return unsafe_(format!("{} が大きすぎます。", entry.path));
+        }
+        *total += entry.size;
+        if *total > limits.max_total_bytes {
+            return unsafe_("展開後の合計が大きすぎます。");
+        }
+        if container.digest(&entry.path, None)?.sha256 != entry.sha256 {
+            return corrupt(format!("{} のチェックサムが合いません。", entry.path));
+        }
+        blobs.insert(entry.sha256.clone());
+    }
+    if manifest.entry(REVISIONS).is_none() {
+        return Ok((History::default(), Map::new()));
+    }
+    let bytes = verified(container, manifest, REVISIONS, limits, total)?;
+    let file: RevisionsFile = parse_json(&bytes, limits, REVISIONS)?;
+    let history = history::from_file(&file, limits.max_revisions, |sha| blobs.contains(sha))?;
+    Ok((history, file.extra))
+}
+
+/// 戻した Revision の文書。
+#[derive(Debug, Clone)]
+pub struct RestoredRevision {
+    pub document: TranscriptDocument,
+    pub speakers: Vec<Speaker>,
+}
+
+/// .vdoc `path` に記録された Revision `id` の文書を読む（16.4）。ファイルは変えない。
+///
+/// Manifest・`project.json`・保存履歴・その Revision の中身だけを検査して読む
+/// （音声は開いたときに検査済みで、Revision の間で変わらない）。
+pub fn load_revision(path: &Path, id: Id16) -> VdocResult<RestoredRevision> {
+    load_revision_with_limits(path, id, &Limits::default())
+}
+
+/// 上限を指定して [`load_revision`]。
+pub fn load_revision_with_limits(
+    path: &Path,
+    id: Id16,
+    limits: &Limits,
+) -> VdocResult<RestoredRevision> {
+    let mut container = Container::open(path, limits)?;
+    if !container.entries.contains_key(MANIFEST) {
+        return fail(VdocErrorKind::NotVdoc, "manifest.json がありません。");
+    }
+    let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
+    let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
+    check_manifest(&manifest, &container)?;
+    let mut total = 0;
+    let project: ProjectFile = parse_json(
+        &verified(&mut container, &manifest, PROJECT, limits, &mut total)?,
+        limits,
+        PROJECT,
+    )?;
+    if manifest.entry(REVISIONS).is_none() {
+        return fail(
+            VdocErrorKind::Reference,
+            "このファイルには保存履歴がありません。",
+        );
+    }
+    let file: RevisionsFile = parse_json(
+        &verified(&mut container, &manifest, REVISIONS, limits, &mut total)?,
+        limits,
+        REVISIONS,
+    )?;
+    let history = history::from_file(&file, limits.max_revisions, |sha| {
+        manifest.entry(&blob_name(sha)).is_some()
+    })?;
+    let Some(revision) = history.get(id) else {
+        return fail(
+            VdocErrorKind::Reference,
+            format!("保存履歴 {id} がありません。"),
+        );
+    };
+    let mut read = |name: &str| -> VdocResult<Vec<u8>> {
+        let sha = &revision.files[name];
+        verified(
+            &mut container,
+            &manifest,
+            &blob_name(sha),
+            limits,
+            &mut total,
+        )
+    };
+    let files = DocumentFiles {
+        chunks: parse_json(&read(CHUNKS)?, limits, CHUNKS)?,
+        transcript: parse_json(&read(TRANSCRIPT)?, limits, TRANSCRIPT)?,
+        alignment: parse_json(&read(ALIGNMENT)?, limits, ALIGNMENT)?,
+        speakers: parse_json(&read(SPEAKERS)?, limits, SPEAKERS)?,
+        lineage: parse_json(&read(LINEAGE)?, limits, LINEAGE)?,
+    };
+    let (document, speakers) = from_files(
+        &files,
+        project.sample_rate,
+        project.audio.as_ref().map(|a| a.frames),
+        limits,
+    )?;
+    Ok(RestoredRevision { document, speakers })
 }
 
 /// 原本音声: Manifest に必須として載り、無圧縮で、`audio/original.<ext>` であること。

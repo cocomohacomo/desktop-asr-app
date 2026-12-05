@@ -78,6 +78,9 @@ dependencies = [
  "contract",
  "domain",
  "editing",
+ "rand",
+ "serde",
+ "serde_json",
  "vdoc",
 ]
 

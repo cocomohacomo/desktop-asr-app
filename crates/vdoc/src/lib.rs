@@ -8,24 +8,36 @@
 //! - 読み込みはパス・重複・件数・サイズ・圧縮率・CRC・チェックサム・JSON の深さ・参照整合性を
 //!   検査し、安全でなければ何も変えずに拒否する（[`open`]）。
 //! - 保存は同じフォルダの一時ファイルへ書き、読み直して全体を検証してから置き換える（[`save`]）。
+//! - 保存のたびに文書を Revision として記録する（最大 10 件, [`History`]・[`load_revision`]）。
+//! - アプリ管理領域へ .vdoc の完全な複製をバックアップし、検査してから復元する（[`BackupStore`]）。
+//! - 強制終了で残った保存の一時ファイルを検査して回収する（[`find_leftovers`]・[`recover_leftover`]）。
 //!
 //! 書式の詳細は docs/adr/0003-vdoc-format.md。
 
+mod backup;
 mod convert;
 mod error;
+mod history;
 mod limits;
 mod model;
 mod read;
+mod recovery;
 mod time;
 mod write;
 
+pub use backup::{BackupInfo, BackupOutcome, BackupStore, MAX_BACKUPS, RestoreOutcome};
 pub use error::{VdocError, VdocErrorKind, VdocResult};
+pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
 pub use limits::Limits;
 pub use model::{
     AppStamp, AudioMeta, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, Manifest, ManifestEntry,
     ProjectMeta,
 };
-pub use read::{AudioEntry, FileStamp, OpenedProject, Preserved, open, open_with_limits};
+pub use read::{
+    AudioEntry, FileStamp, OpenedProject, Preserved, RestoredRevision, load_revision,
+    load_revision_with_limits, open, open_with_limits,
+};
+pub use recovery::{discard_leftover, find_leftovers, inspect_leftover, recover_leftover};
 pub use time::now_iso8601;
 pub use write::{AudioPayload, ProjectSnapshot, SaveOutcome, save};
 

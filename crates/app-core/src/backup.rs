@@ -1,0 +1,326 @@
+//! プロジェクトのバックアップと、残った保存の一時ファイル（10.3・16.5・16.19.14・16.26.4, AT-012, AT-015）。
+//!
+//! - 置き場（`vdoc::BackupStore`）とファイルの読み書きはアクターが持ち、ここは受け付けの判断と状態だけ。
+//! - 自動バックアップは保存と独立した周期（既定 30 分、10〜60 分の 10 分単位）。開いている .vdoc
+//!   （保存済みの中身）を複製する。前回から変わっていなければ作らない。アプリ終了時にも作る。
+//! - 作成は別スレッド。保存中でも作れる（置き換えの前に開いたファイルを読み続けるので、
+//!   複製は前の版か新しい版のどちらかで、混ざらない）。
+//! - 残った一時ファイルは起動時に検査して一覧にする。回収・削除は利用者の操作だけで行う。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use contract::{
+    BackupView, BackupsView, CommandResult, CoreEvent, LeftoverView, NoticeLevel, RejectCode,
+};
+use domain::Id16;
+use vdoc::{BackupInfo, BackupOutcome, VdocError};
+
+use crate::core::Core;
+
+/// 自動バックアップの既定の周期（分, 16.19.14）。
+pub const DEFAULT_BACKUP_MINUTES: u32 = 30;
+
+/// 設定できる周期（分）。
+pub fn valid_backup_minutes(minutes: u32) -> bool {
+    (10..=60).contains(&minutes) && minutes % 10 == 0
+}
+
+fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
+    CommandResult::rejected(code, message)
+}
+
+/// バックアップの状態。
+#[derive(Debug, Clone)]
+pub struct BackupState {
+    /// 置き場を使えない理由（`None` なら使える）。用意する前は「未設定」。
+    unavailable: Option<String>,
+    interval_minutes: u32,
+    /// 作成中（利用者の指示なら `true`）。
+    running: Option<bool>,
+    /// 開いているプロジェクトの世代。
+    items: Vec<BackupInfo>,
+    /// 前回の自動バックアップの判断の時刻（周期の起点）。
+    last_attempt: Instant,
+}
+
+impl Default for BackupState {
+    fn default() -> Self {
+        Self {
+            unavailable: Some("バックアップの置き場が設定されていません。".into()),
+            interval_minutes: DEFAULT_BACKUP_MINUTES,
+            running: None,
+            items: Vec::new(),
+            last_attempt: Instant::now(),
+        }
+    }
+}
+
+impl BackupState {
+    pub fn items(&self) -> &[BackupInfo] {
+        &self.items
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.interval_minutes) * 60)
+    }
+}
+
+/// 残った保存の一時ファイル。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub id: String,
+    pub temp: PathBuf,
+    /// 保存しようとしていた .vdoc。
+    pub target: PathBuf,
+    /// 検査に通らなかった理由（通れば `None`）。
+    pub problem: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+impl Core {
+    pub fn backup_state(&self) -> &BackupState {
+        &self.backups
+    }
+
+    pub(crate) fn backups_event(&self) -> CoreEvent {
+        let b = &self.backups;
+        CoreEvent::BackupsChanged {
+            backups: BackupsView {
+                available: b.unavailable.is_none(),
+                reason: b.unavailable.clone(),
+                interval_minutes: b.interval_minutes,
+                running: b.running.is_some(),
+                items: b
+                    .items
+                    .iter()
+                    .map(|i| BackupView {
+                        id: i.id.clone(),
+                        created_at: i.created_at.clone(),
+                        generation: i.generation,
+                        size: i.size,
+                        source: i.source.clone(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    /// 置き場を用意できた・できなかった。
+    pub fn set_backup_store(&mut self, result: Result<(), String>) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if let Err(reason) = &result {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "backupUnavailable".into(),
+                message: format!("バックアップを使えません: {reason}"),
+            });
+        }
+        self.backups.unavailable = result.err();
+        self.backups.last_attempt = Instant::now();
+        events.push(self.backups_event());
+        events
+    }
+
+    /// 開いているプロジェクトの世代を差し替える（アクターが置き場から読んだもの）。
+    pub fn set_backup_items(&mut self, items: Vec<BackupInfo>) -> Option<CoreEvent> {
+        (self.backups.items != items).then(|| {
+            self.backups.items = items;
+            self.backups_event()
+        })
+    }
+
+    pub fn set_backup_interval(&mut self, minutes: u32) -> (CommandResult, Vec<CoreEvent>) {
+        if !valid_backup_minutes(minutes) {
+            return (
+                rejected(
+                    RejectCode::InvalidSetting,
+                    "バックアップの周期は 10〜60 分の 10 分単位で指定してください。",
+                ),
+                Vec::new(),
+            );
+        }
+        self.backups.interval_minutes = minutes;
+        (CommandResult::Accepted, vec![self.backups_event()])
+    }
+
+    /// バックアップを始めてよいか。よければ作成中にして、複製元とプロジェクトIDを返す。
+    pub fn begin_backup(&mut self, manual: bool) -> Result<(PathBuf, Id16), CommandResult> {
+        if let Some(reason) = &self.backups.unavailable {
+            return Err(rejected(RejectCode::FeatureUnavailable, reason.clone()));
+        }
+        if self.backups.running.is_some() {
+            return Err(rejected(RejectCode::Locked, "バックアップを作成中です。"));
+        }
+        let Some(path) = self.project.path() else {
+            return Err(rejected(
+                RejectCode::SaveLocationRequired,
+                "まだ保存していないプロジェクトはバックアップできません。先に保存してください。",
+            ));
+        };
+        let path = path.to_path_buf();
+        self.backups.running = Some(manual);
+        self.backups.last_attempt = Instant::now();
+        Ok((path, self.project.project_id()))
+    }
+
+    /// 自動バックアップの時期か（周期が過ぎ、保存済みのファイルがあり、作成中でない）。
+    pub fn backup_due(&self, now: Instant) -> bool {
+        let b = &self.backups;
+        b.unavailable.is_none()
+            && b.running.is_none()
+            && self.project.path().is_some()
+            && now.saturating_duration_since(b.last_attempt) >= b.interval()
+    }
+
+    /// バックアップが終わった。`items` は終わった後の世代。
+    pub fn backup_finished(
+        &mut self,
+        result: &Result<BackupOutcome, VdocError>,
+        items: Vec<BackupInfo>,
+    ) -> Vec<CoreEvent> {
+        let manual = self.backups.running.take().unwrap_or(false);
+        self.backups.items = items;
+        let mut events = vec![self.backups_event()];
+        let notice = |level, code: &str, message: String| CoreEvent::Notice {
+            level,
+            code: code.into(),
+            message,
+        };
+        match result {
+            Ok(BackupOutcome::Created { made_room, .. }) if !made_room.is_empty() => {
+                events.push(notice(
+                    NoticeLevel::Warning,
+                    "backupMadeRoom",
+                    format!(
+                        "空き容量が足りないため、古いバックアップを {} 件消してから作りました。",
+                        made_room.len()
+                    ),
+                ));
+            }
+            Ok(BackupOutcome::Created { .. }) if manual => {
+                events.push(notice(
+                    NoticeLevel::Info,
+                    "backupCreated",
+                    "バックアップを作りました。".into(),
+                ));
+            }
+            Ok(BackupOutcome::Unchanged(_)) if manual => {
+                events.push(notice(
+                    NoticeLevel::Info,
+                    "backupUnchanged",
+                    "前回のバックアップから変わっていないため、作りませんでした。".into(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => events.push(notice(
+                NoticeLevel::Error,
+                "backupFailed",
+                format!(
+                    "バックアップを作れませんでした: {}。保存した .vdoc はそのままです{}。",
+                    error.message,
+                    if error.kind == vdoc::VdocErrorKind::Io {
+                        "（容量不足のときは、古いバックアップを消してから作り直すため、残る世代が減っていることがあります）"
+                    } else {
+                        ""
+                    }
+                ),
+            )),
+        }
+        events
+    }
+
+    /// 復元するバックアップを確かめる。
+    pub fn check_backup_restore(
+        &self,
+        backup_id: &str,
+        path: Option<&str>,
+        discard_unsaved: bool,
+    ) -> Result<(BackupInfo, PathBuf), CommandResult> {
+        if let Some(reason) = &self.backups.unavailable {
+            return Err(rejected(RejectCode::FeatureUnavailable, reason.clone()));
+        }
+        self.check_project_switch(discard_unsaved)?;
+        let Some(info) = self.backups.items.iter().find(|i| i.id == backup_id) else {
+            return Err(rejected(
+                RejectCode::UnknownItem,
+                "そのバックアップはありません。一覧を更新してください。",
+            ));
+        };
+        let target = match path {
+            Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+            Some(_) => {
+                return Err(rejected(
+                    RejectCode::SaveLocationRequired,
+                    "復元先を指定してください。",
+                ));
+            }
+            None => PathBuf::from(&info.source),
+        };
+        Ok((info.clone(), target))
+    }
+
+    // ---- 残った保存の一時ファイル
+
+    pub(crate) fn leftovers_event(&self) -> CoreEvent {
+        CoreEvent::LeftoversChanged {
+            leftovers: self
+                .leftovers
+                .iter()
+                .map(|l| LeftoverView {
+                    id: l.id.clone(),
+                    path: l.temp.display().to_string(),
+                    target: l.target.display().to_string(),
+                    verified: l.problem.is_none(),
+                    problem: l.problem.clone(),
+                    updated_at: l.updated_at.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn leftovers(&self) -> &[Leftover] {
+        &self.leftovers
+    }
+
+    /// 起動時の検査の結果。
+    pub fn set_leftovers(&mut self, leftovers: Vec<Leftover>) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if !leftovers.is_empty() {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "leftoversFound".into(),
+                message: format!(
+                    "前回終了したときに保存の途中だったファイルが {} 件あります。内容を確かめて回収または削除してください。",
+                    leftovers.len()
+                ),
+            });
+        }
+        self.leftovers = leftovers;
+        events.push(self.leftovers_event());
+        events
+    }
+
+    pub fn find_leftover(&self, id: &str) -> Result<Leftover, CommandResult> {
+        self.leftovers
+            .iter()
+            .find(|l| l.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                rejected(
+                    RejectCode::UnknownItem,
+                    "その一時ファイルはありません。一覧を更新してください。",
+                )
+            })
+    }
+
+    /// 回収・削除した。
+    pub fn leftover_done(&mut self, id: &str) -> CoreEvent {
+        self.leftovers.retain(|l| l.id != id);
+        self.leftovers_event()
+    }
+}

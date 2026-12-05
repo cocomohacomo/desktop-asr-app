@@ -1,0 +1,381 @@
+//! アクターのファイル操作のうち、保存履歴・バックアップ・残った一時ファイル（P4-04）。
+//!
+//! 判断は [`Core`](crate::core::Core) が行い、ここはファイルの読み書きとスレッドだけを受け持つ。
+//!
+//! - 保存の目印: 保存を始めるときアプリ管理領域の `pending-saves/` に保存先を書き、終わったら消す。
+//!   強制終了で残った目印から、保存先のフォルダに残った一時ファイルを起動時に探す。
+//! - バックアップ: `backups/` に置く。周期の判定は 1 分ごとの合図で行い、作成は別スレッド。
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::Duration;
+
+use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use vdoc::BackupStore;
+
+use super::{Actor, Message};
+use crate::backup::Leftover;
+
+type Outcome = (CommandResult, Vec<CoreEvent>);
+
+/// 自動バックアップの時期を確かめる間隔の既定。
+const DEFAULT_TICK: Duration = Duration::from_secs(60);
+
+const PENDING_DIR: &str = "pending-saves";
+const BACKUP_DIR: &str = "backups";
+
+fn unreadable(message: String) -> Outcome {
+    (
+        CommandResult::rejected(RejectCode::ProjectUnreadable, message),
+        Vec::new(),
+    )
+}
+
+/// アプリ管理領域のファイル操作の状態。
+#[derive(Debug, Default)]
+pub(super) struct Maintenance {
+    pub store: Option<BackupStore>,
+    pending_dir: Option<PathBuf>,
+    /// 実行中の保存の目印。
+    save_marker: Option<PathBuf>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Marker {
+    target: PathBuf,
+}
+
+impl Maintenance {
+    /// 保存を始める: 保存先を目印に書く（書けなくても保存は続ける）。
+    pub fn save_started(&mut self, target: &Path) {
+        let Some(dir) = &self.pending_dir else {
+            return;
+        };
+        let path = dir.join(format!("{:016x}.json", rand::random::<u64>()));
+        let marker = Marker {
+            target: target.to_path_buf(),
+        };
+        let written = serde_json::to_vec(&marker)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&path, bytes));
+        match written {
+            Ok(()) => self.save_marker = Some(path),
+            Err(e) => eprintln!("desktop-asr: 保存の目印を書けません: {e}"),
+        }
+    }
+
+    pub fn save_ended(&mut self) {
+        if let Some(marker) = self.save_marker.take() {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
+}
+
+fn leftover_id(path: &Path) -> String {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// 残った目印から、保存先のフォルダに残った一時ファイルを探して検査する。
+/// 一時ファイルが無くなった目印は消す（保存先は置き換えが原子的なので壊れていない）。
+fn scan_leftovers(pending_dir: &Path) -> Vec<Leftover> {
+    let Ok(entries) = std::fs::read_dir(pending_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<Leftover> = Vec::new();
+    for marker_path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        if marker_path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let marker: Option<Marker> = std::fs::read(&marker_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let Some(marker) = marker else {
+            continue;
+        };
+        let dir = marker
+            .target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let temps = vdoc::find_leftovers(&dir);
+        if temps.is_empty() {
+            let _ = std::fs::remove_file(&marker_path);
+            continue;
+        }
+        for temp in temps {
+            if found.iter().any(|l| l.temp == temp) {
+                continue;
+            }
+            let (problem, updated_at) = match vdoc::inspect_leftover(&temp) {
+                Ok(opened) => (None, Some(opened.manifest.updated_at)),
+                Err(e) => (Some(e.message), None),
+            };
+            found.push(Leftover {
+                id: leftover_id(&temp),
+                temp,
+                target: marker.target.clone(),
+                problem,
+                updated_at,
+            });
+        }
+    }
+    found
+}
+
+/// 1 分ごとに合図を送る（アクターが止まったら終わる）。
+fn spawn_ticker(sender: Sender<Message>, every: Duration) {
+    let spawned = thread::Builder::new()
+        .name("backup-timer".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(every);
+                if sender.send(Message::Tick).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("desktop-asr: 自動バックアップの合図を起動できません: {e}");
+    }
+}
+
+impl Actor {
+    /// アプリ管理領域を取り付ける: バックアップの置き場、保存の目印、起動時の検査、周期の合図。
+    pub(super) fn attach_data_dir(
+        &mut self,
+        data_dir: Option<&Path>,
+        tick: Option<Duration>,
+    ) -> Vec<CoreEvent> {
+        let Some(data_dir) = data_dir else {
+            return Vec::new();
+        };
+        let store = BackupStore::open(&data_dir.join(BACKUP_DIR));
+        let mut events = self
+            .core
+            .set_backup_store(store.as_ref().map(drop).map_err(|e| e.message.clone()));
+        self.maintenance.store = store.ok();
+        events.extend(self.refresh_backups());
+
+        let pending = data_dir.join(PENDING_DIR);
+        match std::fs::create_dir_all(&pending) {
+            Ok(()) => {
+                self.maintenance.pending_dir = Some(pending.clone());
+                let sender = self.sender.clone();
+                let spawned =
+                    thread::Builder::new()
+                        .name("leftover-scan".into())
+                        .spawn(move || {
+                            let _ = sender.send(Message::Leftovers(scan_leftovers(&pending)));
+                        });
+                if let Err(e) = spawned {
+                    eprintln!("desktop-asr: 一時ファイルの検査を起動できません: {e}");
+                }
+            }
+            Err(e) => eprintln!("desktop-asr: 保存の目印の置き場を作れません: {e}"),
+        }
+        spawn_ticker(self.sender.clone(), tick.unwrap_or(DEFAULT_TICK));
+        events
+    }
+
+    /// 開いているプロジェクトのバックアップの一覧を読み直す（変わったときだけイベント）。
+    pub(super) fn refresh_backups(&mut self) -> Option<CoreEvent> {
+        let store = self.maintenance.store.as_ref()?;
+        let items = store.list(self.core.project_state().project_id());
+        self.core.set_backup_items(items)
+    }
+
+    /// バックアップを別スレッドで作る。
+    pub(super) fn start_backup(&mut self, manual: bool) -> Outcome {
+        let (path, project) = match self.core.begin_backup(manual) {
+            Ok(started) => started,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        let Some(store) = self.maintenance.store.clone() else {
+            let error = vdoc::VdocError::new(vdoc::VdocErrorKind::Io, "置き場がありません");
+            let events = self.core.backup_finished(&Err(error), Vec::new());
+            return (CommandResult::Accepted, events);
+        };
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("vdoc-backup".into())
+            .spawn(move || {
+                let result = store.create(&path, project);
+                let _ = sender.send(Message::BackedUp(Box::new(result)));
+            });
+        let mut events = vec![self.core.backups_event()];
+        if let Err(e) = spawned {
+            let error = vdoc::VdocError::new(
+                vdoc::VdocErrorKind::Io,
+                format!("バックアップを始められません: {e}"),
+            );
+            let items = self.core.backup_state().items().to_vec();
+            events = self.core.backup_finished(&Err(error), items);
+        }
+        (CommandResult::Accepted, events)
+    }
+
+    pub(super) fn backup_finished(
+        &mut self,
+        result: &Result<vdoc::BackupOutcome, vdoc::VdocError>,
+    ) -> Vec<CoreEvent> {
+        let items = self
+            .maintenance
+            .store
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.list(self.core.project_state().project_id()));
+        self.core.backup_finished(result, items)
+    }
+
+    /// 周期の合図: 時期なら自動バックアップを始める。
+    pub(super) fn tick(&mut self) -> Vec<CoreEvent> {
+        if self.core.backup_due(std::time::Instant::now()) {
+            self.start_backup(false).1
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら作らない）。
+    pub(super) fn backup_on_exit(&mut self) {
+        if self.maintenance.store.is_none() {
+            return;
+        }
+        let Ok((path, project)) = self.core.begin_backup(false) else {
+            return;
+        };
+        if let Some(store) = &self.maintenance.store
+            && let Err(e) = store.create(&path, project)
+        {
+            eprintln!("desktop-asr: 終了時のバックアップを作れません: {e}");
+        }
+    }
+
+    /// 保存履歴の Revision へ戻す。
+    pub(super) fn restore_revision(&mut self, revision: &str, discard_unsaved: bool) -> Outcome {
+        let (path, id) = match self.core.check_revision_restore(revision, discard_unsaved) {
+            Ok(found) => found,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        match vdoc::load_revision(&path, id) {
+            Ok(restored) => {
+                let outcome = self.core.restore_revision(id, restored);
+                self.stop_after(outcome)
+            }
+            Err(e) => unreadable(format!(
+                "保存履歴を読めません: {}。ファイルは変更していません。",
+                e.message
+            )),
+        }
+    }
+
+    /// バックアップを検査して復元し、開く。
+    pub(super) fn restore_backup(
+        &mut self,
+        backup_id: &str,
+        path: Option<&str>,
+        discard_unsaved: bool,
+    ) -> Outcome {
+        let (info, target) = match self
+            .core
+            .check_backup_restore(backup_id, path, discard_unsaved)
+        {
+            Ok(found) => found,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        let Some(store) = self.maintenance.store.clone() else {
+            return unreadable("バックアップの置き場がありません。".into());
+        };
+        self.maintenance.save_started(&target);
+        let restored = store.restore(&info, &target);
+        self.maintenance.save_ended();
+        let restored = match restored {
+            Ok(restored) => restored,
+            Err(e) => {
+                return unreadable(format!(
+                    "バックアップを復元できません: {}。復元先は変更していません。",
+                    e.message
+                ));
+            }
+        };
+        let (result, mut events) =
+            self.open_project(&restored.path.display().to_string(), discard_unsaved);
+        if matches!(result, CommandResult::Accepted) {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "backupRestored".into(),
+                message: match &restored.kept {
+                    Some(kept) => format!(
+                        "バックアップから復元しました。置き換える前のファイルは {} に残しています。",
+                        kept.display()
+                    ),
+                    None => "バックアップから復元しました。".into(),
+                },
+            });
+        }
+        (result, events)
+    }
+
+    /// 残った一時ファイルを別名で回収して開く。
+    pub(super) fn recover_leftover(&mut self, id: &str, discard_unsaved: bool) -> Outcome {
+        let leftover = match self.core.find_leftover(id) {
+            Ok(found) => found,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        if let Some(problem) = &leftover.problem {
+            return unreadable(format!(
+                "検査に通らない一時ファイルは回収できません（{problem}）。ファイルは変更していません。"
+            ));
+        }
+        let recovered = match vdoc::recover_leftover(&leftover.temp, &leftover.target) {
+            Ok(path) => path,
+            Err(e) => {
+                return unreadable(format!(
+                    "回収できません: {}。ファイルは変更していません。",
+                    e.message
+                ));
+            }
+        };
+        let (result, mut events) =
+            self.open_project(&recovered.display().to_string(), discard_unsaved);
+        events.push(self.core.leftover_done(id));
+        let opened = matches!(result, CommandResult::Accepted);
+        events.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "leftoverRecovered".into(),
+            message: format!(
+                "保存の途中だったファイルを {} として回収しました{}。元の {} は変更していません。",
+                recovered.display(),
+                if opened {
+                    ""
+                } else {
+                    "（開けませんでした）"
+                },
+                leftover.target.display()
+            ),
+        });
+        (result, events)
+    }
+
+    /// 利用者が選んだ残った一時ファイルを消す。
+    pub(super) fn discard_leftover(&mut self, id: &str) -> Outcome {
+        let leftover = match self.core.find_leftover(id) {
+            Ok(found) => found,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        match vdoc::discard_leftover(&leftover.temp) {
+            Ok(()) => (CommandResult::Accepted, vec![self.core.leftover_done(id)]),
+            Err(e) => (
+                CommandResult::rejected(RejectCode::FeatureUnavailable, e.message),
+                Vec::new(),
+            ),
+        }
+    }
+}

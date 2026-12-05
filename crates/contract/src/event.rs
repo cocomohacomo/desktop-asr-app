@@ -68,6 +68,14 @@ pub enum CoreEvent {
     ProjectChanged {
         project: ProjectView,
     },
+    /// プロジェクトのバックアップ（置き場の状態・周期・世代）。
+    BackupsChanged {
+        backups: BackupsView,
+    },
+    /// 起動時に見つかった、強制終了などで残った保存の一時ファイル（16.26.4）。
+    LeftoversChanged {
+        leftovers: Vec<LeftoverView>,
+    },
 }
 
 /// 開いているプロジェクト。保存の状態は `StatusView.save`。
@@ -80,6 +88,84 @@ pub struct ProjectView {
     pub name: String,
     /// 保存していない変更がある。
     pub dirty: bool,
+    /// 保存履歴（古い順、最大 10 件）。開いた・保存した .vdoc のもの。
+    pub revisions: Vec<RevisionView>,
+    /// 今の文書の元の Revision（次の保存の親）。過去の Revision へ戻したらその Revision。
+    pub base_revision: Option<Id16>,
+}
+
+/// 保存履歴の 1 件（16.34.7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionView {
+    pub id: Id16,
+    /// 元にした Revision（枝刈りで消えていれば無し）。
+    pub parent: Option<Id16>,
+    /// 保存した時刻（UTC, ISO 8601）。
+    pub created_at: String,
+    /// 保存世代（1 から）。
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// 親から変わった部分。
+    pub changed: Vec<RevisionPart>,
+}
+
+/// Revision で変わった部分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RevisionPart {
+    Chunks,
+    Transcript,
+    Alignment,
+    Speakers,
+    Lineage,
+}
+
+/// バックアップの状態（10.3・16.19.14）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupsView {
+    /// 置き場を使える。
+    pub available: bool,
+    /// 使えない理由。
+    pub reason: Option<String>,
+    /// 自動バックアップの周期（分）。
+    pub interval_minutes: u32,
+    /// 作成中。
+    pub running: bool,
+    /// 開いているプロジェクトの有効な世代（古い順、最大 10 件）。
+    pub items: Vec<BackupView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupView {
+    pub id: String,
+    pub created_at: String,
+    /// バックアップした時点の保存世代（履歴が無ければ 0）。
+    #[ts(type = "number")]
+    pub generation: u64,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// バックアップした .vdoc の場所（復元先の既定）。
+    pub source: String,
+}
+
+/// 残った保存の一時ファイル。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverView {
+    pub id: String,
+    /// 一時ファイルの場所。
+    pub path: String,
+    /// 保存しようとしていた .vdoc。
+    pub target: String,
+    /// .vdoc として検査に通った（回収できる）。
+    pub verified: bool,
+    /// 検査に通らなかった理由。
+    pub problem: Option<String>,
+    /// 中身の更新時刻（検査に通ったときだけ）。
+    pub updated_at: Option<String>,
 }
 
 /// 再生状態。

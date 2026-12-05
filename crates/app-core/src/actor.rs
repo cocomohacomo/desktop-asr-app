@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use asr_adapter::Delivery;
 use audio::{
@@ -28,6 +29,8 @@ use crate::recognition::{
 };
 use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
+
+mod maintenance;
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
@@ -68,6 +71,10 @@ pub struct Services {
     pub player: Option<Player>,
     /// 声紋ストア（使えなければ理由）。
     pub voiceprints: VoiceprintService,
+    /// アプリ管理領域（バックアップ・保存の目印）。無ければバックアップと一時ファイルの回収は使えない。
+    pub data_dir: Option<PathBuf>,
+    /// 自動バックアップの時期を確かめる間隔（既定 1 分。テスト用）。
+    pub backup_tick: Option<Duration>,
 }
 
 impl std::fmt::Debug for Services {
@@ -79,7 +86,8 @@ impl std::fmt::Debug for Services {
             .field("recording_dir", &self.recording_dir)
             .field("player", &self.player.is_some())
             .field("voiceprints", &self.voiceprints)
-            .finish()
+            .field("data_dir", &self.data_dir)
+            .finish_non_exhaustive()
     }
 }
 
@@ -95,6 +103,12 @@ enum Message {
     Voiceprint(Box<VoiceprintDone>),
     /// 保存スレッドの結果。
     Saved(Box<Result<vdoc::SaveOutcome, vdoc::VdocError>>),
+    /// バックアップのスレッドの結果。
+    BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
+    /// 自動バックアップの時期を確かめる合図。
+    Tick,
+    /// 起動時に見つけた残った一時ファイル。
+    Leftovers(Vec<crate::backup::Leftover>),
     Shutdown,
 }
 
@@ -126,6 +140,7 @@ struct Actor {
     recorder: Option<Recorder>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
+    maintenance: maintenance::Maintenance,
     sender: Sender<Message>,
 }
 
@@ -139,6 +154,8 @@ impl Actor {
                     let (more, actions) = self.core.playback_after_change();
                     events.extend(more);
                     events.extend(self.perform(actions));
+                    // 別のプロジェクトになったらバックアップの一覧も替わる。
+                    events.extend(self.refresh_backups());
                 }
                 // 結果を先に返し、イベントは同じスレッドで投入順に配る。
                 let _ = reply.send(result);
@@ -164,13 +181,29 @@ impl Actor {
             }
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
+                let (data_dir, tick) = (services.data_dir.take(), services.backup_tick);
                 self.services = services;
                 let mut events = self.core.set_engine(engine);
                 events.extend(self.attach_voiceprints(voiceprints));
+                events.extend(self.attach_data_dir(data_dir.as_deref(), tick));
                 self.broadcast(&events);
             }
             Message::Saved(result) => {
-                let events = self.core.save_finished(*result);
+                self.maintenance.save_ended();
+                let mut events = self.core.save_finished(*result);
+                events.extend(self.refresh_backups());
+                self.broadcast(&events);
+            }
+            Message::BackedUp(result) => {
+                let events = self.backup_finished(&result);
+                self.broadcast(&events);
+            }
+            Message::Tick => {
+                let events = self.tick();
+                self.broadcast(&events);
+            }
+            Message::Leftovers(found) => {
+                let events = self.core.set_leftovers(found);
                 self.broadcast(&events);
             }
             Message::Voiceprint(done) => {
@@ -202,6 +235,7 @@ impl Actor {
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
                 drop(self.services.player.take());
+                self.backup_on_exit();
                 return false;
             }
         }
@@ -265,6 +299,7 @@ impl Actor {
             Ok(started) => started,
             Err(rejected) => return (rejected, Vec::new()),
         };
+        self.maintenance.save_started(&request.target);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
@@ -273,6 +308,7 @@ impl Actor {
                 let _ = sender.send(Message::Saved(Box::new(result)));
             });
         if let Err(e) = spawned {
+            self.maintenance.save_ended();
             events.extend(self.core.save_finished(Err(vdoc::VdocError::new(
                 vdoc::VdocErrorKind::Io,
                 format!("保存を始められません: {e}"),
@@ -311,6 +347,22 @@ impl Actor {
             } => self.open_project(path, discard_unsaved.unwrap_or(false)),
             Command::Save => self.save(None),
             Command::SaveAs { path } => self.save(Some(path)),
+            Command::RestoreRevision {
+                revision_id,
+                discard_unsaved,
+            } => self.restore_revision(&revision_id.0, discard_unsaved.unwrap_or(false)),
+            Command::BackupProject => self.start_backup(true),
+            Command::RestoreBackup {
+                backup_id,
+                path,
+                discard_unsaved,
+            } => self.restore_backup(backup_id, path.as_deref(), discard_unsaved.unwrap_or(false)),
+            Command::SetBackupInterval { minutes } => self.core.set_backup_interval(*minutes),
+            Command::RecoverLeftover {
+                leftover_id,
+                discard_unsaved,
+            } => self.recover_leftover(leftover_id, discard_unsaved.unwrap_or(false)),
+            Command::DiscardLeftover { leftover_id } => self.discard_leftover(leftover_id),
             Command::StartRecognition => self.start_recognition(Core::start_recognition),
             Command::RequestReRecognition { chunk_ids } => {
                 self.start_recognition(|core| core.request_rerecognition(chunk_ids))
@@ -802,6 +854,7 @@ impl CoreHandle {
             feeding: None,
             recorder: None,
             voiceprints: None,
+            maintenance: maintenance::Maintenance::default(),
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()

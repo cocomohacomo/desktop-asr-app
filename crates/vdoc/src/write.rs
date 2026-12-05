@@ -10,6 +10,7 @@
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use zip::{CompressionMethod, ZipArchive};
 use crate::Speaker;
 use crate::convert::to_files;
 use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
+use crate::history::{self, DOCUMENT_FILES, History, REVISIONS, RevisionPlan, blob_name};
 use crate::limits::Limits;
 use crate::model::{
     ALIGNMENT, AppStamp, AudioMeta, CHUNKS, Compression, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME,
@@ -65,6 +67,8 @@ pub struct ProjectSnapshot {
     /// 保存先の、開いた・前回保存したときの状態。違っていれば上書きしない。
     /// 新しく作る（別名で保存する）ときは `None`（既にあるファイルは置き換える）。
     pub expected: Option<FileStamp>,
+    /// 保存履歴（親と新しい Revision の ID）。
+    pub revision: RevisionPlan,
 }
 
 /// 保存の結果: 保存したファイルを開き直したもの（音声の位置・状態は新しいファイルのもの）。
@@ -114,7 +118,18 @@ impl Writer {
         name: &str,
         compression: Compression,
         body: impl FnOnce(&mut dyn Write) -> VdocResult<()>,
-    ) -> VdocResult<()> {
+    ) -> VdocResult<String> {
+        self.put_entry(name, compression, true, body)
+    }
+
+    /// エントリを書き、中身の SHA-256 を返す。
+    fn put_entry(
+        &mut self,
+        name: &str,
+        compression: Compression,
+        required: bool,
+        body: impl FnOnce(&mut dyn Write) -> VdocResult<()>,
+    ) -> VdocResult<String> {
         let options = SimpleFileOptions::default()
             .compression_method(match compression {
                 Compression::Stored => CompressionMethod::Stored,
@@ -132,21 +147,28 @@ impl Writer {
         self.entries.push(ManifestEntry {
             path: name.to_owned(),
             size,
-            sha256,
+            sha256: sha256.clone(),
             compression,
-            required: true,
+            required,
             extra: serde_json::Map::new(),
         });
-        Ok(())
+        Ok(sha256)
+    }
+
+    fn bytes(&mut self, name: &str, required: bool, bytes: &[u8]) -> VdocResult<String> {
+        self.put_entry(name, Compression::Deflated, required, |w| {
+            w.write_all(bytes).map_err(io_error("書き込めません"))
+        })
     }
 
     fn json(&mut self, name: &str, value: &impl Serialize) -> VdocResult<()> {
-        let bytes = serde_json::to_vec(value)
-            .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name}: {e}")))?;
-        self.put(name, Compression::Deflated, |w| {
-            w.write_all(&bytes).map_err(io_error("書き込めません"))
-        })
+        self.bytes(name, true, &to_json(name, value)?).map(drop)
     }
+}
+
+fn to_json(name: &str, value: &impl Serialize) -> VdocResult<Vec<u8>> {
+    serde_json::to_vec(value)
+        .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name}: {e}")))
 }
 
 fn with_extra<T: Serialize>(
@@ -302,7 +324,59 @@ fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
     Ok(())
 }
 
-fn write_container(file: File, snapshot: &ProjectSnapshot) -> VdocResult<(File, Manifest)> {
+/// 残す Revision の中身を書く。今回の文書と同じものは今書いた中身から、それ以外は前のファイルから写す。
+fn write_blobs(
+    w: &mut Writer,
+    history: &History,
+    bodies: &HashMap<String, Vec<u8>>,
+    source: Option<&Path>,
+) -> VdocResult<()> {
+    let mut blobs: Vec<&str> = history.blobs().into_iter().collect();
+    blobs.sort_unstable();
+    let mut old: Option<ZipArchive<io::BufReader<File>>> = None;
+    for sha in blobs {
+        let name = blob_name(sha);
+        if let Some(bytes) = bodies.get(sha) {
+            w.bytes(&name, false, bytes)?;
+            continue;
+        }
+        if old.is_none() {
+            let Some(source) = source else {
+                return fail(VdocErrorKind::Io, "保存履歴の元のファイルがありません。");
+            };
+            let file = File::open(source).map_err(io_error("元のファイルを開けません"))?;
+            old = Some(ZipArchive::new(io::BufReader::new(file)).map_err(zip_error)?);
+        }
+        let archive = old.as_mut().expect("直前で開いた");
+        let Some(index) = archive.index_for_name(&name) else {
+            return fail(
+                VdocErrorKind::Corrupt,
+                format!("元のファイルに {name} がありません。"),
+            );
+        };
+        let raw = archive.by_index_raw(index).map_err(zip_error)?;
+        let compression = match raw.compression() {
+            CompressionMethod::Stored => Compression::Stored,
+            _ => Compression::Deflated,
+        };
+        let size = raw.size();
+        w.zip.raw_copy_file(raw).map_err(zip_error)?;
+        w.entries.push(ManifestEntry {
+            path: name,
+            size,
+            sha256: sha.to_owned(),
+            compression,
+            required: false,
+            extra: serde_json::Map::new(),
+        });
+    }
+    Ok(())
+}
+
+fn write_container(
+    file: File,
+    snapshot: &ProjectSnapshot,
+) -> VdocResult<(File, Manifest, History)> {
     let mut w = Writer {
         zip: ZipWriter::new(BufWriter::new(file)),
         entries: Vec::new(),
@@ -325,18 +399,29 @@ fn write_container(file: File, snapshot: &ProjectSnapshot) -> VdocResult<(File, 
     w.json(PROJECT, &project)?;
     let files = to_files(&snapshot.document, &snapshot.speakers);
     let extra = |name: &str| preserved.file_extra.get(name);
-    w.json(CHUNKS, &with_extra(&files.chunks, extra(CHUNKS)))?;
-    w.json(
-        TRANSCRIPT,
-        &with_extra(&files.transcript, extra(TRANSCRIPT)),
-    )?;
-    w.json(ALIGNMENT, &with_extra(&files.alignment, extra(ALIGNMENT)))?;
-    w.json(SPEAKERS, &with_extra(&files.speakers, extra(SPEAKERS)))?;
-    w.json(LINEAGE, &with_extra(&files.lineage, extra(LINEAGE)))?;
+    let documents = [
+        (CHUNKS, with_extra(&files.chunks, extra(CHUNKS))),
+        (TRANSCRIPT, with_extra(&files.transcript, extra(TRANSCRIPT))),
+        (ALIGNMENT, with_extra(&files.alignment, extra(ALIGNMENT))),
+        (SPEAKERS, with_extra(&files.speakers, extra(SPEAKERS))),
+        (LINEAGE, with_extra(&files.lineage, extra(LINEAGE))),
+    ];
+    debug_assert!(documents.iter().map(|d| d.0).eq(DOCUMENT_FILES));
+    let (mut shas, mut bodies) = (BTreeMap::new(), HashMap::new());
+    for (name, value) in documents {
+        let bytes = to_json(name, &value)?;
+        let sha = w.bytes(name, true, &bytes)?;
+        shas.insert(name.to_owned(), sha.clone());
+        bodies.insert(sha, bytes);
+    }
 
     copy_unknown(&mut w, preserved)?;
 
     let now = now_iso8601();
+    let history = history::next(&snapshot.revision, shas, now.clone(), &snapshot.app);
+    write_blobs(&mut w, &history, &bodies, preserved.source.as_deref())?;
+    let revisions = history::to_file(&history, extra(REVISIONS).cloned().unwrap_or_default());
+    w.bytes(REVISIONS, false, &to_json(REVISIONS, &revisions)?)?;
     let manifest = Manifest {
         format: FORMAT_NAME.into(),
         format_version: format!("{FORMAT_MAJOR}.{FORMAT_MINOR}"),
@@ -354,7 +439,7 @@ fn write_container(file: File, snapshot: &ProjectSnapshot) -> VdocResult<(File, 
         .map_err(zip_error)?
         .into_inner()
         .map_err(|e| VdocError::io("書き込めません", e.error()))?;
-    Ok((file, manifest))
+    Ok((file, manifest, history))
 }
 
 fn temp_path(target: &Path) -> PathBuf {
@@ -411,7 +496,7 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
         let _ = std::fs::remove_file(&temp);
         e
     };
-    let (file, manifest) = write_container(file, snapshot).map_err(cleanup)?;
+    let (file, manifest, history) = write_container(file, snapshot).map_err(cleanup)?;
     file.sync_all()
         .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
     drop(file);
@@ -424,7 +509,10 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
     })?;
     let expected_files = to_files(&snapshot.document, &snapshot.speakers);
     let actual_files = to_files(&project.document, &project.speakers);
-    if expected_files != actual_files || project.manifest.entries != manifest.entries {
+    if expected_files != actual_files
+        || project.manifest.entries != manifest.entries
+        || project.history != history
+    {
         return Err(cleanup(VdocError::new(
             VdocErrorKind::Corrupt,
             "保存したファイルを読み直した内容が一致しません。",

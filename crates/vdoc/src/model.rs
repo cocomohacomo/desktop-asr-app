@@ -1,4 +1,4 @@
-//! .vdoc 内の JSON の形（版 1.0）。名前は camelCase。
+//! .vdoc 内の JSON の形（版 1.1）。名前は camelCase。
 //!
 //! 各ファイルの最上位と Manifest は、知らない項目を `extra` に残し、保存し直しても消さない
 //! （16.34.4）。Segment など要素の中の知らない項目は編集で作り直すため保持しない。
@@ -10,7 +10,8 @@ pub const FORMAT_NAME: &str = "vdoc";
 /// 後方互換の無い変更で上げる。読めるのはこの Major だけ。
 pub const FORMAT_MAJOR: u32 = 1;
 /// 後方互換のある追加で上げる。新しい Minor は読める（知らない項目は残す）。
-pub const FORMAT_MINOR: u32 = 0;
+/// 1.1: 保存履歴（`history/revisions.json`・`history/blobs/`）を追加。
+pub const FORMAT_MINOR: u32 = 1;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";

@@ -14,6 +14,9 @@ contract.workspace = true
 vdoc.workspace = true
 asr-adapter.workspace = true
 audio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }

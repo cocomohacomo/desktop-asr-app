@@ -232,6 +232,11 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.6.0: 開いているプロジェクトは `ProjectChanged { project: { path, name, dirty } }`（購読開始時にも届く）。`NewProject` / `OpenProject { path }` / `CloseProject` / `ImportAudio` / `StartRecording` は、保存していない変更があると `UnsavedChanges` で拒否する。破棄の確認後、`NewProject` / `OpenProject` / `CloseProject` は `discardUnsaved: true` で送り直す（取り込み・録音は先に `NewProject { discardUnsaved: true }`）。開けないファイルは `ProjectUnreadable`（理由つき。ファイルは変えない）。取り込み・録音は新しいプロジェクト（保存先なし）を始める。
 
+契約 v0.7.0（P4-04, ADR-0003 §5〜§7）:
+- 保存履歴: `ProjectChanged.project` に `revisions`（古い順、最大 10 件。`id`・`parent`・`createdAt`・`generation`・`changed`（`chunks` / `transcript` / `alignment` / `speakers` / `lineage`））と `baseRevision`（次の保存の親）。`RestoreRevision { revisionId, discardUnsaved? }` で戻すと文書が置き換わって未保存になる（新しい履歴は作らない。保存すると戻した版からの変更として記録）。`Notice` は `revisionRestored`。
+- バックアップ: `BackupsChanged { backups: { available, reason, intervalMinutes, running, items } }`（購読開始時にも届く。`items` は開いているプロジェクトの世代、古い順・最大 10 件）。`BackupProject`（保存済みの .vdoc を今すぐ。前回から変わっていなければ作らず `backupUnchanged`）、`SetBackupInterval { minutes }`（10〜60 の 10 分単位、既定 30。範囲外は `InvalidSetting`）、`RestoreBackup { backupId, path?, discardUnsaved? }`（検査してから復元して開く。`path` 省略時は元の場所。置き換える前のファイルは「(復元前)」の別名で残し、`Notice` `backupRestored` に場所を出す）。自動バックアップの結果は失敗（`backupFailed`）と容量不足で古い世代を消したとき（`backupMadeRoom`）だけ知らせる。
+- 残った一時ファイル: 起動時に `LeftoversChanged { leftovers }`（`id`・`path`・`target`・`verified`・`problem`・`updatedAt`）と `Notice` `leftoversFound`。`RecoverLeftover { leftoverId, discardUnsaved? }` は検査に通ったものを「<名前> (復旧).vdoc」にして開く（元の .vdoc は変えない、`leftoverRecovered`）。`DiscardLeftover { leftoverId }` は利用者が確かめた後にだけ送る（自動では消さない）。検査に通らないものは回収できない（`ProjectUnreadable`）。
+
 ### APP-09 Import Audio（P1）
 
 実際に取得できたメタデータだけ（形式・長さ・サンプルレート・チャンネル数・サイズ）。デコード可否: `checking / supported / unsupported / environment-dependent`（16.34.3）。複数ファイルはバッチへ誘導。原本は変更しないことを明示。
@@ -300,6 +305,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 | `UnsavedChanges` | 未保存の変更がある状態での新規・開く・閉じる・取り込み・録音開始 | 保存するか破棄するかを確認。破棄なら `discardUnsaved: true` | 4.5, ADR-0003 V-5 |
 | `SaveLocationRequired` | 保存先の無い `Save` | 保存先を選ぶダイアログ → `SaveAs` | 4章 |
 | `ProjectUnreadable` | 開けない .vdoc | 理由（壊れている・新しい版・危険な中身など）。ファイルは変えていない。修復・上書きの操作を出さない | 16.9, 16.18.10 |
+| `UnknownItem` | 無い Revision・バックアップ・一時ファイルの指定 | 一覧が古い。最新の一覧で選び直す | ADR-0003 §5〜§7 |
+| `InvalidSetting` | 範囲外の設定値（バックアップの周期など） | 設定できる範囲を表示 | 16.19.14 |
 
 ---
 
