@@ -1,7 +1,7 @@
 # sherpa-embed-asr 性能最大化・体感速度最適化 実装計画
 
-- 文書バージョン: v0.1（提案）
-- 対応基本仕様: v3.13 / 対応実装コード計画: implementation-code-plan.md v0.1
+- 文書バージョン: v0.2
+- 対応基本仕様: v3.14 / 対応実装コード計画: implementation-code-plan.md v0.2
 - 対象ライブラリ: cocomohacomo/sherpa-embed-asr main（`asr_c_api.h` ABI 0.20.0）
 - 根拠: ライブラリの `include/sherpa_embed_asr/asr_c_api.h`、`docs/CONFIG.md`、`docs/PHASE13/16/24*.md`、`docs/TEXT_WORKER.md`、`docs/REALTIME_FEEDBACK.md`、`docs/CPU_OVERSUBSCRIPTION.md`、`docs/DOWNSIZING.md`、`docs/SPEC_REPORT.md` の静的確認。
 - 状態: 数値はライブラリ側の実測（4コアVMおよび目標機 i5-10310U）からの引用。アプリでの値は本書§9の計測で確定する。
@@ -234,7 +234,8 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 | `num_threads_asr` | 1 / 2 |
 | 供給粒度 | 10 / 20 / 40 / 100 ms |
 | `partial_interval_sec` × `partial_max_duty` | 0.2×0.3（既定）/ 0.15×0.4 / 0.3×0.2 |
-| 話者分離 | なし / host / trunk（既定） |
+| 話者分離 | なし / host / trunk（既定）/ native（声紋あり） |
+| 英語 | なし / `asr_languages=en:…` |
 | 正文化・文脈補正 | なし / 正文化のみ / 両方 |
 | 同時負荷 | ライブのみ / ライブ＋再認識 / ライブ＋バッチ1本 |
 
@@ -247,16 +248,49 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 
 ---
 
-## 10. 仕様上の確認事項（決めていただきたいこと）
+## 10. ユーザー決定事項（基本仕様 v3.14 §16.37 に反映済み）
 
-| # | 項目 | 内容 | 案 |
+| # | 項目 | 決定 | 実装への影響 |
 |---|---|---|---|
-| Q1 | 正文化（`seibunka`）の既定 | ライブラリの既定はON。フィラー除去と表記の選択でFinalの文字が変わる。基本仕様は「ASRの結果をそのまま表示して編集する単一テキスト」 | 既定ON・設定で「そのまま」を選べる。元の文は`raw_text`として.vdocに保存。基本仕様へ追記 |
-| Q2 | 後着の置き換え | Final表示後に正文・文脈補正で本文が変わる（未編集のSegmentのみ） | 置き換えは控えめなアニメーション＋1 Undo単位。編集済みは提案表示のみ |
-| Q3 | 声紋の正本 | ライブラリは独自の暗号化ストア（OEDSTOR2）を持つ。基本仕様は「アプリDBが正本、ライブラリのセッション保存を正本としない」 | アプリDBを正本とし、起動時にライブラリのストアへ書き出す（ストアはキャッシュ扱い）。P7で詳細化 |
-| Q4 | 2エンジン常駐のメモリ | Live＋Offlineで約0.5 GB以上 | 空きメモリで自動判断（§5.1）。低メモリ時は再認識・バッチをLive停止中に限定 |
+| Q1 | 正文化 | 既定ON。設定で「そのまま」を選べる。元の文（`raw_text`）は.vdocに保存 | §5.4の`NORMALIZED`反映。正文化データ（`seibunka_*`, `kana_kanji.tsv`）を配布物に含める（§10.2） |
+| Q2 | 確定後の自動置き換え | 未編集のSegmentだけ置き換える（1 Undo単位、控えめなアニメーション）。編集済みは提案表示のみ | §5.4のとおり |
+| Q3 | 声紋の正本 | **ライブラリの暗号化声紋ストア（OEDSTOR2）を正本**とし、アプリはライブラリの声紋APIを使う | §10.1 |
+| Q4 | メモリ・英語モデル | 2エンジン構成とメモリに応じた制限でOK。**英語モデルを初期同梱** | §10.2 |
 
----
+### 10.1 声紋ストアの利用方式
+
+- 声紋を使うとき、Liveエンジンは `diarization_backend=native` で生成し、`voiceprint_store=<アプリのユーザーデータ領域>/voiceprints/store.oedstor`、`user_dir=<アプリのユーザーデータ領域>` を指定する。保存場所はアプリが決め、Backupの対象にする。
+- 封印（暗号化）はライブラリに任せる（Windows: DPAPI、その他: `<user_dir>/keys/device.key`）。`asr_seal_available()==0` の環境では声紋機能を無効にし、`FeatureStates` で「利用不可」と表示する。
+- 対応関係:
+
+| アプリの操作 | ライブラリAPI |
+|---|---|
+| 話者ライブラリ一覧 | `asr_engine_voiceprint_profiles` |
+| 選択範囲から声紋登録 | `asr_engine_enroll_speaker`（原本から切り出した16 kHz PCM）または `asr_engine_label_speaker`（ライブ中の区間） |
+| 登録の保存 | `asr_engine_voiceprint_save`（登録・削除の直後に呼ぶ） |
+| 削除 | `asr_engine_voiceprint_delete` |
+| 既知話者に限定する運用 | エンジン生成時の `voiceprint_closed_set=1`（プロジェクトの設定。次の録音から適用） |
+| 識別結果の表示 | `FINAL` の `speaker_status` が `identified` のときだけ名前を表示（`unknown`/`unidentifiable` は未割り当てのまま、強制割り当てしない） |
+
+- Liveエンジンが声紋ストアを開いている間、Offlineエンジンは同じストアを読み取り専用で使う（書き込みはLive側の1か所に限定）。両エンジンからの同時書き込みが安全かはライブラリで確認されていないため、P0-01で確認する。
+- Backup: 声紋ストアのファイルをそのまま（封印されたまま）世代管理して保存する。`keys/` はBackup先へ含めない。PC故障に備えるBackupは、ユーザーが明示的に作成するときだけ `asr_engine_export_settings_ex(path, ASR_SETTINGS_VOICEPRINTS|ASR_SETTINGS_SPEAKERS, passphrase)` で作り、復元は `import_settings_ex` で本アプリからのみ行う。
+- 注意: 声紋ありの `native` バックエンドと、Phase 24の既定（host / trunk の匿名話者分離）とでRTF・確定遅延が異なる可能性がある。§9.2の比較項目に `diarization_backend=native` を追加する。
+
+### 10.2 英語モデルの同梱とロード
+
+- 同梱: `models/sherpa-onnx-zipformer-en-2023-06-26/`（int8、約70 MB）を配布物に含める。インストール時に日本語モデルと同様に `asr_optimize_model` でエンコーダを最適化する。
+- ライブラリは `asr_languages` に指定したモデルを**エンジン生成時にロードする**（`Engine::LoadLanguages`）。そのため、英語の有効/無効の切り替えは§5.3の「裏で生成して次のストリーム境界で切り替える」方式で行う。既定は無効（基本仕様16.37.5）なので、日本語だけの利用ではメモリもRTFも増えない。
+- 英語を有効にしたときの費用（ライブラリ実測）: 主モデルの自信が低い2秒以上のFinalだけ英語モデルでも再デコードするため、ASR RTFが約1〜3割増える。Partialは主モデル（日本語）だけで出る。英語に振り分けられたFinalには正文化・文脈補正・用語学習が適用されない。
+- Live と Offline の両方で英語を有効にすると英語モデルが2つロードされる。メモリが少ない環境では、Offline側は必要なJobのときだけ英語ありで生成する。
+
+### 10.3 配布物のライセンス確認（リリース前の必須作業）
+
+| 対象 | ライセンス（ライブラリの記録） | 対応 |
+|---|---|---|
+| 日本語Zipformer・VAD・segmentation・CAM++ | Apache-2.0 / MIT | ライブラリの既定配布物と同じ表記を同梱 |
+| 正文化・句読点データ（`seibunka_ngram.bin`, `seibunka_ranker.bin`, `seibunka_keep.tsv`, `punct_ja_conv.bin`, `punct_ja_gru.bin`） | CC BY-SA 4.0 | ライブラリの既定配布物には含まれていない。Q1で正文化を既定ONにしたため同梱が必要。表記・継承条件を確認して同梱する |
+| かな漢字表 `kana_kanji.tsv` | IPAdic ライセンス＋パブリックドメイン | 表記を同梱 |
+| 英語Zipformer `sherpa-onnx-zipformer-en-2023-06-26` | **未確認**（ライブラリの文書に記載なし） | 配布元のモデルカード・LICENSEで確認してから同梱する |
 
 ## 11. 実装タスク（implementation-code-plan.md のクレートへの割り当て）
 
@@ -271,5 +305,8 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 | 後着イベントの反映ルール（§5.4）、Alignmentの引き継ぎ | `editing`, `domain` | P3〜P5 |
 | ResourceGovernor（§6）、OSのQoS設定 | `app-core`, `batch` | P3, P8 |
 | edit_final・ホットワード・話者フィードバック（§7） | `asr-adapter`, `app-core` | P5, P7 |
+| 声紋ストア連携・Backup（§10.1） | `asr-adapter`, `store` | P7 |
+| 英語モデルの同梱・最適化・ロード切替（§10.2） | `asr-adapter`, 配布 | P7, P9 |
+| 同梱モデル・データのライセンス確認と表記（§10.3） | 配布 | P9 |
 | Partial差分・フレーム単位送信・文字送りの縮退 | `app-core` / UI `features/editor` | P3, P6 |
 | 性能CIジョブ | `tools/` | P9 |

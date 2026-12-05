@@ -1,7 +1,7 @@
 # 実装コード計画（UI並行開発対応）
 
-- 文書バージョン: v0.1（提案）
-- 対応基本仕様: v3.13
+- 文書バージョン: v0.2（提案）
+- 対応基本仕様: v3.14
 - 対応実装ロードマップ: v0.2
 - 対応UI作成指示書: pen-dev-ui-design-instructions.md v1.0
 - 状態: 提案。技術スタック（§2）はADR-0001として承認後に確定する。
@@ -35,8 +35,8 @@ UIは「コアが作った状態を表示し、ユーザー操作をコマンド
 | ASR接続 | bindgenで `asr_c_api.h` からFFI生成。同一プロセス内API | §16.34.8の第一候補。C#ラッパーは使用しない。性能設計は `docs/asr-performance-plan.md` |
 | 音声I/O | cpal（録音・再生）、symphonia（デコード）、rubato（16 kHzリサンプル） | P0-02で実測し、不足する形式はOSデコーダーAdapterを追加 |
 | .vdoc | zip crate（Stored/Deflate）、serde_json、jsonschema | P0-03でStoredエントリの部分読み込みとAtomic Replaceを実測 |
-| DB | rusqlite（SQLite, WAL基本候補） | 設定・辞書・話者・Voiceprint・バッチJob |
-| 鍵管理 | OSキーストア（keyring crate） | Voiceprint DB暗号化鍵。失敗時に平文へ退避しない |
+| DB | rusqlite（SQLite, WAL基本候補） | 設定・辞書・話者参照・バッチJob（声紋本体はライブラリの暗号化声紋ストアが正本、基本仕様16.37.3） |
+| 鍵管理 | ライブラリの封印機能（DPAPI / device key）を利用 | 声紋ストアの暗号化はライブラリに任せる。封印できない環境では声紋機能を無効にし、平文へ退避しない |
 | 型共有 | ts-rs（Rust構造体 → TypeScript型生成） | 契約の二重定義を防ぐ |
 | テスト | cargo test + proptest / Vitest / Playwright / Storybook | 不変条件はproptest、UIはモックシナリオで画面単位検証 |
 
@@ -82,7 +82,7 @@ desktop-asr-app/
     audio/                      # 録音ジャーナル, デコーダー, 再生, 読み込み優先制御, ピークキャッシュ
     asr-adapter/                # FFI, コールバックコピー, 正規化イベント, MockAsrEngine
     vdoc/                       # Manifest, Schema, Migration, 安全読込, Atomic Save, Revision
-    store/                      # SQLite: 設定, 辞書, 話者, Voiceprint(暗号化), バッチJob
+    store/                      # SQLite: 設定, 辞書, 話者参照, バッチJob（声紋はasr-adapter経由でライブラリのストア）
     editing/                    # 本文編集適用, Alignment追従, Undo/Redo
     batch/                      # Jobキュー, リソースガバナー, 成果物公開・回復
     recovery/                   # リカバリジャーナル, 起動時復旧
@@ -285,7 +285,7 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 | 6 | `vdoc`, `recovery` | P4 | AT-011〜015, AT-017〜018 |
 | 7 | `editing`（本文・構造・Undo） | P5 | AT-005, 007〜009 |
 | 8 | `audio` ピークキャッシュ | P6 | AT-022〜023 |
-| 9 | `store`（辞書・話者・Voiceprint） | P7 | AT-016 |
+| 9 | `store`（辞書・話者参照）、`asr-adapter`（声紋ストア連携・Backup） | P7 | AT-016 |
 | 10 | `batch` | P8 | AT-019〜021 |
 
 `MockAsrEngine` は録音済みのイベント列（Partial/Final/Speaker、遅延・一括到着・キャンセル後の遅延到着を含む）を再生する。実ライブラリのビルド前でもP3のロジックとAT-004〜006を試験できる。
@@ -353,7 +353,7 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 | M3 | 録音・認識 | APP-02/05、文字送り | 録音ジャーナル、asr-adapter（Mock→実FFI） | 実マイク→Partial/Final表示、AT-002/004/006 |
 | M4 | 編集・保存 | APP-04/06、エディター確定操作 | editing、Atomic Save、Undo、recovery | AT-005/007〜009/011/012 |
 | M5 | 再生・波形 | APP-03、波形操作 | 再生、ピークキャッシュ | AT-022/023 |
-| M6 | 設定・ライブラリ | APP-12〜15 | store（辞書・話者・Voiceprint） | AT-016 |
+| M6 | 設定・ライブラリ | APP-12〜15 | store（辞書・話者参照）、声紋ストア連携、英語モデルのロード切替 | AT-016 |
 | M7 | バッチ・復旧 | APP-10/17 | batch、起動時復旧 | AT-019〜021 |
 | M8 | 堅牢化 | アクセシビリティ・キーボード完結 | 障害注入・性能測定 | リリース判定（ロードマップ§9） |
 
