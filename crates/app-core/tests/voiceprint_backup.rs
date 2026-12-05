@@ -407,7 +407,8 @@ fn 同じ_pc_では暗号化したまま世代を残し_戻せる() {
         files(&dir).iter().any(|n| n.starts_with("before-restore-")),
         "戻す前のストアを残す"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    drop(a);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -446,7 +447,8 @@ fn 別の_pc_の鍵の世代は戻さず_ストアを変えない() {
     assert_eq!(std::fs::read(&b.store).unwrap(), before, "ストアは元のまま");
     assert_eq!(after.profiles, view.profiles);
     assert_eq!(after.state, VoiceprintStoreState::Ready);
-    std::fs::remove_dir_all(root).unwrap();
+    drop(b);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -533,7 +535,8 @@ fn パスフレーズのバックアップは別の_pc_で戻せる() {
     assert_eq!(view.profiles[0].display_name, "山田");
     // 戻した声紋はこの PC の鍵で暗号化されている。
     assert!(unseal(0x63, &std::fs::read(&b.store).unwrap()).is_some());
-    std::fs::remove_dir_all(root).unwrap();
+    drop(b);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
