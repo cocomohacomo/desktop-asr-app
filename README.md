@@ -19,4 +19,18 @@
 
 Tauri 2 + React + TypeScript（UI）、Rust（コア）。詳細は [ADR-0001](docs/adr/0001-tech-stack.md)。
 
-`src/` と `tests/` にある C#（.NET 10）のコードは旧案で実装したドメイン層で、Rust への移植元として一時的に残している。移植後に削除する。
+## 開発
+
+Rust 1.85 以上（edition 2024）。
+
+```bash
+cargo test --workspace --all-features
+```
+
+| クレート | 内容 |
+|---|---|
+| `crates/domain` | ID・時間軸・書記素・Chunk/Segment の不変条件、構造編集（分割・結合・話者・Chunk結合） |
+| `crates/editing` | 文字編集、差分による Undo/Redo、未確定編集 |
+| `crates/events` | Job世代管理、順序付きイベント配送 |
+
+内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

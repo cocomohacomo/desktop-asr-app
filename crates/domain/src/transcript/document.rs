@@ -1,0 +1,203 @@
+//! 本文・Chunk構造の不変スナップショット。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use super::{Chunk, LineageRecord, RepresentativeSpeaker, Segment};
+use crate::error::{DomainResult, ErrorKind, fail};
+use crate::ids::{ChunkId, Id16, SegmentId, SpeakerId};
+use crate::timeline::{SampleRange, SampleRate};
+
+/// プロジェクトの本文・Chunk構造のスナップショット。
+///
+/// 不変条件（16.24.2, 16.30, 16.35.2, 16.36.1）:
+/// - Chunk・Segment の ID は一意。
+/// - Chunk は開始位置順に並び、互いに重ならない。
+/// - すべての Segment は時間範囲の交差により1つ以上の Chunk と関連する。
+///
+/// Chunk–Segment の関連は保持せず、時間範囲の交差から都度導出する（多対多）。
+/// Segment・系譜は `Arc` で共有し、変更されていない要素は編集の前後で同じポインタになる
+/// （差分によるUndo/Redoがこれを利用する）。
+#[derive(Debug, Clone)]
+pub struct TranscriptDocument {
+    sample_rate: SampleRate,
+    chunks: Vec<Chunk>,
+    segments: Vec<Arc<Segment>>,
+    lineage: Vec<Arc<LineageRecord>>,
+    index: HashMap<SegmentId, usize>,
+}
+
+impl TranscriptDocument {
+    pub fn new(
+        sample_rate: SampleRate,
+        mut chunks: Vec<Chunk>,
+        segments: Vec<Arc<Segment>>,
+        lineage: Vec<Arc<LineageRecord>>,
+    ) -> DomainResult<Self> {
+        chunks.sort_by_key(|c| c.range.start());
+
+        let mut chunk_ids = HashSet::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            if !chunk_ids.insert(chunk.id) {
+                return fail(
+                    ErrorKind::DuplicateId,
+                    format!("Chunk ID が重複しています: {}", chunk.id),
+                );
+            }
+            if i > 0 && chunks[i - 1].range.intersects(&chunk.range) {
+                return fail(
+                    ErrorKind::ChunksOverlap,
+                    format!(
+                        "Chunkの範囲が重なっています: {:?} / {:?}",
+                        chunks[i - 1],
+                        chunk
+                    ),
+                );
+            }
+        }
+
+        let mut index = HashMap::with_capacity(segments.len());
+        for (i, segment) in segments.iter().enumerate() {
+            if index.insert(segment.id(), i).is_some() {
+                return fail(
+                    ErrorKind::DuplicateId,
+                    format!("Segment ID が重複しています: {}", segment.id()),
+                );
+            }
+            if !chunks.iter().any(|c| c.range.intersects(&segment.range())) {
+                return fail(
+                    ErrorKind::SegmentWithoutChunk,
+                    format!(
+                        "Segmentに関連するChunkがありません（時間範囲が交差するChunkが必要）: {} {}",
+                        segment.id(),
+                        segment.range()
+                    ),
+                );
+            }
+        }
+
+        Ok(Self {
+            sample_rate,
+            chunks,
+            segments,
+            lineage,
+            index,
+        })
+    }
+
+    pub fn empty(sample_rate: SampleRate) -> Self {
+        Self::new(sample_rate, Vec::new(), Vec::new(), Vec::new()).expect("空の文書は常に有効")
+    }
+
+    pub fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    /// 開始位置順のChunk。
+    pub fn chunks(&self) -> &[Chunk] {
+        &self.chunks
+    }
+
+    /// 本文の並び順（文書順）のSegment。同時発話では時間範囲が重なり得る。
+    pub fn segments(&self) -> &[Arc<Segment>] {
+        &self.segments
+    }
+
+    /// ID系譜（追記のみ）。
+    pub fn lineage(&self) -> &[Arc<LineageRecord>] {
+        &self.lineage
+    }
+
+    pub fn contains(&self, id: SegmentId) -> bool {
+        self.index.contains_key(&id)
+    }
+
+    /// 文書順のインデックス。
+    pub fn index_of(&self, id: SegmentId) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    pub fn segment(&self, id: SegmentId) -> Option<&Arc<Segment>> {
+        self.index_of(id).map(|i| &self.segments[i])
+    }
+
+    pub fn chunk(&self, id: ChunkId) -> Option<&Chunk> {
+        self.chunks.iter().find(|c| c.id == id)
+    }
+
+    /// IDが文書内（Chunk・Segment・系譜の旧ID含む）で使用済みか。新規ID生成時の重複検査に使う。
+    pub fn is_id_taken(&self, id: Id16) -> bool {
+        self.chunks.iter().any(|c| c.id.0 == id)
+            || self.segments.iter().any(|s| s.id().0 == id)
+            || self
+                .lineage
+                .iter()
+                .any(|l| l.source_ids.contains(&id) || l.result_ids.contains(&id))
+    }
+
+    /// 範囲と交差するChunk（開始位置順）。
+    pub fn chunks_intersecting(&self, range: SampleRange) -> Vec<Chunk> {
+        self.chunks
+            .iter()
+            .filter(|c| c.range.intersects(&range))
+            .copied()
+            .collect()
+    }
+
+    /// Segmentに関連するChunk（時間範囲の交差から導出）。
+    pub fn chunks_of(&self, id: SegmentId) -> Vec<Chunk> {
+        self.segment(id)
+            .map(|s| self.chunks_intersecting(s.range()))
+            .unwrap_or_default()
+    }
+
+    /// Chunkに関連するSegment（文書順）。
+    pub fn segments_of(&self, id: ChunkId) -> Vec<Arc<Segment>> {
+        let Some(chunk) = self.chunk(id) else {
+            return Vec::new();
+        };
+        self.segments
+            .iter()
+            .filter(|s| s.range().intersects(&chunk.range))
+            .cloned()
+            .collect()
+    }
+
+    /// Chunkの代表話者（補助情報）。
+    pub fn representative_speaker_of(&self, id: ChunkId) -> RepresentativeSpeaker {
+        let mut speakers: Vec<SpeakerId> = Vec::new();
+        let mut has_unassigned = false;
+        for c in self.segments_of(id).iter().flat_map(|s| s.chars()) {
+            match c.speaker {
+                Some(sp) if !speakers.contains(&sp) => speakers.push(sp),
+                Some(_) => {}
+                None => has_unassigned = true,
+            }
+        }
+        match speakers.len() {
+            n if n >= 2 => RepresentativeSpeaker::Mixed(speakers),
+            1 if !has_unassigned => RepresentativeSpeaker::Uniform(speakers[0]),
+            _ => RepresentativeSpeaker::Unknown,
+        }
+    }
+
+    /// Segmentを差し替えた新しい文書（Chunk・系譜は維持）。
+    pub fn with_segments(&self, segments: Vec<Arc<Segment>>) -> DomainResult<Self> {
+        Self::new(
+            self.sample_rate,
+            self.chunks.clone(),
+            segments,
+            self.lineage.clone(),
+        )
+    }
+
+    /// 各要素を差し替えた新しい文書。
+    pub fn with_parts(
+        &self,
+        chunks: Vec<Chunk>,
+        segments: Vec<Arc<Segment>>,
+        lineage: Vec<Arc<LineageRecord>>,
+    ) -> DomainResult<Self> {
+        Self::new(self.sample_rate, chunks, segments, lineage)
+    }
+}

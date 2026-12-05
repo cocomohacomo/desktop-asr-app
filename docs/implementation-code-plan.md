@@ -383,5 +383,6 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 |---|---|
 | 2026-12-05 | 技術スタックを確定（ADR-0001）。旧案（C#/.NET + Avalonia）で実装したドメイン層は Rust へ移植予定（ADR-0002 の仕様解釈は引き継ぐ） |
 | 2026-12-05 | 画面状態の対応表 v0.1（docs/ui-state-contract.md）。§4 の契約への追加・修正提案を含む |
+| 2026-12-05 | 旧案のドメイン層を Rust へ移植（crates/domain, crates/editing, crates/events）。C# のコードを削除し、CI を cargo fmt / clippy / test（Windows・Ubuntu）へ切り替え |
 
-旧案のドメイン層で単体テストにより確認済みの受入テスト相当: AT-005, AT-006, AT-007, AT-008, AT-009。移植後に同じテストを Rust で再現する。
+単体テストで確認済みの受入テスト相当: AT-005（編集中のFinal保持）, AT-006（世代管理）, AT-007（異なる話者の結合）, AT-008（分割時刻を決められない場合）, AT-009（書記素単位の編集）。

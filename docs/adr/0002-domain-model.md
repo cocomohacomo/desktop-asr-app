@@ -2,15 +2,15 @@
 
 - 状態: 採用（§3の解釈は要レビュー）
 - 日付: 2026-12-05
-- 対象コード: src/DesktopAsr.Text, src/DesktopAsr.Domain, src/DesktopAsr.Application（C#。ADR-0001によりRustの crates/domain・crates/events へ移植する）
+- 対象コード: crates/domain, crates/editing, crates/events（Rust。旧案の C# 実装から移植済み）
 
-本ADRは内部実装方式の記録であり、製品仕様は基本仕様を正本とする。§1の内部表現と§3の仕様解釈は言語に依存しないため、Rustへの移植後も維持する。型名・クラス名は移植先で読み替える。
+本ADRは内部実装方式の記録であり、製品仕様は基本仕様を正本とする。§1の内部表現と§3の仕様解釈は言語に依存せず、旧案（C#）から Rust への移植でも変えていない。
 
 ## 1. 内部表現
 
 ### 1.1 時間
-- 位置は `SamplePosition`（原本音声上の非負整数サンプル位置）。秒・経過時間は `SampleRate` からの派生値（100ns単位で切り捨て）。
-- 範囲は `SampleRange` の半開区間 [Start, End)。`Start < End` を型で強制し、時間不明の範囲は表現できない。
+- 位置は `SamplePosition`（原本音声上の非負整数サンプル位置）。秒・経過時間は `SampleRate` からの派生値（`Duration`、ナノ秒単位で切り捨て。中間計算は `u128`）。
+- 範囲は `SampleRange` の半開区間 [Start, End)。`Start < End` を生成時に強制し（`SampleRange::new` は `Option` を返す）、時間不明の範囲は表現できない。
 - 交差は `a.Start < b.End && b.Start < a.End`。端点が接するだけの区間は交差しない。
 
 ### 1.2 ID
@@ -18,7 +18,7 @@
 - 重複検査は文書内のChunk・Segment・系譜（旧ID含む）に対して行う。旧IDを再利用しない。
 
 ### 1.3 本文・話者・文字時刻
-- Segmentの本文は書記素クラスタ（UAX #29、`StringInfo`）の列 `TranscriptChar[]` で保持する。各文字は元のコードポイント列（正規化しない）、任意の文字時刻 `CharAlignment`、任意の話者 `SpeakerId?` を持つ。
+- Segmentの本文は書記素クラスタ（UAX #29 拡張書記素クラスタ、`unicode-segmentation`）の列 `Vec<TranscriptChar>` で保持する。各文字は元のコードポイント列（正規化しない）、任意の文字時刻 `CharAlignment`、任意の話者 `Option<SpeakerId>` を持つ。
 - speaker span は文字ごとの話者から「同じ話者の連続範囲」として導出する。これにより次が構造上自動的に成り立つ。
   - 空になったspanは存在しない。
   - 削除後に隣接した同一話者spanは統合される。異なる話者のspanは統合されない（基本仕様16.24.3）。
@@ -29,24 +29,25 @@
 ### 1.4 文書
 - `TranscriptDocument` は不変スナップショット。Chunk（開始位置順・相互に重ならない）、Segment（文書順。同時発話では時間が重なり得る）、ID系譜（追記のみ）を持つ。
 - Chunk–Segmentの関連は保持せず、時間範囲の交差から都度導出する（多対多, 16.24.2）。
+- Segment・系譜は `Arc` で共有し、変更されていない要素は編集の前後で同じポインタになる。
 - 文書の生成時に、IDの一意性、Chunkの非重複、全Segmentが1つ以上のChunkと交差することを検証する。満たさない文書は作れない。
 - Chunkの代表話者は導出値。関連文字が全員同じ話者なら `Uniform`、異なる話者が2人以上なら `Mixed`、それ以外（未割り当てを含む・関連なし）は `Unknown`。
-- Null Chunk は永続Chunkにせず、再認識コンテキスト `RecognitionWindow` の空要素 `ContextSlot.Null` として表す（16.19.6）。
+- Null Chunk は永続Chunkにせず、再認識コンテキスト `RecognitionWindow` の空要素 `ContextSlot::Null` として表す（16.19.6）。
 
 ### 1.5 編集・Undo
-- 編集操作は純粋関数（`TranscriptEditor`）。結果が不変条件を満たさない場合は失敗を返し、入力文書を変えない。
+- 編集操作は純粋関数（構造編集は `domain::structure`、文字編集は `editing::text_edit`）。結果が不変条件を満たさない場合は失敗を返し、入力文書を変えない。
 - Undo/Redoは文書全体のスナップショットではなく、変更差分 `DocumentChange`（文書順で連続するSegmentブロックの置換、Chunkの増減、追加された系譜）で保持する。
   - 理由: 録音中は編集の後にASRのFinalが追加される。全体スナップショットへ戻すと、後から届いたFinalまで消える。
-  - ブロックの位置は直前の「変更されていないSegment」のIDで決める。適用時は、置換対象が記録時と同一（参照が一致）であることを確認し、一致しなければ何も適用しない（16.29.4）。
-- 未確定編集 `EditSession` は作業用コピーに編集を重ね、`Commit` で差分を最新の文書へ適用する。編集中に届いた範囲外の更新は保持される。
+  - ブロックの位置は直前の「変更されていないSegment」のIDで決める。適用時は、置換対象が記録時と同一（`Arc::ptr_eq`）であることを確認し、一致しなければ何も適用しない（16.29.4）。
+- 未確定編集 `EditSession` は作業用コピーに編集を重ね、`commit` で差分を最新の文書へ適用する。編集中に届いた範囲外の更新は保持される。
 
-### 1.6 共通基盤（Application）
+### 1.6 共通基盤（crates/events）
 - `JobGenerationTracker`: Jobごとの最新世代と実行中フラグを持つ。キャンセル済み・古い世代のイベントは現行とみなさない。
-- `OrderedEventPump<T>`: 任意スレッドから待たずに投入でき、投入順のまま `IUiDispatcher` 上の単一ハンドラへ届ける。イベントは破棄しない。1件のハンドラ例外で配送を止めない。
+- `EventPump<E>`: 任意スレッドから `EventPoster` で待たずに投入でき、投入順のまま専用スレッド（アプリ状態の単一更新経路）の単一ハンドラへ届ける。イベントは破棄しない。ハンドラのpanicは `catch_unwind` で捕捉し、配送を止めない。破棄時は投入を締め切り、投入済みイベントを配送し終えるまで待つ。
 
 ## 2. 依存関係
 
-`Application → Domain → Text`。Text・DomainはUI・OS・I/Oに依存しない。
+`editing → domain`、`events → domain`。domain・editing は UI・OS・I/O に依存しない。失敗は `DomainError`（`ErrorKind` と説明）の値で返し、`ErrorKind::contract_code` で画面状態の拒否理由コード（docs/ui-state-contract.md §6）へ対応づける。
 
 ## 3. 仕様の解釈（レビュー対象）
 
@@ -58,7 +59,7 @@
 | I-2 | Segment精度のSegmentの分割境界 | 右側先頭文字の文字時刻の開始位置を境界とする。その文字に時刻がない、境界が範囲の端にある、文字時刻の順序が矛盾する場合は分割しない | 16.21.7, 16.35.3 |
 | I-3 | Segment精度のSegmentを分割できない場合のChunk範囲代替 | 適用しない。16.31はASR生成時の代替規則と解釈し、ユーザー操作で精度を下げない | 16.31, 16.35.3 |
 | I-4 | Chunk精度のSegmentの分割 | 両側が元の範囲（Chunk範囲）を共有し、Chunk精度を維持する | 16.31 |
-| I-5 | Segment結合の精度・言語 | 全部がSegment精度ならSegment精度、1つでもChunk精度ならChunk精度。言語が全部同じならその言語、異なれば null（不明） | 16.22 #16 |
+| I-5 | Segment結合の精度・言語 | 全部がSegment精度ならSegment精度、1つでもChunk精度ならChunk精度。言語が全部同じならその言語、異なれば `None`（不明） | 16.22 #16 |
 | I-6 | 結合の時間範囲 | 元Segmentの時間範囲の最小開始〜最大終了。文字時刻は元Segmentの範囲内にある前提で、範囲計算に加えない | 16.22 #16 |
 | I-7 | Chunk結合の隣接条件 | 端点が接している（前のEnd = 次のStart）Chunkだけを結合できる | 6.5 |
 | I-8 | 未確定編集の対象範囲 | 未確定の変更を含むSegmentの集合。変更前はどこへでも移動でき、変更後はその集合の外への移動と編集を拒否する | 16.22.1 |

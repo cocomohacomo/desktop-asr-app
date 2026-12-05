@@ -40,5 +40,5 @@
 
 ## 影響
 
-- 案1で実装した C# のドメイン層（src/, tests/）は Rust の `crates/domain` へ移植し、移植後に削除する。設計判断と仕様解釈（ADR-0002）はそのまま引き継ぐ。
+- 案1で実装した C# のドメイン層は Rust の `crates/domain`・`crates/editing`・`crates/events` へ移植し、削除した。設計判断と仕様解釈（ADR-0002）はそのまま引き継ぐ。
 - CI は Rust（cargo test / clippy）と UI（vitest 等）へ置き換える。

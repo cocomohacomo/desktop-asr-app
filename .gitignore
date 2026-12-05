@@ -1,9 +1,5 @@
-bin/
-obj/
-*.user
-*.suo
-.vs/
+/target/
+*.profraw
+lcov.info
 .idea/
-TestResults/
-*.trx
-coverage*.xml
+.vscode/

@@ -1,0 +1,22 @@
+[package]
+name = "domain"
+version = "0.1.0"
+description = "ID・時間軸・Chunk/Segment・本文構造の不変条件と構造編集"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# 他クレートのテストから文書組み立てヘルパーを使うための機能
+test-support = []
+
+[dependencies]
+unicode-segmentation.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+domain = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

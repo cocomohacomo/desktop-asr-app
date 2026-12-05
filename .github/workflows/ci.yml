@@ -10,27 +10,24 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
 jobs:
-  build-test:
+  rust:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      DOTNET_NOLOGO: "1"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          global-json-file: global.json
-      - run: dotnet restore
-      - run: dotnet build --no-restore -c Release
-      # 実機（音声デバイス・ASRモデル）が必要なテストは Category で除外する
-      - run: dotnet test --no-build -c Release --filter "Category!=RequiresDevice&Category!=RequiresAsrModel" --logger "trx" --results-directory TestResults
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-results-${{ matrix.os }}
-          path: TestResults
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked
+      # 実機（音声デバイス・ASRモデル）が必要なテストは #[ignore] とし、CIでは実行しない
+      - run: cargo test --workspace --all-features --locked

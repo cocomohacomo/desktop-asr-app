@@ -8,16 +8,8 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
 
-[*.{json,props,targets,csproj,slnx,yml,yaml}]
+[*.{json,toml,yml,yaml,ts,tsx,js,css}]
 indent_size = 2
 
 [*.md]
 trim_trailing_whitespace = false
-
-[*.cs]
-csharp_style_namespace_declarations = file_scoped:warning
-dotnet_sort_system_directives_first = true
-# テストメソッド名に日本語・アンダースコアを許容する
-dotnet_diagnostic.CA1707.severity = none
-# Result<T>.Ok/Fail のファクトリは意図的な設計
-dotnet_diagnostic.CA1000.severity = none

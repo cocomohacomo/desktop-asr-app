@@ -1,5 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="../../src/DesktopAsr.Application/DesktopAsr.Application.csproj" />
-  </ItemGroup>
-</Project>
