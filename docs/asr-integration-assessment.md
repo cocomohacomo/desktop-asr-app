@@ -40,7 +40,8 @@
 ## 4. Final処理・バックプレッシャー
 
 parallel_workersの仕様:
-- 既定値1ではFinal処理はPushPcm呼び出し内で実行され、イベントは呼び出し元スレッドで発生する。
+- 値1ではFinal処理はPushPcm呼び出し内で実行され、イベントは呼び出し元スレッドで発生する。
+- 注（2026-12-05追記）: ヘッダーのコメントは「既定1」のままだが、ライブラリの docs/CONFIG.md（config_schema.json）では製品既定値は3（Phase 24でRTF改善のため変更）。実効値は asr_options_dump で確認する。性能最適化の方針は docs/asr-performance-plan.md を参照。
 - 1以外ではFinalization WorkerがFinal等を入力順に生成する。PushPcmはVAD/Partial処理後に戻り、FinalはWorkerスレッドから届く。
 - Worker待ちのFinalがある間はPartialがスキップされる。
 - 待機できる発話は最大32件で、それを超えるとPushPcmがブロックする。仕様上、キュー超過でFinalを破棄しない。
