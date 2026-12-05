@@ -61,6 +61,8 @@ pub struct ProjectSnapshot {
     pub document: TranscriptDocument,
     pub speakers: Vec<Speaker>,
     pub audio: Option<AudioPayload>,
+    /// プロジェクトの ASR 設定（Revision には含めない）。
+    pub settings: crate::ProjectSettings,
     pub preserved: Preserved,
     /// 今のアプリ（`updatedBy`）。
     pub app: AppStamp,
@@ -394,6 +396,7 @@ fn write_container(
         title: snapshot.meta.title.clone(),
         sample_rate: rate,
         audio: audio_meta,
+        asr_settings: snapshot.settings.clone(),
         extra: preserved.project_extra.clone(),
     };
     w.json(PROJECT, &project)?;

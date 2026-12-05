@@ -230,6 +230,17 @@ pub enum Command {
         english: Option<bool>,
         normalize: Option<bool>,
     },
+    /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
+    /// .vdoc に保存する（Undo の対象ではない）。
+    SetProjectAsrSetting {
+        setting: ProjectAsrSetting,
+        value: Option<bool>,
+    },
+    /// プロジェクトで使う追加辞書（優先する順。共通辞書は常に使うので含めない）。
+    #[serde(rename_all = "camelCase")]
+    SetProjectDictionaries {
+        dictionary_ids: Vec<String>,
+    },
     /// ホットワード（1 語ずつ。前の一覧と置き換える）。認識中でも次の確定から効く。
     SetHotwords {
         terms: Vec<String>,
@@ -259,6 +270,14 @@ pub enum Command {
     RequestDictionaryTerms {
         dictionary_id: String,
     },
+}
+
+/// プロジェクトで上書きできる ASR 設定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectAsrSetting {
+    English,
+    Normalize,
 }
 
 /// 用語辞書の 1 語（ASR ライブラリの用語辞書の 1 行）。

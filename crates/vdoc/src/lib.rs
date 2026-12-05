@@ -30,8 +30,8 @@ pub use error::{VdocError, VdocErrorKind, VdocResult};
 pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
 pub use limits::Limits;
 pub use model::{
-    AppStamp, AudioMeta, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, Manifest, ManifestEntry,
-    ProjectMeta,
+    AppStamp, AudioMeta, DictionaryRef, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME,
+    MAX_PROJECT_DICTIONARIES, Manifest, ManifestEntry, ProjectMeta, ProjectSettings,
 };
 pub use read::{
     AudioEntry, FileStamp, OpenedProject, Preserved, RestoredRevision, load_revision,

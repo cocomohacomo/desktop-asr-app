@@ -109,6 +109,7 @@ fn snapshot(audio: Option<AudioPayload>) -> ProjectSnapshot {
         document: document(),
         speakers: speakers(),
         audio,
+        settings: vdoc::ProjectSettings::default(),
         preserved: vdoc::Preserved::default(),
         app: app(),
         expected: None,
@@ -159,7 +160,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.1");
+    assert_eq!(opened.manifest.format_version, "1.2");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -420,7 +421,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     let list = entries(&target);
     assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
-    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.1");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.2");
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
@@ -947,4 +948,65 @@ fn 残った一時ファイルを検査して別名で回収し元のvdocは変�
     vdoc::discard_leftover(&bad).unwrap();
     assert_eq!(vdoc::find_leftovers(&dir), Vec::<PathBuf>::new());
     assert!(target.exists());
+}
+
+// ---- プロジェクトの ASR 設定（版 1.2, P7） ----
+
+#[test]
+fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒否する() {
+    let dir = dir("asr-settings");
+    let target = dir.join("p.vdoc");
+    let mut snap = snapshot(None);
+    snap.settings = vdoc::ProjectSettings {
+        english: Some(true),
+        normalize: None,
+        dictionaries: vec![vdoc::DictionaryRef {
+            id: "abcdefgh12345678".into(),
+            name: "医療".into(),
+        }],
+    };
+    save(&target, &snap).unwrap();
+    let opened = open(&target).unwrap();
+    assert_eq!(opened.settings, snap.settings);
+    let list = entries(&target);
+    assert_eq!(
+        json(&list, "project.json")["asrSettings"],
+        serde_json::json!({"english": true, "dictionaries": [{"id": "abcdefgh12345678", "name": "医療"}]})
+    );
+    // 上書きが無ければ項目ごと書かない（版 1.1 のファイルは既定の設定で開く）。
+    let (_, plain) = saved("asr-settings-none");
+    let opened = open(&plain).unwrap();
+    assert_eq!(opened.settings, vdoc::ProjectSettings::default());
+    assert!(
+        json(&entries(&plain), "project.json")
+            .get("asrSettings")
+            .is_none()
+    );
+
+    let edit = |name: &str, settings: Value| {
+        tampered(name, |list| {
+            let mut project = json(list, "project.json");
+            project["asrSettings"] = settings;
+            set_json(list, "project.json", &project);
+            fix_manifest(list);
+        })
+    };
+    let same = serde_json::json!({"id": "a", "name": "x"});
+    for (name, settings) in [
+        (
+            "asr-dup",
+            serde_json::json!({"dictionaries": [same.clone(), same]}),
+        ),
+        (
+            "asr-ctrl",
+            serde_json::json!({"dictionaries": [{"id": "a\n", "name": "x"}]}),
+        ),
+        ("asr-type", serde_json::json!({"english": "yes"})),
+    ] {
+        assert_eq!(
+            edit(name, settings).map(|_| ()),
+            Err(VdocErrorKind::Schema),
+            "{name}"
+        );
+    }
 }

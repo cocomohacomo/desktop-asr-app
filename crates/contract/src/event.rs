@@ -341,6 +341,7 @@ pub struct FeatureEntry {
 /// ASR 設定（アプリ共通, 16.20.3）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // 共通の値・上書き・実際の値をそのまま UI へ渡す
 pub struct AsrSettingsView {
     /// 英語認識（既定は無効, 16.37.5）。有効なら英語モデルを読み込み、無効なら解放する。
     pub english: bool,
@@ -348,6 +349,14 @@ pub struct AsrSettingsView {
     pub english_unavailable: Option<String>,
     /// 正文化（既定は有効, 16.37.1）。
     pub normalize: bool,
+    /// 開いているプロジェクトでの上書き（無ければアプリ共通の値）。
+    pub project_english: Option<bool>,
+    pub project_normalize: Option<bool>,
+    /// 実際に使う値（上書き、無ければアプリ共通の値）。英語モデルが無ければ英語認識は使われない。
+    pub effective_english: bool,
+    pub effective_normalize: bool,
+    /// プロジェクトで使う追加辞書（優先する順）。
+    pub project_dictionaries: Vec<ProjectDictionaryView>,
     pub hotwords: Vec<String>,
     /// モデルが書けない文字を含むため使われないホットワード。
     pub rejected_hotwords: Vec<String>,
@@ -371,6 +380,17 @@ pub enum SettingsApply {
     Applying,
     /// 反映できなかった（前の設定のまま）。
     Failed { reason: String },
+}
+
+/// プロジェクトが使う追加辞書。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDictionaryView {
+    pub id: String,
+    /// この PC の辞書の名前（無ければプロジェクトに記録した名前）。
+    pub name: String,
+    /// この PC に辞書がある（無ければ使わない。別の PC で作ったプロジェクトなど）。
+    pub available: bool,
 }
 
 /// 辞書の一覧の 1 行。

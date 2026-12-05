@@ -13,8 +13,8 @@ pub mod event;
 pub mod status;
 
 pub use command::{
-    AssignSpeakerTarget, Command, CommandResult, DictionaryTerm, PlaybackMode, RejectCode, TextOp,
-    TextPos, TextSpan,
+    AssignSpeakerTarget, Command, CommandResult, DictionaryTerm, PlaybackMode, ProjectAsrSetting,
+    RejectCode, TextOp, TextPos, TextSpan,
 };
 pub use common::{Id16, Progress, SamplePos};
 pub use document::{
@@ -25,9 +25,9 @@ pub use document::{
 };
 pub use event::{
     AsrSettingsView, BackupView, BackupsView, CoreEvent, DictionaryView, FeatureEntry, FeatureKey,
-    FeatureState, LeftoverView, NoticeLevel, PlaybackView, ProjectView, RevisionPart, RevisionView,
-    SettingsApply, StreamEvent, VoiceprintLibraryView, VoiceprintProfileView, VoiceprintStoreState,
-    WaveformLane, WaveformState, WaveformView,
+    FeatureState, LeftoverView, NoticeLevel, PlaybackView, ProjectDictionaryView, ProjectView,
+    RevisionPart, RevisionView, SettingsApply, StreamEvent, VoiceprintLibraryView,
+    VoiceprintProfileView, VoiceprintStoreState, WaveformLane, WaveformState, WaveformView,
 };
 pub use status::{
     AsrState, AsrStatus, BatchStatus, EngineStatus, Issue, LiveEngineState, OfflineEngineState,
@@ -36,7 +36,7 @@ pub use status::{
 };
 
 /// 契約のバージョン（SemVer）。UIは起動時に一致を確認する。
-pub const CONTRACT_VERSION: &str = "0.9.0";
+pub const CONTRACT_VERSION: &str = "0.10.0";
 
 /// TypeScript の型定義を `out_dir` へ生成する（既存の内容は消す）。生成したファイル数を返す。
 ///

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use contract::{
     AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, DictionaryView,
-    NoticeLevel, RejectCode, SettingsApply,
+    NoticeLevel, ProjectAsrSetting, ProjectDictionaryView, RejectCode, SettingsApply,
 };
 use store::{COMMON_DICTIONARY, DictionaryInfo, Store, StoreError, Term};
 
@@ -238,13 +238,50 @@ impl Core {
         }
     }
 
+    /// プロジェクトが替わった・その設定が変わった（エンジンの設定と表示を作り直す）。
+    pub(crate) fn project_settings_changed(&mut self) {
+        self.settings.dictionary_version += 1;
+        self.settings.changed = true;
+    }
+
+    /// 実際に使う英語認識・正文化（プロジェクトの上書き、無ければアプリ共通の値）。
+    fn effective(&self) -> (bool, bool) {
+        let project = &self.project.settings;
+        (
+            project.english.unwrap_or(self.settings.english),
+            project.normalize.unwrap_or(self.settings.normalize),
+        )
+    }
+
+    fn project_dictionaries(&self) -> Vec<ProjectDictionaryView> {
+        self.project
+            .settings
+            .dictionaries
+            .iter()
+            .map(|r| {
+                let here = self.settings.dictionaries.iter().find(|d| d.id == r.id);
+                ProjectDictionaryView {
+                    id: r.id.clone(),
+                    name: here.map_or_else(|| r.name.clone(), |d| d.name.clone()),
+                    available: here.is_some(),
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn asr_settings_event(&self) -> CoreEvent {
         let s = &self.settings;
+        let (effective_english, effective_normalize) = self.effective();
         CoreEvent::AsrSettingsChanged {
             settings: AsrSettingsView {
                 english: s.english,
                 english_unavailable: s.english_unavailable.clone(),
                 normalize: s.normalize,
+                project_english: self.project.settings.english,
+                project_normalize: self.project.settings.normalize,
+                effective_english,
+                effective_normalize,
+                project_dictionaries: self.project_dictionaries(),
                 hotwords: s.hotwords.clone(),
                 rejected_hotwords: s.rejected.clone(),
                 engine: s.engine_apply.clone(),
@@ -284,19 +321,28 @@ impl Core {
 
     /// エンジンに求める設定（辞書のファイルは呼び出し側が決める）。英語モデルが使えなければ英語なし。
     pub fn wanted_engine(&self) -> (bool, bool) {
-        let s = &self.settings;
-        (s.english && s.english_unavailable.is_none(), s.normalize)
+        let (english, normalize) = self.effective();
+        (
+            english && self.settings.english_unavailable.is_none(),
+            normalize,
+        )
     }
 
     pub fn dictionary_version(&self) -> u64 {
         self.settings.dictionary_version
     }
 
-    /// エンジン用の辞書（ライブラリの JSON 形式）。語が無ければ `None`。
+    /// エンジン用の辞書（ライブラリの JSON 形式）。共通辞書、プロジェクトで選んだ追加辞書の順に
+    /// 優先する（この PC に無い辞書は使わない）。語が無ければ `None`。
     pub fn engine_dictionary(&self) -> Option<String> {
         let store = self.settings.store.as_ref()?;
-        let common = store.terms(COMMON_DICTIONARY).ok()?;
-        store::engine_dictionary_json(&[common])
+        let mut all = vec![store.terms(COMMON_DICTIONARY).ok()?];
+        for r in &self.project.settings.dictionaries {
+            if let Ok(terms) = store.terms(&r.id) {
+                all.push(terms);
+            }
+        }
+        store::engine_dictionary_json(&all)
     }
 
     pub fn hotwords(&self) -> (u64, Vec<String>) {
@@ -346,6 +392,12 @@ impl Core {
                 self.set_asr_settings(english, normalize)
             }
             Command::SetHotwords { terms } => self.set_hotwords(terms),
+            Command::SetProjectAsrSetting { setting, value } => {
+                self.set_project_asr_setting(setting, value)
+            }
+            Command::SetProjectDictionaries { dictionary_ids } => {
+                self.set_project_dictionaries(&dictionary_ids)
+            }
             Command::CreateDictionary { name } => self.create_dictionary(&name),
             Command::RenameDictionary {
                 dictionary_id,
@@ -395,6 +447,81 @@ impl Core {
         (CommandResult::Accepted, events)
     }
 
+    /// `SetProjectAsrSetting`。
+    pub fn set_project_asr_setting(
+        &mut self,
+        setting: ProjectAsrSetting,
+        value: Option<bool>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if setting == ProjectAsrSetting::English
+            && value == Some(true)
+            && let Some(reason) = &self.settings.english_unavailable
+        {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                format!("英語認識は使えません: {reason}"),
+            );
+        }
+        let slot = match setting {
+            ProjectAsrSetting::English => &mut self.project.settings.english,
+            ProjectAsrSetting::Normalize => &mut self.project.settings.normalize,
+        };
+        if *slot == value {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        *slot = value;
+        self.project_settings_changed();
+        self.mark_changed();
+        (CommandResult::Accepted, vec![self.project_event()])
+    }
+
+    /// `SetProjectDictionaries`。この PC に無い辞書は、すでに選ばれているものに限り残せる。
+    pub fn set_project_dictionaries(&mut self, ids: &[String]) -> (CommandResult, Vec<CoreEvent>) {
+        if ids.len() > vdoc::MAX_PROJECT_DICTIONARIES {
+            return rejected(
+                RejectCode::InvalidSetting,
+                format!(
+                    "プロジェクトで使う辞書は {} 個までです。",
+                    vdoc::MAX_PROJECT_DICTIONARIES
+                ),
+            );
+        }
+        let mut refs: Vec<vdoc::DictionaryRef> = Vec::new();
+        for id in ids {
+            if refs.iter().any(|r| r.id == *id) {
+                return rejected(RejectCode::InvalidSetting, "同じ辞書が 2 回あります。");
+            }
+            let here = self.settings.dictionaries.iter().find(|d| d.id == *id);
+            let known = self
+                .project
+                .settings
+                .dictionaries
+                .iter()
+                .find(|r| r.id == *id);
+            match (here, known) {
+                (Some(d), _) if d.common => {
+                    return rejected(
+                        RejectCode::InvalidSetting,
+                        "共通辞書は常に使うので選ぶ必要はありません。",
+                    );
+                }
+                (Some(d), _) => refs.push(vdoc::DictionaryRef {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                }),
+                (None, Some(r)) => refs.push(r.clone()),
+                (None, None) => return rejected(RejectCode::UnknownItem, "辞書がありません。"),
+            }
+        }
+        if refs == self.project.settings.dictionaries {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        self.project.settings.dictionaries = refs;
+        self.project_settings_changed();
+        self.mark_changed();
+        (CommandResult::Accepted, vec![self.project_event()])
+    }
+
     /// `SetHotwords`。
     pub fn set_hotwords(&mut self, terms: Vec<String>) -> (CommandResult, Vec<CoreEvent>) {
         if let Err(message) = check_hotwords(&terms) {
@@ -416,6 +543,8 @@ impl Core {
             self.settings.dictionaries = store.dictionaries().unwrap_or_default();
         }
         self.settings.dictionaries_changed = true;
+        // プロジェクトの辞書の名前・有無の表示も変わる。
+        self.settings.changed = true;
         if content_changed {
             self.settings.dictionary_version += 1;
         }

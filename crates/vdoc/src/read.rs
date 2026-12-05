@@ -87,6 +87,8 @@ pub struct OpenedProject {
     pub document: TranscriptDocument,
     pub speakers: Vec<Speaker>,
     pub audio: Option<AudioEntry>,
+    /// プロジェクトの ASR 設定。
+    pub settings: crate::ProjectSettings,
     pub preserved: Preserved,
     pub stamp: FileStamp,
     /// 保存履歴（版 1.0 のファイルなら空）。
@@ -386,6 +388,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let Some(project_id) = Id16::parse(&project.project_id) else {
         return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
     };
+    check_settings(&project.asr_settings)?;
 
     let audio = match &project.audio {
         Some(meta) => Some(audio_entry(
@@ -460,6 +463,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         document,
         speakers,
         audio,
+        settings: project.asr_settings,
         preserved: Preserved {
             source: Some(path.to_path_buf()),
             unknown_entries,
@@ -471,6 +475,31 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         stamp,
         history,
     })
+}
+
+/// プロジェクトの ASR 設定の検査（数・長さ・制御文字・重複）。
+fn check_settings(settings: &crate::ProjectSettings) -> VdocResult<()> {
+    let bad = |message: &str| {
+        fail(
+            VdocErrorKind::Schema,
+            format!("ASR 設定が不正です: {message}"),
+        )
+    };
+    if settings.dictionaries.len() > crate::MAX_PROJECT_DICTIONARIES {
+        return bad("辞書が多すぎます。");
+    }
+    let mut seen = HashSet::new();
+    for dictionary in &settings.dictionaries {
+        for text in [&dictionary.id, &dictionary.name] {
+            if text.is_empty() || text.chars().count() > 64 || text.chars().any(char::is_control) {
+                return bad("辞書の ID・名前が不正です。");
+            }
+        }
+        if !seen.insert(dictionary.id.as_str()) {
+            return bad("同じ辞書が 2 回あります。");
+        }
+    }
+    Ok(())
 }
 
 /// 保存履歴（`history/revisions.json` と中身）を読んで検査する。無ければ空。

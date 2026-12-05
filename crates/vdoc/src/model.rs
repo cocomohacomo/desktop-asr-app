@@ -11,7 +11,8 @@ pub const FORMAT_NAME: &str = "vdoc";
 pub const FORMAT_MAJOR: u32 = 1;
 /// 後方互換のある追加で上げる。新しい Minor は読める（知らない項目は残す）。
 /// 1.1: 保存履歴（`history/revisions.json`・`history/blobs/`）を追加。
-pub const FORMAT_MINOR: u32 = 1;
+/// 1.2: プロジェクトの ASR 設定（`project.json` の `asrSettings`）を追加。
+pub const FORMAT_MINOR: u32 = 2;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";
@@ -102,9 +103,44 @@ pub(crate) struct ProjectFile {
     pub sample_rate: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioMeta>,
+    #[serde(default, skip_serializing_if = "ProjectSettings::is_empty")]
+    pub asr_settings: ProjectSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// プロジェクトの ASR 設定（16.20.3・16.20.4）。無い項目はアプリ共通の値を使う。
+/// 辞書の本体は持たず、PC ローカルのアプリ DB の辞書への参照だけを持つ。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettings {
+    /// 英語認識の上書き。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub english: Option<bool>,
+    /// 正文化の上書き。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize: Option<bool>,
+    /// 使う追加辞書（優先する順）。名前は別の PC で辞書が見つからないときの表示用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dictionaries: Vec<DictionaryRef>,
+}
+
+impl ProjectSettings {
+    pub fn is_empty(&self) -> bool {
+        self.english.is_none() && self.normalize.is_none() && self.dictionaries.is_empty()
+    }
+}
+
+/// 追加辞書への参照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// 1 つのプロジェクトが選べる追加辞書の数の上限。
+pub const MAX_PROJECT_DICTIONARIES: usize = 100;
 
 /// 保存し直しても変えないプロジェクトの情報。
 #[derive(Debug, Clone, PartialEq)]

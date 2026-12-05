@@ -401,6 +401,8 @@ impl Core {
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetAsrSettings { .. }
             | Command::SetHotwords { .. }
+            | Command::SetProjectAsrSetting { .. }
+            | Command::SetProjectDictionaries { .. }
             | Command::CreateDictionary { .. }
             | Command::RenameDictionary { .. }
             | Command::DeleteDictionary { .. }

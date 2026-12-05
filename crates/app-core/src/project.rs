@@ -77,6 +77,8 @@ pub struct ProjectState {
     history: History,
     /// 今の文書の元の Revision（次の保存の親, 16.4）。
     base: Option<Id16>,
+    /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
+    pub(crate) settings: vdoc::ProjectSettings,
 }
 
 impl ProjectState {
@@ -99,6 +101,7 @@ impl ProjectState {
             last_saved_at: None,
             history: History::default(),
             base: None,
+            settings: vdoc::ProjectSettings::default(),
         }
     }
 
@@ -255,6 +258,7 @@ impl Core {
         let id = self.ids.new_id(&|_| false);
         self.project = ProjectState::new(id);
         self.project.original_name = original_name;
+        self.project_settings_changed();
     }
 
     /// 空のプロジェクト（`NewProject`・`CloseProject`）。
@@ -316,7 +320,9 @@ impl Core {
             last_saved_at: None,
             base: opened.history.current,
             history: opened.history,
+            settings: opened.settings,
         };
+        self.project_settings_changed();
         // `reset` で作った射影は前の音声のものなので作り直す。
         events.push(self.refresh_view());
         events.push(self.status_event());
@@ -392,6 +398,7 @@ impl Core {
                 })
                 .collect(),
             audio,
+            settings: self.project.settings.clone(),
             preserved: self.project.preserved.clone(),
             app: app_stamp(),
             expected,

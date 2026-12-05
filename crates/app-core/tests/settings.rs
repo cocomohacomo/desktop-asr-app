@@ -469,3 +469,232 @@ fn 壊れた設定のファイルは上書きせず_保存できないと知ら�
     drop(handle);
     assert_eq!(std::fs::read(data.join("app.db")).unwrap(), junk);
 }
+
+// ---- プロジェクトの上書きと追加辞書の選択（.vdoc 版 1.2） ----
+
+fn dictionary_ids(core: &mut Core) -> Vec<String> {
+    core.take_settings_changes()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            CoreEvent::DictionariesChanged { dictionaries } => {
+                Some(dictionaries.into_iter().map(|d| d.id).collect())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // 上書き・選択・辞書の削除・新しいプロジェクトを順に確かめる
+fn プロジェクトの上書きと追加辞書の選択() {
+    use contract::ProjectAsrSetting;
+    let mut core = empty_core();
+    let set = |core: &mut Core, setting, value| {
+        core.execute(&Command::SetProjectAsrSetting { setting, value })
+            .0
+    };
+    assert_eq!(
+        reject_code(&set(&mut core, ProjectAsrSetting::English, Some(true))),
+        Some(RejectCode::FeatureUnavailable)
+    );
+    assert_eq!(
+        set(&mut core, ProjectAsrSetting::Normalize, Some(false)),
+        CommandResult::Accepted
+    );
+    assert!(
+        core.project_state().is_dirty(),
+        "プロジェクトの変更として保存する"
+    );
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(settings.normalize && !settings.effective_normalize);
+    assert_eq!(settings.project_normalize, Some(false));
+    assert_eq!(core.wanted_engine(), (false, false));
+    // アプリ共通の値に戻す。
+    set(&mut core, ProjectAsrSetting::Normalize, None);
+    assert_eq!(core.wanted_engine(), (false, true));
+
+    core.execute(&Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    core.execute(&Command::CreateDictionary {
+        name: "法律".into(),
+    });
+    let ids = dictionary_ids(&mut core);
+    let (medical, law) = (ids[1].clone(), ids[2].clone());
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![term("共通"), term("重複")],
+    });
+    let mut boosted = term("重複");
+    boosted.boost = Some(1.0);
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: law.clone(),
+        terms: vec![boosted, term("法律語")],
+    });
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: medical.clone(),
+        terms: vec![term("医療語")],
+    });
+    // 選ぶまでは共通辞書だけ。
+    let only_common: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(only_common.as_array().unwrap().len(), 2);
+
+    let select = |core: &mut Core, ids: Vec<String>| {
+        core.execute(&Command::SetProjectDictionaries {
+            dictionary_ids: ids,
+        })
+        .0
+    };
+    assert_eq!(
+        reject_code(&select(&mut core, vec!["common".into()])),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(
+        reject_code(&select(&mut core, vec![law.clone(), law.clone()])),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(
+        reject_code(&select(&mut core, vec!["nothere".into()])),
+        Some(RejectCode::UnknownItem)
+    );
+    let before = core.dictionary_version();
+    assert_eq!(
+        select(&mut core, vec![law.clone(), medical.clone()]),
+        CommandResult::Accepted
+    );
+    assert!(
+        core.dictionary_version() > before,
+        "エンジンの辞書を作り直す"
+    );
+    let merged: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    // 共通辞書が先に勝ち、選んだ順に続く。
+    assert_eq!(
+        merged,
+        serde_json::json!([
+            {"term": "共通"}, {"term": "重複"}, {"term": "法律語"}, {"term": "医療語"}
+        ])
+    );
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert_eq!(
+        settings
+            .project_dictionaries
+            .iter()
+            .map(|d| (d.name.as_str(), d.available))
+            .collect::<Vec<_>>(),
+        vec![("法律", true), ("医療", true)]
+    );
+
+    // この PC から消えた辞書は使わないが、プロジェクトの参照は残せる。
+    core.execute(&Command::DeleteDictionary {
+        dictionary_id: law.clone(),
+    });
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(!settings.project_dictionaries[0].available);
+    assert_eq!(settings.project_dictionaries[0].name, "法律");
+    assert_eq!(
+        select(&mut core, vec![medical.clone(), law.clone()]),
+        CommandResult::Accepted
+    );
+    let merged: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(merged.as_array().unwrap().len(), 3);
+
+    // 新しいプロジェクトは上書きも選択も無い。
+    core.new_project(true);
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert_eq!(settings.project_dictionaries, Vec::new());
+    assert_eq!(settings.project_normalize, None);
+}
+
+#[test]
+fn プロジェクトの設定は保存して開くと戻りエンジンに反映する() {
+    use contract::ProjectAsrSetting;
+    let dir = dir("project");
+    let data = dir.join("data");
+    let vdoc = dir.join("p.vdoc");
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &data);
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    handle.execute(Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    let CoreEvent::DictionariesChanged { dictionaries } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::DictionariesChanged { dictionaries } if dictionaries.len() == 2),
+    ) else {
+        unreachable!()
+    };
+    let medical = dictionaries[1].id.clone();
+    handle.execute(Command::SetDictionaryTerms {
+        dictionary_id: medical.clone(),
+        terms: vec![term("医療語")],
+    });
+    assert_eq!(
+        handle.execute(Command::SetProjectDictionaries {
+            dictionary_ids: vec![medical.clone()]
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SetProjectAsrSetting {
+            setting: ProjectAsrSetting::Normalize,
+            value: Some(false)
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applying
+    });
+    wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(!last.normalize);
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(last.dictionary.unwrap()).unwrap()).unwrap();
+    assert_eq!(written, serde_json::json!([{"term": "医療語"}]));
+
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: vdoc.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    // 新しいプロジェクトではアプリ共通の値（正文化あり・辞書なし）に戻る。
+    assert_eq!(
+        handle.execute(Command::NewProject {
+            discard_unsaved: Some(true)
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(last.normalize && last.dictionary.is_none());
+
+    // 開き直すと上書きと辞書の選択が戻り、エンジンもそのとおりに作り直す。
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: vdoc.to_str().unwrap().into(),
+            discard_unsaved: Some(true)
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    assert_eq!(settings.project_dictionaries[0].id, medical);
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(!last.normalize && last.dictionary.is_some());
+}

@@ -34,6 +34,8 @@ export type { PersistenceState } from "./PersistenceState";
 export type { PlaybackMode } from "./PlaybackMode";
 export type { PlaybackView } from "./PlaybackView";
 export type { Progress } from "./Progress";
+export type { ProjectAsrSetting } from "./ProjectAsrSetting";
+export type { ProjectDictionaryView } from "./ProjectDictionaryView";
 export type { ProjectView } from "./ProjectView";
 export type { RecognitionLock } from "./RecognitionLock";
 export type { RecognitionLockState } from "./RecognitionLockState";
@@ -71,4 +73,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.9.0";
+export const CONTRACT_VERSION = "0.10.0";
