@@ -475,7 +475,7 @@ fn batch_transcribes_with_the_real_engine() {
         .map(|s| s.text().to_owned())
         .collect();
     eprintln!("batch text: {text}");
-    assert!(!text.is_empty());
+    assert_ne!(text, "", "認識した本文がある");
     assert!(opened.audio.is_some());
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
