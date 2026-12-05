@@ -150,7 +150,7 @@ fn 古い版を基準にした編集は対象が重ならなければ最新へ�
         ops: vec![insert(1, 0, "C")],
     });
     assert_eq!(code(&third.0), Some(RejectCode::StaleRevision));
-    assert!(third.1.is_empty());
+    assert_eq!(third.1.len(), 0);
     // 存在しない版
     let unknown = core.execute(&Command::SplitSegment {
         base_doc_revision: 99,
@@ -225,7 +225,7 @@ fn ドメインの拒否理由を契約のコードで返す() {
     for (command, expected) in cases {
         let (result, events) = core.execute(&command);
         assert_eq!(code(&result), Some(expected), "{command:?}");
-        assert!(events.is_empty());
+        assert_eq!(events.len(), 0);
     }
     assert_eq!(core.revision(), 1); // 拒否では状態を変えない
 }
