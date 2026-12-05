@@ -1,0 +1,28 @@
+[package]
+name = "asr-host"
+version = "0.1.0"
+description = "P0-01 PoC: sherpa-embed-asr の C ABI を Rust から呼び、配線・スレッド・イベント・キャンセルを確かめる"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+events = { path = "../../../crates/events" }
+libloading = "0.9"
+serde_json.workspace = true
+
+# FFI のため unsafe を許可する（製品コードの crates/* では禁止のまま）。
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
