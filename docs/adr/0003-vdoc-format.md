@@ -1,6 +1,6 @@
 # ADR-0003 .vdoc の書式・安全な読み込み・原子的保存・保存履歴・バックアップ（P0-03 / P4-01〜P4-04）
 
-- 状態: 採用（§8 の解釈は要レビュー）
+- 状態: 採用（§8 の V-1〜V-6 は要レビュー。V-7〜V-11 は 2026-12-05 に推奨どおり承認）
 - 日付: 2026-12-05
 - 対象コード: crates/vdoc、crates/audio（`AudioSource`）、crates/app-core（`project`・`backup`・`actor/maintenance`）
 

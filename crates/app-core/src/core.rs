@@ -44,6 +44,7 @@ pub struct Core {
     pub(crate) project: crate::project::ProjectState,
     pub(crate) backups: crate::backup::BackupState,
     pub(crate) leftovers: Vec<crate::backup::Leftover>,
+    pub(crate) waveform: crate::waveform::Waveform,
 }
 
 impl std::fmt::Debug for Core {
@@ -175,6 +176,7 @@ impl Core {
             project,
             backups: crate::backup::BackupState::default(),
             leftovers: Vec::new(),
+            waveform: crate::waveform::Waveform::default(),
         }
     }
 
@@ -266,6 +268,7 @@ impl Core {
             self.project_event(),
             self.backups_event(),
             self.leftovers_event(),
+            self.waveform_event(),
         ]
     }
 

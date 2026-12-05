@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use contract::{Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
 use vdoc::BackupStore;
 
 use super::{Actor, Message};
@@ -26,6 +26,7 @@ const DEFAULT_TICK: Duration = Duration::from_secs(60);
 
 const PENDING_DIR: &str = "pending-saves";
 const BACKUP_DIR: &str = "backups";
+const PEAKS_DIR: &str = "peaks";
 
 fn unreadable(message: String) -> Outcome {
     (
@@ -39,6 +40,8 @@ fn unreadable(message: String) -> Outcome {
 pub(super) struct Maintenance {
     pub store: Option<BackupStore>,
     pending_dir: Option<PathBuf>,
+    /// 波形のキャッシュの置き場。
+    peaks_dir: Option<PathBuf>,
     /// 実行中の保存の目印。
     save_marker: Option<PathBuf>,
 }
@@ -49,6 +52,10 @@ struct Marker {
 }
 
 impl Maintenance {
+    pub fn peaks_dir(&self) -> Option<&Path> {
+        self.peaks_dir.as_deref()
+    }
+
     /// 保存を始める: 保存先を目印に書く（書けなくても保存は続ける）。
     pub fn save_started(&mut self, target: &Path) {
         let Some(dir) = &self.pending_dir else {
@@ -145,6 +152,45 @@ fn spawn_ticker(sender: Sender<Message>, every: Duration) {
 }
 
 impl Actor {
+    /// 保存履歴・バックアップ・残った一時ファイル・波形のコマンド。
+    pub(super) fn execute_maintenance(&mut self, command: &Command) -> Outcome {
+        match command {
+            Command::RestoreRevision {
+                revision_id,
+                discard_unsaved,
+            } => self.restore_revision(&revision_id.0, discard_unsaved.unwrap_or(false)),
+            Command::BackupProject => self.start_backup(true),
+            Command::RestoreBackup {
+                backup_id,
+                path,
+                discard_unsaved,
+            } => self.restore_backup(backup_id, path.as_deref(), discard_unsaved.unwrap_or(false)),
+            Command::SetBackupInterval { minutes } => self.core.set_backup_interval(*minutes),
+            Command::RequestWaveform {
+                request_id,
+                from,
+                to,
+                buckets,
+                per_channel,
+            } => match self
+                .core
+                .request_waveform(*request_id, *from, *to, *buckets, *per_channel)
+            {
+                Ok(event) => {
+                    self.stream(&event);
+                    (CommandResult::Accepted, Vec::new())
+                }
+                Err(rejected) => (rejected, Vec::new()),
+            },
+            Command::RecoverLeftover {
+                leftover_id,
+                discard_unsaved,
+            } => self.recover_leftover(leftover_id, discard_unsaved.unwrap_or(false)),
+            Command::DiscardLeftover { leftover_id } => self.discard_leftover(leftover_id),
+            other => self.core.execute(other),
+        }
+    }
+
     /// アプリ管理領域を取り付ける: バックアップの置き場、保存の目印、起動時の検査、周期の合図。
     pub(super) fn attach_data_dir(
         &mut self,
@@ -160,6 +206,12 @@ impl Actor {
             .set_backup_store(store.as_ref().map(drop).map_err(|e| e.message.clone()));
         self.maintenance.store = store.ok();
         events.extend(self.refresh_backups());
+
+        let peaks = data_dir.join(PEAKS_DIR);
+        match std::fs::create_dir_all(&peaks) {
+            Ok(()) => self.maintenance.peaks_dir = Some(peaks),
+            Err(e) => eprintln!("desktop-asr: 波形のキャッシュの置き場を作れません: {e}"),
+        }
 
         let pending = data_dir.join(PENDING_DIR);
         match std::fs::create_dir_all(&pending) {

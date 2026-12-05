@@ -65,6 +65,28 @@ impl Core {
         &mut self,
         chunk_ids: &[Id16],
     ) -> Result<StartedJob, CommandResult> {
+        self.rerecognize_chunks(chunk_ids, "再認識")
+    }
+
+    /// Chunk の結合を再認識つきで行うか（音声認識が使え、文書に音声がある）。
+    /// 使えなければ構造だけを結合する（ADR-0002 I-14）。
+    pub fn merge_rerecognizes(&self) -> bool {
+        self.engine_usable() && self.recognition.audio.is_some()
+    }
+
+    /// 隣接する Chunk を 1 つに結合して再認識する（6.5・9.1: 結合と再認識で 1 つの Undo 単位）。
+    pub fn merge_chunks_and_rerecognize(
+        &mut self,
+        chunk_ids: &[Id16],
+    ) -> Result<StartedJob, CommandResult> {
+        self.rerecognize_chunks(chunk_ids, "Chunk結合・再認識")
+    }
+
+    fn rerecognize_chunks(
+        &mut self,
+        chunk_ids: &[Id16],
+        label: &'static str,
+    ) -> Result<StartedJob, CommandResult> {
         let mut chunks = Vec::new();
         for value in chunk_ids {
             let chunk = ChunkId::parse(&value.0).and_then(|id| self.document().chunk(id).copied());
@@ -96,7 +118,7 @@ impl Core {
             ));
         }
         let target = first.range.hull(&last.range);
-        self.start_rerecognition(target, "再認識")
+        self.start_rerecognition(target, label)
     }
 
     /// 波形で指定した範囲を対象に、Chunk を分割して再認識する。

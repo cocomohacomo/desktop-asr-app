@@ -309,7 +309,7 @@ impl Core {
             );
         };
         self.imported(&track);
-        self.recognition.audio = Some(track);
+        self.set_audio(Some(track), None);
         let mut events = self.start_new_document(rate);
         events.push(self.status_event());
         events.push(self.project_event());

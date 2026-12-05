@@ -103,6 +103,8 @@ interface RecognitionLock {
 }
 ```
 
+契約 v0.8.0: `MergeChunks` は音声認識が使え文書に音声があれば、結合した範囲を再認識する（再認識と同じロック・通知。Undo のラベルは「Chunk結合・再認識」で 1 回で戻る）。使えなければ構造だけを結合する（ADR-0002 I-14）。
+
 契約 v0.5.0: 再認識は `RequestReRecognition { chunkIds }`（隣接するChunk。離れていれば `ChunksNotAdjacent`）と `ReRecognizeRange { from, to }`（波形で選んだ範囲。Chunkはその境界で分かれる）で始める。受理すると `StatusChanged`（`asr.stage` =「再認識中」）、`RecognitionLockChanged`、`DocumentPatch`（`SegmentView.locked`、対象Chunkの `state` = `recognizing`）が届く。ロック中の範囲に触れる編集・Undo・Redo・再生は `Locked` で拒否し、範囲を鳴らしていた再生は止める。録音中・ほかの認識中は `Locked`。途中の Partial・Final は表示しない。完了すると、ロックを外した後に置き換えの `DocumentPatch`・`UndoStateChanged`（ラベル「再認識」/「Chunk分割・再認識」）・`FinalCommitted`・`Notice`（`reRecognitionDone`）。取り消し（`CancelJob`、ロックは `cancelling`）・失敗では文書は変わらず `Notice`（`reRecognitionCancelled` / `reRecognitionFailed`）。再認識したSegmentの話者は未割り当て（ADR-0002 I-11〜I-13）。
 
 ### 3.5 FeatureStates の対象
@@ -178,6 +180,8 @@ Mock: `recording`, `partialStorm`。
 拒否: `NoValidTime`（時間範囲が無効なSegment。隣のSegmentへ自動で移らない）、`Locked`（再認識対象）。
 
 Mock: `playback`。
+
+契約 v0.8.0（P6, ADR-0004）: 波形の表示用データは `WaveformChanged { waveform: { state, progress, sampleRate, channels, frames, blockFrames, reason } }`（`none` / `preparing` / `ready` / `failed`。購読開始時にも届き、音声が替わると `preparing` から作り直す）。`ready` の後、表示範囲と区間数（画面の縦のピクセル数など、1〜8192）を `RequestWaveform { requestId, from, to, buckets, perChannel }` で問い合わせると、Stream の `WaveformPeaks { requestId, from, to, lanes }` が届く（`lanes` は統合なら 1 本、チャンネル別ならチャンネル数。各区間の `min`・`max` は -1.0〜1.0。音声の外は 0）。古い問い合わせの応答は `requestId` で捨てる。`channels` が 1 ならチャンネル別表示を出さない（16.23.2）。準備中の問い合わせは `FeatureUnavailable`。録音中の波形は後続（`state` = `none`）。
 
 ### APP-04 Main Editor / Editing（P0）
 

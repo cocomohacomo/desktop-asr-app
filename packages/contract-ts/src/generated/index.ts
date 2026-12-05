@@ -62,6 +62,9 @@ export type { TimePrecisionView } from "./TimePrecisionView";
 export type { VoiceprintLibraryView } from "./VoiceprintLibraryView";
 export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
+export type { WaveformLane } from "./WaveformLane";
+export type { WaveformState } from "./WaveformState";
+export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.7.0";
+export const CONTRACT_VERSION = "0.8.0";

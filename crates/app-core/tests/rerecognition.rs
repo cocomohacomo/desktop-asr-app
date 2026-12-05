@@ -393,3 +393,44 @@ fn アクターは範囲の音声だけを供給して置き換える() {
     // 末尾の Chunk（6〜8 秒）: 前 4〜6、後 8〜10 → 6 秒分。
     assert_eq!(*recognizer.fed.lock().unwrap(), 6 * RATE as usize);
 }
+
+#[test]
+fn chunk結合は結合と再認識を1つのundo単位にする() {
+    let mut core = recognized_core();
+    assert!(core.merge_rerecognizes());
+    let (job, input, _) = core
+        .merge_chunks_and_rerecognize(&[chunk_id(&core, 2), chunk_id(&core, 1)])
+        .unwrap();
+    // 前（0〜2）・結合した対象（2〜6）・後（6〜8）。
+    assert!(
+        matches!(&input, RecognitionInput::Samples(s) if s.len() == 8 * RATE as usize),
+        "{input:?}"
+    );
+    core.apply_delivery(Delivery::Event(final_event("結合後", (2.0, 6.0))));
+    let events = core.finish_job(job.id, None);
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::UndoStateChanged { undo_label: Some(label), .. } if label == "Chunk結合・再認識")));
+    let chunks: Vec<(u64, u64)> = core
+        .document()
+        .chunks()
+        .iter()
+        .map(|c| (c.range.start().0 / SEC, c.range.end().0 / SEC))
+        .collect();
+    assert_eq!(chunks, [(0, 2), (2, 6), (6, 8)]);
+    assert_eq!(texts(&core), ["結合後"]);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().chunks().len(), 4);
+    assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
+
+    // 隣接していなければ拒否。音声認識が使えなければ構造だけの結合になる。
+    assert_eq!(
+        reject_code(
+            &core
+                .merge_chunks_and_rerecognize(&[chunk_id(&core, 0), chunk_id(&core, 2)])
+                .unwrap_err()
+        ),
+        Some(RejectCode::ChunksNotAdjacent)
+    );
+    core.set_engine(EngineAvailability::Unavailable("試験".into()));
+    assert!(!core.merge_rerecognizes());
+}

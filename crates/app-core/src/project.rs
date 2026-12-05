@@ -262,7 +262,7 @@ impl Core {
         if let Err(rejection) = self.check_project_switch(discard_unsaved) {
             return (rejection, Vec::new());
         }
-        self.recognition.audio = None;
+        self.set_audio(None, None);
         let rate = SampleRate::new(audio::TARGET_RATE).expect("16 kHz");
         let mut events = self.start_new_document(rate);
         self.start_new_project(None);
@@ -295,7 +295,11 @@ impl Core {
                 name: s.name.clone(),
             })
             .collect();
-        self.recognition.audio = audio;
+        let identity = opened
+            .audio
+            .as_ref()
+            .map(|a| format!("sha256:{}", a.sha256));
+        self.set_audio(audio, identity);
         self.recognition.clear_speaker_map();
         self.reset_playback();
         let mut events = self.reset(opened.document, speakers);

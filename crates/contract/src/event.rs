@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::command::PlaybackMode;
-use crate::common::{Id16, SamplePos};
+use crate::common::{Id16, Progress, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
 use crate::status::StatusView;
 
@@ -76,6 +76,45 @@ pub enum CoreEvent {
     LeftoversChanged {
         leftovers: Vec<LeftoverView>,
     },
+    /// 波形の表示用データの状態（音声が替わると作り直す）。
+    WaveformChanged {
+        waveform: WaveformView,
+    },
+}
+
+/// 波形の表示用データの準備状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WaveformState {
+    /// 音声が無い（録音中も含む。録音中の波形は後続）。
+    None,
+    Preparing,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformView {
+    pub state: WaveformState,
+    /// 準備中の進み具合（読んだフレーム数 / 全体）。
+    pub progress: Progress,
+    pub sample_rate: u32,
+    /// 1 ならチャンネル別表示を出さない（16.23.2）。
+    pub channels: u16,
+    pub frames: SamplePos,
+    /// 最も細かい区間のフレーム数（これより細かく求めても同じ値が並ぶ）。
+    pub block_frames: u32,
+    /// 失敗の理由。
+    pub reason: Option<String>,
+}
+
+/// 1 本の波形の区間ごとの最小・最大（-1.0〜1.0）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformLane {
+    pub min: Vec<f32>,
+    pub max: Vec<f32>,
 }
 
 /// 開いているプロジェクト。保存の状態は `StatusView.save`。
@@ -235,6 +274,14 @@ pub enum StreamEvent {
     RecordingHead {
         captured_until: SamplePos,
         persisted_until: SamplePos,
+    },
+    /// `RequestWaveform` の結果。`lanes` は統合なら 1 本、チャンネル別ならチャンネル数。
+    #[serde(rename_all = "camelCase")]
+    WaveformPeaks {
+        request_id: u32,
+        from: SamplePos,
+        to: SamplePos,
+        lanes: Vec<WaveformLane>,
     },
 }
 

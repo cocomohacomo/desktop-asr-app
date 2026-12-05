@@ -31,6 +31,7 @@ use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
 mod maintenance;
+mod waveform;
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
@@ -109,6 +110,8 @@ enum Message {
     Tick,
     /// 起動時に見つけた残った一時ファイル。
     Leftovers(Vec<crate::backup::Leftover>),
+    /// 波形の作成スレッドの知らせ（世代つき）。
+    Waveform(u64, waveform::WaveformReport),
     Shutdown,
 }
 
@@ -141,6 +144,8 @@ struct Actor {
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
+    /// 作成中の波形の世代と取り消しの合図。
+    waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
     sender: Sender<Message>,
 }
 
@@ -202,6 +207,7 @@ impl Actor {
                 let events = self.tick();
                 self.broadcast(&events);
             }
+            Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
             Message::Leftovers(found) => {
                 let events = self.core.set_leftovers(found);
                 self.broadcast(&events);
@@ -347,25 +353,23 @@ impl Actor {
             } => self.open_project(path, discard_unsaved.unwrap_or(false)),
             Command::Save => self.save(None),
             Command::SaveAs { path } => self.save(Some(path)),
-            Command::RestoreRevision {
-                revision_id,
-                discard_unsaved,
-            } => self.restore_revision(&revision_id.0, discard_unsaved.unwrap_or(false)),
-            Command::BackupProject => self.start_backup(true),
-            Command::RestoreBackup {
-                backup_id,
-                path,
-                discard_unsaved,
-            } => self.restore_backup(backup_id, path.as_deref(), discard_unsaved.unwrap_or(false)),
-            Command::SetBackupInterval { minutes } => self.core.set_backup_interval(*minutes),
-            Command::RecoverLeftover {
-                leftover_id,
-                discard_unsaved,
-            } => self.recover_leftover(leftover_id, discard_unsaved.unwrap_or(false)),
-            Command::DiscardLeftover { leftover_id } => self.discard_leftover(leftover_id),
+            Command::RestoreRevision { .. }
+            | Command::BackupProject
+            | Command::RestoreBackup { .. }
+            | Command::SetBackupInterval { .. }
+            | Command::RecoverLeftover { .. }
+            | Command::DiscardLeftover { .. }
+            | Command::RequestWaveform { .. } => self.execute_maintenance(command),
             Command::StartRecognition => self.start_recognition(Core::start_recognition),
             Command::RequestReRecognition { chunk_ids } => {
                 self.start_recognition(|core| core.request_rerecognition(chunk_ids))
+            }
+            Command::MergeChunks { chunk_ids, .. }
+                if chunk_ids.len() >= 2
+                    && self.services.recognizer.is_some()
+                    && self.core.merge_rerecognizes() =>
+            {
+                self.start_recognition(|core| core.merge_chunks_and_rerecognize(chunk_ids))
             }
             Command::ReRecognizeRange { from, to } => {
                 self.start_recognition(|core| core.rerecognize_range(*from, *to))
@@ -855,6 +859,7 @@ impl CoreHandle {
             recorder: None,
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
+            waveform_cancel: None,
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()
@@ -864,6 +869,10 @@ impl CoreHandle {
                     if !actor.handle(message) {
                         break;
                     }
+                    actor.maintain_waveform();
+                }
+                if let Some((_, cancel)) = actor.waveform_cancel.take() {
+                    cancel.store(true, Ordering::Release);
                 }
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);

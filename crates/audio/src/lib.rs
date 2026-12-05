@@ -13,6 +13,7 @@
 //! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
 
 mod journal;
+mod peaks;
 mod playback;
 mod player;
 mod reader;
@@ -31,6 +32,10 @@ pub use journal::{
 };
 #[cfg(feature = "device")]
 pub use output::DeviceOutput;
+pub use peaks::{
+    MAX_BASE_ENTRIES, MIN_BLOCK_FRAMES, PEAKS_VERSION, Peak, PeakIndex, block_frames_for,
+    peaks_file_name,
+};
 pub use playback::{PlayRange, Rendered, Renderer};
 pub use player::{OutputSink, Player, PlayerReport};
 pub use reader::{

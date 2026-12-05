@@ -88,7 +88,7 @@ impl Core {
                 "録音のサンプルレートが不正です。",
             ));
         };
-        self.recognition.audio = None;
+        self.set_audio(None, None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
         let job = (with_asr && self.engine_usable()).then(|| self.new_job());
@@ -200,13 +200,14 @@ impl Core {
         let Some(session) = self.recording.take() else {
             return Vec::new();
         };
-        self.recognition.audio = Some(AudioTrack {
+        let track = AudioTrack {
             source: audio::AudioSource::file(session.path),
             sample_rate: audio.format.sample_rate,
             channels: audio.format.channels,
             frames: audio.captured,
             asr_samples: None,
-        });
+        };
+        self.set_audio(Some(track), None);
         let mut events = vec![self.status_event()];
         if !audio.unsaved.is_empty() {
             events.push(CoreEvent::Notice {

@@ -24,6 +24,7 @@ mod recognition;
 mod recording;
 mod rerecognition;
 mod voiceprint;
+mod waveform;
 
 pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
 pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
@@ -38,3 +39,4 @@ pub use voiceprint::{
     ENROLL_SECONDS, VoiceprintDone, VoiceprintError, VoiceprintErrorKind, VoiceprintOp,
     VoiceprintService, VoiceprintState, Voiceprints,
 };
+pub use waveform::{MAX_WAVEFORM_BUCKETS, WaveformJob};

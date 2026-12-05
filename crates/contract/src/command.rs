@@ -136,6 +136,20 @@ pub enum Command {
         leftover_id: String,
     },
 
+    // ---- 波形（16.23・16.27, P6）。状態は `WaveformChanged`、データは Stream の `WaveformPeaks`。
+    /// `[from, to)` を `buckets` 個（1〜8192 に丸める）に分けたピークを求める。`perChannel` なら
+    /// チャンネルごと、そうでなければ統合（チャンネル間で最も外側）。まだ準備中なら `FeatureUnavailable`
+    /// （`WaveformChanged` が `ready` になってから送り直す）。範囲が空なら `NoValidTime`。
+    #[serde(rename_all = "camelCase")]
+    RequestWaveform {
+        /// 応答（`WaveformPeaks.requestId`）と対応づける番号。
+        request_id: u32,
+        from: SamplePos,
+        to: SamplePos,
+        buckets: u32,
+        per_channel: bool,
+    },
+
     // ---- 録音・認識
     StartRecording,
     StopRecording,
