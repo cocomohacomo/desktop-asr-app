@@ -1,8 +1,10 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app_core::{Core, CoreHandle};
+use app_core::{AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Services};
+use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
 use contract::{Command, CommandResult, CoreEvent};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -38,17 +40,102 @@ fn subscribe_events(state: State<'_, CoreState>, on_event: Channel<CoreEvent>) {
         .subscribe(Box::new(move |event| on_event.send(event.clone()).is_ok()));
 }
 
+/// ASR ライブラリ（`.so` / `.dll` / `.dylib`）のパス。
+const LIB_ENV: &str = "SHERPA_EMBED_ASR_LIB";
+/// モデル一式（バンドル）のルート。
+const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
+
+/// ASR の入力サンプルレート（Hz）。
+const RATE_HZ: u32 = 16_000;
+const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
+
+/// ライブラリのデコーダで音声ファイルを読む。
+///
+/// リサンプラ（P2 の audio クレート）ができるまでは 16 kHz の音声だけを受け付ける。
+struct LibraryLoader(Library);
+
+impl AudioLoader for LibraryLoader {
+    fn load(&self, path: &str) -> Result<AudioTrack, String> {
+        let decoded = self
+            .0
+            .decode_file(Path::new(path))
+            .map_err(|e| format!("音声を読み込めません: {e}"))?;
+        if decoded.sample_rate != RATE_HZ {
+            return Err(format!(
+                "{} Hz の音声にはまだ対応していません（16000 Hz のみ）。",
+                decoded.sample_rate
+            ));
+        }
+        Ok(AudioTrack {
+            path: path.to_owned(),
+            sample_rate: decoded.sample_rate,
+            samples: decoded.to_mono().into(),
+        })
+    }
+}
+
+/// 環境変数で指定された ASR ライブラリとモデルを読み込む。
+fn load_asr() -> Result<(Library, PathBuf), String> {
+    let lib = std::env::var_os(LIB_ENV)
+        .ok_or_else(|| format!("ASRライブラリが設定されていません（{LIB_ENV}）。"))?;
+    let root = std::env::var_os(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("ASRモデルの場所が設定されていません（{ROOT_ENV}）。"))?;
+    let library = Library::load(Path::new(&lib))
+        .map_err(|e| format!("ASRライブラリを読み込めません: {e}"))?;
+    let missing = library
+        .bundle_check(Some(&root))
+        .map_err(|e| format!("ASRモデルを確認できません: {e}"))?;
+    if !missing.is_empty() {
+        return Err(format!("ASRモデルが足りません: {}", missing.join(", ")));
+    }
+    Ok((library, root))
+}
+
+/// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
+fn start_core() -> CoreHandle {
+    match load_asr() {
+        Ok((library, root)) => {
+            let document = domain::TranscriptDocument::empty(
+                domain::SampleRate::new(RATE_HZ).expect("0 ではない"),
+            );
+            let core = Core::new(document, Vec::new(), Box::new(domain::RandomIdSource));
+            let handle = CoreHandle::spawn(core);
+            let config = LiveConfig {
+                options: EngineOptions::live(root),
+                // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
+                warmup: Some(vec![0.0; SAMPLE_RATE]),
+                ..LiveConfig::default()
+            };
+            let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+            handle.attach(
+                Services {
+                    recognizer: Some(Arc::new(engine)),
+                    loader: Some(Arc::new(LibraryLoader(library))),
+                },
+                EngineAvailability::Preparing,
+            );
+            handle
+        }
+        Err(reason) => {
+            eprintln!("desktop-asr: {reason}");
+            // ASR が無くても編集の骨格は動かせるよう、見本文書で起動する。
+            let (document, speakers) = app_core::demo::document();
+            let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
+            let handle = CoreHandle::spawn(core);
+            handle.attach(Services::default(), EngineAvailability::Unavailable(reason));
+            handle
+        }
+    }
+}
+
 /// アプリを起動する。
 ///
 /// # Panics
 /// Tauri の起動に失敗した場合。
 pub fn run() {
-    // 音声の取り込み（P2）・ASR連携（P3）までは、見本文書で骨格を動かす。
-    let (document, speakers) = app_core::demo::document();
-    let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
-
     tauri::Builder::default()
-        .manage(CoreState(Arc::new(CoreHandle::spawn(core))))
+        .manage(CoreState(Arc::new(start_core())))
         .invoke_handler(tauri::generate_handler![
             contract_version,
             execute_command,

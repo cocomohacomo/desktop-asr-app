@@ -390,5 +390,6 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 | 2026-12-05 | P0-01 ASR接続の試作（tools/poc/asr-host）。Rust から C ABI を実行時読み込みで呼び、ABI照合・スレッド・イベント種別・再入拒否・parallel_workers 1/3・停止手順・機能の配線を Linux コンテナで確認（docs/asr-integration-assessment.md v0.3 §8）。対象 Windows 機での計測は残る |
 | 2026-12-05 | ASR Adapter（crates/asr-adapter）: エンジン専用スレッド、PCM のまとめ供給、Partial の最新値配送、世代による即時取り消し。asr-bench で設定を総当たりし、`asr_pool_threads=1` で CPU を半分以下にする採用値を決定（docs/asr-performance-plan.md v0.3 §12） |
 | 2026-12-05 | ONNX Runtime 1.28.2（sherpa-onnx v1.13.8）でライブラリを再ビルドし再計測。話者埋め込みの高速経路が有効になることを確認。配布物に ORT 1.24 以降と CAM++ 分割モデルを含める方針（§12.5） |
+| 2026-12-05 | Adapter をコアと Tauri につないだ。コアアクターが音声の取り込み・認識 Job・取り消しを受け持ち、Final を Chunk（パディング込み）＋ Segment（発話区間、決められなければ Chunk 精度）として文書へ確定、`raw_text` の文字時刻を表示本文へ対応づける。Partial は世代検査して送る。Tauri は `SHERPA_EMBED_ASR_LIB` / `SHERPA_EMBED_ASR_ROOT` からライブエンジンを裏で起動する。実ライブラリでの通し試験（app-core `live_asr`）で確認 |
 
 単体テストで確認済みの受入テスト相当: AT-005（編集中のFinal保持）, AT-006（世代管理）, AT-007（異なる話者の結合）, AT-008（分割時刻を決められない場合）, AT-009（書記素単位の編集）。

@@ -14,6 +14,7 @@ use domain::{
 use editing::{DocumentChange, EditSession, UndoHistory};
 
 use crate::projection;
+use crate::recognition::RecognitionState;
 
 /// 話者の登録情報（表示名）。声紋・参照データは P7 で扱う。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,8 @@ pub struct Core {
     history: UndoHistory,
     speakers: Vec<SpeakerEntry>,
     view: DocumentView,
-    ids: Box<dyn IdSource + Send>,
+    pub(crate) ids: Box<dyn IdSource + Send>,
+    pub(crate) recognition: RecognitionState,
 }
 
 impl std::fmt::Debug for Core {
@@ -159,7 +161,51 @@ impl Core {
             speakers,
             view,
             ids,
+            recognition: RecognitionState::default(),
         }
+    }
+
+    pub fn speakers(&self) -> &[SpeakerEntry] {
+        &self.speakers
+    }
+
+    pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
+        self.speakers.push(speaker);
+    }
+
+    /// 文書を差し替えて新しく始める（Undo 履歴・過去の版は捨てる）。版は進める。
+    pub(crate) fn reset(
+        &mut self,
+        document: TranscriptDocument,
+        speakers: Vec<SpeakerEntry>,
+    ) -> Vec<CoreEvent> {
+        self.revision += 1;
+        self.document = document;
+        self.speakers = speakers;
+        self.history = UndoHistory::new();
+        self.recent = VecDeque::from([(self.revision, self.document.clone())]);
+        self.view = self.project();
+        vec![
+            CoreEvent::DocumentSnapshot {
+                document: self.view.clone(),
+            },
+            self.undo_state(),
+        ]
+    }
+
+    /// ユーザー操作以外（ASR の Final 等）による変更を確定する。Undo の対象にしない。
+    pub(crate) fn commit_external(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
+        self.commit(document)
+    }
+
+    fn project(&self) -> DocumentView {
+        let mut view = projection::document_view(
+            &self.document,
+            self.revision,
+            &speaker_views(&self.speakers),
+        );
+        view.audio = self.audio_info();
+        view
     }
 
     pub fn document(&self) -> &TranscriptDocument {
@@ -181,10 +227,50 @@ impl Core {
                 document: self.view.clone(),
             },
             self.undo_state(),
-            CoreEvent::StatusChanged {
-                status: StatusView::idle(),
-            },
+            self.status_event(),
         ]
+    }
+
+    /// 現在の状態から作ったステータス。
+    pub(crate) fn status_event(&self) -> CoreEvent {
+        CoreEvent::StatusChanged {
+            status: self.status(),
+        }
+    }
+
+    pub fn status(&self) -> StatusView {
+        use crate::recognition::EngineAvailability;
+        use contract::{AsrState, Issue, LiveEngineState, NoticeLevel, Progress};
+        let mut status = StatusView::idle();
+        status.engines.live = match &self.recognition.engine {
+            EngineAvailability::Preparing => LiveEngineState::Preparing,
+            EngineAvailability::Ready => LiveEngineState::Ready,
+            EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
+                status.issues.push(Issue {
+                    level: NoticeLevel::Warning,
+                    code: "asrUnavailable".into(),
+                    message: format!("音声認識を使えません: {reason}"),
+                });
+                LiveEngineState::Error
+            }
+        };
+        if let Some(job) = self.recognition.job {
+            status.asr.state = if job.cancelling {
+                AsrState::Cancelling
+            } else {
+                AsrState::Running
+            };
+            status.asr.stage = Some(
+                if job.cancelling {
+                    "中止しています"
+                } else {
+                    "認識中"
+                }
+                .into(),
+            );
+            status.asr.progress = Progress::Indeterminate;
+        }
+        status
     }
 
     /// コマンドを処理する。拒否した場合は状態を変えない。
@@ -256,6 +342,7 @@ impl Core {
                 Ok(document) => (CommandResult::Accepted, self.commit(document)),
                 Err(e) => reject_error(&e),
             },
+            Command::CancelJob { job_id } => self.cancel_job(job_id),
             _ => reject(
                 RejectCode::NotImplemented,
                 "この操作はまだ実装されていません。",
@@ -313,11 +400,7 @@ impl Core {
         if self.recent.len() > RECENT_REVISIONS {
             self.recent.pop_front();
         }
-        let view = projection::document_view(
-            &self.document,
-            self.revision,
-            &speaker_views(&self.speakers),
-        );
+        let view = self.project();
         let event = match projection::diff(&self.view, &view) {
             Some(patch) => CoreEvent::DocumentPatch { patch },
             None => CoreEvent::DocumentSnapshot {

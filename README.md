@@ -59,10 +59,25 @@ pnpm contract:generate
 | `crates/editing` | 文字編集、差分による Undo/Redo、未確定編集 |
 | `crates/events` | Job世代管理、順序付きイベント配送 |
 | `crates/contract` | UI ↔ コア契約の型（正本）。ts-rs で TypeScript を生成 |
-| `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター |
+| `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター、認識結果の文書への反映（音声取り込み・認識 Job・取り消し） |
 | `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
 | `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
 | `crates/asr-adapter` | ASRライブラリ（sherpa-embed-asr）の Adapter。実行時読み込み、エンジン専用スレッドでの供給、イベント配送、取り消し |
 | `tools/poc/asr-host` | ASR接続の確認（`asr-host`、[assessment §8](docs/asr-integration-assessment.md)）と設定比較の計測（`asr-bench`、[performance-plan §12](docs/asr-performance-plan.md)） |
+
+### 音声認識を有効にして起動する
+
+ASR ライブラリ（sherpa-embed-asr）とモデルは環境変数で指定する。指定が無い・読めない場合は見本文書で起動し、音声認識は「使えません」の状態になる。
+
+| 環境変数 | 内容 |
+|---|---|
+| `SHERPA_EMBED_ASR_LIB` | ライブラリのパス（`libsherpa_embed_asr.so` / `sherpa_embed_asr.dll`）。ONNX Runtime 1.24 以降が要る |
+| `SHERPA_EMBED_ASR_ROOT` | モデル一式のルート（起動時に `asr_bundle_check` で不足を確認する） |
+
+現時点では「音声を取り込む」は 16 kHz の音声だけを受け付ける（リサンプラは P2 の `audio` クレートで追加）。実ライブラリでの通し試験:
+
+```bash
+ASR_LIB=... ASR_ROOT=... ASR_AUDIO=<16 kHz wav> cargo test -p app-core --test live_asr -- --ignored
+```
 
 内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

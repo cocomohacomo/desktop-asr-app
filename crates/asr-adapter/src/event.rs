@@ -103,6 +103,43 @@ pub struct AsrEvent {
 }
 
 impl AsrEvent {
+    /// 値を指定して作る（Mock・テスト用。ライブラリからのイベントは `copy_from` で作る）。
+    pub fn new(kind: EventKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            seq: 0,
+            stream: 1,
+            received_at: Instant::now(),
+            text: text.into(),
+            raw_text: None,
+            speaker: None,
+            other_speaker: None,
+            speaker_name: None,
+            speaker_status: None,
+            speaker_confidence: 0.0,
+            t0: 0.0,
+            t1: 0.0,
+            speech_t0: 0.0,
+            speech_t1: 0.0,
+            t0_unix: 0.0,
+            t1_unix: 0.0,
+            char_times: Vec::new(),
+            turn_index: -1,
+            speaker_count: 0,
+            overlapped: false,
+            backchannel: false,
+            correction_applied: false,
+            correction_prob: 0.0,
+            correction_options: None,
+            rtf: 0.0,
+            audio_sec: 0.0,
+            wall_sec: 0.0,
+            rss_bytes: 0,
+            channel: 0,
+            language: None,
+        }
+    }
+
     /// コールバック中に有効なイベントを写す。
     ///
     /// # Safety
