@@ -16,7 +16,16 @@ use contract::{
     VoiceprintProfileView, VoiceprintStoreState,
 };
 
+use std::sync::Arc;
+
+use contract::VoiceprintBackupKind;
+
 use crate::core::Core;
+use crate::recognition::Recognizer;
+use crate::voiceprint_backup::{
+    MIN_PASSPHRASE_CHARS, Passphrase, RestoreSource, VoiceprintBackupInfo, VoiceprintBackups,
+    put_back, replace_store,
+};
 
 /// 登録に使う音声の長さの範囲（秒）。ライブラリは無音を除いて 3 秒ごとに 1 サンプルを作る。
 pub const ENROLL_SECONDS: std::ops::RangeInclusive<f64> = 3.0..=120.0;
@@ -66,6 +75,14 @@ pub trait Voiceprints: Send {
     fn rename(&mut self, id: &str, name: &str) -> Result<(), VoiceprintError>;
     fn set_active(&mut self, id: &str, active: bool) -> Result<(), VoiceprintError>;
     fn delete(&mut self, id: &str) -> Result<(), VoiceprintError>;
+    /// ストアのファイル（バックアップの元）。
+    fn store_file(&mut self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// ファイルを読み直す（バックアップから戻した後）。
+    fn reload(&mut self) -> Result<(), VoiceprintError> {
+        Ok(())
+    }
 }
 
 fn adapter_error(error: &asr_adapter::AsrError) -> VoiceprintError {
@@ -126,6 +143,14 @@ impl Voiceprints for asr_adapter::VoiceprintStore {
     fn delete(&mut self, id: &str) -> Result<(), VoiceprintError> {
         asr_adapter::VoiceprintStore::delete(self, id).map_err(|e| adapter_error(&e))
     }
+
+    fn store_file(&mut self) -> Option<std::path::PathBuf> {
+        asr_adapter::VoiceprintStore::path(self).ok()
+    }
+
+    fn reload(&mut self) -> Result<(), VoiceprintError> {
+        asr_adapter::VoiceprintStore::reload(self).map_err(|e| adapter_error(&e))
+    }
 }
 
 /// アクターへ渡す声紋ストア。
@@ -173,6 +198,15 @@ pub enum VoiceprintOp {
     Delete {
         id: String,
     },
+    /// バックアップを作る（パスフレーズが無ければ端末用）。
+    Backup {
+        passphrase: Option<Passphrase>,
+    },
+    /// バックアップから戻す。
+    Restore {
+        source: RestoreSource,
+        passphrase: Option<Passphrase>,
+    },
 }
 
 /// 操作の結果（操作の後に読み直した一覧を含む）。
@@ -183,21 +217,36 @@ pub struct VoiceprintDone {
     pub outcome: Result<usize, VoiceprintError>,
     pub status: Result<(), VoiceprintError>,
     pub profiles: Result<Vec<VoiceprintProfileView>, VoiceprintError>,
+    /// 変更の後の自動バックアップの失敗。
+    pub auto_backup: Option<String>,
+    /// バックアップの一覧（置き場が無ければ `None`）。
+    pub backups: Option<Vec<VoiceprintBackupInfo>>,
 }
 
 impl VoiceprintDone {
     /// 変更がストアに書かれたか（エンジンに読み直させる）。
     pub fn changed(&self) -> bool {
         match (&self.op, &self.outcome) {
-            (VoiceprintOp::Refresh, _) | (_, Err(_)) => false,
+            (VoiceprintOp::Refresh | VoiceprintOp::Backup { .. }, _) | (_, Err(_)) => false,
             (VoiceprintOp::Enroll { .. }, Ok(added)) => *added > 0,
             _ => true,
         }
     }
 }
 
+/// 声紋スレッドが使う部品（バックアップの置き場と、パスフレーズの封印に使う認識器）。
+#[derive(Default)]
+pub struct OpContext {
+    pub backups: Option<VoiceprintBackups>,
+    pub recognizer: Option<Arc<dyn Recognizer>>,
+}
+
+fn other(message: impl Into<String>) -> VoiceprintError {
+    VoiceprintError::new(VoiceprintErrorKind::Other, message)
+}
+
 /// 声紋ストアを操作して一覧を読み直す（アクターの声紋スレッドで呼ぶ）。
-pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp) -> VoiceprintDone {
+pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp, ctx: &OpContext) -> VoiceprintDone {
     let outcome = match &op {
         VoiceprintOp::Refresh => Ok(0),
         VoiceprintOp::Enroll {
@@ -211,14 +260,121 @@ pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp) -> VoiceprintDone {
         VoiceprintOp::Rename { id, name } => store.rename(id, name).map(|()| 0),
         VoiceprintOp::SetActive { id, active } => store.set_active(id, *active).map(|()| 0),
         VoiceprintOp::Delete { id } => store.delete(id).map(|()| 0),
+        VoiceprintOp::Backup { passphrase } => backup(store, passphrase.as_ref(), ctx),
+        VoiceprintOp::Restore { source, passphrase } => {
+            restore(store, source, passphrase.as_ref(), ctx)
+        }
     };
     let status = store.status();
     let profiles = store.list();
+    // 変更の後（と読み込み時）に端末用の世代を作る（前の世代と同じなら作らない）。
+    let wants_backup = match (&op, &outcome) {
+        (VoiceprintOp::Refresh, _) => status.is_ok(),
+        (VoiceprintOp::Backup { .. } | VoiceprintOp::Restore { .. }, _) | (_, Err(_)) => false,
+        (VoiceprintOp::Enroll { .. }, Ok(added)) => *added > 0,
+        _ => true,
+    };
+    let auto_backup = match (&ctx.backups, wants_backup) {
+        (Some(backups), true) => {
+            let count = profiles.as_ref().map_or(0, Vec::len);
+            store
+                .store_file()
+                .and_then(|file| backups.backup_store(&file, count).err())
+        }
+        _ => None,
+    };
     VoiceprintDone {
         op,
         outcome,
         status,
         profiles,
+        auto_backup,
+        backups: ctx.backups.as_ref().map(VoiceprintBackups::list),
+    }
+}
+
+fn backup(
+    store: &mut dyn Voiceprints,
+    passphrase: Option<&Passphrase>,
+    ctx: &OpContext,
+) -> Result<usize, VoiceprintError> {
+    let backups = ctx
+        .backups
+        .as_ref()
+        .ok_or_else(|| other("バックアップの置き場がありません。"))?;
+    let count = store.list()?.len();
+    match passphrase {
+        None => {
+            let file = store
+                .store_file()
+                .ok_or_else(|| other("声紋ストアの場所がわかりません。"))?;
+            backups
+                .backup_store(&file, count)
+                .map(|made| usize::from(made.is_some()))
+                .map_err(other)
+        }
+        Some(passphrase) => {
+            let recognizer = ctx.recognizer.as_ref().ok_or_else(|| {
+                other("話者識別の有効な音声認識エンジンが動いていないため、作れません。")
+            })?;
+            backups
+                .backup_with_passphrase(count, |path| {
+                    recognizer.export_voiceprints(path, &passphrase.0)
+                })
+                .map(|_| 1)
+                .map_err(other)
+        }
+    }
+}
+
+fn restore(
+    store: &mut dyn Voiceprints,
+    source: &RestoreSource,
+    passphrase: Option<&Passphrase>,
+    ctx: &OpContext,
+) -> Result<usize, VoiceprintError> {
+    let backups = ctx
+        .backups
+        .as_ref()
+        .ok_or_else(|| other("バックアップの置き場がありません。"))?;
+    let (path, kind) = backups.source(source).map_err(other)?;
+    let file = store
+        .store_file()
+        .ok_or_else(|| other("声紋ストアの場所がわかりません。"))?;
+    match kind {
+        VoiceprintBackupKind::Device => {
+            let aside = backups.set_aside(&file).map_err(other)?;
+            replace_store(&file, &path).map_err(other)?;
+            let opened = store.reload().and_then(|()| store.status());
+            if let Err(e) = opened {
+                // 鍵が合わない（別の PC・利用者の世代）: 元のストアへ戻す。
+                put_back(&file, aside.as_deref());
+                let _ = store.reload();
+                return Err(VoiceprintError::new(
+                    e.kind,
+                    "このバックアップはこの PC・この利用者の鍵では開けないため、戻しませんでした。\
+                     別の PC へ移すときはパスフレーズのバックアップを使ってください。",
+                ));
+            }
+            Ok(0)
+        }
+        VoiceprintBackupKind::Passphrase => {
+            let passphrase =
+                passphrase.ok_or_else(|| other("このバックアップにはパスフレーズが要ります。"))?;
+            let recognizer = ctx.recognizer.as_ref().ok_or_else(|| {
+                other("話者識別の有効な音声認識エンジンが動いていないため、戻せません。")
+            })?;
+            backups.set_aside(&file).map_err(other)?;
+            recognizer
+                .import_voiceprints(&path, &passphrase.0)
+                .map_err(|e| {
+                    other(format!(
+                        "戻せません（パスフレーズが違う、または壊れています。声紋ストアは変えていません）: {e}"
+                    ))
+                })?;
+            let _ = store.reload();
+            Ok(0)
+        }
     }
 }
 
@@ -263,6 +419,7 @@ pub struct VoiceprintState {
     pub store: VoiceprintStoreState,
     pub profiles: Vec<VoiceprintProfileView>,
     pub working: bool,
+    pub backups: Vec<VoiceprintBackupInfo>,
 }
 
 impl Default for VoiceprintState {
@@ -273,6 +430,7 @@ impl Default for VoiceprintState {
             },
             profiles: Vec::new(),
             working: false,
+            backups: Vec::new(),
         }
     }
 }
@@ -297,6 +455,12 @@ impl Core {
             state: self.voiceprints.store.clone(),
             profiles: self.voiceprints.profiles.clone(),
             working: self.voiceprints.working,
+            backups: self
+                .voiceprints
+                .backups
+                .iter()
+                .map(VoiceprintBackupInfo::view)
+                .collect(),
         }
     }
 
@@ -317,6 +481,7 @@ impl Core {
                 store: VoiceprintStoreState::Loading,
                 profiles: Vec::new(),
                 working: true,
+                backups: Vec::new(),
             },
         };
         vec![self.voiceprint_event()]
@@ -452,6 +617,93 @@ impl Core {
         Ok(self.start_voiceprint_op(VoiceprintOp::Delete { id: id.to_owned() }))
     }
 
+    /// `BackupVoiceprints`。
+    pub fn backup_voiceprints(&mut self, passphrase: Option<&str>) -> Outcome {
+        self.voiceprint_ready(true)?;
+        let passphrase = match passphrase {
+            Some(p) => Some(self.passphrase_for_engine(p)?),
+            None => None,
+        };
+        Ok(self.start_voiceprint_op(VoiceprintOp::Backup { passphrase }))
+    }
+
+    /// `RestoreVoiceprints`。開けないストア（鍵が合わない・壊れた）からも戻せる。
+    pub fn restore_voiceprints(
+        &mut self,
+        backup_id: Option<&str>,
+        path: Option<&str>,
+        passphrase: Option<&str>,
+    ) -> Outcome {
+        self.voiceprint_ready(false)?;
+        if self.recording.is_some() || self.current_job().is_some() {
+            return reject(
+                RejectCode::Locked,
+                "録音・認識の間は声紋を戻せません。終わってからやり直してください。",
+            );
+        }
+        let (source, kind) = match (backup_id, path) {
+            (Some(id), None) => {
+                let Some(info) = self.voiceprints.backups.iter().find(|b| b.id == id) else {
+                    return reject(
+                        RejectCode::UnknownItem,
+                        "そのバックアップはありません。一覧を読み直してください。",
+                    );
+                };
+                (RestoreSource::Backup(id.to_owned()), info.kind)
+            }
+            (None, Some(path)) => (
+                RestoreSource::File(path.into()),
+                VoiceprintBackupKind::Passphrase,
+            ),
+            _ => {
+                return reject(
+                    RejectCode::InvalidSetting,
+                    "戻すバックアップ（一覧の世代かファイル）を 1 つ選んでください。",
+                );
+            }
+        };
+        let passphrase = match (kind, passphrase) {
+            (VoiceprintBackupKind::Passphrase, Some(p)) => Some(self.passphrase_for_engine(p)?),
+            (VoiceprintBackupKind::Passphrase, None) => {
+                return reject(
+                    RejectCode::InvalidSetting,
+                    "このバックアップを戻すにはパスフレーズが要ります。",
+                );
+            }
+            (VoiceprintBackupKind::Device, _) => None,
+        };
+        Ok(self.start_voiceprint_op(VoiceprintOp::Restore { source, passphrase }))
+    }
+
+    /// パスフレーズの規則と、封印に使うエンジン（話者識別が有効で準備済み）を確かめる。
+    fn passphrase_for_engine(&self, passphrase: &str) -> Result<Passphrase, CommandResult> {
+        let rejected = |code, message: String| Err(CommandResult::rejected(code, message));
+        if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
+            return rejected(
+                RejectCode::InvalidSetting,
+                format!("パスフレーズは {MIN_PASSPHRASE_CHARS} 文字以上にしてください。"),
+            );
+        }
+        if passphrase.chars().any(char::is_control) {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "パスフレーズに改行・タブなどは使えません。".into(),
+            );
+        }
+        if !matches!(
+            self.recognition.engine,
+            crate::recognition::EngineAvailability::Ready
+        ) || !self.wanted_engine().2
+        {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                "パスフレーズのバックアップには、話者識別を有効にした音声認識エンジンの準備が要ります。"
+                    .into(),
+            );
+        }
+        Ok(Passphrase(passphrase.to_owned()))
+    }
+
     fn known_profile(&self, id: &str) -> Result<(), CommandResult> {
         if self.profile(id).is_some() {
             Ok(())
@@ -493,7 +745,34 @@ impl Core {
             )),
             Err(_) => self.voiceprints.profiles.clear(),
         }
+        if let Some(backups) = &done.backups {
+            self.voiceprints.backups.clone_from(backups);
+        }
+        if let Some(reason) = &done.auto_backup {
+            events.push(notice(
+                NoticeLevel::Warning,
+                "voiceprintBackupFailed",
+                format!("声紋のバックアップを作れません: {reason}"),
+            ));
+        }
         match (&done.op, &done.outcome) {
+            (VoiceprintOp::Backup { passphrase }, Ok(made)) => events.push(notice(
+                NoticeLevel::Info,
+                "voiceprintBackedUp",
+                String::from(match (passphrase, made) {
+                    (Some(_), _) => "パスフレーズで封印した声紋のバックアップを作りました。パスフレーズは保存していません（忘れると戻せません）。",
+                    (None, 0) => "声紋は前のバックアップから変わっていません。",
+                    (None, _) => "声紋のバックアップを作りました（この PC・この利用者でだけ戻せます）。",
+                }),
+            )),
+            (VoiceprintOp::Restore { .. }, Ok(_)) => events.push(notice(
+                NoticeLevel::Info,
+                "voiceprintRestored",
+                format!(
+                    "声紋をバックアップから戻しました（{} 人）。戻す前のストアはバックアップの置き場に残しています。",
+                    self.voiceprints.profiles.len()
+                ),
+            )),
             (VoiceprintOp::Enroll { name, .. }, Ok(0)) => events.push(notice(
                 NoticeLevel::Warning,
                 "voiceprintTooShort",
@@ -522,6 +801,8 @@ fn failure_notice(op: &VoiceprintOp, error: &VoiceprintError) -> CoreEvent {
         VoiceprintOp::Rename { .. } => "名前を変えられませんでした",
         VoiceprintOp::SetActive { .. } => "識別に使うかを変えられませんでした",
         VoiceprintOp::Delete { .. } => "声紋を削除できませんでした",
+        VoiceprintOp::Backup { .. } => "声紋のバックアップを作れませんでした",
+        VoiceprintOp::Restore { .. } => "声紋を戻せませんでした",
     };
     match error.kind {
         VoiceprintErrorKind::Busy => notice(

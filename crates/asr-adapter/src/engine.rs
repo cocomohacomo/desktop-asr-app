@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -325,6 +326,39 @@ impl Engine {
         // SAFETY: raw は有効。
         check!(self, "asr_engine_voiceprint_reload", unsafe {
             (self.api.asr_engine_voiceprint_reload)(self.raw)
+        })
+        .map(drop)
+    }
+
+    /// 声紋を設定パックに書き出す。パスフレーズで封印するので、別の PC でも同じパスフレーズで
+    /// 読める（声紋ストアの鍵には結び付かない）。登録が無い・ストアを開けないなら失敗する。
+    pub fn export_voiceprints(&mut self, path: &Path, passphrase: &str) -> Result<()> {
+        let p = cstring(&path.to_string_lossy())?;
+        let pass = cstring(passphrase)?;
+        // SAFETY: raw と文字列は有効。
+        check!(self, "asr_engine_export_settings_ex", unsafe {
+            (self.api.asr_engine_export_settings_ex)(
+                self.raw,
+                p.as_ptr(),
+                sys::SETTINGS_VOICEPRINTS | sys::STORE_SEAL,
+                pass.as_ptr(),
+            )
+        })
+        .map(drop)
+    }
+
+    /// 設定パックの声紋を取り込み、エンジンの声紋ストアへ暗号化して保存する（置き換え）。
+    pub fn import_voiceprints(&mut self, path: &Path, passphrase: &str) -> Result<()> {
+        let p = cstring(&path.to_string_lossy())?;
+        let pass = cstring(passphrase)?;
+        // SAFETY: raw と文字列は有効。
+        check!(self, "asr_engine_import_settings_ex", unsafe {
+            (self.api.asr_engine_import_settings_ex)(
+                self.raw,
+                p.as_ptr(),
+                sys::SETTINGS_VOICEPRINTS,
+                pass.as_ptr(),
+            )
         })
         .map(drop)
     }

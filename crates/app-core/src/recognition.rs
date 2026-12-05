@@ -41,6 +41,16 @@ pub trait Recognizer: Send + Sync {
         let _ = terms;
         Err("この認識器はホットワードに対応していません。".into())
     }
+    /// 声紋をパスフレーズで封印したファイルに書き出す（声紋のバックアップ）。
+    fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        let _ = (path, passphrase);
+        Err("この認識器は声紋のバックアップに対応していません。".into())
+    }
+    /// パスフレーズで封印した声紋を取り込み、声紋ストアへ書く（置き換え）。
+    fn import_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        let _ = (path, passphrase);
+        Err("この認識器は声紋のバックアップに対応していません。".into())
+    }
 }
 
 impl Recognizer for asr_adapter::LiveEngine {
@@ -67,6 +77,16 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
         self.replace_hotwords(terms.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        asr_adapter::LiveEngine::export_voiceprints(self, path.to_owned(), passphrase.to_owned())
+            .map_err(|e| e.to_string())
+    }
+
+    fn import_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        asr_adapter::LiveEngine::import_voiceprints(self, path.to_owned(), passphrase.to_owned())
             .map_err(|e| e.to_string())
     }
 }
@@ -467,7 +487,7 @@ impl Core {
         }
     }
 
-    fn current_job(&self) -> Option<ActiveJob> {
+    pub(crate) fn current_job(&self) -> Option<ActiveJob> {
         self.recognition.job.filter(|j| !j.cancelling)
     }
 

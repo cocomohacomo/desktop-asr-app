@@ -357,6 +357,8 @@ fn known_speakers_limit_identified_labels() {
         outcome: Ok(0),
         status: Ok(()),
         profiles: Ok(vec![profile("spk_a", "山田"), profile("spk_b", "佐藤")]),
+        auto_backup: None,
+        backups: None,
     });
     // 声紋ストアにいない人・重複は拒否する。
     let (result, _) = core.execute(&Command::SetProjectKnownSpeakers {

@@ -221,6 +221,22 @@ pub enum Command {
     DeleteVoiceprint {
         profile_id: String,
     },
+    /// 声紋ストアのバックアップを今作る。`passphrase` が無ければ暗号化されたストアをそのまま
+    /// 写す（この PC・この利用者だけが戻せる）。あれば、そのパスフレーズで封印した形で作る
+    /// （別の PC でも同じパスフレーズで戻せる。話者識別の有効なエンジンが要る）。
+    /// 置き場はアプリ管理領域だけ（任意の場所への書き出しはしない, 16.19.10）。
+    BackupVoiceprints {
+        passphrase: Option<String>,
+    },
+    /// 声紋ストアをバックアップへ戻す（置き換え。戻す前のストアは退避して残す）。
+    /// `backupId`（一覧の世代）か `path`（別の PC から持ってきたパスフレーズのバックアップ）の
+    /// どちらか。パスフレーズで作った世代・ファイルには `passphrase` が要る。
+    #[serde(rename_all = "camelCase")]
+    RestoreVoiceprints {
+        backup_id: Option<String>,
+        path: Option<String>,
+        passphrase: Option<String>,
+    },
 
     // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。
     // 状態は `AsrSettingsChanged`・`DictionariesChanged` で届く。Undo の対象ではない。

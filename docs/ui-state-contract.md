@@ -266,6 +266,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 ### APP-14 Settings（P1）
 
+契約 v0.15.0（声紋ストアのバックアップ, ADR-0005 §10）: `VoiceprintLibraryView.backups` に `[{ id, createdAt, kind: "device" | "passphrase", profiles }]`（新しい順、種類ごとに 7 世代）。端末用（`device`）は自動で作られ（起動時・声紋を変えたとき）、この PC・この利用者でしか戻せない。「今すぐバックアップ」は `BackupVoiceprints {}`、「パスフレーズで保護したバックアップ」は `BackupVoiceprints { passphrase }`（8 文字以上。別の PC へ移すためのもの。パスフレーズは保存されないので、忘れると戻せないことを画面に書く。話者識別のエンジンが準備できていなければ `FeatureUnavailable`）。戻すのは `RestoreVoiceprints { backupId, passphrase? }`（一覧の世代）か `RestoreVoiceprints { path, passphrase }`（別の PC から持ってきた `.seaset` をファイル選択で指定）。戻す前に、今の声紋が置き換わることを確かめる（元は自動で退避される）。結果は `Notice`: `voiceprintBackedUp`・`voiceprintBackupFailed`（自動作成の失敗）・`voiceprintRestored`・`voiceprintAccessDenied`（別の PC の鍵の世代、ストアは元のまま）・`voiceprintFailed`（パスフレーズ違いなど）。無い世代は `UnknownItem`、指定の誤り・パスフレーズ無し・短すぎは `InvalidSetting`、録音・認識の途中は `Locked`。声紋の一般の書き出しは無い（16.19.10）。
+
 アプリ共通とプロジェクト固有を区別。自動保存（初期OFF、10分単位）、プロジェクトBackup（30分・最大10世代）、声紋ストアのBackup、ショートカット（カテゴリ別一覧・検索・競合検知・リセット）、文字送り速度、正文化の既定値（初期ON）。
 
 ### APP-15 ASR Settings / Right Pane（P0）

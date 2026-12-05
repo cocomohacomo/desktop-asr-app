@@ -254,6 +254,30 @@ pub struct VoiceprintLibraryView {
     pub profiles: Vec<VoiceprintProfileView>,
     /// 書き込み・読み込みの途中（終わると次の `VoiceprintsChanged` が届く）。
     pub working: bool,
+    /// 声紋ストアのバックアップ（新しい順）。
+    pub backups: Vec<VoiceprintBackupView>,
+}
+
+/// 声紋ストアのバックアップの 1 世代。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintBackupView {
+    pub id: String,
+    /// 作成日時（UTC, ISO 8601）。
+    pub created_at: String,
+    pub kind: VoiceprintBackupKind,
+    /// その時点の人数。
+    pub profiles: u32,
+}
+
+/// 声紋ストアのバックアップの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceprintBackupKind {
+    /// 暗号化されたストアの写し（この PC・この利用者の鍵でだけ戻せる）。
+    Device,
+    /// パスフレーズで封印（別の PC でも同じパスフレーズで戻せる）。
+    Passphrase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

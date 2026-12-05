@@ -30,6 +30,7 @@ mod rerecognition;
 mod settings;
 mod settings_file;
 mod voiceprint;
+mod voiceprint_backup;
 mod waveform;
 
 pub use actor::{
@@ -50,5 +51,8 @@ pub use settings::{EngineConfig, MAX_HOTWORDS, check_hotwords};
 pub use voiceprint::{
     ENROLL_SECONDS, VoiceprintDone, VoiceprintError, VoiceprintErrorKind, VoiceprintOp,
     VoiceprintService, VoiceprintState, Voiceprints,
+};
+pub use voiceprint_backup::{
+    MIN_PASSPHRASE_CHARS, VOICEPRINT_BACKUP_GENERATIONS, VoiceprintBackupInfo, VoiceprintBackups,
 };
 pub use waveform::{MAX_WAVEFORM_BUCKETS, WaveformJob};

@@ -14,6 +14,7 @@
 //! - [`LiveEngine::cancel`] は呼んだ時点で以後の配送を止め（世代の無効化）、ネイティブの停止は裏で待つ。
 
 use std::any::Any;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -356,6 +357,16 @@ impl LiveEngine {
     /// 声紋ストアを読み直させる（それまでに供給した音声の処理の後）。
     pub fn voiceprint_reload(&self) -> Result<()> {
         self.call(Engine::voiceprint_reload)
+    }
+
+    /// 声紋をパスフレーズで封印した設定パックに書き出す（[`Engine::export_voiceprints`]）。
+    pub fn export_voiceprints(&self, path: PathBuf, passphrase: String) -> Result<()> {
+        self.call(move |engine| engine.export_voiceprints(&path, &passphrase))
+    }
+
+    /// 設定パックの声紋を取り込む（[`Engine::import_voiceprints`]）。
+    pub fn import_voiceprints(&self, path: PathBuf, passphrase: String) -> Result<()> {
+        self.call(move |engine| engine.import_voiceprints(&path, &passphrase))
     }
 
     pub fn engine_stats(&self) -> Result<serde_json::Value> {

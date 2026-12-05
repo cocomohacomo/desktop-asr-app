@@ -216,7 +216,7 @@ impl Actor {
                 self.services = services;
                 self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
-                events.extend(self.attach_voiceprints(voiceprints));
+                events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
                 self.broadcast(&events);
             }
@@ -448,7 +448,9 @@ impl Actor {
             | Command::EnrollVoiceprint { .. }
             | Command::RenameVoiceprint { .. }
             | Command::SetVoiceprintActive { .. }
-            | Command::DeleteVoiceprint { .. } => self.execute_voiceprint(command),
+            | Command::DeleteVoiceprint { .. }
+            | Command::BackupVoiceprints { .. }
+            | Command::RestoreVoiceprints { .. } => self.execute_voiceprint(command),
             Command::CancelJob { job_id } => {
                 let outcome = self.core.cancel_job(job_id);
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -487,6 +489,18 @@ impl Actor {
                 self.core.set_voiceprint_active(profile_id, *active)
             }
             Command::DeleteVoiceprint { profile_id } => self.core.delete_voiceprint(profile_id),
+            Command::BackupVoiceprints { passphrase } => {
+                self.core.backup_voiceprints(passphrase.as_deref())
+            }
+            Command::RestoreVoiceprints {
+                backup_id,
+                path,
+                passphrase,
+            } => self.core.restore_voiceprints(
+                backup_id.as_deref(),
+                path.as_deref(),
+                passphrase.as_deref(),
+            ),
             _ => return self.core.execute(command),
         };
         self.voiceprint_op(outcome)
@@ -647,7 +661,11 @@ impl Actor {
     }
 
     /// 声紋ストアの専用スレッドを起こし、最初の読み込みを頼む。
-    fn attach_voiceprints(&mut self, service: VoiceprintService) -> Vec<CoreEvent> {
+    fn attach_voiceprints(
+        &mut self,
+        service: VoiceprintService,
+        data_dir: Option<&Path>,
+    ) -> Vec<CoreEvent> {
         // 前のスレッドは送り口を捨てると、受け付け済みの操作を終えてから止まる。
         self.voiceprints = None;
         let store = match service {
@@ -656,9 +674,29 @@ impl Actor {
                 return self.core.voiceprints_attached(Some(reason));
             }
         };
-        match spawn_voiceprints(store, self.engine.shared.clone(), self.sender.clone()) {
+        // バックアップの置き場（作れなければバックアップなしで動かし、理由を出す）。
+        let mut events = Vec::new();
+        let backups = data_dir.and_then(|dir| {
+            crate::voiceprint_backup::VoiceprintBackups::open(
+                &dir.join("backups").join("voiceprints"),
+            )
+            .inspect_err(|reason| {
+                events.push(CoreEvent::Notice {
+                    level: contract::NoticeLevel::Warning,
+                    code: "voiceprintBackupFailed".into(),
+                    message: reason.clone(),
+                });
+            })
+            .ok()
+        });
+        match spawn_voiceprints(
+            store,
+            self.engine.shared.clone(),
+            self.sender.clone(),
+            backups,
+        ) {
             Ok(ops) => {
-                let events = self.core.voiceprints_attached(None);
+                events.extend(self.core.voiceprints_attached(None));
                 let _ = ops.send(VoiceprintOp::Refresh);
                 self.voiceprints = Some(ops);
                 events
@@ -836,14 +874,19 @@ fn spawn_voiceprints(
     mut store: Box<dyn Voiceprints>,
     recognizer: engine::SharedRecognizer,
     sender: Sender<Message>,
+    backups: Option<crate::voiceprint_backup::VoiceprintBackups>,
 ) -> std::io::Result<Sender<VoiceprintOp>> {
     let (ops, receiver) = mpsc::channel::<VoiceprintOp>();
     thread::Builder::new()
         .name("voiceprints".into())
         .spawn(move || {
             for op in receiver {
-                let done = run_op(store.as_mut(), op);
                 let current = recognizer.lock().ok().and_then(|r| r.clone());
+                let ctx = crate::voiceprint::OpContext {
+                    backups: backups.clone(),
+                    recognizer: current.clone(),
+                };
+                let done = run_op(store.as_mut(), op, &ctx);
                 if done.changed()
                     && let Some(recognizer) = current
                 {

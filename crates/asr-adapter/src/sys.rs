@@ -132,6 +132,11 @@ pub const ERR_PASSPHRASE_REQUIRED: i32 = -10;
 pub const ERR_ACCESS_DENIED: i32 = -11;
 pub const ERR_INTERNAL: i32 = -12;
 
+/// 設定パックの項目（`asr_engine_export_settings_ex` の flags）: 声紋。
+pub const SETTINGS_VOICEPRINTS: i32 = 32;
+/// 声紋が無くても封印する。
+pub const STORE_SEAL: i32 = 1 << 17;
+
 pub type EventCallback = unsafe extern "C" fn(event: *const AsrEvent, user_data: *mut c_void);
 
 /// 文字列ポインタをアプリ所有の文字列へ写す（NULL は `None`）。
@@ -223,6 +228,8 @@ api! {
     asr_engine_reset_diarization: fn(*mut AsrEngine) -> c_int;
     asr_engine_transcript_clear: fn(*mut AsrEngine);
     asr_engine_voiceprint_reload: fn(*mut AsrEngine) -> c_int;
+    asr_engine_export_settings_ex: fn(*mut AsrEngine, *const c_char, i32, *const c_char) -> c_int;
+    asr_engine_import_settings_ex: fn(*mut AsrEngine, *const c_char, i32, *const c_char) -> c_int;
     asr_engine_voiceprint_profiles: fn(*const AsrEngine, *mut c_char, i32) -> c_int;
     asr_voiceprint_db_open: fn(*const c_char) -> *mut AsrVoiceprintDb;
     asr_voiceprint_db_close: fn(*mut AsrVoiceprintDb);

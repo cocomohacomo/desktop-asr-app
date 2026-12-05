@@ -226,3 +226,83 @@ fn the_engine_reads_people_enrolled_through_the_store() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&f.dir);
 }
+
+/// AT-016: パスフレーズで封印した設定パックで声紋を別の利用者フォルダ（別の PC の鍵）へ移せる。
+/// パスフレーズが違えば取り込まず、パックに名前の平文が無い。
+#[test]
+#[ignore = "ASR_LIB / ASR_ROOT / ASR_AUDIO が要る"]
+fn voiceprints_move_to_another_key_with_a_passphrase() {
+    let f = fixture("passphrase");
+    if !f.library.info().seal_available || !f.library.info().diarization_available {
+        return;
+    }
+    let engine_in = |dir: &Path| {
+        let mut options = EngineOptions::offline(&f.root);
+        options.diarization = true;
+        options.diarization_backend = Some(DiarizationBackend::Native);
+        options.voiceprint_store = Some(Path::new("voiceprints.oed").into());
+        options.user_dir = Some(dir.to_owned());
+        let engine = Engine::create(
+            &f.library,
+            &options,
+            Box::new(|_| {}),
+            std::sync::Arc::default(),
+        )
+        .expect("エンジン");
+        (engine, options)
+    };
+    let names = |engine: &Engine| -> Vec<String> {
+        engine
+            .voiceprint_profiles()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    let a = f.dir.join("pc-a");
+    std::fs::create_dir_all(&a).unwrap();
+    let (mut engine, options) = engine_in(&a);
+    let mut store = f
+        .library
+        .open_voiceprint_store(&options.voiceprint_store_options())
+        .unwrap();
+    store
+        .enroll(&f.audio, f.rate, "sato", Some("佐藤ひみつ"))
+        .unwrap();
+    drop(store);
+    engine.voiceprint_reload().unwrap();
+    let pack = f.dir.join("voiceprints.seaset");
+    engine
+        .export_voiceprints(&pack, "correct horse battery")
+        .expect("書き出し");
+    drop(engine);
+    let bytes = std::fs::read(&pack).unwrap();
+    assert!(bytes.starts_with(b"SEASEC01"), "パスフレーズで封印");
+    let needle = "佐藤ひみつ".as_bytes();
+    assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+
+    // 別の利用者フォルダ（鍵が違う）。
+    let b = f.dir.join("pc-b");
+    std::fs::create_dir_all(&b).unwrap();
+    let (mut engine, _) = engine_in(&b);
+    assert!(names(&engine).is_empty());
+    assert!(
+        engine
+            .import_voiceprints(&pack, "wrong passphrase")
+            .is_err()
+    );
+    assert!(names(&engine).is_empty());
+    engine
+        .import_voiceprints(&pack, "correct horse battery")
+        .expect("取り込み");
+    engine.voiceprint_reload().unwrap();
+    assert_eq!(names(&engine), ["佐藤ひみつ"]);
+    drop(engine);
+    // 取り込んだストアは B の鍵で暗号化されている（平文が無い）。
+    let stored = std::fs::read(b.join("voiceprints.oed")).unwrap();
+    assert!(!stored.windows(needle.len()).any(|w| w == needle));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
