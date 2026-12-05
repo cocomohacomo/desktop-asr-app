@@ -31,6 +31,7 @@ use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
 mod app_db;
+mod batch;
 mod engine;
 mod maintenance;
 mod waveform;
@@ -126,6 +127,10 @@ enum Message {
     Tick,
     /// 起動時に見つけた残った一時ファイル。
     Leftovers(Vec<crate::backup::Leftover>),
+    /// バッチの Job の進捗。
+    BatchProgress(crate::batch::BatchProgress),
+    /// バッチの Job のスレッドが終わった（Job ID）。
+    BatchDone(String),
     /// 波形の作成スレッドの知らせ（世代つき）。
     Waveform(u64, waveform::WaveformReport),
     Shutdown,
@@ -165,6 +170,8 @@ struct Actor {
     waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
     /// アクターが作る認識器の状態。
     engine: engine::EngineSlot,
+    /// バッチ文字起こし。
+    batch: batch::BatchRun,
     sender: Sender<Message>,
 }
 
@@ -217,6 +224,7 @@ impl Actor {
                 self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
                 events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
+                events.extend(self.attach_batch(data_dir.as_deref()));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
                 self.broadcast(&events);
             }
@@ -237,6 +245,14 @@ impl Actor {
             Message::Tick => {
                 let mut events = self.tick();
                 events.extend(self.app_db_tick());
+                self.broadcast(&events);
+            }
+            Message::BatchProgress(progress) => {
+                let events = self.batch_progress(progress);
+                self.broadcast(&events);
+            }
+            Message::BatchDone(id) => {
+                let events = self.batch_done(&id);
                 self.broadcast(&events);
             }
             Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
@@ -271,6 +287,8 @@ impl Actor {
                 if let Some(feeding) = self.feeding.take() {
                     feeding.stop.store(true, Ordering::Release);
                 }
+                // バッチの処理中の Job を止め、中断と記録してから終える。
+                self.batch_on_exit();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
                 drop(self.services.player.take());
@@ -374,6 +392,7 @@ impl Actor {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // コマンドの種類ごとの振り分け（処理は各モジュール）
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
@@ -451,6 +470,15 @@ impl Actor {
             | Command::DeleteVoiceprint { .. }
             | Command::BackupVoiceprints { .. }
             | Command::RestoreVoiceprints { .. } => self.execute_voiceprint(command),
+            Command::EnqueueBatch { .. }
+            | Command::PauseBatch
+            | Command::ResumeBatch
+            | Command::CancelBatchJob { .. }
+            | Command::CancelBatch
+            | Command::RetryBatchJob { .. }
+            | Command::RetryFailedBatch
+            | Command::RelocateBatchInput { .. }
+            | Command::RemoveBatchJob { .. } => self.execute_batch(command),
             Command::CancelJob { job_id } => {
                 let outcome = self.core.cancel_job(job_id);
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -942,6 +970,7 @@ impl CoreHandle {
             app_db: app_db::AppDb::default(),
             waveform_cancel: None,
             engine: engine::EngineSlot::default(),
+            batch: batch::BatchRun::default(),
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()
@@ -953,6 +982,7 @@ impl CoreHandle {
                     }
                     actor.maintain_waveform();
                     actor.maintain_engine();
+                    actor.maintain_batch();
                 }
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);

@@ -90,6 +90,10 @@ pub enum CoreEvent {
         dictionary_id: String,
         terms: Vec<crate::DictionaryTerm>,
     },
+    /// バッチ文字起こしの Job 一覧と状態（購読開始時にも届く）。
+    BatchChanged {
+        batch: BatchView,
+    },
     /// アプリ管理 DB のバックアップ（置き場の状態・作成中・世代）。
     AppDbBackupsChanged {
         backups: AppDbBackupsView,
@@ -436,6 +440,84 @@ pub struct AppDbBackupsView {
     pub working: bool,
     /// 有効な世代（新しい順）。
     pub items: Vec<AppDbBackupView>,
+}
+
+/// バッチ文字起こし（APP-10, ADR-0006）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchView {
+    /// 使えない理由（アプリ管理領域・認識エンジンが無い、記録を開けない）。あれば操作を受けない。
+    pub unavailable: Option<String>,
+    /// バッチ全体の一時停止。
+    pub paused: bool,
+    /// リアルタイム処理を優先するための制限。
+    pub throttle: BatchThrottle,
+    /// 前回の出力先（次の登録の初期値）。
+    pub last_output_dir: Option<String>,
+    /// 投入順。
+    pub jobs: Vec<BatchJobView>,
+    /// 完了した数と、取り消しを除いた総数（全体進捗, 16.32）。
+    pub completed: u32,
+    pub total: u32,
+}
+
+/// リアルタイム処理を優先するためのバッチの制限（16.15）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchThrottle {
+    /// 制限なし。
+    Full,
+    /// 縮退（録音・画面の認識中。実時間の速さまで）。
+    Reduced,
+    /// 待機（画面の認識が遅れている）。
+    Waiting,
+}
+
+/// バッチの 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchJobView {
+    pub id: String,
+    pub input_path: String,
+    pub input_name: String,
+    pub output_dir: String,
+    /// 公開した成果物（完了のとき）。
+    pub output_path: Option<String>,
+    pub state: BatchJobState,
+    /// 処理中の段階。
+    pub stage: Option<BatchStage>,
+    /// 実測した進捗だけ（測れない段階は不定）。完了は公開後に限る。
+    pub progress: crate::common::Progress,
+    pub error: Option<String>,
+    /// 実行した回数。
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchJobState {
+    Queued,
+    Running,
+    /// 成果物の公開中（処理中として見せてよい）。
+    Publishing,
+    Completed,
+    Failed,
+    /// 中断（再開時に先頭から処理する）。
+    Interrupted,
+    Cancelled,
+    /// 入力ファイルが無い・変わった（再指定待ち）。
+    NeedsInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchStage {
+    /// 入力の確認。
+    Checking,
+    /// 音声の読み込み・前処理・認識。
+    Recognizing,
+    /// 保存・検証・公開。
+    Saving,
 }
 
 /// アプリ管理 DB のバックアップの 1 世代。

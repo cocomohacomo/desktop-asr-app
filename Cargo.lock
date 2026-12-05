@@ -75,6 +75,7 @@ version = "0.1.0"
 dependencies = [
  "asr-adapter",
  "audio",
+ "batch",
  "contract",
  "domain",
  "editing",

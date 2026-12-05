@@ -97,7 +97,7 @@ impl Actor {
     }
 
     /// エンジン用の辞書のファイル（辞書が変わったときだけ書き直す）。
-    fn engine_dictionary(&mut self) -> (Option<PathBuf>, Vec<CoreEvent>) {
+    pub(super) fn engine_dictionary(&mut self) -> (Option<PathBuf>, Vec<CoreEvent>) {
         let version = self.core.dictionary_version();
         if let Some((v, path)) = &self.engine.dictionary
             && *v == version

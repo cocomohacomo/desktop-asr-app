@@ -41,6 +41,10 @@ pub trait Recognizer: Send + Sync {
         let _ = terms;
         Err("この認識器はホットワードに対応していません。".into())
     }
+    /// まだ認識していない音声の長さ（秒）。バッチの優先制御が画面の処理の遅れを見る。
+    fn backlog_sec(&self) -> Option<f64> {
+        None
+    }
     /// 声紋をパスフレーズで封印したファイルに書き出す（声紋のバックアップ）。
     fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
         let _ = (path, passphrase);
@@ -78,6 +82,11 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
         self.replace_hotwords(terms.to_vec())
             .map_err(|e| e.to_string())
+    }
+
+    fn backlog_sec(&self) -> Option<f64> {
+        let stats = self.stats();
+        Some(stats.queued_sec() + stats.engine_pending_sec)
     }
 
     fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
@@ -395,6 +404,10 @@ impl Core {
     }
 
     /// ライブエンジンを使える（準備中を含む）か。
+    pub(crate) fn engine_availability(&self) -> &EngineAvailability {
+        &self.recognition.engine
+    }
+
     pub(crate) fn engine_usable(&self) -> bool {
         matches!(
             self.recognition.engine,

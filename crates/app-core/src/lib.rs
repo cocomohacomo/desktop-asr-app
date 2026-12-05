@@ -17,6 +17,7 @@
 
 mod actor;
 mod backup;
+mod batch;
 mod core;
 mod db_backup;
 pub mod demo;
@@ -37,6 +38,7 @@ pub use actor::{
     AudioLoader, CoreHandle, EngineFactory, EventSink, FileLoader, Microphone, Services, StreamSink,
 };
 pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
+pub use batch::{RESUME_BACKLOG_SEC, WAIT_BACKLOG_SEC};
 pub use core::{Core, SpeakerEntry};
 pub use db_backup::{
     DB_BACKUP_GENERATIONS, DB_BACKUP_INTERVAL, DbBackupInfo, DbBackups, Sealer, losses,

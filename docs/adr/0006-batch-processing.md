@@ -51,12 +51,12 @@
 - `publishing` → 公開先が記録の SHA-256 と合えば完了。合わなくても一時成果物が合えば公開をやり直す（公開先に別のファイルがあれば番号を進める）。どちらも無ければ `interrupted`。
 - `completed` → 公開先が無い・大きさが違えば `failed`（「成果物が見つからない」）。自動では再処理しない。毎回の起動で全体の SHA-256 は数えない（大きさだけ）。
 - 何度行っても同じ結果になる（冪等）。結果は `Notice` `batchRestored` で知らせ、一時停止していなければ `queued`・`interrupted` を自動で再実行する（16.17.5）。
-- 障害注入の試験（公開の予定の記録後・リンク後・一時成果物の削除後に止める）で、重複・上書き無しに完了へ戻ることを確かめる。
+- 障害注入の試験（公開の予定の記録後・リンク後・一時成果物の削除後に止める）で、重複・上書き無しに完了へ戻ることを確かめる（`crates/batch/tests/publish_recover.rs`）。アプリとしての再起動・復元・再処理しないことは `crates/app-core/tests/batch.rs`。
 
 ## 7. 実行と優先制御（16.15・AT-021）
 
 - 同時に動かす Job は 1 件。並列数の上限は実機の測定（P9）で決めるまで増やさない（16.15: 固定値で過剰に増やさない）。
-- Job ごとにエンジンを作り（画面と同じ ASR 設定・ホットワード）、終わったら解放する。画面のエンジンとは共有しない（録音・画面の認識の開始・停止と競合しない）。メモリはモデル 2 つ分になる（P9 で測定）。
+- Job ごとにエンジンを作り（画面と同じ ASR 設定・辞書・ホットワード）、終わったら解放する。画面のエンジンの準備中（モデルの読み込み中）は始めない（2 つのモデルを同時に読み込まない）。画面のエンジンとは共有しない（録音・画面の認識の開始・停止と競合しない）。メモリはモデル 2 つ分になる（P9 で測定）。
 - 優先制御（ガバナー）: 録音中・画面の認識中は**縮退**（音声の供給を実時間の速さまでに抑える）。画面のエンジンの遅れ（未処理の音声）が 2 秒を超えたら**待機**（供給を止める）し、1 秒を下回ったら縮退へ戻る。録音・認識が終われば**通常**（制限なし）。状態は `BatchView.throttle` に出す。
 - 一時停止（`PauseBatch`）はバッチ全体。処理中の Job は止めて `interrupted` にし、再開で先頭から実行する（チェックポイント再開をしない）。
 - 終了時: 新しい Job を始めず、処理中の Job を止め、状態を `interrupted` と書いてから終える。書く前に落ちても §6 で戻る。
@@ -64,7 +64,8 @@
 ## 8. 契約（v0.16.0）
 
 - コマンド: `EnqueueBatch { paths, outputDir }`、`PauseBatch`、`ResumeBatch`、`CancelBatchJob { jobId }`、`CancelBatch`、`RetryBatchJob { jobId }`、`RetryFailedBatch`、`RelocateBatchInput { jobId, path }`、`RemoveBatchJob { jobId }`。
-- イベント: `BatchChanged { batch }`。`StatusView.batch`（処理中・待機の数、全体の完了数）。`Notice`: `batchEnqueued`（登録できなかったファイルがあれば `warning`）・`batchRestored`・`batchJobFailed`・`batchJobNeedsInput`・`batchFinished`。
+- イベント: `BatchChanged { batch }`。`StatusView.batch`（処理中・待機の数、全体の完了数）。`Notice`: `batchEnqueued`（登録できなかったファイルがあれば `warning`）・`batchRestored`・`batchRecoveryFailed`・`batchJobFailed`・`batchJobNeedsInput`・`batchFinished`・`batchStateNotSaved`。
+- 拒否: 使えない（アプリ管理領域・エンジンが無い）`FeatureUnavailable`、無い Job `UnknownItem`、出力先が無い・登録できるファイルが無い・完了の再試行・処理中の取り消し以外の不適切な状態・内容の違う再指定 `InvalidSetting`、記録・ファイルを読み書きできない `FileAccess`。
 
 ## 9. 未実装（後続）
 

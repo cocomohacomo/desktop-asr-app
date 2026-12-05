@@ -1,0 +1,759 @@
+//! バッチ文字起こしの受け付け・状態・実行の管理（ADR-0006）。Job の実行は [`crate::batch`]。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+
+use batch::{IdentityCheck, InputIdentity, Job, JobDb, JobState, NewJob, Stage};
+use contract::{
+    BatchJobState, BatchJobView, BatchStage, BatchView, Command, CommandResult, CoreEvent,
+    NoticeLevel, Progress, RejectCode,
+};
+
+use super::{Actor, Message};
+use crate::batch::{BatchProgress, Governor, JobContext, JobOutcome, run_job};
+use crate::recognition::{AudioTrack, EngineAvailability};
+use crate::settings::EngineConfig;
+
+type Outcome = (CommandResult, Vec<CoreEvent>);
+
+/// Job の記録の置き場（アプリ管理領域の中）。
+const BATCH_DB: &str = "batch.db";
+const META_PAUSED: &str = "paused";
+const META_OUTPUT_DIR: &str = "lastOutputDir";
+
+fn notice(level: NoticeLevel, code: &str, message: String) -> CoreEvent {
+    CoreEvent::Notice {
+        level,
+        code: code.into(),
+        message,
+    }
+}
+
+fn rejected(code: RejectCode, message: impl Into<String>) -> Outcome {
+    (CommandResult::rejected(code, message), Vec::new())
+}
+
+/// 処理中の Job を止める理由（止まった後の状態を決める）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopReason {
+    Cancel,
+    Pause,
+    Shutdown,
+}
+
+struct Running {
+    id: String,
+    stop: Arc<AtomicBool>,
+    reason: Option<StopReason>,
+    handle: Option<JoinHandle<JobOutcome>>,
+}
+
+/// アクターが持つバッチの状態。
+#[derive(Default)]
+pub(super) struct BatchRun {
+    db: Option<JobDb>,
+    db_path: Option<PathBuf>,
+    unavailable: Option<String>,
+    paused: bool,
+    running: Option<Running>,
+    /// 処理中の Job の段階と実測の進捗。
+    progress: Option<BatchProgress>,
+    pub(super) governor: Arc<Governor>,
+    /// この起動で Job を処理した（キューが空になったら知らせる）。
+    worked: bool,
+}
+
+impl std::fmt::Debug for BatchRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchRun")
+            .field("db_path", &self.db_path)
+            .field("paused", &self.paused)
+            .field("running", &self.running.as_ref().map(|r| &r.id))
+            .finish_non_exhaustive()
+    }
+}
+
+fn job_state(state: JobState) -> BatchJobState {
+    match state {
+        JobState::Queued => BatchJobState::Queued,
+        JobState::Running => BatchJobState::Running,
+        JobState::Publishing => BatchJobState::Publishing,
+        JobState::Completed => BatchJobState::Completed,
+        JobState::Failed => BatchJobState::Failed,
+        JobState::Interrupted => BatchJobState::Interrupted,
+        JobState::Cancelled => BatchJobState::Cancelled,
+        JobState::NeedsInput => BatchJobState::NeedsInput,
+    }
+}
+
+fn stage_view(stage: Stage) -> BatchStage {
+    match stage {
+        Stage::Checking => BatchStage::Checking,
+        Stage::Recognizing => BatchStage::Recognizing,
+        Stage::Saving => BatchStage::Saving,
+    }
+}
+
+impl BatchRun {
+    fn view(&self) -> BatchView {
+        let jobs = self
+            .db
+            .as_ref()
+            .and_then(|db| db.jobs().ok())
+            .unwrap_or_default();
+        let live = self.progress.as_ref();
+        let views: Vec<BatchJobView> = jobs
+            .iter()
+            .map(|job| {
+                let running = matches!(job.state, JobState::Running | JobState::Publishing);
+                let measured = live.filter(|p| running && p.id == job.id);
+                let (stage, done, total) = measured.map_or((job.stage, job.done, job.total), |p| {
+                    (Some(p.stage), p.done, p.total)
+                });
+                let progress = match job.state {
+                    JobState::Completed => Progress::Determinate { done: 1, total: 1 },
+                    _ if running && stage == Some(Stage::Recognizing) && total > 0 => {
+                        Progress::Determinate {
+                            done: done.min(total),
+                            total,
+                        }
+                    }
+                    _ if running => Progress::Indeterminate,
+                    _ => Progress::None,
+                };
+                BatchJobView {
+                    id: job.id.clone(),
+                    input_path: job.input.path.clone(),
+                    input_name: job.input_name(),
+                    output_dir: job.output_dir.clone(),
+                    output_path: (job.state == JobState::Completed)
+                        .then(|| job.output_path.clone())
+                        .flatten(),
+                    state: job_state(job.state),
+                    stage: if running { stage.map(stage_view) } else { None },
+                    progress,
+                    error: job.error.clone(),
+                    attempts: job.attempts,
+                }
+            })
+            .collect();
+        let count = |pred: &dyn Fn(&Job) -> bool| {
+            u32::try_from(jobs.iter().filter(|j| pred(j)).count()).unwrap_or(u32::MAX)
+        };
+        BatchView {
+            unavailable: self.unavailable.clone(),
+            paused: self.paused,
+            throttle: self.governor.throttle(),
+            last_output_dir: self
+                .db
+                .as_ref()
+                .and_then(|db| db.meta(META_OUTPUT_DIR).ok().flatten()),
+            completed: count(&|j| j.state == JobState::Completed),
+            total: count(&|j| j.state != JobState::Cancelled),
+            jobs: views,
+        }
+    }
+}
+
+impl Actor {
+    fn batch_changed(&mut self) -> Vec<CoreEvent> {
+        let view = self.batch.view();
+        self.core.set_batch(view)
+    }
+
+    /// アプリ管理領域の Job の記録を開き、前回の状態を回復して、残りを再開する（16.17.5）。
+    pub(super) fn attach_batch(&mut self, data_dir: Option<&Path>) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        let Some(data_dir) = data_dir else {
+            self.batch.unavailable = Some("アプリ管理領域が設定されていません。".into());
+            events.extend(self.batch_changed());
+            return events;
+        };
+        if self.services.engines.is_none() {
+            self.batch.unavailable =
+                Some("音声認識のエンジンを作れないため、バッチ処理を使えません。".into());
+        }
+        let path = data_dir.join(BATCH_DB);
+        let opened = std::fs::create_dir_all(data_dir)
+            .map_err(|e| batch::BatchError(format!("アプリ管理領域を作れません: {e}")))
+            .and_then(|()| JobDb::open(&path));
+        match opened {
+            Ok(db) => {
+                match batch::recover(&db) {
+                    Ok(report) => {
+                        let mut parts = Vec::new();
+                        if !report.interrupted.is_empty() {
+                            parts.push(format!(
+                                "処理中だった {} 件を先頭から処理し直します",
+                                report.interrupted.len()
+                            ));
+                        }
+                        if !report.completed.is_empty() {
+                            parts.push(format!(
+                                "公開の途中だった {} 件を完了にしました",
+                                report.completed.len()
+                            ));
+                        }
+                        if !report.lost.is_empty() {
+                            parts.push(format!(
+                                "完了した {} 件の成果物が見つかりません（再処理はしていません）",
+                                report.lost.len()
+                            ));
+                        }
+                        if !parts.is_empty() {
+                            events.push(notice(
+                                if report.lost.is_empty() {
+                                    NoticeLevel::Info
+                                } else {
+                                    NoticeLevel::Warning
+                                },
+                                "batchRestored",
+                                format!("前回のバッチ処理を復元しました: {}。", parts.join("、")),
+                            ));
+                        }
+                    }
+                    Err(e) => events.push(notice(
+                        NoticeLevel::Error,
+                        "batchRecoveryFailed",
+                        format!("前回のバッチ処理を確かめられません: {e}"),
+                    )),
+                }
+                self.batch.paused = db.meta(META_PAUSED).ok().flatten().as_deref() == Some("true");
+                self.batch.db = Some(db);
+                self.batch.db_path = Some(path);
+            }
+            Err(e) => self.batch.unavailable = Some(e.0),
+        }
+        events.extend(self.batch_changed());
+        events
+    }
+
+    /// リアルタイム処理の状態を制御へ伝え、空いていれば次の Job を始める。
+    pub(super) fn maintain_batch(&mut self) {
+        let realtime = self.recorder.is_some() || self.feeding.is_some();
+        self.batch
+            .governor
+            .set_realtime(realtime, self.services.recognizer.clone());
+        let events = self.batch_schedule();
+        self.broadcast(&events);
+    }
+
+    fn batch_schedule(&mut self) -> Vec<CoreEvent> {
+        if self.batch.paused
+            || self.batch.running.is_some()
+            || self.batch.unavailable.is_some()
+            // 画面のエンジンの準備中は、もう 1 つのモデルを同時に読み込まない。
+            || self.core.engine_availability() == &EngineAvailability::Preparing
+        {
+            return Vec::new();
+        }
+        let (Some(db), Some(db_path), Some(factory)) = (
+            self.batch.db.as_ref(),
+            self.batch.db_path.clone(),
+            self.services.engines.clone(),
+        ) else {
+            return Vec::new();
+        };
+        let Some(job) = db
+            .jobs()
+            .ok()
+            .and_then(|jobs| jobs.into_iter().find(|j| j.state.runnable()))
+        else {
+            return Vec::new();
+        };
+        if let Err(e) = db.start(&job.id) {
+            return vec![notice(NoticeLevel::Error, "batchJobFailed", e.0)];
+        }
+        let Ok(Some(job)) = db.job(&job.id) else {
+            return Vec::new();
+        };
+        let (job, db_path, factory) = (job, db_path, factory);
+        let (english, normalize, speakers) = self.core.wanted_engine();
+        let (dictionary, mut events) = self.engine_dictionary();
+        let config = EngineConfig {
+            english,
+            normalize,
+            speakers,
+            dictionary,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let sender = self.sender.clone();
+        let done_sender = self.sender.clone();
+        let id = job.id.clone();
+        let ctx = JobContext {
+            job,
+            db_path,
+            factory,
+            config,
+            hotwords: self.core.hotwords().1,
+            governor: Arc::clone(&self.batch.governor),
+            stop: Arc::clone(&stop),
+            report: Box::new(move |progress| {
+                let _ = sender.send(Message::BatchProgress(progress));
+            }),
+        };
+        let spawned = thread::Builder::new().name("batch-job".into()).spawn({
+            let id = id.clone();
+            move || {
+                let outcome = run_job(&ctx);
+                let _ = done_sender.send(Message::BatchDone(id));
+                outcome
+            }
+        });
+        match spawned {
+            Ok(handle) => {
+                self.batch.worked = true;
+                self.batch.progress = None;
+                self.batch.running = Some(Running {
+                    id,
+                    stop,
+                    reason: None,
+                    handle: Some(handle),
+                });
+            }
+            Err(e) => {
+                let Some(db) = self.batch.db.as_ref() else {
+                    return events;
+                };
+                let _ = db.set_state(
+                    &id,
+                    JobState::Failed,
+                    Some(&format!("処理を始められません: {e}")),
+                );
+            }
+        }
+        events.extend(self.batch_changed());
+        events
+    }
+
+    pub(super) fn batch_progress(&mut self, progress: BatchProgress) -> Vec<CoreEvent> {
+        if self
+            .batch
+            .running
+            .as_ref()
+            .is_some_and(|r| r.id == progress.id)
+        {
+            self.batch.progress = Some(progress);
+        }
+        self.batch_changed().into_iter().collect()
+    }
+
+    /// Job のスレッドが終わった。
+    pub(super) fn batch_done(&mut self, id: &str) -> Vec<CoreEvent> {
+        let Some(mut running) = self.batch.running.take().filter(|r| r.id == id) else {
+            return Vec::new();
+        };
+        self.batch.progress = None;
+        let outcome = running
+            .handle
+            .take()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_else(|| JobOutcome::Failed("処理が異常終了しました。".into()));
+        let mut events = self.record_outcome(id, &outcome, running.reason);
+        events.extend(self.batch_schedule());
+        events.extend(self.batch_changed());
+        if self.batch.running.is_none() && self.batch.worked {
+            let jobs = self
+                .batch
+                .db
+                .as_ref()
+                .and_then(|db| db.jobs().ok())
+                .unwrap_or_default();
+            if !self.batch.paused && !jobs.iter().any(|j| j.state.runnable()) {
+                self.batch.worked = false;
+                let completed = jobs
+                    .iter()
+                    .filter(|j| j.state == JobState::Completed)
+                    .count();
+                let failed = jobs
+                    .iter()
+                    .filter(|j| matches!(j.state, JobState::Failed | JobState::NeedsInput))
+                    .count();
+                events.push(notice(
+                    if failed == 0 {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    },
+                    "batchFinished",
+                    format!(
+                        "バッチ処理が終わりました（完了 {completed} 件、要対応 {failed} 件）。"
+                    ),
+                ));
+            }
+        }
+        events
+    }
+
+    fn record_outcome(
+        &mut self,
+        id: &str,
+        outcome: &JobOutcome,
+        reason: Option<StopReason>,
+    ) -> Vec<CoreEvent> {
+        let Some(db) = self.batch.db.as_ref() else {
+            return Vec::new();
+        };
+        let name = db
+            .job(id)
+            .ok()
+            .flatten()
+            .map(|j| j.input_name())
+            .unwrap_or_default();
+        let written = match outcome {
+            JobOutcome::Completed(_) => Ok(Vec::new()),
+            JobOutcome::Failed(message) => db
+                .set_state(id, JobState::Failed, Some(message))
+                .map(|()| {
+                    vec![notice(
+                        NoticeLevel::Warning,
+                        "batchJobFailed",
+                        format!("「{name}」を処理できませんでした: {message}"),
+                    )]
+                }),
+            JobOutcome::NeedsInput(message) => db
+                .set_state(id, JobState::NeedsInput, Some(message))
+                .map(|()| {
+                    vec![notice(
+                        NoticeLevel::Warning,
+                        "batchJobNeedsInput",
+                        format!(
+                            "「{name}」の入力ファイルを確かめられません: {message} ファイルを指定し直してください。"
+                        ),
+                    )]
+                }),
+            JobOutcome::Stopped => {
+                let (state, message) = match reason {
+                    Some(StopReason::Cancel) => (JobState::Cancelled, None),
+                    Some(StopReason::Shutdown) => (
+                        JobState::Interrupted,
+                        Some("アプリの終了で中断しました。次回の起動時に先頭から処理し直します。"),
+                    ),
+                    Some(StopReason::Pause) | None => (
+                        JobState::Interrupted,
+                        Some("一時停止で中断しました。再開すると先頭から処理し直します。"),
+                    ),
+                };
+                db.set_state(id, state, message).map(|()| Vec::new())
+            }
+        };
+        match written {
+            Ok(events) => events,
+            Err(e) => vec![notice(
+                NoticeLevel::Error,
+                "batchStateNotSaved",
+                format!("バッチの状態を記録できません: {e}"),
+            )],
+        }
+    }
+
+    fn stop_running(&mut self, reason: StopReason) {
+        if let Some(running) = &mut self.batch.running {
+            running.reason.get_or_insert(reason);
+            running.stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// 終了時: 処理中の Job を止めて中断と記録する（記録してから終える, 16.16）。
+    pub(super) fn batch_on_exit(&mut self) {
+        self.stop_running(StopReason::Shutdown);
+        if let Some(mut running) = self.batch.running.take() {
+            let outcome = running
+                .handle
+                .take()
+                .and_then(|h| h.join().ok())
+                .unwrap_or(JobOutcome::Stopped);
+            self.record_outcome(&running.id, &outcome, running.reason);
+        }
+    }
+
+    fn batch_ready(&self) -> Result<&JobDb, CommandResult> {
+        if let Some(reason) = &self.batch.unavailable {
+            return Err(CommandResult::rejected(
+                RejectCode::FeatureUnavailable,
+                reason.clone(),
+            ));
+        }
+        self.batch.db.as_ref().ok_or_else(|| {
+            CommandResult::rejected(
+                RejectCode::FeatureUnavailable,
+                "バッチの記録を開けていません。",
+            )
+        })
+    }
+
+    fn batch_job(&self, id: &str) -> Result<Job, CommandResult> {
+        let db = self.batch_ready()?;
+        db.job(id).ok().flatten().ok_or_else(|| {
+            CommandResult::rejected(RejectCode::UnknownItem, "その Job はありません。")
+        })
+    }
+
+    pub(super) fn execute_batch(&mut self, command: &Command) -> Outcome {
+        let outcome = match command {
+            Command::EnqueueBatch { paths, output_dir } => self.enqueue_batch(paths, output_dir),
+            Command::PauseBatch => self.set_batch_paused(true),
+            Command::ResumeBatch => self.set_batch_paused(false),
+            Command::CancelBatchJob { job_id } => self.cancel_batch_job(job_id),
+            Command::CancelBatch => self.cancel_batch(),
+            Command::RetryBatchJob { job_id } => self.retry_batch_job(job_id),
+            Command::RetryFailedBatch => self.retry_failed_batch(),
+            Command::RelocateBatchInput { job_id, path } => self.relocate_batch_input(job_id, path),
+            Command::RemoveBatchJob { job_id } => self.remove_batch_job(job_id),
+            _ => return rejected(RejectCode::NotImplemented, "バッチの操作ではありません。"),
+        };
+        let (result, mut events) = outcome;
+        if matches!(result, CommandResult::Accepted) {
+            events.extend(self.batch_schedule());
+            events.extend(self.batch_changed());
+        }
+        (result, events)
+    }
+
+    fn enqueue_batch(&mut self, paths: &[String], output_dir: &str) -> Outcome {
+        if let Err(r) = self.batch_ready() {
+            return (r, Vec::new());
+        }
+        let dir = Path::new(output_dir);
+        if output_dir.trim().is_empty() || !dir.is_dir() {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "出力先には既にあるフォルダを指定してください。",
+            );
+        }
+        if paths.is_empty() {
+            return rejected(RejectCode::InvalidSetting, "入力ファイルを選んでください。");
+        }
+        let mut jobs = Vec::new();
+        let mut skipped = Vec::new();
+        for path in paths {
+            let name = Path::new(path)
+                .file_name()
+                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            // 形式だけを調べる（中身は処理のときに読む）。
+            if let Err(e) = AudioTrack::open(path) {
+                skipped.push(format!("「{name}」: {e}"));
+                continue;
+            }
+            match InputIdentity::capture(Path::new(path)) {
+                Ok(input) => jobs.push(NewJob {
+                    input,
+                    output_dir: output_dir.to_owned(),
+                }),
+                Err(e) => skipped.push(format!("「{name}」: {e}")),
+            }
+        }
+        if jobs.is_empty() {
+            return rejected(
+                RejectCode::InvalidSetting,
+                format!("登録できるファイルがありません: {}", skipped.join(" / ")),
+            );
+        }
+        let Some(db) = self.batch.db.as_mut() else {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                "バッチの記録を開けていません。",
+            );
+        };
+        if let Err(e) = db.enqueue(&jobs) {
+            return rejected(RejectCode::FileAccess, e.0);
+        }
+        let _ = db.set_meta(META_OUTPUT_DIR, output_dir);
+        let message = if skipped.is_empty() {
+            format!("{} 件をバッチに登録しました。", jobs.len())
+        } else {
+            format!(
+                "{} 件をバッチに登録しました。登録できなかったファイル: {}",
+                jobs.len(),
+                skipped.join(" / ")
+            )
+        };
+        (
+            CommandResult::Accepted,
+            vec![notice(
+                if skipped.is_empty() {
+                    NoticeLevel::Info
+                } else {
+                    NoticeLevel::Warning
+                },
+                "batchEnqueued",
+                message,
+            )],
+        )
+    }
+
+    fn set_batch_paused(&mut self, paused: bool) -> Outcome {
+        let db = match self.batch_ready() {
+            Ok(db) => db,
+            Err(r) => return (r, Vec::new()),
+        };
+        if let Err(e) = db.set_meta(META_PAUSED, if paused { "true" } else { "false" }) {
+            return rejected(RejectCode::FileAccess, e.0);
+        }
+        self.batch.paused = paused;
+        if paused {
+            self.stop_running(StopReason::Pause);
+        }
+        (CommandResult::Accepted, Vec::new())
+    }
+
+    fn cancel_batch_job(&mut self, id: &str) -> Outcome {
+        let job = match self.batch_job(id) {
+            Ok(job) => job,
+            Err(r) => return (r, Vec::new()),
+        };
+        if self.batch.running.as_ref().is_some_and(|r| r.id == id) {
+            self.stop_running(StopReason::Cancel);
+            return (CommandResult::Accepted, Vec::new());
+        }
+        if !job.state.runnable() {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "待機・中断・処理中の Job だけを取り消せます。",
+            );
+        }
+        self.write_state(id, JobState::Cancelled, None)
+    }
+
+    fn cancel_batch(&mut self) -> Outcome {
+        let db = match self.batch_ready() {
+            Ok(db) => db,
+            Err(r) => return (r, Vec::new()),
+        };
+        let jobs = db.jobs().unwrap_or_default();
+        for job in jobs.iter().filter(|j| j.state.runnable()) {
+            if let Err(e) = db.set_state(&job.id, JobState::Cancelled, None) {
+                return rejected(RejectCode::FileAccess, e.0);
+            }
+        }
+        self.stop_running(StopReason::Cancel);
+        (CommandResult::Accepted, Vec::new())
+    }
+
+    fn write_state(&self, id: &str, state: JobState, error: Option<&str>) -> Outcome {
+        match self
+            .batch
+            .db
+            .as_ref()
+            .map(|db| db.set_state(id, state, error))
+        {
+            Some(Ok(())) => (CommandResult::Accepted, Vec::new()),
+            Some(Err(e)) => rejected(RejectCode::FileAccess, e.0),
+            None => rejected(
+                RejectCode::FeatureUnavailable,
+                "バッチの記録を開けていません。",
+            ),
+        }
+    }
+
+    fn retry_batch_job(&mut self, id: &str) -> Outcome {
+        let job = match self.batch_job(id) {
+            Ok(job) => job,
+            Err(r) => return (r, Vec::new()),
+        };
+        match job.state {
+            JobState::Completed => rejected(
+                RejectCode::InvalidSetting,
+                "完了した Job は再処理しません（成果物を上書きしません）。もう一度処理するなら、ファイルを新しく登録してください。",
+            ),
+            JobState::Queued | JobState::Running | JobState::Publishing => {
+                rejected(RejectCode::InvalidSetting, "待機中・処理中の Job です。")
+            }
+            JobState::Failed
+            | JobState::Cancelled
+            | JobState::Interrupted
+            | JobState::NeedsInput => self.write_state(id, JobState::Queued, None),
+        }
+    }
+
+    fn retry_failed_batch(&mut self) -> Outcome {
+        let db = match self.batch_ready() {
+            Ok(db) => db,
+            Err(r) => return (r, Vec::new()),
+        };
+        for job in db.jobs().unwrap_or_default() {
+            if job.state == JobState::Failed
+                && let Err(e) = db.set_state(&job.id, JobState::Queued, None)
+            {
+                return rejected(RejectCode::FileAccess, e.0);
+            }
+        }
+        (CommandResult::Accepted, Vec::new())
+    }
+
+    fn relocate_batch_input(&mut self, id: &str, path: &str) -> Outcome {
+        let job = match self.batch_job(id) {
+            Ok(job) => job,
+            Err(r) => return (r, Vec::new()),
+        };
+        if !matches!(
+            job.state,
+            JobState::NeedsInput | JobState::Failed | JobState::Cancelled | JobState::Interrupted
+        ) || self.batch.running.as_ref().is_some_and(|r| r.id == id)
+        {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "再指定待ち・エラー・取り消し・中断の Job だけ入力を指定し直せます。",
+            );
+        }
+        let new_path = Path::new(path);
+        let mismatch = || {
+            rejected(
+                RejectCode::InvalidSetting,
+                "登録したファイルと内容が違います。元の Job の入力は差し替えません。別のファイルとして処理するなら、新しく登録してください。",
+            )
+        };
+        match job.input.check_at(new_path) {
+            IdentityCheck::Same => {}
+            IdentityCheck::Missing(reason) => return rejected(RejectCode::FileAccess, reason),
+            IdentityCheck::Changed(_) => return mismatch(),
+        }
+        if let Some(recorded) = &job.content_sha256 {
+            match batch::file_sha256(new_path) {
+                Ok((sha, _)) if sha == *recorded => {}
+                Ok(_) => return mismatch(),
+                Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+            }
+        }
+        let input = match InputIdentity::capture(new_path) {
+            Ok(input) => input,
+            Err(e) => return rejected(RejectCode::FileAccess, e.0),
+        };
+        let Some(db) = self.batch.db.as_ref() else {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                "バッチの記録を開けていません。",
+            );
+        };
+        if let Err(e) = db
+            .relocate(id, &input)
+            .and_then(|()| db.set_state(id, JobState::Queued, None))
+        {
+            return rejected(RejectCode::FileAccess, e.0);
+        }
+        (CommandResult::Accepted, Vec::new())
+    }
+
+    fn remove_batch_job(&mut self, id: &str) -> Outcome {
+        let job = match self.batch_job(id) {
+            Ok(job) => job,
+            Err(r) => return (r, Vec::new()),
+        };
+        if !job.state.finished() {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "終わった Job だけを一覧から外せます（先に取り消してください）。",
+            );
+        }
+        match self.batch.db.as_ref().map(|db| db.remove(id)) {
+            Some(Ok(())) => (CommandResult::Accepted, Vec::new()),
+            Some(Err(e)) => rejected(RejectCode::FileAccess, e.0),
+            None => rejected(
+                RejectCode::FeatureUnavailable,
+                "バッチの記録を開けていません。",
+            ),
+        }
+    }
+}

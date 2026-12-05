@@ -250,6 +250,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 ファイルごとに `state`（待機・処理中・完了・エラー・中断・再指定待ち）、段階名、`Progress`。全体進捗は「完了数／総数」と不定進捗を併用できる（16.32）。100%は出力の最終化・検証が終わってから。リアルタイム処理優先で縮退・待機中の表示。操作: `RetryBatchJob`（エラーのみ）、`PauseBatch`, `ResumeBatch`, 入力ファイルの再指定（同一性不一致時、16.33）。
 
+契約 v0.16.0（ADR-0006）: 状態は `BatchChanged { batch }`（購読開始時にも届く）。`batch` は `unavailable`（あれば理由を出して操作を無効に）・`paused`・`throttle`（`full` / `reduced` = 録音・画面の認識中で縮退 / `waiting` = 画面の認識が遅れているので待機）・`lastOutputDir`（出力先の初期値）・`jobs`（投入順）・`completed` / `total`（全体は「完了数／総数」で出し、処理量の割合のようには見せない）。1 件は `{ id, inputPath, inputName, outputDir, outputPath, state, stage, progress, error, attempts }`。`state` は `queued`・`running`・`publishing`（処理中として見せてよい）・`completed`・`failed`・`interrupted`（次は先頭から処理）・`cancelled`・`needsInput`（再指定待ち）。`stage` は `checking`（入力の確認）・`recognizing`（読み込み・前処理・認識）・`saving`（保存・検証・公開）で、`progress` は `recognizing` のときだけ実測の割合、ほかは不定。完了は公開後だけ。操作: 登録 `EnqueueBatch { paths, outputDir }`（ファイル選択・ドラッグ&ドロップ。出力先は既にあるフォルダ。読めないファイルは飛ばして `batchEnqueued` の `warning` で列挙）、`PauseBatch` / `ResumeBatch`（全体。処理中の Job は中断になり再開で先頭から）、`CancelBatchJob { jobId }` / `CancelBatch`、`RetryBatchJob { jobId }`（エラー・取り消し・中断・再指定待ち。完了は `InvalidSetting`）/ `RetryFailedBatch`、`RelocateBatchInput { jobId, path }`（同じ内容のときだけ。違えば `InvalidSetting` で、新しく登録するよう案内する）、`RemoveBatchJob { jobId }`（終わった Job を一覧から外す。成果物は消さない）。成果物は出力先に `<入力の名前>.vdoc`（あれば `(2)` などの連番。既存のファイルは上書きしない）。`Notice`: `batchEnqueued`・`batchRestored`（起動時に前回の Job を復元・再開した）・`batchJobFailed`・`batchJobNeedsInput`・`batchFinished`。`StatusView.batch` は処理中・待機の数と全体の完了数。
+
 ### APP-11 Search & History（P1）
 
 検索結果 → 該当Segmentへ移動。Revision履歴（最大10件、日時・OSユーザー名・概要）、プレビュー、復元確認。復元自体は新しいRevisionを作らない。Undo/Redoとは別物として見せる。

@@ -48,6 +48,8 @@ pub struct Core {
     pub(crate) settings: crate::settings::Settings,
     /// アプリ管理 DB のバックアップの表示（ファイルの操作はアクター）。
     pub(crate) app_db: contract::AppDbBackupsView,
+    /// バッチ文字起こしの表示（アクターが入れる）。
+    pub(crate) batch: contract::BatchView,
 }
 
 impl std::fmt::Debug for Core {
@@ -198,6 +200,15 @@ impl Core {
                 working: false,
                 items: Vec::new(),
             },
+            batch: contract::BatchView {
+                unavailable: Some("アプリ管理領域が設定されていません。".into()),
+                paused: false,
+                throttle: contract::BatchThrottle::Full,
+                last_output_dir: None,
+                jobs: Vec::new(),
+                completed: 0,
+                total: 0,
+            },
         }
     }
 
@@ -293,6 +304,7 @@ impl Core {
             self.asr_settings_event(),
             self.dictionaries_event(),
             self.app_db_event(),
+            self.batch_event(),
         ]
     }
 
@@ -307,6 +319,19 @@ impl Core {
         use crate::recognition::EngineAvailability;
         use contract::{AsrState, Issue, LiveEngineState, NoticeLevel, Progress};
         let mut status = StatusView::idle();
+        let (running, queued, completed, total) = crate::batch::batch_counts(&self.batch);
+        status.batch = contract::BatchStatus {
+            running,
+            queued,
+            progress: if total > 0 {
+                Progress::Determinate {
+                    done: u64::from(completed),
+                    total: u64::from(total),
+                }
+            } else {
+                Progress::None
+            },
+        };
         status.engines.live = match &self.recognition.engine {
             EngineAvailability::Preparing => LiveEngineState::Preparing,
             EngineAvailability::Ready => LiveEngineState::Ready,

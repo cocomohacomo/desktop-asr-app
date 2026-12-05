@@ -238,6 +238,43 @@ pub enum Command {
         passphrase: Option<String>,
     },
 
+    // ---- バッチ文字起こし（APP-10, ADR-0006）。状態は `BatchChanged` で届く。Undo の対象ではない。
+    /// 入力ファイルを 1 件ずつの Job として登録する（音声 1 件につき .vdoc 1 件）。`outputDir` は
+    /// 既にあるフォルダ（次回の初期値として覚える）。登録できないファイルは飛ばして `Notice` で知らせる。
+    #[serde(rename_all = "camelCase")]
+    EnqueueBatch {
+        paths: Vec<String>,
+        output_dir: String,
+    },
+    /// バッチ全体を一時停止する（処理中の Job は止めて中断にし、再開で先頭から処理する）。
+    PauseBatch,
+    ResumeBatch,
+    /// 1 件を取り消す（待機・中断・処理中）。
+    #[serde(rename_all = "camelCase")]
+    CancelBatchJob {
+        job_id: String,
+    },
+    /// 待機・中断・処理中の全件を取り消す。
+    CancelBatch,
+    /// エラー・取り消し・中断・再指定待ちの Job を待機に戻す（先頭から処理する）。完了は再処理しない。
+    #[serde(rename_all = "camelCase")]
+    RetryBatchJob {
+        job_id: String,
+    },
+    /// エラーの Job をすべて待機に戻す。
+    RetryFailedBatch,
+    /// 入力ファイルを再指定する（同じ内容と確かめられたときだけ。違えば `InvalidSetting`）。
+    #[serde(rename_all = "camelCase")]
+    RelocateBatchInput {
+        job_id: String,
+        path: String,
+    },
+    /// 終わった Job を一覧から外す（成果物・入力は消さない）。
+    #[serde(rename_all = "camelCase")]
+    RemoveBatchJob {
+        job_id: String,
+    },
+
     // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。
     // 状態は `AsrSettingsChanged`・`DictionariesChanged` で届く。Undo の対象ではない。
     /// 変える項目だけを送る。英語認識・正文化はエンジンを作り直すため、録音・認識の終わった後に

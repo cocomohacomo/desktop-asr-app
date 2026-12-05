@@ -13,6 +13,7 @@ editing.workspace = true
 contract.workspace = true
 vdoc.workspace = true
 store.workspace = true
+batch.workspace = true
 asr-adapter.workspace = true
 audio.workspace = true
 serde.workspace = true
@@ -23,6 +24,9 @@ sha2 = "0.10"
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }
 store.workspace = true
+batch.workspace = true
+vdoc.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

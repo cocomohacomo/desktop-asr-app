@@ -413,3 +413,70 @@ fn app_db_backup_with_library_seal() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 実ライブラリでのバッチ文字起こし: Job 専用のエンジンで認識し、.vdoc を公開する。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn batch_transcribes_with_the_real_engine() {
+    use contract::BatchJobState;
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let root = std::env::temp_dir().join(format!("live-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let engines = RealEngines {
+        library: Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ"),
+        root: PathBuf::from(env("ASR_ROOT")),
+        english: None,
+    };
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            engines: Some(Arc::new(engines)),
+            data_dir: Some(root.join("data")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let audio = env("ASR_AUDIO");
+    let result = handle.execute(Command::EnqueueBatch {
+        paths: vec![audio.clone()],
+        output_dir: out.to_string_lossy().into_owned(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let output = loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(600))
+            .expect("バッチが終わりません");
+        if let CoreEvent::BatchChanged { batch } = event
+            && let Some(job) = batch.jobs.first()
+        {
+            match job.state {
+                BatchJobState::Completed => break PathBuf::from(job.output_path.clone().unwrap()),
+                BatchJobState::Failed | BatchJobState::NeedsInput => {
+                    panic!("失敗: {:?}", job.error)
+                }
+                _ => {}
+            }
+        }
+    };
+    let opened = vdoc::open(&output).expect("成果物を開ける");
+    let text: String = opened
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect();
+    eprintln!("batch text: {text}");
+    assert!(!text.is_empty());
+    assert!(opened.audio.is_some());
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
