@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app_core::{AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Services};
+use app_core::{
+    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Microphone, Services,
+};
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
 use contract::{Command, CommandResult, CoreEvent};
 use tauri::State;
@@ -49,9 +51,7 @@ const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
 const RATE_HZ: u32 = 16_000;
 const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
 
-/// ライブラリのデコーダで音声ファイルを読む。
-///
-/// リサンプラ（P2 の audio クレート）ができるまでは 16 kHz の音声だけを受け付ける。
+/// ライブラリのデコーダで音声ファイルを読み、認識用に 16 kHz mono へ変換する。
 struct LibraryLoader(Library);
 
 impl AudioLoader for LibraryLoader {
@@ -60,17 +60,24 @@ impl AudioLoader for LibraryLoader {
             .0
             .decode_file(Path::new(path))
             .map_err(|e| format!("音声を読み込めません: {e}"))?;
-        if decoded.sample_rate != RATE_HZ {
-            return Err(format!(
-                "{} Hz の音声にはまだ対応していません（16000 Hz のみ）。",
-                decoded.sample_rate
-            ));
-        }
-        Ok(AudioTrack {
-            path: path.to_owned(),
-            sample_rate: decoded.sample_rate,
-            samples: decoded.to_mono().into(),
-        })
+        let channels = u16::try_from(decoded.channels).map_err(|_| {
+            format!(
+                "{} チャンネルの音声には対応していません。",
+                decoded.channels
+            )
+        })?;
+        AudioTrack::from_pcm(path, decoded.sample_rate, channels, &decoded.samples)
+    }
+}
+
+/// 既定の入力デバイス（マイク）。
+struct DefaultMicrophone;
+
+impl Microphone for DefaultMicrophone {
+    fn open(&self) -> Result<Box<dyn audio::Source>, String> {
+        audio::MicSource::open(None)
+            .map(|mic| Box::new(mic) as Box<dyn audio::Source>)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -90,6 +97,11 @@ fn load_asr() -> Result<(Library, PathBuf), String> {
         return Err(format!("ASRモデルが足りません: {}", missing.join(", ")));
     }
     Ok((library, root))
+}
+
+/// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
+fn recording_dir() -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
 }
 
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
@@ -112,6 +124,8 @@ fn start_core() -> CoreHandle {
                 Services {
                     recognizer: Some(Arc::new(engine)),
                     loader: Some(Arc::new(LibraryLoader(library))),
+                    microphone: Some(Arc::new(DefaultMicrophone)),
+                    recording_dir: recording_dir(),
                 },
                 EngineAvailability::Preparing,
             );
@@ -123,7 +137,13 @@ fn start_core() -> CoreHandle {
             let (document, speakers) = app_core::demo::document();
             let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
             let handle = CoreHandle::spawn(core);
-            handle.attach(Services::default(), EngineAvailability::Unavailable(reason));
+            // 音声認識が無くても録音（ジャーナルへの保全）はできる。
+            let services = Services {
+                microphone: Some(Arc::new(DefaultMicrophone)),
+                recording_dir: recording_dir(),
+                ..Services::default()
+            };
+            handle.attach(services, EngineAvailability::Unavailable(reason));
             handle
         }
     }

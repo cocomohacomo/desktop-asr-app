@@ -62,6 +62,7 @@ pnpm contract:generate
 | `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター、認識結果の文書への反映（音声取り込み・認識 Job・取り消し） |
 | `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
 | `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
+| `crates/audio` | 録音ジャーナル（ブロックごとの CRC、永続化境界、強制終了後の復旧）、16 kHz mono へのリサンプル（rubato）、マイク取得（cpal、`capture` 機能） |
 | `crates/asr-adapter` | ASRライブラリ（sherpa-embed-asr）の Adapter。実行時読み込み、エンジン専用スレッドでの供給、イベント配送、取り消し |
 | `tools/poc/asr-host` | ASR接続の確認（`asr-host`、[assessment §8](docs/asr-integration-assessment.md)）と設定比較の計測（`asr-bench`、[performance-plan §12](docs/asr-performance-plan.md)） |
 
@@ -74,10 +75,18 @@ ASR ライブラリ（sherpa-embed-asr）とモデルは環境変数で指定す
 | `SHERPA_EMBED_ASR_LIB` | ライブラリのパス（`libsherpa_embed_asr.so` / `sherpa_embed_asr.dll`）。ONNX Runtime 1.24 以降が要る |
 | `SHERPA_EMBED_ASR_ROOT` | モデル一式のルート（起動時に `asr_bundle_check` で不足を確認する） |
 
-現時点では「音声を取り込む」は 16 kHz の音声だけを受け付ける（リサンプラは P2 の `audio` クレートで追加）。実ライブラリでの通し試験:
+| `DESKTOP_ASR_RECORDING_DIR` | 録音ジャーナルの置き場所（省略時は一時ディレクトリの `desktop-asr-recordings`） |
+
+取り込む音声はサンプルレート・チャンネル数を問わない（認識には 16 kHz mono へ変換して渡し、文書の時間軸は元の音声のサンプル位置）。録音は既定のマイクから行い、ASR が使えなくてもジャーナルへの保全はできる。Linux でのビルドには `libasound2-dev` が要る。
+
+実ライブラリでの通し試験（取り込み → 認識、録音 → 認識）と実マイクの確認:
 
 ```bash
-ASR_LIB=... ASR_ROOT=... ASR_AUDIO=<16 kHz wav> cargo test -p app-core --test live_asr -- --ignored
+ASR_LIB=... ASR_ROOT=... ASR_AUDIO=<wav> cargo test -p app-core --test live_asr -- --ignored --test-threads 1
+```
+
+```bash
+cargo test -p audio --features capture --test mic -- --ignored --nocapture
 ```
 
 内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

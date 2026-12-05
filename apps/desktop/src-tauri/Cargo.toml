@@ -19,6 +19,7 @@ tauri = { version = "2", features = [] }
 serde.workspace = true
 app-core.workspace = true
 asr-adapter.workspace = true
+audio = { workspace = true, features = ["capture"] }
 contract.workspace = true
 domain.workspace = true
 

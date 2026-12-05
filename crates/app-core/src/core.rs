@@ -38,6 +38,7 @@ pub struct Core {
     view: DocumentView,
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
+    pub(crate) recording: Option<crate::recording::RecordingSession>,
 }
 
 impl std::fmt::Debug for Core {
@@ -162,6 +163,7 @@ impl Core {
             view,
             ids,
             recognition: RecognitionState::default(),
+            recording: None,
         }
     }
 
@@ -270,6 +272,7 @@ impl Core {
             );
             status.asr.progress = Progress::Indeterminate;
         }
+        self.recording_status(&mut status);
         status
     }
 

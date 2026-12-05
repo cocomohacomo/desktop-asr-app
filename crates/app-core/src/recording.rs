@@ -1,0 +1,248 @@
+//! 録音（ロードマップ P2-02・M3）の状態。音声の取得・永続化はアクターが `audio::Recorder` で行い、
+//! ここでは境界（取得済み・永続化済み）と失敗の表示、録音中の認識 Job を受け持つ。
+//!
+//! - 永続化を確認した境界より後ろを保存済みと見せない（R5, 16.26.2）。
+//! - 永続化の失敗は録音状態と別に持ち、録音は続ける（AT-003）。
+//! - 録音は空の文書で始める（取り込みと同じく、新しい時間軸になるため）。
+
+use audio::{IoFailure, RecordedAudio};
+use contract::{
+    AudioInfo, CommandResult, CoreEvent, NoticeLevel, PersistenceState, RecordingState, RejectCode,
+    SamplePos, StatusView,
+};
+use domain::{JobId, SampleRate};
+
+use crate::core::Core;
+use crate::recognition::{ActiveJob, AudioTrack};
+
+/// 実行中の録音。
+#[derive(Debug, Clone)]
+pub struct RecordingSession {
+    pub path: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub device: Option<String>,
+    pub captured: u64,
+    pub persisted: u64,
+    pub persistence_failed: bool,
+    pub stopping: bool,
+    /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
+    pub job: Option<JobId>,
+}
+
+impl RecordingSession {
+    pub(crate) fn info(&self) -> AudioInfo {
+        AudioInfo {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            total_samples: SamplePos(self.captured),
+        }
+    }
+}
+
+/// 録音の開始に使う音源の情報。
+#[derive(Debug, Clone)]
+pub struct RecordingStart {
+    pub path: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub device: Option<String>,
+}
+
+impl Core {
+    pub fn recording(&self) -> Option<&RecordingSession> {
+        self.recording.as_ref()
+    }
+
+    /// 録音を始められるか（デバイスを開く前の検査）。
+    pub fn check_recording_start(&self) -> Result<(), CommandResult> {
+        if self.recording.is_some() {
+            return Err(CommandResult::rejected(RejectCode::Locked, "録音中です。"));
+        }
+        if self.recognition.job.is_some() {
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                "認識中は録音を始められません。",
+            ));
+        }
+        if !self.document().segments().is_empty() {
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                "録音は新しい文書で始めます。今の文書には内容があります。",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 録音を始めた。`with_asr` なら認識 Job も始める（Job を返す）。
+    pub fn begin_recording(
+        &mut self,
+        start: RecordingStart,
+        with_asr: bool,
+    ) -> Result<(Option<ActiveJob>, Vec<CoreEvent>), CommandResult> {
+        self.check_recording_start()?;
+        let Some(rate) = SampleRate::new(start.sample_rate) else {
+            return Err(CommandResult::rejected(
+                RejectCode::FeatureUnavailable,
+                "録音のサンプルレートが不正です。",
+            ));
+        };
+        self.recognition.audio = None;
+        let mut events = self.start_new_document(rate);
+        let job = (with_asr && self.engine_usable()).then(|| self.new_job());
+        self.recording = Some(RecordingSession {
+            path: start.path,
+            sample_rate: start.sample_rate,
+            channels: start.channels,
+            device: start.device,
+            captured: 0,
+            persisted: 0,
+            persistence_failed: false,
+            stopping: false,
+            job: job.map(|j| j.id),
+        });
+        events.push(self.status_event());
+        Ok((job, events))
+    }
+
+    /// 録音を止める合図を受け付けた（残りの永続化と認識の確定を待つ）。
+    pub fn stop_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
+        match &mut self.recording {
+            Some(session) if !session.stopping => {
+                session.stopping = true;
+                (CommandResult::Accepted, vec![self.status_event()])
+            }
+            Some(_) => (CommandResult::Accepted, Vec::new()),
+            None => (
+                CommandResult::rejected(RejectCode::NoTargetSegment, "録音していません。"),
+                Vec::new(),
+            ),
+        }
+    }
+
+    /// 取得済み・永続化済みの境界が進んだ。
+    pub fn recording_progress(&mut self, captured: u64, persisted: u64) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        if (session.captured, session.persisted) == (captured, persisted) {
+            return Vec::new();
+        }
+        session.captured = captured;
+        session.persisted = persisted;
+        vec![self.status_event()]
+    }
+
+    /// 永続化に失敗した（録音は続く）。
+    pub fn recording_persist_failed(
+        &mut self,
+        failure: &IoFailure,
+        message: &str,
+    ) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        session.persistence_failed = true;
+        let guide = match failure {
+            IoFailure::StorageFull => "ディスクの空きを増やしてください。",
+            IoFailure::PermissionDenied => "保存先への書き込みが許可されていません。",
+            IoFailure::Disconnected => "保存先の媒体が外れました。",
+            IoFailure::Other(_) => "",
+        };
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Error,
+                code: "recordingPersistFailed".into(),
+                message: format!(
+                    "録音を保存できません。録音は続けており、取得した音声は保持しています。{guide}（{message}）"
+                ),
+            },
+        ]
+    }
+
+    /// 永続化できるようになった。
+    pub fn recording_persist_recovered(&mut self) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        session.persistence_failed = false;
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "recordingPersistRecovered".into(),
+                message: "録音の保存を再開しました。".into(),
+            },
+        ]
+    }
+
+    /// 録音デバイスを使えなくなった（録音は終わる）。
+    pub fn recording_source_failed(&mut self, message: &str) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        session.stopping = true;
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Error,
+                code: "recordingDeviceLost".into(),
+                message: format!("{message}。それまでに取得した音声は保持しています。"),
+            },
+        ]
+    }
+
+    /// 録音が終わった。録音した音声を文書の音声にする。
+    pub fn recording_stopped(&mut self, audio: &RecordedAudio) -> Vec<CoreEvent> {
+        let Some(session) = self.recording.take() else {
+            return Vec::new();
+        };
+        self.recognition.audio = Some(AudioTrack {
+            path: session.path,
+            sample_rate: audio.format.sample_rate,
+            channels: audio.format.channels,
+            frames: audio.captured,
+            asr_samples: None,
+        });
+        let mut events = vec![self.status_event()];
+        if !audio.unsaved.is_empty() {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Error,
+                code: "recordingUnsaved".into(),
+                message: format!(
+                    "録音の末尾 {:.1} 秒を保存できませんでした。",
+                    seconds(audio.captured - audio.persisted, audio.format.sample_rate)
+                ),
+            });
+        }
+        events
+    }
+
+    pub(crate) fn recording_status(&self, status: &mut StatusView) {
+        let Some(session) = &self.recording else {
+            return;
+        };
+        let recording = &mut status.recording;
+        recording.state = if session.stopping {
+            RecordingState::Stopping
+        } else {
+            RecordingState::Recording
+        };
+        recording.device.clone_from(&session.device);
+        recording.channels = Some(session.channels);
+        recording.captured_until = Some(SamplePos(session.captured));
+        recording.persisted_until = Some(SamplePos(session.persisted));
+        recording.persistence = if session.persistence_failed {
+            PersistenceState::Failed
+        } else {
+            PersistenceState::Ok
+        };
+    }
+}
+
+fn seconds(frames: u64, rate: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // 表示用
+    let s = frames as f64 / f64::from(rate);
+    s
+}

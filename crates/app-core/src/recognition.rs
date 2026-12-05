@@ -51,20 +51,52 @@ impl Recognizer for asr_adapter::LiveEngine {
     }
 }
 
-/// 取り込んだ音声（認識の入力。16 kHz mono）。
+/// 文書の音声。時間軸は元の音声のサンプルレート・フレーム数で数える。
 #[derive(Debug, Clone)]
 pub struct AudioTrack {
     pub path: String,
     pub sample_rate: u32,
-    pub samples: Arc<[f32]>,
+    pub channels: u16,
+    pub frames: u64,
+    /// 認識の入力（16 kHz mono）。録音した音声は持たない（ジャーナルにある）。
+    pub asr_samples: Option<Arc<[f32]>>,
 }
 
 impl AudioTrack {
+    /// 16 kHz mono の音声から作る（試験・既に 16 kHz の音声用）。
+    pub fn from_16k_mono(path: impl Into<String>, samples: Arc<[f32]>) -> Self {
+        Self {
+            path: path.into(),
+            sample_rate: audio::TARGET_RATE,
+            channels: 1,
+            frames: samples.len() as u64,
+            asr_samples: Some(samples),
+        }
+    }
+
+    /// 任意の形式の PCM（インターリーブ）から作る。認識の入力は 16 kHz mono へ変換する。
+    pub fn from_pcm(
+        path: impl Into<String>,
+        sample_rate: u32,
+        channels: u16,
+        interleaved: &[f32],
+    ) -> Result<Self, String> {
+        let asr =
+            audio::to_target_rate(interleaved, sample_rate, channels).map_err(|e| e.to_string())?;
+        Ok(Self {
+            path: path.into(),
+            sample_rate,
+            channels,
+            frames: (interleaved.len() / usize::from(channels)) as u64,
+            asr_samples: Some(asr.into()),
+        })
+    }
+
     pub fn info(&self) -> AudioInfo {
         AudioInfo {
             sample_rate: self.sample_rate,
-            channels: 1,
-            total_samples: SamplePos(self.samples.len() as u64),
+            channels: self.channels,
+            total_samples: SamplePos(self.frames),
         }
     }
 }
@@ -180,7 +212,22 @@ fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
 
 impl Core {
     pub(crate) fn audio_info(&self) -> Option<AudioInfo> {
+        if let Some(recording) = &self.recording {
+            return Some(recording.info());
+        }
         self.recognition.audio.as_ref().map(AudioTrack::info)
+    }
+
+    /// Final の時刻を写す時間軸（サンプルレート、上限フレーム数）。
+    fn timeline(&self) -> Option<(u32, u64)> {
+        if let Some(recording) = &self.recording {
+            // 録音中は取得済み境界が後から届くので頭打ちにしない（ASR は取得済みの音声しか見ない）。
+            return Some((recording.sample_rate, u64::MAX));
+        }
+        self.recognition
+            .audio
+            .as_ref()
+            .map(|a| (a.sample_rate, a.frames))
     }
 
     /// ライブエンジンの状態を設定する（起動時: ライブラリの有無）。
@@ -191,9 +238,12 @@ impl Core {
 
     /// 音声を取り込み、新しい文書として始める（取り込み前の文書・Undo 履歴は捨てる）。
     pub fn import_audio(&mut self, track: AudioTrack) -> (CommandResult, Vec<CoreEvent>) {
-        if self.recognition.job.is_some() {
+        if self.recognition.job.is_some() || self.recording.is_some() {
             return (
-                CommandResult::rejected(RejectCode::Locked, "認識中は音声を取り込めません。"),
+                CommandResult::rejected(
+                    RejectCode::Locked,
+                    "録音中・認識中は音声を取り込めません。",
+                ),
                 Vec::new(),
             );
         }
@@ -207,8 +257,7 @@ impl Core {
             );
         };
         self.recognition.audio = Some(track);
-        self.recognition.speakers.clear();
-        let mut events = self.reset(TranscriptDocument::empty(rate), Vec::new());
+        let mut events = self.start_new_document(rate);
         events.push(self.status_event());
         (CommandResult::Accepted, events)
     }
@@ -224,10 +273,10 @@ impl Core {
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
         }
-        if self.recognition.job.is_some() {
+        if self.recognition.job.is_some() || self.recording.is_some() {
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
-                "認識を実行中です。",
+                "録音中・認識中です。",
             ));
         }
         let Some(audio) = &self.recognition.audio else {
@@ -236,7 +285,32 @@ impl Core {
                 "認識する音声がありません。先に音声を取り込んでください。",
             ));
         };
-        let samples = Arc::clone(&audio.samples);
+        let Some(samples) = audio.asr_samples.clone() else {
+            return Err(CommandResult::rejected(
+                RejectCode::NotImplemented,
+                "録音した音声の再認識はまだできません。",
+            ));
+        };
+        let job = self.new_job();
+        Ok((job, samples, vec![self.status_event()]))
+    }
+
+    /// 空の文書で始め直す（話者・Undo 履歴も捨てる）。
+    pub(crate) fn start_new_document(&mut self, rate: SampleRate) -> Vec<CoreEvent> {
+        self.recognition.speakers.clear();
+        self.reset(TranscriptDocument::empty(rate), Vec::new())
+    }
+
+    /// ライブエンジンを使える（準備中を含む）か。
+    pub(crate) fn engine_usable(&self) -> bool {
+        matches!(
+            self.recognition.engine,
+            EngineAvailability::Preparing | EngineAvailability::Ready
+        )
+    }
+
+    /// 新しい世代の Job を作って実行中にする。
+    pub(crate) fn new_job(&mut self) -> ActiveJob {
         self.recognition.generation = self.recognition.generation.next();
         let id = JobId(self.ids.new_id(&|_| false));
         let job = ActiveJob {
@@ -245,7 +319,7 @@ impl Core {
             cancelling: false,
         };
         self.recognition.job = Some(job);
-        Ok((job, samples, vec![self.status_event()]))
+        job
     }
 
     /// Job の取り消し。以後そのJobのイベントは反映しない。終了は [`Self::finish_job`] で確定する。
@@ -322,6 +396,10 @@ impl Core {
         let Some(job) = self.current_job() else {
             return Vec::new();
         };
+        // 空の Partial は「途中結果なし」（発話の確定直後など）。
+        if event.text.trim().is_empty() {
+            return self.clear_partial();
+        }
         self.recognition.partial_shown = true;
         vec![CoreEvent::PartialUpdated {
             partial: PartialView {
@@ -368,11 +446,9 @@ impl Core {
         if self.current_job().is_none() {
             return Vec::new();
         }
-        let Some(audio) = &self.recognition.audio else {
+        let Some((rate, total)) = self.timeline() else {
             return Vec::new();
         };
-        let rate = audio.sample_rate;
-        let total = audio.samples.len() as u64;
         let body: String = event
             .text
             .chars()

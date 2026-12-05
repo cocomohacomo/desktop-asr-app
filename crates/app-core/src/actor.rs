@@ -5,17 +5,20 @@
 //! メッセージとして送られ、コマンドと同じ順序付きの経路で反映される。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use asr_adapter::Delivery;
+use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source};
 use contract::{Command, CommandResult, CoreEvent, RejectCode};
 use domain::JobId;
 
 use crate::core::Core;
 use crate::recognition::{AudioTrack, EngineAvailability, Recognizer};
+use crate::recording::RecordingStart;
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
@@ -26,11 +29,19 @@ pub trait AudioLoader: Send + Sync {
     fn load(&self, path: &str) -> Result<AudioTrack, String>;
 }
 
+/// 録音の音源（マイク）を開く。
+pub trait Microphone: Send + Sync {
+    fn open(&self) -> Result<Box<dyn Source>, String>;
+}
+
 /// アクターが使う外部の部品。無いものは該当コマンドを `FeatureUnavailable` で拒否する。
 #[derive(Default)]
 pub struct Services {
     pub recognizer: Option<Arc<dyn Recognizer>>,
     pub loader: Option<Arc<dyn AudioLoader>>,
+    pub microphone: Option<Arc<dyn Microphone>>,
+    /// 録音ジャーナルの置き場所（無ければ一時ディレクトリ）。
+    pub recording_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Services {
@@ -38,6 +49,8 @@ impl std::fmt::Debug for Services {
         f.debug_struct("Services")
             .field("recognizer", &self.recognizer.is_some())
             .field("loader", &self.loader.is_some())
+            .field("microphone", &self.microphone.is_some())
+            .field("recording_dir", &self.recording_dir)
             .finish()
     }
 }
@@ -47,6 +60,7 @@ enum Message {
     Subscribe(EventSink),
     Attach(Services, EngineAvailability),
     Asr(Box<Delivery>),
+    Recording(Box<RecorderEvent>),
     JobFinished(JobId, Option<String>),
     Shutdown,
 }
@@ -75,6 +89,7 @@ struct Actor {
     services: Services,
     sinks: Vec<EventSink>,
     feeding: Option<Feeding>,
+    recorder: Option<Recorder>,
     sender: Sender<Message>,
 }
 
@@ -102,6 +117,10 @@ impl Actor {
                 let events = self.core.apply_delivery(*delivery);
                 self.broadcast(&events);
             }
+            Message::Recording(event) => {
+                let events = self.recording_event(*event);
+                self.broadcast(&events);
+            }
             Message::JobFinished(job, error) => {
                 if self.feeding.as_ref().is_some_and(|f| f.job == job) {
                     self.feeding = None;
@@ -113,6 +132,8 @@ impl Actor {
                 if let Some(feeding) = self.feeding.take() {
                     feeding.stop.store(true, Ordering::Release);
                 }
+                // 録音は残りを永続化してから止める。
+                drop(self.recorder.take());
                 return false;
             }
         }
@@ -132,6 +153,14 @@ impl Actor {
                 }
             }
             Command::StartRecognition => self.start_recognition(),
+            Command::StartRecording => self.start_recording(),
+            Command::StopRecording => {
+                let outcome = self.core.stop_recording();
+                if matches!(outcome.0, CommandResult::Accepted) {
+                    self.finish_recording();
+                }
+                outcome
+            }
             Command::CancelJob { job_id } => {
                 let outcome = self.core.cancel_job(job_id);
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -180,6 +209,116 @@ impl Actor {
         (CommandResult::Accepted, events)
     }
 
+    fn start_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
+        let Some(microphone) = self.services.microphone.clone() else {
+            return unavailable("録音機能がありません。");
+        };
+        if let Err(rejected) = self.core.check_recording_start() {
+            return (rejected, Vec::new());
+        }
+        let source = match microphone.open() {
+            Ok(source) => source,
+            Err(message) => return unavailable(&message),
+        };
+        let dir = self
+            .services
+            .recording_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-recordings"));
+        let config = match recording_config(&dir) {
+            Ok(config) => config,
+            Err(message) => return unavailable(&message),
+        };
+        // 認識器があれば、新しい時間軸で供給を始める。
+        let recognizer = self
+            .services
+            .recognizer
+            .clone()
+            .filter(|_| self.core.engine_usable())
+            .filter(|r| match r.new_session() {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("app-core: 録音中の認識を始められません: {e}");
+                    false
+                }
+            });
+        let start = RecordingStart {
+            path: config.journal_path.to_string_lossy().into_owned(),
+            sample_rate: source.sample_rate(),
+            channels: source.channels(),
+            device: source.device_name(),
+        };
+        let sender = self.sender.clone();
+        let feed = recognizer.clone();
+        let handlers = RecorderHandlers {
+            on_event: Box::new(move |event| {
+                let _ = sender.send(Message::Recording(Box::new(event)));
+            }),
+            on_pcm: Box::new(move |pcm| {
+                if let Some(recognizer) = &feed
+                    && let Err(e) = recognizer.feed(pcm)
+                {
+                    eprintln!("app-core: 認識器へ供給できません: {e}");
+                }
+            }),
+        };
+        // 録音スレッドの知らせはこのコマンドの処理後に届くので、先に始めてよい。
+        let recorder = match Recorder::start(source, &config, handlers) {
+            Ok(recorder) => recorder,
+            Err(e) => return unavailable(&e.to_string()),
+        };
+        match self.core.begin_recording(start, recognizer.is_some()) {
+            Ok((_, events)) => {
+                self.recorder = Some(recorder);
+                (CommandResult::Accepted, events)
+            }
+            Err(rejected) => (rejected, Vec::new()),
+        }
+    }
+
+    /// 録音スレッドを止め、録音中の認識を確定させる（待つ処理は別スレッドで行う）。
+    fn finish_recording(&mut self) {
+        let Some(recorder) = self.recorder.take() else {
+            return;
+        };
+        recorder.request_stop();
+        let job = self.core.recording().and_then(|r| r.job);
+        let recognizer = job.and(self.services.recognizer.clone());
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("recording-stop".into())
+            .spawn(move || {
+                // 残りの音声を永続化し、認識器へ渡し終えてから確定させる。
+                recorder.stop();
+                if let (Some(job), Some(recognizer)) = (job, recognizer) {
+                    let result = recognizer.finish();
+                    let _ = sender.send(Message::JobFinished(job, result.err()));
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
+        }
+    }
+
+    fn recording_event(&mut self, event: RecorderEvent) -> Vec<CoreEvent> {
+        match event {
+            RecorderEvent::Progress {
+                captured,
+                persisted,
+            } => self.core.recording_progress(captured, persisted),
+            RecorderEvent::PersistFailed { failure, message } => {
+                self.core.recording_persist_failed(&failure, &message)
+            }
+            RecorderEvent::PersistRecovered => self.core.recording_persist_recovered(),
+            RecorderEvent::SourceFailed(message) => {
+                let events = self.core.recording_source_failed(&message);
+                self.finish_recording();
+                events
+            }
+            RecorderEvent::Stopped(audio) => self.core.recording_stopped(&audio),
+        }
+    }
+
     fn broadcast(&mut self, events: &[CoreEvent]) {
         if !events.is_empty() {
             self.sinks.retain_mut(|sink| deliver(sink, events));
@@ -203,6 +342,26 @@ fn feed(recognizer: &dyn Recognizer, samples: &[f32], stop: &AtomicBool) -> Resu
     recognizer.finish()
 }
 
+/// 新しい録音ジャーナルの設定（既存のファイルと重ならない名前）。
+fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("録音の保存先を作れません（{}）: {e}", dir.display()))?;
+    let mut config = RecorderConfig::new(dir.join("recording.jrn"));
+    for n in 0..1000 {
+        let name = if n == 0 {
+            format!("recording-{}.jrn", config.created_ms)
+        } else {
+            format!("recording-{}-{n}.jrn", config.created_ms)
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            config.journal_path = path;
+            return Ok(config);
+        }
+    }
+    Err("録音ファイルの名前を決められません。".into())
+}
+
 fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
     (
         CommandResult::rejected(RejectCode::FeatureUnavailable, message),
@@ -218,6 +377,7 @@ impl CoreHandle {
             services: Services::default(),
             sinks: Vec::new(),
             feeding: None,
+            recorder: None,
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()

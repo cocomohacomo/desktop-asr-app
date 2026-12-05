@@ -20,6 +20,7 @@ contract = { path = "crates/contract" }
 app-core = { path = "crates/app-core" }
 events = { path = "crates/events" }
 asr-adapter = { path = "crates/asr-adapter" }
+audio = { path = "crates/audio", default-features = false }
 libloading = "0.9"
 
 [workspace.lints.rust]

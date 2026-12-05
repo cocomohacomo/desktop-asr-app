@@ -1,0 +1,87 @@
+//! 音声 I/O（P2）: 録音ジャーナル、ASR 用の 16 kHz リサンプル、マイク取得、録音の流れ。
+//!
+//! 録音の流れ（docs/implementation-code-plan.md §6.1）:
+//!
+//! ```text
+//! [cpal 入力スレッド] → リングバッファ → [録音スレッド] ─→ 録音ジャーナル（永続化境界）
+//!                                                    └→ 16 kHz mono → ASR へ供給
+//! ```
+//!
+//! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
+
+mod journal;
+mod recorder;
+mod resample;
+
+#[cfg(feature = "capture")]
+mod capture;
+
+#[cfg(feature = "capture")]
+pub use capture::{InputDevice, MicSource, input_devices};
+pub use journal::{
+    JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, recover,
+};
+pub use recorder::{
+    RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
+};
+pub use resample::{StreamResampler, TARGET_RATE, to_target_rate};
+
+/// 書き込み失敗の分類（画面の案内を分けるため, AT-003）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoFailure {
+    /// ディスクの空きがない。
+    StorageFull,
+    /// 書き込み権限がない。
+    PermissionDenied,
+    /// 媒体が外れた・見つからない。
+    Disconnected,
+    Other(String),
+}
+
+impl IoFailure {
+    pub fn from_io(error: &std::io::Error) -> Self {
+        use std::io::ErrorKind as K;
+        match error.kind() {
+            K::StorageFull | K::QuotaExceeded => Self::StorageFull,
+            K::PermissionDenied | K::ReadOnlyFilesystem => Self::PermissionDenied,
+            K::NotFound | K::NotConnected | K::BrokenPipe | K::StaleNetworkFileHandle => {
+                Self::Disconnected
+            }
+            _ => Self::Other(error.to_string()),
+        }
+    }
+}
+
+/// 音声 I/O のエラー。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioError {
+    Io {
+        failure: IoFailure,
+        message: String,
+    },
+    /// 形式が不正・未対応。
+    Format(String),
+    /// 録音デバイスを使えない・外れた。
+    Device(String),
+}
+
+impl AudioError {
+    pub(crate) fn io(context: &str, error: &std::io::Error) -> Self {
+        Self::Io {
+            failure: IoFailure::from_io(error),
+            message: format!("{context}: {error}"),
+        }
+    }
+}
+
+impl std::fmt::Display for AudioError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { message, .. } | Self::Format(message) | Self::Device(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for AudioError {}

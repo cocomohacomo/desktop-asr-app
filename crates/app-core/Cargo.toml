@@ -12,6 +12,7 @@ domain.workspace = true
 editing.workspace = true
 contract.workspace = true
 asr-adapter.workspace = true
+audio.workspace = true
 
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }

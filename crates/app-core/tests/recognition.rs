@@ -23,11 +23,7 @@ fn empty_core() -> Core {
 }
 
 fn track(seconds: usize) -> AudioTrack {
-    AudioTrack {
-        path: "/tmp/a.wav".into(),
-        sample_rate: RATE,
-        samples: vec![0.0_f32; RATE as usize * seconds].into(),
-    }
+    AudioTrack::from_16k_mono("/tmp/a.wav", vec![0.0_f32; RATE as usize * seconds].into())
 }
 
 fn final_event(text: &str, t: (f64, f64), speech: (f64, f64)) -> AsrEvent {
@@ -307,6 +303,7 @@ fn actor_imports_feeds_and_commits() {
         Services {
             recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
             loader: Some(Arc::new(MockLoader)),
+            ..Services::default()
         },
         EngineAvailability::Ready,
     );
