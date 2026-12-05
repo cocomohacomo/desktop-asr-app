@@ -64,6 +64,22 @@ pub enum CoreEvent {
         code: String,
         message: String,
     },
+    /// 開いているプロジェクト（新規・開く・保存・閉じる）。
+    ProjectChanged {
+        project: ProjectView,
+    },
+}
+
+/// 開いているプロジェクト。保存の状態は `StatusView.save`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    /// 保存先の .vdoc（まだ保存していなければ無し）。
+    pub path: Option<String>,
+    /// 表示名（ファイル名、無ければ取り込んだ音声の名前、どちらも無ければ「無題」）。
+    pub name: String,
+    /// 保存していない変更がある。
+    pub dirty: bool,
 }
 
 /// 再生状態。

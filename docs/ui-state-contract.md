@@ -220,6 +220,8 @@ Mock: `reRecognition`。
 
 Mock: `saving`。
 
+契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`）が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。
+
 ### APP-07 Main Editor / Compact（P0）
 
 UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波形の自動折りたたみと再表示操作。再展開時に選択・スクロール位置を復元する。
@@ -227,6 +229,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 ### APP-08 Home / Projects（P1）
 
 最近のプロジェクト（名前・場所・更新日時・読み取り専用・アクセス不可）。操作: `NewProject`, `OpenProject`, `ImportAudio`, バッチへ移動。読み込みエラーのファイルを勝手に修復・上書きする操作を置かない。
+
+契約 v0.6.0: 開いているプロジェクトは `ProjectChanged { project: { path, name, dirty } }`（購読開始時にも届く）。`NewProject` / `OpenProject { path }` / `CloseProject` / `ImportAudio` / `StartRecording` は、保存していない変更があると `UnsavedChanges` で拒否する。破棄の確認後、`NewProject` / `OpenProject` / `CloseProject` は `discardUnsaved: true` で送り直す（取り込み・録音は先に `NewProject { discardUnsaved: true }`）。開けないファイルは `ProjectUnreadable`（理由つき。ファイルは変えない）。取り込み・録音は新しいプロジェクト（保存先なし）を始める。
 
 ### APP-09 Import Audio（P1）
 
@@ -293,6 +297,9 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 | `InvariantViolation` | 上記以外の整合性違反 | 操作は適用されず元の状態のまま | 16.35.3 |
 | `MemoryLimited` | メモリ不足で制限中の機能 | この環境では録音停止中のみ利用可能、等 | 16.37.4 |
 | `FeatureUnavailable` | 利用不可の機能（例: 封印不可の声紋） | 理由を表示（`FeatureState.unavailable.reason`） | 16.37.3 |
+| `UnsavedChanges` | 未保存の変更がある状態での新規・開く・閉じる・取り込み・録音開始 | 保存するか破棄するかを確認。破棄なら `discardUnsaved: true` | 4.5, ADR-0003 V-5 |
+| `SaveLocationRequired` | 保存先の無い `Save` | 保存先を選ぶダイアログ → `SaveAs` | 4章 |
+| `ProjectUnreadable` | 開けない .vdoc | 理由（壊れている・新しい版・危険な中身など）。ファイルは変えていない。修復・上書きの操作を出さない | 16.9, 16.18.10 |
 
 ---
 

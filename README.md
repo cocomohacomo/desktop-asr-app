@@ -63,6 +63,7 @@ pnpm contract:generate
 | `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
 | `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
 | `crates/audio` | 録音ジャーナル（ブロックごとの CRC、永続化境界、強制終了後の復旧）、16 kHz mono へのリサンプル（rubato）、マイク取得と再生出力（cpal、`device` 機能）、音声ファイル／ジャーナルの任意位置読み出し（symphonia）、速度・ループ範囲つきの再生器 |
+| `crates/vdoc` | .vdoc プロジェクトファイル: Manifest・JSON 形式（版 1.0）・安全な読み込み・原子的保存（ADR-0003） |
 | `crates/asr-adapter` | ASRライブラリ（sherpa-embed-asr）の Adapter。実行時読み込み、エンジン専用スレッドでの供給、イベント配送、取り消し、声紋ストア（エンジン無し） |
 | `tools/poc/asr-host` | ASR接続の確認（`asr-host`、[assessment §8](docs/asr-integration-assessment.md)）と設定比較の計測（`asr-bench`、[performance-plan §12](docs/asr-performance-plan.md)） |
 
@@ -77,7 +78,7 @@ ASR ライブラリ（sherpa-embed-asr）とモデルは環境変数で指定す
 | `DESKTOP_ASR_RECORDING_DIR` | 録音ジャーナルの置き場所（省略時は一時ディレクトリの `desktop-asr-recordings`） |
 | `DESKTOP_ASR_VOICEPRINT_STORE` | 声紋ストアのファイル（省略時はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。認識エンジンも同じファイルを使う |
 
-取り込む音声はサンプルレート・チャンネル数を問わない（認識には 16 kHz mono へ変換して渡し、文書の時間軸は元の音声のサンプル位置）。録音は既定のマイクから行い、ASR が使えなくてもジャーナルへの保全はできる。再生は本文のキャレットが属する Segment の範囲をループする（`SetLoopSegment`・`SetPlaybackMode`、状態は `PlaybackStateChanged`、位置は Stream の `PlaybackPosition`）。速度 0.5〜5.0 倍（現状は音程も変わる）、録音中は再生しない。声紋の正本は ASR ライブラリの暗号化声紋ストアで、文書の音声の範囲（3 秒以上）から登録し、改名・識別に使うかの切り替え・削除ができる（`EnrollVoiceprint` ほか、状態は `VoiceprintsChanged`）。別のプログラムが同じストアを書き込み中で待っても書けないときは、何も変えずに知らせる。暗号化できない環境では声紋を使わない。認識済みの隣接するChunk、または波形で選んだ範囲を再認識できる（前・対象・後の 3 区間だけを認識し、終わったら一括で置き換えて 1 回の Undo で戻せる。実行中はその範囲を編集・再生できない）。Linux でのビルドには `libasound2-dev` が要る。
+取り込む音声はサンプルレート・チャンネル数を問わない（認識には 16 kHz mono へ変換して渡し、文書の時間軸は元の音声のサンプル位置）。録音は既定のマイクから行い、ASR が使えなくてもジャーナルへの保全はできる。再生は本文のキャレットが属する Segment の範囲をループする（`SetLoopSegment`・`SetPlaybackMode`、状態は `PlaybackStateChanged`、位置は Stream の `PlaybackPosition`）。速度 0.5〜5.0 倍（現状は音程も変わる）、録音中は再生しない。声紋の正本は ASR ライブラリの暗号化声紋ストアで、文書の音声の範囲（3 秒以上）から登録し、改名・識別に使うかの切り替え・削除ができる（`EnrollVoiceprint` ほか、状態は `VoiceprintsChanged`）。別のプログラムが同じストアを書き込み中で待っても書けないときは、何も変えずに知らせる。暗号化できない環境では声紋を使わない。認識済みの隣接するChunk、または波形で選んだ範囲を再認識できる（前・対象・後の 3 区間だけを認識し、終わったら一括で置き換えて 1 回の Undo で戻せる。実行中はその範囲を編集・再生できない）。プロジェクトは .vdoc（ZIP。原本音声を無圧縮で格納し、その位置から直接再生・認識する）に保存する。保存は同じフォルダの一時ファイルへ書いて読み直して検証してから置き換え、開いた後に別の場所で更新されたファイルは上書きしない。開くときはパス・大きさ・圧縮率・チェックサム・参照の整合性を検査し、安全でなければ何も変えずに拒否する（ADR-0003）。Linux でのビルドには `libasound2-dev` が要る。
 
 実ライブラリでの通し試験（取り込み → 認識、録音 → 認識）と実マイクの確認:
 

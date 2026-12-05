@@ -41,6 +41,7 @@ pub struct Core {
     pub(crate) recording: Option<crate::recording::RecordingSession>,
     pub(crate) playback: crate::playback::PlaybackState,
     pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
+    pub(crate) project: crate::project::ProjectState,
 }
 
 impl std::fmt::Debug for Core {
@@ -152,9 +153,10 @@ impl Core {
     pub fn new(
         document: TranscriptDocument,
         speakers: Vec<SpeakerEntry>,
-        ids: Box<dyn IdSource + Send>,
+        mut ids: Box<dyn IdSource + Send>,
     ) -> Self {
         let revision = 1;
+        let project = crate::project::ProjectState::new(ids.new_id(&|_| false));
         let view = projection::document_view(&document, revision, &speaker_views(&speakers));
         Self {
             recent: VecDeque::from([(revision, document.clone())]),
@@ -168,6 +170,7 @@ impl Core {
             recording: None,
             playback: crate::playback::PlaybackState::default(),
             voiceprints: crate::voiceprint::VoiceprintState::default(),
+            project,
         }
     }
 
@@ -176,6 +179,7 @@ impl Core {
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
+        self.mark_changed();
         self.speakers.push(speaker);
     }
 
@@ -186,6 +190,7 @@ impl Core {
         speakers: Vec<SpeakerEntry>,
     ) -> Vec<CoreEvent> {
         self.revision += 1;
+        self.mark_changed();
         self.document = document;
         self.speakers = speakers;
         self.history = UndoHistory::new();
@@ -218,7 +223,7 @@ impl Core {
     /// 文書は変えずに射影だけを作り直す（ロックの開始・終了）。版は進める。
     pub(crate) fn refresh_view(&mut self) -> CoreEvent {
         let document = self.document.clone();
-        self.commit(document).remove(0)
+        self.publish(document, false).remove(0)
     }
 
     /// Undo 単位として記録して確定する。
@@ -254,6 +259,7 @@ impl Core {
             self.status_event(),
             self.playback_event(),
             self.voiceprint_event(),
+            self.project_event(),
         ]
     }
 
@@ -299,6 +305,7 @@ impl Core {
             status.asr.progress = Progress::Indeterminate;
         }
         self.recording_status(&mut status);
+        status.save = self.save_status();
         status
     }
 
@@ -363,6 +370,9 @@ impl Core {
                 };
                 Ok(result.document)
             }),
+            Command::Undo | Command::Redo if self.saving_rejection().is_some() => {
+                (self.saving_rejection().expect("確認済み"), Vec::new())
+            }
             Command::Undo | Command::Redo if self.history_locked(command) => reject(
                 RejectCode::Locked,
                 "再認識中の範囲に関わる操作は、再認識が終わってから行ってください。",
@@ -396,6 +406,9 @@ impl Core {
             &mut dyn IdSource,
         ) -> DomainResult<TranscriptDocument>,
     ) -> Outcome {
+        if let Some(rejection) = self.saving_rejection() {
+            return (rejection, Vec::new());
+        }
         let Some(base_document) = self
             .recent
             .iter()
@@ -432,6 +445,14 @@ impl Core {
 
     /// 新しい文書を確定し、版を進め、差分イベントを作る。
     fn commit(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
+        self.publish(document, true)
+    }
+
+    /// 文書を確定する。`changed` なら内容の変更として未保存にする（射影の作り直しだけなら `false`）。
+    fn publish(&mut self, document: TranscriptDocument, changed: bool) -> Vec<CoreEvent> {
+        if changed {
+            self.mark_changed();
+        }
         self.revision += 1;
         self.document = document;
         self.recent

@@ -17,6 +17,7 @@ mod actor;
 mod core;
 pub mod demo;
 mod playback;
+mod project;
 pub mod projection;
 mod recognition;
 mod recording;
@@ -26,6 +27,7 @@ mod voiceprint;
 pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
 pub use core::{Core, SpeakerEntry};
 pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
+pub use project::{ProjectState, SaveRequest, app_stamp};
 pub use recognition::{
     ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
 };

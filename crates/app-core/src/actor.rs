@@ -93,6 +93,8 @@ enum Message {
     Recording(Box<RecorderEvent>),
     JobFinished(JobId, Option<String>),
     Voiceprint(Box<VoiceprintDone>),
+    /// 保存スレッドの結果。
+    Saved(Box<Result<vdoc::SaveOutcome, vdoc::VdocError>>),
     Shutdown,
 }
 
@@ -167,6 +169,10 @@ impl Actor {
                 events.extend(self.attach_voiceprints(voiceprints));
                 self.broadcast(&events);
             }
+            Message::Saved(result) => {
+                let events = self.core.save_finished(*result);
+                self.broadcast(&events);
+            }
             Message::Voiceprint(done) => {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
@@ -202,6 +208,79 @@ impl Actor {
         true
     }
 
+    /// 文書が替わったら再生を止める。
+    fn stop_after(
+        &mut self,
+        outcome: (CommandResult, Vec<CoreEvent>),
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if matches!(outcome.0, CommandResult::Accepted) {
+            self.perform(vec![PlaybackAction::Stop]);
+        }
+        outcome
+    }
+
+    /// .vdoc を開く。読み込み・検査はコマンドの応答前に終える（開いている間の操作を受けない）。
+    fn open_project(
+        &mut self,
+        path: &str,
+        discard_unsaved: bool,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        let unreadable = |message: String| {
+            (
+                CommandResult::rejected(
+                    RejectCode::ProjectUnreadable,
+                    format!("{message}。ファイルは変更していません。"),
+                ),
+                Vec::new(),
+            )
+        };
+        let opened = match vdoc::open(Path::new(path)) {
+            Ok(opened) => opened,
+            Err(e) => return unreadable(format!("開けません: {}", e.message)),
+        };
+        let track = match &opened.audio {
+            None => None,
+            Some(entry) => match AudioTrack::open_source(entry.source(&opened.path)) {
+                Ok(track)
+                    if track.sample_rate == entry.meta.sample_rate
+                        && track.channels == entry.meta.channels
+                        && track.frames == entry.meta.frames =>
+                {
+                    Some(track)
+                }
+                Ok(_) => return unreadable("音声の形式・長さが記録と違います".into()),
+                Err(e) => return unreadable(format!("音声を読めません: {e}")),
+            },
+        };
+        let outcome = self.core.open_project(opened, track, discard_unsaved);
+        self.stop_after(outcome)
+    }
+
+    /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
+    fn save(&mut self, target: Option<&str>) -> (CommandResult, Vec<CoreEvent>) {
+        let (request, mut events) = match self.core.begin_save(target) {
+            Ok(started) => started,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("vdoc-save".into())
+            .spawn(move || {
+                let result = vdoc::save(&request.target, &request.snapshot);
+                let _ = sender.send(Message::Saved(Box::new(result)));
+            });
+        if let Err(e) = spawned {
+            events.extend(self.core.save_finished(Err(vdoc::VdocError::new(
+                vdoc::VdocErrorKind::Io,
+                format!("保存を始められません: {e}"),
+            ))));
+        }
+        (CommandResult::Accepted, events)
+    }
+
     fn import_audio(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
         let Some(loader) = self.services.loader.clone() else {
             return unavailable("音声の読み込み機能がありません（ASRライブラリ未設定）。");
@@ -222,6 +301,16 @@ impl Actor {
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
+            Command::NewProject { discard_unsaved } | Command::CloseProject { discard_unsaved } => {
+                let outcome = self.core.new_project(discard_unsaved.unwrap_or(false));
+                self.stop_after(outcome)
+            }
+            Command::OpenProject {
+                path,
+                discard_unsaved,
+            } => self.open_project(path, discard_unsaved.unwrap_or(false)),
+            Command::Save => self.save(None),
+            Command::SaveAs { path } => self.save(Some(path)),
             Command::StartRecognition => self.start_recognition(Core::start_recognition),
             Command::RequestReRecognition { chunk_ids } => {
                 self.start_recognition(|core| core.request_rerecognition(chunk_ids))
@@ -231,10 +320,7 @@ impl Actor {
             }
             Command::StartRecording => {
                 let outcome = self.start_recording();
-                if matches!(outcome.0, CommandResult::Accepted) {
-                    self.perform(vec![PlaybackAction::Stop]);
-                }
-                outcome
+                self.stop_after(outcome)
             }
             Command::SetPlaybackMode { mode } => {
                 if *mode == PlaybackMode::SegmentLoop && self.services.player.is_none() {
@@ -266,36 +352,11 @@ impl Actor {
                 }
                 outcome
             }
-            Command::RefreshVoiceprints => {
-                let outcome = self.core.refresh_voiceprints();
-                self.voiceprint_op(outcome)
-            }
-            Command::EnrollVoiceprint {
-                profile_id,
-                display_name,
-                from,
-                to,
-            } => {
-                let outcome =
-                    self.core
-                        .enroll_voiceprint(profile_id.as_deref(), display_name, *from, *to);
-                self.voiceprint_op(outcome)
-            }
-            Command::RenameVoiceprint {
-                profile_id,
-                display_name,
-            } => {
-                let outcome = self.core.rename_voiceprint(profile_id, display_name);
-                self.voiceprint_op(outcome)
-            }
-            Command::SetVoiceprintActive { profile_id, active } => {
-                let outcome = self.core.set_voiceprint_active(profile_id, *active);
-                self.voiceprint_op(outcome)
-            }
-            Command::DeleteVoiceprint { profile_id } => {
-                let outcome = self.core.delete_voiceprint(profile_id);
-                self.voiceprint_op(outcome)
-            }
+            Command::RefreshVoiceprints
+            | Command::EnrollVoiceprint { .. }
+            | Command::RenameVoiceprint { .. }
+            | Command::SetVoiceprintActive { .. }
+            | Command::DeleteVoiceprint { .. } => self.execute_voiceprint(command),
             Command::CancelJob { job_id } => {
                 let outcome = self.core.cancel_job(job_id);
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -312,6 +373,31 @@ impl Actor {
             }
             other => self.core.execute(other),
         }
+    }
+
+    /// 声紋ストアの操作（専用スレッドで 1 つずつ）。
+    fn execute_voiceprint(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
+        let outcome = match command {
+            Command::RefreshVoiceprints => self.core.refresh_voiceprints(),
+            Command::EnrollVoiceprint {
+                profile_id,
+                display_name,
+                from,
+                to,
+            } => self
+                .core
+                .enroll_voiceprint(profile_id.as_deref(), display_name, *from, *to),
+            Command::RenameVoiceprint {
+                profile_id,
+                display_name,
+            } => self.core.rename_voiceprint(profile_id, display_name),
+            Command::SetVoiceprintActive { profile_id, active } => {
+                self.core.set_voiceprint_active(profile_id, *active)
+            }
+            Command::DeleteVoiceprint { profile_id } => self.core.delete_voiceprint(profile_id),
+            _ => return self.core.execute(command),
+        };
+        self.voiceprint_op(outcome)
     }
 
     /// 認識（全体・再認識）を始め、供給スレッドを起こす。

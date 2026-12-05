@@ -78,6 +78,7 @@ dependencies = [
  "contract",
  "domain",
  "editing",
+ "vdoc",
 ]
 
 [[package]]

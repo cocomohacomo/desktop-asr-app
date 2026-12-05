@@ -71,7 +71,8 @@ impl Core {
                 "録音は新しい文書で始めます。今の文書には内容があります。",
             ));
         }
-        Ok(())
+        // 録音は新しいプロジェクトを始める（取り込んだだけの未保存の音声も捨てることになる）。
+        self.check_project_switch(false)
     }
 
     /// 録音を始めた。`with_asr` なら認識 Job も始める（Job を返す）。
@@ -88,6 +89,7 @@ impl Core {
             ));
         };
         self.recognition.audio = None;
+        self.start_new_project(None);
         let mut events = self.start_new_document(rate);
         let job = (with_asr && self.engine_usable()).then(|| self.new_job());
         self.recording = Some(RecordingSession {

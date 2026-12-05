@@ -53,13 +53,40 @@ pub enum Command {
     Undo,
     Redo,
 
-    // ---- プロジェクト
-    NewProject,
+    // ---- プロジェクト（.vdoc, 4章・16.9）。状態は `ProjectChanged` と `StatusView.save`。
+    // 保存していない変更があるときに文書を捨てる操作は `UnsavedChanges` で拒否する。
+    // 利用者が破棄を確認したら `discardUnsaved: true` で送り直す。
+    // `ImportAudio`・`StartRecording` も新しいプロジェクトを始めるため、未保存なら拒否する
+    // （先に `NewProject { discardUnsaved: true }` を送る）。
+    /// 空のプロジェクトを始める。
+    #[serde(rename_all = "camelCase")]
+    NewProject {
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// .vdoc を開く。安全に読めなければ `ProjectUnreadable`（ファイルは変えない）。
+    #[serde(rename_all = "camelCase")]
     OpenProject {
         path: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
     },
+    /// 開いている .vdoc へ保存する。保存先が無ければ `SaveLocationRequired`（`SaveAs` を使う）。
+    /// 受理後は別スレッドで書き、結果は `StatusView.save` と `Notice` で届く。保存中の編集は `Saving`。
     Save,
-    CloseProject,
+    /// `path` へ保存し、以後そのファイルを開いているものとする（既にあれば置き換える）。
+    SaveAs {
+        path: String,
+    },
+    /// 閉じて空のプロジェクトにする。
+    #[serde(rename_all = "camelCase")]
+    CloseProject {
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
     ImportAudio {
         path: String,
     },
@@ -229,6 +256,12 @@ pub enum RejectCode {
     UnknownVoiceprint,
     /// 声紋ストアの前の操作がまだ終わっていない（1 つずつ行う）。
     VoiceprintBusy,
+    /// 保存していない変更がある（破棄してよいかを確かめてから `discardUnsaved` で送り直す）。
+    UnsavedChanges,
+    /// 保存先がまだ無い（`SaveAs` で場所を選ぶ）。
+    SaveLocationRequired,
+    /// .vdoc を安全に読めない（壊れている・形式が違う・新しい版・危険な中身）。ファイルは変えない。
+    ProjectUnreadable,
     /// まだ実装していない操作（開発中のみ）。
     NotImplemented,
 }

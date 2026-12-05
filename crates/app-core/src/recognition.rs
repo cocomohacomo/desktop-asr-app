@@ -159,6 +159,13 @@ pub struct RecognitionState {
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
 }
 
+impl RecognitionState {
+    /// ライブラリの話者ID との対応を忘れる（別の文書になった）。
+    pub(crate) fn clear_speaker_map(&mut self) {
+        self.speakers.clear();
+    }
+}
+
 impl Default for RecognitionState {
     fn default() -> Self {
         Self {
@@ -256,6 +263,11 @@ fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
 }
 
 impl Core {
+    /// 文書の音声の読み出し元（保存後は .vdoc 内の位置）。
+    pub fn audio_source(&self) -> Option<&AudioSource> {
+        self.recognition.audio.as_ref().map(|a| &a.source)
+    }
+
     pub(crate) fn audio_info(&self) -> Option<AudioInfo> {
         if let Some(recording) = &self.recording {
             return Some(recording.info());
@@ -283,14 +295,9 @@ impl Core {
 
     /// 音声を取り込み、新しい文書として始める（取り込み前の文書・Undo 履歴は捨てる）。
     pub fn import_audio(&mut self, track: AudioTrack) -> (CommandResult, Vec<CoreEvent>) {
-        if self.recognition.job.is_some() || self.recording.is_some() {
-            return (
-                CommandResult::rejected(
-                    RejectCode::Locked,
-                    "録音中・認識中は音声を取り込めません。",
-                ),
-                Vec::new(),
-            );
+        // 取り込みは新しいプロジェクトを始める（音声 1 件につき .vdoc 1 件, 3章）。
+        if let Err(rejection) = self.check_project_switch(false) {
+            return (rejection, Vec::new());
         }
         let Some(rate) = SampleRate::new(track.sample_rate) else {
             return (
@@ -301,9 +308,11 @@ impl Core {
                 Vec::new(),
             );
         };
+        self.imported(&track);
         self.recognition.audio = Some(track);
         let mut events = self.start_new_document(rate);
         events.push(self.status_event());
+        events.push(self.project_event());
         (CommandResult::Accepted, events)
     }
 
