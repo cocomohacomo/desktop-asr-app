@@ -8,30 +8,15 @@
 |---|---|
 | [docs/basic-specification.md](docs/basic-specification.md) | 基本仕様（製品動作の正本） |
 | [docs/implementation-roadmap.md](docs/implementation-roadmap.md) | 実装フェーズ・受入基準 |
-| [docs/development-plan.md](docs/development-plan.md) | UIデザインとコア実装の並行開発計画・進捗 |
+| [docs/implementation-code-plan.md](docs/implementation-code-plan.md) | コード構成・UIとコアの契約・並行開発の手順と進捗 |
+| [docs/ui-state-contract.md](docs/ui-state-contract.md) | 画面（APP-01〜17）ごとの状態と操作の対応表 |
+| [docs/asr-performance-plan.md](docs/asr-performance-plan.md) | ASRの性能・体感速度の計画 |
 | [docs/pen-dev-ui-design-instructions.md](docs/pen-dev-ui-design-instructions.md) | pen.dev によるUIデザイン作成指示 |
 | [docs/asr-integration-assessment.md](docs/asr-integration-assessment.md) | ASRライブラリ統合の技術確認 |
 | [docs/adr/](docs/adr/) | 技術選定・内部方式の記録 |
 
-## 構成
+## 技術スタック
 
-```text
-src/
-  DesktopAsr.Text/         Unicode書記素クラスタ単位の文字列操作
-  DesktopAsr.Domain/       時間軸・ID・Chunk/Segment・本文編集・Undo
-  DesktopAsr.Application/  Job世代管理・UIスレッドへのイベント配送
-tests/                     各プロジェクトの単体テスト（xUnit）
-design/                    pen.dev のデザイン成果物（ローカルで作成）
-```
+Tauri 2 + React + TypeScript（UI）、Rust（コア）。詳細は [ADR-0001](docs/adr/0001-tech-stack.md)。
 
-## ビルドとテスト
-
-.NET 10 SDK が必要。
-
-```bash
-dotnet build
-```
-
-```bash
-dotnet test
-```
+`src/` と `tests/` にある C#（.NET 10）のコードは旧案で実装したドメイン層で、Rust への移植元として一時的に残している。移植後に削除する。

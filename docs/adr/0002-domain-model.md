@@ -2,9 +2,9 @@
 
 - 状態: 採用（§3の解釈は要レビュー）
 - 日付: 2026-12-05
-- 対象コード: src/DesktopAsr.Text, src/DesktopAsr.Domain, src/DesktopAsr.Application
+- 対象コード: src/DesktopAsr.Text, src/DesktopAsr.Domain, src/DesktopAsr.Application（C#。ADR-0001によりRustの crates/domain・crates/events へ移植する）
 
-本ADRは内部実装方式の記録であり、製品仕様は基本仕様v3.13を正本とする。
+本ADRは内部実装方式の記録であり、製品仕様は基本仕様を正本とする。§1の内部表現と§3の仕様解釈は言語に依存しないため、Rustへの移植後も維持する。型名・クラス名は移植先で読み替える。
 
 ## 1. 内部表現
 

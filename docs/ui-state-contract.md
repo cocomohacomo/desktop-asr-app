@@ -1,0 +1,304 @@
+# 画面状態の対応表（UI状態契約）
+
+- 文書バージョン: v0.1
+- 対応基本仕様: v3.14
+- 対応文書: docs/implementation-code-plan.md §4（UI ↔ コア契約）、docs/pen-dev-ui-design-instructions.md v1.0、docs/adr/0002-domain-model.md
+- 状態: 初版（レビュー待ち）。pen.dev の STEP 2（APP-01）着手前に共有する。
+
+---
+
+## 1. この文書の役割
+
+pen.dev の各フレーム（APP-01〜17）と、コアがUIへ渡す状態・UIが送る操作を対応づける。
+
+- **デザイン側（ローカル Cursor + pen.dev）**: 本書の「表示する状態」の各値が、どう見えるかを作る。
+- **コア側**: 本書の状態を、仕様どおりの条件で作って送る。
+- **型の正本**: implementation-code-plan.md §4 の TypeScript 型（将来は Rust の `crates/contract` から ts-rs で生成）。本書は型を再定義せず、画面ごとにどの値を使うかと、§4 への追加提案（§3）を示す。
+
+pen.dev のレイヤー名は `領域 / 部品` 形式（例: `Header / StatusBar`）とし、本書の「レイヤー」列と揃える。
+
+---
+
+## 2. 全画面に共通する表示ルール
+
+これらは型でも表現し、UIで「ないものを作る」余地をなくす。
+
+| # | ルール | 型・値での表現 | 仕様 |
+|---|---|---|---|
+| R1 | 実測できない進捗率を出さない | `Progress = none / indeterminate / determinate(done,total)`。割合はコアが `determinate` を送ったときだけ表示 | 16.32, 6.3(指示書) |
+| R2 | 存在しない信頼度・品質値を出さない | 値は optional。`undefined` のとき欄ごと出さない（「—」や 0% で埋めない） | 16.19, 16.20.3 |
+| R3 | 未検証・実験的・モデル依存の機能を標準機能と見せない | `FeatureState = available / experimental / model-dependent / unverified / unavailable(reason)` | 16.19.1 |
+| R4 | Partial/Final本文は中央本文だけに出す | `StatusView` は本文テキストの欄を持たない | 16.20.6, 16.20.7 |
+| R5 | 永続化を確認していない音声を「保存済み」と見せない | 録音は `capturedUntil` と `persistedUntil` を別々に持つ | 16.26.1, 16.26.6 |
+| R6 | 色だけで状態を区別しない | 各状態にラベル・アイコン・線種のいずれかを併用（デザイン側の責務） | 11.2, 16.23.7 |
+| R7 | 操作が拒否されたときは理由を出す | コマンドの戻り値 `Rejected { code }`。文言は §6 の対応表 | 16.29.4, ADR-0002 |
+
+---
+
+## 3. §4 の契約への追加・修正提案（契約 v0.2 案）
+
+implementation-code-plan.md §4 の型に対して、仕様 v3.14 とドメイン実装（ADR-0002）から必要になった差分。採用時は契約バージョンを上げ、Mock を同時に更新する。
+
+### 3.1 SegmentView
+
+```ts
+interface SegmentView {
+  // ……§4.2 の既存項目……
+  timePrecision: 'segment' | 'chunk';     // 追加: Chunk範囲を代替採用したSegment（16.31）。精度表示に使う
+  autoReplaced?: {                        // 追加: 確定後の自動置き換えが直前に起きた（16.37.2）
+    kind: 'normalized' | 'corrected';     //   控えめな視覚的変化の表示用。Undoで戻せる
+    at: number;                           //   docRevision。表示を消すタイミングはUI側で決める
+  };
+  suggestions: SuggestionView[];          // 追加: 適用待ちの提案（16.37.2）。空配列なら何も出さない
+}
+
+interface SuggestionView {
+  id: string;
+  kind: 'normalized' | 'correction' | 'homophone';  // 編集済みSegmentへの正文化/補正、未採用の補正、同音語候補
+  range: { from: number; to: number };               // 書記素オフセット
+  replacement: string;
+}
+```
+
+### 3.2 ChunkView
+
+- `isNull` を**削除**する。Null Chunk は永続Chunkではなく、再認識コンテキストの空要素（16.2, 16.19.6, ADR-0002 §1.4）。再認識中の表示は §3.4 の `RecognitionLock.window` で扱う。
+- `representativeSpeaker` の `mixed` に話者一覧を持たせる: `{ kind: 'mixed'; ids: Id16[] }`（左ペインで「複数」表示の内訳をツールチップに出すため）。
+
+### 3.3 StatusView
+
+```ts
+interface StatusView {
+  // ……§4.5 の既存項目……
+  recording: {
+    state: 'idle' | 'starting' | 'recording' | 'stopping' | 'error';
+    device?: string; channels?: number;
+    capturedUntil?: SamplePos;            // 追加: 取得済み境界
+    persistedUntil?: SamplePos;           // 追加: 永続化を確認した境界（R5）
+    persistence: 'ok' | 'failed';         // 追加: 録音状態とは別に持つ（16.26.2）
+  };
+  engines: {                              // 追加: Live/Offline 2系統（16.37.4）
+    live: 'preparing' | 'ready' | 'error';         // preparing 中も録音は開始できる
+    offline: 'released' | 'loading' | 'ready' | 'busy';
+  };
+  limitedByMemory: FeatureKey[];          // 追加: メモリ不足で制限中の機能（16.37.4）
+}
+```
+
+### 3.4 RecognitionLock（再認識）
+
+```ts
+interface RecognitionLock {
+  jobId: string;
+  state: 'running' | 'cancelling';        // cancelling =「処理を中止しています」（7章）
+  lockedSegmentIds: Id16[];
+  lockedRange: { start: SamplePos; end: SamplePos };
+  window: {                               // 前・対象・後の3区間（16.2）
+    before: { kind: 'null' } | { kind: 'audio'; start: SamplePos; end: SamplePos };
+    target: { start: SamplePos; end: SamplePos };
+    after:  { kind: 'null' } | { kind: 'audio'; start: SamplePos; end: SamplePos };
+  };
+  progress: Progress;
+}
+```
+
+### 3.5 FeatureStates の対象
+
+`FeatureKey` に少なくとも次を含める: `normalization`（正文化）, `contextCorrection`, `diarization`（話者分離）, `voiceprint`（声紋。封印不可なら `unavailable`）, `englishModel`, `arrayMode`, `hotwordsLive`, `dictionaryLive`。
+
+### 3.6 本文と波形の同期用データ
+
+16.24.1 により、文字時刻がある文字は文字時刻で、ない場合はSegmentの開始・終了で同期する。全文字の時刻を常時UIへ送ると大きいため、次のどちらかを契約に加える（M2で決定）。
+
+- 案A: `SegmentView.charStarts?: (SamplePos | null)[]`（書記素ごと、時刻なしは null）
+- 案B: 表示範囲のSegmentだけ問い合わせる `getAlignment(segmentIds)`
+
+UIは時刻なし（null）の文字に前後から補間した時刻を使わない（16.21.2）。
+
+---
+
+## 4. UIだけが持つ状態
+
+コアへ送らない一時状態。Undo対象外（16.29.3）。
+
+| 状態 | 値 | 備考 |
+|---|---|---|
+| 未確定編集バッファ | 対象Segment集合、編集中テキスト、キャレット | Enter で `CommitSegmentEdit`、Esc で破棄。対象外Segmentへのキャレット移動を抑止（16.22.1） |
+| 本文選択 | キャレット / 文字範囲 / Segment選択（単数・複数） | 3種類は別状態。Segment選択中に本文クリックで解除（16.21.5） |
+| 波形同期 | `synced` / `independent` | 波形の直接操作で independent。明示操作でのみ synced に戻す（16.23.3, 16.28） |
+| 波形表示 | ズーム、表示時間範囲、`merged` / `perChannel` | モノラルでは perChannel を出さない（16.23.2） |
+| 波形の範囲選択・仮境界 | 範囲 / 仮Chunk境界（確定前） | 範囲選択と境界調整は同じドラッグで同時に行わない（16.28） |
+| 自動追従 | 追従中 / 停止中（最新位置が画面外なら「最新の認識位置へ戻る」を表示） | 16.20.9 |
+| 文字送りキュー | 表示待ち文字数 | 標準20文字/秒。溜まったら加速 → 一括表示へ縮退（16.20.7） |
+| ペイン | 幅・折りたたみ・プリセット | `UpdateUiPrefs` で永続化（次回起動で復元） |
+
+---
+
+## 5. フレーム別の対応
+
+各表の「Mock」は implementation-code-plan.md §5 のシナリオ名。
+
+### APP-01 Main Editor / Idle（P0）
+
+| レイヤー | 表示する状態 | 操作（Command） |
+|---|---|---|
+| `Header / AppHeader` | プロジェクト名、読み取り専用・共有状態、`save.state`、canUndo/canRedo（`UndoStateChanged`） | `Save`, `Undo`, `Redo`, `OpenProject` |
+| `Header / StatusBar` | `StatusView` の各項目（§3.3）。優先度: 音声保全の障害 > 保存失敗 > エラー > 録音 > ASR > 保存状態 > その他 | — |
+| `Left / ChunkList` | `ChunkView[]`: 番号、時間範囲、`state`、`representativeSpeaker`（uniform / 複数 / 不明の3表示） | 選択 → 本文・波形の該当範囲へ移動（UI内） |
+| `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
+| `Editor / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
+| `Right / AsrSettings` | §APP-15 | §APP-15 |
+
+Mock: `idle`。
+
+### APP-02 Main Editor / Recording（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Header / StatusBar` | `recording.state`、デバイス、チャンネル、入力レベル（Stream `InputLevel`）、`persistedUntil` と `persistence`、`engines.live`（`preparing` 中は「認識準備中」＋不定進捗） | `StartRecording`, `StopRecording` |
+| `Editor / Transcript` | `PartialView`（薄い色・編集不可）を本文末尾に続けて表示。Final は通常色の `SegmentView` | Final済みSegmentは編集可（16.20.8） |
+| `Editor / Waveform` | 中央を時間アンカーに最新側へ伸びる波形。未永続化区間は永続化済みと区別 | — |
+| `Editor / JumpToLatest` | 最新の認識位置が画面外のときだけ表示 | UI内操作 |
+
+注意: 録音は Live エンジンの準備完了を待たずに開始できる（16.37.4）。「準備中だから録音できない」表示にしない。
+
+Mock: `recording`, `partialStorm`。
+
+### APP-03 Main Editor / Playback（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Header / Playback` | モード（停止 / セグメントループ）、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート） | `SetPlaybackMode`, `SetRate`, `SetVolume` |
+| `Editor / Transcript` | 再生中Segmentの識別表示 | キャレットが別Segmentへ移動 → `SetLoopSegment`（同一Segment内では送らない） |
+| `Editor / Waveform` | 再生ヘッド（Stream `PlaybackPosition`）。独立状態では範囲外を示す控えめな表示 | `Seek` |
+
+拒否: `NoValidTime`（時間範囲が無効なSegment。隣のSegmentへ自動で移らない）、`Locked`（再認識対象）。
+
+Mock: `playback`。
+
+### APP-04 Main Editor / Editing（P0）
+
+| 表示する状態 | 見せ方の要件 |
+|---|---|
+| キャレット / 文字範囲選択 / Segment選択（単数・複数） | 3種類を見分けられること |
+| 未確定編集 | 確定済み本文と区別（背景・下線等）。Enter=確定、Esc=取り消しが分かる |
+| 未確定中に別Segmentへ移動しようとした | 移動しない。確定か取り消しを促す短い表示（16.22.1） |
+| `editProtected` のSegment | 後着のASR結果で上書きされない。正文化・補正は `suggestions` として控えめに表示（16.37.2） |
+| `autoReplaced` のSegment | 未編集Segmentが自動で置き換わったことを控えめに示す（Undoで戻せる） |
+| 複数話者の結合Segment | span境界ごとに話者マーカー。同じ話者が続く部分では繰り返さない |
+| 話者ラベル・時刻の表示ON/OFF | 2つは独立（初期値は両方ON） |
+
+操作: `CommitSegmentEdit`（Enter）、`SplitSegment`、`MergeSegments`、`AssignSpeaker`（既定はキャレットのspanのみ。Segment全体・複数は明示的な別操作）、提案の適用（`ApplySuggestion` — 契約へ追加提案）。
+
+拒否（§6）: `NoTargetSegment`, `SplitAtEdge`, `SplitTimeUndetermined`, `MergeNotAdjacent`, `GraphemeBoundary`, `StaleRevision`, `Saving`, `Locked`。
+
+Mock: `editing`。
+
+### APP-05 Main Editor / Re-recognition（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | `PreviewChunkBoundary`, `CommitChunkBoundary`（Enter）、`RequestReRecognition` |
+| `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
+| `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
+| 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
+
+注意: メモリ不足の環境では、再認識が「録音停止中のみ」等に制限される（`limitedByMemory`、16.37.4）。
+
+Mock: `reRecognition`。
+
+### APP-06 Main Editor / Saving（P0）
+
+| 状態 | 表示 |
+|---|---|
+| `save.state = saving` | 対象プロジェクト名、編集不可（入力すると `Saving` で拒否）。録音・ASRは止まったように見せない |
+| `saved` | 短い成功通知。ステータスを「保存済み」へ |
+| `failed` | エラー内容、既存の .vdoc は保持されていること、再試行・復旧の操作 |
+
+Mock: `saving`。
+
+### APP-07 Main Editor / Compact（P0）
+
+UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波形の自動折りたたみと再表示操作。再展開時に選択・スクロール位置を復元する。
+
+### APP-08 Home / Projects（P1）
+
+最近のプロジェクト（名前・場所・更新日時・読み取り専用・アクセス不可）。操作: `NewProject`, `OpenProject`, `ImportAudio`, バッチへ移動。読み込みエラーのファイルを勝手に修復・上書きする操作を置かない。
+
+### APP-09 Import Audio（P1）
+
+実際に取得できたメタデータだけ（形式・長さ・サンプルレート・チャンネル数・サイズ）。デコード可否: `checking / supported / unsupported / environment-dependent`（16.34.3）。複数ファイルはバッチへ誘導。原本は変更しないことを明示。
+
+### APP-10 Batch Queue（P1）
+
+ファイルごとに `state`（待機・処理中・完了・エラー・中断・再指定待ち）、段階名、`Progress`。全体進捗は「完了数／総数」と不定進捗を併用できる（16.32）。100%は出力の最終化・検証が終わってから。リアルタイム処理優先で縮退・待機中の表示。操作: `RetryBatchJob`（エラーのみ）、`PauseBatch`, `ResumeBatch`, 入力ファイルの再指定（同一性不一致時、16.33）。
+
+### APP-11 Search & History（P1）
+
+検索結果 → 該当Segmentへ移動。Revision履歴（最大10件、日時・OSユーザー名・概要）、プレビュー、復元確認。復元自体は新しいRevisionを作らない。Undo/Redoとは別物として見せる。
+
+### APP-12 Speaker Library（P1）
+
+声紋の正本は ASR ライブラリの暗号化声紋ストア（16.37.3）。表示: 話者一覧、声紋の登録状態、`FeatureStates.voiceprint`（封印不可の環境では機能ごと「利用不可」と理由）。登録は明示操作のみ。候補の音声範囲をプレビューし、長さ・品質の条件を満たさなければ理由を出して登録不可。Undoで声紋ストアの登録は消えない（プロジェクト内の割当だけ戻る）ことを示す。
+
+### APP-13 Dictionary Library（P1）
+
+共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
+
+### APP-14 Settings（P1）
+
+アプリ共通とプロジェクト固有を区別。自動保存（初期OFF、10分単位）、プロジェクトBackup（30分・最大10世代）、声紋ストアのBackup、ショートカット（カテゴリ別一覧・検索・競合検知・リセット）、文字送り速度、正文化の既定値（初期ON）。
+
+### APP-15 ASR Settings / Right Pane（P0）
+
+各設定項目について次の4つを表示する。
+
+| 値 | 表示 |
+|---|---|
+| 値 | 現在値 |
+| スコープ | 共通既定値 / プロジェクト上書き（上書き中は区別、既定へ戻す操作） |
+| 反映時期 | 実行中に反映 / 次の認識から（`FeatureStates` の `*Live`） |
+| 機能状態 | R3 の `FeatureState` |
+
+基本設定: 認識モード（auto / mix / separate。array は条件付きで控えめに）、主言語、英語認識（初期OFF。有効化でバックグラウンドロード、次の録音・認識から適用）、正文化（初期ON）、話者識別、追加辞書、既知話者の範囲。操作: `UpdateAsrSetting { scope, key, value }`。
+
+### APP-16 Dialogs & Menus（P1）
+
+確認ダイアログは「対象・影響範囲・取り消せるか」を具体的に書く。少なくとも: 話者割当・新規話者・統合、声紋登録候補の確認、Segment分割・結合、Chunk境界確定、再認識（3区間を図示）、Revision復元、保存失敗、読み取り専用、共有ファイル競合・切断、未確定編集の確定／取り消し案内。
+
+### APP-17 Error & Recovery（P1）
+
+4区分で表示: 状態 / 影響 / 保全されているデータ / 次の操作（16.26.4）。復旧データ（録音一時ファイル・ジャーナル）は自動削除しない。音声の有効範囲（最後に永続化を確認した位置）を示す。操作: `ApplyRecovery`, `DiscardRecoveryLater`。
+
+---
+
+## 6. 拒否理由コードと表示
+
+| code | 起きる操作 | 表示の要点 | 根拠 |
+|---|---|---|---|
+| `Locked` | 再認識対象の編集・再生・重複再認識 | 再認識中のため操作できない。対象外は操作可 | 7章 |
+| `Saving` | 保存中の編集 | 保存が終わるまで編集できない | 16.7, 10.1 |
+| `StaleRevision` | 編集の確定・Undo | 対象が別の操作で変わった。最新状態で再操作 | 16.29.4 |
+| `NoValidTime` | ループ再生 | このSegmentは有効な音声時間がないため再生できない | 16.22 #18 |
+| `NoTargetSegment` | 全Segmentを選択して入力 | 入力先のSegmentがない（ADR-0002 I-1） | 16.21.2 |
+| `SplitAtEdge` | 先頭・末尾での分割 | 先頭・末尾では分割できない | 16.22 #14 |
+| `SplitTimeUndetermined` | 文字時刻のない位置での分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
+| `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
+| `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
+| `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |
+| `PendingEdit` | 未確定編集中の別Segment移動・編集 | Enterで確定かEscで取り消し | 16.22.1 |
+| `InvariantViolation` | 上記以外の整合性違反 | 操作は適用されず元の状態のまま | 16.35.3 |
+| `MemoryLimited` | メモリ不足で制限中の機能 | この環境では録音停止中のみ利用可能、等 | 16.37.4 |
+| `FeatureUnavailable` | 利用不可の機能（例: 封印不可の声紋） | 理由を表示（`FeatureState.unavailable.reason`） | 16.37.3 |
+
+---
+
+## 7. 未決事項・デザイン上の仮置き
+
+| # | 事項 | 扱い |
+|---|---|---|
+| U1 | `autoReplaced` 表示を消すタイミング | デザイン上の仮置き（例: 次の編集操作まで）。仕様は「控えめな視覚的変化」のみ |
+| U2 | 提案（suggestions）の見せ方と適用操作 | デザインで案を作り、`ApplySuggestion` を契約へ追加 |
+| U3 | 本文と波形の同期データ（§3.6 案A/B） | M2で決定 |
+| U4 | ステータスバーの優先度順（§APP-01） | 本書の案。デザインで検証 |
+| U5 | 波形の未永続化区間の見せ方 | デザインで案を作る。仕様は「保存済みと見せない」 |
