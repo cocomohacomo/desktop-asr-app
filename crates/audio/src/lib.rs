@@ -33,7 +33,9 @@ pub use journal::{
 pub use output::DeviceOutput;
 pub use playback::{PlayRange, Rendered, Renderer};
 pub use player::{OutputSink, Player, PlayerReport};
-pub use reader::{AudioReader, FileAudio, JournalAudio, open_audio, read_all};
+pub use reader::{
+    AudioReader, AudioSource, ByteSlice, FileAudio, JournalAudio, open_audio, open_source, read_all,
+};
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
 };

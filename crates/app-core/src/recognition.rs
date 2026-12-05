@@ -8,6 +8,7 @@
 //!   句読点・正規化で変わった文字は時刻なしにする（比例配分しない。基本仕様 §16.34.6）。
 //! - Job を取り消した後に届いたイベントは反映しない（世代の無効化）。
 
+use audio::AudioSource;
 use std::sync::Arc;
 
 use asr_adapter::{AsrEvent, Delivery, EventKind};
@@ -62,11 +63,11 @@ impl Recognizer for asr_adapter::LiveEngine {
 /// 文書の音声。時間軸は元の音声のサンプルレート・フレーム数で数える。
 #[derive(Debug, Clone)]
 pub struct AudioTrack {
-    pub path: String,
+    pub source: AudioSource,
     pub sample_rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 認識の入力（16 kHz mono）をメモリに持つ場合。無ければ `path` から読む。
+    /// 認識の入力（16 kHz mono）をメモリに持つ場合。無ければ `source` から読む。
     pub asr_samples: Option<Arc<[f32]>>,
 }
 
@@ -74,7 +75,7 @@ impl AudioTrack {
     /// 16 kHz mono の音声から作る（試験・既に 16 kHz の音声用）。
     pub fn from_16k_mono(path: impl Into<String>, samples: Arc<[f32]>) -> Self {
         Self {
-            path: path.into(),
+            source: AudioSource::file(path.into()),
             sample_rate: audio::TARGET_RATE,
             channels: 1,
             frames: samples.len() as u64,
@@ -84,9 +85,14 @@ impl AudioTrack {
 
     /// 音声ファイル・録音ジャーナルの形式だけを調べて作る（中身は認識・再生のときに少しずつ読む）。
     pub fn open(path: &str) -> Result<Self, String> {
-        let reader = audio::open_audio(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        Self::open_source(AudioSource::file(path))
+    }
+
+    /// 読み出し元（.vdoc 内の音声など）の形式だけを調べて作る。
+    pub fn open_source(source: AudioSource) -> Result<Self, String> {
+        let reader = audio::open_source(&source).map_err(|e| e.to_string())?;
         Ok(Self {
-            path: path.to_owned(),
+            source,
             sample_rate: reader.sample_rate(),
             channels: reader.channels(),
             frames: reader.frames(),
@@ -104,7 +110,7 @@ impl AudioTrack {
         let asr =
             audio::to_target_rate(interleaved, sample_rate, channels).map_err(|e| e.to_string())?;
         Ok(Self {
-            path: path.into(),
+            source: AudioSource::file(path.into()),
             sample_rate,
             channels,
             frames: (interleaved.len() / usize::from(channels)) as u64,
@@ -177,9 +183,13 @@ pub enum RecognitionInput {
     Samples(Arc<[f32]>),
     /// 音声ファイル・録音ジャーナル。先頭から順に読み、16 kHz mono へ変換しながら渡す
     /// （全量をメモリに載せない, AT-001）。
-    File(String),
+    File(AudioSource),
     /// 音声ファイルの `[start, end)`（元の音声のフレーム）。再認識の入力。
-    FileRange { path: String, start: u64, end: u64 },
+    FileRange {
+        source: AudioSource,
+        start: u64,
+        end: u64,
+    },
 }
 
 /// 秒（ライブラリのセッション軸）→ サンプル位置。負は 0、音声長で頭打ち。
@@ -328,7 +338,7 @@ impl Core {
             ));
         }
         let input = audio.asr_samples.clone().map_or_else(
-            || RecognitionInput::File(audio.path.clone()),
+            || RecognitionInput::File(audio.source.clone()),
             RecognitionInput::Samples,
         );
         let job = self.new_job();

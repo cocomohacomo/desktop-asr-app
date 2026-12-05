@@ -532,25 +532,23 @@ impl Actor {
         };
         for action in actions {
             match action {
-                PlaybackAction::Play { path, start, end } => {
-                    match audio::open_audio(Path::new(&path)) {
-                        Ok(reader) => {
-                            player.play(
-                                reader,
-                                PlayRange {
-                                    start,
-                                    end,
-                                    looping: true,
-                                },
-                            );
-                        }
-                        Err(e) => {
-                            player.stop();
-                            events.extend(self.core.playback_failed(&e.to_string()));
-                            break;
-                        }
+                PlaybackAction::Play { source, start, end } => match audio::open_source(&source) {
+                    Ok(reader) => {
+                        player.play(
+                            reader,
+                            PlayRange {
+                                start,
+                                end,
+                                looping: true,
+                            },
+                        );
                     }
-                }
+                    Err(e) => {
+                        player.stop();
+                        events.extend(self.core.playback_failed(&e.to_string()));
+                        break;
+                    }
+                },
                 PlaybackAction::SetRange {
                     start,
                     end,
@@ -603,9 +601,9 @@ fn feed(
                 recognizer.feed(piece.to_vec())?;
             }
         }
-        RecognitionInput::File(path) => feed_file(recognizer, path, 0, u64::MAX, stop)?,
-        RecognitionInput::FileRange { path, start, end } => {
-            feed_file(recognizer, path, *start, *end, stop)?;
+        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop)?,
+        RecognitionInput::FileRange { source, start, end } => {
+            feed_file(recognizer, source, *start, *end, stop)?;
         }
     }
     if stop.load(Ordering::Acquire) {
@@ -617,12 +615,12 @@ fn feed(
 /// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz mono へ変換しながら供給する。
 fn feed_file(
     recognizer: &dyn Recognizer,
-    path: &str,
+    source: &audio::AudioSource,
     start: u64,
     end: u64,
     stop: &AtomicBool,
 ) -> Result<(), String> {
-    let mut reader = audio::open_audio(Path::new(path)).map_err(|e| e.to_string())?;
+    let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
     let mut resampler = audio::StreamResampler::new(reader.sample_rate(), reader.channels())
         .map_err(|e| e.to_string())?;
     let frames = u64::from(reader.sample_rate());

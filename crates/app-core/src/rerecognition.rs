@@ -140,7 +140,7 @@ impl Core {
                 "再認識する音声がありません。",
             ));
         };
-        let (path, rate, frames) = (audio.path.clone(), audio.sample_rate, audio.frames);
+        let (source, rate, frames) = (audio.source.clone(), audio.sample_rate, audio.frames);
         let samples = audio.asr_samples.clone();
         let min_len = u64::from(rate) * u64::from(MIN_CONTEXT_SECONDS);
         let plan = plan_recognition(self.document(), frames, target, min_len).map_err(|e| {
@@ -160,7 +160,7 @@ impl Core {
         // メモリ上の 16 kHz mono（取り込みの時間軸と同じ）なら、その区間だけを渡す。
         let input = match slice {
             Some(samples) => RecognitionInput::Samples(samples),
-            None => RecognitionInput::FileRange { path, start, end },
+            None => RecognitionInput::FileRange { source, start, end },
         };
         let job = self.new_job();
         self.recognition.rerecognition = Some(ReRecognition {

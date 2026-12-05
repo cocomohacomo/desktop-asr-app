@@ -199,7 +199,7 @@ impl Core {
             return Vec::new();
         };
         self.recognition.audio = Some(AudioTrack {
-            path: session.path,
+            source: audio::AudioSource::file(session.path),
             sample_rate: audio.format.sample_rate,
             channels: audio.format.channels,
             frames: audio.captured,

@@ -1,0 +1,631 @@
+//! .vdoc の保存・読み込み（P0-03, P4-01〜P4-03, AT-012, AT-013, AT-017）。
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use audio::{AudioSource, JournalFormat, JournalWriter};
+use domain::testing::{aligned, chunk, rate, sp, with_speakers};
+use domain::{Id16, LineageKind, LineageRecord, TranscriptDocument};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use vdoc::{
+    AppStamp, AudioPayload, Limits, ProjectMeta, ProjectSnapshot, Speaker, VdocErrorKind, open,
+    open_with_limits, save,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const RATE: u32 = 16_000;
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vdoc-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sample(i: u32) -> i16 {
+    i16::try_from(i % 20_000).unwrap() - 10_000
+}
+
+fn write_wav(path: &Path, frames: u32) {
+    let data_len = frames * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..frames {
+        bytes.extend_from_slice(&sample(i).to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Chunk 2 つ・Segment 2 つ（文字時刻・話者の混在・手修正・系譜あり）。音声は 3 秒。
+fn document() -> TranscriptDocument {
+    let edited = with_speakers(
+        2,
+        20_000,
+        40_000,
+        &[
+            ("こん", Some(sp('a'))),
+            ("にち", Some(sp('b'))),
+            ("は", None),
+        ],
+    );
+    let edited = Arc::new((*edited).clone().mark_edited(true));
+    TranscriptDocument::new(
+        rate(),
+        vec![chunk(1, 0, 16_000), chunk(2, 16_000, 48_000)],
+        vec![aligned(1, 1_000, 15_000, "👨‍👩‍👧あい", Some(sp('a'))), edited],
+        vec![Arc::new(LineageRecord {
+            kind: LineageKind::ChunkMerge,
+            source_ids: vec![Id16::parse("aaaaaaaaaaaaaaab").unwrap()],
+            result_ids: vec![Id16::parse("aaaaaaaaaaaaaaac").unwrap()],
+        })],
+    )
+    .unwrap()
+}
+
+fn speakers() -> Vec<Speaker> {
+    vec![
+        Speaker {
+            id: sp('a'),
+            name: "山田".into(),
+        },
+        Speaker {
+            id: sp('b'),
+            name: "佐藤".into(),
+        },
+    ]
+}
+
+fn app() -> AppStamp {
+    AppStamp {
+        app: "desktop-asr-app".into(),
+        version: "0.1.0".into(),
+    }
+}
+
+fn snapshot(audio: Option<AudioPayload>) -> ProjectSnapshot {
+    ProjectSnapshot {
+        meta: ProjectMeta {
+            project_id: Id16::parse("p00000000000000a").unwrap(),
+            title: Some("会議".into()),
+            created_at: "2026-12-05T00:00:00Z".into(),
+            created_by: app(),
+        },
+        document: document(),
+        speakers: speakers(),
+        audio,
+        preserved: vdoc::Preserved::default(),
+        app: app(),
+        expected: None,
+    }
+}
+
+fn original(wav: &Path) -> AudioPayload {
+    AudioPayload::Original {
+        source: AudioSource::file(wav),
+        extension: "wav".into(),
+        sample_rate: RATE,
+        channels: 1,
+        frames: 48_000,
+        original_name: Some("会議.wav".into()),
+    }
+}
+
+/// 音声つきの .vdoc を作る。
+fn saved(name: &str) -> (PathBuf, PathBuf) {
+    let dir = dir(name);
+    let wav = dir.join("in.wav");
+    write_wav(&wav, 48_000);
+    let target = dir.join("p.vdoc");
+    save(&target, &snapshot(Some(original(&wav)))).unwrap();
+    (dir, target)
+}
+
+#[test]
+fn 保存して開くと同じ文書と原本のバイト列が戻る() {
+    let (dir, target) = saved("roundtrip");
+    let opened = open(&target).unwrap();
+    let doc = &opened.document;
+    let expected = document();
+    assert_eq!(doc.chunks(), expected.chunks());
+    for (a, b) in doc.segments().iter().zip(expected.segments()) {
+        assert!(**a == **b, "{a:?} != {b:?}");
+        assert_eq!(a.is_edited(), b.is_edited());
+    }
+    assert_eq!(doc.lineage(), expected.lineage());
+    assert_eq!(opened.speakers, speakers());
+    assert_eq!(opened.meta.title.as_deref(), Some("会議"));
+    assert_eq!(opened.manifest.format_version, "1.0");
+
+    // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
+    let audio = opened.audio.as_ref().unwrap();
+    assert_eq!(audio.meta.entry, "audio/original.wav");
+    let mut bytes = vec![0; usize::try_from(audio.slice.len).unwrap()];
+    let mut file = File::open(&target).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(audio.slice.offset)).unwrap();
+    file.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, std::fs::read(dir.join("in.wav")).unwrap());
+    assert_eq!(audio.sha256, hex(&Sha256::digest(&bytes)));
+
+    // 途中の位置からデコードできる。
+    let mut reader = audio::open_source(&audio.source(&target)).unwrap();
+    assert_eq!(reader.frames(), 48_000);
+    let mut out = Vec::new();
+    reader.read_at(30_000, 4, &mut out).unwrap();
+    let expected: Vec<f32> = (30_000..30_004)
+        .map(|i| f32::from(sample(i)) / 32_768.0)
+        .collect();
+    assert_eq!(out, expected);
+    // 一時ファイルは残らない。
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+#[test]
+fn 開いているvdocの音声から保存し直せて古いハンドルは古い中身を読む() {
+    let (dir, target) = saved("resave");
+    let opened = open(&target).unwrap();
+    let audio = opened.audio.clone().unwrap();
+    // 再生中を想定して、置き換え前のファイルを開いたままにする。
+    let mut old = File::open(&target).unwrap();
+    let old_bytes = std::fs::read(&target).unwrap();
+
+    let mut snap = snapshot(Some(AudioPayload::Original {
+        source: audio.source(&target),
+        extension: audio.extension.clone(),
+        sample_rate: RATE,
+        channels: 1,
+        frames: 48_000,
+        original_name: audio.meta.original_name.clone(),
+    }));
+    snap.meta.title = Some("会議（改）".into());
+    snap.preserved = opened.preserved.clone();
+    snap.expected = Some(opened.stamp);
+    let outcome = save(&target, &snap).unwrap();
+    assert_eq!(outcome.project.meta.title.as_deref(), Some("会議（改）"));
+    assert_eq!(outcome.project.audio.as_ref().unwrap().sha256, audio.sha256);
+
+    let mut held = Vec::new();
+    old.read_to_end(&mut held).unwrap();
+    assert_eq!(
+        held, old_bytes,
+        "置き換え前に開いたハンドルは前の中身を読む"
+    );
+    assert_eq!(
+        open(&target).unwrap().meta.title.as_deref(),
+        Some("会議（改）")
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
+fn 録音はwavにして入れる() {
+    let dir = dir("recording");
+    let journal = dir.join("r.jrn");
+    let mut writer = JournalWriter::create(
+        &journal,
+        JournalFormat {
+            sample_rate: RATE,
+            channels: 2,
+        },
+        0,
+    )
+    .unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let pcm: Vec<f32> = (0..96_000).map(|i| (i % 100) as f32 / 100.0).collect();
+    writer.append(&pcm);
+    writer.persist().unwrap();
+    writer.finish().unwrap();
+
+    let target = dir.join("rec.vdoc");
+    let outcome = save(
+        &target,
+        &snapshot(Some(AudioPayload::Recording {
+            source: AudioSource::file(&journal),
+        })),
+    )
+    .unwrap();
+    let audio = outcome.project.audio.unwrap();
+    assert_eq!(audio.meta.entry, "audio/original.wav");
+    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 48_000));
+    let mut reader = audio::open_source(&audio.source(&target)).unwrap();
+    let mut out = Vec::new();
+    reader.read_at(1_000, 3, &mut out).unwrap();
+    assert_eq!(out, pcm[2_000..2_006]);
+}
+
+#[test]
+fn 保存に失敗しても元のファイルは変わらず一時ファイルも残らない() {
+    let (dir, target) = saved("failure");
+    let before = std::fs::read(&target).unwrap();
+    // 音声の読み出し元が無い → 書き込みの途中で失敗。
+    let result = save(&target, &snapshot(Some(original(&dir.join("missing.wav")))));
+    assert_eq!(result.unwrap_err().kind, VdocErrorKind::Io);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+    // 文書が音声より長い → 読み直しの検証で失敗。
+    let mut snap = snapshot(Some(AudioPayload::Original {
+        source: AudioSource::file(dir.join("in.wav")),
+        extension: "wav".into(),
+        sample_rate: RATE,
+        channels: 1,
+        frames: 10_000,
+        original_name: None,
+    }));
+    snap.expected = None;
+    let error = save(&target, &snap).unwrap_err();
+    assert_eq!(error.kind, VdocErrorKind::Reference, "{error}");
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
+fn 開いた後に外部で更新されたら上書きしない() {
+    let (_dir, target) = saved("conflict");
+    let opened = open(&target).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&target)
+        .unwrap();
+    file.write_all(b"x").unwrap();
+    drop(file);
+    let changed = std::fs::read(&target).unwrap();
+    let mut snap = snapshot(None);
+    snap.expected = Some(opened.stamp);
+    assert_eq!(
+        save(&target, &snap).unwrap_err().kind,
+        VdocErrorKind::Conflict
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), changed);
+}
+
+// ---- 改変したコンテナ ----
+
+type Entries = Vec<(String, Vec<u8>, CompressionMethod)>;
+
+fn entries(path: &Path) -> Entries {
+    let mut zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut f = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes).unwrap();
+            (f.name().to_owned(), bytes, f.compression())
+        })
+        .collect()
+}
+
+fn write_entries(path: &Path, entries: &Entries) {
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    for (name, bytes, method) in entries {
+        zip.start_file(
+            name.as_str(),
+            SimpleFileOptions::default().compression_method(*method),
+        )
+        .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn json(entries: &Entries, name: &str) -> Value {
+    let (_, bytes, _) = entries.iter().find(|(n, _, _)| n == name).unwrap();
+    serde_json::from_slice(bytes).unwrap()
+}
+
+fn set_json(entries: &mut Entries, name: &str, value: &Value) {
+    let entry = entries.iter_mut().find(|(n, _, _)| n == name).unwrap();
+    entry.1 = serde_json::to_vec(value).unwrap();
+}
+
+/// Manifest の大きさ・チェックサムを中身に合わせ直す。
+fn fix_manifest(entries: &mut Entries) {
+    let mut manifest = json(entries, "manifest.json");
+    let list = manifest["entries"].as_array_mut().unwrap();
+    for item in list.iter_mut() {
+        let name = item["path"].as_str().unwrap().to_owned();
+        if let Some((_, bytes, _)) = entries.iter().find(|(n, _, _)| *n == name) {
+            item["size"] = bytes.len().into();
+            item["sha256"] = hex(&Sha256::digest(bytes)).into();
+        }
+    }
+    set_json(entries, "manifest.json", &manifest);
+}
+
+/// 改変して書き直し、開いた結果の失敗の種類を返す。
+fn tampered(
+    name: &str,
+    change: impl FnOnce(&mut Entries),
+) -> Result<vdoc::OpenedProject, VdocErrorKind> {
+    let (dir, target) = saved(name);
+    let mut list = entries(&target);
+    change(&mut list);
+    let path = dir.join("t.vdoc");
+    write_entries(&path, &list);
+    let before = std::fs::read(&path).unwrap();
+    let result = open(&path).map_err(|e| e.kind);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "読み込みは原本を変えない"
+    );
+    result
+}
+
+fn add_entry(list: &mut Entries, name: &str, bytes: &[u8]) {
+    list.push((name.into(), bytes.to_vec(), CompressionMethod::Deflated));
+    let mut manifest = json(list, "manifest.json");
+    manifest["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "path": name, "size": 0, "sha256": "0".repeat(64),
+            "compression": "deflated", "required": false
+        }));
+    set_json(list, "manifest.json", &manifest);
+    fix_manifest(list);
+}
+
+#[test]
+fn 知らない項目とエントリは保存し直しても残る() {
+    let opened = tampered("unknown", |list| {
+        let mut project = json(list, "project.json");
+        project["futureField"] = serde_json::json!({"a": 1});
+        set_json(list, "project.json", &project);
+        let mut manifest = json(list, "manifest.json");
+        manifest["formatVersion"] = "1.7".into();
+        manifest["signedBy"] = "someone".into();
+        set_json(list, "manifest.json", &manifest);
+        add_entry(list, "processing/future.json", b"{\"x\":true}");
+    })
+    .unwrap();
+    let target = opened.path.clone();
+    let mut snap = snapshot(None);
+    snap.preserved = opened.preserved.clone();
+    snap.expected = Some(opened.stamp);
+    let reopened = save(&target, &snap).unwrap().project;
+    let list = entries(&target);
+    assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
+    assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.0");
+    assert_eq!(json(&list, "processing/future.json")["x"], true);
+    assert_eq!(reopened.preserved.unknown_entries.len(), 1);
+}
+
+#[test]
+fn 新しいminorは開けて新しいmajorは開かない() {
+    assert!(
+        tampered("minor", |list| {
+            let mut m = json(list, "manifest.json");
+            m["formatVersion"] = "1.9".into();
+            set_json(list, "manifest.json", &m);
+        })
+        .is_ok()
+    );
+    assert_eq!(
+        tampered("major", |list| {
+            let mut m = json(list, "manifest.json");
+            m["formatVersion"] = "2.0".into();
+            set_json(list, "manifest.json", &m);
+        })
+        .unwrap_err(),
+        VdocErrorKind::UnsupportedVersion
+    );
+}
+
+#[test]
+fn 危険なエントリ名と重複とmanifest外のエントリは拒否する() {
+    for (i, name) in [
+        "../evil.json",
+        "/abs.json",
+        "a\\b.json",
+        "c:/x.json",
+        "a//b.json",
+        "a/./b",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = tampered(&format!("slip{i}"), |list| {
+            list.push((name.into(), b"{}".to_vec(), CompressionMethod::Deflated));
+        });
+        assert_eq!(result.unwrap_err(), VdocErrorKind::Unsafe, "{name}");
+    }
+    assert_eq!(
+        tampered("dup", |list| {
+            list.push((
+                "Project.json".into(),
+                b"{}".to_vec(),
+                CompressionMethod::Deflated,
+            ));
+        })
+        .unwrap_err(),
+        VdocErrorKind::Unsafe
+    );
+    assert_eq!(
+        tampered("stray", |list| {
+            list.push((
+                "extra.json".into(),
+                b"{}".to_vec(),
+                CompressionMethod::Deflated,
+            ));
+        })
+        .unwrap_err(),
+        VdocErrorKind::Unsafe
+    );
+}
+
+#[test]
+fn 展開爆弾と過大な件数は拒否する() {
+    assert_eq!(
+        tampered("bomb", |list| {
+            add_entry(list, "processing/zeros.json", &vec![b' '; 64 << 20]);
+        })
+        .unwrap_err(),
+        VdocErrorKind::Unsafe
+    );
+    let (_dir, target) = saved("limits");
+    let limits = Limits {
+        max_entries: 3,
+        ..Limits::default()
+    };
+    assert_eq!(
+        open_with_limits(&target, &limits).unwrap_err().kind,
+        VdocErrorKind::Unsafe
+    );
+    let limits = Limits {
+        max_json_depth: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        open_with_limits(&target, &limits).unwrap_err().kind,
+        VdocErrorKind::Unsafe
+    );
+    // 境界ちょうどは開ける。
+    let entries = entries(&target).len();
+    let limits = Limits {
+        max_entries: entries,
+        ..Limits::default()
+    };
+    assert!(open_with_limits(&target, &limits).is_ok());
+}
+
+#[test]
+fn 壊れた中身と欠けた必須エントリを検出する() {
+    // Manifest を合わせ直さずに中身を変える → チェックサム不一致。
+    assert_eq!(
+        tampered("sha", |list| {
+            let mut s = json(list, "speakers/speakers.json");
+            s["speakers"][0]["name"] = "改ざん".into();
+            set_json(list, "speakers/speakers.json", &s);
+        })
+        .unwrap_err(),
+        VdocErrorKind::Corrupt
+    );
+    assert_eq!(
+        tampered("missing", |list| {
+            list.retain(|(n, _, _)| n != "transcript/alignment.json");
+            let mut m = json(list, "manifest.json");
+            m["entries"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|e| e["path"] != "transcript/alignment.json");
+            set_json(list, "manifest.json", &m);
+        })
+        .unwrap_err(),
+        VdocErrorKind::Corrupt
+    );
+    assert_eq!(
+        tampered("audio", |list| {
+            let audio = list
+                .iter_mut()
+                .find(|(n, _, _)| n.starts_with("audio/"))
+                .unwrap();
+            audio.1[100] ^= 0xff;
+        })
+        .unwrap_err(),
+        VdocErrorKind::Corrupt
+    );
+    // CRC: 書いた後のバイトを直接壊す。
+    let (dir, target) = saved("crc");
+    let opened = open(&target).unwrap();
+    let mut bytes = std::fs::read(&target).unwrap();
+    let at = usize::try_from(opened.audio.unwrap().slice.offset).unwrap() + 200;
+    bytes[at] ^= 0xff;
+    let broken = dir.join("broken.vdoc");
+    std::fs::write(&broken, bytes).unwrap();
+    assert_eq!(open(&broken).unwrap_err().kind, VdocErrorKind::Corrupt);
+    // ZIP でない。
+    std::fs::write(&broken, b"not a zip").unwrap();
+    assert_eq!(open(&broken).unwrap_err().kind, VdocErrorKind::NotVdoc);
+}
+
+type Case = (&'static str, &'static str, fn(&mut Value), VdocErrorKind);
+
+#[test]
+fn 参照の切れた文書は拒否する() {
+    let fixed = |name: &str, file: &'static str, edit: fn(&mut Value)| {
+        tampered(name, |list| {
+            let mut value = json(list, file);
+            edit(&mut value);
+            set_json(list, file, &value);
+            fix_manifest(list);
+        })
+    };
+    let cases: [Case; 6] = [
+        (
+            "speaker",
+            "speakers/speakers.json",
+            |v| {
+                v["speakers"].as_array_mut().unwrap().pop();
+            },
+            VdocErrorKind::Reference,
+        ),
+        (
+            "chunk-out",
+            "chunks/chunks.json",
+            |v| {
+                v["chunks"][1]["end"] = 999_999.into();
+            },
+            VdocErrorKind::Reference,
+        ),
+        (
+            "align",
+            "transcript/alignment.json",
+            |v| {
+                v["segments"][0]["chars"][0]["index"] = 99.into();
+            },
+            VdocErrorKind::Reference,
+        ),
+        (
+            "span",
+            "transcript/transcript.json",
+            |v| {
+                v["segments"][1]["speakers"][0]["len"] = 1.into();
+            },
+            VdocErrorKind::Reference,
+        ),
+        (
+            "badid",
+            "transcript/transcript.json",
+            |v| {
+                v["segments"][0]["id"] = "NOT-AN-ID".into();
+            },
+            VdocErrorKind::Reference,
+        ),
+        (
+            "schema",
+            "chunks/chunks.json",
+            |v| {
+                v["chunks"][0]["start"] = "zero".into();
+            },
+            VdocErrorKind::Schema,
+        ),
+    ];
+    for (name, file, edit, kind) in cases {
+        assert_eq!(fixed(name, file, edit).unwrap_err(), kind, "{name}");
+    }
+}

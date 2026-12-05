@@ -1,0 +1,45 @@
+//! .vdoc プロジェクトファイル（基本仕様 4章・16.9・16.18.1・16.34.4〜16.34.5・16.34.16〜16.34.17）。
+//!
+//! - ZIP 互換コンテナ。最上位の `manifest.json` に形式のバージョン、作成・更新したアプリ、
+//!   エントリごとのサイズと SHA-256 を持つ（[`Manifest`]）。
+//! - 原本音声は `audio/original.<ext>` に無圧縮（Stored）で、バイト列を変えずに入れる。
+//!   読むときはコンテナ内の位置（[`audio::ByteSlice`]）を直接読む（全体を展開しない）。
+//! - JSON は Deflate。Major.Minor で版を管理し、未対応の Major は開かない。
+//! - 読み込みはパス・重複・件数・サイズ・圧縮率・CRC・チェックサム・JSON の深さ・参照整合性を
+//!   検査し、安全でなければ何も変えずに拒否する（[`open`]）。
+//! - 保存は同じフォルダの一時ファイルへ書き、読み直して全体を検証してから置き換える（[`save`]）。
+//!
+//! 書式の詳細は docs/adr/0003-vdoc-format.md。
+
+mod convert;
+mod error;
+mod limits;
+mod model;
+mod read;
+mod time;
+mod write;
+
+pub use error::{VdocError, VdocErrorKind, VdocResult};
+pub use limits::Limits;
+pub use model::{
+    AppStamp, AudioMeta, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, Manifest, ManifestEntry,
+    ProjectMeta,
+};
+pub use read::{AudioEntry, FileStamp, OpenedProject, Preserved, open, open_with_limits};
+pub use time::now_iso8601;
+pub use write::{AudioPayload, ProjectSnapshot, SaveOutcome, save};
+
+/// 原本音声のエントリ名（`audio/original.<ext>`）。
+pub fn audio_entry_name(extension: &str) -> String {
+    format!("audio/original.{extension}")
+}
+
+/// 保存先と同じフォルダの一時ファイルの名前の先頭（再起動時の回収の目印）。
+pub const TEMP_PREFIX: &str = ".vdoc-save-";
+
+/// 1 つのプロジェクトのスピーカー（ID と名前）。Voiceprint は含めない（16.37.3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Speaker {
+    pub id: domain::SpeakerId,
+    pub name: String,
+}

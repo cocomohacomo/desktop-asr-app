@@ -1,0 +1,561 @@
+//! .vdoc の安全な読み込み（16.9, 16.34.4, 16.34.17）。
+//!
+//! 何も書き換えない。検査の順: ZIP の中央ディレクトリ（件数・名前・重複・暗号化・圧縮方式・
+//! サイズ・圧縮率）→ Manifest（形式・版）→ 全エントリの展開（CRC・サイズ・SHA-256）→
+//! JSON（深さ・文字列長・形）→ 参照整合性（ID・話者・文字時刻・時間範囲・音声長）。
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use audio::{AudioSource, ByteSlice};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use zip::{CompressionMethod, ZipArchive};
+
+use crate::Speaker;
+use crate::convert::{DocumentFiles, from_files};
+use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
+use crate::limits::Limits;
+use crate::model::{
+    ALIGNMENT, AudioMeta, CHUNKS, Compression, FORMAT_MAJOR, FORMAT_NAME, LINEAGE, MANIFEST,
+    Manifest, ManifestEntry, PROJECT, ProjectFile, ProjectMeta, REQUIRED, SPEAKERS, TRANSCRIPT,
+};
+use domain::{Id16, TranscriptDocument};
+
+/// Manifest 自体の大きさの上限。
+const MAX_MANIFEST_BYTES: u64 = 16 << 20;
+
+/// コンテナ内の原本音声。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioEntry {
+    pub meta: AudioMeta,
+    /// 形式の拡張子（エントリ名から）。
+    pub extension: String,
+    /// コンテナ内のバイト範囲（無圧縮）。
+    pub slice: ByteSlice,
+    pub sha256: String,
+}
+
+impl AudioEntry {
+    /// コンテナ `path` 内のこの音声を読む読み出し元。
+    pub fn source(&self, path: &Path) -> AudioSource {
+        AudioSource::slice(path, self.slice, self.extension.clone())
+    }
+}
+
+/// 保存し直すときに戻す、このアプリが解釈しない部分（16.34.4）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Preserved {
+    /// 知らないエントリの読み出し元（最後に開いた・保存した .vdoc）。
+    pub source: Option<PathBuf>,
+    /// Manifest に載っている、このアプリが知らないエントリ（そのまま複製する）。
+    pub unknown_entries: Vec<ManifestEntry>,
+    pub manifest_extra: Map<String, Value>,
+    pub project_extra: Map<String, Value>,
+    /// エントリ名 → そのファイルの最上位の知らない項目。
+    pub file_extra: HashMap<String, Map<String, Value>>,
+}
+
+/// 開いたときのファイルの状態（保存前に外部で更新されていないかを確かめる, 16.34.14）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    pub(crate) fn of(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::metadata(path)?;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// 開いたプロジェクト。
+#[derive(Debug, Clone)]
+pub struct OpenedProject {
+    pub path: PathBuf,
+    pub manifest: Manifest,
+    pub meta: ProjectMeta,
+    pub document: TranscriptDocument,
+    pub speakers: Vec<Speaker>,
+    pub audio: Option<AudioEntry>,
+    pub preserved: Preserved,
+    pub stamp: FileStamp,
+}
+
+/// 既定の上限で開く。
+pub fn open(path: &Path) -> VdocResult<OpenedProject> {
+    open_with_limits(path, &Limits::default())
+}
+
+#[derive(Debug, Clone)]
+struct EntryInfo {
+    index: usize,
+    size: u64,
+    compression: Compression,
+}
+
+fn unsafe_<T>(message: impl Into<String>) -> VdocResult<T> {
+    fail(VdocErrorKind::Unsafe, message)
+}
+
+fn corrupt<T>(message: impl Into<String>) -> VdocResult<T> {
+    fail(VdocErrorKind::Corrupt, message)
+}
+
+fn zip_error(context: &str, error: &zip::result::ZipError) -> VdocError {
+    match error {
+        zip::result::ZipError::Io(io) => VdocError::io(context, io),
+        other => VdocError::new(VdocErrorKind::Corrupt, format!("{context}: {other}")),
+    }
+}
+
+/// エントリ名の検査（Zip Slip・絶対パス・ドライブ・制御文字を拒否）。
+pub(crate) fn check_name(raw: &[u8], limits: &Limits) -> VdocResult<String> {
+    let Ok(name) = std::str::from_utf8(raw) else {
+        return unsafe_("エントリ名が UTF-8 ではありません。");
+    };
+    let bad = name.is_empty()
+        || raw.len() > limits.max_name_bytes
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains(['\\', ':'])
+        || name.chars().any(char::is_control)
+        || name
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == ".." || c.ends_with([' ', '.']));
+    if bad {
+        return unsafe_(format!("安全でないエントリ名です: {name:?}"));
+    }
+    Ok(name.to_owned())
+}
+
+/// JSON の入れ子の深さと文字列の長さを、解析の前に数える。
+pub(crate) fn check_json_shape(bytes: &[u8], limits: &Limits, name: &str) -> VdocResult<()> {
+    let (mut depth, mut in_string, mut escaped, mut string_len) = (0usize, false, false, 0usize);
+    for &b in bytes {
+        if in_string {
+            string_len += 1;
+            if string_len > limits.max_string_bytes {
+                return unsafe_(format!("{name}: 文字列が長すぎます。"));
+            }
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => {
+                in_string = true;
+                string_len = 0;
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limits.max_json_depth {
+                    return unsafe_(format!("{name}: 入れ子が深すぎます。"));
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn parse_json<T: DeserializeOwned>(bytes: &[u8], limits: &Limits, name: &str) -> VdocResult<T> {
+    check_json_shape(bytes, limits, name)?;
+    serde_json::from_slice(bytes)
+        .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name} の形が不正です: {e}")))
+}
+
+/// 「Major.Minor」を読む。
+pub(crate) fn parse_version(value: &str) -> Option<(u32, u32)> {
+    let (major, minor) = value.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(major) || !digits(minor) {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// 展開して確かめたエントリ。
+struct Digested {
+    sha256: String,
+    size: u64,
+    bytes: Option<Vec<u8>>,
+    /// コンテナ内のデータの先頭。
+    start: Option<u64>,
+}
+
+struct Container {
+    zip: ZipArchive<BufReader<File>>,
+    entries: HashMap<String, EntryInfo>,
+}
+
+impl Container {
+    fn open(path: &Path, limits: &Limits) -> VdocResult<Self> {
+        let file = File::open(path).map_err(|e| VdocError::io("ファイルを開けません", &e))?;
+        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| match e {
+            zip::result::ZipError::Io(io) => VdocError::io("ファイルを読めません", &io),
+            other => VdocError::new(
+                VdocErrorKind::NotVdoc,
+                format!(".vdoc（ZIP）として読めません: {other}"),
+            ),
+        })?;
+        if zip.len() > limits.max_entries {
+            return unsafe_(format!("エントリが多すぎます（{} 件）。", zip.len()));
+        }
+        let mut entries = HashMap::new();
+        let mut folded = HashSet::new();
+        for index in 0..zip.len() {
+            let f = zip
+                .by_index_raw(index)
+                .map_err(|e| zip_error("エントリを読めません", &e))?;
+            let name = check_name(f.name_raw(), limits)?;
+            if !folded.insert(name.to_lowercase()) {
+                return unsafe_(format!("エントリ名が重複しています: {name}"));
+            }
+            if f.encrypted() {
+                return unsafe_(format!("暗号化されたエントリは扱えません: {name}"));
+            }
+            if f.is_dir() || f.is_symlink() {
+                return unsafe_(format!("フォルダ・リンクのエントリは扱えません: {name}"));
+            }
+            let compression = match f.compression() {
+                CompressionMethod::Stored => Compression::Stored,
+                CompressionMethod::Deflated => Compression::Deflated,
+                other => return unsafe_(format!("対応していない圧縮方式です（{other}）: {name}")),
+            };
+            let size = f.size();
+            if compression == Compression::Stored && f.compressed_size() != size {
+                return corrupt(format!("無圧縮エントリの大きさが合いません: {name}"));
+            }
+            if compression == Compression::Deflated
+                && size > limits.ratio_floor_bytes
+                && size / f.compressed_size().max(1) > limits.max_ratio
+            {
+                return unsafe_(format!("圧縮率が異常です（展開爆弾の疑い）: {name}"));
+            }
+            entries.insert(
+                name,
+                EntryInfo {
+                    index,
+                    size,
+                    compression,
+                },
+            );
+        }
+        Ok(Self { zip, entries })
+    }
+
+    /// 展開しながら SHA-256 を求め、展開後の大きさが宣言どおりかを確かめる（CRC は ZIP が検査）。
+    /// `keep` が `Some(上限)` なら中身を返す。
+    fn digest(&mut self, name: &str, keep: Option<u64>) -> VdocResult<Digested> {
+        let info = self.entries[name].clone();
+        if let Some(max) = keep
+            && info.size > max
+        {
+            return unsafe_(format!("{name} が大きすぎます（{} バイト）。", info.size));
+        }
+        let mut f = self
+            .zip
+            .by_index(info.index)
+            .map_err(|e| zip_error(&format!("{name} を読めません"), &e))?;
+        let mut hasher = Sha256::new();
+        let mut kept = keep.map(|_| Vec::with_capacity(usize::try_from(info.size).unwrap_or(0)));
+        let mut buffer = vec![0u8; 1 << 16];
+        let mut total = 0u64;
+        loop {
+            let n = f
+                .read(&mut buffer)
+                .map_err(|e| VdocError::new(VdocErrorKind::Corrupt, format!("{name}: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > info.size {
+                return corrupt(format!("{name} の大きさが宣言と違います。"));
+            }
+            hasher.update(&buffer[..n]);
+            if let Some(kept) = &mut kept {
+                kept.extend_from_slice(&buffer[..n]);
+            }
+        }
+        if total != info.size {
+            return corrupt(format!("{name} の大きさが宣言と違います。"));
+        }
+        Ok(Digested {
+            sha256: hex(&hasher.finalize()),
+            size: total,
+            bytes: kept,
+            start: f.data_start(),
+        })
+    }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> {
+    if manifest.format != FORMAT_NAME {
+        return fail(
+            VdocErrorKind::NotVdoc,
+            format!("形式が .vdoc ではありません: {:?}", manifest.format),
+        );
+    }
+    let Some((major, _)) = parse_version(&manifest.format_version) else {
+        return fail(
+            VdocErrorKind::Schema,
+            format!("版の形式が不正です: {:?}", manifest.format_version),
+        );
+    };
+    if major != FORMAT_MAJOR {
+        return fail(
+            VdocErrorKind::UnsupportedVersion,
+            format!(
+                "この .vdoc の版（{}）には対応していません。新しいアプリで開いてください。",
+                manifest.format_version
+            ),
+        );
+    }
+    let mut listed = HashSet::new();
+    for entry in &manifest.entries {
+        if entry.path == MANIFEST || !listed.insert(entry.path.as_str()) {
+            return corrupt(format!("Manifest のエントリが不正です: {}", entry.path));
+        }
+        let Some(info) = container.entries.get(&entry.path) else {
+            return corrupt(format!("{} がありません。", entry.path));
+        };
+        if info.size != entry.size || info.compression != entry.compression {
+            return corrupt(format!(
+                "{} の大きさ・圧縮方式が Manifest と違います。",
+                entry.path
+            ));
+        }
+        if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return corrupt(format!("{} のチェックサムの形式が不正です。", entry.path));
+        }
+    }
+    if let Some(stray) = container
+        .entries
+        .keys()
+        .find(|n| *n != MANIFEST && !listed.contains(n.as_str()))
+    {
+        return unsafe_(format!("Manifest に無いエントリがあります: {stray}"));
+    }
+    for required in REQUIRED {
+        if !listed.contains(required) {
+            return corrupt(format!("必須のエントリ {required} がありません。"));
+        }
+    }
+    Ok(())
+}
+
+/// 上限を指定して開く。
+pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProject> {
+    let stamp = FileStamp::of(path).map_err(|e| VdocError::io("ファイルを開けません", &e))?;
+    let mut container = Container::open(path, limits)?;
+    if !container.entries.contains_key(MANIFEST) {
+        return fail(VdocErrorKind::NotVdoc, "manifest.json がありません。");
+    }
+    let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
+    let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
+    check_manifest(&manifest, &container)?;
+
+    let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
+    let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
+    let Some(project_id) = Id16::parse(&project.project_id) else {
+        return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
+    };
+
+    let audio = match &project.audio {
+        Some(meta) => Some(audio_entry(
+            &mut container,
+            &manifest,
+            &project,
+            meta,
+            limits,
+        )?),
+        None => None,
+    };
+
+    let mut total = project_bytes.len() as u64;
+    let mut read = |name: &str| verified(&mut container, &manifest, name, limits, &mut total);
+    let (chunks, transcript, alignment, speakers, lineage) = (
+        read(CHUNKS)?,
+        read(TRANSCRIPT)?,
+        read(ALIGNMENT)?,
+        read(SPEAKERS)?,
+        read(LINEAGE)?,
+    );
+    let known: HashSet<&str> = [
+        MANIFEST, PROJECT, CHUNKS, TRANSCRIPT, ALIGNMENT, SPEAKERS, LINEAGE,
+    ]
+    .into_iter()
+    .chain(audio.as_ref().map(|a| a.meta.entry.as_str()))
+    .collect();
+    let unknown_entries = unknown_entries(&mut container, &manifest, &known, limits)?;
+
+    let files = DocumentFiles {
+        chunks: parse_json(&chunks, limits, CHUNKS)?,
+        transcript: parse_json(&transcript, limits, TRANSCRIPT)?,
+        alignment: parse_json(&alignment, limits, ALIGNMENT)?,
+        speakers: parse_json(&speakers, limits, SPEAKERS)?,
+        lineage: parse_json(&lineage, limits, LINEAGE)?,
+    };
+    let (document, speakers) = from_files(
+        &files,
+        project.sample_rate,
+        audio.as_ref().map(|a| a.meta.frames),
+        limits,
+    )?;
+
+    let file_extra = [
+        (CHUNKS, files.chunks.extra),
+        (TRANSCRIPT, files.transcript.extra),
+        (ALIGNMENT, files.alignment.extra),
+        (SPEAKERS, files.speakers.extra),
+        (LINEAGE, files.lineage.extra),
+    ]
+    .into_iter()
+    .filter(|(_, extra)| !extra.is_empty())
+    .map(|(name, extra)| (name.to_owned(), extra))
+    .collect();
+    Ok(OpenedProject {
+        path: path.to_path_buf(),
+        meta: ProjectMeta {
+            project_id,
+            title: project.title,
+            created_at: manifest.created_at.clone(),
+            created_by: manifest.created_by.clone(),
+        },
+        document,
+        speakers,
+        audio,
+        preserved: Preserved {
+            source: Some(path.to_path_buf()),
+            unknown_entries,
+            manifest_extra: manifest.extra.clone(),
+            project_extra: project.extra,
+            file_extra,
+        },
+        manifest,
+        stamp,
+    })
+}
+
+/// 原本音声: Manifest に必須として載り、無圧縮で、`audio/original.<ext>` であること。
+fn audio_entry(
+    container: &mut Container,
+    manifest: &Manifest,
+    project: &ProjectFile,
+    meta: &AudioMeta,
+    limits: &Limits,
+) -> VdocResult<AudioEntry> {
+    // 音声: Manifest に必須として載り、無圧縮で、`audio/original.<ext>` であること。
+    let extension = meta
+        .entry
+        .strip_prefix("audio/original.")
+        .filter(|e| !e.is_empty() && !e.contains(['/', '.']))
+        .map(str::to_owned);
+    let entry = manifest.entry(&meta.entry);
+    let (Some(extension), Some(entry)) = (extension, entry) else {
+        return corrupt(format!("音声 {} がありません。", meta.entry));
+    };
+    if entry.compression != Compression::Stored || !entry.required {
+        return corrupt("音声は必須・無圧縮のエントリでなければなりません。");
+    }
+    if entry.size > limits.max_audio_bytes {
+        return unsafe_("音声が大きすぎます。");
+    }
+    if meta.sample_rate != project.sample_rate || meta.channels == 0 {
+        return fail(
+            VdocErrorKind::Reference,
+            "音声の形式が文書の時間軸と合いません。",
+        );
+    }
+    let Digested {
+        sha256,
+        size,
+        start,
+        ..
+    } = container.digest(&meta.entry, None)?;
+    if sha256 != entry.sha256 {
+        return corrupt(format!("{} のチェックサムが合いません。", meta.entry));
+    }
+    let Some(offset) = start else {
+        return corrupt("音声の位置を決められません。");
+    };
+    Ok(AudioEntry {
+        meta: meta.clone(),
+        extension,
+        slice: ByteSlice { offset, len: size },
+        sha256,
+    })
+}
+
+/// このアプリが知らないエントリ: 壊れていないことだけ確かめる（中身は解釈しない）。
+fn unknown_entries(
+    container: &mut Container,
+    manifest: &Manifest,
+    known: &HashSet<&str>,
+    limits: &Limits,
+) -> VdocResult<Vec<ManifestEntry>> {
+    let mut unknown = Vec::new();
+    for entry in &manifest.entries {
+        if known.contains(entry.path.as_str()) {
+            continue;
+        }
+        if entry.size > limits.max_entry_bytes {
+            return unsafe_(format!("{} が大きすぎます。", entry.path));
+        }
+        if container.digest(&entry.path, None)?.sha256 != entry.sha256 {
+            return corrupt(format!("{} のチェックサムが合いません。", entry.path));
+        }
+        unknown.push(entry.clone());
+    }
+    Ok(unknown)
+}
+
+/// JSON エントリを読み、チェックサムと合計の上限を確かめる。
+fn verified(
+    container: &mut Container,
+    manifest: &Manifest,
+    name: &str,
+    limits: &Limits,
+    total: &mut u64,
+) -> VdocResult<Vec<u8>> {
+    let Some(entry) = manifest.entry(name) else {
+        return corrupt(format!("必須のエントリ {name} がありません。"));
+    };
+    let Digested {
+        sha256,
+        size,
+        bytes,
+        ..
+    } = container.digest(name, Some(limits.max_entry_bytes))?;
+    if sha256 != entry.sha256 {
+        return corrupt(format!("{name} のチェックサムが合いません。"));
+    }
+    *total += size;
+    if *total > limits.max_total_bytes {
+        return unsafe_("展開後の合計が大きすぎます。");
+    }
+    Ok(bytes.unwrap_or_default())
+}

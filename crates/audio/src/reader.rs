@@ -5,13 +5,14 @@
 //! - [`FileAudio`] は取り込んだ音声ファイル（symphonia）。続きの位置なら順に、離れた位置ならシークして読む。
 
 use std::fs::File;
-use std::path::Path;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{TimeBase, Timestamp};
 
@@ -132,9 +133,18 @@ fn decode_error(context: &str, e: &SymphoniaError) -> AudioError {
 impl FileAudio {
     pub fn open(path: &Path) -> Result<Self, AudioError> {
         let file = File::open(path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
-        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+        let extension = path.extension().and_then(|e| e.to_str());
+        Self::from_media(Box::new(file), extension)
+    }
+
+    /// 任意の読み出し元（ファイルの一部など）から開く。`extension` は形式の手がかり。
+    pub fn from_media(
+        media: Box<dyn MediaSource>,
+        extension: Option<&str>,
+    ) -> Result<Self, AudioError> {
+        let stream = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = extension {
             hint.with_extension(ext);
         }
         let mut format = symphonia::default::get_probe()
@@ -373,6 +383,137 @@ pub fn open_audio(path: &Path) -> Result<Box<dyn AudioReader>, AudioError> {
     } else {
         Ok(Box::new(FileAudio::open(path)?))
     }
+}
+
+/// ファイルの一部のバイト範囲（.vdoc の無圧縮エントリ, 基本仕様 4.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteSlice {
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// 音声の読み出し元: 音声ファイル・録音ジャーナル、またはファイル内の一部。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioSource {
+    pub path: PathBuf,
+    /// ファイルの一部だけが音声のとき（.vdoc 内の Stored エントリ）。
+    pub slice: Option<ByteSlice>,
+    /// 形式の手がかり（拡張子）。無ければ `path` の拡張子。
+    pub extension: Option<String>,
+}
+
+impl AudioSource {
+    /// ファイル全体が音声。
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            slice: None,
+            extension: None,
+        }
+    }
+
+    /// ファイル内の `slice` が音声（拡張子 `extension` の形式）。
+    pub fn slice(path: impl Into<PathBuf>, slice: ByteSlice, extension: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            slice: Some(slice),
+            extension: Some(extension.into()),
+        }
+    }
+
+    /// 形式の拡張子（小文字にしない）。
+    pub fn extension(&self) -> Option<&str> {
+        self.extension
+            .as_deref()
+            .or_else(|| self.path.extension().and_then(|e| e.to_str()))
+    }
+
+    /// 画面・ログ向けの表示。
+    pub fn display(&self) -> String {
+        match self.slice {
+            None => self.path.display().to_string(),
+            Some(s) => format!("{}@{}+{}", self.path.display(), s.offset, s.len),
+        }
+    }
+}
+
+/// ファイルの一部を 1 つのファイルとして読ませる。
+#[derive(Debug)]
+struct SliceFile {
+    file: File,
+    slice: ByteSlice,
+    /// 範囲の先頭からの位置。
+    position: u64,
+}
+
+impl Read for SliceFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.slice.len.saturating_sub(self.position);
+        let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read(&mut buf[..want])?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SliceFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let target = match pos {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => self.slice.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.position.checked_add_signed(d),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "範囲の前へは移れません"))?;
+        self.file
+            .seek(SeekFrom::Start(self.slice.offset + target))?;
+        self.position = target;
+        Ok(target)
+    }
+}
+
+impl MediaSource for SliceFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.slice.len)
+    }
+}
+
+/// 読み出し元を開く。
+pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioError> {
+    let Some(slice) = source.slice else {
+        return open_audio(&source.path);
+    };
+    let mut file =
+        File::open(&source.path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+    let size = file
+        .metadata()
+        .map_err(|e| AudioError::io("音声ファイルを開けません", &e))?
+        .len();
+    if slice
+        .offset
+        .checked_add(slice.len)
+        .is_none_or(|end| end > size)
+    {
+        return Err(AudioError::Format(
+            "音声の位置がファイルの外を指しています。".into(),
+        ));
+    }
+    file.seek(SeekFrom::Start(slice.offset))
+        .map_err(|e| AudioError::io("音声ファイルを読めません", &e))?;
+    let media = SliceFile {
+        file,
+        slice,
+        position: 0,
+    };
+    Ok(Box::new(FileAudio::from_media(
+        Box::new(media),
+        source.extension(),
+    )?))
 }
 
 /// 先頭から順に読む（取り込み時の ASR 供給・ハッシュ計算用）。

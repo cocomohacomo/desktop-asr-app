@@ -156,7 +156,7 @@ pub enum VoiceprintOp {
     Refresh,
     /// 音声ファイルの `[start, end)`（元の音声のフレーム）を mono にして登録する。
     Enroll {
-        path: String,
+        source: audio::AudioSource,
         start: u64,
         end: u64,
         id: String,
@@ -201,14 +201,13 @@ pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp) -> VoiceprintDone {
     let outcome = match &op {
         VoiceprintOp::Refresh => Ok(0),
         VoiceprintOp::Enroll {
-            path,
+            source,
             start,
             end,
             id,
             name,
-        } => {
-            read_mono(path, *start, *end).and_then(|(pcm, rate)| store.enroll(&pcm, rate, id, name))
-        }
+        } => read_mono(source, *start, *end)
+            .and_then(|(pcm, rate)| store.enroll(&pcm, rate, id, name)),
         VoiceprintOp::Rename { id, name } => store.rename(id, name).map(|()| 0),
         VoiceprintOp::SetActive { id, active } => store.set_active(id, *active).map(|()| 0),
         VoiceprintOp::Delete { id } => store.delete(id).map(|()| 0),
@@ -225,14 +224,18 @@ pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp) -> VoiceprintDone {
 
 #[allow(clippy::cast_precision_loss)] // チャンネル数・フレーム数は小さい
 /// 音声の範囲を mono で読む（元のサンプルレートのまま。ライブラリが 16 kHz へ変換する）。
-fn read_mono(path: &str, start: u64, end: u64) -> Result<(Vec<f32>, u32), VoiceprintError> {
+fn read_mono(
+    source: &audio::AudioSource,
+    start: u64,
+    end: u64,
+) -> Result<(Vec<f32>, u32), VoiceprintError> {
     let failed = |e: audio::AudioError| {
         VoiceprintError::new(
             VoiceprintErrorKind::Other,
             format!("登録する音声を読めません: {e}"),
         )
     };
-    let mut reader = audio::open_audio(std::path::Path::new(path)).map_err(failed)?;
+    let mut reader = audio::open_source(source).map_err(failed)?;
     let channels = usize::from(reader.channels()).max(1);
     let (mut position, mut raw) = (start, Vec::new());
     let mut mono = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
@@ -373,7 +376,7 @@ impl Core {
         let Some(audio) = &self.recognition.audio else {
             return reject(RejectCode::FeatureUnavailable, "登録する音声がありません。");
         };
-        let (path, rate, frames) = (audio.path.clone(), audio.sample_rate, audio.frames);
+        let (source, rate, frames) = (audio.source.clone(), audio.sample_rate, audio.frames);
         let (start, end) = (from.0, to.0.min(frames));
         if start >= end {
             return reject(RejectCode::NoValidTime, "登録する音声の範囲がありません。");
@@ -413,7 +416,7 @@ impl Core {
             }
         };
         Ok(self.start_voiceprint_op(VoiceprintOp::Enroll {
-            path,
+            source,
             start,
             end,
             id,

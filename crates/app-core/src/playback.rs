@@ -24,7 +24,7 @@ pub const RATE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=5.0;
 pub enum PlaybackAction {
     /// 音声ファイルを開き、範囲をループ再生する（先頭から）。
     Play {
-        path: String,
+        source: audio::AudioSource,
         start: u64,
         end: u64,
     },
@@ -91,14 +91,14 @@ impl Core {
     }
 
     /// 鳴らす音声のファイル（録音中は無し）。
-    fn playable_path(&self) -> Result<String, Outcome> {
+    fn playable_source(&self) -> Result<audio::AudioSource, Outcome> {
         if self.recording.is_some() {
             return Err(rejected(RejectCode::Locked, "録音中は再生できません。"));
         }
         self.recognition
             .audio
             .as_ref()
-            .map(|a| a.path.clone())
+            .map(|a| a.source.clone())
             .ok_or_else(|| rejected(RejectCode::FeatureUnavailable, "再生する音声がありません。"))
     }
 
@@ -147,8 +147,8 @@ impl Core {
                         "再生するSegmentがありません。本文にカーソルを置いてください。",
                     );
                 };
-                let path = match self.playable_path() {
-                    Ok(path) => path,
+                let source = match self.playable_source() {
+                    Ok(source) => source,
                     Err(outcome) => return outcome,
                 };
                 let range = match self.segment_range(segment) {
@@ -161,7 +161,7 @@ impl Core {
                     CommandResult::Accepted,
                     vec![self.playback_event()],
                     vec![PlaybackAction::Play {
-                        path,
+                        source,
                         start: range.start().0,
                         end: range.end().0,
                     }],
