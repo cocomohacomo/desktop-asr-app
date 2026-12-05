@@ -62,6 +62,7 @@ pnpm contract:generate
 | `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター |
 | `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
 | `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
-| `tools/poc/asr-host` | ASRライブラリ接続の試作（P0-01）。ライブラリは実行時に読み込む。結果は [docs/asr-integration-assessment.md](docs/asr-integration-assessment.md) §8 |
+| `crates/asr-adapter` | ASRライブラリ（sherpa-embed-asr）の Adapter。実行時読み込み、エンジン専用スレッドでの供給、イベント配送、取り消し |
+| `tools/poc/asr-host` | ASR接続の確認（`asr-host`、[assessment §8](docs/asr-integration-assessment.md)）と設定比較の計測（`asr-bench`、[performance-plan §12](docs/asr-performance-plan.md)） |
 
 内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

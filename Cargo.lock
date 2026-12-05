@@ -57,11 +57,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "asr-host"
+name = "asr-adapter"
 version = "0.1.0"
 dependencies = [
  "events",
  "libloading 0.9.1",
+ "serde_json",
+]
+
+[[package]]
+name = "asr-host"
+version = "0.1.0"
+dependencies = [
+ "asr-adapter",
+ "events",
  "serde_json",
 ]
 

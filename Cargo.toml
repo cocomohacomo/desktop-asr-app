@@ -18,6 +18,9 @@ ts-rs = "12"
 editing = { path = "crates/editing" }
 contract = { path = "crates/contract" }
 app-core = { path = "crates/app-core" }
+events = { path = "crates/events" }
+asr-adapter = { path = "crates/asr-adapter" }
+libloading = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

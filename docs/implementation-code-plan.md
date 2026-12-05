@@ -388,5 +388,6 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 | 2026-12-05 | 旧案のドメイン層を Rust へ移植（crates/domain, crates/editing, crates/events）。C# のコードを削除し、CI を cargo fmt / clippy / test（Windows・Ubuntu）へ切り替え |
 | 2026-12-05 | 契約 v0.2.0（crates/contract → packages/contract-ts）、コアの骨格（crates/app-core: コマンド処理・差分・コアアクター）、Tauri アプリの土台（apps/desktop: Backend インターフェース、Tauri 実装、Mock の idle シナリオ、骨格確認用の仮画面）。CI に frontend（型検査・Vitest・ビルド）を追加 |
 | 2026-12-05 | P0-01 ASR接続の試作（tools/poc/asr-host）。Rust から C ABI を実行時読み込みで呼び、ABI照合・スレッド・イベント種別・再入拒否・parallel_workers 1/3・停止手順・機能の配線を Linux コンテナで確認（docs/asr-integration-assessment.md v0.3 §8）。対象 Windows 機での計測は残る |
+| 2026-12-05 | ASR Adapter（crates/asr-adapter）: エンジン専用スレッド、PCM のまとめ供給、Partial の最新値配送、世代による即時取り消し。asr-bench で設定を総当たりし、`asr_pool_threads=1` で CPU を半分以下にする採用値を決定（docs/asr-performance-plan.md v0.3 §12） |
 
 単体テストで確認済みの受入テスト相当: AT-005（編集中のFinal保持）, AT-006（世代管理）, AT-007（異なる話者の結合）, AT-008（分割時刻を決められない場合）, AT-009（書記素単位の編集）。

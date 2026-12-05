@@ -1,0 +1,145 @@
+//! 実ライブラリでの結合テスト。ライブラリとモデルが要るので既定では実行しない。
+//!
+//! ```bash
+//! ASR_LIB=<libsherpa_embed_asr.so|dll> ASR_ROOT=<モデル配置ルート> ASR_AUDIO=<16 kHz wav> \
+//!   cargo test -p asr-adapter -- --ignored
+//! ```
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use asr_adapter::{
+    AsrEvent, Delivery, EngineOptions, EventKind, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
+};
+
+struct Fixture {
+    library: Library,
+    root: PathBuf,
+    audio: Vec<f32>,
+}
+
+fn fixture() -> Fixture {
+    let env =
+        |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する")));
+    let library = Library::load(&env("ASR_LIB")).expect("ライブラリ");
+    let audio = library
+        .decode_file(&env("ASR_AUDIO"))
+        .expect("音声")
+        .to_mono();
+    Fixture {
+        library,
+        root: env("ASR_ROOT"),
+        audio,
+    }
+}
+
+type Log = Arc<Mutex<Vec<Delivery>>>;
+
+fn spawn(f: &Fixture, options: EngineOptions) -> (LiveEngine, Log) {
+    let log: Log = Arc::default();
+    let sink = Arc::clone(&log);
+    let engine = LiveEngine::spawn(
+        &f.library,
+        LiveConfig {
+            options,
+            ..LiveConfig::default()
+        },
+        move |d| sink.lock().unwrap().push(d),
+    );
+    (engine, log)
+}
+
+fn finals(log: &Log) -> Vec<AsrEvent> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter_map(|d| match d {
+            Delivery::Event(e) if e.kind == EventKind::Final => Some(e.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "ASRライブラリとモデルが必要"]
+fn feeds_before_ready_and_delivers_every_final_in_order() {
+    let f = fixture();
+    let (engine, log) = spawn(&f, EngineOptions::live(&f.root));
+    // 準備前に feed しても失われない。
+    for piece in f.audio.chunks(SAMPLE_RATE / 50) {
+        engine.feed(piece).unwrap();
+    }
+    engine.finish().unwrap();
+    let stats = engine.stats();
+    assert_eq!(stats.queued_samples, 0);
+    assert_eq!(stats.pushed_samples, f.audio.len() as u64);
+    engine.shutdown(false);
+    let finals = finals(&log);
+    assert_ne!(finals.len(), 0);
+    assert!(
+        finals
+            .windows(2)
+            .all(|w| w[0].t0 <= w[1].t0 && w[0].seq < w[1].seq)
+    );
+    assert!(matches!(log.lock().unwrap()[0], Delivery::Ready(_)));
+}
+
+#[test]
+#[ignore = "ASRライブラリとモデルが必要"]
+fn cancel_stops_delivery_at_once_and_the_engine_continues() {
+    let f = fixture();
+    let (engine, log) = spawn(&f, EngineOptions::live(&f.root));
+    engine.finish().unwrap(); // 準備完了まで待つ
+    for _ in 0..3 {
+        engine.feed(&f.audio).unwrap();
+    }
+    let started = Instant::now();
+    engine.cancel().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(50),
+        "cancel は待たない"
+    );
+    let delivered_at_cancel = log.lock().unwrap().len();
+    // 取り消し後の音声は新しいストリームで認識される。
+    engine.feed(&f.audio).unwrap();
+    engine.finish().unwrap();
+    engine.shutdown(false);
+    let log = log.lock().unwrap();
+    let after: Vec<&AsrEvent> = log[delivered_at_cancel..]
+        .iter()
+        .filter_map(|d| match d {
+            Delivery::Event(e) | Delivery::Partial(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        after.iter().all(|e| e.stream >= 2),
+        "取り消した後に古いストリームのイベントが届いた"
+    );
+    assert!(after.iter().any(|e| e.kind == EventKind::Final));
+}
+
+#[test]
+#[ignore = "ASRライブラリとモデルが必要"]
+fn controls_run_on_the_engine_thread() {
+    let f = fixture();
+    let (engine, log) = spawn(&f, EngineOptions::live(&f.root));
+    assert_eq!(engine.set_hotwords(vec!["議事録".into()]).unwrap(), 1);
+    engine.feed(&f.audio).unwrap();
+    engine.finish().unwrap();
+    let first = finals(&log).into_iter().next().expect("Final");
+    let added = engine
+        .edit_final(
+            first.speech_t0,
+            first.speech_t1,
+            "今月十日の議事録。".into(),
+            true,
+        )
+        .unwrap();
+    assert_ne!(added.len(), 0);
+    let stats = engine.engine_stats().unwrap();
+    assert!(stats.get("segments").is_some());
+    engine.new_session().unwrap();
+    engine.shutdown(false);
+}

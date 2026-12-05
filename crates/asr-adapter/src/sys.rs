@@ -1,7 +1,11 @@
 //! `asr_c_api.h`（0.20.0）の写し。ライブラリは実行時に読み込む。
 //!
-//! 構造体の大きさは実行時に `asr_event_struct_size` / `asr_config_struct_size` と照合する
-//! （ヘッダーの更新で欄が末尾に足されても、照合で検出できる）。
+//! 構造体の大きさは読み込み時に `asr_event_struct_size` / `asr_config_struct_size` と照合する。
+//! ライブラリは構造体の欄を末尾にだけ足すので、ネイティブの `AsrEvent` がこの写しより
+//! 大きい（新しい）ライブラリでも、写しの範囲は読める。小さい（古い）ライブラリは拒否する。
+//!
+//! 製品コードはこのモジュールを直接使わず、[`crate::Library`] と [`crate::LiveEngine`] を使う。
+//! 試作・計測ツールのために公開している。
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::Path;
@@ -106,6 +110,7 @@ pub struct AsrEvent {
     pub language: *const c_char,
 }
 
+#[derive(Debug)]
 pub enum AsrEngine {}
 
 pub type EventCallback = unsafe extern "C" fn(event: *const AsrEvent, user_data: *mut c_void);
@@ -119,6 +124,7 @@ pub unsafe fn owned(ptr: *const c_char) -> Option<String> {
         None
     } else {
         Some(
+            // SAFETY: 呼び出し側の約束（NULL でない NUL 終端文字列）。
             unsafe { CStr::from_ptr(ptr) }
                 .to_string_lossy()
                 .into_owned(),
@@ -191,6 +197,10 @@ api! {
     asr_seal_available: fn() -> c_int;
     asr_audio_decode_file: fn(*const c_char, *mut *mut f32, *mut i64, *mut i32, *mut i32, *mut c_char, i32, *mut c_char, i32) -> c_int;
     asr_buffer_free: fn(*mut c_void);
+    asr_optimize_model: fn(*const c_char, *const c_char, *mut c_char, i32) -> c_int;
+    asr_engine_set_options: fn(*mut AsrEngine, *const c_char) -> c_int;
+    asr_engine_reset_diarization: fn(*mut AsrEngine) -> c_int;
+    asr_engine_transcript_clear: fn(*mut AsrEngine);
 }
 
 /// 長さを返す関数（`out == NULL` で必要な長さが分かる形）から文字列を得る。
@@ -214,7 +224,7 @@ pub fn read_string(mut call: impl FnMut(*mut c_char, i32) -> c_int) -> Option<St
 mod tests {
     use super::{AsrConfig, AsrEvent};
 
-    /// 64ビット環境で、0.20.0 の実ライブラリが返した大きさと一致すること（PoCで確認済みの値）。
+    /// 64ビット環境で、0.20.0 の実ライブラリが返した大きさと一致すること（P0-01で確認した値）。
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn struct_sizes_match_library_0_20_0() {

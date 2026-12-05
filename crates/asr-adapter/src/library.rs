@@ -1,0 +1,243 @@
+//! ライブラリの読み込みと、エンジンを使わない関数。
+
+use std::ffi::{CString, c_char};
+use std::path::Path;
+use std::ptr;
+use std::sync::Arc;
+
+use crate::error::{AsrError, Result};
+use crate::options::EngineOptions;
+use crate::sys::{self, Api};
+
+/// 読み込んだライブラリの情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryInfo {
+    pub version: String,
+    pub event_struct_size: usize,
+    pub config_struct_size: usize,
+    pub diarization_available: bool,
+    pub seal_available: bool,
+}
+
+/// 読み込んだ ASR ライブラリ。複製して共有できる（関数表を共有する）。
+#[derive(Clone)]
+pub struct Library {
+    pub(crate) api: Arc<Api>,
+    info: LibraryInfo,
+}
+
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Library")
+            .field("info", &self.info)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 16 kHz に限らない、ファイルから読んだ音声（インターリーブ）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedAudio {
+    pub samples: Vec<f32>,
+    pub channels: usize,
+    pub sample_rate: u32,
+    pub format: String,
+}
+
+impl DecodedAudio {
+    /// チャンネルを平均した mono。
+    pub fn to_mono(&self) -> Vec<f32> {
+        if self.channels <= 1 {
+            return self.samples.clone();
+        }
+        self.samples
+            .chunks(self.channels)
+            .map(|frame| frame.iter().sum::<f32>() / self.channels as f32)
+            .collect()
+    }
+}
+
+pub(crate) fn cstring(text: &str) -> Result<CString> {
+    CString::new(text).map_err(|_| AsrError::InvalidOptions(format!("NUL を含みます: {text}")))
+}
+
+fn c_buffer_text(buffer: &[u8]) -> String {
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+    String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+
+impl Library {
+    /// ライブラリを読み込み、版と構造体の大きさを照合する。
+    pub fn load(path: &Path) -> Result<Self> {
+        let api = Api::load(path).map_err(AsrError::Load)?;
+        // SAFETY: 引数なしの問い合わせ関数。文字列は静的。
+        let (version, event_size, config_size, diarization, seal) = unsafe {
+            (
+                sys::owned((api.asr_version)()).unwrap_or_default(),
+                (api.asr_event_struct_size)(),
+                (api.asr_config_struct_size)(),
+                (api.asr_diarization_available)(),
+                (api.asr_seal_available)(),
+            )
+        };
+        let info = LibraryInfo {
+            version,
+            event_struct_size: usize::try_from(event_size).unwrap_or(0),
+            config_struct_size: usize::try_from(config_size).unwrap_or(0),
+            diarization_available: diarization != 0,
+            seal_available: seal != 0,
+        };
+        // 欄は末尾にだけ足される: ネイティブが写し以上なら、写しの範囲は読める。
+        if info.event_struct_size < size_of::<sys::AsrEvent>() {
+            return Err(AsrError::Incompatible(format!(
+                "AsrEvent がネイティブ {} バイト < 想定 {} バイト（ライブラリ {}、想定 {} 以降）",
+                info.event_struct_size,
+                size_of::<sys::AsrEvent>(),
+                info.version,
+                sys::HEADER_VERSION
+            )));
+        }
+        if info.config_struct_size == 0 {
+            return Err(AsrError::Incompatible(
+                "AsrConfig の大きさを取得できません".into(),
+            ));
+        }
+        Ok(Self {
+            api: Arc::new(api),
+            info,
+        })
+    }
+
+    pub fn info(&self) -> &LibraryInfo {
+        &self.info
+    }
+
+    /// 配布物の欠けているファイル（空なら揃っている）。
+    pub fn bundle_check(&self, root: Option<&Path>) -> Result<Vec<String>> {
+        let root = root.map(|r| cstring(&r.to_string_lossy())).transpose()?;
+        let mut missing = vec![0u8; 16 * 1024];
+        // SAFETY: root は NULL か有効な文字列。missing は長さ分書ける。
+        let count = unsafe {
+            (self.api.asr_bundle_check)(
+                root.as_ref().map_or(ptr::null(), |r| r.as_ptr()),
+                missing.as_mut_ptr().cast(),
+                missing.len() as i32,
+            )
+        };
+        if count < 0 {
+            return Err(AsrError::Call {
+                call: "asr_bundle_check",
+                code: count,
+                name: None,
+                message: Some(c_buffer_text(&missing)),
+            });
+        }
+        Ok(c_buffer_text(&missing)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// 設定を適用した場合の実効値（JSON）。診断情報として記録する。
+    pub fn options_dump(&self, options: &EngineOptions) -> Result<serde_json::Value> {
+        let config = self.config(options);
+        let text = cstring(&options.to_options_string()?)?;
+        sys::read_string(|out, len| {
+            // SAFETY: config と text はこの呼び出し中有効。
+            unsafe { (self.api.asr_options_dump)(&raw const config, text.as_ptr(), out, len) }
+        })
+        .map(|s| serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s)))
+        .ok_or_else(|| AsrError::InvalidOptions("asr_options_dump が失敗しました".into()))
+    }
+
+    /// モデルをこのライブラリの ONNX Runtime 向けに最適化して保存する（起動の短縮）。
+    /// 出力はその ONNX Runtime の版に結びつく。配布時に同梱する版で作る。
+    pub fn optimize_model(&self, src: &Path, dst: &Path) -> Result<()> {
+        let src = cstring(&src.to_string_lossy())?;
+        let dst = cstring(&dst.to_string_lossy())?;
+        let mut err = vec![0u8; 1024];
+        // SAFETY: 文字列と err は呼び出し中有効。
+        let rc = unsafe {
+            (self.api.asr_optimize_model)(
+                src.as_ptr(),
+                dst.as_ptr(),
+                err.as_mut_ptr().cast(),
+                err.len() as i32,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(AsrError::Call {
+                call: "asr_optimize_model",
+                code: rc,
+                name: None,
+                message: Some(c_buffer_text(&err)),
+            })
+        }
+    }
+
+    /// 音声ファイルを読む（WAV・FLAC・MP3 ほか。ライブラリの対応形式）。
+    pub fn decode_file(&self, path: &Path) -> Result<DecodedAudio> {
+        let p = cstring(&path.to_string_lossy())?;
+        let mut samples: *mut f32 = ptr::null_mut();
+        let (mut frames, mut channels, mut rate) = (0i64, 0i32, 0i32);
+        let mut format = [0u8; 32];
+        let mut err = [0u8; 512];
+        // SAFETY: 出力先はすべてこの関数の変数。
+        let rc = unsafe {
+            (self.api.asr_audio_decode_file)(
+                p.as_ptr(),
+                &raw mut samples,
+                &raw mut frames,
+                &raw mut channels,
+                &raw mut rate,
+                format.as_mut_ptr().cast::<c_char>(),
+                format.len() as i32,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len() as i32,
+            )
+        };
+        if rc != 0 {
+            return Err(AsrError::Decode(format!(
+                "{}: {} ({rc})",
+                path.display(),
+                c_buffer_text(&err)
+            )));
+        }
+        let channels = usize::try_from(channels).unwrap_or(1).max(1);
+        let n = usize::try_from(frames).unwrap_or(0) * channels;
+        let data = if samples.is_null() || n == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: ライブラリが確保した n 個の float。
+            unsafe { std::slice::from_raw_parts(samples, n) }.to_vec()
+        };
+        if !samples.is_null() {
+            // SAFETY: decode_file が確保したバッファを1回だけ解放する。
+            unsafe { (self.api.asr_buffer_free)(samples.cast()) };
+        }
+        Ok(DecodedAudio {
+            samples: data,
+            channels,
+            sample_rate: u32::try_from(rate).unwrap_or(0),
+            format: c_buffer_text(&format),
+        })
+    }
+
+    /// 既定値で埋めた設定に、構造体で渡す項目を反映する。
+    pub(crate) fn config(&self, options: &EngineOptions) -> sys::AsrConfig {
+        let mut config = std::mem::MaybeUninit::<sys::AsrConfig>::zeroed();
+        // SAFETY: 写しの大きさを渡す。ライブラリは共通部分を既定値で書き、余りを0にする。
+        unsafe {
+            (self.api.asr_config_init_sized)(
+                config.as_mut_ptr(),
+                size_of::<sys::AsrConfig>() as i32,
+            );
+        }
+        // SAFETY: ゼロ初期化した上に init が書いた（どの欄もゼロで有効）。
+        let mut config = unsafe { config.assume_init() };
+        config.enable_diarization = i32::from(options.diarization);
+        config
+    }
+}

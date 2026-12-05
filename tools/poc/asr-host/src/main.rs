@@ -9,7 +9,7 @@
 //!
 //! 結果はJSONで標準出力（または `--out`）へ書く。
 
-mod ffi;
+use asr_adapter::sys as ffi;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, c_void};

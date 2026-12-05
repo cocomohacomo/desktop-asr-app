@@ -1,10 +1,10 @@
 # sherpa-embed-asr 性能最大化・体感速度最適化 実装計画
 
-- 文書バージョン: v0.2
+- 文書バージョン: v0.3
 - 対応基本仕様: v3.14 / 対応実装コード計画: implementation-code-plan.md v0.2
 - 対象ライブラリ: cocomohacomo/sherpa-embed-asr main（`asr_c_api.h` ABI 0.20.0）
 - 根拠: ライブラリの `include/sherpa_embed_asr/asr_c_api.h`、`docs/CONFIG.md`、`docs/PHASE13/16/24*.md`、`docs/TEXT_WORKER.md`、`docs/REALTIME_FEEDBACK.md`、`docs/CPU_OVERSUBSCRIPTION.md`、`docs/DOWNSIZING.md`、`docs/SPEC_REPORT.md` の静的確認。
-- 状態: 数値はライブラリ側の実測（4コアVMおよび目標機 i5-10310U）からの引用。アプリでの値は本書§9の計測で確定する。
+- 状態: §1〜§11 の数値はライブラリ側の実測（4コアVMおよび目標機 i5-10310U）からの引用。アプリ（crates/asr-adapter）での計測結果と採用値は §12（Linux 4コアのクラウドコンテナでの値。目標機での再計測が必要）。
 
 ---
 
@@ -87,7 +87,7 @@
 
 ### 4.3 供給の粒度とコピー
 
-- 1回の `push_pcm` で渡す長さは 20〜40 ms（16 kHzで320〜640サンプル）を初期値とし、P0-01で呼び出し回数のオーバーヘッドと初回Partial遅延を比べて決める。
+- 1回の `push_pcm` で渡す長さは 40 ms 以上（遅れているときはまとめて最大 1 秒）。計測で決めた値（§12.3）。
 - 複数チャンネルは `asr_engine_push_pcm_channels` にチャンネルごとのポインタ配列を渡し、インターリーブ変換のコピーをしない。単一チャンネルは `push_pcm`。
 - Rustから直接C ABIを呼ぶ（C#ラッパーの配列コピーとGCを経由しない）。
 - リサンプラーは固定比で状態を保持し、サンプルを落とさない。16 kHzで録音できるデバイスなら変換しない（ただし録音の原本はデバイスのネイティブ形式のまま保存する）。
@@ -154,7 +154,7 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 | 区分 | 割り当て |
 |---|---|
 | アプリ（UI/WebView, コアアクター, 音声I/O, 録音ライター, 波形） | 物理コア1つ相当を常に空ける |
-| Live エンジン | ライブラリの自動値（`asr_pool_threads=0`: Partialありならコア数/2）を使う |
+| Live エンジン | `num_threads_asr=1`, `parallel_workers=3`, `asr_pool_threads=1`（計測で自動値より CPU が半分以下。§12.2） |
 | Offline エンジン（再認識） | Live 稼働中は `num_threads_asr=1`, `parallel_workers=1` |
 | Offline エンジン（バッチ） | Live 停止中は残りのコアを使い、Live 稼働中は1スレッドで待機または停止 |
 
@@ -296,8 +296,8 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 
 | タスク | クレート | フェーズ |
 |---|---|---|
-| FFI生成（bindgen）、`ASR_EVENT_HAS` 相当の版検査、`asr_options_dump` の記録 | `asr-adapter` | P0-01 |
-| 最小ホスト＋計測（§9.1）、組み合わせ比較（§9.2） | `tools/poc/asr-host` | P0-01 |
+| FFI（ヘッダーの写し＋実行時の大きさ照合）、`asr_options_dump` の記録（実装済み） | `asr-adapter` | P0-01 |
+| 最小ホスト＋計測（§9.1）、組み合わせ比較（§9.2）（実装済み: asr-host / asr-bench） | `tools/poc/asr-host` | P0-01 |
 | モデル最適化・キャッシュ、エンジン先行生成、暖機 | `asr-adapter` | P3 |
 | リングバッファ、録音ライター、ジャーナル読み出しで追いつく供給 | `audio` | P2 |
 | コールバックのコピー、Partialスロット、Finalキュー、世代検査 | `asr-adapter`, `events` | P3 |
@@ -310,3 +310,73 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 | 同梱モデル・データのライセンス確認と表記（§10.3） | 配布 | P9 |
 | Partial差分・フレーム単位送信・文字送りの縮退 | `app-core` / UI `features/editor` | P3, P6 |
 | 性能CIジョブ | `tools/` | P9 |
+
+---
+
+## 12. 計測結果と採用値（2026-12-05）
+
+### 12.1 条件
+
+- 配線: crates/asr-adapter の `LiveEngine`（エンジン専用スレッド、PCM のまとめ供給、Partial の最新値配送、世代による取り消し）。計測ツールは tools/poc/asr-host の `asr-bench`。
+- 環境: Linux x86_64 クラウドコンテナ 4 CPU、sherpa-embed-asr 0.20.0、ONNX Runtime 1.23.2（sherpa-onnx v1.12.23 同梱）。**目標機（i5-10310U・Windows）ではない**。絶対値は参考で、設定間の比較に使う。
+- 音声: mic_clip_5s.wav（実マイク 5 秒）を 1.5 秒の無音を挟んで繰り返したもの。fast は 18 回（117 秒）、realtime は 6 回（39 秒）。
+- fast: 全量を待たずに供給し、確定までの時間と CPU 時間を測る（ファイル処理・追いつき）。realtime: 20 ms ごとに実時間で供給する（録音デバイスの模擬）。
+- **全設定で Final の本文（`raw_text` の連結）が基準と一致した**（欠落・変化なし）。
+- 生データ: docs/poc/asr-bench-linux-fast.json、asr-bench-linux-realtime.json、asr-bench-linux-realtime2.json。
+
+### 12.2 スレッド構成（最大の効き目）
+
+realtime（39 秒、各2回の結果）:
+
+| 設定 | CPU 秒 / 音声 1 秒 | Final 遅延 p50 / p90 | 初回 Partial | Partial 間隔 p50 |
+|---|---|---|---|---|
+| pw3・nt2・pool 自動（=2） | 0.73〜0.76 | 1.16〜1.18 / 1.25〜1.32 秒 | 0.23 秒 | 0.34〜0.38 秒 |
+| pw3・nt2・pool1 | 0.31〜0.34 | 1.10〜1.29 / 1.38〜1.55 秒 | 0.24 秒 | 0.43〜0.45 秒 |
+| **pw3・nt1・pool1（採用）** | **0.31** | **1.18〜1.19 / 1.31〜1.34 秒** | **0.24〜0.25 秒** | **0.39 秒** |
+| pw1・nt2 | 0.79 | 1.48 / 1.81 秒 | 0.27 秒 | 0.41 秒 |
+
+（pw = `parallel_workers`、nt = `num_threads_asr`、pool = `asr_pool_threads`）
+
+- `asr_pool_threads=1` で CPU 使用量が半分以下になり、遅延はほぼ変わらない。自動（Partial ありでコア数/2）では、確定ワーカーの ONNX Runtime スレッドが Partial のデコードと CPU を取り合う（待機中もスピンする。§2）。
+- pw1 は Final 処理が push の中で走り、push が最大 1.3 秒止まる。供給の遅れが 1.4 秒に達し、Final も遅い。不採用。
+- pw2・pw4 は pw3 と同等か悪い。製品既定の 3 を維持する。
+- nt2 は nt1 より速くならなかった（この環境）。目標機（4コア8スレッド）でも nt1 から始め、再計測で確かめる。
+
+fast（117 秒、Partial なし）:
+
+| 設定 | 完了まで（RTF） | CPU 秒 / 音声 1 秒 | 正文化の遅れ（最大） |
+|---|---|---|---|
+| pw1・nt2 | 0.088 | 0.27 | 0 秒 |
+| pw3・nt2・pool 自動 | 0.057 | 0.19 | 0.29 秒 |
+| pw3・nt2・pool2 | 0.056 | 0.21 | 2.98 秒 |
+| **pw3・nt2・pool1（採用: オフライン）** | **0.037** | **0.12** | **0.34 秒** |
+| pw3・nt2・pool 自動・Partial あり | 0.061 | 0.23 | 4.21 秒 |
+
+- ファイル処理でも pool1 が最速かつ最小 CPU。スレッドが多いと正文化（Text Worker）が CPU を取られ、NORMALIZED が数秒遅れる。
+- ファイル処理で Partial を出すと、同じスレッド設定（pool 自動）で CPU が約 1.2 倍、正文化の遅れが最大 4.2 秒になる。オフラインでは出さない。
+
+### 12.3 供給の粒度・Partial の間隔・暖機
+
+| 項目 | 結果 | 採用 |
+|---|---|---|
+| まとめる単位 20 / 40 / 100 / 200 ms | 初回 Partial 0.22 / 0.22 / 0.23 / 0.32 秒、Final p90 1.40 / 1.22 / 1.28 / 1.35 秒。20 ms は push 回数が 4.5 倍で CPU がわずかに増える | **40 ms**（`FeedPolicy::default`） |
+| Partial 間隔 0.15×0.4 / 既定 0.2×0.3 / 0.3×0.2 | CPU 0.85 / 0.71 / 0.62、Partial 間隔 p50 0.32 / 0.40 / 0.52 秒。Final 遅延は変わらない | 既定。§6.2 の縮退段階3で 0.3×0.2 へ下げる（CPU −13%） |
+| 暖機（生成直後に 2 秒の音声を流して捨てる） | Final 遅延の最大 1.48 → 1.28 秒（最初の発話が速くなる） | **行う**（`LiveConfig::warmup`） |
+
+### 12.4 Adapter の構成（crates/asr-adapter）
+
+| 部分 | 内容 |
+|---|---|
+| `Library` | 実行時読み込み。ネイティブの `AsrEvent` が写し以上の大きさなら受け入れる（末尾追加の新版に対応）。配布物検査、実効設定、モデル最適化、音声ファイル読み込み |
+| `Engine` | エンジン1個。`Send` ではない（作ったスレッドでだけ使う）。破棄はキュー済み Final を出し切ってから戻る |
+| `LiveEngine` | エンジン専用スレッドで全呼び出しを直列化（ライブラリは同時呼び出しを保証しない）。`feed` は待たない。準備前の音声も溜めて追いつく。操作（flush・ホットワード・Final 編集など）は直前までの音声を渡してから実行 |
+| 配送 | コールバックはコピーして戻るだけ。Final 等は順序どおり全件、Partial は最新値スロット（溜めない）。ハンドラは単一の配送スレッド |
+| 取り消し | `cancel` / `new_session` は呼んだ時点で以後の配送と未供給の音声を捨て（世代の無効化）、ネイティブの停止は裏で待つ |
+| 計測値 | 供給の遅れ（`queued_samples`）、push の回数・最大時間・50 ms 超の回数、ライブラリの未処理音声 |
+| プリセット | `EngineOptions::live`（pw3・nt1・pool1・Partial あり）、`EngineOptions::offline`（pw3・nt2・pool1・Partial なし） |
+
+### 12.5 この環境で試せなかったこと（目標機で行う）
+
+- **エンコーダの事前最適化**（`asr_optimize_model`）と **CAM++ の話者埋め込み（trunk）**: このコンテナの ONNX Runtime 1.23.2 では使えない（ライブラリは ORT API 24 以上を要求し、「onnxruntime not available」「OrtGetApiBase failed」になる）。製品配布ではライブラリに合う ONNX Runtime（1.24 以降）を同梱し、起動時間の短縮（ライブラリ実測 22〜31%）と話者分離の速度を計測する。`asr-bench --optimize <元> <出力>` で最適化し、`--encoder` で比較できる。
+- 目標機（i5-10310U、4コア8スレッド、電源設定・EcoQoS の影響を含む）での同じ総当たり。手順: `asr-bench --lib <dll> --root <配置ルート> --audio <wav> --repeat 18 --gap-sec 1.5 --mode fast` と `--repeat 6 --mode realtime2`。
+- 話者分離あり・長時間の実会議音声での計測（合成音声では発話が1区間しか検出されない。asr-integration-assessment.md §8.3）。

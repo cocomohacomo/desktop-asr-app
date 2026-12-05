@@ -197,6 +197,8 @@ asr-host --lib <libsherpa_embed_asr.so|dll> --root <モデル配置ルート> --
 6. 停止は「世代無効化 → destroy/reset」の順。destroy から戻った時点でコールバックの終了が保証される。
 7. ユーザーの編集をライブラリへ返す（edit_final）と文字時刻が失われるため、文字時刻の正本はアプリ側の文書とする。
 
+実装: 1〜3・6 は crates/asr-adapter（`Library`・`LiveEngine`）に入れた。スレッド数などの採用値は docs/asr-performance-plan.md §12。
+
 ## 9. v0.3更新履歴
 - 試作ホスト（tools/poc/asr-host）による実行確認の結果を §8 に追加し、§7 の判定を更新。
 - 実行環境は Linux コンテナで、対象 Windows 機での計測は残ることを明記。

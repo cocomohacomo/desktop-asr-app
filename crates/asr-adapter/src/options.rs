@@ -1,0 +1,260 @@
+//! エンジン設定。ライブラリのオプション文字列（`k=v;…`）へ変換する。
+//!
+//! 既定値はライブラリに任せ、指定した項目だけを渡す（実効値は [`crate::Library::options_dump`] で確認する）。
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use crate::error::{AsrError, Result};
+
+/// 話者分離の方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiarizationBackend {
+    /// 匿名の話者分離（ライブラリ既定）。
+    Host,
+    /// 声紋による識別を含む。
+    Native,
+}
+
+/// エンジン生成時の設定。`None` の項目はライブラリの既定値を使う。
+///
+/// 実行中に変えられるのは Partial 関連（[`PartialCadence`]）だけ。それ以外を変えるには
+/// エンジンを作り直す（ライブラリの制約）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineOptions {
+    /// モデル配置のルート（相対パスの基準）。
+    pub root: Option<PathBuf>,
+    /// エンコーダのファイル（事前最適化したモデルを使うとき）。
+    pub encoder: Option<PathBuf>,
+    /// ASR の ONNX Runtime スレッド数（ライブラリ推奨 1〜2）。
+    pub num_threads_asr: Option<u32>,
+    /// 確定処理の並列度。1 は push 内で確定（呼び出し元スレッドが止まる）。
+    pub parallel_workers: Option<u32>,
+    /// 確定ワーカーの認識スレッド数（0 = 自動）。
+    pub asr_pool_threads: Option<u32>,
+    /// 話者分離を有効にする（`AsrConfig.enable_diarization`）。
+    pub diarization: bool,
+    pub diarization_backend: Option<DiarizationBackend>,
+    pub partials: PartialCadence,
+    /// LLM 向け文脈イベント（`LLM_CONTEXT`）。
+    pub llm_context: Option<bool>,
+    /// 文脈補正の提案（`CORRECTION`）。
+    pub correction_suggest: Option<bool>,
+    /// 正文化（`NORMALIZED`）。
+    pub seibunka: Option<bool>,
+    /// 上記以外の項目（ライブラリの CONFIG.md の名前）。
+    pub extra: Vec<(String, String)>,
+}
+
+/// Partial の出し方。実行中にも変えられる。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PartialCadence {
+    pub emit_partials: Option<bool>,
+    /// Partial の最短間隔（秒）。
+    pub interval_sec: Option<f32>,
+    /// Partial のデコードに使ってよい時間の割合。
+    pub max_duty: Option<f32>,
+}
+
+impl PartialCadence {
+    pub fn to_options_string(&self) -> String {
+        let mut out = OptionWriter::default();
+        self.write(&mut out);
+        out.finish()
+    }
+
+    fn write(&self, out: &mut OptionWriter) {
+        out.opt_bool("emit_partials", self.emit_partials);
+        out.opt("partial_interval_sec", self.interval_sec);
+        out.opt("partial_max_duty", self.max_duty);
+    }
+}
+
+impl EngineOptions {
+    /// ライブ認識の推奨設定（計測の結果。docs/asr-performance-plan.md §12）。
+    ///
+    /// - 確定はワーカーで行う（`parallel_workers=3`）。1 だと push が確定処理の間（最大約1.3秒）止まる。
+    /// - 確定ワーカーの認識スレッドを1本にする（`asr_pool_threads=1`）。自動（コア数/2）より
+    ///   CPU 使用量が半分以下で、Final・Partial の遅延はほぼ同じ（ORT のスレッドは待機中もスピンする）。
+    /// - ASR スレッドは1本（2本にしても遅延は縮まなかった）。
+    pub fn live(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: Some(root.into()),
+            num_threads_asr: Some(1),
+            parallel_workers: Some(3),
+            asr_pool_threads: Some(1),
+            partials: PartialCadence {
+                emit_partials: Some(true),
+                ..PartialCadence::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// ファイル処理・再認識の推奨設定（Partial なし。出すと CPU が増え、正文化が遅れる）。
+    ///
+    /// ライブと同時に動かすときは `num_threads_asr=1`・`parallel_workers=1` に下げる（§6 の予算）。
+    pub fn offline(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: Some(root.into()),
+            num_threads_asr: Some(2),
+            parallel_workers: Some(3),
+            asr_pool_threads: Some(1),
+            partials: PartialCadence {
+                emit_partials: Some(false),
+                ..PartialCadence::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// ライブラリへ渡すオプション文字列。区切り文字を含む値は拒否する。
+    pub fn to_options_string(&self) -> Result<String> {
+        let mut out = OptionWriter::default();
+        if let Some(root) = &self.root {
+            out.path("root", root)?;
+        }
+        if let Some(encoder) = &self.encoder {
+            out.path("encoder", encoder)?;
+        }
+        out.opt("num_threads_asr", self.num_threads_asr);
+        out.opt("parallel_workers", self.parallel_workers);
+        out.opt("asr_pool_threads", self.asr_pool_threads);
+        if let Some(backend) = self.diarization_backend {
+            out.raw(
+                "diarization_backend",
+                match backend {
+                    DiarizationBackend::Host => "host",
+                    DiarizationBackend::Native => "native",
+                },
+            );
+        }
+        self.partials.write(&mut out);
+        out.opt_bool("llm_context", self.llm_context);
+        out.opt_bool("correction_suggest", self.correction_suggest);
+        out.opt_bool("seibunka", self.seibunka);
+        for (key, value) in &self.extra {
+            check("項目名", key)?;
+            check(key, value)?;
+            out.raw(key, value);
+        }
+        Ok(out.finish())
+    }
+}
+
+fn check(what: &str, value: &str) -> Result<()> {
+    if value.contains([';', '=', '\0']) {
+        Err(AsrError::InvalidOptions(format!(
+            "{what} に ; = NUL は使えません: {value}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct OptionWriter(String);
+
+impl OptionWriter {
+    fn raw(&mut self, key: &str, value: &str) {
+        if !self.0.is_empty() {
+            self.0.push(';');
+        }
+        let _ = write!(self.0, "{key}={value}");
+    }
+
+    fn opt<T: std::fmt::Display>(&mut self, key: &str, value: Option<T>) {
+        if let Some(v) = value {
+            self.raw(key, &v.to_string());
+        }
+    }
+
+    fn opt_bool(&mut self, key: &str, value: Option<bool>) {
+        self.opt(key, value.map(u8::from));
+    }
+
+    fn path(&mut self, key: &str, path: &std::path::Path) -> Result<()> {
+        let text = path.to_string_lossy();
+        check(key, &text)?;
+        self.raw(key, &text);
+        Ok(())
+    }
+
+    fn finish(self) -> String {
+        self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_given_options_are_written_in_order() {
+        let options = EngineOptions {
+            root: Some("/opt/asr".into()),
+            parallel_workers: Some(3),
+            diarization_backend: Some(DiarizationBackend::Native),
+            partials: PartialCadence {
+                emit_partials: Some(false),
+                interval_sec: Some(0.4),
+                max_duty: None,
+            },
+            llm_context: Some(true),
+            extra: vec![("vad_threshold".into(), "0.4".into())],
+            ..EngineOptions::default()
+        };
+        assert_eq!(
+            options.to_options_string().unwrap(),
+            "root=/opt/asr;parallel_workers=3;diarization_backend=native;emit_partials=0;\
+             partial_interval_sec=0.4;llm_context=1;vad_threshold=0.4"
+        );
+    }
+
+    #[test]
+    fn default_writes_nothing() {
+        assert_eq!(EngineOptions::default().to_options_string().unwrap(), "");
+    }
+
+    #[test]
+    fn separators_in_values_are_rejected() {
+        let options = EngineOptions {
+            root: Some("/a;b".into()),
+            ..EngineOptions::default()
+        };
+        assert!(matches!(
+            options.to_options_string(),
+            Err(AsrError::InvalidOptions(_))
+        ));
+        let options = EngineOptions {
+            extra: vec![("k=".into(), "v".into())],
+            ..EngineOptions::default()
+        };
+        assert!(options.to_options_string().is_err());
+    }
+
+    #[test]
+    fn presets_use_one_pool_thread_and_worker_finalization() {
+        assert_eq!(
+            EngineOptions::live("/r").to_options_string().unwrap(),
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;emit_partials=1"
+        );
+        assert_eq!(
+            EngineOptions::offline("/r").to_options_string().unwrap(),
+            "root=/r;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;emit_partials=0"
+        );
+    }
+
+    #[test]
+    fn cadence_string() {
+        let cadence = PartialCadence {
+            emit_partials: Some(true),
+            interval_sec: Some(0.3),
+            max_duty: Some(0.2),
+        };
+        assert_eq!(
+            cadence.to_options_string(),
+            "emit_partials=1;partial_interval_sec=0.3;partial_max_duty=0.2"
+        );
+    }
+}
