@@ -288,13 +288,13 @@ fn voiceprints_move_to_another_key_with_a_passphrase() {
     let b = f.dir.join("pc-b");
     std::fs::create_dir_all(&b).unwrap();
     let (mut engine, _) = engine_in(&b);
-    assert!(names(&engine).is_empty());
+    assert_eq!(names(&engine), Vec::<String>::new());
     assert!(
         engine
             .import_voiceprints(&pack, "wrong passphrase")
             .is_err()
     );
-    assert!(names(&engine).is_empty());
+    assert_eq!(names(&engine), Vec::<String>::new());
     engine
         .import_voiceprints(&pack, "correct horse battery")
         .expect("取り込み");
