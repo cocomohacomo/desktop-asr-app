@@ -63,7 +63,7 @@ fn recognition_needs_engine_and_audio() {
 
     core.import_audio(track(1));
     let (job, samples, _) = core.start_recognition().unwrap();
-    assert_eq!(samples.len(), RATE as usize);
+    assert!(matches!(&samples, app_core::RecognitionInput::Samples(s) if s.len() == RATE as usize));
     assert_eq!(core.status().asr.state, AsrState::Running);
     // 実行中は二重開始も音声の差し替えもできない。
     assert_eq!(
@@ -330,6 +330,11 @@ fn actor_imports_feeds_and_commits() {
         |e| matches!(e, CoreEvent::StatusChanged { status } if status.asr.state == AsrState::Idle),
     );
     assert_eq!(*recognizer.fed.lock().unwrap(), RATE as usize * 3);
+    // 認識済みの音声を丸ごとやり直すと重複するので受けない（再認識は Chunk 単位）。
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecognition)),
+        Some(RejectCode::Locked)
+    );
     // 認識器がアクターへの送信口を持っていても止まれる。
     drop(handle);
 }

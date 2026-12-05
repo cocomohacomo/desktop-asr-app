@@ -1,4 +1,7 @@
-//! 音声 I/O（P2）: 録音ジャーナル、ASR 用の 16 kHz リサンプル、マイク取得、録音の流れ。
+//! 音声 I/O（P2）: 録音ジャーナル、部分読み込み、ASR 用の 16 kHz リサンプル、再生、音声デバイス。
+//!
+//! 再生は [`AudioReader`] で再生位置の周辺だけを読み、[`Player`] の専用スレッドが
+//! 出力（[`OutputSink`]、製品は cpal）へ少し先まで送る（基本仕様 §5、16.21.6）。
 //!
 //! 録音の流れ（docs/implementation-code-plan.md §6.1）:
 //!
@@ -10,17 +13,27 @@
 //! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
 
 mod journal;
+mod playback;
+mod player;
+mod reader;
 mod recorder;
 mod resample;
 
-#[cfg(feature = "capture")]
+#[cfg(feature = "device")]
 mod capture;
+#[cfg(feature = "device")]
+mod output;
 
-#[cfg(feature = "capture")]
+#[cfg(feature = "device")]
 pub use capture::{InputDevice, MicSource, input_devices};
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, recover,
 };
+#[cfg(feature = "device")]
+pub use output::DeviceOutput;
+pub use playback::{PlayRange, Rendered, Renderer};
+pub use player::{OutputSink, Player, PlayerReport};
+pub use reader::{AudioReader, FileAudio, JournalAudio, open_audio, read_all};
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
 };

@@ -10,24 +10,11 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use app_core::{AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Services};
+use app_core::{Core, CoreHandle, EngineAvailability, Services};
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine};
 use contract::{AsrState, Command, CommandResult, CoreEvent};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
-
-struct Loader(Library);
-
-impl AudioLoader for Loader {
-    fn load(&self, path: &str) -> Result<AudioTrack, String> {
-        let decoded = self
-            .0
-            .decode_file(Path::new(path))
-            .map_err(|e| e.to_string())?;
-        let channels = u16::try_from(decoded.channels).map_err(|e| e.to_string())?;
-        AudioTrack::from_pcm(path, decoded.sample_rate, channels, &decoded.samples)
-    }
-}
 
 #[test]
 #[ignore = "ASR ライブラリとモデルが要る"]
@@ -50,7 +37,7 @@ fn recognizes_imported_audio_into_the_document() {
     handle.attach(
         Services {
             recognizer: Some(Arc::new(engine)),
-            loader: Some(Arc::new(Loader(library))),
+            loader: Some(Arc::new(app_core::FileLoader)),
             ..Services::default()
         },
         EngineAvailability::Preparing,

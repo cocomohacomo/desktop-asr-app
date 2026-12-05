@@ -342,6 +342,88 @@ impl<R: Read> JournalReader<R> {
     }
 }
 
+/// ブロックの位置（本体の先頭オフセット）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockIndex {
+    pub offset: u64,
+    pub first_frame: u64,
+    pub frames: u32,
+    pub crc: u32,
+}
+
+/// ブロックのヘッダーだけを読んで索引を作る（本体は読まない）。書きかけ・不整合の手前で止まる。
+pub(crate) fn index_blocks(
+    file: &mut File,
+) -> Result<(JournalFormat, Vec<BlockIndex>), AudioError> {
+    let io = |e: &io::Error| AudioError::io("録音ファイルを読めません", e);
+    let length = file.metadata().map_err(|e| io(&e))?.len();
+    file.seek(SeekFrom::Start(0)).map_err(|e| io(&e))?;
+    let mut header = [0u8; HEADER_SIZE];
+    file.read_exact(&mut header)
+        .map_err(|_| AudioError::Format("録音ファイルのヘッダーがありません。".into()))?;
+    let (format, _) = decode_header(&header)?;
+    let frame_bytes = u64::from(format.channels) * 4;
+    let mut blocks = Vec::new();
+    let mut offset = HEADER_LEN;
+    let mut next_frame = 0;
+    let mut head = [0u8; BLOCK_HEADER_LEN];
+    while offset + BLOCK_HEADER_LEN as u64 <= length {
+        file.seek(SeekFrom::Start(offset)).map_err(|e| io(&e))?;
+        if file.read_exact(&mut head).is_err() || &head[..4] != BLOCK_MAGIC {
+            break;
+        }
+        let frames = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let first_frame = u64::from_le_bytes(head[8..16].try_into().expect("8 バイト"));
+        let crc = u32::from_le_bytes([head[16], head[17], head[18], head[19]]);
+        let body = u64::from(frames) * frame_bytes;
+        let body_offset = offset + BLOCK_HEADER_LEN as u64;
+        if frames == 0
+            || frames > MAX_BLOCK_FRAMES
+            || first_frame != next_frame
+            || body_offset + body > length
+        {
+            break;
+        }
+        blocks.push(BlockIndex {
+            offset: body_offset,
+            first_frame,
+            frames,
+            crc,
+        });
+        next_frame += u64::from(frames);
+        offset = body_offset + body;
+    }
+    Ok((format, blocks))
+}
+
+/// 索引したブロックの本体を読み、CRC を確かめる。
+pub(crate) fn read_block_at(
+    file: &mut File,
+    block: &BlockIndex,
+    format: JournalFormat,
+) -> Result<Vec<f32>, AudioError> {
+    let io = |e: &io::Error| AudioError::io("録音ファイルを読めません", e);
+    let len = block.frames as usize * usize::from(format.channels) * 4;
+    let mut body = vec![0u8; len];
+    file.seek(SeekFrom::Start(block.offset))
+        .map_err(|e| io(&e))?;
+    file.read_exact(&mut body).map_err(|e| io(&e))?;
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&block.frames.to_le_bytes());
+    hasher.update(&block.first_frame.to_le_bytes());
+    hasher.update(&body);
+    if hasher.finalize() != block.crc {
+        return Err(AudioError::Format(format!(
+            "録音ファイルが壊れています（{} フレーム目から）。",
+            block.first_frame
+        )));
+    }
+    Ok(body
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect())
+}
+
 fn encode_header(format: JournalFormat, created_ms: u64) -> [u8; HEADER_SIZE] {
     let mut h = [0u8; HEADER_SIZE];
     h[..8].copy_from_slice(MAGIC);

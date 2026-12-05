@@ -5,10 +5,11 @@ import type { FeatureEntry } from "./FeatureEntry";
 import type { Id16 } from "./Id16";
 import type { NoticeLevel } from "./NoticeLevel";
 import type { PartialView } from "./PartialView";
+import type { PlaybackView } from "./PlaybackView";
 import type { RecognitionLock } from "./RecognitionLock";
 import type { StatusView } from "./StatusView";
 
 /**
  * 文書・状態イベント。配送順は保証される。
  */
-export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, };
+export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "PlaybackStateChanged", playback: PlaybackView, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, };

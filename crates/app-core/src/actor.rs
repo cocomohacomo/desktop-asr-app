@@ -12,19 +12,28 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use asr_adapter::Delivery;
-use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source};
-use contract::{Command, CommandResult, CoreEvent, RejectCode};
+use audio::{
+    PlayRange, Player, PlayerReport, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers,
+    Source,
+};
+use contract::{
+    Command, CommandResult, CoreEvent, PlaybackMode, RejectCode, SamplePos, StreamEvent,
+};
 use domain::JobId;
 
 use crate::core::Core;
-use crate::recognition::{AudioTrack, EngineAvailability, Recognizer};
+use crate::playback::{PlaybackAction, position_event};
+use crate::recognition::{AudioTrack, EngineAvailability, RecognitionInput, Recognizer};
 use crate::recording::RecordingStart;
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
 pub type EventSink = Box<dyn FnMut(&CoreEvent) -> bool + Send>;
 
-/// 音声ファイルを 16 kHz mono で読む。
+/// 高頻度ストリーム（再生位置・録音の境界）の受け取り口。`false` で購読を終える。
+pub type StreamSink = Box<dyn FnMut(&StreamEvent) -> bool + Send>;
+
+/// 取り込む音声ファイルを開く。
 pub trait AudioLoader: Send + Sync {
     fn load(&self, path: &str) -> Result<AudioTrack, String>;
 }
@@ -32,6 +41,16 @@ pub trait AudioLoader: Send + Sync {
 /// 録音の音源（マイク）を開く。
 pub trait Microphone: Send + Sync {
     fn open(&self) -> Result<Box<dyn Source>, String>;
+}
+
+/// 音声ファイルを開く標準の読み込み（形式だけを調べ、中身は必要なときに少しずつ読む）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FileLoader;
+
+impl AudioLoader for FileLoader {
+    fn load(&self, path: &str) -> Result<AudioTrack, String> {
+        AudioTrack::open(path).map_err(|e| format!("音声を読み込めません: {e}"))
+    }
 }
 
 /// アクターが使う外部の部品。無いものは該当コマンドを `FeatureUnavailable` で拒否する。
@@ -42,6 +61,8 @@ pub struct Services {
     pub microphone: Option<Arc<dyn Microphone>>,
     /// 録音ジャーナルの置き場所（無ければ一時ディレクトリ）。
     pub recording_dir: Option<PathBuf>,
+    /// 再生器（報告は [`CoreHandle::playback_sink`] へ送るように作る）。
+    pub player: Option<Player>,
 }
 
 impl std::fmt::Debug for Services {
@@ -51,6 +72,7 @@ impl std::fmt::Debug for Services {
             .field("loader", &self.loader.is_some())
             .field("microphone", &self.microphone.is_some())
             .field("recording_dir", &self.recording_dir)
+            .field("player", &self.player.is_some())
             .finish()
     }
 }
@@ -58,6 +80,8 @@ impl std::fmt::Debug for Services {
 enum Message {
     Execute(Command, Sender<CommandResult>),
     Subscribe(EventSink),
+    SubscribeStream(StreamSink),
+    Playback(PlayerReport),
     Attach(Services, EngineAvailability),
     Asr(Box<Delivery>),
     Recording(Box<RecorderEvent>),
@@ -88,6 +112,7 @@ struct Actor {
     core: Core,
     services: Services,
     sinks: Vec<EventSink>,
+    streams: Vec<StreamSink>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
     sender: Sender<Message>,
@@ -97,7 +122,13 @@ impl Actor {
     fn handle(&mut self, message: Message) -> bool {
         match message {
             Message::Execute(command, reply) => {
-                let (result, events) = self.execute(&command);
+                let (result, mut events) = self.execute(&command);
+                if matches!(result, CommandResult::Accepted) {
+                    // 編集で再生対象の Segment が消えた・範囲が変わった。
+                    let (more, actions) = self.core.playback_after_change();
+                    events.extend(more);
+                    events.extend(self.perform(actions));
+                }
                 // 結果を先に返し、イベントは同じスレッドで投入順に配る。
                 let _ = reply.send(result);
                 self.broadcast(&events);
@@ -107,6 +138,18 @@ impl Actor {
                 if deliver(&mut sink, &events) {
                     self.sinks.push(sink);
                 }
+            }
+            Message::SubscribeStream(sink) => self.streams.push(sink),
+            Message::Playback(report) => {
+                let events = match report {
+                    PlayerReport::Position(position) => {
+                        self.stream(&position_event(position));
+                        Vec::new()
+                    }
+                    PlayerReport::Ended => self.core.set_playback_mode(PlaybackMode::Stop).1,
+                    PlayerReport::Failed(message) => self.core.playback_failed(&message),
+                };
+                self.broadcast(&events);
             }
             Message::Attach(services, engine) => {
                 self.services = services;
@@ -134,6 +177,7 @@ impl Actor {
                 }
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
+                drop(self.services.player.take());
                 return false;
             }
         }
@@ -148,12 +192,47 @@ impl Actor {
                 };
                 // 読み込みはコマンドの応答前に終える（取り込み中の操作を受けない）。
                 match loader.load(path) {
-                    Ok(track) => self.core.import_audio(track),
+                    Ok(track) => {
+                        let outcome = self.core.import_audio(track);
+                        if matches!(outcome.0, CommandResult::Accepted) {
+                            self.perform(vec![PlaybackAction::Stop]);
+                        }
+                        outcome
+                    }
                     Err(message) => unavailable(&message),
                 }
             }
             Command::StartRecognition => self.start_recognition(),
-            Command::StartRecording => self.start_recording(),
+            Command::StartRecording => {
+                let outcome = self.start_recording();
+                if matches!(outcome.0, CommandResult::Accepted) {
+                    self.perform(vec![PlaybackAction::Stop]);
+                }
+                outcome
+            }
+            Command::SetPlaybackMode { mode } => {
+                if *mode == PlaybackMode::SegmentLoop && self.services.player.is_none() {
+                    return unavailable("再生機能がありません（再生デバイスがありません）。");
+                }
+                let outcome = self.core.set_playback_mode(*mode);
+                self.finish_playback(outcome)
+            }
+            Command::SetLoopSegment { segment_id } => {
+                let outcome = self.core.set_loop_segment(segment_id);
+                self.finish_playback(outcome)
+            }
+            Command::Seek { position } => {
+                let outcome = self.core.seek(*position);
+                self.finish_playback(outcome)
+            }
+            Command::SetRate { rate } => {
+                let outcome = self.core.set_playback_rate(*rate);
+                self.finish_playback(outcome)
+            }
+            Command::SetVolume { volume } => {
+                let outcome = self.core.set_playback_volume(*volume);
+                self.finish_playback(outcome)
+            }
             Command::StopRecording => {
                 let outcome = self.core.stop_recording();
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -183,7 +262,7 @@ impl Actor {
         let Some(recognizer) = self.services.recognizer.clone() else {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
         };
-        let (job, samples, events) = match self.core.start_recognition() {
+        let (job, input, events) = match self.core.start_recognition() {
             Ok(started) => started,
             Err(rejected) => return (rejected, Vec::new()),
         };
@@ -197,7 +276,7 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
-                let result = feed(recognizer.as_ref(), &samples, &stop);
+                let result = feed(recognizer.as_ref(), &input, &stop);
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
         if let Err(e) = spawned {
@@ -305,7 +384,13 @@ impl Actor {
             RecorderEvent::Progress {
                 captured,
                 persisted,
-            } => self.core.recording_progress(captured, persisted),
+            } => {
+                self.stream(&StreamEvent::RecordingHead {
+                    captured_until: SamplePos(captured),
+                    persisted_until: SamplePos(persisted),
+                });
+                self.core.recording_progress(captured, persisted)
+            }
             RecorderEvent::PersistFailed { failure, message } => {
                 self.core.recording_persist_failed(&failure, &message)
             }
@@ -319,6 +404,69 @@ impl Actor {
         }
     }
 
+    fn finish_playback(
+        &mut self,
+        (result, mut events, actions): (CommandResult, Vec<CoreEvent>, Vec<PlaybackAction>),
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        events.extend(self.perform(actions));
+        (result, events)
+    }
+
+    /// 再生器に行わせる。音声を開けなければ再生を止めた知らせを返す。
+    fn perform(&mut self, actions: Vec<PlaybackAction>) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        let Some(player) = &self.services.player else {
+            return events;
+        };
+        for action in actions {
+            match action {
+                PlaybackAction::Play { path, start, end } => {
+                    match audio::open_audio(Path::new(&path)) {
+                        Ok(reader) => {
+                            player.play(
+                                reader,
+                                PlayRange {
+                                    start,
+                                    end,
+                                    looping: true,
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            player.stop();
+                            events.extend(self.core.playback_failed(&e.to_string()));
+                            break;
+                        }
+                    }
+                }
+                PlaybackAction::SetRange {
+                    start,
+                    end,
+                    restart,
+                } => {
+                    player.set_range(
+                        PlayRange {
+                            start,
+                            end,
+                            looping: true,
+                        },
+                        restart,
+                    );
+                }
+                PlaybackAction::Seek(position) => player.seek(position),
+                PlaybackAction::Rate(rate) => player.set_speed(rate),
+                PlaybackAction::Volume(volume) => player.set_volume(volume),
+                PlaybackAction::Stop => player.stop(),
+            }
+        }
+        events
+    }
+
+    fn stream(&mut self, event: &StreamEvent) {
+        self.streams
+            .retain_mut(|sink| catch_unwind(AssertUnwindSafe(|| sink(event))).unwrap_or(false));
+    }
+
     fn broadcast(&mut self, events: &[CoreEvent]) {
         if !events.is_empty() {
             self.sinks.retain_mut(|sink| deliver(sink, events));
@@ -327,14 +475,53 @@ impl Actor {
 }
 
 /// 1 秒ずつ供給する（取り消しを早く反映するため）。最後に確定を待つ。
-fn feed(recognizer: &dyn Recognizer, samples: &[f32], stop: &AtomicBool) -> Result<(), String> {
+fn feed(
+    recognizer: &dyn Recognizer,
+    input: &RecognitionInput,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     const STEP: usize = asr_adapter::SAMPLE_RATE;
     recognizer.new_session()?;
-    for piece in samples.chunks(STEP) {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
+    match input {
+        RecognitionInput::Samples(samples) => {
+            for piece in samples.chunks(STEP) {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                recognizer.feed(piece.to_vec())?;
+            }
         }
-        recognizer.feed(piece.to_vec())?;
+        RecognitionInput::File(path) => {
+            let mut reader = audio::open_audio(Path::new(path)).map_err(|e| e.to_string())?;
+            let mut resampler =
+                audio::StreamResampler::new(reader.sample_rate(), reader.channels())
+                    .map_err(|e| e.to_string())?;
+            let frames = reader.sample_rate() as usize;
+            let (mut position, mut raw, mut pcm) = (0u64, Vec::new(), Vec::new());
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                raw.clear();
+                let n = reader
+                    .read_at(position, frames, &mut raw)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                position += n as u64;
+                resampler
+                    .process(&raw, &mut pcm)
+                    .map_err(|e| e.to_string())?;
+                if !pcm.is_empty() {
+                    recognizer.feed(std::mem::take(&mut pcm))?;
+                }
+            }
+            resampler.finish(&mut pcm).map_err(|e| e.to_string())?;
+            if !pcm.is_empty() {
+                recognizer.feed(pcm)?;
+            }
+        }
     }
     if stop.load(Ordering::Acquire) {
         return Ok(());
@@ -376,6 +563,7 @@ impl CoreHandle {
             core,
             services: Services::default(),
             sinks: Vec::new(),
+            streams: Vec::new(),
             feeding: None,
             recorder: None,
             sender: sender.clone(),
@@ -417,6 +605,19 @@ impl CoreHandle {
     /// 認識器・音声読み込みを取り付ける（ライブエンジンの生成は裏で進む）。
     pub fn attach(&self, services: Services, engine: EngineAvailability) {
         let _ = self.sender.send(Message::Attach(services, engine));
+    }
+
+    /// 高頻度ストリーム（再生位置・録音の境界）を購読する。
+    pub fn subscribe_stream(&self, sink: StreamSink) {
+        let _ = self.sender.send(Message::SubscribeStream(sink));
+    }
+
+    /// 再生器（`audio::Player`）の報告の受け口。
+    pub fn playback_sink(&self) -> Box<dyn FnMut(PlayerReport) + Send + 'static> {
+        let sender = self.sender.clone();
+        Box::new(move |report| {
+            let _ = sender.send(Message::Playback(report));
+        })
     }
 
     /// 認識器（`LiveEngine`）のイベントの受け口。アクターのスレッドで順に反映される。

@@ -3,11 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app_core::{
-    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Microphone, Services,
-};
+use app_core::{Core, CoreHandle, EngineAvailability, FileLoader, Microphone, Services};
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
-use contract::{Command, CommandResult, CoreEvent};
+use contract::{Command, CommandResult, CoreEvent, StreamEvent};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -51,25 +49,6 @@ const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
 const RATE_HZ: u32 = 16_000;
 const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
 
-/// ライブラリのデコーダで音声ファイルを読み、認識用に 16 kHz mono へ変換する。
-struct LibraryLoader(Library);
-
-impl AudioLoader for LibraryLoader {
-    fn load(&self, path: &str) -> Result<AudioTrack, String> {
-        let decoded = self
-            .0
-            .decode_file(Path::new(path))
-            .map_err(|e| format!("音声を読み込めません: {e}"))?;
-        let channels = u16::try_from(decoded.channels).map_err(|_| {
-            format!(
-                "{} チャンネルの音声には対応していません。",
-                decoded.channels
-            )
-        })?;
-        AudioTrack::from_pcm(path, decoded.sample_rate, channels, &decoded.samples)
-    }
-}
-
 /// 既定の入力デバイス（マイク）。
 struct DefaultMicrophone;
 
@@ -104,6 +83,25 @@ fn recording_dir() -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
 }
 
+/// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
+fn devices(handle: &CoreHandle) -> Services {
+    let player = audio::DeviceOutput::open_default()
+        .map_err(|e| e.to_string())
+        .and_then(|output| {
+            audio::Player::start(Box::new(output), handle.playback_sink())
+                .map_err(|e| e.to_string())
+        })
+        .inspect_err(|e| eprintln!("desktop-asr: 再生を使えません: {e}"))
+        .ok();
+    Services {
+        loader: Some(Arc::new(FileLoader)),
+        microphone: Some(Arc::new(DefaultMicrophone)),
+        recording_dir: recording_dir(),
+        player,
+        ..Services::default()
+    }
+}
+
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
 fn start_core() -> CoreHandle {
     match load_asr() {
@@ -123,9 +121,7 @@ fn start_core() -> CoreHandle {
             handle.attach(
                 Services {
                     recognizer: Some(Arc::new(engine)),
-                    loader: Some(Arc::new(LibraryLoader(library))),
-                    microphone: Some(Arc::new(DefaultMicrophone)),
-                    recording_dir: recording_dir(),
+                    ..devices(&handle)
                 },
                 EngineAvailability::Preparing,
             );
@@ -137,16 +133,20 @@ fn start_core() -> CoreHandle {
             let (document, speakers) = app_core::demo::document();
             let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
             let handle = CoreHandle::spawn(core);
-            // 音声認識が無くても録音（ジャーナルへの保全）はできる。
-            let services = Services {
-                microphone: Some(Arc::new(DefaultMicrophone)),
-                recording_dir: recording_dir(),
-                ..Services::default()
-            };
-            handle.attach(services, EngineAvailability::Unavailable(reason));
+            // 音声認識が無くても、取り込み・録音（ジャーナルへの保全）・再生はできる。
+            handle.attach(devices(&handle), EngineAvailability::Unavailable(reason));
             handle
         }
     }
+}
+
+/// 高頻度ストリーム（再生位置・録音の境界）を購読する。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>) {
+    state
+        .0
+        .subscribe_stream(Box::new(move |event| on_event.send(event.clone()).is_ok()));
 }
 
 /// アプリを起動する。
@@ -159,7 +159,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             contract_version,
             execute_command,
-            subscribe_events
+            subscribe_events,
+            subscribe_stream
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

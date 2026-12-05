@@ -58,7 +58,7 @@ pub struct AudioTrack {
     pub sample_rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 認識の入力（16 kHz mono）。録音した音声は持たない（ジャーナルにある）。
+    /// 認識の入力（16 kHz mono）をメモリに持つ場合。無ければ `path` から読む。
     pub asr_samples: Option<Arc<[f32]>>,
 }
 
@@ -72,6 +72,18 @@ impl AudioTrack {
             frames: samples.len() as u64,
             asr_samples: Some(samples),
         }
+    }
+
+    /// 音声ファイル・録音ジャーナルの形式だけを調べて作る（中身は認識・再生のときに少しずつ読む）。
+    pub fn open(path: &str) -> Result<Self, String> {
+        let reader = audio::open_audio(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        Ok(Self {
+            path: path.to_owned(),
+            sample_rate: reader.sample_rate(),
+            channels: reader.channels(),
+            frames: reader.frames(),
+            asr_samples: None,
+        })
     }
 
     /// 任意の形式の PCM（インターリーブ）から作る。認識の入力は 16 kHz mono へ変換する。
@@ -145,7 +157,17 @@ impl Default for RecognitionState {
 }
 
 /// 開始した Job、入力音声、開始時のイベント。
-pub type StartedJob = (ActiveJob, Arc<[f32]>, Vec<CoreEvent>);
+pub type StartedJob = (ActiveJob, RecognitionInput, Vec<CoreEvent>);
+
+/// 認識の入力。
+#[derive(Debug, Clone)]
+pub enum RecognitionInput {
+    /// 16 kHz mono の音声（メモリ上）。
+    Samples(Arc<[f32]>),
+    /// 音声ファイル・録音ジャーナル。先頭から順に読み、16 kHz mono へ変換しながら渡す
+    /// （全量をメモリに載せない, AT-001）。
+    File(String),
+}
 
 /// 秒（ライブラリのセッション軸）→ サンプル位置。負は 0、音声長で頭打ち。
 fn to_sample(seconds: f64, rate: u32, total: u64) -> u64 {
@@ -285,20 +307,28 @@ impl Core {
                 "認識する音声がありません。先に音声を取り込んでください。",
             ));
         };
-        let Some(samples) = audio.asr_samples.clone() else {
+        if !self.document().segments().is_empty() {
+            // 認識済みの区間をやり直すのは Chunk 単位の再認識（P3-02）で行う。
             return Err(CommandResult::rejected(
-                RejectCode::NotImplemented,
-                "録音した音声の再認識はまだできません。",
+                RejectCode::Locked,
+                "この音声は認識済みです。やり直す区間を選んで再認識してください。",
             ));
-        };
+        }
+        let input = audio.asr_samples.clone().map_or_else(
+            || RecognitionInput::File(audio.path.clone()),
+            RecognitionInput::Samples,
+        );
         let job = self.new_job();
-        Ok((job, samples, vec![self.status_event()]))
+        Ok((job, input, vec![self.status_event()]))
     }
 
     /// 空の文書で始め直す（話者・Undo 履歴も捨てる）。
     pub(crate) fn start_new_document(&mut self, rate: SampleRate) -> Vec<CoreEvent> {
         self.recognition.speakers.clear();
-        self.reset(TranscriptDocument::empty(rate), Vec::new())
+        self.reset_playback();
+        let mut events = self.reset(TranscriptDocument::empty(rate), Vec::new());
+        events.push(self.playback_event());
+        events
     }
 
     /// ライブエンジンを使える（準備中を含む）か。

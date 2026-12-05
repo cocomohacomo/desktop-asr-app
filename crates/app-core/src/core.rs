@@ -39,6 +39,7 @@ pub struct Core {
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
     pub(crate) recording: Option<crate::recording::RecordingSession>,
+    pub(crate) playback: crate::playback::PlaybackState,
 }
 
 impl std::fmt::Debug for Core {
@@ -164,6 +165,7 @@ impl Core {
             ids,
             recognition: RecognitionState::default(),
             recording: None,
+            playback: crate::playback::PlaybackState::default(),
         }
     }
 
@@ -230,6 +232,7 @@ impl Core {
             },
             self.undo_state(),
             self.status_event(),
+            self.playback_event(),
         ]
     }
 

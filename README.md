@@ -62,7 +62,7 @@ pnpm contract:generate
 | `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター、認識結果の文書への反映（音声取り込み・認識 Job・取り消し） |
 | `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
 | `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
-| `crates/audio` | 録音ジャーナル（ブロックごとの CRC、永続化境界、強制終了後の復旧）、16 kHz mono へのリサンプル（rubato）、マイク取得（cpal、`capture` 機能） |
+| `crates/audio` | 録音ジャーナル（ブロックごとの CRC、永続化境界、強制終了後の復旧）、16 kHz mono へのリサンプル（rubato）、マイク取得と再生出力（cpal、`device` 機能）、音声ファイル／ジャーナルの任意位置読み出し（symphonia）、速度・ループ範囲つきの再生器 |
 | `crates/asr-adapter` | ASRライブラリ（sherpa-embed-asr）の Adapter。実行時読み込み、エンジン専用スレッドでの供給、イベント配送、取り消し |
 | `tools/poc/asr-host` | ASR接続の確認（`asr-host`、[assessment §8](docs/asr-integration-assessment.md)）と設定比較の計測（`asr-bench`、[performance-plan §12](docs/asr-performance-plan.md)） |
 
@@ -77,7 +77,7 @@ ASR ライブラリ（sherpa-embed-asr）とモデルは環境変数で指定す
 
 | `DESKTOP_ASR_RECORDING_DIR` | 録音ジャーナルの置き場所（省略時は一時ディレクトリの `desktop-asr-recordings`） |
 
-取り込む音声はサンプルレート・チャンネル数を問わない（認識には 16 kHz mono へ変換して渡し、文書の時間軸は元の音声のサンプル位置）。録音は既定のマイクから行い、ASR が使えなくてもジャーナルへの保全はできる。Linux でのビルドには `libasound2-dev` が要る。
+取り込む音声はサンプルレート・チャンネル数を問わない（認識には 16 kHz mono へ変換して渡し、文書の時間軸は元の音声のサンプル位置）。録音は既定のマイクから行い、ASR が使えなくてもジャーナルへの保全はできる。再生は本文のキャレットが属する Segment の範囲をループする（`SetLoopSegment`・`SetPlaybackMode`、状態は `PlaybackStateChanged`、位置は Stream の `PlaybackPosition`）。速度 0.5〜5.0 倍（現状は音程も変わる）、録音中は再生しない。Linux でのビルドには `libasound2-dev` が要る。
 
 実ライブラリでの通し試験（取り込み → 認識、録音 → 認識）と実マイクの確認:
 
@@ -86,7 +86,7 @@ ASR_LIB=... ASR_ROOT=... ASR_AUDIO=<wav> cargo test -p app-core --test live_asr 
 ```
 
 ```bash
-cargo test -p audio --features capture --test mic -- --ignored --nocapture
+cargo test -p audio --features device --test device -- --ignored --nocapture --test-threads 1
 ```
 
 内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

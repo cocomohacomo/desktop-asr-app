@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::command::PlaybackMode;
 use crate::common::{Id16, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
 use crate::status::StatusView;
@@ -40,6 +41,10 @@ pub enum CoreEvent {
     RecognitionLockChanged {
         locks: Vec<RecognitionLock>,
     },
+    /// 再生モード・対象Segment・速度・音量（16.21.6）。位置は Stream の `PlaybackPosition`。
+    PlaybackStateChanged {
+        playback: PlaybackView,
+    },
     #[serde(rename_all = "camelCase")]
     UndoStateChanged {
         can_undo: bool,
@@ -55,6 +60,19 @@ pub enum CoreEvent {
         code: String,
         message: String,
     },
+}
+
+/// 再生状態。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackView {
+    pub mode: PlaybackMode,
+    /// ループ再生の対象（本文のキャレットが属するSegment）。
+    pub segment_id: Option<Id16>,
+    /// 再生速度（0.5〜5.0）。
+    pub rate: f32,
+    /// 音量（0.0〜1.0、0 はミュート）。
+    pub volume: f32,
 }
 
 /// 高頻度ストリーム。間引いてよい。

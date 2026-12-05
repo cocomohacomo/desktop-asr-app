@@ -26,9 +26,16 @@ export function createTauriBackend(): Backend {
         active = false;
       };
     },
-    subscribeStream(_handler: (event: StreamEvent) => void): Unsubscribe {
-      // 再生位置・入力レベルは録音・再生（P2）で接続する。
-      return () => {};
+    subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {
+      let active = true;
+      const channel = new Channel<StreamEvent>();
+      channel.onmessage = (event) => {
+        if (active) handler(event);
+      };
+      void invoke("subscribe_stream", { onEvent: channel });
+      return () => {
+        active = false;
+      };
     },
   };
 }

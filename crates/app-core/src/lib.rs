@@ -9,15 +9,20 @@
 //!   [`Core`] が文書へ反映する（Final は Chunk と Segment として末尾に加える）。
 //! - 録音（[`Microphone`] が開く `audio::Source`）はアクターが `audio::Recorder` で
 //!   ジャーナルへ永続化しながら認識器へ供給し、境界と失敗を [`Core`] が状態として持つ。
+//! - 再生（`audio::Player`）は、何をどこから鳴らすかを [`Core`] が決め、アクターが実行する。
 
 mod actor;
 mod core;
 pub mod demo;
+mod playback;
 pub mod projection;
 mod recognition;
 mod recording;
 
-pub use actor::{AudioLoader, CoreHandle, EventSink, Microphone, Services};
+pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
 pub use core::{Core, SpeakerEntry};
-pub use recognition::{ActiveJob, AudioTrack, EngineAvailability, Recognizer, StartedJob};
+pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
+pub use recognition::{
+    ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
+};
 pub use recording::{RecordingSession, RecordingStart};
