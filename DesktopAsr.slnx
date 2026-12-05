@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DesktopAsr.Application/DesktopAsr.Application.csproj" />
+    <Project Path="src/DesktopAsr.Domain/DesktopAsr.Domain.csproj" />
+    <Project Path="src/DesktopAsr.Text/DesktopAsr.Text.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DesktopAsr.Application.Tests/DesktopAsr.Application.Tests.csproj" />
+    <Project Path="tests/DesktopAsr.Domain.Tests/DesktopAsr.Domain.Tests.csproj" />
+    <Project Path="tests/DesktopAsr.Text.Tests/DesktopAsr.Text.Tests.csproj" />
+  </Folder>
+</Solution>
