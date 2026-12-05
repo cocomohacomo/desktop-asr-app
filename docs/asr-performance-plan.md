@@ -318,7 +318,7 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 ### 12.1 条件
 
 - 配線: crates/asr-adapter の `LiveEngine`（エンジン専用スレッド、PCM のまとめ供給、Partial の最新値配送、世代による取り消し）。計測ツールは tools/poc/asr-host の `asr-bench`。
-- 環境: Linux x86_64 クラウドコンテナ 4 CPU、sherpa-embed-asr 0.20.0、ONNX Runtime 1.23.2（sherpa-onnx v1.12.23 同梱）。**目標機（i5-10310U・Windows）ではない**。絶対値は参考で、設定間の比較に使う。
+- 環境: Linux x86_64 クラウドコンテナ 4 CPU、sherpa-embed-asr 0.20.0、ONNX Runtime 1.23.2（sherpa-onnx v1.12.23 同梱）。1.28.2 での再計測は §12.5。**目標機（i5-10310U・Windows）ではない**。絶対値は参考で、設定間の比較に使う。
 - 音声: mic_clip_5s.wav（実マイク 5 秒）を 1.5 秒の無音を挟んで繰り返したもの。fast は 18 回（117 秒）、realtime は 6 回（39 秒）。
 - fast: 全量を待たずに供給し、確定までの時間と CPU 時間を測る（ファイル処理・追いつき）。realtime: 20 ms ごとに実時間で供給する（録音デバイスの模擬）。
 - **全設定で Final の本文（`raw_text` の連結）が基準と一致した**（欠落・変化なし）。
@@ -375,8 +375,26 @@ fast（117 秒、Partial なし）:
 | 計測値 | 供給の遅れ（`queued_samples`）、push の回数・最大時間・50 ms 超の回数、ライブラリの未処理音声 |
 | プリセット | `EngineOptions::live`（pw3・nt1・pool1・Partial あり）、`EngineOptions::offline`（pw3・nt2・pool1・Partial なし） |
 
-### 12.5 この環境で試せなかったこと（目標機で行う）
+### 12.5 ONNX Runtime 1.28 での再計測
 
-- **エンコーダの事前最適化**（`asr_optimize_model`）と **CAM++ の話者埋め込み（trunk）**: このコンテナの ONNX Runtime 1.23.2 では使えない（ライブラリは ORT API 24 以上を要求し、「onnxruntime not available」「OrtGetApiBase failed」になる）。製品配布ではライブラリに合う ONNX Runtime（1.24 以降）を同梱し、起動時間の短縮（ライブラリ実測 22〜31%）と話者分離の速度を計測する。`asr-bench --optimize <元> <出力>` で最適化し、`--encoder` で比較できる。
-- 目標機（i5-10310U、4コア8スレッド、電源設定・EcoQoS の影響を含む）での同じ総当たり。手順: `asr-bench --lib <dll> --root <配置ルート> --audio <wav> --repeat 18 --gap-sec 1.5 --mode fast` と `--repeat 6 --mode realtime2`。
-- 話者分離あり・長時間の実会議音声での計測（合成音声では発話が1区間しか検出されない。asr-integration-assessment.md §8.3）。
+§12.1〜§12.4 の環境の ONNX Runtime 1.23.2 では、ライブラリが要求する ORT API 24 以上を満たさず、エンコーダの事前最適化と CAM++ の話者埋め込み（trunk）が使えなかった。sherpa-onnx v1.13.8（ONNX Runtime 1.28.2 同梱）でライブラリをビルドし直して再計測した（生データ: docs/poc/asr-bench-linux-ort128-*.json、配線確認は asr-p0-01-linux-ort128.json）。
+
+| 項目 | 結果 |
+|---|---|
+| 初期化警告 | なし（1.23.2 では `trunk_embed_missing` が出ていた）。話者分離は trunk（CAM++ を前段と後段に分けたモデル）で動く |
+| 配線 | ABI・イベントのスレッド・再入拒否・取り消しの挙動は 1.23.2 と同じ |
+| スレッド構成 | 同じ結論。realtime で pool 自動 0.82〜0.84 → pool1 0.32〜0.33 CPU 秒/音声1秒。Final 遅延 p50 は 1.16〜1.26 秒で同等 |
+| fast（pw3・nt2・pool1） | RTF 0.041、CPU 0.13 秒/音声1秒（1.23.2 と同等） |
+| エンコーダの事前最適化 | 作成に 6.4 秒。エンジン生成（fast 11 回の平均）は 1.92 → 1.78 秒、RTF・CPU・遅延の差は誤差の範囲。ライブラリ実測（起動 22〜31% 短縮）ほどの効果はこの環境では確認できなかった。出力は同じ（Final の本文が一致） |
+| 話者分離 | 有効にすると VAD のしきい値が 0.25 から 0.35（`vad_threshold_diarization`）に変わり、発話の区切りと本文が変わる。この単一話者の音声では Final が短くなり、CPU はかえって減った（0.07 秒/音声1秒）。話者分離そのものの費用は、複数話者の長い実会議音声で測る必要がある |
+
+採用:
+- 配布物にはライブラリに合う ONNX Runtime（1.24 以降。ここでは 1.28.2）を同梱する。1.23 系では話者分離の高速経路が無効になる（初期化警告で検出できるので、`FeatureStates` へ出す）。
+- CAM++ の分割モデル（`models/campplus_split/campplus_trunk.onnx`・`campplus_head.onnx`）を配布物に含める。ライブラリの `scripts/split_campplus_trunk.py` で作る（元モデルとの出力差 0 を確認）。
+- エンコーダの事前最適化は、効果が小さいが出力は変わらないので、配布時に行う方針を維持する（§3）。効果は目標機で確かめる。
+
+### 12.6 目標機で行うこと
+
+- 同じ総当たり: `asr-bench --lib <dll> --root <配置ルート> --audio <wav> --repeat 18 --gap-sec 1.5 --mode fast` と `--repeat 6 --mode realtime2`（それぞれ `--encoder <最適化済み>` あり・なし）。
+- 起動時間（エンジン生成）と事前最適化の効果。電源設定・EcoQoS の影響。
+- 話者分離あり・長時間・複数話者の実会議音声での遅延と CPU（`--mode fast-diar` / `realtime-diar`）。合成音声では発話が1区間しか検出されない（asr-integration-assessment.md §8.3）。

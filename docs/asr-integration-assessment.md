@@ -104,7 +104,7 @@ parallel_workersの仕様:
 - 試作: tools/poc/asr-host（Rust）。libloading でライブラリを実行時に読み込み、ヘッダー 0.20.0 を写した #[repr(C)] 構造体を asr_event_struct_size / asr_config_struct_size と照合してから使う。ビルド・CIにネイティブライブラリは要らない。
 - コールバックはイベントをアプリ所有の値へ写して events::EventPump（単一の配送スレッド）へ投入するだけで戻る。製品の Adapter と同じ形。
 - 実行環境: Linux x86_64 クラウドコンテナ、4 CPU。**対象の Windows ノートPCではない**。数値は配線確認の参考値。
-- ライブラリ: sherpa-embed-asr 0.20.0（d3a2f1c4）を Linux でビルド。sherpa-onnx v1.12.23 の共有ライブラリ（ONNX Runtime 1.23.2 同梱）を使用。kissfft の取得が失敗したため、同じ版を手元に置いて FETCHCONTENT_SOURCE_DIR_KISSFFT で渡した。
+- ライブラリ: sherpa-embed-asr 0.20.0（d3a2f1c4）を Linux でビルド。sherpa-onnx v1.12.23 の共有ライブラリ（ONNX Runtime 1.23.2 同梱）を使用。kissfft の取得が失敗したため、同じ版を手元に置いて FETCHCONTENT_SOURCE_DIR_KISSFFT で渡した。 再確認は sherpa-onnx v1.13.8（ONNX Runtime 1.28.2）でも行った（§8.3）。
 - モデル: ReazonSpeech zipformer、silero VAD、CAM++ 話者埋め込み、pyannote セグメンテーション、整文化辞書（ライブラリの既定構成）。asr_bundle_check は欠けなし。
 - 音声: testdata/fixtures/mic_clip_5s.wav（5 秒・実マイク）を 1.5 秒の無音を挟んで 6 回つないだ 39 秒。話者分離は ja_meeting_synth_16k.wav（29 秒・3 話者の合成）。
 - 実行:
@@ -144,7 +144,7 @@ asr-host --lib <libsherpa_embed_asr.so|dll> --root <モデル配置ルート> --
 - コールバック内で asr_engine_flush を呼ぶと -1、last_error_code は -4（BUSY）。再入拒否は仕様どおり。
 - 話者分離（enable_diarization=1）: SPEAKER・TURN（opened/closed）・RELABEL が届き、FINAL に spk_id が付く。asr_engine_speakers_json・asr_engine_rename_speaker は動作。asr_engine_voiceprint_available は diarization_backend=native で 1、host で 0。
 - 合成 3 話者音声では 6 区間のうち 1 区間しか発話と判定されなかった（ライブラリ付属 CLI でも同じ）。合成音声の性質によるもので配線の問題ではないが、話者分離の精度確認には実会議音声が要る。
-- このコンテナでは「trunk_embed_missing: OrtGetApiBase failed」が init_warnings に出た（同梱の ONNX Runtime 1.23.2 がライブラリの要求する API 版より古い）。話者分離は動くが、一部の埋め込み経路が無効。製品配布ではライブラリと同じ版の ONNX Runtime を同梱する。
+- 当初の環境では「trunk_embed_missing: OrtGetApiBase failed」が init_warnings に出た（同梱の ONNX Runtime 1.23.2 がライブラリの要求する API 24 より古い）。sherpa-onnx v1.13.8（ONNX Runtime 1.28.2）でビルドし直し、CAM++ の分割モデルを `scripts/split_campplus_trunk.py` で作ると警告は消え、話者埋め込みの高速経路（trunk）が有効になった。配線の挙動は同じ（docs/poc/asr-p0-01-linux-ort128.json）。製品配布ではライブラリに合う ONNX Runtime（1.24 以降）と分割モデルを同梱する。ONNX Runtime は共有ライブラリにシンボル版（VERS_1.23.2 等）が付くため、ライブラリをビルドした版と同じものを同梱する（後から差し替えられない）。
 
 ### 8.4 供給・確定・性能（参考値）
 
