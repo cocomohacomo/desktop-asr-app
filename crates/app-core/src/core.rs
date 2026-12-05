@@ -46,6 +46,8 @@ pub struct Core {
     pub(crate) leftovers: Vec<crate::backup::Leftover>,
     pub(crate) waveform: crate::waveform::Waveform,
     pub(crate) settings: crate::settings::Settings,
+    /// アプリ管理 DB のバックアップの表示（ファイルの操作はアクター）。
+    pub(crate) app_db: contract::AppDbBackupsView,
 }
 
 impl std::fmt::Debug for Core {
@@ -191,6 +193,11 @@ impl Core {
             leftovers: Vec::new(),
             waveform: crate::waveform::Waveform::default(),
             settings: crate::settings::Settings::default(),
+            app_db: contract::AppDbBackupsView {
+                unavailable: Some("アプリ管理領域が設定されていません。".into()),
+                working: false,
+                items: Vec::new(),
+            },
         }
     }
 
@@ -285,6 +292,7 @@ impl Core {
             self.waveform_event(),
             self.asr_settings_event(),
             self.dictionaries_event(),
+            self.app_db_event(),
         ]
     }
 

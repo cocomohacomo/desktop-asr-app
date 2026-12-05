@@ -90,6 +90,10 @@ pub enum CoreEvent {
         dictionary_id: String,
         terms: Vec<crate::DictionaryTerm>,
     },
+    /// アプリ管理 DB のバックアップ（置き場の状態・作成中・世代）。
+    AppDbBackupsChanged {
+        backups: AppDbBackupsView,
+    },
     /// 本文の修正から見つけた用語の候補（16.19.6）。登録はユーザーが `AddDictionaryTerm` で行う
     /// （自動では登録しない）。`wrong` は修正前の表記（空なら書き足した語）。
     #[serde(rename_all = "camelCase")]
@@ -396,6 +400,30 @@ pub enum SettingsApply {
     Applying,
     /// 反映できなかった（前の設定のまま）。
     Failed { reason: String },
+}
+
+/// アプリ管理 DB のバックアップ（16.19.14）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDbBackupsView {
+    /// 作れない理由（暗号化できない環境・置き場が無いなど）。あれば作らない。
+    pub unavailable: Option<String>,
+    /// 作成中。
+    pub working: bool,
+    /// 有効な世代（新しい順）。
+    pub items: Vec<AppDbBackupView>,
+}
+
+/// アプリ管理 DB のバックアップの 1 世代。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDbBackupView {
+    pub id: String,
+    /// 作成日時（UTC, ISO 8601）。
+    pub created_at: String,
+    /// その時点の辞書の数と語の数。
+    pub dictionaries: u32,
+    pub terms: u32,
 }
 
 /// プロジェクトが使う追加辞書。

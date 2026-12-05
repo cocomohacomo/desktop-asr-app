@@ -24,4 +24,4 @@ suggestTerms: boolean | null, } | { "type": "SetProjectAsrSetting", setting: Pro
 /**
  * 誤って認識された表記（用語へ置き換える別名）。
  */
-alias: string | null, } | { "type": "ExportSettings", path: string, } | { "type": "ImportSettings", path: string, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };
+alias: string | null, } | { "type": "ExportSettings", path: string, } | { "type": "ImportSettings", path: string, } | { "type": "BackupAppDb" } | { "type": "RestoreAppDb", backupId: string, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };

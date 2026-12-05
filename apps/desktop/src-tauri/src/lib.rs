@@ -191,6 +191,26 @@ fn voiceprints(library: &Library, options: &EngineOptions) -> VoiceprintService 
     }
 }
 
+/// アプリ管理 DB のバックアップの暗号化（ライブラリの封印。この PC・この利用者だけが開ける）。
+struct LibrarySealer {
+    library: Library,
+    user_dir: Option<PathBuf>,
+}
+
+impl app_core::Sealer for LibrarySealer {
+    fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+        self.library
+            .seal_file(self.user_dir.as_deref(), path, data)
+            .map_err(|e| e.to_string())
+    }
+
+    fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+        self.library
+            .unseal_file(self.user_dir.as_deref(), path)
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
 fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
     let player = audio::DeviceOutput::open_default()
@@ -224,12 +244,21 @@ fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
             options.voiceprint_store = voiceprint_store();
             let voiceprints = voiceprints(&library, &options);
             let usable = matches!(voiceprints, VoiceprintService::Store(_));
+            // 暗号化できない環境では DB のバックアップを作らない（平文では作らない, 16.19.10）。
+            let sealer: Option<Arc<dyn app_core::Sealer>> =
+                library.info().seal_available.then(|| {
+                    Arc::new(LibrarySealer {
+                        library: library.clone(),
+                        user_dir: options.user_dir.clone(),
+                    }) as Arc<dyn app_core::Sealer>
+                });
             // エンジンはコアが ASR 設定（英語認識・正文化・辞書・話者識別）を読んでから作る。
             let engines = LiveEngines::new(library, options, &root, usable);
             handle.attach(
                 Services {
                     engines: Some(Arc::new(engines)),
                     voiceprints,
+                    sealer,
                     ..devices(&handle, data_dir)
                 },
                 EngineAvailability::Preparing,

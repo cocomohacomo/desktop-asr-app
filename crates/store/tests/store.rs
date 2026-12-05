@@ -259,3 +259,39 @@ fn 取り込みは消さずに合わせ_1つでも合わなければ何も変え
     assert_eq!(store.dictionaries().unwrap().len(), 3);
     assert_eq!(store.terms(COMMON_DICTIONARY).unwrap().len(), 3);
 }
+
+#[test]
+fn 使っている最中でも複製でき_複製を確かめられる() {
+    let dir = std::env::temp_dir().join(format!("store-backup-{}", rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.db");
+    let mut store = Store::open(&path).unwrap();
+    store.set_terms(COMMON_DICTIONARY, &[term("落石")]).unwrap();
+    store.set_setting("asr.english", &true).unwrap();
+    let copy = dir.join("copy.db");
+    store::backup_file(&path, &copy).unwrap();
+    // 複製の後の変更は入らない。
+    store
+        .set_terms(COMMON_DICTIONARY, &[term("落石"), term("占星学")])
+        .unwrap();
+    let summary = store::verify_file(&copy).unwrap();
+    assert_eq!(summary.dictionaries, vec![("共通辞書".to_owned(), 1)]);
+    assert_eq!(summary.settings, 1);
+    assert_eq!(store.summary().unwrap().dictionaries[0].1, 2);
+    // 既にあるファイルへは書かない。
+    assert!(store::backup_file(&path, &copy).is_err());
+    // 壊れた・SQLite でないファイルは通らない。
+    let bad = dir.join("bad.db");
+    std::fs::write(&bad, b"not a database at all, just text bytes here ....").unwrap();
+    assert!(store::verify_file(&bad).is_err());
+    let empty = dir.join("empty.db");
+    rusqlite_free_empty(&empty);
+    assert!(store::verify_file(&empty).is_err(), "版の無い DB");
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 空の SQLite ファイル（版の記録なし）。
+fn rusqlite_free_empty(path: &std::path::Path) {
+    std::fs::write(path, b"").unwrap();
+}

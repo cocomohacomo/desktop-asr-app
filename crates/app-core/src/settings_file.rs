@@ -309,6 +309,7 @@ impl Core {
             s.hotwords_version += 1;
         }
         s.changed = true;
+        s.db_written = true;
         self.refresh_dictionaries(summary.added_terms + summary.merged_terms > 0);
         let mut message = format!(
             "設定を取り込みました（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）。",

@@ -216,6 +216,8 @@ api! {
     asr_seal_available: fn() -> c_int;
     asr_audio_decode_file: fn(*const c_char, *mut *mut f32, *mut i64, *mut i32, *mut i32, *mut c_char, i32, *mut c_char, i32) -> c_int;
     asr_buffer_free: fn(*mut c_void);
+    asr_file_seal: fn(*const c_char, *const c_char, *const c_void, i64, *const c_char, *mut c_char, i32) -> c_int;
+    asr_file_unseal: fn(*const c_char, *const c_char, *const c_char, *mut *mut c_void, *mut i64, *mut c_char, i32) -> c_int;
     asr_optimize_model: fn(*const c_char, *const c_char, *mut c_char, i32) -> c_int;
     asr_engine_set_options: fn(*mut AsrEngine, *const c_char) -> c_int;
     asr_engine_reset_diarization: fn(*mut AsrEngine) -> c_int;

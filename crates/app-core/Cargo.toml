@@ -18,9 +18,11 @@ audio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }
+store.workspace = true
 
 [lints]
 workspace = true

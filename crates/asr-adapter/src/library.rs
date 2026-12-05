@@ -1,6 +1,6 @@
 //! ライブラリの読み込みと、エンジンを使わない関数。
 
-use std::ffi::{CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
@@ -225,6 +225,75 @@ impl Library {
                 message: Some(c_buffer_text(&err)),
             })
         }
+    }
+
+    /// ファイルをこの PC・この利用者だけが開ける形で暗号化して書く（ライブラリの封印。
+    /// Windows は DPAPI、ほかは `<user_dir>/keys/device.key`）。`user_dir` が無ければ既定の場所。
+    pub fn seal_file(&self, user_dir: Option<&Path>, path: &Path, data: &[u8]) -> Result<()> {
+        let dir = cstring(&user_dir.map(|d| d.to_string_lossy()).unwrap_or_default())?;
+        let p = cstring(&path.to_string_lossy())?;
+        let mut err = [0u8; 512];
+        // SAFETY: 文字列・データ・err は呼び出し中有効。
+        let rc = unsafe {
+            (self.api.asr_file_seal)(
+                dir.as_ptr(),
+                p.as_ptr(),
+                data.as_ptr().cast(),
+                i64::try_from(data.len()).unwrap_or(i64::MAX),
+                ptr::null(),
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len() as i32,
+            )
+        };
+        self.file_result("asr_file_seal", rc, &err)
+    }
+
+    /// [`Library::seal_file`] で書いたファイルを読む（別の PC・利用者の鍵なら失敗する）。
+    pub fn unseal_file(&self, user_dir: Option<&Path>, path: &Path) -> Result<Vec<u8>> {
+        let dir = cstring(&user_dir.map(|d| d.to_string_lossy()).unwrap_or_default())?;
+        let p = cstring(&path.to_string_lossy())?;
+        let mut out: *mut c_void = ptr::null_mut();
+        let mut n = 0i64;
+        let mut err = [0u8; 512];
+        // SAFETY: 出力先はこの関数の変数。成功したら out は asr_buffer_free で放す。
+        let rc = unsafe {
+            (self.api.asr_file_unseal)(
+                dir.as_ptr(),
+                p.as_ptr(),
+                ptr::null(),
+                &raw mut out,
+                &raw mut n,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len() as i32,
+            )
+        };
+        self.file_result("asr_file_unseal", rc, &err)?;
+        if out.is_null() {
+            return Ok(Vec::new());
+        }
+        let len = usize::try_from(n).unwrap_or(0);
+        // SAFETY: ライブラリが n バイトを確保して返した。写してから放す。
+        let bytes = unsafe { std::slice::from_raw_parts(out.cast::<u8>(), len) }.to_vec();
+        // SAFETY: このライブラリが確保したバッファ。
+        unsafe { (self.api.asr_buffer_free)(out) };
+        Ok(bytes)
+    }
+
+    fn file_result(&self, call: &'static str, rc: i32, err: &[u8]) -> Result<()> {
+        if rc == 0 {
+            return Ok(());
+        }
+        // SAFETY: 名前は静的な文字列（無ければ NULL）。
+        let name = unsafe {
+            let p = (self.api.asr_error_name)(rc);
+            (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+        };
+        Err(AsrError::Call {
+            call,
+            code: rc,
+            name,
+            message: Some(c_buffer_text(err)),
+        })
     }
 
     /// 音声ファイルを読む（WAV・FLAC・MP3 ほか。ライブラリの対応形式）。

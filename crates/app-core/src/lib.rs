@@ -18,6 +18,7 @@
 mod actor;
 mod backup;
 mod core;
+mod db_backup;
 pub mod demo;
 mod learning;
 mod playback;
@@ -36,6 +37,9 @@ pub use actor::{
 };
 pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
 pub use core::{Core, SpeakerEntry};
+pub use db_backup::{
+    DB_BACKUP_GENERATIONS, DB_BACKUP_INTERVAL, DbBackupInfo, DbBackups, Sealer, losses,
+};
 pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
 pub use project::{ProjectState, SaveRequest, app_stamp};
 pub use recognition::{

@@ -30,6 +30,7 @@ use crate::recognition::{
 use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
+mod app_db;
 mod engine;
 mod maintenance;
 mod waveform;
@@ -82,6 +83,8 @@ pub struct Services {
     /// 認識器を作る部品。あればアクターが ASR 設定どおりに作り、設定が変わると作り直す
     /// （`recognizer` は使わない）。
     pub engines: Option<Arc<dyn EngineFactory>>,
+    /// アプリ管理 DB のバックアップの暗号化（無ければ DB のバックアップは作らない）。
+    pub sealer: Option<Arc<dyn crate::db_backup::Sealer>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -95,6 +98,7 @@ impl std::fmt::Debug for Services {
             .field("voiceprints", &self.voiceprints)
             .field("data_dir", &self.data_dir)
             .field("engines", &self.engines.is_some())
+            .field("sealer", &self.sealer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -116,6 +120,8 @@ enum Message {
     Saved(Box<Result<vdoc::SaveOutcome, vdoc::VdocError>>),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
+    /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
+    AppDbBackedUp(Box<Result<crate::db_backup::DbBackupInfo, String>>, bool),
     /// 自動バックアップの時期を確かめる合図。
     Tick,
     /// 起動時に見つけた残った一時ファイル。
@@ -154,6 +160,7 @@ struct Actor {
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
+    app_db: app_db::AppDb,
     /// 作成中の波形の世代と取り消しの合図。
     waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
     /// アクターが作る認識器の状態。
@@ -162,6 +169,7 @@ struct Actor {
 }
 
 impl Actor {
+    #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
         match message {
             Message::Execute(command, reply) => {
@@ -199,6 +207,7 @@ impl Actor {
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
                 let (data_dir, tick) = (services.data_dir.take(), services.backup_tick);
+                let sealer = services.sealer.take();
                 let recognizer = services.recognizer.take();
                 if let Some(factory) = &services.engines {
                     self.core
@@ -208,7 +217,7 @@ impl Actor {
                 self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
                 events.extend(self.attach_voiceprints(voiceprints));
-                events.extend(self.attach_data_dir(data_dir.as_deref(), tick));
+                events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
                 self.broadcast(&events);
             }
             Message::Saved(result) => {
@@ -221,8 +230,13 @@ impl Actor {
                 let events = self.backup_finished(&result);
                 self.broadcast(&events);
             }
+            Message::AppDbBackedUp(result, manual) => {
+                let events = self.app_db_backup_finished(&result, manual);
+                self.broadcast(&events);
+            }
             Message::Tick => {
-                let events = self.tick();
+                let mut events = self.tick();
+                events.extend(self.app_db_tick());
                 self.broadcast(&events);
             }
             Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
@@ -261,6 +275,7 @@ impl Actor {
                 drop(self.recorder.take());
                 drop(self.services.player.take());
                 self.backup_on_exit();
+                self.app_db_backup_on_exit();
                 return false;
             }
         }
@@ -379,6 +394,8 @@ impl Actor {
             | Command::RecoverLeftover { .. }
             | Command::DiscardLeftover { .. }
             | Command::RequestWaveform { .. } => self.execute_maintenance(command),
+            Command::BackupAppDb => self.start_app_db_backup(true),
+            Command::RestoreAppDb { backup_id } => self.restore_app_db(backup_id),
             Command::StartRecognition => self.start_recognition(Core::start_recognition),
             Command::RequestReRecognition { chunk_ids } => {
                 self.start_recognition(|core| core.request_rerecognition(chunk_ids))
@@ -879,6 +896,7 @@ impl CoreHandle {
             recorder: None,
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
+            app_db: app_db::AppDb::default(),
             waveform_cancel: None,
             engine: engine::EngineSlot::default(),
             sender: sender.clone(),

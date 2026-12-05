@@ -577,6 +577,11 @@ impl Store {
         Ok(summary)
     }
 
+    /// 中身の概要。
+    pub fn summary(&self) -> StoreResult<StoreSummary> {
+        summary_of(&self.conn)
+    }
+
     /// 書き出し用に、すべての辞書の語（共通辞書が先）。
     pub fn all_dictionaries(&self) -> StoreResult<Vec<(DictionaryInfo, Vec<Term>)>> {
         self.dictionaries()?
@@ -587,6 +592,66 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// DB の中身の概要（復元で失われる範囲を知らせるため）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreSummary {
+    /// 辞書の名前と語の数（共通辞書が先）。
+    pub dictionaries: Vec<(String, usize)>,
+    /// 設定の項目の数。
+    pub settings: usize,
+}
+
+fn summary_of(conn: &Connection) -> StoreResult<StoreSummary> {
+    let mut statement = conn.prepare(
+        "SELECT d.name,
+                (SELECT count(*) FROM dictionary_terms t WHERE t.dictionary_id = d.id)
+         FROM dictionaries d ORDER BY d.common DESC, d.seq",
+    )?;
+    let dictionaries = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                usize::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let settings: i64 = conn.query_row("SELECT count(*) FROM settings", [], |r| r.get(0))?;
+    Ok(StoreSummary {
+        dictionaries,
+        settings: usize::try_from(settings).unwrap_or(0),
+    })
+}
+
+/// DB ファイルの一貫した複製を `out` へ書く（`VACUUM INTO`。別の接続で読むので、アプリが
+/// 使っている最中でも確定済みの内容だけが入る）。`out` が既にあれば失敗する。
+pub fn backup_file(db: &Path, out: &Path) -> StoreResult<()> {
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| StoreError::Open(e.to_string()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute("VACUUM INTO ?1", params![out.to_string_lossy()])?;
+    Ok(())
+}
+
+/// 複製したファイルを確かめる（SQLite として壊れていない・このアプリの版）。中身の概要を返す。
+pub fn verify_file(path: &Path) -> StoreResult<StoreSummary> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| StoreError::Open(e.to_string()))?;
+    let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if ok != "ok" {
+        return Err(StoreError::Corrupt(ok));
+    }
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema(version));
+    }
+    if version == 0 {
+        return Err(StoreError::Corrupt(
+            "設定のデータベースではありません。".into(),
+        ));
+    }
+    summary_of(&conn)
 }
 
 /// 取り込む辞書（共通辞書なら名前は使わない）。

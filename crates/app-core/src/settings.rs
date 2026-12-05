@@ -62,6 +62,8 @@ pub(crate) struct Settings {
     /// ホットワードが変わるたびに増える（古い反映の結果を捨てる）。
     pub(crate) hotwords_version: u64,
     pub(crate) changed: bool,
+    /// 前のアプリ管理 DB のバックアップから、DB に書いた（終了時のバックアップの要否）。
+    pub(crate) db_written: bool,
     dictionaries_changed: bool,
 }
 
@@ -83,6 +85,7 @@ impl Default for Settings {
             dictionary_version: 0,
             hotwords_version: 0,
             changed: false,
+            db_written: false,
             dictionaries_changed: false,
         };
         // 保存先が決まるまではメモリ上の DB で動かす。
@@ -120,7 +123,10 @@ impl Settings {
             return Vec::new();
         };
         match store.set_setting(key, value) {
-            Ok(()) => Vec::new(),
+            Ok(()) => {
+                self.db_written = true;
+                Vec::new()
+            }
             Err(e) => {
                 let message = format!("{e}（変更はアプリを閉じると失われます）");
                 self.storage_problem = Some(message.clone());
@@ -221,6 +227,18 @@ impl Core {
                 path.display()
             )),
         }
+    }
+
+    /// アプリ管理 DB のファイルを使っている（メモリ上の代わりではない）。
+    pub(crate) fn settings_attached(&self) -> bool {
+        self.settings.store.is_some() && self.settings.storage_problem.is_none()
+    }
+
+    /// アプリ管理 DB を閉じる（復元で置き換える前）。設定はメモリ上の値のまま。
+    pub(crate) fn release_settings_store(&mut self) -> Option<store::StoreSummary> {
+        let summary = self.settings.store.as_ref().and_then(|s| s.summary().ok());
+        self.settings.store = None;
+        summary
     }
 
     /// アプリ管理 DB を使えない: メモリ上の設定のまま動き、保存できないことを知らせる。
@@ -687,6 +705,7 @@ impl Core {
             self.settings.dictionaries = store.dictionaries().unwrap_or_default();
         }
         self.settings.dictionaries_changed = true;
+        self.settings.db_written = true;
         // プロジェクトの辞書の名前・有無の表示も変わる。
         self.settings.changed = true;
         if content_changed {

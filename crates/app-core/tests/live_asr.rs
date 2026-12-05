@@ -356,3 +356,60 @@ fn settings_reach_the_real_engine() {
     drop(handle);
     let _ = std::fs::remove_dir_all(data);
 }
+
+/// ライブラリの封印でアプリ管理 DB のバックアップを作り、読み戻せる（平文が見えない）。
+#[test]
+#[ignore = "ASR ライブラリが要る"]
+fn app_db_backup_with_library_seal() {
+    struct LibrarySealer(Library, PathBuf);
+    impl app_core::Sealer for LibrarySealer {
+        fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+            self.0
+                .seal_file(Some(&self.1), path, data)
+                .map_err(|e| e.to_string())
+        }
+        fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+            self.0
+                .unseal_file(Some(&self.1), path)
+                .map_err(|e| e.to_string())
+        }
+    }
+    let library = Library::load(Path::new(&std::env::var("ASR_LIB").expect("ASR_LIB"))).unwrap();
+    assert!(library.info().seal_available, "このビルドは暗号化できない");
+    let dir = std::env::temp_dir().join(format!("live-appdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("app.db");
+    let mut store = store::Store::open(&db).unwrap();
+    store
+        .set_terms(
+            "common",
+            &[store::Term {
+                term: "占星学ひみつ".into(),
+                reading: None,
+                aliases: Vec::new(),
+                boost: None,
+            }],
+        )
+        .unwrap();
+    let sealer = Arc::new(LibrarySealer(library.clone(), dir.join("user")));
+    let backups = app_core::DbBackups::open(&dir.join("b"), sealer).unwrap();
+    let info = backups.create(&db).unwrap();
+    let written = std::fs::read(dir.join("b").join(format!("{}.sealed", info.id))).unwrap();
+    let needle = "占星学ひみつ".as_bytes();
+    assert!(
+        !written.windows(needle.len()).any(|w| w == needle),
+        "暗号化されている"
+    );
+    let summary = backups.extract(&info.id, &dir.join("out.db")).unwrap();
+    assert_eq!(summary.dictionaries, vec![("共通辞書".to_owned(), 1)]);
+    // 別の利用者フォルダ（別の鍵）では開けない。
+    let other = app_core::DbBackups::open(
+        &dir.join("b"),
+        Arc::new(LibrarySealer(library, dir.join("other-user"))),
+    )
+    .unwrap();
+    assert!(other.extract(&info.id, &dir.join("out2.db")).is_err());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}

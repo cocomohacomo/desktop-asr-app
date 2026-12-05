@@ -206,12 +206,13 @@ impl Actor {
         &mut self,
         data_dir: Option<&Path>,
         tick: Option<Duration>,
+        sealer: Option<std::sync::Arc<dyn crate::db_backup::Sealer>>,
     ) -> Vec<CoreEvent> {
         let Some(data_dir) = data_dir else {
             return Vec::new();
         };
         let mut events = match std::fs::create_dir_all(data_dir) {
-            Ok(()) => self.core.attach_settings(&data_dir.join(DATABASE)),
+            Ok(()) => self.open_app_db(data_dir, &data_dir.join(DATABASE), sealer),
             Err(e) => self.core.attach_settings_failed(&format!(
                 "アプリ管理領域を作れません（{}）: {e}",
                 data_dir.display()

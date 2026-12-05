@@ -295,6 +295,13 @@ pub enum Command {
     ImportSettings {
         path: String,
     },
+    /// アプリ管理 DB（設定・辞書）のバックアップを今作る（暗号化。7 世代まで）。
+    BackupAppDb,
+    /// アプリ管理 DB をバックアップの世代へ戻す。今の DB は退避して残し、失われる辞書・語を知らせる。
+    #[serde(rename_all = "camelCase")]
+    RestoreAppDb {
+        backup_id: String,
+    },
     /// 辞書の語を `DictionaryTerms` で受け取る。
     #[serde(rename_all = "camelCase")]
     RequestDictionaryTerms {
