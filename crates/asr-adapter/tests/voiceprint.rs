@@ -6,7 +6,6 @@
 //! ```
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use asr_adapter::{
     DiarizationBackend, Engine, EngineOptions, Library, VoiceprintStore, VoiceprintStoreOptions,
@@ -145,6 +144,8 @@ fn concurrent_writers_keep_each_others_changes() {
 #[cfg(target_os = "linux")]
 #[ignore = "ASR_LIB / ASR_ROOT / ASR_AUDIO が要る（約 10 秒かかる）"]
 fn a_store_locked_by_another_program_reports_busy() {
+    use std::time::{Duration, Instant};
+
     let f = fixture("busy");
     if !f.library.info().seal_available {
         return;
