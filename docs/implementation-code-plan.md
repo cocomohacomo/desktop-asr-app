@@ -1,0 +1,376 @@
+# 実装コード計画（UI並行開発対応）
+
+- 文書バージョン: v0.1（提案）
+- 対応基本仕様: v3.13
+- 対応実装ロードマップ: v0.2
+- 対応UI作成指示書: pen-dev-ui-design-instructions.md v1.0
+- 状態: 提案。技術スタック（§2）はADR-0001として承認後に確定する。
+- 基本仕様が製品動作の正本。本書はコード構成・作業分割・UIとコアの契約・並行開発手順を定める。
+
+---
+
+## 1. 目的と前提
+
+ローカルのCursor + pen.devでUIデザインとUIコードを並行して作り、同時にコア（音声・ASR・.vdoc・DB）を実装する。両者が互いを待たずに進めるため、次を最初に固定する。
+
+1. **UIとコアの契約（Contract）**: コマンド・イベント・ViewModelの型。
+2. **Mock Backend**: コアが未完成でも、pen.devのフレーム（APP-01〜17）と同じ状態をUIで再現できる模擬実装。
+3. **ディレクトリ所有権**: UI担当とコア担当が同じファイルを編集しない構成。
+
+UIは「コアが作った状態を表示し、ユーザー操作をコマンドとして送る」だけとする。Chunk/Segment/時間/話者の正本、Undo、保存、ASRイベントの世代検査はすべてコア側に置く。UI側で仕様上の不変条件を再実装しない。
+
+---
+
+## 2. 技術スタック（提案 → ADR-0001）
+
+| 層 | 採用案 | 理由 |
+|---|---|---|
+| デスクトップシェル | **Tauri 2** | Windows/macOS/Linux対応。WebView利用でElectronよりメモリが小さい（§16.18.11のメモリ効率要件） |
+| UI | **React + TypeScript + Vite** | pen.devのDesign→Codeの出力先と一致し、デザインからの移植コストが最小。Cursorでの並行開発に適する |
+| UIスタイル | CSS変数（pen.dev Variablesから生成）+ CSS Modules | トークン名（`bg.canvas` 等）をそのままCSS変数へ対応付ける |
+| UI状態 | Zustand（購読型ストア） | コアからのイベントを差分適用しやすい。描画単位を細かく分けられる |
+| 本文エディター | **CodeMirror 6** を基盤に独自拡張 | 長文の仮想化、Decoration/Widget（話者マーカー・時刻・Segment境界・Partial）、読み取り専用範囲、IME対応 |
+| 波形 | Canvas 2D（縦型）＋ コア生成のピークタイル | 音声全体をUIへ渡さない。描画を本文と独立させる |
+| コア | **Rust**（Cargo workspace） | C ABIのsherpa-embed-asrをGCなしで直接FFI。コールバック内コピー・スレッド制御を厳密に書ける |
+| ASR接続 | bindgenで `asr_c_api.h` からFFI生成。同一プロセス内API | §16.34.8の第一候補。C#ラッパーは使用しない |
+| 音声I/O | cpal（録音・再生）、symphonia（デコード）、rubato（16 kHzリサンプル） | P0-02で実測し、不足する形式はOSデコーダーAdapterを追加 |
+| .vdoc | zip crate（Stored/Deflate）、serde_json、jsonschema | P0-03でStoredエントリの部分読み込みとAtomic Replaceを実測 |
+| DB | rusqlite（SQLite, WAL基本候補） | 設定・辞書・話者・Voiceprint・バッチJob |
+| 鍵管理 | OSキーストア（keyring crate） | Voiceprint DB暗号化鍵。失敗時に平文へ退避しない |
+| 型共有 | ts-rs（Rust構造体 → TypeScript型生成） | 契約の二重定義を防ぐ |
+| テスト | cargo test + proptest / Vitest / Playwright / Storybook | 不変条件はproptest、UIはモックシナリオで画面単位検証 |
+
+却下案（ADRに記録する）:
+- .NET + Avalonia/WPF: C#ラッパーを直接使えるが、pen.devの出力（Web系コード）を流用できず、UIを二度作ることになる。C#ラッパーのPushPcm配列コピー・GC負荷も測定課題として残る。
+- Electron: 実装容易だがメモリ使用量が大きく、§16.18.11の優先順位に反する。
+
+ADR-0001承認前でも、§4の契約とMock BackendはTypeScriptだけで成立するため、UI作業は先行できる。
+
+---
+
+## 3. リポジトリ構成と所有権
+
+```text
+desktop-asr-app/
+  design/                       # pen.dev成果物（UI担当）
+    desktop-asr.pen
+    ui-library.pen
+    README.md
+  apps/desktop/
+    src/                        # React UI（UI担当）
+      app/                      # 画面ルーティング・画面単位（APP-xx）
+      components/               # 共通コンポーネント（ui-library.pen と1対1）
+      features/
+        editor/                 # 本文エディター（CodeMirror拡張）
+        waveform/               # 縦型波形
+        chunk-list/             # 左ペイン
+        asr-settings/           # 右ペイン
+        header/                 # AppHeader + StatusBar
+        playback/               # 再生コントロール
+        batch/ library/ settings/ search-history/ recovery/
+      backend/                  # ★契約境界（共同所有・変更は要レビュー）
+        Backend.ts              # インターフェース
+        tauriBackend.ts         # 本番実装（Tauri invoke / Channel）
+        mock/                   # Mock Backend とシナリオ（UI担当）
+      stores/                   # Zustandストア（イベント → UI状態）
+      styles/tokens.css         # pen.dev Variablesから生成
+    src-tauri/                  # Tauriシェル（コア担当・薄く保つ）
+  crates/                       # Rustコア（コア担当）
+    domain/                     # ID, SamplePos, Chunk, Segment, SpeakerSpan, 不変条件, 構造編集
+    events/                     # JobId, Generation, Sequence, コアアクター, イベントバス
+    contract/                   # UIへ公開する型（ts-rsでTS生成）
+    audio/                      # 録音ジャーナル, デコーダー, 再生, 読み込み優先制御, ピークキャッシュ
+    asr-adapter/                # FFI, コールバックコピー, 正規化イベント, MockAsrEngine
+    vdoc/                       # Manifest, Schema, Migration, 安全読込, Atomic Save, Revision
+    store/                      # SQLite: 設定, 辞書, 話者, Voiceprint(暗号化), バッチJob
+    editing/                    # 本文編集適用, Alignment追従, Undo/Redo
+    batch/                      # Jobキュー, リソースガバナー, 成果物公開・回復
+    recovery/                   # リカバリジャーナル, 起動時復旧
+    app-core/                   # ファサード: Command処理, ViewModel射影
+  packages/contract-ts/         # ts-rs生成物（手編集禁止。CIで差分検査）
+  tools/poc/                    # P0 PoC（asr-host, audio-io, zip-stored, atomic-replace）
+  docs/adr/                     # ADR-0001〜
+  .cursor/rules/                # Cursor Agent用ルール（§8）
+```
+
+所有権ルール:
+- UI担当（ローカルCursor）は `design/`、`apps/desktop/src/`（`backend/Backend.ts` を除く）を編集する。
+- コア担当は `crates/`、`apps/desktop/src-tauri/`、`tools/poc/` を編集する。
+- `crates/contract/`、`packages/contract-ts/`、`apps/desktop/src/backend/Backend.ts` は共同所有。変更はPR単位で両者が確認し、契約バージョンを上げる。
+
+---
+
+## 4. UI ↔ コア契約（最重要）
+
+### 4.1 構成
+
+```ts
+// apps/desktop/src/backend/Backend.ts
+export interface Backend {
+  /** ユーザー操作。結果は同期的な受理/拒否のみ。状態変化はイベントで届く。 */
+  invoke(cmd: Command): Promise<CommandResult>;
+  /** 文書・状態イベント（順序保証あり）。 */
+  subscribe(handler: (ev: CoreEvent) => void): Unsubscribe;
+  /** 高頻度ストリーム（再生位置・入力レベル）。間引き可能。 */
+  subscribeStream(handler: (ev: StreamEvent) => void): Unsubscribe;
+  /** 波形ピークタイル（バイナリ）。 */
+  getWaveformTile(req: WaveformTileRequest): Promise<WaveformTile>;
+}
+```
+
+- `invoke` は「受理/拒否（理由コード付き）」のみを返す。結果データをUIが組み立てない。
+- `CoreEvent` は `docRevision`（単調増加）を持ち、UIは欠番を検出したら `GetDocumentSnapshot` で再同期する。
+- Tauri実装ではイベントに `tauri::ipc::Channel`、波形タイルに生バイト（ArrayBuffer）を使い、JSON化を避ける。
+
+### 4.2 ViewModel（コア → UI）
+
+UIへ渡すのは表示用の射影であり、.vdocの内部構造そのものではない。
+
+```ts
+type SamplePos = number;               // 整数Sample Position（正本）。秒はUIで表示用に導出
+                                       // 2^53未満であることをコア側で検査（48kHzで約5,900年分）
+type Id16 = string;                    // [a-z0-9]{16}
+
+interface DocumentView {
+  docRevision: number;
+  audio: { sampleRate: number; channels: number; totalSamples: SamplePos } | null;
+  chunks: ChunkView[];                 // 時間順
+  segments: SegmentView[];             // 本文順
+  speakers: SpeakerView[];
+  locks: RecognitionLock[];            // 再認識中の対象（編集・再生禁止）
+}
+
+interface SegmentView {
+  id: Id16;
+  text: string;                        // 確定本文（改行なし）
+  start: SamplePos; end: SamplePos;    // 確定Segmentは必ず有効
+  chunkIds: Id16[];                    // 1件以上（M:N）
+  speakerSpans: { from: number; to: number; speakerId: Id16 | null }[]; // 書記素オフセット
+  language: string | null;
+  editProtected: boolean;              // ユーザー編集済み → 後着ASRで上書きされない
+  locked: boolean;                     // 再認識対象
+}
+
+interface ChunkView {
+  id: Id16; start: SamplePos; end: SamplePos;
+  isNull: boolean;                     // Null Chunk（音声なし）
+  state: 'unrecognized' | 'recognizing' | 'recognized' | 'error';
+  representativeSpeaker: { kind: 'single'; id: Id16 } | { kind: 'mixed' } | { kind: 'unknown' };
+}
+```
+
+Partialは確定データと分離する（§16.20.7）。
+
+```ts
+interface PartialView {               // 本文末尾等の挿入先に仮表示。編集不可
+  jobId: string; generation: number; anchorAfterSegmentId: Id16 | null;
+  text: string;                        // 最新Partialのみ（古いものはコアで集約済み）
+}
+```
+
+### 4.3 イベント（コア → UI）
+
+| イベント | 内容 | 備考 |
+|---|---|---|
+| `DocumentSnapshot` | `DocumentView` 全体 | オープン時・再同期時 |
+| `DocumentPatch` | Segment/Chunk/Speakerの追加・更新・削除 | 1 Undo単位 = 1 Patch。部分状態を送らない |
+| `PartialUpdated` / `PartialCleared` | `PartialView` | 世代検査済みのもののみ送る |
+| `FinalCommitted` | 新規Segment ID群 | Patchと同一トランザクション |
+| `StatusChanged` | `StatusView`（§4.5） | ステータスバー用。本文を含めない |
+| `RecognitionLockChanged` | ロック対象 | 再認識開始・完了・取消 |
+| `PlaybackStateChanged` | 停止/ループ中Segment、速度、音量 | |
+| `UndoStateChanged` | canUndo/canRedo、ラベル | |
+| `SettingsChanged` | ASR設定（既定値/プロジェクト上書きの区別） | |
+| `FeatureStates` | 機能ごとの成熟度 | `available / experimental / model-dependent / unverified / unavailable` |
+| `Notice` | 警告・エラー・復旧提示 | |
+| Stream: `PlaybackPosition` | SamplePos | 高頻度・間引き可 |
+| Stream: `InputLevel` | チャンネル別レベル | 高頻度・間引き可 |
+| Stream: `RecordingHead` | 永続化済み境界 / 取得済み境界 | 未永続化区間を保存済みと表示しないため両方送る |
+
+### 4.4 コマンド（UI → コア）
+
+| 分類 | コマンド |
+|---|---|
+| プロジェクト | `NewProject`, `OpenProject`, `Save`, `CloseProject`, `ImportAudio`, `RestoreRevision` |
+| 録音・認識 | `StartRecording`, `StopRecording`, `StartRecognition`, `CancelJob`, `RequestReRecognition(chunkIds)` |
+| 本文編集 | `CommitSegmentEdit { baseDocRevision, ops: TextOp[] }`（Enter時に1回送る。書記素オフセット基準） |
+| 構造編集 | `SplitSegment`, `MergeSegments`, `PreviewChunkBoundary`, `CommitChunkBoundary`, `MergeChunks` |
+| 話者 | `AssignSpeaker`, `RenameSpeaker`, `MergeSpeakers`, `RegisterVoiceprint` |
+| 再生 | `SetPlaybackMode('stop' | 'segmentLoop')`, `SetLoopSegment(segmentId)`, `Seek(samplePos)`, `SetRate`, `SetVolume` |
+| Undo | `Undo`, `Redo` |
+| 設定 | `UpdateAsrSetting { scope: 'app' | 'project', key, value }`, `UpdateUiPrefs`（ペイン幅等） |
+| バッチ | `EnqueueBatch`, `PauseBatch`, `ResumeBatch`, `CancelBatchJob`, `RetryBatchJob` |
+| 復旧 | `ApplyRecovery`, `DiscardRecoveryLater`（自動削除しない） |
+
+拒否理由コード例: `Locked`（再認識対象）, `StaleRevision`, `NoValidTime`（再生不可Segment）, `Saving`（保存中は編集不可）, `InvariantViolation`（構造編集の全体ロールバック）。
+
+### 4.5 StatusView（ステータスバー）
+
+```ts
+interface StatusView {
+  recording: { state: 'idle'|'starting'|'recording'|'stopping'|'error'; device?: string; channels?: number };
+  asr: { state: 'idle'|'loadingModel'|'running'|'cancelling'|'error'; stage?: string; progress: Progress };
+  speaker: { state: 'off'|'running'|'error' };
+  save: { state: 'saved'|'dirty'|'saving'|'failed'; lastSavedAt?: string };
+  batch: { running: number; queued: number; progress: Progress };
+  issues: { level: 'warning'|'error'; code: string; message: string }[];
+}
+type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determinate'; done: number; total: number };
+```
+
+実測できない進捗は `indeterminate` を返す（UIで割合を捏造しない）。
+
+### 4.6 UI側だけが持つ状態
+
+コアへ送らない一時状態（Undo対象外、§16.29.3）:
+- 未確定編集バッファ（Enter前）。Esc破棄・Enterで `CommitSegmentEdit`。
+- スクロール位置、波形ズーム、本文同期/独立モード、自動追従停止状態。
+- 文字送り表示キュー（標準20文字/秒）。データ確定とは独立し、遅延時は縮退。
+- ペイン幅・折りたたみは `UpdateUiPrefs` で永続化（復元のため）するが、Undo対象外。
+
+---
+
+## 5. Mock Backend とシナリオ
+
+`apps/desktop/src/backend/mock/` に `MockBackend implements Backend` を置き、pen.devフレームと同名のシナリオを用意する。
+
+| シナリオ | 対応フレーム | 内容 |
+|---|---|---|
+| `idle` | APP-01 | 30分音声、Chunk 40件、Segment 300件、話者3名、複数speaker spanを含む結合Segment |
+| `recording` | APP-02 | 入力レベル・RecordingHeadを流し、Partialを不規則な間隔・一括到着で送る。Final後のPatch |
+| `playback` | APP-03 | Segmentループ、再生位置ストリーム |
+| `editing` | APP-04 | 編集保護済みSegment、後着Finalの拒否 |
+| `reRecognition` | APP-05 | ロック中Chunk、キャンセル中ステータス |
+| `saving` | APP-06 | 保存中（編集拒否）→ 成功 / 失敗 |
+| `largeDoc` | 性能 | 10時間・Segment 2万件（エディター仮想化の確認） |
+| `partialStorm` | AT-004 | Partial大量発生（UI滞留の確認） |
+| `batch`, `recovery`, `sharedConflict` | APP-10, 17 | |
+
+- 起動: `pnpm dev`（ブラウザ）で `?scenario=recording` 等を指定。Tauri不要。
+- Storybookでも同じMockを使い、コンポーネント単位で状態を切り替える。
+- 拒否コード（`Locked` 等）もMockで返し、UIのエラー表現を先に作れるようにする。
+- Mockはコアの不変条件を実装しない（表示確認用）。正しさの検証はコアのテストで行う。
+
+---
+
+## 6. コア実装計画（ロードマップP0〜P9との対応）
+
+### 6.1 スレッド・アクター構成
+
+```
+[cpal入力スレッド] → 録音ジャーナル書込(永続化境界管理) ─┐
+                 └→ リサンプル → ASR供給スレッド → PushPcm   │（録音永続化はASR待ちに依存しない）
+[ASRコールバック(複数スレッド)] → 即時コピー → mpsc ──────────┤
+[デコーダー/再生スレッド] ← 読み込み優先スケジューラー          │
+                                                              ▼
+                                   [コアアクター（単一書込者）]
+                                   Generation検査 / Partial集約 / Final確定
+                                   編集適用 / Undo / Snapshot固定 / ジャーナル
+                                                              ▼
+                                   ViewModel射影 → Tauri Channel → UI
+```
+
+- ドメイン状態を変更するのはコアアクターのみ（§16.19.2）。
+- 保存はアクターが不変Snapshotを作り、別スレッドで書き出し・検証・原子的公開。保存中に届いたASRイベントは次世代へ適用（AT-011）。
+
+### 6.2 クレート別の実装順
+
+| 順 | クレート | ロードマップ | 主な受入テスト |
+|---|---|---|---|
+| 1 | `tools/poc/*` | P0-01〜04 | 実測値をADRへ |
+| 2 | `domain`, `events`, `contract` | P1-01, P1-02 | 世代遅れ破棄、確定Segmentは有効時間とChunk関連を持つ（proptest） |
+| 3 | `app-core`（骨格）+ `src-tauri` + `tauriBackend.ts` | — | MockからTauri実装へ切替でUIが同じ動作 |
+| 4 | `audio`（取込・録音ジャーナル・再生） | P2 | AT-001〜003 |
+| 5 | `asr-adapter`（MockAsrEngine → 実FFI） | P3 | AT-004〜006, AT-010 |
+| 6 | `vdoc`, `recovery` | P4 | AT-011〜015, AT-017〜018 |
+| 7 | `editing`（本文・構造・Undo） | P5 | AT-005, 007〜009 |
+| 8 | `audio` ピークキャッシュ | P6 | AT-022〜023 |
+| 9 | `store`（辞書・話者・Voiceprint） | P7 | AT-016 |
+| 10 | `batch` | P8 | AT-019〜021 |
+
+`MockAsrEngine` は録音済みのイベント列（Partial/Final/Speaker、遅延・一括到着・キャンセル後の遅延到着を含む）を再生する。実ライブラリのビルド前でもP3のロジックとAT-004〜006を試験できる。
+
+### 6.3 本文編集のデータ表現
+
+- Segmentテキストは書記素クラスタ列として扱い、UIとの位置のやり取りは書記素オフセットで統一（UIは `Intl.Segmenter`、Rustは `unicode-segmentation`）。
+- Alignmentは文字ごとに `Option<(SamplePos, SamplePos)>` を持つ別配列とし、挿入文字はNone、削除文字は該当要素のみ削除（§16.21.2, §16.34.6）。比例配分しない。
+- `CommitSegmentEdit` は複数Segmentにまたがる削除を含み得る。コアで1トランザクション・1 Undo単位として適用し、空Segmentを削除する。
+
+---
+
+## 7. UI実装計画
+
+### 7.1 進め方（UI作成指示書 §13 と整合）
+
+1. **デザイン期間（pen.dev）**: APP-01 Idle → 状態差分（APP-02〜07, 15）→ 補助画面。この間コード側は §5 のMockとトークン基盤のみ作る。
+2. **トークン確定後**: pen.dev Variables → `styles/tokens.css`。命名は `--bg-canvas` 等、トークン名の `.` を `-` に置換。デザインとコードの同期は手動（自動双方向同期ではない）で、差分を確認してから反映。
+3. **共通コンポーネント**: ui-library.pen のコンポーネント名と同名でStorybookへ登録（AppHeader, StatusBar, PaneResizer, …）。
+4. **APP-01実装**: Mock `idle` で表示 → `editing` → `recording` → `reRecognition` → `saving`。
+5. **補助画面**: APP-08〜17。
+
+### 7.2 機能別の実装要点
+
+| 機能 | 要点 |
+|---|---|
+| レイアウト | 3ペイン（18/62/20%）、各ペイン独立折りたたみ・幅調整・プリセット、キーボード操作可能なPaneResizer |
+| 本文エディター | CodeMirror 6。Segment境界・話者マーカー・時刻はDecoration（選択・コピー対象外）。Partialは読み取り専用Widget。Enter確定/Esc破棄のキーマップ。未確定中は別Segment移動を抑止。貼付は改行除去 |
+| 文字送り | Partial/Finalの新規文字を20文字/秒で表示するアニメーション層。データは即時反映済みで、表示だけ遅れる。滞留時は一括表示へ縮退 |
+| 縦型波形 | Canvas。ピークタイルのLOD選択、再生ヘッド、範囲選択、Chunk境界（実線+ハンドル）/Segmentマーカー（点線等、色以外で区別）。直接操作で独立モード→「本文に同期」ボタン |
+| 左ペイン | 仮想化リスト。代表話者は single/mixed/unknown を区別表示 |
+| 右ペイン | 設定スキーマ駆動のフォーム。既定値/上書きの表示、FeatureStatesによる実験的・未検証バッジ |
+| ステータスバー | `StatusView` の優先度順表示。本文を表示しない。進捗は `Progress` の種類どおり |
+| ショートカット | 単一のキーマップ定義（OSでCtrl/Cmd切替）。設定画面の一覧もここから生成 |
+
+---
+
+## 8. Cursor（ローカル）での並行作業ルール
+
+`.cursor/rules/` に次を置き、UI作業中のAgentがコアや仕様を変更しないようにする。
+
+- `ui.mdc`（`apps/desktop/src/**`, `design/**` に適用）
+  - 基本仕様v3.13とUI作成指示書を正本とする。
+  - ドメイン不変条件・Undo・世代検査をUIで実装しない。必要なデータはContractへ追加提案する。
+  - `packages/contract-ts/` は生成物のため編集しない。
+  - 新しい状態はMockシナリオとStorybookストーリーを必ず追加する。
+- `contract.mdc`（`crates/contract/**`, `backend/Backend.ts`）
+  - 変更時は契約バージョンを上げ、Mockと `tauriBackend.ts` を同時に更新する。
+
+ブランチ運用:
+- UI: `ui/<画面ID>-<内容>`（例: `ui/app-01-editor-layout`）
+- コア: `core/<クレート>-<内容>`
+- 契約: `contract/<内容>`（両者レビュー必須）
+- `main` へはCI（cargo test / clippy / vitest / 型生成差分なし / Playwrightシナリオ）通過後にマージ。
+
+---
+
+## 9. マイルストーンと同期点
+
+| M | 内容 | UI側 | コア側 | 完了条件 |
+|---|---|---|---|---|
+| M0 | 骨格 | Vite+React雛形、Backend.ts、Mock `idle`、Storybook | Cargo workspace、Tauriシェル、ADR-0001 | `pnpm dev` と `pnpm tauri dev` が起動 |
+| M1 | 契約v0.1 | APP-01デザイン確定 | P0-01〜03 PoC、`domain`/`events`/`contract` | ts-rs生成型でMockがビルドできる |
+| M2 | 静的表示 | APP-01実装（Mock） | .vdoc読込（最小）→ `DocumentSnapshot` | 実.vdocサンプルをAPP-01で表示 |
+| M3 | 録音・認識 | APP-02/05、文字送り | 録音ジャーナル、asr-adapter（Mock→実FFI） | 実マイク→Partial/Final表示、AT-002/004/006 |
+| M4 | 編集・保存 | APP-04/06、エディター確定操作 | editing、Atomic Save、Undo、recovery | AT-005/007〜009/011/012 |
+| M5 | 再生・波形 | APP-03、波形操作 | 再生、ピークキャッシュ | AT-022/023 |
+| M6 | 設定・ライブラリ | APP-12〜15 | store（辞書・話者・Voiceprint） | AT-016 |
+| M7 | バッチ・復旧 | APP-10/17 | batch、起動時復旧 | AT-019〜021 |
+| M8 | 堅牢化 | アクセシビリティ・キーボード完結 | 障害注入・性能測定 | リリース判定（ロードマップ§9） |
+
+同期点は各Mの開始時に契約差分を確認する1回のみとし、それ以外はMockを介して独立に進める。
+
+---
+
+## 10. 最初に着手する作業
+
+1. ADR-0001（技術スタック）を承認する。
+2. M0: リポジトリ骨格、`Backend.ts`、契約v0（本書§4をTS型として記述）、Mock `idle` シナリオ。
+3. 並行して、ローカルCursorでpen.dev APP-01 Idleのデザイン（UI作成指示書STEP 0〜）。
+4. コア側でP0-01（ASR最小ホスト・実測）に着手。
+
+## 11. 未確定事項（実装・検証で確定）
+
+- 未確定編集バッファ（Enter前）をリカバリジャーナルの対象に含めるか。現案はUIローカル保持で、ジャーナル（§16.26.3）は確定済み・未保存の編集を対象とする。製品動作に関わるため、含める場合は基本仕様へ反映する。
+- CodeMirror 6でspeaker span境界・書記素単位の操作要件をすべて満たせるかを、M2前に小さな検証で確認する。満たせない場合は独自エディターへ切り替える。
+- WebView上の再生位置表示と実音声出力の遅延差（P0-02で測定）。
+- 波形ピークタイルの粒度・LOD階層（§16.34.10、実測で確定）。
