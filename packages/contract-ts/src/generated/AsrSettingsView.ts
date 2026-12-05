@@ -29,7 +29,15 @@ effectiveEnglish: boolean, effectiveNormalize: boolean,
 /**
  * プロジェクトで使う追加辞書（優先する順）。
  */
-projectDictionaries: Array<ProjectDictionaryView>, hotwords: Array<string>, 
+projectDictionaries: Array<ProjectDictionaryView>, 
+/**
+ * 話者識別（アプリ共通・上書き・実際の値）。
+ */
+speakers: boolean, projectSpeakers: boolean | null, effectiveSpeakers: boolean, 
+/**
+ * 既知話者の限定（無ければ限定しない）。`available` はこの PC の声紋ストアに居るか。
+ */
+knownSpeakers: Array<ProjectDictionaryView> | null, hotwords: Array<string>, 
 /**
  * モデルが書けない文字を含むため使われないホットワード。
  */

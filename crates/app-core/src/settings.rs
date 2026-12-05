@@ -23,6 +23,7 @@ pub const MAX_HOTWORDS: usize = 200;
 
 const ENGLISH: &str = "asr.english";
 const NORMALIZE: &str = "asr.normalize";
+const SPEAKERS: &str = "asr.speakers";
 const HOTWORDS: &str = "asr.hotwords";
 /// プロジェクトのバックアップの周期（分）。
 pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
@@ -34,6 +35,8 @@ pub struct EngineConfig {
     pub english: bool,
     /// 正文化。
     pub normalize: bool,
+    /// 話者識別（話者分離。声紋が使えれば登録した人の識別も）。
+    pub speakers: bool,
     /// 用語辞書のファイル（ライブラリの JSON 形式）。無ければ辞書なし。
     pub dictionary: Option<std::path::PathBuf>,
 }
@@ -45,6 +48,7 @@ pub(crate) struct Settings {
     storage_problem: Option<String>,
     english: bool,
     normalize: bool,
+    speakers: bool,
     hotwords: Vec<String>,
     rejected: Vec<String>,
     english_unavailable: Option<String>,
@@ -66,6 +70,7 @@ impl Default for Settings {
             storage_problem: Some("設定の保存先がありません。".into()),
             english: false,
             normalize: true,
+            speakers: true,
             hotwords: Vec::new(),
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -90,6 +95,7 @@ impl Settings {
     fn use_store(&mut self, store: Store) {
         self.english = store.setting(ENGLISH).ok().flatten().unwrap_or(false);
         self.normalize = store.setting(NORMALIZE).ok().flatten().unwrap_or(true);
+        self.speakers = store.setting(SPEAKERS).ok().flatten().unwrap_or(true);
         self.hotwords = store
             .setting::<Vec<String>>(HOTWORDS)
             .ok()
@@ -238,19 +244,65 @@ impl Core {
         }
     }
 
+    /// 声紋の人の一覧（既知話者の選択と表示）。
+    pub(crate) fn voiceprint_profiles(&self) -> Vec<contract::VoiceprintProfileView> {
+        match self.voiceprint_event() {
+            CoreEvent::VoiceprintsChanged { voiceprints } => voiceprints.profiles,
+            _ => Vec::new(),
+        }
+    }
+
+    /// 設定の表示が変わった（次に知らせる）。
+    pub(crate) fn settings_changed(&mut self) {
+        self.settings.changed = true;
+    }
+
     /// プロジェクトが替わった・その設定が変わった（エンジンの設定と表示を作り直す）。
     pub(crate) fn project_settings_changed(&mut self) {
         self.settings.dictionary_version += 1;
         self.settings.changed = true;
     }
 
-    /// 実際に使う英語認識・正文化（プロジェクトの上書き、無ければアプリ共通の値）。
-    fn effective(&self) -> (bool, bool) {
+    /// 実際に使う英語認識・正文化・話者識別（プロジェクトの上書き、無ければアプリ共通の値）。
+    fn effective(&self) -> (bool, bool, bool) {
         let project = &self.project.settings;
         (
             project.english.unwrap_or(self.settings.english),
             project.normalize.unwrap_or(self.settings.normalize),
+            project.speakers.unwrap_or(self.settings.speakers),
         )
+    }
+
+    fn known_speakers(&self) -> Option<Vec<ProjectDictionaryView>> {
+        let profiles = self.voiceprint_profiles();
+        self.project.settings.known_speakers.as_ref().map(|known| {
+            known
+                .iter()
+                .map(|r| {
+                    let here = profiles.iter().find(|p| p.id == r.id);
+                    ProjectDictionaryView {
+                        id: r.id.clone(),
+                        name: here.map_or_else(|| r.name.clone(), |p| p.display_name.clone()),
+                        available: here.is_some(),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// 既知話者を限定しているとき、限定外の人と識別された話者ラベルを外す（強制割当しない）。
+    pub(crate) fn allowed_speaker<'a>(
+        &self,
+        label: Option<&'a str>,
+        status: Option<&str>,
+    ) -> Option<&'a str> {
+        let label = label?;
+        match &self.project.settings.known_speakers {
+            Some(known) if status == Some("identified") && !known.iter().any(|r| r.id == label) => {
+                None
+            }
+            _ => Some(label),
+        }
     }
 
     fn project_dictionaries(&self) -> Vec<ProjectDictionaryView> {
@@ -271,7 +323,7 @@ impl Core {
 
     pub(crate) fn asr_settings_event(&self) -> CoreEvent {
         let s = &self.settings;
-        let (effective_english, effective_normalize) = self.effective();
+        let (effective_english, effective_normalize, effective_speakers) = self.effective();
         CoreEvent::AsrSettingsChanged {
             settings: AsrSettingsView {
                 english: s.english,
@@ -282,6 +334,10 @@ impl Core {
                 effective_english,
                 effective_normalize,
                 project_dictionaries: self.project_dictionaries(),
+                speakers: s.speakers,
+                project_speakers: self.project.settings.speakers,
+                effective_speakers,
+                known_speakers: self.known_speakers(),
                 hotwords: s.hotwords.clone(),
                 rejected_hotwords: s.rejected.clone(),
                 engine: s.engine_apply.clone(),
@@ -320,11 +376,12 @@ impl Core {
     }
 
     /// エンジンに求める設定（辞書のファイルは呼び出し側が決める）。英語モデルが使えなければ英語なし。
-    pub fn wanted_engine(&self) -> (bool, bool) {
-        let (english, normalize) = self.effective();
+    pub fn wanted_engine(&self) -> (bool, bool, bool) {
+        let (english, normalize, speakers) = self.effective();
         (
             english && self.settings.english_unavailable.is_none(),
             normalize,
+            speakers,
         )
     }
 
@@ -388,8 +445,13 @@ impl Core {
     /// （アクターはエンジンへの適用の状態を決めてから知らせる）。
     pub(crate) fn execute_settings(&mut self, command: Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
-            Command::SetAsrSettings { english, normalize } => {
-                self.set_asr_settings(english, normalize)
+            Command::SetAsrSettings {
+                english,
+                normalize,
+                speakers,
+            } => self.set_asr_settings(english, normalize, speakers),
+            Command::SetProjectKnownSpeakers { profile_ids } => {
+                self.set_project_known_speakers(profile_ids.as_deref())
             }
             Command::SetHotwords { terms } => self.set_hotwords(terms),
             Command::SetProjectAsrSetting { setting, value } => {
@@ -420,6 +482,7 @@ impl Core {
         &mut self,
         english: Option<bool>,
         normalize: Option<bool>,
+        speakers: Option<bool>,
     ) -> (CommandResult, Vec<CoreEvent>) {
         if english == Some(true)
             && let Some(reason) = &self.settings.english_unavailable
@@ -444,6 +507,13 @@ impl Core {
             events.extend(self.settings.persist(NORMALIZE, &normalize));
             self.settings.changed = true;
         }
+        if let Some(speakers) = speakers
+            && speakers != self.settings.speakers
+        {
+            self.settings.speakers = speakers;
+            events.extend(self.settings.persist(SPEAKERS, &speakers));
+            self.settings.changed = true;
+        }
         (CommandResult::Accepted, events)
     }
 
@@ -465,6 +535,7 @@ impl Core {
         let slot = match setting {
             ProjectAsrSetting::English => &mut self.project.settings.english,
             ProjectAsrSetting::Normalize => &mut self.project.settings.normalize,
+            ProjectAsrSetting::Speakers => &mut self.project.settings.speakers,
         };
         if *slot == value {
             return (CommandResult::Accepted, Vec::new());
@@ -518,6 +589,58 @@ impl Core {
         }
         self.project.settings.dictionaries = refs;
         self.project_settings_changed();
+        self.mark_changed();
+        (CommandResult::Accepted, vec![self.project_event()])
+    }
+
+    /// `SetProjectKnownSpeakers`。この PC の声紋ストアに居ない人は、すでに選ばれているものに限り残せる。
+    pub fn set_project_known_speakers(
+        &mut self,
+        ids: Option<&[String]>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let known = match ids {
+            None => None,
+            Some(ids) => {
+                if ids.len() > vdoc::MAX_PROJECT_DICTIONARIES {
+                    return rejected(
+                        RejectCode::InvalidSetting,
+                        format!("既知話者は {} 人までです。", vdoc::MAX_PROJECT_DICTIONARIES),
+                    );
+                }
+                let profiles = self.voiceprint_profiles();
+                let before = self
+                    .project
+                    .settings
+                    .known_speakers
+                    .clone()
+                    .unwrap_or_default();
+                let mut refs: Vec<vdoc::DictionaryRef> = Vec::new();
+                for id in ids {
+                    if refs.iter().any(|r| r.id == *id) {
+                        return rejected(RejectCode::InvalidSetting, "同じ人が 2 回あります。");
+                    }
+                    if let Some(p) = profiles.iter().find(|p| p.id == *id) {
+                        refs.push(vdoc::DictionaryRef {
+                            id: p.id.clone(),
+                            name: p.display_name.clone(),
+                        });
+                    } else if let Some(r) = before.iter().find(|r| r.id == *id) {
+                        refs.push(r.clone());
+                    } else {
+                        return rejected(
+                            RejectCode::UnknownVoiceprint,
+                            "声紋ストアにその人が居ません。",
+                        );
+                    }
+                }
+                Some(refs)
+            }
+        };
+        if known == self.project.settings.known_speakers {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        self.project.settings.known_speakers = known;
+        self.settings.changed = true;
         self.mark_changed();
         (CommandResult::Accepted, vec![self.project_event()])
     }

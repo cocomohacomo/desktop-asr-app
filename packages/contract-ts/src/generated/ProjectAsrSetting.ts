@@ -3,4 +3,4 @@
 /**
  * プロジェクトで上書きできる ASR 設定。
  */
-export type ProjectAsrSetting = "english" | "normalize";
+export type ProjectAsrSetting = "english" | "normalize" | "speakers";

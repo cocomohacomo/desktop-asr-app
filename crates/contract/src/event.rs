@@ -357,6 +357,12 @@ pub struct AsrSettingsView {
     pub effective_normalize: bool,
     /// プロジェクトで使う追加辞書（優先する順）。
     pub project_dictionaries: Vec<ProjectDictionaryView>,
+    /// 話者識別（アプリ共通・上書き・実際の値）。
+    pub speakers: bool,
+    pub project_speakers: Option<bool>,
+    pub effective_speakers: bool,
+    /// 既知話者の限定（無ければ限定しない）。`available` はこの PC の声紋ストアに居るか。
+    pub known_speakers: Option<Vec<ProjectDictionaryView>>,
     pub hotwords: Vec<String>,
     /// モデルが書けない文字を含むため使われないホットワード。
     pub rejected_hotwords: Vec<String>,

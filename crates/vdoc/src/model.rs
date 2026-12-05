@@ -123,15 +123,26 @@ pub struct ProjectSettings {
     /// 使う追加辞書（優先する順）。名前は別の PC で辞書が見つからないときの表示用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dictionaries: Vec<DictionaryRef>,
+    /// 話者識別の上書き。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speakers: Option<bool>,
+    /// 既知話者の限定（声紋ストアの人への参照）。無ければ登録済みの全員を識別に使う。
+    /// 限定中は、ここに無い人と識別された発話を誰にも割り当てない（強制割当しない, 16.20.5）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_speakers: Option<Vec<DictionaryRef>>,
 }
 
 impl ProjectSettings {
     pub fn is_empty(&self) -> bool {
-        self.english.is_none() && self.normalize.is_none() && self.dictionaries.is_empty()
+        self.english.is_none()
+            && self.normalize.is_none()
+            && self.dictionaries.is_empty()
+            && self.speakers.is_none()
+            && self.known_speakers.is_none()
     }
 }
 
-/// 追加辞書への参照。
+/// 追加辞書・声紋の人への参照（ID と、見つからないときに表示する名前）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DictionaryRef {

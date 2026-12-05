@@ -7,7 +7,9 @@ use app_core::{
     Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Microphone,
     Recognizer, Services, VoiceprintService,
 };
-use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
+use asr_adapter::{
+    DiarizationBackend, EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
+};
 use contract::{Command, CommandResult, CoreEvent, StreamEvent};
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
@@ -61,10 +63,12 @@ struct LiveEngines {
     library: Library,
     options: EngineOptions,
     english: Result<PathBuf, String>,
+    /// 声紋ストアが使える（話者識別で登録した人も識別する）。
+    voiceprints: bool,
 }
 
 impl LiveEngines {
-    fn new(library: Library, options: EngineOptions, root: &Path) -> Self {
+    fn new(library: Library, options: EngineOptions, root: &Path, voiceprints: bool) -> Self {
         let dir =
             std::env::var_os(EN_MODEL_ENV).map_or_else(|| root.join(EN_MODEL_DIR), PathBuf::from);
         let missing = asr_adapter::transducer_missing(&dir);
@@ -81,6 +85,7 @@ impl LiveEngines {
             library,
             options,
             english,
+            voiceprints,
         }
     }
 }
@@ -98,6 +103,13 @@ impl EngineFactory for LiveEngines {
         let mut options = self.options.clone();
         options.seibunka = Some(config.normalize);
         options.dictionary.clone_from(&config.dictionary);
+        // 話者識別: 話者分離。声紋ストアが使えれば登録した人の識別も行う（native）。
+        options.diarization = config.speakers && self.library.info().diarization_available;
+        options.diarization_backend = options.diarization.then_some(if self.voiceprints {
+            DiarizationBackend::Native
+        } else {
+            DiarizationBackend::Host
+        });
         if config.english {
             let dir = self.english.clone()?;
             options.languages = vec![("en".into(), dir)];
@@ -211,8 +223,9 @@ fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
             let mut options = EngineOptions::live(&root);
             options.voiceprint_store = voiceprint_store();
             let voiceprints = voiceprints(&library, &options);
-            // エンジンはコアが ASR 設定（英語認識・正文化・辞書）を読んでから作る。
-            let engines = LiveEngines::new(library, options, &root);
+            let usable = matches!(voiceprints, VoiceprintService::Store(_));
+            // エンジンはコアが ASR 設定（英語認識・正文化・辞書・話者識別）を読んでから作る。
+            let engines = LiveEngines::new(library, options, &root, usable);
             handle.attach(
                 Services {
                     engines: Some(Arc::new(engines)),

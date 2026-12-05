@@ -128,12 +128,13 @@ impl Actor {
     pub(super) fn maintain_engine(&mut self) {
         let mut events = Vec::new();
         if let Some(factory) = self.services.engines.clone() {
-            let (english, normalize) = self.core.wanted_engine();
+            let (english, normalize, speakers) = self.core.wanted_engine();
             let (dictionary, written) = self.engine_dictionary();
             events.extend(written);
             let wanted = EngineConfig {
                 english,
                 normalize,
+                speakers,
                 dictionary,
             };
             if self.engine.failed.as_ref() == Some(&wanted) {

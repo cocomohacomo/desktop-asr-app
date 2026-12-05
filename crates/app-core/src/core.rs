@@ -403,6 +403,7 @@ impl Core {
             | Command::SetHotwords { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectDictionaries { .. }
+            | Command::SetProjectKnownSpeakers { .. }
             | Command::CreateDictionary { .. }
             | Command::RenameDictionary { .. }
             | Command::DeleteDictionary { .. }

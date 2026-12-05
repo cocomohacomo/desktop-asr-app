@@ -481,7 +481,11 @@ impl Core {
             },
         };
         match &done.profiles {
-            Ok(profiles) => self.voiceprints.profiles.clone_from(profiles),
+            Ok(profiles) => {
+                self.voiceprints.profiles.clone_from(profiles);
+                // 既知話者の名前・有無の表示が変わる。
+                self.settings_changed();
+            }
             Err(e) if done.status.is_ok() => events.push(notice(
                 NoticeLevel::Error,
                 "voiceprintReadFailed",

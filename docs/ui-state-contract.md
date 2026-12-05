@@ -282,6 +282,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.10.0: プロジェクトの上書きは `SetProjectAsrSetting { setting: "english" | "normalize", value }`（`value` が `null` ならアプリ共通の値に戻す。英語モデルが無いのに `true` は `FeatureUnavailable`）。プロジェクトの変更として未保存になり、.vdoc（版 1.2 の `project.json` の `asrSettings`）に保存する。Undo の対象ではない。`settings` に `projectEnglish`・`projectNormalize`（上書き。無ければ `null`）と `effectiveEnglish`・`effectiveNormalize`（実際に使う値）が加わる。上書き中の項目は共通既定値と区別して表示し、「既定へ戻す」で `value: null` を送る。プロジェクトを開く・新しくするとエンジンはそのプロジェクトの設定で作り直す。
 
+契約 v0.11.0: 話者識別を `SetAsrSettings { speakers }`（アプリ共通、初期 ON）と `SetProjectAsrSetting { setting: "speakers", value }`（プロジェクトの上書き）で切り替える。`settings` に `speakers`・`projectSpeakers`・`effectiveSpeakers` が加わる。反映はエンジンの作り直し（次の録音・認識から）。既知話者の範囲は `SetProjectKnownSpeakers { profileIds }`（声紋ストアの人の ID。`null` で限定しない。重複は `InvalidSetting`、声紋ストアにいない人は `UnknownVoiceprint`）で決め、.vdoc に参照として保存する（未保存の変更になり、Undo の対象ではない）。表示は `settings.knownSpeakers`（`{ id, name, available }` の並び。限定しなければ `null`）。範囲外の人と識別された発話には話者を付けない（強制的に割り当てない）ので、話者なしとして表示し、手で割り当てられるようにする。この PC の声紋ストアにいない人は `available = false`。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

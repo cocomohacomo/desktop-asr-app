@@ -572,7 +572,8 @@ impl Core {
             None => (chunk_range, TimePrecision::ChunkFallback),
         };
 
-        let speaker = self.speaker_for(event.speaker.as_deref(), event.speaker_name.as_deref());
+        let label = self.allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref());
+        let speaker = self.speaker_for(label, event.speaker_name.as_deref());
         let chars = final_chars(event, body, (rate, 0, total), speaker);
 
         let document = self.document().clone();

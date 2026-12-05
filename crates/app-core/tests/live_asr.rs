@@ -224,6 +224,7 @@ impl app_core::EngineFactory for RealEngines {
         let mut options = EngineOptions::live(self.root.clone());
         options.seibunka = Some(config.normalize);
         options.dictionary.clone_from(&config.dictionary);
+        options.diarization = config.speakers && self.library.info().diarization_available;
         if config.english {
             options.languages = vec![("en".into(), self.english.clone().unwrap())];
         }
@@ -315,7 +316,8 @@ fn settings_reach_the_real_engine() {
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: Some(english),
-            normalize: Some(false)
+            normalize: Some(false),
+            speakers: None,
         }),
         CommandResult::Accepted
     );

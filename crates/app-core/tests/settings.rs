@@ -67,12 +67,14 @@ fn 既定値と入力の規則() {
     let (result, _) = core.execute(&Command::SetAsrSettings {
         english: Some(true),
         normalize: None,
+        speakers: None,
     });
     assert_eq!(reject_code(&result), Some(RejectCode::FeatureUnavailable));
 
     let (result, _) = core.execute(&Command::SetAsrSettings {
         english: None,
         normalize: Some(false),
+        speakers: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     assert!(
@@ -268,6 +270,7 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
         vec![EngineConfig {
             english: false,
             normalize: true,
+            speakers: true,
             dictionary: None
         }]
     );
@@ -307,7 +310,8 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: Some(true),
-            normalize: Some(false)
+            normalize: Some(false),
+            speakers: None,
         }),
         CommandResult::Accepted
     );
@@ -318,7 +322,21 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
             && s.hotwords_apply == SettingsApply::Applied
     });
     let last = created(&factory).last().cloned().unwrap();
-    assert!(last.english && !last.normalize);
+    assert!(last.english && !last.normalize && last.speakers);
+
+    // 話者識別を切る。
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: None,
+            normalize: None,
+            speakers: Some(false),
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        !s.speakers && !s.effective_speakers && s.engine == SettingsApply::Applied
+    });
+    assert!(!created(&factory).last().unwrap().speakers);
     let hotwords = factory.hotwords.lock().unwrap().clone();
     assert!(hotwords.len() >= 3, "作り直すたびに反映: {hotwords:?}");
     assert_eq!(
@@ -335,7 +353,8 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
         |e| matches!(e, CoreEvent::BackupsChanged { backups } if backups.interval_minutes == 20),
     );
     let settings = wait_settings(&rx, |s| s.engine == SettingsApply::Applied && s.english);
-    assert!(!settings.normalize);
+    assert!(!settings.normalize && !settings.speakers);
+    assert!(!created(&factory)[0].speakers);
     assert_eq!(settings.hotwords, vec!["落石", "Xの語"]);
     assert_eq!(created(&factory)[0].dictionary, Some(path));
 }
@@ -354,7 +373,8 @@ fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: Some(true),
-            normalize: None
+            normalize: None,
+            speakers: None,
         }),
         CommandResult::Accepted
     );
@@ -380,7 +400,8 @@ fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: Some(false),
-            normalize: None
+            normalize: None,
+            speakers: None,
         }),
         CommandResult::Accepted
     );
@@ -432,7 +453,8 @@ fn 認識中の変更は終わってから反映する() {
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: None,
-            normalize: Some(false)
+            normalize: Some(false),
+            speakers: None,
         }),
         CommandResult::Accepted
     );
@@ -509,10 +531,18 @@ fn プロジェクトの上書きと追加辞書の選択() {
     let settings = settings_in(&core.take_settings_changes()).unwrap();
     assert!(settings.normalize && !settings.effective_normalize);
     assert_eq!(settings.project_normalize, Some(false));
-    assert_eq!(core.wanted_engine(), (false, false));
+    assert_eq!(core.wanted_engine(), (false, false, true));
     // アプリ共通の値に戻す。
     set(&mut core, ProjectAsrSetting::Normalize, None);
-    assert_eq!(core.wanted_engine(), (false, true));
+    assert_eq!(core.wanted_engine(), (false, true, true));
+    // 話者識別もプロジェクトごとに切れる。
+    set(&mut core, ProjectAsrSetting::Speakers, Some(false));
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(settings.speakers && !settings.effective_speakers);
+    assert_eq!(settings.project_speakers, Some(false));
+    assert_eq!(core.wanted_engine(), (false, true, false));
+    set(&mut core, ProjectAsrSetting::Speakers, None);
+    assert_eq!(core.wanted_engine(), (false, true, true));
 
     core.execute(&Command::CreateDictionary {
         name: "医療".into(),

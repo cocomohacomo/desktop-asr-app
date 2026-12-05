@@ -338,3 +338,83 @@ fn actor_imports_feeds_and_commits() {
     // 認識器がアクターへの送信口を持っていても止まれる。
     drop(handle);
 }
+
+fn profile(id: &str, name: &str) -> contract::VoiceprintProfileView {
+    contract::VoiceprintProfileView {
+        id: id.into(),
+        display_name: name.into(),
+        samples: 1,
+        seconds: 3.0,
+        active: true,
+    }
+}
+
+#[test]
+fn known_speakers_limit_identified_labels() {
+    let mut core = ready_core();
+    core.voiceprint_finished(&app_core::VoiceprintDone {
+        op: app_core::VoiceprintOp::Refresh,
+        outcome: Ok(0),
+        status: Ok(()),
+        profiles: Ok(vec![profile("spk_a", "山田"), profile("spk_b", "佐藤")]),
+    });
+    // 声紋ストアにいない人・重複は拒否する。
+    let (result, _) = core.execute(&Command::SetProjectKnownSpeakers {
+        profile_ids: Some(vec!["nobody".into()]),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::UnknownVoiceprint));
+    let (result, _) = core.execute(&Command::SetProjectKnownSpeakers {
+        profile_ids: Some(vec!["spk_a".into(), "spk_a".into()]),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, _) = core.execute(&Command::SetProjectKnownSpeakers {
+        profile_ids: Some(vec!["spk_a".into()]),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    // 設定の変更はアクターがまとめて知らせる。
+    let known = core
+        .take_settings_changes()
+        .iter()
+        .find_map(|e| match e {
+            CoreEvent::AsrSettingsChanged { settings } => settings.known_speakers.clone(),
+            _ => None,
+        })
+        .expect("既知話者が知らされる");
+    assert_eq!(known.len(), 1);
+    assert_eq!((known[0].name.as_str(), known[0].available), ("山田", true));
+
+    let (job, _, _) = core.start_recognition().unwrap();
+    let identified = |text: &str, t: (f64, f64), label: &str| {
+        let mut event = final_event(text, t, t);
+        event.speaker = Some(label.into());
+        event.speaker_status = Some("identified".into());
+        event
+    };
+    core.apply_delivery(Delivery::Event(identified("はい", (1.0, 2.0), "spk_a")));
+    // 限定外の人と識別された発話は話者を付けない（強制的に割り当てない）。
+    core.apply_delivery(Delivery::Event(identified("いいえ", (3.0, 4.0), "spk_b")));
+    // 識別されていない（クラスタの）ラベルはそのまま使う。
+    let mut cluster = final_event("そう", (5.0, 6.0), (5.0, 6.0));
+    cluster.speaker = Some("spk0".into());
+    core.apply_delivery(Delivery::Event(cluster));
+    core.finish_job(job.id, None);
+
+    let speakers = core.speakers();
+    assert_eq!(speakers.len(), 2);
+    let segments = core.document().segments();
+    let speaker_of = |text: &str| {
+        segments
+            .iter()
+            .find(|s| s.text().contains(text))
+            .unwrap_or_else(|| panic!("{text} が無い"))
+            .chars()[0]
+            .speaker
+    };
+    assert_eq!(speaker_of("はい"), Some(speakers[0].id));
+    assert_eq!(speaker_of("いいえ"), None);
+    assert_eq!(speaker_of("そう"), Some(speakers[1].id));
+
+    // 限定を外すと既知話者は無くなる。
+    let (result, _) = core.execute(&Command::SetProjectKnownSpeakers { profile_ids: None });
+    assert_eq!(result, CommandResult::Accepted);
+}

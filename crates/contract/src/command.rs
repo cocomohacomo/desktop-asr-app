@@ -229,12 +229,20 @@ pub enum Command {
     SetAsrSettings {
         english: Option<bool>,
         normalize: Option<bool>,
+        /// 話者識別（話者分離。声紋ストアが使えれば登録した人の識別も行う）。
+        speakers: Option<bool>,
     },
     /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
     /// .vdoc に保存する（Undo の対象ではない）。
     SetProjectAsrSetting {
         setting: ProjectAsrSetting,
         value: Option<bool>,
+    },
+    /// 既知話者の限定（声紋の人の ID）。`null` なら限定しない（登録済みの全員を識別に使う）。
+    /// 限定中は、ほかの人と識別された発話を誰にも割り当てない。プロジェクトの変更として保存する。
+    #[serde(rename_all = "camelCase")]
+    SetProjectKnownSpeakers {
+        profile_ids: Option<Vec<String>>,
     },
     /// プロジェクトで使う追加辞書（優先する順。共通辞書は常に使うので含めない）。
     #[serde(rename_all = "camelCase")]
@@ -278,6 +286,7 @@ pub enum Command {
 pub enum ProjectAsrSetting {
     English,
     Normalize,
+    Speakers,
 }
 
 /// 用語辞書の 1 語（ASR ライブラリの用語辞書の 1 行）。

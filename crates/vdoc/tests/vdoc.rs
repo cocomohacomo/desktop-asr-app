@@ -964,6 +964,11 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
             id: "abcdefgh12345678".into(),
             name: "医療".into(),
         }],
+        speakers: Some(false),
+        known_speakers: Some(vec![vdoc::DictionaryRef {
+            id: "spk_a".into(),
+            name: "山田".into(),
+        }]),
     };
     save(&target, &snap).unwrap();
     let opened = open(&target).unwrap();
@@ -971,7 +976,12 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
     let list = entries(&target);
     assert_eq!(
         json(&list, "project.json")["asrSettings"],
-        serde_json::json!({"english": true, "dictionaries": [{"id": "abcdefgh12345678", "name": "医療"}]})
+        serde_json::json!({
+            "english": true,
+            "dictionaries": [{"id": "abcdefgh12345678", "name": "医療"}],
+            "speakers": false,
+            "knownSpeakers": [{"id": "spk_a", "name": "山田"}]
+        })
     );
     // 上書きが無ければ項目ごと書かない（版 1.1 のファイルは既定の設定で開く）。
     let (_, plain) = saved("asr-settings-none");
@@ -1002,6 +1012,10 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
             serde_json::json!({"dictionaries": [{"id": "a\n", "name": "x"}]}),
         ),
         ("asr-type", serde_json::json!({"english": "yes"})),
+        (
+            "asr-known-dup",
+            serde_json::json!({"knownSpeakers": [{"id": "a", "name": "x"}, {"id": "a", "name": "y"}]}),
+        ),
     ] {
         assert_eq!(
             edit(name, settings).map(|_| ()),

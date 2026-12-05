@@ -488,6 +488,25 @@ fn check_settings(settings: &crate::ProjectSettings) -> VdocResult<()> {
     if settings.dictionaries.len() > crate::MAX_PROJECT_DICTIONARIES {
         return bad("辞書が多すぎます。");
     }
+    if let Some(known) = &settings.known_speakers {
+        if known.len() > crate::MAX_PROJECT_DICTIONARIES {
+            return bad("既知話者が多すぎます。");
+        }
+        let mut seen = HashSet::new();
+        for person in known {
+            for text in [&person.id, &person.name] {
+                if text.is_empty()
+                    || text.chars().count() > 64
+                    || text.chars().any(char::is_control)
+                {
+                    return bad("既知話者の ID・名前が不正です。");
+                }
+            }
+            if !seen.insert(person.id.as_str()) {
+                return bad("同じ既知話者が 2 回あります。");
+            }
+        }
+    }
     let mut seen = HashSet::new();
     for dictionary in &settings.dictionaries {
         for text in [&dictionary.id, &dictionary.name] {
