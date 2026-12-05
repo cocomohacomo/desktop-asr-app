@@ -103,6 +103,8 @@ interface RecognitionLock {
 }
 ```
 
+契約 v0.5.0: 再認識は `RequestReRecognition { chunkIds }`（隣接するChunk。離れていれば `ChunksNotAdjacent`）と `ReRecognizeRange { from, to }`（波形で選んだ範囲。Chunkはその境界で分かれる）で始める。受理すると `StatusChanged`（`asr.stage` =「再認識中」）、`RecognitionLockChanged`、`DocumentPatch`（`SegmentView.locked`、対象Chunkの `state` = `recognizing`）が届く。ロック中の範囲に触れる編集・Undo・Redo・再生は `Locked` で拒否し、範囲を鳴らしていた再生は止める。録音中・ほかの認識中は `Locked`。途中の Partial・Final は表示しない。完了すると、ロックを外した後に置き換えの `DocumentPatch`・`UndoStateChanged`（ラベル「再認識」/「Chunk分割・再認識」）・`FinalCommitted`・`Notice`（`reRecognitionDone`）。取り消し（`CancelJob`、ロックは `cancelling`）・失敗では文書は変わらず `Notice`（`reRecognitionCancelled` / `reRecognitionFailed`）。再認識したSegmentの話者は未割り当て（ADR-0002 I-11〜I-13）。
+
 ### 3.5 FeatureStates の対象
 
 `FeatureKey` に少なくとも次を含める: `normalization`（正文化）, `contextCorrection`, `diarization`（話者分離）, `voiceprint`（声紋。封印不可なら `unavailable`）, `englishModel`, `arrayMode`, `hotwordsLive`, `dictionaryLive`。

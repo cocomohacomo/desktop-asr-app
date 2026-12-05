@@ -72,9 +72,18 @@ pub enum Command {
     CancelJob {
         job_id: Id16,
     },
+    /// 隣接する Chunk を再認識する（7章, 16.2）。前後の Chunk を認識コンテキストに加え、
+    /// 前・対象・後の 3 つの Chunk として作り直す。結果は正常に終わったときだけ一括で反映し、
+    /// 1 つの Undo 単位とする。実行中は範囲の Segment を編集・再生できない（`RecognitionLockChanged`）。
     #[serde(rename_all = "camelCase")]
     RequestReRecognition {
         chunk_ids: Vec<Id16>,
+    },
+    /// 波形で指定した `[from, to)` を対象にした Chunk 分割（仮境界の確定）と再認識（6.5, 16.2）。
+    /// 前・対象・後の 3 つの Chunk に作り直す。短い区間は隣へ広げる。
+    ReRecognizeRange {
+        from: SamplePos,
+        to: SamplePos,
     },
 
     // ---- 再生

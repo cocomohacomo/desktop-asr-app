@@ -149,6 +149,8 @@ pub struct RecognitionState {
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
     speakers: Vec<(String, SpeakerId)>,
     partial_shown: bool,
+    /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
+    pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
 }
 
 impl Default for RecognitionState {
@@ -160,6 +162,7 @@ impl Default for RecognitionState {
             generation: Generation::INITIAL,
             speakers: Vec::new(),
             partial_shown: false,
+            rerecognition: None,
         }
     }
 }
@@ -175,10 +178,12 @@ pub enum RecognitionInput {
     /// 音声ファイル・録音ジャーナル。先頭から順に読み、16 kHz mono へ変換しながら渡す
     /// （全量をメモリに載せない, AT-001）。
     File(String),
+    /// 音声ファイルの `[start, end)`（元の音声のフレーム）。再認識の入力。
+    FileRange { path: String, start: u64, end: u64 },
 }
 
 /// 秒（ライブラリのセッション軸）→ サンプル位置。負は 0、音声長で頭打ち。
-fn to_sample(seconds: f64, rate: u32, total: u64) -> u64 {
+pub(crate) fn to_sample(seconds: f64, rate: u32, total: u64) -> u64 {
     if !seconds.is_finite() || seconds <= 0.0 {
         return 0;
     }
@@ -189,11 +194,11 @@ fn to_sample(seconds: f64, rate: u32, total: u64) -> u64 {
 }
 
 /// Final の本文を書記素に分け、文字時刻と話者を付ける。
-fn final_chars(
+/// 時刻は `offset`（セッションの 0 秒に当たるサンプル位置）からの位置で、`total` で頭打ち。
+pub(crate) fn final_chars(
     event: &AsrEvent,
     body: &str,
-    rate: u32,
-    total: u64,
+    (rate, offset, total): (u32, u64, u64),
     speaker: Option<SpeakerId>,
 ) -> Vec<TranscriptChar> {
     let graphemes = text::graphemes(body);
@@ -202,7 +207,7 @@ fn final_chars(
         event
             .char_times
             .iter()
-            .map(|t| to_sample(*t, rate, total))
+            .map(|t| offset + to_sample(*t, rate, total))
             .collect()
     } else {
         Vec::new()
@@ -367,6 +372,9 @@ impl Core {
                 active.cancelling = true;
                 let mut events = self.clear_partial();
                 events.push(self.status_event());
+                if self.recognition.rerecognition.is_some() {
+                    events.push(self.lock_event());
+                }
                 (CommandResult::Accepted, events)
             }
             _ => (
@@ -383,6 +391,9 @@ impl Core {
     pub fn finish_job(&mut self, job: JobId, error: Option<String>) -> Vec<CoreEvent> {
         if self.recognition.job.map(|j| j.id) != Some(job) {
             return Vec::new();
+        }
+        if self.recognition.rerecognition.is_some() {
+            return self.finish_rerecognition(error);
         }
         let mut events = self.clear_partial();
         self.recognition.job = None;
@@ -434,6 +445,10 @@ impl Core {
         let Some(job) = self.current_job() else {
             return Vec::new();
         };
+        // 再認識の途中結果は見せない（正常完了まで確定データにも表示にも出さない, 7章）。
+        if self.recognition.rerecognition.is_some() {
+            return Vec::new();
+        }
         // 空の Partial は「途中結果なし」（発話の確定直後など）。
         if event.text.trim().is_empty() {
             return self.clear_partial();
@@ -484,6 +499,10 @@ impl Core {
         if self.current_job().is_none() {
             return Vec::new();
         }
+        if let Some(rerecognition) = &mut self.recognition.rerecognition {
+            rerecognition.finals.push(event.clone());
+            return Vec::new();
+        }
         let Some((rate, total)) = self.timeline() else {
             return Vec::new();
         };
@@ -524,7 +543,7 @@ impl Core {
         };
 
         let speaker = self.speaker_for(event.speaker.as_deref(), event.speaker_name.as_deref());
-        let chars = final_chars(event, body, rate, total, speaker);
+        let chars = final_chars(event, body, (rate, 0, total), speaker);
 
         let document = self.document().clone();
         let chunk_id = ChunkId(self.ids.new_id(&|id| document.is_id_taken(id)));

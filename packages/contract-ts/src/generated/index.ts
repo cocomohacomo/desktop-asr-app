@@ -58,4 +58,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.4.0";
+export const CONTRACT_VERSION = "0.5.0";

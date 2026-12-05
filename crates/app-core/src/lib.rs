@@ -20,6 +20,7 @@ mod playback;
 pub mod projection;
 mod recognition;
 mod recording;
+mod rerecognition;
 mod voiceprint;
 
 pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};

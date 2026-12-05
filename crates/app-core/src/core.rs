@@ -211,7 +211,25 @@ impl Core {
             &speaker_views(&self.speakers),
         );
         view.audio = self.audio_info();
+        self.project_locks(&mut view);
         view
+    }
+
+    /// 文書は変えずに射影だけを作り直す（ロックの開始・終了）。版は進める。
+    pub(crate) fn refresh_view(&mut self) -> CoreEvent {
+        let document = self.document.clone();
+        self.commit(document).remove(0)
+    }
+
+    /// Undo 単位として記録して確定する。
+    pub(crate) fn commit_recorded(
+        &mut self,
+        label: &str,
+        change: DocumentChange,
+        document: TranscriptDocument,
+    ) -> Vec<CoreEvent> {
+        self.history.record(label, change);
+        self.commit(document)
     }
 
     pub fn document(&self) -> &TranscriptDocument {
@@ -271,6 +289,8 @@ impl Core {
             status.asr.stage = Some(
                 if job.cancelling {
                     "中止しています"
+                } else if self.recognition.rerecognition.is_some() {
+                    "再認識中"
                 } else {
                     "認識中"
                 }
@@ -343,6 +363,10 @@ impl Core {
                 };
                 Ok(result.document)
             }),
+            Command::Undo | Command::Redo if self.history_locked(command) => reject(
+                RejectCode::Locked,
+                "再認識中の範囲に関わる操作は、再認識が終わってから行ってください。",
+            ),
             Command::Undo => match self.history.undo(&self.document) {
                 Ok(document) => (CommandResult::Accepted, self.commit(document)),
                 Err(e) => reject_error(&e),
@@ -391,6 +415,12 @@ impl Core {
         if change.is_empty() {
             return (CommandResult::Accepted, Vec::new());
         }
+        if self.touches_lock(&change) {
+            return reject(
+                RejectCode::Locked,
+                "再認識中の範囲は編集できません。再認識が終わってから行ってください。",
+            );
+        }
         match change.apply_to(&self.document) {
             Ok(document) => {
                 self.history.record(label, change);
@@ -418,6 +448,15 @@ impl Core {
         };
         self.view = view;
         vec![event, self.undo_state()]
+    }
+
+    fn history_locked(&self, command: &Command) -> bool {
+        let entry = if matches!(command, Command::Undo) {
+            self.history.peek_undo()
+        } else {
+            self.history.peek_redo()
+        };
+        entry.is_some_and(|e| self.touches_lock(&e.change))
     }
 
     fn undo_state(&self) -> CoreEvent {

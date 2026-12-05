@@ -30,6 +30,8 @@ pub enum LineageKind {
     SegmentSplit,
     SegmentMerge,
     ChunkMerge,
+    /// 再認識による置き換え（前・対象・後の Chunk と、その範囲の Segment）。
+    ReRecognition,
 }
 
 /// 旧IDと新IDの対応（6.2, 16.22 #15）。通常の編集画面では表示せず、履歴・詳細で参照する。

@@ -111,6 +111,12 @@ impl Core {
             )
         })?;
         let range = segment.range();
+        if self.locked_range().is_some_and(|l| l.intersects(&range)) {
+            return Err(rejected(
+                RejectCode::Locked,
+                "再認識中の範囲は再生できません。再認識が終わってから再生してください。",
+            ));
+        }
         let frames = self.audio_info().map_or(0, |a| a.total_samples.0);
         if range.start().0 >= frames {
             return Err(rejected(
@@ -324,6 +330,20 @@ impl Core {
         self.stop_playback_state();
         self.playback.segment = None;
         was_playing
+    }
+
+    /// 再認識でロックした範囲を鳴らしていれば止める（16.8）。止めたなら `true`。
+    pub(crate) fn stop_playback_in_lock(&mut self) -> bool {
+        let playing = self.playback.mode == PlaybackMode::SegmentLoop
+            && self
+                .playback
+                .range
+                .zip(self.locked_range())
+                .is_some_and(|(r, l)| r.intersects(&l));
+        if playing {
+            self.stop_playback_state();
+        }
+        playing
     }
 
     fn stop_playback_state(&mut self) {

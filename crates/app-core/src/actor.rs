@@ -23,7 +23,9 @@ use domain::JobId;
 
 use crate::core::Core;
 use crate::playback::{PlaybackAction, position_event};
-use crate::recognition::{AudioTrack, EngineAvailability, RecognitionInput, Recognizer};
+use crate::recognition::{
+    AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
+};
 use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
@@ -181,7 +183,10 @@ impl Actor {
                 if self.feeding.as_ref().is_some_and(|f| f.job == job) {
                     self.feeding = None;
                 }
-                let events = self.core.finish_job(job, error);
+                let mut events = self.core.finish_job(job, error);
+                let (more, actions) = self.core.playback_after_change();
+                events.extend(more);
+                events.extend(self.perform(actions));
                 self.broadcast(&events);
             }
             Message::Shutdown => {
@@ -197,25 +202,33 @@ impl Actor {
         true
     }
 
+    fn import_audio(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let Some(loader) = self.services.loader.clone() else {
+            return unavailable("音声の読み込み機能がありません（ASRライブラリ未設定）。");
+        };
+        // 読み込みはコマンドの応答前に終える（取り込み中の操作を受けない）。
+        match loader.load(path) {
+            Ok(track) => {
+                let outcome = self.core.import_audio(track);
+                if matches!(outcome.0, CommandResult::Accepted) {
+                    self.perform(vec![PlaybackAction::Stop]);
+                }
+                outcome
+            }
+            Err(message) => unavailable(&message),
+        }
+    }
+
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
-            Command::ImportAudio { path } => {
-                let Some(loader) = self.services.loader.clone() else {
-                    return unavailable("音声の読み込み機能がありません（ASRライブラリ未設定）。");
-                };
-                // 読み込みはコマンドの応答前に終える（取り込み中の操作を受けない）。
-                match loader.load(path) {
-                    Ok(track) => {
-                        let outcome = self.core.import_audio(track);
-                        if matches!(outcome.0, CommandResult::Accepted) {
-                            self.perform(vec![PlaybackAction::Stop]);
-                        }
-                        outcome
-                    }
-                    Err(message) => unavailable(&message),
-                }
+            Command::ImportAudio { path } => self.import_audio(path),
+            Command::StartRecognition => self.start_recognition(Core::start_recognition),
+            Command::RequestReRecognition { chunk_ids } => {
+                self.start_recognition(|core| core.request_rerecognition(chunk_ids))
             }
-            Command::StartRecognition => self.start_recognition(),
+            Command::ReRecognizeRange { from, to } => {
+                self.start_recognition(|core| core.rerecognize_range(*from, *to))
+            }
             Command::StartRecording => {
                 let outcome = self.start_recording();
                 if matches!(outcome.0, CommandResult::Accepted) {
@@ -301,14 +314,22 @@ impl Actor {
         }
     }
 
-    fn start_recognition(&mut self) -> (CommandResult, Vec<CoreEvent>) {
+    /// 認識（全体・再認識）を始め、供給スレッドを起こす。
+    fn start_recognition(
+        &mut self,
+        start: impl FnOnce(&mut Core) -> Result<StartedJob, CommandResult>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
         let Some(recognizer) = self.services.recognizer.clone() else {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
         };
-        let (job, input, events) = match self.core.start_recognition() {
+        let (job, input, mut events) = match start(&mut self.core) {
             Ok(started) => started,
             Err(rejected) => return (rejected, Vec::new()),
         };
+        if self.core.stop_playback_in_lock() {
+            self.perform(vec![PlaybackAction::Stop]);
+            events.push(self.core.playback_event());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
             job: job.id,
@@ -582,42 +603,55 @@ fn feed(
                 recognizer.feed(piece.to_vec())?;
             }
         }
-        RecognitionInput::File(path) => {
-            let mut reader = audio::open_audio(Path::new(path)).map_err(|e| e.to_string())?;
-            let mut resampler =
-                audio::StreamResampler::new(reader.sample_rate(), reader.channels())
-                    .map_err(|e| e.to_string())?;
-            let frames = reader.sample_rate() as usize;
-            let (mut position, mut raw, mut pcm) = (0u64, Vec::new(), Vec::new());
-            loop {
-                if stop.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                raw.clear();
-                let n = reader
-                    .read_at(position, frames, &mut raw)
-                    .map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                position += n as u64;
-                resampler
-                    .process(&raw, &mut pcm)
-                    .map_err(|e| e.to_string())?;
-                if !pcm.is_empty() {
-                    recognizer.feed(std::mem::take(&mut pcm))?;
-                }
-            }
-            resampler.finish(&mut pcm).map_err(|e| e.to_string())?;
-            if !pcm.is_empty() {
-                recognizer.feed(pcm)?;
-            }
+        RecognitionInput::File(path) => feed_file(recognizer, path, 0, u64::MAX, stop)?,
+        RecognitionInput::FileRange { path, start, end } => {
+            feed_file(recognizer, path, *start, *end, stop)?;
         }
     }
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
     recognizer.finish()
+}
+
+/// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz mono へ変換しながら供給する。
+fn feed_file(
+    recognizer: &dyn Recognizer,
+    path: &str,
+    start: u64,
+    end: u64,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let mut reader = audio::open_audio(Path::new(path)).map_err(|e| e.to_string())?;
+    let mut resampler = audio::StreamResampler::new(reader.sample_rate(), reader.channels())
+        .map_err(|e| e.to_string())?;
+    let frames = u64::from(reader.sample_rate());
+    let (mut position, mut raw, mut pcm) = (start, Vec::new(), Vec::new());
+    while position < end {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        raw.clear();
+        let want = usize::try_from(frames.min(end - position)).unwrap_or(usize::MAX);
+        let n = reader
+            .read_at(position, want, &mut raw)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        position += n as u64;
+        resampler
+            .process(&raw, &mut pcm)
+            .map_err(|e| e.to_string())?;
+        if !pcm.is_empty() {
+            recognizer.feed(std::mem::take(&mut pcm))?;
+        }
+    }
+    resampler.finish(&mut pcm).map_err(|e| e.to_string())?;
+    if !pcm.is_empty() {
+        recognizer.feed(pcm)?;
+    }
+    Ok(())
 }
 
 /// 声紋ストアの専用スレッド。操作を 1 つずつ行い、結果をアクターへ返す。
