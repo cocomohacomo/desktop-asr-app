@@ -224,8 +224,12 @@ d3a2f1c → 7e77aa4 の差分は 3 コミット。C ABI ヘッダーは変わら
 | 別のプログラム（`flock`）が `<store>.lock` を持ち続ける | 約 10 秒待って `ASR_ERR_BUSY`、名前は変わらない。外れれば書ける |
 | エンジン（`diarization_backend=native` と同じ `voiceprint_store`）が `asr_engine_voiceprint_reload` で読み直す | 管理側で登録した人が `asr_engine_voiceprint_profiles` に出る |
 
+### 8.9 ライブラリ更新（82f6c2f）の再確認
+
+差分は内部だけ（セッション文字起こしの文字を UTF-8 文字列から符号位置に変えてメモリを約 4 割に、話者の再分類で埋め込みの履歴を複製しない、ベンチアプリの履歴に上限）。C ABI・export の JSON・セッションファイルの形式は変わらない。単体テスト、試作ホスト（ABI 一致、destroy 後のコールバック 0、再入 BUSY、取り消し）、Adapter・コア・声紋ストアの実ライブラリ試験はすべて成功。export の文字時刻（`chars`）も従来どおり。結果: docs/poc/asr-p0-01-linux-82f6c2f.json。
+
 ## 9. v0.4更新履歴
-- ライブラリ更新（7e77aa4）の再確認と、声紋ストア API の配線・実行確認を §8.8 に追加。
+- ライブラリ更新（7e77aa4）の再確認と、声紋ストア API の配線・実行確認を §8.8 に追加。82f6c2f の再確認を §8.9 に追加。
 
 ## 9.1 v0.3更新履歴
 - 試作ホスト（tools/poc/asr-host）による実行確認の結果を §8 に追加し、§7 の判定を更新。
