@@ -16,4 +16,12 @@ requestId: number, from: SamplePos, to: SamplePos, buckets: number, perChannel: 
 /**
  * 話者識別（話者分離。声紋ストアが使えれば登録した人の識別も行う）。
  */
-speakers: boolean | null, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };
+speakers: boolean | null, 
+/**
+ * 本文の修正から用語の候補を出す（登録はユーザーの操作だけ, 16.19.6）。
+ */
+suggestTerms: boolean | null, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "AddDictionaryTerm", dictionaryId: string, term: string, 
+/**
+ * 誤って認識された表記（用語へ置き換える別名）。
+ */
+alias: string | null, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };

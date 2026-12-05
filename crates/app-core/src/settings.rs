@@ -6,7 +6,7 @@
 //!   作り直す（録音・認識の終わった後。実行中の処理の条件は変えない）。
 //! - ホットワードは実行中のエンジンへそのまま反映できる（次の確定から効く, ライブラリの
 //!   `asr_engine_set_hotwords`）。
-//! - プロジェクトごとの上書き・追加辞書の選択はまだ無い（エンジンが使うのは共通辞書だけ）。
+//! - プロジェクトごとの上書き・追加辞書・既知話者は .vdoc に保存する（ADR-0005 §5・§6）。
 
 use std::path::Path;
 
@@ -24,6 +24,7 @@ pub const MAX_HOTWORDS: usize = 200;
 const ENGLISH: &str = "asr.english";
 const NORMALIZE: &str = "asr.normalize";
 const SPEAKERS: &str = "asr.speakers";
+const SUGGEST_TERMS: &str = "asr.suggestTerms";
 const HOTWORDS: &str = "asr.hotwords";
 /// プロジェクトのバックアップの周期（分）。
 pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
@@ -44,12 +45,13 @@ pub struct EngineConfig {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // 設定の値と「知らせていない変化」の印
 pub(crate) struct Settings {
-    store: Option<Store>,
+    pub(crate) store: Option<Store>,
     storage_problem: Option<String>,
     english: bool,
     normalize: bool,
     speakers: bool,
-    hotwords: Vec<String>,
+    pub(crate) suggest_terms: bool,
+    pub(crate) hotwords: Vec<String>,
     rejected: Vec<String>,
     english_unavailable: Option<String>,
     engine_apply: SettingsApply,
@@ -71,6 +73,7 @@ impl Default for Settings {
             english: false,
             normalize: true,
             speakers: true,
+            suggest_terms: true,
             hotwords: Vec::new(),
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -96,6 +99,7 @@ impl Settings {
         self.english = store.setting(ENGLISH).ok().flatten().unwrap_or(false);
         self.normalize = store.setting(NORMALIZE).ok().flatten().unwrap_or(true);
         self.speakers = store.setting(SPEAKERS).ok().flatten().unwrap_or(true);
+        self.suggest_terms = store.setting(SUGGEST_TERMS).ok().flatten().unwrap_or(true);
         self.hotwords = store
             .setting::<Vec<String>>(HOTWORDS)
             .ok()
@@ -338,6 +342,7 @@ impl Core {
                 project_speakers: self.project.settings.speakers,
                 effective_speakers,
                 known_speakers: self.known_speakers(),
+                suggest_terms: s.suggest_terms,
                 hotwords: s.hotwords.clone(),
                 rejected_hotwords: s.rejected.clone(),
                 engine: s.engine_apply.clone(),
@@ -449,7 +454,8 @@ impl Core {
                 english,
                 normalize,
                 speakers,
-            } => self.set_asr_settings(english, normalize, speakers),
+                suggest_terms,
+            } => self.set_asr_settings(english, normalize, speakers, suggest_terms),
             Command::SetProjectKnownSpeakers { profile_ids } => {
                 self.set_project_known_speakers(profile_ids.as_deref())
             }
@@ -470,6 +476,11 @@ impl Core {
                 dictionary_id,
                 terms,
             } => self.set_dictionary_terms(&dictionary_id, terms),
+            Command::AddDictionaryTerm {
+                dictionary_id,
+                term,
+                alias,
+            } => self.add_dictionary_term(&dictionary_id, term, alias),
             Command::RequestDictionaryTerms { dictionary_id } => {
                 self.dictionary_terms(&dictionary_id)
             }
@@ -483,6 +494,7 @@ impl Core {
         english: Option<bool>,
         normalize: Option<bool>,
         speakers: Option<bool>,
+        suggest_terms: Option<bool>,
     ) -> (CommandResult, Vec<CoreEvent>) {
         if english == Some(true)
             && let Some(reason) = &self.settings.english_unavailable
@@ -512,6 +524,13 @@ impl Core {
         {
             self.settings.speakers = speakers;
             events.extend(self.settings.persist(SPEAKERS, &speakers));
+            self.settings.changed = true;
+        }
+        if let Some(suggest) = suggest_terms
+            && suggest != self.settings.suggest_terms
+        {
+            self.settings.suggest_terms = suggest;
+            events.extend(self.settings.persist(SUGGEST_TERMS, &suggest));
             self.settings.changed = true;
         }
         (CommandResult::Accepted, events)
@@ -729,6 +748,44 @@ impl Core {
         match self.with_store(|s| s.set_terms(id, &terms)) {
             Ok(()) => {
                 self.refresh_dictionaries(true);
+                (CommandResult::Accepted, Vec::new())
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `AddDictionaryTerm`。同じ用語があれば別名を加え、無ければ語を足す（規則は辞書と同じ）。
+    pub fn add_dictionary_term(
+        &mut self,
+        id: &str,
+        term: String,
+        alias: Option<String>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let alias = alias.filter(|a| !a.is_empty() && *a != term);
+        let result = self.with_store(|s| {
+            let mut terms = s.terms(id)?;
+            match terms.iter_mut().find(|t| t.term == term) {
+                Some(existing) => match alias {
+                    Some(alias) if !existing.aliases.contains(&alias) => {
+                        existing.aliases.push(alias);
+                    }
+                    _ => return Ok(false),
+                },
+                None => terms.push(Term {
+                    term,
+                    reading: None,
+                    aliases: alias.into_iter().collect(),
+                    boost: None,
+                }),
+            }
+            s.set_terms(id, &terms)?;
+            Ok(true)
+        });
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.refresh_dictionaries(true);
+                }
                 (CommandResult::Accepted, Vec::new())
             }
             Err(rejection) => rejection,

@@ -19,6 +19,7 @@ mod actor;
 mod backup;
 mod core;
 pub mod demo;
+mod learning;
 mod playback;
 mod project;
 pub mod projection;

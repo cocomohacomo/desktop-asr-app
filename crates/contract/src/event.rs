@@ -90,6 +90,14 @@ pub enum CoreEvent {
         dictionary_id: String,
         terms: Vec<crate::DictionaryTerm>,
     },
+    /// 本文の修正から見つけた用語の候補（16.19.6）。登録はユーザーが `AddDictionaryTerm` で行う
+    /// （自動では登録しない）。`wrong` は修正前の表記（空なら書き足した語）。
+    #[serde(rename_all = "camelCase")]
+    TermSuggested {
+        segment_id: Id16,
+        term: String,
+        wrong: String,
+    },
     /// 波形の表示用データの状態（音声が替わると作り直す）。
     WaveformChanged {
         waveform: WaveformView,
@@ -363,6 +371,8 @@ pub struct AsrSettingsView {
     pub effective_speakers: bool,
     /// 既知話者の限定（無ければ限定しない）。`available` はこの PC の声紋ストアに居るか。
     pub known_speakers: Option<Vec<ProjectDictionaryView>>,
+    /// 本文の修正から用語の候補（`TermSuggested`）を出すか（既定は有効）。
+    pub suggest_terms: bool,
     pub hotwords: Vec<String>,
     /// モデルが書けない文字を含むため使われないホットワード。
     pub rejected_hotwords: Vec<String>,

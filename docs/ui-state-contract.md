@@ -284,6 +284,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.11.0: 話者識別を `SetAsrSettings { speakers }`（アプリ共通、初期 ON）と `SetProjectAsrSetting { setting: "speakers", value }`（プロジェクトの上書き）で切り替える。`settings` に `speakers`・`projectSpeakers`・`effectiveSpeakers` が加わる。反映はエンジンの作り直し（次の録音・認識から）。既知話者の範囲は `SetProjectKnownSpeakers { profileIds }`（声紋ストアの人の ID。`null` で限定しない。重複は `InvalidSetting`、声紋ストアにいない人は `UnknownVoiceprint`）で決め、.vdoc に参照として保存する（未保存の変更になり、Undo の対象ではない）。表示は `settings.knownSpeakers`（`{ id, name, available }` の並び。限定しなければ `null`）。範囲外の人と識別された発話には話者を付けない（強制的に割り当てない）ので、話者なしとして表示し、手で割り当てられるようにする。この PC の声紋ストアにいない人は `available = false`。
 
+契約 v0.12.0: 本文の修正を確定すると、修正から見つけた用語の候補が `TermSuggested { segmentId, term, wrong }` で届くことがある（`wrong` は修正前の表記。空なら書き足した語）。自動では登録しないので、控えめな提案（例: 「『クバネティス』を辞書に登録」）として出し、ユーザーが選んだら `AddDictionaryTerm { dictionaryId, term, alias }`（`alias` に `wrong` を渡すと、次から誤記を用語に置き換える。同じ用語があれば別名だけ加える。規則違反は `InvalidSetting`、無い辞書は `UnknownItem`）を送る。無視しても何も起きない。候補を出すかは `SetAsrSettings { suggestTerms }`（`settings.suggestTerms`、既定 ON）。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

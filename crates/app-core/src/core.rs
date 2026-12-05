@@ -100,6 +100,18 @@ fn invalid_id(value: &Id16) -> DomainError {
     )
 }
 
+/// 本文の操作が触れる Segment（用語の候補を探す所）。
+fn edited_segments(ops: &[TextOp]) -> Vec<Id16> {
+    ops.iter()
+        .flat_map(|op| match op {
+            TextOp::Insert { at, .. } => vec![at.segment_id.clone()],
+            TextOp::Delete { range } | TextOp::Replace { range, .. } => {
+                vec![range.start.segment_id.clone(), range.end.segment_id.clone()]
+            }
+        })
+        .collect()
+}
+
 fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
     SegmentId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
@@ -333,9 +345,15 @@ impl Core {
                 if ops.is_empty() {
                     return (CommandResult::Accepted, Vec::new());
                 }
-                self.edit(*base_doc_revision, "本文編集", |doc, _| {
-                    apply_text_ops(doc, ops)
-                })
+                let before = self.document.clone();
+                let (result, mut events) =
+                    self.edit(*base_doc_revision, "本文編集", |doc, _| {
+                        apply_text_ops(doc, ops)
+                    });
+                if result == CommandResult::Accepted {
+                    events.extend(self.term_suggestions(&before, &edited_segments(ops)));
+                }
+                (result, events)
             }
             Command::SplitSegment {
                 base_doc_revision,
@@ -408,6 +426,7 @@ impl Core {
             | Command::RenameDictionary { .. }
             | Command::DeleteDictionary { .. }
             | Command::SetDictionaryTerms { .. }
+            | Command::AddDictionaryTerm { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
             _ => reject(
                 RejectCode::NotImplemented,

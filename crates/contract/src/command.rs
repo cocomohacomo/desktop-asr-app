@@ -226,11 +226,15 @@ pub enum Command {
     // 状態は `AsrSettingsChanged`・`DictionariesChanged` で届く。Undo の対象ではない。
     /// 変える項目だけを送る。英語認識・正文化はエンジンを作り直すため、録音・認識の終わった後に
     /// 適用する（実行中の処理の条件は変えない, 16.37.5）。
+    #[serde(rename_all = "camelCase")]
     SetAsrSettings {
         english: Option<bool>,
         normalize: Option<bool>,
         /// 話者識別（話者分離。声紋ストアが使えれば登録した人の識別も行う）。
         speakers: Option<bool>,
+        /// 本文の修正から用語の候補を出す（登録はユーザーの操作だけ, 16.19.6）。
+        #[serde(default)]
+        suggest_terms: Option<bool>,
     },
     /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
     /// .vdoc に保存する（Undo の対象ではない）。
@@ -272,6 +276,15 @@ pub enum Command {
     SetDictionaryTerms {
         dictionary_id: String,
         terms: Vec<DictionaryTerm>,
+    },
+    /// 辞書へ 1 語を足す（修正からの用語の候補の登録など）。同じ用語があれば `alias` を
+    /// その別名に加える。
+    #[serde(rename_all = "camelCase")]
+    AddDictionaryTerm {
+        dictionary_id: String,
+        term: String,
+        /// 誤って認識された表記（用語へ置き換える別名）。
+        alias: Option<String>,
     },
     /// 辞書の語を `DictionaryTerms` で受け取る。
     #[serde(rename_all = "camelCase")]

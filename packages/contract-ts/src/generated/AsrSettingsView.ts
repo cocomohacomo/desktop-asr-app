@@ -37,7 +37,11 @@ speakers: boolean, projectSpeakers: boolean | null, effectiveSpeakers: boolean,
 /**
  * 既知話者の限定（無ければ限定しない）。`available` はこの PC の声紋ストアに居るか。
  */
-knownSpeakers: Array<ProjectDictionaryView> | null, hotwords: Array<string>, 
+knownSpeakers: Array<ProjectDictionaryView> | null, 
+/**
+ * 本文の修正から用語の候補（`TermSuggested`）を出すか（既定は有効）。
+ */
+suggestTerms: boolean, hotwords: Array<string>, 
 /**
  * モデルが書けない文字を含むため使われないホットワード。
  */

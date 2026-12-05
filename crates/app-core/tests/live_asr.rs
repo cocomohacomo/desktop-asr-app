@@ -318,6 +318,7 @@ fn settings_reach_the_real_engine() {
             english: Some(english),
             normalize: Some(false),
             speakers: None,
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );

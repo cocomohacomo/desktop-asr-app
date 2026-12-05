@@ -68,6 +68,7 @@ fn 既定値と入力の規則() {
         english: Some(true),
         normalize: None,
         speakers: None,
+        suggest_terms: None,
     });
     assert_eq!(reject_code(&result), Some(RejectCode::FeatureUnavailable));
 
@@ -75,6 +76,7 @@ fn 既定値と入力の規則() {
         english: None,
         normalize: Some(false),
         speakers: None,
+        suggest_terms: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     assert!(
@@ -312,6 +314,7 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
             english: Some(true),
             normalize: Some(false),
             speakers: None,
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );
@@ -330,6 +333,7 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
             english: None,
             normalize: None,
             speakers: Some(false),
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );
@@ -375,6 +379,7 @@ fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
             english: Some(true),
             normalize: None,
             speakers: None,
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );
@@ -402,6 +407,7 @@ fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
             english: Some(false),
             normalize: None,
             speakers: None,
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );
@@ -455,6 +461,7 @@ fn 認識中の変更は終わってから反映する() {
             english: None,
             normalize: Some(false),
             speakers: None,
+            suggest_terms: None,
         }),
         CommandResult::Accepted
     );
@@ -727,4 +734,108 @@ fn プロジェクトの設定は保存して開くと戻りエンジンに反�
     assert_eq!(settings.project_dictionaries[0].id, medical);
     let last = created(&factory).last().cloned().unwrap();
     assert!(!last.normalize && last.dictionary.is_some());
+}
+
+#[test]
+fn 本文の修正から用語の候補を出し_登録はユーザーの操作で行う() {
+    use contract::{Id16, TextOp, TextPos, TextSpan};
+    use domain::testing::{chunk, doc, s, seg};
+    let document = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            seg(1, 0, 16_000, "クーバネティスを使う", None),
+            seg(2, 16_000, 32_000, "それで行きました", None),
+        ],
+    );
+    let mut core = Core::new(
+        document,
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let at = |n: u32, offset: u32| TextPos {
+        segment_id: Id16(s(n).to_string()),
+        offset,
+    };
+    let fix = |core: &mut Core, n: u32, from: u32, to: u32, text: &str| {
+        let base_doc_revision = core.revision();
+        let (result, events) = core.execute(&Command::CommitSegmentEdit {
+            base_doc_revision,
+            ops: vec![TextOp::Replace {
+                range: TextSpan {
+                    start: at(n, from),
+                    end: at(n, to),
+                },
+                text: text.into(),
+            }],
+        });
+        assert_eq!(result, CommandResult::Accepted);
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::TermSuggested {
+                    segment_id,
+                    term,
+                    wrong,
+                } => Some((segment_id, term, wrong)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // 「ー」を消す修正 → 語の全体を候補にする（登録はしない）。
+    let suggested = fix(&mut core, 1, 1, 2, "");
+    assert_eq!(
+        suggested,
+        vec![(
+            Id16(s(1).to_string()),
+            "クバネティス".to_owned(),
+            "クーバネティス".to_owned()
+        )]
+    );
+    assert!(core.engine_dictionary().is_none(), "自動では登録しない");
+    // 送り仮名の直しは候補にしない。
+    assert_eq!(fix(&mut core, 2, 3, 8, "行った"), Vec::new());
+
+    // ユーザーが登録する。誤記は別名になり、同じ語にもう一度足すと別名だけ加わる。
+    let add = |core: &mut Core, term: &str, alias: Option<&str>| {
+        core.execute(&Command::AddDictionaryTerm {
+            dictionary_id: "common".into(),
+            term: term.into(),
+            alias: alias.map(Into::into),
+        })
+        .0
+    };
+    assert_eq!(
+        add(&mut core, "クバネティス", Some("クーバネティス")),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        add(&mut core, "クバネティス", Some("クバネテス")),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        reject_code(&add(&mut core, "", None)),
+        Some(RejectCode::InvalidSetting)
+    );
+    let dictionary: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(
+        dictionary[0],
+        serde_json::json!({"term": "クバネティス", "aliases": ["クーバネティス", "クバネテス"]})
+    );
+
+    // 辞書にある語（同じ誤記）はもう候補にしない。
+    fix(&mut core, 1, 0, 6, "クーバネティス");
+    assert_eq!(fix(&mut core, 1, 1, 2, ""), Vec::new());
+
+    // 設定で止められる。
+    core.execute(&Command::SetAsrSettings {
+        english: None,
+        normalize: None,
+        speakers: None,
+        suggest_terms: Some(false),
+    });
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(!settings.suggest_terms);
+    assert_eq!(fix(&mut core, 1, 0, 6, "ドッカー"), Vec::new());
 }
