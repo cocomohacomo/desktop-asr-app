@@ -10,8 +10,6 @@ publish = false
 
 [workspace.dependencies]
 domain = { path = "crates/domain" }
-editing = { path = "crates/editing" }
-events = { path = "crates/events" }
 unicode-segmentation = "1.12"
 rand = "0.9"
 

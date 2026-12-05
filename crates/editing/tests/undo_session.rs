@@ -39,7 +39,7 @@ fn 分割のundoはidと系譜と時刻を含めて復元しredoで再適用す�
         panic!("Segmentは1つ")
     };
     assert!(Arc::ptr_eq(&d.segments()[0], restored));
-    assert!(undone.lineage().is_empty());
+    assert_eq!(undone.lineage().len(), 0);
 
     let redone = history.redo(&undone).unwrap();
     let ids = |x: &TranscriptDocument| x.segments().iter().map(|y| y.id()).collect::<Vec<_>>();
@@ -73,7 +73,7 @@ fn chunk結合のundoはchunkと系譜を戻す() {
     history.record("Chunk結合", DocumentChange::compute(&d, &merged));
     let undone = history.undo(&merged).unwrap();
     assert_eq!(undone.chunks(), d.chunks());
-    assert!(undone.lineage().is_empty());
+    assert_eq!(undone.lineage().len(), 0);
 }
 
 #[test]
