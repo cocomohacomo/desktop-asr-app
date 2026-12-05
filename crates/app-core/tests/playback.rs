@@ -100,11 +100,17 @@ impl FakeSink {
         };
         let clock = sink.clone();
         std::thread::spawn(move || {
+            // 経過時間から鳴らす量を決める（sleep の粒度が粗い OS でも実時間で進む）。
+            let start = std::time::Instant::now();
+            let mut consumed = 0u64;
             while Arc::strong_count(&clock.queue) > 1 {
                 std::thread::sleep(Duration::from_millis(1));
+                let due = (start.elapsed().as_secs_f64() * f64::from(RATE)) as u64;
                 let volume = *clock.volume.lock().unwrap();
                 let mut queue = clock.queue.lock().unwrap();
-                let n = queue.len().min(16);
+                let n = queue.len().min((due - consumed) as usize);
+                // 出力が空でも時間は進む（無音を鳴らしたのと同じ）。
+                consumed = due;
                 let frames: Vec<f32> = queue.drain(..n).map(|x| x * volume).collect();
                 drop(queue);
                 clock.heard.lock().unwrap().extend(frames);
