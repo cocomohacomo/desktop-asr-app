@@ -95,6 +95,7 @@ pub struct Segment {
     chars: Vec<TranscriptChar>,
     language: Option<String>,
     text: String,
+    edited: bool,
 }
 
 impl Segment {
@@ -135,6 +136,7 @@ impl Segment {
             chars,
             language,
             text,
+            edited: false,
         })
     }
 
@@ -181,6 +183,18 @@ impl Segment {
         &self.text
     }
 
+    /// ユーザーが本文を編集したSegmentか。後着のASR結果で上書きしない（16.37.2）。
+    pub fn is_edited(&self) -> bool {
+        self.edited
+    }
+
+    /// 編集済みの印を付けたSegment。
+    #[must_use]
+    pub fn mark_edited(mut self, edited: bool) -> Self {
+        self.edited = self.edited || edited;
+        self
+    }
+
     /// 書記素クラスタ数。
     pub fn len(&self) -> usize {
         self.chars.len()
@@ -207,7 +221,7 @@ impl Segment {
         spans
     }
 
-    /// 文字だけを差し替えたSegment（ID・範囲・精度・言語は維持）。
+    /// 文字だけを差し替えたSegment（ID・範囲・精度・言語・編集済みの印は維持）。
     pub fn with_chars(&self, chars: Vec<TranscriptChar>) -> DomainResult<Self> {
         Self::new(
             self.id,
@@ -216,6 +230,7 @@ impl Segment {
             self.precision,
             self.language.clone(),
         )
+        .map(|s| s.mark_edited(self.edited))
     }
 }
 

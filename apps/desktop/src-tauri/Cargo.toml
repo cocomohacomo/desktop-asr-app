@@ -1,0 +1,25 @@
+[package]
+name = "desktop-asr"
+version = "0.1.0"
+description = "Tauri シェル（薄く保つ。処理は crates/app-core）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "desktop_asr_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde.workspace = true
+app-core.workspace = true
+contract.workspace = true
+domain.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,311 @@
+//! コマンド処理・差分・コアアクター。
+
+use std::sync::{Arc, Mutex};
+
+use app_core::projection::apply_patch;
+use app_core::{Core, CoreHandle, SpeakerEntry};
+use contract::{
+    AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode, TextOp,
+    TextPos, TextSpan,
+};
+use domain::testing::{SequentialIdSource, aligned, chunk, doc, s, sp, standard};
+
+fn core() -> Core {
+    let speakers = vec![
+        SpeakerEntry {
+            id: sp('a'),
+            name: "A".into(),
+        },
+        SpeakerEntry {
+            id: sp('b'),
+            name: "B".into(),
+        },
+    ];
+    Core::new(
+        standard(),
+        speakers,
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+fn sid(n: u32) -> Id16 {
+    Id16(s(n).to_string())
+}
+
+fn pos(n: u32, offset: u32) -> TextPos {
+    TextPos {
+        segment_id: sid(n),
+        offset,
+    }
+}
+
+fn span(from: (u32, u32), to: (u32, u32)) -> TextSpan {
+    TextSpan {
+        start: pos(from.0, from.1),
+        end: pos(to.0, to.1),
+    }
+}
+
+fn insert(n: u32, offset: u32, text: &str) -> TextOp {
+    TextOp::Insert {
+        at: pos(n, offset),
+        text: text.into(),
+    }
+}
+
+fn texts(view: &DocumentView) -> String {
+    view.segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Accepted => None,
+        CommandResult::Rejected { code, .. } => Some(*code),
+    }
+}
+
+/// UI側の手元の状態を、イベントから組み立て直す（UIの適用手順の模擬）。
+fn replay(mut view: DocumentView, events: &[CoreEvent]) -> DocumentView {
+    for event in events {
+        match event {
+            CoreEvent::DocumentSnapshot { document } => view = document.clone(),
+            CoreEvent::DocumentPatch { patch } => {
+                view = apply_patch(&view, patch).expect("版が連続し、差分を適用できる");
+            }
+            _ => {}
+        }
+    }
+    view
+}
+
+#[test]
+fn 射影はchunkとsegmentの多対多関連と話者spanを含む() {
+    let core = core();
+    let view = core.view();
+    assert_eq!(view.doc_revision, 1);
+    assert_eq!(texts(view), "こんにちは|今日は|晴れです");
+    assert_eq!(view.segments[1].chunk_ids.len(), 2); // Segment 2 は Chunk 1, 2 にまたがる
+    assert_eq!(
+        view.segments[0].speaker_spans[0].speaker_id,
+        Some(Id16(sp('a').to_string()))
+    );
+    assert_eq!(view.speakers.len(), 2);
+    assert!(!view.segments[0].edit_protected);
+}
+
+#[test]
+fn 本文編集の確定は1つの差分とundo単位になる() {
+    let mut core = core();
+    let before = core.view().clone();
+    let (result, events) = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(2, 3, "も"), insert(2, 4, "快晴")],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let CoreEvent::DocumentPatch { patch } = &events[0] else {
+        panic!("差分が届く")
+    };
+    assert_eq!(patch.segment_blocks.len(), 1);
+    assert_eq!(patch.segment_blocks[0].remove_ids, [sid(2)]);
+    assert!(patch.chunks.is_none());
+    assert!(
+        matches!(&events[1], CoreEvent::UndoStateChanged { can_undo: true, undo_label: Some(l), .. } if l == "本文編集")
+    );
+
+    let replayed = replay(before, &events);
+    assert_eq!(&replayed, core.view());
+    assert_eq!(texts(&replayed), "こんにちは|今日はも快晴|晴れです");
+    assert!(replayed.segments[1].edit_protected);
+
+    let (undo, events) = core.execute(&Command::Undo);
+    assert_eq!(undo, CommandResult::Accepted);
+    let replayed = replay(replayed, &events);
+    assert_eq!(texts(&replayed), "こんにちは|今日は|晴れです");
+    assert!(!replayed.segments[1].edit_protected);
+    assert_eq!(replayed.doc_revision, 3);
+}
+
+#[test]
+fn 古い版を基準にした編集は対象が重ならなければ最新へ適用する() {
+    let mut core = core();
+    let first = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(1, 0, "A")],
+    });
+    assert_eq!(first.0, CommandResult::Accepted);
+    // 同じ版1を基準にした別Segmentの編集（UIがまだ版2を受け取っていない）
+    let second = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(3, 0, "B")],
+    });
+    assert_eq!(second.0, CommandResult::Accepted);
+    assert_eq!(texts(core.view()), "Aこんにちは|今日は|B晴れです");
+    // 同じSegmentを版1基準で編集すると、別の操作で変わっているため拒否
+    let third = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(1, 0, "C")],
+    });
+    assert_eq!(code(&third.0), Some(RejectCode::StaleRevision));
+    assert!(third.1.is_empty());
+    // 存在しない版
+    let unknown = core.execute(&Command::SplitSegment {
+        base_doc_revision: 99,
+        at: pos(1, 1),
+    });
+    assert_eq!(code(&unknown.0), Some(RejectCode::StaleRevision));
+}
+
+#[test]
+fn ドメインの拒否理由を契約のコードで返す() {
+    let mut core = core();
+    let cases = [
+        (
+            Command::SplitSegment {
+                base_doc_revision: 1,
+                at: pos(1, 0),
+            },
+            RejectCode::SplitAtEdge,
+        ),
+        (
+            Command::SplitSegment {
+                base_doc_revision: 1,
+                at: pos(1, 2),
+            },
+            RejectCode::SplitTimeUndetermined,
+        ),
+        (
+            Command::MergeSegments {
+                base_doc_revision: 1,
+                segment_ids: vec![sid(1), sid(3)],
+            },
+            RejectCode::MergeNotAdjacent,
+        ),
+        (
+            Command::CommitSegmentEdit {
+                base_doc_revision: 1,
+                ops: vec![TextOp::Replace {
+                    range: span((1, 0), (1, 5)),
+                    text: "新".into(),
+                }],
+            },
+            RejectCode::NoTargetSegment,
+        ),
+        (
+            // 未確定編集の対象外Segmentへの編集（ADR-0002 I-8）
+            Command::CommitSegmentEdit {
+                base_doc_revision: 1,
+                ops: vec![insert(1, 0, "X"), insert(3, 0, "Y")],
+            },
+            RejectCode::PendingEdit,
+        ),
+        (
+            Command::CommitSegmentEdit {
+                base_doc_revision: 1,
+                ops: vec![insert(1, 1, "\u{0301}")],
+            },
+            RejectCode::GraphemeBoundary,
+        ),
+        (
+            Command::SplitSegment {
+                base_doc_revision: 1,
+                at: TextPos {
+                    segment_id: Id16("bad".into()),
+                    offset: 0,
+                },
+            },
+            RejectCode::InvariantViolation,
+        ),
+        (Command::Undo, RejectCode::InvariantViolation),
+        (Command::StartRecording, RejectCode::NotImplemented),
+    ];
+    for (command, expected) in cases {
+        let (result, events) = core.execute(&command);
+        assert_eq!(code(&result), Some(expected), "{command:?}");
+        assert!(events.is_empty());
+    }
+    assert_eq!(core.revision(), 1); // 拒否では状態を変えない
+}
+
+#[test]
+fn 構造編集と話者変更の差分も往復できる() {
+    let document = doc(
+        vec![chunk(1, 0, 16_000), chunk(2, 16_000, 32_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('b'))),
+        ],
+    );
+    let mut core = Core::new(
+        document,
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let mut view = core.view().clone();
+    let commands = [
+        Command::SplitSegment {
+            base_doc_revision: 1,
+            at: pos(1, 2),
+        },
+        Command::MergeChunks {
+            base_doc_revision: 2,
+            chunk_ids: vec![
+                Id16(domain::testing::c(1).to_string()),
+                Id16(domain::testing::c(2).to_string()),
+            ],
+        },
+        Command::AssignSpeaker {
+            base_doc_revision: 3,
+            target: AssignSpeakerTarget::SpanAt { at: pos(2, 1) },
+            speaker_id: None,
+        },
+        Command::Undo,
+        Command::Undo,
+        Command::Redo,
+    ];
+    for command in &commands {
+        let (result, events) = core.execute(command);
+        assert_eq!(result, CommandResult::Accepted, "{command:?}");
+        view = replay(view, &events);
+        assert_eq!(&view, core.view(), "{command:?}");
+    }
+    assert_eq!(view.chunks.len(), 1);
+    assert_eq!(texts(&view), "ab|cd|efgh");
+}
+
+#[test]
+fn コアアクターは購読時に全体を送りコマンドのイベントを順に配る() {
+    let handle = CoreHandle::spawn(core());
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    handle.subscribe(Box::new(move |e| {
+        sink.lock().unwrap().push(e.clone());
+        true
+    }));
+    // 一度だけ受け取って購読をやめる受け取り口
+    let once = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&once);
+    handle.subscribe(Box::new(move |_| {
+        *counter.lock().unwrap() += 1;
+        false
+    }));
+
+    let result = handle.execute(Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(1, 5, "。")],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    drop(handle); // 受け付け済みの処理を終えてから止まる
+
+    let received = received.lock().unwrap();
+    assert!(matches!(received[0], CoreEvent::DocumentSnapshot { .. }));
+    assert!(
+        received
+            .iter()
+            .any(|e| matches!(e, CoreEvent::DocumentPatch { patch } if patch.doc_revision == 2))
+    );
+    assert_eq!(*once.lock().unwrap(), 1);
+}

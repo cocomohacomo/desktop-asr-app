@@ -41,14 +41,16 @@ pub fn split_segment(
         left_chars.to_vec(),
         segment.precision(),
         language.clone(),
-    )?;
+    )?
+    .mark_edited(segment.is_edited());
     let right = Segment::new(
         right_id,
         right_range,
         right_chars.to_vec(),
         segment.precision(),
         language,
-    )?;
+    )?
+    .mark_edited(segment.is_edited());
 
     let mut segments = document.segments().to_vec();
     segments.splice(index..=index, [Arc::new(left), Arc::new(right)]);
@@ -133,7 +135,8 @@ pub fn merge_segments(
         .collect();
 
     let merged_id = SegmentId(new_id(document, ids, &[]));
-    let merged = Segment::new(merged_id, range, chars, precision, language)?;
+    let merged = Segment::new(merged_id, range, chars, precision, language)?
+        .mark_edited(sources.iter().any(|s| s.is_edited()));
 
     let first = indexes[0];
     let mut segments = document.segments().to_vec();

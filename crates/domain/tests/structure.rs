@@ -358,3 +358,34 @@ fn 接していないchunkは結合しない() {
     let error = merge_chunks(&d, &[c(1), c(2)], &mut SequentialIdSource::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ChunksNotAdjacent);
 }
+
+#[test]
+fn 編集済みの印は分割と結合で引き継ぐ() {
+    let edited = Arc::new(
+        Segment::from_text(
+            s(1),
+            range(0, 10),
+            "ab",
+            None,
+            TimePrecision::ChunkFallback,
+            None,
+        )
+        .unwrap()
+        .mark_edited(true),
+    );
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![edited, seg(2, 10, 20, "c", None)],
+    );
+    assert!(!d.segments()[1].is_edited());
+    let split = split_segment(&d, at(1, 1), &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert!(split.segments()[..2].iter().all(|x| x.is_edited()));
+    let merged = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert!(merged.segments()[0].is_edited());
+    let assigned = assign_speaker(&d, &[s(1)], Some(sp('a'))).unwrap().document;
+    assert!(assigned.segments()[0].is_edited());
+}

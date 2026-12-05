@@ -1,0 +1,190 @@
+//! ステータスバー（§4.5, ui-state-contract §3.3）。本文テキストは含めない（R4）。
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::common::{Progress, SamplePos};
+use crate::event::FeatureKey;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusView {
+    pub recording: RecordingStatus,
+    pub engines: EngineStatus,
+    pub asr: AsrStatus,
+    pub speaker: SpeakerStatus,
+    pub save: SaveStatus,
+    pub batch: BatchStatus,
+    /// メモリ不足で制限中の機能（16.37.4）。
+    pub limited_by_memory: Vec<FeatureKey>,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatus {
+    pub state: RecordingState,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u16>,
+    /// 取得済み境界。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_until: Option<SamplePos>,
+    /// 永続化を確認した境界（R5: これより後ろを保存済みと見せない）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persisted_until: Option<SamplePos>,
+    /// 録音状態とは別に持つ（16.26.2）。
+    pub persistence: PersistenceState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingState {
+    Idle,
+    Starting,
+    Recording,
+    Stopping,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PersistenceState {
+    Ok,
+    Failed,
+}
+
+/// Live / Offline の2系統（16.37.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EngineStatus {
+    pub live: LiveEngineState,
+    pub offline: OfflineEngineState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveEngineState {
+    /// 準備中でも録音は開始できる。
+    Preparing,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineEngineState {
+    Released,
+    Loading,
+    Ready,
+    Busy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrStatus {
+    pub state: AsrState,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub progress: Progress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AsrState {
+    Idle,
+    LoadingModel,
+    Running,
+    Cancelling,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpeakerStatus {
+    pub state: SpeakerState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeakerState {
+    Off,
+    Running,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveStatus {
+    pub state: SaveState,
+    /// ISO 8601。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_saved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SaveState {
+    Saved,
+    Dirty,
+    Saving,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BatchStatus {
+    pub running: u32,
+    pub queued: u32,
+    pub progress: Progress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Issue {
+    pub level: crate::event::NoticeLevel,
+    pub code: String,
+    pub message: String,
+}
+
+impl StatusView {
+    /// 何も動いていない状態。
+    pub fn idle() -> Self {
+        Self {
+            recording: RecordingStatus {
+                state: RecordingState::Idle,
+                device: None,
+                channels: None,
+                captured_until: None,
+                persisted_until: None,
+                persistence: PersistenceState::Ok,
+            },
+            engines: EngineStatus {
+                live: LiveEngineState::Preparing,
+                offline: OfflineEngineState::Released,
+            },
+            asr: AsrStatus {
+                state: AsrState::Idle,
+                stage: None,
+                progress: Progress::None,
+            },
+            speaker: SpeakerStatus {
+                state: SpeakerState::Off,
+            },
+            save: SaveStatus {
+                state: SaveState::Saved,
+                last_saved_at: None,
+            },
+            batch: BatchStatus {
+                running: 0,
+                queued: 0,
+                progress: Progress::None,
+            },
+            limited_by_memory: Vec::new(),
+            issues: Vec::new(),
+        }
+    }
+}

@@ -4,6 +4,7 @@
 - 対応基本仕様: v3.14
 - 対応文書: docs/implementation-code-plan.md §4（UI ↔ コア契約）、docs/pen-dev-ui-design-instructions.md v1.0、docs/adr/0002-domain-model.md
 - 状態: 初版（レビュー待ち）。pen.dev の STEP 2（APP-01）着手前に共有する。
+- §3 の提案は契約 v0.2.0（`crates/contract`）に反映済み。差分: 提案の範囲 `range: { from, to }` は `from` / `to` に平坦化した。`DocumentPatch` は「アンカー直後のSegment群の置き換え」の列とした。`PlaybackStateChanged`・`SettingsChanged`・§3.6 の文字時刻は、対応する機能の実装時に追加する。
 
 ---
 

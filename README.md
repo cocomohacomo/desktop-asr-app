@@ -21,16 +21,46 @@ Tauri 2 + React + TypeScript（UI）、Rust（コア）。詳細は [ADR-0001](d
 
 ## 開発
 
-Rust 1.85 以上（edition 2024）。
+Rust 1.85 以上（edition 2024）、Node.js 22 以上、pnpm 10。Linux では Tauri 用に WebKitGTK 4.1 の開発パッケージが必要（.github/workflows/ci.yml 参照）。
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm dev
+```
+
+`pnpm dev` はブラウザで Mock Backend を使って画面を開く（`?scenario=idle` でシナリオを選ぶ）。Tauri アプリとして起動するときは次を使う。
+
+```bash
+pnpm tauri dev
+```
+
+テスト:
 
 ```bash
 cargo test --workspace --all-features
 ```
 
-| クレート | 内容 |
+```bash
+pnpm typecheck && pnpm test
+```
+
+契約（`crates/contract`）を変えたら TypeScript の型を生成し直す（`cargo test` が生成物の古さを検出する）。
+
+```bash
+pnpm contract:generate
+```
+
+| 場所 | 内容 |
 |---|---|
 | `crates/domain` | ID・時間軸・書記素・Chunk/Segment の不変条件、構造編集（分割・結合・話者・Chunk結合） |
 | `crates/editing` | 文字編集、差分による Undo/Redo、未確定編集 |
 | `crates/events` | Job世代管理、順序付きイベント配送 |
+| `crates/contract` | UI ↔ コア契約の型（正本）。ts-rs で TypeScript を生成 |
+| `crates/app-core` | コマンド処理、画面向けの射影と差分、コアアクター |
+| `packages/contract-ts` | 生成された契約の型と、差分の適用処理 |
+| `apps/desktop` | Tauri アプリ（`src/` は React UI、`src-tauri/` は Tauri シェル） |
 
 内部表現と仕様解釈は [ADR-0002](docs/adr/0002-domain-model.md)。

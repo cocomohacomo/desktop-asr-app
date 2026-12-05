@@ -228,3 +228,14 @@ fn 範囲が逆順なら拒否する() {
         ErrorKind::InvalidPosition
     );
 }
+
+#[test]
+fn 文字編集したsegmentは編集済みになる() {
+    let d = standard();
+    assert!(!d.segments()[0].is_edited());
+    let edited = insert(&d, at(1, 0), "X").unwrap().document;
+    assert!(edited.segments()[0].is_edited());
+    assert!(!edited.segments()[1].is_edited());
+    let deleted = delete(&d, span((1, 4), (2, 1))).unwrap().document;
+    assert!(deleted.segments()[..2].iter().all(|x| x.is_edited()));
+}

@@ -1,0 +1,349 @@
+//! コマンド処理と文書状態の保持。
+
+use std::collections::VecDeque;
+
+use contract::{
+    AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode,
+    SpeakerView, StatusView, TextOp, TextPos, TextSpan,
+};
+use domain::structure;
+use domain::{
+    ChunkId, DomainError, DomainResult, ErrorKind, IdSource, SegmentId, SpeakerId, TextPosition,
+    TextRange, TranscriptDocument,
+};
+use editing::{DocumentChange, EditSession, UndoHistory};
+
+use crate::projection;
+
+/// 話者の登録情報（表示名）。声紋・参照データは P7 で扱う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeakerEntry {
+    pub id: SpeakerId,
+    pub name: String,
+}
+
+/// `baseDocRevision` からの編集を受け付ける過去の版の数。
+/// これより古い版を基準にした操作は `StaleRevision` で拒否する。
+const RECENT_REVISIONS: usize = 64;
+
+/// コアの状態。ドメイン状態を変更するのはこの型のメソッドだけ（単一書込者）。
+pub struct Core {
+    document: TranscriptDocument,
+    revision: u64,
+    /// 直近の版（`baseDocRevision` を基準にした編集の適用に使う）。
+    recent: VecDeque<(u64, TranscriptDocument)>,
+    history: UndoHistory,
+    speakers: Vec<SpeakerEntry>,
+    view: DocumentView,
+    ids: Box<dyn IdSource + Send>,
+}
+
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core")
+            .field("revision", &self.revision)
+            .field("segments", &self.document.segments().len())
+            .finish_non_exhaustive()
+    }
+}
+
+type Outcome = (CommandResult, Vec<CoreEvent>);
+
+fn reject(code: RejectCode, message: impl Into<String>) -> Outcome {
+    (CommandResult::rejected(code, message), Vec::new())
+}
+
+fn reject_error(error: &DomainError) -> Outcome {
+    reject(reject_code(error.kind), error.message.clone())
+}
+
+/// ドメインの失敗理由を拒否理由コード（ui-state-contract §6）へ対応づける。
+pub(crate) fn reject_code(kind: ErrorKind) -> RejectCode {
+    match kind {
+        ErrorKind::NoTargetSegment => RejectCode::NoTargetSegment,
+        ErrorKind::SplitAtEdge => RejectCode::SplitAtEdge,
+        ErrorKind::SplitTimeUndetermined => RejectCode::SplitTimeUndetermined,
+        ErrorKind::MergeNotAdjacent => RejectCode::MergeNotAdjacent,
+        ErrorKind::ChunksNotAdjacent => RejectCode::ChunksNotAdjacent,
+        ErrorKind::GraphemeBoundary => RejectCode::GraphemeBoundary,
+        ErrorKind::PendingEdit => RejectCode::PendingEdit,
+        ErrorKind::StaleRevision => RejectCode::StaleRevision,
+        ErrorKind::SegmentEmpty
+        | ErrorKind::SegmentContainsLineBreak
+        | ErrorKind::SegmentWithoutChunk
+        | ErrorKind::DuplicateId
+        | ErrorKind::ChunksOverlap
+        | ErrorKind::UnknownSegment
+        | ErrorKind::UnknownChunk
+        | ErrorKind::InvalidPosition
+        | ErrorKind::InvalidRange
+        | ErrorKind::MergeTooFew
+        | ErrorKind::NothingToUndo
+        | ErrorKind::NothingToRedo => RejectCode::InvariantViolation,
+    }
+}
+
+fn invalid_id(value: &Id16) -> DomainError {
+    DomainError::new(
+        ErrorKind::UnknownSegment,
+        format!("IDの形式が不正です: {}", value.0),
+    )
+}
+
+fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
+    SegmentId::parse(&value.0).ok_or_else(|| invalid_id(value))
+}
+
+fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
+    ChunkId::parse(&value.0).ok_or_else(|| invalid_id(value))
+}
+
+fn speaker_id(value: &Id16) -> DomainResult<SpeakerId> {
+    SpeakerId::parse(&value.0).ok_or_else(|| invalid_id(value))
+}
+
+fn position(value: &TextPos) -> DomainResult<TextPosition> {
+    Ok(TextPosition::new(
+        segment_id(&value.segment_id)?,
+        value.offset as usize,
+    ))
+}
+
+fn range(value: &TextSpan) -> DomainResult<TextRange> {
+    Ok(TextRange::new(
+        position(&value.start)?,
+        position(&value.end)?,
+    ))
+}
+
+/// 未確定編集の操作列を1つの編集セッションで適用する（対象範囲の制限 ADR-0002 I-8 を含む）。
+fn apply_text_ops(
+    document: &TranscriptDocument,
+    ops: &[TextOp],
+) -> DomainResult<TranscriptDocument> {
+    let first = match &ops[0] {
+        TextOp::Insert { at, .. } => at,
+        TextOp::Delete { range } | TextOp::Replace { range, .. } => &range.start,
+    };
+    let mut session = EditSession::begin(document, position(first)?);
+    for op in ops {
+        match op {
+            TextOp::Insert { at, text } => {
+                session.move_caret(position(at)?)?;
+                session.insert(text)?;
+            }
+            TextOp::Delete { range: r } => {
+                session.delete(range(r)?)?;
+            }
+            TextOp::Replace { range: r, text } => {
+                session.replace(range(r)?, text)?;
+            }
+        }
+    }
+    Ok(session.working().clone())
+}
+
+impl Core {
+    pub fn new(
+        document: TranscriptDocument,
+        speakers: Vec<SpeakerEntry>,
+        ids: Box<dyn IdSource + Send>,
+    ) -> Self {
+        let revision = 1;
+        let view = projection::document_view(&document, revision, &speaker_views(&speakers));
+        Self {
+            recent: VecDeque::from([(revision, document.clone())]),
+            document,
+            revision,
+            history: UndoHistory::new(),
+            speakers,
+            view,
+            ids,
+        }
+    }
+
+    pub fn document(&self) -> &TranscriptDocument {
+        &self.document
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn view(&self) -> &DocumentView {
+        &self.view
+    }
+
+    /// 購読開始・再同期時に送るイベント（文書全体と現在の状態）。
+    pub fn snapshot_events(&self) -> Vec<CoreEvent> {
+        vec![
+            CoreEvent::DocumentSnapshot {
+                document: self.view.clone(),
+            },
+            self.undo_state(),
+            CoreEvent::StatusChanged {
+                status: StatusView::idle(),
+            },
+        ]
+    }
+
+    /// コマンドを処理する。拒否した場合は状態を変えない。
+    pub fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
+        match command {
+            Command::GetDocumentSnapshot => (CommandResult::Accepted, self.snapshot_events()),
+            Command::CommitSegmentEdit {
+                base_doc_revision,
+                ops,
+            } => {
+                if ops.is_empty() {
+                    return (CommandResult::Accepted, Vec::new());
+                }
+                self.edit(*base_doc_revision, "本文編集", |doc, _| {
+                    apply_text_ops(doc, ops)
+                })
+            }
+            Command::SplitSegment {
+                base_doc_revision,
+                at,
+            } => self.edit(*base_doc_revision, "Segment分割", |doc, ids| {
+                Ok(structure::split_segment(doc, position(at)?, ids)?.document)
+            }),
+            Command::MergeSegments {
+                base_doc_revision,
+                segment_ids,
+            } => self.edit(*base_doc_revision, "Segment結合", |doc, ids| {
+                let targets = segment_ids
+                    .iter()
+                    .map(segment_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                Ok(structure::merge_segments(doc, &targets, ids)?.document)
+            }),
+            Command::MergeChunks {
+                base_doc_revision,
+                chunk_ids,
+            } => self.edit(*base_doc_revision, "Chunk結合", |doc, ids| {
+                let targets = chunk_ids
+                    .iter()
+                    .map(chunk_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                structure::merge_chunks(doc, &targets, ids)
+            }),
+            Command::AssignSpeaker {
+                base_doc_revision,
+                target,
+                speaker_id: speaker,
+            } => self.edit(*base_doc_revision, "話者の変更", |doc, _| {
+                let speaker = speaker.as_ref().map(speaker_id).transpose()?;
+                let result = match target {
+                    AssignSpeakerTarget::Segments { segment_ids } => {
+                        let targets = segment_ids
+                            .iter()
+                            .map(segment_id)
+                            .collect::<DomainResult<Vec<_>>>()?;
+                        structure::assign_speaker(doc, &targets, speaker)?
+                    }
+                    AssignSpeakerTarget::SpanAt { at } => {
+                        structure::assign_speaker_to_span_at(doc, position(at)?, speaker)?
+                    }
+                };
+                Ok(result.document)
+            }),
+            Command::Undo => match self.history.undo(&self.document) {
+                Ok(document) => (CommandResult::Accepted, self.commit(document)),
+                Err(e) => reject_error(&e),
+            },
+            Command::Redo => match self.history.redo(&self.document) {
+                Ok(document) => (CommandResult::Accepted, self.commit(document)),
+                Err(e) => reject_error(&e),
+            },
+            _ => reject(
+                RejectCode::NotImplemented,
+                "この操作はまだ実装されていません。",
+            ),
+        }
+    }
+
+    /// `base` の版を基準に操作を行い、その差分を最新の文書へ適用する。
+    ///
+    /// 基準の版より後に届いた変更（ASRのFinal等）は、操作の対象と重ならなければ保持される。
+    /// 重なる場合は `StaleRevision` で拒否する（16.29.4）。
+    fn edit(
+        &mut self,
+        base: u64,
+        label: &str,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        let Some(base_document) = self
+            .recent
+            .iter()
+            .find(|(r, _)| *r == base)
+            .map(|(_, d)| d.clone())
+        else {
+            return reject(
+                RejectCode::StaleRevision,
+                "文書が更新されています。最新の状態で操作し直してください。",
+            );
+        };
+        let edited = match operation(&base_document, self.ids.as_mut()) {
+            Ok(d) => d,
+            Err(e) => return reject_error(&e),
+        };
+        let change = DocumentChange::compute(&base_document, &edited);
+        if change.is_empty() {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        match change.apply_to(&self.document) {
+            Ok(document) => {
+                self.history.record(label, change);
+                (CommandResult::Accepted, self.commit(document))
+            }
+            Err(e) => reject_error(&e),
+        }
+    }
+
+    /// 新しい文書を確定し、版を進め、差分イベントを作る。
+    fn commit(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
+        self.revision += 1;
+        self.document = document;
+        self.recent
+            .push_back((self.revision, self.document.clone()));
+        if self.recent.len() > RECENT_REVISIONS {
+            self.recent.pop_front();
+        }
+        let view = projection::document_view(
+            &self.document,
+            self.revision,
+            &speaker_views(&self.speakers),
+        );
+        let event = match projection::diff(&self.view, &view) {
+            Some(patch) => CoreEvent::DocumentPatch { patch },
+            None => CoreEvent::DocumentSnapshot {
+                document: view.clone(),
+            },
+        };
+        self.view = view;
+        vec![event, self.undo_state()]
+    }
+
+    fn undo_state(&self) -> CoreEvent {
+        CoreEvent::UndoStateChanged {
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            undo_label: self.history.peek_undo().map(|e| e.label.clone()),
+            redo_label: self.history.peek_redo().map(|e| e.label.clone()),
+        }
+    }
+}
+
+fn speaker_views(speakers: &[SpeakerEntry]) -> Vec<SpeakerView> {
+    speakers
+        .iter()
+        .map(|s| SpeakerView {
+            id: Id16(s.id.to_string()),
+            name: s.name.clone(),
+        })
+        .collect()
+}

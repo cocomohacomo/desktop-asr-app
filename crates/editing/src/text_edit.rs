@@ -40,7 +40,7 @@ pub fn insert(
     );
 
     let mut segments = document.segments().to_vec();
-    segments[index] = Arc::new(segment.with_chars(chars)?);
+    segments[index] = Arc::new(segment.with_chars(chars)?.mark_edited(true));
     let caret = TextPosition::new(position.segment, position.offset + clusters.len());
     Ok(EditResult {
         document: document.with_segments(segments)?,
@@ -77,7 +77,7 @@ pub fn delete(document: &TranscriptDocument, range: TextRange) -> DomainResult<E
             segments.remove(i);
             continue;
         }
-        segments[i] = Arc::new(segment.with_chars(chars)?);
+        segments[i] = Arc::new(segment.with_chars(chars)?.mark_edited(true));
         first_survives |= i == first;
         last_survives |= i == last;
     }
