@@ -332,6 +332,23 @@ impl LiveEngine {
         self.call(move |engine| engine.set_hotwords(&terms))
     }
 
+    /// ホットワードを置き換え、モデルが書けないため使われない語を返す。
+    pub fn replace_hotwords(&self, terms: Vec<String>) -> Result<Vec<String>> {
+        self.call(move |engine| {
+            engine.set_hotwords(&terms)?;
+            let state = engine.hotwords()?;
+            Ok(state
+                .get("rejected")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default())
+        })
+    }
+
     pub fn edit_final(&self, t0: f64, t1: f64, text: String, learn: bool) -> Result<Vec<String>> {
         self.call(move |engine| engine.edit_final(t0, t1, &text, learn))
     }

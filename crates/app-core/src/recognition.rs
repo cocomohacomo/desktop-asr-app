@@ -35,6 +35,12 @@ pub trait Recognizer: Send + Sync {
     /// 声紋ストアが変わった: 今すぐ読み直す（声紋識別が無効なら何もしない）。
     /// エンジンは新しい会議のときにも自分で読み直す。
     fn reload_voiceprints(&self) {}
+    /// ホットワードを置き換える（次の確定から効く）。モデルが書けず使われない語を返す。
+    /// エンジンの準備が終わるまで待つことがあるので、アクターのスレッドからは呼ばない。
+    fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
+        let _ = terms;
+        Err("この認識器はホットワードに対応していません。".into())
+    }
 }
 
 impl Recognizer for asr_adapter::LiveEngine {
@@ -57,6 +63,11 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn reload_voiceprints(&self) {
         // 声紋識別が無効なエンジンは失敗を返すが、その場合は読み直す必要がない。
         let _ = self.voiceprint_reload();
+    }
+
+    fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
+        self.replace_hotwords(terms.to_vec())
+            .map_err(|e| e.to_string())
     }
 }
 

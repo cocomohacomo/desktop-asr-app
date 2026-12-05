@@ -47,6 +47,11 @@ pub struct EngineOptions {
     pub correction_suggest: Option<bool>,
     /// 正文化（`NORMALIZED`）。
     pub seibunka: Option<bool>,
+    /// 用語辞書のファイル（`.json` / `.csv` / `.tsv`。ライブラリの docs/DICTIONARY.md）。
+    pub dictionary: Option<PathBuf>,
+    /// 主モデル（日本語）のほかに読み込む言語のモデル（言語コードとフォルダ。ライブラリの
+    /// docs/MULTILINGUAL.md）。確定ごとに主モデルの自信が低いときだけ使われる。
+    pub languages: Vec<(String, PathBuf)>,
     /// 上記以外の項目（ライブラリの CONFIG.md の名前）。
     pub extra: Vec<(String, String)>,
 }
@@ -144,6 +149,30 @@ impl EngineOptions {
         out.opt_bool("llm_context", self.llm_context);
         out.opt_bool("correction_suggest", self.correction_suggest);
         out.opt_bool("seibunka", self.seibunka);
+        if let Some(dictionary) = &self.dictionary {
+            out.path("dictionary", dictionary)?;
+        }
+        if !self.languages.is_empty() {
+            let mut spec = Vec::new();
+            for (language, dir) in &self.languages {
+                let dir = dir.to_string_lossy();
+                for value in [language.as_str(), &dir] {
+                    check("asr_languages", value)?;
+                    if value.contains(',') {
+                        return Err(AsrError::InvalidOptions(format!(
+                            "asr_languages に , は使えません: {value}"
+                        )));
+                    }
+                }
+                if language.contains(':') {
+                    return Err(AsrError::InvalidOptions(format!(
+                        "言語コードに : は使えません: {language}"
+                    )));
+                }
+                spec.push(format!("{language}:{dir}"));
+            }
+            out.raw("asr_languages", &spec.join(","));
+        }
         for (key, value) in &self.extra {
             check("項目名", key)?;
             check(key, value)?;
@@ -219,6 +248,34 @@ impl OptionWriter {
     }
 }
 
+/// 認識モデル（transducer）のフォルダに足りないファイル（`encoder` / `decoder` / `joiner` の
+/// `.onnx` と `tokens.txt`）。ライブラリと同じく、名前がその語で始まる `.onnx` を探す。
+pub fn transducer_missing(dir: &std::path::Path) -> Vec<&'static str> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    for part in ["encoder", "decoder", "joiner"] {
+        if !names.iter().any(|n| {
+            n.starts_with(part)
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+        }) {
+            missing.push(part);
+        }
+    }
+    if !names.iter().any(|n| n == "tokens.txt") {
+        missing.push("tokens.txt");
+    }
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +307,45 @@ mod tests {
             store.root.as_deref(),
             Some(std::path::Path::new("/opt/asr"))
         );
+    }
+
+    #[test]
+    fn dictionary_and_languages() {
+        let options = EngineOptions {
+            seibunka: Some(false),
+            dictionary: Some("/d/terms.json".into()),
+            languages: vec![("en".into(), "/m/en".into())],
+            ..EngineOptions::default()
+        };
+        assert_eq!(
+            options.to_options_string().unwrap(),
+            "seibunka=0;dictionary=/d/terms.json;asr_languages=en:/m/en"
+        );
+        let options = EngineOptions {
+            languages: vec![("en".into(), "/m/a,b".into())],
+            ..EngineOptions::default()
+        };
+        assert!(options.to_options_string().is_err());
+    }
+
+    #[test]
+    fn missing_transducer_files() {
+        let dir = std::env::temp_dir().join(format!("transducer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            transducer_missing(&dir),
+            vec!["encoder", "decoder", "joiner", "tokens.txt"]
+        );
+        for name in [
+            "encoder-epoch-99-avg-1.int8.onnx",
+            "decoder-epoch-99-avg-1.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx",
+            "tokens.txt",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(transducer_missing(&dir), Vec::<&str>::new());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

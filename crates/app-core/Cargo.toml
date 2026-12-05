@@ -12,6 +12,7 @@ domain.workspace = true
 editing.workspace = true
 contract.workspace = true
 vdoc.workspace = true
+store.workspace = true
 asr-adapter.workspace = true
 audio.workspace = true
 serde.workspace = true

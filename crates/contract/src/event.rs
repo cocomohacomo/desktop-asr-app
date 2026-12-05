@@ -76,6 +76,20 @@ pub enum CoreEvent {
     LeftoversChanged {
         leftovers: Vec<LeftoverView>,
     },
+    /// ASR 設定（英語認識・正文化・ホットワード）とその適用の状態。
+    AsrSettingsChanged {
+        settings: AsrSettingsView,
+    },
+    /// 辞書の一覧（共通辞書が先）。
+    DictionariesChanged {
+        dictionaries: Vec<DictionaryView>,
+    },
+    /// `RequestDictionaryTerms` の答え。
+    #[serde(rename_all = "camelCase")]
+    DictionaryTerms {
+        dictionary_id: String,
+        terms: Vec<crate::DictionaryTerm>,
+    },
     /// 波形の表示用データの状態（音声が替わると作り直す）。
     WaveformChanged {
         waveform: WaveformView,
@@ -322,4 +336,50 @@ pub enum FeatureState {
 pub struct FeatureEntry {
     pub key: FeatureKey,
     pub state: FeatureState,
+}
+
+/// ASR 設定（アプリ共通, 16.20.3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrSettingsView {
+    /// 英語認識（既定は無効, 16.37.5）。有効なら英語モデルを読み込み、無効なら解放する。
+    pub english: bool,
+    /// 英語認識を使えない理由（英語モデルが無いなど）。あれば有効にできない。
+    pub english_unavailable: Option<String>,
+    /// 正文化（既定は有効, 16.37.1）。
+    pub normalize: bool,
+    pub hotwords: Vec<String>,
+    /// モデルが書けない文字を含むため使われないホットワード。
+    pub rejected_hotwords: Vec<String>,
+    /// 英語認識・正文化・辞書のエンジンへの適用。
+    pub engine: SettingsApply,
+    /// ホットワードのエンジンへの適用。
+    pub hotwords_apply: SettingsApply,
+    /// 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
+    pub storage_problem: Option<String>,
+}
+
+/// 設定のエンジンへの適用の状態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SettingsApply {
+    /// エンジンに反映済み（または反映するエンジンが無い）。
+    Applied,
+    /// 録音・認識が終わってから反映する。
+    WaitingForIdle,
+    /// 反映中（エンジンの作り直し・モデルの読み込み）。
+    Applying,
+    /// 反映できなかった（前の設定のまま）。
+    Failed { reason: String },
+}
+
+/// 辞書の一覧の 1 行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryView {
+    pub id: String,
+    pub name: String,
+    /// 共通辞書（全プロジェクトで常に使う。消せない）。
+    pub common: bool,
+    pub term_count: u32,
 }

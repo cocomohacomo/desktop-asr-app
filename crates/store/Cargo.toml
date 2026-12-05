@@ -1,0 +1,20 @@
+[package]
+name = "store"
+version = "0.1.0"
+description = "アプリ管理 DB（SQLite）: 設定・辞書"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

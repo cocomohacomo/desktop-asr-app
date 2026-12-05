@@ -12,6 +12,8 @@
 //! - 再生（`audio::Player`）は、何をどこから鳴らすかを [`Core`] が決め、アクターが実行する。
 //! - 声紋（[`Voiceprints`]、製品は `asr_adapter::VoiceprintStore`）は ASR ライブラリの
 //!   暗号化声紋ストアが正本。[`Core`] が受け付けを判断し、アクターの専用スレッドで 1 つずつ行う。
+//! - ASR 設定と辞書はアプリ管理 DB（`store`）に保存する。エンジンの生成時の設定が変わったら、
+//!   アクターが [`EngineFactory`] でエンジンを作り直す（録音・認識の後）。
 
 mod actor;
 mod backup;
@@ -23,10 +25,13 @@ pub mod projection;
 mod recognition;
 mod recording;
 mod rerecognition;
+mod settings;
 mod voiceprint;
 mod waveform;
 
-pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
+pub use actor::{
+    AudioLoader, CoreHandle, EngineFactory, EventSink, FileLoader, Microphone, Services, StreamSink,
+};
 pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
 pub use core::{Core, SpeakerEntry};
 pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
@@ -35,6 +40,7 @@ pub use recognition::{
     ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
 };
 pub use recording::{RecordingSession, RecordingStart};
+pub use settings::{EngineConfig, MAX_HOTWORDS, check_hotwords};
 pub use voiceprint::{
     ENROLL_SECONDS, VoiceprintDone, VoiceprintError, VoiceprintErrorKind, VoiceprintOp,
     VoiceprintService, VoiceprintState, Voiceprints,

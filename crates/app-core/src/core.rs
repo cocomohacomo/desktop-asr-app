@@ -45,6 +45,7 @@ pub struct Core {
     pub(crate) backups: crate::backup::BackupState,
     pub(crate) leftovers: Vec<crate::backup::Leftover>,
     pub(crate) waveform: crate::waveform::Waveform,
+    pub(crate) settings: crate::settings::Settings,
 }
 
 impl std::fmt::Debug for Core {
@@ -177,6 +178,7 @@ impl Core {
             backups: crate::backup::BackupState::default(),
             leftovers: Vec::new(),
             waveform: crate::waveform::Waveform::default(),
+            settings: crate::settings::Settings::default(),
         }
     }
 
@@ -269,6 +271,8 @@ impl Core {
             self.backups_event(),
             self.leftovers_event(),
             self.waveform_event(),
+            self.asr_settings_event(),
+            self.dictionaries_event(),
         ]
     }
 
@@ -395,6 +399,13 @@ impl Core {
                 Err(e) => reject_error(&e),
             },
             Command::CancelJob { job_id } => self.cancel_job(job_id),
+            Command::SetAsrSettings { .. }
+            | Command::SetHotwords { .. }
+            | Command::CreateDictionary { .. }
+            | Command::RenameDictionary { .. }
+            | Command::DeleteDictionary { .. }
+            | Command::SetDictionaryTerms { .. }
+            | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
             _ => reject(
                 RejectCode::NotImplemented,
                 "この操作はまだ実装されていません。",

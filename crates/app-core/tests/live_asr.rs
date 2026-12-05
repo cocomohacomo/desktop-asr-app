@@ -201,3 +201,155 @@ fn recording_is_recognized_live() {
     eprintln!("partials: {partials}, finals: {finals}");
     assert!(finals > 0);
 }
+
+/// 試験用のエンジン生成（製品の `LiveEngines` と同じ組み立て）。
+struct RealEngines {
+    library: Library,
+    root: PathBuf,
+    english: Option<PathBuf>,
+}
+
+impl app_core::EngineFactory for RealEngines {
+    fn english_unavailable(&self) -> Option<String> {
+        self.english
+            .is_none()
+            .then(|| "ASR_EN_MODEL が無い".to_owned())
+    }
+
+    fn create(
+        &self,
+        config: &app_core::EngineConfig,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn app_core::Recognizer>, String> {
+        let mut options = EngineOptions::live(self.root.clone());
+        options.seibunka = Some(config.normalize);
+        options.dictionary.clone_from(&config.dictionary);
+        if config.english {
+            options.languages = vec![("en".into(), self.english.clone().unwrap())];
+        }
+        let config = LiveConfig {
+            options,
+            ..LiveConfig::default()
+        };
+        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+    }
+}
+
+/// ASR 設定（ホットワード・辞書・他言語モデル・正文化）が実エンジンに届き、作り直しても認識できる。
+/// `ASR_EN_MODEL` には transducer のフォルダを渡す（英語モデルが無ければ日本語モデルで代用できる）。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+#[allow(clippy::too_many_lines)] // 設定の各段を順に確かめる通し試験
+fn settings_reach_the_real_engine() {
+    use contract::{AsrSettingsView, DictionaryTerm, SettingsApply};
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let data = std::env::temp_dir().join(format!("live-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let engines = RealEngines {
+        library: Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ"),
+        root: PathBuf::from(env("ASR_ROOT")),
+        english: std::env::var_os("ASR_EN_MODEL").map(PathBuf::from),
+    };
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            engines: Some(Arc::new(engines)),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let wait = |pred: &dyn Fn(&AsrSettingsView) -> bool| -> AsrSettingsView {
+        loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("イベントが届かない");
+            if let CoreEvent::Notice { code, message, .. } = &event {
+                eprintln!("notice {code}: {message}");
+            }
+            if let CoreEvent::AsrSettingsChanged { settings } = event
+                && pred(&settings)
+            {
+                return settings;
+            }
+        }
+    };
+    wait(&|s| s.engine == SettingsApply::Applied && s.storage_problem.is_none());
+
+    // 絵文字はモデルが書けないので使われない語として返る。
+    assert_eq!(
+        handle.execute(Command::SetHotwords {
+            terms: vec!["落石".into(), "🙂".into()]
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied && s.hotwords.len() == 2);
+    eprintln!("rejected: {:?}", settings.rejected_hotwords);
+    assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
+
+    assert_eq!(
+        handle.execute(Command::SetDictionaryTerms {
+            dictionary_id: "common".into(),
+            terms: vec![DictionaryTerm {
+                term: "クバネティス".into(),
+                reading: Some("くばねてぃす".into()),
+                aliases: vec!["kube".into()],
+                boost: None,
+            }],
+        }),
+        CommandResult::Accepted
+    );
+    wait(&|s| s.engine == SettingsApply::Applying);
+    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    assert_eq!(settings.engine, SettingsApply::Applied);
+
+    let english = std::env::var_os("ASR_EN_MODEL").is_some();
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: Some(english),
+            normalize: Some(false)
+        }),
+        CommandResult::Accepted
+    );
+    wait(&|s| s.engine == SettingsApply::Applying);
+    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    assert_eq!(settings.engine, SettingsApply::Applied);
+    // 作り直した後もホットワードは反映し直される。
+    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied);
+    assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
+
+    // 作り直したエンジンで認識できる。
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: env("ASR_AUDIO")
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+    let mut finals = 0;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(60)).expect("イベント") {
+            CoreEvent::FinalCommitted { .. } => finals += 1,
+            CoreEvent::StatusChanged { status }
+                if status.asr.state == AsrState::Idle && finals > 0 =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(finals > 0);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(data);
+}

@@ -145,7 +145,9 @@ impl Core {
             );
         }
         self.backups.interval_minutes = minutes;
-        (CommandResult::Accepted, vec![self.backups_event()])
+        let mut events = vec![self.backups_event()];
+        events.extend(self.persist_setting(crate::settings::BACKUP_MINUTES, &minutes));
+        (CommandResult::Accepted, events)
     }
 
     /// バックアップを始めてよいか。よければ作成中にして、複製元とプロジェクトIDを返す。

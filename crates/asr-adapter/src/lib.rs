@@ -23,7 +23,7 @@ pub use error::{AsrError, Result};
 pub use event::{AsrEvent, EventKind};
 pub use library::{DecodedAudio, Library, LibraryInfo, NativeSamples};
 pub use live::{Delivery, FeedPolicy, FeedStats, LiveConfig, LiveEngine, SAMPLE_RATE};
-pub use options::{DiarizationBackend, EngineOptions, PartialCadence};
+pub use options::{DiarizationBackend, EngineOptions, PartialCadence, transducer_missing};
 pub use voiceprint::{
     VoiceprintDetail, VoiceprintProfile, VoiceprintSample, VoiceprintStore, VoiceprintStoreOptions,
 };

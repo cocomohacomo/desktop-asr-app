@@ -1,0 +1,499 @@
+//! ASR 設定と辞書（P7, 基本仕様 16.20.3・16.20.4・16.37.1・16.37.5）。
+//!
+//! - アプリ共通の設定（英語認識・正文化・ホットワード）と辞書は、アプリ管理 DB（`store`）に
+//!   自動で保存する。DB を開けなければ作り直さず、メモリ上で動かして保存できないことを知らせる。
+//! - 英語認識・正文化・辞書はエンジンの生成時の設定なので、変わったらアクターがエンジンを
+//!   作り直す（録音・認識の終わった後。実行中の処理の条件は変えない）。
+//! - ホットワードは実行中のエンジンへそのまま反映できる（次の確定から効く, ライブラリの
+//!   `asr_engine_set_hotwords`）。
+//! - プロジェクトごとの上書き・追加辞書の選択はまだ無い（エンジンが使うのは共通辞書だけ）。
+
+use std::path::Path;
+
+use contract::{
+    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, DictionaryView,
+    NoticeLevel, RejectCode, SettingsApply,
+};
+use store::{COMMON_DICTIONARY, DictionaryInfo, Store, StoreError, Term};
+
+use crate::core::Core;
+
+/// ホットワードの数の上限。
+pub const MAX_HOTWORDS: usize = 200;
+
+const ENGLISH: &str = "asr.english";
+const NORMALIZE: &str = "asr.normalize";
+const HOTWORDS: &str = "asr.hotwords";
+/// プロジェクトのバックアップの周期（分）。
+pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
+
+/// エンジンの生成時の設定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// 英語モデルを読み込む。
+    pub english: bool,
+    /// 正文化。
+    pub normalize: bool,
+    /// 用語辞書のファイル（ライブラリの JSON 形式）。無ければ辞書なし。
+    pub dictionary: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // 設定の値と「知らせていない変化」の印
+pub(crate) struct Settings {
+    store: Option<Store>,
+    storage_problem: Option<String>,
+    english: bool,
+    normalize: bool,
+    hotwords: Vec<String>,
+    rejected: Vec<String>,
+    english_unavailable: Option<String>,
+    engine_apply: SettingsApply,
+    hotwords_apply: SettingsApply,
+    dictionaries: Vec<DictionaryInfo>,
+    /// 辞書の中身が変わるたびに増える（エンジン用の辞書を作り直す）。
+    dictionary_version: u64,
+    /// ホットワードが変わるたびに増える（古い反映の結果を捨てる）。
+    hotwords_version: u64,
+    changed: bool,
+    dictionaries_changed: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let mut settings = Self {
+            store: None,
+            storage_problem: Some("設定の保存先がありません。".into()),
+            english: false,
+            normalize: true,
+            hotwords: Vec::new(),
+            rejected: Vec::new(),
+            english_unavailable: Some("音声認識のエンジンがありません。".into()),
+            engine_apply: SettingsApply::Applied,
+            hotwords_apply: SettingsApply::Applied,
+            dictionaries: Vec::new(),
+            dictionary_version: 0,
+            hotwords_version: 0,
+            changed: false,
+            dictionaries_changed: false,
+        };
+        // 保存先が決まるまではメモリ上の DB で動かす。
+        match Store::open_in_memory() {
+            Ok(store) => settings.use_store(store),
+            Err(e) => settings.storage_problem = Some(e.to_string()),
+        }
+        settings
+    }
+}
+
+impl Settings {
+    fn use_store(&mut self, store: Store) {
+        self.english = store.setting(ENGLISH).ok().flatten().unwrap_or(false);
+        self.normalize = store.setting(NORMALIZE).ok().flatten().unwrap_or(true);
+        self.hotwords = store
+            .setting::<Vec<String>>(HOTWORDS)
+            .ok()
+            .flatten()
+            .filter(|terms| check_hotwords(terms).is_ok())
+            .unwrap_or_default();
+        self.dictionaries = store.dictionaries().unwrap_or_default();
+        self.store = Some(store);
+        self.dictionary_version += 1;
+        self.hotwords_version += 1;
+        self.changed = true;
+        self.dictionaries_changed = true;
+    }
+
+    /// 書き込みの失敗は変更を保ったまま知らせる（アプリを閉じると失われる）。
+    fn persist<T: serde::Serialize>(&mut self, key: &str, value: &T) -> Vec<CoreEvent> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        match store.set_setting(key, value) {
+            Ok(()) => Vec::new(),
+            Err(e) => {
+                let message = format!("{e}（変更はアプリを閉じると失われます）");
+                self.storage_problem = Some(message.clone());
+                vec![notice(NoticeLevel::Warning, "settingsNotSaved", message)]
+            }
+        }
+    }
+}
+
+fn notice(level: NoticeLevel, code: &str, message: String) -> CoreEvent {
+    CoreEvent::Notice {
+        level,
+        code: code.into(),
+        message,
+    }
+}
+
+fn rejected(code: RejectCode, message: impl Into<String>) -> (CommandResult, Vec<CoreEvent>) {
+    (CommandResult::rejected(code, message), Vec::new())
+}
+
+fn store_rejection(error: &StoreError) -> (CommandResult, Vec<CoreEvent>) {
+    let code = match error {
+        StoreError::Invalid(_) => RejectCode::InvalidSetting,
+        StoreError::NotFound => RejectCode::UnknownItem,
+        _ => RejectCode::FeatureUnavailable,
+    };
+    rejected(code, error.to_string())
+}
+
+/// ホットワードの規則（ライブラリは `語:重み` を重みとして読むので `:` とタブは使えない）。
+pub fn check_hotwords(terms: &[String]) -> Result<(), String> {
+    if terms.len() > MAX_HOTWORDS {
+        return Err(format!("ホットワードは {MAX_HOTWORDS} 語までです。"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for term in terms {
+        if term.trim().is_empty() || term.trim() != term {
+            return Err(format!(
+                "ホットワードが空か、前後に空白があります: 「{term}」"
+            ));
+        }
+        if term.chars().count() > store::MAX_TEXT_CHARS {
+            return Err(format!(
+                "ホットワードは {} 文字までです: 「{term}」",
+                store::MAX_TEXT_CHARS
+            ));
+        }
+        if term.chars().any(|c| c.is_control() || c == ':') {
+            return Err(format!(
+                "ホットワードに「:」・改行・タブは使えません: 「{term}」"
+            ));
+        }
+        if !seen.insert(term.as_str()) {
+            return Err(format!("同じホットワードが 2 回あります: 「{term}」"));
+        }
+    }
+    Ok(())
+}
+
+fn to_view(term: Term) -> DictionaryTerm {
+    DictionaryTerm {
+        term: term.term,
+        reading: term.reading,
+        aliases: term.aliases,
+        boost: term.boost,
+    }
+}
+
+fn from_view(term: DictionaryTerm) -> Term {
+    Term {
+        term: term.term,
+        reading: term.reading.filter(|r| !r.is_empty()),
+        aliases: term.aliases,
+        boost: term.boost,
+    }
+}
+
+impl Core {
+    /// アプリ管理 DB を開く（無ければ作る）。開けなければ作り直さず、メモリ上の設定のまま動く。
+    pub(crate) fn attach_settings(&mut self, path: &Path) -> Vec<CoreEvent> {
+        match Store::open(path) {
+            Ok(store) => {
+                let minutes = store
+                    .setting::<u32>(BACKUP_MINUTES)
+                    .ok()
+                    .flatten()
+                    .filter(|m| crate::backup::valid_backup_minutes(*m));
+                self.settings.use_store(store);
+                self.settings.storage_problem = None;
+                match minutes {
+                    Some(minutes) => self.set_backup_interval(minutes).1,
+                    None => Vec::new(),
+                }
+            }
+            Err(e) => self.attach_settings_failed(&format!(
+                "{e}。ファイルはそのまま残しています: {}",
+                path.display()
+            )),
+        }
+    }
+
+    /// アプリ管理 DB を使えない: メモリ上の設定のまま動き、保存できないことを知らせる。
+    pub(crate) fn attach_settings_failed(&mut self, reason: &str) -> Vec<CoreEvent> {
+        let message = format!("{reason}。設定・辞書は保存されません。");
+        self.settings.storage_problem = Some(message.clone());
+        self.settings.changed = true;
+        vec![notice(NoticeLevel::Error, "settingsUnavailable", message)]
+    }
+
+    /// 設定を 1 つ保存する（失敗は変更を保ったまま知らせる）。
+    pub(crate) fn persist_setting<T: serde::Serialize>(
+        &mut self,
+        key: &str,
+        value: &T,
+    ) -> Vec<CoreEvent> {
+        self.settings.persist(key, value)
+    }
+
+    /// 英語認識を使えるか（エンジンを作れる部品が決める）。
+    pub(crate) fn set_english_unavailable(&mut self, reason: Option<String>) {
+        if self.settings.english_unavailable != reason {
+            self.settings.english_unavailable = reason;
+            self.settings.changed = true;
+        }
+    }
+
+    pub(crate) fn asr_settings_event(&self) -> CoreEvent {
+        let s = &self.settings;
+        CoreEvent::AsrSettingsChanged {
+            settings: AsrSettingsView {
+                english: s.english,
+                english_unavailable: s.english_unavailable.clone(),
+                normalize: s.normalize,
+                hotwords: s.hotwords.clone(),
+                rejected_hotwords: s.rejected.clone(),
+                engine: s.engine_apply.clone(),
+                hotwords_apply: s.hotwords_apply.clone(),
+                storage_problem: s.storage_problem.clone(),
+            },
+        }
+    }
+
+    pub(crate) fn dictionaries_event(&self) -> CoreEvent {
+        CoreEvent::DictionariesChanged {
+            dictionaries: self
+                .settings
+                .dictionaries
+                .iter()
+                .map(|d| DictionaryView {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    common: d.common,
+                    term_count: u32::try_from(d.term_count).unwrap_or(u32::MAX),
+                })
+                .collect(),
+        }
+    }
+
+    /// 知らせていない設定・辞書の変化。
+    pub fn take_settings_changes(&mut self) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.settings.changed) {
+            events.push(self.asr_settings_event());
+        }
+        if std::mem::take(&mut self.settings.dictionaries_changed) {
+            events.push(self.dictionaries_event());
+        }
+        events
+    }
+
+    /// エンジンに求める設定（辞書のファイルは呼び出し側が決める）。英語モデルが使えなければ英語なし。
+    pub fn wanted_engine(&self) -> (bool, bool) {
+        let s = &self.settings;
+        (s.english && s.english_unavailable.is_none(), s.normalize)
+    }
+
+    pub fn dictionary_version(&self) -> u64 {
+        self.settings.dictionary_version
+    }
+
+    /// エンジン用の辞書（ライブラリの JSON 形式）。語が無ければ `None`。
+    pub fn engine_dictionary(&self) -> Option<String> {
+        let store = self.settings.store.as_ref()?;
+        let common = store.terms(COMMON_DICTIONARY).ok()?;
+        store::engine_dictionary_json(&[common])
+    }
+
+    pub fn hotwords(&self) -> (u64, Vec<String>) {
+        (
+            self.settings.hotwords_version,
+            self.settings.hotwords.clone(),
+        )
+    }
+
+    pub(crate) fn set_engine_apply(&mut self, state: SettingsApply) {
+        if self.settings.engine_apply != state {
+            self.settings.engine_apply = state;
+            self.settings.changed = true;
+        }
+    }
+
+    pub(crate) fn set_hotwords_apply(&mut self, state: SettingsApply) {
+        if self.settings.hotwords_apply != state {
+            self.settings.hotwords_apply = state;
+            self.settings.changed = true;
+        }
+    }
+
+    /// ホットワードの反映の結果（古い版の結果は捨てる）。
+    pub(crate) fn hotwords_applied(&mut self, version: u64, result: Result<Vec<String>, String>) {
+        if version != self.settings.hotwords_version {
+            return;
+        }
+        match result {
+            Ok(rejected) => {
+                self.settings.rejected = rejected;
+                self.set_hotwords_apply(SettingsApply::Applied);
+            }
+            Err(reason) => {
+                self.settings.rejected.clear();
+                self.set_hotwords_apply(SettingsApply::Failed { reason });
+            }
+        }
+        self.settings.changed = true;
+    }
+
+    /// 設定・辞書のコマンド。変わった状態は [`Core::take_settings_changes`] で取り出す
+    /// （アクターはエンジンへの適用の状態を決めてから知らせる）。
+    pub(crate) fn execute_settings(&mut self, command: Command) -> (CommandResult, Vec<CoreEvent>) {
+        match command {
+            Command::SetAsrSettings { english, normalize } => {
+                self.set_asr_settings(english, normalize)
+            }
+            Command::SetHotwords { terms } => self.set_hotwords(terms),
+            Command::CreateDictionary { name } => self.create_dictionary(&name),
+            Command::RenameDictionary {
+                dictionary_id,
+                name,
+            } => self.rename_dictionary(&dictionary_id, &name),
+            Command::DeleteDictionary { dictionary_id } => self.delete_dictionary(&dictionary_id),
+            Command::SetDictionaryTerms {
+                dictionary_id,
+                terms,
+            } => self.set_dictionary_terms(&dictionary_id, terms),
+            Command::RequestDictionaryTerms { dictionary_id } => {
+                self.dictionary_terms(&dictionary_id)
+            }
+            _ => unreachable!("設定のコマンドではない"),
+        }
+    }
+
+    /// `SetAsrSettings`。
+    pub fn set_asr_settings(
+        &mut self,
+        english: Option<bool>,
+        normalize: Option<bool>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if english == Some(true)
+            && let Some(reason) = &self.settings.english_unavailable
+        {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                format!("英語認識は使えません: {reason}"),
+            );
+        }
+        let mut events = Vec::new();
+        if let Some(english) = english
+            && english != self.settings.english
+        {
+            self.settings.english = english;
+            events.extend(self.settings.persist(ENGLISH, &english));
+            self.settings.changed = true;
+        }
+        if let Some(normalize) = normalize
+            && normalize != self.settings.normalize
+        {
+            self.settings.normalize = normalize;
+            events.extend(self.settings.persist(NORMALIZE, &normalize));
+            self.settings.changed = true;
+        }
+        (CommandResult::Accepted, events)
+    }
+
+    /// `SetHotwords`。
+    pub fn set_hotwords(&mut self, terms: Vec<String>) -> (CommandResult, Vec<CoreEvent>) {
+        if let Err(message) = check_hotwords(&terms) {
+            return rejected(RejectCode::InvalidSetting, message);
+        }
+        if terms == self.settings.hotwords {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        let events = self.settings.persist(HOTWORDS, &terms);
+        self.settings.hotwords = terms;
+        self.settings.rejected.clear();
+        self.settings.hotwords_version += 1;
+        self.settings.changed = true;
+        (CommandResult::Accepted, events)
+    }
+
+    fn refresh_dictionaries(&mut self, content_changed: bool) {
+        if let Some(store) = &self.settings.store {
+            self.settings.dictionaries = store.dictionaries().unwrap_or_default();
+        }
+        self.settings.dictionaries_changed = true;
+        if content_changed {
+            self.settings.dictionary_version += 1;
+        }
+    }
+
+    fn with_store<T>(
+        &mut self,
+        f: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Result<T, (CommandResult, Vec<CoreEvent>)> {
+        let Some(store) = self.settings.store.as_mut() else {
+            return Err(rejected(
+                RejectCode::FeatureUnavailable,
+                "辞書を保存できません。",
+            ));
+        };
+        f(store).map_err(|e| store_rejection(&e))
+    }
+
+    /// `CreateDictionary`。
+    pub fn create_dictionary(&mut self, name: &str) -> (CommandResult, Vec<CoreEvent>) {
+        match self.with_store(|s| s.create_dictionary(name)) {
+            Ok(_) => {
+                self.refresh_dictionaries(false);
+                (CommandResult::Accepted, Vec::new())
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `RenameDictionary`。
+    pub fn rename_dictionary(&mut self, id: &str, name: &str) -> (CommandResult, Vec<CoreEvent>) {
+        match self.with_store(|s| s.rename_dictionary(id, name)) {
+            Ok(()) => {
+                self.refresh_dictionaries(false);
+                (CommandResult::Accepted, Vec::new())
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `DeleteDictionary`。
+    pub fn delete_dictionary(&mut self, id: &str) -> (CommandResult, Vec<CoreEvent>) {
+        match self.with_store(|s| s.delete_dictionary(id)) {
+            Ok(()) => {
+                self.refresh_dictionaries(true);
+                (CommandResult::Accepted, Vec::new())
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `SetDictionaryTerms`。
+    pub fn set_dictionary_terms(
+        &mut self,
+        id: &str,
+        terms: Vec<DictionaryTerm>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let terms: Vec<Term> = terms.into_iter().map(from_view).collect();
+        match self.with_store(|s| s.set_terms(id, &terms)) {
+            Ok(()) => {
+                self.refresh_dictionaries(true);
+                (CommandResult::Accepted, Vec::new())
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `RequestDictionaryTerms`。
+    pub fn dictionary_terms(&mut self, id: &str) -> (CommandResult, Vec<CoreEvent>) {
+        match self.with_store(|s| s.terms(id)) {
+            Ok(terms) => (
+                CommandResult::Accepted,
+                vec![CoreEvent::DictionaryTerms {
+                    dictionary_id: id.to_owned(),
+                    terms: terms.into_iter().map(to_view).collect(),
+                }],
+            ),
+            Err(rejection) => rejection,
+        }
+    }
+}

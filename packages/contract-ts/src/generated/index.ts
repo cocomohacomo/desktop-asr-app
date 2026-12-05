@@ -1,4 +1,5 @@
 // 自動生成（cargo run -p contract --bin export-ts）。手で編集しない。
+export type { AsrSettingsView } from "./AsrSettingsView";
 export type { AsrState } from "./AsrState";
 export type { AsrStatus } from "./AsrStatus";
 export type { AssignSpeakerTarget } from "./AssignSpeakerTarget";
@@ -14,6 +15,8 @@ export type { Command } from "./Command";
 export type { CommandResult } from "./CommandResult";
 export type { ContextSlotView } from "./ContextSlotView";
 export type { CoreEvent } from "./CoreEvent";
+export type { DictionaryTerm } from "./DictionaryTerm";
+export type { DictionaryView } from "./DictionaryView";
 export type { DocumentPatch } from "./DocumentPatch";
 export type { DocumentView } from "./DocumentView";
 export type { EngineStatus } from "./EngineStatus";
@@ -47,6 +50,7 @@ export type { SaveState } from "./SaveState";
 export type { SaveStatus } from "./SaveStatus";
 export type { SegmentBlockPatch } from "./SegmentBlockPatch";
 export type { SegmentView } from "./SegmentView";
+export type { SettingsApply } from "./SettingsApply";
 export type { SpeakerSpanView } from "./SpeakerSpanView";
 export type { SpeakerState } from "./SpeakerState";
 export type { SpeakerStatus } from "./SpeakerStatus";
@@ -67,4 +71,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.8.0";
+export const CONTRACT_VERSION = "0.9.0";

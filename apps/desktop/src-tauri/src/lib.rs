@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use app_core::{
-    Core, CoreHandle, EngineAvailability, FileLoader, Microphone, Services, VoiceprintService,
+    Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Microphone,
+    Recognizer, Services, VoiceprintService,
 };
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
 use contract::{Command, CommandResult, CoreEvent, StreamEvent};
@@ -50,6 +51,70 @@ const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
 /// ASR の入力サンプルレート（Hz）。
 const RATE_HZ: u32 = 16_000;
 const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
+
+/// 英語モデルのフォルダ（`SHERPA_EMBED_ASR_EN_MODEL` で変えられる。既定はバンドルの中, 16.37.5）。
+const EN_MODEL_ENV: &str = "SHERPA_EMBED_ASR_EN_MODEL";
+const EN_MODEL_DIR: &str = "models/sherpa-onnx-zipformer-en-2023-06-26";
+
+/// ASR 設定どおりのライブエンジンを作る（英語モデルは英語認識が有効なときだけ読み込む）。
+struct LiveEngines {
+    library: Library,
+    options: EngineOptions,
+    english: Result<PathBuf, String>,
+}
+
+impl LiveEngines {
+    fn new(library: Library, options: EngineOptions, root: &Path) -> Self {
+        let dir =
+            std::env::var_os(EN_MODEL_ENV).map_or_else(|| root.join(EN_MODEL_DIR), PathBuf::from);
+        let missing = asr_adapter::transducer_missing(&dir);
+        let english = if missing.is_empty() {
+            Ok(dir)
+        } else {
+            Err(format!(
+                "英語モデルがありません（{}: {}）。",
+                dir.display(),
+                missing.join(", ")
+            ))
+        };
+        Self {
+            library,
+            options,
+            english,
+        }
+    }
+}
+
+impl EngineFactory for LiveEngines {
+    fn english_unavailable(&self) -> Option<String> {
+        self.english.as_ref().err().cloned()
+    }
+
+    fn create(
+        &self,
+        config: &EngineConfig,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        let mut options = self.options.clone();
+        options.seibunka = Some(config.normalize);
+        options.dictionary.clone_from(&config.dictionary);
+        if config.english {
+            let dir = self.english.clone()?;
+            options.languages = vec![("en".into(), dir)];
+        }
+        // 区切り文字を含むパスなどは作る前に断る。
+        options
+            .to_options_string()
+            .map_err(|e| format!("エンジンの設定が正しくありません: {e}"))?;
+        let config = LiveConfig {
+            options,
+            // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
+            warmup: Some(vec![0.0; SAMPLE_RATE]),
+            ..LiveConfig::default()
+        };
+        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+    }
+}
 
 /// 既定の入力デバイス（マイク）。
 struct DefaultMicrophone;
@@ -143,19 +208,14 @@ fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
             );
             let core = Core::new(document, Vec::new(), Box::new(domain::RandomIdSource));
             let handle = CoreHandle::spawn(core);
-            let mut options = EngineOptions::live(root);
+            let mut options = EngineOptions::live(&root);
             options.voiceprint_store = voiceprint_store();
             let voiceprints = voiceprints(&library, &options);
-            let config = LiveConfig {
-                options,
-                // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
-                warmup: Some(vec![0.0; SAMPLE_RATE]),
-                ..LiveConfig::default()
-            };
-            let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+            // エンジンはコアが ASR 設定（英語認識・正文化・辞書）を読んでから作る。
+            let engines = LiveEngines::new(library, options, &root);
             handle.attach(
                 Services {
-                    recognizer: Some(Arc::new(engine)),
+                    engines: Some(Arc::new(engines)),
                     voiceprints,
                     ..devices(&handle, data_dir)
                 },

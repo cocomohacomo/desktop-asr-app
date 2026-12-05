@@ -30,8 +30,11 @@ use crate::recognition::{
 use crate::recording::RecordingStart;
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
+mod engine;
 mod maintenance;
 mod waveform;
+
+pub use engine::EngineFactory;
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
@@ -76,6 +79,9 @@ pub struct Services {
     pub data_dir: Option<PathBuf>,
     /// 自動バックアップの時期を確かめる間隔（既定 1 分。テスト用）。
     pub backup_tick: Option<Duration>,
+    /// 認識器を作る部品。あればアクターが ASR 設定どおりに作り、設定が変わると作り直す
+    /// （`recognizer` は使わない）。
+    pub engines: Option<Arc<dyn EngineFactory>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -88,6 +94,7 @@ impl std::fmt::Debug for Services {
             .field("player", &self.player.is_some())
             .field("voiceprints", &self.voiceprints)
             .field("data_dir", &self.data_dir)
+            .field("engines", &self.engines.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -98,7 +105,10 @@ enum Message {
     SubscribeStream(StreamSink),
     Playback(PlayerReport),
     Attach(Services, EngineAvailability),
-    Asr(Box<Delivery>),
+    /// 認識器の報告（アクターが作った認識器なら世代つき）。
+    Asr(Option<u64>, Box<Delivery>),
+    /// ホットワードの反映の結果（ホットワードの版つき）。
+    Hotwords(u64, Result<Vec<String>, String>),
     Recording(Box<RecorderEvent>),
     JobFinished(JobId, Option<String>),
     Voiceprint(Box<VoiceprintDone>),
@@ -146,6 +156,8 @@ struct Actor {
     maintenance: maintenance::Maintenance,
     /// 作成中の波形の世代と取り消しの合図。
     waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
+    /// アクターが作る認識器の状態。
+    engine: engine::EngineSlot,
     sender: Sender<Message>,
 }
 
@@ -187,7 +199,13 @@ impl Actor {
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
                 let (data_dir, tick) = (services.data_dir.take(), services.backup_tick);
+                let recognizer = services.recognizer.take();
+                if let Some(factory) = &services.engines {
+                    self.core
+                        .set_english_unavailable(factory.english_unavailable());
+                }
                 self.services = services;
+                self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
                 events.extend(self.attach_voiceprints(voiceprints));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick));
@@ -216,10 +234,11 @@ impl Actor {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
-            Message::Asr(delivery) => {
-                let events = self.core.apply_delivery(*delivery);
+            Message::Asr(generation, delivery) => {
+                let events = self.engine_delivery(generation, *delivery);
                 self.broadcast(&events);
             }
+            Message::Hotwords(version, result) => self.hotwords_report(version, result),
             Message::Recording(event) => {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
@@ -620,7 +639,7 @@ impl Actor {
                 return self.core.voiceprints_attached(Some(reason));
             }
         };
-        match spawn_voiceprints(store, self.services.recognizer.clone(), self.sender.clone()) {
+        match spawn_voiceprints(store, self.engine.shared.clone(), self.sender.clone()) {
             Ok(ops) => {
                 let events = self.core.voiceprints_attached(None);
                 let _ = ops.send(VoiceprintOp::Refresh);
@@ -798,7 +817,7 @@ fn feed_file(
 /// ロック待ち（最大 10 秒）や話者モデルの読み込みの間も、アクターはコマンドを処理し続ける。
 fn spawn_voiceprints(
     mut store: Box<dyn Voiceprints>,
-    recognizer: Option<Arc<dyn Recognizer>>,
+    recognizer: engine::SharedRecognizer,
     sender: Sender<Message>,
 ) -> std::io::Result<Sender<VoiceprintOp>> {
     let (ops, receiver) = mpsc::channel::<VoiceprintOp>();
@@ -807,8 +826,9 @@ fn spawn_voiceprints(
         .spawn(move || {
             for op in receiver {
                 let done = run_op(store.as_mut(), op);
+                let current = recognizer.lock().ok().and_then(|r| r.clone());
                 if done.changed()
-                    && let Some(recognizer) = &recognizer
+                    && let Some(recognizer) = current
                 {
                     recognizer.reload_voiceprints();
                 }
@@ -860,6 +880,7 @@ impl CoreHandle {
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
             waveform_cancel: None,
+            engine: engine::EngineSlot::default(),
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()
@@ -870,6 +891,7 @@ impl CoreHandle {
                         break;
                     }
                     actor.maintain_waveform();
+                    actor.maintain_engine();
                 }
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);
@@ -922,7 +944,7 @@ impl CoreHandle {
     pub fn asr_sink(&self) -> impl FnMut(Delivery) + Send + 'static {
         let sender = self.sender.clone();
         move |delivery| {
-            let _ = sender.send(Message::Asr(Box::new(delivery)));
+            let _ = sender.send(Message::Asr(None, Box::new(delivery)));
         }
     }
 }

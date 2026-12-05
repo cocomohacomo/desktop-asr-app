@@ -221,6 +221,57 @@ pub enum Command {
     DeleteVoiceprint {
         profile_id: String,
     },
+
+    // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。
+    // 状態は `AsrSettingsChanged`・`DictionariesChanged` で届く。Undo の対象ではない。
+    /// 変える項目だけを送る。英語認識・正文化はエンジンを作り直すため、録音・認識の終わった後に
+    /// 適用する（実行中の処理の条件は変えない, 16.37.5）。
+    SetAsrSettings {
+        english: Option<bool>,
+        normalize: Option<bool>,
+    },
+    /// ホットワード（1 語ずつ。前の一覧と置き換える）。認識中でも次の確定から効く。
+    SetHotwords {
+        terms: Vec<String>,
+    },
+    /// 追加辞書を作る（中身は空）。
+    CreateDictionary {
+        name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RenameDictionary {
+        dictionary_id: String,
+        name: String,
+    },
+    /// 追加辞書を語ごと消す（共通辞書は消せない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteDictionary {
+        dictionary_id: String,
+    },
+    /// 辞書の語を全部置き換える（1 語でも規則に合わなければ何も変えない）。
+    #[serde(rename_all = "camelCase")]
+    SetDictionaryTerms {
+        dictionary_id: String,
+        terms: Vec<DictionaryTerm>,
+    },
+    /// 辞書の語を `DictionaryTerms` で受け取る。
+    #[serde(rename_all = "camelCase")]
+    RequestDictionaryTerms {
+        dictionary_id: String,
+    },
+}
+
+/// 用語辞書の 1 語（ASR ライブラリの用語辞書の 1 行）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DictionaryTerm {
+    /// 認識結果に出したい表記（64 文字まで）。
+    pub term: String,
+    /// 読み（ひらがな・カタカナ）。かなで出たときに用語へ置き換える。
+    pub reading: Option<String>,
+    /// よくある誤記。用語へ置き換える（16 個まで）。
+    pub aliases: Vec<String>,
+    /// デコーダーへの加点（0 より大きく 10 以下）。無ければ長さから決まる。
+    pub boost: Option<f32>,
 }
 
 /// 本文上の論理位置（Segment と書記素オフセット）。

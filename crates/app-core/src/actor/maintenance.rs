@@ -27,6 +27,10 @@ const DEFAULT_TICK: Duration = Duration::from_secs(60);
 const PENDING_DIR: &str = "pending-saves";
 const BACKUP_DIR: &str = "backups";
 const PEAKS_DIR: &str = "peaks";
+/// エンジンへ渡すファイル（辞書）の置き場。
+const ASR_DIR: &str = "asr";
+/// アプリ管理 DB（設定・辞書）。
+const DATABASE: &str = "app.db";
 
 fn unreadable(message: String) -> Outcome {
     (
@@ -42,6 +46,8 @@ pub(super) struct Maintenance {
     pending_dir: Option<PathBuf>,
     /// 波形のキャッシュの置き場。
     peaks_dir: Option<PathBuf>,
+    /// エンジンへ渡すファイルの置き場。
+    asr_dir: Option<PathBuf>,
     /// 実行中の保存の目印。
     save_marker: Option<PathBuf>,
 }
@@ -54,6 +60,10 @@ struct Marker {
 impl Maintenance {
     pub fn peaks_dir(&self) -> Option<&Path> {
         self.peaks_dir.as_deref()
+    }
+
+    pub fn asr_dir(&self) -> Option<PathBuf> {
+        self.asr_dir.clone()
     }
 
     /// 保存を始める: 保存先を目印に書く（書けなくても保存は続ける）。
@@ -200,10 +210,19 @@ impl Actor {
         let Some(data_dir) = data_dir else {
             return Vec::new();
         };
+        let mut events = match std::fs::create_dir_all(data_dir) {
+            Ok(()) => self.core.attach_settings(&data_dir.join(DATABASE)),
+            Err(e) => self.core.attach_settings_failed(&format!(
+                "アプリ管理領域を作れません（{}）: {e}",
+                data_dir.display()
+            )),
+        };
+        self.maintenance.asr_dir = Some(data_dir.join(ASR_DIR));
         let store = BackupStore::open(&data_dir.join(BACKUP_DIR));
-        let mut events = self
-            .core
-            .set_backup_store(store.as_ref().map(drop).map_err(|e| e.message.clone()));
+        events.extend(
+            self.core
+                .set_backup_store(store.as_ref().map(drop).map_err(|e| e.message.clone())),
+        );
         self.maintenance.store = store.ok();
         events.extend(self.refresh_backups());
 
