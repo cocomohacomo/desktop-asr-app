@@ -53,6 +53,9 @@ export type { TextOp } from "./TextOp";
 export type { TextPos } from "./TextPos";
 export type { TextSpan } from "./TextSpan";
 export type { TimePrecisionView } from "./TimePrecisionView";
+export type { VoiceprintLibraryView } from "./VoiceprintLibraryView";
+export type { VoiceprintProfileView } from "./VoiceprintProfileView";
+export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.3.0";
+export const CONTRACT_VERSION = "0.4.0";

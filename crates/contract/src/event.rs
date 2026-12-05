@@ -45,6 +45,10 @@ pub enum CoreEvent {
     PlaybackStateChanged {
         playback: PlaybackView,
     },
+    /// 声紋ストアの状態と登録されている人（APP-12）。
+    VoiceprintsChanged {
+        voiceprints: VoiceprintLibraryView,
+    },
     #[serde(rename_all = "camelCase")]
     UndoStateChanged {
         can_undo: bool,
@@ -73,6 +77,44 @@ pub struct PlaybackView {
     pub rate: f32,
     /// 音量（0.0〜1.0、0 はミュート）。
     pub volume: f32,
+}
+
+/// 声紋ストア（正本は ASR ライブラリの暗号化声紋ストア, 16.37.3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintLibraryView {
+    pub state: VoiceprintStoreState,
+    pub profiles: Vec<VoiceprintProfileView>,
+    /// 書き込み・読み込みの途中（終わると次の `VoiceprintsChanged` が届く）。
+    pub working: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VoiceprintStoreState {
+    /// 読み込み中。
+    Loading,
+    Ready,
+    /// 機能ごと使えない（ASR ライブラリが無い、暗号化できない環境）。平文に退避しない。
+    Unavailable {
+        reason: String,
+    },
+    /// ファイルを開けない（別のユーザー・PC、鍵が無い、改ざん）。上書きしない。
+    AccessDenied {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintProfileView {
+    pub id: String,
+    pub display_name: String,
+    /// 声紋のサンプル数（約 3 秒ごとに 1 つ）。
+    pub samples: u32,
+    pub seconds: f64,
+    /// 識別に使うか。
+    pub active: bool,
 }
 
 /// 高頻度ストリーム。間引いてよい。

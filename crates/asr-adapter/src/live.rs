@@ -336,6 +336,11 @@ impl LiveEngine {
         self.call(move |engine| engine.edit_final(t0, t1, &text, learn))
     }
 
+    /// 声紋ストアを読み直させる（それまでに供給した音声の処理の後）。
+    pub fn voiceprint_reload(&self) -> Result<()> {
+        self.call(Engine::voiceprint_reload)
+    }
+
     pub fn engine_stats(&self) -> Result<serde_json::Value> {
         self.call(|engine| engine.stats())
     }

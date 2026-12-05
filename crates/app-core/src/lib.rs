@@ -10,6 +10,8 @@
 //! - 録音（[`Microphone`] が開く `audio::Source`）はアクターが `audio::Recorder` で
 //!   ジャーナルへ永続化しながら認識器へ供給し、境界と失敗を [`Core`] が状態として持つ。
 //! - 再生（`audio::Player`）は、何をどこから鳴らすかを [`Core`] が決め、アクターが実行する。
+//! - 声紋（[`Voiceprints`]、製品は `asr_adapter::VoiceprintStore`）は ASR ライブラリの
+//!   暗号化声紋ストアが正本。[`Core`] が受け付けを判断し、アクターの専用スレッドで 1 つずつ行う。
 
 mod actor;
 mod core;
@@ -18,6 +20,7 @@ mod playback;
 pub mod projection;
 mod recognition;
 mod recording;
+mod voiceprint;
 
 pub use actor::{AudioLoader, CoreHandle, EventSink, FileLoader, Microphone, Services, StreamSink};
 pub use core::{Core, SpeakerEntry};
@@ -26,3 +29,7 @@ pub use recognition::{
     ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
 };
 pub use recording::{RecordingSession, RecordingStart};
+pub use voiceprint::{
+    ENROLL_SECONDS, VoiceprintDone, VoiceprintError, VoiceprintErrorKind, VoiceprintOp,
+    VoiceprintService, VoiceprintState, Voiceprints,
+};

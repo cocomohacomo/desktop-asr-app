@@ -34,20 +34,70 @@ impl std::fmt::Debug for Library {
     }
 }
 
+/// ライブラリが確保した音声バッファ。複製せずにそのまま読み、破棄で `asr_buffer_free` する。
+pub struct NativeSamples {
+    api: Arc<Api>,
+    ptr: *mut f32,
+    len: usize,
+}
+
+// SAFETY: バッファは誰とも共有しない（このハンドルだけが持ち、解放も1回）。
+unsafe impl Send for NativeSamples {}
+// SAFETY: 読み取りしか許さない。
+unsafe impl Sync for NativeSamples {}
+
+impl std::ops::Deref for NativeSamples {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: ライブラリが確保した len 個の float で、解放するまで有効。
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl std::fmt::Debug for NativeSamples {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSamples")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for NativeSamples {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: decode が確保したバッファを1回だけ解放する。
+            unsafe { (self.api.asr_buffer_free)(self.ptr.cast()) };
+        }
+    }
+}
+
 /// 16 kHz に限らない、ファイルから読んだ音声（インターリーブ）。
-#[derive(Debug, Clone, PartialEq)]
+///
+/// ライブラリがデコードしたバッファをそのまま持つ（ライブラリ側も複製せずに渡すので、
+/// 音声 1 本分のメモリで済む）。
+#[derive(Debug)]
 pub struct DecodedAudio {
-    pub samples: Vec<f32>,
+    pub samples: NativeSamples,
     pub channels: usize,
     pub sample_rate: u32,
     pub format: String,
 }
 
 impl DecodedAudio {
-    /// チャンネルを平均した mono。
+    /// フレーム数。
+    pub fn frames(&self) -> usize {
+        self.samples.len() / self.channels.max(1)
+    }
+
+    /// チャンネルを平均した mono（mono ならそのまま写す）。
     pub fn to_mono(&self) -> Vec<f32> {
         if self.channels <= 1 {
-            return self.samples.clone();
+            return self.samples.to_vec();
         }
         self.samples
             .chunks(self.channels)
@@ -206,19 +256,14 @@ impl Library {
             )));
         }
         let channels = usize::try_from(channels).unwrap_or(1).max(1);
-        let n = usize::try_from(frames).unwrap_or(0) * channels;
-        let data = if samples.is_null() || n == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: ライブラリが確保した n 個の float。
-            unsafe { std::slice::from_raw_parts(samples, n) }.to_vec()
+        let len = usize::try_from(frames).unwrap_or(0) * channels;
+        let samples = NativeSamples {
+            api: Arc::clone(&self.api),
+            ptr: samples,
+            len: if samples.is_null() { 0 } else { len },
         };
-        if !samples.is_null() {
-            // SAFETY: decode_file が確保したバッファを1回だけ解放する。
-            unsafe { (self.api.asr_buffer_free)(samples.cast()) };
-        }
         Ok(DecodedAudio {
-            samples: data,
+            samples,
             channels,
             sample_rate: u32::try_from(rate).unwrap_or(0),
             format: c_buffer_text(&format),

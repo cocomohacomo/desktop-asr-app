@@ -1,6 +1,6 @@
 # ASRライブラリ統合 技術確認メモ
 
-- 文書バージョン: v0.3
+- 文書バージョン: v0.4
 - 対象基本仕様: v3.13
 - 対象ライブラリ: cocomohacomo/sherpa-embed-asr main
 - 確認方法: 公開C APIヘッダー、C#ラッパー、ライブラリ統合文書の静的確認（§1〜§6）。Rust から C ABI を呼ぶ試作ホストでの実行確認（§8）
@@ -199,7 +199,35 @@ asr-host --lib <libsherpa_embed_asr.so|dll> --root <モデル配置ルート> --
 
 実装: 1〜3・6 は crates/asr-adapter（`Library`・`LiveEngine`）に入れた。スレッド数などの採用値は docs/asr-performance-plan.md §12。
 
-## 9. v0.3更新履歴
+### 8.8 ライブラリ更新（7e77aa4）の再確認と声紋ストア
+
+d3a2f1c → 7e77aa4 の差分は 3 コミット。C ABI ヘッダーは変わらず（0.20.0、構造体の大きさも同じ）。
+
+| 変更 | 本アプリへの影響 |
+|---|---|
+| セッション音声の再確保の修正（push ごとに全体を複製していた → 倍々で伸ばす）、一時ファイル名を書き手ごとに分離 | 長時間の録音で push が遅くならない。対応不要 |
+| `asr_audio_decode_file` がデコードしたバッファをそのまま渡す（複製なし）、VAD・Partial の窓を複製しない | Adapter の `decode_file` も複製をやめ、ライブラリのバッファを `NativeSamples` として持ち、破棄で `asr_buffer_free` する |
+| 声紋ストアの書き込みを `<store>.lock` の OS ロックで直列化（他が 10 秒以上持てば `ASR_ERR_BUSY` で何も書かない） | 声紋ストアを本アプリ・ベンチアプリ・エンジンで同時に使っても変更が消えない。声紋管理（APP-12）を組み込んだ |
+
+再確認（Linux コンテナ、sherpa-onnx v1.13.8 / ORT 1.28.2）:
+
+- ライブラリの単体テスト（`sherpa_embed_asr_unit_tests`）: すべて成功。
+- 試作ホスト（§8.1 と同じ手順）: ABI 照合一致、destroy 後のコールバック 0、コールバック内の再入は `ASR_ERR_BUSY`、取り消し・停止は従来どおり。エンジンの RTF は fast 0.152→0.142、話者分離 host 0.205→0.184 / native 0.217→0.187（参考値）。結果: docs/poc/asr-p0-01-linux-7e77aa4.json。
+- Adapter・コアの実ライブラリ試験（`asr-adapter` live、`app-core` live_asr）: 成功。
+
+声紋ストア（エンジン無しの `asr_voiceprint_db_*`）の配線: `asr_adapter::VoiceprintStore`。実ライブラリ試験（`asr-adapter --test voiceprint`）で次を確認した。
+
+| 確認 | 結果 |
+|---|---|
+| 登録・改名・識別に使わない・詳細・削除、居ない人は `ASR_ERR_NOT_FOUND` | 期待どおり。別のハンドルにも同じ一覧が見える |
+| 2 つのハンドルが交互に、3 スレッドが同時に登録 | すべて残る（上書きで消えない） |
+| 別のプログラム（`flock`）が `<store>.lock` を持ち続ける | 約 10 秒待って `ASR_ERR_BUSY`、名前は変わらない。外れれば書ける |
+| エンジン（`diarization_backend=native` と同じ `voiceprint_store`）が `asr_engine_voiceprint_reload` で読み直す | 管理側で登録した人が `asr_engine_voiceprint_profiles` に出る |
+
+## 9. v0.4更新履歴
+- ライブラリ更新（7e77aa4）の再確認と、声紋ストア API の配線・実行確認を §8.8 に追加。
+
+## 9.1 v0.3更新履歴
 - 試作ホスト（tools/poc/asr-host）による実行確認の結果を §8 に追加し、§7 の判定を更新。
 - 実行環境は Linux コンテナで、対象 Windows 機での計測は残ることを明記。
 

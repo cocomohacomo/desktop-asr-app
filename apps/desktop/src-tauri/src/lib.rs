@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app_core::{Core, CoreHandle, EngineAvailability, FileLoader, Microphone, Services};
+use app_core::{
+    Core, CoreHandle, EngineAvailability, FileLoader, Microphone, Services, VoiceprintService,
+};
 use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE};
 use contract::{Command, CommandResult, CoreEvent, StreamEvent};
 use tauri::State;
@@ -83,6 +85,27 @@ fn recording_dir() -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
 }
 
+/// 声紋ストアのファイル。`DESKTOP_ASR_VOICEPRINT_STORE` で変えられる
+/// （既定はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。
+fn voiceprint_store() -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_VOICEPRINT_STORE").map(PathBuf::from)
+}
+
+/// 声紋ストア（正本は ASR ライブラリの暗号化声紋ストア, 16.37.3）。エンジンと同じファイルを開く。
+/// 暗号化できない環境では使わない（平文へ退避しない）。
+fn voiceprints(library: &Library, options: &EngineOptions) -> VoiceprintService {
+    if !library.info().seal_available {
+        return VoiceprintService::Unavailable(
+            "この環境では声紋を暗号化できないため、声紋は使えません（平文では保存しません）。"
+                .into(),
+        );
+    }
+    match library.open_voiceprint_store(&options.voiceprint_store_options()) {
+        Ok(store) => VoiceprintService::Store(Box::new(store)),
+        Err(e) => VoiceprintService::Unavailable(format!("声紋ストアを開けません: {e}")),
+    }
+}
+
 /// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
 fn devices(handle: &CoreHandle) -> Services {
     let player = audio::DeviceOutput::open_default()
@@ -111,8 +134,11 @@ fn start_core() -> CoreHandle {
             );
             let core = Core::new(document, Vec::new(), Box::new(domain::RandomIdSource));
             let handle = CoreHandle::spawn(core);
+            let mut options = EngineOptions::live(root);
+            options.voiceprint_store = voiceprint_store();
+            let voiceprints = voiceprints(&library, &options);
             let config = LiveConfig {
-                options: EngineOptions::live(root),
+                options,
                 // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
                 warmup: Some(vec![0.0; SAMPLE_RATE]),
                 ..LiveConfig::default()
@@ -121,6 +147,7 @@ fn start_core() -> CoreHandle {
             handle.attach(
                 Services {
                     recognizer: Some(Arc::new(engine)),
+                    voiceprints,
                     ..devices(&handle)
                 },
                 EngineAvailability::Preparing,

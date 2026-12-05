@@ -16,7 +16,7 @@ use editing::{DocumentChange, EditSession, UndoHistory};
 use crate::projection;
 use crate::recognition::RecognitionState;
 
-/// 話者の登録情報（表示名）。声紋・参照データは P7 で扱う。
+/// 話者の登録情報（表示名）。声紋は ASR ライブラリの声紋ストアが正本（`voiceprint`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpeakerEntry {
     pub id: SpeakerId,
@@ -40,6 +40,7 @@ pub struct Core {
     pub(crate) recognition: RecognitionState,
     pub(crate) recording: Option<crate::recording::RecordingSession>,
     pub(crate) playback: crate::playback::PlaybackState,
+    pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
 }
 
 impl std::fmt::Debug for Core {
@@ -166,6 +167,7 @@ impl Core {
             recognition: RecognitionState::default(),
             recording: None,
             playback: crate::playback::PlaybackState::default(),
+            voiceprints: crate::voiceprint::VoiceprintState::default(),
         }
     }
 
@@ -233,6 +235,7 @@ impl Core {
             self.undo_state(),
             self.status_event(),
             self.playback_event(),
+            self.voiceprint_event(),
         ]
     }
 

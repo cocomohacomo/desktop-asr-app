@@ -96,6 +96,36 @@ pub enum Command {
     SetVolume {
         volume: f32,
     },
+
+    // ---- 声紋（APP-12, 16.19.5・16.37.3）。正本は ASR ライブラリの暗号化声紋ストア。
+    // 結果は `VoiceprintsChanged`（失敗は `Notice`）で届く。Undo の対象ではない。
+    /// 声紋ストアを読み直す（別のプログラムが変えたとき）。
+    RefreshVoiceprints,
+    /// 文書の音声の `[from, to)`（サンプル位置）から登録する。`profileId` が無ければ新しい人。
+    /// 同じ人なら追加登録。無音を除いて 3 秒以上の声が要る。
+    #[serde(rename_all = "camelCase")]
+    EnrollVoiceprint {
+        profile_id: Option<String>,
+        display_name: String,
+        from: SamplePos,
+        to: SamplePos,
+    },
+    #[serde(rename_all = "camelCase")]
+    RenameVoiceprint {
+        profile_id: String,
+        display_name: String,
+    },
+    /// 識別に使うか（使わないだけで消さない）。
+    #[serde(rename_all = "camelCase")]
+    SetVoiceprintActive {
+        profile_id: String,
+        active: bool,
+    },
+    /// その人の声紋を全サンプルごと消す（取り消せない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteVoiceprint {
+        profile_id: String,
+    },
 }
 
 /// 本文上の論理位置（Segment と書記素オフセット）。
@@ -186,6 +216,10 @@ pub enum RejectCode {
     InvariantViolation,
     MemoryLimited,
     FeatureUnavailable,
+    /// 声紋ストアにその人が居ない。
+    UnknownVoiceprint,
+    /// 声紋ストアの前の操作がまだ終わっていない（1 つずつ行う）。
+    VoiceprintBusy,
     /// まだ実装していない操作（開発中のみ）。
     NotImplemented,
 }

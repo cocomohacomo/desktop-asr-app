@@ -12,7 +12,7 @@ events.workspace = true
 libloading.workspace = true
 serde_json.workspace = true
 
-# FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / sys.rs に閉じ込める）。
+# FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / sys.rs / voiceprint.rs に閉じ込める）。
 # それ以外はワークスペースの規則と同じ。
 [lints.rust]
 missing_debug_implementations = "warn"

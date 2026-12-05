@@ -50,4 +50,19 @@ impl fmt::Display for AsrError {
 
 impl std::error::Error for AsrError {}
 
+impl AsrError {
+    /// ライブラリのエラーコード（`ASR_ERR_*`、負の値）。呼び出しの失敗でなければ `None`。
+    pub fn code(&self) -> Option<i32> {
+        match self {
+            Self::Call { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// 「今はできない」（声紋ストアを別のプログラムが書き込み中など）。時間を置けば成功しうる。
+    pub fn is_busy(&self) -> bool {
+        self.code() == Some(crate::sys::ERR_BUSY)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, AsrError>;

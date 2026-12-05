@@ -240,7 +240,7 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 ### APP-12 Speaker Library（P1）
 
-声紋の正本は ASR ライブラリの暗号化声紋ストア（16.37.3）。表示: 話者一覧、声紋の登録状態、`FeatureStates.voiceprint`（封印不可の環境では機能ごと「利用不可」と理由）。登録は明示操作のみ。候補の音声範囲をプレビューし、長さ・品質の条件を満たさなければ理由を出して登録不可。Undoで声紋ストアの登録は消えない（プロジェクト内の割当だけ戻る）ことを示す。
+声紋の正本は ASR ライブラリの暗号化声紋ストア（16.37.3）。契約 v0.4.0: 状態は `VoiceprintsChanged`（`VoiceprintLibraryView`: `state` = `loading` / `ready` / `unavailable{reason}` / `accessDenied{reason}`、`profiles`、`working`）。操作は `RefreshVoiceprints`・`EnrollVoiceprint`（文書の音声の `from`〜`to`、3〜120 秒）・`RenameVoiceprint`・`SetVoiceprintActive`・`DeleteVoiceprint`。受理後の結果は `VoiceprintsChanged` と `Notice`（`voiceprintEnrolled` / `voiceprintTooShort` / `voiceprintBusy` = 別のプログラムが書き込み中で何も変えていない / `voiceprintAccessDenied` / `voiceprintNotFound` / `voiceprintModelMissing` / `voiceprintFailed`）。操作中（`working`）の次の操作は `VoiceprintBusy`、居ない人は `UnknownVoiceprint` で拒否。表示: 話者一覧、声紋の登録状態、`FeatureStates.voiceprint`（封印不可の環境では機能ごと「利用不可」と理由）。登録は明示操作のみ。候補の音声範囲をプレビューし、長さ・品質の条件を満たさなければ理由を出して登録不可。Undoで声紋ストアの登録は消えない（プロジェクト内の割当だけ戻る）ことを示す。
 
 ### APP-13 Dictionary Library（P1）
 

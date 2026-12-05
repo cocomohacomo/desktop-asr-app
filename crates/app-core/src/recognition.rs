@@ -31,6 +31,9 @@ pub trait Recognizer: Send + Sync {
     fn finish(&self) -> Result<(), String>;
     /// 取り消す。以後、今の発話のイベントは届かない。待たない。
     fn cancel(&self) -> Result<(), String>;
+    /// 声紋ストアが変わった: 今すぐ読み直す（声紋識別が無効なら何もしない）。
+    /// エンジンは新しい会議のときにも自分で読み直す。
+    fn reload_voiceprints(&self) {}
 }
 
 impl Recognizer for asr_adapter::LiveEngine {
@@ -48,6 +51,11 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn cancel(&self) -> Result<(), String> {
         asr_adapter::LiveEngine::cancel(self).map_err(|e| e.to_string())
+    }
+
+    fn reload_voiceprints(&self) {
+        // 声紋識別が無効なエンジンは失敗を返すが、その場合は読み直す必要がない。
+        let _ = self.voiceprint_reload();
     }
 }
 

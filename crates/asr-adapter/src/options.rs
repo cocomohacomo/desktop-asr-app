@@ -35,6 +35,11 @@ pub struct EngineOptions {
     /// 話者分離を有効にする（`AsrConfig.enable_diarization`）。
     pub diarization: bool,
     pub diarization_backend: Option<DiarizationBackend>,
+    /// 声紋ストアのファイル（相対パスは利用者フォルダの下。既定 `voiceprints.oed`）。
+    /// [`crate::VoiceprintStore`] と同じファイルを指すこと。
+    pub voiceprint_store: Option<PathBuf>,
+    /// 利用者フォルダ（声紋ストアなどの置き場所）。
+    pub user_dir: Option<PathBuf>,
     pub partials: PartialCadence,
     /// LLM 向け文脈イベント（`LLM_CONTEXT`）。
     pub llm_context: Option<bool>,
@@ -129,6 +134,12 @@ impl EngineOptions {
                 },
             );
         }
+        if let Some(store) = &self.voiceprint_store {
+            out.path("voiceprint_store", store)?;
+        }
+        if let Some(dir) = &self.user_dir {
+            out.path("user_dir", dir)?;
+        }
         self.partials.write(&mut out);
         out.opt_bool("llm_context", self.llm_context);
         out.opt_bool("correction_suggest", self.correction_suggest);
@@ -140,6 +151,29 @@ impl EngineOptions {
         }
         Ok(out.finish())
     }
+}
+
+impl EngineOptions {
+    /// このエンジンと同じ声紋ストア・話者モデルを開く設定。
+    pub fn voiceprint_store_options(&self) -> crate::VoiceprintStoreOptions {
+        crate::VoiceprintStoreOptions {
+            store: self.voiceprint_store.clone(),
+            user_dir: self.user_dir.clone(),
+            root: self.root.clone(),
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// `k=v;k=v` の文字列（区切り文字を含む名前・値は拒否する）。
+pub(crate) fn option_string(pairs: &[(String, String)]) -> Result<String> {
+    let mut out = OptionWriter::default();
+    for (key, value) in pairs {
+        check("項目名", key)?;
+        check(key, value)?;
+        out.raw(key, value);
+    }
+    Ok(out.finish())
 }
 
 fn check(what: &str, value: &str) -> Result<()> {
@@ -201,13 +235,20 @@ mod tests {
                 max_duty: None,
             },
             llm_context: Some(true),
+            voiceprint_store: Some("vp.oed".into()),
             extra: vec![("vad_threshold".into(), "0.4".into())],
             ..EngineOptions::default()
         };
         assert_eq!(
             options.to_options_string().unwrap(),
-            "root=/opt/asr;parallel_workers=3;diarization_backend=native;emit_partials=0;\
-             partial_interval_sec=0.4;llm_context=1;vad_threshold=0.4"
+            "root=/opt/asr;parallel_workers=3;diarization_backend=native;voiceprint_store=vp.oed;\
+             emit_partials=0;partial_interval_sec=0.4;llm_context=1;vad_threshold=0.4"
+        );
+        let store = options.voiceprint_store_options();
+        assert_eq!(store.store.as_deref(), Some(std::path::Path::new("vp.oed")));
+        assert_eq!(
+            store.root.as_deref(),
+            Some(std::path::Path::new("/opt/asr"))
         );
     }
 

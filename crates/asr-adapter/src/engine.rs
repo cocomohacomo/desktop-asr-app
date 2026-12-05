@@ -318,6 +318,25 @@ impl Engine {
         unsafe { (self.api.asr_engine_rtf)(self.raw) }
     }
 
+    /// 声紋ストアを今すぐ読み直す（管理画面・別プログラムの変更を反映）。
+    /// エンジンは `reset` / 新しい会議のときにも自分で読み直す。
+    /// 話者分離・声紋識別が無効なら失敗する。
+    pub fn voiceprint_reload(&mut self) -> Result<()> {
+        // SAFETY: raw は有効。
+        check!(self, "asr_engine_voiceprint_reload", unsafe {
+            (self.api.asr_engine_voiceprint_reload)(self.raw)
+        })
+        .map(drop)
+    }
+
+    /// エンジンが読んでいる声紋の一覧（`[{id,name,samples,seconds,status}]`）。
+    pub fn voiceprint_profiles(&self) -> Result<serde_json::Value> {
+        // SAFETY: raw は有効。
+        self.json("asr_engine_voiceprint_profiles", |o, l| unsafe {
+            (self.api.asr_engine_voiceprint_profiles)(self.raw, o, l)
+        })
+    }
+
     pub fn voiceprint_available(&self) -> bool {
         // SAFETY: raw は有効。
         unsafe { (self.api.asr_engine_voiceprint_available)(self.raw) != 0 }

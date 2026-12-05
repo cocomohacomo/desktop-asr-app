@@ -113,6 +113,25 @@ pub struct AsrEvent {
 #[derive(Debug)]
 pub enum AsrEngine {}
 
+/// エンジン無しの声紋ストア（`asr_voiceprint_db_*`）。
+#[derive(Debug)]
+pub enum AsrVoiceprintDb {}
+
+// エラーコード（`AsrErrorCode`）。未知の負の値は `ERR_FAILED` と同じに扱う。
+pub const ERR_FAILED: i32 = -1;
+pub const ERR_INVALID_ARGUMENT: i32 = -2;
+pub const ERR_NOT_READY: i32 = -3;
+/// 今はできない（コールバックの中、または声紋ストアのロックを他が 10 秒以上持っている）。
+pub const ERR_BUSY: i32 = -4;
+pub const ERR_NOT_FOUND: i32 = -5;
+pub const ERR_IO: i32 = -6;
+pub const ERR_FORMAT: i32 = -7;
+pub const ERR_UNSUPPORTED: i32 = -8;
+pub const ERR_CRYPTO_UNAVAILABLE: i32 = -9;
+pub const ERR_PASSPHRASE_REQUIRED: i32 = -10;
+pub const ERR_ACCESS_DENIED: i32 = -11;
+pub const ERR_INTERNAL: i32 = -12;
+
 pub type EventCallback = unsafe extern "C" fn(event: *const AsrEvent, user_data: *mut c_void);
 
 /// 文字列ポインタをアプリ所有の文字列へ写す（NULL は `None`）。
@@ -201,20 +220,41 @@ api! {
     asr_engine_set_options: fn(*mut AsrEngine, *const c_char) -> c_int;
     asr_engine_reset_diarization: fn(*mut AsrEngine) -> c_int;
     asr_engine_transcript_clear: fn(*mut AsrEngine);
+    asr_engine_voiceprint_reload: fn(*mut AsrEngine) -> c_int;
+    asr_engine_voiceprint_profiles: fn(*const AsrEngine, *mut c_char, i32) -> c_int;
+    asr_voiceprint_db_open: fn(*const c_char) -> *mut AsrVoiceprintDb;
+    asr_voiceprint_db_close: fn(*mut AsrVoiceprintDb);
+    asr_voiceprint_db_last_error: fn(*const AsrVoiceprintDb) -> *const c_char;
+    asr_voiceprint_db_status: fn(*mut AsrVoiceprintDb) -> c_int;
+    asr_voiceprint_db_path: fn(*const AsrVoiceprintDb, *mut c_char, i32) -> c_int;
+    asr_voiceprint_db_reload: fn(*mut AsrVoiceprintDb) -> c_int;
+    asr_voiceprint_db_list: fn(*mut AsrVoiceprintDb, *mut c_char, i32) -> c_int;
+    asr_voiceprint_db_get: fn(*mut AsrVoiceprintDb, *const c_char, *mut c_char, i32) -> c_int;
+    asr_voiceprint_db_enroll: fn(*mut AsrVoiceprintDb, *const f32, i64, i32, *const c_char, *const c_char) -> c_int;
+    asr_voiceprint_db_enroll_file: fn(*mut AsrVoiceprintDb, *const c_char, *const c_char, *const c_char) -> c_int;
+    asr_voiceprint_db_delete: fn(*mut AsrVoiceprintDb, *const c_char) -> c_int;
+    asr_voiceprint_db_remove_sample: fn(*mut AsrVoiceprintDb, *const c_char, *const c_char) -> c_int;
+    asr_voiceprint_db_rename: fn(*mut AsrVoiceprintDb, *const c_char, *const c_char) -> c_int;
+    asr_voiceprint_db_set_active: fn(*mut AsrVoiceprintDb, *const c_char, i32) -> c_int;
 }
 
 /// 長さを返す関数（`out == NULL` で必要な長さが分かる形）から文字列を得る。
-pub fn read_string(mut call: impl FnMut(*mut c_char, i32) -> c_int) -> Option<String> {
+pub fn read_string(call: impl FnMut(*mut c_char, i32) -> c_int) -> Option<String> {
+    read_string_rc(call).ok()
+}
+
+/// [`read_string`] と同じ。失敗したら負の戻り値（`AsrErrorCode`）を返す。
+pub fn read_string_rc(mut call: impl FnMut(*mut c_char, i32) -> c_int) -> Result<String, c_int> {
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let len = call(buffer.as_mut_ptr().cast(), buffer.len() as i32);
         if len < 0 {
-            return None;
+            return Err(len);
         }
         let len = len as usize;
         if len < buffer.len() {
             buffer.truncate(len);
-            return Some(String::from_utf8_lossy(&buffer).into_owned());
+            return Ok(String::from_utf8_lossy(&buffer).into_owned());
         }
         buffer.resize(len + 1, 0);
     }

@@ -25,6 +25,7 @@ use crate::core::Core;
 use crate::playback::{PlaybackAction, position_event};
 use crate::recognition::{AudioTrack, EngineAvailability, RecognitionInput, Recognizer};
 use crate::recording::RecordingStart;
+use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voiceprints, run_op};
 
 /// イベントの受け取り口。`false` を返すと購読を終える（ウィンドウが閉じた等）。
 /// panic した受け取り口も購読から外す。
@@ -63,6 +64,8 @@ pub struct Services {
     pub recording_dir: Option<PathBuf>,
     /// 再生器（報告は [`CoreHandle::playback_sink`] へ送るように作る）。
     pub player: Option<Player>,
+    /// 声紋ストア（使えなければ理由）。
+    pub voiceprints: VoiceprintService,
 }
 
 impl std::fmt::Debug for Services {
@@ -73,6 +76,7 @@ impl std::fmt::Debug for Services {
             .field("microphone", &self.microphone.is_some())
             .field("recording_dir", &self.recording_dir)
             .field("player", &self.player.is_some())
+            .field("voiceprints", &self.voiceprints)
             .finish()
     }
 }
@@ -86,6 +90,7 @@ enum Message {
     Asr(Box<Delivery>),
     Recording(Box<RecorderEvent>),
     JobFinished(JobId, Option<String>),
+    Voiceprint(Box<VoiceprintDone>),
     Shutdown,
 }
 
@@ -115,6 +120,8 @@ struct Actor {
     streams: Vec<StreamSink>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
+    /// 声紋ストアの専用スレッドへの送り口。
+    voiceprints: Option<Sender<VoiceprintOp>>,
     sender: Sender<Message>,
 }
 
@@ -151,9 +158,15 @@ impl Actor {
                 };
                 self.broadcast(&events);
             }
-            Message::Attach(services, engine) => {
+            Message::Attach(mut services, engine) => {
+                let voiceprints = std::mem::take(&mut services.voiceprints);
                 self.services = services;
-                let events = self.core.set_engine(engine);
+                let mut events = self.core.set_engine(engine);
+                events.extend(self.attach_voiceprints(voiceprints));
+                self.broadcast(&events);
+            }
+            Message::Voiceprint(done) => {
+                let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
             Message::Asr(delivery) => {
@@ -239,6 +252,36 @@ impl Actor {
                     self.finish_recording();
                 }
                 outcome
+            }
+            Command::RefreshVoiceprints => {
+                let outcome = self.core.refresh_voiceprints();
+                self.voiceprint_op(outcome)
+            }
+            Command::EnrollVoiceprint {
+                profile_id,
+                display_name,
+                from,
+                to,
+            } => {
+                let outcome =
+                    self.core
+                        .enroll_voiceprint(profile_id.as_deref(), display_name, *from, *to);
+                self.voiceprint_op(outcome)
+            }
+            Command::RenameVoiceprint {
+                profile_id,
+                display_name,
+            } => {
+                let outcome = self.core.rename_voiceprint(profile_id, display_name);
+                self.voiceprint_op(outcome)
+            }
+            Command::SetVoiceprintActive { profile_id, active } => {
+                let outcome = self.core.set_voiceprint_active(profile_id, *active);
+                self.voiceprint_op(outcome)
+            }
+            Command::DeleteVoiceprint { profile_id } => {
+                let outcome = self.core.delete_voiceprint(profile_id);
+                self.voiceprint_op(outcome)
             }
             Command::CancelJob { job_id } => {
                 let outcome = self.core.cancel_job(job_id);
@@ -404,6 +447,54 @@ impl Actor {
         }
     }
 
+    /// 声紋ストアの専用スレッドを起こし、最初の読み込みを頼む。
+    fn attach_voiceprints(&mut self, service: VoiceprintService) -> Vec<CoreEvent> {
+        // 前のスレッドは送り口を捨てると、受け付け済みの操作を終えてから止まる。
+        self.voiceprints = None;
+        let store = match service {
+            VoiceprintService::Store(store) => store,
+            VoiceprintService::Unavailable(reason) => {
+                return self.core.voiceprints_attached(Some(reason));
+            }
+        };
+        match spawn_voiceprints(store, self.services.recognizer.clone(), self.sender.clone()) {
+            Ok(ops) => {
+                let events = self.core.voiceprints_attached(None);
+                let _ = ops.send(VoiceprintOp::Refresh);
+                self.voiceprints = Some(ops);
+                events
+            }
+            Err(e) => self
+                .core
+                .voiceprints_attached(Some(format!("声紋ストアのスレッドを起動できません: {e}"))),
+        }
+    }
+
+    fn voiceprint_op(
+        &mut self,
+        outcome: Result<(VoiceprintOp, Vec<CoreEvent>), CommandResult>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let (op, events) = match outcome {
+            Ok(started) => started,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        let sent = self
+            .voiceprints
+            .as_ref()
+            .is_some_and(|ops| ops.send(op).is_ok());
+        if sent {
+            (CommandResult::Accepted, events)
+        } else {
+            let events = self
+                .core
+                .voiceprints_attached(Some("声紋ストアのスレッドが止まっています。".into()));
+            (
+                CommandResult::rejected(RejectCode::FeatureUnavailable, "声紋ストアを使えません。"),
+                events,
+            )
+        }
+    }
+
     fn finish_playback(
         &mut self,
         (result, mut events, actions): (CommandResult, Vec<CoreEvent>, Vec<PlaybackAction>),
@@ -529,6 +620,32 @@ fn feed(
     recognizer.finish()
 }
 
+/// 声紋ストアの専用スレッド。操作を 1 つずつ行い、結果をアクターへ返す。
+/// ロック待ち（最大 10 秒）や話者モデルの読み込みの間も、アクターはコマンドを処理し続ける。
+fn spawn_voiceprints(
+    mut store: Box<dyn Voiceprints>,
+    recognizer: Option<Arc<dyn Recognizer>>,
+    sender: Sender<Message>,
+) -> std::io::Result<Sender<VoiceprintOp>> {
+    let (ops, receiver) = mpsc::channel::<VoiceprintOp>();
+    thread::Builder::new()
+        .name("voiceprints".into())
+        .spawn(move || {
+            for op in receiver {
+                let done = run_op(store.as_mut(), op);
+                if done.changed()
+                    && let Some(recognizer) = &recognizer
+                {
+                    recognizer.reload_voiceprints();
+                }
+                if sender.send(Message::Voiceprint(Box::new(done))).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(ops)
+}
+
 /// 新しい録音ジャーナルの設定（既存のファイルと重ならない名前）。
 fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
     std::fs::create_dir_all(dir)
@@ -566,6 +683,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
+            voiceprints: None,
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()
