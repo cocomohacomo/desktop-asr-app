@@ -1,0 +1,349 @@
+//! Job の永続化（`batch.db`, 16.34.15）。
+//!
+//! 設定・辞書の DB（`store`）とは別のファイルにする: 設定のバックアップから戻しても
+//! Job の状態が巻き戻らない（巻き戻ると完了済みを再処理しうる）ようにするため。
+
+use std::path::Path;
+
+use rand::Rng;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::identity::InputIdentity;
+use crate::{BatchError, BatchResult, Job, JobState, Stage};
+
+/// DB の形の版。新しい版の DB は開かない。
+pub const SCHEMA_VERSION: u32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE jobs (
+    id             TEXT PRIMARY KEY NOT NULL,
+    seq            INTEGER NOT NULL,
+    input_path     TEXT NOT NULL,
+    input_size     INTEGER NOT NULL,
+    input_modified INTEGER NOT NULL,
+    input_file_id  TEXT,
+    fingerprint    TEXT NOT NULL,
+    content_sha256 TEXT,
+    output_dir     TEXT NOT NULL,
+    state          TEXT NOT NULL,
+    stage          TEXT,
+    done           INTEGER NOT NULL DEFAULT 0,
+    total          INTEGER NOT NULL DEFAULT 0,
+    error          TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    staging_path   TEXT,
+    output_path    TEXT,
+    output_size    INTEGER,
+    output_sha256  TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+";
+
+const COLUMNS: &str = "id, seq, input_path, input_size, input_modified, input_file_id, fingerprint, \
+    content_sha256, output_dir, state, stage, done, total, error, attempts, staging_path, \
+    output_path, output_size, output_sha256, created_at, updated_at";
+
+/// 登録する Job。
+#[derive(Debug, Clone)]
+pub struct NewJob {
+    pub input: InputIdentity,
+    pub output_dir: String,
+}
+
+/// Job の DB。
+#[derive(Debug)]
+pub struct JobDb {
+    conn: Connection,
+}
+
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // 大きさ・フレーム数は i64 に収まる
+fn to_i64(v: u64) -> i64 {
+    v as i64
+}
+
+#[allow(clippy::cast_sign_loss)]
+fn to_u64(v: i64) -> u64 {
+    v.max(0) as u64
+}
+
+fn now() -> String {
+    vdoc::now_iso8601()
+}
+
+fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
+    let job_state: String = row.get(9)?;
+    let stage_name: Option<String> = row.get(10)?;
+    Ok(Job {
+        id: row.get(0)?,
+        seq: row.get(1)?,
+        input: InputIdentity {
+            path: row.get(2)?,
+            size: to_u64(row.get(3)?),
+            modified_ms: row.get(4)?,
+            file_id: row.get(5)?,
+            fingerprint: row.get(6)?,
+        },
+        content_sha256: row.get(7)?,
+        output_dir: row.get(8)?,
+        // 読めない状態は再処理しない側（エラー）に倒す。
+        state: JobState::parse(&job_state).unwrap_or(JobState::Failed),
+        stage: stage_name.as_deref().and_then(Stage::parse),
+        done: to_u64(row.get(11)?),
+        total: to_u64(row.get(12)?),
+        error: row.get(13)?,
+        attempts: u32::try_from(row.get::<_, i64>(14)?).unwrap_or(u32::MAX),
+        staging_path: row.get(15)?,
+        output_path: row.get(16)?,
+        output_size: row.get::<_, Option<i64>>(17)?.map(to_u64),
+        output_sha256: row.get(18)?,
+        created_at: row.get(19)?,
+        updated_at: row.get(20)?,
+    })
+}
+
+impl JobDb {
+    /// 開く（無ければ作る）。壊れている・新しい版なら作り直さずにエラー。
+    pub fn open(path: &Path) -> BatchResult<Self> {
+        let conn = Connection::open(path)
+            .map_err(|e| BatchError(format!("バッチの記録を開けません: {e}")))?;
+        Self::init(conn)
+    }
+
+    /// メモリ上の DB（試験用）。
+    pub fn open_in_memory() -> BatchResult<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> BatchResult<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        // 状態の書き込みは確定した時点で失わない（電源断でも）。
+        conn.execute_batch("PRAGMA synchronous = FULL;")?;
+        let ok: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if ok != "ok" {
+            return Err(BatchError(format!("バッチの記録が壊れています: {ok}")));
+        }
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(BatchError(format!(
+                "バッチの記録が新しい版（{version}）のアプリで作られています。"
+            )));
+        }
+        if version == 0 {
+            let tx = conn.transaction()?;
+            let tables: u32 = tx.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |r| r.get(0),
+            )?;
+            if tables > 0 {
+                return Err(BatchError(
+                    "バッチの記録が壊れています（版の記録が無いのに表があります）。".into(),
+                ));
+            }
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        Ok(Self { conn })
+    }
+
+    /// 投入順の Job 一覧。
+    pub fn jobs(&self) -> BatchResult<Vec<Job>> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT {COLUMNS} FROM jobs ORDER BY seq"))?;
+        let rows = statement.query_map([], read_job)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn job(&self, id: &str) -> BatchResult<Option<Job>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM jobs WHERE id = ?1"),
+                params![id],
+                read_job,
+            )
+            .optional()?)
+    }
+
+    /// 待機として登録する（まとめて 1 つのトランザクション）。
+    pub fn enqueue(&mut self, jobs: &[NewJob]) -> BatchResult<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let mut seq: i64 =
+            tx.query_row("SELECT coalesce(max(seq), 0) FROM jobs", [], |r| r.get(0))?;
+        let at = now();
+        let mut ids = Vec::new();
+        for job in jobs {
+            seq += 1;
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO jobs (id, seq, input_path, input_size, input_modified, input_file_id,
+                     fingerprint, output_dir, state, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?9)",
+                params![
+                    id,
+                    seq,
+                    job.input.path,
+                    to_i64(job.input.size),
+                    job.input.modified_ms,
+                    job.input.file_id,
+                    job.input.fingerprint,
+                    job.output_dir,
+                    at
+                ],
+            )?;
+            ids.push(id);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    fn update(&self, id: &str, sql: &str, values: &[&dyn rusqlite::ToSql]) -> BatchResult<()> {
+        let mut all: Vec<&dyn rusqlite::ToSql> = values.to_vec();
+        let at = now();
+        all.push(&at);
+        all.push(&id);
+        let n = values.len();
+        let changed = self.conn.execute(
+            &format!(
+                "UPDATE jobs SET {sql}, updated_at = ?{} WHERE id = ?{}",
+                n + 1,
+                n + 2
+            ),
+            all.as_slice(),
+        )?;
+        if changed == 0 {
+            return Err(BatchError("そのバッチの Job はありません。".into()));
+        }
+        Ok(())
+    }
+
+    /// 実行を始める（回数を数え、前回の結果を消す）。
+    pub fn start(&self, id: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'running', stage = 'checking', done = 0, total = 0, error = NULL,
+             attempts = attempts + 1, staging_path = NULL, output_path = NULL,
+             output_size = NULL, output_sha256 = NULL",
+            &[],
+        )
+    }
+
+    /// 入力の内容全体の SHA-256 を記録する。
+    pub fn set_content_sha256(&self, id: &str, sha: &str) -> BatchResult<()> {
+        self.update(id, "content_sha256 = ?1", &[&sha])
+    }
+
+    /// 段階と実測の進捗。
+    pub fn progress(&self, id: &str, stage: Stage, done: u64, total: u64) -> BatchResult<()> {
+        self.update(
+            id,
+            "stage = ?1, done = ?2, total = ?3",
+            &[&stage.as_str(), &to_i64(done), &to_i64(total)],
+        )
+    }
+
+    /// 一時成果物の場所（検証前。異常終了後に消すため先に記録する）。
+    pub fn set_staging(&self, id: &str, staging: &str) -> BatchResult<()> {
+        self.update(id, "stage = 'saving', staging_path = ?1", &[&staging])
+    }
+
+    /// 検証済みの成果物を公開する予定（公開先・大きさ・SHA-256）を記録する。
+    pub fn begin_publish(&self, id: &str, target: &str, size: u64, sha: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'publishing', output_path = ?1, output_size = ?2, output_sha256 = ?3",
+            &[&target, &to_i64(size), &sha],
+        )
+    }
+
+    /// 公開先の名前を変える（既にあるファイルを避けた）。
+    pub fn retarget(&self, id: &str, target: &str) -> BatchResult<()> {
+        self.update(id, "output_path = ?1", &[&target])
+    }
+
+    /// 公開した（完了）。
+    pub fn complete(&self, id: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'completed', stage = NULL, staging_path = NULL, done = total, error = NULL",
+            &[],
+        )
+    }
+
+    /// 状態を変える（エラー・中断・取り消し・再指定待ち・待機）。成果物の記録は消す。
+    pub fn set_state(&self, id: &str, state: JobState, error: Option<&str>) -> BatchResult<()> {
+        debug_assert!(!matches!(
+            state,
+            JobState::Completed | JobState::Publishing | JobState::Running
+        ));
+        self.update(
+            id,
+            "state = ?1, error = ?2, stage = NULL, staging_path = NULL, output_path = NULL,
+             output_size = NULL, output_sha256 = NULL",
+            &[&state.as_str(), &error],
+        )
+    }
+
+    /// 完了の記録はあるが成果物が無い・違う（完了扱いにしない。成果物の記録は残す）。
+    pub fn mark_output_lost(&self, id: &str, error: &str) -> BatchResult<()> {
+        self.update(id, "state = 'failed', error = ?1, stage = NULL", &[&error])
+    }
+
+    /// 入力を別の場所のファイルに差し替える（同じ内容と確かめた後）。
+    pub fn relocate(&self, id: &str, input: &InputIdentity) -> BatchResult<()> {
+        self.update(
+            id,
+            "input_path = ?1, input_size = ?2, input_modified = ?3, input_file_id = ?4,
+             fingerprint = ?5",
+            &[
+                &input.path,
+                &to_i64(input.size),
+                &input.modified_ms,
+                &input.file_id,
+                &input.fingerprint,
+            ],
+        )
+    }
+
+    /// 一覧から外す（成果物・入力は消さない）。
+    pub fn remove(&self, id: &str) -> BatchResult<()> {
+        self.conn
+            .execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn meta(&self, key: &str) -> BatchResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> BatchResult<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+fn new_id() -> String {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rng();
+    let tail: String = (0..12)
+        .map(|_| char::from(CHARS[rng.random_range(0..CHARS.len())]))
+        .collect();
+    format!("job-{tail}")
+}

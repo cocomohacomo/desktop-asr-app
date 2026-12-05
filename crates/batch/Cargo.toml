@@ -1,0 +1,20 @@
+[package]
+name = "batch"
+version = "0.1.0"
+description = "バッチ文字起こし: Job の永続化（SQLite）・入力の同一性・成果物の検証後公開・起動時の回復"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vdoc.workspace = true
+rand.workspace = true
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+sha2 = "0.10"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+domain.workspace = true

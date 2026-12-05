@@ -23,6 +23,7 @@ asr-adapter = { path = "crates/asr-adapter" }
 audio = { path = "crates/audio", default-features = false }
 vdoc = { path = "crates/vdoc" }
 store = { path = "crates/store" }
+batch = { path = "crates/batch" }
 libloading = "0.9"
 
 [workspace.lints.rust]
