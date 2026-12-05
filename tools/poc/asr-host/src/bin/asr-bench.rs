@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! asr-bench --lib <lib> --root <root> --audio <wav> [--repeat N] [--gap-sec G]
-//!           [--mode fast|realtime|realtime2|all] [--encoder <最適化済みエンコーダ>] [--out report.json]
+//!           [--mode fast|realtime|realtime2|fast-diar|realtime-diar|all] [--encoder <最適化済みエンコーダ>] [--out report.json]
 //! asr-bench --lib <lib> --optimize <元のモデル> <出力先>   # エンコーダの事前最適化だけ行う
 //! ```
 //!
@@ -17,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asr_adapter::{
-    AsrEvent, Delivery, EngineOptions, EventKind, FeedPolicy, Library, LiveConfig, LiveEngine,
-    PartialCadence, SAMPLE_RATE,
+    AsrEvent, Delivery, DiarizationBackend, EngineOptions, EventKind, FeedPolicy, Library,
+    LiveConfig, LiveEngine, PartialCadence, SAMPLE_RATE,
 };
 use serde_json::{Value, json};
 
@@ -254,7 +254,36 @@ fn variants(root: &std::path::Path, encoder: Option<&PathBuf>, mode: &str) -> Ve
         warmup,
     };
     let mut out = Vec::new();
-    if mode == "realtime2" {
+    if mode == "fast-diar" || mode == "realtime-diar" {
+        // 話者分離あり（匿名 host / 声紋 native）の費用。
+        for backend in [DiarizationBackend::Host, DiarizationBackend::Native] {
+            let (mut options, feed_ms) = if realtime {
+                (base(3, 1, 1, true), 40)
+            } else {
+                (base(3, 2, 1, false), 100)
+            };
+            options.diarization = true;
+            options.diarization_backend = Some(backend);
+            out.push(v(
+                format!("{mode} pool1 {backend:?}"),
+                options,
+                feed(feed_ms),
+                realtime,
+            ));
+        }
+        let mut off = if realtime {
+            base(3, 1, 1, true)
+        } else {
+            base(3, 2, 1, false)
+        };
+        off.diarization = false;
+        out.push(v(
+            format!("{mode} pool1 off"),
+            off,
+            feed(if realtime { 40 } else { 100 }),
+            realtime,
+        ));
+    } else if mode == "realtime2" {
         // 2回目: 確定ワーカーの認識スレッド数（自動 = コア数/2）と ASR スレッド数。各2回で再現性を見る。
         for round in 1..=2 {
             for (nt, pool) in [(2, 0), (2, 1), (1, 1)] {
