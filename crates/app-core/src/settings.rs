@@ -21,11 +21,11 @@ use crate::core::Core;
 /// ホットワードの数の上限。
 pub const MAX_HOTWORDS: usize = 200;
 
-const ENGLISH: &str = "asr.english";
-const NORMALIZE: &str = "asr.normalize";
-const SPEAKERS: &str = "asr.speakers";
-const SUGGEST_TERMS: &str = "asr.suggestTerms";
-const HOTWORDS: &str = "asr.hotwords";
+pub(crate) const ENGLISH: &str = "asr.english";
+pub(crate) const NORMALIZE: &str = "asr.normalize";
+pub(crate) const SPEAKERS: &str = "asr.speakers";
+pub(crate) const SUGGEST_TERMS: &str = "asr.suggestTerms";
+pub(crate) const HOTWORDS: &str = "asr.hotwords";
 /// プロジェクトのバックアップの周期（分）。
 pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
 
@@ -47,21 +47,21 @@ pub struct EngineConfig {
 pub(crate) struct Settings {
     pub(crate) store: Option<Store>,
     storage_problem: Option<String>,
-    english: bool,
-    normalize: bool,
-    speakers: bool,
+    pub(crate) english: bool,
+    pub(crate) normalize: bool,
+    pub(crate) speakers: bool,
     pub(crate) suggest_terms: bool,
     pub(crate) hotwords: Vec<String>,
     rejected: Vec<String>,
-    english_unavailable: Option<String>,
+    pub(crate) english_unavailable: Option<String>,
     engine_apply: SettingsApply,
     hotwords_apply: SettingsApply,
     dictionaries: Vec<DictionaryInfo>,
     /// 辞書の中身が変わるたびに増える（エンジン用の辞書を作り直す）。
     dictionary_version: u64,
     /// ホットワードが変わるたびに増える（古い反映の結果を捨てる）。
-    hotwords_version: u64,
-    changed: bool,
+    pub(crate) hotwords_version: u64,
+    pub(crate) changed: bool,
     dictionaries_changed: bool,
 }
 
@@ -481,6 +481,8 @@ impl Core {
                 term,
                 alias,
             } => self.add_dictionary_term(&dictionary_id, term, alias),
+            Command::ExportSettings { path } => self.export_settings(&path),
+            Command::ImportSettings { path } => self.import_settings(&path),
             Command::RequestDictionaryTerms { dictionary_id } => {
                 self.dictionary_terms(&dictionary_id)
             }
@@ -680,7 +682,7 @@ impl Core {
         (CommandResult::Accepted, events)
     }
 
-    fn refresh_dictionaries(&mut self, content_changed: bool) {
+    pub(crate) fn refresh_dictionaries(&mut self, content_changed: bool) {
         if let Some(store) = &self.settings.store {
             self.settings.dictionaries = store.dictionaries().unwrap_or_default();
         }

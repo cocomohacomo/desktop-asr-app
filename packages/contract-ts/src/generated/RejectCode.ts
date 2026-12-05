@@ -3,4 +3,4 @@
 /**
  * 拒否理由コード（ui-state-contract §6）。
  */
-export type RejectCode = "Locked" | "Saving" | "StaleRevision" | "NoValidTime" | "NoTargetSegment" | "SplitAtEdge" | "SplitTimeUndetermined" | "MergeNotAdjacent" | "ChunksNotAdjacent" | "GraphemeBoundary" | "PendingEdit" | "InvariantViolation" | "MemoryLimited" | "FeatureUnavailable" | "UnknownVoiceprint" | "VoiceprintBusy" | "UnsavedChanges" | "SaveLocationRequired" | "ProjectUnreadable" | "UnknownItem" | "InvalidSetting" | "NotImplemented";
+export type RejectCode = "Locked" | "Saving" | "StaleRevision" | "NoValidTime" | "NoTargetSegment" | "SplitAtEdge" | "SplitTimeUndetermined" | "MergeNotAdjacent" | "ChunksNotAdjacent" | "GraphemeBoundary" | "PendingEdit" | "InvariantViolation" | "MemoryLimited" | "FeatureUnavailable" | "UnknownVoiceprint" | "VoiceprintBusy" | "UnsavedChanges" | "SaveLocationRequired" | "ProjectUnreadable" | "UnknownItem" | "InvalidSetting" | "FileAccess" | "NotImplemented";

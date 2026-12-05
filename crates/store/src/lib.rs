@@ -436,31 +436,173 @@ impl Store {
         if !Self::exists(&tx, id)? {
             return Err(StoreError::NotFound);
         }
+        Self::write_terms(&tx, id, terms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_terms(tx: &Transaction<'_>, id: &str, terms: &[Term]) -> StoreResult<()> {
         tx.execute(
             "DELETE FROM dictionary_terms WHERE dictionary_id = ?1",
             params![id],
         )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        let mut insert = tx.prepare(
+            "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (position, term) in terms.iter().enumerate() {
+            let aliases =
+                serde_json::to_string(&term.aliases).map_err(|e| StoreError::Sql(e.to_string()))?;
+            insert.execute(params![
+                id,
+                i64::try_from(position).unwrap_or(i64::MAX),
+                term.term,
+                term.reading,
+                aliases,
+                term.boost.map(f64::from),
+            ])?;
+        }
+        Ok(())
+    }
+
+    fn terms_in(tx: &Transaction<'_>, id: &str) -> StoreResult<Vec<Term>> {
+        let mut statement = tx.prepare(
+            "SELECT term, reading, aliases, boost FROM dictionary_terms
+             WHERE dictionary_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map(params![id], |r| {
+            let aliases: String = r.get(2)?;
+            Ok(Term {
+                term: r.get(0)?,
+                reading: r.get(1)?,
+                aliases: serde_json::from_str(&aliases).unwrap_or_default(),
+                #[allow(clippy::cast_possible_truncation)] // 保存した値は f32 の範囲
+                boost: r.get::<_, Option<f64>>(3)?.map(|b| b as f32),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 設定と辞書を取り込む（すべて 1 つのトランザクション。1 つでも規則に合わなければ何も変えない）。
+    ///
+    /// - `settings` の値で置き換える。
+    /// - 辞書は消さずに合わせる: 共通辞書は共通辞書へ、追加辞書は同じ名前の辞書へ（無ければ作る）。
+    ///   同じ用語があれば別名を足し、読み・重みは今の値を保つ（無ければ取り込んだ値）。無い語は後ろへ。
+    pub fn import(
+        &mut self,
+        settings: &[(&str, serde_json::Value)],
+        dictionaries: &[ImportedDictionary],
+    ) -> StoreResult<ImportSummary> {
+        let mut summary = ImportSummary::default();
+        let tx = self.conn.transaction()?;
+        for (key, value) in settings {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value.to_string()],
             )?;
-            for (position, term) in terms.iter().enumerate() {
-                let aliases = serde_json::to_string(&term.aliases)
-                    .map_err(|e| StoreError::Sql(e.to_string()))?;
-                insert.execute(params![
-                    id,
-                    i64::try_from(position).unwrap_or(i64::MAX),
-                    term.term,
-                    term.reading,
-                    aliases,
-                    term.boost.map(f64::from),
-                ])?;
+        }
+        for dictionary in dictionaries {
+            let id = if dictionary.common {
+                COMMON_DICTIONARY.to_owned()
+            } else {
+                let found: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM dictionaries WHERE name = ?1 AND common = 0",
+                        params![dictionary.name],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = found {
+                    id
+                } else {
+                    Self::check_name(&tx, &dictionary.name, None)?;
+                    let count: i64 =
+                        tx.query_row("SELECT count(*) FROM dictionaries", [], |r| r.get(0))?;
+                    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_DICTIONARIES {
+                        return Err(StoreError::Invalid(format!(
+                            "辞書は {MAX_DICTIONARIES} 個までです。"
+                        )));
+                    }
+                    let mut id = new_id();
+                    while Self::exists(&tx, &id)? {
+                        id = new_id();
+                    }
+                    tx.execute(
+                        "INSERT INTO dictionaries (id, name, common, seq)
+                         VALUES (?1, ?2, 0, (SELECT coalesce(max(seq), 0) + 1 FROM dictionaries))",
+                        params![id, dictionary.name],
+                    )?;
+                    summary.created_dictionaries += 1;
+                    id
+                }
+            };
+            let mut terms = Self::terms_in(&tx, &id)?;
+            let mut changed = false;
+            for imported in &dictionary.terms {
+                if let Some(existing) = terms.iter_mut().find(|t| t.term == imported.term) {
+                    let before = existing.clone();
+                    for alias in &imported.aliases {
+                        if !existing.aliases.contains(alias) {
+                            existing.aliases.push(alias.clone());
+                        }
+                    }
+                    if existing.reading.is_none() {
+                        existing.reading.clone_from(&imported.reading);
+                    }
+                    if existing.boost.is_none() {
+                        existing.boost = imported.boost;
+                    }
+                    if *existing != before {
+                        summary.merged_terms += 1;
+                        changed = true;
+                    }
+                } else {
+                    terms.push(imported.clone());
+                    summary.added_terms += 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                check_terms(&terms).map_err(|e| match e {
+                    StoreError::Invalid(m) => {
+                        StoreError::Invalid(format!("辞書「{}」: {m}", dictionary.name))
+                    }
+                    e => e,
+                })?;
+                Self::write_terms(&tx, &id, &terms)?;
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(summary)
     }
+
+    /// 書き出し用に、すべての辞書の語（共通辞書が先）。
+    pub fn all_dictionaries(&self) -> StoreResult<Vec<(DictionaryInfo, Vec<Term>)>> {
+        self.dictionaries()?
+            .into_iter()
+            .map(|info| {
+                let terms = self.terms(&info.id)?;
+                Ok((info, terms))
+            })
+            .collect()
+    }
+}
+
+/// 取り込む辞書（共通辞書なら名前は使わない）。
+#[derive(Debug, Clone)]
+pub struct ImportedDictionary {
+    pub name: String,
+    pub common: bool,
+    pub terms: Vec<Term>,
+}
+
+/// 取り込みの結果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub created_dictionaries: usize,
+    pub added_terms: usize,
+    pub merged_terms: usize,
 }
 
 /// エンジンへ渡す 1 つの用語辞書（ライブラリの JSON 形式）。

@@ -27,6 +27,7 @@ mod recognition;
 mod recording;
 mod rerecognition;
 mod settings;
+mod settings_file;
 mod voiceprint;
 mod waveform;
 

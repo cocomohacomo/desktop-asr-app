@@ -1,6 +1,9 @@
 //! アプリ管理 DB の試験。
 
-use store::{COMMON_DICTIONARY, Store, StoreError, Term, engine_dictionary_json};
+use store::{
+    COMMON_DICTIONARY, ImportSummary, ImportedDictionary, Store, StoreError, Term,
+    engine_dictionary_json,
+};
 
 fn term(text: &str) -> Term {
     Term {
@@ -161,4 +164,98 @@ fn 壊れたファイルは作り直さない() {
         b"this is not a database at all, just some text bytes...."
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 取り込みは消さずに合わせ_1つでも合わなければ何も変えない() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut existing = term("占星学");
+    existing.reading = Some("せんせいがく".into());
+    existing.aliases = vec!["線形学".into()];
+    store
+        .set_terms(COMMON_DICTIONARY, &[existing, term("落石")])
+        .unwrap();
+    let medical = store.create_dictionary("医療").unwrap();
+
+    let mut imported = term("占星学");
+    imported.reading = Some("ちがう".into());
+    imported.aliases = vec!["線形学".into(), "占星額".into()];
+    imported.boost = Some(3.0);
+    let dictionaries = vec![
+        ImportedDictionary {
+            name: String::new(),
+            common: true,
+            terms: vec![imported, term("新語")],
+        },
+        ImportedDictionary {
+            name: "医療".into(),
+            common: false,
+            terms: vec![term("血圧")],
+        },
+        ImportedDictionary {
+            name: "法律".into(),
+            common: false,
+            terms: vec![term("判例")],
+        },
+    ];
+    let summary = store
+        .import(&[("asr.english", serde_json::json!(true))], &dictionaries)
+        .unwrap();
+    assert_eq!(
+        summary,
+        ImportSummary {
+            created_dictionaries: 1,
+            added_terms: 3,
+            merged_terms: 1,
+        }
+    );
+    assert_eq!(store.setting::<bool>("asr.english").unwrap(), Some(true));
+    let common = store.terms(COMMON_DICTIONARY).unwrap();
+    assert_eq!(common.len(), 3);
+    assert_eq!(
+        common[0].reading.as_deref(),
+        Some("せんせいがく"),
+        "今の読みを保つ"
+    );
+    assert_eq!(common[0].aliases, vec!["線形学", "占星額"]);
+    assert_eq!(common[0].boost, Some(3.0));
+    assert_eq!(common[2].term, "新語");
+    assert_eq!(store.terms(&medical.id).unwrap(), vec![term("血圧")]);
+    let names: Vec<String> = store
+        .dictionaries()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&"法律".to_owned()));
+
+    // 2 回目は何も足さない。
+    let again = store.import(&[], &dictionaries).unwrap();
+    assert_eq!(again, ImportSummary::default());
+
+    // 規則に合わない語が 1 つでもあれば、設定も辞書も変えない。
+    let mut bad = term("悪い");
+    bad.reading = Some("abc".into());
+    let err = store
+        .import(
+            &[("asr.english", serde_json::json!(false))],
+            &[
+                ImportedDictionary {
+                    name: "新しい".into(),
+                    common: false,
+                    terms: vec![term("良い")],
+                },
+                ImportedDictionary {
+                    name: String::new(),
+                    common: true,
+                    terms: vec![bad],
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Invalid(_)), "{err}");
+    assert_eq!(store.setting::<bool>("asr.english").unwrap(), Some(true));
+    assert_eq!(store.dictionaries().unwrap().len(), 3);
+    assert_eq!(store.terms(COMMON_DICTIONARY).unwrap().len(), 3);
 }

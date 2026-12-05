@@ -286,6 +286,15 @@ pub enum Command {
         /// 誤って認識された表記（用語へ置き換える別名）。
         alias: Option<String>,
     },
+    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定は含めない）。
+    ExportSettings {
+        path: String,
+    },
+    /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
+    /// ホットワード・辞書の語は足す）。1 つでも規則に合わなければ何も変えない。
+    ImportSettings {
+        path: String,
+    },
     /// 辞書の語を `DictionaryTerms` で受け取る。
     #[serde(rename_all = "camelCase")]
     RequestDictionaryTerms {
@@ -417,6 +426,8 @@ pub enum RejectCode {
     UnknownItem,
     /// 設定値が範囲外。
     InvalidSetting,
+    /// 指定したファイルを読み書きできない（場所・権限・ディスク）。何も変えていない。
+    FileAccess,
     /// まだ実装していない操作（開発中のみ）。
     NotImplemented,
 }

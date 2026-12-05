@@ -286,6 +286,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.12.0: 本文の修正を確定すると、修正から見つけた用語の候補が `TermSuggested { segmentId, term, wrong }` で届くことがある（`wrong` は修正前の表記。空なら書き足した語）。自動では登録しないので、控えめな提案（例: 「『クバネティス』を辞書に登録」）として出し、ユーザーが選んだら `AddDictionaryTerm { dictionaryId, term, alias }`（`alias` に `wrong` を渡すと、次から誤記を用語に置き換える。同じ用語があれば別名だけ加える。規則違反は `InvalidSetting`、無い辞書は `UnknownItem`）を送る。無視しても何も起きない。候補を出すかは `SetAsrSettings { suggestTerms }`（`settings.suggestTerms`、既定 ON）。
 
+契約 v0.13.0: 設定の書き出しは `ExportSettings { path }`、取り込みは `ImportSettings { path }`（場所は UI のファイル選択で決める。拡張子は `.json`）。書き出すのは ASR 設定・ホットワード・辞書で、声紋とプロジェクトの設定は含まない（画面にもそう書く）。取り込みは消さずに合わせる（設定の値は置き換え、ホットワードと辞書の語は足す。追加辞書は名前で合わせ、無ければ作る）。結果は `Notice`（`settingsExported` / `settingsImported`。英語モデルの無い PC で英語認識を取り込まなかったなどは `warning`）と `AsrSettingsChanged`・`DictionariesChanged`。形式・版・規則が合わなければ何も変えずに `InvalidSetting` と理由、ファイルを読み書きできなければ `FileAccess`。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 
@@ -322,6 +324,7 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 | `ProjectUnreadable` | 開けない .vdoc | 理由（壊れている・新しい版・危険な中身など）。ファイルは変えていない。修復・上書きの操作を出さない | 16.9, 16.18.10 |
 | `UnknownItem` | 無い Revision・バックアップ・一時ファイルの指定 | 一覧が古い。最新の一覧で選び直す | ADR-0003 §5〜§7 |
 | `InvalidSetting` | 範囲外の設定値（バックアップの周期など） | 設定できる範囲を表示 | 16.19.14 |
+| `FileAccess` | 指定したファイルを読み書きできない（設定の書き出し・取り込み） | 理由を出し、別の場所を選び直せるようにする | 16.19.8 |
 
 ---
 

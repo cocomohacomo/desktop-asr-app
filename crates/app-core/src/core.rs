@@ -427,6 +427,8 @@ impl Core {
             | Command::DeleteDictionary { .. }
             | Command::SetDictionaryTerms { .. }
             | Command::AddDictionaryTerm { .. }
+            | Command::ExportSettings { .. }
+            | Command::ImportSettings { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
             _ => reject(
                 RejectCode::NotImplemented,

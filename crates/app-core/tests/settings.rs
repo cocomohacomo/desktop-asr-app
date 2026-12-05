@@ -839,3 +839,135 @@ fn 本文の修正から用語の候補を出し_登録はユーザーの操作�
     assert!(!settings.suggest_terms);
     assert_eq!(fix(&mut core, 1, 0, 6, "ドッカー"), Vec::new());
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // 書き出し・取り込み・拒否する場合を順に確かめる
+fn 設定を書き出して別の環境へ取り込む() {
+    let dir = dir("export");
+    let file = dir.join("settings.json");
+    let path = file.to_string_lossy().into_owned();
+    let mut from = empty_core();
+    from.execute(&Command::SetAsrSettings {
+        english: None,
+        normalize: Some(false),
+        speakers: Some(false),
+        suggest_terms: None,
+    });
+    from.execute(&Command::SetHotwords {
+        terms: vec!["落石".into(), "占星学".into()],
+    });
+    let mut kube = term("クバネティス");
+    kube.aliases = vec!["クーバネティス".into()];
+    from.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![kube],
+    });
+    from.execute(&Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    let medical = dictionary_ids(&mut from)[1].clone();
+    from.execute(&Command::SetDictionaryTerms {
+        dictionary_id: medical,
+        terms: vec![term("血圧")],
+    });
+    let (result, events) = from.execute(&Command::ExportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(matches!(&events[..], [CoreEvent::Notice { code, .. }] if code == "settingsExported"));
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(written["format"], "desktop-asr-settings");
+    assert_eq!(written["version"], 1);
+    assert_eq!(written["asr"]["normalize"], false);
+    assert!(written.get("voiceprints").is_none(), "声紋は含めない");
+
+    // 取り込む側には先に別の語・ホットワードがある（消さずに合わせる）。
+    let mut to = empty_core();
+    to.execute(&Command::SetHotwords {
+        terms: vec!["既存".into(), "落石".into()],
+    });
+    to.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![term("既存の語")],
+    });
+    to.take_settings_changes();
+    let (result, events) = to.execute(&Command::ImportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(
+        matches!(&events[..], [CoreEvent::Notice { code, message, .. }] if code == "settingsImported" && message.contains("1 個作成")),
+        "{events:?}"
+    );
+    let changes = to.take_settings_changes();
+    let settings = settings_in(&changes).unwrap();
+    assert!(!settings.normalize && !settings.speakers && settings.suggest_terms);
+    assert_eq!(settings.hotwords, vec!["既存", "落石", "占星学"]);
+    let dictionaries = changes
+        .iter()
+        .find_map(|e| match e {
+            CoreEvent::DictionariesChanged { dictionaries } => Some(dictionaries.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(dictionaries.len(), 2);
+    assert_eq!(dictionaries[1].name, "医療");
+    assert_eq!(dictionaries[1].term_count, 1);
+    let (_, events) = to.execute(&Command::RequestDictionaryTerms {
+        dictionary_id: "common".into(),
+    });
+    let Some(CoreEvent::DictionaryTerms { terms, .. }) = events.first() else {
+        panic!("語が届く")
+    };
+    let names: Vec<&str> = terms.iter().map(|t| t.term.as_str()).collect();
+    assert_eq!(names, ["既存の語", "クバネティス"]);
+    assert_eq!(terms[1].aliases, ["クーバネティス"]);
+
+    // 2 回取り込んでも増えない。
+    let (_, events) = to.execute(&Command::ImportSettings { path: path.clone() });
+    assert!(
+        matches!(&events[..], [CoreEvent::Notice { message, .. }] if message.contains("0 個作成、語を 0 個追加")),
+        "{events:?}"
+    );
+    to.take_settings_changes();
+
+    // 形式の違うファイル・新しい版・規則に合わない語は何も変えない。
+    let bad = dir.join("bad.json");
+    let bad_path = bad.to_string_lossy().into_owned();
+    for (content, code) in [
+        ("not json", RejectCode::InvalidSetting),
+        (
+            r#"{"format":"other","version":1}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":2}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"asr":{"normalize":true},
+               "dictionaries":[{"name":"新","terms":[{"term":"良"}]},{"name":"x","common":true,"terms":[{"term":" 悪"}]}]}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"hotwords":["a:b"]}"#,
+            RejectCode::InvalidSetting,
+        ),
+    ] {
+        std::fs::write(&bad, content).unwrap();
+        let (result, _) = to.execute(&Command::ImportSettings {
+            path: bad_path.clone(),
+        });
+        assert_eq!(reject_code(&result), Some(code), "{content}");
+    }
+    assert_eq!(to.take_settings_changes(), Vec::new(), "何も変わらない");
+    let (result, _) = to.execute(&Command::ImportSettings {
+        path: dir.join("none.json").to_string_lossy().into_owned(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
+    let (result, _) = to.execute(&Command::ExportSettings {
+        path: dir
+            .join("no-dir")
+            .join("x.json")
+            .to_string_lossy()
+            .into_owned(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
+}
