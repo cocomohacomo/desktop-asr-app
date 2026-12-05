@@ -32,7 +32,7 @@ UIは「コアが作った状態を表示し、ユーザー操作をコマンド
 | 本文エディター | **CodeMirror 6** を基盤に独自拡張 | 長文の仮想化、Decoration/Widget（話者マーカー・時刻・Segment境界・Partial）、読み取り専用範囲、IME対応 |
 | 波形 | Canvas 2D（縦型）＋ コア生成のピークタイル | 音声全体をUIへ渡さない。描画を本文と独立させる |
 | コア | **Rust**（Cargo workspace） | C ABIのsherpa-embed-asrをGCなしで直接FFI。コールバック内コピー・スレッド制御を厳密に書ける |
-| ASR接続 | bindgenで `asr_c_api.h` からFFI生成。同一プロセス内API | §16.34.8の第一候補。C#ラッパーは使用しない |
+| ASR接続 | bindgenで `asr_c_api.h` からFFI生成。同一プロセス内API | §16.34.8の第一候補。C#ラッパーは使用しない。性能設計は `docs/asr-performance-plan.md` |
 | 音声I/O | cpal（録音・再生）、symphonia（デコード）、rubato（16 kHzリサンプル） | P0-02で実測し、不足する形式はOSデコーダーAdapterを追加 |
 | .vdoc | zip crate（Stored/Deflate）、serde_json、jsonschema | P0-03でStoredエントリの部分読み込みとAtomic Replaceを実測 |
 | DB | rusqlite（SQLite, WAL基本候補） | 設定・辞書・話者・Voiceprint・バッチJob |
