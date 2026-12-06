@@ -1,0 +1,33 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-canvas);
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns:
+    minmax(160px, 18%) minmax(var(--layout-center-min-width), 62%) minmax(200px, 20%);
+  flex: 1;
+  min-height: 0;
+}
+
+.center {
+  display: grid;
+  grid-template-columns: 1fr var(--layout-waveform-width);
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+@media (max-width: 1100px) {
+  .workspace {
+    grid-template-columns: 48px 1fr 48px;
+  }
+
+  .center {
+    grid-template-columns: 1fr 160px;
+  }
+}

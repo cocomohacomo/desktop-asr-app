@@ -12,6 +12,8 @@
 | [docs/ui-state-contract.md](docs/ui-state-contract.md) | 画面（APP-01〜17）ごとの状態と操作の対応表 |
 | [docs/asr-performance-plan.md](docs/asr-performance-plan.md) | ASRの性能・体感速度の計画 |
 | [docs/pen-dev-ui-design-instructions.md](docs/pen-dev-ui-design-instructions.md) | pen.dev によるUIデザイン作成指示 |
+| [design/README.md](design/README.md) | pen.dev デザイン成果物 |
+| [design/component-handoff.md](design/component-handoff.md) | コンポーネント・トークン引き継ぎ |
 | [docs/asr-integration-assessment.md](docs/asr-integration-assessment.md) | ASRライブラリ統合の技術確認 |
 | [docs/adr/](docs/adr/) | 技術選定・内部方式の記録 |
 
@@ -31,7 +33,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` はブラウザで Mock Backend を使って画面を開く（`?scenario=idle` でシナリオを選ぶ）。Tauri アプリとして起動するときは次を使う。
+`apps/desktop` は pen.dev の APP-01 レイアウトを React に変換した画面。`pnpm dev` はブラウザで Mock Backend を使って画面を開く（`?scenario=idle` でシナリオを選ぶ）。Tauri アプリとして起動するときは次を使う。
 
 ```bash
 pnpm tauri dev
