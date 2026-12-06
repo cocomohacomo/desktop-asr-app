@@ -1,0 +1,102 @@
+/* pen.dev Variables → CSS（design/ui-library.pen）。`.` は `-` に置換。 */
+:root {
+  --bg-canvas: #F3F4F6;
+  --bg-panel: #FFFFFF;
+  --bg-surface: #F7F8F9;
+  --bg-elevated: #FFFFFF;
+  --bg-hover: #EEF0F3;
+  --bg-pressed: #E4E7EB;
+  --bg-selected: #E7F0F8;
+  --text-primary: #1C1F24;
+  --text-secondary: #5E6772;
+  --text-muted: #626D79;
+  --border-subtle: #E3E6EA;
+  --border-strong: #C4CAD2;
+  --state-recording: #C2410C;
+  --state-partial: #65717E;
+  --state-final: #1C1F24;
+  --state-playing: #1D4E89;
+  --state-selected: #1D4E89;
+  --state-warning: #B45309;
+  --state-error: #B42318;
+  --state-success: #1F7A4D;
+  --state-disabled: #A8B0B8;
+  --focus-ring: #1D4E89;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
+  --type-ui: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  --type-body: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  --type-meta: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  --type-heading: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  --type-mono: "Noto Sans Mono", ui-monospace, monospace;
+  --type-ui-size: 13px;
+  --type-body-size: 17px;
+  --type-meta-size: 12px;
+  --type-heading-size: 14px;
+  --type-mono-size: 12px;
+  --type-body-line: 1.7;
+  --layout-header-height: 44px;
+  --layout-status-height: 32px;
+  --layout-left-width: 259px;
+  --layout-center-minWidth: 640px;
+  --layout-right-width: 288px;
+  --layout-waveform-width: 223px;
+}
+
+:root[data-theme="dark"] {
+  --bg-canvas: #17191C;
+  --bg-panel: #212429;
+  --bg-surface: #2A2E34;
+  --bg-elevated: #31363C;
+  --bg-hover: #2C3138;
+  --bg-pressed: #3A4048;
+  --bg-selected: #1E3348;
+  --text-primary: #F2F4F6;
+  --text-secondary: #C2C8D0;
+  --text-muted: #A7B0BA;
+  --border-subtle: #3A4048;
+  --border-strong: #6A7380;
+  --state-recording: #FB923C;
+  --state-partial: #A7B0BA;
+  --state-final: #F2F4F6;
+  --state-playing: #8EBFEE;
+  --state-selected: #8EBFEE;
+  --state-warning: #F5C16C;
+  --state-error: #F2A7A7;
+  --state-success: #86D0A8;
+  --state-disabled: #6B7280;
+  --focus-ring: #8EBFEE;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--type-ui);
+  font-size: var(--type-ui-size);
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+}
+
+button {
+  font: inherit;
+}

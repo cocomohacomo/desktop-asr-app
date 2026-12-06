@@ -1,0 +1,11 @@
+{
+  "name": "desktop-asr-app",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev": "pnpm --filter @desktop-asr/desktop dev",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm --filter @desktop-asr/desktop build"
+  }
+}

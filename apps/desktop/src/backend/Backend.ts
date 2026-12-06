@@ -1,0 +1,31 @@
+// ★契約境界（UI担当・コア担当の共同所有。変更はレビュー必須）
+// docs/implementation-code-plan.md §4.1
+import type {
+  Command,
+  CommandResult,
+  CoreEvent,
+  StreamEvent,
+} from "@desktop-asr/contract";
+
+export type Unsubscribe = () => void;
+
+/** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
+export interface Backend {
+  /** 実装の種類（表示・デバッグ用）。 */
+  readonly kind: "tauri" | "mock";
+  /** コアの契約バージョン。UI の `CONTRACT_VERSION` と一致しなければ起動時に警告する。 */
+  contractVersion(): Promise<string>;
+  /**
+   * ユーザー操作。結果は受理/拒否（理由コード付き）のみ。
+   * 状態の変化は `subscribe` のイベントで届く（UIが結果データを組み立てない）。
+   */
+  invoke(command: Command): Promise<CommandResult>;
+  /**
+   * 文書・状態イベント（順序保証あり）。購読直後に `DocumentSnapshot` が届く。
+   * `DocumentPatch` を適用できない（版の欠番）ときは `GetDocumentSnapshot` で再同期する。
+   */
+  subscribe(handler: (event: CoreEvent) => void): Unsubscribe;
+  /** 高頻度ストリーム（再生位置・入力レベル・録音境界）。間引いてよい。 */
+  subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe;
+  // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
+}

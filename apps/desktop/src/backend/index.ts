@@ -1,0 +1,17 @@
+// Backend の選択: Tauri 内では本番実装、ブラウザ（pnpm dev）では Mock。
+// Mock のシナリオは URL の ?scenario=idle で選ぶ。
+import type { Backend } from "./Backend.ts";
+import { createMockBackend } from "./mock/MockBackend.ts";
+import { SCENARIO_NAMES, type ScenarioName } from "./mock/scenarios.ts";
+import { createTauriBackend, isTauri } from "./tauriBackend.ts";
+
+export type { Backend, Unsubscribe } from "./Backend.ts";
+
+function scenarioFromUrl(): ScenarioName {
+  const name = new URLSearchParams(window.location.search).get("scenario");
+  return SCENARIO_NAMES.find((n) => n === name) ?? "idle";
+}
+
+export function createBackend(): Backend {
+  return isTauri() ? createTauriBackend() : createMockBackend(scenarioFromUrl());
+}

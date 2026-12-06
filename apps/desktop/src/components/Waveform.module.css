@@ -1,0 +1,63 @@
+.pane {
+  display: flex;
+  flex-direction: column;
+  width: var(--layout-waveform-width);
+  min-width: 120px;
+  height: 100%;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.canvas {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    to bottom,
+    var(--bg-surface),
+    var(--bg-hover)
+  );
+}
+
+.lane {
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--border-subtle) 0,
+    var(--border-subtle) 1px,
+    transparent 1px,
+    transparent 8px
+  );
+  opacity: 0.7;
+}
+
+.chunkMark {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.note {
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: var(--space-2);
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
