@@ -16,7 +16,13 @@ export async function session(app) {
     id,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     js: (script, args = []) => s("POST", "/execute/sync", { script, args }),
-    find: async (xpath) => (await s("POST", "/element", { using: "xpath", value: xpath }))[E],
+    // 要素が出るまで最大 5 秒待つ（ダイアログは非同期に開く）。
+    find: async (xpath) => {
+      for (let i = 0; ; i++) {
+        try { return (await s("POST", "/element", { using: "xpath", value: xpath }))[E]; }
+        catch (e) { if (i >= 50 || !String(e.message).includes("no such element")) throw e; await api.sleep(100); }
+      }
+    },
     findAll: async (xpath) => (await s("POST", "/elements", { using: "xpath", value: xpath })).map((e) => e[E]),
     click: async (xpath) => s("POST", `/element/${await api.find(xpath)}/click`, {}),
     type: async (xpath, text) => { const el = await api.find(xpath); await s("POST", `/element/${el}/clear`, {}); return s("POST", `/element/${el}/value`, { text }); },

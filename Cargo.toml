@@ -44,3 +44,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# 配布ビルド: シンボルを落とし、LTO で小さく速くする。
+[profile.release]
+strip = true
+lto = "thin"

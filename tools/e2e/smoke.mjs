@@ -9,8 +9,8 @@ const t0 = Date.now();
 const log = (m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
 const vdoc = `${S}/meeting.vdoc`;
 try {
-  await w.waitText("ホーム");
-  await w.click(btn("ホーム"));
+  // 起動直後はホーム（編集画面から始まる版ではホームへ移る）。
+  await w.waitText("音声から作成");
   await w.click(btn("音声から作成"));
   await w.type("//div[@role='dialog']//input", WAV);
   await w.keys("\uE007");

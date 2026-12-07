@@ -32,6 +32,11 @@ pub struct EditJournalMeta {
     pub seq: u64,
     pub saved_at: String,
     pub project_id: String,
+    /// 書いた実行の PC とプロセス（動いている実行の記録は復旧の一覧に出さない）。
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
     pub title: Option<String>,
     /// 元の .vdoc（保存したことがあれば）。
     pub vdoc_path: Option<PathBuf>,
@@ -135,6 +140,15 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
             meta: inspect(&path),
             path,
         })
+        // 同じ PC でまだ動いている実行（アプリを 2 つ開いている）の記録は、残ったものではない。
+        .filter(|item| {
+            !item.meta.as_ref().is_ok_and(|m| {
+                // 同じプロセスの別の実行（試験）は、ファイル名の実行 ID で区別済み。
+                m.host.as_deref() == Some(crate::lock::host_name().as_str())
+                    && m.pid.is_some_and(|pid| pid != std::process::id())
+                    && m.pid.and_then(crate::lock::process_alive) == Some(true)
+            })
+        })
         .collect()
 }
 
@@ -210,6 +224,8 @@ impl Core {
         let project = self.project_state();
         let meta = EditJournalMeta {
             version: VERSION,
+            host: Some(crate::lock::host_name()),
+            pid: Some(std::process::id()),
             seq: key.1,
             saved_at: vdoc::now_iso8601(),
             project_id: key.0.to_string(),

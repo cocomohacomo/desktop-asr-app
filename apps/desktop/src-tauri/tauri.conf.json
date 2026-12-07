@@ -32,6 +32,17 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "desktop-asr",
+    "category": "Productivity",
+    "shortDescription": "ローカルで動く日本語の文字起こし・編集アプリ",
+    "longDescription": "音声ファイルの取り込みと録音を、PC の中だけで文字起こしし、話者・本文を編集して .vdoc に保存する。音声と文字起こしは外部へ送らない。",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libasound2t64 | libasound2"
+        ]
+      }
+    }
   }
 }

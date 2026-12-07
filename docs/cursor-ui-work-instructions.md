@@ -224,3 +224,12 @@ Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries`
 | §13.5 起動画面 | 接続済み | `AppShell` 既定 `home` |
 | §13.6 Recovery edits 表示 | 済 | §11.2 |
 | §13.7 Revision note | 接続済み | Home / SearchHistory |
+
+## 14. コードレビュー・配布ビルドで見つかった UI の点（2026-12-07、`docs/code-review-2026-12-07.md`）
+
+| 優先 | 内容 |
+|---|---|
+| 1 | 編集画面に復旧の案内（「ホームで確認」）が出ると、まだページ全体がスクロールしてヘッダーが画面外に出る。案内は固定の高さのバーにし、本文の領域だけがスクロールするようにする |
+| 2 | `useDocumentSession` の `DocumentPatch` 処理で、`setDocument` の更新関数の中から `GetDocumentSnapshot` を呼んでいる。更新関数は副作用なしにし、適用できなかったことを外で判定して呼ぶ |
+| 3 | Notice の見出しと本文が同じ文なら本文を出さない |
+| 4 | 英語モデルが無いときの表示を「未導入（任意）」程度にし、パスは詳細にだけ出す |

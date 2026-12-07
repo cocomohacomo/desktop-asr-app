@@ -129,7 +129,7 @@ pub fn release(lock: &Path, me: &Owner) {
     }
 }
 
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     std::env::var("COMPUTERNAME")
         .ok()
         .or_else(|| {
@@ -158,7 +158,7 @@ fn user_name() -> String {
 }
 
 /// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
-fn process_alive(pid: u32) -> Option<bool> {
+pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
     }
