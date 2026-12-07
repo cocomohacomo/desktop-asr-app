@@ -225,7 +225,7 @@ Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries`
 | §13.6 Recovery edits 表示 | 済 | §11.2 |
 | §13.7 Revision note | 接続済み | Home / SearchHistory |
 
-## 14. コードレビュー・配布ビルドで見つかった UI の点（2026-12-07、`docs/code-review-2026-12-07.md`）
+## 15. コードレビュー・配布ビルドで見つかった UI の点（2026-12-07、`docs/code-review-2026-12-07.md`）
 
 | 優先 | 内容 |
 |---|---|
