@@ -1,15 +1,16 @@
-import { CONTRACT_VERSION } from "@desktop-asr/contract";
 import { useState } from "react";
 import type { Backend } from "../backend/index.ts";
+import type { LeftoverView } from "@desktop-asr/contract";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
+import { LeftoverBanner } from "../components/LeftoverBanner.tsx";
 import { PlaybackBar } from "../components/PlaybackBar.tsx";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
 import { Waveform } from "../components/Waveform.tsx";
 import styles from "./MainEditor.module.css";
-import { useDocumentSession } from "./useDocumentSession.ts";
+import type { DocumentSession } from "./useDocumentSession.ts";
 import { useStreamVisuals } from "./useStreamVisuals.ts";
 import {
   nextWaveformSync,
@@ -18,6 +19,12 @@ import {
 
 export interface MainEditorProps {
   backend: Backend;
+  session: DocumentSession;
+  versionNote?: string;
+  onSave: () => void;
+  onGoHome: () => void;
+  leftovers: LeftoverView[];
+  onRecoverLeftover: (leftoverId: string) => void;
 }
 
 function saveLabel(
@@ -37,24 +44,27 @@ function saveLabel(
 }
 
 /**
- * APP-01〜03 Main Editor（録音・再生・波形・編集）。
- * pen.dev `design/desktop-asr.pen` のレイアウト（18/62/20）に合わせる。
+ * APP-01〜06 Main Editor（録音・再生・波形・編集・保存）。
  */
-export function MainEditor({ backend }: MainEditorProps) {
-  const session = useDocumentSession(backend);
+export function MainEditor({
+  backend,
+  session,
+  versionNote = "",
+  onSave,
+  onGoHome,
+  leftovers,
+  onRecoverLeftover,
+}: MainEditorProps) {
   const stream = useStreamVisuals(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
   const recording = session.status?.recording.state === "recording";
-  const projectName = "サンプル会議.vdoc";
-  const versionNote =
-    session.coreVersion && session.coreVersion !== CONTRACT_VERSION
-      ? `（契約不一致 UI ${CONTRACT_VERSION} / コア ${session.coreVersion}）`
-      : "";
+  const saving = session.status?.save.state === "saving";
+  const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
 
   return (
     <div className={styles.shell}>
       <AppHeader
-        projectName={`${projectName}${versionNote}`}
+        projectName={projectName}
         saveLabel={saveLabel(session.status?.save.state)}
         recording={recording}
         inputLevel={stream.inputLevel}
@@ -62,13 +72,20 @@ export function MainEditor({ backend }: MainEditorProps) {
         canRedo={session.canRedo}
         undoLabel={session.undoLabel}
         redoLabel={session.redoLabel}
-        onSave={() => void session.run({ type: "Save" })}
+        saving={saving}
+        onSave={onSave}
         onUndo={() => void session.run({ type: "Undo" })}
         onRedo={() => void session.run({ type: "Redo" })}
         onStartRecording={() => void session.run({ type: "StartRecording" })}
         onStopRecording={() => void session.run({ type: "StopRecording" })}
+        onGoHome={onGoHome}
       />
       <StatusBar status={session.status} lastResult={session.lastResult} />
+      <LeftoverBanner
+        leftovers={leftovers}
+        onCommand={session.run}
+        onRecover={onRecoverLeftover}
+      />
       <PlaybackBar playback={session.playback} onCommand={session.run} />
       <div className={styles.workspace}>
         <ChunkList document={session.document} />
@@ -77,6 +94,7 @@ export function MainEditor({ backend }: MainEditorProps) {
             document={session.document}
             partial={session.partial}
             onCommand={session.run}
+            readOnly={saving}
           />
           <Waveform
             document={session.document}

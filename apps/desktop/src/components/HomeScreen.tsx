@@ -1,0 +1,186 @@
+import type {
+  AppDbBackupsView,
+  BackupsView,
+  Command,
+  LeftoverView,
+  ProjectView,
+} from "@desktop-asr/contract";
+import { Button } from "./Button.tsx";
+import { LeftoverBanner } from "./LeftoverBanner.tsx";
+import styles from "./HomeScreen.module.css";
+
+export interface HomeScreenProps {
+  project: ProjectView | null;
+  backups: BackupsView | null;
+  leftovers: LeftoverView[];
+  appDbBackups: AppDbBackupsView | null;
+  onCommand: (command: Command) => Promise<unknown>;
+  onNewProject: () => void;
+  onOpenProject: () => void;
+  onImportAudio: () => void;
+  onRecoverLeftover: (leftoverId: string) => void;
+  onOpenEditor: () => void;
+}
+
+/** APP-08 Home / Projects。 */
+export function HomeScreen({
+  project,
+  backups,
+  leftovers,
+  appDbBackups,
+  onCommand,
+  onNewProject,
+  onOpenProject,
+  onImportAudio,
+  onRecoverLeftover,
+  onOpenEditor,
+}: HomeScreenProps) {
+  return (
+    <div className={styles.page}>
+      <header className={styles.hero}>
+        <p className={styles.brand}>desktop-asr</p>
+        <h1 className={styles.title}>プロジェクト</h1>
+        <p className={styles.lead}>
+          .vdoc の作成・開く・音声取り込み。残存データがあれば先に復旧を確認します。
+        </p>
+        <div className={styles.actions}>
+          <Button variant="primary" onClick={onNewProject}>
+            新規プロジェクト
+          </Button>
+          <Button onClick={onOpenProject}>.vdoc を開く</Button>
+          <Button onClick={onImportAudio}>音声から作成</Button>
+          {project?.path && (
+            <Button onClick={onOpenEditor}>編集画面へ</Button>
+          )}
+        </div>
+      </header>
+
+      <LeftoverBanner
+        leftovers={leftovers}
+        onCommand={onCommand}
+        onRecover={onRecoverLeftover}
+      />
+
+      <section className={styles.panel} aria-label="現在のプロジェクト">
+        <h2 className={styles.heading}>現在</h2>
+        {project?.path || (project && project.name !== "無題") ? (
+          <div className={styles.card}>
+            <div className={styles.name}>{project.name}</div>
+            <div className={styles.path}>{project.path ?? "（未保存）"}</div>
+            <div className={styles.meta}>
+              {project.dirty ? "未保存の変更あり" : "保存済み"}
+              {" · "}
+              Revision {project.revisions.length} 件
+            </div>
+          </div>
+        ) : (
+          <p className={styles.empty}>開いているプロジェクトはありません。</p>
+        )}
+      </section>
+
+      <section className={styles.panel} aria-label="保存履歴">
+        <h2 className={styles.heading}>保存履歴</h2>
+        {(project?.revisions.length ?? 0) === 0 ? (
+          <p className={styles.empty}>履歴はまだありません。</p>
+        ) : (
+          <ul className={styles.list}>
+            {project!.revisions.map((rev) => (
+              <li key={rev.id} className={styles.row}>
+                <span>
+                  世代 {rev.generation} · {rev.createdAt}
+                </span>
+                <Button
+                  onClick={() =>
+                    void onCommand({
+                      type: "RestoreRevision",
+                      revisionId: rev.id,
+                    })
+                  }
+                >
+                  この世代を基点に
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className={styles.panel} aria-label="バックアップ">
+        <div className={styles.headingRow}>
+          <h2 className={styles.heading}>プロジェクト Backup</h2>
+          <Button
+            disabled={!project?.path}
+            onClick={() => void onCommand({ type: "BackupProject" })}
+          >
+            今すぐ作成
+          </Button>
+        </div>
+        <p className={styles.meta}>
+          周期 {backups?.intervalMinutes ?? 30} 分
+          {backups?.running ? " · 作成中" : ""}
+        </p>
+        <ul className={styles.list}>
+          {(backups?.items ?? []).map((item) => (
+            <li key={item.id} className={styles.row}>
+              <span>
+                {item.createdAt} · 世代 {item.generation}
+              </span>
+              <Button
+                onClick={() =>
+                  void onCommand({
+                    type: "RestoreBackup",
+                    backupId: item.id,
+                  })
+                }
+              >
+                復元
+              </Button>
+            </li>
+          ))}
+        </ul>
+        <label className={styles.interval}>
+          間隔（分）
+          <input
+            type="number"
+            min={10}
+            step={10}
+            defaultValue={backups?.intervalMinutes ?? 30}
+            onBlur={(e) => {
+              const minutes = Number(e.target.value);
+              if (!Number.isFinite(minutes)) return;
+              void onCommand({ type: "SetBackupInterval", minutes });
+            }}
+          />
+        </label>
+      </section>
+
+      <section className={styles.panel} aria-label="アプリDBバックアップ">
+        <div className={styles.headingRow}>
+          <h2 className={styles.heading}>アプリ管理 DB</h2>
+          <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
+            DB をバックアップ
+          </Button>
+        </div>
+        <ul className={styles.list}>
+          {(appDbBackups?.items ?? []).map((item) => (
+            <li key={item.id} className={styles.row}>
+              <span>
+                {item.createdAt} · 辞書 {item.dictionaries} / 語 {item.terms}
+              </span>
+              <Button
+                onClick={() =>
+                  void onCommand({
+                    type: "RestoreAppDb",
+                    backupId: item.id,
+                  })
+                }
+              >
+                復元
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

@@ -10,14 +10,16 @@ export interface AppHeaderProps {
   canRedo: boolean;
   undoLabel: string | null;
   redoLabel: string | null;
+  saving?: boolean;
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onStartRecording: () => void;
   onStopRecording: () => void;
+  onGoHome: () => void;
 }
 
-/** Header / AppHeader（APP-01 / APP-02）。 */
+/** Header / AppHeader（APP-01 / APP-02 / APP-06）。 */
 export function AppHeader({
   projectName,
   saveLabel,
@@ -27,11 +29,13 @@ export function AppHeader({
   canRedo,
   undoLabel,
   redoLabel,
+  saving = false,
   onSave,
   onUndo,
   onRedo,
   onStartRecording,
   onStopRecording,
+  onGoHome,
 }: AppHeaderProps) {
   const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
   return (
@@ -52,21 +56,32 @@ export function AppHeader({
       )}
       <div className={styles.spacer} />
       <div className={styles.actions}>
+        <Button onClick={onGoHome}>ホーム</Button>
         {recording ? (
           <Button variant="primary" onClick={onStopRecording}>
             録音停止
           </Button>
         ) : (
-          <Button onClick={onStartRecording}>録音開始</Button>
+          <Button disabled={saving} onClick={onStartRecording}>
+            録音開始
+          </Button>
         )}
-        <Button disabled={!canUndo} title={undoLabel ?? undefined} onClick={onUndo}>
+        <Button
+          disabled={!canUndo || saving}
+          title={undoLabel ?? undefined}
+          onClick={onUndo}
+        >
           元に戻す
         </Button>
-        <Button disabled={!canRedo} title={redoLabel ?? undefined} onClick={onRedo}>
+        <Button
+          disabled={!canRedo || saving}
+          title={redoLabel ?? undefined}
+          onClick={onRedo}
+        >
           やり直す
         </Button>
-        <Button variant="primary" onClick={onSave}>
-          保存
+        <Button variant="primary" disabled={saving} onClick={onSave}>
+          {saving ? "保存中…" : "保存"}
         </Button>
       </div>
     </header>

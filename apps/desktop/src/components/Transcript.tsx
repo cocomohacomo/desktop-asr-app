@@ -17,6 +17,7 @@ import styles from "./Transcript.module.css";
 export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
+  readOnly?: boolean;
   onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
 }
 
@@ -57,6 +58,7 @@ function excerpt(text: string, from: number, to: number): string {
 export function Transcript({
   document,
   partial,
+  readOnly = false,
   onCommand,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -85,7 +87,7 @@ export function Transcript({
   };
 
   const beginEdit = (segment: SegmentView) => {
-    if (segment.locked) return;
+    if (readOnly || segment.locked) return;
     clearAutoReplaceHints();
     setEditingId(segment.id);
     setDraft(segment.text);

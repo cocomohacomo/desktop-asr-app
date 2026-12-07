@@ -29,13 +29,17 @@ describe("MockBackend", () => {
       "StatusChanged",
       "PlaybackStateChanged",
       "WaveformChanged",
+      "ProjectChanged",
+      "BackupsChanged",
+      "LeftoversChanged",
+      "AppDbBackupsChanged",
     ]);
   });
 
   it("未対応のコマンドは理由コード付きで拒否する", async () => {
     const backend = createMockBackend();
     await expect(
-      backend.invoke({ type: "OpenProject", path: "/tmp/x.vdoc" }),
+      backend.invoke({ type: "StartRecognition" }),
     ).resolves.toEqual({
       status: "rejected",
       code: "NotImplemented",
@@ -57,6 +61,10 @@ describe("MockBackend", () => {
       "StatusChanged",
       "PlaybackStateChanged",
       "WaveformChanged",
+      "ProjectChanged",
+      "BackupsChanged",
+      "LeftoversChanged",
+      "AppDbBackupsChanged",
     ]);
   });
 

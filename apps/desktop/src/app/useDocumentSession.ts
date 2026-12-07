@@ -1,10 +1,15 @@
 import {
   applyPatch,
+  type AppDbBackupsView,
+  type BackupsView,
   type Command,
   type CommandResult,
   type DocumentView,
+  type LeftoverView,
+  type NoticeLevel,
   type PartialView,
   type PlaybackView,
+  type ProjectView,
   type StatusView,
   type WaveformView,
 } from "@desktop-asr/contract";
@@ -12,18 +17,31 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { PartialDisplayBuffer } from "./partialDisplay.ts";
 
+export interface NoticeItem {
+  id: number;
+  level: NoticeLevel;
+  code: string;
+  message: string;
+}
+
 export interface DocumentSession {
   document: DocumentView | null;
   status: StatusView | null;
   partial: PartialView | null;
   playback: PlaybackView | null;
   waveform: WaveformView | null;
+  project: ProjectView | null;
+  backups: BackupsView | null;
+  leftovers: LeftoverView[];
+  appDbBackups: AppDbBackupsView | null;
+  notices: NoticeItem[];
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
   redoLabel: string | null;
   coreVersion: string | null;
   lastResult: CommandResult | null;
+  dismissNotice: (id: number) => void;
   run: (command: Command) => Promise<CommandResult>;
 }
 
@@ -34,6 +52,13 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [partial, setPartial] = useState<PartialView | null>(null);
   const [playback, setPlayback] = useState<PlaybackView | null>(null);
   const [waveform, setWaveform] = useState<WaveformView | null>(null);
+  const [project, setProject] = useState<ProjectView | null>(null);
+  const [backups, setBackups] = useState<BackupsView | null>(null);
+  const [leftovers, setLeftovers] = useState<LeftoverView[]>([]);
+  const [appDbBackups, setAppDbBackups] = useState<AppDbBackupsView | null>(
+    null,
+  );
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [undoLabel, setUndoLabel] = useState<string | null>(null);
@@ -42,6 +67,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [lastResult, setLastResult] = useState<CommandResult | null>(null);
   const partialBuffer = useRef(new PartialDisplayBuffer());
   const partialRaf = useRef<number | null>(null);
+  const noticeSerial = useRef(1);
 
   useEffect(() => {
     void backend.contractVersion().then(setCoreVersion);
@@ -83,6 +109,32 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "WaveformChanged":
           setWaveform(event.waveform);
           break;
+        case "ProjectChanged":
+          setProject(event.project);
+          break;
+        case "BackupsChanged":
+          setBackups(event.backups);
+          break;
+        case "LeftoversChanged":
+          setLeftovers(event.leftovers);
+          break;
+        case "AppDbBackupsChanged":
+          setAppDbBackups(event.backups);
+          break;
+        case "Notice": {
+          const id = noticeSerial.current;
+          noticeSerial.current += 1;
+          setNotices((current) => [
+            ...current.slice(-4),
+            {
+              id,
+              level: event.level,
+              code: event.code,
+              message: event.message,
+            },
+          ]);
+          break;
+        }
         case "UndoStateChanged":
           setCanUndo(event.canUndo);
           setCanRedo(event.canRedo);
@@ -111,18 +163,28 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     [backend],
   );
 
+  const dismissNotice = useCallback((id: number) => {
+    setNotices((current) => current.filter((item) => item.id !== id));
+  }, []);
+
   return {
     document,
     status,
     partial,
     playback,
     waveform,
+    project,
+    backups,
+    leftovers,
+    appDbBackups,
+    notices,
     canUndo,
     canRedo,
     undoLabel,
     redoLabel,
     coreVersion,
     lastResult,
+    dismissNotice,
     run,
   };
 }

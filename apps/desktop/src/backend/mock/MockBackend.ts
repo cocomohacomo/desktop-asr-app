@@ -14,6 +14,12 @@ import {
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
 import {
+  handleProjectCommand,
+  initialProjectBundle,
+  markProjectDirty,
+  projectSnapshotEvents,
+} from "./projectOps.ts";
+import {
   RATE,
   type ScenarioName,
   id,
@@ -96,8 +102,13 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
   let playback = defaultPlayback();
   let waveform = defaultWaveform(
     document,
-    name === "idle" || name === "playback" || name === "editing",
+    name === "idle" ||
+      name === "playback" ||
+      name === "editing" ||
+      name === "saveFailed" ||
+      name === "leftovers",
   );
+  const projectBundle = initialProjectBundle(name);
   const undoStack: HistoryEntry[] = [];
   const redoStack: HistoryEntry[] = [];
   const handlers = new Set<(event: CoreEvent) => void>();
@@ -143,6 +154,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     { type: "StatusChanged", status: structuredClone(status) },
     { type: "PlaybackStateChanged", playback: structuredClone(playback) },
     { type: "WaveformChanged", waveform: structuredClone(waveform) },
+    ...projectSnapshotEvents(projectBundle),
   ];
 
   const pushHistory = (label: string) => {
@@ -155,6 +167,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       ...status,
       save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
     };
+    markProjectDirty(projectBundle);
   };
 
   const patchSegment = (
@@ -211,6 +224,10 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       },
       undoEvent(),
       { type: "StatusChanged", status: structuredClone(status) },
+      {
+        type: "ProjectChanged",
+        project: structuredClone(projectBundle.project),
+      },
     ]);
     return { status: "accepted" };
   };
@@ -540,25 +557,25 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      if (command.type === "Save") {
-        status = {
-          ...status,
-          save: {
-            state: "saved",
-            lastSavedAt: new Date().toISOString(),
-          },
-        };
-        emitAll([
-          { type: "StatusChanged", status: structuredClone(status) },
-          {
-            type: "Notice",
-            level: "info",
-            code: "saved",
-            message: "保存しました。",
-          },
-        ]);
-        return { status: "accepted" };
-      }
+      const projectResult = handleProjectCommand(command, projectBundle, {
+        getDocument: () => document,
+        setDocument: (next) => {
+          document = next;
+          nextSegmentSerial = document.segments.length + 1;
+          waveform = defaultWaveform(document, document.audio != null);
+        },
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        clearHistory: () => {
+          undoStack.length = 0;
+          redoStack.length = 0;
+        },
+        emitAll,
+        fullSnapshot: snapshot,
+      });
+      if (projectResult) return projectResult;
 
       if (command.type === "Undo") {
         const entry = undoStack.pop();

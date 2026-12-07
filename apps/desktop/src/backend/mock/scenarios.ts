@@ -19,6 +19,9 @@ export const SCENARIO_NAMES = [
   "editing",
   "recording",
   "playback",
+  "home",
+  "saveFailed",
+  "leftovers",
 ] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
@@ -257,6 +260,52 @@ function playback(): Scenario {
   };
 }
 
+/** APP-08: ホーム（プロジェクト未オープン相当の空文書）。 */
+function home(): Scenario {
+  return {
+    document: {
+      docRevision: 1,
+      audio: null,
+      chunks: [],
+      segments: [],
+      speakers: [],
+      locks: [],
+    },
+    status: idleStatus(),
+  };
+}
+
+/** APP-06: 保存が失敗する。 */
+function saveFailed(): Scenario {
+  const base = editing();
+  return {
+    document: base.document,
+    status: {
+      ...idleStatus(),
+      save: { state: "dirty" },
+    },
+  };
+}
+
+/** APP-17: 残存一時ファイルあり。 */
+function leftovers(): Scenario {
+  const base = editing();
+  return {
+    document: base.document,
+    status: {
+      ...idleStatus(),
+      save: { state: "failed", lastSavedAt: "2026-12-07T08:00:00.000Z" },
+      issues: [
+        {
+          level: "error",
+          code: "saveFailed",
+          message: "前回の保存に失敗しました。復旧データを確認してください。",
+        },
+      ],
+    },
+  };
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
@@ -267,5 +316,11 @@ export function loadScenario(name: ScenarioName): Scenario {
       return recording();
     case "playback":
       return playback();
+    case "home":
+      return home();
+    case "saveFailed":
+      return saveFailed();
+    case "leftovers":
+      return leftovers();
   }
 }
