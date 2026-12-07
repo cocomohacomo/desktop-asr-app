@@ -1,0 +1,289 @@
+//! 障害注入（P9）: ASR エンジンの異常・モデルの読み込み失敗・書けない保存先。
+//! どの場合も、確定済みの本文・音声・既存のファイルを失わず、状態が止まったままにならないこと。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::{
+    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Recognizer, Services,
+};
+use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
+use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+const RATE: u32 = 16_000;
+type Sink = Box<dyn FnMut(Delivery) + Send>;
+
+fn empty_core() -> Core {
+    Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+fn final_event(text: &str, t: (f64, f64)) -> AsrEvent {
+    AsrEvent {
+        t0: t.0,
+        t1: t.1,
+        speech_t0: t.0,
+        speech_t1: t.1,
+        ..AsrEvent::new(EventKind::Final, text)
+    }
+}
+
+struct Loader;
+impl AudioLoader for Loader {
+    fn load(&self, path: &str) -> Result<AudioTrack, String> {
+        AudioTrack::open(path)
+    }
+}
+
+fn write_wav(path: &Path, frames: u32) {
+    let data_len = frames * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..frames {
+        bytes.extend_from_slice(&i16::try_from(i % 1_000).unwrap().to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// 10 秒の WAV を置く。
+fn wav(dir: &Path) -> String {
+    let path = dir.join("a.wav");
+    write_wav(&path, RATE * 10);
+    path.to_str().unwrap().into()
+}
+
+/// 最初の供給で Final を 1 つ出し、`fail_after` 回目からの供給で失敗（または panic）する認識器。
+struct Broken {
+    sink: Mutex<Option<Sink>>,
+    feeds: AtomicUsize,
+    fail_after: usize,
+    panic: bool,
+}
+
+impl Recognizer for Broken {
+    fn new_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn feed(&self, _: Vec<f32>) -> Result<(), String> {
+        let n = self.feeds.fetch_add(1, Ordering::SeqCst);
+        if n == 0
+            && let Some(sink) = self.sink.lock().unwrap().as_mut()
+        {
+            sink(Delivery::Event(final_event("確定済み", (0.0, 1.0))));
+        }
+        if n + 1 >= self.fail_after {
+            assert!(!self.panic, "エンジンのクラッシュ（試験）");
+            return Err("エンジンが応答しません（試験）".into());
+        }
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn subscribe(handle: &CoreHandle) -> Receiver<CoreEvent> {
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    rx
+}
+
+fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("イベントが届きません");
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
+fn reject_code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Rejected { code, .. } => Some(*code),
+        CommandResult::Accepted => None,
+    }
+}
+
+fn run_broken(panic: bool) {
+    let dir = dir(if panic { "panic" } else { "error" });
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let recognizer = Arc::new(Broken {
+        sink: Mutex::new(Some(Box::new(handle.asr_sink()))),
+        feeds: AtomicUsize::new(0),
+        fail_after: 3,
+        panic,
+    });
+    handle.attach(
+        Services {
+            recognizer: Some(recognizer as Arc<dyn Recognizer>),
+            loader: Some(Arc::new(Loader)),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
+    // 失敗しても認識中のまま止まらない。
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::StatusChanged { status } if status.asr.state != AsrState::Running),
+    );
+    // 確定済みの本文は残り、編集・保存の操作は続けられる。
+    let target = dir.join("p.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    let saved = vdoc::open(&target).unwrap();
+    assert_eq!(saved.document.segments()[0].text(), "確定済み");
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fault-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn 認識の途中でエンジンが失敗しても確定済みの本文を残し止まらない() {
+    run_broken(false);
+}
+
+#[test]
+fn 認識の途中でエンジンが落ちても確定済みの本文を残し止まらない() {
+    run_broken(true);
+}
+
+/// モデル・ライブラリを読み込めない: 認識は断るが、取り込み・保存はできる。
+#[test]
+fn モデルを読み込めなくても認識以外は使える() {
+    let dir = dir("model");
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    handle.attach(
+        Services {
+            loader: Some(Arc::new(Loader)),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let mut sink = handle.asr_sink();
+    sink(Delivery::Failed(AsrError::Create(
+        "モデルがありません（試験）".into(),
+    )));
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::StatusChanged { status }
+            if status.engines.live == contract::LiveEngineState::Error)
+    });
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecognition)),
+        Some(RejectCode::FeatureUnavailable)
+    );
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: dir.join("p.vdoc").to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 書けない保存先（フォルダーのつもりがファイル）: 失敗を知らせ、未保存のまま残し、別の場所へは保存できる。
+#[test]
+fn 書けない保存先では失敗を知らせ_未保存のまま別の場所へ保存できる() {
+    let dir = dir("denied");
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    handle.attach(
+        Services {
+            loader: Some(Arc::new(Loader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    handle.execute(Command::ImportAudio { path: wav(&dir) });
+    let blocker = dir.join("not-a-dir");
+    std::fs::write(&blocker, b"x").unwrap();
+    let bad = blocker.join("p.vdoc");
+    let result = handle.execute(Command::SaveAs {
+        path: bad.to_str().unwrap().into(),
+    });
+    assert_eq!(
+        reject_code(&result),
+        Some(RejectCode::FileAccess),
+        "{result:?}"
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.dirty && project.path.is_none()),
+    );
+    assert_eq!(
+        std::fs::read(&blocker).unwrap(),
+        b"x",
+        "ほかのファイルを壊さない"
+    );
+    assert!(!Path::new(&format!("{}.lock", bad.display())).exists());
+    let good = dir.join("p.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: good.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

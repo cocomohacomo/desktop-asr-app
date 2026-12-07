@@ -49,6 +49,8 @@ pub enum Acquired {
     Owned(PathBuf),
     /// 読み取り専用（理由）。
     ReadOnly(String),
+    /// ロックファイルを作れない（保存先に書けない。理由は OS のエラー）。
+    Unwritable(String),
 }
 
 /// .vdoc のロックファイルの場所。
@@ -68,11 +70,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
         match create(&path, me) {
             Ok(()) => return Acquired::Owned(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
-                return Acquired::ReadOnly(format!(
-                    "編集ロックを作れないため、読み取り専用で開きました（{e}）。"
-                ));
-            }
+            Err(e) => return Acquired::Unwritable(e.to_string()),
         }
         let Some(owner) = std::fs::read(&path)
             .ok()

@@ -471,17 +471,22 @@ impl Actor {
                 self.held_lock = Some((vdoc.to_path_buf(), lock));
                 self.core.set_read_only(None)
             }
-            crate::lock::Acquired::ReadOnly(reason) => {
-                self.release_lock();
-                let mut events = self.core.set_read_only(Some(reason.clone()));
-                events.push(CoreEvent::Notice {
-                    level: contract::NoticeLevel::Warning,
-                    code: "readOnly".into(),
-                    message: reason,
-                });
-                events
-            }
+            crate::lock::Acquired::Unwritable(error) => self.read_only_lock(format!(
+                "編集ロックを作れないため、読み取り専用で開きました（{error}）。"
+            )),
+            crate::lock::Acquired::ReadOnly(reason) => self.read_only_lock(reason),
         }
+    }
+
+    fn read_only_lock(&mut self, reason: String) -> Vec<CoreEvent> {
+        self.release_lock();
+        let mut events = self.core.set_read_only(Some(reason.clone()));
+        events.push(CoreEvent::Notice {
+            level: contract::NoticeLevel::Warning,
+            code: "readOnly".into(),
+            message: reason,
+        });
+        events
     }
 
     /// 持っている編集ロックを手放す。
@@ -577,6 +582,17 @@ impl Actor {
         {
             match crate::lock::acquire(&t, &self.lock_owner) {
                 crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
+                crate::lock::Acquired::Unwritable(reason) => {
+                    return (
+                        CommandResult::rejected(
+                            RejectCode::FileAccess,
+                            format!(
+                                "保存先に書き込めません（{reason}）。保存先を選び直してください。"
+                            ),
+                        ),
+                        Vec::new(),
+                    );
+                }
                 crate::lock::Acquired::ReadOnly(reason) => {
                     return (
                         CommandResult::rejected(
@@ -850,7 +866,11 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
-                let result = feed(recognizer.as_ref(), &input, &stop);
+                // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    feed(recognizer.as_ref(), &input, &stop)
+                }))
+                .unwrap_or_else(|_| Err("音声認識エンジンが異常終了しました。".into()));
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
         if let Err(e) = spawned {
