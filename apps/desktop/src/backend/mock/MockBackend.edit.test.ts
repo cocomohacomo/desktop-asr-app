@@ -47,4 +47,29 @@ describe("MockBackend APP-04 split/merge/assign", () => {
       }),
     ).resolves.toEqual({ status: "accepted" });
   });
+
+  it("MergeChunks で隣り合う Chunk を結合できる", async () => {
+    const backend = createMockBackend("suggestions");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    const snapshot = events.find((e) => e.type === "DocumentSnapshot");
+    if (snapshot?.type !== "DocumentSnapshot") throw new Error("no snapshot");
+    const [a, b] = snapshot.document.chunks;
+    expect(a && b).toBeTruthy();
+    await expect(
+      backend.invoke({
+        type: "MergeChunks",
+        baseDocRevision: snapshot.document.docRevision,
+        chunkIds: [a!.id, b!.id],
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    await nextTick();
+    const after = [...events]
+      .reverse()
+      .find((e) => e.type === "DocumentSnapshot");
+    expect(
+      after?.type === "DocumentSnapshot" && after.document.chunks.length,
+    ).toBe(1);
+  });
 });

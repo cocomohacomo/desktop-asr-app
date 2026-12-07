@@ -127,15 +127,16 @@
 
 §8 と同じ。加えて、9.1・9.2 のコマンド・イベントが UI から使われていること（`apps/desktop/src` の mock 以外で参照がある）。
 
-## 10. 検証結果（追記 2026-12-07・§9 v0.18 接続後）
+## 10. 検証結果（追記 2026-12-07・§9.3 仕上げ後）
 
 ### 10.1 コマンド実行結果
 
 | コマンド | 結果 |
 |---|---|
 | `pnpm --filter desktop typecheck` | 成功 |
-| `pnpm --filter desktop test` | 成功（14 files / 29 tests） |
+| `pnpm --filter desktop test` | 成功（14 files / 31 tests） |
 | `pnpm --filter desktop build` | 成功 |
+| `pnpm --filter desktop tauri -- --version` | CLI 2.13.0 確認。この環境に `cargo`/`rustc` が無く `tauri dev` 通しは未実行（コア側 Rust 環境で確認が必要） |
 
 ### 10.2 この追記までの実装メモ
 
@@ -143,12 +144,15 @@
 |---|---|---|
 | §2 tokens / scripts | 完了 | `--layout-center-min-width`、desktop `tauri` スクリプト復元 |
 | APP-04 Split/Merge/Assign | 接続済み | Transcript ツールバー + Mock `editOps` |
-| キーボード一覧 | 接続済み | MainEditor ショートカットパネル |
+| APP-04 MergeChunks | 接続済み | ChunkList「結合」+ キー `M` |
+| キーボード（16.22.5 / 16.34.1） | 接続済み | Space 再生、Ctrl+1/2/3 ペイン、Shift+←→ Chunk、波形 Shift+↑↓、`:focus-visible` |
+| ショートカット一覧（APP-16） | 接続済み | MainEditor ショートカットパネルを拡充 |
 | AT-004 / AT-005 / AT-022 | 完了 | Vitest |
+| Mock `suggestions` | 追加 | `?scenario=suggestions`（editing と同内容） |
 | §9.1 Recoveries | 接続済み | `RecoveryBanner` + Mock `recoveryOps` / `?scenario=recoveries` |
 | §9.1 Seek / SetLoopSegment | 接続済み | 波形クリック Seek、Segment 選択でループ対象更新 |
 | §9.1 MoveChunkBoundary / ReRecognizeRange | 接続済み | 境界ドラッグ・Shift 範囲選択、Enter/Esc |
-| §9.1 StartRecognition | 接続済み | AppHeader「文字起こし開始」 |
+| §9.1 StartRecognition | 接続済み | AppHeader「文字起こし開始」/ Ctrl+Shift+R |
 | §9.1 SetProjectKnownSpeakers | 接続済み | AsrSettingsPane |
 | §9.1 SetDictionaryTerms | 接続済み | LibrariesScreen 一括置換 |
 | §9.2 TermSuggested / FinalCommitted | 接続済み | Notice から辞書追加、本文追従 |

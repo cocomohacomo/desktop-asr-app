@@ -17,6 +17,7 @@ export interface Scenario {
 export const SCENARIO_NAMES = [
   "idle",
   "editing",
+  "suggestions",
   "recording",
   "playback",
   "home",
@@ -127,7 +128,7 @@ function idle(): Scenario {
 
 /**
  * APP-04: 提案・自動置き換え・編集保護付きの短い文書。
- * `?scenario=editing`
+ * `?scenario=editing` / `?scenario=suggestions`
  */
 function editing(): Scenario {
   const speakers = speakersAbc();
@@ -354,6 +355,7 @@ export function loadScenario(name: ScenarioName): Scenario {
     case "idle":
       return idle();
     case "editing":
+    case "suggestions":
       return editing();
     case "recording":
       return recording();

@@ -37,6 +37,7 @@ export function initialProjectBundle(name: ScenarioName): ProjectBundle {
       : "C:/Users/mock/Documents/サンプル会議.vdoc";
   const dirty =
     name === "editing" ||
+    name === "suggestions" ||
     name === "recording" ||
     name === "saveFailed" ||
     name === "leftovers";

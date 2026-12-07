@@ -14,6 +14,7 @@ import { Waveform } from "../components/Waveform.tsx";
 import styles from "./MainEditor.module.css";
 import {
   KEYBOARD_SHORTCUTS,
+  isTypingTarget,
   shortcutActionFromEvent,
 } from "./keyboardShortcuts.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
@@ -99,24 +100,42 @@ export function MainEditor({
     const onKeyDown = (event: KeyboardEvent) => {
       const action = shortcutActionFromEvent(event);
       if (action === "none") return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        if (action !== "save") return;
-      }
+      const typing = isTypingTarget(event.target);
+      if (typing && action !== "save") return;
       event.preventDefault();
       if (action === "save") onSave();
       if (action === "undo") void session.run({ type: "Undo" });
       if (action === "redo") void session.run({ type: "Redo" });
       if (action === "home") onGoHome();
+      if (action === "togglePlayback") {
+        const playing = session.playback?.mode === "segmentLoop";
+        void session.run({
+          type: "SetPlaybackMode",
+          mode: playing ? "stop" : "segmentLoop",
+        });
+      }
+      if (action === "startRecognition") {
+        if (!hasAudio || asrRunning || engineUnavailable || saving || recording) {
+          return;
+        }
+        void session.run({ type: "StartRecognition" });
+      }
+      if (action === "toggleLeft") setLeftCollapsed((v) => !v);
+      if (action === "toggleWaveform") setWaveformCollapsed((v) => !v);
+      if (action === "toggleRight") setRightCollapsed((v) => !v);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onSave, onGoHome, session]);
+  }, [
+    onSave,
+    onGoHome,
+    session,
+    hasAudio,
+    asrRunning,
+    engineUnavailable,
+    saving,
+    recording,
+  ]);
 
   const workspaceClass = [
     styles.workspace,

@@ -127,6 +127,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     name === "idle" ||
       name === "playback" ||
       name === "editing" ||
+      name === "suggestions" ||
       name === "saveFailed" ||
       name === "leftovers" ||
       name === "batch" ||

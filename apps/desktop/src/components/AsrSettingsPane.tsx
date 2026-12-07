@@ -93,7 +93,7 @@ export function AsrSettingsPane({
     });
 
   return (
-    <aside className={styles.pane} aria-label="ASR設定">
+    <aside className={styles.pane} aria-label="ASR設定" tabIndex={0}>
       <div className={styles.header}>ASR 設定</div>
       <div className={styles.body}>
         {settings.storageProblem && (
