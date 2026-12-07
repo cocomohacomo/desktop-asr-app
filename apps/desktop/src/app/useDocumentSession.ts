@@ -1,39 +1,114 @@
 import {
   applyPatch,
+  type AppDbBackupsView,
+  type AsrSettingsView,
+  type BackupsView,
+  type BatchView,
   type Command,
   type CommandResult,
+  type DictionaryTerm,
+  type DictionaryView,
   type DocumentView,
+  type FeatureEntry,
+  type LeftoverView,
+  type NoticeLevel,
+  type PartialView,
+  type PlaybackView,
+  type ProjectView,
+  type RecognitionLock,
   type StatusView,
+  type VoiceprintLibraryView,
+  type WaveformView,
 } from "@desktop-asr/contract";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
+import { PartialDisplayBuffer } from "./partialDisplay.ts";
+
+export interface NoticeItem {
+  id: number;
+  level: NoticeLevel;
+  code: string;
+  message: string;
+}
 
 export interface DocumentSession {
   document: DocumentView | null;
   status: StatusView | null;
+  partial: PartialView | null;
+  playback: PlaybackView | null;
+  waveform: WaveformView | null;
+  project: ProjectView | null;
+  backups: BackupsView | null;
+  leftovers: LeftoverView[];
+  appDbBackups: AppDbBackupsView | null;
+  asrSettings: AsrSettingsView | null;
+  voiceprints: VoiceprintLibraryView | null;
+  dictionaries: DictionaryView[];
+  dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  features: FeatureEntry[];
+  batch: BatchView | null;
+  recognitionLocks: RecognitionLock[];
+  notices: NoticeItem[];
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
   redoLabel: string | null;
   coreVersion: string | null;
   lastResult: CommandResult | null;
-  run: (command: Command) => Promise<void>;
+  dismissNotice: (id: number) => void;
+  run: (command: Command) => Promise<CommandResult>;
 }
 
 /** Backend イベントを購読し、文書・状態を React に載せる。 */
 export function useDocumentSession(backend: Backend): DocumentSession {
   const [document, setDocument] = useState<DocumentView | null>(null);
   const [status, setStatus] = useState<StatusView | null>(null);
+  const [partial, setPartial] = useState<PartialView | null>(null);
+  const [playback, setPlayback] = useState<PlaybackView | null>(null);
+  const [waveform, setWaveform] = useState<WaveformView | null>(null);
+  const [project, setProject] = useState<ProjectView | null>(null);
+  const [backups, setBackups] = useState<BackupsView | null>(null);
+  const [leftovers, setLeftovers] = useState<LeftoverView[]>([]);
+  const [appDbBackups, setAppDbBackups] = useState<AppDbBackupsView | null>(
+    null,
+  );
+  const [asrSettings, setAsrSettings] = useState<AsrSettingsView | null>(null);
+  const [voiceprints, setVoiceprints] = useState<VoiceprintLibraryView | null>(
+    null,
+  );
+  const [dictionaries, setDictionaries] = useState<DictionaryView[]>([]);
+  const [dictionaryTerms, setDictionaryTerms] = useState<{
+    dictionaryId: string;
+    terms: DictionaryTerm[];
+  } | null>(null);
+  const [features, setFeatures] = useState<FeatureEntry[]>([]);
+  const [batch, setBatch] = useState<BatchView | null>(null);
+  const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
+    [],
+  );
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [undoLabel, setUndoLabel] = useState<string | null>(null);
   const [redoLabel, setRedoLabel] = useState<string | null>(null);
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<CommandResult | null>(null);
+  const partialBuffer = useRef(new PartialDisplayBuffer());
+  const partialRaf = useRef<number | null>(null);
+  const noticeSerial = useRef(1);
 
   useEffect(() => {
     void backend.contractVersion().then(setCoreVersion);
-    return backend.subscribe((event) => {
+    const flushPartial = () => {
+      partialRaf.current = null;
+      setPartial(partialBuffer.current.takeForPaint());
+    };
+    const schedulePartial = () => {
+      if (!partialBuffer.current.markScheduled()) return;
+      partialRaf.current = requestAnimationFrame(flushPartial);
+    };
+
+    const unsubscribe = backend.subscribe((event) => {
       switch (event.type) {
         case "DocumentSnapshot":
           setDocument(event.document);
@@ -48,6 +123,70 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "StatusChanged":
           setStatus(event.status);
           break;
+        case "PartialUpdated":
+          partialBuffer.current.push(event.partial);
+          schedulePartial();
+          break;
+        case "PartialCleared":
+          partialBuffer.current.clear(event.jobId);
+          schedulePartial();
+          break;
+        case "PlaybackStateChanged":
+          setPlayback(event.playback);
+          break;
+        case "WaveformChanged":
+          setWaveform(event.waveform);
+          break;
+        case "ProjectChanged":
+          setProject(event.project);
+          break;
+        case "BackupsChanged":
+          setBackups(event.backups);
+          break;
+        case "LeftoversChanged":
+          setLeftovers(event.leftovers);
+          break;
+        case "AppDbBackupsChanged":
+          setAppDbBackups(event.backups);
+          break;
+        case "AsrSettingsChanged":
+          setAsrSettings(event.settings);
+          break;
+        case "VoiceprintsChanged":
+          setVoiceprints(event.voiceprints);
+          break;
+        case "DictionariesChanged":
+          setDictionaries(event.dictionaries);
+          break;
+        case "DictionaryTerms":
+          setDictionaryTerms({
+            dictionaryId: event.dictionaryId,
+            terms: event.terms,
+          });
+          break;
+        case "FeatureStates":
+          setFeatures(event.features);
+          break;
+        case "BatchChanged":
+          setBatch(event.batch);
+          break;
+        case "RecognitionLockChanged":
+          setRecognitionLocks(event.locks);
+          break;
+        case "Notice": {
+          const id = noticeSerial.current;
+          noticeSerial.current += 1;
+          setNotices((current) => [
+            ...current.slice(-4),
+            {
+              id,
+              level: event.level,
+              code: event.code,
+              message: event.message,
+            },
+          ]);
+          break;
+        }
         case "UndoStateChanged":
           setCanUndo(event.canUndo);
           setCanRedo(event.canRedo);
@@ -58,21 +197,53 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           break;
       }
     });
+
+    return () => {
+      unsubscribe();
+      if (partialRaf.current != null) {
+        cancelAnimationFrame(partialRaf.current);
+      }
+    };
   }, [backend]);
 
-  const run = async (command: Command) => {
-    setLastResult(await backend.invoke(command));
-  };
+  const run = useCallback(
+    async (command: Command) => {
+      const result = await backend.invoke(command);
+      setLastResult(result);
+      return result;
+    },
+    [backend],
+  );
+
+  const dismissNotice = useCallback((id: number) => {
+    setNotices((current) => current.filter((item) => item.id !== id));
+  }, []);
 
   return {
     document,
     status,
+    partial,
+    playback,
+    waveform,
+    project,
+    backups,
+    leftovers,
+    appDbBackups,
+    asrSettings,
+    voiceprints,
+    dictionaries,
+    dictionaryTerms,
+    features,
+    batch,
+    recognitionLocks,
+    notices,
     canUndo,
     canRedo,
     undoLabel,
     redoLabel,
     coreVersion,
     lastResult,
+    dismissNotice,
     run,
   };
 }

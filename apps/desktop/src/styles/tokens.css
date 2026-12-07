@@ -47,7 +47,7 @@
   --layout-header-height: 44px;
   --layout-status-height: 32px;
   --layout-left-width: 259px;
-  --layout-center-minWidth: 640px;
+  --layout-center-min-width: 640px;
   --layout-right-width: 288px;
   --layout-waveform-width: 223px;
 }

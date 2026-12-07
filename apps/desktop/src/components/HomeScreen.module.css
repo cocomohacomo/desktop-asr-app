@@ -1,0 +1,124 @@
+.page {
+  height: 100%;
+  overflow: auto;
+  background:
+    radial-gradient(circle at top left, #dbe7f3 0%, transparent 45%),
+    linear-gradient(180deg, #eef2f6 0%, var(--bg-canvas) 40%);
+  font-family: var(--type-ui);
+}
+
+.hero {
+  padding: var(--space-8) var(--space-6) var(--space-5);
+}
+
+.brand {
+  margin: 0 0 var(--space-2);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.title {
+  margin: 0 0 var(--space-2);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lead {
+  margin: 0 0 var(--space-4);
+  max-width: 42rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.panel {
+  margin: 0 var(--space-6) var(--space-5);
+  padding: var(--space-4);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.heading {
+  margin: 0 0 var(--space-3);
+  font-size: var(--type-heading-size);
+  color: var(--text-primary);
+}
+
+.headingRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.headingRow .heading {
+  margin: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.name {
+  font-size: var(--type-body-size);
+  color: var(--text-primary);
+}
+
+.path,
+.meta,
+.empty {
+  color: var(--text-muted);
+  font-size: var(--type-meta-size);
+}
+
+.path {
+  font-family: var(--type-mono);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.interval {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.interval input {
+  width: 72px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}

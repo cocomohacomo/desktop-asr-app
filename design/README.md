@@ -194,12 +194,12 @@ Claude 本体の `crates/`・契約型・ADR は変更しない。
 採用済みスタック（Tauri 2 + React + Rust、ADR-0001）とデザイン
 編集範囲を記録した。
 
-## React への変換（APP-01）
+## React への変換
 
-`apps/desktop` に APP-01 Idle の React 実装を追加した。
-トークンは `ui-library.pen` → `apps/desktop/src/styles/tokens.css`。
-共通部品は `components/`、画面は `app/MainEditor.tsx`。
-`pnpm dev` で Mock（`?scenario=idle`）を表示する。
+`docs/cursor-ui-work-instructions.md` に従い `apps/desktop` を進める。
+トークンは `ui-library.pen` → `apps/desktop/src/styles/tokens.css`
+（`--layout-center-min-width`）。画面は `app/MainEditor.tsx`。
+Mock: `?scenario=idle`（APP-01）、`?scenario=editing`（APP-04 提案・編集）。
 
 ## 共通部品の再利用
 

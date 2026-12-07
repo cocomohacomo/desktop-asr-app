@@ -20,6 +20,22 @@
   font-size: var(--type-meta-size);
 }
 
+.level {
+  display: inline-block;
+  width: 72px;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.levelFill {
+  display: block;
+  height: 100%;
+  background: var(--state-recording);
+}
+
 .spacer {
   flex: 1;
 }
