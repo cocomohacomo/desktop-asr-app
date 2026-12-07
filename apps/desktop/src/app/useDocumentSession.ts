@@ -167,6 +167,20 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "FeatureStates":
           setFeatures(event.features);
           break;
+        case "TermSuggested": {
+          const id = noticeSerial.current;
+          noticeSerial.current += 1;
+          setNotices((current) => [
+            ...current.slice(-4),
+            {
+              id,
+              level: "info",
+              code: "termSuggested",
+              message: `用語候補「${event.term}」（誤記「${event.wrong}」）。辞書画面から登録できます。`,
+            },
+          ]);
+          break;
+        }
         case "BatchChanged":
           setBatch(event.batch);
           break;

@@ -11,6 +11,10 @@ import { StatusBar } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
 import { Waveform } from "../components/Waveform.tsx";
 import styles from "./MainEditor.module.css";
+import {
+  KEYBOARD_SHORTCUTS,
+  shortcutActionFromEvent,
+} from "./keyboardShortcuts.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import { useStreamVisuals } from "./useStreamVisuals.ts";
 import {
@@ -65,6 +69,7 @@ export function MainEditor({
   const [waveformCollapsed, setWaveformCollapsed] = useState(false);
   const [leftMode, setLeftMode] = useState<"chunks" | "search">("chunks");
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const recording = session.status?.recording.state === "recording";
   const saving = session.status?.save.state === "saving";
   const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
@@ -81,6 +86,29 @@ export function MainEditor({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = shortcutActionFromEvent(event);
+      if (action === "none") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        if (action !== "save") return;
+      }
+      event.preventDefault();
+      if (action === "save") onSave();
+      if (action === "undo") void session.run({ type: "Undo" });
+      if (action === "redo") void session.run({ type: "Redo" });
+      if (action === "home") onGoHome();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onSave, onGoHome, session]);
 
   const workspaceClass = [
     styles.workspace,
@@ -154,7 +182,24 @@ export function MainEditor({
         >
           {rightCollapsed ? "右ペインを開く" : "右ペインを閉じる"}
         </button>
+        <button
+          type="button"
+          className={styles.tool}
+          onClick={() => setShowShortcuts((v) => !v)}
+        >
+          ショートカット
+        </button>
       </div>
+      {showShortcuts && (
+        <div className={styles.shortcuts} role="region" aria-label="キーボード一覧">
+          {KEYBOARD_SHORTCUTS.map((item) => (
+            <div key={item.keys} className={styles.shortcutRow}>
+              <kbd>{item.keys}</kbd>
+              <span>{item.action}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <PlaybackBar playback={session.playback} onCommand={session.run} />
       <div className={workspaceClass}>
         {!leftCollapsed &&

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Button } from "./Button.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./Transcript.module.css";
 
 export interface TranscriptProps {
@@ -55,7 +56,7 @@ function excerpt(text: string, from: number, to: number): string {
   return [...text].slice(from, to).join("");
 }
 
-/** Editor / Transcript（APP-02 Partial / APP-04 編集）。 */
+/** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
 export function Transcript({
   document,
   partial,
@@ -74,6 +75,9 @@ export function Transcript({
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
     () => new Set(),
   );
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [confirmMerge, setConfirmMerge] = useState(false);
+  const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     if (!editingId || !document) return;
@@ -129,7 +133,6 @@ export function Transcript({
         },
       ],
     });
-    // StaleRevision 等では下書きを残し、最新文書でやり直せるようにする（§3）
     if (result.status === "rejected") return;
     setEditingId(null);
     setDraft("");
@@ -149,10 +152,74 @@ export function Transcript({
     }
   };
 
+  const toggleSelect = (segmentId: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(segmentId)) next.delete(segmentId);
+      else next.add(segmentId);
+      return next;
+    });
+  };
+
+  const splitSelected = async () => {
+    if (!document || selected.size !== 1) return;
+    const segmentId = [...selected][0]!;
+    const segment = document.segments.find((s) => s.id === segmentId);
+    if (!segment) return;
+    const offset = Math.floor([...segment.text].length / 2);
+    clearAutoReplaceHints();
+    await onCommand({
+      type: "SplitSegment",
+      baseDocRevision: document.docRevision,
+      at: { segmentId, offset },
+    });
+    setSelected(new Set());
+  };
+
+  const assignSpeaker = async (speakerId: string | null) => {
+    if (!document || selected.size === 0) return;
+    clearAutoReplaceHints();
+    await onCommand({
+      type: "AssignSpeaker",
+      baseDocRevision: document.docRevision,
+      target: { kind: "segments", segmentIds: [...selected] },
+      speakerId,
+    });
+  };
+
   return (
     <section className={styles.pane} aria-label="本文">
       <div className={styles.toolbar}>
-        本文 · Enter で確定 / Esc で破棄 · 提案は明示適用
+        <span>本文 · Enter 確定 / Esc 破棄 · 提案は明示適用</span>
+        <span className={styles.toolbarActions}>
+          <Button
+            disabled={readOnly || selected.size !== 1}
+            onClick={() => void splitSelected()}
+          >
+            分割
+          </Button>
+          <Button
+            disabled={readOnly || selected.size < 2}
+            onClick={() => setConfirmMerge(true)}
+          >
+            結合
+          </Button>
+          {(document?.speakers ?? []).map((speaker) => (
+            <Button
+              key={speaker.id}
+              disabled={readOnly || selected.size === 0}
+              onClick={() => void assignSpeaker(speaker.id)}
+            >
+              {speaker.name}
+            </Button>
+          ))}
+          <Button
+            disabled={readOnly || selected.size === 0}
+            onClick={() => void assignSpeaker(null)}
+          >
+            未割当
+          </Button>
+        </span>
       </div>
       <div className={styles.body}>
         {(document?.segments ?? []).map((segment) => {
@@ -166,10 +233,13 @@ export function Transcript({
             segment.locked ? styles.locked : "",
             segment.editProtected ? styles.protected : "",
             showReplaced ? styles.replaced : "",
+            selected.has(segment.id) ? styles.selected : "",
           ]
             .filter(Boolean)
             .join(" ");
-          const groups = groupSuggestions(segment.suggestions);
+          const groups = groupSuggestions(
+            segment.suggestions.filter((s) => !silentGone.has(s.id)),
+          );
           return (
             <article
               id={`segment-${segment.id}`}
@@ -177,6 +247,13 @@ export function Transcript({
               className={classes}
             >
               <span className={styles.time}>
+                <input
+                  type="checkbox"
+                  checked={selected.has(segment.id)}
+                  aria-label={`${segment.id} を選択`}
+                  disabled={readOnly || Boolean(editingId)}
+                  onChange={() => toggleSelect(segment.id)}
+                />{" "}
                 {formatStart(segment.start, rate)}
               </span>
               <span className={styles.speaker}>
@@ -235,7 +312,11 @@ export function Transcript({
                       {items.map((suggestion) => (
                         <span key={suggestion.id} className={styles.chip}>
                           提案: 「
-                          {excerpt(segment.text, suggestion.from, suggestion.to)}
+                          {excerpt(
+                            segment.text,
+                            suggestion.from,
+                            suggestion.to,
+                          )}
                           」→「{suggestion.replacement}」（{suggestion.kind}）
                           <Button
                             variant="primary"
@@ -248,6 +329,15 @@ export function Transcript({
                                 baseDocRevision: document.docRevision,
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
+                              }).then((result) => {
+                                if (
+                                  result.status === "rejected" &&
+                                  result.code === "UnknownItem"
+                                ) {
+                                  setSilentGone((current) =>
+                                    new Set(current).add(suggestion.id),
+                                  );
+                                }
                               });
                             }}
                           >
@@ -261,6 +351,15 @@ export function Transcript({
                                 type: "DismissSuggestion",
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
+                              }).then((result) => {
+                                if (
+                                  result.status === "rejected" &&
+                                  result.code === "UnknownItem"
+                                ) {
+                                  setSilentGone((current) =>
+                                    new Set(current).add(suggestion.id),
+                                  );
+                                }
                               });
                             }}
                           >
@@ -282,13 +381,38 @@ export function Transcript({
           );
         })}
         {partial && (
-          <article className={`${styles.segment} ${styles.partial}`} aria-live="polite">
+          <article
+            className={`${styles.segment} ${styles.partial}`}
+            aria-live="polite"
+          >
             <span className={styles.time}>—</span>
             <span className={styles.speaker}>認識中</span>
             <p className={styles.partialText}>{partial.text}</p>
           </article>
         )}
       </div>
+
+      {confirmMerge && (
+        <ConfirmDialog
+          title="選択した Segment を結合します"
+          body={
+            `対象 ${selected.size} 件を 1 つの Segment に結合します。\n` +
+            "この操作は Undo で戻せます。再認識中の Segment は結合できません。"
+          }
+          confirmLabel="結合する"
+          onCancel={() => setConfirmMerge(false)}
+          onConfirm={() => {
+            setConfirmMerge(false);
+            if (!document) return;
+            clearAutoReplaceHints();
+            void onCommand({
+              type: "MergeSegments",
+              baseDocRevision: document.docRevision,
+              segmentIds: [...selected],
+            }).then(() => setSelected(new Set()));
+          }}
+        />
+      )}
     </section>
   );
 }

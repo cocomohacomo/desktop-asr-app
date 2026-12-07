@@ -90,3 +90,34 @@
 - Mock Backend のシナリオ（`?scenario=…`）で、その画面の主な状態（空・通常・処理中・失敗・拒否）を出せる。
 - pen.dev の該当フレームとのスクリーンショットの比較を PR に付ける（1440×900 と最小幅）。
 - 契約に無い操作を勝手に作っていない。足りないものは PR の説明に「必要な契約」として書く。
+
+## 9. 検証結果（追記 2026-12-07）
+
+### 9.1 コマンド実行結果
+
+| コマンド | 結果 |
+|---|---|
+| `pnpm --filter desktop typecheck` | 成功 |
+| `pnpm --filter desktop test` | 成功（14 files / 28 tests） |
+| `pnpm --filter desktop build` | 成功 |
+
+### 9.2 指示書対応状況
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| §2 tokens / scripts / DevShell | 完了 | `--layout-center-min-width`、root/desktop の `tauri`・`contract:generate`、起動は `AppShell` |
+| §7.1〜7.6 画面接続 | 完了 | APP-01〜17 を Mock + React で接続（契約未の操作は無効/代用） |
+| AT-022 | 完了 | `waveformSync.test.ts` |
+| AT-005（UI） | 完了 | `draftGuard.test.ts` + editing シナリオ |
+| AT-004（UI） | 完了 | `partialDisplay.test.ts` |
+| リリース判定 7 | 完了 | ショートカット一覧 UI + `keyboardShortcuts.test.ts` |
+| スクリーンショット比較 | 未（人手） | pen.dev 比較は PR 作成時に 1440×900 / 最小幅を添付する |
+
+### 9.3 Mock シナリオ
+
+`idle` / `editing` / `recording` / `playback` / `home` / `saveFailed` / `leftovers` / `batch` / `rerecognition`
+
+### 9.4 契約に無い／代用したもの
+
+- Chunk 境界の `PreviewChunkBoundary` / `CommitChunkBoundary`（未）→ UI 操作なし
+- `ApplyRecovery` / `DiscardRecoveryLater`（未）→ `RecoverLeftover` / `DiscardLeftover` で代用

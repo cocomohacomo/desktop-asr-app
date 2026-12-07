@@ -19,6 +19,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
+import { handleEditCommand } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -662,6 +663,26 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         },
       );
       if (recognitionResult) return recognitionResult;
+
+      const editResult = handleEditCommand(command, {
+        getDocument: () => document,
+        setDocument: (next) => {
+          document = next;
+        },
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        pushHistory,
+        undoEvent,
+        emitAll,
+        nextSegmentSerial: () => nextSegmentSerial,
+        bumpSegmentSerial: () => {
+          nextSegmentSerial += 1;
+        },
+        markDirty,
+      });
+      if (editResult) return editResult;
 
       if (command.type === "Undo") {
         const entry = undoStack.pop();
