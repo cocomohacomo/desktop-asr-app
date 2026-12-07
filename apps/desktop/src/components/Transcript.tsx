@@ -18,6 +18,7 @@ export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
   readOnly?: boolean;
+  focusSegmentId?: string | null;
   onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
 }
 
@@ -59,6 +60,7 @@ export function Transcript({
   document,
   partial,
   readOnly = false,
+  focusSegmentId = null,
   onCommand,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -81,6 +83,12 @@ export function Transcript({
       setDraft("");
     }
   }, [document, editingId]);
+
+  useEffect(() => {
+    if (!focusSegmentId) return;
+    const el = window.document.getElementById(`segment-${focusSegmentId}`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focusSegmentId]);
 
   const clearAutoReplaceHints = () => {
     setHiddenAutoReplace(new Set());
@@ -163,7 +171,11 @@ export function Transcript({
             .join(" ");
           const groups = groupSuggestions(segment.suggestions);
           return (
-            <article key={segment.id} className={classes}>
+            <article
+              id={`segment-${segment.id}`}
+              key={segment.id}
+              className={classes}
+            >
               <span className={styles.time}>
                 {formatStart(segment.start, rate)}
               </span>

@@ -1,6 +1,7 @@
 import { CONTRACT_VERSION } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
 import type { Backend } from "../backend/index.ts";
+import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { HomeScreen } from "../components/HomeScreen.tsx";
 import {
@@ -19,7 +20,7 @@ import { useDocumentSession } from "./useDocumentSession.ts";
 
 export interface AppShellProps {
   backend: Backend;
-  initialScreen?: "home" | "editor" | "libraries";
+  initialScreen?: "home" | "editor" | "libraries" | "batch";
 }
 
 type PromptKind =
@@ -29,9 +30,12 @@ type PromptKind =
   | { type: "exportSettings" }
   | { type: "importSettings" }
   | { type: "passphrase" }
+  | { type: "batchPaths" }
+  | { type: "batchOutput" }
+  | { type: "relocate" }
   | null;
 
-type Screen = "home" | "editor" | "libraries";
+type Screen = "home" | "editor" | "libraries" | "batch";
 
 /**
  * ホーム / 編集 / ライブラリを切り替えるアプリ殻。
@@ -55,6 +59,7 @@ export function AppShell({
   useEffect(() => {
     const name = new URLSearchParams(window.location.search).get("scenario");
     if (name === "home" || name === "leftovers") setScreen("home");
+    if (name === "batch") setScreen("batch");
   }, []);
 
   const askUnsaved = () =>
@@ -145,6 +150,10 @@ export function AppShell({
           }}
           onOpenEditor={() => setScreen("editor")}
           onOpenLibraries={(tab) => openLibraries(tab, "home")}
+          onOpenBatch={() => {
+            setReturnScreen("home");
+            setScreen("batch");
+          }}
         />
       )}
 
@@ -176,6 +185,27 @@ export function AppShell({
           onBack={() => setScreen(returnScreen)}
           askPath={(kind) => askPrompt({ type: kind })}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
+        />
+      )}
+
+      {screen === "batch" && (
+        <BatchScreen
+          batch={session.batch}
+          onCommand={session.run}
+          onBack={() => setScreen(returnScreen)}
+          askEnqueue={async () => {
+            const pathsRaw = await askPrompt({ type: "batchPaths" });
+            if (!pathsRaw) return null;
+            const outputDir = await askPrompt({ type: "batchOutput" });
+            if (!outputDir) return null;
+            const paths = pathsRaw
+              .split(/[\n,;]/)
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (paths.length === 0) return null;
+            return { paths, outputDir };
+          }}
+          askRelocate={() => askPrompt({ type: "relocate" })}
         />
       )}
 
@@ -216,12 +246,20 @@ export function AppShell({
                     ? "設定の書き出し先"
                     : prompt.type === "importSettings"
                       ? "設定の取り込み元"
-                      : "声紋バックアップのパスフレーズ"
+                      : prompt.type === "batchPaths"
+                        ? "バッチ入力ファイル"
+                        : prompt.type === "batchOutput"
+                          ? "バッチ出力先"
+                          : prompt.type === "relocate"
+                            ? "入力ファイルの場所"
+                            : "声紋バックアップのパスフレーズ"
           }
           body={
             prompt.type === "passphrase"
               ? "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
-              : "パスを入力してください（Mock）。"
+              : prompt.type === "batchPaths"
+                ? "パスをカンマまたは改行で複数指定できます（Mock）。"
+                : "パスを入力してください（Mock）。"
           }
           label={prompt.type === "passphrase" ? "パスフレーズ" : "パス"}
           allowEmpty={prompt.type === "passphrase"}
@@ -236,7 +274,13 @@ export function AppShell({
                     ? "C:/Users/mock/Documents/asr-settings.json"
                     : prompt.type === "importSettings"
                       ? "C:/Users/mock/Documents/asr-settings.json"
-                      : ""
+                      : prompt.type === "batchPaths"
+                        ? "C:/Users/mock/Music/a.wav,C:/Users/mock/Music/b.wav"
+                        : prompt.type === "batchOutput"
+                          ? "C:/Users/mock/Documents/batch-out"
+                          : prompt.type === "relocate"
+                            ? "C:/Users/mock/Music/relocated.wav"
+                            : ""
           }
           confirmLabel={
             prompt.type === "passphrase"

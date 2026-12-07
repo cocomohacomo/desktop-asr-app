@@ -3,6 +3,7 @@ import {
   type AppDbBackupsView,
   type AsrSettingsView,
   type BackupsView,
+  type BatchView,
   type Command,
   type CommandResult,
   type DictionaryTerm,
@@ -14,6 +15,7 @@ import {
   type PartialView,
   type PlaybackView,
   type ProjectView,
+  type RecognitionLock,
   type StatusView,
   type VoiceprintLibraryView,
   type WaveformView,
@@ -44,6 +46,8 @@ export interface DocumentSession {
   dictionaries: DictionaryView[];
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
   features: FeatureEntry[];
+  batch: BatchView | null;
+  recognitionLocks: RecognitionLock[];
   notices: NoticeItem[];
   canUndo: boolean;
   canRedo: boolean;
@@ -78,6 +82,10 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     terms: DictionaryTerm[];
   } | null>(null);
   const [features, setFeatures] = useState<FeatureEntry[]>([]);
+  const [batch, setBatch] = useState<BatchView | null>(null);
+  const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
+    [],
+  );
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -159,6 +167,12 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "FeatureStates":
           setFeatures(event.features);
           break;
+        case "BatchChanged":
+          setBatch(event.batch);
+          break;
+        case "RecognitionLockChanged":
+          setRecognitionLocks(event.locks);
+          break;
         case "Notice": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -220,6 +234,8 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     dictionaries,
     dictionaryTerms,
     features,
+    batch,
+    recognitionLocks,
     notices,
     canUndo,
     canRedo,

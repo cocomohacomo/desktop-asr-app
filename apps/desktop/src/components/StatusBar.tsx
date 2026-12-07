@@ -59,6 +59,12 @@ function buildChips(status: StatusView): Chip[] {
   } else if (status.save.state === "dirty") {
     chips.push({ key: "dirty", label: "未保存の変更" });
   }
+  if (status.batch.running > 0 || status.batch.queued > 0) {
+    chips.push({
+      key: "batch",
+      label: `バッチ 実行${status.batch.running}/待機${status.batch.queued}`,
+    });
+  }
   if (status.limitedByMemory.length > 0) {
     chips.push({
       key: "mem",

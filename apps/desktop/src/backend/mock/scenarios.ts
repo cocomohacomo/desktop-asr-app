@@ -22,6 +22,8 @@ export const SCENARIO_NAMES = [
   "home",
   "saveFailed",
   "leftovers",
+  "batch",
+  "rerecognition",
 ] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
@@ -306,6 +308,41 @@ function leftovers(): Scenario {
   };
 }
 
+/** APP-10: バッチ実行中。 */
+function batch(): Scenario {
+  const base = editing();
+  return {
+    document: base.document,
+    status: {
+      ...idleStatus(),
+      batch: {
+        running: 1,
+        queued: 1,
+        progress: { kind: "determinate", done: 0, total: 3 },
+      },
+    },
+  };
+}
+
+/** APP-05: 再認識ロック中。 */
+function rerecognition(): Scenario {
+  const base = editing();
+  const segments = base.document.segments.map((s, i) =>
+    i === 0 ? { ...s, locked: true } : s,
+  );
+  return {
+    document: { ...base.document, segments },
+    status: {
+      ...idleStatus(),
+      asr: {
+        state: "running",
+        stage: "再認識中",
+        progress: { kind: "indeterminate" },
+      },
+    },
+  };
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
@@ -322,5 +359,9 @@ export function loadScenario(name: ScenarioName): Scenario {
       return saveFailed();
     case "leftovers":
       return leftovers();
+    case "batch":
+      return batch();
+    case "rerecognition":
+      return rerecognition();
   }
 }

@@ -14,11 +14,22 @@ import {
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
 import {
+  advanceRunningBatch,
+  batchSnapshotEvents,
+  handleBatchCommand,
+  initialBatchBundle,
+} from "./batchOps.ts";
+import {
   handleProjectCommand,
   initialProjectBundle,
   markProjectDirty,
   projectSnapshotEvents,
 } from "./projectOps.ts";
+import {
+  handleRecognitionCommand,
+  initialRecognitionBundle,
+  recognitionSnapshotEvents,
+} from "./recognitionOps.ts";
 import {
   RATE,
   type ScenarioName,
@@ -111,10 +122,29 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       name === "playback" ||
       name === "editing" ||
       name === "saveFailed" ||
-      name === "leftovers",
+      name === "leftovers" ||
+      name === "batch" ||
+      name === "rerecognition",
   );
   const projectBundle = initialProjectBundle(name);
   const settingsBundle = initialSettingsBundle();
+  const batchBundle = initialBatchBundle(name === "batch");
+  const recognitionBundle = initialRecognitionBundle(
+    document,
+    name === "rerecognition",
+  );
+  if (recognitionBundle.locks.length > 0) {
+    document = {
+      ...document,
+      locks: structuredClone(recognitionBundle.locks),
+      segments: document.segments.map((s) => ({
+        ...s,
+        locked: recognitionBundle.locks.some((l) =>
+          l.lockedSegmentIds.includes(s.id),
+        ),
+      })),
+    };
+  }
   const undoStack: HistoryEntry[] = [];
   const redoStack: HistoryEntry[] = [];
   const handlers = new Set<(event: CoreEvent) => void>();
@@ -134,6 +164,20 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     });
 
   const emitAll = (events: CoreEvent[]) => emit(events, handlers);
+
+  if (name === "batch") {
+    batchBundle.timers.push(
+      setInterval(() => {
+        advanceRunningBatch(batchBundle, {
+          getStatus: () => status,
+          setStatus: (next) => {
+            status = next;
+          },
+          emitAll,
+        });
+      }, 2000),
+    );
+  }
 
   const emitStream = (event: StreamEvent) => {
     queueMicrotask(() => {
@@ -162,6 +206,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     { type: "WaveformChanged", waveform: structuredClone(waveform) },
     ...projectSnapshotEvents(projectBundle),
     ...settingsSnapshotEvents(settingsBundle),
+    ...batchSnapshotEvents(batchBundle),
+    ...recognitionSnapshotEvents(recognitionBundle),
   ];
 
   const pushHistory = (label: string) => {
@@ -590,6 +636,32 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         { emitAll },
       );
       if (settingsResult) return settingsResult;
+
+      const batchResult = handleBatchCommand(command, batchBundle, {
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        emitAll,
+      });
+      if (batchResult) return batchResult;
+
+      const recognitionResult = handleRecognitionCommand(
+        command,
+        recognitionBundle,
+        {
+          getDocument: () => document,
+          setDocument: (next) => {
+            document = next;
+          },
+          getStatus: () => status,
+          setStatus: (next) => {
+            status = next;
+          },
+          emitAll,
+        },
+      );
+      if (recognitionResult) return recognitionResult;
 
       if (command.type === "Undo") {
         const entry = undoStack.pop();

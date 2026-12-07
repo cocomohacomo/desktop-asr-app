@@ -37,6 +37,8 @@ describe("MockBackend", () => {
       "VoiceprintsChanged",
       "DictionariesChanged",
       "FeatureStates",
+      "BatchChanged",
+      "RecognitionLockChanged",
     ]);
   });
 
@@ -73,6 +75,8 @@ describe("MockBackend", () => {
       "VoiceprintsChanged",
       "DictionariesChanged",
       "FeatureStates",
+      "BatchChanged",
+      "RecognitionLockChanged",
     ]);
   });
 
