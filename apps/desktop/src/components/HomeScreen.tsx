@@ -113,6 +113,7 @@ export function HomeScreen({
               <li key={rev.id} className={styles.row}>
                 <span>
                   世代 {rev.generation} · {rev.createdAt}
+                  {rev.note ? ` · ${rev.note}` : ""}
                 </span>
                 <Button
                   onClick={() =>

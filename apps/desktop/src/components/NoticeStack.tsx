@@ -1,3 +1,4 @@
+import { noticeTitle } from "../app/noticeLabels.ts";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import styles from "./NoticeStack.module.css";
 
@@ -7,7 +8,7 @@ export interface NoticeStackProps {
   onAcceptTerm?: (notice: NoticeItem) => void;
 }
 
-/** Notice イベントの短い通知（保存結果・用語候補など）。 */
+/** Notice イベントの短い通知（利用者向け見出し。コードは title 詳細）。 */
 export function NoticeStack({
   notices,
   onDismiss,
@@ -27,25 +28,32 @@ export function NoticeStack({
             .filter(Boolean)
             .join(" ")}
           role={notice.level === "error" ? "alert" : "status"}
+          title={`内部コード: ${notice.code}`}
         >
-          <span className={styles.code}>{notice.code}</span>
-          <span className={styles.message}>{notice.message}</span>
-          {notice.code === "termSuggested" && notice.term && onAcceptTerm && (
+          <div className={styles.body}>
+            <span className={styles.title}>{noticeTitle(notice.code)}</span>
+            <span className={styles.message}>{notice.message}</span>
+          </div>
+          <div className={styles.actions}>
+            {notice.code === "termSuggested" &&
+              notice.term &&
+              onAcceptTerm && (
+                <button
+                  type="button"
+                  className={styles.dismiss}
+                  onClick={() => onAcceptTerm(notice)}
+                >
+                  辞書に追加
+                </button>
+              )}
             <button
               type="button"
               className={styles.dismiss}
-              onClick={() => onAcceptTerm(notice)}
+              onClick={() => onDismiss(notice.id)}
             >
-              辞書に追加
+              閉じる
             </button>
-          )}
-          <button
-            type="button"
-            className={styles.dismiss}
-            onClick={() => onDismiss(notice.id)}
-          >
-            閉じる
-          </button>
+          </div>
         </div>
       ))}
     </div>

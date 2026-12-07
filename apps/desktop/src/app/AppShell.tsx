@@ -42,7 +42,7 @@ type Screen = "home" | "editor" | "libraries" | "batch";
  */
 export function AppShell({
   backend,
-  initialScreen = "editor",
+  initialScreen = "home",
 }: AppShellProps) {
   const session = useDocumentSession(backend);
   const [screen, setScreen] = useState<Screen>(initialScreen);
@@ -64,9 +64,14 @@ export function AppShell({
       name === "recoveries"
     ) {
       setScreen("home");
+      return;
     }
-    if (name === "batch") setScreen("batch");
-    if (name === "readOnly") setScreen("editor");
+    if (name === "batch") {
+      setScreen("batch");
+      return;
+    }
+    // 画面確認用シナリオは編集画面へ。既定起動はホーム。
+    if (name) setScreen("editor");
   }, []);
 
   const askUnsaved = () =>
@@ -191,16 +196,6 @@ export function AppShell({
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
-          onRecoverLeftover={(leftoverId) => {
-            void runGuarded({ type: "RecoverLeftover", leftoverId });
-          }}
-          onApplyRecovery={(recoveryId) => {
-            void runGuarded({ type: "ApplyRecovery", recoveryId }).then(
-              (result) => {
-                if (result.status === "accepted") setScreen("editor");
-              },
-            );
-          }}
         />
       )}
 

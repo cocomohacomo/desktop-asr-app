@@ -304,11 +304,21 @@ export function Transcript({
                 ) : (
                   <p
                     className={styles.text}
+                    tabIndex={readOnly || segment.locked ? -1 : 0}
+                    role="button"
+                    aria-label="Segment を編集"
                     onDoubleClick={() => beginEdit(segment)}
+                    onKeyDown={(event) => {
+                      if (readOnly || segment.locked) return;
+                      if (event.key === "Enter" || event.key === "F2") {
+                        event.preventDefault();
+                        beginEdit(segment);
+                      }
+                    }}
                     title={
                       segment.locked
                         ? "再認識中のため編集できません"
-                        : "ダブルクリックで編集"
+                        : "Enter / F2、またはダブルクリックで編集"
                     }
                   >
                     {segment.text}

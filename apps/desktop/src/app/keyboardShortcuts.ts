@@ -7,6 +7,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: "Space（入力中以外）", action: "再生 / 停止" },
   { keys: "Ctrl+Shift+R", action: "文字起こし開始" },
   { keys: "Ctrl+1 / 2 / 3", action: "左ペイン / 波形 / 右ペインの開閉" },
+  { keys: "Enter / F2（Segment）", action: "編集開始" },
   { keys: "Enter（編集中）", action: "Segment 確定" },
   { keys: "Esc（編集中・仮操作）", action: "破棄 / 仮境界取消" },
   { keys: "Shift+↑↓（波形）", action: "仮境界を微調整" },

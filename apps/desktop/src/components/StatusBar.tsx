@@ -99,8 +99,12 @@ export function StatusBar({ status, lastResult }: StatusBarProps) {
         </span>
       ))}
       {lastResult?.status === "rejected" && (
-        <span className={styles.alert} role="alert">
-          {lastResult.code}: {lastResult.message}
+        <span
+          className={styles.alert}
+          role="alert"
+          title={`内部コード: ${lastResult.code}`}
+        >
+          {lastResult.message}
         </span>
       )}
     </div>

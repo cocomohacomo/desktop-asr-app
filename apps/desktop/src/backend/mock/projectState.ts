@@ -25,6 +25,7 @@ export function revision(
   parent: string | null,
   generation: number,
   createdAt: string,
+  note?: string,
 ): RevisionView {
   return {
     id: id("r", serial),
@@ -32,6 +33,7 @@ export function revision(
     createdAt,
     generation,
     changed: ["transcript"],
+    ...(note ? { note } : {}),
   };
 }
 

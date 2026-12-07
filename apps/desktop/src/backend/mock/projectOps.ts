@@ -56,7 +56,13 @@ export function initialProjectBundle(name: ScenarioName): ProjectBundle {
       ? []
       : [
           revision(1, null, 1, "2026-12-06T10:00:00.000Z"),
-          revision(2, id("r", 1), 2, "2026-12-07T09:00:00.000Z"),
+          revision(
+            2,
+            id("r", 1),
+            2,
+            "2026-12-07T09:00:00.000Z",
+            "復旧した編集を保存",
+          ),
         ];
   return {
     open: name !== "home",

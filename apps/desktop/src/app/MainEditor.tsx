@@ -4,10 +4,9 @@ import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
-import { LeftoverBanner } from "../components/LeftoverBanner.tsx";
 import { PlaybackBar } from "../components/PlaybackBar.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
-import { RecoveryBanner } from "../components/RecoveryBanner.tsx";
+import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
@@ -35,8 +34,6 @@ export interface MainEditorProps {
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
-  onRecoverLeftover: (leftoverId: string) => void;
-  onApplyRecovery: (recoveryId: string) => void;
 }
 
 function saveLabel(
@@ -68,8 +65,6 @@ export function MainEditor({
   onOpenLibraries,
   leftovers,
   recoveries,
-  onRecoverLeftover,
-  onApplyRecovery,
 }: MainEditorProps) {
   const stream = useStreamVisuals(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
@@ -207,20 +202,10 @@ export function MainEditor({
           onSaveAs={onSaveAs}
         />
       )}
-      <RecoveryBanner
+      <RecoverySummary
         recoveries={recoveries}
-        onApply={onApplyRecovery}
-        onDefer={(recoveryId) =>
-          void session.run({ type: "DiscardRecoveryLater", recoveryId })
-        }
-        onDelete={(recoveryId) =>
-          void session.run({ type: "DeleteRecovery", recoveryId })
-        }
-      />
-      <LeftoverBanner
         leftovers={leftovers}
-        onCommand={session.run}
-        onRecover={onRecoverLeftover}
+        onGoHome={onGoHome}
       />
       <div className={styles.toolbar}>
         <button

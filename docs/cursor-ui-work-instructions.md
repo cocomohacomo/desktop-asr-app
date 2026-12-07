@@ -202,3 +202,25 @@ Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries`
 | 5 | 起動直後がホームでなく空の編集画面。基本仕様のとおりホームから始める（残ったデータがあれば先に復旧を確認） |
 | 6 | 録音・編集の復旧の一覧で、編集（`kind: edits`）が「有効長 …・Hz」と録音の表示になっている（§11 の 2 で対応） |
 | 7 | 保存履歴（APP-11 等）で `RevisionView.note`（契約 v0.21.0）があれば版の横に出す（復旧したものを保存した版） |
+
+## 14. 検証結果（追記 2026-12-08・§13 実機 UI 指摘対応）
+
+### 14.1 コマンド実行結果
+
+| コマンド | 結果 |
+|---|---|
+| `pnpm --filter desktop typecheck` | 成功 |
+| `pnpm --filter desktop test` | 成功（15 files / 35 tests） |
+| `pnpm --filter desktop build` | 成功 |
+
+### 14.2 実装メモ
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| §13.1 復旧バナー | 接続済み | 編集画面は `RecoverySummary`（件数＋ホームへ）。一覧はホーム |
+| §13.2 Segment 編集開始 | 接続済み | Enter / F2（フォーカス時） |
+| §13.3 Notice 見出し | 接続済み | `noticeLabels`（コードは title 詳細） |
+| §13.4 拒否表示 | 接続済み | StatusBar は message のみ |
+| §13.5 起動画面 | 接続済み | `AppShell` 既定 `home` |
+| §13.6 Recovery edits 表示 | 済 | §11.2 |
+| §13.7 Revision note | 接続済み | Home / SearchHistory |
