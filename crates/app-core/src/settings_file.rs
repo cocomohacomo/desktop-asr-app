@@ -1,0 +1,336 @@
+//! 設定のインポート／エクスポート（P7, 基本仕様 16.19.8）。
+//!
+//! - 形式は JSON（`format = "desktop-asr-settings"`, `version = 1`）。ASR 設定（英語認識・正文化・
+//!   話者識別・用語の候補）、ホットワード、辞書（共通辞書と追加辞書の語）を入れる。
+//! - 声紋（ライブラリの暗号化ストア、PC・ユーザーに結び付く）、プロジェクトの設定（.vdoc の中）、
+//!   バックアップの設定は入れない。
+//! - 取り込みは全体を確かめてから、1 つのトランザクションで消さずに合わせる。設定の値は置き換え、
+//!   ホットワードは足し、辞書は名前で合わせて語を足す（`Store::import`）。
+//! - ファイルは小さいので、コアのスレッドで読み書きする（16 MiB まで）。
+
+use std::path::Path;
+
+use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use serde::{Deserialize, Serialize};
+use store::{ImportedDictionary, Term};
+
+use crate::core::Core;
+use crate::settings::{
+    ENGLISH, HOTWORDS, MAX_HOTWORDS, NORMALIZE, SPEAKERS, SUGGEST_TERMS, check_hotwords,
+};
+
+pub(crate) const FORMAT: &str = "desktop-asr-settings";
+pub(crate) const VERSION: u32 = 1;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsFile {
+    format: String,
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exported_by: Option<String>,
+    #[serde(default)]
+    asr: AsrPart,
+    #[serde(default)]
+    hotwords: Vec<String>,
+    #[serde(default)]
+    dictionaries: Vec<DictionaryPart>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AsrPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    english: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normalize: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speakers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggest_terms: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DictionaryPart {
+    name: String,
+    #[serde(default)]
+    common: bool,
+    #[serde(default)]
+    terms: Vec<TermPart>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TermPart {
+    term: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boost: Option<f32>,
+}
+
+/// 拒否（コマンドの結果）。
+type Rejection = (CommandResult, Vec<CoreEvent>);
+
+fn rejected(code: RejectCode, message: impl Into<String>) -> (CommandResult, Vec<CoreEvent>) {
+    (CommandResult::rejected(code, message), Vec::new())
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+fn read_file(path: &Path) -> Result<SettingsFile, Rejection> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?
+        .len();
+    if size > MAX_FILE_BYTES {
+        return Err(rejected(
+            RejectCode::InvalidSetting,
+            "設定のファイルとしては大きすぎます。",
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+        rejected(
+            RejectCode::InvalidSetting,
+            "設定のファイルではありません（JSON として読めません）。",
+        )
+    })?;
+    if value.get("format").and_then(|f| f.as_str()) != Some(FORMAT) {
+        return Err(rejected(
+            RejectCode::InvalidSetting,
+            "このアプリの設定のファイルではありません。",
+        ));
+    }
+    match value.get("version").and_then(serde_json::Value::as_u64) {
+        Some(v) if v == u64::from(VERSION) => {}
+        Some(v) if v > u64::from(VERSION) => {
+            return Err(rejected(
+                RejectCode::InvalidSetting,
+                format!("新しい版（{v}）のアプリで書き出した設定です。アプリを更新してください。"),
+            ));
+        }
+        _ => {
+            return Err(rejected(
+                RejectCode::InvalidSetting,
+                "設定のファイルの版がわかりません。",
+            ));
+        }
+    }
+    serde_json::from_value(value).map_err(|e| {
+        rejected(
+            RejectCode::InvalidSetting,
+            format!("設定のファイルの形が違います: {e}"),
+        )
+    })
+}
+
+/// 取り込む前に全体を確かめる（今のホットワードに足した一覧と、取り込む辞書）。
+fn prepare(
+    file: &mut SettingsFile,
+    current: &[String],
+) -> Result<(Vec<String>, Vec<ImportedDictionary>), Rejection> {
+    // ホットワードは今の一覧に足す。
+    let mut hotwords = current.to_vec();
+    for word in &file.hotwords {
+        if !hotwords.contains(word) {
+            hotwords.push(word.clone());
+        }
+    }
+    if let Err(message) = check_hotwords(&hotwords) {
+        return Err(rejected(
+            RejectCode::InvalidSetting,
+            format!("ホットワード（合わせて {MAX_HOTWORDS} 語まで）: {message}"),
+        ));
+    }
+    let mut common_seen = false;
+    let mut names = std::collections::HashSet::new();
+    for d in &file.dictionaries {
+        if d.common {
+            if std::mem::replace(&mut common_seen, true) {
+                return Err(rejected(
+                    RejectCode::InvalidSetting,
+                    "共通辞書が 2 つあります。",
+                ));
+            }
+        } else if !names.insert(d.name.as_str()) {
+            return Err(rejected(
+                RejectCode::InvalidSetting,
+                format!("同じ名前の辞書が 2 つあります: 「{}」", d.name),
+            ));
+        }
+    }
+    let dictionaries: Vec<ImportedDictionary> = std::mem::take(&mut file.dictionaries)
+        .into_iter()
+        .map(|d| ImportedDictionary {
+            name: d.name,
+            common: d.common,
+            terms: d
+                .terms
+                .into_iter()
+                .map(|t| Term {
+                    term: t.term,
+                    reading: t.reading,
+                    aliases: t.aliases,
+                    boost: t.boost,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok((hotwords, dictionaries))
+}
+
+impl Core {
+    /// `ExportSettings`。
+    pub fn export_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let Some(store) = self.settings.store.as_ref() else {
+            return rejected(RejectCode::FeatureUnavailable, "設定がありません。");
+        };
+        let dictionaries = match store.all_dictionaries() {
+            Ok(d) => d,
+            Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+        };
+        let stamp = crate::project::app_stamp();
+        let file = SettingsFile {
+            format: FORMAT.into(),
+            version: VERSION,
+            exported_by: Some(format!("{} {}", stamp.app, stamp.version)),
+            asr: AsrPart {
+                english: Some(self.settings.english),
+                normalize: Some(self.settings.normalize),
+                speakers: Some(self.settings.speakers),
+                suggest_terms: Some(self.settings.suggest_terms),
+            },
+            hotwords: self.settings.hotwords.clone(),
+            dictionaries: dictionaries
+                .into_iter()
+                .map(|(info, terms)| DictionaryPart {
+                    name: info.name,
+                    common: info.common,
+                    terms: terms
+                        .into_iter()
+                        .map(|t| TermPart {
+                            term: t.term,
+                            reading: t.reading,
+                            aliases: t.aliases,
+                            boost: t.boost,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        let json = match serde_json::to_vec_pretty(&file) {
+            Ok(json) => json,
+            Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+        };
+        match write_atomically(Path::new(path), &json) {
+            Ok(()) => (
+                CommandResult::Accepted,
+                vec![CoreEvent::Notice {
+                    level: NoticeLevel::Info,
+                    code: "settingsExported".into(),
+                    message: format!(
+                        "設定を書き出しました（辞書 {} 個。声紋は含みません）。",
+                        file.dictionaries.len()
+                    ),
+                }],
+            ),
+            Err(e) => rejected(
+                RejectCode::FileAccess,
+                format!("ファイルに書き込めません: {e}"),
+            ),
+        }
+    }
+
+    /// `ImportSettings`。
+    pub fn import_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let mut file = match read_file(Path::new(path)) {
+            Ok(file) => file,
+            Err(rejection) => return rejection,
+        };
+        let (hotwords, dictionaries) = match prepare(&mut file, &self.settings.hotwords) {
+            Ok(prepared) => prepared,
+            Err(rejection) => return rejection,
+        };
+        // 英語モデルの無い PC では英語認識を有効にしない（ほかは取り込む）。
+        let mut skipped = Vec::new();
+        let english = match file.asr.english {
+            Some(true) if self.settings.english_unavailable.is_some() => {
+                skipped.push("英語認識（この PC では使えません）");
+                None
+            }
+            english => english,
+        };
+        let mut values: Vec<(&str, serde_json::Value)> = Vec::new();
+        for (key, value) in [
+            (ENGLISH, english),
+            (NORMALIZE, file.asr.normalize),
+            (SPEAKERS, file.asr.speakers),
+            (SUGGEST_TERMS, file.asr.suggest_terms),
+        ] {
+            if let Some(value) = value {
+                values.push((key, serde_json::Value::Bool(value)));
+            }
+        }
+        let hotwords_changed = hotwords != self.settings.hotwords;
+        if hotwords_changed {
+            values.push((HOTWORDS, serde_json::json!(hotwords)));
+        }
+        let Some(store) = self.settings.store.as_mut() else {
+            return rejected(RejectCode::FeatureUnavailable, "設定を保存できません。");
+        };
+        let summary = match store.import(&values, &dictionaries) {
+            Ok(summary) => summary,
+            Err(store::StoreError::Invalid(message)) => {
+                return rejected(RejectCode::InvalidSetting, message);
+            }
+            Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+        };
+        // 保存した値をそのまま使う。
+        let s = &mut self.settings;
+        s.english = english.unwrap_or(s.english);
+        s.normalize = file.asr.normalize.unwrap_or(s.normalize);
+        s.speakers = file.asr.speakers.unwrap_or(s.speakers);
+        s.suggest_terms = file.asr.suggest_terms.unwrap_or(s.suggest_terms);
+        if hotwords_changed {
+            s.hotwords = hotwords;
+            s.hotwords_version += 1;
+        }
+        s.changed = true;
+        s.db_written = true;
+        self.refresh_dictionaries(summary.added_terms + summary.merged_terms > 0);
+        let mut message = format!(
+            "設定を取り込みました（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）。",
+            summary.created_dictionaries, summary.added_terms, summary.merged_terms
+        );
+        if !skipped.is_empty() {
+            message.push_str("取り込まなかった項目: ");
+            message.push_str(&skipped.join("、"));
+            message.push('。');
+        }
+        (
+            CommandResult::Accepted,
+            vec![CoreEvent::Notice {
+                level: if skipped.is_empty() {
+                    NoticeLevel::Info
+                } else {
+                    NoticeLevel::Warning
+                },
+                code: "settingsImported".into(),
+                message,
+            }],
+        )
+    }
+}

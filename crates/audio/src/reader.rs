@@ -1,0 +1,633 @@
+//! 位置を指定して音声を読む（再生・部分読み込み, 基本仕様 §5）。
+//!
+//! 音声全体をメモリに載せず、要求された位置の周辺だけを読む。
+//! - [`JournalAudio`] は録音ジャーナル。ブロックの索引を作り、必要なブロックだけ読む。
+//! - [`FileAudio`] は取り込んだ音声ファイル（symphonia）。続きの位置なら順に、離れた位置ならシークして読む。
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{TimeBase, Timestamp};
+
+use crate::AudioError;
+use crate::journal::{BlockIndex, JournalFormat, index_blocks, read_block_at};
+
+/// 位置を指定して読める音声。
+pub trait AudioReader: Send {
+    fn sample_rate(&self) -> u32;
+    fn channels(&self) -> u16;
+    /// 全体のフレーム数。
+    fn frames(&self) -> u64;
+    /// `start` から最大 `max` フレームを `out` へ追記する（インターリーブ）。読めたフレーム数を返す。
+    /// 末尾より後ろなら 0。
+    fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError>;
+}
+
+/// 録音ジャーナルを読む。
+#[derive(Debug)]
+pub struct JournalAudio {
+    file: File,
+    format: JournalFormat,
+    blocks: Vec<BlockIndex>,
+    frames: u64,
+    /// 直前に読んだブロック（続けて読むときに読み直さない）。
+    cached: Option<(usize, Vec<f32>)>,
+}
+
+impl JournalAudio {
+    /// 完全なブロックだけを索引する（書きかけの末尾は読まない）。
+    pub fn open(path: &Path) -> Result<Self, AudioError> {
+        let mut file =
+            File::open(path).map_err(|e| AudioError::io("録音ファイルを開けません", &e))?;
+        let (format, blocks) = index_blocks(&mut file)?;
+        let frames = blocks
+            .last()
+            .map_or(0, |b| b.first_frame + u64::from(b.frames));
+        Ok(Self {
+            file,
+            format,
+            blocks,
+            frames,
+            cached: None,
+        })
+    }
+}
+
+impl AudioReader for JournalAudio {
+    fn sample_rate(&self) -> u32 {
+        self.format.sample_rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.format.channels
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError> {
+        let channels = usize::from(self.format.channels);
+        let mut position = start;
+        let mut read = 0;
+        while read < max && position < self.frames {
+            let index = self
+                .blocks
+                .partition_point(|b| b.first_frame + u64::from(b.frames) <= position);
+            let block = self.blocks[index];
+            if self.cached.as_ref().is_none_or(|(i, _)| *i != index) {
+                let samples = read_block_at(&mut self.file, &block, self.format)?;
+                self.cached = Some((index, samples));
+            }
+            let samples = &self.cached.as_ref().expect("直前に読んだ").1;
+            let offset = usize::try_from(position - block.first_frame).unwrap_or(usize::MAX);
+            let take = (block.frames as usize - offset).min(max - read);
+            out.extend_from_slice(&samples[offset * channels..(offset + take) * channels]);
+            read += take;
+            position += take as u64;
+        }
+        Ok(read)
+    }
+}
+
+/// 音声ファイルを読む（WAV・FLAC・MP3・AAC・Ogg Vorbis 等）。
+pub struct FileAudio {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+    channels: u16,
+    frames: u64,
+    /// デコード済みでまだ渡していない音声と、その先頭のフレーム位置。
+    pending: Vec<f32>,
+    pending_start: u64,
+    scratch: Vec<f32>,
+    ended: bool,
+}
+
+impl std::fmt::Debug for FileAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileAudio")
+            .field("rate", &self.rate)
+            .field("channels", &self.channels)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+fn decode_error(context: &str, e: &SymphoniaError) -> AudioError {
+    match e {
+        SymphoniaError::IoError(io) => AudioError::io(context, io),
+        other => AudioError::Format(format!("{context}: {other}")),
+    }
+}
+
+impl FileAudio {
+    pub fn open(path: &Path) -> Result<Self, AudioError> {
+        let file = File::open(path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+        let extension = path.extension().and_then(|e| e.to_str());
+        Self::from_media(Box::new(file), extension)
+    }
+
+    /// 任意の読み出し元（ファイルの一部など）から開く。`extension` は形式の手がかり。
+    pub fn from_media(
+        media: Box<dyn MediaSource>,
+        extension: Option<&str>,
+    ) -> Result<Self, AudioError> {
+        let stream = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = extension {
+            hint.with_extension(ext);
+        }
+        let mut format = symphonia::default::get_probe()
+            .probe(
+                &hint,
+                stream,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            )
+            .map_err(|e| decode_error("音声の形式を判別できません", &e))?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| AudioError::Format("音声トラックがありません。".into()))?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .ok_or_else(|| AudioError::Format("音声の形式が不明です。".into()))?
+            .clone();
+        let rate = params
+            .sample_rate
+            .ok_or_else(|| AudioError::Format("サンプルレートが不明です。".into()))?;
+        let channels = params
+            .channels
+            .as_ref()
+            .map(symphonia::core::audio::Channels::count)
+            .and_then(|c| u16::try_from(c).ok())
+            .filter(|c| *c > 0)
+            .ok_or_else(|| AudioError::Format("チャンネル数が不明です。".into()))?;
+        let (id, time_base, known) = (track.id, track.time_base, track.num_frames);
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .map_err(|e| decode_error("この形式はデコードできません", &e))?;
+        let frames = match known {
+            Some(n) => n,
+            // 長さが書かれていない形式は、デコードせずにパケットの長さを数える。
+            None => count_frames(format.as_mut(), id, time_base, rate)?,
+        };
+        let mut audio = Self {
+            format,
+            decoder,
+            track: id,
+            time_base,
+            rate,
+            channels,
+            frames,
+            pending: Vec::new(),
+            pending_start: 0,
+            scratch: Vec::new(),
+            ended: false,
+        };
+        if known.is_none() {
+            audio.seek(0)?;
+        }
+        Ok(audio)
+    }
+
+    /// トラックの時刻 → フレーム位置。
+    fn ts_to_frame(&self, ts: Timestamp) -> u64 {
+        ts_to_frame(ts, self.time_base, self.rate)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
+        let ts = match self.time_base {
+            Some(tb) => {
+                let ticks = u128::from(frame) * u128::from(tb.denom.get())
+                    / (u128::from(self.rate) * u128::from(tb.numer.get()));
+                i64::try_from(ticks).unwrap_or(i64::MAX)
+            }
+            None => i64::try_from(frame).unwrap_or(i64::MAX),
+        };
+        self.format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Timestamp {
+                    ts: Timestamp::new(ts),
+                    track_id: self.track,
+                },
+            )
+            .map_err(|e| decode_error("音声をシークできません", &e))?;
+        self.decoder.reset();
+        self.pending.clear();
+        // シーク後の最初のパケットの位置で正しい先頭が決まる。
+        self.pending_start = u64::MAX;
+        self.ended = false;
+        Ok(())
+    }
+
+    /// 次のパケットをデコードして `pending` に足す。終わりなら `false`。
+    fn decode_next(&mut self) -> Result<bool, AudioError> {
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return Ok(false),
+                Err(SymphoniaError::ResetRequired) => {
+                    self.decoder.reset();
+                    continue;
+                }
+                Err(e) => return Err(decode_error("音声を読めません", &e)),
+            };
+            if packet.track_id != self.track {
+                continue;
+            }
+            let at = self.ts_to_frame(packet.pts);
+            match self.decoder.decode(&packet) {
+                Ok(buffer) => {
+                    self.scratch.clear();
+                    buffer.copy_to_vec_interleaved(&mut self.scratch);
+                }
+                // 壊れたパケットは飛ばす（無音にはしない: 位置は次のパケットで合わせる）。
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(e) => return Err(decode_error("音声をデコードできません", &e)),
+            }
+            let channels = usize::from(self.channels);
+            let expected = self
+                .pending_start
+                .saturating_add((self.pending.len() / channels) as u64);
+            if self.pending_start == u64::MAX || self.pending.is_empty() || at != expected {
+                self.pending.clear();
+                self.pending_start = at;
+            }
+            self.pending.extend_from_slice(&self.scratch);
+            return Ok(true);
+        }
+    }
+}
+
+/// 読み進めた方が速い距離（フレーム）。これより先はシークする。
+const NEAR: u64 = 1 << 16;
+
+impl AudioReader for FileAudio {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError> {
+        let channels = usize::from(self.channels);
+        if start >= self.frames || max == 0 {
+            return Ok(0);
+        }
+        let known = self.pending_start != u64::MAX;
+        let buffered_end = self
+            .pending_start
+            .saturating_add((self.pending.len() / channels) as u64);
+        // 読み込み済みの範囲か、その少し先なら読み進める。それ以外（後ろ・遠く）はシークする。
+        let reachable = known && start >= self.pending_start && start < buffered_end + NEAR;
+        if !reachable {
+            self.seek(start)?;
+        }
+        let mut read = 0;
+        while read < max {
+            let buffered_end = self
+                .pending_start
+                .saturating_add((self.pending.len() / channels) as u64);
+            if self.pending_start != u64::MAX
+                && start + read as u64 >= self.pending_start
+                && (start + read as u64) < buffered_end
+            {
+                let offset =
+                    usize::try_from(start + read as u64 - self.pending_start).unwrap_or(usize::MAX);
+                let available = self.pending.len() / channels - offset;
+                let take = available.min(max - read);
+                out.extend_from_slice(&self.pending[offset * channels..(offset + take) * channels]);
+                read += take;
+                // 渡した分より前は捨てる（バッファを小さく保つ）。
+                let drop = (offset + take) * channels;
+                self.pending.drain(..drop);
+                self.pending_start += (offset + take) as u64;
+                continue;
+            }
+            if self.ended || !self.decode_next()? {
+                self.ended = true;
+                break;
+            }
+            // 要求より前で終わるパケットは捨てる。
+            let end = self.pending_start + (self.pending.len() / channels) as u64;
+            if end <= start + read as u64 {
+                self.pending.clear();
+                self.pending_start = end;
+            }
+        }
+        Ok(read)
+    }
+}
+
+fn ts_to_frame(ts: Timestamp, time_base: Option<TimeBase>, rate: u32) -> u64 {
+    let ts = u64::try_from(ts.get()).unwrap_or(0);
+    match time_base {
+        Some(tb) => {
+            let frames = u128::from(ts) * u128::from(tb.numer.get()) * u128::from(rate)
+                / u128::from(tb.denom.get());
+            u64::try_from(frames).unwrap_or(u64::MAX)
+        }
+        None => ts,
+    }
+}
+
+fn count_frames(
+    format: &mut dyn FormatReader,
+    track: u32,
+    time_base: Option<TimeBase>,
+    rate: u32,
+) -> Result<u64, AudioError> {
+    let mut end = 0;
+    loop {
+        match format.next_packet() {
+            Ok(Some(packet)) if packet.track_id == track => {
+                let packet_end = packet
+                    .pts
+                    .get()
+                    .saturating_add(i64::try_from(packet.dur.get()).unwrap_or(0));
+                end = end.max(ts_to_frame(Timestamp::new(packet_end), time_base, rate));
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(end),
+            Err(e) => return Err(decode_error("音声の長さを調べられません", &e)),
+        }
+    }
+}
+
+/// 読み取り用に開く（拡張子 `.jrn` は録音ジャーナル）。
+pub fn open_audio(path: &Path) -> Result<Box<dyn AudioReader>, AudioError> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("jrn"))
+    {
+        Ok(Box::new(JournalAudio::open(path)?))
+    } else {
+        Ok(Box::new(FileAudio::open(path)?))
+    }
+}
+
+/// ファイルの一部のバイト範囲（.vdoc の無圧縮エントリ, 基本仕様 4.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteSlice {
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// 音声の読み出し元: 音声ファイル・録音ジャーナル、またはファイル内の一部。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioSource {
+    pub path: PathBuf,
+    /// ファイルの一部だけが音声のとき（.vdoc 内の Stored エントリ）。
+    pub slice: Option<ByteSlice>,
+    /// 形式の手がかり（拡張子）。無ければ `path` の拡張子。
+    pub extension: Option<String>,
+}
+
+impl AudioSource {
+    /// ファイル全体が音声。
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            slice: None,
+            extension: None,
+        }
+    }
+
+    /// ファイル内の `slice` が音声（拡張子 `extension` の形式）。
+    pub fn slice(path: impl Into<PathBuf>, slice: ByteSlice, extension: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            slice: Some(slice),
+            extension: Some(extension.into()),
+        }
+    }
+
+    /// 形式の拡張子（小文字にしない）。
+    pub fn extension(&self) -> Option<&str> {
+        self.extension
+            .as_deref()
+            .or_else(|| self.path.extension().and_then(|e| e.to_str()))
+    }
+
+    /// 画面・ログ向けの表示。
+    pub fn display(&self) -> String {
+        match self.slice {
+            None => self.path.display().to_string(),
+            Some(s) => format!("{}@{}+{}", self.path.display(), s.offset, s.len),
+        }
+    }
+}
+
+/// ファイルの一部を 1 つのファイルとして読ませる。
+#[derive(Debug)]
+struct SliceFile {
+    file: File,
+    slice: ByteSlice,
+    /// 範囲の先頭からの位置。
+    position: u64,
+}
+
+impl Read for SliceFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.slice.len.saturating_sub(self.position);
+        let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read(&mut buf[..want])?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for SliceFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let target = match pos {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => self.slice.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.position.checked_add_signed(d),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "範囲の前へは移れません"))?;
+        self.file
+            .seek(SeekFrom::Start(self.slice.offset + target))?;
+        self.position = target;
+        Ok(target)
+    }
+}
+
+impl MediaSource for SliceFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.slice.len)
+    }
+}
+
+/// 読み出し元を開く。
+pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioError> {
+    let Some(slice) = source.slice else {
+        return open_audio(&source.path);
+    };
+    let mut file =
+        File::open(&source.path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+    let size = file
+        .metadata()
+        .map_err(|e| AudioError::io("音声ファイルを開けません", &e))?
+        .len();
+    if slice
+        .offset
+        .checked_add(slice.len)
+        .is_none_or(|end| end > size)
+    {
+        return Err(AudioError::Format(
+            "音声の位置がファイルの外を指しています。".into(),
+        ));
+    }
+    file.seek(SeekFrom::Start(slice.offset))
+        .map_err(|e| AudioError::io("音声ファイルを読めません", &e))?;
+    let media = SliceFile {
+        file,
+        slice,
+        position: 0,
+    };
+    Ok(Box::new(FileAudio::from_media(
+        Box::new(media),
+        source.extension(),
+    )?))
+}
+
+/// 先頭から順に読む（取り込み時の ASR 供給・ハッシュ計算用）。
+pub fn read_all(reader: &mut dyn AudioReader) -> Result<Vec<f32>, AudioError> {
+    let mut out = Vec::new();
+    let mut position = 0;
+    loop {
+        let n = reader.read_at(position, 1 << 16, &mut out)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        position += n as u64;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::journal::JournalWriter;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("audio-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// 16 ビット PCM の WAV を書く。値はフレーム番号から決まる（位置の検証用）。
+    fn write_wav(path: &Path, rate: u32, channels: u16, frames: u32) -> Vec<f32> {
+        let samples: Vec<i16> = (0..frames * u32::from(channels))
+            .map(|i| ((i * 37 % 20_000) as i16) - 10_000)
+            .collect();
+        let data_len = samples.len() as u32 * 2;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for s in &samples {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+        samples.iter().map(|s| f32::from(*s) / 32_768.0).collect()
+    }
+
+    fn read(reader: &mut dyn AudioReader, start: u64, frames: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        let n = reader.read_at(start, frames, &mut out).unwrap();
+        assert_eq!(out.len(), n * usize::from(reader.channels()));
+        out
+    }
+
+    #[test]
+    fn wav_reads_any_position_without_loading_everything() {
+        let path = temp("a.wav");
+        let expected = write_wav(&path, 44_100, 2, 100_000);
+        let mut audio = FileAudio::open(&path).unwrap();
+        assert_eq!(
+            (audio.sample_rate(), audio.channels(), audio.frames()),
+            (44_100, 2, 100_000)
+        );
+        // 後ろ → 前 → 続き → 末尾をまたぐ、の順に読む。
+        for (start, frames) in [
+            (70_000u64, 500usize),
+            (10, 300),
+            (310, 4096),
+            (99_900, 1000),
+        ] {
+            let got = read(&mut audio, start, frames);
+            let s = start as usize * 2;
+            let end = (s + frames * 2).min(expected.len());
+            assert_eq!(got, expected[s..end], "{start}");
+        }
+        assert_eq!(read(&mut audio, 100_000, 10).len(), 0);
+        assert_eq!(read_all(&mut audio).unwrap(), expected);
+    }
+
+    #[test]
+    fn journal_reads_across_blocks() {
+        let path = temp("b.jrn");
+        let format = JournalFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let mut writer = JournalWriter::create(&path, format, 0).unwrap();
+        let all: Vec<f32> = (0..30_000).map(|i| i as f32).collect();
+        for piece in all.chunks(2_000) {
+            writer.append(piece);
+            writer.persist().unwrap();
+        }
+        writer.finish().unwrap();
+        let mut audio = open_audio(&path).unwrap();
+        assert_eq!(audio.frames(), 15_000);
+        assert_eq!(read(audio.as_mut(), 900, 300), all[1_800..2_400]);
+        assert_eq!(read(audio.as_mut(), 14_990, 100), all[29_980..]);
+        assert_eq!(read(audio.as_mut(), 0, 15_000), all);
+    }
+
+    #[test]
+    fn unknown_format_is_rejected() {
+        let path = temp("c.bin");
+        std::fs::write(&path, [7u8; 1000]).unwrap();
+        assert!(matches!(FileAudio::open(&path), Err(AudioError::Format(_))));
+    }
+}

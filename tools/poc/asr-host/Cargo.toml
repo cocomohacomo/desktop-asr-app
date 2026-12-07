@@ -1,0 +1,28 @@
+[package]
+name = "asr-host"
+version = "0.1.0"
+description = "P0-01: sherpa-embed-asr の配線確認（asr-host）と設定比較の計測（asr-bench）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+asr-adapter.workspace = true
+events.workspace = true
+serde_json.workspace = true
+
+# FFI のため unsafe を許可する（製品コードで unsafe を許すのは crates/asr-adapter だけ）。
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"

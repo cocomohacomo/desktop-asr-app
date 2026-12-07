@@ -1,0 +1,536 @@
+//! .vdoc の原子的保存（4.5, 16.9, 16.34.16）。
+//!
+//! 1. 保存先が開いたときから外部で変わっていないことを確かめる（変わっていれば上書きしない）。
+//! 2. 同じフォルダに一時ファイルを新規作成し、音声（無圧縮）・JSON（Deflate）・Manifest を書く。
+//! 3. ディスクへ書き出し（fsync）、一時ファイルを読み直して読み込みと同じ検査をすべて行い、
+//!    書いた文書と読み直した文書が一致することを確かめる。
+//! 4. 一時ファイルを保存先の名前へ置き換える（rename。Unix はフォルダも fsync）。
+//!
+//! どこで失敗しても保存先は変えない。失敗した一時ファイルは消す（中身はメモリ上の文書と
+//! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
+//! 取り込んだ音声は消さない。
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use audio::AudioSource;
+use domain::TranscriptDocument;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive};
+
+use crate::Speaker;
+use crate::convert::to_files;
+use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
+use crate::history::{self, DOCUMENT_FILES, History, REVISIONS, RevisionPlan, blob_name};
+use crate::limits::Limits;
+use crate::model::{
+    ALIGNMENT, AppStamp, AudioMeta, CHUNKS, Compression, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME,
+    LINEAGE, MANIFEST, Manifest, ManifestEntry, PROJECT, ProjectFile, ProjectMeta, SPEAKERS,
+    TRANSCRIPT,
+};
+use crate::read::{FileStamp, OpenedProject, Preserved, hex, open_with_limits};
+use crate::time::now_iso8601;
+use crate::{TEMP_PREFIX, audio_entry_name};
+
+/// 入れる音声。
+#[derive(Debug, Clone)]
+pub enum AudioPayload {
+    /// 原本（取り込んだファイル、または開いている .vdoc 内の音声）をバイト列のまま入れる。
+    Original {
+        source: AudioSource,
+        /// 形式の拡張子（`audio/original.<ext>`）。
+        extension: String,
+        sample_rate: u32,
+        channels: u16,
+        frames: u64,
+        original_name: Option<String>,
+    },
+    /// 録音（ジャーナル）を 32 bit float の WAV にして入れる。
+    Recording { source: AudioSource },
+}
+
+/// 保存する内容（保存開始の時点で固定した不変の写し, AT-011）。
+#[derive(Debug, Clone)]
+pub struct ProjectSnapshot {
+    pub meta: ProjectMeta,
+    pub document: TranscriptDocument,
+    pub speakers: Vec<Speaker>,
+    pub audio: Option<AudioPayload>,
+    /// プロジェクトの ASR 設定（Revision には含めない）。
+    pub settings: crate::ProjectSettings,
+    pub preserved: Preserved,
+    /// 今のアプリ（`updatedBy`）。
+    pub app: AppStamp,
+    /// 保存先の、開いた・前回保存したときの状態。違っていれば上書きしない。
+    /// 新しく作る（別名で保存する）ときは `None`（既にあるファイルは置き換える）。
+    pub expected: Option<FileStamp>,
+    /// 保存履歴（親と新しい Revision の ID）。
+    pub revision: RevisionPlan,
+}
+
+/// 保存の結果: 保存したファイルを開き直したもの（音声の位置・状態は新しいファイルのもの）。
+#[derive(Debug, Clone)]
+pub struct SaveOutcome {
+    pub project: OpenedProject,
+}
+
+fn io_error(context: &str) -> impl Fn(io::Error) -> VdocError + '_ {
+    move |e| VdocError::io(context, &e)
+}
+
+fn zip_error(e: zip::result::ZipError) -> VdocError {
+    match e {
+        zip::result::ZipError::Io(io) => VdocError::io("書き込めません", &io),
+        other => VdocError::new(VdocErrorKind::Io, format!("書き込めません: {other}")),
+    }
+}
+
+/// 書いたバイト数と SHA-256 を数える。
+struct Hashing<'a, W: Write> {
+    inner: &'a mut W,
+    hasher: Sha256,
+    size: u64,
+}
+
+impl<W: Write> Write for Hashing<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct Writer {
+    zip: ZipWriter<BufWriter<File>>,
+    entries: Vec<ManifestEntry>,
+}
+
+impl Writer {
+    fn put(
+        &mut self,
+        name: &str,
+        compression: Compression,
+        body: impl FnOnce(&mut dyn Write) -> VdocResult<()>,
+    ) -> VdocResult<String> {
+        self.put_entry(name, compression, true, body)
+    }
+
+    /// エントリを書き、中身の SHA-256 を返す。
+    fn put_entry(
+        &mut self,
+        name: &str,
+        compression: Compression,
+        required: bool,
+        body: impl FnOnce(&mut dyn Write) -> VdocResult<()>,
+    ) -> VdocResult<String> {
+        let options = SimpleFileOptions::default()
+            .compression_method(match compression {
+                Compression::Stored => CompressionMethod::Stored,
+                Compression::Deflated => CompressionMethod::Deflated,
+            })
+            .large_file(compression == Compression::Stored);
+        self.zip.start_file(name, options).map_err(zip_error)?;
+        let mut hashing = Hashing {
+            inner: &mut self.zip,
+            hasher: Sha256::new(),
+            size: 0,
+        };
+        body(&mut hashing)?;
+        let (sha256, size) = (hex(&hashing.hasher.finalize()), hashing.size);
+        self.entries.push(ManifestEntry {
+            path: name.to_owned(),
+            size,
+            sha256: sha256.clone(),
+            compression,
+            required,
+            extra: serde_json::Map::new(),
+        });
+        Ok(sha256)
+    }
+
+    fn bytes(&mut self, name: &str, required: bool, bytes: &[u8]) -> VdocResult<String> {
+        self.put_entry(name, Compression::Deflated, required, |w| {
+            w.write_all(bytes).map_err(io_error("書き込めません"))
+        })
+    }
+
+    fn json(&mut self, name: &str, value: &impl Serialize) -> VdocResult<()> {
+        self.bytes(name, true, &to_json(name, value)?).map(drop)
+    }
+}
+
+fn to_json(name: &str, value: &impl Serialize) -> VdocResult<Vec<u8>> {
+    serde_json::to_vec(value)
+        .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name}: {e}")))
+}
+
+fn with_extra<T: Serialize>(
+    value: &T,
+    extra: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> serde_json::Value {
+    let mut json = serde_json::to_value(value).unwrap_or_default();
+    if let (Some(extra), serde_json::Value::Object(map)) = (extra, &mut json) {
+        for (k, v) in extra {
+            map.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    json
+}
+
+/// 読み出し元のバイト列をそのまま写す。
+fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
+    let mut file = File::open(&source.path).map_err(io_error("音声を開けません"))?;
+    let mut reader: Box<dyn Read> = match source.slice {
+        None => Box::new(file),
+        Some(slice) => {
+            file.seek(SeekFrom::Start(slice.offset))
+                .map_err(io_error("音声を読めません"))?;
+            Box::new(file.take(slice.len))
+        }
+    };
+    io::copy(&mut reader, out).map_err(io_error("音声を書き込めません"))?;
+    Ok(())
+}
+
+/// 録音を 32 bit float の WAV で書く。書いたフレーム数を返す。
+fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
+    let mut reader = audio::open_source(source)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+    let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
+    let block = u32::from(channels) * 4;
+    let data = frames
+        .checked_mul(u64::from(block))
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|d| d.checked_add(4 + 26 + 12 + 8).is_some());
+    let Some(data) = data else {
+        return fail(
+            VdocErrorKind::Io,
+            "録音が長すぎて WAV（4 GB まで）に入りません。",
+        );
+    };
+    let frames32 = u32::try_from(frames).unwrap_or(u32::MAX);
+    let mut header = Vec::with_capacity(58);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(4 + 26 + 12 + 8 + data).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&18u32.to_le_bytes());
+    header.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    header.extend_from_slice(&channels.to_le_bytes());
+    header.extend_from_slice(&rate.to_le_bytes());
+    header.extend_from_slice(&(rate * block).to_le_bytes());
+    header.extend_from_slice(&u16::try_from(block).unwrap_or(u16::MAX).to_le_bytes());
+    header.extend_from_slice(&32u16.to_le_bytes());
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.extend_from_slice(b"fact");
+    header.extend_from_slice(&4u32.to_le_bytes());
+    header.extend_from_slice(&frames32.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data.to_le_bytes());
+    let failed = io_error("録音を書き込めません");
+    out.write_all(&header).map_err(&failed)?;
+    let (mut position, mut pcm, mut bytes) = (0u64, Vec::new(), Vec::new());
+    while position < frames {
+        pcm.clear();
+        let n = reader
+            .read_at(position, 1 << 15, &mut pcm)
+            .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+        if n == 0 {
+            return fail(VdocErrorKind::Io, "録音が途中で終わっています。");
+        }
+        bytes.clear();
+        for sample in &pcm {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        out.write_all(&bytes).map_err(&failed)?;
+        position += n as u64;
+    }
+    Ok((rate, channels, frames))
+}
+
+/// 原本音声を無圧縮で書く。
+fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> {
+    Ok(match payload {
+        AudioPayload::Original {
+            source,
+            extension,
+            sample_rate,
+            channels,
+            frames,
+            original_name,
+        } => {
+            let entry = audio_entry_name(extension);
+            w.put(&entry, Compression::Stored, |out| {
+                copy_original(source, out)
+            })?;
+            AudioMeta {
+                entry,
+                sample_rate: *sample_rate,
+                channels: *channels,
+                frames: *frames,
+                original_name: original_name.clone(),
+            }
+        }
+        AudioPayload::Recording { source } => {
+            let entry = audio_entry_name("wav");
+            let mut format = (0, 0, 0);
+            w.put(&entry, Compression::Stored, |out| {
+                format = write_wav(source, out)?;
+                Ok(())
+            })?;
+            AudioMeta {
+                entry,
+                sample_rate: format.0,
+                channels: format.1,
+                frames: format.2,
+                original_name: None,
+            }
+        }
+    })
+}
+
+/// このアプリが知らないエントリを、前のファイルからそのまま写す。
+fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
+    if preserved.unknown_entries.is_empty() {
+        return Ok(());
+    }
+    {
+        let Some(source) = &preserved.source else {
+            return fail(
+                VdocErrorKind::Io,
+                "保持しているエントリの元のファイルがありません。",
+            );
+        };
+        let file = File::open(source).map_err(io_error("元のファイルを開けません"))?;
+        let mut old = ZipArchive::new(io::BufReader::new(file)).map_err(zip_error)?;
+        for entry in &preserved.unknown_entries {
+            let Some(index) = old.index_for_name(&entry.path) else {
+                return fail(
+                    VdocErrorKind::Corrupt,
+                    format!("元のファイルに {} がありません。", entry.path),
+                );
+            };
+            let raw = old.by_index_raw(index).map_err(zip_error)?;
+            w.zip.raw_copy_file(raw).map_err(zip_error)?;
+            w.entries.push(entry.clone());
+        }
+    }
+    Ok(())
+}
+
+/// 残す Revision の中身を書く。今回の文書と同じものは今書いた中身から、それ以外は前のファイルから写す。
+fn write_blobs(
+    w: &mut Writer,
+    history: &History,
+    bodies: &HashMap<String, Vec<u8>>,
+    source: Option<&Path>,
+) -> VdocResult<()> {
+    let mut blobs: Vec<&str> = history.blobs().into_iter().collect();
+    blobs.sort_unstable();
+    let mut old: Option<ZipArchive<io::BufReader<File>>> = None;
+    for sha in blobs {
+        let name = blob_name(sha);
+        if let Some(bytes) = bodies.get(sha) {
+            w.bytes(&name, false, bytes)?;
+            continue;
+        }
+        if old.is_none() {
+            let Some(source) = source else {
+                return fail(VdocErrorKind::Io, "保存履歴の元のファイルがありません。");
+            };
+            let file = File::open(source).map_err(io_error("元のファイルを開けません"))?;
+            old = Some(ZipArchive::new(io::BufReader::new(file)).map_err(zip_error)?);
+        }
+        let archive = old.as_mut().expect("直前で開いた");
+        let Some(index) = archive.index_for_name(&name) else {
+            return fail(
+                VdocErrorKind::Corrupt,
+                format!("元のファイルに {name} がありません。"),
+            );
+        };
+        let raw = archive.by_index_raw(index).map_err(zip_error)?;
+        let compression = match raw.compression() {
+            CompressionMethod::Stored => Compression::Stored,
+            _ => Compression::Deflated,
+        };
+        let size = raw.size();
+        w.zip.raw_copy_file(raw).map_err(zip_error)?;
+        w.entries.push(ManifestEntry {
+            path: name,
+            size,
+            sha256: sha.to_owned(),
+            compression,
+            required: false,
+            extra: serde_json::Map::new(),
+        });
+    }
+    Ok(())
+}
+
+fn write_container(
+    file: File,
+    snapshot: &ProjectSnapshot,
+) -> VdocResult<(File, Manifest, History)> {
+    let mut w = Writer {
+        zip: ZipWriter::new(BufWriter::new(file)),
+        entries: Vec::new(),
+    };
+    let rate = snapshot.document.sample_rate().hertz();
+
+    let audio_meta = match &snapshot.audio {
+        Some(payload) => Some(write_audio(&mut w, payload)?),
+        None => None,
+    };
+
+    let preserved = &snapshot.preserved;
+    let project = ProjectFile {
+        project_id: snapshot.meta.project_id.to_string(),
+        title: snapshot.meta.title.clone(),
+        sample_rate: rate,
+        audio: audio_meta,
+        asr_settings: snapshot.settings.clone(),
+        extra: preserved.project_extra.clone(),
+    };
+    w.json(PROJECT, &project)?;
+    let files = to_files(&snapshot.document, &snapshot.speakers);
+    let extra = |name: &str| preserved.file_extra.get(name);
+    let documents = [
+        (CHUNKS, with_extra(&files.chunks, extra(CHUNKS))),
+        (TRANSCRIPT, with_extra(&files.transcript, extra(TRANSCRIPT))),
+        (ALIGNMENT, with_extra(&files.alignment, extra(ALIGNMENT))),
+        (SPEAKERS, with_extra(&files.speakers, extra(SPEAKERS))),
+        (LINEAGE, with_extra(&files.lineage, extra(LINEAGE))),
+    ];
+    debug_assert!(documents.iter().map(|d| d.0).eq(DOCUMENT_FILES));
+    let (mut shas, mut bodies) = (BTreeMap::new(), HashMap::new());
+    for (name, value) in documents {
+        let bytes = to_json(name, &value)?;
+        let sha = w.bytes(name, true, &bytes)?;
+        shas.insert(name.to_owned(), sha.clone());
+        bodies.insert(sha, bytes);
+    }
+
+    copy_unknown(&mut w, preserved)?;
+
+    let now = now_iso8601();
+    let history = history::next(&snapshot.revision, shas, now.clone(), &snapshot.app);
+    write_blobs(&mut w, &history, &bodies, preserved.source.as_deref())?;
+    let revisions = history::to_file(&history, extra(REVISIONS).cloned().unwrap_or_default());
+    w.bytes(REVISIONS, false, &to_json(REVISIONS, &revisions)?)?;
+    let manifest = Manifest {
+        format: FORMAT_NAME.into(),
+        format_version: format!("{FORMAT_MAJOR}.{FORMAT_MINOR}"),
+        created_by: snapshot.meta.created_by.clone(),
+        updated_by: snapshot.app.clone(),
+        created_at: snapshot.meta.created_at.clone(),
+        updated_at: now,
+        entries: w.entries.clone(),
+        extra: preserved.manifest_extra.clone(),
+    };
+    w.json(MANIFEST, &manifest)?;
+    let file = w
+        .zip
+        .finish()
+        .map_err(zip_error)?
+        .into_inner()
+        .map_err(|e| VdocError::io("書き込めません", e.error()))?;
+    Ok((file, manifest, history))
+}
+
+fn temp_path(target: &Path) -> PathBuf {
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tag: u64 = rand::random();
+    dir.join(format!("{TEMP_PREFIX}{tag:016x}.tmp"))
+}
+
+#[cfg(unix)]
+fn sync_dir(target: &Path) {
+    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Ok(dir) = File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_target: &Path) {}
+
+/// 保存先が開いたときのままか（16.34.14）。
+fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    match FileStamp::of(target) {
+        Ok(now) if now == expected => Ok(()),
+        Ok(_) => fail(
+            VdocErrorKind::Conflict,
+            "開いた後に別の場所でファイルが更新されています。上書きせずに保存を止めました。",
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fail(
+            VdocErrorKind::Conflict,
+            "開いた後にファイルが移動・削除されています。上書きせずに保存を止めました。",
+        ),
+        Err(e) => Err(VdocError::io("保存先を確かめられません", &e)),
+    }
+}
+
+/// 保存する（一時ファイル → 検証 → 置き換え）。失敗しても `target` は変えない。
+pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
+    check_unchanged(target, snapshot.expected)?;
+    let temp = temp_path(target);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(io_error("一時ファイルを作れません"))?;
+    let cleanup = |e: VdocError| {
+        let _ = std::fs::remove_file(&temp);
+        e
+    };
+    let (file, manifest, history) = write_container(file, snapshot).map_err(cleanup)?;
+    file.sync_all()
+        .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
+    drop(file);
+
+    let mut project = open_with_limits(&temp, &Limits::default()).map_err(|e| {
+        cleanup(VdocError::new(
+            e.kind,
+            format!("保存したファイルを検証できません: {}", e.message),
+        ))
+    })?;
+    let expected_files = to_files(&snapshot.document, &snapshot.speakers);
+    let actual_files = to_files(&project.document, &project.speakers);
+    if expected_files != actual_files
+        || project.manifest.entries != manifest.entries
+        || project.history != history
+    {
+        return Err(cleanup(VdocError::new(
+            VdocErrorKind::Corrupt,
+            "保存したファイルを読み直した内容が一致しません。",
+        )));
+    }
+
+    // 置き換えの直前にもう一度確かめる（書いている間の外部更新）。
+    check_unchanged(target, snapshot.expected).map_err(cleanup)?;
+    std::fs::rename(&temp, target)
+        .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
+    sync_dir(target);
+
+    project.path = target.to_path_buf();
+    project.preserved.source = Some(target.to_path_buf());
+    project.stamp =
+        FileStamp::of(target).map_err(io_error("保存したファイルを確かめられません"))?;
+    Ok(SaveOutcome { project })
+}

@@ -1,0 +1,188 @@
+//! 9.1, 16.21.1, 16.22.1, 16.29 / AT-005: Undo/Redoと未確定編集。
+
+use std::sync::Arc;
+
+use domain::structure::{merge_segments, split_segment};
+use domain::testing::{SequentialIdSource, aligned, chunk, doc, s, seg, sp, standard, texts};
+use domain::{ErrorKind, TextPosition, TextRange, TranscriptDocument};
+use editing::{DocumentChange, EditSession, UndoHistory, insert};
+
+fn at(segment: u32, offset: usize) -> TextPosition {
+    TextPosition::new(s(segment), offset)
+}
+
+/// 録音中に新しいFinalが届いた状況を模擬する（末尾にChunkとSegmentを追加）。
+fn append_final(d: &TranscriptDocument, n: u32, text: &str) -> TranscriptDocument {
+    let start = 100_000 + u64::from(n) * 1_000;
+    let mut chunks = d.chunks().to_vec();
+    chunks.push(chunk(100 + n, start, start + 1_000));
+    let mut segments = d.segments().to_vec();
+    segments.push(seg(n, start, start + 1_000, text, None));
+    d.with_parts(chunks, segments, d.lineage().to_vec())
+        .unwrap()
+}
+
+#[test]
+fn 分割のundoはidと系譜と時刻を含めて復元しredoで再適用する() {
+    let mut history = UndoHistory::new();
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![aligned(1, 0, 16_000, "abcd", Some(sp('a')))],
+    );
+    let split = split_segment(&d, at(1, 2), &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    history.record("Segment分割", DocumentChange::compute(&d, &split));
+
+    let undone = history.undo(&split).unwrap();
+    let [restored] = undone.segments() else {
+        panic!("Segmentは1つ")
+    };
+    assert!(Arc::ptr_eq(&d.segments()[0], restored));
+    assert_eq!(undone.lineage().len(), 0);
+
+    let redone = history.redo(&undone).unwrap();
+    let ids = |x: &TranscriptDocument| x.segments().iter().map(|y| y.id()).collect::<Vec<_>>();
+    assert_eq!(ids(&redone), ids(&split));
+    assert_eq!(redone.lineage().len(), 1);
+}
+
+#[test]
+fn undoは操作後に届いた範囲外のfinalを消さない() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let merged = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    history.record("Segment結合", DocumentChange::compute(&d, &merged));
+    let with_final = append_final(&merged, 50, "新しい発話");
+    let undone = history.undo(&with_final).unwrap();
+    assert_eq!(texts(&undone), "こんにちは|今日は|晴れです|新しい発話");
+}
+
+#[test]
+fn chunk結合のundoはchunkと系譜を戻す() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let merged = domain::structure::merge_chunks(
+        &d,
+        &[domain::testing::c(1), domain::testing::c(2)],
+        &mut SequentialIdSource::default(),
+    )
+    .unwrap();
+    history.record("Chunk結合", DocumentChange::compute(&d, &merged));
+    let undone = history.undo(&merged).unwrap();
+    assert_eq!(undone.chunks(), d.chunks());
+    assert_eq!(undone.lineage().len(), 0);
+}
+
+#[test]
+fn 対象が別の操作で変わっている場合のundoは適用せず履歴も維持する() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let edited = insert(&d, at(2, 0), "X").unwrap().document;
+    history.record("編集", DocumentChange::compute(&d, &edited));
+    // 同じSegmentが別経路（例: 再認識）で置き換わった
+    let replaced = insert(&edited, at(2, 0), "Y").unwrap().document;
+    assert_eq!(
+        history.undo(&replaced).unwrap_err().kind,
+        ErrorKind::StaleRevision
+    );
+    assert!(history.can_undo());
+    assert!(!history.can_redo());
+}
+
+#[test]
+fn 新しい操作はredoを破棄し空の変更は記録しない() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let a = insert(&d, at(1, 0), "A").unwrap().document;
+    history.record("A", DocumentChange::compute(&d, &a));
+    let undone = history.undo(&a).unwrap();
+    assert!(history.can_redo());
+    history.record("空", DocumentChange::compute(&undone, &undone));
+    assert!(history.can_redo());
+    let b = insert(&undone, at(1, 0), "B").unwrap().document;
+    history.record("B", DocumentChange::compute(&undone, &b));
+    assert!(!history.can_redo());
+    assert_eq!(history.peek_undo().unwrap().label, "B");
+    assert_eq!(history.redo(&b).unwrap_err().kind, ErrorKind::NothingToRedo);
+}
+
+#[test]
+fn 未確定編集はenterで1つのundo単位として確定する() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(2, 3));
+    session.insert("も").unwrap();
+    session.insert("快晴").unwrap();
+    assert_eq!(d.segments()[1].text(), "今日は"); // 確定前は元文書に反映しない
+    let (committed, change) = session.commit(&d).unwrap();
+    history.record("本文編集", change);
+    assert_eq!(texts(&committed), "こんにちは|今日はも快晴|晴れです");
+    assert_eq!(
+        texts(&history.undo(&committed).unwrap()),
+        "こんにちは|今日は|晴れです"
+    );
+}
+
+#[test]
+fn escでは確定せず編集開始時点のまま() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 0));
+    session.insert("XYZ").unwrap();
+    // 破棄 = セッションを捨てて base を使い続ける
+    assert!(Arc::ptr_eq(&session.base().segments()[0], &d.segments()[0]));
+    assert_eq!(session.working().segments()[0].text(), "XYZこんにちは");
+}
+
+#[test]
+fn 未確定編集中は対象外segmentへキャレットを移動できない() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 0));
+    assert!(session.can_move_caret_to(at(3, 0))); // 変更前は移動可
+    session.insert("X").unwrap();
+    assert!(session.can_move_caret_to(at(1, 3)));
+    assert_eq!(
+        session.move_caret(at(3, 0)).unwrap_err().kind,
+        ErrorKind::PendingEdit
+    );
+    assert_eq!(session.caret(), Some(at(1, 1)));
+}
+
+#[test]
+fn 未確定編集中は対象外segmentの編集を拒否する() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 0));
+    session.insert("X").unwrap();
+    let error = session
+        .delete(TextRange::new(at(3, 0), at(3, 1)))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::PendingEdit);
+    assert_eq!(session.working().segments()[2].text(), "晴れです");
+}
+
+#[test]
+fn at005_編集中に届いたfinalは確定時も保持され編集もasrで上書きされない() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(3, 4));
+    session.insert("ね").unwrap();
+    let current = append_final(&d, 50, "続きの発話");
+    let (committed, _) = session.commit(&current).unwrap();
+    assert_eq!(texts(&committed), "こんにちは|今日は|晴れですね|続きの発話");
+}
+
+#[test]
+fn 範囲選択の削除で複数segmentにまたがる未確定編集も1単位で確定する() {
+    let mut history = UndoHistory::new();
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 3));
+    session
+        .replace(TextRange::new(at(1, 3), at(2, 2)), "、明日")
+        .unwrap();
+    assert!(session.can_move_caret_to(at(2, 0)));
+    let (committed, change) = session.commit(&d).unwrap();
+    history.record("本文編集", change);
+    assert_eq!(texts(&committed), "こんに、明日|は|晴れです");
+    assert_eq!(texts(&history.undo(&committed).unwrap()), texts(&d));
+}

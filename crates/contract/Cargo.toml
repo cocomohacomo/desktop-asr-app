@@ -1,0 +1,18 @@
+[package]
+name = "contract"
+version = "0.1.0"
+description = "UI ↔ コア契約の型（ts-rs で TypeScript を生成）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

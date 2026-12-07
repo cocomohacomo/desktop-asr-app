@@ -1,0 +1,973 @@
+//! ASR 設定と辞書（P7, 基本仕様 16.20.3・16.20.4・16.37.1・16.37.5）。
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::{
+    Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Recognizer,
+    Services,
+};
+use asr_adapter::{AsrError, Delivery, EngineInfo};
+use contract::{
+    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, RejectCode, SettingsApply,
+};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+const RATE: u32 = 16_000;
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("app-core-settings-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn empty_core() -> Core {
+    Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+fn reject_code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Rejected { code, .. } => Some(*code),
+        CommandResult::Accepted => None,
+    }
+}
+
+fn settings_in(events: &[CoreEvent]) -> Option<AsrSettingsView> {
+    events.iter().rev().find_map(|e| match e {
+        CoreEvent::AsrSettingsChanged { settings } => Some(settings.clone()),
+        _ => None,
+    })
+}
+
+fn term(text: &str) -> DictionaryTerm {
+    DictionaryTerm {
+        term: text.into(),
+        reading: None,
+        aliases: Vec::new(),
+        boost: None,
+    }
+}
+
+#[test]
+fn 既定値と入力の規則() {
+    let mut core = empty_core();
+    let settings = settings_in(&core.snapshot_events()).unwrap();
+    assert!(!settings.english);
+    assert!(settings.normalize);
+    assert!(settings.storage_problem.is_some(), "保存先が無い");
+    // 英語モデルが無ければ有効にできない。
+    let (result, _) = core.execute(&Command::SetAsrSettings {
+        english: Some(true),
+        normalize: None,
+        speakers: None,
+        suggest_terms: None,
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::FeatureUnavailable));
+
+    let (result, _) = core.execute(&Command::SetAsrSettings {
+        english: None,
+        normalize: Some(false),
+        speakers: None,
+        suggest_terms: None,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(
+        !settings_in(&core.take_settings_changes())
+            .unwrap()
+            .normalize
+    );
+
+    for bad in [
+        vec!["a:4".to_owned()],
+        vec![String::new()],
+        vec!["落石".to_owned(), "落石".to_owned()],
+        vec![" 前".to_owned()],
+    ] {
+        let (result, _) = core.execute(&Command::SetHotwords { terms: bad });
+        assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    }
+    let (result, _) = core.execute(&Command::SetHotwords {
+        terms: vec!["落石".into()],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(
+        settings_in(&core.take_settings_changes()).unwrap().hotwords,
+        vec!["落石"]
+    );
+
+    // 辞書: 作る・語を置き換える・読む・消す。
+    let (result, _) = core.execute(&Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let events = core.take_settings_changes();
+    let Some(CoreEvent::DictionariesChanged { dictionaries }) = events.last() else {
+        panic!("{events:?}")
+    };
+    assert_eq!(dictionaries.len(), 2);
+    assert!(dictionaries[0].common);
+    let id = dictionaries[1].id.clone();
+    let (result, _) = core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: id.clone(),
+        terms: vec![term("占星学"), term("占星学")],
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, _) = core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: id.clone(),
+        terms: vec![term("占星学")],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (_, events) = core.execute(&Command::RequestDictionaryTerms {
+        dictionary_id: id.clone(),
+    });
+    assert_eq!(
+        events,
+        vec![CoreEvent::DictionaryTerms {
+            dictionary_id: id.clone(),
+            terms: vec![term("占星学")]
+        }]
+    );
+    let (result, _) = core.execute(&Command::DeleteDictionary {
+        dictionary_id: "common".into(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, _) = core.execute(&Command::DeleteDictionary {
+        dictionary_id: id.clone(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (result, _) = core.execute(&Command::RequestDictionaryTerms { dictionary_id: id });
+    assert_eq!(reject_code(&result), Some(RejectCode::UnknownItem));
+}
+
+/// 偽の認識器: ホットワードを記録し、`finish` は合図があるまで待つ（実行中の Job を作る）。
+struct FakeRecognizer {
+    hotwords: Arc<Mutex<Vec<Vec<String>>>>,
+    hold: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+impl Recognizer for FakeRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn feed(&self, _: Vec<f32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        if let Some(hold) = self.hold.lock().unwrap().as_ref() {
+            let _ = hold.recv_timeout(Duration::from_secs(10));
+        }
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
+        self.hotwords.lock().unwrap().push(terms.to_vec());
+        // 「X」はモデルが書けない文字とする。
+        Ok(terms.iter().filter(|t| t.contains('X')).cloned().collect())
+    }
+}
+
+/// 偽のエンジン生成: 作った設定を記録する。英語ありのエンジンは準備に失敗させられる。
+#[derive(Default)]
+struct FakeFactory {
+    created: Mutex<Vec<EngineConfig>>,
+    fail_english: bool,
+    hotwords: Arc<Mutex<Vec<Vec<String>>>>,
+    hold: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+impl EngineFactory for FakeFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn create(
+        &self,
+        config: &EngineConfig,
+        mut sink: Box<dyn FnMut(Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        self.created.lock().unwrap().push(config.clone());
+        if self.fail_english && config.english {
+            sink(Delivery::Failed(AsrError::Load(
+                "英語モデルが壊れています".into(),
+            )));
+        } else {
+            sink(Delivery::Ready(EngineInfo {
+                create_time: Duration::ZERO,
+                init_warnings: Vec::new(),
+                effective_options: serde_json::Value::Null,
+            }));
+        }
+        Ok(Arc::new(FakeRecognizer {
+            hotwords: Arc::clone(&self.hotwords),
+            hold: Arc::clone(&self.hold),
+        }))
+    }
+}
+
+fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("イベントが届きません");
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
+fn wait_settings(
+    rx: &Receiver<CoreEvent>,
+    pred: impl Fn(&AsrSettingsView) -> bool,
+) -> AsrSettingsView {
+    let CoreEvent::AsrSettingsChanged { settings } = wait_for(
+        rx,
+        |e| matches!(e, CoreEvent::AsrSettingsChanged { settings } if pred(settings)),
+    ) else {
+        unreachable!()
+    };
+    settings
+}
+
+fn start(factory: &Arc<FakeFactory>, data: &std::path::Path) -> (CoreHandle, Receiver<CoreEvent>) {
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx): (Sender<CoreEvent>, _) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            engines: Some(Arc::clone(factory) as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(FileLoader)),
+            data_dir: Some(data.to_path_buf()),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    (handle, rx)
+}
+
+fn created(factory: &FakeFactory) -> Vec<EngineConfig> {
+    factory.created.lock().unwrap().clone()
+}
+
+#[test]
+fn 設定どおりにエンジンを作り_変わると作り直し_保存する() {
+    let dir = dir("engine");
+    let data = dir.join("data");
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &data);
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    assert_eq!(
+        created(&factory),
+        vec![EngineConfig {
+            english: false,
+            normalize: true,
+            speakers: true,
+            dictionary: None
+        }]
+    );
+
+    // ホットワードは作り直さずにそのまま反映し、使われない語を知らせる。
+    assert_eq!(
+        handle.execute(Command::SetHotwords {
+            terms: vec!["落石".into(), "Xの語".into()]
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait_settings(&rx, |s| {
+        s.hotwords_apply == SettingsApply::Applied && !s.rejected_hotwords.is_empty()
+    });
+    assert_eq!(settings.rejected_hotwords, vec!["Xの語"]);
+    assert_eq!(created(&factory).len(), 1);
+
+    // 共通辞書の語が変わると、辞書つきで作り直す（ホットワードも反映し直す）。
+    assert_eq!(
+        handle.execute(Command::SetDictionaryTerms {
+            dictionary_id: "common".into(),
+            terms: vec![term("占星学")],
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| matches!(e, CoreEvent::DictionariesChanged { .. }));
+    wait_settings(&rx, |s| s.engine == SettingsApply::Applied);
+    let configs = created(&factory);
+    assert_eq!(configs.len(), 2);
+    let path = configs[1].dictionary.clone().expect("辞書つき");
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, serde_json::json!([{"term": "占星学"}]));
+    assert!(path.starts_with(data.join("asr")));
+
+    // 英語認識・正文化。
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: Some(true),
+            normalize: Some(false),
+            speakers: None,
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.english && s.engine == SettingsApply::Applying);
+    wait_settings(&rx, |s| {
+        s.english
+            && s.engine == SettingsApply::Applied
+            && s.hotwords_apply == SettingsApply::Applied
+    });
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(last.english && !last.normalize && last.speakers);
+
+    // 話者識別を切る。
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: None,
+            normalize: None,
+            speakers: Some(false),
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        !s.speakers && !s.effective_speakers && s.engine == SettingsApply::Applied
+    });
+    assert!(!created(&factory).last().unwrap().speakers);
+    let hotwords = factory.hotwords.lock().unwrap().clone();
+    assert!(hotwords.len() >= 3, "作り直すたびに反映: {hotwords:?}");
+    assert_eq!(
+        handle.execute(Command::SetBackupInterval { minutes: 20 }),
+        CommandResult::Accepted
+    );
+    drop(handle);
+
+    // 開き直すと設定が残っている（DB は data/app.db）。
+    let factory = Arc::new(FakeFactory::default());
+    let (_handle, rx) = start(&factory, &data);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::BackupsChanged { backups } if backups.interval_minutes == 20),
+    );
+    let settings = wait_settings(&rx, |s| s.engine == SettingsApply::Applied && s.english);
+    assert!(!settings.normalize && !settings.speakers);
+    assert!(!created(&factory)[0].speakers);
+    assert_eq!(settings.hotwords, vec!["落石", "Xの語"]);
+    assert_eq!(created(&factory)[0].dictionary, Some(path));
+}
+
+#[test]
+fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
+    let dir = dir("fallback");
+    let factory = Arc::new(FakeFactory {
+        fail_english: true,
+        ..FakeFactory::default()
+    });
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: Some(true),
+            normalize: None,
+            speakers: None,
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "engineConfigFailed"),
+    );
+    let settings = wait_settings(&rx, |s| matches!(s.engine, SettingsApply::Failed { .. }));
+    assert!(settings.english);
+    // 英語なしの設定で作り直し、認識は使える。
+    let configs = created(&factory);
+    assert_eq!(configs.len(), 3, "{configs:?}");
+    assert!(configs[1].english);
+    assert!(!configs[2].english);
+    // 失敗した設定は、設定が変わるまで試さない。
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        handle.execute(Command::GetDocumentSnapshot),
+        CommandResult::Accepted
+    );
+    assert_eq!(created(&factory).len(), 3);
+    // 英語を戻すと求める設定と動いている設定が一致する。
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: Some(false),
+            normalize: None,
+            speakers: None,
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| !s.english && s.engine == SettingsApply::Applied);
+}
+
+/// 16 kHz mono 16 bit の無音の WAV。
+fn write_wav(path: &std::path::Path, frames: u32) {
+    let data_len = frames * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.resize(bytes.len() + data_len as usize, 0);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn 認識中の変更は終わってから反映する() {
+    let dir = dir("idle");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, RATE);
+    let (release, hold) = mpsc::channel();
+    let factory = Arc::new(FakeFactory::default());
+    *factory.hold.lock().unwrap() = Some(hold);
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: wav.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: None,
+            normalize: Some(false),
+            speakers: None,
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| s.engine == SettingsApply::WaitingForIdle);
+    assert_eq!(created(&factory).len(), 1, "実行中の条件は変えない");
+    release.send(()).unwrap();
+    wait_settings(&rx, |s| !s.normalize && s.engine == SettingsApply::Applied);
+    let configs = created(&factory);
+    assert_eq!(configs.len(), 2);
+    assert!(!configs[1].normalize);
+}
+
+#[test]
+fn 壊れた設定のファイルは上書きせず_保存できないと知らせる() {
+    let dir = dir("corrupt");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let junk = b"not a database, but some bytes that someone left here.....".to_vec();
+    std::fs::write(data.join("app.db"), &junk).unwrap();
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &data);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "settingsUnavailable"),
+    );
+    assert_eq!(
+        handle.execute(Command::SetHotwords {
+            terms: vec!["落石".into()]
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait_settings(&rx, |s| s.hotwords == ["落石"]);
+    assert!(settings.storage_problem.is_some());
+    drop(handle);
+    assert_eq!(std::fs::read(data.join("app.db")).unwrap(), junk);
+}
+
+// ---- プロジェクトの上書きと追加辞書の選択（.vdoc 版 1.2） ----
+
+fn dictionary_ids(core: &mut Core) -> Vec<String> {
+    core.take_settings_changes()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            CoreEvent::DictionariesChanged { dictionaries } => {
+                Some(dictionaries.into_iter().map(|d| d.id).collect())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // 上書き・選択・辞書の削除・新しいプロジェクトを順に確かめる
+fn プロジェクトの上書きと追加辞書の選択() {
+    use contract::ProjectAsrSetting;
+    let mut core = empty_core();
+    let set = |core: &mut Core, setting, value| {
+        core.execute(&Command::SetProjectAsrSetting { setting, value })
+            .0
+    };
+    assert_eq!(
+        reject_code(&set(&mut core, ProjectAsrSetting::English, Some(true))),
+        Some(RejectCode::FeatureUnavailable)
+    );
+    assert_eq!(
+        set(&mut core, ProjectAsrSetting::Normalize, Some(false)),
+        CommandResult::Accepted
+    );
+    assert!(
+        core.project_state().is_dirty(),
+        "プロジェクトの変更として保存する"
+    );
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(settings.normalize && !settings.effective_normalize);
+    assert_eq!(settings.project_normalize, Some(false));
+    assert_eq!(core.wanted_engine(), (false, false, true));
+    // アプリ共通の値に戻す。
+    set(&mut core, ProjectAsrSetting::Normalize, None);
+    assert_eq!(core.wanted_engine(), (false, true, true));
+    // 話者識別もプロジェクトごとに切れる。
+    set(&mut core, ProjectAsrSetting::Speakers, Some(false));
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(settings.speakers && !settings.effective_speakers);
+    assert_eq!(settings.project_speakers, Some(false));
+    assert_eq!(core.wanted_engine(), (false, true, false));
+    set(&mut core, ProjectAsrSetting::Speakers, None);
+    assert_eq!(core.wanted_engine(), (false, true, true));
+
+    core.execute(&Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    core.execute(&Command::CreateDictionary {
+        name: "法律".into(),
+    });
+    let ids = dictionary_ids(&mut core);
+    let (medical, law) = (ids[1].clone(), ids[2].clone());
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![term("共通"), term("重複")],
+    });
+    let mut boosted = term("重複");
+    boosted.boost = Some(1.0);
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: law.clone(),
+        terms: vec![boosted, term("法律語")],
+    });
+    core.execute(&Command::SetDictionaryTerms {
+        dictionary_id: medical.clone(),
+        terms: vec![term("医療語")],
+    });
+    // 選ぶまでは共通辞書だけ。
+    let only_common: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(only_common.as_array().unwrap().len(), 2);
+
+    let select = |core: &mut Core, ids: Vec<String>| {
+        core.execute(&Command::SetProjectDictionaries {
+            dictionary_ids: ids,
+        })
+        .0
+    };
+    assert_eq!(
+        reject_code(&select(&mut core, vec!["common".into()])),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(
+        reject_code(&select(&mut core, vec![law.clone(), law.clone()])),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(
+        reject_code(&select(&mut core, vec!["nothere".into()])),
+        Some(RejectCode::UnknownItem)
+    );
+    let before = core.dictionary_version();
+    assert_eq!(
+        select(&mut core, vec![law.clone(), medical.clone()]),
+        CommandResult::Accepted
+    );
+    assert!(
+        core.dictionary_version() > before,
+        "エンジンの辞書を作り直す"
+    );
+    let merged: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    // 共通辞書が先に勝ち、選んだ順に続く。
+    assert_eq!(
+        merged,
+        serde_json::json!([
+            {"term": "共通"}, {"term": "重複"}, {"term": "法律語"}, {"term": "医療語"}
+        ])
+    );
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert_eq!(
+        settings
+            .project_dictionaries
+            .iter()
+            .map(|d| (d.name.as_str(), d.available))
+            .collect::<Vec<_>>(),
+        vec![("法律", true), ("医療", true)]
+    );
+
+    // この PC から消えた辞書は使わないが、プロジェクトの参照は残せる。
+    core.execute(&Command::DeleteDictionary {
+        dictionary_id: law.clone(),
+    });
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(!settings.project_dictionaries[0].available);
+    assert_eq!(settings.project_dictionaries[0].name, "法律");
+    assert_eq!(
+        select(&mut core, vec![medical.clone(), law.clone()]),
+        CommandResult::Accepted
+    );
+    let merged: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(merged.as_array().unwrap().len(), 3);
+
+    // 新しいプロジェクトは上書きも選択も無い。
+    core.new_project(true);
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert_eq!(settings.project_dictionaries, Vec::new());
+    assert_eq!(settings.project_normalize, None);
+}
+
+#[test]
+fn プロジェクトの設定は保存して開くと戻りエンジンに反映する() {
+    use contract::ProjectAsrSetting;
+    let dir = dir("project");
+    let data = dir.join("data");
+    let vdoc = dir.join("p.vdoc");
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &data);
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    handle.execute(Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    let CoreEvent::DictionariesChanged { dictionaries } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::DictionariesChanged { dictionaries } if dictionaries.len() == 2),
+    ) else {
+        unreachable!()
+    };
+    let medical = dictionaries[1].id.clone();
+    handle.execute(Command::SetDictionaryTerms {
+        dictionary_id: medical.clone(),
+        terms: vec![term("医療語")],
+    });
+    assert_eq!(
+        handle.execute(Command::SetProjectDictionaries {
+            dictionary_ids: vec![medical.clone()]
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SetProjectAsrSetting {
+            setting: ProjectAsrSetting::Normalize,
+            value: Some(false)
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applying
+    });
+    wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(!last.normalize);
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(last.dictionary.unwrap()).unwrap()).unwrap();
+    assert_eq!(written, serde_json::json!([{"term": "医療語"}]));
+
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: vdoc.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    // 新しいプロジェクトではアプリ共通の値（正文化あり・辞書なし）に戻る。
+    assert_eq!(
+        handle.execute(Command::NewProject {
+            discard_unsaved: Some(true)
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(last.normalize && last.dictionary.is_none());
+
+    // 開き直すと上書きと辞書の選択が戻り、エンジンもそのとおりに作り直す。
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: vdoc.to_str().unwrap().into(),
+            discard_unsaved: Some(true)
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait_settings(&rx, |s| {
+        !s.effective_normalize && s.engine == SettingsApply::Applied
+    });
+    assert_eq!(settings.project_dictionaries[0].id, medical);
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(!last.normalize && last.dictionary.is_some());
+}
+
+#[test]
+fn 本文の修正から用語の候補を出し_登録はユーザーの操作で行う() {
+    use contract::{Id16, TextOp, TextPos, TextSpan};
+    use domain::testing::{chunk, doc, s, seg};
+    let document = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            seg(1, 0, 16_000, "クーバネティスを使う", None),
+            seg(2, 16_000, 32_000, "それで行きました", None),
+        ],
+    );
+    let mut core = Core::new(
+        document,
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let at = |n: u32, offset: u32| TextPos {
+        segment_id: Id16(s(n).to_string()),
+        offset,
+    };
+    let fix = |core: &mut Core, n: u32, from: u32, to: u32, text: &str| {
+        let base_doc_revision = core.revision();
+        let (result, events) = core.execute(&Command::CommitSegmentEdit {
+            base_doc_revision,
+            ops: vec![TextOp::Replace {
+                range: TextSpan {
+                    start: at(n, from),
+                    end: at(n, to),
+                },
+                text: text.into(),
+            }],
+        });
+        assert_eq!(result, CommandResult::Accepted);
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::TermSuggested {
+                    segment_id,
+                    term,
+                    wrong,
+                } => Some((segment_id, term, wrong)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // 「ー」を消す修正 → 語の全体を候補にする（登録はしない）。
+    let suggested = fix(&mut core, 1, 1, 2, "");
+    assert_eq!(
+        suggested,
+        vec![(
+            Id16(s(1).to_string()),
+            "クバネティス".to_owned(),
+            "クーバネティス".to_owned()
+        )]
+    );
+    assert!(core.engine_dictionary().is_none(), "自動では登録しない");
+    // 送り仮名の直しは候補にしない。
+    assert_eq!(fix(&mut core, 2, 3, 8, "行った"), Vec::new());
+
+    // ユーザーが登録する。誤記は別名になり、同じ語にもう一度足すと別名だけ加わる。
+    let add = |core: &mut Core, term: &str, alias: Option<&str>| {
+        core.execute(&Command::AddDictionaryTerm {
+            dictionary_id: "common".into(),
+            term: term.into(),
+            alias: alias.map(Into::into),
+        })
+        .0
+    };
+    assert_eq!(
+        add(&mut core, "クバネティス", Some("クーバネティス")),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        add(&mut core, "クバネティス", Some("クバネテス")),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        reject_code(&add(&mut core, "", None)),
+        Some(RejectCode::InvalidSetting)
+    );
+    let dictionary: serde_json::Value =
+        serde_json::from_str(&core.engine_dictionary().unwrap()).unwrap();
+    assert_eq!(
+        dictionary[0],
+        serde_json::json!({"term": "クバネティス", "aliases": ["クーバネティス", "クバネテス"]})
+    );
+
+    // 辞書にある語（同じ誤記）はもう候補にしない。
+    fix(&mut core, 1, 0, 6, "クーバネティス");
+    assert_eq!(fix(&mut core, 1, 1, 2, ""), Vec::new());
+
+    // 設定で止められる。
+    core.execute(&Command::SetAsrSettings {
+        english: None,
+        normalize: None,
+        speakers: None,
+        suggest_terms: Some(false),
+    });
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert!(!settings.suggest_terms);
+    assert_eq!(fix(&mut core, 1, 0, 6, "ドッカー"), Vec::new());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // 書き出し・取り込み・拒否する場合を順に確かめる
+fn 設定を書き出して別の環境へ取り込む() {
+    let dir = dir("export");
+    let file = dir.join("settings.json");
+    let path = file.to_string_lossy().into_owned();
+    let mut from = empty_core();
+    from.execute(&Command::SetAsrSettings {
+        english: None,
+        normalize: Some(false),
+        speakers: Some(false),
+        suggest_terms: None,
+    });
+    from.execute(&Command::SetHotwords {
+        terms: vec!["落石".into(), "占星学".into()],
+    });
+    let mut kube = term("クバネティス");
+    kube.aliases = vec!["クーバネティス".into()];
+    from.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![kube],
+    });
+    from.execute(&Command::CreateDictionary {
+        name: "医療".into(),
+    });
+    let medical = dictionary_ids(&mut from)[1].clone();
+    from.execute(&Command::SetDictionaryTerms {
+        dictionary_id: medical,
+        terms: vec![term("血圧")],
+    });
+    let (result, events) = from.execute(&Command::ExportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(matches!(&events[..], [CoreEvent::Notice { code, .. }] if code == "settingsExported"));
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(written["format"], "desktop-asr-settings");
+    assert_eq!(written["version"], 1);
+    assert_eq!(written["asr"]["normalize"], false);
+    assert!(written.get("voiceprints").is_none(), "声紋は含めない");
+
+    // 取り込む側には先に別の語・ホットワードがある（消さずに合わせる）。
+    let mut to = empty_core();
+    to.execute(&Command::SetHotwords {
+        terms: vec!["既存".into(), "落石".into()],
+    });
+    to.execute(&Command::SetDictionaryTerms {
+        dictionary_id: "common".into(),
+        terms: vec![term("既存の語")],
+    });
+    to.take_settings_changes();
+    let (result, events) = to.execute(&Command::ImportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(
+        matches!(&events[..], [CoreEvent::Notice { code, message, .. }] if code == "settingsImported" && message.contains("1 個作成")),
+        "{events:?}"
+    );
+    let changes = to.take_settings_changes();
+    let settings = settings_in(&changes).unwrap();
+    assert!(!settings.normalize && !settings.speakers && settings.suggest_terms);
+    assert_eq!(settings.hotwords, vec!["既存", "落石", "占星学"]);
+    let dictionaries = changes
+        .iter()
+        .find_map(|e| match e {
+            CoreEvent::DictionariesChanged { dictionaries } => Some(dictionaries.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(dictionaries.len(), 2);
+    assert_eq!(dictionaries[1].name, "医療");
+    assert_eq!(dictionaries[1].term_count, 1);
+    let (_, events) = to.execute(&Command::RequestDictionaryTerms {
+        dictionary_id: "common".into(),
+    });
+    let Some(CoreEvent::DictionaryTerms { terms, .. }) = events.first() else {
+        panic!("語が届く")
+    };
+    let names: Vec<&str> = terms.iter().map(|t| t.term.as_str()).collect();
+    assert_eq!(names, ["既存の語", "クバネティス"]);
+    assert_eq!(terms[1].aliases, ["クーバネティス"]);
+
+    // 2 回取り込んでも増えない。
+    let (_, events) = to.execute(&Command::ImportSettings { path: path.clone() });
+    assert!(
+        matches!(&events[..], [CoreEvent::Notice { message, .. }] if message.contains("0 個作成、語を 0 個追加")),
+        "{events:?}"
+    );
+    to.take_settings_changes();
+
+    // 形式の違うファイル・新しい版・規則に合わない語は何も変えない。
+    let bad = dir.join("bad.json");
+    let bad_path = bad.to_string_lossy().into_owned();
+    for (content, code) in [
+        ("not json", RejectCode::InvalidSetting),
+        (
+            r#"{"format":"other","version":1}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":2}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"asr":{"normalize":true},
+               "dictionaries":[{"name":"新","terms":[{"term":"良"}]},{"name":"x","common":true,"terms":[{"term":" 悪"}]}]}"#,
+            RejectCode::InvalidSetting,
+        ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"hotwords":["a:b"]}"#,
+            RejectCode::InvalidSetting,
+        ),
+    ] {
+        std::fs::write(&bad, content).unwrap();
+        let (result, _) = to.execute(&Command::ImportSettings {
+            path: bad_path.clone(),
+        });
+        assert_eq!(reject_code(&result), Some(code), "{content}");
+    }
+    assert_eq!(to.take_settings_changes(), Vec::new(), "何も変わらない");
+    let (result, _) = to.execute(&Command::ImportSettings {
+        path: dir.join("none.json").to_string_lossy().into_owned(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
+    let (result, _) = to.execute(&Command::ExportSettings {
+        path: dir
+            .join("no-dir")
+            .join("x.json")
+            .to_string_lossy()
+            .into_owned(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
+}

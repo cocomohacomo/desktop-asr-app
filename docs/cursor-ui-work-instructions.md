@@ -1,4 +1,4 @@
-# Cursor 向け UI 作業指示書（契約 v0.17.0）
+# Cursor 向け UI 作業指示書（契約 v0.18.0）
 
 - 対象: `apps/desktop/src`（React）。pen.dev のデザイン（`design/desktop-asr.pen`）を画面ごとに React にし、コアの契約へつなぐ。
 - 正本: 基本仕様 `docs/basic-specification.md`、画面と契約の対応 `docs/ui-state-contract.md`、型 `packages/contract-ts`（Rust の `crates/contract` から生成）。
@@ -25,7 +25,7 @@
 
 ## 3. 共通のつなぎ方
 
-- 購読: `backend.subscribe` で `CoreEvent` を受ける。購読を始めると、文書・状態の一式（`DocumentSnapshot`・`UndoStateChanged`・`StatusChanged`・`PlaybackStateChanged`・`VoiceprintsChanged`・`ProjectChanged`・`BackupsChanged`・`LeftoversChanged`・`WaveformChanged`・`AsrSettingsChanged`・`DictionariesChanged`・`AppDbBackupsChanged`・`BatchChanged`）が届く。各画面は届いた値をそのまま表示する。
+- 購読: `backend.subscribe` で `CoreEvent` を受ける。購読を始めると、文書・状態の一式（`DocumentSnapshot`・`UndoStateChanged`・`StatusChanged`・`PlaybackStateChanged`・`VoiceprintsChanged`・`ProjectChanged`・`BackupsChanged`・`LeftoversChanged`・`RecoveriesChanged`・`WaveformChanged`・`AsrSettingsChanged`・`DictionariesChanged`・`AppDbBackupsChanged`・`BatchChanged`）が届く。各画面は届いた値をそのまま表示する。
 - 文書: `DocumentPatch` を `applyPatch` で当てる。当てられなければ `GetDocumentSnapshot` を送る（`useDocumentSession` が実装済み）。
 - 文書を変えるコマンドには、手元の `docRevision` を `baseDocRevision` に入れる。`StaleRevision` で拒否されたら、最新の文書で操作をやり直せるようにする（入力中の文字は捨てない）。
 - コマンドの結果は「受理/拒否」だけ。状態の変化はイベントで届く。拒否の `code` は ui-state-contract §6 の表のとおりに出す。
@@ -34,7 +34,7 @@
 
 ## 4. 画面ごとのコマンドとイベント
 
-「未」は契約にまだ無い。デザインだけ作り、操作は無効にしておく。
+契約 v0.18.0 で、画面の操作に必要なコマンドはそろった。
 
 | 画面 | 表示に使うイベント | 操作（コマンド） |
 |---|---|---|
@@ -42,7 +42,7 @@
 | APP-02 録音 | `StatusChanged`（`recording`）、`PartialUpdated`/`PartialCleared`、`FinalCommitted`、Stream `InputLevel`・`RecordingHead` | `StartRecording`、`StopRecording` |
 | APP-03 再生 | `PlaybackStateChanged`、`WaveformChanged`、Stream `PlaybackPosition` | `SetPlaybackMode`、`SetLoopSegment`、`Seek`、`SetRate`、`SetVolume`、`RequestWaveform` |
 | APP-04 編集 | `DocumentPatch`（`editProtected`・`autoReplaced`・`suggestions`）、`TermSuggested` | `CommitSegmentEdit`、`SplitSegment`、`MergeSegments`、`MergeChunks`、`AssignSpeaker`、`ApplySuggestion`、`DismissSuggestion`、`AddDictionaryTerm` |
-| APP-05 再認識 | `RecognitionLockChanged`、`SegmentView.locked`、`StatusChanged`（`asr`） | `RequestReRecognition`、`ReRecognizeRange`、`CancelJob`。Chunk の境界の変更（`PreviewChunkBoundary`/`CommitChunkBoundary`）は未 |
+| APP-05 再認識 | `RecognitionLockChanged`、`SegmentView.locked`、`StatusChanged`（`asr`） | `RequestReRecognition`、`ReRecognizeRange`（範囲で分ける）、`MoveChunkBoundary`（既存の境界を動かす）、`CancelJob`。仮境界は UI だけが持ち、Enter で確定・Esc で元へ |
 | APP-06 保存 | `StatusChanged`（`save`）、`ProjectChanged`、`Notice`（`saved`/`saveFailed`/`saveConflict`） | `Save`、`SaveAs`（`SaveLocationRequired` ならファイル選択を出す） |
 | APP-07 狭い幅 | APP-01〜06 と同じ | 同じ |
 | APP-08 ホーム・プロジェクト | `ProjectChanged`、`BackupsChanged`、`LeftoversChanged`、`AppDbBackupsChanged` | `NewProject`、`OpenProject`、`CloseProject`、`ImportAudio`、`RestoreRevision`、`BackupProject`、`RestoreBackup`、`SetBackupInterval`、`RecoverLeftover`、`DiscardLeftover`、`BackupAppDb`、`RestoreAppDb`（`UnsavedChanges` なら確認して `discardUnsaved: true` で送り直す） |
@@ -54,7 +54,7 @@
 | APP-14 設定 | `VoiceprintsChanged`（バックアップ）、`AppDbBackupsChanged` | `BackupVoiceprints`（パスフレーズは 8 文字以上）、`RestoreVoiceprints`、`ExportSettings`、`ImportSettings` |
 | APP-15 ASR 設定（右ペイン） | `AsrSettingsChanged`（値・スコープ・反映時期・`apply`）、`FeatureStates` | `SetAsrSettings`、`SetProjectAsrSetting`、`SetProjectKnownSpeakers`、`SetHotwords` |
 | APP-16 ダイアログ・メニュー | 各画面と同じ | 各画面と同じ |
-| APP-17 エラー・復旧 | `LeftoversChanged`、`Notice` | `RecoverLeftover`、`DiscardLeftover`。`ApplyRecovery`/`DiscardRecoveryLater` は未（`RecoverLeftover`/`DiscardLeftover` で代える） |
+| APP-17 エラー・復旧 | `RecoveriesChanged`（残った録音）、`LeftoversChanged`（残った保存の一時ファイル）、`Notice` | `ApplyRecovery`、`DiscardRecoveryLater`、`DeleteRecovery`、`RecoverLeftover`、`DiscardLeftover` |
 
 ## 5. 決まったこと（契約 v0.17.0）と、デザインで決めること
 
@@ -91,33 +91,65 @@
 - pen.dev の該当フレームとのスクリーンショットの比較を PR に付ける（1440×900 と最小幅）。
 - 契約に無い操作を勝手に作っていない。足りないものは PR の説明に「必要な契約」として書く。
 
-## 9. 検証結果（追記 2026-12-07）
+## 9. 第 2 弾（2026-12-07、main `b9ab1cb` 時点の確認から）
 
-### 9.1 コマンド実行結果
+現状: APP-01〜17 の画面はそろい、型検査・テスト・ビルドは通る。契約は v0.18.0（main に取り込み済み）。
+下のコマンド・イベントがまだ UI から使われていない。上から順に進める。
+
+### 9.1 まだつながっていない操作
+
+| 優先 | 画面 | 足すもの | 要点 |
+|---|---|---|---|
+| 1 | APP-17 | `RecoveriesChanged`、`ApplyRecovery`、`DiscardRecoveryLater`、`DeleteRecovery` | 起動時に残っていた録音の一覧。`LeftoverBanner` と同じ場所に出す。音声の有効な長さ（`frames / sampleRate`）と、捨てた書きかけ（`discardedBytes > 0` なら「最後の数秒が失われた可能性」）を出す。`problem` があるものは削除だけ。`UnsavedChanges` は `unsavedFlow` で確認して `discardUnsaved: true` で送り直す。削除は確認ダイアログを出す |
+| 2 | APP-04 | `SplitSegment`、`MergeSegments`、`MergeChunks`、`AssignSpeaker` | 分割はキャレット位置（`at`）。結合は選んだ隣り合う Segment／Chunk。拒否（`SplitAtEdge`・`SplitTimeUndetermined`・`MergeNotAdjacent`・`ChunksNotAdjacent`）は ui-state-contract §6 の文言で出す。話者は Segment 全体か文字範囲（`AssignSpeakerTarget`） |
+| 3 | APP-05 | `MoveChunkBoundary`、`ReRecognizeRange` | 波形で Chunk の境界ハンドルをドラッグ／キーで動かす間は UI だけの仮境界（16.23.6: 境界ハンドルと範囲選択を同じドラッグで同時にしない）。Enter で `MoveChunkBoundary { chunkId（境界の左の Chunk）, to }`、Esc で元へ。波形の範囲選択から Enter で `ReRecognizeRange { from, to }`。`NoValidTime`（1 秒未満）・`ChunksNotAdjacent` は境界のそばに出す |
+| 4 | APP-03 | `Seek`、`SetLoopSegment` | 波形のクリックは `Seek`（再生の開始・停止はしない, 16.23.5）。Segment ループ中は、キャレットの Segment を `SetLoopSegment` で送る |
+| 5 | APP-09・APP-01 | `StartRecognition` | 取り込んだ後に「文字起こしを開始」。エンジンが準備中・使えない（`FeatureUnavailable`）ときはボタンを無効にして理由を出す |
+| 6 | APP-15 | `SetProjectKnownSpeakers` | プロジェクトで認識する登録話者（声紋）を選ぶ。`UnknownVoiceprint` は一覧を読み直す |
+| 7 | APP-13 | `SetDictionaryTerms` | 語の一覧をまとめて置き換える（貼り付け・並べ替え）。1 語ずつは `AddDictionaryTerm` |
+
+### 9.2 まだ受けていないイベント
+
+| イベント | 使い方 |
+|---|---|
+| `RecoveriesChanged` | 9.1 の 1 |
+| `TermSuggested` | 本文を直したときの「辞書に追加しますか」。控えめな提案として出し、承諾で `AddDictionaryTerm`。無視しても何も起きない |
+| `FinalCommitted` | 録音・認識中、利用者が本文をスクロールしていなければ新しい Segment まで追う（スクロール中は追わない。波形と同じ考え方） |
+
+### 9.3 仕上げ
+
+- キーボード: 今キーを扱うのは 2 ファイルだけ。基本仕様 16.24（Shift+矢印のフォーカススコープ）とリリース判定 7 に合わせ、本文・波形・Chunk 一覧・右ペインそれぞれで主な操作をキーボードだけでできるようにする。ショートカットの一覧をヘルプ（APP-16）に出す。
+- Mock Backend: シナリオが少ない。少なくとも `recoveries`（残った録音 2 件、うち 1 件は壊れている）、`suggestions`（提案と自動置き換え）、`reRecognition`（ロック中）、`batch`（各状態の Job）、`saveFailed` を足す。画面ごとの状態をブラウザで確かめられるようにする。
+- `DevShell.tsx` は使っていないので消す。
+- 実機の確認: `pnpm tauri dev` で、取り込み → 文字起こし → 編集 → 保存 → 開き直し、の流れを 1 回通し、気づいた点を PR に書く（コア側の不具合なら依頼する）。
+
+### 9.4 完了条件
+
+§8 と同じ。加えて、9.1・9.2 のコマンド・イベントが UI から使われていること（`apps/desktop/src` の mock 以外で参照がある）。
+
+## 10. 検証結果（追記 2026-12-07・§9 v0.18 接続後）
+
+### 10.1 コマンド実行結果
 
 | コマンド | 結果 |
 |---|---|
 | `pnpm --filter desktop typecheck` | 成功 |
-| `pnpm --filter desktop test` | 成功（14 files / 28 tests） |
+| `pnpm --filter desktop test` | 成功（14 files / 29 tests） |
 | `pnpm --filter desktop build` | 成功 |
 
-### 9.2 指示書対応状況
+### 10.2 この追記までの実装メモ
 
 | 項目 | 状態 | 備考 |
 |---|---|---|
-| §2 tokens / scripts / DevShell | 完了 | `--layout-center-min-width`、root/desktop の `tauri`・`contract:generate`、起動は `AppShell` |
-| §7.1〜7.6 画面接続 | 完了 | APP-01〜17 を Mock + React で接続（契約未の操作は無効/代用） |
-| AT-022 | 完了 | `waveformSync.test.ts` |
-| AT-005（UI） | 完了 | `draftGuard.test.ts` + editing シナリオ |
-| AT-004（UI） | 完了 | `partialDisplay.test.ts` |
-| リリース判定 7 | 完了 | ショートカット一覧 UI + `keyboardShortcuts.test.ts` |
-| スクリーンショット比較 | 未（人手） | pen.dev 比較は PR 作成時に 1440×900 / 最小幅を添付する |
-
-### 9.3 Mock シナリオ
-
-`idle` / `editing` / `recording` / `playback` / `home` / `saveFailed` / `leftovers` / `batch` / `rerecognition`
-
-### 9.4 契約に無い／代用したもの
-
-- Chunk 境界の `PreviewChunkBoundary` / `CommitChunkBoundary`（未）→ UI 操作なし
-- `ApplyRecovery` / `DiscardRecoveryLater`（未）→ `RecoverLeftover` / `DiscardLeftover` で代用
+| §2 tokens / scripts | 完了 | `--layout-center-min-width`、desktop `tauri` スクリプト復元 |
+| APP-04 Split/Merge/Assign | 接続済み | Transcript ツールバー + Mock `editOps` |
+| キーボード一覧 | 接続済み | MainEditor ショートカットパネル |
+| AT-004 / AT-005 / AT-022 | 完了 | Vitest |
+| §9.1 Recoveries | 接続済み | `RecoveryBanner` + Mock `recoveryOps` / `?scenario=recoveries` |
+| §9.1 Seek / SetLoopSegment | 接続済み | 波形クリック Seek、Segment 選択でループ対象更新 |
+| §9.1 MoveChunkBoundary / ReRecognizeRange | 接続済み | 境界ドラッグ・Shift 範囲選択、Enter/Esc |
+| §9.1 StartRecognition | 接続済み | AppHeader「文字起こし開始」 |
+| §9.1 SetProjectKnownSpeakers | 接続済み | AsrSettingsPane |
+| §9.1 SetDictionaryTerms | 接続済み | LibrariesScreen 一括置換 |
+| §9.2 TermSuggested / FinalCommitted | 接続済み | Notice から辞書追加、本文追従 |
+| DevShell.tsx | 削除済み | main.tsx は AppShell |

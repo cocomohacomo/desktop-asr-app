@@ -44,6 +44,7 @@ export function LibrariesScreen({
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
   );
   const [termDraft, setTermDraft] = useState("");
+  const [bulkDraft, setBulkDraft] = useState("");
 
   useEffect(() => {
     if (!selectedDict && dictionaries[0]) {
@@ -315,6 +316,41 @@ export function LibrariesScreen({
               }
             >
               プロジェクトで使う
+            </Button>
+          </div>
+          <div className={styles.toolbar}>
+            <textarea
+              className={styles.input}
+              rows={3}
+              value={bulkDraft}
+              placeholder={"一括置換（1行1語。reading は tab 区切り）"}
+              onChange={(e) => setBulkDraft(e.target.value)}
+            />
+            <Button
+              disabled={!selectedDict || !bulkDraft.trim()}
+              onClick={() => {
+                const next: DictionaryTerm[] = bulkDraft
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter(Boolean)
+                  .map((line) => {
+                    const [term, reading] = line.split(/\t/);
+                    return {
+                      term: (term ?? "").trim(),
+                      reading: reading?.trim() || null,
+                      aliases: [],
+                      boost: null,
+                    };
+                  })
+                  .filter((t) => t.term.length > 0);
+                void onCommand({
+                  type: "SetDictionaryTerms",
+                  dictionaryId: selectedDict,
+                  terms: next,
+                }).then(() => setBulkDraft(""));
+              }}
+            >
+              一覧を置き換え
             </Button>
           </div>
           <ul className={styles.list}>

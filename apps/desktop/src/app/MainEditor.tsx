@@ -1,4 +1,4 @@
-import type { LeftoverView } from "@desktop-asr/contract";
+import type { LeftoverView, RecoveryView } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
@@ -6,6 +6,7 @@ import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { LeftoverBanner } from "../components/LeftoverBanner.tsx";
 import { PlaybackBar } from "../components/PlaybackBar.tsx";
+import { RecoveryBanner } from "../components/RecoveryBanner.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
@@ -30,7 +31,9 @@ export interface MainEditorProps {
   onGoHome: () => void;
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
+  recoveries: RecoveryView[];
   onRecoverLeftover: (leftoverId: string) => void;
+  onApplyRecovery: (recoveryId: string) => void;
 }
 
 function saveLabel(
@@ -60,7 +63,9 @@ export function MainEditor({
   onGoHome,
   onOpenLibraries,
   leftovers,
+  recoveries,
   onRecoverLeftover,
+  onApplyRecovery,
 }: MainEditorProps) {
   const stream = useStreamVisuals(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
@@ -72,7 +77,10 @@ export function MainEditor({
   const [showShortcuts, setShowShortcuts] = useState(false);
   const recording = session.status?.recording.state === "recording";
   const saving = session.status?.save.state === "saving";
+  const asrRunning = session.status?.asr.state === "running";
+  const engineUnavailable = session.status?.engines.live === "error";
   const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
+  const hasAudio = Boolean(session.document?.audio);
 
   useEffect(() => {
     const onResize = () => {
@@ -142,10 +150,35 @@ export function MainEditor({
         onRedo={() => void session.run({ type: "Redo" })}
         onStartRecording={() => void session.run({ type: "StartRecording" })}
         onStopRecording={() => void session.run({ type: "StopRecording" })}
+        onStartRecognition={() =>
+          void session.run({ type: "StartRecognition" })
+        }
+        recognitionDisabled={
+          !hasAudio || asrRunning || engineUnavailable || saving || recording
+        }
+        recognitionDisabledReason={
+          engineUnavailable
+            ? "認識エンジンが使えません"
+            : asrRunning
+              ? "認識中です"
+              : !hasAudio
+                ? "音声がありません（先に取り込むか録音してください）"
+                : undefined
+        }
         onGoHome={onGoHome}
         onOpenLibraries={() => onOpenLibraries("voiceprints")}
       />
       <StatusBar status={session.status} lastResult={session.lastResult} />
+      <RecoveryBanner
+        recoveries={recoveries}
+        onApply={onApplyRecovery}
+        onDefer={(recoveryId) =>
+          void session.run({ type: "DiscardRecoveryLater", recoveryId })
+        }
+        onDelete={(recoveryId) =>
+          void session.run({ type: "DeleteRecovery", recoveryId })
+        }
+      />
       <LeftoverBanner
         leftovers={leftovers}
         onCommand={session.run}
@@ -228,6 +261,20 @@ export function MainEditor({
             onCommand={session.run}
             readOnly={saving}
             focusSegmentId={focusSegmentId}
+            followSegmentId={session.followSegmentId}
+            onUserScrollTranscript={session.clearFollowSegment}
+            onActiveSegment={(segmentId) => {
+              if (
+                session.playback?.mode === "segmentLoop" &&
+                segmentId &&
+                session.playback.segmentId !== segmentId
+              ) {
+                void session.run({
+                  type: "SetLoopSegment",
+                  segmentId,
+                });
+              }
+            }}
           />
           {!waveformCollapsed && (
             <Waveform
@@ -257,6 +304,7 @@ export function MainEditor({
           <AsrSettingsPane
             settings={session.asrSettings}
             features={session.features}
+            voiceprints={session.voiceprints}
             onCommand={session.run}
           />
         )}

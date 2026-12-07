@@ -1,0 +1,482 @@
+//! 実ライブラリでの通し試験（取り込み → 認識 → 文書への確定）。既定では実行しない。
+//!
+//! ```bash
+//! ASR_LIB=<libsherpa_embed_asr.so|dll> ASR_ROOT=<モデル配置ルート> ASR_AUDIO=<16 kHz wav> \
+//!   cargo test -p app-core --test live_asr -- --ignored
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use app_core::{Core, CoreHandle, EngineAvailability, Services};
+use asr_adapter::{EngineOptions, Library, LiveConfig, LiveEngine};
+use contract::{AsrState, Command, CommandResult, CoreEvent};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn recognizes_imported_audio_into_the_document() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let config = LiveConfig {
+        options: EngineOptions::live(PathBuf::from(env("ASR_ROOT"))),
+        ..LiveConfig::default()
+    };
+    let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::new(engine)),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: env("ASR_AUDIO")
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+
+    let mut finals = 0;
+    let mut texts = Vec::new();
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("イベントが届かない");
+        match &event {
+            CoreEvent::PartialUpdated { partial } => eprintln!("partial: {}", partial.text),
+            CoreEvent::FinalCommitted { .. } => finals += 1,
+            CoreEvent::DocumentPatch { patch } => texts.push(format!("{patch:?}")),
+            CoreEvent::Notice { code, message, .. } => eprintln!("notice {code}: {message}"),
+            CoreEvent::StatusChanged { status }
+                if status.asr.state == AsrState::Idle && finals > 0 =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    eprintln!("finals: {finals}");
+    assert!(finals > 0);
+}
+
+/// 音声ファイルを実時間の速さで返す音源（マイクの代わり）。
+struct Paced {
+    samples: Vec<f32>,
+    rate: u32,
+    position: usize,
+    started: std::time::Instant,
+    stopped: bool,
+}
+
+impl audio::Source for Paced {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> audio::SourceRead {
+        std::thread::sleep(wait.min(Duration::from_millis(10)));
+        let elapsed = self.started.elapsed().as_secs_f64() * f64::from(self.rate);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let due = (elapsed as usize).min(self.samples.len());
+        out.extend_from_slice(&self.samples[self.position..due]);
+        self.position = due;
+        if self.stopped {
+            return audio::SourceRead::Ended;
+        }
+        audio::SourceRead::Ok
+    }
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+}
+
+struct FileMic(Vec<f32>, u32);
+
+impl app_core::Microphone for FileMic {
+    fn open(&self) -> Result<Box<dyn audio::Source>, String> {
+        Ok(Box::new(Paced {
+            samples: self.0.clone(),
+            rate: self.1,
+            position: 0,
+            started: std::time::Instant::now(),
+            stopped: false,
+        }))
+    }
+}
+
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn recording_is_recognized_live() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let decoded = library
+        .decode_file(Path::new(&env("ASR_AUDIO")))
+        .expect("音声");
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let config = LiveConfig {
+        options: EngineOptions::live(PathBuf::from(env("ASR_ROOT"))),
+        ..LiveConfig::default()
+    };
+    let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+    let dir = std::env::temp_dir().join(format!("live-rec-{}", std::process::id()));
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::new(engine)),
+            microphone: Some(Arc::new(FileMic(decoded.to_mono(), decoded.sample_rate))),
+            recording_dir: Some(dir),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    let started = std::time::Instant::now();
+    let frames = u64::try_from(decoded.to_mono().len()).unwrap();
+    let length = Duration::from_millis(frames * 1000 / u64::from(decoded.sample_rate));
+    let (mut partials, mut finals, mut stop_sent) = (0, 0, false);
+    loop {
+        if !stop_sent && started.elapsed() > length + Duration::from_millis(300) {
+            assert_eq!(
+                handle.execute(Command::StopRecording),
+                CommandResult::Accepted
+            );
+            stop_sent = true;
+        }
+        let Ok(event) = rx.recv_timeout(Duration::from_millis(100)) else {
+            assert!(started.elapsed() < Duration::from_secs(60), "終わらない");
+            continue;
+        };
+        match &event {
+            CoreEvent::PartialUpdated { partial } if !partial.text.is_empty() => {
+                partials += 1;
+                eprintln!(
+                    "{:>5} ms partial: {}",
+                    started.elapsed().as_millis(),
+                    partial.text
+                );
+            }
+            CoreEvent::FinalCommitted { .. } => {
+                finals += 1;
+                eprintln!("{:>5} ms final", started.elapsed().as_millis());
+            }
+            CoreEvent::Notice { code, message, .. } => eprintln!("notice {code}: {message}"),
+            CoreEvent::StatusChanged { status }
+                if stop_sent
+                    && status.asr.state == AsrState::Idle
+                    && status.recording.state == contract::RecordingState::Idle =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    eprintln!("partials: {partials}, finals: {finals}");
+    assert!(finals > 0);
+}
+
+/// 試験用のエンジン生成（製品の `LiveEngines` と同じ組み立て）。
+struct RealEngines {
+    library: Library,
+    root: PathBuf,
+    english: Option<PathBuf>,
+}
+
+impl app_core::EngineFactory for RealEngines {
+    fn english_unavailable(&self) -> Option<String> {
+        self.english
+            .is_none()
+            .then(|| "ASR_EN_MODEL が無い".to_owned())
+    }
+
+    fn create(
+        &self,
+        config: &app_core::EngineConfig,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn app_core::Recognizer>, String> {
+        let mut options = EngineOptions::live(self.root.clone());
+        options.seibunka = Some(config.normalize);
+        options.dictionary.clone_from(&config.dictionary);
+        options.diarization = config.speakers && self.library.info().diarization_available;
+        if config.english {
+            options.languages = vec![("en".into(), self.english.clone().unwrap())];
+        }
+        let config = LiveConfig {
+            options,
+            ..LiveConfig::default()
+        };
+        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+    }
+}
+
+/// ASR 設定（ホットワード・辞書・他言語モデル・正文化）が実エンジンに届き、作り直しても認識できる。
+/// `ASR_EN_MODEL` には transducer のフォルダを渡す（英語モデルが無ければ日本語モデルで代用できる）。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+#[allow(clippy::too_many_lines)] // 設定の各段を順に確かめる通し試験
+fn settings_reach_the_real_engine() {
+    use contract::{AsrSettingsView, DictionaryTerm, SettingsApply};
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let data = std::env::temp_dir().join(format!("live-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let engines = RealEngines {
+        library: Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ"),
+        root: PathBuf::from(env("ASR_ROOT")),
+        english: std::env::var_os("ASR_EN_MODEL").map(PathBuf::from),
+    };
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            engines: Some(Arc::new(engines)),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let wait = |pred: &dyn Fn(&AsrSettingsView) -> bool| -> AsrSettingsView {
+        loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("イベントが届かない");
+            if let CoreEvent::Notice { code, message, .. } = &event {
+                eprintln!("notice {code}: {message}");
+            }
+            if let CoreEvent::AsrSettingsChanged { settings } = event
+                && pred(&settings)
+            {
+                return settings;
+            }
+        }
+    };
+    wait(&|s| s.engine == SettingsApply::Applied && s.storage_problem.is_none());
+
+    // 絵文字はモデルが書けないので使われない語として返る。
+    assert_eq!(
+        handle.execute(Command::SetHotwords {
+            terms: vec!["落石".into(), "🙂".into()]
+        }),
+        CommandResult::Accepted
+    );
+    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied && s.hotwords.len() == 2);
+    eprintln!("rejected: {:?}", settings.rejected_hotwords);
+    assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
+
+    assert_eq!(
+        handle.execute(Command::SetDictionaryTerms {
+            dictionary_id: "common".into(),
+            terms: vec![DictionaryTerm {
+                term: "クバネティス".into(),
+                reading: Some("くばねてぃす".into()),
+                aliases: vec!["kube".into()],
+                boost: None,
+            }],
+        }),
+        CommandResult::Accepted
+    );
+    wait(&|s| s.engine == SettingsApply::Applying);
+    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    assert_eq!(settings.engine, SettingsApply::Applied);
+
+    let english = std::env::var_os("ASR_EN_MODEL").is_some();
+    assert_eq!(
+        handle.execute(Command::SetAsrSettings {
+            english: Some(english),
+            normalize: Some(false),
+            speakers: None,
+            suggest_terms: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait(&|s| s.engine == SettingsApply::Applying);
+    let settings = wait(&|s| s.engine != SettingsApply::Applying);
+    assert_eq!(settings.engine, SettingsApply::Applied);
+    // 作り直した後もホットワードは反映し直される。
+    let settings = wait(&|s| s.hotwords_apply == SettingsApply::Applied);
+    assert_eq!(settings.rejected_hotwords, vec!["🙂"]);
+
+    // 作り直したエンジンで認識できる。
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: env("ASR_AUDIO")
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+    let mut finals = 0;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(60)).expect("イベント") {
+            CoreEvent::FinalCommitted { .. } => finals += 1,
+            CoreEvent::StatusChanged { status }
+                if status.asr.state == AsrState::Idle && finals > 0 =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(finals > 0);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// ライブラリの封印でアプリ管理 DB のバックアップを作り、読み戻せる（平文が見えない）。
+#[test]
+#[ignore = "ASR ライブラリが要る"]
+fn app_db_backup_with_library_seal() {
+    struct LibrarySealer(Library, PathBuf);
+    impl app_core::Sealer for LibrarySealer {
+        fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+            self.0
+                .seal_file(Some(&self.1), path, data)
+                .map_err(|e| e.to_string())
+        }
+        fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+            self.0
+                .unseal_file(Some(&self.1), path)
+                .map_err(|e| e.to_string())
+        }
+    }
+    let library = Library::load(Path::new(&std::env::var("ASR_LIB").expect("ASR_LIB"))).unwrap();
+    assert!(library.info().seal_available, "このビルドは暗号化できない");
+    let dir = std::env::temp_dir().join(format!("live-appdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("app.db");
+    let mut store = store::Store::open(&db).unwrap();
+    store
+        .set_terms(
+            "common",
+            &[store::Term {
+                term: "占星学ひみつ".into(),
+                reading: None,
+                aliases: Vec::new(),
+                boost: None,
+            }],
+        )
+        .unwrap();
+    let sealer = Arc::new(LibrarySealer(library.clone(), dir.join("user")));
+    let backups = app_core::DbBackups::open(&dir.join("b"), sealer).unwrap();
+    let info = backups.create(&db).unwrap();
+    let written = std::fs::read(dir.join("b").join(format!("{}.sealed", info.id))).unwrap();
+    let needle = "占星学ひみつ".as_bytes();
+    assert!(
+        !written.windows(needle.len()).any(|w| w == needle),
+        "暗号化されている"
+    );
+    let summary = backups.extract(&info.id, &dir.join("out.db")).unwrap();
+    assert_eq!(summary.dictionaries, vec![("共通辞書".to_owned(), 1)]);
+    // 別の利用者フォルダ（別の鍵）では開けない。
+    let other = app_core::DbBackups::open(
+        &dir.join("b"),
+        Arc::new(LibrarySealer(library, dir.join("other-user"))),
+    )
+    .unwrap();
+    assert!(other.extract(&info.id, &dir.join("out2.db")).is_err());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 実ライブラリでのバッチ文字起こし: Job 専用のエンジンで認識し、.vdoc を公開する。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn batch_transcribes_with_the_real_engine() {
+    use contract::BatchJobState;
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let root = std::env::temp_dir().join(format!("live-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let engines = RealEngines {
+        library: Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ"),
+        root: PathBuf::from(env("ASR_ROOT")),
+        english: None,
+    };
+    let core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            engines: Some(Arc::new(engines)),
+            data_dir: Some(root.join("data")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let audio = env("ASR_AUDIO");
+    let result = handle.execute(Command::EnqueueBatch {
+        paths: vec![audio.clone()],
+        output_dir: out.to_string_lossy().into_owned(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let output = loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(600))
+            .expect("バッチが終わりません");
+        if let CoreEvent::BatchChanged { batch } = event
+            && let Some(job) = batch.jobs.first()
+        {
+            match job.state {
+                BatchJobState::Completed => break PathBuf::from(job.output_path.clone().unwrap()),
+                BatchJobState::Failed | BatchJobState::NeedsInput => {
+                    panic!("失敗: {:?}", job.error)
+                }
+                _ => {}
+            }
+        }
+    };
+    let opened = vdoc::open(&output).expect("成果物を開ける");
+    let text: String = opened
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect();
+    eprintln!("batch text: {text}");
+    assert_ne!(text, "", "認識した本文がある");
+    assert!(opened.audio.is_some());
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}

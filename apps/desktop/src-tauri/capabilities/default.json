@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "メインウィンドウの権限。コアとの通信（アプリ独自のコマンド）とイベントの受信だけを許可する。",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

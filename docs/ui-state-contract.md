@@ -1,0 +1,346 @@
+# 画面状態の対応表（UI状態契約）
+
+- 文書バージョン: v0.1
+- 対応基本仕様: v3.14
+- 対応文書: docs/implementation-code-plan.md §4（UI ↔ コア契約）、docs/pen-dev-ui-design-instructions.md v1.0、docs/adr/0002-domain-model.md
+- 状態: 初版（レビュー待ち）。pen.dev の STEP 2（APP-01）着手前に共有する。
+- §3 の提案は契約 v0.2.0（`crates/contract`）に反映済み。差分: 提案の範囲 `range: { from, to }` は `from` / `to` に平坦化した。`DocumentPatch` は「アンカー直後のSegment群の置き換え」の列とした。`PlaybackStateChanged` は v0.3.0 で追加（`PlaybackView`: mode・segmentId・rate・volume）。`SettingsChanged`・§3.6 の文字時刻は、対応する機能の実装時に追加する。
+
+---
+
+## 1. この文書の役割
+
+pen.dev の各フレーム（APP-01〜17）と、コアがUIへ渡す状態・UIが送る操作を対応づける。
+
+- **デザイン側（ローカル Cursor + pen.dev）**: 本書の「表示する状態」の各値が、どう見えるかを作る。
+- **コア側**: 本書の状態を、仕様どおりの条件で作って送る。
+- **型の正本**: implementation-code-plan.md §4 の TypeScript 型（将来は Rust の `crates/contract` から ts-rs で生成）。本書は型を再定義せず、画面ごとにどの値を使うかと、§4 への追加提案（§3）を示す。
+
+pen.dev のレイヤー名は `領域 / 部品` 形式（例: `Header / StatusBar`）とし、本書の「レイヤー」列と揃える。
+
+---
+
+## 2. 全画面に共通する表示ルール
+
+これらは型でも表現し、UIで「ないものを作る」余地をなくす。
+
+| # | ルール | 型・値での表現 | 仕様 |
+|---|---|---|---|
+| R1 | 実測できない進捗率を出さない | `Progress = none / indeterminate / determinate(done,total)`。割合はコアが `determinate` を送ったときだけ表示 | 16.32, 6.3(指示書) |
+| R2 | 存在しない信頼度・品質値を出さない | 値は optional。`undefined` のとき欄ごと出さない（「—」や 0% で埋めない） | 16.19, 16.20.3 |
+| R3 | 未検証・実験的・モデル依存の機能を標準機能と見せない | `FeatureState = available / experimental / model-dependent / unverified / unavailable(reason)` | 16.19.1 |
+| R4 | Partial/Final本文は中央本文だけに出す | `StatusView` は本文テキストの欄を持たない | 16.20.6, 16.20.7 |
+| R5 | 永続化を確認していない音声を「保存済み」と見せない | 録音は `capturedUntil` と `persistedUntil` を別々に持つ | 16.26.1, 16.26.6 |
+| R6 | 色だけで状態を区別しない | 各状態にラベル・アイコン・線種のいずれかを併用（デザイン側の責務） | 11.2, 16.23.7 |
+| R7 | 操作が拒否されたときは理由を出す | コマンドの戻り値 `Rejected { code }`。文言は §6 の対応表 | 16.29.4, ADR-0002 |
+
+---
+
+## 3. §4 の契約への追加・修正提案（契約 v0.2 案）
+
+implementation-code-plan.md §4 の型に対して、仕様 v3.14 とドメイン実装（ADR-0002）から必要になった差分。採用時は契約バージョンを上げ、Mock を同時に更新する。
+
+### 3.1 SegmentView
+
+```ts
+interface SegmentView {
+  // ……§4.2 の既存項目……
+  timePrecision: 'segment' | 'chunk';     // 追加: Chunk範囲を代替採用したSegment（16.31）。精度表示に使う
+  autoReplaced?: {                        // 追加: 確定後の自動置き換えが直前に起きた（16.37.2）
+    kind: 'normalized' | 'corrected';     //   控えめな視覚的変化の表示用。Undoで戻せる
+    at: number;                           //   docRevision。表示を消すタイミングはUI側で決める
+  };
+  suggestions: SuggestionView[];          // 追加: 適用待ちの提案（16.37.2）。空配列なら何も出さない
+}
+
+interface SuggestionView {
+  id: string;
+  kind: 'normalized' | 'correction' | 'homophone';  // 編集済みSegmentへの正文化/補正、未採用の補正、同音語候補
+  range: { from: number; to: number };               // 書記素オフセット
+  replacement: string;
+}
+```
+
+### 3.2 ChunkView
+
+- `isNull` を**削除**する。Null Chunk は永続Chunkではなく、再認識コンテキストの空要素（16.2, 16.19.6, ADR-0002 §1.4）。再認識中の表示は §3.4 の `RecognitionLock.window` で扱う。
+- `representativeSpeaker` の `mixed` に話者一覧を持たせる: `{ kind: 'mixed'; ids: Id16[] }`（左ペインで「複数」表示の内訳をツールチップに出すため）。
+
+### 3.3 StatusView
+
+```ts
+interface StatusView {
+  // ……§4.5 の既存項目……
+  recording: {
+    state: 'idle' | 'starting' | 'recording' | 'stopping' | 'error';
+    device?: string; channels?: number;
+    capturedUntil?: SamplePos;            // 追加: 取得済み境界
+    persistedUntil?: SamplePos;           // 追加: 永続化を確認した境界（R5）
+    persistence: 'ok' | 'failed';         // 追加: 録音状態とは別に持つ（16.26.2）
+  };
+  engines: {                              // 追加: Live/Offline 2系統（16.37.4）
+    live: 'preparing' | 'ready' | 'error';         // preparing 中も録音は開始できる
+    offline: 'released' | 'loading' | 'ready' | 'busy';
+  };
+  limitedByMemory: FeatureKey[];          // 追加: メモリ不足で制限中の機能（16.37.4）
+}
+```
+
+### 3.4 RecognitionLock（再認識）
+
+```ts
+interface RecognitionLock {
+  jobId: string;
+  state: 'running' | 'cancelling';        // cancelling =「処理を中止しています」（7章）
+  lockedSegmentIds: Id16[];
+  lockedRange: { start: SamplePos; end: SamplePos };
+  window: {                               // 前・対象・後の3区間（16.2）
+    before: { kind: 'null' } | { kind: 'audio'; start: SamplePos; end: SamplePos };
+    target: { start: SamplePos; end: SamplePos };
+    after:  { kind: 'null' } | { kind: 'audio'; start: SamplePos; end: SamplePos };
+  };
+  progress: Progress;
+}
+```
+
+契約 v0.8.0: `MergeChunks` は音声認識が使え文書に音声があれば、結合した範囲を再認識する（再認識と同じロック・通知。Undo のラベルは「Chunk結合・再認識」で 1 回で戻る）。使えなければ構造だけを結合する（ADR-0002 I-14）。
+
+契約 v0.5.0: 再認識は `RequestReRecognition { chunkIds }`（隣接するChunk。離れていれば `ChunksNotAdjacent`）と `ReRecognizeRange { from, to }`（波形で選んだ範囲。Chunkはその境界で分かれる）で始める。受理すると `StatusChanged`（`asr.stage` =「再認識中」）、`RecognitionLockChanged`、`DocumentPatch`（`SegmentView.locked`、対象Chunkの `state` = `recognizing`）が届く。ロック中の範囲に触れる編集・Undo・Redo・再生は `Locked` で拒否し、範囲を鳴らしていた再生は止める。録音中・ほかの認識中は `Locked`。途中の Partial・Final は表示しない。完了すると、ロックを外した後に置き換えの `DocumentPatch`・`UndoStateChanged`（ラベル「再認識」/「Chunk分割・再認識」）・`FinalCommitted`・`Notice`（`reRecognitionDone`）。取り消し（`CancelJob`、ロックは `cancelling`）・失敗では文書は変わらず `Notice`（`reRecognitionCancelled` / `reRecognitionFailed`）。再認識したSegmentの話者は未割り当て（ADR-0002 I-11〜I-13）。
+
+### 3.5 FeatureStates の対象
+
+`FeatureKey` に少なくとも次を含める: `normalization`（正文化）, `contextCorrection`, `diarization`（話者分離）, `voiceprint`（声紋。封印不可なら `unavailable`）, `englishModel`, `arrayMode`, `hotwordsLive`, `dictionaryLive`。
+
+### 3.6 本文と波形の同期用データ
+
+16.24.1 により、文字時刻がある文字は文字時刻で、ない場合はSegmentの開始・終了で同期する。全文字の時刻を常時UIへ送ると大きいため、次のどちらかを契約に加える（M2で決定）。
+
+- 案A: `SegmentView.charStarts?: (SamplePos | null)[]`（書記素ごと、時刻なしは null）
+- 案B: 表示範囲のSegmentだけ問い合わせる `getAlignment(segmentIds)`
+
+UIは時刻なし（null）の文字に前後から補間した時刻を使わない（16.21.2）。
+
+---
+
+## 4. UIだけが持つ状態
+
+コアへ送らない一時状態。Undo対象外（16.29.3）。
+
+| 状態 | 値 | 備考 |
+|---|---|---|
+| 未確定編集バッファ | 対象Segment集合、編集中テキスト、キャレット | Enter で `CommitSegmentEdit`、Esc で破棄。対象外Segmentへのキャレット移動を抑止（16.22.1） |
+| 本文選択 | キャレット / 文字範囲 / Segment選択（単数・複数） | 3種類は別状態。Segment選択中に本文クリックで解除（16.21.5） |
+| 波形同期 | `synced` / `independent` | 波形の直接操作で independent。明示操作でのみ synced に戻す（16.23.3, 16.28） |
+| 波形表示 | ズーム、表示時間範囲、`merged` / `perChannel` | モノラルでは perChannel を出さない（16.23.2） |
+| 波形の範囲選択・仮境界 | 範囲 / 仮Chunk境界（確定前） | 範囲選択と境界調整は同じドラッグで同時に行わない（16.28） |
+| 自動追従 | 追従中 / 停止中（最新位置が画面外なら「最新の認識位置へ戻る」を表示） | 16.20.9 |
+| 文字送りキュー | 表示待ち文字数 | 標準20文字/秒。溜まったら加速 → 一括表示へ縮退（16.20.7） |
+| ペイン | 幅・折りたたみ・プリセット | `UpdateUiPrefs` で永続化（次回起動で復元） |
+
+---
+
+## 5. フレーム別の対応
+
+各表の「Mock」は implementation-code-plan.md §5 のシナリオ名。
+
+### APP-01 Main Editor / Idle（P0）
+
+| レイヤー | 表示する状態 | 操作（Command） |
+|---|---|---|
+| `Header / AppHeader` | プロジェクト名、読み取り専用・共有状態、`save.state`、canUndo/canRedo（`UndoStateChanged`） | `Save`, `Undo`, `Redo`, `OpenProject` |
+| `Header / StatusBar` | `StatusView` の各項目（§3.3）。優先度: 音声保全の障害 > 保存失敗 > エラー > 録音 > ASR > 保存状態 > その他 | — |
+| `Left / ChunkList` | `ChunkView[]`: 番号、時間範囲、`state`、`representativeSpeaker`（uniform / 複数 / 不明の3表示） | 選択 → 本文・波形の該当範囲へ移動（UI内） |
+| `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
+| `Editor / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
+| `Right / AsrSettings` | §APP-15 | §APP-15 |
+
+Mock: `idle`。
+
+### APP-02 Main Editor / Recording（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Header / StatusBar` | `recording.state`、デバイス、チャンネル、入力レベル（Stream `InputLevel`）、`persistedUntil` と `persistence`、`engines.live`（`preparing` 中は「認識準備中」＋不定進捗） | `StartRecording`, `StopRecording` |
+| `Editor / Transcript` | `PartialView`（薄い色・編集不可）を本文末尾に続けて表示。Final は通常色の `SegmentView` | Final済みSegmentは編集可（16.20.8） |
+| `Editor / Waveform` | 中央を時間アンカーに最新側へ伸びる波形。未永続化区間は永続化済みと区別 | — |
+| `Editor / JumpToLatest` | 最新の認識位置が画面外のときだけ表示 | UI内操作 |
+
+注意: 録音は Live エンジンの準備完了を待たずに開始できる（16.37.4）。「準備中だから録音できない」表示にしない。
+
+Mock: `recording`, `partialStorm`。
+
+### APP-03 Main Editor / Playback（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Header / Playback` | モード（停止 / セグメントループ）、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート） | `SetPlaybackMode`, `SetRate`, `SetVolume` |
+| `Editor / Transcript` | 再生中Segmentの識別表示 | キャレットが別Segmentへ移動 → `SetLoopSegment`（同一Segment内では送らない） |
+| `Editor / Waveform` | 再生ヘッド（Stream `PlaybackPosition`）。独立状態では範囲外を示す控えめな表示 | `Seek` |
+
+拒否: `NoValidTime`（時間範囲が無効なSegment。隣のSegmentへ自動で移らない）、`Locked`（再認識対象）。
+
+Mock: `playback`。
+
+契約 v0.8.0（P6, ADR-0004）: 波形の表示用データは `WaveformChanged { waveform: { state, progress, sampleRate, channels, frames, blockFrames, reason } }`（`none` / `preparing` / `ready` / `failed`。購読開始時にも届き、音声が替わると `preparing` から作り直す）。`ready` の後、表示範囲と区間数（画面の縦のピクセル数など、1〜8192）を `RequestWaveform { requestId, from, to, buckets, perChannel }` で問い合わせると、Stream の `WaveformPeaks { requestId, from, to, lanes }` が届く（`lanes` は統合なら 1 本、チャンネル別ならチャンネル数。各区間の `min`・`max` は -1.0〜1.0。音声の外は 0）。古い問い合わせの応答は `requestId` で捨てる。`channels` が 1 ならチャンネル別表示を出さない（16.23.2）。準備中の問い合わせは `FeatureUnavailable`。録音中の波形は後続（`state` = `none`）。
+
+### APP-04 Main Editor / Editing（P0）
+
+| 表示する状態 | 見せ方の要件 |
+|---|---|
+| キャレット / 文字範囲選択 / Segment選択（単数・複数） | 3種類を見分けられること |
+| 未確定編集 | 確定済み本文と区別（背景・下線等）。Enter=確定、Esc=取り消しが分かる |
+| 未確定中に別Segmentへ移動しようとした | 移動しない。確定か取り消しを促す短い表示（16.22.1） |
+| `editProtected` のSegment | 後着のASR結果で上書きされない。正文化・補正は `suggestions` として控えめに表示（16.37.2） |
+| `autoReplaced` のSegment | 未編集Segmentが自動で置き換わったことを控えめに示す（Undoで戻せる） |
+| 複数話者の結合Segment | span境界ごとに話者マーカー。同じ話者が続く部分では繰り返さない |
+| 話者ラベル・時刻の表示ON/OFF | 2つは独立（初期値は両方ON） |
+
+操作: `CommitSegmentEdit`（Enter）、`SplitSegment`、`MergeSegments`、`AssignSpeaker`（既定はキャレットのspanのみ。Segment全体・複数は明示的な別操作）、提案の適用（`ApplySuggestion` — 契約へ追加提案）。
+
+拒否（§6）: `NoTargetSegment`, `SplitAtEdge`, `SplitTimeUndetermined`, `MergeNotAdjacent`, `GraphemeBoundary`, `StaleRevision`, `Saving`, `Locked`。
+
+Mock: `editing`。
+
+### APP-05 Main Editor / Re-recognition（P0）
+
+| レイヤー | 表示する状態 | 操作 |
+|---|---|---|
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。確定（Enter）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
+| `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
+| `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
+| 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
+
+注意: メモリ不足の環境では、再認識が「録音停止中のみ」等に制限される（`limitedByMemory`、16.37.4）。
+
+Mock: `reRecognition`。
+
+### APP-06 Main Editor / Saving（P0）
+
+| 状態 | 表示 |
+|---|---|
+| `save.state = saving` | 対象プロジェクト名、編集不可（入力すると `Saving` で拒否）。録音・ASRは止まったように見せない |
+| `saved` | 短い成功通知。ステータスを「保存済み」へ |
+| `failed` | エラー内容、既存の .vdoc は保持されていること、再試行・復旧の操作 |
+
+Mock: `saving`。
+
+契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`）が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。 開いた・保存した .vdoc の音声は手元へ写して読む（ADR-0003 §7.1）。写せなければ `Notice` `audioCacheFailed`（警告: 保存先との接続が切れると音声を読めなくなる）。
+
+### APP-07 Main Editor / Compact（P0）
+
+UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波形の自動折りたたみと再表示操作。再展開時に選択・スクロール位置を復元する。
+
+### APP-08 Home / Projects（P1）
+
+最近のプロジェクト（名前・場所・更新日時・読み取り専用・アクセス不可）。操作: `NewProject`, `OpenProject`, `ImportAudio`, バッチへ移動。読み込みエラーのファイルを勝手に修復・上書きする操作を置かない。
+
+契約 v0.6.0: 開いているプロジェクトは `ProjectChanged { project: { path, name, dirty } }`（購読開始時にも届く）。`NewProject` / `OpenProject { path }` / `CloseProject` / `ImportAudio` / `StartRecording` は、保存していない変更があると `UnsavedChanges` で拒否する。破棄の確認後、`NewProject` / `OpenProject` / `CloseProject` は `discardUnsaved: true` で送り直す（取り込み・録音は先に `NewProject { discardUnsaved: true }`）。開けないファイルは `ProjectUnreadable`（理由つき。ファイルは変えない）。取り込み・録音は新しいプロジェクト（保存先なし）を始める。
+
+契約 v0.7.0（P4-04, ADR-0003 §5〜§7）:
+- 保存履歴: `ProjectChanged.project` に `revisions`（古い順、最大 10 件。`id`・`parent`・`createdAt`・`generation`・`changed`（`chunks` / `transcript` / `alignment` / `speakers` / `lineage`））と `baseRevision`（次の保存の親）。`RestoreRevision { revisionId, discardUnsaved? }` で戻すと文書が置き換わって未保存になる（新しい履歴は作らない。保存すると戻した版からの変更として記録）。`Notice` は `revisionRestored`。
+- バックアップ: `BackupsChanged { backups: { available, reason, intervalMinutes, running, items } }`（購読開始時にも届く。`items` は開いているプロジェクトの世代、古い順・最大 10 件）。`BackupProject`（保存済みの .vdoc を今すぐ。前回から変わっていなければ作らず `backupUnchanged`）、`SetBackupInterval { minutes }`（10〜60 の 10 分単位、既定 30。範囲外は `InvalidSetting`）、`RestoreBackup { backupId, path?, discardUnsaved? }`（検査してから復元して開く。`path` 省略時は元の場所。置き換える前のファイルは「(復元前)」の別名で残し、`Notice` `backupRestored` に場所を出す）。自動バックアップの結果は失敗（`backupFailed`）と容量不足で古い世代を消したとき（`backupMadeRoom`）だけ知らせる。
+- 設定・辞書のバックアップ（契約 v0.14.0, ADR-0005 §9）: `AppDbBackupsChanged { backups: { unavailable, working, items: [{ id, createdAt, dictionaries, terms }] } }`（購読開始時にも届く。新しい順、7 世代まで）。自動で作る（起動時・1 日ごと・終了時）ので、画面は世代の一覧と「今すぐバックアップ」（`BackupAppDb`）・「この時点へ戻す」（`RestoreAppDb { backupId }`）を出す。`unavailable` があれば（暗号化できない環境など）理由を出して操作を無効にする（`FeatureUnavailable`）。戻す前に、戻すと以後の設定・辞書の変更が失われることを確かめる。結果は `Notice`: `appDbBackedUp`（手動のときだけ）・`appDbBackupFailed`・`appDbRestored`（失われた辞書・語があれば `warning` で列挙）・`appDbRecovered`（起動時に壊れた DB を自動で戻した）・`appDbRecoveryFailed`。無い世代は `UnknownItem`、作成中の復元は `Locked`、読めない世代は `FileAccess`。声紋はこのバックアップに含まれない（声紋ストアは別）。
+- 残った一時ファイル: 起動時に `LeftoversChanged { leftovers }`（`id`・`path`・`target`・`verified`・`problem`・`updatedAt`）と `Notice` `leftoversFound`。`RecoverLeftover { leftoverId, discardUnsaved? }` は検査に通ったものを「<名前> (復旧).vdoc」にして開く（元の .vdoc は変えない、`leftoverRecovered`）。`DiscardLeftover { leftoverId }` は利用者が確かめた後にだけ送る（自動では消さない）。検査に通らないものは回収できない（`ProjectUnreadable`）。
+
+### APP-09 Import Audio（P1）
+
+実際に取得できたメタデータだけ（形式・長さ・サンプルレート・チャンネル数・サイズ）。デコード可否: `checking / supported / unsupported / environment-dependent`（16.34.3）。複数ファイルはバッチへ誘導。原本は変更しないことを明示。
+
+### APP-10 Batch Queue（P1）
+
+ファイルごとに `state`（待機・処理中・完了・エラー・中断・再指定待ち）、段階名、`Progress`。全体進捗は「完了数／総数」と不定進捗を併用できる（16.32）。100%は出力の最終化・検証が終わってから。リアルタイム処理優先で縮退・待機中の表示。操作: `RetryBatchJob`（エラーのみ）、`PauseBatch`, `ResumeBatch`, 入力ファイルの再指定（同一性不一致時、16.33）。
+
+契約 v0.16.0（ADR-0006）: 状態は `BatchChanged { batch }`（購読開始時にも届く）。`batch` は `unavailable`（あれば理由を出して操作を無効に）・`paused`・`throttle`（`full` / `reduced` = 録音・画面の認識中で縮退 / `waiting` = 画面の認識が遅れているので待機）・`lastOutputDir`（出力先の初期値）・`jobs`（投入順）・`completed` / `total`（全体は「完了数／総数」で出し、処理量の割合のようには見せない）。1 件は `{ id, inputPath, inputName, outputDir, outputPath, state, stage, progress, error, attempts }`。`state` は `queued`・`running`・`publishing`（処理中として見せてよい）・`completed`・`failed`・`interrupted`（次は先頭から処理）・`cancelled`・`needsInput`（再指定待ち）。`stage` は `checking`（入力の確認）・`recognizing`（読み込み・前処理・認識）・`saving`（保存・検証・公開）で、`progress` は `recognizing` のときだけ実測の割合、ほかは不定。完了は公開後だけ。操作: 登録 `EnqueueBatch { paths, outputDir }`（ファイル選択・ドラッグ&ドロップ。出力先は既にあるフォルダ。読めないファイルは飛ばして `batchEnqueued` の `warning` で列挙）、`PauseBatch` / `ResumeBatch`（全体。処理中の Job は中断になり再開で先頭から）、`CancelBatchJob { jobId }` / `CancelBatch`、`RetryBatchJob { jobId }`（エラー・取り消し・中断・再指定待ち。完了は `InvalidSetting`）/ `RetryFailedBatch`、`RelocateBatchInput { jobId, path }`（同じ内容のときだけ。違えば `InvalidSetting` で、新しく登録するよう案内する）、`RemoveBatchJob { jobId }`（終わった Job を一覧から外す。成果物は消さない）。成果物は出力先に `<入力の名前>.vdoc`（あれば `(2)` などの連番。既存のファイルは上書きしない）。`Notice`: `batchEnqueued`・`batchRestored`（起動時に前回の Job を復元・再開した）・`batchJobFailed`・`batchJobNeedsInput`・`batchFinished`。`StatusView.batch` は処理中・待機の数と全体の完了数。
+
+### APP-11 Search & History（P1）
+
+検索結果 → 該当Segmentへ移動。Revision履歴（最大10件、日時・OSユーザー名・概要）、プレビュー、復元確認。復元自体は新しいRevisionを作らない。Undo/Redoとは別物として見せる。
+
+### APP-12 Speaker Library（P1）
+
+声紋の正本は ASR ライブラリの暗号化声紋ストア（16.37.3）。契約 v0.4.0: 状態は `VoiceprintsChanged`（`VoiceprintLibraryView`: `state` = `loading` / `ready` / `unavailable{reason}` / `accessDenied{reason}`、`profiles`、`working`）。操作は `RefreshVoiceprints`・`EnrollVoiceprint`（文書の音声の `from`〜`to`、3〜120 秒）・`RenameVoiceprint`・`SetVoiceprintActive`・`DeleteVoiceprint`。受理後の結果は `VoiceprintsChanged` と `Notice`（`voiceprintEnrolled` / `voiceprintTooShort` / `voiceprintBusy` = 別のプログラムが書き込み中で何も変えていない / `voiceprintAccessDenied` / `voiceprintNotFound` / `voiceprintModelMissing` / `voiceprintFailed`）。操作中（`working`）の次の操作は `VoiceprintBusy`、居ない人は `UnknownVoiceprint` で拒否。表示: 話者一覧、声紋の登録状態、`FeatureStates.voiceprint`（封印不可の環境では機能ごと「利用不可」と理由）。登録は明示操作のみ。候補の音声範囲をプレビューし、長さ・品質の条件を満たさなければ理由を出して登録不可。Undoで声紋ストアの登録は消えない（プロジェクト内の割当だけ戻る）ことを示す。
+
+### APP-13 Dictionary Library（P1）
+
+共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
+
+契約 v0.9.0（P7, ADR-0005）: 一覧は `DictionariesChanged { dictionaries: [{ id, name, common, termCount }] }`（共通辞書 `id = "common"` が先。購読開始時にも届く）。操作は `CreateDictionary { name }`・`RenameDictionary { dictionaryId, name }`・`DeleteDictionary { dictionaryId }`（共通辞書は `InvalidSetting`）・`SetDictionaryTerms { dictionaryId, terms }`（全体を置き換える。1 語でも規則に合わなければ何も変えず `InvalidSetting` と理由）・`RequestDictionaryTerms { dictionaryId }`（答えは `DictionaryTerms { dictionaryId, terms }`）。語は `{ term, reading, aliases, boost }`: 用語・別名は 64 文字まで、読みはひらがな・カタカナ、別名は 16 個まで、重みは 0 より大きく 10 以下（無ければ長さから決まる）、同じ辞書に同じ用語は 1 つ。無い辞書は `UnknownItem`。辞書の中身が変わるとエンジンを作り直して反映する（`AsrSettingsChanged.settings.engine`、APP-15）。契約 v0.10.0: プロジェクトで使う追加辞書を `SetProjectDictionaries { dictionaryIds }`（優先する順。共通辞書は常に使うので含めると `InvalidSetting`、重複も `InvalidSetting`、無い辞書は `UnknownItem`）で選ぶ。選択は .vdoc に参照（ID と名前）として保存し、辞書の本体は入れない。エンジンへは共通辞書、選んだ追加辞書の順にまとめて渡し、同じ用語は先のものが勝つ。表示は `AsrSettingsChanged.settings.projectDictionaries`（`{ id, name, available }`）。この PC に無い辞書（別の PC で作ったプロジェクトなど）は `available = false` で使われないが、選び直しても参照は残せる。
+
+### APP-14 Settings（P1）
+
+契約 v0.15.0（声紋ストアのバックアップ, ADR-0005 §10）: `VoiceprintLibraryView.backups` に `[{ id, createdAt, kind: "device" | "passphrase", profiles }]`（新しい順、種類ごとに 7 世代）。端末用（`device`）は自動で作られ（起動時・声紋を変えたとき）、この PC・この利用者でしか戻せない。「今すぐバックアップ」は `BackupVoiceprints {}`、「パスフレーズで保護したバックアップ」は `BackupVoiceprints { passphrase }`（8 文字以上。別の PC へ移すためのもの。パスフレーズは保存されないので、忘れると戻せないことを画面に書く。話者識別のエンジンが準備できていなければ `FeatureUnavailable`）。戻すのは `RestoreVoiceprints { backupId, passphrase? }`（一覧の世代）か `RestoreVoiceprints { path, passphrase }`（別の PC から持ってきた `.seaset` をファイル選択で指定）。戻す前に、今の声紋が置き換わることを確かめる（元は自動で退避される）。結果は `Notice`: `voiceprintBackedUp`・`voiceprintBackupFailed`（自動作成の失敗）・`voiceprintRestored`・`voiceprintAccessDenied`（別の PC の鍵の世代、ストアは元のまま）・`voiceprintFailed`（パスフレーズ違いなど）。無い世代は `UnknownItem`、指定の誤り・パスフレーズ無し・短すぎは `InvalidSetting`、録音・認識の途中は `Locked`。声紋の一般の書き出しは無い（16.19.10）。
+
+アプリ共通とプロジェクト固有を区別。自動保存（初期OFF、10分単位）、プロジェクトBackup（30分・最大10世代）、声紋ストアのBackup、ショートカット（カテゴリ別一覧・検索・競合検知・リセット）、文字送り速度、正文化の既定値（初期ON）。
+
+### APP-15 ASR Settings / Right Pane（P0）
+
+各設定項目について次の4つを表示する。
+
+| 値 | 表示 |
+|---|---|
+| 値 | 現在値 |
+| スコープ | 共通既定値 / プロジェクト上書き（上書き中は区別、既定へ戻す操作） |
+| 反映時期 | 実行中に反映 / 次の認識から（`FeatureStates` の `*Live`） |
+| 機能状態 | R3 の `FeatureState` |
+
+基本設定: 認識モード（auto / mix / separate。array は条件付きで控えめに）、主言語、英語認識（初期OFF。有効化でバックグラウンドロード、次の録音・認識から適用）、正文化（初期ON）、話者識別、追加辞書、既知話者の範囲。操作: `UpdateAsrSetting { scope, key, value }`。
+
+契約 v0.10.0: プロジェクトの上書きは `SetProjectAsrSetting { setting: "english" | "normalize", value }`（`value` が `null` ならアプリ共通の値に戻す。英語モデルが無いのに `true` は `FeatureUnavailable`）。プロジェクトの変更として未保存になり、.vdoc（版 1.2 の `project.json` の `asrSettings`）に保存する。Undo の対象ではない。`settings` に `projectEnglish`・`projectNormalize`（上書き。無ければ `null`）と `effectiveEnglish`・`effectiveNormalize`（実際に使う値）が加わる。上書き中の項目は共通既定値と区別して表示し、「既定へ戻す」で `value: null` を送る。プロジェクトを開く・新しくするとエンジンはそのプロジェクトの設定で作り直す。
+
+契約 v0.11.0: 話者識別を `SetAsrSettings { speakers }`（アプリ共通、初期 ON）と `SetProjectAsrSetting { setting: "speakers", value }`（プロジェクトの上書き）で切り替える。`settings` に `speakers`・`projectSpeakers`・`effectiveSpeakers` が加わる。反映はエンジンの作り直し（次の録音・認識から）。既知話者の範囲は `SetProjectKnownSpeakers { profileIds }`（声紋ストアの人の ID。`null` で限定しない。重複は `InvalidSetting`、声紋ストアにいない人は `UnknownVoiceprint`）で決め、.vdoc に参照として保存する（未保存の変更になり、Undo の対象ではない）。表示は `settings.knownSpeakers`（`{ id, name, available }` の並び。限定しなければ `null`）。範囲外の人と識別された発話には話者を付けない（強制的に割り当てない）ので、話者なしとして表示し、手で割り当てられるようにする。この PC の声紋ストアにいない人は `available = false`。
+
+契約 v0.12.0: 本文の修正を確定すると、修正から見つけた用語の候補が `TermSuggested { segmentId, term, wrong }` で届くことがある（`wrong` は修正前の表記。空なら書き足した語）。自動では登録しないので、控えめな提案（例: 「『クバネティス』を辞書に登録」）として出し、ユーザーが選んだら `AddDictionaryTerm { dictionaryId, term, alias }`（`alias` に `wrong` を渡すと、次から誤記を用語に置き換える。同じ用語があれば別名だけ加える。規則違反は `InvalidSetting`、無い辞書は `UnknownItem`）を送る。無視しても何も起きない。候補を出すかは `SetAsrSettings { suggestTerms }`（`settings.suggestTerms`、既定 ON）。
+
+契約 v0.13.0: 設定の書き出しは `ExportSettings { path }`、取り込みは `ImportSettings { path }`（場所は UI のファイル選択で決める。拡張子は `.json`）。書き出すのは ASR 設定・ホットワード・辞書で、声紋とプロジェクトの設定は含まない（画面にもそう書く）。取り込みは消さずに合わせる（設定の値は置き換え、ホットワードと辞書の語は足す。追加辞書は名前で合わせ、無ければ作る）。結果は `Notice`（`settingsExported` / `settingsImported`。英語モデルの無い PC で英語認識を取り込まなかったなどは `warning`）と `AsrSettingsChanged`・`DictionariesChanged`。形式・版・規則が合わなければ何も変えずに `InvalidSetting` と理由、ファイルを読み書きできなければ `FileAccess`。
+
+契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
+
+
+### APP-16 Dialogs & Menus（P1）
+
+確認ダイアログは「対象・影響範囲・取り消せるか」を具体的に書く。少なくとも: 話者割当・新規話者・統合、声紋登録候補の確認、Segment分割・結合、Chunk境界確定、再認識（3区間を図示）、Revision復元、保存失敗、読み取り専用、共有ファイル競合・切断、未確定編集の確定／取り消し案内。
+
+### APP-17 Error & Recovery（P1）
+
+4区分で表示: 状態 / 影響 / 保全されているデータ / 次の操作（16.26.4）。復旧データ（録音一時ファイル・ジャーナル）は自動削除しない。音声の有効範囲（最後に永続化を確認した位置）を示す。
+
+契約 v0.18.0: 起動時に `RecoveriesChanged { recoveries }`（残っていた録音。購読開始時にも届く）。1 件は `{ id, path, createdAt, sampleRate, channels, frames（有効な範囲）, discardedBytes（捨てた書きかけ）, problem }`。`problem` があるものは開けない（削除だけ）。操作: `ApplyRecovery { recoveryId, discardUnsaved? }`（新しい未保存のプロジェクトとして開く。`UnsavedChanges` なら確認して送り直す。保存すると録音ファイルは片付く）、`DiscardRecoveryLater { recoveryId }`（今回だけ一覧から外す。次の起動でまた出る）、`DeleteRecovery { recoveryId }`（利用者が確かめてから消す）。保存の一時ファイルは従来どおり `LeftoversChanged`・`RecoverLeftover`・`DiscardLeftover`。
+
+---
+
+## 6. 拒否理由コードと表示
+
+| code | 起きる操作 | 表示の要点 | 根拠 |
+|---|---|---|---|
+| `Locked` | 再認識対象の編集・再生・重複再認識 | 再認識中のため操作できない。対象外は操作可 | 7章 |
+| `Saving` | 保存中の編集 | 保存が終わるまで編集できない | 16.7, 10.1 |
+| `StaleRevision` | 編集の確定・Undo | 対象が別の操作で変わった。最新状態で再操作 | 16.29.4 |
+| `NoValidTime` | ループ再生 | このSegmentは有効な音声時間がないため再生できない | 16.22 #18 |
+| `NoTargetSegment` | 全Segmentを選択して入力 | 入力先のSegmentがない（ADR-0002 I-1） | 16.21.2 |
+| `SplitAtEdge` | 先頭・末尾での分割 | 先頭・末尾では分割できない | 16.22 #14 |
+| `SplitTimeUndetermined` | 文字時刻のない位置での分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
+| `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
+| `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
+| `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |
+| `PendingEdit` | 未確定編集中の別Segment移動・編集 | Enterで確定かEscで取り消し | 16.22.1 |
+| `InvariantViolation` | 上記以外の整合性違反 | 操作は適用されず元の状態のまま | 16.35.3 |
+| `MemoryLimited` | メモリ不足で制限中の機能 | この環境では録音停止中のみ利用可能、等 | 16.37.4 |
+| `FeatureUnavailable` | 利用不可の機能（例: 封印不可の声紋） | 理由を表示（`FeatureState.unavailable.reason`） | 16.37.3 |
+| `UnsavedChanges` | 未保存の変更がある状態での新規・開く・閉じる・取り込み・録音開始 | 保存するか破棄するかを確認。破棄なら `discardUnsaved: true` | 4.5, ADR-0003 V-5 |
+| `SaveLocationRequired` | 保存先の無い `Save` | 保存先を選ぶダイアログ → `SaveAs` | 4章 |
+| `ProjectUnreadable` | 開けない .vdoc | 理由（壊れている・新しい版・危険な中身など）。ファイルは変えていない。修復・上書きの操作を出さない | 16.9, 16.18.10 |
+| `UnknownItem` | 無い Revision・バックアップ・一時ファイルの指定 | 一覧が古い。最新の一覧で選び直す | ADR-0003 §5〜§7 |
+| `InvalidSetting` | 範囲外の設定値（バックアップの周期など） | 設定できる範囲を表示 | 16.19.14 |
+| `FileAccess` | 指定したファイルを読み書きできない（設定の書き出し・取り込み） | 理由を出し、別の場所を選び直せるようにする | 16.19.8 |
+
+---
+
+## 7. 未決事項・デザイン上の仮置き
+
+| # | 事項 | 扱い |
+|---|---|---|
+| U1 | `autoReplaced` 表示を消すタイミング | 決定（v0.17.0, ADR-0007 §3）: コアは置き換えた文のまま未編集の間だけ出す。見せる長さは UI が `at` で決める（推奨: 次の利用者の操作まで、または数秒でフェード） |
+| U2 | 提案（suggestions）の見せ方と適用操作 | 決定（v0.17.0）: `ApplySuggestion`（1 Undo 単位）・`DismissSuggestion`。同じ `from`/`to` は同じ箇所の候補 |
+| U3 | 本文と波形の同期データ（§3.6 案A/B） | 当面は Segment の `start`/`end` で同期する（文字時刻のない文字と同じ扱い）。文字単位は後続で案B |
+| U4 | ステータスバーの優先度順（§APP-01） | 本書の案。デザインで検証 |
+| U5 | 波形の未永続化区間の見せ方 | デザインで案を作る。仕様は「保存済みと見せない」 |

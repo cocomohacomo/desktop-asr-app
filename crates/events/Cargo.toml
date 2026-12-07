@@ -1,0 +1,17 @@
+[package]
+name = "events"
+version = "0.1.0"
+description = "Job世代管理と順序付きイベント配送"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+domain.workspace = true
+
+[dev-dependencies]
+domain.workspace = true
+
+[lints]
+workspace = true

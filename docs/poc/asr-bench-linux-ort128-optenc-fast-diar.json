@@ -1,0 +1,124 @@
+{
+  "audio": {
+    "gap_sec": 1.5,
+    "repeat": 18,
+    "source": "/home/user/sherpa-embed-asr/testdata/fixtures/mic_clip_5s.wav",
+    "total_sec": 117.0
+  },
+  "baseline_finals": "うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月十日",
+  "encoder": "/tmp/claude-0/s/742259243291/scratchpad/encoder.int8.opt.onnx",
+  "host": {
+    "arch": "x86_64",
+    "cpus": 4,
+    "os": "linux"
+  },
+  "library": "0.20.0",
+  "runs": [
+    {
+      "cpu_per_audio_s": 0.07,
+      "cpu_s": 8.23,
+      "destroy_s": 0.068,
+      "engine_rtf": 0.045,
+      "fed_s": 0.004,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 3.027,
+      "latency": null,
+      "name": "fast-diar pool1 Host",
+      "normalized_after_final_s": {
+        "max": 0.419,
+        "n": 18,
+        "p50": 0.104,
+        "p90": 0.201
+      },
+      "options": "root=/home/user/sherpa-embed-asr;encoder=/tmp/claude-0/s/742259243291/scratchpad/encoder.int8.opt.onnx;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;diarization_backend=host;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 1.08059606,
+      "push": {
+        "calls": 117,
+        "max_ms": 20.36,
+        "mean_ms": 9.13,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.696,
+      "text_latency_max_s": 0.419259,
+      "wall_rtf": 0.026,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.072,
+      "cpu_s": 8.39,
+      "destroy_s": 0.093,
+      "engine_rtf": 0.045,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 3.189,
+      "latency": null,
+      "name": "fast-diar pool1 Native",
+      "normalized_after_final_s": {
+        "max": 0.642,
+        "n": 18,
+        "p50": 0.125,
+        "p90": 0.264
+      },
+      "options": "root=/home/user/sherpa-embed-asr;encoder=/tmp/claude-0/s/742259243291/scratchpad/encoder.int8.opt.onnx;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;diarization_backend=native;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 1.06049641,
+      "push": {
+        "calls": 117,
+        "max_ms": 27.28,
+        "mean_ms": 8.807,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.804,
+      "text_latency_max_s": 0.642354,
+      "wall_rtf": 0.027,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.123,
+      "cpu_s": 14.34,
+      "destroy_s": 0.067,
+      "engine_rtf": 0.097,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": false,
+      "finals_text": "うん今月一日|うん今月|うん今月か|うん今月中旬|うん今月|うん今月中旬|うん今月中旬|うん今月|うん今月中旬|うん今月|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月一日|うん今月中旬",
+      "finished_s": 4.306,
+      "latency": null,
+      "name": "fast-diar pool1 off",
+      "normalized_after_final_s": {
+        "max": 0.438,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.001
+      },
+      "options": "root=/home/user/sherpa-embed-asr;encoder=/tmp/claude-0/s/742259243291/scratchpad/encoder.int8.opt.onnx;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 4.07683682,
+      "push": {
+        "calls": 117,
+        "max_ms": 17.877,
+        "mean_ms": 10.784,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.547,
+      "text_latency_max_s": 0.437864,
+      "wall_rtf": 0.037,
+      "warmup": false
+    }
+  ]
+}

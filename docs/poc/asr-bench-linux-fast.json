@@ -1,0 +1,403 @@
+{
+  "audio": {
+    "gap_sec": 1.5,
+    "repeat": 18,
+    "source": "/home/user/sherpa-embed-asr/testdata/fixtures/mic_clip_5s.wav",
+    "total_sec": 117.0
+  },
+  "baseline_finals": "うん今月一日|うん今月|うん今月か|うん今月中旬|うん今月|うん今月中旬|うん今月中旬|うん今月|うん今月中旬|うん今月|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月中旬|うん今月一日|うん今月中旬",
+  "encoder": null,
+  "host": {
+    "arch": "x86_64",
+    "cpus": 4,
+    "os": "linux"
+  },
+  "library": "0.20.0",
+  "runs": [
+    {
+      "cpu_per_audio_s": 0.298,
+      "cpu_s": 34.89,
+      "destroy_s": 0.06,
+      "engine_rtf": 0.085,
+      "fed_s": 0.004,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 11.391,
+      "latency": null,
+      "name": "fast pw1 nt1",
+      "normalized_after_final_s": {
+        "max": 0.003,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.0
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=1;parallel_workers=1;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 0,
+      "push": {
+        "calls": 117,
+        "max_ms": 1237.615,
+        "mean_ms": 95.858,
+        "stalls_over_50ms": 20
+      },
+      "ready_s": 1.85,
+      "text_latency_max_s": 0.039339,
+      "wall_rtf": 0.097,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.268,
+      "cpu_s": 31.3,
+      "destroy_s": 0.053,
+      "engine_rtf": 0.078,
+      "fed_s": 0.005,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 10.319,
+      "latency": null,
+      "name": "fast pw1 nt2",
+      "normalized_after_final_s": {
+        "max": 0.001,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.0
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=1;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 0,
+      "push": {
+        "calls": 117,
+        "max_ms": 1074.129,
+        "mean_ms": 86.953,
+        "stalls_over_50ms": 20
+      },
+      "ready_s": 1.947,
+      "text_latency_max_s": 0.026901,
+      "wall_rtf": 0.088,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.244,
+      "cpu_s": 28.6,
+      "destroy_s": 0.059,
+      "engine_rtf": 0.107,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 7.689,
+      "latency": null,
+      "name": "fast pw2 nt1",
+      "normalized_after_final_s": {
+        "max": 3.464,
+        "n": 18,
+        "p50": 1.123,
+        "p90": 2.507
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=1;parallel_workers=2;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 6.41993729,
+      "push": {
+        "calls": 117,
+        "max_ms": 413.215,
+        "mean_ms": 13.741,
+        "stalls_over_50ms": 1
+      },
+      "ready_s": 1.521,
+      "text_latency_max_s": 3.46363,
+      "wall_rtf": 0.066,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.264,
+      "cpu_s": 30.85,
+      "destroy_s": 0.057,
+      "engine_rtf": 0.116,
+      "fed_s": 0.002,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 8.184,
+      "latency": null,
+      "name": "fast pw2 nt2",
+      "normalized_after_final_s": {
+        "max": 3.376,
+        "n": 18,
+        "p50": 1.051,
+        "p90": 2.531
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=2;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 6.9077405,
+      "push": {
+        "calls": 117,
+        "max_ms": 549.235,
+        "mean_ms": 15.103,
+        "stalls_over_50ms": 1
+      },
+      "ready_s": 1.683,
+      "text_latency_max_s": 3.37662,
+      "wall_rtf": 0.07,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.126,
+      "cpu_s": 14.79,
+      "destroy_s": 0.086,
+      "engine_rtf": 0.102,
+      "fed_s": 0.002,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 4.57,
+      "latency": null,
+      "name": "fast pw3 nt1",
+      "normalized_after_final_s": {
+        "max": 0.228,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.043
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=1;parallel_workers=3;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 4.28693537,
+      "push": {
+        "calls": 117,
+        "max_ms": 17.778,
+        "mean_ms": 10.299,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.92,
+      "text_latency_max_s": 0.228357,
+      "wall_rtf": 0.039,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.186,
+      "cpu_s": 21.72,
+      "destroy_s": 0.156,
+      "engine_rtf": 0.154,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 6.668,
+      "latency": null,
+      "name": "fast pw3 nt2",
+      "normalized_after_final_s": {
+        "max": 0.285,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.113
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=3;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 6.32811942,
+      "push": {
+        "calls": 117,
+        "max_ms": 17.243,
+        "mean_ms": 9.461,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.785,
+      "text_latency_max_s": 1.74985,
+      "wall_rtf": 0.057,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.149,
+      "cpu_s": 17.38,
+      "destroy_s": 0.079,
+      "engine_rtf": 0.132,
+      "fed_s": 0.01,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 5.813,
+      "latency": null,
+      "name": "fast pw4 nt1",
+      "normalized_after_final_s": {
+        "max": 2.597,
+        "n": 18,
+        "p50": 0.811,
+        "p90": 1.898
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=1;parallel_workers=4;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 4.20074011,
+      "push": {
+        "calls": 117,
+        "max_ms": 44.286,
+        "mean_ms": 15.207,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 3.474,
+      "text_latency_max_s": 2.59654,
+      "wall_rtf": 0.05,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.125,
+      "cpu_s": 14.57,
+      "destroy_s": 0.055,
+      "engine_rtf": 0.111,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 4.854,
+      "latency": null,
+      "name": "fast pw4 nt2",
+      "normalized_after_final_s": {
+        "max": 1.969,
+        "n": 18,
+        "p50": 0.541,
+        "p90": 1.447
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=4;asr_pool_threads=0;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 3.67305597,
+      "push": {
+        "calls": 117,
+        "max_ms": 22.128,
+        "mean_ms": 11.012,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.801,
+      "text_latency_max_s": 1.96862,
+      "wall_rtf": 0.041,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.121,
+      "cpu_s": 14.16,
+      "destroy_s": 0.056,
+      "engine_rtf": 0.098,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 4.377,
+      "latency": null,
+      "name": "fast pw3 nt2 pool1",
+      "normalized_after_final_s": {
+        "max": 0.339,
+        "n": 18,
+        "p50": 0.0,
+        "p90": 0.001
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 4.14582252,
+      "push": {
+        "calls": 117,
+        "max_ms": 11.813,
+        "mean_ms": 8.452,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.703,
+      "text_latency_max_s": 0.339371,
+      "wall_rtf": 0.037,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.208,
+      "cpu_s": 24.38,
+      "destroy_s": 0.08,
+      "engine_rtf": 0.128,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 6.536,
+      "latency": null,
+      "name": "fast pw3 nt2 pool2",
+      "normalized_after_final_s": {
+        "max": 2.98,
+        "n": 18,
+        "p50": 0.908,
+        "p90": 2.672
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=3;asr_pool_threads=2;emit_partials=0",
+      "partials_delivered": 0,
+      "pool_wait_s": 5.29789072,
+      "push": {
+        "calls": 117,
+        "max_ms": 36.06,
+        "mean_ms": 15.303,
+        "stalls_over_50ms": 0
+      },
+      "ready_s": 1.675,
+      "text_latency_max_s": 2.98021,
+      "wall_rtf": 0.056,
+      "warmup": false
+    },
+    {
+      "cpu_per_audio_s": 0.225,
+      "cpu_s": 26.35,
+      "destroy_s": 0.062,
+      "engine_rtf": 0.136,
+      "fed_s": 0.001,
+      "feed": {
+        "max_push_ms": 1000,
+        "min_push_ms": 100
+      },
+      "finals": 18,
+      "finals_match_baseline": true,
+      "finished_s": 7.117,
+      "latency": null,
+      "name": "fast pw3 nt2 partials",
+      "normalized_after_final_s": {
+        "max": 4.21,
+        "n": 18,
+        "p50": 1.887,
+        "p90": 3.224
+      },
+      "options": "root=/home/user/sherpa-embed-asr;num_threads_asr=2;parallel_workers=3;asr_pool_threads=0;emit_partials=1",
+      "partials_delivered": 1,
+      "pool_wait_s": 5.59535635,
+      "push": {
+        "calls": 117,
+        "max_ms": 100.859,
+        "mean_ms": 16.145,
+        "stalls_over_50ms": 1
+      },
+      "ready_s": 1.975,
+      "text_latency_max_s": 4.20978,
+      "wall_rtf": 0.061,
+      "warmup": false
+    }
+  ]
+}

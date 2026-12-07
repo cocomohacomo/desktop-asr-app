@@ -1,0 +1,312 @@
+//! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use app_core::{
+    Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Microphone,
+    Recognizer, Services, VoiceprintService,
+};
+use asr_adapter::{
+    DiarizationBackend, EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
+};
+use contract::{Command, CommandResult, CoreEvent, StreamEvent};
+use tauri::ipc::Channel;
+use tauri::{Manager, State};
+
+/// コアアクターへの窓口（アプリ全体で1つ）。
+struct CoreState(Arc<CoreHandle>);
+
+/// コアの契約バージョン。UIは自分の版と比べ、不一致なら警告する。
+#[tauri::command]
+fn contract_version() -> &'static str {
+    contract::CONTRACT_VERSION
+}
+
+/// コマンドを実行して受理/拒否を返す。コアの処理を待つ間、非同期ランタイムを塞がない。
+#[tauri::command]
+async fn execute_command(
+    state: State<'_, CoreState>,
+    command: Command,
+) -> Result<CommandResult, String> {
+    let core = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || core.execute(command))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// イベントを購読する。最初に文書全体が届き、以後は順に届く。
+/// ウィンドウが閉じて送れなくなったら、コア側で購読を外す。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn subscribe_events(state: State<'_, CoreState>, on_event: Channel<CoreEvent>) {
+    state
+        .0
+        .subscribe(Box::new(move |event| on_event.send(event.clone()).is_ok()));
+}
+
+/// ASR ライブラリ（`.so` / `.dll` / `.dylib`）のパス。
+const LIB_ENV: &str = "SHERPA_EMBED_ASR_LIB";
+/// モデル一式（バンドル）のルート。
+const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
+
+/// ASR の入力サンプルレート（Hz）。
+const RATE_HZ: u32 = 16_000;
+const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
+
+/// 英語モデルのフォルダ（`SHERPA_EMBED_ASR_EN_MODEL` で変えられる。既定はバンドルの中, 16.37.5）。
+const EN_MODEL_ENV: &str = "SHERPA_EMBED_ASR_EN_MODEL";
+const EN_MODEL_DIR: &str = "models/sherpa-onnx-zipformer-en-2023-06-26";
+
+/// ASR 設定どおりのライブエンジンを作る（英語モデルは英語認識が有効なときだけ読み込む）。
+struct LiveEngines {
+    library: Library,
+    options: EngineOptions,
+    english: Result<PathBuf, String>,
+    /// 声紋ストアが使える（話者識別で登録した人も識別する）。
+    voiceprints: bool,
+}
+
+impl LiveEngines {
+    fn new(library: Library, options: EngineOptions, root: &Path, voiceprints: bool) -> Self {
+        let dir =
+            std::env::var_os(EN_MODEL_ENV).map_or_else(|| root.join(EN_MODEL_DIR), PathBuf::from);
+        let missing = asr_adapter::transducer_missing(&dir);
+        let english = if missing.is_empty() {
+            Ok(dir)
+        } else {
+            Err(format!(
+                "英語モデルがありません（{}: {}）。",
+                dir.display(),
+                missing.join(", ")
+            ))
+        };
+        Self {
+            library,
+            options,
+            english,
+            voiceprints,
+        }
+    }
+}
+
+impl EngineFactory for LiveEngines {
+    fn english_unavailable(&self) -> Option<String> {
+        self.english.as_ref().err().cloned()
+    }
+
+    fn create(
+        &self,
+        config: &EngineConfig,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        let mut options = self.options.clone();
+        options.seibunka = Some(config.normalize);
+        options.dictionary.clone_from(&config.dictionary);
+        // 話者識別: 話者分離。声紋ストアが使えれば登録した人の識別も行う（native）。
+        options.diarization = config.speakers && self.library.info().diarization_available;
+        options.diarization_backend = options.diarization.then_some(if self.voiceprints {
+            DiarizationBackend::Native
+        } else {
+            DiarizationBackend::Host
+        });
+        if config.english {
+            let dir = self.english.clone()?;
+            options.languages = vec![("en".into(), dir)];
+        }
+        // 区切り文字を含むパスなどは作る前に断る。
+        options
+            .to_options_string()
+            .map_err(|e| format!("エンジンの設定が正しくありません: {e}"))?;
+        let config = LiveConfig {
+            options,
+            // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
+            warmup: Some(vec![0.0; SAMPLE_RATE]),
+            ..LiveConfig::default()
+        };
+        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+    }
+}
+
+/// 既定の入力デバイス（マイク）。
+struct DefaultMicrophone;
+
+impl Microphone for DefaultMicrophone {
+    fn open(&self) -> Result<Box<dyn audio::Source>, String> {
+        audio::MicSource::open(None)
+            .map(|mic| Box::new(mic) as Box<dyn audio::Source>)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 環境変数で指定された ASR ライブラリとモデルを読み込む。
+fn load_asr() -> Result<(Library, PathBuf), String> {
+    let lib = std::env::var_os(LIB_ENV)
+        .ok_or_else(|| format!("ASRライブラリが設定されていません（{LIB_ENV}）。"))?;
+    let root = std::env::var_os(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("ASRモデルの場所が設定されていません（{ROOT_ENV}）。"))?;
+    let library = Library::load(Path::new(&lib))
+        .map_err(|e| format!("ASRライブラリを読み込めません: {e}"))?;
+    let missing = library
+        .bundle_check(Some(&root))
+        .map_err(|e| format!("ASRモデルを確認できません: {e}"))?;
+    if !missing.is_empty() {
+        return Err(format!("ASRモデルが足りません: {}", missing.join(", ")));
+    }
+    Ok((library, root))
+}
+
+/// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
+fn recording_dir() -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
+}
+
+/// アプリ管理領域（バックアップ・保存の目印, 10.3）。`DESKTOP_ASR_DATA_DIR` で変えられる
+/// （既定は OS の利用者ごとのアプリデータのフォルダ。インストール先とは別）。
+fn data_dir(default: Option<PathBuf>) -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_DATA_DIR")
+        .map(PathBuf::from)
+        .or(default)
+}
+
+/// 声紋ストアのファイル。`DESKTOP_ASR_VOICEPRINT_STORE` で変えられる
+/// （既定はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。
+fn voiceprint_store() -> Option<PathBuf> {
+    std::env::var_os("DESKTOP_ASR_VOICEPRINT_STORE").map(PathBuf::from)
+}
+
+/// 声紋ストア（正本は ASR ライブラリの暗号化声紋ストア, 16.37.3）。エンジンと同じファイルを開く。
+/// 暗号化できない環境では使わない（平文へ退避しない）。
+fn voiceprints(library: &Library, options: &EngineOptions) -> VoiceprintService {
+    if !library.info().seal_available {
+        return VoiceprintService::Unavailable(
+            "この環境では声紋を暗号化できないため、声紋は使えません（平文では保存しません）。"
+                .into(),
+        );
+    }
+    match library.open_voiceprint_store(&options.voiceprint_store_options()) {
+        Ok(store) => VoiceprintService::Store(Box::new(store)),
+        Err(e) => VoiceprintService::Unavailable(format!("声紋ストアを開けません: {e}")),
+    }
+}
+
+/// アプリ管理 DB のバックアップの暗号化（ライブラリの封印。この PC・この利用者だけが開ける）。
+struct LibrarySealer {
+    library: Library,
+    user_dir: Option<PathBuf>,
+}
+
+impl app_core::Sealer for LibrarySealer {
+    fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+        self.library
+            .seal_file(self.user_dir.as_deref(), path, data)
+            .map_err(|e| e.to_string())
+    }
+
+    fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+        self.library
+            .unseal_file(self.user_dir.as_deref(), path)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
+fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
+    let player = audio::DeviceOutput::open_default()
+        .map_err(|e| e.to_string())
+        .and_then(|output| {
+            audio::Player::start(Box::new(output), handle.playback_sink())
+                .map_err(|e| e.to_string())
+        })
+        .inspect_err(|e| eprintln!("desktop-asr: 再生を使えません: {e}"))
+        .ok();
+    Services {
+        loader: Some(Arc::new(FileLoader)),
+        microphone: Some(Arc::new(DefaultMicrophone)),
+        recording_dir: recording_dir(),
+        player,
+        data_dir,
+        ..Services::default()
+    }
+}
+
+/// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
+fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
+    match load_asr() {
+        Ok((library, root)) => {
+            let document = domain::TranscriptDocument::empty(
+                domain::SampleRate::new(RATE_HZ).expect("0 ではない"),
+            );
+            let core = Core::new(document, Vec::new(), Box::new(domain::RandomIdSource));
+            let handle = CoreHandle::spawn(core);
+            let mut options = EngineOptions::live(&root);
+            options.voiceprint_store = voiceprint_store();
+            let voiceprints = voiceprints(&library, &options);
+            let usable = matches!(voiceprints, VoiceprintService::Store(_));
+            // 暗号化できない環境では DB のバックアップを作らない（平文では作らない, 16.19.10）。
+            let sealer: Option<Arc<dyn app_core::Sealer>> =
+                library.info().seal_available.then(|| {
+                    Arc::new(LibrarySealer {
+                        library: library.clone(),
+                        user_dir: options.user_dir.clone(),
+                    }) as Arc<dyn app_core::Sealer>
+                });
+            // エンジンはコアが ASR 設定（英語認識・正文化・辞書・話者識別）を読んでから作る。
+            let engines = LiveEngines::new(library, options, &root, usable);
+            handle.attach(
+                Services {
+                    engines: Some(Arc::new(engines)),
+                    voiceprints,
+                    sealer,
+                    ..devices(&handle, data_dir)
+                },
+                EngineAvailability::Preparing,
+            );
+            handle
+        }
+        Err(reason) => {
+            eprintln!("desktop-asr: {reason}");
+            // ASR が無くても編集の骨格は動かせるよう、見本文書で起動する。
+            let (document, speakers) = app_core::demo::document();
+            let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
+            let handle = CoreHandle::spawn(core);
+            // 音声認識が無くても、取り込み・録音（ジャーナルへの保全）・再生はできる。
+            handle.attach(
+                devices(&handle, data_dir),
+                EngineAvailability::Unavailable(reason),
+            );
+            handle
+        }
+    }
+}
+
+/// 高頻度ストリーム（再生位置・録音の境界）を購読する。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>) {
+    state
+        .0
+        .subscribe_stream(Box::new(move |event| on_event.send(event.clone()).is_ok()));
+}
+
+/// アプリを起動する。
+///
+/// # Panics
+/// Tauri の起動に失敗した場合。
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = data_dir(app.path().app_local_data_dir().ok());
+            app.manage(CoreState(Arc::new(start_core(data_dir))));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            contract_version,
+            execute_command,
+            subscribe_events,
+            subscribe_stream
+        ])
+        .run(tauri::generate_context!())
+        .expect("アプリを起動できません");
+}

@@ -3,6 +3,7 @@ import type {
   Command,
   FeatureEntry,
   FeatureKey,
+  VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { useState } from "react";
 import { Button } from "./Button.tsx";
@@ -11,6 +12,7 @@ import styles from "./AsrSettingsPane.module.css";
 export interface AsrSettingsPaneProps {
   settings: AsrSettingsView | null;
   features: FeatureEntry[];
+  voiceprints?: VoiceprintLibraryView | null;
   onCommand: (command: Command) => Promise<unknown>;
 }
 
@@ -59,6 +61,7 @@ function scopeText(
 export function AsrSettingsPane({
   settings,
   features,
+  voiceprints = null,
   onCommand,
 }: AsrSettingsPaneProps) {
   const [hotwordsDraft, setHotwordsDraft] = useState("");
@@ -231,6 +234,67 @@ export function AsrSettingsPane({
                   .join(" / ")}{" "}
             · {featureLabel(features, "dictionaryLive")}
           </span>
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>認識する登録話者</span>
+          <span className={styles.scope}>
+            {settings.knownSpeakers == null
+              ? "限定しない"
+              : settings.knownSpeakers
+                  .map((s) => `${s.name}${s.available ? "" : "（不在）"}`)
+                  .join(" / ") || "なし"}{" "}
+            · {featureLabel(features, "diarization")}
+          </span>
+          <div className={styles.controls}>
+            <Button
+              onClick={() =>
+                void onCommand({
+                  type: "SetProjectKnownSpeakers",
+                  profileIds: null,
+                })
+              }
+            >
+              限定解除
+            </Button>
+            {(voiceprints?.profiles ?? [])
+              .filter((p) => p.active)
+              .map((profile) => {
+                const selected = settings.knownSpeakers?.some(
+                  (s) => s.id === profile.id,
+                );
+                return (
+                  <Button
+                    key={profile.id}
+                    variant={selected ? "primary" : "default"}
+                    onClick={() => {
+                      const current =
+                        settings.knownSpeakers?.map((s) => s.id) ?? [];
+                      const next = selected
+                        ? current.filter((id) => id !== profile.id)
+                        : [...current, profile.id];
+                      void onCommand({
+                        type: "SetProjectKnownSpeakers",
+                        profileIds: next,
+                      }).then((result) => {
+                        if (
+                          result &&
+                          typeof result === "object" &&
+                          "status" in result &&
+                          result.status === "rejected" &&
+                          "code" in result &&
+                          result.code === "UnknownVoiceprint"
+                        ) {
+                          void onCommand({ type: "RefreshVoiceprints" });
+                        }
+                      });
+                    }}
+                  >
+                    {profile.displayName}
+                  </Button>
+                );
+              })}
+          </div>
         </div>
 
         <div className={styles.row}>

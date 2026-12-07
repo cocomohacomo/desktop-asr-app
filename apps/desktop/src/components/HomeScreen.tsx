@@ -4,21 +4,25 @@ import type {
   Command,
   LeftoverView,
   ProjectView,
+  RecoveryView,
 } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import { LeftoverBanner } from "./LeftoverBanner.tsx";
+import { RecoveryBanner } from "./RecoveryBanner.tsx";
 import styles from "./HomeScreen.module.css";
 
 export interface HomeScreenProps {
   project: ProjectView | null;
   backups: BackupsView | null;
   leftovers: LeftoverView[];
+  recoveries: RecoveryView[];
   appDbBackups: AppDbBackupsView | null;
   onCommand: (command: Command) => Promise<unknown>;
   onNewProject: () => void;
   onOpenProject: () => void;
   onImportAudio: () => void;
   onRecoverLeftover: (leftoverId: string) => void;
+  onApplyRecovery: (recoveryId: string) => void;
   onOpenEditor: () => void;
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   onOpenBatch: () => void;
@@ -29,12 +33,14 @@ export function HomeScreen({
   project,
   backups,
   leftovers,
+  recoveries,
   appDbBackups,
   onCommand,
   onNewProject,
   onOpenProject,
   onImportAudio,
   onRecoverLeftover,
+  onApplyRecovery,
   onOpenEditor,
   onOpenLibraries,
   onOpenBatch,
@@ -62,6 +68,17 @@ export function HomeScreen({
           <Button onClick={onOpenBatch}>バッチ</Button>
         </div>
       </header>
+
+      <RecoveryBanner
+        recoveries={recoveries}
+        onApply={onApplyRecovery}
+        onDefer={(recoveryId) =>
+          void onCommand({ type: "DiscardRecoveryLater", recoveryId })
+        }
+        onDelete={(recoveryId) =>
+          void onCommand({ type: "DeleteRecovery", recoveryId })
+        }
+      />
 
       <LeftoverBanner
         leftovers={leftovers}

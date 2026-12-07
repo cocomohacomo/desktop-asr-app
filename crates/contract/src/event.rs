@@ -1,0 +1,580 @@
+//! コア → UI のイベント（§4.3）。
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::command::PlaybackMode;
+use crate::common::{Id16, Progress, SamplePos};
+use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
+use crate::status::StatusView;
+
+/// 文書・状態イベント。配送順は保証される。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type")]
+pub enum CoreEvent {
+    /// 文書全体（オープン時・再同期時・購読開始時）。
+    DocumentSnapshot {
+        document: DocumentView,
+    },
+    /// 1 Undo単位 = 1 Patch。
+    DocumentPatch {
+        patch: DocumentPatch,
+    },
+    /// 世代検査済みのPartialだけを送る。
+    PartialUpdated {
+        partial: PartialView,
+    },
+    #[serde(rename_all = "camelCase")]
+    PartialCleared {
+        job_id: Id16,
+    },
+    /// 新規確定Segment。直前の `DocumentPatch` と同じ版。
+    #[serde(rename_all = "camelCase")]
+    FinalCommitted {
+        #[ts(type = "number")]
+        doc_revision: u64,
+        segment_ids: Vec<Id16>,
+    },
+    StatusChanged {
+        status: StatusView,
+    },
+    RecognitionLockChanged {
+        locks: Vec<RecognitionLock>,
+    },
+    /// 再生モード・対象Segment・速度・音量（16.21.6）。位置は Stream の `PlaybackPosition`。
+    PlaybackStateChanged {
+        playback: PlaybackView,
+    },
+    /// 声紋ストアの状態と登録されている人（APP-12）。
+    VoiceprintsChanged {
+        voiceprints: VoiceprintLibraryView,
+    },
+    #[serde(rename_all = "camelCase")]
+    UndoStateChanged {
+        can_undo: bool,
+        can_redo: bool,
+        undo_label: Option<String>,
+        redo_label: Option<String>,
+    },
+    FeatureStates {
+        features: Vec<FeatureEntry>,
+    },
+    Notice {
+        level: NoticeLevel,
+        code: String,
+        message: String,
+    },
+    /// 開いているプロジェクト（新規・開く・保存・閉じる）。
+    ProjectChanged {
+        project: ProjectView,
+    },
+    /// プロジェクトのバックアップ（置き場の状態・周期・世代）。
+    BackupsChanged {
+        backups: BackupsView,
+    },
+    /// 起動時に見つかった、強制終了などで残った保存の一時ファイル（16.26.4）。
+    LeftoversChanged {
+        leftovers: Vec<LeftoverView>,
+    },
+    /// 異常終了で残った録音（起動時に検査する, 16.26.4）。
+    RecoveriesChanged {
+        recoveries: Vec<RecoveryView>,
+    },
+    /// ASR 設定（英語認識・正文化・ホットワード）とその適用の状態。
+    AsrSettingsChanged {
+        settings: AsrSettingsView,
+    },
+    /// 辞書の一覧（共通辞書が先）。
+    DictionariesChanged {
+        dictionaries: Vec<DictionaryView>,
+    },
+    /// `RequestDictionaryTerms` の答え。
+    #[serde(rename_all = "camelCase")]
+    DictionaryTerms {
+        dictionary_id: String,
+        terms: Vec<crate::DictionaryTerm>,
+    },
+    /// バッチ文字起こしの Job 一覧と状態（購読開始時にも届く）。
+    BatchChanged {
+        batch: BatchView,
+    },
+    /// アプリ管理 DB のバックアップ（置き場の状態・作成中・世代）。
+    AppDbBackupsChanged {
+        backups: AppDbBackupsView,
+    },
+    /// 本文の修正から見つけた用語の候補（16.19.6）。登録はユーザーが `AddDictionaryTerm` で行う
+    /// （自動では登録しない）。`wrong` は修正前の表記（空なら書き足した語）。
+    #[serde(rename_all = "camelCase")]
+    TermSuggested {
+        segment_id: Id16,
+        term: String,
+        wrong: String,
+    },
+    /// 波形の表示用データの状態（音声が替わると作り直す）。
+    WaveformChanged {
+        waveform: WaveformView,
+    },
+}
+
+/// 波形の表示用データの準備状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WaveformState {
+    /// 音声が無い（録音中も含む。録音中の波形は後続）。
+    None,
+    Preparing,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformView {
+    pub state: WaveformState,
+    /// 準備中の進み具合（読んだフレーム数 / 全体）。
+    pub progress: Progress,
+    pub sample_rate: u32,
+    /// 1 ならチャンネル別表示を出さない（16.23.2）。
+    pub channels: u16,
+    pub frames: SamplePos,
+    /// 最も細かい区間のフレーム数（これより細かく求めても同じ値が並ぶ）。
+    pub block_frames: u32,
+    /// 失敗の理由。
+    pub reason: Option<String>,
+}
+
+/// 1 本の波形の区間ごとの最小・最大（-1.0〜1.0）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformLane {
+    pub min: Vec<f32>,
+    pub max: Vec<f32>,
+}
+
+/// 開いているプロジェクト。保存の状態は `StatusView.save`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    /// 保存先の .vdoc（まだ保存していなければ無し）。
+    pub path: Option<String>,
+    /// 表示名（ファイル名、無ければ取り込んだ音声の名前、どちらも無ければ「無題」）。
+    pub name: String,
+    /// 保存していない変更がある。
+    pub dirty: bool,
+    /// 保存履歴（古い順、最大 10 件）。開いた・保存した .vdoc のもの。
+    pub revisions: Vec<RevisionView>,
+    /// 今の文書の元の Revision（次の保存の親）。過去の Revision へ戻したらその Revision。
+    pub base_revision: Option<Id16>,
+}
+
+/// 保存履歴の 1 件（16.34.7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionView {
+    pub id: Id16,
+    /// 元にした Revision（枝刈りで消えていれば無し）。
+    pub parent: Option<Id16>,
+    /// 保存した時刻（UTC, ISO 8601）。
+    pub created_at: String,
+    /// 保存世代（1 から）。
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// 親から変わった部分。
+    pub changed: Vec<RevisionPart>,
+}
+
+/// Revision で変わった部分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RevisionPart {
+    Chunks,
+    Transcript,
+    Alignment,
+    Speakers,
+    Lineage,
+}
+
+/// バックアップの状態（10.3・16.19.14）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupsView {
+    /// 置き場を使える。
+    pub available: bool,
+    /// 使えない理由。
+    pub reason: Option<String>,
+    /// 自動バックアップの周期（分）。
+    pub interval_minutes: u32,
+    /// 作成中。
+    pub running: bool,
+    /// 開いているプロジェクトの有効な世代（古い順、最大 10 件）。
+    pub items: Vec<BackupView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupView {
+    pub id: String,
+    pub created_at: String,
+    /// バックアップした時点の保存世代（履歴が無ければ 0）。
+    #[ts(type = "number")]
+    pub generation: u64,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// バックアップした .vdoc の場所（復元先の既定）。
+    pub source: String,
+}
+
+/// 残った保存の一時ファイル。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverView {
+    pub id: String,
+    /// 一時ファイルの場所。
+    pub path: String,
+    /// 保存しようとしていた .vdoc。
+    pub target: String,
+    /// .vdoc として検査に通った（回収できる）。
+    pub verified: bool,
+    /// 検査に通らなかった理由。
+    pub problem: Option<String>,
+    /// 中身の更新時刻（検査に通ったときだけ）。
+    pub updated_at: Option<String>,
+}
+
+/// 異常終了で残った録音。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryView {
+    pub id: String,
+    /// 録音ファイルの場所。
+    pub path: String,
+    /// 録音を始めた日時（ISO 8601）。
+    pub created_at: Option<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// 音声の有効な範囲（最後に永続化を確かめた位置までのフレーム数）。
+    #[ts(type = "number")]
+    pub frames: u64,
+    /// 捨てた末尾（書きかけ・破損）のバイト数。
+    #[ts(type = "number")]
+    pub discarded_bytes: u64,
+    /// 開けない理由（あれば復旧できない。削除だけできる）。
+    pub problem: Option<String>,
+}
+
+/// 再生状態。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackView {
+    pub mode: PlaybackMode,
+    /// ループ再生の対象（本文のキャレットが属するSegment）。
+    pub segment_id: Option<Id16>,
+    /// 再生速度（0.5〜5.0）。
+    pub rate: f32,
+    /// 音量（0.0〜1.0、0 はミュート）。
+    pub volume: f32,
+}
+
+/// 声紋ストア（正本は ASR ライブラリの暗号化声紋ストア, 16.37.3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintLibraryView {
+    pub state: VoiceprintStoreState,
+    pub profiles: Vec<VoiceprintProfileView>,
+    /// 書き込み・読み込みの途中（終わると次の `VoiceprintsChanged` が届く）。
+    pub working: bool,
+    /// 声紋ストアのバックアップ（新しい順）。
+    pub backups: Vec<VoiceprintBackupView>,
+}
+
+/// 声紋ストアのバックアップの 1 世代。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintBackupView {
+    pub id: String,
+    /// 作成日時（UTC, ISO 8601）。
+    pub created_at: String,
+    pub kind: VoiceprintBackupKind,
+    /// その時点の人数。
+    pub profiles: u32,
+}
+
+/// 声紋ストアのバックアップの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceprintBackupKind {
+    /// 暗号化されたストアの写し（この PC・この利用者の鍵でだけ戻せる）。
+    Device,
+    /// パスフレーズで封印（別の PC でも同じパスフレーズで戻せる）。
+    Passphrase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VoiceprintStoreState {
+    /// 読み込み中。
+    Loading,
+    Ready,
+    /// 機能ごと使えない（ASR ライブラリが無い、暗号化できない環境）。平文に退避しない。
+    Unavailable {
+        reason: String,
+    },
+    /// ファイルを開けない（別のユーザー・PC、鍵が無い、改ざん）。上書きしない。
+    AccessDenied {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintProfileView {
+    pub id: String,
+    pub display_name: String,
+    /// 声紋のサンプル数（約 3 秒ごとに 1 つ）。
+    pub samples: u32,
+    pub seconds: f64,
+    /// 識別に使うか。
+    pub active: bool,
+}
+
+/// 高頻度ストリーム。間引いてよい。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type")]
+pub enum StreamEvent {
+    PlaybackPosition {
+        position: SamplePos,
+    },
+    /// チャンネル別の入力レベル（dBFS）。
+    InputLevel {
+        channels: Vec<f32>,
+    },
+    /// 未永続化区間を保存済みと表示しないため、両方の境界を送る。
+    #[serde(rename_all = "camelCase")]
+    RecordingHead {
+        captured_until: SamplePos,
+        persisted_until: SamplePos,
+    },
+    /// `RequestWaveform` の結果。`lanes` は統合なら 1 本、チャンネル別ならチャンネル数。
+    #[serde(rename_all = "camelCase")]
+    WaveformPeaks {
+        request_id: u32,
+        from: SamplePos,
+        to: SamplePos,
+        lanes: Vec<WaveformLane>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// 成熟度を表示する機能（ui-state-contract §3.5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FeatureKey {
+    Normalization,
+    ContextCorrection,
+    Diarization,
+    Voiceprint,
+    EnglishModel,
+    ArrayMode,
+    HotwordsLive,
+    DictionaryLive,
+}
+
+/// 機能の成熟度（R3: 未検証・実験的な機能を標準機能と見せない）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FeatureState {
+    Available,
+    Experimental,
+    ModelDependent,
+    Unverified,
+    Unavailable { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FeatureEntry {
+    pub key: FeatureKey,
+    pub state: FeatureState,
+}
+
+/// ASR 設定（アプリ共通, 16.20.3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // 共通の値・上書き・実際の値をそのまま UI へ渡す
+pub struct AsrSettingsView {
+    /// 英語認識（既定は無効, 16.37.5）。有効なら英語モデルを読み込み、無効なら解放する。
+    pub english: bool,
+    /// 英語認識を使えない理由（英語モデルが無いなど）。あれば有効にできない。
+    pub english_unavailable: Option<String>,
+    /// 正文化（既定は有効, 16.37.1）。
+    pub normalize: bool,
+    /// 開いているプロジェクトでの上書き（無ければアプリ共通の値）。
+    pub project_english: Option<bool>,
+    pub project_normalize: Option<bool>,
+    /// 実際に使う値（上書き、無ければアプリ共通の値）。英語モデルが無ければ英語認識は使われない。
+    pub effective_english: bool,
+    pub effective_normalize: bool,
+    /// プロジェクトで使う追加辞書（優先する順）。
+    pub project_dictionaries: Vec<ProjectDictionaryView>,
+    /// 話者識別（アプリ共通・上書き・実際の値）。
+    pub speakers: bool,
+    pub project_speakers: Option<bool>,
+    pub effective_speakers: bool,
+    /// 既知話者の限定（無ければ限定しない）。`available` はこの PC の声紋ストアに居るか。
+    pub known_speakers: Option<Vec<ProjectDictionaryView>>,
+    /// 本文の修正から用語の候補（`TermSuggested`）を出すか（既定は有効）。
+    pub suggest_terms: bool,
+    pub hotwords: Vec<String>,
+    /// モデルが書けない文字を含むため使われないホットワード。
+    pub rejected_hotwords: Vec<String>,
+    /// 英語認識・正文化・辞書のエンジンへの適用。
+    pub engine: SettingsApply,
+    /// ホットワードのエンジンへの適用。
+    pub hotwords_apply: SettingsApply,
+    /// 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
+    pub storage_problem: Option<String>,
+}
+
+/// 設定のエンジンへの適用の状態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SettingsApply {
+    /// エンジンに反映済み（または反映するエンジンが無い）。
+    Applied,
+    /// 録音・認識が終わってから反映する。
+    WaitingForIdle,
+    /// 反映中（エンジンの作り直し・モデルの読み込み）。
+    Applying,
+    /// 反映できなかった（前の設定のまま）。
+    Failed { reason: String },
+}
+
+/// アプリ管理 DB のバックアップ（16.19.14）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDbBackupsView {
+    /// 作れない理由（暗号化できない環境・置き場が無いなど）。あれば作らない。
+    pub unavailable: Option<String>,
+    /// 作成中。
+    pub working: bool,
+    /// 有効な世代（新しい順）。
+    pub items: Vec<AppDbBackupView>,
+}
+
+/// バッチ文字起こし（APP-10, ADR-0006）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchView {
+    /// 使えない理由（アプリ管理領域・認識エンジンが無い、記録を開けない）。あれば操作を受けない。
+    pub unavailable: Option<String>,
+    /// バッチ全体の一時停止。
+    pub paused: bool,
+    /// リアルタイム処理を優先するための制限。
+    pub throttle: BatchThrottle,
+    /// 前回の出力先（次の登録の初期値）。
+    pub last_output_dir: Option<String>,
+    /// 投入順。
+    pub jobs: Vec<BatchJobView>,
+    /// 完了した数と、取り消しを除いた総数（全体進捗, 16.32）。
+    pub completed: u32,
+    pub total: u32,
+}
+
+/// リアルタイム処理を優先するためのバッチの制限（16.15）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchThrottle {
+    /// 制限なし。
+    Full,
+    /// 縮退（録音・画面の認識中。実時間の速さまで）。
+    Reduced,
+    /// 待機（画面の認識が遅れている）。
+    Waiting,
+}
+
+/// バッチの 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchJobView {
+    pub id: String,
+    pub input_path: String,
+    pub input_name: String,
+    pub output_dir: String,
+    /// 公開した成果物（完了のとき）。
+    pub output_path: Option<String>,
+    pub state: BatchJobState,
+    /// 処理中の段階。
+    pub stage: Option<BatchStage>,
+    /// 実測した進捗だけ（測れない段階は不定）。完了は公開後に限る。
+    pub progress: crate::common::Progress,
+    pub error: Option<String>,
+    /// 実行した回数。
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchJobState {
+    Queued,
+    Running,
+    /// 成果物の公開中（処理中として見せてよい）。
+    Publishing,
+    Completed,
+    Failed,
+    /// 中断（再開時に先頭から処理する）。
+    Interrupted,
+    Cancelled,
+    /// 入力ファイルが無い・変わった（再指定待ち）。
+    NeedsInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchStage {
+    /// 入力の確認。
+    Checking,
+    /// 音声の読み込み・前処理・認識。
+    Recognizing,
+    /// 保存・検証・公開。
+    Saving,
+}
+
+/// アプリ管理 DB のバックアップの 1 世代。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDbBackupView {
+    pub id: String,
+    /// 作成日時（UTC, ISO 8601）。
+    pub created_at: String,
+    /// その時点の辞書の数と語の数。
+    pub dictionaries: u32,
+    pub terms: u32,
+}
+
+/// プロジェクトが使う追加辞書。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDictionaryView {
+    pub id: String,
+    /// この PC の辞書の名前（無ければプロジェクトに記録した名前）。
+    pub name: String,
+    /// この PC に辞書がある（無ければ使わない。別の PC で作ったプロジェクトなど）。
+    pub available: bool,
+}
+
+/// 辞書の一覧の 1 行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryView {
+    pub id: String,
+    pub name: String,
+    /// 共通辞書（全プロジェクトで常に使う。消せない）。
+    pub common: bool,
+    pub term_count: u32,
+}

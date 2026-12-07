@@ -1,0 +1,565 @@
+//! プロジェクト（.vdoc）の新規・開く・保存（P4, AT-011〜013, AT-017）。
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use app_core::{AudioTrack, Core, CoreHandle, EngineAvailability, FileLoader, Services};
+use asr_adapter::{AsrEvent, Delivery, EventKind};
+use contract::{Command, CommandResult, CoreEvent, RejectCode, SaveState, TextOp, TextPos};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+const RATE: u32 = 16_000;
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("app-core-project-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_wav(path: &Path, frames: u32) {
+    let data_len = frames * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..frames {
+        bytes.extend_from_slice(&i16::try_from(i % 1_000).unwrap().to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn reject_code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Rejected { code, .. } => Some(*code),
+        CommandResult::Accepted => None,
+    }
+}
+
+fn final_event(text: &str, t: (f64, f64)) -> AsrEvent {
+    AsrEvent {
+        t0: t.0,
+        t1: t.1,
+        speech_t0: t.0,
+        speech_t1: t.1,
+        ..AsrEvent::new(EventKind::Final, text)
+    }
+}
+
+fn empty_core() -> Core {
+    Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+/// 3 秒の WAV を取り込み、2 つの Final を確定した Core。
+fn recognized(dir: &Path) -> Core {
+    let wav = dir.join("会議.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (job, _, _) = core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(final_event("こんにちは", (0.0, 1.0))));
+    core.apply_delivery(Delivery::Event(final_event("さようなら", (1.0, 2.0))));
+    core.finish_job(job.id, None);
+    core
+}
+
+fn save_now(core: &mut Core, target: Option<&str>) -> Vec<CoreEvent> {
+    let (request, _) = core.begin_save(target).unwrap();
+    core.save_finished(vdoc::save(&request.target, &request.snapshot))
+}
+
+fn notice(events: &[CoreEvent]) -> Option<&str> {
+    events.iter().find_map(|e| match e {
+        CoreEvent::Notice { code, .. } => Some(code.as_str()),
+        _ => None,
+    })
+}
+
+fn insert(core: &Core, text: &str) -> Command {
+    Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![TextOp::Insert {
+            at: TextPos {
+                segment_id: contract::Id16(core.document().segments()[0].id().to_string()),
+                offset: 0,
+            },
+            text: text.into(),
+        }],
+    }
+}
+
+fn texts(core: &Core) -> Vec<String> {
+    core.document()
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect()
+}
+
+#[test]
+fn 保存の場所が無ければ別名保存を求め_保存すると未保存でなくなる() {
+    let dir = dir("save");
+    let mut core = recognized(&dir);
+    assert!(core.project_state().is_dirty());
+    assert_eq!(core.status().save.state, SaveState::Dirty);
+    let err = core.begin_save(None).unwrap_err();
+    assert_eq!(reject_code(&err), Some(RejectCode::SaveLocationRequired));
+
+    let target = dir.join("会議.vdoc");
+    let events = save_now(&mut core, target.to_str());
+    assert_eq!(notice(&events), Some("saved"));
+    assert_eq!(core.status().save.state, SaveState::Saved);
+    assert!(core.status().save.last_saved_at.is_some());
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::ProjectChanged { project } if project.name == "会議.vdoc" && !project.dirty)));
+    // 音声は保存したファイルの中から読む。
+    let source = &core.audio_source().unwrap();
+    assert_eq!(source.path, target);
+    assert!(source.slice.is_some());
+
+    // 2 回目は同じファイルへ（場所は聞かない）。
+    let (result, _) = core.execute(&insert(&core, "あ"));
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(core.status().save.state, SaveState::Dirty);
+    assert_eq!(notice(&save_now(&mut core, None)), Some("saved"));
+    assert_eq!(core.status().save.state, SaveState::Saved);
+}
+
+#[test]
+fn 保存中は編集と文書の切り替えを拒否する() {
+    let dir = dir("during");
+    let mut core = recognized(&dir);
+    let target = dir.join("p.vdoc");
+    let (request, events) = core.begin_save(target.to_str()).unwrap();
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Saving)));
+    assert_eq!(
+        reject_code(&core.execute(&insert(&core, "あ")).0),
+        Some(RejectCode::Saving)
+    );
+    assert_eq!(
+        reject_code(&core.execute(&Command::Undo).0),
+        Some(RejectCode::Saving)
+    );
+    assert_eq!(
+        reject_code(&core.begin_save(None).unwrap_err()),
+        Some(RejectCode::Saving)
+    );
+    assert_eq!(
+        reject_code(&core.new_project(true).0),
+        Some(RejectCode::Saving)
+    );
+    let events = core.save_finished(vdoc::save(&request.target, &request.snapshot));
+    assert_eq!(notice(&events), Some("saved"));
+    assert_eq!(
+        core.execute(&insert(&core, "あ")).0,
+        CommandResult::Accepted
+    );
+}
+
+#[test]
+fn 保存中に届いたfinalは文書へ入り次の保存で保存する() {
+    let dir = dir("final");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    let (job, _, _) = core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(final_event("一つ目", (0.0, 1.0))));
+
+    let target = dir.join("p.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    // 写しを作った後の Final（AT-011: 保存の境界の後なので次の世代）。
+    core.apply_delivery(Delivery::Event(final_event("二つ目", (1.0, 2.0))));
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["一つ目", "二つ目"]);
+
+    core.save_finished(vdoc::save(&request.target, &request.snapshot));
+    assert_eq!(core.status().save.state, SaveState::Dirty);
+    let saved: Vec<String> = vdoc::open(&target)
+        .unwrap()
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect();
+    assert_eq!(saved, ["一つ目"]);
+    save_now(&mut core, None);
+    assert_eq!(vdoc::open(&target).unwrap().document.segments().len(), 2);
+    assert_eq!(core.status().save.state, SaveState::Saved);
+}
+
+#[test]
+fn 開くと文書と話者と音声が戻り_未保存の変更は確認なしに捨てない() {
+    let dir = dir("open");
+    let mut core = recognized(&dir);
+    let target = dir.join("p.vdoc");
+    save_now(&mut core, target.to_str());
+    let expected = texts(&core);
+
+    let mut other = empty_core();
+    let opened = vdoc::open(&target).unwrap();
+    let track = AudioTrack::open_source(opened.audio.as_ref().unwrap().source(&target)).unwrap();
+    let (result, events) = other.open_project(opened, Some(track), false);
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::ProjectChanged { project }
+        if project.path.as_deref() == target.to_str() && !project.dirty))
+    );
+    assert_eq!(texts(&other), expected);
+    assert_eq!(other.speakers().len(), core.speakers().len());
+    assert_eq!(other.status().save.state, SaveState::Saved);
+    assert_eq!(
+        other.view().audio.as_ref().unwrap().total_samples.0,
+        u64::from(3 * RATE)
+    );
+
+    // 編集すると未保存。新規・取り込みは確認なしには捨てない。
+    assert_eq!(
+        other.execute(&insert(&other, "あ")).0,
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        reject_code(&other.new_project(false).0),
+        Some(RejectCode::UnsavedChanges)
+    );
+    let wav = dir.join("別.wav");
+    write_wav(&wav, RATE);
+    assert_eq!(
+        reject_code(
+            &other
+                .import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap())
+                .0
+        ),
+        Some(RejectCode::UnsavedChanges)
+    );
+    assert_eq!(other.new_project(true).0, CommandResult::Accepted);
+    assert_eq!(other.document().segments().len(), 0);
+    assert!(other.project_state().path().is_none());
+    assert!(!other.project_state().is_dirty());
+}
+
+#[test]
+fn 開いた後に外部で更新されたら保存を止めて元のファイルを残す() {
+    let dir = dir("conflict");
+    let mut core = recognized(&dir);
+    let target = dir.join("p.vdoc");
+    save_now(&mut core, target.to_str());
+    assert_eq!(
+        core.execute(&insert(&core, "あ")).0,
+        CommandResult::Accepted
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    let mut bytes = std::fs::read(&target).unwrap();
+    bytes.push(0);
+    std::fs::write(&target, &bytes).unwrap();
+
+    let events = save_now(&mut core, None);
+    assert_eq!(notice(&events), Some("saveConflict"));
+    assert_eq!(core.status().save.state, SaveState::Failed);
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    // 別名でなら保存できる。
+    let other = dir.join("q.vdoc");
+    assert_eq!(notice(&save_now(&mut core, other.to_str())), Some("saved"));
+    assert_eq!(core.status().save.state, SaveState::Saved);
+}
+
+// ---- アクター経由 ----
+
+fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("イベントが届きません");
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn アクターで取り込み_別名保存_開き直しができ_壊れたファイルは拒否する() {
+    let dir = dir("actor");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE);
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: wav.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::Save)),
+        Some(RejectCode::SaveLocationRequired)
+    );
+    let target = dir.join("p.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let broken = dir.join("broken.vdoc");
+    std::fs::write(&broken, b"PK\x03\x04 broken").unwrap();
+    assert_eq!(
+        reject_code(&handle.execute(Command::OpenProject {
+            path: broken.to_str().unwrap().into(),
+            discard_unsaved: None,
+        })),
+        Some(RejectCode::ProjectUnreadable)
+    );
+    assert_eq!(std::fs::read(&broken).unwrap(), b"PK\x03\x04 broken");
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: target.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project }
+        if project.path.as_deref() == target.to_str())
+    });
+    assert_eq!(
+        handle.execute(Command::CloseProject {
+            discard_unsaved: None
+        }),
+        CommandResult::Accepted
+    );
+}
+
+/// AT-018: 共有先（.vdoc のあるフォルダー）が切れても、手元の作業状態から別の場所へ保存できる
+/// （音声は開いたとき・保存した後にアプリ管理領域へ写してあり、そこから読む, 16.18.7）。
+#[test]
+fn 共有先が切れても手元の写しから別の場所へ保存できる() {
+    let dir = dir("share");
+    let wav = dir.join("会議.wav");
+    write_wav(&wav, RATE);
+    let data = dir.join("data");
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let save_as = |path: &Path| {
+        assert_eq!(
+            handle.execute(Command::SaveAs {
+                path: path.to_str().unwrap().into()
+            }),
+            CommandResult::Accepted
+        );
+        let event = wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code.starts_with("save")),
+        );
+        assert!(
+            matches!(&event, CoreEvent::Notice { code, .. } if code == "saved"),
+            "{event:?}"
+        );
+    };
+    let audio_frames = |path: &Path| vdoc::open(path).unwrap().audio.unwrap().meta.frames;
+
+    // 1) 取り込んで共有先へ保存した後に、共有先が切れる。
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: wav.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    let share = dir.join("share");
+    std::fs::create_dir_all(&share).unwrap();
+    save_as(&share.join("会議.vdoc"));
+    std::fs::rename(&share, dir.join("share-moved")).unwrap();
+    std::fs::remove_file(&wav).unwrap();
+    let local = dir.join("手元.vdoc");
+    save_as(&local);
+    assert_eq!(audio_frames(&local), u64::from(RATE));
+
+    // 2) 共有先の .vdoc を開いた後に、共有先が切れる。
+    let share2 = dir.join("share2");
+    std::fs::create_dir_all(&share2).unwrap();
+    std::fs::copy(&local, share2.join("会議.vdoc")).unwrap();
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: share2.join("会議.vdoc").to_str().unwrap().into(),
+            discard_unsaved: Some(true),
+        }),
+        CommandResult::Accepted
+    );
+    std::fs::remove_dir_all(&share2).unwrap();
+    let local2 = dir.join("手元2.vdoc");
+    save_as(&local2);
+    assert_eq!(audio_frames(&local2), u64::from(RATE));
+
+    // 同じ音声の写しは 1 つ。
+    let copies = std::fs::read_dir(data.join("cache").join("audio"))
+        .unwrap()
+        .flatten()
+        .count();
+    assert_eq!(copies, 1);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 16.26.4・AT-002: 異常終了で残った録音を起動時に見つけ、最後の永続化境界まで戻して開ける。
+/// 保存して .vdoc に入ったら録音ファイルを片付ける。壊れたものは消すかどうかを利用者が選ぶ。
+#[test]
+#[allow(clippy::too_many_lines)] // 起動・検査・復旧・保存・片付けを 1 つの流れで確かめる
+fn 残った録音を起動時に見つけて復旧し_保存したら片付ける() {
+    use audio::{JournalFormat, JournalWriter};
+    use std::io::Write as _;
+
+    let dir = dir("recovery");
+    let data = dir.join("data");
+    let recordings = data.join("recordings");
+    std::fs::create_dir_all(&recordings).unwrap();
+    // 1 秒を永続化した後、書きかけのブロックを残して落ちた録音。
+    let journal = recordings.join("recording-1.jrn");
+    let mut writer = JournalWriter::create(
+        &journal,
+        JournalFormat {
+            sample_rate: RATE,
+            channels: 1,
+        },
+        1_765_065_600_000,
+    )
+    .unwrap();
+    writer.append(&vec![0.1_f32; RATE as usize]);
+    writer.persist().unwrap();
+    drop(writer);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap()
+        .write_all(b"BLK1 half written")
+        .unwrap();
+    // 録音ではないファイル。
+    let broken = recordings.join("recording-2.jrn");
+    std::fs::write(&broken, b"not a journal").unwrap();
+
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let CoreEvent::RecoveriesChanged { recoveries } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(recoveries.len(), 2);
+    let good = recoveries
+        .iter()
+        .find(|r| r.path.ends_with("recording-1.jrn"))
+        .unwrap()
+        .clone();
+    assert_eq!(good.frames, u64::from(RATE));
+    assert!(good.discarded_bytes > 0, "書きかけの末尾を捨てる");
+    assert_eq!(good.problem, None);
+    assert_eq!(good.created_at.as_deref(), Some("2025-12-07T00:00:00Z"));
+    let bad = recoveries
+        .iter()
+        .find(|r| r.path.ends_with("recording-2.jrn"))
+        .unwrap()
+        .clone();
+    assert!(bad.problem.is_some());
+
+    // 壊れたものは開けない。消すのは利用者が選んだときだけ。
+    assert_eq!(
+        reject_code(&handle.execute(Command::ApplyRecovery {
+            recovery_id: bad.id.clone(),
+            discard_unsaved: None,
+        })),
+        Some(RejectCode::FileAccess)
+    );
+    assert!(broken.exists());
+    assert_eq!(
+        handle.execute(Command::DeleteRecovery {
+            recovery_id: bad.id.clone()
+        }),
+        CommandResult::Accepted
+    );
+    assert!(!broken.exists());
+
+    // 開くと未保存のプロジェクトになり、録音ファイルは保存まで残す。
+    assert_eq!(
+        handle.execute(Command::ApplyRecovery {
+            recovery_id: good.id.clone(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.dirty),
+    );
+    assert!(journal.exists());
+    let target = dir.join("復旧.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    assert_eq!(
+        vdoc::open(&target).unwrap().audio.unwrap().meta.frames,
+        u64::from(RATE)
+    );
+    // 保存の結果の処理の後に片付ける（同じアクターの中なので、次のコマンドの応答の時点で済んでいる）。
+    handle.execute(Command::GetDocumentSnapshot);
+    assert!(!journal.exists(), "保存した録音ファイルは片付ける");
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

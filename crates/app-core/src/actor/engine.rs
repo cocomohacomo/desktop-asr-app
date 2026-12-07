@@ -1,0 +1,290 @@
+//! エンジンの作り直しとホットワードの反映（P7, 16.20.3・16.37.5）。
+//!
+//! - 英語認識・正文化・辞書が変わったら、録音・認識の無いときに [`EngineFactory`] で新しい
+//!   エンジンを作り、置き換える。古いエンジンは別スレッドで止める（モデルの解放を待たない）。
+//! - 新しいエンジンの報告には世代を付け、置き換えた後に古いエンジンから届いたものは捨てる。
+//! - 新しい設定のエンジンが準備に失敗したら、前に動いた設定で作り直す（認識を失わない）。
+//!   失敗した設定は、設定が変わるまで再び試さない。
+//! - ホットワードは別スレッドで反映する（エンジンの準備が終わるまで待つことがある）。
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use asr_adapter::Delivery;
+use contract::{CoreEvent, NoticeLevel, SettingsApply};
+
+use super::{Actor, Message};
+use crate::recognition::{EngineAvailability, Recognizer};
+use crate::settings::EngineConfig;
+
+/// 認識器を作る部品（製品は ASR ライブラリの `LiveEngine`）。
+pub trait EngineFactory: Send + Sync {
+    /// 英語認識を使えない理由（英語モデルが無いなど）。
+    fn english_unavailable(&self) -> Option<String>;
+    /// 設定どおりの認識器を作る。モデルの読み込みは裏で進め、待たずに戻る。
+    /// 準備の完了・失敗は `sink` へ `Delivery::Ready` / `Delivery::Failed` で知らせる。
+    fn create(
+        &self,
+        config: &EngineConfig,
+        sink: Box<dyn FnMut(Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String>;
+}
+
+/// 今の認識器（声紋のスレッドと共有する）。
+pub(super) type SharedRecognizer = Arc<Mutex<Option<Arc<dyn Recognizer>>>>;
+
+#[derive(Default)]
+pub(super) struct EngineSlot {
+    /// 作った認識器の世代（報告の照合）。
+    generation: u64,
+    /// 今の認識器の設定（外から渡された認識器なら `None`）。
+    current: Option<EngineConfig>,
+    /// 準備が終わり動いた設定（失敗したときに戻る先）。
+    last_good: Option<EngineConfig>,
+    /// 準備に失敗した設定（設定が変わるまで再び試さない）。
+    failed: Option<EngineConfig>,
+    /// エンジン用の辞書のファイル（辞書の版ごと）。
+    dictionary: Option<(u64, Option<PathBuf>)>,
+    /// 反映を頼んだホットワードの版。
+    hotwords: Option<(u64, u64)>,
+    pub(super) shared: SharedRecognizer,
+}
+
+/// エンジン用の辞書のファイル名（中身から決める。同じ中身なら同じ名前）。
+fn dictionary_name(json: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    json.hash(&mut hasher);
+    format!("dictionary-{:016x}.json", hasher.finish())
+}
+
+/// 辞書を書く（一時ファイルから置き換える）。前の辞書のファイルは消す。
+fn write_dictionary(dir: &Path, json: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = dictionary_name(json);
+    let path = dir.join(&name);
+    if !path.exists() {
+        let temp = dir.join(format!("{name}.tmp"));
+        std::fs::write(&temp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            if file.starts_with("dictionary-") && *file != *name {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(path)
+}
+
+impl Actor {
+    /// 認識器を替える（声紋のスレッドにも知らせる）。
+    pub(super) fn set_recognizer(&mut self, recognizer: Option<Arc<dyn Recognizer>>) {
+        if let Ok(mut shared) = self.engine.shared.lock() {
+            shared.clone_from(&recognizer);
+        }
+        let old = std::mem::replace(&mut self.services.recognizer, recognizer);
+        if let Some(old) = old {
+            // 止めるとモデルの解放を待つので、アクターを塞がない。
+            let _ = thread::Builder::new()
+                .name("asr-release".into())
+                .spawn(move || drop(old));
+        }
+    }
+
+    /// エンジン用の辞書のファイル（辞書が変わったときだけ書き直す）。
+    pub(super) fn engine_dictionary(&mut self) -> (Option<PathBuf>, Vec<CoreEvent>) {
+        let version = self.core.dictionary_version();
+        if let Some((v, path)) = &self.engine.dictionary
+            && *v == version
+        {
+            return (path.clone(), Vec::new());
+        }
+        let mut events = Vec::new();
+        let path = self.core.engine_dictionary().and_then(|json| {
+            let dir = self
+                .maintenance
+                .asr_dir()
+                .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr"));
+            write_dictionary(&dir, &json)
+                .inspect_err(|e| {
+                    events.push(CoreEvent::Notice {
+                        level: NoticeLevel::Error,
+                        code: "dictionaryNotWritten".into(),
+                        message: format!("辞書をエンジンへ渡せません: {e}"),
+                    });
+                })
+                .ok()
+        });
+        self.engine.dictionary = Some((version, path.clone()));
+        (path, events)
+    }
+
+    /// 求める設定と今のエンジンが違えば、録音・認識の無いときに作り直す。
+    pub(super) fn maintain_engine(&mut self) {
+        let mut events = Vec::new();
+        if let Some(factory) = self.services.engines.clone() {
+            let (english, normalize, speakers) = self.core.wanted_engine();
+            let (dictionary, written) = self.engine_dictionary();
+            events.extend(written);
+            let wanted = EngineConfig {
+                english,
+                normalize,
+                speakers,
+                dictionary,
+            };
+            if self.engine.failed.as_ref() == Some(&wanted) {
+                // 失敗した設定は、設定が変わるまで試さない（状態は失敗のまま）。
+            } else if self.engine.current.as_ref() == Some(&wanted) {
+                // 戻した設定がそのまま求める設定になった。
+                if self.engine.failed.take().is_some()
+                    && self.engine.last_good == self.engine.current
+                {
+                    self.core.set_engine_apply(SettingsApply::Applied);
+                }
+            } else if self.engine.current.as_ref() != Some(&wanted) {
+                if self.feeding.is_some() || self.recorder.is_some() {
+                    self.core.set_engine_apply(SettingsApply::WaitingForIdle);
+                } else {
+                    self.engine.failed = None;
+                    events.extend(self.replace_engine(factory.as_ref(), wanted));
+                }
+            }
+        }
+        self.apply_hotwords();
+        events.extend(self.core.take_settings_changes());
+        self.broadcast(&events);
+    }
+
+    fn replace_engine(
+        &mut self,
+        factory: &dyn EngineFactory,
+        config: EngineConfig,
+    ) -> Vec<CoreEvent> {
+        self.engine.generation += 1;
+        let generation = self.engine.generation;
+        let sender = self.sender.clone();
+        let sink = Box::new(move |delivery| {
+            let _ = sender.send(Message::Asr(Some(generation), Box::new(delivery)));
+        });
+        // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
+        self.set_recognizer(None);
+        match factory.create(&config, sink) {
+            Ok(recognizer) => {
+                self.set_recognizer(Some(recognizer));
+                self.engine.current = Some(config);
+                self.engine.hotwords = None;
+                self.core.set_engine_apply(SettingsApply::Applying);
+                self.core.set_engine(EngineAvailability::Preparing)
+            }
+            Err(reason) => self.engine_failed(config, reason),
+        }
+    }
+
+    /// 新しい設定のエンジンを使えなかった: 前に動いた設定へ戻す。
+    fn engine_failed(&mut self, config: EngineConfig, reason: String) -> Vec<CoreEvent> {
+        self.core.set_engine_apply(SettingsApply::Failed {
+            reason: reason.clone(),
+        });
+        // 前に動いた設定へ。まだ動いた設定が無ければ、任意の英語モデルを外した設定へ。
+        let fallback = self
+            .engine
+            .last_good
+            .clone()
+            .or_else(|| {
+                config.english.then(|| EngineConfig {
+                    english: false,
+                    ..config.clone()
+                })
+            })
+            .filter(|good| *good != config);
+        self.engine.failed = Some(config);
+        self.engine.current = None;
+        let mut events = vec![CoreEvent::Notice {
+            level: NoticeLevel::Error,
+            code: "engineConfigFailed".into(),
+            message: format!("音声認識の設定を反映できません: {reason}"),
+        }];
+        if let (Some(good), Some(factory)) = (fallback, self.services.engines.clone()) {
+            events.extend(self.replace_engine(factory.as_ref(), good));
+            // 戻した設定は動くが、求めた設定は反映できていない。
+            self.core.set_engine_apply(SettingsApply::Failed { reason });
+        } else {
+            self.set_recognizer(None);
+            events.extend(self.core.set_engine(EngineAvailability::Failed(reason)));
+        }
+        events
+    }
+
+    /// エンジンの報告（世代の違う古いエンジンのものは捨てる）。
+    pub(super) fn engine_delivery(
+        &mut self,
+        generation: Option<u64>,
+        delivery: Delivery,
+    ) -> Vec<CoreEvent> {
+        let Some(generation) = generation else {
+            return self.core.apply_delivery(delivery);
+        };
+        if generation != self.engine.generation {
+            return Vec::new();
+        }
+        match delivery {
+            Delivery::Failed(error) => {
+                let config = self.engine.current.clone();
+                match config {
+                    Some(config) if self.engine.last_good.as_ref() != Some(&config) => {
+                        self.engine_failed(config, error.to_string())
+                    }
+                    _ => self.core.apply_delivery(Delivery::Failed(error)),
+                }
+            }
+            delivery @ Delivery::Ready(_) => {
+                self.engine.last_good.clone_from(&self.engine.current);
+                if !self.core_engine_apply_failed() {
+                    self.core.set_engine_apply(SettingsApply::Applied);
+                }
+                self.core.apply_delivery(delivery)
+            }
+            delivery => self.core.apply_delivery(delivery),
+        }
+    }
+
+    /// 戻した設定で動いている（求めた設定は失敗）か。
+    fn core_engine_apply_failed(&self) -> bool {
+        self.engine.failed.is_some() && self.engine.failed != self.engine.current
+    }
+
+    /// ホットワードを今の認識器へ反映する（版か認識器が替わったときだけ）。
+    fn apply_hotwords(&mut self) {
+        let (version, terms) = self.core.hotwords();
+        let key = (self.engine.generation, version);
+        if self.engine.hotwords == Some(key) {
+            return;
+        }
+        self.engine.hotwords = Some(key);
+        let Some(recognizer) = self.services.recognizer.clone() else {
+            self.core.hotwords_applied(version, Ok(Vec::new()));
+            return;
+        };
+        self.core.set_hotwords_apply(SettingsApply::Applying);
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("asr-hotwords".into())
+            .spawn(move || {
+                let result = recognizer.set_hotwords(&terms);
+                let _ = sender.send(Message::Hotwords(version, result));
+            });
+        if let Err(e) = spawned {
+            self.core
+                .hotwords_applied(version, Err(format!("ホットワードを反映できません: {e}")));
+        }
+    }
+
+    pub(super) fn hotwords_report(&mut self, version: u64, result: Result<Vec<String>, String>) {
+        self.core.hotwords_applied(version, result);
+    }
+}

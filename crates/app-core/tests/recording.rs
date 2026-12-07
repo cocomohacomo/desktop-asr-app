@@ -1,0 +1,311 @@
+//! 録音（音源 → ジャーナル ＋ 認識器）とコアの状態。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::{Core, CoreHandle, EngineAvailability, Microphone, Recognizer, Services};
+use asr_adapter::{AsrEvent, Delivery, EventKind};
+use audio::{Source, SourceRead};
+use contract::{
+    AsrState, Command, CommandResult, CoreEvent, PersistenceState, RecordingState, RejectCode,
+    StatusView,
+};
+use domain::testing::SequentialIdSource;
+use domain::{SampleRate, TranscriptDocument};
+
+const RATE: u32 = 48_000;
+
+/// 1 秒分の 48 kHz ステレオを返し、その後は止めるまで（または `fail` まで）待ち続ける音源。
+struct Scripted {
+    remaining: usize,
+    stopped: bool,
+    fail: Arc<AtomicBool>,
+}
+
+impl Source for Scripted {
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn device_name(&self) -> Option<String> {
+        Some("試験用マイク".into())
+    }
+    fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
+        if self.remaining > 0 {
+            let n = self.remaining.min(960);
+            out.extend(std::iter::repeat_n(0.1, n * 2));
+            self.remaining -= n;
+            return SourceRead::Ok;
+        }
+        if self.fail.load(Ordering::Acquire) {
+            return SourceRead::Failed("録音デバイスを使えなくなりました".into());
+        }
+        if self.stopped {
+            return SourceRead::Ended;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        SourceRead::Ok
+    }
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+}
+
+struct Mic {
+    fail: Arc<AtomicBool>,
+}
+
+impl Microphone for Mic {
+    fn open(&self) -> Result<Box<dyn Source>, String> {
+        Ok(Box::new(Scripted {
+            remaining: RATE as usize,
+            stopped: false,
+            fail: Arc::clone(&self.fail),
+        }))
+    }
+}
+
+type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
+
+/// 供給量を数え、`finish` で Final（0.5〜0.9 秒）を返す認識器。
+struct Recognizer16k {
+    fed: AtomicUsize,
+    sink: Mutex<Option<DeliverySink>>,
+}
+
+impl Recognizer for Recognizer16k {
+    fn new_session(&self) -> Result<(), String> {
+        self.fed.store(0, Ordering::Release);
+        Ok(())
+    }
+    fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.fed.fetch_add(samples.len(), Ordering::AcqRel);
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        if let Some(sink) = self.sink.lock().unwrap().as_mut() {
+            sink(Delivery::Event(AsrEvent {
+                t0: 0.4,
+                t1: 1.0,
+                speech_t0: 0.5,
+                speech_t1: 0.9,
+                ..AsrEvent::new(EventKind::Final, "録音のテスト")
+            }));
+        }
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("app-core-rec-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn empty_core() -> Core {
+    Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+fn subscribe(handle: &CoreHandle) -> Receiver<CoreEvent> {
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    rx
+}
+
+fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("イベントが届きません");
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
+fn status_where(rx: &Receiver<CoreEvent>, pred: impl Fn(&StatusView) -> bool) -> StatusView {
+    match wait_for(
+        rx,
+        |e| matches!(e, CoreEvent::StatusChanged { status } if pred(status)),
+    ) {
+        CoreEvent::StatusChanged { status } => status,
+        _ => unreachable!(),
+    }
+}
+
+fn reject_code(result: &CommandResult) -> Option<RejectCode> {
+    match result {
+        CommandResult::Rejected { code, .. } => Some(*code),
+        CommandResult::Accepted => None,
+    }
+}
+
+struct Setup {
+    handle: CoreHandle,
+    rx: Receiver<CoreEvent>,
+    recognizer: Arc<Recognizer16k>,
+    fail: Arc<AtomicBool>,
+    dir: PathBuf,
+}
+
+fn setup(name: &str) -> Setup {
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let recognizer = Arc::new(Recognizer16k {
+        fed: AtomicUsize::new(0),
+        sink: Mutex::new(Some(Box::new(handle.asr_sink()))),
+    });
+    let fail = Arc::new(AtomicBool::new(false));
+    let dir = temp_dir(name);
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            microphone: Some(Arc::new(Mic {
+                fail: Arc::clone(&fail),
+            })),
+            recording_dir: Some(dir.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    Setup {
+        handle,
+        rx,
+        recognizer,
+        fail,
+        dir,
+    }
+}
+
+#[test]
+fn recording_without_microphone_is_unavailable() {
+    let handle = CoreHandle::spawn(empty_core());
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecording)),
+        Some(RejectCode::FeatureUnavailable)
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::StopRecording)),
+        Some(RejectCode::NoTargetSegment)
+    );
+}
+
+#[test]
+fn records_persists_recognizes_and_stops() {
+    let Setup {
+        handle,
+        rx,
+        recognizer,
+        dir,
+        ..
+    } = setup("ok");
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    let status = status_where(&rx, |s| s.recording.state == RecordingState::Recording);
+    assert_eq!(status.recording.device.as_deref(), Some("試験用マイク"));
+    assert_eq!(status.recording.channels, Some(2));
+    assert_eq!(status.asr.state, AsrState::Running);
+    // 録音中は取り込み・認識・二重録音を受けない。
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecording)),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecognition)),
+        Some(RejectCode::Locked)
+    );
+    // 1 秒分が永続化されるまで待つ。
+    let status = status_where(&rx, |s| {
+        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+    });
+    assert_eq!(
+        status.recording.captured_until.map(|p| p.0),
+        Some(u64::from(RATE))
+    );
+    assert_eq!(status.recording.persistence, PersistenceState::Ok);
+
+    assert_eq!(
+        handle.execute(Command::StopRecording),
+        CommandResult::Accepted
+    );
+    // Final は録音の時間軸（48 kHz）で文書に入る。
+    wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
+    status_where(&rx, |s| {
+        s.recording.state == RecordingState::Idle && s.asr.state == AsrState::Idle
+    });
+    assert_eq!(recognizer.fed.load(Ordering::Acquire), 16_000);
+
+    // 文書の音声は録音したもの。次の録音は空の文書でしか始められない。
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecording)),
+        Some(RejectCode::Locked)
+    );
+    let journal = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let recovered = audio::recover(&journal).unwrap();
+    assert_eq!(recovered.frames, u64::from(RATE));
+    assert_eq!(recovered.format.channels, 2);
+    drop(handle);
+}
+
+#[test]
+fn final_times_use_the_recording_rate() {
+    let Setup { handle, rx, .. } = setup("times");
+    let (tx, view_rx) = mpsc::channel();
+    handle.execute(Command::StartRecording);
+    status_where(&rx, |s| {
+        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+    });
+    handle.execute(Command::StopRecording);
+    wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
+    // 新しい購読者に届く文書全体で、Segment の時間を確かめる。
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let CoreEvent::DocumentSnapshot { document } =
+        view_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("最初は DocumentSnapshot");
+    };
+    let segment = &document.segments[0];
+    assert_eq!(segment.text, "録音のテスト");
+    assert_eq!((segment.start.0, segment.end.0), (24_000, 43_200));
+    let audio = document.audio.expect("音声の情報");
+    assert_eq!((audio.sample_rate, audio.channels), (RATE, 2));
+}
+
+#[test]
+fn device_loss_ends_the_recording_and_keeps_audio() {
+    let Setup {
+        handle, rx, fail, ..
+    } = setup("lost");
+    handle.execute(Command::StartRecording);
+    status_where(&rx, |s| {
+        s.recording.captured_until.map(|p| p.0) == Some(u64::from(RATE))
+    });
+    fail.store(true, Ordering::Release);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingDeviceLost"),
+    );
+    let status = status_where(&rx, |s| s.recording.state == RecordingState::Idle);
+    assert_eq!(status.recording.persistence, PersistenceState::Ok);
+    // 録音中の認識も確定して終わる。
+    status_where(&rx, |s| s.asr.state == AsrState::Idle);
+}

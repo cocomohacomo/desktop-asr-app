@@ -1,0 +1,537 @@
+//! UI → コアのコマンド（§4.4）。
+//!
+//! 戻り値は受理/拒否のみ。状態の変化は `CoreEvent` で届く（UIが結果データを組み立てない）。
+//! 文書を変えるコマンドは `baseDocRevision` を持ち、手元の版が古ければ `StaleRevision` で拒否される。
+//!
+//! バッチ・復旧・設定・話者管理・Chunk境界のコマンドは、該当フェーズで追加する。
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::common::{Id16, SamplePos};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type")]
+pub enum Command {
+    // ---- 文書
+    /// 再同期。`DocumentSnapshot` が届く。
+    GetDocumentSnapshot,
+    /// 未確定編集の確定（Enter）。`ops` を順に適用し、全体で1つのUndo単位とする。
+    /// 各操作の位置は直前の操作を適用した後の文書上の位置。
+    #[serde(rename_all = "camelCase")]
+    CommitSegmentEdit {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        ops: Vec<TextOp>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SplitSegment {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        at: TextPos,
+    },
+    #[serde(rename_all = "camelCase")]
+    MergeSegments {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+    },
+    #[serde(rename_all = "camelCase")]
+    MergeChunks {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        chunk_ids: Vec<Id16>,
+    },
+    /// 話者の割り当て（`speakerId: null` は未割り当てに戻す）。
+    #[serde(rename_all = "camelCase")]
+    AssignSpeaker {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        target: AssignSpeakerTarget,
+        speaker_id: Option<Id16>,
+    },
+    /// 提案（`SegmentView.suggestions`）を本文へ適用する（16.37.2）。利用者の編集として 1 Undo 単位。
+    /// 同じ箇所の別の候補は消える。適用できない（本文が変わって箇所が無い）提案は `UnknownItem`。
+    #[serde(rename_all = "camelCase")]
+    ApplySuggestion {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        segment_id: Id16,
+        suggestion_id: String,
+    },
+    /// 提案を取り下げる（本文は変えない。Undo の対象外）。同じ箇所の別の候補も消える。
+    #[serde(rename_all = "camelCase")]
+    DismissSuggestion {
+        segment_id: Id16,
+        suggestion_id: String,
+    },
+    Undo,
+    Redo,
+
+    // ---- プロジェクト（.vdoc, 4章・16.9）。状態は `ProjectChanged` と `StatusView.save`。
+    // 保存していない変更があるときに文書を捨てる操作は `UnsavedChanges` で拒否する。
+    // 利用者が破棄を確認したら `discardUnsaved: true` で送り直す。
+    // `ImportAudio`・`StartRecording` も新しいプロジェクトを始めるため、未保存なら拒否する
+    // （先に `NewProject { discardUnsaved: true }` を送る）。
+    /// 空のプロジェクトを始める。
+    #[serde(rename_all = "camelCase")]
+    NewProject {
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// .vdoc を開く。安全に読めなければ `ProjectUnreadable`（ファイルは変えない）。
+    #[serde(rename_all = "camelCase")]
+    OpenProject {
+        path: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 開いている .vdoc へ保存する。保存先が無ければ `SaveLocationRequired`（`SaveAs` を使う）。
+    /// 受理後は別スレッドで書き、結果は `StatusView.save` と `Notice` で届く。保存中の編集は `Saving`。
+    Save,
+    /// `path` へ保存し、以後そのファイルを開いているものとする（既にあれば置き換える）。
+    SaveAs {
+        path: String,
+    },
+    /// 閉じて空のプロジェクトにする。
+    #[serde(rename_all = "camelCase")]
+    CloseProject {
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    ImportAudio {
+        path: String,
+    },
+
+    // ---- 保存履歴・バックアップ・残った一時ファイル（10.1〜10.3・16.4・16.26.4, P4-04）。
+    // 一覧は `ProjectChanged.project.revisions`・`BackupsChanged`・`LeftoversChanged`。
+    /// 保存履歴の Revision へ戻す（16.4）。開いている .vdoc から読み、今の文書と置き換える
+    /// （未保存になる。新しい Revision は作らず、次の保存の親になる）。
+    /// 文書を置き換えるので未保存の変更があれば `UnsavedChanges`。無い ID は `UnknownItem`。
+    #[serde(rename_all = "camelCase")]
+    RestoreRevision {
+        revision_id: Id16,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 開いている .vdoc（保存済みの中身）を今すぐバックアップする。結果は `BackupsChanged` と `Notice`。
+    /// 保存先が無ければ `SaveLocationRequired`、作成中なら `Locked`。
+    BackupProject,
+    /// バックアップを検査してから `path`（省略時はバックアップした元の場所）へ復元して開く。
+    /// 置き換える前のファイルは「(復元前)」の別名で残す。
+    #[serde(rename_all = "camelCase")]
+    RestoreBackup {
+        backup_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// バックアップの周期（分）。10〜60 の 10 分単位（16.19.14）。範囲外は `InvalidSetting`。
+    SetBackupInterval {
+        minutes: u32,
+    },
+    /// 残った保存の一時ファイルを「(復旧)」の別名にして開く（元の .vdoc は変えない）。
+    #[serde(rename_all = "camelCase")]
+    RecoverLeftover {
+        leftover_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 利用者が確かめた残った一時ファイルを消す。
+    #[serde(rename_all = "camelCase")]
+    DiscardLeftover {
+        leftover_id: String,
+    },
+    /// 異常終了で残った録音（`RecoveriesChanged`）を、新しいプロジェクトとして開く（16.26.4）。
+    /// 音声は最後に永続化を確かめた位置まで。録音ファイルは保存が終わるまで残す。
+    /// 未保存の変更があれば `UnsavedChanges`（確認して `discardUnsaved: true` で送り直す）。
+    #[serde(rename_all = "camelCase")]
+    ApplyRecovery {
+        recovery_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 今回は一覧から外す（ファイルは消さない。次の起動でまた出る）。
+    #[serde(rename_all = "camelCase")]
+    DiscardRecoveryLater {
+        recovery_id: String,
+    },
+    /// 利用者が確かめた残った録音を消す（自動では消さない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteRecovery {
+        recovery_id: String,
+    },
+
+    // ---- 波形（16.23・16.27, P6）。状態は `WaveformChanged`、データは Stream の `WaveformPeaks`。
+    /// `[from, to)` を `buckets` 個（1〜8192 に丸める）に分けたピークを求める。`perChannel` なら
+    /// チャンネルごと、そうでなければ統合（チャンネル間で最も外側）。まだ準備中なら `FeatureUnavailable`
+    /// （`WaveformChanged` が `ready` になってから送り直す）。範囲が空なら `NoValidTime`。
+    #[serde(rename_all = "camelCase")]
+    RequestWaveform {
+        /// 応答（`WaveformPeaks.requestId`）と対応づける番号。
+        request_id: u32,
+        from: SamplePos,
+        to: SamplePos,
+        buckets: u32,
+        per_channel: bool,
+    },
+
+    // ---- 録音・認識
+    StartRecording,
+    StopRecording,
+    StartRecognition,
+    #[serde(rename_all = "camelCase")]
+    CancelJob {
+        job_id: Id16,
+    },
+    /// 隣接する Chunk を再認識する（7章, 16.2）。前後の Chunk を認識コンテキストに加え、
+    /// 前・対象・後の 3 つの Chunk として作り直す。結果は正常に終わったときだけ一括で反映し、
+    /// 1 つの Undo 単位とする。実行中は範囲の Segment を編集・再生できない（`RecognitionLockChanged`）。
+    #[serde(rename_all = "camelCase")]
+    RequestReRecognition {
+        chunk_ids: Vec<Id16>,
+    },
+    /// 既存の Chunk 境界（`chunkId` の終わりと、隣の Chunk の始まり）を `to` へ動かして、
+    /// 前・2 つの Chunk を再認識する（6.5, 16.23.6。仮境界の確定）。境界の仮の位置は UI が持つ。
+    /// 隣に接した Chunk が無ければ `ChunksNotAdjacent`、動かした後の Chunk が 1 秒より短ければ
+    /// `NoValidTime`、ロック中は `Locked`。
+    #[serde(rename_all = "camelCase")]
+    MoveChunkBoundary {
+        chunk_id: Id16,
+        to: SamplePos,
+    },
+    /// 波形で指定した `[from, to)` を対象にした Chunk 分割（仮境界の確定）と再認識（6.5, 16.2）。
+    /// 前・対象・後の 3 つの Chunk に作り直す。短い区間は隣へ広げる。
+    ReRecognizeRange {
+        from: SamplePos,
+        to: SamplePos,
+    },
+
+    // ---- 再生
+    SetPlaybackMode {
+        mode: PlaybackMode,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetLoopSegment {
+        segment_id: Id16,
+    },
+    Seek {
+        position: SamplePos,
+    },
+    /// 再生速度（1.0 = 等速）。
+    SetRate {
+        rate: f32,
+    },
+    /// 音量（0.0〜1.0）。
+    SetVolume {
+        volume: f32,
+    },
+
+    // ---- 声紋（APP-12, 16.19.5・16.37.3）。正本は ASR ライブラリの暗号化声紋ストア。
+    // 結果は `VoiceprintsChanged`（失敗は `Notice`）で届く。Undo の対象ではない。
+    /// 声紋ストアを読み直す（別のプログラムが変えたとき）。
+    RefreshVoiceprints,
+    /// 文書の音声の `[from, to)`（サンプル位置）から登録する。`profileId` が無ければ新しい人。
+    /// 同じ人なら追加登録。無音を除いて 3 秒以上の声が要る。
+    #[serde(rename_all = "camelCase")]
+    EnrollVoiceprint {
+        profile_id: Option<String>,
+        display_name: String,
+        from: SamplePos,
+        to: SamplePos,
+    },
+    #[serde(rename_all = "camelCase")]
+    RenameVoiceprint {
+        profile_id: String,
+        display_name: String,
+    },
+    /// 識別に使うか（使わないだけで消さない）。
+    #[serde(rename_all = "camelCase")]
+    SetVoiceprintActive {
+        profile_id: String,
+        active: bool,
+    },
+    /// その人の声紋を全サンプルごと消す（取り消せない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteVoiceprint {
+        profile_id: String,
+    },
+    /// 声紋ストアのバックアップを今作る。`passphrase` が無ければ暗号化されたストアをそのまま
+    /// 写す（この PC・この利用者だけが戻せる）。あれば、そのパスフレーズで封印した形で作る
+    /// （別の PC でも同じパスフレーズで戻せる。話者識別の有効なエンジンが要る）。
+    /// 置き場はアプリ管理領域だけ（任意の場所への書き出しはしない, 16.19.10）。
+    BackupVoiceprints {
+        passphrase: Option<String>,
+    },
+    /// 声紋ストアをバックアップへ戻す（置き換え。戻す前のストアは退避して残す）。
+    /// `backupId`（一覧の世代）か `path`（別の PC から持ってきたパスフレーズのバックアップ）の
+    /// どちらか。パスフレーズで作った世代・ファイルには `passphrase` が要る。
+    #[serde(rename_all = "camelCase")]
+    RestoreVoiceprints {
+        backup_id: Option<String>,
+        path: Option<String>,
+        passphrase: Option<String>,
+    },
+
+    // ---- バッチ文字起こし（APP-10, ADR-0006）。状態は `BatchChanged` で届く。Undo の対象ではない。
+    /// 入力ファイルを 1 件ずつの Job として登録する（音声 1 件につき .vdoc 1 件）。`outputDir` は
+    /// 既にあるフォルダ（次回の初期値として覚える）。登録できないファイルは飛ばして `Notice` で知らせる。
+    #[serde(rename_all = "camelCase")]
+    EnqueueBatch {
+        paths: Vec<String>,
+        output_dir: String,
+    },
+    /// バッチ全体を一時停止する（処理中の Job は止めて中断にし、再開で先頭から処理する）。
+    PauseBatch,
+    ResumeBatch,
+    /// 1 件を取り消す（待機・中断・処理中）。
+    #[serde(rename_all = "camelCase")]
+    CancelBatchJob {
+        job_id: String,
+    },
+    /// 待機・中断・処理中の全件を取り消す。
+    CancelBatch,
+    /// エラー・取り消し・中断・再指定待ちの Job を待機に戻す（先頭から処理する）。完了は再処理しない。
+    #[serde(rename_all = "camelCase")]
+    RetryBatchJob {
+        job_id: String,
+    },
+    /// エラーの Job をすべて待機に戻す。
+    RetryFailedBatch,
+    /// 入力ファイルを再指定する（同じ内容と確かめられたときだけ。違えば `InvalidSetting`）。
+    #[serde(rename_all = "camelCase")]
+    RelocateBatchInput {
+        job_id: String,
+        path: String,
+    },
+    /// 終わった Job を一覧から外す（成果物・入力は消さない）。
+    #[serde(rename_all = "camelCase")]
+    RemoveBatchJob {
+        job_id: String,
+    },
+
+    // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。
+    // 状態は `AsrSettingsChanged`・`DictionariesChanged` で届く。Undo の対象ではない。
+    /// 変える項目だけを送る。英語認識・正文化はエンジンを作り直すため、録音・認識の終わった後に
+    /// 適用する（実行中の処理の条件は変えない, 16.37.5）。
+    #[serde(rename_all = "camelCase")]
+    SetAsrSettings {
+        english: Option<bool>,
+        normalize: Option<bool>,
+        /// 話者識別（話者分離。声紋ストアが使えれば登録した人の識別も行う）。
+        speakers: Option<bool>,
+        /// 本文の修正から用語の候補を出す（登録はユーザーの操作だけ, 16.19.6）。
+        #[serde(default)]
+        suggest_terms: Option<bool>,
+    },
+    /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
+    /// .vdoc に保存する（Undo の対象ではない）。
+    SetProjectAsrSetting {
+        setting: ProjectAsrSetting,
+        value: Option<bool>,
+    },
+    /// 既知話者の限定（声紋の人の ID）。`null` なら限定しない（登録済みの全員を識別に使う）。
+    /// 限定中は、ほかの人と識別された発話を誰にも割り当てない。プロジェクトの変更として保存する。
+    #[serde(rename_all = "camelCase")]
+    SetProjectKnownSpeakers {
+        profile_ids: Option<Vec<String>>,
+    },
+    /// プロジェクトで使う追加辞書（優先する順。共通辞書は常に使うので含めない）。
+    #[serde(rename_all = "camelCase")]
+    SetProjectDictionaries {
+        dictionary_ids: Vec<String>,
+    },
+    /// ホットワード（1 語ずつ。前の一覧と置き換える）。認識中でも次の確定から効く。
+    SetHotwords {
+        terms: Vec<String>,
+    },
+    /// 追加辞書を作る（中身は空）。
+    CreateDictionary {
+        name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RenameDictionary {
+        dictionary_id: String,
+        name: String,
+    },
+    /// 追加辞書を語ごと消す（共通辞書は消せない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteDictionary {
+        dictionary_id: String,
+    },
+    /// 辞書の語を全部置き換える（1 語でも規則に合わなければ何も変えない）。
+    #[serde(rename_all = "camelCase")]
+    SetDictionaryTerms {
+        dictionary_id: String,
+        terms: Vec<DictionaryTerm>,
+    },
+    /// 辞書へ 1 語を足す（修正からの用語の候補の登録など）。同じ用語があれば `alias` を
+    /// その別名に加える。
+    #[serde(rename_all = "camelCase")]
+    AddDictionaryTerm {
+        dictionary_id: String,
+        term: String,
+        /// 誤って認識された表記（用語へ置き換える別名）。
+        alias: Option<String>,
+    },
+    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定は含めない）。
+    ExportSettings {
+        path: String,
+    },
+    /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
+    /// ホットワード・辞書の語は足す）。1 つでも規則に合わなければ何も変えない。
+    ImportSettings {
+        path: String,
+    },
+    /// アプリ管理 DB（設定・辞書）のバックアップを今作る（暗号化。7 世代まで）。
+    BackupAppDb,
+    /// アプリ管理 DB をバックアップの世代へ戻す。今の DB は退避して残し、失われる辞書・語を知らせる。
+    #[serde(rename_all = "camelCase")]
+    RestoreAppDb {
+        backup_id: String,
+    },
+    /// 辞書の語を `DictionaryTerms` で受け取る。
+    #[serde(rename_all = "camelCase")]
+    RequestDictionaryTerms {
+        dictionary_id: String,
+    },
+}
+
+/// プロジェクトで上書きできる ASR 設定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectAsrSetting {
+    English,
+    Normalize,
+    Speakers,
+}
+
+/// 用語辞書の 1 語（ASR ライブラリの用語辞書の 1 行）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DictionaryTerm {
+    /// 認識結果に出したい表記（64 文字まで）。
+    pub term: String,
+    /// 読み（ひらがな・カタカナ）。かなで出たときに用語へ置き換える。
+    pub reading: Option<String>,
+    /// よくある誤記。用語へ置き換える（16 個まで）。
+    pub aliases: Vec<String>,
+    /// デコーダーへの加点（0 より大きく 10 以下）。無ければ長さから決まる。
+    pub boost: Option<f32>,
+}
+
+/// 本文上の論理位置（Segment と書記素オフセット）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPos {
+    pub segment_id: Id16,
+    pub offset: u32,
+}
+
+/// 文字範囲（文書順で start ≦ end）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TextSpan {
+    pub start: TextPos,
+    pub end: TextPos,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TextOp {
+    /// 改行は除去される。話者は直前文字（先頭なら直後文字）から継承する。
+    Insert {
+        at: TextPos,
+        text: String,
+    },
+    Delete {
+        range: TextSpan,
+    },
+    /// 削除と挿入を一体で行う（選択中の入力・貼り付け）。
+    Replace {
+        range: TextSpan,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AssignSpeakerTarget {
+    /// 指定Segmentの全文字。
+    #[serde(rename_all = "camelCase")]
+    Segments { segment_ids: Vec<Id16> },
+    /// キャレットが属する speaker span だけ（16.22 #8）。
+    SpanAt { at: TextPos },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackMode {
+    Stop,
+    SegmentLoop,
+}
+
+/// コマンドの受理/拒否。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CommandResult {
+    Accepted,
+    /// R7: 拒否したときは理由を返す。文言は ui-state-contract §6。
+    Rejected {
+        code: RejectCode,
+        message: String,
+    },
+}
+
+impl CommandResult {
+    pub fn rejected(code: RejectCode, message: impl Into<String>) -> Self {
+        Self::Rejected {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// 拒否理由コード（ui-state-contract §6）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub enum RejectCode {
+    Locked,
+    Saving,
+    StaleRevision,
+    NoValidTime,
+    NoTargetSegment,
+    SplitAtEdge,
+    SplitTimeUndetermined,
+    MergeNotAdjacent,
+    ChunksNotAdjacent,
+    GraphemeBoundary,
+    PendingEdit,
+    InvariantViolation,
+    MemoryLimited,
+    FeatureUnavailable,
+    /// 声紋ストアにその人が居ない。
+    UnknownVoiceprint,
+    /// 声紋ストアの前の操作がまだ終わっていない（1 つずつ行う）。
+    VoiceprintBusy,
+    /// 保存していない変更がある（破棄してよいかを確かめてから `discardUnsaved` で送り直す）。
+    UnsavedChanges,
+    /// 保存先がまだ無い（`SaveAs` で場所を選ぶ）。
+    SaveLocationRequired,
+    /// .vdoc を安全に読めない（壊れている・形式が違う・新しい版・危険な中身）。ファイルは変えない。
+    ProjectUnreadable,
+    /// 指定した Revision・バックアップ・一時ファイルが無い（一覧が古い）。
+    UnknownItem,
+    /// 設定値が範囲外。
+    InvalidSetting,
+    /// 指定したファイルを読み書きできない（場所・権限・ディスク）。何も変えていない。
+    FileAccess,
+    /// まだ実装していない操作（開発中のみ）。
+    NotImplemented,
+}

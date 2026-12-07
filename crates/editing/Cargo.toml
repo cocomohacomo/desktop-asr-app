@@ -1,0 +1,17 @@
+[package]
+name = "editing"
+version = "0.1.0"
+description = "本文の文字編集・未確定編集・差分によるUndo/Redo"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+domain.workspace = true
+
+[dev-dependencies]
+domain = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

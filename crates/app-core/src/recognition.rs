@@ -1,0 +1,699 @@
+//! 認識結果の文書への反映（ロードマップ P3）。
+//!
+//! - ASR は [`Recognizer`] の背後に置く（製品は `asr_adapter::LiveEngine`、試験は Mock）。
+//!   ネイティブの型は Adapter の外へ出ず、ここでは写し取った [`AsrEvent`] だけを扱う。
+//! - Final は届いた順に Chunk と Segment として文書の末尾へ加える（Undo の対象にしない）。
+//!   Chunk はパディング込みの区間、Segment は発話そのものの区間（asr-performance-plan §4.4）。
+//! - 文字時刻は `raw_text` の文字ごとに届く。表示本文の書記素と一致する文字だけに付け、
+//!   句読点・正規化で変わった文字は時刻なしにする（比例配分しない。基本仕様 §16.34.6）。
+//! - Job を取り消した後に届いたイベントは反映しない（世代の無効化）。
+
+use audio::AudioSource;
+use std::sync::Arc;
+
+use asr_adapter::{AsrEvent, Delivery, EventKind};
+use contract::{
+    AudioInfo, CommandResult, CoreEvent, Id16, NoticeLevel, PartialView, RejectCode, SamplePos,
+};
+use domain::{
+    CharAlignment, Chunk, ChunkId, Generation, JobId, SampleRange, SampleRate, Segment, SegmentId,
+    SpeakerId, TimePrecision, TranscriptChar, TranscriptDocument, text,
+};
+
+use crate::core::{Core, SpeakerEntry};
+
+/// 認識器（ライブエンジン）。操作はすべて待たずに戻るか、短時間で戻ること。
+pub trait Recognizer: Send + Sync {
+    /// 新しい会議として時間軸を 0 から始める（以前のイベントは届かなくなる）。
+    fn new_session(&self) -> Result<(), String>;
+    /// 16 kHz mono の PCM を渡す。待たない。
+    fn feed(&self, samples: Vec<f32>) -> Result<(), String>;
+    /// 溜まった発話を確定させ、Final が出し切られるまで待つ。
+    fn finish(&self) -> Result<(), String>;
+    /// 取り消す。以後、今の発話のイベントは届かない。待たない。
+    fn cancel(&self) -> Result<(), String>;
+    /// 声紋ストアが変わった: 今すぐ読み直す（声紋識別が無効なら何もしない）。
+    /// エンジンは新しい会議のときにも自分で読み直す。
+    fn reload_voiceprints(&self) {}
+    /// ホットワードを置き換える（次の確定から効く）。モデルが書けず使われない語を返す。
+    /// エンジンの準備が終わるまで待つことがあるので、アクターのスレッドからは呼ばない。
+    fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
+        let _ = terms;
+        Err("この認識器はホットワードに対応していません。".into())
+    }
+    /// まだ認識していない音声の長さ（秒）。バッチの優先制御が画面の処理の遅れを見る。
+    fn backlog_sec(&self) -> Option<f64> {
+        None
+    }
+    /// 声紋をパスフレーズで封印したファイルに書き出す（声紋のバックアップ）。
+    fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        let _ = (path, passphrase);
+        Err("この認識器は声紋のバックアップに対応していません。".into())
+    }
+    /// パスフレーズで封印した声紋を取り込み、声紋ストアへ書く（置き換え）。
+    fn import_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        let _ = (path, passphrase);
+        Err("この認識器は声紋のバックアップに対応していません。".into())
+    }
+}
+
+impl Recognizer for asr_adapter::LiveEngine {
+    fn new_session(&self) -> Result<(), String> {
+        asr_adapter::LiveEngine::new_session(self).map_err(|e| e.to_string())
+    }
+
+    fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.feed_owned(samples).map_err(|e| e.to_string())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        asr_adapter::LiveEngine::finish(self).map_err(|e| e.to_string())
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        asr_adapter::LiveEngine::cancel(self).map_err(|e| e.to_string())
+    }
+
+    fn reload_voiceprints(&self) {
+        // 声紋識別が無効なエンジンは失敗を返すが、その場合は読み直す必要がない。
+        let _ = self.voiceprint_reload();
+    }
+
+    fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
+        self.replace_hotwords(terms.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    fn backlog_sec(&self) -> Option<f64> {
+        let stats = self.stats();
+        Some(stats.queued_sec() + stats.engine_pending_sec)
+    }
+
+    fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        asr_adapter::LiveEngine::export_voiceprints(self, path.to_owned(), passphrase.to_owned())
+            .map_err(|e| e.to_string())
+    }
+
+    fn import_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
+        asr_adapter::LiveEngine::import_voiceprints(self, path.to_owned(), passphrase.to_owned())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 文書の音声。時間軸は元の音声のサンプルレート・フレーム数で数える。
+#[derive(Debug, Clone)]
+pub struct AudioTrack {
+    pub source: AudioSource,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u64,
+    /// 認識の入力（16 kHz mono）をメモリに持つ場合。無ければ `source` から読む。
+    pub asr_samples: Option<Arc<[f32]>>,
+}
+
+impl AudioTrack {
+    /// 16 kHz mono の音声から作る（試験・既に 16 kHz の音声用）。
+    pub fn from_16k_mono(path: impl Into<String>, samples: Arc<[f32]>) -> Self {
+        Self {
+            source: AudioSource::file(path.into()),
+            sample_rate: audio::TARGET_RATE,
+            channels: 1,
+            frames: samples.len() as u64,
+            asr_samples: Some(samples),
+        }
+    }
+
+    /// 音声ファイル・録音ジャーナルの形式だけを調べて作る（中身は認識・再生のときに少しずつ読む）。
+    pub fn open(path: &str) -> Result<Self, String> {
+        Self::open_source(AudioSource::file(path))
+    }
+
+    /// 読み出し元（.vdoc 内の音声など）の形式だけを調べて作る。
+    pub fn open_source(source: AudioSource) -> Result<Self, String> {
+        let reader = audio::open_source(&source).map_err(|e| e.to_string())?;
+        Ok(Self {
+            source,
+            sample_rate: reader.sample_rate(),
+            channels: reader.channels(),
+            frames: reader.frames(),
+            asr_samples: None,
+        })
+    }
+
+    /// 任意の形式の PCM（インターリーブ）から作る。認識の入力は 16 kHz mono へ変換する。
+    pub fn from_pcm(
+        path: impl Into<String>,
+        sample_rate: u32,
+        channels: u16,
+        interleaved: &[f32],
+    ) -> Result<Self, String> {
+        let asr =
+            audio::to_target_rate(interleaved, sample_rate, channels).map_err(|e| e.to_string())?;
+        Ok(Self {
+            source: AudioSource::file(path.into()),
+            sample_rate,
+            channels,
+            frames: (interleaved.len() / usize::from(channels)) as u64,
+            asr_samples: Some(asr.into()),
+        })
+    }
+
+    pub fn info(&self) -> AudioInfo {
+        AudioInfo {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            total_samples: SamplePos(self.frames),
+        }
+    }
+}
+
+/// ライブエンジンの状態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineAvailability {
+    /// ライブラリが見つからない等で使えない。
+    Unavailable(String),
+    Preparing,
+    Ready,
+    Failed(String),
+}
+
+/// 実行中の認識Job。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveJob {
+    pub id: JobId,
+    pub generation: Generation,
+    pub cancelling: bool,
+}
+
+/// 認識の状態（Core が持つ）。
+#[derive(Debug)]
+pub struct RecognitionState {
+    pub engine: EngineAvailability,
+    pub audio: Option<AudioTrack>,
+    pub job: Option<ActiveJob>,
+    generation: Generation,
+    /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
+    speakers: Vec<(String, SpeakerId)>,
+    partial_shown: bool,
+    /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
+    pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
+}
+
+impl RecognitionState {
+    /// ライブラリの話者ID との対応を忘れる（別の文書になった）。
+    pub(crate) fn clear_speaker_map(&mut self) {
+        self.speakers.clear();
+    }
+}
+
+impl Default for RecognitionState {
+    fn default() -> Self {
+        Self {
+            engine: EngineAvailability::Unavailable("ASRライブラリが設定されていません。".into()),
+            audio: None,
+            job: None,
+            generation: Generation::INITIAL,
+            speakers: Vec::new(),
+            partial_shown: false,
+            rerecognition: None,
+        }
+    }
+}
+
+/// 開始した Job、入力音声、開始時のイベント。
+pub type StartedJob = (ActiveJob, RecognitionInput, Vec<CoreEvent>);
+
+/// 認識の入力。
+#[derive(Debug, Clone)]
+pub enum RecognitionInput {
+    /// 16 kHz mono の音声（メモリ上）。
+    Samples(Arc<[f32]>),
+    /// 音声ファイル・録音ジャーナル。先頭から順に読み、16 kHz mono へ変換しながら渡す
+    /// （全量をメモリに載せない, AT-001）。
+    File(AudioSource),
+    /// 音声ファイルの `[start, end)`（元の音声のフレーム）。再認識の入力。
+    FileRange {
+        source: AudioSource,
+        start: u64,
+        end: u64,
+    },
+}
+
+/// 秒（ライブラリのセッション軸）→ サンプル位置。負は 0、音声長で頭打ち。
+pub(crate) fn to_sample(seconds: f64, rate: u32, total: u64) -> u64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    // 有限かつ正であることは確認済み。u64 を超える値は飽和変換で頭打ちになる。
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sample = (seconds * f64::from(rate)).round() as u64;
+    sample.min(total)
+}
+
+/// Final の本文を書記素に分け、文字時刻と話者を付ける。
+/// 時刻は `offset`（セッションの 0 秒に当たるサンプル位置）からの位置で、`total` で頭打ち。
+pub(crate) fn final_chars(
+    event: &AsrEvent,
+    body: &str,
+    (rate, offset, total): (u32, u64, u64),
+    speaker: Option<SpeakerId>,
+) -> Vec<TranscriptChar> {
+    let graphemes = text::graphemes(body);
+    let raw: Vec<char> = event.raw_text.as_deref().unwrap_or("").chars().collect();
+    let times: Vec<u64> = if raw.len() == event.char_times.len() {
+        event
+            .char_times
+            .iter()
+            .map(|t| offset + to_sample(*t, rate, total))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let aligned = align(&graphemes, &raw, &times);
+    graphemes
+        .iter()
+        .zip(aligned)
+        .map(|(g, at)| {
+            TranscriptChar::new(*g)
+                .with_alignment(at.map(CharAlignment::at))
+                .with_speaker(speaker)
+        })
+        .collect()
+}
+
+/// 表示本文の書記素に、`raw_text` の文字時刻を対応づける。
+///
+/// 同じ文字が近く（先読み3文字以内）にあればその時刻を使い、なければ時刻なし。
+fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
+    const LOOKAHEAD: usize = 3;
+    let mut next = 0;
+    graphemes
+        .iter()
+        .map(|g| {
+            let mut chars = g.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            let end = (next + LOOKAHEAD).min(raw.len());
+            let found = (next..end).find(|&k| raw[k] == c)?;
+            next = found + 1;
+            times.get(found).copied()
+        })
+        .collect()
+}
+
+impl Core {
+    /// 文書の音声の読み出し元（保存後は .vdoc 内の位置）。
+    pub fn audio_source(&self) -> Option<&AudioSource> {
+        self.recognition.audio.as_ref().map(|a| &a.source)
+    }
+
+    pub(crate) fn audio_info(&self) -> Option<AudioInfo> {
+        if let Some(recording) = &self.recording {
+            return Some(recording.info());
+        }
+        self.recognition.audio.as_ref().map(AudioTrack::info)
+    }
+
+    /// Final の時刻を写す時間軸（サンプルレート、上限フレーム数）。
+    fn timeline(&self) -> Option<(u32, u64)> {
+        if let Some(recording) = &self.recording {
+            // 録音中は取得済み境界が後から届くので頭打ちにしない（ASR は取得済みの音声しか見ない）。
+            return Some((recording.sample_rate, u64::MAX));
+        }
+        self.recognition
+            .audio
+            .as_ref()
+            .map(|a| (a.sample_rate, a.frames))
+    }
+
+    /// ライブエンジンの状態を設定する（起動時: ライブラリの有無）。
+    pub fn set_engine(&mut self, engine: EngineAvailability) -> Vec<CoreEvent> {
+        self.recognition.engine = engine;
+        vec![self.status_event()]
+    }
+
+    /// 音声を取り込み、新しい文書として始める（取り込み前の文書・Undo 履歴は捨てる）。
+    pub fn import_audio(&mut self, track: AudioTrack) -> (CommandResult, Vec<CoreEvent>) {
+        // 取り込みは新しいプロジェクトを始める（音声 1 件につき .vdoc 1 件, 3章）。
+        if let Err(rejection) = self.check_project_switch(false) {
+            return (rejection, Vec::new());
+        }
+        let Some(rate) = SampleRate::new(track.sample_rate) else {
+            return (
+                CommandResult::rejected(
+                    RejectCode::FeatureUnavailable,
+                    "音声のサンプルレートが不正です。",
+                ),
+                Vec::new(),
+            );
+        };
+        self.imported(&track);
+        self.set_audio(Some(track), None);
+        let mut events = self.start_new_document(rate);
+        events.push(self.status_event());
+        events.push(self.project_event());
+        (CommandResult::Accepted, events)
+    }
+
+    /// 取り込んだ音声の認識を始める。成功なら Job と入力音声を返す（供給はアクターが行う）。
+    pub fn start_recognition(&mut self) -> Result<StartedJob, CommandResult> {
+        match &self.recognition.engine {
+            EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
+                return Err(CommandResult::rejected(
+                    RejectCode::FeatureUnavailable,
+                    format!("音声認識を使えません: {reason}"),
+                ));
+            }
+            EngineAvailability::Preparing | EngineAvailability::Ready => {}
+        }
+        if self.recognition.job.is_some() || self.recording.is_some() {
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                "録音中・認識中です。",
+            ));
+        }
+        let Some(audio) = &self.recognition.audio else {
+            return Err(CommandResult::rejected(
+                RejectCode::NoTargetSegment,
+                "認識する音声がありません。先に音声を取り込んでください。",
+            ));
+        };
+        if !self.document().segments().is_empty() {
+            // 認識済みの区間をやり直すのは Chunk 単位の再認識（P3-02）で行う。
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                "この音声は認識済みです。やり直す区間を選んで再認識してください。",
+            ));
+        }
+        let input = audio.asr_samples.clone().map_or_else(
+            || RecognitionInput::File(audio.source.clone()),
+            RecognitionInput::Samples,
+        );
+        let job = self.new_job();
+        Ok((job, input, vec![self.status_event()]))
+    }
+
+    /// 空の文書で始め直す（話者・Undo 履歴も捨てる）。
+    pub(crate) fn start_new_document(&mut self, rate: SampleRate) -> Vec<CoreEvent> {
+        self.recognition.speakers.clear();
+        self.reset_playback();
+        let mut events = self.reset(TranscriptDocument::empty(rate), Vec::new());
+        events.push(self.playback_event());
+        events
+    }
+
+    /// ライブエンジンを使える（準備中を含む）か。
+    pub(crate) fn engine_availability(&self) -> &EngineAvailability {
+        &self.recognition.engine
+    }
+
+    pub(crate) fn engine_usable(&self) -> bool {
+        matches!(
+            self.recognition.engine,
+            EngineAvailability::Preparing | EngineAvailability::Ready
+        )
+    }
+
+    /// 新しい世代の Job を作って実行中にする。
+    pub(crate) fn new_job(&mut self) -> ActiveJob {
+        self.recognition.generation = self.recognition.generation.next();
+        let id = JobId(self.ids.new_id(&|_| false));
+        let job = ActiveJob {
+            id,
+            generation: self.recognition.generation,
+            cancelling: false,
+        };
+        self.recognition.job = Some(job);
+        job
+    }
+
+    /// Job の取り消し。以後そのJobのイベントは反映しない。終了は [`Self::finish_job`] で確定する。
+    pub fn cancel_job(&mut self, job: &Id16) -> (CommandResult, Vec<CoreEvent>) {
+        match &mut self.recognition.job {
+            Some(active) if active.id.to_string() == job.0 => {
+                active.cancelling = true;
+                let mut events = self.clear_partial();
+                events.push(self.status_event());
+                if self.recognition.rerecognition.is_some() {
+                    events.push(self.lock_event());
+                }
+                (CommandResult::Accepted, events)
+            }
+            _ => (
+                CommandResult::rejected(
+                    RejectCode::NoTargetSegment,
+                    "対象の処理は実行中ではありません。",
+                ),
+                Vec::new(),
+            ),
+        }
+    }
+
+    /// Job の終了（供給と確定が終わった、または取り消しが完了した）。
+    pub fn finish_job(&mut self, job: JobId, error: Option<String>) -> Vec<CoreEvent> {
+        if self.recognition.job.map(|j| j.id) != Some(job) {
+            return Vec::new();
+        }
+        if self.recognition.rerecognition.is_some() {
+            return self.finish_rerecognition(error);
+        }
+        let mut events = self.clear_partial();
+        self.recognition.job = None;
+        events.push(self.status_event());
+        if let Some(message) = error {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Error,
+                code: "asrFailed".into(),
+                message: format!("音声認識が失敗しました: {message}"),
+            });
+        }
+        events
+    }
+
+    /// Adapter から届いたものを反映する。
+    pub fn apply_delivery(&mut self, delivery: Delivery) -> Vec<CoreEvent> {
+        match delivery {
+            Delivery::Ready(info) => {
+                self.recognition.engine = EngineAvailability::Ready;
+                let mut events = vec![self.status_event()];
+                if !info.init_warnings.is_empty() {
+                    events.push(CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "asrInitWarnings".into(),
+                        message: format!(
+                            "音声認識の一部の機能が無効です: {}",
+                            info.init_warnings.join("; ")
+                        ),
+                    });
+                }
+                events
+            }
+            Delivery::Failed(error) => {
+                self.recognition.engine = EngineAvailability::Failed(error.to_string());
+                vec![self.status_event()]
+            }
+            Delivery::Partial(event) => self.apply_partial(&event),
+            Delivery::Event(event) if event.kind == EventKind::Final => self.apply_final(&event),
+            Delivery::Event(event)
+                if matches!(event.kind, EventKind::Normalized | EventKind::Correction) =>
+            {
+                self.apply_text_event(&event)
+            }
+            // 話者の振り直しは後続で反映する。
+            Delivery::Event(_) => Vec::new(),
+        }
+    }
+
+    pub(crate) fn current_job(&self) -> Option<ActiveJob> {
+        self.recognition.job.filter(|j| !j.cancelling)
+    }
+
+    fn apply_partial(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
+        let Some(job) = self.current_job() else {
+            return Vec::new();
+        };
+        // 再認識の途中結果は見せない（正常完了まで確定データにも表示にも出さない, 7章）。
+        if self.recognition.rerecognition.is_some() {
+            return Vec::new();
+        }
+        // 空の Partial は「途中結果なし」（発話の確定直後など）。
+        if event.text.trim().is_empty() {
+            return self.clear_partial();
+        }
+        self.recognition.partial_shown = true;
+        vec![CoreEvent::PartialUpdated {
+            partial: PartialView {
+                job_id: Id16(job.id.to_string()),
+                generation: job.generation.0,
+                anchor_after_segment_id: self
+                    .document()
+                    .segments()
+                    .last()
+                    .map(|s| Id16(s.id().to_string())),
+                text: event.text.clone(),
+            },
+        }]
+    }
+
+    fn clear_partial(&mut self) -> Vec<CoreEvent> {
+        match self.recognition.job {
+            Some(job) if std::mem::take(&mut self.recognition.partial_shown) => {
+                vec![CoreEvent::PartialCleared {
+                    job_id: Id16(job.id.to_string()),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn speaker_for(&mut self, label: Option<&str>, name: Option<&str>) -> Option<SpeakerId> {
+        let label = label?;
+        if let Some((_, id)) = self.recognition.speakers.iter().find(|(l, _)| l == label) {
+            return Some(*id);
+        }
+        let taken: Vec<SpeakerId> = self.speakers().iter().map(|s| s.id).collect();
+        let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
+        let number = self.recognition.speakers.len() + 1;
+        self.recognition.speakers.push((label.to_owned(), id));
+        self.add_speaker(SpeakerEntry {
+            id,
+            name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
+        });
+        Some(id)
+    }
+
+    fn apply_final(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
+        if self.current_job().is_none() {
+            return Vec::new();
+        }
+        if let Some(rerecognition) = &mut self.recognition.rerecognition {
+            rerecognition.finals.push(event.clone());
+            return Vec::new();
+        }
+        let Some((rate, total)) = self.timeline() else {
+            return Vec::new();
+        };
+        let body: String = event
+            .text
+            .chars()
+            .filter(|c| !text::is_line_break(*c))
+            .collect();
+        let body = body.trim();
+        let mut events = self.clear_partial();
+        if body.is_empty() || total == 0 {
+            return events;
+        }
+
+        // Chunk: パディング込みの区間。前の Chunk と重ならないようにする。
+        let document = self.document();
+        let previous_end = document.chunks().last().map_or(0, |c| c.range.end().0);
+        let chunk_start = to_sample(event.t0, rate, total).max(previous_end);
+        let chunk_end =
+            to_sample(event.t1, rate, total).max(to_sample(event.speech_t1, rate, total));
+        let Some(chunk_range) = SampleRange::new(chunk_start, chunk_end) else {
+            // 前の発話と完全に重なる・音声の外: 時間を決められない Segment は作らない。
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "asrFinalNoTime".into(),
+                message: "時間範囲を決められない認識結果を反映しませんでした。".into(),
+            });
+            return events;
+        };
+        // Segment: 発話そのものの区間（Chunk の内側）。決められなければ Chunk の区間で代替する。
+        let clamp = |s: u64| s.clamp(chunk_range.start().0, chunk_range.end().0);
+        let (range, precision) = match SampleRange::new(
+            clamp(to_sample(event.speech_t0, rate, total)),
+            clamp(to_sample(event.speech_t1, rate, total)),
+        ) {
+            Some(r) => (r, TimePrecision::Segment),
+            None => (chunk_range, TimePrecision::ChunkFallback),
+        };
+
+        let label = self.allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref());
+        let speaker = self.speaker_for(label, event.speaker_name.as_deref());
+        let chars = final_chars(event, body, (rate, 0, total), speaker);
+
+        let document = self.document().clone();
+        let chunk_id = ChunkId(self.ids.new_id(&|id| document.is_id_taken(id)));
+        let segment_id = SegmentId(
+            self.ids
+                .new_id(&|id| document.is_id_taken(id) || id == chunk_id.0),
+        );
+        let segment =
+            match Segment::new(segment_id, range, chars, precision, event.language.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    events.push(CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "asrFinalRejected".into(),
+                        message: format!("認識結果を反映できませんでした: {}", e.message),
+                    });
+                    return events;
+                }
+            };
+        let mut chunks = document.chunks().to_vec();
+        chunks.push(Chunk {
+            id: chunk_id,
+            range: chunk_range,
+        });
+        let mut segments = document.segments().to_vec();
+        segments.push(Arc::new(segment));
+        match document.with_parts(chunks, segments, document.lineage().to_vec()) {
+            Ok(next) => {
+                self.text_stage.record_final(event, segment_id, body);
+                events.extend(self.commit_external(next));
+                events.push(CoreEvent::FinalCommitted {
+                    doc_revision: self.revision(),
+                    segment_ids: vec![Id16(segment_id.to_string())],
+                });
+            }
+            Err(e) => events.push(CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "asrFinalRejected".into(),
+                message: format!("認識結果を反映できませんでした: {}", e.message),
+            }),
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_map_to_samples_within_the_audio() {
+        assert_eq!(to_sample(1.5, 16_000, 100_000), 24_000);
+        assert_eq!(to_sample(-0.2, 16_000, 100_000), 0);
+        assert_eq!(to_sample(f64::NAN, 16_000, 100_000), 0);
+        assert_eq!(to_sample(99.0, 16_000, 100_000), 100_000);
+    }
+
+    #[test]
+    fn times_follow_raw_text_and_changed_chars_get_none() {
+        // 表示「うん。今月1日。」 / raw「うん今月一日」
+        let graphemes = text::graphemes("うん。今月1日。");
+        let raw: Vec<char> = "うん今月一日".chars().collect();
+        let times = vec![10, 20, 30, 40, 50, 60];
+        assert_eq!(
+            align(&graphemes, &raw, &times),
+            vec![
+                Some(10),
+                Some(20),
+                None,
+                Some(30),
+                Some(40),
+                None,
+                Some(60),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn alignment_without_times_is_all_none() {
+        let graphemes = text::graphemes("はい");
+        assert_eq!(align(&graphemes, &[], &[]), vec![None, None]);
+    }
+}

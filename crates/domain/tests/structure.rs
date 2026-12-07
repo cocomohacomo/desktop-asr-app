@@ -1,0 +1,391 @@
+//! 16.21.7, 16.22.3, 6.5 / AT-007, AT-008: 構造編集。
+
+use domain::structure::{
+    assign_speaker, assign_speaker_to_span_at, group_contiguous, merge_chunks, merge_segments,
+    split_segment,
+};
+use domain::testing::{
+    SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
+};
+use domain::{
+    CharAlignment, ErrorKind, LineageKind, RepresentativeSpeaker, Segment, SpeakerSpan,
+    TextPosition, TimePrecision, TranscriptChar,
+};
+use std::sync::Arc;
+
+fn at(segment: u32, offset: usize) -> TextPosition {
+    TextPosition::new(s(segment), offset)
+}
+
+#[test]
+fn segment分割は文字時刻から境界を決め新idと系譜を記録する() {
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![aligned(1, 0, 16_000, "abcd", Some(sp('a')))],
+    ); // 文字時刻 0,4000,8000,12000
+    let result = split_segment(&d, at(1, 2), &mut SequentialIdSource::default()).unwrap();
+    let (left, right) = (
+        &result.document.segments()[0],
+        &result.document.segments()[1],
+    );
+    assert_eq!(texts(&result.document), "ab|cd");
+    assert_eq!(left.range(), range(0, 8_000));
+    assert_eq!(right.range(), range(8_000, 16_000));
+    assert_ne!(left.id(), s(1));
+    assert_ne!(right.id(), s(1));
+    assert_eq!(result.caret, Some(TextPosition::new(right.id(), 0)));
+    let [lineage] = result.document.lineage() else {
+        panic!("系譜は1件")
+    };
+    assert_eq!(lineage.kind, LineageKind::SegmentSplit);
+    assert_eq!(lineage.source_ids, [s(1).0]);
+    assert_eq!(lineage.result_ids, [left.id().0, right.id().0]);
+}
+
+#[test]
+fn at008_分割位置の時刻を導出できない場合は分割せず元の状態を維持する() {
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![seg(1, 0, 16_000, "abcd", None)],
+    ); // 文字時刻なし
+    let error = split_segment(&d, at(1, 2), &mut SequentialIdSource::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
+    assert_eq!(texts(&d), "abcd");
+}
+
+#[test]
+fn 分割位置の直後の文字に時刻がない場合も分割しない() {
+    let mut chars: Vec<TranscriptChar> = aligned(1, 0, 16_000, "abcd", None).chars().to_vec();
+    chars.insert(2, TranscriptChar::new("X")); // 追加文字（時刻なし）
+    let segment =
+        Segment::new(s(1), range(0, 16_000), chars, TimePrecision::Segment, None).unwrap();
+    let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
+    let error = split_segment(&d, at(1, 2), &mut SequentialIdSource::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
+}
+
+#[test]
+fn chunk精度のsegmentは分割後も同じchunk範囲を共有する() {
+    let segment = Segment::from_text(
+        s(1),
+        range(0, 16_000),
+        "abcd",
+        None,
+        TimePrecision::ChunkFallback,
+        None,
+    )
+    .unwrap();
+    let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
+    let result = split_segment(&d, at(1, 1), &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert_eq!(result.segments().len(), 2);
+    for x in result.segments() {
+        assert_eq!(x.range(), range(0, 16_000));
+        assert_eq!(x.precision(), TimePrecision::ChunkFallback);
+    }
+}
+
+#[test]
+fn 先頭末尾では分割しない() {
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![aligned(1, 0, 16_000, "abcd", None)],
+    );
+    for offset in [0, 4] {
+        let error =
+            split_segment(&d, at(1, offset), &mut SequentialIdSource::default()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::SplitAtEdge);
+    }
+}
+
+#[test]
+fn 複数話者の結合segmentを再分割するとspanも分割位置で分かれる() {
+    let chars = ["a", "b", "c", "d"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            TranscriptChar::new(*t)
+                .with_alignment(Some(CharAlignment::at(i as u64 * 100)))
+                .with_speaker(Some(if i < 3 { sp('a') } else { sp('b') }))
+        })
+        .collect();
+    let segment = Segment::new(s(1), range(0, 400), chars, TimePrecision::Segment, None).unwrap();
+    let d = doc(vec![chunk(1, 0, 400)], vec![Arc::new(segment)]);
+    let result = split_segment(&d, at(1, 1), &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert_eq!(
+        result.segments()[0].speaker_spans(),
+        [SpeakerSpan {
+            start: 0,
+            len: 1,
+            speaker: Some(sp('a'))
+        }]
+    );
+    assert_eq!(
+        result.segments()[1].speaker_spans(),
+        [
+            SpeakerSpan {
+                start: 0,
+                len: 2,
+                speaker: Some(sp('a'))
+            },
+            SpeakerSpan {
+                start: 2,
+                len: 1,
+                speaker: Some(sp('b'))
+            }
+        ]
+    );
+}
+
+#[test]
+fn at007_異なる話者のsegment結合で話者spanと時刻と関連を保持する() {
+    let d = standard(); // S1(a) [0,8000) / S2(b) [8000,20000) / S3(a) [20000,32000)
+    let result = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default()).unwrap();
+    let merged = &result.document.segments()[0];
+    assert_eq!(texts(&result.document), "こんにちは今日は|晴れです");
+    assert_eq!(merged.range(), range(0, 20_000));
+    assert_eq!(
+        merged.speaker_spans(),
+        [
+            SpeakerSpan {
+                start: 0,
+                len: 5,
+                speaker: Some(sp('a'))
+            },
+            SpeakerSpan {
+                start: 5,
+                len: 3,
+                speaker: Some(sp('b'))
+            }
+        ]
+    );
+    assert_eq!(
+        result
+            .document
+            .chunks_of(merged.id())
+            .iter()
+            .map(|x| x.id)
+            .collect::<Vec<_>>(),
+        [c(1), c(2)]
+    );
+    assert!(![s(1), s(2)].contains(&merged.id()));
+    assert_eq!(result.caret, Some(TextPosition::new(merged.id(), 5)));
+    let [lineage] = result.document.lineage() else {
+        panic!("系譜は1件")
+    };
+    assert_eq!(lineage.kind, LineageKind::SegmentMerge);
+    assert_eq!(lineage.source_ids, [s(1).0, s(2).0]);
+}
+
+#[test]
+fn 結合の精度と言語はadr0002_i5に従う() {
+    let fallback = Segment::from_text(
+        s(2),
+        range(10, 20),
+        "b",
+        None,
+        TimePrecision::ChunkFallback,
+        Some("ja".into()),
+    )
+    .unwrap();
+    let exact = Segment::from_text(
+        s(1),
+        range(0, 10),
+        "a",
+        None,
+        TimePrecision::Segment,
+        Some("en".into()),
+    )
+    .unwrap();
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![Arc::new(exact), Arc::new(fallback)],
+    );
+    let merged = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert_eq!(
+        merged.segments()[0].precision(),
+        TimePrecision::ChunkFallback
+    );
+    assert_eq!(merged.segments()[0].language(), None);
+}
+
+#[test]
+fn 隣接していないsegmentは結合しない() {
+    let error = merge_segments(
+        &standard(),
+        &[s(1), s(3)],
+        &mut SequentialIdSource::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::MergeNotAdjacent);
+    let error = merge_segments(
+        &standard(),
+        &[s(1), s(1)],
+        &mut SequentialIdSource::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::MergeTooFew);
+}
+
+#[test]
+fn 非連続の選択は連続グループに分けて扱う() {
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![
+            seg(1, 0, 10, "a", None),
+            seg(2, 10, 20, "b", None),
+            seg(3, 20, 30, "c", None),
+            seg(4, 30, 40, "d", None),
+            seg(5, 40, 50, "e", None),
+        ],
+    );
+    let groups = group_contiguous(&d, &[s(5), s(1), s(2), s(4)]);
+    assert_eq!(groups, [vec![s(1), s(2)], vec![s(4), s(5)]]);
+}
+
+#[test]
+fn 結合で書記素クラスタが結合してしまう場合は確定しない() {
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![seg(1, 0, 10, "e", None), seg(2, 10, 20, "\u{0301}x", None)],
+    );
+    let error = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::GraphemeBoundary);
+}
+
+#[test]
+fn 結合segment内の話者変更は既定でキャレットのspanだけを変更する() {
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![with_speakers(
+            1,
+            0,
+            100,
+            &[("ab", Some(sp('a'))), ("cd", Some(sp('b')))],
+        )],
+    );
+    let result = assign_speaker_to_span_at(&d, at(1, 3), Some(sp('c')))
+        .unwrap()
+        .document;
+    assert_eq!(
+        result.segments()[0].speaker_spans(),
+        [
+            SpeakerSpan {
+                start: 0,
+                len: 2,
+                speaker: Some(sp('a'))
+            },
+            SpeakerSpan {
+                start: 2,
+                len: 2,
+                speaker: Some(sp('c'))
+            }
+        ]
+    );
+    // span境界上のキャレットは直前文字のspan（ADR-0002 I-9）
+    let result = assign_speaker_to_span_at(&d, at(1, 2), Some(sp('c')))
+        .unwrap()
+        .document;
+    assert_eq!(
+        result.segments()[0].speaker_spans()[0].speaker,
+        Some(sp('c'))
+    );
+}
+
+#[test]
+fn 複数segmentの一括話者変更と未割り当てへの変更() {
+    let d = standard();
+    let assigned = assign_speaker(&d, &[s(1), s(2)], Some(sp('z')))
+        .unwrap()
+        .document;
+    assert!(
+        assigned.segments()[..2]
+            .iter()
+            .flat_map(|x| x.chars())
+            .all(|x| x.speaker == Some(sp('z')))
+    );
+    assert_eq!(assigned.segments()[2].chars()[0].speaker, Some(sp('a')));
+    let cleared = assign_speaker(&d, &[s(3)], None).unwrap().document;
+    assert!(
+        cleared.segments()[2]
+            .chars()
+            .iter()
+            .all(|x| x.speaker.is_none())
+    );
+}
+
+#[test]
+fn chunk結合はsegmentの時刻と話者を変えず関連だけを再導出する() {
+    let d = standard();
+    let merged = merge_chunks(&d, &[c(1), c(2)], &mut SequentialIdSource::default()).unwrap();
+    let [merged_chunk] = merged.chunks() else {
+        panic!("Chunkは1つ")
+    };
+    assert_eq!(merged_chunk.range, range(0, 32_000));
+    assert!(Arc::ptr_eq(&d.segments()[0], &merged.segments()[0])); // Segmentはそのまま
+    assert!(
+        d.segments()
+            .iter()
+            .zip(merged.segments())
+            .all(|(a, b)| a.range() == b.range())
+    );
+    assert_eq!(
+        merged
+            .segments_of(merged_chunk.id)
+            .iter()
+            .map(|x| x.id())
+            .collect::<Vec<_>>(),
+        [s(1), s(2), s(3)]
+    );
+    assert!(matches!(
+        merged.representative_speaker_of(merged_chunk.id),
+        RepresentativeSpeaker::Mixed(_)
+    ));
+    let [lineage] = merged.lineage() else {
+        panic!("系譜は1件")
+    };
+    assert_eq!(lineage.kind, LineageKind::ChunkMerge);
+}
+
+#[test]
+fn 接していないchunkは結合しない() {
+    let d = doc(vec![chunk(1, 0, 10), chunk(2, 20, 30)], vec![]);
+    let error = merge_chunks(&d, &[c(1), c(2)], &mut SequentialIdSource::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ChunksNotAdjacent);
+}
+
+#[test]
+fn 編集済みの印は分割と結合で引き継ぐ() {
+    let edited = Arc::new(
+        Segment::from_text(
+            s(1),
+            range(0, 10),
+            "ab",
+            None,
+            TimePrecision::ChunkFallback,
+            None,
+        )
+        .unwrap()
+        .mark_edited(true),
+    );
+    let d = doc(
+        vec![chunk(1, 0, 100)],
+        vec![edited, seg(2, 10, 20, "c", None)],
+    );
+    assert!(!d.segments()[1].is_edited());
+    let split = split_segment(&d, at(1, 1), &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert!(split.segments()[..2].iter().all(|x| x.is_edited()));
+    let merged = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default())
+        .unwrap()
+        .document;
+    assert!(merged.segments()[0].is_edited());
+    let assigned = assign_speaker(&d, &[s(1)], Some(sp('a'))).unwrap().document;
+    assert!(assigned.segments()[0].is_edited());
+}

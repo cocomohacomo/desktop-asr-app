@@ -1,0 +1,133 @@
+//! 未確定の本文編集（16.21.1, 16.22.1, ADR-0002 I-8）。
+//!
+//! - 編集は作業用コピーにだけ適用し、Enter（[`EditSession::commit`]）で確定、Esc（破棄）で編集開始時点へ戻る。
+//! - フォーカス移動・再生等で暗黙に確定しない（明示的な `commit` 以外で確定しない）。
+//! - 未確定の変更がある間、編集対象外のSegmentへのキャレット移動・編集を抑止する。
+//! - 確定は1つのUndo単位。編集中に届いた変更範囲外の更新（ASRのFinal等）を保持したまま適用する。
+
+use std::collections::HashSet;
+
+use domain::{
+    DomainError, DomainResult, EditResult, ErrorKind, SegmentId, TextPosition, TextRange,
+    TranscriptDocument,
+};
+
+use crate::change::DocumentChange;
+use crate::text_edit;
+
+#[derive(Debug, Clone)]
+pub struct EditSession {
+    base: TranscriptDocument,
+    working: TranscriptDocument,
+    has_changes: bool,
+    caret: Option<TextPosition>,
+}
+
+const PENDING_MESSAGE: &str =
+    "未確定の編集があります。Enterで確定するか、Escで取り消してください。";
+
+impl EditSession {
+    pub fn begin(document: &TranscriptDocument, caret: TextPosition) -> Self {
+        Self {
+            base: document.clone(),
+            working: document.clone(),
+            has_changes: false,
+            caret: Some(caret),
+        }
+    }
+
+    /// 編集開始時点の文書。
+    pub fn base(&self) -> &TranscriptDocument {
+        &self.base
+    }
+
+    /// 未確定の変更を含む作業用文書（表示用）。
+    pub fn working(&self) -> &TranscriptDocument {
+        &self.working
+    }
+
+    pub fn caret(&self) -> Option<TextPosition> {
+        self.caret
+    }
+
+    pub fn has_changes(&self) -> bool {
+        self.has_changes
+    }
+
+    /// 未確定の変更を含むSegment（作業用文書上のID）。
+    pub fn scope(&self) -> HashSet<SegmentId> {
+        if self.has_changes {
+            DocumentChange::compute(&self.base, &self.working)
+                .segments_after()
+                .collect()
+        } else {
+            HashSet::new()
+        }
+    }
+
+    /// キャレットを移動できるか。未確定の変更がない、または移動先が未確定変更のSegment内なら可。
+    pub fn can_move_caret_to(&self, position: TextPosition) -> bool {
+        self.working.contains(position.segment)
+            && (!self.has_changes || self.scope().contains(&position.segment))
+    }
+
+    pub fn move_caret(&mut self, position: TextPosition) -> DomainResult<TextPosition> {
+        if !self.can_move_caret_to(position) {
+            return Err(DomainError::new(ErrorKind::PendingEdit, PENDING_MESSAGE));
+        }
+        self.caret = Some(position);
+        Ok(position)
+    }
+
+    pub fn insert(&mut self, input: &str) -> DomainResult<EditResult> {
+        let Some(caret) = self.caret else {
+            return Err(DomainError::new(
+                ErrorKind::NoTargetSegment,
+                "キャレット位置がありません。",
+            ));
+        };
+        let result = text_edit::insert(&self.working, caret, input);
+        self.apply(result)
+    }
+
+    pub fn delete(&mut self, range: TextRange) -> DomainResult<EditResult> {
+        let result = text_edit::delete(&self.working, range);
+        self.apply(result)
+    }
+
+    pub fn replace(&mut self, range: TextRange, input: &str) -> DomainResult<EditResult> {
+        let result = text_edit::replace(&self.working, range, input);
+        self.apply(result)
+    }
+
+    /// 未確定の変更を `current`（編集中に他の更新が入った可能性のある最新文書）へ確定する。
+    /// 戻り値の変更をUndo履歴へ1単位として記録する。
+    pub fn commit(
+        &self,
+        current: &TranscriptDocument,
+    ) -> DomainResult<(TranscriptDocument, DocumentChange)> {
+        let change = DocumentChange::compute(&self.base, &self.working);
+        let document = change.apply_to(current)?;
+        Ok((document, change))
+    }
+
+    fn apply(&mut self, result: DomainResult<EditResult>) -> DomainResult<EditResult> {
+        let result = result?;
+        let touched = DocumentChange::compute(&self.working, &result.document);
+        if touched.is_empty() {
+            self.caret = result.caret;
+            return Ok(result);
+        }
+        if self.has_changes {
+            // 未確定の変更がある間は、編集対象外のSegmentへ変更を広げない。
+            let scope = self.scope();
+            if touched.segments_before().any(|id| !scope.contains(&id)) {
+                return Err(DomainError::new(ErrorKind::PendingEdit, PENDING_MESSAGE));
+            }
+        }
+        self.working = result.document.clone();
+        self.has_changes = true;
+        self.caret = result.caret;
+        Ok(result)
+    }
+}

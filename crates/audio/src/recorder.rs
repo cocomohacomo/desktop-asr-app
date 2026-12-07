@@ -1,0 +1,443 @@
+//! 録音の流れ: 音源 → 録音ジャーナル（永続化境界）＋ 16 kHz mono → ASR。
+//!
+//! 専用スレッドで音源から読み、受け取った音声はまずジャーナルへ渡す。永続化は一定間隔で行い、
+//! 失敗しても録音は続ける（音声はメモリに保持して再試行, AT-003）。ASR への供給は呼び出し側の
+//! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::journal::{JournalFormat, JournalWriter};
+use crate::resample::StreamResampler;
+use crate::{AudioError, IoFailure};
+
+/// 音源の読み取り結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceRead {
+    /// 読めた（0 件のこともある）。
+    Ok,
+    /// 音源が終わった（ファイルの末尾など）。
+    Ended,
+    /// 音源が使えなくなった（デバイスが外れた等）。取得済みの音声は保全する。
+    Failed(String),
+}
+
+/// 録音の音源（マイク・テスト用の音声など）。
+pub trait Source: Send {
+    fn sample_rate(&self) -> u32;
+    fn channels(&self) -> u16;
+    fn device_name(&self) -> Option<String> {
+        None
+    }
+    /// 届いている音声（インターリーブ）を `out` へ追記する。無ければ最大 `wait` 待つ。
+    fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead;
+    /// 取得を止める。以後の `read` は残りを返し、尽きたら `Ended`。
+    fn stop(&mut self);
+}
+
+/// 録音の設定。
+#[derive(Debug, Clone)]
+pub struct RecorderConfig {
+    pub journal_path: PathBuf,
+    /// 永続化（`fsync`）の間隔。
+    pub persist_interval: Duration,
+    /// ジャーナルに記録する開始時刻（UNIX ミリ秒）。
+    pub created_ms: u64,
+}
+
+impl RecorderConfig {
+    pub fn new(journal_path: impl Into<PathBuf>) -> Self {
+        Self {
+            journal_path: journal_path.into(),
+            persist_interval: Duration::from_millis(500),
+            created_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        }
+    }
+}
+
+/// 録音スレッドから届く知らせ。
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecorderEvent {
+    /// 取得済み・永続化済みの境界（音源のフレーム数）。永続化のたびに届く。
+    Progress { captured: u64, persisted: u64 },
+    /// 永続化に失敗した（録音は続く）。同じ失敗が続く間は1回だけ届く。
+    PersistFailed { failure: IoFailure, message: String },
+    /// 失敗の後、永続化できるようになった。
+    PersistRecovered,
+    /// 音源が使えなくなった。録音はここで終わり、続いて `Stopped` が届く。
+    SourceFailed(String),
+    /// 録音が終わった。
+    Stopped(RecordedAudio),
+}
+
+/// 終わった録音。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedAudio {
+    pub path: PathBuf,
+    pub format: JournalFormat,
+    pub captured: u64,
+    pub persisted: u64,
+    /// 永続化できなかった末尾の音声（インターリーブ）。空なら全量がジャーナルにある。
+    pub unsaved: Vec<f32>,
+}
+
+/// 録音スレッドが呼ぶ関数。
+pub struct RecorderHandlers {
+    pub on_event: Box<dyn FnMut(RecorderEvent) + Send>,
+    /// ASR 用の 16 kHz mono。詰まらないこと（永続化を遅らせないため）。
+    pub on_pcm: Box<dyn FnMut(Vec<f32>) + Send>,
+}
+
+impl std::fmt::Debug for RecorderHandlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecorderHandlers").finish_non_exhaustive()
+    }
+}
+
+/// 実行中の録音。`stop` で止める（破棄しても止まる）。
+#[derive(Debug)]
+pub struct Recorder {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    format: JournalFormat,
+    device: Option<String>,
+}
+
+impl Recorder {
+    /// ジャーナルを作って録音を始める。ジャーナルを作れなければ始めない。
+    pub fn start(
+        source: Box<dyn Source>,
+        config: &RecorderConfig,
+        handlers: RecorderHandlers,
+    ) -> Result<Self, AudioError> {
+        let format = JournalFormat {
+            sample_rate: source.sample_rate(),
+            channels: source.channels(),
+        };
+        let resampler = StreamResampler::new(format.sample_rate, format.channels)?;
+        let journal = JournalWriter::create(&config.journal_path, format, config.created_ms)?;
+        let device = source.device_name();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            source,
+            journal,
+            resampler,
+            handlers,
+            stop: Arc::clone(&stop),
+            interval: config.persist_interval,
+            path: config.journal_path.clone(),
+            failed: false,
+        };
+        let worker = thread::Builder::new()
+            .name("recorder".into())
+            .spawn(move || worker.run())
+            .map_err(|e| AudioError::Device(format!("録音スレッドを起動できません: {e}")))?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+            format,
+            device,
+        })
+    }
+
+    pub fn format(&self) -> JournalFormat {
+        self.format
+    }
+
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    /// 録音を止め、残りの音声を永続化し終えるまで待つ（`Stopped` はその前に届く）。
+    pub fn stop(mut self) {
+        self.halt();
+    }
+
+    /// 止める合図だけを送る（待たない）。
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+struct Worker {
+    source: Box<dyn Source>,
+    journal: JournalWriter,
+    resampler: StreamResampler,
+    handlers: RecorderHandlers,
+    stop: Arc<AtomicBool>,
+    interval: Duration,
+    path: PathBuf,
+    failed: bool,
+}
+
+impl Worker {
+    fn run(mut self) {
+        const WAIT: Duration = Duration::from_millis(20);
+        let mut buffer = Vec::new();
+        let mut last_persist = Instant::now();
+        let mut stopping = false;
+        loop {
+            if !stopping && self.stop.load(Ordering::Acquire) {
+                stopping = true;
+                self.source.stop();
+            }
+            buffer.clear();
+            let read = self.source.read(&mut buffer, WAIT);
+            self.take(&buffer);
+            match read {
+                SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
+                SourceRead::Ok | SourceRead::Ended => break,
+                SourceRead::Failed(message) => {
+                    (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+                    break;
+                }
+            }
+            if last_persist.elapsed() >= self.interval {
+                last_persist = Instant::now();
+                self.persist();
+            }
+        }
+        self.finish();
+    }
+
+    fn take(&mut self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.journal.append(samples);
+        let mut pcm = Vec::new();
+        if let Err(e) = self.resampler.process(samples, &mut pcm) {
+            // 形式は開始時に検査済みなので起きない想定。録音は続ける。
+            eprintln!("audio: リサンプルに失敗: {e}");
+        }
+        if !pcm.is_empty() {
+            (self.handlers.on_pcm)(pcm);
+        }
+    }
+
+    fn persist(&mut self) {
+        match self.journal.persist() {
+            Ok(_) => {
+                if std::mem::take(&mut self.failed) {
+                    (self.handlers.on_event)(RecorderEvent::PersistRecovered);
+                }
+            }
+            Err(error) => {
+                if !self.failed {
+                    self.failed = true;
+                    let failure = self
+                        .journal
+                        .failure()
+                        .cloned()
+                        .unwrap_or(IoFailure::Other(String::new()));
+                    (self.handlers.on_event)(RecorderEvent::PersistFailed {
+                        failure,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+        (self.handlers.on_event)(RecorderEvent::Progress {
+            captured: self.journal.captured_frames(),
+            persisted: self.journal.persisted_frames(),
+        });
+    }
+
+    fn finish(mut self) {
+        let mut pcm = Vec::new();
+        if self.resampler.finish(&mut pcm).is_ok() && !pcm.is_empty() {
+            (self.handlers.on_pcm)(pcm);
+        }
+        self.persist();
+        let format = self.journal.format();
+        let captured = self.journal.captured_frames();
+        let (persisted, unsaved) = match self.journal.finish() {
+            Ok(summary) => (summary.frames, Vec::new()),
+            Err(failed) => (failed.1.persisted_frames(), failed.1.pending().to_vec()),
+        };
+        (self.handlers.on_event)(RecorderEvent::Stopped(RecordedAudio {
+            path: self.path,
+            format,
+            captured,
+            persisted,
+            unsaved,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::journal::recover;
+
+    /// 決まった音声を少しずつ返す音源。
+    struct Script {
+        rate: u32,
+        channels: u16,
+        data: Vec<f32>,
+        step: usize,
+        fail_at: Option<usize>,
+        stopped: bool,
+    }
+
+    impl Source for Script {
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
+            if let Some(at) = self.fail_at
+                && self.data.len() <= at
+            {
+                return SourceRead::Failed("デバイスが外れました".into());
+            }
+            if self.data.is_empty() {
+                // マイクのように、止めるまで終わらない。
+                if self.stopped {
+                    return SourceRead::Ended;
+                }
+                thread::sleep(Duration::from_millis(1));
+                return SourceRead::Ok;
+            }
+            let n = self.step.min(self.data.len());
+            out.extend(self.data.drain(..n));
+            SourceRead::Ok
+        }
+        fn stop(&mut self) {
+            self.stopped = true;
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("audio-recorder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    type Collected = (mpsc::Receiver<RecorderEvent>, Arc<Mutex<Vec<f32>>>);
+
+    fn handlers() -> (RecorderHandlers, Collected) {
+        let (tx, rx) = mpsc::channel();
+        let pcm = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&pcm);
+        (
+            RecorderHandlers {
+                on_event: Box::new(move |e| {
+                    let _ = tx.send(e);
+                }),
+                on_pcm: Box::new(move |p| sink.lock().unwrap().extend(p)),
+            },
+            (rx, pcm),
+        )
+    }
+
+    fn wait_stopped(rx: &mpsc::Receiver<RecorderEvent>) -> (Vec<RecorderEvent>, RecordedAudio) {
+        let mut seen = Vec::new();
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("Stopped が届かない")
+            {
+                RecorderEvent::Stopped(audio) => return (seen, audio),
+                other => seen.push(other),
+            }
+        }
+    }
+
+    #[test]
+    fn records_to_the_journal_and_feeds_16k_mono() {
+        let path = temp("rec.jrn");
+        let source = Script {
+            rate: 48_000,
+            channels: 2,
+            data: vec![0.25; 48_000 * 2],
+            step: 960,
+            fail_at: None,
+            stopped: false,
+        };
+        let (handlers, (rx, pcm)) = handlers();
+        let mut config = RecorderConfig::new(&path);
+        config.persist_interval = Duration::from_millis(1);
+        let recorder = Recorder::start(Box::new(source), &config, handlers).unwrap();
+        // 全量を読み終えるまで待ってから止める。
+        loop {
+            if let Ok(RecorderEvent::Progress {
+                captured: 48_000, ..
+            }) = rx.recv_timeout(Duration::from_secs(5))
+            {
+                break;
+            }
+        }
+        recorder.stop();
+        let (_, audio) = wait_stopped(&rx);
+        assert_eq!((audio.captured, audio.persisted), (48_000, 48_000));
+        assert_eq!(audio.unsaved.len(), 0);
+        assert_eq!(pcm.lock().unwrap().len(), 16_000);
+        assert_eq!(recover(&path).unwrap().frames, 48_000);
+    }
+
+    #[test]
+    fn device_loss_keeps_what_was_captured() {
+        let path = temp("lost.jrn");
+        let source = Script {
+            rate: 16_000,
+            channels: 1,
+            data: vec![0.1; 8_000],
+            step: 1_000,
+            fail_at: Some(3_000),
+            stopped: false,
+        };
+        let (handlers, (rx, pcm)) = handlers();
+        let recorder =
+            Recorder::start(Box::new(source), &RecorderConfig::new(&path), handlers).unwrap();
+        let (seen, audio) = wait_stopped(&rx);
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, RecorderEvent::SourceFailed(_)))
+        );
+        assert_eq!((audio.captured, audio.persisted), (5_000, 5_000));
+        assert_eq!(pcm.lock().unwrap().len(), 5_000);
+        drop(recorder);
+    }
+
+    #[test]
+    fn journal_that_cannot_be_created_refuses_to_start() {
+        let path = temp("exists.jrn");
+        std::fs::write(&path, b"x").unwrap();
+        let source = Script {
+            rate: 16_000,
+            channels: 1,
+            data: Vec::new(),
+            step: 1,
+            fail_at: None,
+            stopped: false,
+        };
+        let (handlers, _) = handlers();
+        assert!(Recorder::start(Box::new(source), &RecorderConfig::new(&path), handlers).is_err());
+    }
+}

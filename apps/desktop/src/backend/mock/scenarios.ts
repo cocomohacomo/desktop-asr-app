@@ -24,6 +24,7 @@ export const SCENARIO_NAMES = [
   "leftovers",
   "batch",
   "rerecognition",
+  "recoveries",
 ] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
@@ -343,6 +344,11 @@ function rerecognition(): Scenario {
   };
 }
 
+/** APP-17: 残った録音あり。 */
+function recoveries(): Scenario {
+  return home();
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
@@ -363,5 +369,7 @@ export function loadScenario(name: ScenarioName): Scenario {
       return batch();
     case "rerecognition":
       return rerecognition();
+    case "recoveries":
+      return recoveries();
   }
 }

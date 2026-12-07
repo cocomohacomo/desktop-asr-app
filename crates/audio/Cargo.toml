@@ -1,0 +1,24 @@
+[package]
+name = "audio"
+version = "0.1.0"
+description = "録音ジャーナル、部分読み込み、16 kHz へのリサンプル、再生、音声デバイス（cpal）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["device"]
+# 音声デバイス（cpal）: マイク取得と再生出力。Linux では ALSA の開発用ヘッダー（libasound2-dev）が要る。
+device = ["dep:cpal", "dep:rtrb"]
+
+[dependencies]
+crc32fast = "1.5"
+# 既定（WAV・FLAC・Ogg Vorbis 等）に加え、会議録音で多い MP3・AAC（m4a）・ALAC を読む。
+symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "alac"] }
+rubato = "5.1"
+cpal = { version = "0.18", optional = true }
+rtrb = { version = "0.4", optional = true }
+
+[lints]
+workspace = true

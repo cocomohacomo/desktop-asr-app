@@ -1,0 +1,546 @@
+//! プロジェクト（.vdoc）の新規・開く・保存・閉じる（4章・16.9・16.34.14・16.34.16, AT-011〜013, AT-017）。
+//!
+//! - 保存はコアが不変の写し（文書・話者・音声の読み出し元）を作り、別スレッドで書いて検証し、
+//!   原子的に置き換える（`vdoc::save`）。保存中は編集を `Saving` で拒否する。
+//! - 保存中に届いた ASR の Final は文書へ反映し、次の保存の対象にする（写しには入らない）。
+//! - 保存していない変更がある状態で文書を捨てる操作（新規・開く・閉じる・取り込み・録音開始）は
+//!   `UnsavedChanges` で拒否する。利用者が確認したら `discardUnsaved` で送り直す。
+//! - 録音中は保存しない（録音の音声はジャーナルで保全している。止めてから保存する）。
+
+use std::path::{Path, PathBuf};
+
+use audio::AudioSource;
+use contract::{
+    CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart, RevisionView,
+    SaveState, SaveStatus,
+};
+use domain::{Id16, SampleRate};
+use vdoc::{
+    AppStamp, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision, RevisionPlan,
+    SaveOutcome, VdocError, VdocErrorKind,
+};
+
+use crate::core::{Core, SpeakerEntry};
+use crate::recognition::AudioTrack;
+
+type Outcome = (CommandResult, Vec<CoreEvent>);
+
+/// 録音ジャーナルの拡張子（保存時に WAV にする）。
+const JOURNAL_EXTENSION: &str = "jrn";
+
+/// このアプリ（Manifest の `createdBy`・`updatedBy`）。
+pub fn app_stamp() -> AppStamp {
+    AppStamp {
+        app: "desktop-asr-app".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    }
+}
+
+fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
+    CommandResult::rejected(code, message)
+}
+
+/// 実行中の保存。
+#[derive(Debug, Clone)]
+struct SaveJob {
+    /// 写しを作った時点の変更回数。
+    edits: u64,
+    target: PathBuf,
+    /// 写しに入れた音声の読み出し元（保存後に新しいファイル内の位置へ移すため）。
+    audio: Option<AudioSource>,
+}
+
+/// 保存の依頼（アクターが別スレッドで `vdoc::save` する）。
+#[derive(Debug, Clone)]
+pub struct SaveRequest {
+    pub target: PathBuf,
+    pub snapshot: ProjectSnapshot,
+}
+
+/// 開いているプロジェクトの状態。
+#[derive(Debug, Clone)]
+pub struct ProjectState {
+    path: Option<PathBuf>,
+    meta: ProjectMeta,
+    preserved: vdoc::Preserved,
+    /// 開いた・保存したときのファイルの状態（外部での更新を検出する）。
+    stamp: Option<vdoc::FileStamp>,
+    /// 取り込んだ音声のファイル名（表示名・`originalName`）。
+    original_name: Option<String>,
+    /// 内容の変更回数。保存した時点の値と違えば未保存。
+    edits: u64,
+    saved_edits: u64,
+    saving: Option<SaveJob>,
+    failed: bool,
+    last_saved_at: Option<String>,
+    /// 開いた・保存した .vdoc の保存履歴。
+    history: History,
+    /// 今の文書の元の Revision（次の保存の親, 16.4）。
+    base: Option<Id16>,
+    /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
+    pub(crate) settings: vdoc::ProjectSettings,
+}
+
+impl ProjectState {
+    pub(crate) fn new(project_id: Id16) -> Self {
+        Self {
+            path: None,
+            meta: ProjectMeta {
+                project_id,
+                title: None,
+                created_at: vdoc::now_iso8601(),
+                created_by: app_stamp(),
+            },
+            preserved: vdoc::Preserved::default(),
+            stamp: None,
+            original_name: None,
+            edits: 0,
+            saved_edits: 0,
+            saving: None,
+            failed: false,
+            last_saved_at: None,
+            history: History::default(),
+            base: None,
+            settings: vdoc::ProjectSettings::default(),
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.edits != self.saved_edits
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    pub fn project_id(&self) -> Id16 {
+        self.meta.project_id
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// 次の保存の親にする Revision。
+    pub fn base_revision(&self) -> Option<Id16> {
+        self.base
+    }
+}
+
+fn revision_part(name: &str) -> Option<RevisionPart> {
+    Some(match name {
+        "chunks/chunks.json" => RevisionPart::Chunks,
+        "transcript/transcript.json" => RevisionPart::Transcript,
+        "transcript/alignment.json" => RevisionPart::Alignment,
+        "speakers/speakers.json" => RevisionPart::Speakers,
+        "history/lineage.json" => RevisionPart::Lineage,
+        _ => return None,
+    })
+}
+
+fn revision_view(revision: &vdoc::Revision) -> RevisionView {
+    RevisionView {
+        id: revision.id.as_str().into(),
+        parent: revision.parent.map(|p| p.as_str().into()),
+        created_at: revision.created_at.clone(),
+        generation: revision.generation,
+        changed: revision
+            .changed
+            .iter()
+            .filter_map(|c| revision_part(c))
+            .collect(),
+    }
+}
+
+fn file_name(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+}
+
+/// 音声の読み出し元から、保存する原本の拡張子（`audio/original.<ext>`）。
+fn original_extension(source: &AudioSource) -> String {
+    source
+        .extension()
+        .filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map_or_else(|| "bin".into(), str::to_owned)
+}
+
+impl Core {
+    pub fn project_state(&self) -> &ProjectState {
+        &self.project
+    }
+
+    /// 内容が変わった（未保存にする）。
+    pub(crate) fn mark_changed(&mut self) {
+        self.project.edits += 1;
+    }
+
+    pub(crate) fn project_event(&self) -> CoreEvent {
+        let project = &self.project;
+        let name = project
+            .path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .or_else(|| project.original_name.clone())
+            .unwrap_or_else(|| "無題".into());
+        CoreEvent::ProjectChanged {
+            project: ProjectView {
+                path: project.path.as_ref().map(|p| p.display().to_string()),
+                name,
+                dirty: project.is_dirty(),
+                revisions: project
+                    .history
+                    .revisions
+                    .iter()
+                    .map(revision_view)
+                    .collect(),
+                base_revision: project.base.map(|b| b.as_str().into()),
+            },
+        }
+    }
+
+    pub(crate) fn save_status(&self) -> SaveStatus {
+        let project = &self.project;
+        SaveStatus {
+            state: if project.saving.is_some() {
+                SaveState::Saving
+            } else if project.failed {
+                SaveState::Failed
+            } else if project.is_dirty() {
+                SaveState::Dirty
+            } else {
+                SaveState::Saved
+            },
+            last_saved_at: project.last_saved_at.clone(),
+        }
+    }
+
+    /// 保存中は文書を変えない（4.5）。
+    pub(crate) fn saving_rejection(&self) -> Option<CommandResult> {
+        self.project.saving.is_some().then(|| {
+            rejected(
+                RejectCode::Saving,
+                "保存中は編集できません。保存が終わるまでお待ちください。",
+            )
+        })
+    }
+
+    /// 今の文書を捨てて別の文書にしてよいか。
+    pub fn check_project_switch(&self, discard_unsaved: bool) -> Result<(), CommandResult> {
+        if self.recording.is_some() || self.recognition.job.is_some() {
+            return Err(rejected(
+                RejectCode::Locked,
+                "録音中・認識中です。終わってからやり直してください。",
+            ));
+        }
+        if let Some(rejection) = self.saving_rejection() {
+            return Err(rejection);
+        }
+        if self.project.is_dirty() && !discard_unsaved {
+            return Err(rejected(
+                RejectCode::UnsavedChanges,
+                "保存していない変更があります。保存するか、変更を破棄してから操作してください。",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 新しいプロジェクトの状態にする（文書は呼び出し側が作り直す）。
+    pub(crate) fn start_new_project(&mut self, original_name: Option<String>) {
+        let id = self.ids.new_id(&|_| false);
+        self.project = ProjectState::new(id);
+        self.project.original_name = original_name;
+        self.project_settings_changed();
+    }
+
+    /// 空のプロジェクト（`NewProject`・`CloseProject`）。
+    pub fn new_project(&mut self, discard_unsaved: bool) -> Outcome {
+        if let Err(rejection) = self.check_project_switch(discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        self.set_audio(None, None);
+        let rate = SampleRate::new(audio::TARGET_RATE).expect("16 kHz");
+        let mut events = self.start_new_document(rate);
+        self.start_new_project(None);
+        events.push(self.status_event());
+        events.push(self.project_event());
+        (CommandResult::Accepted, events)
+    }
+
+    /// 取り込んだ音声のファイル名を記録する（新しいプロジェクトの表示名）。
+    pub(crate) fn imported(&mut self, track: &AudioTrack) {
+        let name = track.source.path.to_str().and_then(file_name);
+        self.start_new_project(name);
+    }
+
+    /// 開いた .vdoc にする。`audio` は .vdoc 内の音声を開いたもの。
+    pub fn open_project(
+        &mut self,
+        opened: vdoc::OpenedProject,
+        audio: Option<AudioTrack>,
+        discard_unsaved: bool,
+    ) -> Outcome {
+        if let Err(rejection) = self.check_project_switch(discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        let speakers = opened
+            .speakers
+            .iter()
+            .map(|s| SpeakerEntry {
+                id: s.id,
+                name: s.name.clone(),
+            })
+            .collect();
+        let identity = opened
+            .audio
+            .as_ref()
+            .map(|a| format!("sha256:{}", a.sha256));
+        self.set_audio(audio, identity);
+        self.recognition.clear_speaker_map();
+        self.reset_playback();
+        let mut events = self.reset(opened.document, speakers);
+        self.project = ProjectState {
+            path: Some(opened.path),
+            original_name: opened.audio.and_then(|a| a.meta.original_name),
+            meta: opened.meta,
+            preserved: opened.preserved,
+            stamp: Some(opened.stamp),
+            edits: 0,
+            saved_edits: 0,
+            saving: None,
+            failed: false,
+            last_saved_at: None,
+            base: opened.history.current,
+            history: opened.history,
+            settings: opened.settings,
+        };
+        self.project_settings_changed();
+        // `reset` で作った射影は前の音声のものなので作り直す。
+        events.push(self.refresh_view());
+        events.push(self.status_event());
+        events.push(self.playback_event());
+        events.push(self.project_event());
+        (CommandResult::Accepted, events)
+    }
+
+    /// 保存を始める。写しを作って保存中にする（書き込みはアクターが別スレッドで行う）。
+    pub fn begin_save(
+        &mut self,
+        target: Option<&str>,
+    ) -> Result<(SaveRequest, Vec<CoreEvent>), CommandResult> {
+        if self.project.saving.is_some() {
+            return Err(rejected(RejectCode::Saving, "保存中です。"));
+        }
+        if self.recording.is_some() {
+            return Err(rejected(
+                RejectCode::Locked,
+                "録音中は保存できません。録音を止めてから保存してください（録音は自動で保全しています）。",
+            ));
+        }
+        let target = match target {
+            Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+            Some(_) => {
+                return Err(rejected(
+                    RejectCode::SaveLocationRequired,
+                    "保存先を指定してください。",
+                ));
+            }
+            None => match &self.project.path {
+                Some(path) => path.clone(),
+                None => {
+                    return Err(rejected(
+                        RejectCode::SaveLocationRequired,
+                        "まだ保存していません。保存先を選んでください。",
+                    ));
+                }
+            },
+        };
+        // 開いているファイルへの保存なら、開いた後の外部での更新を確かめる。
+        let expected = (self.project.path.as_ref() == Some(&target))
+            .then_some(self.project.stamp)
+            .flatten();
+        let audio = self.recognition.audio.as_ref().map(|track| {
+            let source = track.source.clone();
+            let is_journal = source.slice.is_none()
+                && source
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION));
+            if is_journal {
+                AudioPayload::Recording { source }
+            } else {
+                AudioPayload::Original {
+                    extension: original_extension(&source),
+                    source,
+                    sample_rate: track.sample_rate,
+                    channels: track.channels,
+                    frames: track.frames,
+                    original_name: self.project.original_name.clone(),
+                }
+            }
+        });
+        let snapshot = ProjectSnapshot {
+            meta: self.project.meta.clone(),
+            document: self.document().clone(),
+            speakers: self
+                .speakers()
+                .iter()
+                .map(|s| vdoc::Speaker {
+                    id: s.id,
+                    name: s.name.clone(),
+                })
+                .collect(),
+            audio,
+            settings: self.project.settings.clone(),
+            preserved: self.project.preserved.clone(),
+            app: app_stamp(),
+            expected,
+            revision: RevisionPlan {
+                history: self.project.history.clone(),
+                parent: self.project.base,
+                new_id: self.ids.new_id(&|_| false),
+            },
+        };
+        self.project.saving = Some(SaveJob {
+            edits: self.project.edits,
+            target: target.clone(),
+            audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
+        });
+        Ok((SaveRequest { target, snapshot }, vec![self.status_event()]))
+    }
+
+    /// 保存が終わった。
+    pub fn save_finished(&mut self, result: Result<SaveOutcome, VdocError>) -> Vec<CoreEvent> {
+        self.save_finished_with(result, None)
+    }
+
+    /// 保存が終わった。`cached` は保存した音声の手元の写し（あればそこから読む, AT-018）。
+    pub fn save_finished_with(
+        &mut self,
+        result: Result<SaveOutcome, VdocError>,
+        cached: Option<AudioSource>,
+    ) -> Vec<CoreEvent> {
+        let Some(job) = self.project.saving.take() else {
+            return Vec::new();
+        };
+        match result {
+            Ok(outcome) => {
+                let saved = outcome.project;
+                self.project.failed = false;
+                self.project.saved_edits = job.edits;
+                self.project.path = Some(job.target);
+                self.project.stamp = Some(saved.stamp);
+                self.project.preserved = saved.preserved;
+                self.project.base = saved.history.current;
+                self.project.history = saved.history;
+                self.project.last_saved_at = Some(vdoc::now_iso8601());
+                // 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。
+                if let (Some(track), Some(entry)) = (&mut self.recognition.audio, &saved.audio)
+                    && job.audio.as_ref() == Some(&track.source)
+                    && entry.meta.frames == track.frames
+                {
+                    // 録音ファイルは .vdoc に入ったので、もう要らない（録音中でなければ）。
+                    let journal = track.source.slice.is_none()
+                        && track
+                            .source
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION));
+                    let released =
+                        (journal && self.recording.is_none()).then(|| track.source.path.clone());
+                    track.source = cached.unwrap_or_else(|| entry.source(&saved.path));
+                    if let Some(path) = released {
+                        self.release_journal(path);
+                    }
+                }
+                let dirty = self.project.is_dirty();
+                vec![
+                    self.status_event(),
+                    self.project_event(),
+                    CoreEvent::Notice {
+                        level: NoticeLevel::Info,
+                        code: "saved".into(),
+                        message: if dirty {
+                            "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
+                                .into()
+                        } else {
+                            "保存しました。".into()
+                        },
+                    },
+                ]
+            }
+            Err(error) => {
+                self.project.failed = true;
+                let code = if error.kind == VdocErrorKind::Conflict {
+                    "saveConflict"
+                } else {
+                    "saveFailed"
+                };
+                vec![
+                    self.status_event(),
+                    self.project_event(),
+                    CoreEvent::Notice {
+                        level: NoticeLevel::Error,
+                        code: code.into(),
+                        message: format!(
+                            "保存できませんでした: {}。保存先の元のファイルは変更していません。",
+                            error.message
+                        ),
+                    },
+                ]
+            }
+        }
+    }
+
+    /// 戻す Revision を確かめる（読み込みはアクターが行う）。読み出し元の .vdoc を返す。
+    pub fn check_revision_restore(
+        &self,
+        revision: &str,
+        discard_unsaved: bool,
+    ) -> Result<(PathBuf, Id16), CommandResult> {
+        self.check_project_switch(discard_unsaved)?;
+        let found = Id16::parse(revision).filter(|id| self.project.history.get(*id).is_some());
+        let (Some(id), Some(path)) = (found, self.project.path.clone()) else {
+            return Err(rejected(
+                RejectCode::UnknownItem,
+                "その保存履歴はありません。一覧を更新してください。",
+            ));
+        };
+        Ok((path, id))
+    }
+
+    /// Revision `id` の文書に置き換える（16.4）。新しい Revision は作らず、次の保存の親にする。
+    /// 音声・保存先・保存履歴はそのまま。置き換えた文書は未保存になる。
+    pub fn restore_revision(&mut self, id: Id16, restored: RestoredRevision) -> Outcome {
+        let speakers = restored
+            .speakers
+            .into_iter()
+            .map(|s| SpeakerEntry {
+                id: s.id,
+                name: s.name,
+            })
+            .collect();
+        self.recognition.clear_speaker_map();
+        self.reset_playback();
+        let mut events = self.reset(restored.document, speakers);
+        self.project.base = Some(id);
+        self.project.failed = false;
+        events.push(self.refresh_view());
+        events.push(self.status_event());
+        events.push(self.playback_event());
+        events.push(self.project_event());
+        events.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "revisionRestored".into(),
+            message: "保存履歴から戻しました。保存すると、この版からの変更として記録します。"
+                .into(),
+        });
+        (CommandResult::Accepted, events)
+    }
+}

@@ -20,6 +20,10 @@ export interface TranscriptProps {
   partial: PartialView | null;
   readOnly?: boolean;
   focusSegmentId?: string | null;
+  /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
+  followSegmentId?: string | null;
+  onUserScrollTranscript?: () => void;
+  onActiveSegment?: (segmentId: string | null) => void;
   onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
 }
 
@@ -62,6 +66,9 @@ export function Transcript({
   partial,
   readOnly = false,
   focusSegmentId = null,
+  followSegmentId = null,
+  onUserScrollTranscript,
+  onActiveSegment,
   onCommand,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -93,6 +100,12 @@ export function Transcript({
     const el = window.document.getElementById(`segment-${focusSegmentId}`);
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [focusSegmentId]);
+
+  useEffect(() => {
+    if (!followSegmentId) return;
+    const el = window.document.getElementById(`segment-${followSegmentId}`);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [followSegmentId]);
 
   const clearAutoReplaceHints = () => {
     setHiddenAutoReplace(new Set());
@@ -157,6 +170,8 @@ export function Transcript({
       const next = new Set(current);
       if (next.has(segmentId)) next.delete(segmentId);
       else next.add(segmentId);
+      const active = [...next].at(-1) ?? null;
+      onActiveSegment?.(active);
       return next;
     });
   };
@@ -221,7 +236,10 @@ export function Transcript({
           </Button>
         </span>
       </div>
-      <div className={styles.body}>
+      <div
+        className={styles.body}
+        onScroll={() => onUserScrollTranscript?.()}
+      >
         {(document?.segments ?? []).map((segment) => {
           const editing = editingId === segment.id;
           const showReplaced =
