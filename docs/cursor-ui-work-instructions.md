@@ -1,4 +1,4 @@
-# Cursor 向け UI 作業指示書（契約 v0.17.0）
+# Cursor 向け UI 作業指示書（契約 v0.18.0）
 
 - 対象: `apps/desktop/src`（React）。pen.dev のデザイン（`design/desktop-asr.pen`）を画面ごとに React にし、コアの契約へつなぐ。
 - 正本: 基本仕様 `docs/basic-specification.md`、画面と契約の対応 `docs/ui-state-contract.md`、型 `packages/contract-ts`（Rust の `crates/contract` から生成）。
@@ -25,7 +25,7 @@
 
 ## 3. 共通のつなぎ方
 
-- 購読: `backend.subscribe` で `CoreEvent` を受ける。購読を始めると、文書・状態の一式（`DocumentSnapshot`・`UndoStateChanged`・`StatusChanged`・`PlaybackStateChanged`・`VoiceprintsChanged`・`ProjectChanged`・`BackupsChanged`・`LeftoversChanged`・`WaveformChanged`・`AsrSettingsChanged`・`DictionariesChanged`・`AppDbBackupsChanged`・`BatchChanged`）が届く。各画面は届いた値をそのまま表示する。
+- 購読: `backend.subscribe` で `CoreEvent` を受ける。購読を始めると、文書・状態の一式（`DocumentSnapshot`・`UndoStateChanged`・`StatusChanged`・`PlaybackStateChanged`・`VoiceprintsChanged`・`ProjectChanged`・`BackupsChanged`・`LeftoversChanged`・`RecoveriesChanged`・`WaveformChanged`・`AsrSettingsChanged`・`DictionariesChanged`・`AppDbBackupsChanged`・`BatchChanged`）が届く。各画面は届いた値をそのまま表示する。
 - 文書: `DocumentPatch` を `applyPatch` で当てる。当てられなければ `GetDocumentSnapshot` を送る（`useDocumentSession` が実装済み）。
 - 文書を変えるコマンドには、手元の `docRevision` を `baseDocRevision` に入れる。`StaleRevision` で拒否されたら、最新の文書で操作をやり直せるようにする（入力中の文字は捨てない）。
 - コマンドの結果は「受理/拒否」だけ。状態の変化はイベントで届く。拒否の `code` は ui-state-contract §6 の表のとおりに出す。
@@ -34,7 +34,7 @@
 
 ## 4. 画面ごとのコマンドとイベント
 
-「未」は契約にまだ無い。デザインだけ作り、操作は無効にしておく。
+契約 v0.18.0 で、画面の操作に必要なコマンドはそろった。
 
 | 画面 | 表示に使うイベント | 操作（コマンド） |
 |---|---|---|
@@ -42,7 +42,7 @@
 | APP-02 録音 | `StatusChanged`（`recording`）、`PartialUpdated`/`PartialCleared`、`FinalCommitted`、Stream `InputLevel`・`RecordingHead` | `StartRecording`、`StopRecording` |
 | APP-03 再生 | `PlaybackStateChanged`、`WaveformChanged`、Stream `PlaybackPosition` | `SetPlaybackMode`、`SetLoopSegment`、`Seek`、`SetRate`、`SetVolume`、`RequestWaveform` |
 | APP-04 編集 | `DocumentPatch`（`editProtected`・`autoReplaced`・`suggestions`）、`TermSuggested` | `CommitSegmentEdit`、`SplitSegment`、`MergeSegments`、`MergeChunks`、`AssignSpeaker`、`ApplySuggestion`、`DismissSuggestion`、`AddDictionaryTerm` |
-| APP-05 再認識 | `RecognitionLockChanged`、`SegmentView.locked`、`StatusChanged`（`asr`） | `RequestReRecognition`、`ReRecognizeRange`、`CancelJob`。Chunk の境界の変更（`PreviewChunkBoundary`/`CommitChunkBoundary`）は未 |
+| APP-05 再認識 | `RecognitionLockChanged`、`SegmentView.locked`、`StatusChanged`（`asr`） | `RequestReRecognition`、`ReRecognizeRange`（範囲で分ける）、`MoveChunkBoundary`（既存の境界を動かす）、`CancelJob`。仮境界は UI だけが持ち、Enter で確定・Esc で元へ |
 | APP-06 保存 | `StatusChanged`（`save`）、`ProjectChanged`、`Notice`（`saved`/`saveFailed`/`saveConflict`） | `Save`、`SaveAs`（`SaveLocationRequired` ならファイル選択を出す） |
 | APP-07 狭い幅 | APP-01〜06 と同じ | 同じ |
 | APP-08 ホーム・プロジェクト | `ProjectChanged`、`BackupsChanged`、`LeftoversChanged`、`AppDbBackupsChanged` | `NewProject`、`OpenProject`、`CloseProject`、`ImportAudio`、`RestoreRevision`、`BackupProject`、`RestoreBackup`、`SetBackupInterval`、`RecoverLeftover`、`DiscardLeftover`、`BackupAppDb`、`RestoreAppDb`（`UnsavedChanges` なら確認して `discardUnsaved: true` で送り直す） |
@@ -54,7 +54,7 @@
 | APP-14 設定 | `VoiceprintsChanged`（バックアップ）、`AppDbBackupsChanged` | `BackupVoiceprints`（パスフレーズは 8 文字以上）、`RestoreVoiceprints`、`ExportSettings`、`ImportSettings` |
 | APP-15 ASR 設定（右ペイン） | `AsrSettingsChanged`（値・スコープ・反映時期・`apply`）、`FeatureStates` | `SetAsrSettings`、`SetProjectAsrSetting`、`SetProjectKnownSpeakers`、`SetHotwords` |
 | APP-16 ダイアログ・メニュー | 各画面と同じ | 各画面と同じ |
-| APP-17 エラー・復旧 | `LeftoversChanged`、`Notice` | `RecoverLeftover`、`DiscardLeftover`。`ApplyRecovery`/`DiscardRecoveryLater` は未（`RecoverLeftover`/`DiscardLeftover` で代える） |
+| APP-17 エラー・復旧 | `RecoveriesChanged`（残った録音）、`LeftoversChanged`（残った保存の一時ファイル）、`Notice` | `ApplyRecovery`、`DiscardRecoveryLater`、`DeleteRecovery`、`RecoverLeftover`、`DiscardLeftover` |
 
 ## 5. 決まったこと（契約 v0.17.0）と、デザインで決めること
 

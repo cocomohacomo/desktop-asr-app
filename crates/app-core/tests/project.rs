@@ -441,3 +441,125 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 16.26.4・AT-002: 異常終了で残った録音を起動時に見つけ、最後の永続化境界まで戻して開ける。
+/// 保存して .vdoc に入ったら録音ファイルを片付ける。壊れたものは消すかどうかを利用者が選ぶ。
+#[test]
+#[allow(clippy::too_many_lines)] // 起動・検査・復旧・保存・片付けを 1 つの流れで確かめる
+fn 残った録音を起動時に見つけて復旧し_保存したら片付ける() {
+    use audio::{JournalFormat, JournalWriter};
+    use std::io::Write as _;
+
+    let dir = dir("recovery");
+    let data = dir.join("data");
+    let recordings = data.join("recordings");
+    std::fs::create_dir_all(&recordings).unwrap();
+    // 1 秒を永続化した後、書きかけのブロックを残して落ちた録音。
+    let journal = recordings.join("recording-1.jrn");
+    let mut writer = JournalWriter::create(
+        &journal,
+        JournalFormat {
+            sample_rate: RATE,
+            channels: 1,
+        },
+        1_765_065_600_000,
+    )
+    .unwrap();
+    writer.append(&vec![0.1_f32; RATE as usize]);
+    writer.persist().unwrap();
+    drop(writer);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap()
+        .write_all(b"BLK1 half written")
+        .unwrap();
+    // 録音ではないファイル。
+    let broken = recordings.join("recording-2.jrn");
+    std::fs::write(&broken, b"not a journal").unwrap();
+
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let CoreEvent::RecoveriesChanged { recoveries } = wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(recoveries.len(), 2);
+    let good = recoveries
+        .iter()
+        .find(|r| r.path.ends_with("recording-1.jrn"))
+        .unwrap()
+        .clone();
+    assert_eq!(good.frames, u64::from(RATE));
+    assert!(good.discarded_bytes > 0, "書きかけの末尾を捨てる");
+    assert_eq!(good.problem, None);
+    assert_eq!(good.created_at.as_deref(), Some("2025-12-07T00:00:00Z"));
+    let bad = recoveries
+        .iter()
+        .find(|r| r.path.ends_with("recording-2.jrn"))
+        .unwrap()
+        .clone();
+    assert!(bad.problem.is_some());
+
+    // 壊れたものは開けない。消すのは利用者が選んだときだけ。
+    assert_eq!(
+        reject_code(&handle.execute(Command::ApplyRecovery {
+            recovery_id: bad.id.clone(),
+            discard_unsaved: None,
+        })),
+        Some(RejectCode::FileAccess)
+    );
+    assert!(broken.exists());
+    assert_eq!(
+        handle.execute(Command::DeleteRecovery {
+            recovery_id: bad.id.clone()
+        }),
+        CommandResult::Accepted
+    );
+    assert!(!broken.exists());
+
+    // 開くと未保存のプロジェクトになり、録音ファイルは保存まで残す。
+    assert_eq!(
+        handle.execute(Command::ApplyRecovery {
+            recovery_id: good.id.clone(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.dirty),
+    );
+    assert!(journal.exists());
+    let target = dir.join("復旧.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    assert_eq!(
+        vdoc::open(&target).unwrap().audio.unwrap().meta.frames,
+        u64::from(RATE)
+    );
+    // 保存の結果の処理の後に片付ける（同じアクターの中なので、次のコマンドの応答の時点で済んでいる）。
+    handle.execute(Command::GetDocumentSnapshot);
+    assert!(!journal.exists(), "保存した録音ファイルは片付ける");
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

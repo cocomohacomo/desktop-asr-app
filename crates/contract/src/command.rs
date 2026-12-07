@@ -150,6 +150,26 @@ pub enum Command {
     DiscardLeftover {
         leftover_id: String,
     },
+    /// 異常終了で残った録音（`RecoveriesChanged`）を、新しいプロジェクトとして開く（16.26.4）。
+    /// 音声は最後に永続化を確かめた位置まで。録音ファイルは保存が終わるまで残す。
+    /// 未保存の変更があれば `UnsavedChanges`（確認して `discardUnsaved: true` で送り直す）。
+    #[serde(rename_all = "camelCase")]
+    ApplyRecovery {
+        recovery_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_unsaved: Option<bool>,
+    },
+    /// 今回は一覧から外す（ファイルは消さない。次の起動でまた出る）。
+    #[serde(rename_all = "camelCase")]
+    DiscardRecoveryLater {
+        recovery_id: String,
+    },
+    /// 利用者が確かめた残った録音を消す（自動では消さない）。
+    #[serde(rename_all = "camelCase")]
+    DeleteRecovery {
+        recovery_id: String,
+    },
 
     // ---- 波形（16.23・16.27, P6）。状態は `WaveformChanged`、データは Stream の `WaveformPeaks`。
     /// `[from, to)` を `buckets` 個（1〜8192 に丸める）に分けたピークを求める。`perChannel` なら
@@ -179,6 +199,15 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     RequestReRecognition {
         chunk_ids: Vec<Id16>,
+    },
+    /// 既存の Chunk 境界（`chunkId` の終わりと、隣の Chunk の始まり）を `to` へ動かして、
+    /// 前・2 つの Chunk を再認識する（6.5, 16.23.6。仮境界の確定）。境界の仮の位置は UI が持つ。
+    /// 隣に接した Chunk が無ければ `ChunksNotAdjacent`、動かした後の Chunk が 1 秒より短ければ
+    /// `NoValidTime`、ロック中は `Locked`。
+    #[serde(rename_all = "camelCase")]
+    MoveChunkBoundary {
+        chunk_id: Id16,
+        to: SamplePos,
     },
     /// 波形で指定した `[from, to)` を対象にした Chunk 分割（仮境界の確定）と再認識（6.5, 16.2）。
     /// 前・対象・後の 3 つの Chunk に作り直す。短い区間は隣へ広げる。

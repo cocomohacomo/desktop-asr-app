@@ -13,7 +13,7 @@ use contract::{
     RecognitionLockState, RecognitionWindowView, RejectCode, SamplePos, SampleSpan,
 };
 use domain::recognition::{
-    ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition,
+    ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition_moving,
 };
 use domain::{ChunkId, ErrorKind, SampleRange, TimePrecision, text};
 use editing::DocumentChange;
@@ -136,10 +136,65 @@ impl Core {
         self.start_rerecognition(target, "Chunk分割・再認識")
     }
 
+    /// 既存の Chunk 境界（`chunk_id` の終わり＝隣の Chunk の始まり）を `to` へ動かして再認識する。
+    pub fn move_chunk_boundary(
+        &mut self,
+        chunk_id: &Id16,
+        to: SamplePos,
+    ) -> Result<StartedJob, CommandResult> {
+        let document = self.document();
+        let Some(chunk) = ChunkId::parse(&chunk_id.0).and_then(|id| document.chunk(id).copied())
+        else {
+            return Err(rejected(
+                RejectCode::InvariantViolation,
+                format!("Chunkがありません: {}", chunk_id.0),
+            ));
+        };
+        let boundary = chunk.range.end();
+        let Some(next) = document
+            .chunks()
+            .iter()
+            .find(|c| c.range.start() == boundary)
+            .copied()
+        else {
+            return Err(rejected(
+                RejectCode::ChunksNotAdjacent,
+                "隣に接したChunkが無いため、境界を動かせません。",
+            ));
+        };
+        let rate = self.recognition.audio.as_ref().map_or(0, |a| a.sample_rate);
+        let min_len = u64::from(rate) * u64::from(MIN_CONTEXT_SECONDS);
+        let (start, end) = (chunk.range.start().0, next.range.end().0);
+        if to.0 == boundary.0 {
+            return Err(rejected(RejectCode::NoValidTime, "境界が動いていません。"));
+        }
+        if to.0 < start + min_len || to.0 + min_len > end {
+            return Err(rejected(
+                RejectCode::NoValidTime,
+                format!(
+                    "動かした後のChunkが短すぎます（{MIN_CONTEXT_SECONDS} 秒以上にしてください）。"
+                ),
+            ));
+        }
+        let Some(target) = SampleRange::new(start, to.0) else {
+            return Err(rejected(RejectCode::NoValidTime, "境界の位置が不正です。"));
+        };
+        self.start_rerecognition_moving(target, "Chunk境界の変更・再認識", Some(boundary.0))
+    }
+
     fn start_rerecognition(
         &mut self,
         target: SampleRange,
         label: &'static str,
+    ) -> Result<StartedJob, CommandResult> {
+        self.start_rerecognition_moving(target, label, None)
+    }
+
+    fn start_rerecognition_moving(
+        &mut self,
+        target: SampleRange,
+        label: &'static str,
+        moved: Option<u64>,
     ) -> Result<StartedJob, CommandResult> {
         match &self.recognition.engine {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
@@ -165,14 +220,15 @@ impl Core {
         let (source, rate, frames) = (audio.source.clone(), audio.sample_rate, audio.frames);
         let samples = audio.asr_samples.clone();
         let min_len = u64::from(rate) * u64::from(MIN_CONTEXT_SECONDS);
-        let plan = plan_recognition(self.document(), frames, target, min_len).map_err(|e| {
-            let code = if e.kind == ErrorKind::InvalidRange {
-                RejectCode::NoValidTime
-            } else {
-                reject_code(e.kind)
-            };
-            rejected(code, e.message)
-        })?;
+        let plan = plan_recognition_moving(self.document(), frames, target, min_len, moved)
+            .map_err(|e| {
+                let code = if e.kind == ErrorKind::InvalidRange {
+                    RejectCode::NoValidTime
+                } else {
+                    reject_code(e.kind)
+                };
+                rejected(code, e.message)
+            })?;
         let input = plan.window.input_range();
         let (start, end) = (input.start().0, input.end().0);
         let slice = samples.and_then(|samples| {

@@ -446,7 +446,18 @@ impl Core {
                     && job.audio.as_ref() == Some(&track.source)
                     && entry.meta.frames == track.frames
                 {
+                    // 録音ファイルは .vdoc に入ったので、もう要らない（録音中でなければ）。
+                    let journal = track.source.slice.is_none()
+                        && track
+                            .source
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION));
+                    let released =
+                        (journal && self.recording.is_none()).then(|| track.source.path.clone());
                     track.source = cached.unwrap_or_else(|| entry.source(&saved.path));
+                    if let Some(path) = released {
+                        self.release_journal(path);
+                    }
                 }
                 let dirty = self.project.is_dirty();
                 vec![

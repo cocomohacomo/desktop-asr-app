@@ -52,6 +52,8 @@ pub struct Core {
     pub(crate) batch: contract::BatchView,
     /// 確定後の自動置き換えと提案（16.37.2）。
     pub(crate) text_stage: crate::text_stage::TextStage,
+    /// 異常終了で残った録音（16.26.4）。
+    pub(crate) recovery: crate::recovery::RecoveryState,
 }
 
 impl std::fmt::Debug for Core {
@@ -212,6 +214,7 @@ impl Core {
                 total: 0,
             },
             text_stage: crate::text_stage::TextStage::default(),
+            recovery: crate::recovery::RecoveryState::default(),
         }
     }
 
@@ -305,6 +308,7 @@ impl Core {
             self.project_event(),
             self.backups_event(),
             self.leftovers_event(),
+            self.recoveries_event(),
             self.waveform_event(),
             self.asr_settings_event(),
             self.dictionaries_event(),
@@ -399,6 +403,7 @@ impl Core {
                 segment_id,
                 suggestion_id,
             } => self.apply_suggestion(*base_doc_revision, segment_id, suggestion_id),
+            Command::DiscardRecoveryLater { recovery_id } => self.hide_recovery(recovery_id),
             Command::DismissSuggestion {
                 segment_id,
                 suggestion_id,

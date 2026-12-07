@@ -109,6 +109,18 @@ pub fn plan_recognition(
     target: SampleRange,
     min_len: u64,
 ) -> DomainResult<RecognitionPlan> {
+    plan_recognition_moving(document, audio_frames, target, min_len, None)
+}
+
+/// [`plan_recognition`] と同じ。ただし Chunk の境界 `moved` は無いものとして決める
+/// （既存の境界を動かすとき: 動かす前の境界で前・後を区切らない, 6.5）。
+pub fn plan_recognition_moving(
+    document: &TranscriptDocument,
+    audio_frames: u64,
+    target: SampleRange,
+    min_len: u64,
+    moved: Option<u64>,
+) -> DomainResult<RecognitionPlan> {
     if audio_frames == 0 || target.end().0 > audio_frames {
         return fail(
             ErrorKind::InvalidRange,
@@ -125,7 +137,7 @@ pub fn plan_recognition(
     let mut boundaries: BTreeSet<u64> = BTreeSet::from([0, audio_frames]);
     for chunk in document.chunks() {
         for edge in [chunk.range.start().0, chunk.range.end().0] {
-            if edge <= audio_frames {
+            if edge <= audio_frames && Some(edge) != moved {
                 boundaries.insert(edge);
             }
         }

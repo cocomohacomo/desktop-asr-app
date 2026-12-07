@@ -196,13 +196,13 @@ interface PartialView {               // 本文末尾等の挿入先に仮表示
 | プロジェクト | `NewProject`, `OpenProject`, `Save`, `CloseProject`, `ImportAudio`, `RestoreRevision` |
 | 録音・認識 | `StartRecording`, `StopRecording`, `StartRecognition`, `CancelJob`, `RequestReRecognition(chunkIds)` |
 | 本文編集 | `CommitSegmentEdit { baseDocRevision, ops: TextOp[] }`（Enter時に1回送る。書記素オフセット基準） |
-| 構造編集 | `SplitSegment`, `MergeSegments`, `PreviewChunkBoundary`, `CommitChunkBoundary`, `MergeChunks` |
+| 構造編集 | `SplitSegment`, `MergeSegments`, `MoveChunkBoundary`, `ReRecognizeRange`, `MergeChunks`（Chunk の仮境界は UI が持つ） |
 | 話者 | `AssignSpeaker`, `RenameSpeaker`, `MergeSpeakers`, `RegisterVoiceprint` |
 | 再生 | `SetPlaybackMode('stop' | 'segmentLoop')`, `SetLoopSegment(segmentId)`, `Seek(samplePos)`, `SetRate`, `SetVolume` |
 | Undo | `Undo`, `Redo` |
 | 設定 | `UpdateAsrSetting { scope: 'app' | 'project', key, value }`, `UpdateUiPrefs`（ペイン幅等） |
 | バッチ | `EnqueueBatch`, `PauseBatch`, `ResumeBatch`, `CancelBatchJob`, `RetryBatchJob` |
-| 復旧 | `ApplyRecovery`, `DiscardRecoveryLater`（自動削除しない） |
+| 復旧 | `ApplyRecovery`, `DiscardRecoveryLater`, `DeleteRecovery`（自動削除しない） |
 
 拒否理由コード例: `Locked`（再認識対象）, `StaleRevision`, `NoValidTime`（再生不可Segment）, `Saving`（保存中は編集不可）, `InvariantViolation`（構造編集の全体ロールバック）。
 
@@ -408,5 +408,6 @@ type Progress = { kind: 'none' } | { kind: 'indeterminate' } | { kind: 'determin
 | 2026-12-05 | P8 バッチ文字起こし（ADR-0006）: `batch` クレート（Job の SQLite 永続化 `batch.db`・入力の同一性・一時成果物の検証とハードリンクでの上書きしない公開・起動時の照合による冪等な回復）と、app-core の実行（Job ごとのエンジンと画面とは別のコアで文書を組み立て、.vdoc に保存して公開。1 件ずつ。録音・画面の認識中は実時間の速さに縮退し、画面のエンジンが遅れたら待機）。一時停止・取り消し・再試行・入力の再指定・一覧から外す。終了時は中断と記録し、次の起動で先頭から自動で再実行。障害注入の試験で AT-019・AT-020、優先制御の試験で AT-021。契約 v0.16.0 |
 | 2026-12-07 | 確定後の自動置き換えと提案（ADR-0007, 16.37.2）: ライブラリの正文（`NORMALIZED`）・文脈補正（`CORRECTION`）を、確定と同じ `t0_unix`/`t1_unix` で Segment に結びつける。未編集で機械の文のままなら変わった範囲だけ置き換え（1 Undo 単位、時刻と話者は保つ、編集済みにしない、`autoReplaced`）、それ以外・採用されていない補正・同音語は `suggestions`（本文の変化に追従して位置を求め直す）。`ApplySuggestion`（利用者の編集）・`DismissSuggestion`。ロック中の Segment には何もしない。契約 v0.17.0（U1・U2 を決定、U3 は当面 Segment 単位）。受入: AT-004（Partial の大量発生でも配送は最新だけ・Final は全件順序どおり, `asr-adapter` の配送の試験）、AT-024（確定の壁時計が戻っても文書の時間は音声の位置）。AT-018 の試験で、開いた .vdoc の音声を共有先から読んでいるため共有先が消えると別の場所へも保存できないことが分かった（下の行で対応）。再認識した Segment への正文・補正は後続 |
 | 2026-12-07 | AT-018 共有先の切断（ADR-0003 §7.1, 16.18.7）: .vdoc を開いたとき・保存した後（保存スレッド）に、音声をアプリ管理領域の `cache/audio/<SHA-256>.<拡張子>` へ SHA-256 を検証して写し、そこから読む。共有先が切れても手元の別の場所へ保存できる。写せなければ .vdoc から直接読み `audioCacheFailed` で知らせる。14 日使っていない写しは消す |
+| 2026-12-07 | 契約の空き（契約 v0.18.0）: 既存の Chunk 境界を動かす `MoveChunkBoundary`（動かす前の境界を無いものとして前・2 つの Chunk を再認識, `domain::recognition::plan_recognition_moving`、1 秒未満・隣が無い・動いていないものは拒否、1 Undo 単位）。Chunk の仮境界は UI が持つ（`PreviewChunkBoundary` は設けない）。残った録音の復旧（ADR-0003 §7.2）: 録音の置き場の既定をアプリ管理領域へ、保存の成功後に録音ファイルを片付け、起動時に残ったものを検査して `RecoveriesChanged`、`ApplyRecovery`・`DiscardRecoveryLater`・`DeleteRecovery` |
 
 単体テストで確認済みの受入テスト相当: AT-011（保存の境界の後に届いた Final は次の保存へ）, AT-012（保存の途中で失敗・強制終了しても既存の .vdoc を変えず、残った一時ファイルを検査して別名で回収できる）, AT-014（Revision の復元・枝刈りで参照切れなし）, AT-015（検査してからバックアップを復元し、復元後に開ける）, AT-013（不正な ZIP を安全に拒否し原本を変えない）, AT-017（外部で更新された .vdoc を上書きしない）, AT-004（Partial の大量発生で配送を間引き Final を欠かさない）, AT-010（再認識中は対象だけロックし範囲外の編集・再生は続けられる）, AT-023（Segment ループ中に移ると新しい Segment の先頭から）, AT-018（共有先が切れても手元の音声の写しから別の場所へ保存できる）, AT-024（システム時計が変わっても音声の位置は変わらない）, AT-001（取り込み音声を全体読み込みせずに認識へ供給）, AT-002（強制終了後に最終永続化境界まで復旧、書きかけ・破損ブロックの破棄）, AT-003（書き込み失敗時に取得済み音声を保持し再試行、失敗通知）, AT-005（編集中のFinal保持）, AT-006（世代管理）, AT-007（異なる話者の結合）, AT-008（分割時刻を決められない場合）, AT-009（書記素単位の編集）, AT-016（声紋ストアのバックアップ: 封印状態の維持・鍵を写さない・同じ PC での復元・別の鍵の拒否・パスフレーズのバックアップからの別の鍵への復元。最後は実ライブラリでも確認）, AT-019（公開の各段階での強制終了から、重複・上書きなしに Job と成果物を照合して回復）, AT-020（完了した Job は再起動後も再処理・上書きしない。成果物が無ければ完了扱いにしない）, AT-021（録音・画面の認識中はバッチを実時間の速さに縮退し、画面のエンジンが遅れたら待機、終われば元の速さへ）。

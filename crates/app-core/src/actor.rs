@@ -134,6 +134,8 @@ enum Message {
     Tick,
     /// 起動時に見つけた残った一時ファイル。
     Leftovers(Vec<crate::backup::Leftover>),
+    /// 起動時に調べた、残っていた録音。
+    Recoveries(Vec<crate::recovery::Recovery>),
     /// バッチの Job の進捗。
     BatchProgress(crate::batch::BatchProgress),
     /// バッチの Job のスレッドが終わった（Job ID）。
@@ -221,6 +223,11 @@ impl Actor {
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
                 let (data_dir, tick) = (services.data_dir.take(), services.backup_tick);
+                // 録音の置き場の既定はアプリ管理領域（一時フォルダは OS が消すことがある, 16.26.1）。
+                if services.recording_dir.is_none() {
+                    services.recording_dir = data_dir.as_ref().map(|d| d.join("recordings"));
+                }
+                self.scan_recoveries(services.recording_dir.as_deref());
                 let sealer = services.sealer.take();
                 let recognizer = services.recognizer.take();
                 if let Some(factory) = &services.engines {
@@ -238,6 +245,7 @@ impl Actor {
             Message::Saved(done) => {
                 self.maintenance.save_ended();
                 let SaveDone { result, cached } = *done;
+                let saved_ok = result.is_ok();
                 let mut events = Vec::new();
                 let cached = match cached {
                     Some(Ok(source)) => Some(source),
@@ -248,6 +256,14 @@ impl Actor {
                     None => None,
                 };
                 events.extend(self.core.save_finished_with(result, cached));
+                if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok)
+                    && let Err(e) = std::fs::remove_file(&journal)
+                {
+                    eprintln!(
+                        "desktop-asr: 録音ファイルを片付けられません（{}）: {e}",
+                        journal.display()
+                    );
+                }
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
             }
@@ -273,6 +289,10 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
+            Message::Recoveries(found) => {
+                let events = self.core.set_recoveries(found);
+                self.broadcast(&events);
+            }
             Message::Leftovers(found) => {
                 let events = self.core.set_leftovers(found);
                 self.broadcast(&events);
@@ -394,6 +414,55 @@ impl Actor {
         }
     }
 
+    /// 起動時に、録音の置き場に残っていた録音ファイルを調べる（その時点のものだけ）。
+    fn scan_recoveries(&self, dir: Option<&Path>) {
+        let found = dir
+            .or(Some(
+                std::env::temp_dir()
+                    .join("desktop-asr-recordings")
+                    .as_path(),
+            ))
+            .map(crate::recovery::journals_in)
+            .unwrap_or_default();
+        if found.is_empty() {
+            return;
+        }
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("recording-recovery".into())
+            .spawn(move || {
+                let _ = sender.send(Message::Recoveries(crate::recovery::inspect(found)));
+            });
+        if let Err(e) = spawned {
+            eprintln!("desktop-asr: 残った録音の検査を起動できません: {e}");
+        }
+    }
+
+    /// 残っていた録音を新しいプロジェクトとして開く。
+    fn apply_recovery(
+        &mut self,
+        id: &str,
+        discard_unsaved: bool,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        let path = match self.core.recovery_path(id) {
+            Ok(path) => path,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        match AudioTrack::open_source(audio::AudioSource::file(path)) {
+            Ok(track) => self.core.apply_recovery(id, track, discard_unsaved),
+            Err(e) => (
+                CommandResult::rejected(
+                    RejectCode::FileAccess,
+                    format!("録音ファイルを開けません: {e}"),
+                ),
+                Vec::new(),
+            ),
+        }
+    }
+
     /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
     fn save(&mut self, target: Option<&str>) -> (CommandResult, Vec<CoreEvent>) {
         let (request, mut events) = match self.core.begin_save(target) {
@@ -486,6 +555,35 @@ impl Actor {
             }
             Command::ReRecognizeRange { from, to } => {
                 self.start_recognition(|core| core.rerecognize_range(*from, *to))
+            }
+            Command::ApplyRecovery {
+                recovery_id,
+                discard_unsaved,
+            } => {
+                let outcome = self.apply_recovery(recovery_id, discard_unsaved.unwrap_or(false));
+                self.stop_after(outcome)
+            }
+            Command::DeleteRecovery { recovery_id } => {
+                let path = match self.core.deletable_recovery(recovery_id) {
+                    Ok(path) => path,
+                    Err(rejected) => return (rejected, Vec::new()),
+                };
+                match std::fs::remove_file(&path) {
+                    Ok(()) => (
+                        CommandResult::Accepted,
+                        self.core.recovery_deleted(recovery_id),
+                    ),
+                    Err(e) => (
+                        CommandResult::rejected(
+                            RejectCode::FileAccess,
+                            format!("録音ファイルを消せません: {e}"),
+                        ),
+                        Vec::new(),
+                    ),
+                }
+            }
+            Command::MoveChunkBoundary { chunk_id, to } => {
+                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to))
             }
             Command::StartRecording => {
                 let outcome = self.start_recording();

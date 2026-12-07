@@ -28,6 +28,7 @@ mod project;
 pub mod projection;
 mod recognition;
 mod recording;
+mod recovery;
 mod rerecognition;
 mod settings;
 mod settings_file;

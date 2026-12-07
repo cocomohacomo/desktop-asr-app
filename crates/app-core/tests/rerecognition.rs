@@ -313,6 +313,60 @@ fn 範囲指定の再認識は境界でchunkを分ける() {
     );
 }
 
+#[test]
+fn 既存のchunk境界を動かすと前と2つのchunkを作り直す() {
+    let mut core = recognized_core();
+    // Chunk 1（2〜4 秒）と 2（4〜6 秒）の境界を 3.5 秒へ。前は Chunk 0、入力は 0〜6 秒。
+    let (job, input, _) = core
+        .move_chunk_boundary(&chunk_id(&core, 1), SamplePos(7 * SEC / 2))
+        .unwrap();
+    assert!(matches!(&input, RecognitionInput::Samples(s) if s.len() == 6 * RATE as usize));
+    core.apply_delivery(Delivery::Event(final_event("前", (0.2, 1.8))));
+    core.apply_delivery(Delivery::Event(final_event("左", (2.2, 3.3))));
+    core.apply_delivery(Delivery::Event(final_event("右", (3.7, 5.8))));
+    core.finish_job(job.id, None);
+    let chunks: Vec<(u64, u64)> = core
+        .document()
+        .chunks()
+        .iter()
+        .map(|c| (c.range.start().0, c.range.end().0))
+        .collect();
+    assert_eq!(
+        chunks,
+        [
+            (0, 2 * SEC),
+            (2 * SEC, 7 * SEC / 2),
+            (7 * SEC / 2, 6 * SEC),
+            (6 * SEC, 8 * SEC)
+        ]
+    );
+    assert_eq!(texts(&core), ["前", "左", "右", "元3"]);
+    // 1 つの Undo で元へ。
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.document().chunks().len(), 4);
+    assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
+}
+
+#[test]
+fn chunk境界の移動は短すぎる_隣が無い_動いていないものを拒否する() {
+    let mut core = recognized_core();
+    let short = core.move_chunk_boundary(&chunk_id(&core, 1), SamplePos(5 * SEC / 2));
+    assert_eq!(
+        reject_code(&short.unwrap_err()),
+        Some(RejectCode::NoValidTime)
+    );
+    let last = core.move_chunk_boundary(&chunk_id(&core, 3), SamplePos(7 * SEC));
+    assert_eq!(
+        reject_code(&last.unwrap_err()),
+        Some(RejectCode::ChunksNotAdjacent)
+    );
+    let same = core.move_chunk_boundary(&chunk_id(&core, 1), SamplePos(4 * SEC));
+    assert_eq!(
+        reject_code(&same.unwrap_err()),
+        Some(RejectCode::NoValidTime)
+    );
+}
+
 // ---- アクター経由 ----
 
 type DeliverySink = Box<dyn FnMut(Delivery) + Send>;

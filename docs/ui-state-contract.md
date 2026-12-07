@@ -205,7 +205,7 @@ Mock: `editing`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | `PreviewChunkBoundary`, `CommitChunkBoundary`（Enter）、`RequestReRecognition` |
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。確定（Enter）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
 | `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
 | `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
 | 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
@@ -302,7 +302,9 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 ### APP-17 Error & Recovery（P1）
 
-4区分で表示: 状態 / 影響 / 保全されているデータ / 次の操作（16.26.4）。復旧データ（録音一時ファイル・ジャーナル）は自動削除しない。音声の有効範囲（最後に永続化を確認した位置）を示す。操作: `ApplyRecovery`, `DiscardRecoveryLater`。
+4区分で表示: 状態 / 影響 / 保全されているデータ / 次の操作（16.26.4）。復旧データ（録音一時ファイル・ジャーナル）は自動削除しない。音声の有効範囲（最後に永続化を確認した位置）を示す。
+
+契約 v0.18.0: 起動時に `RecoveriesChanged { recoveries }`（残っていた録音。購読開始時にも届く）。1 件は `{ id, path, createdAt, sampleRate, channels, frames（有効な範囲）, discardedBytes（捨てた書きかけ）, problem }`。`problem` があるものは開けない（削除だけ）。操作: `ApplyRecovery { recoveryId, discardUnsaved? }`（新しい未保存のプロジェクトとして開く。`UnsavedChanges` なら確認して送り直す。保存すると録音ファイルは片付く）、`DiscardRecoveryLater { recoveryId }`（今回だけ一覧から外す。次の起動でまた出る）、`DeleteRecovery { recoveryId }`（利用者が確かめてから消す）。保存の一時ファイルは従来どおり `LeftoversChanged`・`RecoverLeftover`・`DiscardLeftover`。
 
 ---
 

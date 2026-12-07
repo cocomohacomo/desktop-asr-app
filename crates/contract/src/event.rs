@@ -76,6 +76,10 @@ pub enum CoreEvent {
     LeftoversChanged {
         leftovers: Vec<LeftoverView>,
     },
+    /// 異常終了で残った録音（起動時に検査する, 16.26.4）。
+    RecoveriesChanged {
+        recoveries: Vec<RecoveryView>,
+    },
     /// ASR 設定（英語認識・正文化・ホットワード）とその適用の状態。
     AsrSettingsChanged {
         settings: AsrSettingsView,
@@ -235,6 +239,27 @@ pub struct LeftoverView {
     pub problem: Option<String>,
     /// 中身の更新時刻（検査に通ったときだけ）。
     pub updated_at: Option<String>,
+}
+
+/// 異常終了で残った録音。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryView {
+    pub id: String,
+    /// 録音ファイルの場所。
+    pub path: String,
+    /// 録音を始めた日時（ISO 8601）。
+    pub created_at: Option<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// 音声の有効な範囲（最後に永続化を確かめた位置までのフレーム数）。
+    #[ts(type = "number")]
+    pub frames: u64,
+    /// 捨てた末尾（書きかけ・破損）のバイト数。
+    #[ts(type = "number")]
+    pub discarded_bytes: u64,
+    /// 開けない理由（あれば復旧できない。削除だけできる）。
+    pub problem: Option<String>,
 }
 
 /// 再生状態。
