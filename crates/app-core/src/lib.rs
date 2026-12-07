@@ -30,6 +30,7 @@ mod recording;
 mod rerecognition;
 mod settings;
 mod settings_file;
+mod text_stage;
 mod voiceprint;
 mod voiceprint_backup;
 mod waveform;

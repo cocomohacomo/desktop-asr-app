@@ -12,6 +12,7 @@
 | [docs/ui-state-contract.md](docs/ui-state-contract.md) | 画面（APP-01〜17）ごとの状態と操作の対応表 |
 | [docs/asr-performance-plan.md](docs/asr-performance-plan.md) | ASRの性能・体感速度の計画 |
 | [docs/pen-dev-ui-design-instructions.md](docs/pen-dev-ui-design-instructions.md) | pen.dev によるUIデザイン作成指示 |
+| [docs/cursor-ui-work-instructions.md](docs/cursor-ui-work-instructions.md) | Cursor 向け UI 作業指示書（画面ごとのコマンドとイベント） |
 | [design/README.md](design/README.md) | pen.dev デザイン成果物 |
 | [design/component-handoff.md](design/component-handoff.md) | コンポーネント・トークン引き継ぎ |
 | [docs/asr-integration-assessment.md](docs/asr-integration-assessment.md) | ASRライブラリ統合の技術確認 |

@@ -50,6 +50,8 @@ pub struct Core {
     pub(crate) app_db: contract::AppDbBackupsView,
     /// バッチ文字起こしの表示（アクターが入れる）。
     pub(crate) batch: contract::BatchView,
+    /// 確定後の自動置き換えと提案（16.37.2）。
+    pub(crate) text_stage: crate::text_stage::TextStage,
 }
 
 impl std::fmt::Debug for Core {
@@ -61,9 +63,9 @@ impl std::fmt::Debug for Core {
     }
 }
 
-type Outcome = (CommandResult, Vec<CoreEvent>);
+pub(crate) type Outcome = (CommandResult, Vec<CoreEvent>);
 
-fn reject(code: RejectCode, message: impl Into<String>) -> Outcome {
+pub(crate) fn reject(code: RejectCode, message: impl Into<String>) -> Outcome {
     (CommandResult::rejected(code, message), Vec::new())
 }
 
@@ -209,6 +211,7 @@ impl Core {
                 completed: 0,
                 total: 0,
             },
+            text_stage: crate::text_stage::TextStage::default(),
         }
     }
 
@@ -232,6 +235,7 @@ impl Core {
         self.document = document;
         self.speakers = speakers;
         self.history = UndoHistory::new();
+        self.text_stage.clear();
         self.recent = VecDeque::from([(self.revision, self.document.clone())]);
         self.view = self.project();
         vec![
@@ -255,6 +259,7 @@ impl Core {
         );
         view.audio = self.audio_info();
         self.project_locks(&mut view);
+        self.text_stage.project(&self.document, &mut view);
         view
     }
 
@@ -368,6 +373,7 @@ impl Core {
     }
 
     /// コマンドを処理する。拒否した場合は状態を変えない。
+    #[allow(clippy::too_many_lines)] // コマンドの振り分け
     pub fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::GetDocumentSnapshot => (CommandResult::Accepted, self.snapshot_events()),
@@ -388,6 +394,15 @@ impl Core {
                 }
                 (result, events)
             }
+            Command::ApplySuggestion {
+                base_doc_revision,
+                segment_id,
+                suggestion_id,
+            } => self.apply_suggestion(*base_doc_revision, segment_id, suggestion_id),
+            Command::DismissSuggestion {
+                segment_id,
+                suggestion_id,
+            } => self.dismiss_suggestion(segment_id, suggestion_id),
             Command::SplitSegment {
                 base_doc_revision,
                 at,

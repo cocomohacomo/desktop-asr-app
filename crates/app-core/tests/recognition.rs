@@ -420,3 +420,25 @@ fn known_speakers_limit_identified_labels() {
     let (result, _) = core.execute(&Command::SetProjectKnownSpeakers { profile_ids: None });
     assert_eq!(result, CommandResult::Accepted);
 }
+
+/// AT-024: システム時計が変わっても（確定の壁時計の時刻が戻っても）、文書の時間は音声の位置で決まる。
+#[test]
+fn system_clock_change_does_not_move_sample_positions() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    // 2 件目で時計が 1 時間戻った。
+    for (text, t, unix) in [("一", 1.0, 1_700_000_000.0), ("二", 3.0, 1_699_996_402.0)] {
+        core.apply_delivery(Delivery::Event(AsrEvent {
+            t0_unix: unix,
+            t1_unix: unix + 1.0,
+            ..final_event(text, (t, t + 1.0), (t, t + 1.0))
+        }));
+    }
+    let starts: Vec<u64> = core
+        .document()
+        .segments()
+        .iter()
+        .map(|s| s.range().start().0)
+        .collect();
+    assert_eq!(starts, vec![u64::from(RATE), 3 * u64::from(RATE)]);
+}

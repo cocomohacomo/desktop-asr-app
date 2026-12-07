@@ -495,7 +495,12 @@ impl Core {
             }
             Delivery::Partial(event) => self.apply_partial(&event),
             Delivery::Event(event) if event.kind == EventKind::Final => self.apply_final(&event),
-            // 話者の振り直し・正文化・補正は後続フェーズ（P5・P7）で反映する。
+            Delivery::Event(event)
+                if matches!(event.kind, EventKind::Normalized | EventKind::Correction) =>
+            {
+                self.apply_text_event(&event)
+            }
+            // 話者の振り直しは後続で反映する。
             Delivery::Event(_) => Vec::new(),
         }
     }
@@ -636,6 +641,7 @@ impl Core {
         segments.push(Arc::new(segment));
         match document.with_parts(chunks, segments, document.lineage().to_vec()) {
             Ok(next) => {
+                self.text_stage.record_final(event, segment_id, body);
                 events.extend(self.commit_external(next));
                 events.push(CoreEvent::FinalCommitted {
                     doc_revision: self.revision(),

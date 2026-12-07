@@ -110,6 +110,38 @@ enum Item {
     Failed(AsrError),
 }
 
+/// コールバック内: 捨てるものは早く捨て、Partial はスロットへ、他は配送列へ。
+fn route(gate: &Gate, poster: &EventPoster<Item>, event: AsrEvent) {
+    if !gate.accepts(&event) {
+        return;
+    }
+    if event.kind == EventKind::Partial {
+        if gate.put_partial(event) {
+            poster.post(Item::PartialReady);
+        }
+    } else {
+        poster.post(Item::Event(Box::new(event)));
+    }
+}
+
+/// 配送スレッド: 古いストリームのものを捨てて、利用側へ渡す。
+fn deliver(gate: &Gate, item: Item, handler: &mut impl FnMut(Delivery)) {
+    match item {
+        Item::Event(event) => {
+            if gate.accepts(&event) {
+                handler(Delivery::Event(*event));
+            }
+        }
+        Item::PartialReady => {
+            if let Some(event) = gate.take_partial().filter(|e| gate.accepts(e)) {
+                handler(Delivery::Partial(event));
+            }
+        }
+        Item::Ready(info) => handler(Delivery::Ready(info)),
+        Item::Failed(error) => handler(Delivery::Failed(error)),
+    }
+}
+
 /// 配送の可否（世代）と Partial の最新値。
 struct Gate {
     /// 受信イベントに付ける現在のストリーム番号。
@@ -188,20 +220,7 @@ impl LiveEngine {
         });
         let pump_gate = Arc::clone(&gate);
         let pump = EventPump::new(
-            move |item: Item| match item {
-                Item::Event(event) => {
-                    if pump_gate.accepts(&event) {
-                        handler(Delivery::Event(*event));
-                    }
-                }
-                Item::PartialReady => {
-                    if let Some(event) = pump_gate.take_partial().filter(|e| pump_gate.accepts(e)) {
-                        handler(Delivery::Partial(event));
-                    }
-                }
-                Item::Ready(info) => handler(Delivery::Ready(info)),
-                Item::Failed(error) => handler(Delivery::Failed(error)),
-            },
+            move |item: Item| deliver(&pump_gate, item, &mut handler),
             |payload: Box<dyn Any + Send>| {
                 let message = payload
                     .downcast_ref::<&str>()
@@ -493,19 +512,7 @@ impl Worker {
         Engine::create(
             library,
             options,
-            Box::new(move |event: AsrEvent| {
-                // コールバック内: 捨てるものは早く捨て、Partial はスロットへ、他は配送列へ。
-                if !gate.accepts(&event) {
-                    return;
-                }
-                if event.kind == EventKind::Partial {
-                    if gate.put_partial(event) {
-                        poster.post(Item::PartialReady);
-                    }
-                } else {
-                    poster.post(Item::Event(Box::new(event)));
-                }
-            }),
+            Box::new(move |event: AsrEvent| route(&gate, &poster, event)),
             Arc::clone(&self.gate.stream),
         )
     }
@@ -620,6 +627,68 @@ mod tests {
         assert_eq!(gate.take_partial().map(|e| e.seq), Some(2));
         assert!(gate.take_partial().is_none());
         assert!(gate.put_partial(event(1, 3)), "取り出した後は再び通知する");
+    }
+
+    /// AT-004: Partial が大量に来ても、配送は最新の Partial だけに間引かれ、Final は全件・順序どおり届く。
+    #[test]
+    fn partial_flood_is_thinned_and_no_final_is_lost() {
+        let gate = Arc::new(gate());
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump_gate = Arc::clone(&gate);
+        let pump = EventPump::new(
+            move |item: Item| {
+                deliver(&pump_gate, item, &mut |d| {
+                    // 遅い UI（1 件 50 µs）。
+                    std::thread::sleep(std::time::Duration::from_micros(50));
+                    sink.lock().unwrap().push(d);
+                });
+            },
+            |_| {},
+        );
+        let poster = pump.poster();
+        let mut seq = 0;
+        for final_index in 0..100 {
+            for _ in 0..200 {
+                seq += 1;
+                route(&gate, &poster, event(1, seq));
+            }
+            seq += 1;
+            route(
+                &gate,
+                &poster,
+                AsrEvent {
+                    seq,
+                    stream: 1,
+                    ..AsrEvent::new(EventKind::Final, format!("final-{final_index}"))
+                },
+            );
+        }
+        pump.close();
+        let delivered = delivered.lock().unwrap();
+        let finals: Vec<String> = delivered
+            .iter()
+            .filter_map(|d| match d {
+                Delivery::Event(e) if e.kind == EventKind::Final => Some(e.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            finals,
+            (0..100).map(|i| format!("final-{i}")).collect::<Vec<_>>()
+        );
+        let partials = delivered
+            .iter()
+            .filter(|d| matches!(d, Delivery::Partial(_)))
+            .count();
+        assert!(partials < 20_000 / 10, "Partial を溜めない: {partials} 件");
+        let mut last = 0;
+        for d in delivered.iter() {
+            if let Delivery::Partial(e) = d {
+                assert!(e.seq > last, "古い Partial を後から渡さない");
+                last = e.seq;
+            }
+        }
     }
 
     #[test]

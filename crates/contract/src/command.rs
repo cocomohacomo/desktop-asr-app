@@ -50,6 +50,21 @@ pub enum Command {
         target: AssignSpeakerTarget,
         speaker_id: Option<Id16>,
     },
+    /// 提案（`SegmentView.suggestions`）を本文へ適用する（16.37.2）。利用者の編集として 1 Undo 単位。
+    /// 同じ箇所の別の候補は消える。適用できない（本文が変わって箇所が無い）提案は `UnknownItem`。
+    #[serde(rename_all = "camelCase")]
+    ApplySuggestion {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        segment_id: Id16,
+        suggestion_id: String,
+    },
+    /// 提案を取り下げる（本文は変えない。Undo の対象外）。同じ箇所の別の候補も消える。
+    #[serde(rename_all = "camelCase")]
+    DismissSuggestion {
+        segment_id: Id16,
+        suggestion_id: String,
+    },
     Undo,
     Redo,
 

@@ -362,3 +362,44 @@ fn アクターで取り込み_別名保存_開き直しができ_壊れたフ�
         CommandResult::Accepted
     );
 }
+
+/// AT-018: 共有先（保存先のフォルダー）が切れても、編集中の文書は手元に残り、別の場所へ保存できる。
+/// 未対応: 開いた .vdoc の音声を共有先から読んでいるため、共有先が消えると別の場所へも保存できない
+/// （音声の手元の写しが要る。docs/implementation-code-plan.md の AT-018 の項）。
+#[test]
+#[ignore = "AT-018: 音声の手元の写しが未実装"]
+fn 共有先が切れても手元の文書を残し別の場所へ保存できる() {
+    let dir = dir("share");
+    let share = dir.join("share");
+    std::fs::create_dir_all(&share).unwrap();
+    let mut core = recognized(&dir);
+    let on_share = share.join("会議.vdoc");
+    assert_eq!(
+        notice(&save_now(&mut core, on_share.to_str())),
+        Some("saved")
+    );
+    let (result, _) = core.execute(&insert(&core, "追記"));
+    assert_eq!(result, CommandResult::Accepted);
+
+    // 共有先が切れる（フォルダーごと見えなくなる）。
+    std::fs::remove_dir_all(&share).unwrap();
+    let events = core
+        .begin_save(None)
+        .map(|(request, _)| core.save_finished(vdoc::save(&request.target, &request.snapshot)))
+        .unwrap_or_default();
+    assert_ne!(notice(&events), Some("saved"));
+    assert_ne!(
+        core.status().save.state,
+        SaveState::Saved,
+        "保存済みと見せない"
+    );
+    assert!(core.project_state().is_dirty());
+    assert_eq!(texts(&core)[0], "追記こんにちは", "手元の文書は変わらない");
+
+    // 別の場所（手元）へ保存すれば、そこから開き直せる。
+    let local = dir.join("手元.vdoc");
+    assert_eq!(notice(&save_now(&mut core, local.to_str())), Some("saved"));
+    let reopened = vdoc::open(&local).unwrap();
+    assert_eq!(reopened.document.segments()[0].text(), "追記こんにちは");
+    let _ = std::fs::remove_dir_all(&dir);
+}
