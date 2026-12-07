@@ -13,3 +13,8 @@ E2E_WAV=/path/to/speech.wav node tools/e2e/smoke.mjs
 
 - 依存なしの WebDriver クライアント（`wd.mjs`）。画面は `$E2E_WORK/*.png` に残る。
 - アプリのデータは `$E2E_WORK/data`（`XDG_DATA_HOME`）。WebDriver の終了はプロセスを止めるので、未保存の編集の記録（ADR-0009）が残る。
+
+## 長時間音声の性能（`perf.mjs`）
+
+リリースビルド（`cargo build --release -p desktop-asr --features tauri/custom-protocol`）で、取り込み・認識・保存の時間、
+プロセスごとのメモリ（RSS）と CPU 時間を測る。結果は `docs/performance.md`。
