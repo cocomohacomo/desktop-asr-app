@@ -333,6 +333,15 @@ fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>)
 /// Tauri の起動に失敗した場合。
 pub fn run() {
     tauri::Builder::default()
+        // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
+        // （同じデータ領域・未保存の編集の記録を 2 つの実行で取り合わない）。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.webview_windows().values().next() {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             let bundled = bundled_asr_dirs(app.path().resource_dir().ok());

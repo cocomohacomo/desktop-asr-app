@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Recognizer, Services,
+    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory,
+    Recognizer, Services,
 };
-use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
+use asr_adapter::{AsrError, AsrEvent, Delivery, EngineInfo, EventKind};
 use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -193,6 +194,67 @@ fn 認識の途中でエンジンが失敗しても確定済みの本文を残�
 #[test]
 fn 認識の途中でエンジンが落ちても確定済みの本文を残し止まらない() {
     run_broken(true);
+}
+
+/// 作るたびに落ちる認識器を返すエンジン生成（作った回数を数える）。
+#[derive(Default)]
+struct PanickyFactory {
+    created: AtomicUsize,
+}
+
+impl EngineFactory for PanickyFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+    fn create(&self, _: &EngineConfig, mut sink: Sink) -> Result<Arc<dyn Recognizer>, String> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        Ok(Arc::new(Broken {
+            sink: Mutex::new(None),
+            feeds: AtomicUsize::new(0),
+            fail_after: 1,
+            panic: true,
+        }))
+    }
+}
+
+/// エンジンが落ちたら、中の状態を信用せず同じ設定で作り直してから次の認識に使う。
+#[test]
+fn エンジンが落ちたら作り直す() {
+    let dir = dir("rebuild");
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let factory = Arc::new(PanickyFactory::default());
+    handle.attach(
+        Services {
+            engines: Some(Arc::clone(&factory) as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    // 準備が終わるまでは認識を断られる。
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を始められません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+    assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while factory.created.load(Ordering::SeqCst) < 2 {
+        assert!(std::time::Instant::now() < deadline, "作り直されません");
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+    }
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// モデル・ライブラリを読み込めない: 認識は断るが、取り込み・保存はできる。

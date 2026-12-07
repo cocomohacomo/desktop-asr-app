@@ -125,6 +125,8 @@ enum Message {
     Hotwords(u64, Result<Vec<String>, String>),
     Recording(Box<RecorderEvent>),
     JobFinished(JobId, Option<String>),
+    /// 認識器が異常終了した（その世代）。次に使う前に作り直す。
+    EnginePanicked(u64),
     Voiceprint(Box<VoiceprintDone>),
     /// 保存スレッドの結果。
     /// 保存の結果と、音声の手元の写し（作れなければその理由）。
@@ -359,6 +361,7 @@ impl Actor {
                 events.extend(self.perform(actions));
                 self.broadcast(&events);
             }
+            Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
                 if let Some(feeding) = self.feeding.take() {
                     feeding.stop.store(true, Ordering::Release);
@@ -862,15 +865,15 @@ impl Actor {
             stop: Arc::clone(&stop),
         });
         let sender = self.sender.clone();
+        let generation = self.engine.generation();
         // 供給と確定待ちは別スレッドで行い、その間もコマンドとイベントを処理する。
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
-                let result = catch_unwind(AssertUnwindSafe(|| {
+                let result = guarded(&sender, generation, || {
                     feed(recognizer.as_ref(), &input, &stop)
-                }))
-                .unwrap_or_else(|_| Err("音声認識エンジンが異常終了しました。".into()));
+                });
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
         if let Err(e) = spawned {
@@ -958,13 +961,14 @@ impl Actor {
         let job = self.core.recording().and_then(|r| r.job);
         let recognizer = job.and(self.services.recognizer.clone());
         let sender = self.sender.clone();
+        let generation = self.engine.generation();
         let spawned = thread::Builder::new()
             .name("recording-stop".into())
             .spawn(move || {
                 // 残りの音声を永続化し、認識器へ渡し終えてから確定させる。
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                    let result = recognizer.finish();
+                    let result = guarded(&sender, generation, || recognizer.finish());
                     let _ = sender.send(Message::JobFinished(job, result.err()));
                 }
             });
@@ -1215,6 +1219,18 @@ fn feed_file(
         recognizer.feed(pcm)?;
     }
     Ok(())
+}
+
+/// 認識器の呼び出しを panic から守る。落ちたらアクターへ知らせ（作り直す）、失敗として返す。
+fn guarded<T>(
+    sender: &Sender<Message>,
+    generation: u64,
+    call: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+        let _ = sender.send(Message::EnginePanicked(generation));
+        Err("音声認識エンジンが異常終了しました。".into())
+    })
 }
 
 /// 声紋ストアの専用スレッド。操作を 1 つずつ行い、結果をアクターへ返す。

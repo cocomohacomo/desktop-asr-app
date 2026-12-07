@@ -81,7 +81,21 @@ fn write_dictionary(dir: &Path, json: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+impl EngineSlot {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 impl Actor {
+    /// 認識器が異常終了した: 中の状態を信用せず、録音・認識の無いときに同じ設定で作り直す。
+    /// （`current` を外すと `maintain_engine` が作り直す。外から渡された認識器は作り直せない）
+    pub(super) fn engine_panicked(&mut self, generation: u64) {
+        if generation == self.engine.generation && self.services.engines.is_some() {
+            self.engine.current = None;
+        }
+    }
+
     /// 認識器を替える（声紋のスレッドにも知らせる）。
     pub(super) fn set_recognizer(&mut self, recognizer: Option<Arc<dyn Recognizer>>) {
         if let Ok(mut shared) = self.engine.shared.lock() {
