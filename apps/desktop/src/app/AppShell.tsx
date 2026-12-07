@@ -66,6 +66,7 @@ export function AppShell({
       setScreen("home");
     }
     if (name === "batch") setScreen("batch");
+    if (name === "readOnly") setScreen("editor");
   }, []);
 
   const askUnsaved = () =>
@@ -96,6 +97,13 @@ export function AppShell({
       askPath: () => askPrompt({ type: "saveAs" }),
       runSaveAs: (path) => session.run({ type: "SaveAs", path }),
     });
+
+  const onSaveAs = () => {
+    void askPrompt({ type: "saveAs" }).then((path) => {
+      if (!path) return;
+      void session.run({ type: "SaveAs", path });
+    });
+  };
 
   const openLibraries = (tab: LibraryTab, from: Screen) => {
     setReturnScreen(from);
@@ -178,6 +186,7 @@ export function AppShell({
           session={session}
           versionNote={versionNote}
           onSave={() => void onSave()}
+          onSaveAs={onSaveAs}
           onGoHome={() => setScreen("home")}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}

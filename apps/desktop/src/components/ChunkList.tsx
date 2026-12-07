@@ -14,6 +14,7 @@ export interface ChunkListProps {
   document: DocumentView | null;
   recognitionLocks: RecognitionLock[];
   compact?: boolean;
+  readOnly?: boolean;
   onCommand: (command: Command) => Promise<unknown>;
 }
 
@@ -58,6 +59,7 @@ export function ChunkList({
   document,
   recognitionLocks,
   compact = false,
+  readOnly = false,
   onCommand,
 }: ChunkListProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -164,11 +166,13 @@ export function ChunkList({
         {!compact && (
           <span className={styles.headerActions}>
             <Button
-              disabled={selected.size < 2 || !canMerge}
+              disabled={readOnly || selected.size < 2 || !canMerge}
               title={
-                canMerge
-                  ? "隣り合う Chunk を結合"
-                  : "隣り合う Chunk を 2 件以上選んでください"
+                readOnly
+                  ? "読み取り専用です"
+                  : canMerge
+                    ? "隣り合う Chunk を結合"
+                    : "隣り合う Chunk を 2 件以上選んでください"
               }
               onClick={() => void mergeSelected()}
             >
@@ -176,7 +180,8 @@ export function ChunkList({
             </Button>
             <Button
               variant="primary"
-              disabled={selected.size === 0}
+              disabled={readOnly || selected.size === 0}
+              title={readOnly ? "読み取り専用です" : undefined}
               onClick={() => setConfirmOpen(true)}
             >
               再認識

@@ -131,7 +131,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       name === "saveFailed" ||
       name === "leftovers" ||
       name === "batch" ||
-      name === "rerecognition",
+      name === "rerecognition" ||
+      name === "readOnly",
   );
   const projectBundle = initialProjectBundle(name);
   const settingsBundle = initialSettingsBundle();
@@ -435,6 +436,17 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     startRecordingStreams();
   }
 
+  const rejectIfReadOnly = (): CommandResult | null => {
+    if (!projectBundle.project.readOnly) return null;
+    return {
+      status: "rejected",
+      code: "Locked",
+      message:
+        projectBundle.project.readOnly +
+        " 別名で保存すると編集できます。",
+    };
+  };
+
   return {
     kind: "mock",
     contractVersion: async () => CONTRACT_VERSION,
@@ -445,6 +457,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       }
 
       if (command.type === "StartRecording") {
+        const locked = rejectIfReadOnly();
+        if (locked) return locked;
         if (
           status.recording.state === "recording" ||
           status.recording.state === "starting"
@@ -655,6 +669,25 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       });
       if (batchResult) return batchResult;
 
+      if (
+        command.type === "RequestReRecognition" ||
+        command.type === "ReRecognizeRange" ||
+        command.type === "MoveChunkBoundary" ||
+        command.type === "StartRecognition" ||
+        command.type === "CommitSegmentEdit" ||
+        command.type === "SplitSegment" ||
+        command.type === "MergeSegments" ||
+        command.type === "MergeChunks" ||
+        command.type === "AssignSpeaker" ||
+        command.type === "ApplySuggestion" ||
+        command.type === "DismissSuggestion" ||
+        command.type === "Undo" ||
+        command.type === "Redo"
+      ) {
+        const locked = rejectIfReadOnly();
+        if (locked) return locked;
+      }
+
       const recognitionResult = handleRecognitionCommand(
         command,
         recognitionBundle,
@@ -765,17 +798,28 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         recoveryBundle,
         {
           emitAll,
-          openFromRecovery: () => {
+          openFromRecovery: (recovery) => {
             const loaded = loadScenario("editing");
             document = cloneDocument(loaded.document);
             status = structuredClone(loaded.status);
             projectBundle.open = true;
-            projectBundle.project = {
-              ...projectBundle.project,
-              path: null,
-              name: "復旧録音.vdoc",
-              dirty: true,
-            };
+            if (recovery.kind === "edits") {
+              projectBundle.project = {
+                ...projectBundle.project,
+                path: recovery.projectPath ?? null,
+                name: recovery.title ?? "復旧した編集",
+                dirty: true,
+                readOnly: undefined,
+              };
+            } else {
+              projectBundle.project = {
+                ...projectBundle.project,
+                path: null,
+                name: "復旧録音.vdoc",
+                dirty: true,
+                readOnly: undefined,
+              };
+            }
             emitAll(snapshot());
           },
         },
@@ -953,7 +997,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
       handlers.add(handler);
-      emit(snapshot(), [handler]);
+      const openEvents: CoreEvent[] = [...snapshot()];
+      if (projectBundle.project.readOnly) {
+        openEvents.push({
+          type: "Notice",
+          level: "warning",
+          code: "readOnly",
+          message:
+            projectBundle.project.readOnly +
+            " 別名で保存すると編集できます。",
+        });
+      }
+      emit(openEvents, [handler]);
       return () => handlers.delete(handler);
     },
     subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {

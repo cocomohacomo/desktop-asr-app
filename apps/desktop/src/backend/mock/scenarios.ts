@@ -26,6 +26,7 @@ export const SCENARIO_NAMES = [
   "batch",
   "rerecognition",
   "recoveries",
+  "readOnly",
 ] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
@@ -350,6 +351,11 @@ function recoveries(): Scenario {
   return home();
 }
 
+/** 共有 .vdoc の読み取り専用（契約 v0.19 / §11）。 */
+function readOnly(): Scenario {
+  return editing();
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
@@ -373,5 +379,7 @@ export function loadScenario(name: ScenarioName): Scenario {
       return rerecognition();
     case "recoveries":
       return recoveries();
+    case "readOnly":
+      return readOnly();
   }
 }

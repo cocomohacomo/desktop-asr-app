@@ -61,8 +61,39 @@ describe("MockBackend", () => {
     const changed = events.find((e) => e.type === "RecoveriesChanged");
     expect(changed?.type).toBe("RecoveriesChanged");
     if (changed?.type !== "RecoveriesChanged") return;
-    expect(changed.recoveries).toHaveLength(2);
+    expect(changed.recoveries).toHaveLength(3);
     expect(changed.recoveries.some((r) => r.problem)).toBe(true);
+    expect(changed.recoveries.some((r) => r.kind === "edits")).toBe(true);
+  });
+
+  it("readOnly シナリオは編集を Locked で拒否する", async () => {
+    const backend = createMockBackend("readOnly");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    expect(events.some((e) => e.type === "Notice" && e.code === "readOnly")).toBe(
+      true,
+    );
+    await expect(backend.invoke({ type: "Save" })).resolves.toEqual({
+      status: "rejected",
+      code: "Locked",
+      message: expect.any(String),
+    });
+    await expect(backend.invoke({ type: "Undo" })).resolves.toEqual({
+      status: "rejected",
+      code: "Locked",
+      message: expect.any(String),
+    });
+  });
+
+  it("SetAutosaveInterval を受理する", async () => {
+    const backend = createMockBackend("editing");
+    await expect(
+      backend.invoke({ type: "SetAutosaveInterval", minutes: 20 }),
+    ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      backend.invoke({ type: "SetAutosaveInterval", minutes: null }),
+    ).resolves.toEqual({ status: "accepted" });
   });
 
   it("購読直後に再生と波形状態も届く", async () => {

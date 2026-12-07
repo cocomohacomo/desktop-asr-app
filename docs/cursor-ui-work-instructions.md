@@ -170,8 +170,26 @@
 
 Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries` に編集 1 件を足す。
 
+## 12. 検証結果（追記 2026-12-07・§11 実装後）
 
-## 12. 実機確認で見つかった UI の点（2026-12-07、`tools/e2e/smoke.mjs`）
+### 12.1 コマンド実行結果
+
+| コマンド | 結果 |
+|---|---|
+| `pnpm --filter desktop typecheck` | 成功 |
+| `pnpm --filter desktop test` | 成功（14 files / 33 tests） |
+| `pnpm --filter desktop build` | 成功 |
+
+### 12.2 実装メモ
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| §11.1 `readOnly` | 接続済み | `ReadOnlyBanner`・編集操作無効・Mock `?scenario=readOnly`・`Locked` |
+| §11.2 Recovery `kind`/`edits` | 接続済み | `RecoveryBanner` 分岐・`editsRecovered` Notice・recoveries に編集 1 件 |
+| §11.3 `SetAutosaveInterval` | 接続済み | HomeScreen 自動保存セレクト・`BackupsView.autosaveMinutes` |
+| 契約型 | 取り込み | core ブランチから v0.19/v0.20 生成物 |
+
+## 13. 実機確認で見つかった UI の点（2026-12-07、`tools/e2e/smoke.mjs`）
 
 取り込み → 文字起こし → 編集 → 保存 → 開き直しは実機（Linux・WebKitGTK）で通った。コア側の不具合（Segment 全文の置換が `NoTargetSegment`）は修正済み。UI 側で直すもの:
 
