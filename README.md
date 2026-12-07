@@ -77,7 +77,7 @@ ASR ライブラリ（sherpa-embed-asr）とモデルは環境変数で指定す
 
 | 環境変数 | 内容 |
 |---|---|
-| `SHERPA_EMBED_ASR_LIB` | ライブラリのパス（`libsherpa_embed_asr.so` / `sherpa_embed_asr.dll`）。ONNX Runtime 1.24 以降が要る |
+| `SHERPA_EMBED_ASR_LIB` | ライブラリのパス（`libsherpa_embed_asr.so` / `sherpa_embed_asr.dll`）。ONNX Runtime 1.24 以降が要る（1.28.2 で確認）。無ければ同梱の `asr/` を使う（docs/distribution.md） |
 | `SHERPA_EMBED_ASR_ROOT` | モデル一式のルート（起動時に `asr_bundle_check` で不足を確認する） |
 | `DESKTOP_ASR_RECORDING_DIR` | 録音ジャーナルの置き場所（省略時は一時ディレクトリの `desktop-asr-recordings`） |
 | `DESKTOP_ASR_VOICEPRINT_STORE` | 声紋ストアのファイル（省略時はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。認識エンジンも同じファイルを使う |

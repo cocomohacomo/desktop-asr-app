@@ -6,3 +6,4 @@ lcov.info
 node_modules/
 dist/
 *.tsbuildinfo
+apps/desktop/src-tauri/asr/

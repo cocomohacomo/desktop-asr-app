@@ -140,12 +140,8 @@ impl Microphone for DefaultMicrophone {
 }
 
 /// 環境変数で指定された ASR ライブラリとモデルを読み込む。
-fn load_asr() -> Result<(Library, PathBuf), String> {
-    let lib = std::env::var_os(LIB_ENV)
-        .ok_or_else(|| format!("ASRライブラリが設定されていません（{LIB_ENV}）。"))?;
-    let root = std::env::var_os(ROOT_ENV)
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("ASRモデルの場所が設定されていません（{ROOT_ENV}）。"))?;
+fn load_asr(bundled: &[PathBuf]) -> Result<(Library, PathBuf), String> {
+    let (lib, root) = asr_location(bundled)?;
     let library = Library::load(Path::new(&lib))
         .map_err(|e| format!("ASRライブラリを読み込めません: {e}"))?;
     let missing = library
@@ -155,6 +151,47 @@ fn load_asr() -> Result<(Library, PathBuf), String> {
         return Err(format!("ASRモデルが足りません: {}", missing.join(", ")));
     }
     Ok((library, root))
+}
+
+/// ASR ライブラリのファイル名（OS ごと）。
+const LIB_FILE: &str = if cfg!(windows) {
+    "sherpa_embed_asr.dll"
+} else if cfg!(target_os = "macos") {
+    "libsherpa_embed_asr.dylib"
+} else {
+    "libsherpa_embed_asr.so"
+};
+
+/// ASR ライブラリとモデルの場所。環境変数があればそれ、無ければ同梱の `asr/`
+/// （`asr/<ライブラリ>` と `asr/models/…`。`tools/package/stage-asr.sh` で用意する）。
+fn asr_location(bundled: &[PathBuf]) -> Result<(PathBuf, PathBuf), String> {
+    let lib = std::env::var_os(LIB_ENV).map(PathBuf::from);
+    let root = std::env::var_os(ROOT_ENV).map(PathBuf::from);
+    if let (Some(lib), Some(root)) = (&lib, &root) {
+        return Ok((lib.clone(), root.clone()));
+    }
+    for dir in bundled {
+        let candidate = dir.join(LIB_FILE);
+        if candidate.is_file() {
+            return Ok((
+                lib.unwrap_or(candidate),
+                root.unwrap_or_else(|| dir.clone()),
+            ));
+        }
+    }
+    Err(format!(
+        "ASRライブラリが見つかりません（同梱の asr フォルダ、または {LIB_ENV}・{ROOT_ENV}）。"
+    ))
+}
+
+/// 同梱の ASR を探す場所: 実行ファイルの隣の `asr/`（持ち運び用）、インストール先のリソース。
+fn bundled_asr_dirs(resource_dir: Option<PathBuf>) -> Vec<PathBuf> {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("asr")));
+    exe.into_iter()
+        .chain(resource_dir.map(|d| d.join("asr")))
+        .collect()
 }
 
 /// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
@@ -232,8 +269,8 @@ fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
 }
 
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
-fn start_core(data_dir: Option<PathBuf>) -> CoreHandle {
-    match load_asr() {
+fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
+    match load_asr(bundled) {
         Ok((library, root)) => {
             let document = domain::TranscriptDocument::empty(
                 domain::SampleRate::new(RATE_HZ).expect("0 ではない"),
@@ -298,7 +335,8 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
-            app.manage(CoreState(Arc::new(start_core(data_dir))));
+            let bundled = bundled_asr_dirs(app.path().resource_dir().ok());
+            app.manage(CoreState(Arc::new(start_core(data_dir, &bundled))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
