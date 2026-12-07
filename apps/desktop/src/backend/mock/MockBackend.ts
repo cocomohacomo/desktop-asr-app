@@ -26,6 +26,11 @@ import {
   idleStatus,
   loadScenario,
 } from "./scenarios.ts";
+import {
+  handleSettingsCommand,
+  initialSettingsBundle,
+  settingsSnapshotEvents,
+} from "./settingsOps.ts";
 import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
 
 interface HistoryEntry {
@@ -109,6 +114,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       name === "leftovers",
   );
   const projectBundle = initialProjectBundle(name);
+  const settingsBundle = initialSettingsBundle();
   const undoStack: HistoryEntry[] = [];
   const redoStack: HistoryEntry[] = [];
   const handlers = new Set<(event: CoreEvent) => void>();
@@ -155,6 +161,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     { type: "PlaybackStateChanged", playback: structuredClone(playback) },
     { type: "WaveformChanged", waveform: structuredClone(waveform) },
     ...projectSnapshotEvents(projectBundle),
+    ...settingsSnapshotEvents(settingsBundle),
   ];
 
   const pushHistory = (label: string) => {
@@ -576,6 +583,13 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         fullSnapshot: snapshot,
       });
       if (projectResult) return projectResult;
+
+      const settingsResult = handleSettingsCommand(
+        command,
+        settingsBundle,
+        { emitAll },
+      );
+      if (settingsResult) return settingsResult;
 
       if (command.type === "Undo") {
         const entry = undoStack.pop();

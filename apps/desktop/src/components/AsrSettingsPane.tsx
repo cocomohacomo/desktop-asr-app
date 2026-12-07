@@ -1,34 +1,275 @@
+import type {
+  AsrSettingsView,
+  Command,
+  FeatureEntry,
+  FeatureKey,
+} from "@desktop-asr/contract";
+import { useState } from "react";
+import { Button } from "./Button.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
-interface SettingRow {
-  label: string;
-  scope: string;
+export interface AsrSettingsPaneProps {
+  settings: AsrSettingsView | null;
+  features: FeatureEntry[];
+  onCommand: (command: Command) => Promise<unknown>;
 }
 
-const BASIC: SettingRow[] = [
-  { label: "認識モード", scope: "共通既定 · auto" },
-  { label: "主言語", scope: "共通既定 · 日本語" },
-  { label: "正文化", scope: "共通既定 · オン · 次回認識から · available" },
-  { label: "英語モデル", scope: "共通既定 · オフ · オンデマンド · 次の認識から" },
-  { label: "話者識別", scope: "プロジェクト上書き · オン" },
-  { label: "追加辞書", scope: "プロジェクト参照" },
-];
+function featureLabel(features: FeatureEntry[], key: FeatureKey): string {
+  const entry = features.find((f) => f.key === key);
+  if (!entry) return "—";
+  switch (entry.state.kind) {
+    case "available":
+      return "available";
+    case "experimental":
+      return "experimental";
+    case "modelDependent":
+      return "modelDependent";
+    case "unverified":
+      return "unverified";
+    case "unavailable":
+      return `unavailable: ${entry.state.reason}`;
+  }
+}
 
-/** Right / AsrSettings（APP-15 の静的スケルトン。設定イベント接続は後続）。 */
-export function AsrSettingsPane() {
+function applyLabel(
+  apply: AsrSettingsView["engine"],
+): string {
+  switch (apply.kind) {
+    case "applied":
+      return "適用済み";
+    case "waitingForIdle":
+      return "アイドル待ち";
+    case "applying":
+      return "適用中";
+    case "failed":
+      return `失敗: ${apply.reason}`;
+  }
+}
+
+function scopeText(
+  project: boolean | null,
+  app: boolean,
+  effective: boolean,
+): string {
+  const source = project == null ? "共通既定" : "プロジェクト上書き";
+  return `${source} · 実効 ${effective ? "オン" : "オフ"} · 共通 ${app ? "オン" : "オフ"}`;
+}
+
+/** Right / AsrSettings（APP-15）。 */
+export function AsrSettingsPane({
+  settings,
+  features,
+  onCommand,
+}: AsrSettingsPaneProps) {
+  const [hotwordsDraft, setHotwordsDraft] = useState("");
+  if (!settings) {
+    return (
+      <aside className={styles.pane} aria-label="ASR設定">
+        <div className={styles.header}>ASR 設定</div>
+        <div className={styles.body}>
+          <p className={styles.note}>設定を読み込み中…</p>
+        </div>
+      </aside>
+    );
+  }
+
+  const setApp = (
+    patch: Partial<{
+      english: boolean | null;
+      normalize: boolean | null;
+      speakers: boolean | null;
+      suggestTerms: boolean | null;
+    }>,
+  ) =>
+    void onCommand({
+      type: "SetAsrSettings",
+      english: patch.english ?? null,
+      normalize: patch.normalize ?? null,
+      speakers: patch.speakers ?? null,
+      suggestTerms: patch.suggestTerms ?? null,
+    });
+
   return (
     <aside className={styles.pane} aria-label="ASR設定">
       <div className={styles.header}>ASR 設定</div>
       <div className={styles.body}>
-        {BASIC.map((row) => (
-          <div key={row.label} className={styles.row}>
-            <span className={styles.label}>{row.label}</span>
-            <span className={styles.scope}>{row.scope}</span>
+        {settings.storageProblem && (
+          <p className={styles.warn}>{settings.storageProblem}</p>
+        )}
+
+        <div className={styles.row}>
+          <span className={styles.label}>正文化</span>
+          <span className={styles.scope}>
+            {scopeText(
+              settings.projectNormalize,
+              settings.normalize,
+              settings.effectiveNormalize,
+            )}{" "}
+            · {featureLabel(features, "normalization")}
+          </span>
+          <div className={styles.controls}>
+            <Button
+              onClick={() => setApp({ normalize: !settings.normalize })}
+            >
+              共通を{settings.normalize ? "オフ" : "オン"}
+            </Button>
+            <Button
+              onClick={() =>
+                void onCommand({
+                  type: "SetProjectAsrSetting",
+                  setting: "normalize",
+                  value:
+                    settings.projectNormalize == null
+                      ? !settings.normalize
+                      : null,
+                })
+              }
+            >
+              {settings.projectNormalize == null
+                ? "プロジェクト上書き"
+                : "上書き解除"}
+            </Button>
           </div>
-        ))}
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>英語モデル</span>
+          <span className={styles.scope}>
+            {scopeText(
+              settings.projectEnglish,
+              settings.english,
+              settings.effectiveEnglish,
+            )}{" "}
+            · {featureLabel(features, "englishModel")}
+            {settings.englishUnavailable
+              ? ` · ${settings.englishUnavailable}`
+              : ""}
+          </span>
+          <div className={styles.controls}>
+            <Button
+              disabled={Boolean(settings.englishUnavailable)}
+              onClick={() => setApp({ english: !settings.english })}
+            >
+              共通を{settings.english ? "オフ" : "オン"}
+            </Button>
+            <Button
+              onClick={() =>
+                void onCommand({
+                  type: "SetProjectAsrSetting",
+                  setting: "english",
+                  value:
+                    settings.projectEnglish == null
+                      ? !settings.english
+                      : null,
+                })
+              }
+            >
+              {settings.projectEnglish == null
+                ? "プロジェクト上書き"
+                : "上書き解除"}
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>話者識別</span>
+          <span className={styles.scope}>
+            {scopeText(
+              settings.projectSpeakers,
+              settings.speakers,
+              settings.effectiveSpeakers,
+            )}{" "}
+            · {featureLabel(features, "diarization")}
+          </span>
+          <div className={styles.controls}>
+            <Button onClick={() => setApp({ speakers: !settings.speakers })}>
+              共通を{settings.speakers ? "オフ" : "オン"}
+            </Button>
+            <Button
+              onClick={() =>
+                void onCommand({
+                  type: "SetProjectAsrSetting",
+                  setting: "speakers",
+                  value:
+                    settings.projectSpeakers == null
+                      ? !settings.speakers
+                      : null,
+                })
+              }
+            >
+              {settings.projectSpeakers == null
+                ? "プロジェクト上書き"
+                : "上書き解除"}
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>用語候補</span>
+          <span className={styles.scope}>
+            {settings.suggestTerms ? "オン" : "オフ"} ·{" "}
+            {featureLabel(features, "contextCorrection")}
+          </span>
+          <div className={styles.controls}>
+            <Button
+              onClick={() =>
+                setApp({ suggestTerms: !settings.suggestTerms })
+              }
+            >
+              {settings.suggestTerms ? "オフにする" : "オンにする"}
+            </Button>
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>追加辞書</span>
+          <span className={styles.scope}>
+            {settings.projectDictionaries.length === 0
+              ? "未選択"
+              : settings.projectDictionaries
+                  .map((d) => `${d.name}${d.available ? "" : "（不在）"}`)
+                  .join(" / ")}{" "}
+            · {featureLabel(features, "dictionaryLive")}
+          </span>
+        </div>
+
+        <div className={styles.row}>
+          <span className={styles.label}>ホットワード</span>
+          <span className={styles.scope}>
+            {settings.hotwords.join("、") || "なし"} · 反映{" "}
+            {applyLabel(settings.hotwordsApply)} ·{" "}
+            {featureLabel(features, "hotwordsLive")}
+          </span>
+          {settings.rejectedHotwords.length > 0 && (
+            <span className={styles.warn}>
+              未採用: {settings.rejectedHotwords.join("、")}
+            </span>
+          )}
+          <div className={styles.controls}>
+            <input
+              className={styles.input}
+              value={hotwordsDraft}
+              placeholder="カンマ区切りで入力"
+              onChange={(e) => setHotwordsDraft(e.target.value)}
+            />
+            <Button
+              variant="primary"
+              onClick={() => {
+                const terms = hotwordsDraft
+                  .split(/[,、]/)
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                void onCommand({ type: "SetHotwords", terms });
+              }}
+            >
+              適用
+            </Button>
+          </div>
+        </div>
+
         <p className={styles.note}>
-          値 / スコープ / 反映時期 / FeatureState の4点表示。設定変更は
-          AsrSettingsChanged 接続後に操作可能。
+          エンジン反映: {applyLabel(settings.engine)}。値 / スコープ /
+          反映時期 / FeatureState を表示。
         </p>
       </div>
     </aside>

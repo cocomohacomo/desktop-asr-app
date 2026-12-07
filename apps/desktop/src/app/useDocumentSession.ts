@@ -1,16 +1,21 @@
 import {
   applyPatch,
   type AppDbBackupsView,
+  type AsrSettingsView,
   type BackupsView,
   type Command,
   type CommandResult,
+  type DictionaryTerm,
+  type DictionaryView,
   type DocumentView,
+  type FeatureEntry,
   type LeftoverView,
   type NoticeLevel,
   type PartialView,
   type PlaybackView,
   type ProjectView,
   type StatusView,
+  type VoiceprintLibraryView,
   type WaveformView,
 } from "@desktop-asr/contract";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -34,6 +39,11 @@ export interface DocumentSession {
   backups: BackupsView | null;
   leftovers: LeftoverView[];
   appDbBackups: AppDbBackupsView | null;
+  asrSettings: AsrSettingsView | null;
+  voiceprints: VoiceprintLibraryView | null;
+  dictionaries: DictionaryView[];
+  dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  features: FeatureEntry[];
   notices: NoticeItem[];
   canUndo: boolean;
   canRedo: boolean;
@@ -58,6 +68,16 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [appDbBackups, setAppDbBackups] = useState<AppDbBackupsView | null>(
     null,
   );
+  const [asrSettings, setAsrSettings] = useState<AsrSettingsView | null>(null);
+  const [voiceprints, setVoiceprints] = useState<VoiceprintLibraryView | null>(
+    null,
+  );
+  const [dictionaries, setDictionaries] = useState<DictionaryView[]>([]);
+  const [dictionaryTerms, setDictionaryTerms] = useState<{
+    dictionaryId: string;
+    terms: DictionaryTerm[];
+  } | null>(null);
+  const [features, setFeatures] = useState<FeatureEntry[]>([]);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -121,6 +141,24 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "AppDbBackupsChanged":
           setAppDbBackups(event.backups);
           break;
+        case "AsrSettingsChanged":
+          setAsrSettings(event.settings);
+          break;
+        case "VoiceprintsChanged":
+          setVoiceprints(event.voiceprints);
+          break;
+        case "DictionariesChanged":
+          setDictionaries(event.dictionaries);
+          break;
+        case "DictionaryTerms":
+          setDictionaryTerms({
+            dictionaryId: event.dictionaryId,
+            terms: event.terms,
+          });
+          break;
+        case "FeatureStates":
+          setFeatures(event.features);
+          break;
         case "Notice": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -177,6 +215,11 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     backups,
     leftovers,
     appDbBackups,
+    asrSettings,
+    voiceprints,
+    dictionaries,
+    dictionaryTerms,
+    features,
     notices,
     canUndo,
     canRedo,

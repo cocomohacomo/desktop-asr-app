@@ -1,0 +1,609 @@
+// ASR 設定・話者・辞書の Mock 操作（APP-12〜15）。
+import type {
+  AsrSettingsView,
+  Command,
+  CommandResult,
+  CoreEvent,
+  DictionaryTerm,
+  DictionaryView,
+  FeatureEntry,
+  VoiceprintLibraryView,
+} from "@desktop-asr/contract";
+import {
+  defaultAsrSettings,
+  defaultDictionaries,
+  defaultDictionaryTerms,
+  defaultFeatures,
+  defaultVoiceprints,
+  recomputeEffective,
+} from "./settingsState.ts";
+
+export interface SettingsBundle {
+  asr: AsrSettingsView;
+  voiceprints: VoiceprintLibraryView;
+  dictionaries: DictionaryView[];
+  terms: Map<string, DictionaryTerm[]>;
+  features: FeatureEntry[];
+  nextVpSerial: number;
+  nextDictSerial: number;
+}
+
+export function initialSettingsBundle(): SettingsBundle {
+  const dictionaries = defaultDictionaries();
+  return {
+    asr: defaultAsrSettings(dictionaries),
+    voiceprints: defaultVoiceprints(),
+    dictionaries,
+    terms: defaultDictionaryTerms(),
+    features: defaultFeatures(),
+    nextVpSerial: 3,
+    nextDictSerial: 3,
+  };
+}
+
+export function settingsSnapshotEvents(
+  bundle: SettingsBundle,
+): CoreEvent[] {
+  return [
+    { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    {
+      type: "VoiceprintsChanged",
+      voiceprints: structuredClone(bundle.voiceprints),
+    },
+    {
+      type: "DictionariesChanged",
+      dictionaries: structuredClone(bundle.dictionaries),
+    },
+    { type: "FeatureStates", features: structuredClone(bundle.features) },
+  ];
+}
+
+export interface SettingsMutators {
+  emitAll: (events: CoreEvent[]) => void;
+}
+
+function syncTermCount(
+  dictionaries: DictionaryView[],
+  terms: Map<string, DictionaryTerm[]>,
+): DictionaryView[] {
+  return dictionaries.map((d) => ({
+    ...d,
+    termCount: terms.get(d.id)?.length ?? 0,
+  }));
+}
+
+export function handleSettingsCommand(
+  command: Command,
+  bundle: SettingsBundle,
+  mutators: SettingsMutators,
+): CommandResult | null {
+  if (command.type === "SetAsrSettings") {
+    let asr = { ...bundle.asr };
+    if (command.english !== undefined && command.english !== null) {
+      if (command.english && asr.englishUnavailable) {
+        return {
+          status: "rejected",
+          code: "FeatureUnavailable",
+          message: asr.englishUnavailable,
+        };
+      }
+      asr.english = command.english;
+    }
+    if (command.normalize !== undefined && command.normalize !== null) {
+      asr.normalize = command.normalize;
+    }
+    if (command.speakers !== undefined && command.speakers !== null) {
+      asr.speakers = command.speakers;
+    }
+    if (command.suggestTerms !== undefined && command.suggestTerms !== null) {
+      asr.suggestTerms = command.suggestTerms;
+    }
+    asr = recomputeEffective(asr);
+    asr = { ...asr, engine: { kind: "waitingForIdle" } };
+    bundle.asr = asr;
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    bundle.asr = { ...bundle.asr, engine: { kind: "applied" } };
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetProjectAsrSetting") {
+    let asr = { ...bundle.asr };
+    if (command.setting === "english") asr.projectEnglish = command.value;
+    if (command.setting === "normalize") asr.projectNormalize = command.value;
+    if (command.setting === "speakers") asr.projectSpeakers = command.value;
+    asr = recomputeEffective(asr);
+    bundle.asr = asr;
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetProjectKnownSpeakers") {
+    if (command.profileIds === null) {
+      bundle.asr = { ...bundle.asr, knownSpeakers: null };
+    } else {
+      const profiles = bundle.voiceprints.profiles;
+      bundle.asr = {
+        ...bundle.asr,
+        knownSpeakers: command.profileIds.map((id) => {
+          const profile = profiles.find((p) => p.id === id);
+          return {
+            id,
+            name: profile?.displayName ?? id,
+            available: Boolean(profile),
+          };
+        }),
+      };
+    }
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetHotwords") {
+    const rejected = command.terms.filter((t) => /[^\u0000-\uFFFF]/.test(t));
+    const accepted = command.terms.filter((t) => !rejected.includes(t));
+    bundle.asr = {
+      ...bundle.asr,
+      hotwords: accepted,
+      rejectedHotwords: rejected,
+      hotwordsApply: { kind: "applying" },
+    };
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    bundle.asr = { ...bundle.asr, hotwordsApply: { kind: "applied" } };
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RefreshVoiceprints") {
+    if (bundle.voiceprints.working) {
+      return {
+        status: "rejected",
+        code: "VoiceprintBusy",
+        message: "声紋ストアを更新中です。",
+      };
+    }
+    bundle.voiceprints = { ...bundle.voiceprints, working: true };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    bundle.voiceprints = {
+      ...bundle.voiceprints,
+      working: false,
+      state: { kind: "ready" },
+    };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "EnrollVoiceprint") {
+    if (bundle.voiceprints.working) {
+      return {
+        status: "rejected",
+        code: "VoiceprintBusy",
+        message: "声紋ストアを更新中です。",
+      };
+    }
+    if (command.to <= command.from) {
+      return {
+        status: "rejected",
+        code: "InvariantViolation",
+        message: "声紋登録の範囲が不正です。",
+      };
+    }
+    const seconds = Math.max(1, Math.floor((command.to - command.from) / 16_000));
+    if (command.profileId) {
+      const index = bundle.voiceprints.profiles.findIndex(
+        (p) => p.id === command.profileId,
+      );
+      if (index < 0) {
+        return {
+          status: "rejected",
+          code: "UnknownVoiceprint",
+          message: "声紋プロフィールが見つかりません。",
+        };
+      }
+      const current = bundle.voiceprints.profiles[index]!;
+      const profiles = [...bundle.voiceprints.profiles];
+      profiles[index] = {
+        ...current,
+        displayName: command.displayName || current.displayName,
+        samples: current.samples + Math.max(1, Math.floor(seconds / 3)),
+        seconds: current.seconds + seconds,
+      };
+      bundle.voiceprints = { ...bundle.voiceprints, profiles };
+    } else {
+      const id = `vp-${String(bundle.nextVpSerial).padStart(3, "0")}`;
+      bundle.nextVpSerial += 1;
+      bundle.voiceprints = {
+        ...bundle.voiceprints,
+        profiles: [
+          ...bundle.voiceprints.profiles,
+          {
+            id,
+            displayName: command.displayName || `話者${id}`,
+            samples: Math.max(1, Math.floor(seconds / 3)),
+            seconds,
+            active: true,
+          },
+        ],
+      };
+    }
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RenameVoiceprint") {
+    const index = bundle.voiceprints.profiles.findIndex(
+      (p) => p.id === command.profileId,
+    );
+    if (index < 0) {
+      return {
+        status: "rejected",
+        code: "UnknownVoiceprint",
+        message: "声紋プロフィールが見つかりません。",
+      };
+    }
+    const profiles = [...bundle.voiceprints.profiles];
+    profiles[index] = {
+      ...profiles[index]!,
+      displayName: command.displayName,
+    };
+    bundle.voiceprints = { ...bundle.voiceprints, profiles };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetVoiceprintActive") {
+    const index = bundle.voiceprints.profiles.findIndex(
+      (p) => p.id === command.profileId,
+    );
+    if (index < 0) {
+      return {
+        status: "rejected",
+        code: "UnknownVoiceprint",
+        message: "声紋プロフィールが見つかりません。",
+      };
+    }
+    const profiles = [...bundle.voiceprints.profiles];
+    profiles[index] = { ...profiles[index]!, active: command.active };
+    bundle.voiceprints = { ...bundle.voiceprints, profiles };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "DeleteVoiceprint") {
+    const exists = bundle.voiceprints.profiles.some(
+      (p) => p.id === command.profileId,
+    );
+    if (!exists) {
+      return {
+        status: "rejected",
+        code: "UnknownVoiceprint",
+        message: "声紋プロフィールが見つかりません。",
+      };
+    }
+    bundle.voiceprints = {
+      ...bundle.voiceprints,
+      profiles: bundle.voiceprints.profiles.filter(
+        (p) => p.id !== command.profileId,
+      ),
+    };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "BackupVoiceprints") {
+    if (
+      command.passphrase != null &&
+      command.passphrase.length > 0 &&
+      command.passphrase.length < 8
+    ) {
+      return {
+        status: "rejected",
+        code: "InvalidSetting",
+        message: "パスフレーズは 8 文字以上にしてください。",
+      };
+    }
+    const backup = {
+      id: `vpb-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      kind: (command.passphrase ? "passphrase" : "device") as
+        | "passphrase"
+        | "device",
+      profiles: bundle.voiceprints.profiles.length,
+    };
+    bundle.voiceprints = {
+      ...bundle.voiceprints,
+      backups: [backup, ...bundle.voiceprints.backups],
+    };
+    mutators.emitAll([
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+      {
+        type: "Notice",
+        level: "info",
+        code: "voiceprintBackupCreated",
+        message: "声紋ストアをバックアップしました。",
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RestoreVoiceprints") {
+    const backup = command.backupId
+      ? bundle.voiceprints.backups.find((b) => b.id === command.backupId)
+      : bundle.voiceprints.backups[0];
+    if (!backup && !command.path) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "声紋バックアップが見つかりません。",
+      };
+    }
+    mutators.emitAll([
+      {
+        type: "Notice",
+        level: "info",
+        code: "voiceprintRestored",
+        message: "声紋ストアを復元しました。",
+      },
+      {
+        type: "VoiceprintsChanged",
+        voiceprints: structuredClone(bundle.voiceprints),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "CreateDictionary") {
+    const id = `dict-${String(bundle.nextDictSerial).padStart(3, "0")}`;
+    bundle.nextDictSerial += 1;
+    bundle.dictionaries = [
+      ...bundle.dictionaries,
+      { id, name: command.name, common: false, termCount: 0 },
+    ];
+    bundle.terms.set(id, []);
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RenameDictionary") {
+    const index = bundle.dictionaries.findIndex(
+      (d) => d.id === command.dictionaryId,
+    );
+    if (index < 0) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    if (bundle.dictionaries[index]!.common) {
+      return {
+        status: "rejected",
+        code: "InvariantViolation",
+        message: "共通辞書は名前を変更できません。",
+      };
+    }
+    const dictionaries = [...bundle.dictionaries];
+    dictionaries[index] = {
+      ...dictionaries[index]!,
+      name: command.name,
+    };
+    bundle.dictionaries = dictionaries;
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "DeleteDictionary") {
+    const target = bundle.dictionaries.find(
+      (d) => d.id === command.dictionaryId,
+    );
+    if (!target) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    if (target.common) {
+      return {
+        status: "rejected",
+        code: "InvariantViolation",
+        message: "共通辞書は削除できません。",
+      };
+    }
+    bundle.dictionaries = bundle.dictionaries.filter(
+      (d) => d.id !== command.dictionaryId,
+    );
+    bundle.terms.delete(command.dictionaryId);
+    bundle.asr = {
+      ...bundle.asr,
+      projectDictionaries: bundle.asr.projectDictionaries.filter(
+        (d) => d.id !== command.dictionaryId,
+      ),
+    };
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetDictionaryTerms") {
+    if (!bundle.dictionaries.some((d) => d.id === command.dictionaryId)) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    bundle.terms.set(command.dictionaryId, structuredClone(command.terms));
+    bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+      {
+        type: "DictionaryTerms",
+        dictionaryId: command.dictionaryId,
+        terms: structuredClone(command.terms),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "AddDictionaryTerm") {
+    if (!bundle.dictionaries.some((d) => d.id === command.dictionaryId)) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    const current = bundle.terms.get(command.dictionaryId) ?? [];
+    const next: DictionaryTerm[] = [
+      ...current,
+      {
+        term: command.term,
+        reading: null,
+        aliases: command.alias ? [command.alias] : [],
+        boost: null,
+      },
+    ];
+    bundle.terms.set(command.dictionaryId, next);
+    bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+      {
+        type: "DictionaryTerms",
+        dictionaryId: command.dictionaryId,
+        terms: structuredClone(next),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RequestDictionaryTerms") {
+    if (!bundle.dictionaries.some((d) => d.id === command.dictionaryId)) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    mutators.emitAll([
+      {
+        type: "DictionaryTerms",
+        dictionaryId: command.dictionaryId,
+        terms: structuredClone(bundle.terms.get(command.dictionaryId) ?? []),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetProjectDictionaries") {
+    bundle.asr = {
+      ...bundle.asr,
+      projectDictionaries: command.dictionaryIds.map((id) => {
+        const dict = bundle.dictionaries.find((d) => d.id === id);
+        return {
+          id,
+          name: dict?.name ?? id,
+          available: Boolean(dict),
+        };
+      }),
+    };
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ExportSettings") {
+    mutators.emitAll([
+      {
+        type: "Notice",
+        level: "info",
+        code: "settingsExported",
+        message: `設定を書き出しました: ${command.path}`,
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ImportSettings") {
+    mutators.emitAll([
+      {
+        type: "Notice",
+        level: "info",
+        code: "settingsImported",
+        message: `設定を取り込みました: ${command.path}`,
+      },
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+      { type: "FeatureStates", features: structuredClone(bundle.features) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  return null;
+}

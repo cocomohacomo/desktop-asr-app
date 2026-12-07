@@ -17,6 +17,7 @@ export interface AppHeaderProps {
   onStartRecording: () => void;
   onStopRecording: () => void;
   onGoHome: () => void;
+  onOpenLibraries: () => void;
 }
 
 /** Header / AppHeader（APP-01 / APP-02 / APP-06）。 */
@@ -36,6 +37,7 @@ export function AppHeader({
   onStartRecording,
   onStopRecording,
   onGoHome,
+  onOpenLibraries,
 }: AppHeaderProps) {
   const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
   return (
@@ -57,6 +59,7 @@ export function AppHeader({
       <div className={styles.spacer} />
       <div className={styles.actions}>
         <Button onClick={onGoHome}>ホーム</Button>
+        <Button onClick={onOpenLibraries}>ライブラリ</Button>
         {recording ? (
           <Button variant="primary" onClick={onStopRecording}>
             録音停止

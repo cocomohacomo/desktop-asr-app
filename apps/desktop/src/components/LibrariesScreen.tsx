@@ -1,0 +1,390 @@
+import type {
+  AppDbBackupsView,
+  Command,
+  DictionaryTerm,
+  DictionaryView,
+  FeatureEntry,
+  VoiceprintLibraryView,
+} from "@desktop-asr/contract";
+import { useEffect, useState } from "react";
+import { Button } from "./Button.tsx";
+import styles from "./LibrariesScreen.module.css";
+
+export type LibraryTab = "voiceprints" | "dictionaries" | "settings";
+
+export interface LibrariesScreenProps {
+  tab: LibraryTab;
+  onTabChange: (tab: LibraryTab) => void;
+  voiceprints: VoiceprintLibraryView | null;
+  dictionaries: DictionaryView[];
+  dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  features: FeatureEntry[];
+  appDbBackups: AppDbBackupsView | null;
+  onCommand: (command: Command) => Promise<unknown>;
+  onBack: () => void;
+  askPath: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPassphrase: () => Promise<string | null>;
+}
+
+/** APP-12 / APP-13 / APP-14 補助画面。 */
+export function LibrariesScreen({
+  tab,
+  onTabChange,
+  voiceprints,
+  dictionaries,
+  dictionaryTerms,
+  features,
+  appDbBackups,
+  onCommand,
+  onBack,
+  askPath,
+  askPassphrase,
+}: LibrariesScreenProps) {
+  const [selectedDict, setSelectedDict] = useState(
+    dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
+  );
+  const [termDraft, setTermDraft] = useState("");
+
+  useEffect(() => {
+    if (!selectedDict && dictionaries[0]) {
+      setSelectedDict(dictionaries[0].id);
+    }
+  }, [dictionaries, selectedDict]);
+
+  useEffect(() => {
+    if (tab === "dictionaries" && selectedDict) {
+      void onCommand({
+        type: "RequestDictionaryTerms",
+        dictionaryId: selectedDict,
+      });
+    }
+  }, [tab, selectedDict, onCommand]);
+
+  const terms =
+    dictionaryTerms?.dictionaryId === selectedDict
+      ? dictionaryTerms.terms
+      : [];
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <Button onClick={onBack}>戻る</Button>
+        <h1 className={styles.title}>ライブラリと設定</h1>
+        <div className={styles.tabs} role="tablist">
+          {(
+            [
+              ["voiceprints", "話者"],
+              ["dictionaries", "辞書"],
+              ["settings", "設定"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className={tab === id ? styles.tabActive : styles.tab}
+              onClick={() => onTabChange(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {tab === "voiceprints" && (
+        <section className={styles.panel} aria-label="話者ライブラリ">
+          <div className={styles.toolbar}>
+            <Button
+              disabled={voiceprints?.working}
+              onClick={() => void onCommand({ type: "RefreshVoiceprints" })}
+            >
+              再読込
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() =>
+                void onCommand({
+                  type: "EnrollVoiceprint",
+                  profileId: null,
+                  displayName: `新規話者${(voiceprints?.profiles.length ?? 0) + 1}`,
+                  from: 0,
+                  to: 48_000,
+                })
+              }
+            >
+              新規登録（Mock 3秒）
+            </Button>
+            <Button
+              onClick={() => {
+                void askPassphrase().then((passphrase) => {
+                  if (passphrase === null) return;
+                  void onCommand({
+                    type: "BackupVoiceprints",
+                    passphrase: passphrase || null,
+                  });
+                });
+              }}
+            >
+              声紋バックアップ
+            </Button>
+          </div>
+          <p className={styles.meta}>
+            状態:{" "}
+            {voiceprints?.state.kind === "ready"
+              ? "ready"
+              : voiceprints?.state.kind === "loading"
+                ? "loading"
+                : voiceprints?.state.kind === "unavailable"
+                  ? `unavailable (${voiceprints.state.reason})`
+                  : voiceprints?.state.kind === "accessDenied"
+                    ? `accessDenied (${voiceprints.state.reason})`
+                    : "—"}
+            {voiceprints?.working ? " · 更新中" : ""}
+            {" · "}
+            voiceprint:{" "}
+            {features.find((f) => f.key === "voiceprint")?.state.kind ?? "—"}
+          </p>
+          <ul className={styles.list}>
+            {(voiceprints?.profiles ?? []).map((profile) => (
+              <li key={profile.id} className={styles.row}>
+                <div>
+                  <div className={styles.name}>{profile.displayName}</div>
+                  <div className={styles.meta}>
+                    {profile.samples} samples / {profile.seconds}s ·{" "}
+                    {profile.active ? "識別オン" : "識別オフ"}
+                  </div>
+                </div>
+                <div className={styles.actions}>
+                  <Button
+                    onClick={() =>
+                      void onCommand({
+                        type: "SetVoiceprintActive",
+                        profileId: profile.id,
+                        active: !profile.active,
+                      })
+                    }
+                  >
+                    {profile.active ? "オフ" : "オン"}
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      const name = window.prompt(
+                        "表示名",
+                        profile.displayName,
+                      );
+                      if (!name) return;
+                      void onCommand({
+                        type: "RenameVoiceprint",
+                        profileId: profile.id,
+                        displayName: name,
+                      });
+                    }}
+                  >
+                    改名
+                  </Button>
+                  <Button
+                    onClick={() =>
+                      void onCommand({
+                        type: "DeleteVoiceprint",
+                        profileId: profile.id,
+                      })
+                    }
+                  >
+                    削除
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <h2 className={styles.subheading}>バックアップ</h2>
+          <ul className={styles.list}>
+            {(voiceprints?.backups ?? []).map((backup) => (
+              <li key={backup.id} className={styles.row}>
+                <span>
+                  {backup.createdAt} · {backup.kind} · {backup.profiles} 人
+                </span>
+                <Button
+                  onClick={() =>
+                    void onCommand({
+                      type: "RestoreVoiceprints",
+                      backupId: backup.id,
+                      path: null,
+                      passphrase: null,
+                    })
+                  }
+                >
+                  復元
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {tab === "dictionaries" && (
+        <section className={styles.panel} aria-label="辞書ライブラリ">
+          <div className={styles.toolbar}>
+            <Button
+              variant="primary"
+              onClick={() => {
+                const name = window.prompt("辞書名", "追加辞書");
+                if (!name) return;
+                void onCommand({ type: "CreateDictionary", name });
+              }}
+            >
+              辞書を作成
+            </Button>
+          </div>
+          <ul className={styles.list}>
+            {dictionaries.map((dict) => (
+              <li key={dict.id} className={styles.row}>
+                <button
+                  type="button"
+                  className={
+                    selectedDict === dict.id
+                      ? styles.dictActive
+                      : styles.dictButton
+                  }
+                  onClick={() => setSelectedDict(dict.id)}
+                >
+                  {dict.name}
+                  {dict.common ? "（共通）" : ""} · {dict.termCount} 語
+                </button>
+                <div className={styles.actions}>
+                  {!dict.common && (
+                    <>
+                      <Button
+                        onClick={() => {
+                          const name = window.prompt("新しい名前", dict.name);
+                          if (!name) return;
+                          void onCommand({
+                            type: "RenameDictionary",
+                            dictionaryId: dict.id,
+                            name,
+                          });
+                        }}
+                      >
+                        改名
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          void onCommand({
+                            type: "DeleteDictionary",
+                            dictionaryId: dict.id,
+                          })
+                        }
+                      >
+                        削除
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <h2 className={styles.subheading}>用語</h2>
+          <div className={styles.toolbar}>
+            <input
+              className={styles.input}
+              value={termDraft}
+              placeholder="用語を追加"
+              onChange={(e) => setTermDraft(e.target.value)}
+            />
+            <Button
+              disabled={!selectedDict || !termDraft.trim()}
+              onClick={() => {
+                void onCommand({
+                  type: "AddDictionaryTerm",
+                  dictionaryId: selectedDict,
+                  term: termDraft.trim(),
+                  alias: null,
+                });
+                setTermDraft("");
+              }}
+            >
+              追加
+            </Button>
+            <Button
+              disabled={!selectedDict}
+              onClick={() =>
+                void onCommand({
+                  type: "SetProjectDictionaries",
+                  dictionaryIds: [selectedDict],
+                })
+              }
+            >
+              プロジェクトで使う
+            </Button>
+          </div>
+          <ul className={styles.list}>
+            {terms.map((term) => (
+              <li key={`${term.term}-${term.reading}`} className={styles.row}>
+                <span>
+                  {term.term}
+                  {term.reading ? `（${term.reading}）` : ""}
+                  {term.aliases.length > 0
+                    ? ` · 別名 ${term.aliases.join("/")}`
+                    : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {tab === "settings" && (
+        <section className={styles.panel} aria-label="設定">
+          <h2 className={styles.subheading}>設定の書き出し・取り込み</h2>
+          <div className={styles.toolbar}>
+            <Button
+              onClick={() => {
+                void askPath("exportSettings").then((path) => {
+                  if (!path) return;
+                  void onCommand({ type: "ExportSettings", path });
+                });
+              }}
+            >
+              設定を書き出し
+            </Button>
+            <Button
+              onClick={() => {
+                void askPath("importSettings").then((path) => {
+                  if (!path) return;
+                  void onCommand({ type: "ImportSettings", path });
+                });
+              }}
+            >
+              設定を取り込み
+            </Button>
+          </div>
+          <h2 className={styles.subheading}>アプリ管理 DB</h2>
+          <div className={styles.toolbar}>
+            <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
+              DB バックアップ
+            </Button>
+          </div>
+          <ul className={styles.list}>
+            {(appDbBackups?.items ?? []).map((item) => (
+              <li key={item.id} className={styles.row}>
+                <span>
+                  {item.createdAt} · 辞書 {item.dictionaries} / 語 {item.terms}
+                </span>
+                <Button
+                  onClick={() =>
+                    void onCommand({
+                      type: "RestoreAppDb",
+                      backupId: item.id,
+                    })
+                  }
+                >
+                  復元
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}

@@ -20,6 +20,7 @@ export interface HomeScreenProps {
   onImportAudio: () => void;
   onRecoverLeftover: (leftoverId: string) => void;
   onOpenEditor: () => void;
+  onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
 }
 
 /** APP-08 Home / Projects。 */
@@ -34,6 +35,7 @@ export function HomeScreen({
   onImportAudio,
   onRecoverLeftover,
   onOpenEditor,
+  onOpenLibraries,
 }: HomeScreenProps) {
   return (
     <div className={styles.page}>
@@ -52,6 +54,9 @@ export function HomeScreen({
           {project?.path && (
             <Button onClick={onOpenEditor}>編集画面へ</Button>
           )}
+          <Button onClick={() => onOpenLibraries("voiceprints")}>話者</Button>
+          <Button onClick={() => onOpenLibraries("dictionaries")}>辞書</Button>
+          <Button onClick={() => onOpenLibraries("settings")}>設定</Button>
         </div>
       </header>
 

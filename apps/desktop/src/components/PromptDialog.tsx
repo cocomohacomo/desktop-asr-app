@@ -9,6 +9,7 @@ export interface PromptDialogProps {
   label: string;
   initialValue?: string;
   confirmLabel: string;
+  allowEmpty?: boolean;
   onConfirm: (value: string) => void;
   onCancel: () => void;
 }
@@ -20,10 +21,13 @@ export function PromptDialog({
   label,
   initialValue = "",
   confirmLabel,
+  allowEmpty = false,
   onConfirm,
   onCancel,
 }: PromptDialogProps) {
   const [value, setValue] = useState(initialValue);
+  const canConfirm = allowEmpty || Boolean(value.trim());
+  const submit = () => onConfirm(allowEmpty ? value : value.trim());
   return (
     <div className={styles.backdrop} role="presentation">
       <div
@@ -47,7 +51,7 @@ export function PromptDialog({
             autoFocus
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && value.trim()) onConfirm(value.trim());
+              if (e.key === "Enter" && canConfirm) submit();
               if (e.key === "Escape") onCancel();
             }}
           />
@@ -56,8 +60,8 @@ export function PromptDialog({
           <Button onClick={onCancel}>キャンセル</Button>
           <Button
             variant="primary"
-            disabled={!value.trim()}
-            onClick={() => onConfirm(value.trim())}
+            disabled={!canConfirm}
+            onClick={submit}
           >
             {confirmLabel}
           </Button>

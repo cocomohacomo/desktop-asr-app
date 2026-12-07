@@ -33,6 +33,10 @@ describe("MockBackend", () => {
       "BackupsChanged",
       "LeftoversChanged",
       "AppDbBackupsChanged",
+      "AsrSettingsChanged",
+      "VoiceprintsChanged",
+      "DictionariesChanged",
+      "FeatureStates",
     ]);
   });
 
@@ -65,6 +69,10 @@ describe("MockBackend", () => {
       "BackupsChanged",
       "LeftoversChanged",
       "AppDbBackupsChanged",
+      "AsrSettingsChanged",
+      "VoiceprintsChanged",
+      "DictionariesChanged",
+      "FeatureStates",
     ]);
   });
 

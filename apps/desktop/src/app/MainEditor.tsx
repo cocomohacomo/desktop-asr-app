@@ -23,6 +23,7 @@ export interface MainEditorProps {
   versionNote?: string;
   onSave: () => void;
   onGoHome: () => void;
+  onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
   onRecoverLeftover: (leftoverId: string) => void;
 }
@@ -52,6 +53,7 @@ export function MainEditor({
   versionNote = "",
   onSave,
   onGoHome,
+  onOpenLibraries,
   leftovers,
   onRecoverLeftover,
 }: MainEditorProps) {
@@ -79,6 +81,7 @@ export function MainEditor({
         onStartRecording={() => void session.run({ type: "StartRecording" })}
         onStopRecording={() => void session.run({ type: "StopRecording" })}
         onGoHome={onGoHome}
+        onOpenLibraries={() => onOpenLibraries("voiceprints")}
       />
       <StatusBar status={session.status} lastResult={session.lastResult} />
       <LeftoverBanner
@@ -118,7 +121,11 @@ export function MainEditor({
             onCommand={session.run}
           />
         </div>
-        <AsrSettingsPane />
+        <AsrSettingsPane
+          settings={session.asrSettings}
+          features={session.features}
+          onCommand={session.run}
+        />
       </div>
     </div>
   );
