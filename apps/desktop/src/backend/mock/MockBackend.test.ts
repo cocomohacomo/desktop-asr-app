@@ -39,21 +39,30 @@ describe("MockBackend", () => {
       "FeatureStates",
       "BatchChanged",
       "RecognitionLockChanged",
+      "RecoveriesChanged",
     ]);
   });
 
-  it("未対応のコマンドは理由コード付きで拒否する", async () => {
+  it("Seek / StartRecognition を受理する", async () => {
     const backend = createMockBackend();
-    await expect(
-      backend.invoke({ type: "StartRecognition" }),
-    ).resolves.toEqual({
-      status: "rejected",
-      code: "NotImplemented",
-      message: expect.any(String),
-    });
     await expect(
       backend.invoke({ type: "Seek", position: 0 }),
     ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      backend.invoke({ type: "StartRecognition" }),
+    ).resolves.toEqual({ status: "accepted" });
+  });
+
+  it("recoveries シナリオで残った録音が一覧される", async () => {
+    const backend = createMockBackend("recoveries");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    const changed = events.find((e) => e.type === "RecoveriesChanged");
+    expect(changed?.type).toBe("RecoveriesChanged");
+    if (changed?.type !== "RecoveriesChanged") return;
+    expect(changed.recoveries).toHaveLength(2);
+    expect(changed.recoveries.some((r) => r.problem)).toBe(true);
   });
 
   it("購読直後に再生と波形状態も届く", async () => {
@@ -77,6 +86,7 @@ describe("MockBackend", () => {
       "FeatureStates",
       "BatchChanged",
       "RecognitionLockChanged",
+      "RecoveriesChanged",
     ]);
   });
 

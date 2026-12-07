@@ -19,6 +19,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
+import { handleEditCommand } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -30,6 +31,11 @@ import {
   initialRecognitionBundle,
   recognitionSnapshotEvents,
 } from "./recognitionOps.ts";
+import {
+  handleRecoveryCommand,
+  initialRecoveryBundle,
+  recoverySnapshotEvents,
+} from "./recoveryOps.ts";
 import {
   RATE,
   type ScenarioName,
@@ -121,6 +127,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     name === "idle" ||
       name === "playback" ||
       name === "editing" ||
+      name === "suggestions" ||
       name === "saveFailed" ||
       name === "leftovers" ||
       name === "batch" ||
@@ -133,6 +140,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     document,
     name === "rerecognition",
   );
+  const recoveryBundle = initialRecoveryBundle(name === "recoveries");
   if (recognitionBundle.locks.length > 0) {
     document = {
       ...document,
@@ -208,6 +216,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     ...settingsSnapshotEvents(settingsBundle),
     ...batchSnapshotEvents(batchBundle),
     ...recognitionSnapshotEvents(recognitionBundle),
+    ...recoverySnapshotEvents(recoveryBundle),
   ];
 
   const pushHistory = (label: string) => {
@@ -662,6 +671,117 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         },
       );
       if (recognitionResult) return recognitionResult;
+
+      const editResult = handleEditCommand(command, {
+        getDocument: () => document,
+        setDocument: (next) => {
+          document = next;
+        },
+        getStatus: () => status,
+        setStatus: (next) => {
+          status = next;
+        },
+        pushHistory,
+        undoEvent,
+        emitAll,
+        nextSegmentSerial: () => nextSegmentSerial,
+        bumpSegmentSerial: () => {
+          nextSegmentSerial += 1;
+        },
+        markDirty,
+      });
+      if (editResult) return editResult;
+
+      if (command.type === "StartRecognition") {
+        if (status.engines.live === "error") {
+          return {
+            status: "rejected",
+            code: "FeatureUnavailable",
+            message: "認識エンジンが使えません。",
+          };
+        }
+        status = {
+          ...status,
+          asr: {
+            state: "running",
+            stage: "認識中",
+            progress: { kind: "indeterminate" },
+          },
+          engines: { ...status.engines, live: "preparing" },
+        };
+        emitAll([
+          { type: "StatusChanged", status: structuredClone(status) },
+          {
+            type: "Notice",
+            level: "info",
+            code: "recognitionStarted",
+            message: "文字起こしを開始しました（Mock）。",
+          },
+        ]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "MoveChunkBoundary") {
+        const index = document.chunks.findIndex(
+          (c) => c.id === command.chunkId,
+        );
+        const chunk = index >= 0 ? document.chunks[index] : undefined;
+        const next = index >= 0 ? document.chunks[index + 1] : undefined;
+        if (!chunk || !next) {
+          return {
+            status: "rejected",
+            code: "ChunksNotAdjacent",
+            message: "動かせる境界がありません。",
+          };
+        }
+        if (command.to <= chunk.start + RATE || command.to >= next.end - RATE) {
+          return {
+            status: "rejected",
+            code: "NoValidTime",
+            message: "境界は 1 秒以上の余裕が必要です。",
+          };
+        }
+        const chunks = [...document.chunks];
+        chunks[index] = { ...chunk, end: command.to };
+        chunks[index + 1] = { ...next, start: command.to };
+        document = {
+          ...document,
+          chunks,
+          docRevision: document.docRevision + 1,
+        };
+        markDirty();
+        emitAll([
+          {
+            type: "DocumentSnapshot",
+            document: cloneDocument(document),
+          },
+          { type: "StatusChanged", status: structuredClone(status) },
+        ]);
+        return { status: "accepted" };
+      }
+
+      const recoveryResult = handleRecoveryCommand(
+        command,
+        recoveryBundle,
+        {
+          emitAll,
+          openFromRecovery: () => {
+            const loaded = loadScenario("editing");
+            document = cloneDocument(loaded.document);
+            status = structuredClone(loaded.status);
+            projectBundle.open = true;
+            projectBundle.project = {
+              ...projectBundle.project,
+              path: null,
+              name: "復旧録音.vdoc",
+              dirty: true,
+            };
+            emitAll(snapshot());
+          },
+        },
+        projectBundle.project.dirty,
+      );
+      if (recoveryResult) return recoveryResult;
 
       if (command.type === "Undo") {
         const entry = undoStack.pop();

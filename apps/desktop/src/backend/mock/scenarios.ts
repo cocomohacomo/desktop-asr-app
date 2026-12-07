@@ -17,6 +17,7 @@ export interface Scenario {
 export const SCENARIO_NAMES = [
   "idle",
   "editing",
+  "suggestions",
   "recording",
   "playback",
   "home",
@@ -24,6 +25,7 @@ export const SCENARIO_NAMES = [
   "leftovers",
   "batch",
   "rerecognition",
+  "recoveries",
 ] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
@@ -126,7 +128,7 @@ function idle(): Scenario {
 
 /**
  * APP-04: 提案・自動置き換え・編集保護付きの短い文書。
- * `?scenario=editing`
+ * `?scenario=editing` / `?scenario=suggestions`
  */
 function editing(): Scenario {
   const speakers = speakersAbc();
@@ -343,11 +345,17 @@ function rerecognition(): Scenario {
   };
 }
 
+/** APP-17: 残った録音あり。 */
+function recoveries(): Scenario {
+  return home();
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
       return idle();
     case "editing":
+    case "suggestions":
       return editing();
     case "recording":
       return recording();
@@ -363,5 +371,7 @@ export function loadScenario(name: ScenarioName): Scenario {
       return batch();
     case "rerecognition":
       return rerecognition();
+    case "recoveries":
+      return recoveries();
   }
 }

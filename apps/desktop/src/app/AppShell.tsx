@@ -58,7 +58,13 @@ export function AppShell({
 
   useEffect(() => {
     const name = new URLSearchParams(window.location.search).get("scenario");
-    if (name === "home" || name === "leftovers") setScreen("home");
+    if (
+      name === "home" ||
+      name === "leftovers" ||
+      name === "recoveries"
+    ) {
+      setScreen("home");
+    }
     if (name === "batch") setScreen("batch");
   }, []);
 
@@ -80,7 +86,8 @@ export function AppShell({
       | { type: "CloseProject" }
       | { type: "RestoreRevision"; revisionId: string }
       | { type: "RestoreBackup"; backupId: string }
-      | { type: "RecoverLeftover"; leftoverId: string },
+      | { type: "RecoverLeftover"; leftoverId: string }
+      | { type: "ApplyRecovery"; recoveryId: string },
   ) => runWithUnsavedConfirm(command, session.run, askUnsaved);
 
   const onSave = () =>
@@ -108,6 +115,7 @@ export function AppShell({
           project={session.project}
           backups={session.backups}
           leftovers={session.leftovers}
+          recoveries={session.recoveries}
           appDbBackups={session.appDbBackups}
           onCommand={async (command) => {
             if (
@@ -148,6 +156,13 @@ export function AppShell({
               },
             );
           }}
+          onApplyRecovery={(recoveryId) => {
+            void runGuarded({ type: "ApplyRecovery", recoveryId }).then(
+              (result) => {
+                if (result.status === "accepted") setScreen("editor");
+              },
+            );
+          }}
           onOpenEditor={() => setScreen("editor")}
           onOpenLibraries={(tab) => openLibraries(tab, "home")}
           onOpenBatch={() => {
@@ -166,8 +181,16 @@ export function AppShell({
           onGoHome={() => setScreen("home")}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}
+          recoveries={session.recoveries}
           onRecoverLeftover={(leftoverId) => {
             void runGuarded({ type: "RecoverLeftover", leftoverId });
+          }}
+          onApplyRecovery={(recoveryId) => {
+            void runGuarded({ type: "ApplyRecovery", recoveryId }).then(
+              (result) => {
+                if (result.status === "accepted") setScreen("editor");
+              },
+            );
           }}
         />
       )}
@@ -212,6 +235,23 @@ export function AppShell({
       <NoticeStack
         notices={session.notices}
         onDismiss={session.dismissNotice}
+        onAcceptTerm={(notice) => {
+          const dictionaryId =
+            session.dictionaries.find((d) => !d.common)?.id ??
+            session.dictionaries[0]?.id;
+          if (!dictionaryId || !notice.term) {
+            session.dismissNotice(notice.id);
+            return;
+          }
+          void session
+            .run({
+              type: "AddDictionaryTerm",
+              dictionaryId,
+              term: notice.term,
+              alias: notice.wrong ?? null,
+            })
+            .then(() => session.dismissNotice(notice.id));
+        }}
       />
 
       {unsavedResolver && (

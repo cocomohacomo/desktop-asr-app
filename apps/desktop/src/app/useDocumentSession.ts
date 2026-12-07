@@ -16,6 +16,7 @@ import {
   type PlaybackView,
   type ProjectView,
   type RecognitionLock,
+  type RecoveryView,
   type StatusView,
   type VoiceprintLibraryView,
   type WaveformView,
@@ -29,6 +30,9 @@ export interface NoticeItem {
   level: NoticeLevel;
   code: string;
   message: string;
+  /** TermSuggested 用。承諾で AddDictionaryTerm。 */
+  term?: string;
+  wrong?: string;
 }
 
 export interface DocumentSession {
@@ -40,6 +44,7 @@ export interface DocumentSession {
   project: ProjectView | null;
   backups: BackupsView | null;
   leftovers: LeftoverView[];
+  recoveries: RecoveryView[];
   appDbBackups: AppDbBackupsView | null;
   asrSettings: AsrSettingsView | null;
   voiceprints: VoiceprintLibraryView | null;
@@ -49,6 +54,8 @@ export interface DocumentSession {
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
   notices: NoticeItem[];
+  /** FinalCommitted で追従する Segment（利用者がスクロール中は UI が無視）。 */
+  followSegmentId: string | null;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
@@ -56,6 +63,7 @@ export interface DocumentSession {
   coreVersion: string | null;
   lastResult: CommandResult | null;
   dismissNotice: (id: number) => void;
+  clearFollowSegment: () => void;
   run: (command: Command) => Promise<CommandResult>;
 }
 
@@ -69,6 +77,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [project, setProject] = useState<ProjectView | null>(null);
   const [backups, setBackups] = useState<BackupsView | null>(null);
   const [leftovers, setLeftovers] = useState<LeftoverView[]>([]);
+  const [recoveries, setRecoveries] = useState<RecoveryView[]>([]);
   const [appDbBackups, setAppDbBackups] = useState<AppDbBackupsView | null>(
     null,
   );
@@ -87,6 +96,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     [],
   );
   const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [followSegmentId, setFollowSegmentId] = useState<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [undoLabel, setUndoLabel] = useState<string | null>(null);
@@ -146,6 +156,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "LeftoversChanged":
           setLeftovers(event.leftovers);
           break;
+        case "RecoveriesChanged":
+          setRecoveries(event.recoveries);
+          break;
         case "AppDbBackupsChanged":
           setAppDbBackups(event.backups);
           break;
@@ -167,6 +180,28 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "FeatureStates":
           setFeatures(event.features);
           break;
+        case "TermSuggested": {
+          const id = noticeSerial.current;
+          noticeSerial.current += 1;
+          setNotices((current) => [
+            ...current.slice(-4),
+            {
+              id,
+              level: "info",
+              code: "termSuggested",
+              message:
+                `「${event.wrong}」→「${event.term}」を辞書に追加しますか？`,
+              term: event.term,
+              wrong: event.wrong,
+            },
+          ]);
+          break;
+        }
+        case "FinalCommitted": {
+          const last = event.segmentIds.at(-1);
+          if (last) setFollowSegmentId(last);
+          break;
+        }
         case "BatchChanged":
           setBatch(event.batch);
           break;
@@ -219,6 +254,10 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     setNotices((current) => current.filter((item) => item.id !== id));
   }, []);
 
+  const clearFollowSegment = useCallback(() => {
+    setFollowSegmentId(null);
+  }, []);
+
   return {
     document,
     status,
@@ -228,6 +267,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     project,
     backups,
     leftovers,
+    recoveries,
     appDbBackups,
     asrSettings,
     voiceprints,
@@ -237,6 +277,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     batch,
     recognitionLocks,
     notices,
+    followSegmentId,
     canUndo,
     canRedo,
     undoLabel,
@@ -244,6 +285,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     coreVersion,
     lastResult,
     dismissNotice,
+    clearFollowSegment,
     run,
   };
 }

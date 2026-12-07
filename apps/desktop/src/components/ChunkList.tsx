@@ -5,7 +5,7 @@ import type {
   RecognitionLock,
   RepresentativeSpeakerView,
 } from "@desktop-asr/contract";
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./ChunkList.module.css";
@@ -37,7 +37,23 @@ function speakerLabel(
   }
 }
 
-/** Left / ChunkList（APP-01 / APP-05 再認識）。 */
+function areAdjacent(
+  chunks: ChunkView[],
+  selectedIds: string[],
+): boolean {
+  if (selectedIds.length < 2) return false;
+  const indices = selectedIds
+    .map((id) => chunks.findIndex((c) => c.id === id))
+    .filter((i) => i >= 0)
+    .sort((a, b) => a - b);
+  if (indices.length < 2) return false;
+  for (let i = 1; i < indices.length; i += 1) {
+    if (indices[i] !== indices[i - 1]! + 1) return false;
+  }
+  return true;
+}
+
+/** Left / ChunkList（APP-01 / APP-05 再認識・MergeChunks）。 */
 export function ChunkList({
   document,
   recognitionLocks,
@@ -45,11 +61,14 @@ export function ChunkList({
   onCommand,
 }: ChunkListProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
+  const chunks = document?.chunks ?? [];
   const names = new Map(
     (document?.speakers ?? []).map((s) => [s.id, s.name] as const),
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [focusIndex, setFocusIndex] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   const toggle = (chunkId: string) => {
     setSelected((current) => {
@@ -60,23 +79,112 @@ export function ChunkList({
     });
   };
 
+  const canMerge = areAdjacent(chunks, [...selected]);
+
+  const mergeSelected = async () => {
+    if (!document || !canMerge) {
+      setMergeError("隣り合う Chunk だけ結合できます。");
+      return;
+    }
+    setMergeError(null);
+    const result = await onCommand({
+      type: "MergeChunks",
+      baseDocRevision: document.docRevision,
+      chunkIds: [...selected],
+    });
+    if (
+      result &&
+      typeof result === "object" &&
+      "status" in result &&
+      result.status === "rejected" &&
+      "message" in result
+    ) {
+      setMergeError(String(result.message));
+      return;
+    }
+    setSelected(new Set());
+  };
+
+  const onListKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (compact || chunks.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setFocusIndex((i) => Math.min(chunks.length - 1, i + 1));
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setFocusIndex((i) => Math.max(0, i - 1));
+    }
+    // 16.22.5 / 16.34.1: Shift+左右は Chunk 単位の選択拡張
+    if (event.shiftKey && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+      event.preventDefault();
+      const current = chunks[focusIndex];
+      if (!current) return;
+      const neighborIndex =
+        event.key === "ArrowRight"
+          ? Math.min(chunks.length - 1, focusIndex + 1)
+          : Math.max(0, focusIndex - 1);
+      const neighbor = chunks[neighborIndex];
+      if (!neighbor) return;
+      setFocusIndex(neighborIndex);
+      setSelected((prev) => {
+        const next = new Set(prev);
+        next.add(current.id);
+        next.add(neighbor.id);
+        return next;
+      });
+    }
+    if (event.key === " " || event.key === "Enter") {
+      const current = chunks[focusIndex];
+      if (!current) return;
+      if (event.key === " ") {
+        event.preventDefault();
+        toggle(current.id);
+      }
+      if (event.key === "Enter" && selected.size > 0) {
+        event.preventDefault();
+        setConfirmOpen(true);
+      }
+    }
+    if (event.key.toLowerCase() === "m" && selected.size >= 2) {
+      event.preventDefault();
+      void mergeSelected();
+    }
+  };
+
   return (
     <aside
       className={compact ? `${styles.pane} ${styles.compact}` : styles.pane}
       aria-label="チャンク一覧"
+      tabIndex={0}
+      onKeyDown={onListKeyDown}
     >
       <div className={styles.header}>
         <span>チャンク</span>
         {!compact && (
-          <Button
-            variant="primary"
-            disabled={selected.size === 0}
-            onClick={() => setConfirmOpen(true)}
-          >
-            再認識
-          </Button>
+          <span className={styles.headerActions}>
+            <Button
+              disabled={selected.size < 2 || !canMerge}
+              title={
+                canMerge
+                  ? "隣り合う Chunk を結合"
+                  : "隣り合う Chunk を 2 件以上選んでください"
+              }
+              onClick={() => void mergeSelected()}
+            >
+              結合
+            </Button>
+            <Button
+              variant="primary"
+              disabled={selected.size === 0}
+              onClick={() => setConfirmOpen(true)}
+            >
+              再認識
+            </Button>
+          </span>
         )}
       </div>
+      {mergeError && <p className={styles.error}>{mergeError}</p>}
       {recognitionLocks.length > 0 && (
         <div className={styles.lockBar}>
           {recognitionLocks.map((lock) => (
@@ -98,16 +206,29 @@ export function ChunkList({
           ))}
         </div>
       )}
-      <ol className={styles.list}>
-        {(document?.chunks ?? []).map((chunk, index) => {
+      <ol className={styles.list} role="listbox" aria-multiselectable="true">
+        {chunks.map((chunk, index) => {
           const checked = selected.has(chunk.id);
+          const focused = index === focusIndex;
           return (
-            <li key={chunk.id} className={styles.item}>
+            <li
+              key={chunk.id}
+              className={[
+                styles.item,
+                focused ? styles.focused : "",
+                checked ? styles.selected : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              role="option"
+              aria-selected={checked}
+              onClick={() => setFocusIndex(index)}
+            >
               {!compact && (
                 <input
                   type="checkbox"
                   checked={checked}
-                  aria-label={`Chunk ${index + 1} を再認識対象にする`}
+                  aria-label={`Chunk ${index + 1} を選択`}
                   onChange={() => toggle(chunk.id)}
                 />
               )}

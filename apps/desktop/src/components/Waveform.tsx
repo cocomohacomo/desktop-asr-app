@@ -1,10 +1,18 @@
 import type {
   Command,
+  CommandResult,
   DocumentView,
   WaveformLane,
   WaveformView,
 } from "@desktop-asr/contract";
-import { useEffect, useRef, type UIEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type UIEvent,
+} from "react";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
 import styles from "./Waveform.module.css";
 
@@ -19,7 +27,7 @@ export interface WaveformProps {
   syncMode: WaveformSyncMode;
   onUserScroll: () => void;
   onResync: () => void;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult | unknown>;
 }
 
 function formatSample(samples: number, rate: number): string {
@@ -29,7 +37,12 @@ function formatSample(samples: number, rate: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-/** Editor / Vertical waveform（APP-03 / Stream / AT-022）。 */
+type DraftMode =
+  | { kind: "boundary"; chunkId: string; to: number; original: number }
+  | { kind: "range"; from: number; to: number }
+  | null;
+
+/** Editor / Vertical waveform（APP-03 Seek / APP-05 境界・範囲）。 */
 export function Waveform({
   document,
   waveform,
@@ -48,6 +61,9 @@ export function Waveform({
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(1);
   const ignoreScroll = useRef(false);
+  const [draft, setDraft] = useState<DraftMode>(null);
+  const [boundaryError, setBoundaryError] = useState<string | null>(null);
+  const dragKind = useRef<"none" | "boundary" | "range">("none");
 
   useEffect(() => {
     if (!document?.audio) return;
@@ -76,16 +92,156 @@ export function Waveform({
     });
   }, [playbackPosition, syncMode, total]);
 
+  const sampleAtClientY = (clientY: number): number => {
+    const el = scrollRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const y = clientY - rect.top + el.scrollTop;
+    const height = Math.max(1, el.scrollHeight);
+    return Math.round(Math.min(1, Math.max(0, y / height)) * total);
+  };
+
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     if (ignoreScroll.current) return;
     if (event.currentTarget.scrollTop === 0 && syncMode === "synced") return;
     onUserScroll();
   };
 
+  const commitDraft = async () => {
+    if (!draft) return;
+    setBoundaryError(null);
+    if (draft.kind === "boundary") {
+      const result = await onCommand({
+        type: "MoveChunkBoundary",
+        chunkId: draft.chunkId,
+        to: draft.to,
+      });
+      if (
+        result &&
+        typeof result === "object" &&
+        "status" in result &&
+        result.status === "rejected" &&
+        "message" in result
+      ) {
+        setBoundaryError(String(result.message ?? "境界を動かせません"));
+        return;
+      }
+    } else {
+      const from = Math.min(draft.from, draft.to);
+      const to = Math.max(draft.from, draft.to);
+      const result = await onCommand({
+        type: "ReRecognizeRange",
+        from,
+        to,
+      });
+      if (
+        result &&
+        typeof result === "object" &&
+        "status" in result &&
+        result.status === "rejected" &&
+        "message" in result
+      ) {
+        setBoundaryError(String(result.message ?? "範囲を再認識できません"));
+        return;
+      }
+    }
+    setDraft(null);
+  };
+
+  const cancelDraft = () => {
+    setDraft(null);
+    setBoundaryError(null);
+    dragKind.current = "none";
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!draft) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void commitDraft();
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelDraft();
+    }
+    if (draft.kind === "boundary" && event.key === "ArrowUp") {
+      event.preventDefault();
+      setDraft({
+        ...draft,
+        to: Math.max(0, draft.to - rate / 10),
+      });
+    }
+    if (draft.kind === "boundary" && event.key === "ArrowDown") {
+      event.preventDefault();
+      setDraft({
+        ...draft,
+        to: Math.min(total, draft.to + rate / 10),
+      });
+    }
+  };
+
+  const onCanvasClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (dragKind.current !== "none") return;
+    if ((event.target as HTMLElement).dataset.boundary === "1") return;
+    const position = sampleAtClientY(event.clientY);
+    void onCommand({ type: "Seek", position });
+  };
+
+  const onBoundaryPointerDown = (
+    event: MouseEvent<HTMLButtonElement>,
+    chunkId: string,
+    original: number,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragKind.current = "boundary";
+    setBoundaryError(null);
+    setDraft({ kind: "boundary", chunkId, to: original, original });
+  };
+
+  const onPointerMove = (event: MouseEvent<HTMLDivElement>) => {
+    if (dragKind.current === "boundary" && draft?.kind === "boundary") {
+      setDraft({ ...draft, to: sampleAtClientY(event.clientY) });
+    }
+    if (dragKind.current === "range" && draft?.kind === "range") {
+      setDraft({ ...draft, to: sampleAtClientY(event.clientY) });
+    }
+  };
+
+  const onPointerUp = () => {
+    if (dragKind.current === "range" || dragKind.current === "boundary") {
+      // 仮境界 / 範囲は Enter で確定（16.23.6）
+      dragKind.current = "none";
+    }
+  };
+
+  const onRangeStart = (event: MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).dataset.boundary === "1") return;
+    if (event.shiftKey) {
+      event.preventDefault();
+      dragKind.current = "range";
+      const at = sampleAtClientY(event.clientY);
+      setBoundaryError(null);
+      setDraft({ kind: "range", from: at, to: at });
+    }
+  };
+
   const playTop = (playbackPosition / total) * 100;
   const persistTop = (persistedUntil / total) * 100;
   const captureTop = (capturedUntil / total) * 100;
   const buckets = peaks?.max.length ?? 0;
+  const chunks = document?.chunks ?? [];
+
+  const draftTop =
+    draft?.kind === "boundary"
+      ? (draft.to / total) * 100
+      : draft?.kind === "range"
+        ? (Math.min(draft.from, draft.to) / total) * 100
+        : null;
+  const draftHeight =
+    draft?.kind === "range"
+      ? (Math.abs(draft.to - draft.from) / total) * 100
+      : null;
 
   return (
     <aside className={styles.pane} aria-label="縦型波形">
@@ -102,7 +258,15 @@ export function Waveform({
       <div
         ref={scrollRef}
         className={styles.canvas}
+        tabIndex={0}
         onScroll={onScroll}
+        onClick={onCanvasClick}
+        onMouseDown={onRangeStart}
+        onMouseMove={onPointerMove}
+        onMouseUp={onPointerUp}
+        onKeyDown={onKeyDown}
+        role="application"
+        aria-label="波形キャンバス。クリックで Seek。境界ハンドルまたは Shift+ドラッグで再認識"
       >
         <div className={styles.lane}>
           {peaks &&
@@ -124,6 +288,38 @@ export function Waveform({
               );
             })}
         </div>
+        {chunks.slice(0, -1).map((chunk) => {
+          const provisional =
+            draft?.kind === "boundary" && draft.chunkId === chunk.id
+              ? draft.to
+              : chunk.end;
+          return (
+            <button
+              key={chunk.id}
+              type="button"
+              data-boundary="1"
+              className={styles.boundary}
+              style={{ top: `${(provisional / total) * 100}%` }}
+              title={`境界 ${formatSample(provisional, rate)}`}
+              aria-label={`Chunk 境界 ${chunk.id}`}
+              onMouseDown={(e) =>
+                onBoundaryPointerDown(e, chunk.id, chunk.end)
+              }
+            />
+          );
+        })}
+        {draft?.kind === "range" && draftTop != null && draftHeight != null && (
+          <div
+            className={styles.rangeDraft}
+            style={{ top: `${draftTop}%`, height: `${draftHeight}%` }}
+          />
+        )}
+        {draft?.kind === "boundary" && draftTop != null && (
+          <div
+            className={styles.boundaryDraft}
+            style={{ top: `${draftTop}%` }}
+          />
+        )}
         {recording && (
           <>
             <div
@@ -152,11 +348,15 @@ export function Waveform({
           title={`再生 ${formatSample(playbackPosition, rate)}`}
         />
         <div className={styles.note}>
-          {waveform?.state === "preparing"
-            ? "波形を準備中…"
-            : waveform?.state === "failed"
-              ? waveform.reason ?? "波形の取得に失敗"
-              : "上→下に時間進行"}
+          {boundaryError
+            ? boundaryError
+            : draft
+              ? "Enter で確定 / Esc で取消"
+              : waveform?.state === "preparing"
+                ? "波形を準備中…"
+                : waveform?.state === "failed"
+                  ? waveform.reason ?? "波形の取得に失敗"
+                  : "クリック Seek · 境界ドラッグ · Shift+範囲"}
         </div>
       </div>
     </aside>

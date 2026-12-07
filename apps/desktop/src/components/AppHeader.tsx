@@ -16,11 +16,14 @@ export interface AppHeaderProps {
   onRedo: () => void;
   onStartRecording: () => void;
   onStopRecording: () => void;
+  onStartRecognition?: () => void;
+  recognitionDisabled?: boolean;
+  recognitionDisabledReason?: string;
   onGoHome: () => void;
   onOpenLibraries: () => void;
 }
 
-/** Header / AppHeader（APP-01 / APP-02 / APP-06）。 */
+/** Header / AppHeader（APP-01 / APP-02 / APP-06 / APP-09）。 */
 export function AppHeader({
   projectName,
   saveLabel,
@@ -36,6 +39,9 @@ export function AppHeader({
   onRedo,
   onStartRecording,
   onStopRecording,
+  onStartRecognition,
+  recognitionDisabled = false,
+  recognitionDisabledReason,
   onGoHome,
   onOpenLibraries,
 }: AppHeaderProps) {
@@ -67,6 +73,15 @@ export function AppHeader({
         ) : (
           <Button disabled={saving} onClick={onStartRecording}>
             録音開始
+          </Button>
+        )}
+        {onStartRecognition && (
+          <Button
+            disabled={recognitionDisabled}
+            title={recognitionDisabledReason}
+            onClick={onStartRecognition}
+          >
+            文字起こし開始
           </Button>
         )}
         <Button
