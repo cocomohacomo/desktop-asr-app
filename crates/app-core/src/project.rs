@@ -418,6 +418,15 @@ impl Core {
 
     /// 保存が終わった。
     pub fn save_finished(&mut self, result: Result<SaveOutcome, VdocError>) -> Vec<CoreEvent> {
+        self.save_finished_with(result, None)
+    }
+
+    /// 保存が終わった。`cached` は保存した音声の手元の写し（あればそこから読む, AT-018）。
+    pub fn save_finished_with(
+        &mut self,
+        result: Result<SaveOutcome, VdocError>,
+        cached: Option<AudioSource>,
+    ) -> Vec<CoreEvent> {
         let Some(job) = self.project.saving.take() else {
             return Vec::new();
         };
@@ -437,7 +446,7 @@ impl Core {
                     && job.audio.as_ref() == Some(&track.source)
                     && entry.meta.frames == track.frames
                 {
-                    track.source = entry.source(&saved.path);
+                    track.source = cached.unwrap_or_else(|| entry.source(&saved.path));
                 }
                 let dirty = self.project.is_dirty();
                 vec![

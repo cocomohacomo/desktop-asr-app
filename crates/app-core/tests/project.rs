@@ -363,43 +363,81 @@ fn アクターで取り込み_別名保存_開き直しができ_壊れたフ�
     );
 }
 
-/// AT-018: 共有先（保存先のフォルダー）が切れても、編集中の文書は手元に残り、別の場所へ保存できる。
-/// 未対応: 開いた .vdoc の音声を共有先から読んでいるため、共有先が消えると別の場所へも保存できない
-/// （音声の手元の写しが要る。docs/implementation-code-plan.md の AT-018 の項）。
+/// AT-018: 共有先（.vdoc のあるフォルダー）が切れても、手元の作業状態から別の場所へ保存できる
+/// （音声は開いたとき・保存した後にアプリ管理領域へ写してあり、そこから読む, 16.18.7）。
 #[test]
-#[ignore = "AT-018: 音声の手元の写しが未実装"]
-fn 共有先が切れても手元の文書を残し別の場所へ保存できる() {
+fn 共有先が切れても手元の写しから別の場所へ保存できる() {
     let dir = dir("share");
+    let wav = dir.join("会議.wav");
+    write_wav(&wav, RATE);
+    let data = dir.join("data");
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let save_as = |path: &Path| {
+        assert_eq!(
+            handle.execute(Command::SaveAs {
+                path: path.to_str().unwrap().into()
+            }),
+            CommandResult::Accepted
+        );
+        let event = wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code.starts_with("save")),
+        );
+        assert!(
+            matches!(&event, CoreEvent::Notice { code, .. } if code == "saved"),
+            "{event:?}"
+        );
+    };
+    let audio_frames = |path: &Path| vdoc::open(path).unwrap().audio.unwrap().meta.frames;
+
+    // 1) 取り込んで共有先へ保存した後に、共有先が切れる。
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: wav.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
     let share = dir.join("share");
     std::fs::create_dir_all(&share).unwrap();
-    let mut core = recognized(&dir);
-    let on_share = share.join("会議.vdoc");
-    assert_eq!(
-        notice(&save_now(&mut core, on_share.to_str())),
-        Some("saved")
-    );
-    let (result, _) = core.execute(&insert(&core, "追記"));
-    assert_eq!(result, CommandResult::Accepted);
-
-    // 共有先が切れる（フォルダーごと見えなくなる）。
-    std::fs::remove_dir_all(&share).unwrap();
-    let events = core
-        .begin_save(None)
-        .map(|(request, _)| core.save_finished(vdoc::save(&request.target, &request.snapshot)))
-        .unwrap_or_default();
-    assert_ne!(notice(&events), Some("saved"));
-    assert_ne!(
-        core.status().save.state,
-        SaveState::Saved,
-        "保存済みと見せない"
-    );
-    assert!(core.project_state().is_dirty());
-    assert_eq!(texts(&core)[0], "追記こんにちは", "手元の文書は変わらない");
-
-    // 別の場所（手元）へ保存すれば、そこから開き直せる。
+    save_as(&share.join("会議.vdoc"));
+    std::fs::rename(&share, dir.join("share-moved")).unwrap();
+    std::fs::remove_file(&wav).unwrap();
     let local = dir.join("手元.vdoc");
-    assert_eq!(notice(&save_now(&mut core, local.to_str())), Some("saved"));
-    let reopened = vdoc::open(&local).unwrap();
-    assert_eq!(reopened.document.segments()[0].text(), "追記こんにちは");
+    save_as(&local);
+    assert_eq!(audio_frames(&local), u64::from(RATE));
+
+    // 2) 共有先の .vdoc を開いた後に、共有先が切れる。
+    let share2 = dir.join("share2");
+    std::fs::create_dir_all(&share2).unwrap();
+    std::fs::copy(&local, share2.join("会議.vdoc")).unwrap();
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: share2.join("会議.vdoc").to_str().unwrap().into(),
+            discard_unsaved: Some(true),
+        }),
+        CommandResult::Accepted
+    );
+    std::fs::remove_dir_all(&share2).unwrap();
+    let local2 = dir.join("手元2.vdoc");
+    save_as(&local2);
+    assert_eq!(audio_frames(&local2), u64::from(RATE));
+
+    // 同じ音声の写しは 1 つ。
+    let copies = std::fs::read_dir(data.join("cache").join("audio"))
+        .unwrap()
+        .flatten()
+        .count();
+    assert_eq!(copies, 1);
+    drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }

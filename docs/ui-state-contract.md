@@ -224,7 +224,7 @@ Mock: `reRecognition`。
 
 Mock: `saving`。
 
-契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`）が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。
+契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`）が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。 開いた・保存した .vdoc の音声は手元へ写して読む（ADR-0003 §7.1）。写せなければ `Notice` `audioCacheFailed`（警告: 保存先との接続が切れると音声を読めなくなる）。
 
 ### APP-07 Main Editor / Compact（P0）
 

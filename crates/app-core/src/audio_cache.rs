@@ -1,0 +1,188 @@
+//! 開いた .vdoc の音声の手元の写し（基本仕様 16.18.7・16.19.9, AT-018, ADR-0003 §8）。
+//!
+//! .vdoc が共有フォルダにあると、接続が切れたときに音声を読めなくなり、手元の別の場所へも
+//! 保存できなくなる。開いたとき・保存した後に、音声をアプリ管理領域へ写し、以後はそこから読む。
+//!
+//! - 名前は内容の SHA-256（`<sha256>.<拡張子>`）。同じ音声は 1 つだけ持つ。写すときに数えた
+//!   SHA-256 が .vdoc の記録と合わなければ使わない（壊れた写しを使わない）。
+//! - 書きかけは一時名で書いてから名前を変える（途中で落ちても壊れた写しを残さない）。
+//! - 使うたびに更新日時を進め、[`KEEP_DAYS`] 日使っていない写しは消す（今使うものは消さない）。
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use audio::AudioSource;
+use sha2::{Digest, Sha256};
+
+/// 使っていない写しを残す日数。
+pub const KEEP_DAYS: u64 = 14;
+
+#[derive(Debug, Clone)]
+pub struct AudioCache {
+    dir: PathBuf,
+}
+
+impl AudioCache {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("音声の写しの置き場を作れません（{}）: {e}", dir.display()))?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    /// .vdoc の中の音声（`source`、記録の SHA-256 は `sha256`）の写しを用意し、その読み出し元を返す。
+    pub fn ensure(
+        &self,
+        source: &AudioSource,
+        sha256: &str,
+        extension: &str,
+    ) -> Result<AudioSource, String> {
+        let name = format!(
+            "{}.{}",
+            sha256.to_ascii_lowercase(),
+            extension.to_ascii_lowercase()
+        );
+        if name.contains(['/', '\\']) || sha256.len() != 64 {
+            return Err("音声の記録が不正です。".into());
+        }
+        let target = self.dir.join(&name);
+        let len = source.slice.map(|s| s.len);
+        let reusable = std::fs::metadata(&target)
+            .is_ok_and(|m| m.is_file() && len.is_none_or(|l| m.len() == l));
+        if !reusable {
+            self.copy(source, sha256, &target)?;
+        }
+        touch(&target);
+        self.prune(&target);
+        Ok(AudioSource {
+            path: target,
+            slice: None,
+            extension: Some(extension.to_owned()),
+        })
+    }
+
+    fn copy(&self, source: &AudioSource, sha256: &str, target: &Path) -> Result<(), String> {
+        let fail = |e: std::io::Error| format!("音声を手元へ写せません: {e}");
+        let mut input = File::open(&source.path).map_err(fail)?;
+        let mut remaining = match source.slice {
+            Some(slice) => {
+                input.seek(SeekFrom::Start(slice.offset)).map_err(fail)?;
+                slice.len
+            }
+            None => input.metadata().map_err(fail)?.len(),
+        };
+        let temp = self
+            .dir
+            .join(format!(".{:016x}.part", rand::random::<u64>()));
+        let result = (|| {
+            let mut output = File::create(&temp).map_err(fail)?;
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0u8; 1 << 20];
+            while remaining > 0 {
+                let want =
+                    usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+                let n = input.read(&mut buffer[..want]).map_err(fail)?;
+                if n == 0 {
+                    return Err("音声を手元へ写せません: ファイルが途中で終わっています".to_owned());
+                }
+                hasher.update(&buffer[..n]);
+                output.write_all(&buffer[..n]).map_err(fail)?;
+                remaining -= n as u64;
+            }
+            output.sync_all().map_err(fail)?;
+            let actual = hex(&hasher.finalize());
+            if !actual.eq_ignore_ascii_case(sha256) {
+                return Err("音声を手元へ写せません: 内容が記録と違います".to_owned());
+            }
+            std::fs::rename(&temp, target).map_err(fail)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
+    }
+
+    /// 長く使っていない写しと、書きかけを消す（`keep` は消さない）。
+    fn prune(&self, keep: &Path) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let limit = Duration::from_secs(KEEP_DAYS * 24 * 60 * 60);
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == keep {
+                continue;
+            }
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > limit));
+            // 書きかけは 1 日たてば消す（別のアプリの実行が書いている途中のものは消さない）。
+            let stale_part = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(".part"))
+                && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                    now.duration_since(t)
+                        .is_ok_and(|age| age > Duration::from_secs(86_400))
+                });
+            if old || stale_part {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn touch(path: &Path) {
+    if let Ok(file) = File::options().append(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha(bytes: &[u8]) -> String {
+        hex(&Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn copies_the_slice_once_and_rejects_a_wrong_hash() {
+        let dir = std::env::temp_dir().join(format!("audio-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir.join("cache")).unwrap();
+        let container = dir.join("p.vdoc");
+        std::fs::write(&container, b"HEADERaudio-bytesTAIL").unwrap();
+        let inside = AudioSource::slice(&container, audio::ByteSlice { offset: 6, len: 11 }, "wav");
+
+        // 記録と違う内容は写さない（書きかけも残さない）。
+        assert!(cache.ensure(&inside, &sha(b"other"), "wav").is_err());
+        assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 0);
+
+        let local = cache.ensure(&inside, &sha(b"audio-bytes"), "wav").unwrap();
+        assert_eq!(std::fs::read(&local.path).unwrap(), b"audio-bytes");
+        assert!(local.slice.is_none());
+        // 元が無くなっても、ある写しを使う。
+        std::fs::remove_file(&container).unwrap();
+        assert_eq!(
+            cache
+                .ensure(&inside, &sha(b"audio-bytes"), "wav")
+                .unwrap()
+                .path,
+            local.path
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -50,6 +50,8 @@ pub(super) struct Maintenance {
     asr_dir: Option<PathBuf>,
     /// 実行中の保存の目印。
     save_marker: Option<PathBuf>,
+    /// 開いた .vdoc の音声の手元の写し（AT-018）。
+    pub audio_cache: Option<crate::audio_cache::AudioCache>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -226,6 +228,11 @@ impl Actor {
         );
         self.maintenance.store = store.ok();
         events.extend(self.refresh_backups());
+
+        match crate::audio_cache::AudioCache::open(&data_dir.join("cache").join("audio")) {
+            Ok(cache) => self.maintenance.audio_cache = Some(cache),
+            Err(e) => eprintln!("desktop-asr: {e}"),
+        }
 
         let peaks = data_dir.join(PEAKS_DIR);
         match std::fs::create_dir_all(&peaks) {

@@ -16,6 +16,7 @@
 //!   アクターが [`EngineFactory`] でエンジンを作り直す（録音・認識の後）。
 
 mod actor;
+mod audio_cache;
 mod backup;
 mod batch;
 mod core;

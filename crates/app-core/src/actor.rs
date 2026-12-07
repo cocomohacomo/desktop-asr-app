@@ -104,6 +104,12 @@ impl std::fmt::Debug for Services {
     }
 }
 
+/// 保存スレッドの結果。
+struct SaveDone {
+    result: Result<vdoc::SaveOutcome, vdoc::VdocError>,
+    cached: Option<Result<audio::AudioSource, String>>,
+}
+
 enum Message {
     Execute(Command, Sender<CommandResult>),
     Subscribe(EventSink),
@@ -118,7 +124,8 @@ enum Message {
     JobFinished(JobId, Option<String>),
     Voiceprint(Box<VoiceprintDone>),
     /// 保存スレッドの結果。
-    Saved(Box<Result<vdoc::SaveOutcome, vdoc::VdocError>>),
+    /// 保存の結果と、音声の手元の写し（作れなければその理由）。
+    Saved(Box<SaveDone>),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
     /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
@@ -228,9 +235,19 @@ impl Actor {
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
                 self.broadcast(&events);
             }
-            Message::Saved(result) => {
+            Message::Saved(done) => {
                 self.maintenance.save_ended();
-                let mut events = self.core.save_finished(*result);
+                let SaveDone { result, cached } = *done;
+                let mut events = Vec::new();
+                let cached = match cached {
+                    Some(Ok(source)) => Some(source),
+                    Some(Err(reason)) => {
+                        events.push(audio_cache_failed(&reason));
+                        None
+                    }
+                    None => None,
+                };
+                events.extend(self.core.save_finished_with(result, cached));
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
             }
@@ -333,22 +350,48 @@ impl Actor {
             Ok(opened) => opened,
             Err(e) => return unreadable(format!("開けません: {}", e.message)),
         };
+        let mut notices = Vec::new();
         let track = match &opened.audio {
             None => None,
-            Some(entry) => match AudioTrack::open_source(entry.source(&opened.path)) {
-                Ok(track)
-                    if track.sample_rate == entry.meta.sample_rate
-                        && track.channels == entry.meta.channels
-                        && track.frames == entry.meta.frames =>
-                {
-                    Some(track)
+            Some(entry) => {
+                match AudioTrack::open_source(self.local_audio(entry, &opened.path, &mut notices)) {
+                    Ok(track)
+                        if track.sample_rate == entry.meta.sample_rate
+                            && track.channels == entry.meta.channels
+                            && track.frames == entry.meta.frames =>
+                    {
+                        Some(track)
+                    }
+                    Ok(_) => return unreadable("音声の形式・長さが記録と違います".into()),
+                    Err(e) => return unreadable(format!("音声を読めません: {e}")),
                 }
-                Ok(_) => return unreadable("音声の形式・長さが記録と違います".into()),
-                Err(e) => return unreadable(format!("音声を読めません: {e}")),
-            },
+            }
         };
-        let outcome = self.core.open_project(opened, track, discard_unsaved);
+        let mut outcome = self.core.open_project(opened, track, discard_unsaved);
+        if matches!(outcome.0, CommandResult::Accepted) {
+            outcome.1.extend(notices);
+        }
         self.stop_after(outcome)
+    }
+
+    /// 開いた .vdoc の音声の読み出し元: 手元の写し（作れなければ .vdoc の中を直接読み、知らせる）。
+    fn local_audio(
+        &self,
+        entry: &vdoc::AudioEntry,
+        path: &Path,
+        notices: &mut Vec<CoreEvent>,
+    ) -> audio::AudioSource {
+        let inside = entry.source(path);
+        let Some(cache) = &self.maintenance.audio_cache else {
+            return inside;
+        };
+        match cache.ensure(&inside, &entry.sha256, &entry.extension) {
+            Ok(local) => local,
+            Err(reason) => {
+                notices.push(audio_cache_failed(&reason));
+                inside
+            }
+        }
     }
 
     /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
@@ -359,18 +402,33 @@ impl Actor {
         };
         self.maintenance.save_started(&request.target);
         let sender = self.sender.clone();
+        let cache = self.maintenance.audio_cache.clone();
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
             .spawn(move || {
                 let result = vdoc::save(&request.target, &request.snapshot);
-                let _ = sender.send(Message::Saved(Box::new(result)));
+                // 保存した音声の手元の写し（既にあれば大きさを見るだけ）。
+                let cached = match (&result, &cache) {
+                    (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
+                        cache.ensure(
+                            &entry.source(&outcome.project.path),
+                            &entry.sha256,
+                            &entry.extension,
+                        )
+                    }),
+                    _ => None,
+                };
+                let _ = sender.send(Message::Saved(Box::new(SaveDone { result, cached })));
             });
         if let Err(e) = spawned {
             self.maintenance.save_ended();
-            events.extend(self.core.save_finished(Err(vdoc::VdocError::new(
-                vdoc::VdocErrorKind::Io,
-                format!("保存を始められません: {e}"),
-            ))));
+            events.extend(self.core.save_finished_with(
+                Err(vdoc::VdocError::new(
+                    vdoc::VdocErrorKind::Io,
+                    format!("保存を始められません: {e}"),
+                )),
+                None,
+            ));
         }
         (CommandResult::Accepted, events)
     }
@@ -854,6 +912,17 @@ fn feed(
         return Ok(());
     }
     recognizer.finish()
+}
+
+/// 音声の手元の写しを作れなかった（共有先が切れると音声を読めなくなる）。
+fn audio_cache_failed(reason: &str) -> CoreEvent {
+    CoreEvent::Notice {
+        level: contract::NoticeLevel::Warning,
+        code: "audioCacheFailed".into(),
+        message: format!(
+            "{reason}。音声は .vdoc から直接読みます（保存先との接続が切れると音声を読めなくなります）。"
+        ),
+    }
 }
 
 /// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz mono へ変換しながら供給する。
