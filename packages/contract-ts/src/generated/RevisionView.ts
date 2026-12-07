@@ -21,4 +21,8 @@ generation: number,
 /**
  * 親から変わった部分。
  */
-changed: Array<RevisionPart>, };
+changed: Array<RevisionPart>, 
+/**
+ * 注記（復旧したものを保存したときの復旧元など, 16.26.4）。
+ */
+note?: string, };

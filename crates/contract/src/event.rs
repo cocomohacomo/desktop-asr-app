@@ -186,6 +186,10 @@ pub struct RevisionView {
     pub generation: u64,
     /// 親から変わった部分。
     pub changed: Vec<RevisionPart>,
+    /// 注記（復旧したものを保存したときの復旧元など, 16.26.4）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// Revision で変わった部分。

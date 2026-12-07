@@ -9,7 +9,7 @@
 //!   docs/DICTIONARY.md）。エンジンへは [`engine_dictionary_json`] で 1 つのファイルにして渡す。
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
@@ -17,6 +17,38 @@ use serde::{Deserialize, Serialize};
 
 /// DB の形の版（`PRAGMA user_version`）。新しい版の DB は開かない。
 pub const SCHEMA_VERSION: u32 = 1;
+/// 版を 1 つ上げる SQL（`MIGRATIONS[n]` は版 n+1 → n+2）。版を上げるときに足す。
+const MIGRATIONS: &[&str] = &[];
+
+/// 移行前のバックアップの名前（`app.db` → `app.db.pre-v1.bak`）。
+pub fn pre_migration_backup(db: &Path, from: u32) -> PathBuf {
+    let mut name = db
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(format!(".pre-v{from}.bak"));
+    db.with_file_name(name)
+}
+
+/// 版 `from` の DB を最新へ移行する（16.34.5・16.19.10, AT-025）。
+/// 先に移行前のバックアップ（`VACUUM INTO`）を作り、移行は 1 つのトランザクションで行う。
+/// 失敗すれば DB は元の版のまま。バックアップは消さない（利用者のデータを消さない）。
+fn migrate(conn: &mut Connection, from: u32, migrations: &[&str]) -> StoreResult<()> {
+    if let Some(path) = conn.path().filter(|p| !p.is_empty()).map(PathBuf::from) {
+        let backup = pre_migration_backup(&path, from);
+        if !backup.exists() {
+            conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+        }
+    }
+    let tx = conn.transaction()?;
+    for (n, sql) in migrations.iter().enumerate().skip((from - 1) as usize) {
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", u32::try_from(n).unwrap_or(0) + 2)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// 共通辞書の ID（全プロジェクトで常に使う, 16.20.4）。
 pub const COMMON_DICTIONARY: &str = "common";
 /// 辞書の数（共通辞書を含む）の上限。
@@ -250,6 +282,9 @@ impl Store {
         let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(StoreError::NewerSchema(version));
+        }
+        if (1..SCHEMA_VERSION).contains(&version) {
+            migrate(&mut conn, version, MIGRATIONS)?;
         }
         if version == 0 {
             let tx = conn.transaction()?;
@@ -701,4 +736,81 @@ pub fn engine_dictionary_json(dictionaries: &[Vec<Term>]) -> Option<String> {
         return None;
     }
     serde_json::to_string(&entries).ok()
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("store-mig-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("app.db")
+    }
+
+    fn version(conn: &Connection) -> u32 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// AT-025: アプリ更新で DB の版が上がるとき、移行前のバックアップを残し、失敗しても元の版のまま。
+    #[test]
+    fn 移行の前にバックアップを作り_失敗しても元のまま() {
+        let db = temp("migrate");
+        Store::open(&db)
+            .unwrap()
+            .set_setting("ui.theme", &"dark")
+            .unwrap();
+
+        // 失敗する移行: 元の版とデータのまま。
+        let mut conn = Connection::open(&db).unwrap();
+        assert!(
+            migrate(
+                &mut conn,
+                1,
+                &["ALTER TABLE settings ADD COLUMN a TEXT", "BROKEN SQL"]
+            )
+            .is_err()
+        );
+        assert_eq!(version(&conn), 1);
+        let backup = pre_migration_backup(&db, 1);
+        assert!(backup.exists(), "移行前のバックアップ");
+        drop(conn);
+        assert_eq!(
+            Store::open(&db)
+                .unwrap()
+                .setting::<String>("ui.theme")
+                .unwrap(),
+            Some("dark".into())
+        );
+
+        // 成功する移行: 版が上がり、データは残り、バックアップは消さない。
+        let mut conn = Connection::open(&db).unwrap();
+        migrate(&mut conn, 1, &["ALTER TABLE settings ADD COLUMN a TEXT"]).unwrap();
+        assert_eq!(version(&conn), 2);
+        let theme: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'ui.theme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(theme, "\"dark\"");
+        assert!(backup.exists());
+        let old = Connection::open(&backup).unwrap();
+        assert_eq!(version(&old), 1, "バックアップは移行前の版");
+        drop((conn, old));
+
+        // 新しい版の DB（アプリを戻した）は開かず、変えない。
+        let newer = Connection::open(&db).unwrap();
+        newer
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 5)
+            .unwrap();
+        drop(newer);
+        let before = std::fs::read(&db).unwrap();
+        assert!(matches!(Store::open(&db), Err(StoreError::NewerSchema(_))));
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        let _ = std::fs::remove_dir_all(db.parent().unwrap());
+    }
 }

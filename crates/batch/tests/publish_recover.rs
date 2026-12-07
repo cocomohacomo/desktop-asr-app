@@ -39,6 +39,7 @@ fn write_vdoc(path: &Path, title: &str) {
         app: app(),
         expected: None,
         revision: RevisionPlan {
+            note: None,
             history: History::default(),
             parent: None,
             new_id: Id16::parse("r000000000000001").unwrap(),

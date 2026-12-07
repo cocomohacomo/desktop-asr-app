@@ -240,6 +240,7 @@ impl Core {
             app: crate::project::app_stamp(),
             expected: None,
             revision: RevisionPlan {
+                note: None,
                 history: History::default(),
                 parent: None,
                 new_id: self.ids.new_id(&|_| false),
@@ -312,6 +313,21 @@ impl Core {
         self.recognition.clear_speaker_map();
         self.reset_playback();
         let mut events = self.reset(recovered.document, speakers);
+        if let Some(item) = self.recovery.edits.iter().find(|r| r.id == id)
+            && let Ok(meta) = &item.meta
+        {
+            self.project.pending_note = Some(format!(
+                "編集の復旧: {}（順序番号 {}、記録 {}、基準 Revision {}、{}）",
+                item.path.display(),
+                meta.seq,
+                meta.saved_at,
+                meta.base_revision.as_deref().unwrap_or("なし"),
+                match restore {
+                    EditRestore::OverOriginal(p) => format!("{} に重ねた", p.display()),
+                    EditRestore::AsNew => "新しいプロジェクトとして開いた".into(),
+                }
+            ));
+        }
         self.recovery.edits.retain(|r| r.id != id);
         events.extend([
             self.refresh_view(),

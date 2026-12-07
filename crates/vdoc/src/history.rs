@@ -59,6 +59,9 @@ pub(crate) struct RevisionDto {
     pub changed: Vec<String>,
     /// ファイル → 中身の SHA-256。
     pub files: BTreeMap<String, String>,
+    /// 注記（復旧から作ったときの復旧元など, 16.26.4）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +88,8 @@ pub struct Revision {
     pub updated_by: AppStamp,
     /// 親から変わったファイル（`transcript/transcript.json` など）。
     pub changed: Vec<String>,
+    /// 注記（復旧から作ったときの復旧元など, 16.26.4）。
+    pub note: Option<String>,
     pub(crate) files: BTreeMap<String, String>,
 }
 
@@ -120,6 +125,8 @@ pub struct RevisionPlan {
     pub parent: Option<Id16>,
     /// 中身が変わっていたときに使う新しい Revision の ID。
     pub new_id: Id16,
+    /// 新しい Revision の注記（作るときだけ付ける）。
+    pub note: Option<String>,
 }
 
 fn reference<T>(message: impl Into<String>) -> VdocResult<T> {
@@ -172,6 +179,7 @@ pub(crate) fn from_file(
             generation: dto.generation,
             updated_by: dto.updated_by.clone(),
             changed: dto.changed.clone(),
+            note: dto.note.clone(),
             files: dto.files.clone(),
         });
     }
@@ -199,6 +207,7 @@ pub(crate) fn to_file(history: &History, extra: Map<String, Value>) -> Revisions
                 updated_by: r.updated_by.clone(),
                 changed: r.changed.clone(),
                 files: r.files.clone(),
+                note: r.note.clone(),
             })
             .collect(),
         extra,
@@ -237,6 +246,7 @@ pub(crate) fn next(
         generation,
         updated_by: app.clone(),
         changed,
+        note: plan.note.clone(),
         files,
     });
     prune(&mut revisions, &[Some(plan.new_id), parent]);

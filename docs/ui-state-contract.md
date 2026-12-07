@@ -310,6 +310,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.20.0（ADR-0009）: `RecoveriesChanged` に未保存の編集も入る。`RecoveryView.kind`（`recording`・`edits`。無ければ録音）、編集のときは `projectPath`（元の .vdoc）・`title`・`createdAt`（最後に記録した日時）・`frames`（音声の長さ）。操作は録音と同じ `ApplyRecovery`・`DiscardRecoveryLater`・`DeleteRecovery`。戻すと Notice `editsRecovered`（元の .vdoc に重ねたか、新しいプロジェクトにしたかを文で示す）。
 
+契約 v0.21.0: `RevisionView.note`（復旧したものを保存した版の注記。保存履歴の一覧に出す）。
+
 ---
 
 ## 6. 拒否理由コードと表示

@@ -175,7 +175,22 @@ impl Core {
         self.set_audio(None, None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
+        let path = track.source.path.clone();
         self.set_audio(Some(track), None);
+        if let Some(Ok(info)) = self
+            .recovery
+            .items
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| &r.info)
+        {
+            self.project.pending_note = Some(format!(
+                "録音の復旧: {}（{} フレーム、捨てた末尾 {} バイト）",
+                path.display(),
+                info.frames,
+                info.discarded_bytes
+            ));
+        }
         // 保存していない（復旧した音声はまだ .vdoc に無い）。
         self.mark_changed();
         self.recovery.items.retain(|r| r.id != id);

@@ -796,6 +796,17 @@ fn 未保存の編集を記録し_次の起動で戻せる() {
     wait_until("保存したら記録を片付ける", || {
         journals(&recovery).is_empty()
     });
+    // 16.26.4: 復旧したものを保存した Revision に復旧元を残す。
+    let saved = vdoc::open(&target).unwrap();
+    let current = saved.history.get(saved.history.current.unwrap()).unwrap();
+    assert!(
+        current
+            .note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("編集の復旧") && n.contains("重ねた")),
+        "{:?}",
+        current.note
+    );
     drop(handle);
     assert!(journals(&recovery).is_empty(), "未保存でなければ残さない");
 

@@ -114,6 +114,7 @@ fn snapshot(audio: Option<AudioPayload>) -> ProjectSnapshot {
         app: app(),
         expected: None,
         revision: RevisionPlan {
+            note: None,
             history: History::default(),
             parent: None,
             new_id: revision_id(0),
@@ -657,6 +658,7 @@ fn resave(opened: &OpenedProject, name: &str, parent: Option<Id16>, new_id: Id16
     snap.preserved = opened.preserved.clone();
     snap.expected = Some(opened.stamp);
     snap.revision = RevisionPlan {
+        note: None,
         history: opened.history.clone(),
         parent,
         new_id,

@@ -81,6 +81,8 @@ pub struct ProjectState {
     pub(crate) settings: vdoc::ProjectSettings,
     /// 読み取り専用の理由（編集ロックを取れなかった, 16.17.7）。
     read_only: Option<String>,
+    /// 次に作る Revision の注記（復旧した内容のとき。保存できたら消す, 16.26.4）。
+    pub(crate) pending_note: Option<String>,
 }
 
 impl ProjectState {
@@ -105,6 +107,7 @@ impl ProjectState {
             base: None,
             settings: vdoc::ProjectSettings::default(),
             read_only: None,
+            pending_note: None,
         }
     }
 
@@ -156,6 +159,7 @@ fn revision_view(revision: &vdoc::Revision) -> RevisionView {
             .iter()
             .filter_map(|c| revision_part(c))
             .collect(),
+        note: revision.note.clone(),
     }
 }
 
@@ -371,6 +375,7 @@ impl Core {
             history: opened.history,
             settings: opened.settings,
             read_only: None,
+            pending_note: None,
         };
         self.project_settings_changed();
         // `reset` で作った射影は前の音声のものなので作り直す。
@@ -453,6 +458,7 @@ impl Core {
             app: app_stamp(),
             expected,
             revision: RevisionPlan {
+                note: self.project.pending_note.clone(),
                 history: self.project.history.clone(),
                 parent: self.project.base,
                 new_id: self.ids.new_id(&|_| false),
@@ -491,6 +497,7 @@ impl Core {
                 self.project.base = saved.history.current;
                 self.project.history = saved.history;
                 self.project.last_saved_at = Some(vdoc::now_iso8601());
+                self.project.pending_note = None;
                 self.backups.last_save = std::time::Instant::now();
                 // 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。
                 if let (Some(track), Some(entry)) = (&mut self.recognition.audio, &saved.audio)
