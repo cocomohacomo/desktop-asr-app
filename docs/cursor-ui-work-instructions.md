@@ -157,3 +157,34 @@
 | §9.1 SetDictionaryTerms | 接続済み | LibrariesScreen 一括置換 |
 | §9.2 TermSuggested / FinalCommitted | 接続済み | Notice から辞書追加、本文追従 |
 | DevShell.tsx | 削除済み | main.tsx は AppShell |
+
+## 11. 第 3 弾（契約 v0.19.0・v0.20.0 の追加分）
+
+§9 の後に進める。詳細は ui-state-contract の APP-17 の節、ADR-0008・ADR-0009。
+
+| 優先 | 画面 | 足すもの | 要点 |
+|---|---|---|---|
+| 1 | 全体・APP-04 | `ProjectView.readOnly` | ある間は編集の操作（本文・分割・結合・話者・再認識・Undo/Redo・上書き保存）を無効にし、理由と「別名で保存すると編集できます」を常に見える場所に出す。押しても `Locked` で拒否される。開いたときの Notice `readOnly` は警告として出す |
+| 2 | APP-17 | `RecoveryView.kind`・`projectPath`・`title` | 一覧で録音（`recording`／無し）と未保存の編集（`edits`）を分けて示す。編集は「元の .vdoc・題名・最後に記録した日時」。戻すのは `ApplyRecovery`（`UnsavedChanges` なら確認して送り直す）。Notice `editsRecovered` の文をそのまま出す |
+| 3 | APP-16（設定・保存） | `SetAutosaveInterval { minutes }`・`BackupsView.autosaveMinutes` | 自動保存: 無効／10〜120 分（10 分刻み）。既定は無効。保存先の無い新規は自動保存しない旨を添える |
+
+Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries` に編集 1 件を足す。
+
+## 12. 検証結果（追記 2026-12-07・§11 実装後）
+
+### 12.1 コマンド実行結果
+
+| コマンド | 結果 |
+|---|---|
+| `pnpm --filter desktop typecheck` | 成功 |
+| `pnpm --filter desktop test` | 成功（14 files / 33 tests） |
+| `pnpm --filter desktop build` | 成功 |
+
+### 12.2 実装メモ
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| §11.1 `readOnly` | 接続済み | `ReadOnlyBanner`・編集操作無効・Mock `?scenario=readOnly`・`Locked` |
+| §11.2 Recovery `kind`/`edits` | 接続済み | `RecoveryBanner` 分岐・`editsRecovered` Notice・recoveries に編集 1 件 |
+| §11.3 `SetAutosaveInterval` | 接続済み | HomeScreen 自動保存セレクト・`BackupsView.autosaveMinutes` |
+| 契約型 | 取り込み | core ブランチから v0.19/v0.20 生成物 |

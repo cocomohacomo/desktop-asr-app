@@ -41,8 +41,18 @@ export function initialProjectBundle(name: ScenarioName): ProjectBundle {
     name === "recording" ||
     name === "saveFailed" ||
     name === "leftovers";
+  const readOnly =
+    name === "readOnly"
+      ? "ほかの PC がこの .vdoc を編集中です。"
+      : undefined;
+  const projectPath =
+    name === "home"
+      ? null
+      : name === "readOnly"
+        ? "C:/Users/mock/Documents/共有会議.vdoc"
+        : path;
   const revisions =
-    path == null
+    projectPath == null
       ? []
       : [
           revision(1, null, 1, "2026-12-06T10:00:00.000Z"),
@@ -50,8 +60,8 @@ export function initialProjectBundle(name: ScenarioName): ProjectBundle {
         ];
   return {
     open: name !== "home",
-    project: defaultProject(path, dirty, revisions),
-    backups: defaultBackups(path),
+    project: defaultProject(projectPath, dirty, revisions, readOnly),
+    backups: defaultBackups(projectPath),
     leftovers: name === "leftovers" || name === "home" ? sampleLeftovers() : [],
     appDbBackups: defaultAppDbBackups(),
     forceSaveFail: name === "saveFailed",
@@ -138,6 +148,15 @@ export function handleProjectCommand(
   };
 
   if (command.type === "Save") {
+    if (bundle.project.readOnly) {
+      return {
+        status: "rejected",
+        code: "Locked",
+        message:
+          bundle.project.readOnly +
+          " 別名で保存すると編集できます。",
+      };
+    }
     if (!bundle.project.path) {
       return {
         status: "rejected",
@@ -232,6 +251,7 @@ export function handleProjectCommand(
       dirty: false,
       revisions: [next],
       baseRevision: next.id,
+      // 別名保存でロック解除
     };
     bundle.backups = defaultBackups(command.path);
     mutators.setStatus({
@@ -443,6 +463,37 @@ export function handleProjectCommand(
     };
     mutators.emitAll([
       { type: "BackupsChanged", backups: structuredClone(bundle.backups) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetAutosaveInterval") {
+    if (command.minutes != null) {
+      if (command.minutes < 10 || command.minutes > 120 || command.minutes % 10 !== 0) {
+        return {
+          status: "rejected",
+          code: "InvalidSetting",
+          message: "自動保存は無効、または 10〜120 分（10 分刻み）です。",
+        };
+      }
+    }
+    bundle.backups = {
+      ...bundle.backups,
+      autosaveMinutes: command.minutes ?? undefined,
+    };
+    mutators.emitAll([
+      { type: "BackupsChanged", backups: structuredClone(bundle.backups) },
+      {
+        type: "Notice",
+        level: "info",
+        code: "autosaveUpdated",
+        message:
+          command.minutes == null
+            ? "自動保存を無効にしました。"
+            : bundle.project.path
+              ? `自動保存を ${command.minutes} 分に設定しました。`
+              : `自動保存を ${command.minutes} 分に設定しました（保存先のあるプロジェクトだけが対象です）。`,
+      },
     ]);
     return { status: "accepted" };
   }

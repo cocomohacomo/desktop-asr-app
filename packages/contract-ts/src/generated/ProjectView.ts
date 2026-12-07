@@ -25,4 +25,9 @@ revisions: Array<RevisionView>,
 /**
  * 今の文書の元の Revision（次の保存の親）。過去の Revision へ戻したらその Revision。
  */
-baseRevision: Id16 | null, };
+baseRevision: Id16 | null, 
+/**
+ * 読み取り専用で開いている理由（ほかの PC が編集中・ロックを確かめられない, 16.17.7）。
+ * あれば文書を変える操作と、この .vdoc への保存は `Locked`。別名で保存すると編集できる。
+ */
+readOnly?: string, };

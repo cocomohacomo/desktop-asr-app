@@ -1,4 +1,4 @@
-// 残った録音の復旧 Mock（APP-17 / v0.18）。
+// 残った録音・未保存編集の復旧 Mock（APP-17 / v0.18–v0.20）。
 import type {
   Command,
   CommandResult,
@@ -18,6 +18,7 @@ export function initialRecoveryBundle(
     recoveries: [
       {
         id: "rec-ok-1",
+        kind: "recording",
         path: "C:/Users/mock/AppData/Local/desktop-asr/recovery/ok.wav",
         createdAt: "2026-12-07T07:00:00.000Z",
         sampleRate: 16_000,
@@ -28,6 +29,7 @@ export function initialRecoveryBundle(
       },
       {
         id: "rec-bad-1",
+        kind: "recording",
         path: "C:/Users/mock/AppData/Local/desktop-asr/recovery/bad.wav",
         createdAt: "2026-12-07T06:00:00.000Z",
         sampleRate: 16_000,
@@ -35,6 +37,19 @@ export function initialRecoveryBundle(
         frames: 0,
         discardedBytes: 0,
         problem: "ヘッダを読めません。",
+      },
+      {
+        id: "rec-edits-1",
+        kind: "edits",
+        path: "C:/Users/mock/AppData/Local/desktop-asr/recovery/edits.json",
+        projectPath: "C:/Users/mock/Documents/サンプル会議.vdoc",
+        title: "サンプル会議",
+        createdAt: "2026-12-07T08:30:00.000Z",
+        sampleRate: 16_000,
+        channels: 1,
+        frames: 16_000 * 60,
+        discardedBytes: 0,
+        problem: null,
       },
     ],
   };
@@ -90,13 +105,18 @@ export function handleRecoveryCommand(
     bundle.recoveries = bundle.recoveries.filter(
       (r) => r.id !== command.recoveryId,
     );
+    const isEdits = recovery.kind === "edits";
     mutators.emitAll([
       ...recoverySnapshotEvents(bundle),
       {
         type: "Notice",
         level: "info",
-        code: "recoveryApplied",
-        message: "残った録音を開きました。",
+        code: isEdits ? "editsRecovered" : "recoveryApplied",
+        message: isEdits
+          ? recovery.projectPath
+            ? "未保存の編集を元の .vdoc に重ねて開きました。"
+            : "未保存の編集を新しいプロジェクトとして開きました。"
+          : "残った録音を開きました。",
       },
     ]);
     return { status: "accepted" };
@@ -111,7 +131,6 @@ export function handleRecoveryCommand(
         message: "復旧データが見つかりません。",
       };
     }
-    // 一覧から外さず、後でまた出す（Mock では Notice のみ）
     mutators.emitAll([
       {
         type: "Notice",

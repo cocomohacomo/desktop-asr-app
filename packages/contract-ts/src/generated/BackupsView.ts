@@ -18,6 +18,10 @@ reason: string | null,
  */
 intervalMinutes: number, 
 /**
+ * 自動保存の間隔（分, 10.2）。無ければ自動保存しない（既定）。保存先のあるプロジェクトだけが対象。
+ */
+autosaveMinutes?: number, 
+/**
  * 作成中。
  */
 running: boolean, 

@@ -6,6 +6,7 @@ import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { LeftoverBanner } from "../components/LeftoverBanner.tsx";
 import { PlaybackBar } from "../components/PlaybackBar.tsx";
+import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoveryBanner } from "../components/RecoveryBanner.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar } from "../components/StatusBar.tsx";
@@ -29,6 +30,7 @@ export interface MainEditorProps {
   session: DocumentSession;
   versionNote?: string;
   onSave: () => void;
+  onSaveAs: () => void;
   onGoHome: () => void;
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
@@ -61,6 +63,7 @@ export function MainEditor({
   session,
   versionNote = "",
   onSave,
+  onSaveAs,
   onGoHome,
   onOpenLibraries,
   leftovers,
@@ -80,6 +83,7 @@ export function MainEditor({
   const saving = session.status?.save.state === "saving";
   const asrRunning = session.status?.asr.state === "running";
   const engineUnavailable = session.status?.engines.live === "error";
+  const readOnly = Boolean(session.project?.readOnly);
   const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
   const hasAudio = Boolean(session.document?.audio);
 
@@ -164,7 +168,9 @@ export function MainEditor({
         undoLabel={session.undoLabel}
         redoLabel={session.redoLabel}
         saving={saving}
+        readOnly={readOnly}
         onSave={onSave}
+        onSaveAs={onSaveAs}
         onUndo={() => void session.run({ type: "Undo" })}
         onRedo={() => void session.run({ type: "Redo" })}
         onStartRecording={() => void session.run({ type: "StartRecording" })}
@@ -173,21 +179,34 @@ export function MainEditor({
           void session.run({ type: "StartRecognition" })
         }
         recognitionDisabled={
-          !hasAudio || asrRunning || engineUnavailable || saving || recording
+          !hasAudio ||
+          asrRunning ||
+          engineUnavailable ||
+          saving ||
+          recording ||
+          readOnly
         }
         recognitionDisabledReason={
-          engineUnavailable
-            ? "認識エンジンが使えません"
-            : asrRunning
-              ? "認識中です"
-              : !hasAudio
-                ? "音声がありません（先に取り込むか録音してください）"
-                : undefined
+          readOnly
+            ? session.project?.readOnly ?? "読み取り専用です"
+            : engineUnavailable
+              ? "認識エンジンが使えません"
+              : asrRunning
+                ? "認識中です"
+                : !hasAudio
+                  ? "音声がありません（先に取り込むか録音してください）"
+                  : undefined
         }
         onGoHome={onGoHome}
         onOpenLibraries={() => onOpenLibraries("voiceprints")}
       />
       <StatusBar status={session.status} lastResult={session.lastResult} />
+      {session.project?.readOnly && (
+        <ReadOnlyBanner
+          reason={session.project.readOnly}
+          onSaveAs={onSaveAs}
+        />
+      )}
       <RecoveryBanner
         recoveries={recoveries}
         onApply={onApplyRecovery}
@@ -260,6 +279,7 @@ export function MainEditor({
               document={session.document}
               recognitionLocks={session.recognitionLocks}
               compact={false}
+              readOnly={readOnly}
               onCommand={session.run}
             />
           ) : (
@@ -278,7 +298,7 @@ export function MainEditor({
             document={session.document}
             partial={session.partial}
             onCommand={session.run}
-            readOnly={saving}
+            readOnly={saving || readOnly}
             focusSegmentId={focusSegmentId}
             followSegmentId={session.followSegmentId}
             onUserScrollTranscript={session.clearFollowSegment}

@@ -11,7 +11,9 @@ export interface AppHeaderProps {
   undoLabel: string | null;
   redoLabel: string | null;
   saving?: boolean;
+  readOnly?: boolean;
   onSave: () => void;
+  onSaveAs?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onStartRecording: () => void;
@@ -34,7 +36,9 @@ export function AppHeader({
   undoLabel,
   redoLabel,
   saving = false,
+  readOnly = false,
   onSave,
+  onSaveAs,
   onUndo,
   onRedo,
   onStartRecording,
@@ -49,7 +53,9 @@ export function AppHeader({
   return (
     <header className={styles.header}>
       <h1 className={styles.title}>{projectName}</h1>
-      <span className={styles.meta}>{saveLabel}</span>
+      <span className={styles.meta}>
+        {readOnly ? "読み取り専用" : saveLabel}
+      </span>
       {recording && (
         <span
           className={styles.level}
@@ -71,13 +77,13 @@ export function AppHeader({
             録音停止
           </Button>
         ) : (
-          <Button disabled={saving} onClick={onStartRecording}>
+          <Button disabled={saving || readOnly} onClick={onStartRecording}>
             録音開始
           </Button>
         )}
         {onStartRecognition && (
           <Button
-            disabled={recognitionDisabled}
+            disabled={recognitionDisabled || readOnly}
             title={recognitionDisabledReason}
             onClick={onStartRecognition}
           >
@@ -85,20 +91,30 @@ export function AppHeader({
           </Button>
         )}
         <Button
-          disabled={!canUndo || saving}
+          disabled={!canUndo || saving || readOnly}
           title={undoLabel ?? undefined}
           onClick={onUndo}
         >
           元に戻す
         </Button>
         <Button
-          disabled={!canRedo || saving}
+          disabled={!canRedo || saving || readOnly}
           title={redoLabel ?? undefined}
           onClick={onRedo}
         >
           やり直す
         </Button>
-        <Button variant="primary" disabled={saving} onClick={onSave}>
+        {onSaveAs && (
+          <Button disabled={saving} onClick={onSaveAs}>
+            別名で保存
+          </Button>
+        )}
+        <Button
+          variant="primary"
+          disabled={saving || readOnly}
+          title={readOnly ? "読み取り専用のため上書き保存できません" : undefined}
+          onClick={onSave}
+        >
           {saving ? "保存中…" : "保存"}
         </Button>
       </div>

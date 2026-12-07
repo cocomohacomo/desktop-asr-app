@@ -39,6 +39,7 @@ export function defaultProject(
   path: string | null,
   dirty: boolean,
   revisions: RevisionView[] = [],
+  readOnly?: string,
 ): ProjectView {
   const name = path
     ? path.split(/[/\\]/).at(-1) ?? "無題"
@@ -49,6 +50,7 @@ export function defaultProject(
     dirty,
     revisions,
     baseRevision: revisions.at(-1)?.id ?? null,
+    ...(readOnly ? { readOnly } : {}),
   };
 }
 
@@ -60,6 +62,7 @@ export function defaultBackups(
       available: true,
       reason: null,
       intervalMinutes: 30,
+      autosaveMinutes: undefined,
       running: false,
       items: [],
     };
@@ -68,6 +71,7 @@ export function defaultBackups(
     available: true,
     reason: null,
     intervalMinutes: 30,
+    autosaveMinutes: undefined,
     running: false,
     items: [
       {

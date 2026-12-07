@@ -164,7 +164,7 @@ export function HomeScreen({
           ))}
         </ul>
         <label className={styles.interval}>
-          間隔（分）
+          バックアップ間隔（分）
           <input
             type="number"
             min={10}
@@ -177,6 +177,31 @@ export function HomeScreen({
             }}
           />
         </label>
+        <label className={styles.interval}>
+          自動保存
+          <select
+            defaultValue={
+              backups?.autosaveMinutes == null
+                ? ""
+                : String(backups.autosaveMinutes)
+            }
+            onChange={(e) => {
+              const raw = e.target.value;
+              const minutes = raw === "" ? null : Number(raw);
+              void onCommand({ type: "SetAutosaveInterval", minutes });
+            }}
+          >
+            <option value="">無効（既定）</option>
+            {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
+              <option key={m} value={m}>
+                {m} 分
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className={styles.meta}>
+          自動保存は保存先のあるプロジェクトだけが対象です。未保存の新規は自動保存しません。
+        </p>
       </section>
 
       <section className={styles.panel} aria-label="アプリDBバックアップ">
