@@ -563,3 +563,137 @@ fn 残った録音を起動時に見つけて復旧し_保存したら片付け�
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 10.2: 自動保存は既定で無効。有効にすると、保存先があり変更があるときだけ間隔ごとに保存の時期になる。
+#[test]
+fn 自動保存は有効にしたときだけ_保存先と変更があれば時期になる() {
+    use std::time::{Duration, Instant};
+    let dir = dir("autosave");
+    let mut core = recognized(&dir);
+    let later = |minutes: u64| Instant::now() + Duration::from_secs(minutes * 60 + 1);
+    assert!(!core.autosave_due(later(600)), "既定は無効");
+    assert_eq!(
+        reject_code(&core.set_autosave_interval(Some(15)).0),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert_eq!(
+        core.set_autosave_interval(Some(10)).0,
+        CommandResult::Accepted
+    );
+    assert!(
+        !core.autosave_due(later(10)),
+        "保存先が無ければ（無題）しない"
+    );
+
+    let target = dir.join("会議.vdoc");
+    save_now(&mut core, target.to_str());
+    assert!(!core.autosave_due(later(10)), "変更が無ければしない");
+    let (result, _) = core.execute(&insert(&core, "あ"));
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(!core.autosave_due(Instant::now()), "間隔の前はしない");
+    assert!(core.autosave_due(later(10)));
+    // 保存すると起点が進む。
+    save_now(&mut core, None);
+    let (result, _) = core.execute(&insert(&core, "い"));
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(!core.autosave_due(Instant::now() + Duration::from_secs(9 * 60)));
+    assert_eq!(core.set_autosave_interval(None).0, CommandResult::Accepted);
+    assert!(!core.autosave_due(later(600)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 16.17.7・16.18.7: 共有 .vdoc は最初に開いた実行が編集権を持ち、ほかの PC が持つものは読み取り専用で開く。
+/// 読み取り専用では編集も上書き保存もできず、別名で保存すると編集できる。
+#[test]
+fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保存で編集できる() {
+    let dir = dir("lock");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE);
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    handle.execute(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    let mine = dir.join("p.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: mine.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    let my_lock = dir.join("p.vdoc.lock");
+    assert!(my_lock.exists(), "保存した .vdoc の編集権を持つ");
+
+    // ほかの PC が編集中の .vdoc。
+    let shared = dir.join("shared.vdoc");
+    std::fs::copy(&mine, &shared).unwrap();
+    let foreign = r#"{"host":"other-pc","user":"someone","pid":1,"instance":"x","acquiredAt":"2026-01-01T00:00:00Z"}"#;
+    std::fs::write(dir.join("shared.vdoc.lock"), foreign).unwrap();
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: shared.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project }
+            if project.read_only.as_deref().is_some_and(|r| r.contains("other-pc")))
+    });
+    assert!(!my_lock.exists(), "前の .vdoc の編集権は手放す");
+    assert_eq!(
+        reject_code(&handle.execute(Command::Save)),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::SetProjectKnownSpeakers { profile_ids: None })),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::SaveAs {
+            path: shared.to_str().unwrap().into()
+        })),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("shared.vdoc.lock")).unwrap(),
+        foreign,
+        "ほかの PC のロックは消さない"
+    );
+
+    let copy = dir.join("copy.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: copy.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project }
+            if project.read_only.is_none() && project.path.as_deref() == copy.to_str())
+    });
+    assert!(dir.join("copy.vdoc.lock").exists());
+    assert_eq!(
+        handle.execute(Command::CloseProject {
+            discard_unsaved: None
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.path.is_none()),
+    );
+    assert!(!dir.join("copy.vdoc.lock").exists(), "閉じたら手放す");
+}

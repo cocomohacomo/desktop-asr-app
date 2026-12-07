@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use audio::AudioSource;
 use contract::{
-    CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart, RevisionView,
-    SaveState, SaveStatus,
+    Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
+    RevisionView, SaveState, SaveStatus,
 };
 use domain::{Id16, SampleRate};
 use vdoc::{
@@ -79,6 +79,8 @@ pub struct ProjectState {
     base: Option<Id16>,
     /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
     pub(crate) settings: vdoc::ProjectSettings,
+    /// 読み取り専用の理由（編集ロックを取れなかった, 16.17.7）。
+    read_only: Option<String>,
 }
 
 impl ProjectState {
@@ -102,6 +104,7 @@ impl ProjectState {
             history: History::default(),
             base: None,
             settings: vdoc::ProjectSettings::default(),
+            read_only: None,
         }
     }
 
@@ -203,8 +206,54 @@ impl Core {
                     .map(revision_view)
                     .collect(),
                 base_revision: project.base.map(|b| b.as_str().into()),
+                read_only: project.read_only.clone(),
             },
         }
+    }
+
+    /// 読み取り専用にする・やめる（アクターが編集ロックの結果で決める）。
+    pub fn set_read_only(&mut self, reason: Option<String>) -> Vec<CoreEvent> {
+        if self.project.read_only == reason {
+            return Vec::new();
+        }
+        self.project.read_only = reason;
+        vec![self.project_event()]
+    }
+
+    pub fn read_only(&self) -> Option<&str> {
+        self.project.read_only.as_deref()
+    }
+
+    /// 読み取り専用のときに拒否するコマンド（文書を変える操作と、開いている .vdoc への保存）。
+    pub fn read_only_rejection(&self, command: &Command) -> Option<CommandResult> {
+        let reason = self.project.read_only.as_deref()?;
+        let blocked = match command {
+            Command::CommitSegmentEdit { .. }
+            | Command::SplitSegment { .. }
+            | Command::MergeSegments { .. }
+            | Command::MergeChunks { .. }
+            | Command::AssignSpeaker { .. }
+            | Command::ApplySuggestion { .. }
+            | Command::Undo
+            | Command::Redo
+            | Command::Save
+            | Command::RestoreRevision { .. }
+            | Command::StartRecognition
+            | Command::RequestReRecognition { .. }
+            | Command::ReRecognizeRange { .. }
+            | Command::MoveChunkBoundary { .. }
+            | Command::SetProjectAsrSetting { .. }
+            | Command::SetProjectKnownSpeakers { .. }
+            | Command::SetProjectDictionaries { .. } => true,
+            Command::SaveAs { path } => self.project.path.as_deref() == Some(Path::new(path)),
+            _ => false,
+        };
+        blocked.then(|| {
+            rejected(
+                RejectCode::Locked,
+                format!("{reason} 編集するには別名で保存してください。"),
+            )
+        })
     }
 
     pub(crate) fn save_status(&self) -> SaveStatus {
@@ -321,6 +370,7 @@ impl Core {
             base: opened.history.current,
             history: opened.history,
             settings: opened.settings,
+            read_only: None,
         };
         self.project_settings_changed();
         // `reset` で作った射影は前の音声のものなので作り直す。
@@ -441,6 +491,7 @@ impl Core {
                 self.project.base = saved.history.current;
                 self.project.history = saved.history;
                 self.project.last_saved_at = Some(vdoc::now_iso8601());
+                self.backups.last_save = std::time::Instant::now();
                 // 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。
                 if let (Some(track), Some(entry)) = (&mut self.recognition.audio, &saved.audio)
                     && job.audio.as_ref() == Some(&track.source)

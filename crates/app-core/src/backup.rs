@@ -42,6 +42,10 @@ pub struct BackupState {
     items: Vec<BackupInfo>,
     /// 前回の自動バックアップの判断の時刻（周期の起点）。
     last_attempt: Instant,
+    /// 自動保存の間隔（分）。無ければしない（10.2）。
+    autosave_minutes: Option<u32>,
+    /// 前回の保存（自動・手動）の時刻（自動保存の起点）。
+    pub(crate) last_save: Instant,
 }
 
 impl Default for BackupState {
@@ -52,6 +56,8 @@ impl Default for BackupState {
             running: None,
             items: Vec::new(),
             last_attempt: Instant::now(),
+            autosave_minutes: None,
+            last_save: Instant::now(),
         }
     }
 }
@@ -68,6 +74,11 @@ impl BackupState {
     pub fn interval(&self) -> Duration {
         Duration::from_secs(u64::from(self.interval_minutes) * 60)
     }
+}
+
+/// 自動保存の間隔として受け付ける値（10〜120 分の 10 分単位）。
+pub fn valid_autosave_minutes(minutes: u32) -> bool {
+    (10..=120).contains(&minutes) && minutes % 10 == 0
 }
 
 /// 残った保存の一時ファイル。
@@ -94,6 +105,7 @@ impl Core {
                 available: b.unavailable.is_none(),
                 reason: b.unavailable.clone(),
                 interval_minutes: b.interval_minutes,
+                autosave_minutes: b.autosave_minutes,
                 running: b.running.is_some(),
                 items: b
                     .items
@@ -148,6 +160,42 @@ impl Core {
         let mut events = vec![self.backups_event()];
         events.extend(self.persist_setting(crate::settings::BACKUP_MINUTES, &minutes));
         (CommandResult::Accepted, events)
+    }
+
+    pub fn set_autosave_interval(
+        &mut self,
+        minutes: Option<u32>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if minutes.is_some_and(|m| !valid_autosave_minutes(m)) {
+            return (
+                rejected(
+                    RejectCode::InvalidSetting,
+                    "自動保存の間隔は 10〜120 分の 10 分単位で指定してください。",
+                ),
+                Vec::new(),
+            );
+        }
+        if self.backups.autosave_minutes.is_none() {
+            // 有効にしたときから数える。
+            self.backups.last_save = Instant::now();
+        }
+        self.backups.autosave_minutes = minutes;
+        let mut events = vec![self.backups_event()];
+        events
+            .extend(self.persist_setting(crate::settings::AUTOSAVE_MINUTES, &minutes.unwrap_or(0)));
+        (CommandResult::Accepted, events)
+    }
+
+    /// 自動保存の時期か（保存先があり、変更があり、保存中でない）。
+    pub fn autosave_due(&self, now: Instant) -> bool {
+        let Some(minutes) = self.backups.autosave_minutes else {
+            return false;
+        };
+        self.project.path().is_some()
+            && self.project.is_dirty()
+            && !self.project.is_saving()
+            && now.saturating_duration_since(self.backups.last_save)
+                >= Duration::from_secs(u64::from(minutes) * 60)
     }
 
     /// バックアップを始めてよいか。よければ作成中にして、複製元とプロジェクトIDを返す。

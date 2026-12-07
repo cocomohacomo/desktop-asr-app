@@ -1,0 +1,260 @@
+//! 共有 .vdoc の編集ロック（基本仕様 16.17.7・16.18・16.18.7, ADR-0008）。
+//!
+//! - .vdoc の隣に `<名前>.vdoc.lock`（所有者の PC・OS ユーザー・プロセス・アプリの実行ごとの ID・取得日時）を
+//!   新規作成で置く。作れたら編集権を持つ。最初に開いた PC が編集権を取る。
+//! - 既にあれば所有者を確かめる。自分の実行のものなら編集できる。同じ PC で所有者のプロセスが
+//!   無いと確かめられたら（異常終了の残り）取り直す。ほかの PC・確かめられない・読めないときは
+//!   読み取り専用にする（経過時間だけでは解除しない）。
+//! - 手放すときは、中身が自分の実行のものであることを確かめてから消す。
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// ロックの所有者（この実行）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner {
+    pub host: String,
+    pub user: String,
+    pub pid: u32,
+    /// アプリの実行ごとの ID（PID の再利用と区別する）。
+    pub instance: String,
+    pub acquired_at: String,
+}
+
+impl Owner {
+    /// この実行の所有者。
+    pub fn current() -> Self {
+        Self {
+            host: host_name(),
+            user: user_name(),
+            pid: std::process::id(),
+            instance: format!("{:016x}", rand::random::<u64>()),
+            acquired_at: vdoc::now_iso8601(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!("{}（{}）", self.host, self.user)
+    }
+}
+
+/// 取得の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acquired {
+    /// 編集権を持つ（ロックファイルの場所）。
+    Owned(PathBuf),
+    /// 読み取り専用（理由）。
+    ReadOnly(String),
+}
+
+/// .vdoc のロックファイルの場所。
+pub fn lock_path(vdoc: &Path) -> PathBuf {
+    let mut name = vdoc
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(".lock");
+    vdoc.with_file_name(name)
+}
+
+/// 編集権を取る。
+pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
+    let path = lock_path(vdoc);
+    for _ in 0..2 {
+        match create(&path, me) {
+            Ok(()) => return Acquired::Owned(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Acquired::ReadOnly(format!(
+                    "編集ロックを作れないため、読み取り専用で開きました（{e}）。"
+                ));
+            }
+        }
+        let Some(owner) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
+        else {
+            return Acquired::ReadOnly(
+                "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
+            );
+        };
+        if owner.instance == me.instance {
+            return Acquired::Owned(path);
+        }
+        if owner.host != me.host {
+            return Acquired::ReadOnly(format!(
+                "{} が編集中のため、読み取り専用で開きました。",
+                owner.describe()
+            ));
+        }
+        match process_alive(owner.pid) {
+            Some(false) => {
+                // 同じ PC で所有者のプロセスが無い: 異常終了の残り。消して取り直す。
+                if std::fs::remove_file(&path).is_err() {
+                    break;
+                }
+            }
+            Some(true) => {
+                return Acquired::ReadOnly(format!(
+                    "この PC の別のアプリ（{}）が編集中のため、読み取り専用で開きました。",
+                    owner.user
+                ));
+            }
+            None => break,
+        }
+    }
+    Acquired::ReadOnly("編集ロックの状態を確かめられないため、読み取り専用で開きました。".into())
+}
+
+fn create(path: &Path, me: &Owner) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let body = serde_json::to_vec_pretty(me).map_err(std::io::Error::other)?;
+    let written = file.write_all(&body).and_then(|()| file.sync_all());
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// 手放す（自分の実行のものだけ消す）。
+pub fn release(lock: &Path, me: &Owner) {
+    let mine = std::fs::read(lock)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
+        .is_some_and(|o| o.instance == me.instance);
+    if mine {
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+fn host_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|s| s.trim().to_owned())
+        })
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// OS のログインユーザー名（取れなければ unknown, 16.18）。
+fn user_name() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
+fn process_alive(pid: u32) -> Option<bool> {
+    if pid == std::process::id() {
+        return Some(true);
+    }
+    if cfg!(target_os = "linux") {
+        return Some(Path::new(&format!("/proc/{pid}")).exists());
+    }
+    if cfg!(windows) {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")));
+    }
+    // macOS など: kill -0（シグナルは送らない）。
+    let status = std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    Some(status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vdoc-lock-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn first_opener_owns_and_others_are_read_only() {
+        let dir = dir("owner");
+        let vdoc = dir.join("会議.vdoc");
+        let me = Owner::current();
+        let Acquired::Owned(lock) = acquire(&vdoc, &me) else {
+            panic!("取れる");
+        };
+        assert_eq!(lock, dir.join("会議.vdoc.lock"));
+        assert_eq!(
+            acquire(&vdoc, &me),
+            Acquired::Owned(lock.clone()),
+            "自分の実行は再取得できる"
+        );
+
+        // 別の PC。
+        let other = Owner {
+            host: "other-pc".into(),
+            instance: "x".into(),
+            ..Owner::current()
+        };
+        assert!(matches!(acquire(&vdoc, &other), Acquired::ReadOnly(r) if r.contains(&me.host)));
+        // ほかの実行は消さない。
+        release(&lock, &other);
+        assert!(lock.exists());
+        release(&lock, &me);
+        assert!(!lock.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_lock_of_a_dead_process_on_this_pc_is_taken_over() {
+        let dir = dir("stale");
+        let vdoc = dir.join("会議.vdoc");
+        let me = Owner::current();
+        // 終わったプロセスの PID（子プロセスを起こして終わらせる）。
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let stale = Owner {
+            pid: dead,
+            instance: "dead".into(),
+            ..me.clone()
+        };
+        std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
+
+        // 読めないロックは解除しない。
+        std::fs::write(lock_path(&vdoc), b"broken").unwrap();
+        assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
+        assert_eq!(std::fs::read(lock_path(&vdoc)).unwrap(), b"broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -306,6 +306,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.18.0: 起動時に `RecoveriesChanged { recoveries }`（残っていた録音。購読開始時にも届く）。1 件は `{ id, path, createdAt, sampleRate, channels, frames（有効な範囲）, discardedBytes（捨てた書きかけ）, problem }`。`problem` があるものは開けない（削除だけ）。操作: `ApplyRecovery { recoveryId, discardUnsaved? }`（新しい未保存のプロジェクトとして開く。`UnsavedChanges` なら確認して送り直す。保存すると録音ファイルは片付く）、`DiscardRecoveryLater { recoveryId }`（今回だけ一覧から外す。次の起動でまた出る）、`DeleteRecovery { recoveryId }`（利用者が確かめてから消す）。保存の一時ファイルは従来どおり `LeftoversChanged`・`RecoverLeftover`・`DiscardLeftover`。
 
+契約 v0.19.0（ADR-0008）: `ProjectView.readOnly`（理由の文。無ければ編集できる）。ある間は編集・上書き保存が `Locked` で拒否されるので、編集の操作を無効にし、理由と「別名で保存すると編集できます」を常に見える場所に出す。開いたときに `Notice { code: "readOnly" }`。自動保存: `SetAutosaveInterval { minutes }`（`null` で無効、10〜120 分・10 分刻み）、現在値は `BackupsView.autosaveMinutes`（設定画面の保存の項目）。
+
 ---
 
 ## 6. 拒否理由コードと表示

@@ -28,6 +28,8 @@ pub(crate) const SUGGEST_TERMS: &str = "asr.suggestTerms";
 pub(crate) const HOTWORDS: &str = "asr.hotwords";
 /// プロジェクトのバックアップの周期（分）。
 pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
+/// 自動保存の間隔（分）。0 はしない。
+pub(crate) const AUTOSAVE_MINUTES: &str = "save.autosaveMinutes";
 
 /// エンジンの生成時の設定。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,12 +217,21 @@ impl Core {
                     .ok()
                     .flatten()
                     .filter(|m| crate::backup::valid_backup_minutes(*m));
+                let autosave = store
+                    .setting::<u32>(AUTOSAVE_MINUTES)
+                    .ok()
+                    .flatten()
+                    .filter(|m| crate::backup::valid_autosave_minutes(*m));
                 self.settings.use_store(store);
                 self.settings.storage_problem = None;
-                match minutes {
+                let mut events = match minutes {
                     Some(minutes) => self.set_backup_interval(minutes).1,
                     None => Vec::new(),
+                };
+                if autosave.is_some() {
+                    events.extend(self.set_autosave_interval(autosave).1);
                 }
+                events
             }
             Err(e) => self.attach_settings_failed(&format!(
                 "{e}。ファイルはそのまま残しています: {}",

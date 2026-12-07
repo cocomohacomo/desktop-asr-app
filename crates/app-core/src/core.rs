@@ -379,6 +379,9 @@ impl Core {
     /// コマンドを処理する。拒否した場合は状態を変えない。
     #[allow(clippy::too_many_lines)] // コマンドの振り分け
     pub fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
+        if let Some(rejected) = self.read_only_rejection(command) {
+            return (rejected, Vec::new());
+        }
         match command {
             Command::GetDocumentSnapshot => (CommandResult::Accepted, self.snapshot_events()),
             Command::CommitSegmentEdit {

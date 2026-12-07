@@ -137,6 +137,11 @@ pub enum Command {
     SetBackupInterval {
         minutes: u32,
     },
+    /// 自動保存の間隔（分, 10.2）。`null` で止める。10〜120 の 10 分単位。範囲外は `InvalidSetting`。
+    /// 保存先のある（一度保存した・開いた）プロジェクトに変更があるとき、手動の保存と同じく保存する。
+    SetAutosaveInterval {
+        minutes: Option<u32>,
+    },
     /// 残った保存の一時ファイルを「(復旧)」の別名にして開く（元の .vdoc は変えない）。
     #[serde(rename_all = "camelCase")]
     RecoverLeftover {

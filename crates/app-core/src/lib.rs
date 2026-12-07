@@ -23,6 +23,7 @@ mod core;
 mod db_backup;
 pub mod demo;
 mod learning;
+mod lock;
 mod playback;
 mod project;
 pub mod projection;

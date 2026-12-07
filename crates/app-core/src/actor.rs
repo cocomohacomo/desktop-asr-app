@@ -166,6 +166,11 @@ struct Feeding {
 
 struct Actor {
     core: Core,
+    /// 共有 .vdoc の編集ロックの所有者（この実行）と、持っているロック（.vdoc とロックファイル）。
+    lock_owner: crate::lock::Owner,
+    held_lock: Option<(PathBuf, PathBuf)>,
+    /// 別名で保存する先のロック（保存が成功したら持ち替える）。
+    pending_lock: Option<(PathBuf, PathBuf)>,
     services: Services,
     sinks: Vec<EventSink>,
     streams: Vec<StreamSink>,
@@ -189,7 +194,12 @@ impl Actor {
     fn handle(&mut self, message: Message) -> bool {
         match message {
             Message::Execute(command, reply) => {
-                let (result, mut events) = self.execute(&command);
+                let (result, mut events) = match self.core.read_only_rejection(&command) {
+                    Some(rejected) => (rejected, Vec::new()),
+                    None => self.execute(&command),
+                };
+                // 別のプロジェクトになったら編集ロックを手放す。
+                self.sync_lock();
                 if matches!(result, CommandResult::Accepted) {
                     // 編集で再生対象の Segment が消えた・範囲が変わった。
                     let (more, actions) = self.core.playback_after_change();
@@ -256,6 +266,15 @@ impl Actor {
                     None => None,
                 };
                 events.extend(self.core.save_finished_with(result, cached));
+                if saved_ok {
+                    if let Some((vdoc, lock)) = self.pending_lock.take() {
+                        self.release_lock();
+                        self.held_lock = Some((vdoc, lock));
+                    }
+                    events.extend(self.core.set_read_only(None));
+                } else {
+                    self.drop_pending_lock();
+                }
                 if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok)
                     && let Err(e) = std::fs::remove_file(&journal)
                 {
@@ -326,6 +345,7 @@ impl Actor {
                 }
                 // バッチの処理中の Job を止め、中断と記録してから終える。
                 self.batch_on_exit();
+                self.release_lock();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
                 drop(self.services.player.take());
@@ -387,9 +407,15 @@ impl Actor {
                 }
             }
         };
+        let acquired = crate::lock::acquire(Path::new(path), &self.lock_owner);
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
+            outcome.1.extend(self.take_lock(Path::new(path), acquired));
+        } else if let crate::lock::Acquired::Owned(lock) = acquired
+            && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
+        {
+            crate::lock::release(&lock, &self.lock_owner);
         }
         self.stop_after(outcome)
     }
@@ -411,6 +437,57 @@ impl Actor {
                 notices.push(audio_cache_failed(&reason));
                 inside
             }
+        }
+    }
+
+    /// 開いた .vdoc の編集ロックの結果を反映する（前のロックは手放す）。
+    fn take_lock(&mut self, vdoc: &Path, acquired: crate::lock::Acquired) -> Vec<CoreEvent> {
+        match acquired {
+            crate::lock::Acquired::Owned(lock) => {
+                if self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock) {
+                    self.release_lock();
+                }
+                self.held_lock = Some((vdoc.to_path_buf(), lock));
+                self.core.set_read_only(None)
+            }
+            crate::lock::Acquired::ReadOnly(reason) => {
+                self.release_lock();
+                let mut events = self.core.set_read_only(Some(reason.clone()));
+                events.push(CoreEvent::Notice {
+                    level: contract::NoticeLevel::Warning,
+                    code: "readOnly".into(),
+                    message: reason,
+                });
+                events
+            }
+        }
+    }
+
+    /// 持っている編集ロックを手放す。
+    fn release_lock(&mut self) {
+        if let Some((_, lock)) = self.held_lock.take() {
+            crate::lock::release(&lock, &self.lock_owner);
+        }
+    }
+
+    fn drop_pending_lock(&mut self) {
+        if let Some((_, lock)) = self.pending_lock.take()
+            && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
+        {
+            crate::lock::release(&lock, &self.lock_owner);
+        }
+    }
+
+    /// 開いている .vdoc が替わった（新規・取り込み・閉じる等）なら、前のロックを手放す。
+    fn sync_lock(&mut self) {
+        let current = self.core.project_state().path().map(Path::to_path_buf);
+        if self.pending_lock.is_none()
+            && self
+                .held_lock
+                .as_ref()
+                .is_some_and(|(vdoc, _)| Some(vdoc) != current.as_ref())
+        {
+            self.release_lock();
         }
     }
 
@@ -465,9 +542,37 @@ impl Actor {
 
     /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
     fn save(&mut self, target: Option<&str>) -> (CommandResult, Vec<CoreEvent>) {
+        if target.is_none()
+            && let Some(rejected) = self.core.read_only_rejection(&Command::Save)
+        {
+            return (rejected, Vec::new());
+        }
+        // 新しい保存先なら、先に編集ロックを取る（ほかで編集中なら保存しない, 16.17.7）。
+        let target_path = target
+            .map(PathBuf::from)
+            .or_else(|| self.core.project_state().path().map(Path::to_path_buf));
+        if let Some(t) = target_path
+            && self.held_lock.as_ref().map(|(v, _)| v) != Some(&t)
+        {
+            match crate::lock::acquire(&t, &self.lock_owner) {
+                crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
+                crate::lock::Acquired::ReadOnly(reason) => {
+                    return (
+                        CommandResult::rejected(
+                            RejectCode::Locked,
+                            format!("保存先の .vdoc を保存できません: {reason}"),
+                        ),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
         let (request, mut events) = match self.core.begin_save(target) {
             Ok(started) => started,
-            Err(rejected) => return (rejected, Vec::new()),
+            Err(rejected) => {
+                self.drop_pending_lock();
+                return (rejected, Vec::new());
+            }
         };
         self.maintenance.save_started(&request.target);
         let sender = self.sender.clone();
@@ -537,6 +642,7 @@ impl Actor {
             | Command::BackupProject
             | Command::RestoreBackup { .. }
             | Command::SetBackupInterval { .. }
+            | Command::SetAutosaveInterval { .. }
             | Command::RecoverLeftover { .. }
             | Command::DiscardLeftover { .. }
             | Command::RequestWaveform { .. } => self.execute_maintenance(command),
@@ -1132,6 +1238,9 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
+            lock_owner: crate::lock::Owner::current(),
+            held_lock: None,
+            pending_lock: None,
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),

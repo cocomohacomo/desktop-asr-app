@@ -178,6 +178,7 @@ impl Actor {
                 discard_unsaved,
             } => self.restore_backup(backup_id, path.as_deref(), discard_unsaved.unwrap_or(false)),
             Command::SetBackupInterval { minutes } => self.core.set_backup_interval(*minutes),
+            Command::SetAutosaveInterval { minutes } => self.core.set_autosave_interval(*minutes),
             Command::RequestWaveform {
                 request_id,
                 from,
@@ -312,11 +313,16 @@ impl Actor {
 
     /// 周期の合図: 時期なら自動バックアップを始める。
     pub(super) fn tick(&mut self) -> Vec<CoreEvent> {
-        if self.core.backup_due(std::time::Instant::now()) {
-            self.start_backup(false).1
-        } else {
-            Vec::new()
+        let now = std::time::Instant::now();
+        let mut events = Vec::new();
+        // 自動保存（10.2）: 手動の保存と同じ（保存履歴も残す）。
+        if self.core.autosave_due(now) {
+            events.extend(self.save(None).1);
         }
+        if self.core.backup_due(now) {
+            events.extend(self.start_backup(false).1);
+        }
+        events
     }
 
     /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら作らない）。

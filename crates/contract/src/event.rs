@@ -165,6 +165,11 @@ pub struct ProjectView {
     pub revisions: Vec<RevisionView>,
     /// 今の文書の元の Revision（次の保存の親）。過去の Revision へ戻したらその Revision。
     pub base_revision: Option<Id16>,
+    /// 読み取り専用で開いている理由（ほかの PC が編集中・ロックを確かめられない, 16.17.7）。
+    /// あれば文書を変える操作と、この .vdoc への保存は `Locked`。別名で保存すると編集できる。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<String>,
 }
 
 /// 保存履歴の 1 件（16.34.7）。
@@ -204,6 +209,10 @@ pub struct BackupsView {
     pub reason: Option<String>,
     /// 自動バックアップの周期（分）。
     pub interval_minutes: u32,
+    /// 自動保存の間隔（分, 10.2）。無ければ自動保存しない（既定）。保存先のあるプロジェクトだけが対象。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autosave_minutes: Option<u32>,
     /// 作成中。
     pub running: bool,
     /// 開いているプロジェクトの有効な世代（古い順、最大 10 件）。
