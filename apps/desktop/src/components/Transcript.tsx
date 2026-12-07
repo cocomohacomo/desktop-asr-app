@@ -1,6 +1,7 @@
 import type {
   Command,
   DocumentView,
+  PartialView,
   SegmentView,
   SuggestionView,
 } from "@desktop-asr/contract";
@@ -15,6 +16,7 @@ import styles from "./Transcript.module.css";
 
 export interface TranscriptProps {
   document: DocumentView | null;
+  partial: PartialView | null;
   onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
 }
 
@@ -51,8 +53,12 @@ function excerpt(text: string, from: number, to: number): string {
   return [...text].slice(from, to).join("");
 }
 
-/** Editor / Transcript（APP-04: Enter 確定 / Esc 破棄 / 提案適用）。 */
-export function Transcript({ document, onCommand }: TranscriptProps) {
+/** Editor / Transcript（APP-02 Partial / APP-04 編集）。 */
+export function Transcript({
+  document,
+  partial,
+  onCommand,
+}: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const names = useMemo(
     () =>
@@ -261,6 +267,13 @@ export function Transcript({ document, onCommand }: TranscriptProps) {
             </article>
           );
         })}
+        {partial && (
+          <article className={`${styles.segment} ${styles.partial}`} aria-live="polite">
+            <span className={styles.time}>—</span>
+            <span className={styles.speaker}>認識中</span>
+            <p className={styles.partialText}>{partial.text}</p>
+          </article>
+        )}
       </div>
     </section>
   );

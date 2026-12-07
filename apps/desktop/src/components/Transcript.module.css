@@ -128,3 +128,13 @@
   color: var(--text-muted);
   font-size: var(--type-meta-size);
 }
+
+.partial {
+  opacity: 0.9;
+}
+
+.partialText {
+  margin: 0;
+  color: var(--state-partial);
+  font-style: italic;
+}

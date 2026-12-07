@@ -14,10 +14,15 @@ export interface Scenario {
   status: StatusView;
 }
 
-export const SCENARIO_NAMES = ["idle", "editing"] as const;
+export const SCENARIO_NAMES = [
+  "idle",
+  "editing",
+  "recording",
+  "playback",
+] as const;
 export type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
-const RATE = 16_000;
+export const RATE = 16_000;
 
 export function id(prefix: string, n: number): string {
   return `${prefix}${String(n).padStart(16 - prefix.length, "0")}`;
@@ -217,11 +222,50 @@ function editing(): Scenario {
   };
 }
 
+/** APP-02: 録音開始直後相当。Partial は Mock が Stream/イベントで流す。 */
+function recording(): Scenario {
+  const base = editing();
+  return {
+    document: base.document,
+    status: {
+      ...idleStatus(),
+      recording: {
+        state: "recording",
+        device: "Mock Mic",
+        channels: 1,
+        capturedUntil: RATE * 5,
+        persistedUntil: RATE * 4,
+        persistence: "ok",
+      },
+      engines: { live: "preparing", offline: "released" },
+      asr: {
+        state: "running",
+        stage: "認識中",
+        progress: { kind: "indeterminate" },
+      },
+      save: { state: "dirty" },
+    },
+  };
+}
+
+/** APP-03: 再生可能な確定文書。 */
+function playback(): Scenario {
+  const base = editing();
+  return {
+    document: base.document,
+    status: idleStatus(),
+  };
+}
+
 export function loadScenario(name: ScenarioName): Scenario {
   switch (name) {
     case "idle":
       return idle();
     case "editing":
       return editing();
+    case "recording":
+      return recording();
+    case "playback":
+      return playback();
   }
 }

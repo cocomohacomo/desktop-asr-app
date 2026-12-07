@@ -5,22 +5,22 @@ import {
   type CommandResult,
   type CoreEvent,
   type DocumentView,
+  type PlaybackView,
   type SegmentView,
   type StatusView,
   type StreamEvent,
+  type WaveformLane,
+  type WaveformView,
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
-import { type ScenarioName, loadScenario } from "./scenarios.ts";
+import {
+  RATE,
+  type ScenarioName,
+  id,
+  idleStatus,
+  loadScenario,
+} from "./scenarios.ts";
 import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
-
-/** 状態を変えずに受理するコマンド（再生操作等、表示確認では結果を問わないもの）。 */
-const ACCEPTED_WITHOUT_EFFECT = new Set<Command["type"]>([
-  "SetPlaybackMode",
-  "SetLoopSegment",
-  "Seek",
-  "SetRate",
-  "SetVolume",
-]);
 
 interface HistoryEntry {
   document: DocumentView;
@@ -50,13 +50,66 @@ function speakerSpansForText(
   return [{ from: 0, to: graphemes(text).length, speakerId }];
 }
 
+function defaultPlayback(): PlaybackView {
+  return {
+    mode: "stop",
+    segmentId: null,
+    rate: 1,
+    volume: 1,
+  };
+}
+
+function defaultWaveform(
+  document: DocumentView,
+  ready: boolean,
+): WaveformView {
+  const audio = document.audio;
+  return {
+    state: ready ? "ready" : "none",
+    progress: ready
+      ? { kind: "determinate", done: 1, total: 1 }
+      : { kind: "none" },
+    sampleRate: audio?.sampleRate ?? RATE,
+    channels: audio?.channels ?? 1,
+    frames: audio?.totalSamples ?? 0,
+    blockFrames: 256,
+    reason: null,
+  };
+}
+
+function syntheticPeaks(buckets: number): WaveformLane {
+  const min: number[] = [];
+  const max: number[] = [];
+  for (let i = 0; i < buckets; i += 1) {
+    const phase = (i / Math.max(buckets, 1)) * Math.PI * 4;
+    const amp = 0.2 + 0.55 * Math.abs(Math.sin(phase));
+    min.push(-amp);
+    max.push(amp);
+  }
+  return { min, max };
+}
+
 export function createMockBackend(name: ScenarioName = "idle"): Backend {
   const scenario = loadScenario(name);
   let document = cloneDocument(scenario.document);
   let status: StatusView = structuredClone(scenario.status);
+  let playback = defaultPlayback();
+  let waveform = defaultWaveform(
+    document,
+    name === "idle" || name === "playback" || name === "editing",
+  );
   const undoStack: HistoryEntry[] = [];
   const redoStack: HistoryEntry[] = [];
   const handlers = new Set<(event: CoreEvent) => void>();
+  const streamHandlers = new Set<(event: StreamEvent) => void>();
+
+  let recordingJobId = id("j", 1);
+  let partialGeneration = 0;
+  let capturedUntil = status.recording.capturedUntil ?? 0;
+  let persistedUntil = status.recording.persistedUntil ?? 0;
+  let playbackPosition = 0;
+  let streamTimers: ReturnType<typeof setInterval>[] = [];
+  let nextSegmentSerial = document.segments.length + 1;
 
   const emit = (events: CoreEvent[], to: Iterable<(e: CoreEvent) => void>) =>
     queueMicrotask(() => {
@@ -64,6 +117,17 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     });
 
   const emitAll = (events: CoreEvent[]) => emit(events, handlers);
+
+  const emitStream = (event: StreamEvent) => {
+    queueMicrotask(() => {
+      for (const handler of streamHandlers) handler(event);
+    });
+  };
+
+  const clearStreamTimers = () => {
+    for (const timer of streamTimers) clearInterval(timer);
+    streamTimers = [];
+  };
 
   const undoEvent = (): CoreEvent => ({
     type: "UndoStateChanged",
@@ -77,6 +141,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     { type: "DocumentSnapshot", document: cloneDocument(document) },
     undoEvent(),
     { type: "StatusChanged", status: structuredClone(status) },
+    { type: "PlaybackStateChanged", playback: structuredClone(playback) },
+    { type: "WaveformChanged", waveform: structuredClone(waveform) },
   ];
 
   const pushHistory = (label: string) => {
@@ -149,6 +215,147 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     return { status: "accepted" };
   };
 
+  const startRecordingStreams = () => {
+    clearStreamTimers();
+    streamTimers.push(
+      setInterval(() => {
+        capturedUntil += RATE / 10;
+        persistedUntil = Math.max(0, capturedUntil - RATE);
+        status = {
+          ...status,
+          recording: {
+            ...status.recording,
+            state: "recording",
+            capturedUntil,
+            persistedUntil,
+            persistence: "ok",
+          },
+        };
+        const level = 0.15 + Math.random() * 0.7;
+        emitStream({ type: "InputLevel", channels: [level] });
+        emitStream({
+          type: "RecordingHead",
+          capturedUntil,
+          persistedUntil,
+        });
+      }, 100),
+    );
+    streamTimers.push(
+      setInterval(() => {
+        partialGeneration += 1;
+        const anchor =
+          document.segments.at(-1)?.id ?? null;
+        const dots = ".".repeat((partialGeneration % 3) + 1);
+        emitAll([
+          {
+            type: "PartialUpdated",
+            partial: {
+              jobId: recordingJobId,
+              generation: partialGeneration,
+              anchorAfterSegmentId: anchor,
+              text: `認識中の文言${dots}`,
+            },
+          },
+        ]);
+      }, 180),
+    );
+  };
+
+  const stopPlaybackStreams = () => {
+    streamTimers = streamTimers.filter((timer) => {
+      // 録音タイマーと共用のため、再生開始時は clear して作り直す
+      clearInterval(timer);
+      return false;
+    });
+  };
+
+  const startPlaybackStreams = () => {
+    clearStreamTimers();
+    const total = document.audio?.totalSamples ?? RATE * 60;
+    streamTimers.push(
+      setInterval(() => {
+        const step = Math.floor((RATE / 10) * playback.rate);
+        playbackPosition += step;
+        if (playbackPosition >= total) {
+          playbackPosition = 0;
+        }
+        emitStream({
+          type: "PlaybackPosition",
+          position: playbackPosition,
+        });
+      }, 100),
+    );
+  };
+
+  const appendFinalSegment = (text: string): string => {
+    const last = document.segments.at(-1);
+    const start = last?.end ?? capturedUntil;
+    const end = Math.max(start + RATE, capturedUntil);
+    const chunkId = document.chunks[0]?.id ?? id("c", 1);
+    const speakerId = document.speakers[0]?.id ?? null;
+    const segmentId = id("s", nextSegmentSerial);
+    nextSegmentSerial += 1;
+    const segment: SegmentView = {
+      id: segmentId,
+      text,
+      start,
+      end,
+      timePrecision: "segment",
+      chunkIds: [chunkId],
+      speakerSpans: speakerSpansForText(text, speakerId),
+      language: "ja",
+      editProtected: false,
+      locked: false,
+      suggestions: [],
+    };
+    const baseRevision = document.docRevision;
+    const afterId = last?.id ?? null;
+    document = {
+      ...document,
+      docRevision: baseRevision + 1,
+      segments: [...document.segments, segment],
+      audio: document.audio
+        ? {
+            ...document.audio,
+            totalSamples: Math.max(document.audio.totalSamples, end),
+          }
+        : {
+            sampleRate: RATE,
+            channels: 1,
+            totalSamples: end,
+          },
+    };
+    markDirty();
+    emitAll([
+      {
+        type: "DocumentPatch",
+        patch: {
+          baseRevision,
+          docRevision: document.docRevision,
+          segmentBlocks: [
+            {
+              afterId,
+              removeIds: [],
+              insert: [segment],
+            },
+          ],
+        },
+      },
+      {
+        type: "FinalCommitted",
+        docRevision: document.docRevision,
+        segmentIds: [segmentId],
+      },
+      undoEvent(),
+    ]);
+    return segmentId;
+  };
+
+  // 録音シナリオで開いたときは Stream を開始する
+  if (status.recording.state === "recording") {
+    startRecordingStreams();
+  }
+
   return {
     kind: "mock",
     contractVersion: async () => CONTRACT_VERSION,
@@ -157,7 +364,179 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         emitAll(snapshot());
         return { status: "accepted" };
       }
-      if (ACCEPTED_WITHOUT_EFFECT.has(command.type)) {
+
+      if (command.type === "StartRecording") {
+        if (
+          status.recording.state === "recording" ||
+          status.recording.state === "starting"
+        ) {
+          return {
+            status: "rejected",
+            code: "InvariantViolation",
+            message: "すでに録音中です。",
+          };
+        }
+        recordingJobId = id("j", Date.now() % 1_000_000);
+        partialGeneration = 0;
+        capturedUntil = 0;
+        persistedUntil = 0;
+        playback = { ...playback, mode: "stop" };
+        status = {
+          ...status,
+          recording: {
+            state: "recording",
+            device: "Mock Mic",
+            channels: 1,
+            capturedUntil,
+            persistedUntil,
+            persistence: "ok",
+          },
+          engines: { live: "preparing", offline: "released" },
+          asr: {
+            state: "running",
+            stage: "認識中",
+            progress: { kind: "indeterminate" },
+          },
+          save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
+        };
+        emitAll([
+          { type: "StatusChanged", status: structuredClone(status) },
+          {
+            type: "PlaybackStateChanged",
+            playback: structuredClone(playback),
+          },
+        ]);
+        startRecordingStreams();
+        return { status: "accepted" };
+      }
+
+      if (command.type === "StopRecording") {
+        if (
+          status.recording.state !== "recording" &&
+          status.recording.state !== "starting"
+        ) {
+          return {
+            status: "rejected",
+            code: "InvariantViolation",
+            message: "録音していません。",
+          };
+        }
+        clearStreamTimers();
+        const jobId = recordingJobId;
+        emitAll([{ type: "PartialCleared", jobId }]);
+        appendFinalSegment("録音を停止しました。");
+        status = {
+          ...idleStatus(),
+          save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
+        };
+        waveform = defaultWaveform(document, true);
+        emitAll([
+          { type: "StatusChanged", status: structuredClone(status) },
+          { type: "WaveformChanged", waveform: structuredClone(waveform) },
+        ]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetPlaybackMode") {
+        playback = { ...playback, mode: command.mode };
+        if (command.mode === "segmentLoop") {
+          if (!playback.segmentId && document.segments[0]) {
+            playback = {
+              ...playback,
+              segmentId: document.segments[0].id,
+            };
+            playbackPosition = document.segments[0].start;
+          }
+          startPlaybackStreams();
+        } else {
+          stopPlaybackStreams();
+        }
+        emitAll([
+          {
+            type: "PlaybackStateChanged",
+            playback: structuredClone(playback),
+          },
+        ]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetLoopSegment") {
+        playback = { ...playback, segmentId: command.segmentId };
+        const segment = document.segments.find(
+          (s) => s.id === command.segmentId,
+        );
+        if (segment) playbackPosition = segment.start;
+        emitAll([
+          {
+            type: "PlaybackStateChanged",
+            playback: structuredClone(playback),
+          },
+        ]);
+        emitStream({
+          type: "PlaybackPosition",
+          position: playbackPosition,
+        });
+        return { status: "accepted" };
+      }
+
+      if (command.type === "Seek") {
+        playbackPosition = command.position;
+        emitStream({
+          type: "PlaybackPosition",
+          position: playbackPosition,
+        });
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetRate") {
+        const rate = Math.min(5, Math.max(0.5, command.rate));
+        playback = { ...playback, rate };
+        emitAll([
+          {
+            type: "PlaybackStateChanged",
+            playback: structuredClone(playback),
+          },
+        ]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetVolume") {
+        const volume = Math.min(1, Math.max(0, command.volume));
+        playback = { ...playback, volume };
+        emitAll([
+          {
+            type: "PlaybackStateChanged",
+            playback: structuredClone(playback),
+          },
+        ]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "RequestWaveform") {
+        const buckets = Math.max(1, Math.min(command.buckets, 512));
+        const lane = syntheticPeaks(buckets);
+        const lanes = command.perChannel
+          ? [lane, syntheticPeaks(buckets)]
+          : [lane];
+        waveform = {
+          ...waveform,
+          state: "ready",
+          progress: { kind: "determinate", done: 1, total: 1 },
+          frames: document.audio?.totalSamples ?? command.to,
+          sampleRate: document.audio?.sampleRate ?? RATE,
+          channels: document.audio?.channels ?? 1,
+          reason: null,
+        };
+        emitAll([
+          { type: "WaveformChanged", waveform: structuredClone(waveform) },
+        ]);
+        emitStream({
+          type: "WaveformPeaks",
+          requestId: command.requestId,
+          from: command.from,
+          to: command.to,
+          lanes,
+        });
         return { status: "accepted" };
       }
 
@@ -318,7 +697,9 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       }
 
       if (command.type === "DismissSuggestion") {
-        const segment = document.segments.find((s) => s.id === command.segmentId);
+        const segment = document.segments.find(
+          (s) => s.id === command.segmentId,
+        );
         const target = segment?.suggestions.find(
           (s) => s.id === command.suggestionId,
         );
@@ -352,8 +733,9 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       emit(snapshot(), [handler]);
       return () => handlers.delete(handler);
     },
-    subscribeStream(_handler: (event: StreamEvent) => void): Unsubscribe {
-      return () => {};
+    subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {
+      streamHandlers.add(handler);
+      return () => streamHandlers.delete(handler);
     },
   };
 }

@@ -11,6 +11,8 @@
 .header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   height: 36px;
   padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
@@ -18,10 +20,24 @@
   color: var(--text-secondary);
 }
 
+.resync {
+  border: 0;
+  background: transparent;
+  color: var(--state-selected);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.resync:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .canvas {
   flex: 1;
   position: relative;
-  overflow: hidden;
+  overflow: auto;
   background: linear-gradient(
     to bottom,
     var(--bg-surface),
@@ -30,34 +46,64 @@
 }
 
 .lane {
-  position: absolute;
-  left: 20%;
-  right: 20%;
-  top: 0;
-  bottom: 0;
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--border-subtle) 0,
-    var(--border-subtle) 1px,
-    transparent 1px,
-    transparent 8px
-  );
-  opacity: 0.7;
+  position: relative;
+  min-height: 800px;
+  height: 100%;
 }
 
-.chunkMark {
+.peak {
   position: absolute;
-  left: 8%;
-  right: 8%;
-  height: 1px;
+  left: 50%;
+  height: 4px;
+  transform: translateX(-50%);
   background: var(--border-strong);
+  border-radius: 1px;
+  opacity: 0.85;
+}
+
+.playhead {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  height: 2px;
+  background: var(--state-playing);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.headMark {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  height: 2px;
+  background: var(--state-recording);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.persistMark {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  height: 1px;
+  background: var(--state-success);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.unpersisted {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  background: color-mix(in srgb, var(--state-recording) 18%, transparent);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .note {
-  position: absolute;
-  left: var(--space-2);
-  right: var(--space-2);
+  position: sticky;
   bottom: var(--space-2);
+  margin: 0 var(--space-2);
   font-size: var(--type-meta-size);
   color: var(--text-muted);
 }
