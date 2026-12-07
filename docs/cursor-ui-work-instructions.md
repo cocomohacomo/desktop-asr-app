@@ -1,0 +1,92 @@
+# Cursor 向け UI 作業指示書（契約 v0.17.0）
+
+- 対象: `apps/desktop/src`（React）。pen.dev のデザイン（`design/desktop-asr.pen`）を画面ごとに React にし、コアの契約へつなぐ。
+- 正本: 基本仕様 `docs/basic-specification.md`、画面と契約の対応 `docs/ui-state-contract.md`、型 `packages/contract-ts`（Rust の `crates/contract` から生成）。
+- 日付: 2026-12-07
+
+## 1. 担当の分け方（守ること）
+
+| 場所 | 担当 | 備考 |
+|---|---|---|
+| `design/**` | Cursor | |
+| `apps/desktop/src/**` | Cursor | ただし下の 2 ファイルを除く |
+| `apps/desktop/src/backend/Backend.ts`・`tauriBackend.ts` | コア側 | 変えたいときは依頼する |
+| `packages/contract-ts/src/generated/**` | 生成物 | 手で書き換えない（`pnpm contract:generate`） |
+| `crates/**`・`apps/desktop/src-tauri/**`・`docs/adr/**` | コア側 | |
+
+- 契約に無い操作は UI で作らない（UI 側で結果のデータを組み立てない）。足りなければ「必要なコマンド・イベント」を書いて依頼する。
+- コアのブランチ（`claude/clever-mayer-kpafh6`）は main を取り込み済み。UI の作業は main から分けたブランチで行い、main へマージする。コア側がその後 main を取り込む。
+
+## 2. すぐ直すこと
+
+1. `apps/desktop/src/styles/tokens.css` の `--layout-center-minWidth` を `--layout-center-min-width` にする（`MainEditor.module.css` が参照している名前）。今は 3 列の指定ごと無効になり、チャンク一覧が全幅になって本文・波形・設定が見えない。
+2. `package.json` の `tauri`・`contract:generate` のスクリプトを消さない（main へのマージで一度消えていた。コアのブランチで戻してある）。
+3. 起動画面は `MainEditor`（`main.tsx`）。`DevShell.tsx` は使っていないので消してよい。
+
+## 3. 共通のつなぎ方
+
+- 購読: `backend.subscribe` で `CoreEvent` を受ける。購読を始めると、文書・状態の一式（`DocumentSnapshot`・`UndoStateChanged`・`StatusChanged`・`PlaybackStateChanged`・`VoiceprintsChanged`・`ProjectChanged`・`BackupsChanged`・`LeftoversChanged`・`WaveformChanged`・`AsrSettingsChanged`・`DictionariesChanged`・`AppDbBackupsChanged`・`BatchChanged`）が届く。各画面は届いた値をそのまま表示する。
+- 文書: `DocumentPatch` を `applyPatch` で当てる。当てられなければ `GetDocumentSnapshot` を送る（`useDocumentSession` が実装済み）。
+- 文書を変えるコマンドには、手元の `docRevision` を `baseDocRevision` に入れる。`StaleRevision` で拒否されたら、最新の文書で操作をやり直せるようにする（入力中の文字は捨てない）。
+- コマンドの結果は「受理/拒否」だけ。状態の変化はイベントで届く。拒否の `code` は ui-state-contract §6 の表のとおりに出す。
+- 高頻度の値（再生位置・入力レベル・録音の先頭）は `subscribe_stream` の `StreamEvent`（`PlaybackPosition`・`InputLevel`・`RecordingHead`）。React の state へ毎回入れず、ref と `requestAnimationFrame` で描く。
+- 契約の版: `backend.contractVersion()` と `CONTRACT_VERSION` が違えば、ヘッダーに出す（実装済み）。
+
+## 4. 画面ごとのコマンドとイベント
+
+「未」は契約にまだ無い。デザインだけ作り、操作は無効にしておく。
+
+| 画面 | 表示に使うイベント | 操作（コマンド） |
+|---|---|---|
+| APP-01 メイン（待機） | `DocumentSnapshot`/`DocumentPatch`、`StatusChanged`、`UndoStateChanged`、`ProjectChanged` | `Save`、`Undo`、`Redo`、`OpenProject` |
+| APP-02 録音 | `StatusChanged`（`recording`）、`PartialUpdated`/`PartialCleared`、`FinalCommitted`、Stream `InputLevel`・`RecordingHead` | `StartRecording`、`StopRecording` |
+| APP-03 再生 | `PlaybackStateChanged`、`WaveformChanged`、Stream `PlaybackPosition` | `SetPlaybackMode`、`SetLoopSegment`、`Seek`、`SetRate`、`SetVolume`、`RequestWaveform` |
+| APP-04 編集 | `DocumentPatch`（`editProtected`・`autoReplaced`・`suggestions`）、`TermSuggested` | `CommitSegmentEdit`、`SplitSegment`、`MergeSegments`、`MergeChunks`、`AssignSpeaker`、`ApplySuggestion`、`DismissSuggestion`、`AddDictionaryTerm` |
+| APP-05 再認識 | `RecognitionLockChanged`、`SegmentView.locked`、`StatusChanged`（`asr`） | `RequestReRecognition`、`ReRecognizeRange`、`CancelJob`。Chunk の境界の変更（`PreviewChunkBoundary`/`CommitChunkBoundary`）は未 |
+| APP-06 保存 | `StatusChanged`（`save`）、`ProjectChanged`、`Notice`（`saved`/`saveFailed`/`saveConflict`） | `Save`、`SaveAs`（`SaveLocationRequired` ならファイル選択を出す） |
+| APP-07 狭い幅 | APP-01〜06 と同じ | 同じ |
+| APP-08 ホーム・プロジェクト | `ProjectChanged`、`BackupsChanged`、`LeftoversChanged`、`AppDbBackupsChanged` | `NewProject`、`OpenProject`、`CloseProject`、`ImportAudio`、`RestoreRevision`、`BackupProject`、`RestoreBackup`、`SetBackupInterval`、`RecoverLeftover`、`DiscardLeftover`、`BackupAppDb`、`RestoreAppDb`（`UnsavedChanges` なら確認して `discardUnsaved: true` で送り直す） |
+| APP-09 音声の取り込み | `ProjectChanged`、`StatusChanged` | `ImportAudio` |
+| APP-10 バッチ | `BatchChanged`、`StatusView.batch`、`Notice`（`batch*`） | `EnqueueBatch`、`PauseBatch`、`ResumeBatch`、`CancelBatchJob`、`CancelBatch`、`RetryBatchJob`、`RetryFailedBatch`、`RelocateBatchInput`、`RemoveBatchJob` |
+| APP-11 検索・履歴 | `ProjectChanged`（Revision の一覧） | `RestoreRevision`。全文検索は UI 内（文書の射影から） |
+| APP-12 話者ライブラリ | `VoiceprintsChanged`、`FeatureStates` | `RefreshVoiceprints`、`EnrollVoiceprint`、`RenameVoiceprint`、`SetVoiceprintActive`、`DeleteVoiceprint` |
+| APP-13 辞書 | `DictionariesChanged`、`DictionaryTerms` | `CreateDictionary`、`RenameDictionary`、`DeleteDictionary`、`SetDictionaryTerms`、`AddDictionaryTerm`、`RequestDictionaryTerms`、`SetProjectDictionaries` |
+| APP-14 設定 | `VoiceprintsChanged`（バックアップ）、`AppDbBackupsChanged` | `BackupVoiceprints`（パスフレーズは 8 文字以上）、`RestoreVoiceprints`、`ExportSettings`、`ImportSettings` |
+| APP-15 ASR 設定（右ペイン） | `AsrSettingsChanged`（値・スコープ・反映時期・`apply`）、`FeatureStates` | `SetAsrSettings`、`SetProjectAsrSetting`、`SetProjectKnownSpeakers`、`SetHotwords` |
+| APP-16 ダイアログ・メニュー | 各画面と同じ | 各画面と同じ |
+| APP-17 エラー・復旧 | `LeftoversChanged`、`Notice` | `RecoverLeftover`、`DiscardLeftover`。`ApplyRecovery`/`DiscardRecoveryLater` は未（`RecoverLeftover`/`DiscardLeftover` で代える） |
+
+## 5. 決まったこと（契約 v0.17.0）と、デザインで決めること
+
+| # | 内容 |
+|---|---|
+| U1 | `autoReplaced` は、コアが「置き換えた文のまま、利用者が編集していない間」だけ送る。いつまで見せるかは UI が決める。推奨は、次の利用者の操作まで出すか、数秒でフェードすること。色だけで示さない |
+| U2 | `suggestions` は本文の範囲（`from`〜`to`、書記素）と置き換え文。同じ `from`/`to` は同じ箇所の候補（同音語・補正の選択肢）として並べる。適用は `ApplySuggestion`（利用者の編集として 1 Undo 単位）、取り下げは `DismissSuggestion`（同じ箇所の候補もまとめて消える）。`UnknownItem` で拒否されたら、本文が変わって使えなくなった提案として静かに消す |
+| U3 | 本文と波形の同期は、当面 Segment の `start`/`end` で行う。文字単位の時刻は後で追加する |
+| U4 | ステータスバーの優先度順。ui-state-contract §APP-01 の案で作り、実データで確かめる |
+| U5 | 波形の、まだ永続化していない区間。保存済みに見せない見た目をデザインで決める（録音中は `RecordingHead` より後ろ） |
+
+## 6. UI 側で確かめる受入テスト
+
+| ID | 合格条件 | 確かめ方 |
+|---|---|---|
+| AT-022 | 波形を直接スクロールしたら、利用者が明示的に戻すまで本文との同期に戻らない | 波形のスクロール中も再生位置が進むことを Mock で再現し、同期が自動では戻らないことを Vitest で確かめる |
+| AT-005（UI 部分） | Final の直後に編集していても、後から届いたイベントで編集中の文字を上書きしない | 未確定の入力を持ったまま `DocumentPatch` を当てる Vitest |
+| AT-004（UI 部分） | Partial が大量に来ても UI が詰まらない | Mock で Partial を高頻度に流し、描画を間引いていることを確かめる |
+| リリース判定 7 | 主要な操作がキーボードだけでできる。フォーカスが見える | 画面ごとに Tab 順と、ショートカットの一覧 |
+
+## 7. 進める順番（推奨）
+
+1. §2 を直す。
+2. APP-04（編集）: `CommitSegmentEdit`・Undo/Redo・提案（U1・U2）。Mock Backend に「提案のある文書」「自動置き換え直後」のシナリオを足す。
+3. APP-02・APP-03（録音・再生・波形）。Stream のイベントで描く。
+4. APP-06・APP-08・APP-17（保存・プロジェクト・復旧）。
+5. APP-15・APP-12・APP-13・APP-14（設定・話者・辞書）。
+6. APP-10（バッチ）、APP-05（再認識）、APP-11、APP-16、APP-07。
+
+## 8. 1 画面ごとの完了条件
+
+- `pnpm typecheck && pnpm test && pnpm build` が通る。
+- Mock Backend のシナリオ（`?scenario=…`）で、その画面の主な状態（空・通常・処理中・失敗・拒否）を出せる。
+- pen.dev の該当フレームとのスクリーンショットの比較を PR に付ける（1440×900 と最小幅）。
+- 契約に無い操作を勝手に作っていない。足りないものは PR の説明に「必要な契約」として書く。

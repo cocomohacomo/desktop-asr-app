@@ -17,7 +17,7 @@ export interface DocumentSession {
   redoLabel: string | null;
   coreVersion: string | null;
   lastResult: CommandResult | null;
-  run: (command: Command) => Promise<void>;
+  run: (command: Command) => Promise<CommandResult>;
 }
 
 /** Backend イベントを購読し、文書・状態を React に載せる。 */
@@ -61,7 +61,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   }, [backend]);
 
   const run = async (command: Command) => {
-    setLastResult(await backend.invoke(command));
+    const result = await backend.invoke(command);
+    setLastResult(result);
+    return result;
   };
 
   return {

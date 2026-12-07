@@ -41,4 +41,21 @@ describe("MockBackend", () => {
       backend.invoke({ type: "Seek", position: 0 }),
     ).resolves.toEqual({ status: "accepted" });
   });
+
+  it("Save は受理して保存済み状態にする", async () => {
+    const backend = createMockBackend("editing");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    await expect(backend.invoke({ type: "Save" })).resolves.toEqual({
+      status: "accepted",
+    });
+    await nextTick();
+    const status = [...events]
+      .reverse()
+      .find((e) => e.type === "StatusChanged");
+    expect(status?.type === "StatusChanged" && status.status.save.state).toBe(
+      "saved",
+    );
+  });
 });

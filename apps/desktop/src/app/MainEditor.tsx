@@ -58,7 +58,10 @@ export function MainEditor({ backend }: MainEditorProps) {
       <div className={styles.workspace}>
         <ChunkList document={session.document} />
         <div className={styles.center}>
-          <Transcript document={session.document} />
+          <Transcript
+            document={session.document}
+            onCommand={session.run}
+          />
           <Waveform document={session.document} />
         </div>
         <AsrSettingsPane />

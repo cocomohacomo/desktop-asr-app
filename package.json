@@ -4,8 +4,10 @@
   "packageManager": "pnpm@10.28.0",
   "scripts": {
     "dev": "pnpm --filter @desktop-asr/desktop dev",
+    "tauri": "pnpm --filter @desktop-asr/desktop tauri",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "build": "pnpm --filter @desktop-asr/desktop build"
+    "build": "pnpm --filter @desktop-asr/desktop build",
+    "contract:generate": "cargo run -p contract --bin export-ts"
   }
 }
