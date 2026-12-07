@@ -32,6 +32,7 @@ use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService, Voicepr
 
 mod app_db;
 mod batch;
+mod edit_journal;
 mod engine;
 mod maintenance;
 mod waveform;
@@ -81,6 +82,8 @@ pub struct Services {
     pub data_dir: Option<PathBuf>,
     /// 自動バックアップの時期を確かめる間隔（既定 1 分。テスト用）。
     pub backup_tick: Option<Duration>,
+    /// 未保存の編集を記録する間隔（既定 5 秒。テスト用）。
+    pub journal_tick: Option<Duration>,
     /// 認識器を作る部品。あればアクターが ASR 設定どおりに作り、設定が変わると作り直す
     /// （`recognizer` は使わない）。
     pub engines: Option<Arc<dyn EngineFactory>>,
@@ -136,6 +139,12 @@ enum Message {
     Leftovers(Vec<crate::backup::Leftover>),
     /// 起動時に調べた、残っていた録音。
     Recoveries(Vec<crate::recovery::Recovery>),
+    /// 起動時に調べた、残っていた未保存の編集。
+    EditRecoveries(Vec<crate::edit_journal::EditRecovery>),
+    /// 未保存の編集を記録する合図。
+    JournalTick,
+    /// 編集の記録を書き終えた（鍵・場所・結果）。
+    EditJournaled((domain::Id16, u64), PathBuf, Result<(), String>),
     /// バッチの Job の進捗。
     BatchProgress(crate::batch::BatchProgress),
     /// バッチの Job のスレッドが終わった（Job ID）。
@@ -171,6 +180,8 @@ struct Actor {
     held_lock: Option<(PathBuf, PathBuf)>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
     pending_lock: Option<(PathBuf, PathBuf)>,
+    /// 未保存の編集の記録。
+    journal: edit_journal::JournalState,
     services: Services,
     sinks: Vec<EventSink>,
     streams: Vec<StreamSink>,
@@ -233,6 +244,7 @@ impl Actor {
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
                 let (data_dir, tick) = (services.data_dir.take(), services.backup_tick);
+                let journal_tick = services.journal_tick;
                 // 録音の置き場の既定はアプリ管理領域（一時フォルダは OS が消すことがある, 16.26.1）。
                 if services.recording_dir.is_none() {
                     services.recording_dir = data_dir.as_ref().map(|d| d.join("recordings"));
@@ -250,6 +262,7 @@ impl Actor {
                 events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
                 events.extend(self.attach_batch(data_dir.as_deref()));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
+                self.attach_edit_journal(data_dir.as_deref(), journal_tick);
                 self.broadcast(&events);
             }
             Message::Saved(done) => {
@@ -272,6 +285,7 @@ impl Actor {
                         self.held_lock = Some((vdoc, lock));
                     }
                     events.extend(self.core.set_read_only(None));
+                    self.journal_after_save();
                 } else {
                     self.drop_pending_lock();
                 }
@@ -308,6 +322,12 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
+            Message::EditRecoveries(found) => {
+                let events = self.core.set_edit_recoveries(found);
+                self.broadcast(&events);
+            }
+            Message::JournalTick => self.journal_tick(),
+            Message::EditJournaled(key, path, result) => self.edit_journaled(key, path, result),
             Message::Recoveries(found) => {
                 let events = self.core.set_recoveries(found);
                 self.broadcast(&events);
@@ -346,6 +366,7 @@ impl Actor {
                 // バッチの処理中の Job を止め、中断と記録してから終える。
                 self.batch_on_exit();
                 self.release_lock();
+                self.journal_on_exit();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
                 drop(self.services.player.take());
@@ -666,8 +687,15 @@ impl Actor {
                 recovery_id,
                 discard_unsaved,
             } => {
-                let outcome = self.apply_recovery(recovery_id, discard_unsaved.unwrap_or(false));
+                let outcome = if self.core.is_edit_recovery(recovery_id) {
+                    self.apply_edit_recovery(recovery_id, discard_unsaved.unwrap_or(false))
+                } else {
+                    self.apply_recovery(recovery_id, discard_unsaved.unwrap_or(false))
+                };
                 self.stop_after(outcome)
+            }
+            Command::DeleteRecovery { recovery_id } if self.core.is_edit_recovery(recovery_id) => {
+                self.delete_edit_recovery(recovery_id)
             }
             Command::DeleteRecovery { recovery_id } => {
                 let path = match self.core.deletable_recovery(recovery_id) {
@@ -1241,6 +1269,7 @@ impl CoreHandle {
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             pending_lock: None,
+            journal: edit_journal::JournalState::default(),
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),

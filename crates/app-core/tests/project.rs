@@ -697,3 +697,135 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
     );
     assert!(!dir.join("copy.vdoc.lock").exists(), "閉じたら手放す");
 }
+
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn journals(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "vdoc"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn journaling_handle(core: Core, data: &Path) -> (CoreHandle, Receiver<CoreEvent>) {
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            data_dir: Some(data.to_path_buf()),
+            journal_tick: Some(Duration::from_millis(20)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    (handle, rx)
+}
+
+fn edit_recovery_id(rx: &Receiver<CoreEvent>) -> (String, Option<String>) {
+    match wait_for(rx, |e| {
+        matches!(e, CoreEvent::RecoveriesChanged { recoveries }
+            if recoveries.iter().any(|r| r.kind == Some(contract::RecoveryKind::Edits)))
+    }) {
+        CoreEvent::RecoveriesChanged { recoveries } => {
+            let r = recoveries
+                .into_iter()
+                .find(|r| r.kind == Some(contract::RecoveryKind::Edits))
+                .unwrap();
+            assert_eq!(r.problem, None);
+            (r.id, r.project_path)
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// 16.26.3・16.26.4: 未保存の編集は数秒ごとに記録し、異常終了の後に戻せる。元の .vdoc が記録の
+/// 基準のままならそれに重ね、変わっていれば新しいプロジェクトとして開く。保存したら記録は片付く。
+#[test]
+fn 未保存の編集を記録し_次の起動で戻せる() {
+    let dir = dir("edit-journal");
+    let data = dir.join("data");
+    let recovery = data.join("recovery");
+    let target = dir.join("会議.vdoc");
+    let mut core = recognized(&dir);
+    save_now(&mut core, target.to_str());
+    let edit = insert(&core, "追記");
+    let (handle, _rx) = journaling_handle(core, &data);
+    assert_eq!(handle.execute(edit), CommandResult::Accepted);
+    wait_until("編集を記録する", || journals(&recovery).len() == 1);
+    // 異常終了の代わり（未保存のまま終えると記録は残る）。
+    drop(handle);
+    assert_eq!(journals(&recovery).len(), 1);
+
+    // 次の起動: 元の .vdoc は記録の基準のまま → 重ねて戻す。
+    let (handle, rx) = journaling_handle(empty_core(), &data);
+    let (id, project_path) = edit_recovery_id(&rx);
+    assert_eq!(project_path.as_deref(), target.to_str());
+    assert_eq!(
+        handle.execute(Command::ApplyRecovery {
+            recovery_id: id,
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::DocumentSnapshot { document }
+            if document.segments.first().is_some_and(|s| s.text.starts_with("追記こんにちは")))
+    });
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project }
+            if project.path.as_deref() == target.to_str())
+    });
+    assert_eq!(handle.execute(Command::Save), CommandResult::Accepted);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    wait_until("保存したら記録を片付ける", || {
+        journals(&recovery).is_empty()
+    });
+    drop(handle);
+    assert!(journals(&recovery).is_empty(), "未保存でなければ残さない");
+
+    // もう一度編集して落ちる。その後で元の .vdoc が無くなった → 新しいプロジェクトとして開く。
+    let reopened = vdoc::open(&target).unwrap();
+    let mut core = empty_core();
+    core.open_project(reopened, None, false);
+    let edit = insert(&core, "再");
+    let (handle, _rx) = journaling_handle(core, &data);
+    assert_eq!(handle.execute(edit), CommandResult::Accepted);
+    wait_until("編集を記録する", || journals(&recovery).len() == 1);
+    drop(handle);
+    std::fs::remove_file(&target).unwrap();
+    let (handle, rx) = journaling_handle(empty_core(), &data);
+    let (id, _) = edit_recovery_id(&rx);
+    assert_eq!(
+        handle.execute(Command::ApplyRecovery {
+            recovery_id: id,
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::DocumentSnapshot { document }
+            if document.segments.first().is_some_and(|s| s.text.starts_with("再追記")))
+    });
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.path.is_none() && project.dirty),
+    );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

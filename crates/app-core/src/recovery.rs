@@ -29,6 +29,10 @@ pub struct Recovery {
 #[derive(Debug, Default)]
 pub struct RecoveryState {
     items: Vec<Recovery>,
+    /// 残っていた未保存の編集（16.26.3）。
+    pub(crate) edits: Vec<crate::edit_journal::EditRecovery>,
+    /// 最後に記録した（プロジェクト ID, 変更回数）。
+    pub(crate) journaled: Option<(domain::Id16, u64)>,
     /// 保存で .vdoc に入り、もう要らなくなった録音ファイル（アクターが消す）。
     released: Option<PathBuf>,
 }
@@ -69,7 +73,10 @@ fn view(item: &Recovery) -> RecoveryView {
     match &item.info {
         Ok(info) => RecoveryView {
             id: item.id.clone(),
+            kind: Some(contract::RecoveryKind::Recording),
             path,
+            project_path: None,
+            title: None,
             created_at: (info.created_ms > 0).then(|| iso8601(info.created_ms)),
             sample_rate: info.format.sample_rate,
             channels: info.format.channels,
@@ -79,7 +86,10 @@ fn view(item: &Recovery) -> RecoveryView {
         },
         Err(problem) => RecoveryView {
             id: item.id.clone(),
+            kind: Some(contract::RecoveryKind::Recording),
             path,
+            project_path: None,
+            title: None,
             created_at: None,
             sample_rate: 0,
             channels: 0,
@@ -116,7 +126,13 @@ fn iso8601(ms: u64) -> String {
 impl Core {
     pub(crate) fn recoveries_event(&self) -> CoreEvent {
         CoreEvent::RecoveriesChanged {
-            recoveries: self.recovery.items.iter().map(view).collect(),
+            recoveries: self
+                .recovery
+                .items
+                .iter()
+                .map(view)
+                .chain(self.recovery.edits.iter().map(crate::edit_journal::view))
+                .collect(),
         }
     }
 
@@ -179,9 +195,10 @@ impl Core {
 
     /// 今回は一覧から外す（ファイルは残す）。
     pub fn hide_recovery(&mut self, id: &str) -> Outcome {
-        let before = self.recovery.items.len();
+        let before = self.recovery.items.len() + self.recovery.edits.len();
         self.recovery.items.retain(|r| r.id != id);
-        if self.recovery.items.len() == before {
+        self.recovery.edits.retain(|r| r.id != id);
+        if self.recovery.items.len() + self.recovery.edits.len() == before {
             return reject(RejectCode::UnknownItem, "残った録音が見つかりません。");
         }
         (CommandResult::Accepted, vec![self.recoveries_event()])

@@ -1,4 +1,4 @@
-# Cursor 向け UI 作業指示書（契約 v0.18.0）
+# Cursor 向け UI 作業指示書（契約 v0.20.0）
 
 - 対象: `apps/desktop/src`（React）。pen.dev のデザイン（`design/desktop-asr.pen`）を画面ごとに React にし、コアの契約へつなぐ。
 - 正本: 基本仕様 `docs/basic-specification.md`、画面と契約の対応 `docs/ui-state-contract.md`、型 `packages/contract-ts`（Rust の `crates/contract` から生成）。
@@ -126,3 +126,16 @@
 ### 9.4 完了条件
 
 §8 と同じ。加えて、9.1・9.2 のコマンド・イベントが UI から使われていること（`apps/desktop/src` の mock 以外で参照がある）。
+
+## 10. 第 3 弾（契約 v0.19.0・v0.20.0 の追加分）
+
+§9 の後に進める。詳細は ui-state-contract の APP-17 の節、ADR-0008・ADR-0009。
+
+| 優先 | 画面 | 足すもの | 要点 |
+|---|---|---|---|
+| 1 | 全体・APP-04 | `ProjectView.readOnly` | ある間は編集の操作（本文・分割・結合・話者・再認識・Undo/Redo・上書き保存）を無効にし、理由と「別名で保存すると編集できます」を常に見える場所に出す。押しても `Locked` で拒否される。開いたときの Notice `readOnly` は警告として出す |
+| 2 | APP-17 | `RecoveryView.kind`・`projectPath`・`title` | 一覧で録音（`recording`／無し）と未保存の編集（`edits`）を分けて示す。編集は「元の .vdoc・題名・最後に記録した日時」。戻すのは `ApplyRecovery`（`UnsavedChanges` なら確認して送り直す）。Notice `editsRecovered` の文をそのまま出す |
+| 3 | APP-16（設定・保存） | `SetAutosaveInterval { minutes }`・`BackupsView.autosaveMinutes` | 自動保存: 無効／10〜120 分（10 分刻み）。既定は無効。保存先の無い新規は自動保存しない旨を添える |
+
+Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries` に編集 1 件を足す。
+

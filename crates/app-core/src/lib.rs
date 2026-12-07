@@ -22,6 +22,7 @@ mod batch;
 mod core;
 mod db_backup;
 pub mod demo;
+mod edit_journal;
 mod learning;
 mod lock;
 mod playback;

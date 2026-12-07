@@ -308,6 +308,8 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.19.0（ADR-0008）: `ProjectView.readOnly`（理由の文。無ければ編集できる）。ある間は編集・上書き保存が `Locked` で拒否されるので、編集の操作を無効にし、理由と「別名で保存すると編集できます」を常に見える場所に出す。開いたときに `Notice { code: "readOnly" }`。自動保存: `SetAutosaveInterval { minutes }`（`null` で無効、10〜120 分・10 分刻み）、現在値は `BackupsView.autosaveMinutes`（設定画面の保存の項目）。
 
+契約 v0.20.0（ADR-0009）: `RecoveriesChanged` に未保存の編集も入る。`RecoveryView.kind`（`recording`・`edits`。無ければ録音）、編集のときは `projectPath`（元の .vdoc）・`title`・`createdAt`（最後に記録した日時）・`frames`（音声の長さ）。操作は録音と同じ `ApplyRecovery`・`DiscardRecoveryLater`・`DeleteRecovery`。戻すと Notice `editsRecovered`（元の .vdoc に重ねたか、新しいプロジェクトにしたかを文で示す）。
+
 ---
 
 ## 6. 拒否理由コードと表示

@@ -61,14 +61,14 @@ pub struct SaveRequest {
 #[derive(Debug, Clone)]
 pub struct ProjectState {
     path: Option<PathBuf>,
-    meta: ProjectMeta,
+    pub(crate) meta: ProjectMeta,
     preserved: vdoc::Preserved,
     /// 開いた・保存したときのファイルの状態（外部での更新を検出する）。
     stamp: Option<vdoc::FileStamp>,
     /// 取り込んだ音声のファイル名（表示名・`originalName`）。
     original_name: Option<String>,
     /// 内容の変更回数。保存した時点の値と違えば未保存。
-    edits: u64,
+    pub(crate) edits: u64,
     saved_edits: u64,
     saving: Option<SaveJob>,
     failed: bool,
@@ -76,7 +76,7 @@ pub struct ProjectState {
     /// 開いた・保存した .vdoc の保存履歴。
     history: History,
     /// 今の文書の元の Revision（次の保存の親, 16.4）。
-    base: Option<Id16>,
+    pub(crate) base: Option<Id16>,
     /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
     pub(crate) settings: vdoc::ProjectSettings,
     /// 読み取り専用の理由（編集ロックを取れなかった, 16.17.7）。

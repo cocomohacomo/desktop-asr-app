@@ -250,14 +250,36 @@ pub struct LeftoverView {
     pub updated_at: Option<String>,
 }
 
-/// 異常終了で残った録音。
+/// 復旧できるものの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecoveryKind {
+    /// 録音ファイル（音声）。
+    Recording,
+    /// 未保存の編集（本文・話者・構造, 16.26.3）。
+    Edits,
+}
+
+/// 異常終了で残った録音・未保存の編集。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryView {
     pub id: String,
-    /// 録音ファイルの場所。
+    /// 種類（無ければ録音, v0.20.0 より前と同じ）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<RecoveryKind>,
+    /// 録音ファイル・編集の記録の場所。
     pub path: String,
-    /// 録音を始めた日時（ISO 8601）。
+    /// 編集の元の .vdoc（保存したことのあるプロジェクトのとき）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_path: Option<String>,
+    /// プロジェクトの題名（編集のとき）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// 録音を始めた・編集を最後に記録した日時（ISO 8601）。
     pub created_at: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,

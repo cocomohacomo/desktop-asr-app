@@ -1,0 +1,378 @@
+//! 未保存の編集のリカバリジャーナル（基本仕様 16.26.3・16.26.4, ADR-0009）。
+//!
+//! - 未保存の変更があれば、最大 5 秒ごとに今の文書・話者・プロジェクトの情報を
+//!   アプリ管理領域の `recovery/<実行 ID>-<プロジェクト ID>.vdoc`（音声なしの .vdoc。原子的に置き換え、
+//!   中身はチェックサムで確かめられる）へ書き、隣の `.json` に順序番号・元の .vdoc・基準 Revision・
+//!   音声の読み出し元を書く。
+//! - 保存して未保存でなくなった・別のプロジェクトにした・閉じたら消す。異常終了すると残るので、
+//!   起動時に一覧にする（`RecoveryView.kind = edits`）。
+//! - 復旧: 元の .vdoc が記録の基準 Revision のままなら、それを開いて文書を記録のものに置き換える。
+//!   違う・無いときは新しい未保存のプロジェクトとして開く（元の .vdoc は上書きしない）。
+//!   記録は復旧したものを保存した後に片付ける（自動では消さない）。
+
+use std::path::{Path, PathBuf};
+
+use contract::{CommandResult, CoreEvent, NoticeLevel, RecoveryKind, RecoveryView, RejectCode};
+use domain::Id16;
+use serde::{Deserialize, Serialize};
+use vdoc::{History, ProjectSnapshot, RevisionPlan};
+
+use crate::core::{Core, Outcome, SpeakerEntry, reject};
+use crate::recognition::AudioTrack;
+
+/// 記録の中身の版。
+const VERSION: u32 = 1;
+
+/// 記録の隣の情報（`.json`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditJournalMeta {
+    pub version: u32,
+    /// 順序番号（プロジェクトの変更回数）。
+    pub seq: u64,
+    pub saved_at: String,
+    pub project_id: String,
+    pub title: Option<String>,
+    /// 元の .vdoc（保存したことがあれば）。
+    pub vdoc_path: Option<PathBuf>,
+    /// 元の .vdoc の基準 Revision（今の文書の元）。
+    pub base_revision: Option<String>,
+    /// 音声の読み出し元。
+    pub audio: Option<JournalAudio>,
+}
+
+/// 音声の読み出し元（復旧時に開き直す）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalAudio {
+    pub path: PathBuf,
+    /// ファイルの一部（.vdoc 内）のとき。
+    pub slice: Option<(u64, u64)>,
+    pub extension: Option<String>,
+    pub frames: u64,
+}
+
+impl JournalAudio {
+    fn source(&self) -> audio::AudioSource {
+        audio::AudioSource {
+            path: self.path.clone(),
+            slice: self
+                .slice
+                .map(|(offset, len)| audio::ByteSlice { offset, len }),
+            extension: self.extension.clone(),
+        }
+    }
+}
+
+/// 書く記録（アクターが別スレッドで書く）。
+#[derive(Debug, Clone)]
+pub struct EditJournalWrite {
+    pub key: (Id16, u64),
+    pub snapshot: ProjectSnapshot,
+    pub meta: EditJournalMeta,
+}
+
+/// 起動時に見つけた記録 1 件。
+#[derive(Debug, Clone)]
+pub struct EditRecovery {
+    pub id: String,
+    /// 音声なしの .vdoc（記録）。
+    pub path: PathBuf,
+    /// 情報。読めなければ理由。
+    pub meta: Result<EditJournalMeta, String>,
+}
+
+/// 記録の隣の情報の場所。
+pub fn meta_path(snapshot: &Path) -> PathBuf {
+    snapshot.with_extension("json")
+}
+
+/// 記録を書く（.vdoc を原子的に置き換えてから情報を置き換える）。
+pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    vdoc::save(path, &job.snapshot).map_err(|e| e.message)?;
+    let body = serde_json::to_vec_pretty(&job.meta).map_err(|e| e.to_string())?;
+    let meta = meta_path(path);
+    let temp = meta.with_extension("json.tmp");
+    std::fs::write(&temp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())
+}
+
+/// 記録を消す（.vdoc と情報）。
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    let meta = meta_path(path);
+    let first = std::fs::remove_file(path);
+    let second = std::fs::remove_file(&meta);
+    match (first, second) {
+        (Err(e), _) | (_, Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 置き場にある記録を調べる（起動時。`skip` で始まるもの＝今回の実行のものは除く）。
+pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "vdoc")
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(skip))
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(n, path)| EditRecovery {
+            id: format!("edit-{n}"),
+            meta: inspect(&path),
+            path,
+        })
+        .collect()
+}
+
+fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
+    let meta: EditJournalMeta = std::fs::read(meta_path(path))
+        .map_err(|e| format!("記録の情報を読めません: {e}"))
+        .and_then(|b| {
+            serde_json::from_slice(&b).map_err(|e| format!("記録の情報が壊れています: {e}"))
+        })?;
+    if meta.version != VERSION {
+        return Err(format!("記録の版（{}）に対応していません。", meta.version));
+    }
+    vdoc::open(path).map_err(|e| format!("記録を開けません: {}", e.message))?;
+    Ok(meta)
+}
+
+pub(crate) fn view(item: &EditRecovery) -> RecoveryView {
+    let path = item.path.to_string_lossy().into_owned();
+    let (meta, problem) = match &item.meta {
+        Ok(meta) => (Some(meta), None),
+        Err(problem) => (None, Some(problem.clone())),
+    };
+    RecoveryView {
+        id: item.id.clone(),
+        kind: Some(RecoveryKind::Edits),
+        path,
+        project_path: meta
+            .and_then(|m| m.vdoc_path.as_ref())
+            .map(|p| p.to_string_lossy().into_owned()),
+        title: meta.and_then(|m| m.title.clone()),
+        created_at: meta.map(|m| m.saved_at.clone()),
+        sample_rate: 0,
+        channels: 0,
+        frames: meta.and_then(|m| m.audio.as_ref()).map_or(0, |a| a.frames),
+        discarded_bytes: 0,
+        problem,
+    }
+}
+
+/// 復旧のしかた。
+#[derive(Debug)]
+pub enum EditRestore {
+    /// 元の .vdoc を開いてから文書を置き換える。
+    OverOriginal(PathBuf),
+    /// 新しい未保存のプロジェクトとして開く。
+    AsNew,
+}
+
+impl Core {
+    /// 記録が要るか（未保存の変更があり、前に記録してから変わった）。
+    pub fn edit_journal_due(&self) -> bool {
+        let project = self.project_state();
+        project.is_dirty()
+            && !project.is_saving()
+            && self.recovery.journaled != Some(self.edit_key())
+    }
+
+    fn edit_key(&self) -> (Id16, u64) {
+        let project = self.project_state();
+        (project.project_id(), project.edits)
+    }
+
+    /// 今の記録の鍵（プロジェクト ID と変更回数）。未保存の変更が無ければ `None`。
+    pub fn dirty_project(&self) -> Option<Id16> {
+        self.project_state()
+            .is_dirty()
+            .then(|| self.project_state().project_id())
+    }
+
+    /// 記録する内容（保存と同じ写し。音声・保存履歴は入れない）。
+    pub fn begin_edit_journal(&mut self) -> EditJournalWrite {
+        let key = self.edit_key();
+        let project = self.project_state();
+        let meta = EditJournalMeta {
+            version: VERSION,
+            seq: key.1,
+            saved_at: vdoc::now_iso8601(),
+            project_id: key.0.to_string(),
+            title: project.meta.title.clone(),
+            vdoc_path: project.path().map(Path::to_path_buf),
+            base_revision: project.base.map(|id| id.to_string()),
+            audio: self.recognition.audio.as_ref().map(|track| JournalAudio {
+                path: track.source.path.clone(),
+                slice: track.source.slice.map(|s| (s.offset, s.len)),
+                extension: track.source.extension.clone(),
+                frames: track.frames,
+            }),
+        };
+        let snapshot = ProjectSnapshot {
+            meta: project.meta.clone(),
+            document: self.document().clone(),
+            speakers: self
+                .speakers()
+                .iter()
+                .map(|s| vdoc::Speaker {
+                    id: s.id,
+                    name: s.name.clone(),
+                })
+                .collect(),
+            audio: None,
+            settings: project.settings.clone(),
+            preserved: vdoc::Preserved::default(),
+            app: crate::project::app_stamp(),
+            expected: None,
+            revision: RevisionPlan {
+                history: History::default(),
+                parent: None,
+                new_id: self.ids.new_id(&|_| false),
+            },
+        };
+        self.recovery.journaled = Some(key);
+        EditJournalWrite {
+            key,
+            snapshot,
+            meta,
+        }
+    }
+
+    /// 書けなかった（次の機会に書き直す）。
+    pub fn edit_journal_failed(&mut self, key: (Id16, u64)) {
+        if self.recovery.journaled == Some(key) {
+            self.recovery.journaled = None;
+        }
+    }
+
+    /// 起動時に見つけた記録。
+    pub fn set_edit_recoveries(&mut self, items: Vec<EditRecovery>) -> Vec<CoreEvent> {
+        self.recovery.edits = items;
+        vec![self.recoveries_event()]
+    }
+
+    /// 編集の記録か。
+    pub fn is_edit_recovery(&self, id: &str) -> bool {
+        self.recovery.edits.iter().any(|r| r.id == id)
+    }
+
+    /// 復旧する記録（記録の場所と情報）。
+    pub fn edit_recovery(&self, id: &str) -> Result<(PathBuf, EditJournalMeta), CommandResult> {
+        let Some(item) = self.recovery.edits.iter().find(|r| r.id == id) else {
+            return Err(reject(RejectCode::UnknownItem, "残った編集が見つかりません。").0);
+        };
+        match &item.meta {
+            Ok(meta) => Ok((item.path.clone(), meta.clone())),
+            Err(problem) => {
+                Err(reject(RejectCode::FileAccess, format!("復旧できません: {problem}")).0)
+            }
+        }
+    }
+
+    /// 記録の文書に置き換える（元の .vdoc を開いた後、または新しいプロジェクトで）。
+    /// 置き換えた文書は未保存になる。`track` は新しいプロジェクトのときの音声。
+    pub fn apply_edit_recovery(
+        &mut self,
+        id: &str,
+        recovered: vdoc::OpenedProject,
+        restore: &EditRestore,
+        track: Option<AudioTrack>,
+    ) -> Outcome {
+        if matches!(restore, EditRestore::AsNew) {
+            self.set_audio(None, None);
+            self.start_new_project(None);
+            self.project.meta.title.clone_from(&recovered.meta.title);
+            self.project.settings = recovered.settings.clone();
+            self.project_settings_changed();
+            self.set_audio(track, None);
+        }
+        let speakers = recovered
+            .speakers
+            .into_iter()
+            .map(|s| SpeakerEntry {
+                id: s.id,
+                name: s.name,
+            })
+            .collect();
+        self.recognition.clear_speaker_map();
+        self.reset_playback();
+        let mut events = self.reset(recovered.document, speakers);
+        self.recovery.edits.retain(|r| r.id != id);
+        events.extend([
+            self.refresh_view(),
+            self.status_event(),
+            self.playback_event(),
+            self.project_event(),
+            self.waveform_event(),
+            self.recoveries_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "editsRecovered".into(),
+                message: match restore {
+                    EditRestore::OverOriginal(_) => {
+                        "残っていた未保存の編集を戻しました。保存すると記録は片付けます。"
+                    }
+                    EditRestore::AsNew => {
+                        "元の .vdoc が記録の後に変わった（または無い）ため、残っていた編集を新しいプロジェクトとして開きました。保存すると記録は片付けます。"
+                    }
+                }
+                .into(),
+            },
+        ]);
+        (CommandResult::Accepted, events)
+    }
+
+    /// 編集の記録を一覧から消した（削除した）。
+    pub fn edit_recovery_deleted(&mut self, id: &str) -> Vec<CoreEvent> {
+        self.recovery.edits.retain(|r| r.id != id);
+        vec![self.recoveries_event()]
+    }
+
+    /// 削除できる編集の記録。
+    pub fn deletable_edit_recovery(&self, id: &str) -> Option<PathBuf> {
+        self.recovery
+            .edits
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.path.clone())
+    }
+}
+
+/// 元の .vdoc に重ねて戻せるか（記録の基準 Revision のままか）。
+pub fn restore_mode(meta: &EditJournalMeta) -> EditRestore {
+    let Some(path) = &meta.vdoc_path else {
+        return EditRestore::AsNew;
+    };
+    match vdoc::open(path) {
+        Ok(opened)
+            if opened.meta.project_id.to_string() == meta.project_id
+                && opened.history.current.map(|id| id.to_string()) == meta.base_revision =>
+        {
+            EditRestore::OverOriginal(path.clone())
+        }
+        _ => EditRestore::AsNew,
+    }
+}
+
+/// 新しいプロジェクトにするときの音声（開けなければ音声なし）。
+pub fn open_audio(meta: &EditJournalMeta) -> Option<AudioTrack> {
+    let audio = meta.audio.as_ref()?;
+    AudioTrack::open_source(audio.source())
+        .ok()
+        .filter(|t| t.frames == audio.frames)
+}
