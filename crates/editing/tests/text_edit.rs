@@ -206,7 +206,12 @@ fn 異なる話者のspanは削除後も統合せず同じ話者のspanは統合
 #[test]
 fn 置換で挿入先segmentがなくなる場合は操作全体を確定しない() {
     let d = standard();
-    let error = replace(&d, span((1, 0), (1, 5)), "新しい文").unwrap_err();
+    // 1 つのSegmentの全文の置換は、そのSegmentに残す（時間範囲はそのSegmentのもの）。
+    let whole = replace(&d, span((1, 0), (1, 5)), "新しい文").unwrap();
+    assert_eq!(texts(&whole.document), "新しい文|今日は|晴れです");
+    assert_eq!(whole.document.segments()[0].id(), d.segments()[0].id());
+    // 複数のSegmentがすべて空になる置換は確定しない。
+    let error = replace(&d, span((1, 0), (2, 3)), "新しい文").unwrap_err();
     assert_eq!(error.kind, ErrorKind::NoTargetSegment);
     assert_eq!(texts(&d), "こんにちは|今日は|晴れです");
 }

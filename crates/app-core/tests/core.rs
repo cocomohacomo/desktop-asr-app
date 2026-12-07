@@ -188,7 +188,7 @@ fn ドメインの拒否理由を契約のコードで返す() {
             Command::CommitSegmentEdit {
                 base_doc_revision: 1,
                 ops: vec![TextOp::Replace {
-                    range: span((1, 0), (1, 5)),
+                    range: span((1, 0), (2, 3)),
                     text: "新".into(),
                 }],
             },

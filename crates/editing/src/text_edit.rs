@@ -104,10 +104,28 @@ pub fn replace(
     range: TextRange,
     input: &str,
 ) -> DomainResult<EditResult> {
-    let deleted = delete(document, range)?;
     if text::strip_line_breaks(input).is_empty() {
-        return Ok(deleted);
+        return delete(document, range);
     }
+    // 1 つのSegmentの中の置換は、全文を置き換えてもそのSegmentに残す（時間範囲はそのSegmentのもの）。
+    // 先に入力を挿入してから元の範囲を消すので、Segmentが空になることはない。
+    if range.start.segment == range.end.segment && range.start.offset < range.end.offset {
+        let inserted = insert(document, range.start, input)?;
+        let Some(after) = inserted.caret else {
+            return Ok(inserted);
+        };
+        let shift = after.offset - range.start.offset;
+        let old = TextRange::new(
+            after,
+            TextPosition::new(range.end.segment, range.end.offset + shift),
+        );
+        let deleted = delete(&inserted.document, old)?;
+        return Ok(EditResult {
+            document: deleted.document,
+            caret: Some(after),
+        });
+    }
+    let deleted = delete(document, range)?;
     match deleted.caret {
         Some(caret) => insert(&deleted.document, caret, input),
         None => Err(DomainError::new(
