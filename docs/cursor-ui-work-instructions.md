@@ -90,3 +90,39 @@
 - Mock Backend のシナリオ（`?scenario=…`）で、その画面の主な状態（空・通常・処理中・失敗・拒否）を出せる。
 - pen.dev の該当フレームとのスクリーンショットの比較を PR に付ける（1440×900 と最小幅）。
 - 契約に無い操作を勝手に作っていない。足りないものは PR の説明に「必要な契約」として書く。
+
+## 9. 第 2 弾（2026-12-07、main `b9ab1cb` 時点の確認から）
+
+現状: APP-01〜17 の画面はそろい、型検査・テスト（25 件）・ビルドは通る。契約は v0.18.0（main に取り込み済み）。
+下のコマンド・イベントがまだ UI から使われていない。上から順に進める。
+
+### 9.1 まだつながっていない操作
+
+| 優先 | 画面 | 足すもの | 要点 |
+|---|---|---|---|
+| 1 | APP-17 | `RecoveriesChanged`、`ApplyRecovery`、`DiscardRecoveryLater`、`DeleteRecovery` | 起動時に残っていた録音の一覧。`LeftoverBanner` と同じ場所に出す。音声の有効な長さ（`frames / sampleRate`）と、捨てた書きかけ（`discardedBytes > 0` なら「最後の数秒が失われた可能性」）を出す。`problem` があるものは削除だけ。`UnsavedChanges` は `unsavedFlow` で確認して `discardUnsaved: true` で送り直す。削除は確認ダイアログを出す |
+| 2 | APP-04 | `SplitSegment`、`MergeSegments`、`MergeChunks`、`AssignSpeaker` | 分割はキャレット位置（`at`）。結合は選んだ隣り合う Segment／Chunk。拒否（`SplitAtEdge`・`SplitTimeUndetermined`・`MergeNotAdjacent`・`ChunksNotAdjacent`）は ui-state-contract §6 の文言で出す。話者は Segment 全体か文字範囲（`AssignSpeakerTarget`） |
+| 3 | APP-05 | `MoveChunkBoundary`、`ReRecognizeRange` | 波形で Chunk の境界ハンドルをドラッグ／キーで動かす間は UI だけの仮境界（16.23.6: 境界ハンドルと範囲選択を同じドラッグで同時にしない）。Enter で `MoveChunkBoundary { chunkId（境界の左の Chunk）, to }`、Esc で元へ。波形の範囲選択から Enter で `ReRecognizeRange { from, to }`。`NoValidTime`（1 秒未満）・`ChunksNotAdjacent` は境界のそばに出す |
+| 4 | APP-03 | `Seek`、`SetLoopSegment` | 波形のクリックは `Seek`（再生の開始・停止はしない, 16.23.5）。Segment ループ中は、キャレットの Segment を `SetLoopSegment` で送る |
+| 5 | APP-09・APP-01 | `StartRecognition` | 取り込んだ後に「文字起こしを開始」。エンジンが準備中・使えない（`FeatureUnavailable`）ときはボタンを無効にして理由を出す |
+| 6 | APP-15 | `SetProjectKnownSpeakers` | プロジェクトで認識する登録話者（声紋）を選ぶ。`UnknownVoiceprint` は一覧を読み直す |
+| 7 | APP-13 | `SetDictionaryTerms` | 語の一覧をまとめて置き換える（貼り付け・並べ替え）。1 語ずつは `AddDictionaryTerm` |
+
+### 9.2 まだ受けていないイベント
+
+| イベント | 使い方 |
+|---|---|
+| `RecoveriesChanged` | 9.1 の 1 |
+| `TermSuggested` | 本文を直したときの「辞書に追加しますか」。控えめな提案として出し、承諾で `AddDictionaryTerm`。無視しても何も起きない |
+| `FinalCommitted` | 録音・認識中、利用者が本文をスクロールしていなければ新しい Segment まで追う（スクロール中は追わない。波形と同じ考え方） |
+
+### 9.3 仕上げ
+
+- キーボード: 今キーを扱うのは 2 ファイルだけ。基本仕様 16.24（Shift+矢印のフォーカススコープ）とリリース判定 7 に合わせ、本文・波形・Chunk 一覧・右ペインそれぞれで主な操作をキーボードだけでできるようにする。ショートカットの一覧をヘルプ（APP-16）に出す。
+- Mock Backend: シナリオが少ない。少なくとも `recoveries`（残った録音 2 件、うち 1 件は壊れている）、`suggestions`（提案と自動置き換え）、`reRecognition`（ロック中）、`batch`（各状態の Job）、`saveFailed` を足す。画面ごとの状態をブラウザで確かめられるようにする。
+- `DevShell.tsx` は使っていないので消す。
+- 実機の確認: `pnpm tauri dev` で、取り込み → 文字起こし → 編集 → 保存 → 開き直し、の流れを 1 回通し、気づいた点を PR に書く（コア側の不具合なら依頼する）。
+
+### 9.4 完了条件
+
+§8 と同じ。加えて、9.1・9.2 のコマンド・イベントが UI から使われていること（`apps/desktop/src` の mock 以外で参照がある）。
