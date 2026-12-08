@@ -275,18 +275,35 @@ fn recording_dir() -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
 }
 
-/// アプリ管理領域（バックアップ・保存の目印, 10.3）。`DESKTOP_ASR_DATA_DIR` で変えられる
-/// （既定は OS の利用者ごとのアプリデータのフォルダ。インストール先とは別）。
+/// アプリ管理領域（バックアップ・保存の目印, 10.3）。`DESKTOP_ASR_DATA_DIR` で変えられる。
+/// 次に、実行ファイルの隣に `data` フォルダがあればそこ（持ち運び版。インストール不要の ZIP）。
+/// 既定は OS の利用者ごとのアプリデータのフォルダ（インストール先とは別）。
 fn data_dir(default: Option<PathBuf>) -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_DATA_DIR")
         .map(PathBuf::from)
+        .or_else(portable_root)
         .or(default)
+}
+
+/// 持ち運び版のデータの置き場（実行ファイルの隣の `data` フォルダ。無ければ持ち運び版ではない）。
+fn portable_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    portable_data_in(exe.parent()?)
+}
+
+/// `dir` に `data` フォルダがあればそのパス。
+fn portable_data_in(dir: &Path) -> Option<PathBuf> {
+    let data = dir.join("data");
+    data.is_dir().then_some(data)
 }
 
 /// 声紋ストアのファイル。`DESKTOP_ASR_VOICEPRINT_STORE` で変えられる
 /// （既定はライブラリの利用者フォルダの `voiceprints.oed`。相対パスはその下）。
+/// 持ち運び版では `data/voiceprints.oed`（暗号化は Windows の利用者ごとなので、別の PC・利用者では開けない）。
 fn voiceprint_store() -> Option<PathBuf> {
-    std::env::var_os("DESKTOP_ASR_VOICEPRINT_STORE").map(PathBuf::from)
+    std::env::var_os("DESKTOP_ASR_VOICEPRINT_STORE")
+        .map(PathBuf::from)
+        .or_else(|| portable_root().map(|d| d.join("voiceprints.oed")))
 }
 
 /// 声紋ストア（正本は ASR ライブラリの暗号化声紋ストア, 16.37.3）。エンジンと同じファイルを開く。
@@ -426,6 +443,20 @@ fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>)
         .subscribe_stream(Box::new(move |event| on_event.send(event.clone()).is_ok()));
 }
 
+/// 主のウィンドウを開く（設定は tauri.conf.json、`create: false` にしてここで作る）。
+/// 持ち運び版では 画面（`WebView2`）の利用者データも `data/webview` に置き、PC に残さない。
+fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.first().cloned() else {
+        return Ok(());
+    };
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    if let Some(dir) = portable {
+        builder = builder.data_directory(dir.join("webview"));
+    }
+    builder.build()?;
+    Ok(())
+}
+
 /// アプリを起動する。
 ///
 /// # Panics
@@ -443,6 +474,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            let portable = portable_root();
+            open_main_window(app, portable.as_deref())?;
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             applog::init(data_dir.as_deref());
             applog::log(&format!(
@@ -451,6 +484,9 @@ pub fn run() {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
+            if let Some(dir) = &portable {
+                applog::log(&format!("持ち運び版: データは {}", dir.display()));
+            }
             let bundled = bundled_asr_dirs(app.path().resource_dir().ok());
             app.manage(CoreState(Arc::new(start_core(data_dir, &bundled))));
             Ok(())
@@ -464,4 +500,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::portable_data_in;
+
+    #[test]
+    fn 実行ファイルの隣にdataがあれば持ち運び版() {
+        let dir = std::env::temp_dir().join(format!("desktop-asr-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(portable_data_in(&dir), None);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        assert_eq!(portable_data_in(&dir), Some(dir.join("data")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -135,3 +135,15 @@ node tools\e2e\smoke.mjs
 - アプリが診断のログを書くようにした: `%LOCALAPPDATA%\app.desktop-asr.desktop\logs\desktop-asr.log`。
   **文字起こしが動かないときは、このファイルの全文を「結果（2 回目）」に貼る**（本文・音声は書かれない）。
   あわせて、画面のどこに何が出たか（ASR の状態・通知）のスクリーンショット。
+
+## 8. インストール不要版（ZIP）の確認（2026-12-08 追加）
+
+`target/portable/desktop-asr-0.1.0-windows-x64-portable.zip`（作り方は `docs/distribution.md` の「インストール不要版」）。
+
+| # | 手順 | 期待 |
+|---|---|---|
+| 1 | ZIP を日本語・空白を含むフォルダへ展開し、`desktop-asr.exe` を起動 | インストールなしで起動し、認識設定に ASR の警告が出ない |
+| 2 | 取り込み → 文字起こし → 編集 → 保存 → 開き直し | §5 と同じ結果 |
+| 3 | 終了後、展開先の `data\` を見る | `logs\desktop-asr.log`・`app.db`・`webview\` ができている。`%LOCALAPPDATA%\app.desktop-asr.desktop`は増えていない |
+| 4 | フォルダごと USB メモリへ写して起動 | 最近開いたプロジェクト・設定が引き継がれる（声紋は別の PC では使えない） |
+| 5 | インストール版を起動したまま ZIP 版を起動 | 2 つ目は起動せず、今のウィンドウが前へ出る |

@@ -39,6 +39,22 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
   → `tools/package/stage-asr-windows.sh <dir>` → `pnpm tauri build --target x86_64-pc-windows-gnu --bundles nsis --config src-tauri/tauri.asr.conf.json`
   （`mingw-w64`・`mingw-w64-tools`・`nsis`・`rsync`・`zip` と Rust の `x86_64-pc-windows-gnu` が要る）
 
+### インストール不要版（ZIP）
+
+展開して `desktop-asr.exe` を起動するだけの版。中身は `desktop-asr.exe`・`WebView2Loader.dll`（GNU で作ったとき）・`asr\`・空の `data\`・`はじめにお読みください.txt`（`tools/package/portable-README.txt`）。
+
+- 作り方（Linux からのクロス）: `pnpm --filter desktop build` → `cargo build --release --target x86_64-pc-windows-gnu -p desktop-asr --features tauri/custom-protocol`
+  → `tools/package/pack-portable-windows.sh`（ASR 一式は上の `stage-asr-windows.sh` で集めたもの）→ `target/portable/desktop-asr-<版>-windows-x64-portable.zip`
+- Windows の上で: `cargo build --release ...` と `stage-asr.ps1` のあと `tools\package\pack-portable.ps1`
+- **持ち運び版の動き**: 実行ファイルの隣に `data` フォルダがあると、アプリのデータ（設定・アプリ管理 DB・バックアップ・ログ・波形のキャッシュ・復旧の記録）、
+  WebView のデータ（`data\webview`）、声紋ストア（`data\voiceprints.oed`）をそこに置き、PC 側（`%LOCALAPPDATA%`）に残さない。
+  `DESKTOP_ASR_DATA_DIR`・`DESKTOP_ASR_VOICEPRINT_STORE` があればそちらが先。`data` が無ければ通常（インストール版と同じ置き場）。
+- ASR は実行ファイルの隣の `asr\` から読む（インストール版と同じ仕組み）。
+- WebView2 は同梱しない（Windows 11・更新済みの Windows 10 には入っている。無ければ利用者が入れる）。
+- 声紋の暗号化は Windows の利用者ごと。別の PC・利用者へ持って行くと声紋は開けない（登録し直す）。
+- 単一起動はインストール版と共通（同じ PC でインストール版と同時には起動できない）。
+- 2026-12-08: ZIP は 187 MB（展開後 256 MB）。Linux で `data` を置いた実行ファイルの e2e（取り込み〜開き直し）が通り、データがすべて `data` に入ることを確認。Windows の上では未確認。
+
 ### 決めたこと
 
 - sherpa-onnx は `win-x64-shared-MT-Release-no-tts`（C++ ランタイムを静的に持つ）。同梱の DLL が使うのは Windows の標準の DLL だけで、
