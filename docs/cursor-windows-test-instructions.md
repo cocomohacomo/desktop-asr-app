@@ -70,4 +70,34 @@ node tools\e2e\smoke.mjs
 
 ## 5. 結果
 
-（ここに書く: 環境（Windows の版・CPU・メモリ）、作った物の大きさと時間、表 3 の結果、問題の一覧）
+### 環境（2026-12-08）
+
+- OS: Windows 10 Enterprise LTSC 10.0.17763 x64
+- CPU: Intel Core i5-10310U（4C/8T） / メモリ: 約 8 GB
+- Node.js v22.16.0 / pnpm 10.28.0
+- Rust: stable-x86_64-pc-windows-msvc rustc/cargo 1.100.1（MSVC）
+- VS 2022 BuildTools 17.13.6（VC Tools + vcvars64）
+
+### 配布ビルド
+
+| 段 | 結果 | 時間・大きさ・メモ |
+|---|---|---|
+| sherpa-embed-asr dist | 既存 `D:\DX\sherpa-embed-asr\dist\sherpa-embed-asr` を利用 | （本セッションでは再パックなし） |
+| `stage-asr.ps1` | **スクリプト実行は失敗** → 手動ステージで代替 | 失敗理由は下記「問題」。手動コピー後 `asr_bundle_check.exe` OK。`apps\desktop\src-tauri\asr\` **392.8 MB** |
+| `pnpm install` | OK | — |
+| `pnpm --filter desktop tauri build --config src-tauri/tauri.asr.conf.json` | OK | 開始 22:49:24 → NSIS 完了 23:26:32（約 **37 分**）。`desktop-asr.exe` **18.5 MB**（23:15）。出力は stdout がバッファされ警告行はログに残らず（ビルド自体は成功） |
+
+成果物:
+
+- `target\release\bundle\nsis\Desktop ASR_0.1.0_x64-setup.exe` … **325.6 MB**（2026-12-08 23:26:32）
+- `target\release\bundle\msi\Desktop ASR_0.1.0_x64_en-US.msi` … **335.1 MB**（2026-12-08 23:16:58）
+
+### 表 3（実機テスト）
+
+未実施（本作業はローカル配布ビルドまで）。
+
+### 問題の一覧
+
+1. **`tools/package/stage-asr.ps1` が PowerShell でパース失敗**（文字化けした日本語コメント/文字列によるエンコーディング問題）。指示どおりスクリプトは直さず、`dist\sherpa-embed-asr` から `bin\*.dll`・`models`・`configs`・`licenses` を `apps\desktop\src-tauri\asr\` へ手動コピーし、`asr_bundle_check.exe` で確認した。
+2. **初回 `rustup toolchain install` が中断され `missing manifest` 状態**になった。プロセス停止 → uninstall → 再インストールで `rustc`/`cargo` 1.100.1 を復旧（所要は再インストール側で数分〜十数分）。
+3. §3 のインストール／起動／認識などの実機テストは未実施。
