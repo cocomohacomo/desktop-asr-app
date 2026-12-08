@@ -1,4 +1,4 @@
-# Windows 配布用に ASR 一式を apps\desktop\src-tauri\asr\ へ集める（Windows の上で）。
+﻿# Windows 配布用に ASR 一式を apps\desktop\src-tauri\asr\ へ集める（Windows の上で）。
 #   tools\package\stage-asr.ps1 -Dist <sherpa-embed-asr の配布フォルダ> [-Out <出力先>]
 # 配布フォルダは sherpa-embed-asr の scripts\windows\pack_distro.ps1 が作る dist\sherpa-embed-asr
 # （bin\ と models\ を持つ）。最後に bin\asr_bundle_check.exe で揃っていることを確かめる。

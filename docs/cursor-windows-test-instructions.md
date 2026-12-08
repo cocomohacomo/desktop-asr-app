@@ -101,3 +101,27 @@ node tools\e2e\smoke.mjs
 1. **`tools/package/stage-asr.ps1` が PowerShell でパース失敗**（文字化けした日本語コメント/文字列によるエンコーディング問題）。指示どおりスクリプトは直さず、`dist\sherpa-embed-asr` から `bin\*.dll`・`models`・`configs`・`licenses` を `apps\desktop\src-tauri\asr\` へ手動コピーし、`asr_bundle_check.exe` で確認した。
 2. **初回 `rustup toolchain install` が中断され `missing manifest` 状態**になった。プロセス停止 → uninstall → 再インストールで `rustc`/`cargo` 1.100.1 を復旧（所要は再インストール側で数分〜十数分）。
 3. §3 のインストール／起動／認識などの実機テストは未実施。
+
+## 6. 結果の確認と次の作業（2026-12-08）
+
+### 確認
+
+- `stage-asr.ps1` のパースの失敗: UTF-8 の BOM が無く、Windows PowerShell 5.1 が既定のコードページ（cp932）で読んだため。
+  BOM を付け、`.gitattributes` で `*.ps1` を CRLF にした（直した）。
+- `asr\` が 392.8 MB（クロスで作った一式は 238 MB）: 既存の `dist\sherpa-embed-asr` は bench 版で、sherpa-onnx の版も
+  1.13.8 MT か分からない。MD 版（VC++ ランタイムが要る）や古い ONNX Runtime（1.23 は話者埋め込みが無効）だと配布に使えない。
+- Windows 10 LTSC 1809 には WebView2 が入っていない。インストーラはインストール時に取りに行く（ネットワークが要る）。
+
+### 次の作業
+
+1. main を取り込み、§2 のとおり sherpa-onnx **v1.13.8 MT** で `pack_distro.ps1 -Flavor lib -SherpaOnnxRoot ...` から作り直す
+   （既存の dist は使わない）。`stage-asr.ps1` をそのまま実行する（手動のコピーをしない）。
+2. 記録: `asr\onnxruntime.dll` のファイルバージョン（`(Get-Item asr\onnxruntime.dll).VersionInfo.FileVersion`、1.28.2 のはず）、
+   `asr\` に `vcruntime140*.dll`・`msvcp140*.dll` があるか、`asr\` とインストーラの大きさ。
+3. §3 の実機テストを NSIS で 1〜8（9 は任意）。この PC は WebView2 が無いので、1 のインストールで WebView2 が入ることも確かめる
+   （ネットワークあり。オフラインでのインストールが要るなら記録する）。
+4. 結果は下の「### 結果（2 回目）」に書いて main へ。
+
+### 結果（2 回目）
+
+（ここに書く）
