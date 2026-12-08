@@ -233,3 +233,22 @@ Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries`
 | 2 | `useDocumentSession` の `DocumentPatch` 処理で、`setDocument` の更新関数の中から `GetDocumentSnapshot` を呼んでいる。更新関数は副作用なしにし、適用できなかったことを外で判定して呼ぶ |
 | 3 | Notice の見出しと本文が同じ文なら本文を出さない |
 | 4 | 英語モデルが無いときの表示を「未導入（任意）」程度にし、パスは詳細にだけ出す |
+
+## 16. 検証結果（追記 2026-12-08・§15 コードレビュー UI 指摘対応）
+
+### 16.1 コマンド実行結果
+
+| コマンド | 結果 |
+|---|---|
+| `pnpm --filter desktop typecheck` | 成功 |
+| `pnpm --filter desktop test` | 成功（15 files / 37 tests） |
+| `pnpm --filter desktop build` | 成功 |
+
+### 16.2 実装メモ
+
+| 項目 | 状態 | 備考 |
+|---|---|---|
+| §15.1 復旧案内バー | 接続済み | 固定高 36px・shell/workspace overflow hidden |
+| §15.2 DocumentPatch | 接続済み | `documentRef` で外判定 → `GetDocumentSnapshot` |
+| §15.3 Notice 重複本文 | 接続済み | `shouldShowNoticeMessage` |
+| §15.4 英語モデル表示 | 接続済み | 「未導入（任意）」、パスは title |

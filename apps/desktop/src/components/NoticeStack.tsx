@@ -1,4 +1,7 @@
-import { noticeTitle } from "../app/noticeLabels.ts";
+import {
+  noticeTitle,
+  shouldShowNoticeMessage,
+} from "../app/noticeLabels.ts";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import styles from "./NoticeStack.module.css";
 
@@ -17,7 +20,10 @@ export function NoticeStack({
   if (notices.length === 0) return null;
   return (
     <div className={styles.stack} aria-live="polite">
-      {notices.map((notice) => (
+      {notices.map((notice) => {
+        const title = noticeTitle(notice.code);
+        const showMessage = shouldShowNoticeMessage(title, notice.message);
+        return (
         <div
           key={notice.id}
           className={[
@@ -31,8 +37,10 @@ export function NoticeStack({
           title={`内部コード: ${notice.code}`}
         >
           <div className={styles.body}>
-            <span className={styles.title}>{noticeTitle(notice.code)}</span>
-            <span className={styles.message}>{notice.message}</span>
+            <span className={styles.title}>{title}</span>
+            {showMessage && (
+              <span className={styles.message}>{notice.message}</span>
+            )}
           </div>
           <div className={styles.actions}>
             {notice.code === "termSuggested" &&
@@ -55,7 +63,8 @@ export function NoticeStack({
             </button>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

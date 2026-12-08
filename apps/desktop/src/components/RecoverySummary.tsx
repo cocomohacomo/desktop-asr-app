@@ -1,6 +1,6 @@
 import type { LeftoverView, RecoveryView } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
-import styles from "./LeftoverBanner.module.css";
+import styles from "./RecoverySummary.module.css";
 
 export interface RecoverySummaryProps {
   recoveries: RecoveryView[];
@@ -9,8 +9,8 @@ export interface RecoverySummaryProps {
 }
 
 /**
- * 編集画面用のコンパクト表示（§13.1）。
- * 全一覧はホームへ。ヘッダー押し出しを防ぐ。
+ * 編集画面用の固定高さバー（§15.1）。
+ * ページ全体を押し出さず、一覧はホームへ。
  */
 export function RecoverySummary({
   recoveries,
@@ -30,15 +30,13 @@ export function RecoverySummary({
   }
 
   return (
-    <section className={styles.banner} aria-label="復旧データの要約">
-      <p className={styles.summary}>
-        {parts.join(" · ")}があります。一覧はホームで確認してください。
+    <section className={styles.bar} aria-label="復旧データの要約">
+      <p className={styles.text}>
+        {parts.join(" · ")} · 一覧はホームで確認
       </p>
-      <div className={styles.item}>
-        <Button variant="primary" onClick={onGoHome}>
-          ホームで確認
-        </Button>
-      </div>
+      <Button variant="primary" onClick={onGoHome}>
+        ホームで確認
+      </Button>
     </section>
   );
 }

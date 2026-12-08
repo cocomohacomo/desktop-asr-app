@@ -137,16 +137,17 @@ export function AsrSettingsPane({
 
         <div className={styles.row}>
           <span className={styles.label}>英語モデル</span>
-          <span className={styles.scope}>
+          <span
+            className={styles.scope}
+            title={settings.englishUnavailable ?? undefined}
+          >
             {scopeText(
               settings.projectEnglish,
               settings.english,
               settings.effectiveEnglish,
             )}{" "}
             · {featureLabel(features, "englishModel")}
-            {settings.englishUnavailable
-              ? ` · ${settings.englishUnavailable}`
-              : ""}
+            {settings.englishUnavailable ? " · 未導入（任意）" : ""}
           </span>
           <div className={styles.controls}>
             <Button

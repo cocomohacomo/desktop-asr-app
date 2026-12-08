@@ -106,6 +106,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const partialBuffer = useRef(new PartialDisplayBuffer());
   const partialRaf = useRef<number | null>(null);
   const noticeSerial = useRef(1);
+  const documentRef = useRef<DocumentView | null>(null);
 
   useEffect(() => {
     void backend.contractVersion().then(setCoreVersion);
@@ -121,15 +122,20 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     const unsubscribe = backend.subscribe((event) => {
       switch (event.type) {
         case "DocumentSnapshot":
+          documentRef.current = event.document;
           setDocument(event.document);
           break;
-        case "DocumentPatch":
-          setDocument((current) => {
-            const next = current && applyPatch(current, event.patch);
-            if (!next) void backend.invoke({ type: "GetDocumentSnapshot" });
-            return next ?? current;
-          });
+        case "DocumentPatch": {
+          const current = documentRef.current;
+          const next = current ? applyPatch(current, event.patch) : null;
+          if (!next) {
+            void backend.invoke({ type: "GetDocumentSnapshot" });
+            break;
+          }
+          documentRef.current = next;
+          setDocument(next);
           break;
+        }
         case "StatusChanged":
           setStatus(event.status);
           break;

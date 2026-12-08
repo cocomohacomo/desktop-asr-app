@@ -18,3 +18,16 @@ const NOTICE_TITLES: Record<string, string> = {
 export function noticeTitle(code: string): string {
   return NOTICE_TITLES[code] ?? "お知らせ";
 }
+
+/** 見出しと本文が実質同じなら本文を出さない（§15.3）。 */
+export function shouldShowNoticeMessage(
+  title: string,
+  message: string,
+): boolean {
+  const normalize = (value: string) =>
+    value.replace(/[。．.！!？?\s]/g, "").toLowerCase();
+  const a = normalize(title);
+  const b = normalize(message);
+  if (!b) return false;
+  return a !== b;
+}
