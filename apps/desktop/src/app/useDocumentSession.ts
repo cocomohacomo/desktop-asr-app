@@ -15,6 +15,7 @@ import {
   type PartialView,
   type PlaybackView,
   type ProjectView,
+  type RecentProjectView,
   type RecognitionLock,
   type RecoveryView,
   type StatusView,
@@ -46,6 +47,7 @@ export interface DocumentSession {
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
   appDbBackups: AppDbBackupsView | null;
+  recentProjects: RecentProjectView[];
   asrSettings: AsrSettingsView | null;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
@@ -96,6 +98,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     [],
   );
   const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [recentProjects, setRecentProjects] = useState<RecentProjectView[]>([]);
   const [followSegmentId, setFollowSegmentId] = useState<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -167,6 +170,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           break;
         case "AppDbBackupsChanged":
           setAppDbBackups(event.backups);
+          break;
+        case "RecentProjectsChanged":
+          setRecentProjects(event.projects);
           break;
         case "AsrSettingsChanged":
           setAsrSettings(event.settings);
@@ -280,6 +286,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     leftovers,
     recoveries,
     appDbBackups,
+    recentProjects,
     asrSettings,
     voiceprints,
     dictionaries,

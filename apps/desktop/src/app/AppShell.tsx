@@ -59,6 +59,7 @@ export function AppShell({
   const session = useDocumentSession(backend);
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");
+  const [openSearch, setOpenSearch] = useState(false);
   const [returnScreen, setReturnScreen] = useState<Screen>("home");
   const [unsavedResolver, setUnsavedResolver] = useState<
     ((decision: UnsavedDecision) => void) | null
@@ -166,7 +167,7 @@ export function AppShell({
           backups={session.backups}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
-          appDbBackups={session.appDbBackups}
+          recentProjects={session.recentProjects}
           onCommand={async (command) => {
             if (
               command.type === "RestoreRevision" ||
@@ -184,6 +185,15 @@ export function AppShell({
             });
           }}
           onOpenProject={openProject}
+          onOpenRecent={(path) => {
+            void runGuarded({ type: "OpenProject", path }).then((result) => {
+              if (result.status === "accepted") setScreen("editor");
+            });
+          }}
+          onOpenSearch={() => {
+            setOpenSearch(true);
+            setScreen("editor");
+          }}
           onImportAudio={() => {
             void askPath("import").then((path) => {
               if (!path) return;
@@ -223,7 +233,11 @@ export function AppShell({
           onOpen={openProject}
           onSave={() => void onSave()}
           onSaveAs={onSaveAs}
-          onGoHome={() => setScreen("home")}
+          onGoHome={() => {
+            setOpenSearch(false);
+            setScreen("home");
+          }}
+          initialLeftMode={openSearch ? "search" : "chunks"}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}
           recoveries={session.recoveries}

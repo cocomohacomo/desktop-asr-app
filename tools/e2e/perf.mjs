@@ -15,19 +15,19 @@ const snap = () => pids().map(mem).filter(Boolean);
 const segCount = () => w.js("return document.querySelectorAll('article[id^=segment-]').length");
 const statusText = () => w.js("const f=[...document.querySelectorAll('footer,[class*=status]')]; return f.map(e=>e.innerText).join(' | ').slice(0,200)");
 try {
-  await w.waitText("音声から作成");
+  await w.waitText("音声から新規作成");
   await w.sleep(3000);
   log("start " + JSON.stringify(snap()));
-  await w.click(btn("音声から作成"));
+  await w.click(btn("音声を選ぶ"));
   await w.type("//div[@role='dialog']//input", WAV);
   const ti = Date.now();
   await w.keys("");
-  await w.waitText("文字起こし開始", 120000);
+  await w.waitFor(btn("文字起こし"), 120000);
   log(`imported in ${((Date.now() - ti) / 1000).toFixed(1)}s ` + JSON.stringify(snap()));
   await w.sleep(1000);
   const tr = Date.now();
   const cpu0 = snap();
-  await w.click(btn("文字起こし開始"));
+  await w.click(btn("文字起こし"));
   let last = -1, stable = 0, peak = {};
   for (;;) {
     await w.sleep(5000);

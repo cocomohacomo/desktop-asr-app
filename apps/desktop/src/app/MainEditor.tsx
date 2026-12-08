@@ -35,6 +35,8 @@ export interface MainEditorProps {
   session: DocumentSession;
   versionNote?: string;
   onOpen: () => void;
+  /** 開いたときの左ペイン（ホームの「検索・履歴」から来たら search）。 */
+  initialLeftMode?: "chunks" | "search";
   onSave: () => void;
   onSaveAs: () => void;
   onGoHome: () => void;
@@ -51,6 +53,7 @@ export function MainEditor({
   session,
   versionNote = "",
   onOpen,
+  initialLeftMode = "chunks",
   onSave,
   onSaveAs,
   onGoHome,
@@ -63,7 +66,7 @@ export function MainEditor({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [waveformCollapsed, setWaveformCollapsed] = useState(false);
-  const [leftMode, setLeftMode] = useState<"chunks" | "search">("chunks");
+  const [leftMode, setLeftMode] = useState<"chunks" | "search">(initialLeftMode);
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const recording = session.status?.recording.state === "recording";

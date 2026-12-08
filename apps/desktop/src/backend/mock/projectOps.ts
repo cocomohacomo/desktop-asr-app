@@ -8,6 +8,7 @@ import type {
   DocumentView,
   LeftoverView,
   ProjectView,
+  RecentProjectView,
   StatusView,
 } from "@desktop-asr/contract";
 import {
@@ -26,6 +27,7 @@ export interface ProjectBundle {
   backups: BackupsView;
   leftovers: LeftoverView[];
   appDbBackups: AppDbBackupsView;
+  recent: RecentProjectView[];
   forceSaveFail: boolean;
   nextRevisionSerial: number;
 }
@@ -70,6 +72,7 @@ export function initialProjectBundle(name: ScenarioName): ProjectBundle {
     backups: defaultBackups(projectPath),
     leftovers: name === "leftovers" || name === "home" ? sampleLeftovers() : [],
     appDbBackups: defaultAppDbBackups(),
+    recent: sampleRecentProjects(),
     forceSaveFail: name === "saveFailed",
     nextRevisionSerial: revisions.length + 1,
   };
@@ -87,7 +90,63 @@ export function projectSnapshotEvents(bundle: ProjectBundle): CoreEvent[] {
       type: "AppDbBackupsChanged",
       backups: structuredClone(bundle.appDbBackups),
     },
+    {
+      type: "RecentProjectsChanged",
+      projects: structuredClone(bundle.recent),
+    },
   ];
+}
+
+/** 最近開いたプロジェクトの見本（APP-08 の表）。 */
+export function sampleRecentProjects(): RecentProjectView[] {
+  return [
+    {
+      path: "C:/Users/mock/Documents/サンプル会議.vdoc",
+      name: "サンプル会議.vdoc",
+      folder: "C:/Users/mock/Documents",
+      openedAt: "2026-12-05T07:46:00.000Z",
+      modifiedAt: "2026-12-05T07:46:00.000Z",
+      state: "available",
+    },
+    {
+      path: "//share/チーム/会議/企画会議 12月.vdoc",
+      name: "企画会議 12月.vdoc",
+      folder: "//share/チーム/会議",
+      openedAt: "2026-12-04T17:20:00.000Z",
+      modifiedAt: "2026-12-04T17:20:00.000Z",
+      state: "readOnly",
+      reason: "ほかの PC が編集中です。",
+    },
+    {
+      path: "E:/移動用ストレージ/インタビュー A.vdoc",
+      name: "インタビュー A.vdoc",
+      folder: "E:/移動用ストレージ",
+      openedAt: "2026-11-28T12:08:00.000Z",
+      state: "unavailable",
+      reason: "ファイルが見つかりません（ドライブが外れている可能性があります）。",
+    },
+  ];
+}
+
+function folderOf(path: string): string {
+  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return i > 0 ? path.slice(0, i) : "";
+}
+
+/** 開いた・保存したパスを先頭へ（最大 20 件）。 */
+export function rememberRecent(bundle: ProjectBundle, path: string): CoreEvent {
+  const now = new Date().toISOString();
+  const entry: RecentProjectView = {
+    path,
+    name: path.split(/[/\\]/).at(-1) ?? path,
+    folder: folderOf(path),
+    openedAt: now,
+    modifiedAt: now,
+    state: bundle.project.readOnly ? "readOnly" : "available",
+    ...(bundle.project.readOnly ? { reason: bundle.project.readOnly } : {}),
+  };
+  bundle.recent = [entry, ...bundle.recent.filter((r) => r.path !== path)].slice(0, 20);
+  return { type: "RecentProjectsChanged", projects: structuredClone(bundle.recent) };
 }
 
 function fileName(path: string): string {
@@ -231,6 +290,7 @@ export function handleProjectCommand(
         status: structuredClone(mutators.getStatus()),
       },
       { type: "ProjectChanged", project: structuredClone(bundle.project) },
+      ...(bundle.project.path ? [rememberRecent(bundle, bundle.project.path)] : []),
       {
         type: "Notice",
         level: "info",
@@ -271,6 +331,7 @@ export function handleProjectCommand(
       },
       { type: "ProjectChanged", project: structuredClone(bundle.project) },
       { type: "BackupsChanged", backups: structuredClone(bundle.backups) },
+      rememberRecent(bundle, command.path),
       {
         type: "Notice",
         level: "info",
@@ -298,7 +359,12 @@ export function handleProjectCommand(
   if (command.type === "OpenProject") {
     const blocked = requireDiscard(command.discardUnsaved);
     if (blocked) return blocked;
-    if (command.path.includes("missing")) {
+    if (
+      command.path.includes("missing") ||
+      bundle.recent.some(
+        (r) => r.path === command.path && r.state === "unavailable",
+      )
+    ) {
       return {
         status: "rejected",
         code: "ProjectUnreadable",
@@ -306,7 +372,23 @@ export function handleProjectCommand(
       };
     }
     loadNamed("editing", command.path);
+    rememberRecent(bundle, command.path);
     mutators.emitAll(mutators.fullSnapshot());
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ForgetRecentProject") {
+    bundle.recent = bundle.recent.filter((r) => r.path !== command.path);
+    mutators.emitAll([
+      { type: "RecentProjectsChanged", projects: structuredClone(bundle.recent) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "RefreshRecentProjects") {
+    mutators.emitAll([
+      { type: "RecentProjectsChanged", projects: structuredClone(bundle.recent) },
+    ]);
     return { status: "accepted" };
   }
 

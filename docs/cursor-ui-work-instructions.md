@@ -3,6 +3,7 @@
 - 対象: `apps/desktop/src`（React）。pen.dev のデザイン（`design/desktop-asr.pen`）を画面ごとに React にし、コアの契約へつなぐ。
 - 正本: 基本仕様 `docs/basic-specification.md`、画面と契約の対応 `docs/ui-state-contract.md`、型 `packages/contract-ts`（Rust の `crates/contract` から生成）。
 - 日付: 2026-12-07
+- **2026-12-08 から UI（`apps/desktop/src/**`）もコア側（Claude）が直す。** 編集画面（APP-01）とホーム（APP-08）はデザインに合わせ直した（比較の画像は `docs/ui-compare/`、撮り方は `tools/design/compare.cjs`）。Cursor は `design/**` の更新と Windows 実機の確認を受け持つ。下の担当表は 2026-12-07 時点のもの。
 
 ## 1. 担当の分け方（守ること）
 

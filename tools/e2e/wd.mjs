@@ -34,6 +34,11 @@ export async function session(app) {
       const t0 = Date.now();
       for (;;) { const t = await api.text(); if (t.includes(needle)) return t; if (Date.now() - t0 > ms) throw new Error(`timeout: ${needle}\n---\n${t.slice(0, 1500)}`); await api.sleep(300); }
     },
+    // 要素（押せるボタンなど）が出るまで待つ。
+    waitFor: async (xpath, ms = 60000) => {
+      const t0 = Date.now();
+      for (;;) { if ((await api.findAll(xpath)).length > 0) return; if (Date.now() - t0 > ms) throw new Error(`timeout: ${xpath}`); await api.sleep(300); }
+    },
     quit: () => s("DELETE", "", undefined),
   };
   return api;

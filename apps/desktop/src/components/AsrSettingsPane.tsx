@@ -148,7 +148,7 @@ export function AsrSettingsPane({
     feature: FeatureKey,
     disabledReason?: string | null,
   ) => {
-    const note = disabledReason ?? featureNote(features, feature);
+    const note = disabledReason ? "未導入（任意）" : featureNote(features, feature);
     return (
       <div className={styles.toggleRow}>
         <div className={styles.toggleText}>
@@ -169,7 +169,11 @@ export function AsrSettingsPane({
               </>
             )}
           </span>
-          {note && <span className={styles.feature}>{note}</span>}
+          {note && (
+            <span className={styles.feature} title={disabledReason ?? undefined}>
+              {note}
+            </span>
+          )}
         </div>
         <Toggle
           checked={effective}
