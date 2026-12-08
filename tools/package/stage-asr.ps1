@@ -16,12 +16,29 @@ New-Item -ItemType Directory -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 # ライブラリと依存する DLL（ONNX Runtime・VC++ ランタイムがあればそれも）を同じフォルダへ。
 Copy-Item (Join-Path $Dist 'bin\*.dll') $Out
-foreach ($dir in 'models', 'configs', 'licenses') {
-  $src = Join-Path $Dist $dir
-  if (Test-Path $src) { Copy-Item -Recurse $src (Join-Path $Out $dir) }
+# アプリが使うモデルだけ（bench 版の配布フォルダにある LLM・評価用のモデルなどは入れない）。
+# 一覧は tools\package\asr-files.txt（Linux のスクリプトと共通）。a|b は先にあるほうだけ。
+foreach ($line in Get-Content -Encoding UTF8 (Join-Path $PSScriptRoot 'asr-files.txt')) {
+  $line = $line.Trim()
+  if ($line -eq '' -or $line.StartsWith('#')) { continue }
+  foreach ($entry in $line.Split('|')) {
+    $src = Join-Path $Dist $entry
+    if (-not (Test-Path $src)) { continue }
+    $dst = Join-Path $Out $entry
+    New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+    Copy-Item -Recurse $src $dst
+    break
+  }
 }
+New-Item -ItemType Directory -Force -Path (Join-Path $Out 'configs') | Out-Null
+Copy-Item (Join-Path $Dist 'configs\*') (Join-Path $Out 'configs') -Include *.bin, *.tsv
+$licenses = Join-Path $Dist 'licenses'
+if (Test-Path $licenses) { Copy-Item -Recurse $licenses (Join-Path $Out 'licenses') }
 $license = Join-Path $Dist 'LICENSE'
-if (Test-Path $license) { Copy-Item $license (Join-Path $Out 'licenses\sherpa-embed-asr.LICENSE.txt') }
+if (Test-Path $license) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $Out 'licenses') | Out-Null
+  Copy-Item $license (Join-Path $Out 'licenses\sherpa-embed-asr.LICENSE.txt')
+}
 
 $check = Join-Path $Dist 'bin\asr_bundle_check.exe'
 if (Test-Path $check) {

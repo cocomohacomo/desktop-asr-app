@@ -1,5 +1,7 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
+mod applog;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,9 +32,20 @@ async fn execute_command(
     command: Command,
 ) -> Result<CommandResult, String> {
     let core = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || core.execute(command))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        // 断られた操作は診断のログへ（種類だけ。引数には本文が入りうる）。
+        let debug = format!("{command:?}");
+        let kind = debug
+            .split([' ', '{', '('])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let result = core.execute(command);
+        applog::rejected(&kind, &result);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// イベントを購読する。最初に文書全体が届き、以後は順に届く。
@@ -256,7 +269,7 @@ fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
             audio::Player::start(Box::new(output), handle.playback_sink())
                 .map_err(|e| e.to_string())
         })
-        .inspect_err(|e| eprintln!("desktop-asr: 再生を使えません: {e}"))
+        .inspect_err(|e| applog::log(&format!("再生を使えません: {e}")))
         .ok();
     Services {
         loader: Some(Arc::new(FileLoader)),
@@ -270,8 +283,24 @@ fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
 
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
 fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
+    let handle = start_core_inner(data_dir, bundled);
+    let mut seen = Vec::new();
+    handle.subscribe(Box::new(move |event| {
+        applog::event(event, &mut seen);
+        true
+    }));
+    handle
+}
+
+fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
     match load_asr(bundled) {
         Ok((library, root)) => {
+            applog::log(&format!(
+                "ASR: ライブラリ {}（話者分離 {}）、モデル {}",
+                library.info().version,
+                library.info().diarization_available,
+                root.display()
+            ));
             let document = domain::TranscriptDocument::empty(
                 domain::SampleRate::new(RATE_HZ).expect("0 ではない"),
             );
@@ -303,7 +332,14 @@ fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
             handle
         }
         Err(reason) => {
-            eprintln!("desktop-asr: {reason}");
+            applog::log(&format!(
+                "ASR を使えません: {reason}（探した場所: {}）",
+                bundled
+                    .iter()
+                    .map(|d| d.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
             // ASR が無くても編集の骨格は動かせるよう、見本文書で起動する。
             let (document, speakers) = app_core::demo::document();
             let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
@@ -344,6 +380,13 @@ pub fn run() {
         }))
         .setup(|app| {
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
+            applog::init(data_dir.as_deref());
+            applog::log(&format!(
+                "起動: desktop-asr {}（{} {}）",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ));
             let bundled = bundled_asr_dirs(app.path().resource_dir().ok());
             app.manage(CoreState(Arc::new(start_core(data_dir, &bundled))));
             Ok(())

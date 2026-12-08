@@ -125,3 +125,13 @@ node tools\e2e\smoke.mjs
 ### 結果（2 回目）
 
 （ここに書く）
+
+## 7. 追加（2026-12-08）: 同梱物の絞り込みと診断ログ
+
+`docs/app-structure-review-2026-12-08.md` を参照。
+
+- `stage-asr.ps1` は `tools\package\asr-files.txt` の一覧だけを入れるようにした（LLM・評価用のモデルは入らない）。
+  §6 の作り直しのとき、`asr\` に `models\` の下が 5 つ（ja の認識・VAD・話者分離・話者埋め込み・正文化）だけであることを確かめる。
+- アプリが診断のログを書くようにした: `%LOCALAPPDATA%\app.desktop-asr.desktop\logs\desktop-asr.log`。
+  **文字起こしが動かないときは、このファイルの全文を「結果（2 回目）」に貼る**（本文・音声は書かれない）。
+  あわせて、画面のどこに何が出たか（ASR の状態・通知）のスクリーンショット。

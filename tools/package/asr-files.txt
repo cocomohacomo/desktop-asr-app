@@ -1,0 +1,14 @@
+# アプリに同梱する ASR のモデル（ASR 一式のルートからの相対パス）。無いものは飛ばす。
+# 必須（asr_bundle_check が求めるもの）
+models/silero_vad.int8.onnx
+models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/encoder-epoch-99-avg-1.int8.onnx
+models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/decoder-epoch-99-avg-1.onnx
+models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/joiner-epoch-99-avg-1.int8.onnx
+models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt
+models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx
+# a|b は先にあるほうだけ（分割した話者埋め込み。無ければ全体のモデル）
+models/campplus_split|models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+# 任意: 正文化・英語モデル・ライセンス
+models/seibunka
+models/sherpa-onnx-zipformer-en-2023-06-26
+models/sherpa-onnx-pyannote-segmentation-3-0/LICENSE

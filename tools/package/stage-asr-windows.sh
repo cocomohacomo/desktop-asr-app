@@ -12,10 +12,18 @@ OUT=${2:-$(dirname "$0")/../../apps/desktop/src-tauri/asr}
 rm -rf "$OUT"; mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 # ライブラリと依存する DLL を同じフォルダへ（アプリはこのフォルダの DLL を先に探す）。
 for dll in "$DIST"/bin/*.dll; do cp "$dll" "$OUT/"; done
-for dir in models configs licenses; do
-  [ -d "$DIST/$dir" ] && cp -r "$DIST/$dir" "$OUT/"
-done
-[ -f "$DIST/LICENSE" ] && cp "$DIST/LICENSE" "$OUT/licenses/sherpa-embed-asr.LICENSE.txt"
-# 試験・計測用の設定は要らない。
+# アプリが使うモデルだけ（配布フォルダの bench 版にある LLM・評価用のモデルなどは入れない）。
+# 一覧は tools/package/asr-files.txt（3 つのスクリプトで共通）。
+while read -r line; do
+  [ -z "$line" ] || [ "${line#\#}" != "$line" ] && continue
+  for entry in ${line//|/ }; do
+    if [ -d "$DIST/$entry" ]; then mkdir -p "$OUT/$entry"; cp -r "$DIST/$entry/." "$OUT/$entry/"; break
+    elif [ -f "$DIST/$entry" ]; then mkdir -p "$OUT/$(dirname "$entry")"; cp "$DIST/$entry" "$OUT/$entry"; break; fi
+  done
+done < "$(dirname "$0")/asr-files.txt"
+mkdir -p "$OUT/configs"
+for f in "$DIST"/configs/*.bin "$DIST"/configs/*.tsv; do [ -f "$f" ] && cp "$f" "$OUT/configs/"; done
+[ -d "$DIST/licenses" ] && cp -r "$DIST/licenses" "$OUT/"
+[ -f "$DIST/LICENSE" ] && mkdir -p "$OUT/licenses" && cp "$DIST/LICENSE" "$OUT/licenses/sherpa-embed-asr.LICENSE.txt"
 ls "$OUT"
 du -sh "$OUT"

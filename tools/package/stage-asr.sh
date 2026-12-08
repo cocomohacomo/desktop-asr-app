@@ -20,20 +20,17 @@ else
   echo "警告: patchelf が無いため runpath を直していません。" >&2
 fi
 
-# 必須のモデル（空のフォルダで検査して一覧を得る。a|b はあるほう）。
-EMPTY=$(mktemp -d)
-{ "$CHECK" "$EMPTY" || true; } | sed -n '/^missing/,$p' | tail -n +2 | while read -r entry; do
-  for alt in ${entry//|/ }; do
-    if [ -e "$ROOT/$alt" ]; then mkdir -p "$OUT/$(dirname "$alt")"; cp -L "$ROOT/$alt" "$OUT/$alt"; break; fi
+# アプリが使うモデルだけ（一覧は tools/package/asr-files.txt。Windows のスクリプトと共通。a|b は先にあるほう）。
+while read -r line; do
+  [ -z "$line" ] || [ "${line#\#}" != "$line" ] && continue
+  for entry in ${line//|/ }; do
+    if [ -d "$ROOT/$entry" ]; then mkdir -p "$OUT/$entry"; cp -rL "$ROOT/$entry/." "$OUT/$entry/"; break
+    elif [ -f "$ROOT/$entry" ]; then mkdir -p "$OUT/$(dirname "$entry")"; cp -L "$ROOT/$entry" "$OUT/$entry"; break; fi
   done
-done
-rmdir "$EMPTY"
-# 任意（あれば）: 正文化・話者の分割モデル・英語モデル・設定。
-for opt in models/seibunka models/campplus_split models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx \
-  models/sherpa-onnx-zipformer-en-2023-06-26 configs; do
-  if [ -d "$ROOT/$opt" ]; then mkdir -p "$OUT/$opt"; cp -rL "$ROOT/$opt/." "$OUT/$opt/"
-  elif [ -f "$ROOT/$opt" ]; then mkdir -p "$OUT/$(dirname "$opt")"; cp -L "$ROOT/$opt" "$OUT/$opt"; fi
-done
+done < "$(dirname "$0")/asr-files.txt"
+mkdir -p "$OUT/configs"
+for f in "$ROOT"/configs/*.bin "$ROOT"/configs/*.tsv; do [ -f "$f" ] && cp -L "$f" "$OUT/configs/"; done
+[ -d "$ROOT/licenses" ] && cp -rL "$ROOT/licenses" "$OUT/"
 
 "$CHECK" "$OUT"
 du -sh "$OUT"
