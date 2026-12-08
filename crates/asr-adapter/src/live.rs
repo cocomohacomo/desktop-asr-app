@@ -39,6 +39,9 @@ pub struct FeedPolicy {
     pub min_push_samples: usize,
     /// 1回の push の上限（追いつくときもこの単位で区切り、操作コマンドを待たせすぎない）。
     pub max_push_samples: usize,
+    /// まだ push していない音声の上限（メモリを無制限に使わない）。超えると
+    /// [`LiveEngine::feed_owned`] は減るまで待ち、[`LiveEngine::try_feed_owned`] は渡さずに断る。
+    pub max_queued_samples: usize,
 }
 
 impl Default for FeedPolicy {
@@ -48,6 +51,7 @@ impl Default for FeedPolicy {
         Self {
             min_push_samples: SAMPLE_RATE / 25,
             max_push_samples: SAMPLE_RATE,
+            max_queued_samples: SAMPLE_RATE * 60,
         }
     }
 }
@@ -72,6 +76,8 @@ pub enum Delivery {
     Event(AsrEvent),
     /// その時点で最新の Partial（途中の Partial は省かれることがある）。
     Partial(AsrEvent),
+    /// 音声を認識に渡せなかった（16 kHz のサンプル数と理由）。その区間は認識結果が欠ける。
+    InputLost { samples: u64, reason: String },
 }
 
 /// 供給の計測値。
@@ -87,6 +93,10 @@ pub struct FeedStats {
     pub push_stalls: u64,
     /// ライブラリのワーカーに積まれた未処理音声（秒）。
     pub engine_pending_sec: f64,
+    /// 上限を超えたため受け取らなかったサンプル数（[`LiveEngine::try_feed_owned`]）。
+    pub skipped_samples: u64,
+    /// push が失敗して認識されなかったサンプル数。
+    pub failed_samples: u64,
 }
 
 impl FeedStats {
@@ -108,6 +118,7 @@ enum Item {
     PartialReady,
     Ready(EngineInfo),
     Failed(AsrError),
+    InputLost(u64, String),
 }
 
 /// コールバック内: 捨てるものは早く捨て、Partial はスロットへ、他は配送列へ。
@@ -139,6 +150,7 @@ fn deliver(gate: &Gate, item: Item, handler: &mut impl FnMut(Delivery)) {
         }
         Item::Ready(info) => handler(Delivery::Ready(info)),
         Item::Failed(error) => handler(Delivery::Failed(error)),
+        Item::InputLost(samples, reason) => handler(Delivery::InputLost { samples, reason }),
     }
 }
 
@@ -182,6 +194,8 @@ struct Counters {
     max_ns: AtomicU64,
     stalls: AtomicU64,
     pending_bits: AtomicU64,
+    skipped: AtomicU64,
+    failed: AtomicU64,
 }
 
 const STALL: Duration = Duration::from_millis(50);
@@ -195,6 +209,7 @@ pub struct LiveEngine {
     counters: Arc<Counters>,
     cancel_epoch: Arc<AtomicU64>,
     stopped: Arc<AtomicBool>,
+    max_queued: u64,
 }
 
 impl std::fmt::Debug for LiveEngine {
@@ -267,6 +282,7 @@ impl LiveEngine {
             counters,
             cancel_epoch,
             stopped,
+            max_queued: config.feed.max_queued_samples.max(1) as u64,
         }
     }
 
@@ -275,10 +291,41 @@ impl LiveEngine {
         self.feed_owned(samples.to_vec())
     }
 
+    /// 上限（[`FeedPolicy::max_queued_samples`]）を超えるときは、減るまで待つ（ファイルの認識向け）。
     pub fn feed_owned(&self, samples: Vec<f32>) -> Result<()> {
         if samples.is_empty() {
             return Ok(());
         }
+        let n = samples.len() as u64;
+        loop {
+            let queued = self.counters.queued.load(Ordering::Acquire);
+            if queued == 0 || queued + n <= self.max_queued {
+                break;
+            }
+            if self.is_stopped() {
+                return Err(AsrError::Stopped);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.enqueue(samples)
+    }
+
+    /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
+    /// 音声そのものは呼び出し側（録音ジャーナル）に残るので、後で再認識できる。
+    pub fn try_feed_owned(&self, samples: Vec<f32>) -> Result<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let n = samples.len() as u64;
+        let queued = self.counters.queued.load(Ordering::Acquire);
+        if queued > 0 && queued + n > self.max_queued {
+            self.counters.skipped.fetch_add(n, Ordering::AcqRel);
+            return Err(AsrError::Backlog { samples: n });
+        }
+        self.enqueue(samples)
+    }
+
+    fn enqueue(&self, samples: Vec<f32>) -> Result<()> {
         let n = samples.len() as u64;
         self.counters.queued.fetch_add(n, Ordering::AcqRel);
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
@@ -402,6 +449,8 @@ impl LiveEngine {
             push_max: Duration::from_nanos(c.max_ns.load(Ordering::Acquire)),
             push_stalls: c.stalls.load(Ordering::Acquire),
             engine_pending_sec: f64::from_bits(c.pending_bits.load(Ordering::Acquire)),
+            skipped_samples: c.skipped.load(Ordering::Acquire),
+            failed_samples: c.failed.load(Ordering::Acquire),
         }
     }
 
@@ -572,7 +621,9 @@ impl Worker {
             let result = engine.push(&self.buffer[start..end]);
             self.record(began.elapsed(), end - start);
             if let Err(e) = result {
-                eprintln!("asr-adapter: push が失敗: {e}");
+                let lost = (end - start) as u64;
+                self.counters.failed.fetch_add(lost, Ordering::AcqRel);
+                self.poster.post(Item::InputLost(lost, e.to_string()));
             }
             start = end;
         }

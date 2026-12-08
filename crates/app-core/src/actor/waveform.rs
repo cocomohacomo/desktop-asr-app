@@ -12,6 +12,8 @@ use crate::waveform::WaveformJob;
 
 /// キャッシュに残すファイルの数（古い順に消す）。
 const MAX_CACHED: usize = 64;
+/// キャッシュの総容量の上限（古いものから消す）。
+const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 作成スレッドから届く知らせ。
 pub(super) enum WaveformReport {
@@ -47,22 +49,38 @@ fn cache_key(job: &WaveformJob) -> Option<String> {
     ))
 }
 
-/// 古いキャッシュを消して `MAX_CACHED` 件にする。
+/// 最近使っていないキャッシュから消して、`MAX_CACHED` 件・`MAX_CACHE_BYTES` 以内にする。
 fn prune_cache(dir: &Path) {
+    prune_cache_to(dir, MAX_CACHED, MAX_CACHE_BYTES);
+}
+
+fn prune_cache_to(dir: &Path, max_files: usize, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "peaks"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len(), e.path()))
+        })
         .collect();
-    if files.len() <= MAX_CACHED {
-        return;
+    // 新しい順に、件数・容量の内に収まるものだけ残す。
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut total = 0u64;
+    for (i, (_, len, path)) in files.iter().enumerate() {
+        total = total.saturating_add(*len);
+        if i >= max_files || (i > 0 && total > max_bytes) {
+            let _ = std::fs::remove_file(path);
+        }
     }
-    files.sort();
-    for (_, path) in &files[..files.len() - MAX_CACHED] {
-        let _ = std::fs::remove_file(path);
+}
+
+/// 使ったキャッシュの更新時刻を今にする（最近使ったものを残すため）。
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::File::options().append(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
     }
 }
 
@@ -79,6 +97,7 @@ fn build(
     if let (Some(path), Some(key)) = (&cached, &key)
         && let Some(index) = PeakIndex::load(path, key, job.sample_rate, job.channels, job.frames)
     {
+        touch(path);
         return Some(Ok(index));
     }
     let mut reader = match audio::open_source(&job.source) {
@@ -161,5 +180,38 @@ impl Actor {
                 self.core.waveform_finished(epoch, result);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn prune_keeps_recent_files_within_count_and_size() {
+        let dir = std::env::temp_dir().join(format!("peaks-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        for (i, age) in [30u64, 20, 10, 0].iter().enumerate() {
+            let path = dir.join(format!("{i}.peaks"));
+            std::fs::write(&path, vec![0u8; 100]).unwrap();
+            let file = std::fs::File::options().append(true).open(&path).unwrap();
+            file.set_modified(now - Duration::from_secs(*age)).unwrap();
+        }
+        std::fs::write(dir.join("other.txt"), b"x").unwrap();
+        // 容量 250 バイト: 新しい 2 件だけ残る。
+        super::prune_cache_to(&dir, 10, 250);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["2.peaks", "3.peaks", "other.txt"]);
+        // 件数 1: 最新だけ残る。
+        super::prune_cache_to(&dir, 1, u64::MAX);
+        assert!(!dir.join("2.peaks").exists());
+        assert!(dir.join("3.peaks").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

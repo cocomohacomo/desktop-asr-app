@@ -153,6 +153,10 @@ impl Source for MicSource {
         Some(self.name.clone())
     }
 
+    fn dropped_frames(&self) -> u64 {
+        self.dropped_samples() / u64::from(self.channels.max(1))
+    }
+
     fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
         let deadline = Instant::now() + wait;
         loop {

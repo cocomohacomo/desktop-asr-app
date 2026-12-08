@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::thread::{self};
 
+use asr_adapter::Delivery;
 use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
 use contract::{CommandResult, CoreEvent, SamplePos, StreamEvent};
 
@@ -51,15 +52,22 @@ impl Actor {
         };
         let sender = self.sender.clone();
         let feed = recognizer.clone();
+        let lost_sender = self.sender.clone();
+        // 渡せなかった音声は録音ごとにまとめ、最初の 1 回だけ知らせる（通知であふれさせない）。
+        let mut lost_reported = false;
         let handlers = RecorderHandlers {
             on_event: Box::new(move |event| {
                 let _ = sender.send(Message::Recording(Box::new(event)));
             }),
             on_pcm: Box::new(move |pcm| {
+                let samples = pcm.len() as u64;
                 if let Some(recognizer) = &feed
-                    && let Err(e) = recognizer.feed(pcm)
+                    && let Err(reason) = recognizer.feed_live(pcm)
+                    && !lost_reported
                 {
-                    eprintln!("app-core: 認識器へ供給できません: {e}");
+                    lost_reported = true;
+                    let lost = Delivery::InputLost { samples, reason };
+                    let _ = lost_sender.send(Message::Asr(None, Box::new(lost)));
                 }
             }),
         };
@@ -120,6 +128,12 @@ impl Actor {
             RecorderEvent::PersistRecovered => self.core.recording_persist_recovered(),
             RecorderEvent::SourceFailed(message) => {
                 let events = self.core.recording_source_failed(&message);
+                self.finish_recording();
+                events
+            }
+            RecorderEvent::InputOverrun { at, frames } => self.core.recording_overrun(at, frames),
+            RecorderEvent::UnsavedLimit { frames } => {
+                let events = self.core.recording_unsaved_limit(frames);
                 self.finish_recording();
                 events
             }

@@ -17,9 +17,9 @@ import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
-import { StatusBar } from "../components/StatusBar.tsx";
+import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
-import { Waveform } from "../components/Waveform.tsx";
+import { Waveform, type WaveformProps } from "../components/Waveform.tsx";
 import { formatClock } from "./format.ts";
 import styles from "./MainEditor.module.css";
 import {
@@ -28,7 +28,11 @@ import {
   shortcutActionFromEvent,
 } from "./keyboardShortcuts.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
-import { useStreamVisuals } from "./useStreamVisuals.ts";
+import {
+  type StreamStore,
+  useStreamStore,
+  useStreamValue,
+} from "./useStreamVisuals.ts";
 import { nextWaveformSync, type WaveformSyncMode } from "./waveformSync.ts";
 
 export interface MainEditorProps {
@@ -62,7 +66,8 @@ export function MainEditor({
   leftovers,
   recoveries,
 }: MainEditorProps) {
-  const stream = useStreamVisuals(backend);
+  // 再生位置・入力レベル・波形は使う部品だけが購読する（毎フレームの全体再描画を避ける）。
+  const stream = useStreamStore(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
@@ -206,10 +211,10 @@ export function MainEditor({
   const footerStart = (
     <>
       <span className={styles.position}>
-        {formatClock(
-          stream.playbackPosition,
-          session.document?.audio?.sampleRate ?? 16_000,
-        )}
+        <PlaybackClock
+          store={stream}
+          sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+        />
       </span>
       <span>{playing ? "ループ再生中" : "再生停止中"}</span>
     </>
@@ -243,10 +248,10 @@ export function MainEditor({
         onOpenSettings={() => onOpenLibraries("settings")}
         onToggleShortcuts={() => setShowShortcuts((v) => !v)}
       />
-      <StatusBar
+      <StreamStatusBar
+        store={stream}
         status={session.status}
         lastResult={session.lastResult}
-        inputLevel={stream.inputLevel}
       />
       {session.project?.readOnly && (
         <ReadOnlyBanner reason={session.project.readOnly} onSaveAs={onSaveAs} />
@@ -324,13 +329,10 @@ export function MainEditor({
             }}
           />
           {!waveformCollapsed && (
-            <Waveform
+            <StreamWaveform
+              store={stream}
               document={session.document}
               waveform={session.waveform}
-              peaks={stream.peaks}
-              playbackPosition={stream.playbackPosition}
-              capturedUntil={stream.capturedUntil}
-              persistedUntil={stream.persistedUntil}
               recording={recording}
               syncMode={syncMode}
               onUserScroll={() =>
@@ -367,5 +369,49 @@ export function MainEditor({
         )}
       </div>
     </div>
+  );
+}
+
+function PlaybackClock({
+  store,
+  sampleRate,
+}: {
+  store: StreamStore;
+  sampleRate: number;
+}) {
+  const position = useStreamValue(store, (v) => v.playbackPosition);
+  return <>{formatClock(position, sampleRate)}</>;
+}
+
+function StreamStatusBar({
+  store,
+  ...props
+}: Omit<StatusBarProps, "inputLevel"> & { store: StreamStore }) {
+  const inputLevel = useStreamValue(store, (v) => v.inputLevel);
+  return <StatusBar {...props} inputLevel={inputLevel} />;
+}
+
+type StreamFields =
+  | "peaks"
+  | "playbackPosition"
+  | "capturedUntil"
+  | "persistedUntil";
+
+function StreamWaveform({
+  store,
+  ...props
+}: Omit<WaveformProps, StreamFields> & { store: StreamStore }) {
+  const peaks = useStreamValue(store, (v) => v.peaks);
+  const playbackPosition = useStreamValue(store, (v) => v.playbackPosition);
+  const capturedUntil = useStreamValue(store, (v) => v.capturedUntil);
+  const persistedUntil = useStreamValue(store, (v) => v.persistedUntil);
+  return (
+    <Waveform
+      {...props}
+      peaks={peaks}
+      playbackPosition={playbackPosition}
+      capturedUntil={capturedUntil}
+      persistedUntil={persistedUntil}
+    />
   );
 }

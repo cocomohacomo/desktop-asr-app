@@ -22,6 +22,8 @@ pub enum AsrError {
     Stopped,
     /// 音声ファイルの読み込み失敗。
     Decode(String),
+    /// 認識が追いつかず、未処理の音声が上限に達したため受け取らなかった（16 kHz のサンプル数）。
+    Backlog { samples: u64 },
 }
 
 impl fmt::Display for AsrError {
@@ -44,6 +46,11 @@ impl fmt::Display for AsrError {
             ),
             Self::Stopped => write!(f, "ASRエンジンは停止しています"),
             Self::Decode(m) => write!(f, "音声を読み込めません: {m}"),
+            Self::Backlog { samples } => write!(
+                f,
+                "認識が追いついていないため {:.1} 秒分の音声を認識に渡せませんでした",
+                *samples as f64 / crate::SAMPLE_RATE as f64
+            ),
         }
     }
 }

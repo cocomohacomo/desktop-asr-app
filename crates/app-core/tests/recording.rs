@@ -76,6 +76,8 @@ type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
 struct Recognizer16k {
     fed: AtomicUsize,
     sink: Mutex<Option<DeliverySink>>,
+    /// 録音からの供給を断る（認識が追いつかない状態）。
+    backlogged: AtomicBool,
 }
 
 impl Recognizer for Recognizer16k {
@@ -86,6 +88,12 @@ impl Recognizer for Recognizer16k {
     fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
         self.fed.fetch_add(samples.len(), Ordering::AcqRel);
         Ok(())
+    }
+    fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
+        if self.backlogged.load(Ordering::Acquire) {
+            return Err("認識が追いついていません".into());
+        }
+        self.feed(samples)
     }
     fn finish(&self) -> Result<(), String> {
         if let Some(sink) = self.sink.lock().unwrap().as_mut() {
@@ -166,6 +174,7 @@ fn setup(name: &str) -> Setup {
     let recognizer = Arc::new(Recognizer16k {
         fed: AtomicUsize::new(0),
         sink: Mutex::new(Some(Box::new(handle.asr_sink()))),
+        backlogged: AtomicBool::new(false),
     });
     let fail = Arc::new(AtomicBool::new(false));
     let dir = temp_dir(name);
@@ -308,4 +317,39 @@ fn device_loss_ends_the_recording_and_keeps_audio() {
     assert_eq!(status.recording.persistence, PersistenceState::Ok);
     // 録音中の認識も確定して終わる。
     status_where(&rx, |s| s.asr.state == AsrState::Idle);
+}
+
+#[test]
+fn recognizer_backlog_is_reported_once_and_recording_continues() {
+    let Setup {
+        handle,
+        rx,
+        recognizer,
+        dir,
+        ..
+    } = setup("backlog");
+    recognizer.backlogged.store(true, Ordering::Release);
+    handle.execute(Command::StartRecording);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInputLost"),
+    );
+    // 認識に渡せなくても録音は 1 秒分すべて永続化される。
+    status_where(&rx, |s| {
+        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+    });
+    handle.execute(Command::StopRecording);
+    status_where(&rx, |s| s.recording.state == RecordingState::Idle);
+    let lost = rx
+        .try_iter()
+        .filter(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInputLost"))
+        .count();
+    assert_eq!(lost, 0, "知らせるのは録音ごとに 1 回");
+    let journal = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(audio::recover(&journal).unwrap().frames, u64::from(RATE));
 }

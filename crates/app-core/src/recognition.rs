@@ -29,8 +29,12 @@ const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
 pub trait Recognizer: Send + Sync {
     /// 新しい会議として時間軸を 0 から始める（以前のイベントは届かなくなる）。
     fn new_session(&self) -> Result<(), String>;
-    /// 16 kHz mono の PCM を渡す。待たない。
+    /// 16 kHz mono の PCM を渡す。未処理が上限を超えていれば減るまで待つ（ファイルの認識向け）。
     fn feed(&self, samples: Vec<f32>) -> Result<(), String>;
+    /// 録音から渡す。決して待たず、追いつかなければ渡さずに失敗を返す（録音を止めない）。
+    fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.feed(samples)
+    }
     /// 溜まった発話を確定させ、Final が出し切られるまで待つ。
     fn finish(&self) -> Result<(), String>;
     /// 取り消す。以後、今の発話のイベントは届かない。待たない。
@@ -67,6 +71,10 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
         self.feed_owned(samples).map_err(|e| e.to_string())
+    }
+
+    fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.try_feed_owned(samples).map_err(|e| e.to_string())
     }
 
     fn finish(&self) -> Result<(), String> {
@@ -505,6 +513,20 @@ impl Core {
             }
             // 話者の振り直しは後続で反映する。
             Delivery::Event(_) => Vec::new(),
+            Delivery::InputLost { samples, reason } => vec![Self::asr_input_lost(samples, &reason)],
+        }
+    }
+
+    /// 音声の一部を認識に渡せなかった。音声そのものは残っているので再認識で補える。
+    pub(crate) fn asr_input_lost(samples: u64, reason: &str) -> CoreEvent {
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = samples as f64 / asr_adapter::SAMPLE_RATE as f64;
+        CoreEvent::Notice {
+            level: NoticeLevel::Warning,
+            code: "asrInputLost".into(),
+            message: format!(
+                "約 {seconds:.1} 秒分の音声を認識できませんでした（{reason}）。音声は残っているので、該当範囲を再認識すると補えます。"
+            ),
         }
     }
 

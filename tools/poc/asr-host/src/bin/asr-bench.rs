@@ -92,6 +92,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
                 Delivery::Failed(e) => c.failed = Some(e.to_string()),
                 Delivery::Event(e) => c.events.push(e),
                 Delivery::Partial(e) => c.partials.push(e),
+                Delivery::InputLost { reason, .. } => c.failed = Some(reason),
             }
         },
     );
@@ -246,6 +247,7 @@ fn variants(root: &std::path::Path, encoder: Option<&PathBuf>, mode: &str) -> Ve
     let feed = |min_ms: usize| FeedPolicy {
         min_push_samples: SAMPLE_RATE * min_ms / 1000,
         max_push_samples: SAMPLE_RATE,
+        ..FeedPolicy::default()
     };
     let v = |name: String, options, feed, warmup| Variant {
         name,

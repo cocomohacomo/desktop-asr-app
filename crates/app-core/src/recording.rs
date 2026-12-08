@@ -26,6 +26,8 @@ pub struct RecordingSession {
     pub persisted: u64,
     pub persistence_failed: bool,
     pub stopping: bool,
+    /// 入力の欠落を知らせた（録音ごとに 1 回）。
+    pub overrun_reported: bool,
     /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
     pub job: Option<JobId>,
 }
@@ -100,6 +102,7 @@ impl Core {
             captured: 0,
             persisted: 0,
             persistence_failed: false,
+            overrun_reported: false,
             stopping: false,
             job: job.map(|j| j.id),
         });
@@ -191,6 +194,46 @@ impl Core {
                 level: NoticeLevel::Error,
                 code: "recordingDeviceLost".into(),
                 message: format!("{message}。それまでに取得した音声は保持しています。"),
+            },
+        ]
+    }
+
+    /// 入力が欠けた（録音は無音で埋めて続いている）。録音ごとに最初の 1 回だけ知らせる。
+    pub fn recording_overrun(&mut self, at: u64, frames: u64) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        if std::mem::replace(&mut session.overrun_reported, true) {
+            return Vec::new();
+        }
+        let rate = session.sample_rate;
+        vec![CoreEvent::Notice {
+            level: NoticeLevel::Warning,
+            code: "recordingOverrun".into(),
+            message: format!(
+                "処理が追いつかず、録音開始から {:.1} 秒の位置で {:.2} 秒分の入力が欠けました（無音で埋めて時間を保っています）。以後の欠落も同様に埋めます。",
+                seconds(at, rate),
+                seconds(frames, rate)
+            ),
+        }]
+    }
+
+    /// ディスクに書けないままメモリの上限に達し、録音を止める。
+    pub fn recording_unsaved_limit(&mut self, frames: u64) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        session.stopping = true;
+        let rate = session.sample_rate;
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Error,
+                code: "recordingUnsavedLimit".into(),
+                message: format!(
+                    "ディスクに書けない状態が続き、メモリに持てる上限（{:.0} 秒分）に達したため録音を止めました。取得した音声は保持しています。空き容量を確保してください。",
+                    seconds(frames, rate)
+                ),
             },
         ]
     }

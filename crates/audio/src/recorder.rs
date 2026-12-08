@@ -36,6 +36,10 @@ pub trait Source: Send {
     fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead;
     /// 取得を止める。以後の `read` は残りを返し、尽きたら `Ended`。
     fn stop(&mut self);
+    /// 受け取りが間に合わず捨てられたフレーム数（累計）。録音はその分を無音で埋めて時間軸を保つ。
+    fn dropped_frames(&self) -> u64 {
+        0
+    }
 }
 
 /// 録音の設定。
@@ -46,6 +50,8 @@ pub struct RecorderConfig {
     pub persist_interval: Duration,
     /// ジャーナルに記録する開始時刻（UNIX ミリ秒）。
     pub created_ms: u64,
+    /// ディスクに書けない間にメモリへ持つ音声の上限。超えたら録音を止める（黙って捨てない）。
+    pub max_unsaved: Duration,
 }
 
 impl RecorderConfig {
@@ -53,6 +59,7 @@ impl RecorderConfig {
         Self {
             journal_path: journal_path.into(),
             persist_interval: Duration::from_millis(500),
+            max_unsaved: Duration::from_secs(5 * 60),
             created_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -71,6 +78,10 @@ pub enum RecorderEvent {
     PersistRecovered,
     /// 音源が使えなくなった。録音はここで終わり、続いて `Stopped` が届く。
     SourceFailed(String),
+    /// 受け取りが間に合わず入力が欠けた（その分は無音で埋めた）。`at` は欠けた位置（フレーム）。
+    InputOverrun { at: u64, frames: u64 },
+    /// ディスクに書けないまま、メモリに持てる上限に達した。録音を止める（続いて `Stopped`）。
+    UnsavedLimit { frames: u64 },
     /// 録音が終わった。
     Stopped(RecordedAudio),
 }
@@ -179,8 +190,13 @@ impl Recorder {
         let journal = JournalWriter::create(&config.journal_path, format, config.created_ms)?;
         let device = source.device_name();
         let stop = Arc::new(AtomicBool::new(false));
+        let max_unsaved_frames =
+            u64::try_from(config.max_unsaved.as_millis() * u128::from(format.sample_rate) / 1000)
+                .unwrap_or(u64::MAX);
         let worker = Worker {
+            dropped_seen: source.dropped_frames(),
             source,
+            max_unsaved_frames,
             journal,
             resampler,
             handlers,
@@ -242,6 +258,8 @@ struct Worker {
     interval: Duration,
     path: PathBuf,
     failed: bool,
+    max_unsaved_frames: u64,
+    dropped_seen: u64,
 }
 
 impl Worker {
@@ -258,6 +276,7 @@ impl Worker {
             buffer.clear();
             let read = self.source.read(&mut buffer, WAIT);
             self.take(&buffer);
+            self.fill_dropped();
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
                 SourceRead::Ok | SourceRead::Ended => break,
@@ -269,6 +288,12 @@ impl Worker {
             if last_persist.elapsed() >= self.interval {
                 last_persist = Instant::now();
                 self.persist();
+                let unsaved = self.journal.pending_frames();
+                if !stopping && self.failed && unsaved > self.max_unsaved_frames {
+                    (self.handlers.on_event)(RecorderEvent::UnsavedLimit { frames: unsaved });
+                    stopping = true;
+                    self.source.stop();
+                }
             }
         }
         self.finish();
@@ -287,6 +312,21 @@ impl Worker {
         if !pcm.is_empty() {
             (self.handlers.on_pcm)(pcm);
         }
+    }
+
+    /// 音源が捨てたフレームを無音で埋める（以後の音声の位置をずらさない）。
+    fn fill_dropped(&mut self) {
+        let dropped = self.source.dropped_frames();
+        let frames = dropped.saturating_sub(self.dropped_seen);
+        if frames == 0 {
+            return;
+        }
+        self.dropped_seen = dropped;
+        let at = self.journal.captured_frames();
+        let channels = usize::from(self.journal.format().channels);
+        let silence = vec![0.0; usize::try_from(frames).unwrap_or(0) * channels];
+        self.take(&silence);
+        (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
 
     fn persist(&mut self) {
@@ -387,6 +427,31 @@ mod tests {
         }
         fn stop(&mut self) {
             self.stopped = true;
+        }
+    }
+
+    /// 2 回目の読み取りの後、100 フレームを捨てたことにする音源。
+    struct Dropping {
+        inner: Script,
+        reads: u64,
+    }
+
+    impl Source for Dropping {
+        fn sample_rate(&self) -> u32 {
+            self.inner.rate
+        }
+        fn channels(&self) -> u16 {
+            self.inner.channels
+        }
+        fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
+            self.reads += 1;
+            self.inner.read(out, wait)
+        }
+        fn stop(&mut self) {
+            self.inner.stop();
+        }
+        fn dropped_frames(&self) -> u64 {
+            if self.reads >= 2 { 100 } else { 0 }
         }
     }
 
@@ -560,5 +625,44 @@ mod tests {
         }
         assert_eq!(all.len(), 150);
         assert!(all[100..].iter().all(|&v| (v - 0.2).abs() < 1e-6));
+    }
+
+    #[test]
+    fn dropped_input_is_filled_with_silence_and_reported() {
+        let path = temp("overrun.jrn");
+        let source = Dropping {
+            inner: Script {
+                rate: 16_000,
+                channels: 1,
+                data: vec![0.5; 3_000],
+                step: 1_000,
+                fail_at: None,
+                stopped: false,
+            },
+            reads: 0,
+        };
+        let (handlers, (rx, _pcm)) = handlers();
+        let recorder =
+            Recorder::start(Box::new(source), &RecorderConfig::new(&path), handlers).unwrap();
+        loop {
+            if let Ok(RecorderEvent::InputOverrun { at, frames }) =
+                rx.recv_timeout(Duration::from_secs(5))
+            {
+                assert_eq!((at, frames), (2_000, 100));
+                break;
+            }
+        }
+        recorder.stop();
+        let (_, audio) = wait_stopped(&rx);
+        // 欠けた 100 フレームは無音で埋め、後ろの音声の位置を保つ。
+        assert_eq!(audio.captured, 3_100);
+        let mut reader =
+            crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut all = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            all.extend(block);
+        }
+        assert!(all[2_000..2_100].iter().all(|&v| v == 0.0));
+        assert!(all[2_100..].iter().all(|&v| (v - 0.5).abs() < 1e-6));
     }
 }

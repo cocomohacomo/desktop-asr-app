@@ -776,13 +776,27 @@ impl CoreHandle {
         let worker = thread::Builder::new()
             .name("core-actor".into())
             .spawn(move || {
-                for message in receiver {
+                for message in &receiver {
                     if !actor.handle(message) {
                         break;
                     }
                     actor.maintain_waveform();
                     actor.maintain_engine();
                     actor.maintain_batch();
+                }
+                // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
+                for message in receiver.try_iter() {
+                    if let Message::Recording(event) = message
+                        && let audio::RecorderEvent::Stopped(audio) = *event
+                        && audio.unsaved.is_some()
+                    {
+                        actor.recording_tail = audio.unsaved;
+                    }
+                }
+                if let Some(tail) = actor.recording_tail.take()
+                    && let Err(e) = tail.retry()
+                {
+                    eprintln!("app-core: 終了時に録音の末尾を書けませんでした（書けた部分は次回起動時に復旧できます）: {e}");
                 }
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);
