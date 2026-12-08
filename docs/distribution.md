@@ -52,7 +52,7 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 ### 確認したこと（2026-12-08, Linux からのクロス）
 
 - アプリ本体（`x86_64-pc-windows-gnu`）と ASR の DLL を作れる。依存は Windows の標準の DLL と同梱の DLL だけ（objdump で確認）。
-- 集めた ASR 一式は 238 MB。
+- 集めた ASR 一式は 238 MB、NSIS のインストーラは 177 MB（`desktop-asr.exe`・`WebView2Loader.dll`・`asr\` の DLL とモデルを含むことを 7z で確認）。英語モデルはクロスの配布フォルダに無いため含まない（任意）。署名はしていない。
 - この環境の wine は起動しないため、Windows の上での動作は未確認。
 
 ### 実機で確かめること
