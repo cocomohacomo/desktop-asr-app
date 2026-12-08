@@ -110,7 +110,7 @@ node tools\e2e\smoke.mjs
   BOM を付け、`.gitattributes` で `*.ps1` を CRLF にした（直した）。
 - `asr\` が 392.8 MB（クロスで作った一式は 238 MB）: 既存の `dist\sherpa-embed-asr` は bench 版で、sherpa-onnx の版も
   1.13.8 MT か分からない。MD 版（VC++ ランタイムが要る）や古い ONNX Runtime（1.23 は話者埋め込みが無効）だと配布に使えない。
-- Windows 10 LTSC 1809 には WebView2 が入っていない。インストーラはインストール時に取りに行く（ネットワークが要る）。
+- Windows 10 LTSC 1809 には WebView2 が標準では入っていない（入れていなければ）。インストーラはインストール時に取りに行く（ネットワークが要る）。
 
 ### 次の作業
 
@@ -118,7 +118,7 @@ node tools\e2e\smoke.mjs
    （既存の dist は使わない）。`stage-asr.ps1` をそのまま実行する（手動のコピーをしない）。
 2. 記録: `asr\onnxruntime.dll` のファイルバージョン（`(Get-Item asr\onnxruntime.dll).VersionInfo.FileVersion`、1.28.2 のはず）、
    `asr\` に `vcruntime140*.dll`・`msvcp140*.dll` があるか、`asr\` とインストーラの大きさ。
-3. §3 の実機テストを NSIS で 1〜8（9 は任意）。この PC は WebView2 が無いので、1 のインストールで WebView2 が入ることも確かめる
+3. §3 の実機テストを NSIS で 1〜8（9 は任意）。WebView2 が入っているか（「アプリと機能」）を先に記録し、無ければ 1 のインストールで入ることも確かめる
    （ネットワークあり。オフラインでのインストールが要るなら記録する）。
 4. 結果は下の「### 結果（2 回目）」に書いて main へ。
 
