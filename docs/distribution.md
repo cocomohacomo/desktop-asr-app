@@ -26,6 +26,43 @@ pnpm --filter desktop tauri build --config src-tauri/tauri.asr.conf.json --bundl
 - .deb を入れ、環境変数なしで起動して ASR の警告なし。取り込み → 文字起こし → 編集 → 保存 → 開き直しが通る（`tools/e2e/smoke.mjs`）。
 - Tauri の Rust 側（2.13.0）と npm 側（`@tauri-apps/api` 2.13）の版をそろえた（違うと `tauri build` が止まる）。
 
+## Windows
+
+### 作り方
+
+ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `models\`）から集める。DLL・モデル・設定・ライセンスを
+`apps/desktop/src-tauri/asr/` の同じ階層に置く（アプリはこのフォルダの DLL を先に探す, `asr-adapter` の `open_library`）。
+
+- Windows の上で: sherpa-embed-asr の `scripts\windows\pack_distro.ps1` → `tools\package\stage-asr.ps1 -Dist <dist\sherpa-embed-asr>`
+  （最後に `asr_bundle_check.exe` で確かめる）→ `pnpm --filter desktop tauri build --config src-tauri/tauri.asr.conf.json`（.msi と NSIS）
+- Linux からのクロス（NSIS だけ）: sherpa-embed-asr の `SHERPA_ONNX_WIN_VERSION=1.13.8 scripts/pack_distro_windows_cross.sh --out <dir>`
+  → `tools/package/stage-asr-windows.sh <dir>` → `pnpm tauri build --target x86_64-pc-windows-gnu --bundles nsis --config src-tauri/tauri.asr.conf.json`
+  （`mingw-w64`・`mingw-w64-tools`・`nsis`・`rsync`・`zip` と Rust の `x86_64-pc-windows-gnu` が要る）
+
+### 決めたこと
+
+- sherpa-onnx は `win-x64-shared-MT-Release-no-tts`（C++ ランタイムを静的に持つ）。同梱の DLL が使うのは Windows の標準の DLL だけで、
+  VC++ 再頒布可能パッケージは要らない。v1.13.8 から配布物の名前に `MT`/`MD` が付いた（クロスのスクリプトの既定の名前では 404）。
+- Windows では ASR の DLL を `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` で開き、依存（ONNX Runtime）をそのフォルダから先に探す。
+  実行ファイルの隣でない `asr\` からも読め、System32 の古い `onnxruntime.dll`（WinML 用）を拾わない。
+- NSIS はユーザー単位のインストール（管理者権限が要らない）、日本語・英語。WebView2 が無い PC ではインストール時に
+  ブートストラッパーが取りに行く（Windows 11・更新済みの Windows 10 には入っている。アプリ自身は外部へ送らない）。
+- 単一起動（`tauri-plugin-single-instance`）は Windows では名前付きのミューテックス。
+
+### 確認したこと（2026-12-08, Linux からのクロス）
+
+- アプリ本体（`x86_64-pc-windows-gnu`）と ASR の DLL を作れる。依存は Windows の標準の DLL と同梱の DLL だけ（objdump で確認）。
+- 集めた ASR 一式は 238 MB。
+- この環境の wine は起動しないため、Windows の上での動作は未確認。
+
+### 実機で確かめること
+
+1. インストーラを入れ、環境変数なしで起動して ASR の警告が出ない（ASR 設定の画面で状態を見る）
+2. 音声の取り込み → 文字起こし → 編集 → 保存 → 開き直し、録音（マイクの許可）
+3. 2 つ目の起動で今のウィンドウが前へ出る
+4. 日本語・空白を含むユーザー名・保存先のパス
+5. アンインストールでアプリのデータ（`%LOCALAPPDATA%`）を残すか消すかの確認が出る
+
 ## 外部送信がないこと
 
 `tools/check-no-network.sh` で検査する（リリースの前に実行）。
@@ -37,5 +74,5 @@ pnpm --filter desktop tauri build --config src-tauri/tauri.asr.conf.json --bundl
 
 ## 残り
 
-- Windows（.msi / NSIS）: `stage-asr` の PowerShell 版（DLL を同じフォルダに置くだけで読める）と、実機での確認
+- Windows の実機での確認（上の「実機で確かめること」）
 - モデルを別配布にするか（インストーラの大きさ）、署名、更新の配り方
