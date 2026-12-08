@@ -247,7 +247,8 @@ fn エンジンが落ちたら作り直す() {
         assert!(std::time::Instant::now() < deadline, "認識を始められません");
         let _ = rx.recv_timeout(Duration::from_millis(20));
     }
-    assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+    // 速い環境では、ここまでに最初の供給で落ちて作り直しが始まっていることがある。
+    assert!(factory.created.load(Ordering::SeqCst) >= 1);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while factory.created.load(Ordering::SeqCst) < 2 {
         assert!(std::time::Instant::now() < deadline, "作り直されません");
