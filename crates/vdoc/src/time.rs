@@ -11,7 +11,7 @@ pub fn now_iso8601() -> String {
 }
 
 /// 1970-01-01 からの秒 → `YYYY-MM-DDThh:mm:ssZ`。
-pub(crate) fn format_utc(seconds: u64) -> String {
+pub fn format_utc(seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
     let rest = seconds % 86_400;
     // H. Hinnant の civil_from_days。

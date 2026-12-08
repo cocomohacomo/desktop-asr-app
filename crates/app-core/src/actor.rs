@@ -35,6 +35,7 @@ mod batch;
 mod edit_journal;
 mod engine;
 mod maintenance;
+mod recent;
 mod waveform;
 
 pub use engine::EngineFactory;
@@ -226,7 +227,8 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::Subscribe(mut sink) => {
-                let events = self.core.snapshot_events();
+                let mut events = self.core.snapshot_events();
+                events.push(self.recent_event());
                 if deliver(&mut sink, &events) {
                     self.sinks.push(sink);
                 }
@@ -264,6 +266,8 @@ impl Actor {
                 events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
                 events.extend(self.attach_batch(data_dir.as_deref()));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));
+                // アプリ管理 DB を開いたので、最近開いたプロジェクトを読み直す。
+                events.push(self.recent_event());
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
                 self.broadcast(&events);
             }
@@ -288,6 +292,9 @@ impl Actor {
                     }
                     events.extend(self.core.set_read_only(None));
                     self.journal_after_save();
+                    if let Some(path) = self.core.project_state().path().map(Path::to_path_buf) {
+                        events.extend(self.remember_recent(&path));
+                    }
                 } else {
                     self.drop_pending_lock();
                 }
@@ -436,6 +443,7 @@ impl Actor {
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
             outcome.1.extend(self.take_lock(Path::new(path), acquired));
+            outcome.1.extend(self.remember_recent(Path::new(path)));
         } else if let crate::lock::Acquired::Owned(lock) = acquired
             && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
         {
@@ -676,6 +684,8 @@ impl Actor {
                 path,
                 discard_unsaved,
             } => self.open_project(path, discard_unsaved.unwrap_or(false)),
+            Command::ForgetRecentProject { path } => self.forget_recent(path),
+            Command::RefreshRecentProjects => (CommandResult::Accepted, vec![self.recent_event()]),
             Command::Save => self.save(None),
             Command::SaveAs { path } => self.save(Some(path)),
             Command::RestoreRevision { .. }

@@ -108,6 +108,22 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
     Acquired::ReadOnly("編集ロックの状態を確かめられないため、読み取り専用で開きました。".into())
 }
 
+/// 他の実行が編集中か（ロックファイルを読むだけで、取りも消しもしない）。編集中なら誰かを返す。
+/// 同じ PC で所有者のプロセスが無いロック（異常終了の残り）は編集中としない（開けば取り直す）。
+pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
+    let bytes = std::fs::read(lock_path(vdoc)).ok()?;
+    let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
+        return Some("所有者の分からない編集ロックがあります".into());
+    };
+    if owner.instance == me.instance {
+        return None;
+    }
+    if owner.host == me.host && process_alive(owner.pid) == Some(false) {
+        return None;
+    }
+    Some(format!("{} が編集中です", owner.describe()))
+}
+
 fn create(path: &Path, me: &Owner) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let body = serde_json::to_vec_pretty(me).map_err(std::io::Error::other)?;

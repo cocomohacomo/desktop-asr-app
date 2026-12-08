@@ -312,6 +312,14 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 契約 v0.21.0: `RevisionView.note`（復旧したものを保存した版の注記。保存履歴の一覧に出す）。
 
+契約 v0.22.0（APP-08）: `RecentProjectsChanged { projects }`（最近開いたプロジェクト。新しい順・最大 20 件。購読開始時・開く・保存・外す・調べ直しで届く）。
+1 件は `{ path, name, folder, openedAt, modifiedAt?, state, reason? }`。`state` は `available`（開いて保存できる）・`readOnly`（開けるが書けない。
+ファイル・フォルダが読み取り専用、または他の PC・アプリが編集中。`reason` に誰か）・`unavailable`（見つからない・読めない。`reason`）。
+状態は調べた時点のもので、開いてみるまで確かではない。表示は「利用可能」「読み取り専用」「アクセス不可」と `reason`。
+操作: 開く・閲覧は `OpenProject { path }`（読み取り専用なら `ProjectView.readOnly` 付きで開く）、`unavailable` は「場所を確認」（`folder` を示す。開けば
+`ProjectUnreadable`）。`ForgetRecentProject { path }`（一覧から外す。ファイルは変えない）、`RefreshRecentProjects`（ホームを開いたとき・ドライブを
+つないだ後に調べ直す）。一覧はアプリ管理 DB に残る（次の起動でも出る）。
+
 ---
 
 ## 6. 拒否理由コードと表示

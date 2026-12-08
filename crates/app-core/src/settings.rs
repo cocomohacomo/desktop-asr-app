@@ -120,7 +120,7 @@ impl Settings {
     }
 
     /// 書き込みの失敗は変更を保ったまま知らせる（アプリを閉じると失われる）。
-    fn persist<T: serde::Serialize>(&mut self, key: &str, value: &T) -> Vec<CoreEvent> {
+    pub(crate) fn persist<T: serde::Serialize>(&mut self, key: &str, value: &T) -> Vec<CoreEvent> {
         let Some(store) = &self.store else {
             return Vec::new();
         };

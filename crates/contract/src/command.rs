@@ -88,6 +88,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_unsaved: Option<bool>,
     },
+    /// 最近開いたプロジェクトの一覧から外す（ファイルは変えない）。
+    ForgetRecentProject {
+        path: String,
+    },
+    /// 最近開いたプロジェクトの状態（あるか・書けるか）を調べ直す。
+    RefreshRecentProjects,
     /// 開いている .vdoc へ保存する。保存先が無ければ `SaveLocationRequired`（`SaveAs` を使う）。
     /// 受理後は別スレッドで書き、結果は `StatusView.save` と `Notice` で届く。保存中の編集は `Saving`。
     Save,

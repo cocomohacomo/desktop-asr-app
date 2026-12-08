@@ -38,7 +38,7 @@ pub use read::{
     load_revision_with_limits, open, open_with_limits,
 };
 pub use recovery::{discard_leftover, find_leftovers, inspect_leftover, recover_leftover};
-pub use time::now_iso8601;
+pub use time::{format_utc, now_iso8601};
 pub use write::{AudioPayload, ProjectSnapshot, SaveOutcome, save};
 
 /// 原本音声のエントリ名（`audio/original.<ext>`）。

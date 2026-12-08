@@ -282,8 +282,9 @@ Mock Backend: `readOnly`（ほかの PC が編集中の .vdoc）と `recoveries`
 ### APP-08 ホーム
 
 左のナビ（ホーム・音声を取り込む・バッチ処理・検索・履歴・話者ライブラリ・辞書ライブラリ・設定）と、3 枚のカード（新規・開く・
-音声から作成）。保存履歴・バックアップ・DB のカードは設定（APP-14）へ移す。「最近開いたプロジェクト」の表はコアが契約に
-足すまで（Claude の作業）、枠と空の状態の文だけ置く。
+音声から作成）。保存履歴・バックアップ・DB のカードは設定（APP-14）へ移す。「最近開いたプロジェクト」の表は契約 v0.22.0 の
+`RecentProjectsChanged`（`docs/ui-state-contract.md` の v0.22.0）で作る。ホームを開いたら `RefreshRecentProjects`、絞り込みは UI で、
+行の操作は状態ごとに「開く」（available）・「閲覧する」（readOnly）・「場所を確認」（unavailable）、一覧から外すは `ForgetRecentProject`。
 
 ### 守ること
 

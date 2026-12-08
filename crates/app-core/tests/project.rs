@@ -840,3 +840,94 @@ fn 未保存の編集を記録し_次の起動で戻せる() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn recent(
+    rx: &Receiver<CoreEvent>,
+    pred: impl Fn(&[contract::RecentProjectView]) -> bool,
+) -> Vec<contract::RecentProjectView> {
+    match wait_for(
+        rx,
+        |e| matches!(e, CoreEvent::RecentProjectsChanged { projects } if pred(projects)),
+    ) {
+        CoreEvent::RecentProjectsChanged { projects } => projects,
+        _ => unreachable!(),
+    }
+}
+
+/// 最近開いたプロジェクト（APP-08）: 保存・開くで先頭に入り、アプリ管理 DB に残り、状態を調べ、外せる。
+#[test]
+fn 最近開いたプロジェクトを覚え_状態を調べ_外せる() {
+    use contract::RecentProjectState::{Available, ReadOnly, Unavailable};
+    let dir = dir("recent");
+    let data = dir.join("data");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE);
+    let (handle, rx) = journaling_handle(empty_core(), &data);
+    handle.execute(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    let a = dir.join("a.vdoc");
+    let b = dir.join("b.vdoc");
+    for target in [&a, &b] {
+        assert_eq!(
+            handle.execute(Command::SaveAs {
+                path: target.to_str().unwrap().into()
+            }),
+            CommandResult::Accepted
+        );
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+        );
+    }
+    let list = recent(&rx, |p| p.len() == 2);
+    assert_eq!(list[0].name, "b.vdoc", "新しい順");
+    assert_eq!(list[1].path, a.to_str().unwrap());
+    assert!(
+        list.iter()
+            .all(|p| p.state == Available && p.modified_at.is_some())
+    );
+
+    // 開き直すと先頭へ（重複しない）。
+    handle.execute(Command::OpenProject {
+        path: a.to_str().unwrap().into(),
+        discard_unsaved: None,
+    });
+    let list = recent(&rx, |p| p.first().is_some_and(|f| f.name == "a.vdoc"));
+    assert_eq!(list.len(), 2);
+
+    // 他の PC が編集中・消えたファイルの状態。
+    std::fs::write(
+        dir.join("b.vdoc.lock"),
+        r#"{"host":"other-pc","user":"someone","pid":1,"instance":"x","acquiredAt":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    handle.execute(Command::RefreshRecentProjects);
+    let list = recent(&rx, |p| p.iter().any(|x| x.state == ReadOnly));
+    assert!(
+        list[1]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("other-pc"))
+    );
+    std::fs::remove_file(dir.join("b.vdoc.lock")).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    handle.execute(Command::RefreshRecentProjects);
+    recent(&rx, |p| {
+        p.iter()
+            .any(|x| x.name == "b.vdoc" && x.state == Unavailable)
+    });
+
+    // 外す（ファイルは変えない）。次の起動でも残る（アプリ管理 DB）。
+    handle.execute(Command::ForgetRecentProject {
+        path: b.to_str().unwrap().into(),
+    });
+    recent(&rx, |p| p.len() == 1);
+    drop(handle);
+    let (handle, rx) = journaling_handle(empty_core(), &data);
+    let list = recent(&rx, |p| !p.is_empty());
+    assert_eq!(list[0].path, a.to_str().unwrap());
+    assert!(a.exists());
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

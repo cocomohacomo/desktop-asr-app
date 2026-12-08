@@ -68,6 +68,10 @@ pub enum CoreEvent {
     ProjectChanged {
         project: ProjectView,
     },
+    /// 最近開いたプロジェクト（APP-08。新しい順。購読開始時・開く・保存・外す・調べ直しで届く）。
+    RecentProjectsChanged {
+        projects: Vec<RecentProjectView>,
+    },
     /// プロジェクトのバックアップ（置き場の状態・周期・世代）。
     BackupsChanged {
         backups: BackupsView,
@@ -149,6 +153,41 @@ pub struct WaveformView {
 pub struct WaveformLane {
     pub min: Vec<f32>,
     pub max: Vec<f32>,
+}
+
+/// 最近開いたプロジェクトの 1 件（APP-08 の表の 1 行）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProjectView {
+    /// .vdoc のパス（`OpenProject` に渡す）。
+    pub path: String,
+    /// ファイル名（例: `会議.vdoc`）。
+    pub name: String,
+    /// 置き場のフォルダ。
+    pub folder: String,
+    /// 最後に開いた・保存した時刻（UTC, ISO 8601）。
+    pub opened_at: String,
+    /// ファイルの更新時刻（UTC, ISO 8601。調べられなければ無し）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
+    pub state: RecentProjectState,
+    /// 使えない・読み取り専用の理由（表示用）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// 最近開いたプロジェクトの状態（ファイルを調べた結果。開いてみるまで確かではない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecentProjectState {
+    /// 開いて保存できる。
+    Available,
+    /// 開けるが書けない（ファイル・フォルダが読み取り専用、別の PC・アプリが編集中）。
+    ReadOnly,
+    /// 見つからない・読めない（消えた・移動した・ドライブや共有先に届かない）。
+    Unavailable,
 }
 
 /// 開いているプロジェクト。保存の状態は `StatusView.save`。
