@@ -208,18 +208,48 @@ impl Core {
             asr_samples: None,
         };
         self.set_audio(Some(track), None);
-        let mut events = vec![self.status_event()];
-        if !audio.unsaved.is_empty() {
+        // 書けなかった末尾は捨てない: アクターがジャーナルごと持ち、書けるまで書き足しを試す。
+        // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
+        self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
+        let mut events = vec![self.status_event(), self.project_event()];
+        if let Some(frames) = self.audio_tail {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Error,
                 code: "recordingUnsaved".into(),
                 message: format!(
-                    "録音の末尾 {:.1} 秒を保存できませんでした。",
-                    seconds(audio.captured - audio.persisted, audio.format.sample_rate)
+                    "録音の末尾 {:.1} 秒をまだディスクに書けていません。音声はメモリに持っていて、書けるようになったら自動で書き足します。空き容量を確保してください（書き終えるまで保存できません。アプリを閉じると失われます）。",
+                    seconds(frames, audio.format.sample_rate)
                 ),
             });
         }
         events
+    }
+
+    /// 録音の末尾がまだ書けていないときの保存の拒否。
+    pub(crate) fn audio_tail_rejection(&self) -> Option<CommandResult> {
+        self.audio_tail.map(|_| {
+            CommandResult::rejected(
+                RejectCode::FileAccess,
+                "録音の末尾をまだディスクに書けていないため保存できません。空き容量を確保してください（音声はメモリに持っていて、書けたら保存できます）。",
+            )
+        })
+    }
+
+    /// 録音の末尾をジャーナルへ書き足せた。
+    pub(crate) fn audio_tail_written(&mut self) -> Vec<CoreEvent> {
+        if self.audio_tail.take().is_none() {
+            return Vec::new();
+        }
+        vec![
+            self.status_event(),
+            self.project_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "recordingTailWritten".into(),
+                message: "書けていなかった録音の末尾をディスクに書き足しました。保存できます。"
+                    .into(),
+            },
+        ]
     }
 
     pub(crate) fn recording_status(&self, status: &mut StatusView) {
@@ -248,4 +278,47 @@ fn seconds(frames: u64, rate: u32) -> f64 {
     #[allow(clippy::cast_precision_loss)] // 表示用
     let s = frames as f64 / f64::from(rate);
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use contract::{CommandResult, RejectCode, SaveState};
+    use domain::testing::SequentialIdSource;
+    use domain::{SampleRate, TranscriptDocument};
+
+    use crate::Core;
+
+    #[test]
+    fn unwritten_tail_keeps_project_dirty_and_blocks_save_until_written() {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        assert_eq!(core.save_status().state, SaveState::Saved);
+        assert!(core.audio_tail_rejection().is_none());
+
+        core.audio_tail = Some(4_800);
+        assert_eq!(core.save_status().state, SaveState::Dirty);
+        assert!(matches!(
+            core.audio_tail_rejection(),
+            Some(CommandResult::Rejected {
+                code: RejectCode::FileAccess,
+                ..
+            })
+        ));
+        // 末尾を書けていないうちは、確認なしに別のプロジェクトへ移らない。
+        assert!(core.check_project_switch(false).is_err());
+        assert!(core.check_project_switch(true).is_ok());
+
+        assert_eq!(core.audio_tail_written().len(), 3);
+        assert_eq!(core.save_status().state, SaveState::Saved);
+        assert!(core.audio_tail_rejection().is_none());
+        assert_eq!(core.audio_tail_written(), Vec::new());
+
+        // 音声を差し替えたら（破棄・別のプロジェクト）末尾も忘れる。
+        core.audio_tail = Some(1);
+        core.set_audio(None, None);
+        assert!(core.audio_tail.is_none());
+    }
 }

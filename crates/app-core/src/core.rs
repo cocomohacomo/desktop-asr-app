@@ -39,6 +39,8 @@ pub struct Core {
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
     pub(crate) recording: Option<crate::recording::RecordingSession>,
+    /// 録音の末尾でまだジャーナルへ書けていないフレーム数（書けるまで保存しない）。
+    pub(crate) audio_tail: Option<u64>,
     pub(crate) playback: crate::playback::PlaybackState,
     pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
     pub(crate) project: crate::project::ProjectState,
@@ -192,6 +194,7 @@ impl Core {
             ids,
             recognition: RecognitionState::default(),
             recording: None,
+            audio_tail: None,
             playback: crate::playback::PlaybackState::default(),
             voiceprints: crate::voiceprint::VoiceprintState::default(),
             project,

@@ -123,7 +123,31 @@ impl Actor {
                 self.finish_recording();
                 events
             }
-            RecorderEvent::Stopped(audio) => self.core.recording_stopped(&audio),
+            RecorderEvent::Stopped(audio) => {
+                self.recording_tail.clone_from(&audio.unsaved);
+                self.core.recording_stopped(&audio)
+            }
+        }
+    }
+}
+
+impl Actor {
+    /// 書けなかった録音の末尾をジャーナルへ書き足す（書けたら手放す。失敗したら持ち続ける）。
+    pub(super) fn retry_recording_tail(&mut self) -> Vec<CoreEvent> {
+        let Some(tail) = &self.recording_tail else {
+            return Vec::new();
+        };
+        // 文書が替わった（破棄して開き直した）なら、もう今の文書の音声ではない。
+        if self.core.audio_tail.is_none() {
+            self.recording_tail = None;
+            return Vec::new();
+        }
+        match tail.retry() {
+            Ok(_) => {
+                self.recording_tail = None;
+                self.core.audio_tail_written()
+            }
+            Err(_) => Vec::new(),
         }
     }
 }

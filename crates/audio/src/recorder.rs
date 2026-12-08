@@ -5,12 +5,12 @@
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::journal::{JournalFormat, JournalWriter};
+use crate::journal::{JournalFormat, JournalWriter, Storage};
 use crate::resample::StreamResampler;
 use crate::{AudioError, IoFailure};
 
@@ -82,8 +82,64 @@ pub struct RecordedAudio {
     pub format: JournalFormat,
     pub captured: u64,
     pub persisted: u64,
-    /// 永続化できなかった末尾の音声（インターリーブ）。空なら全量がジャーナルにある。
-    pub unsaved: Vec<f32>,
+    /// 永続化できなかった末尾（ジャーナルを開いたまま持つ）。無ければ全量がジャーナルにある。
+    /// 捨てずに持ち続け、書けるようになったら [`UnsavedTail::retry`] でジャーナルへ書き足す。
+    pub unsaved: Option<UnsavedTail>,
+}
+
+/// ジャーナルへ書けなかった録音の末尾。PCM とジャーナルの書き手を持ち、書けるまで何度でも試せる。
+pub struct UnsavedTail<S: Storage = std::fs::File>(Arc<Mutex<Option<JournalWriter<S>>>>);
+
+impl<S: Storage> Clone for UnsavedTail<S> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<S: Storage> UnsavedTail<S> {
+    fn new(writer: JournalWriter<S>) -> Self {
+        Self(Arc::new(Mutex::new(Some(writer))))
+    }
+
+    /// まだ書けていないフレーム数（書き終えたら 0）。
+    pub fn frames(&self) -> u64 {
+        self.0.lock().map_or(0, |w| {
+            w.as_ref().map_or(0, JournalWriter::<S>::pending_frames)
+        })
+    }
+
+    /// ジャーナルへ書き足して閉じる。書けたら `Some(ジャーナルのフレーム数)`、
+    /// もう書き終えていれば `None`。失敗したら末尾はそのまま持ち続ける。
+    pub fn retry(&self) -> Result<Option<u64>, AudioError> {
+        let mut slot = self.0.lock().map_err(|_| {
+            AudioError::Device("録音の末尾を書き直せません（内部の状態が壊れています）".into())
+        })?;
+        let Some(writer) = slot.take() else {
+            return Ok(None);
+        };
+        match writer.finish() {
+            Ok(summary) => Ok(Some(summary.frames)),
+            Err(failed) => {
+                let (error, writer) = *failed;
+                *slot = Some(writer);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl<S: Storage> std::fmt::Debug for UnsavedTail<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnsavedTail")
+            .field("frames", &self.frames())
+            .finish()
+    }
+}
+
+impl<S: Storage> PartialEq for UnsavedTail<S> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// 録音スレッドが呼ぶ関数。
@@ -270,8 +326,11 @@ impl Worker {
         let format = self.journal.format();
         let captured = self.journal.captured_frames();
         let (persisted, unsaved) = match self.journal.finish() {
-            Ok(summary) => (summary.frames, Vec::new()),
-            Err(failed) => (failed.1.persisted_frames(), failed.1.pending().to_vec()),
+            Ok(summary) => (summary.frames, None),
+            Err(failed) => {
+                let writer = failed.1;
+                (writer.persisted_frames(), Some(UnsavedTail::new(writer)))
+            }
         };
         (self.handlers.on_event)(RecorderEvent::Stopped(RecordedAudio {
             path: self.path,
@@ -396,7 +455,7 @@ mod tests {
         recorder.stop();
         let (_, audio) = wait_stopped(&rx);
         assert_eq!((audio.captured, audio.persisted), (48_000, 48_000));
-        assert_eq!(audio.unsaved.len(), 0);
+        assert!(audio.unsaved.is_none());
         assert_eq!(pcm.lock().unwrap().len(), 16_000);
         assert_eq!(recover(&path).unwrap().frames, 48_000);
     }
@@ -439,5 +498,67 @@ mod tests {
         };
         let (handlers, _) = handlers();
         assert!(Recorder::start(Box::new(source), &RecorderConfig::new(&path), handlers).is_err());
+    }
+
+    /// 共有フラグで書き込み失敗を切り替えられる記憶域。
+    #[derive(Clone, Default)]
+    struct Switchable {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        full: Arc<AtomicBool>,
+    }
+
+    impl Storage for Switchable {
+        fn write_at(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+            if self.full.load(Ordering::SeqCst) {
+                return Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+            }
+            let mut b = self.bytes.lock().unwrap();
+            b.truncate(usize::try_from(offset).unwrap());
+            b.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn sync(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+            self.bytes
+                .lock()
+                .unwrap()
+                .truncate(usize::try_from(len).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unsaved_tail_is_kept_until_it_can_be_written() {
+        let storage = Switchable::default();
+        let format = JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let mut writer = JournalWriter::with_storage(storage.clone(), format, 0).unwrap();
+        writer.append(&[0.1; 100]);
+        writer.persist().unwrap();
+        storage.full.store(true, Ordering::SeqCst);
+        writer.append(&[0.2; 50]);
+        let (_, writer) = *writer.finish().unwrap_err();
+        let tail = UnsavedTail::new(writer);
+        assert_eq!(tail.frames(), 50);
+        // 満杯のままなら失敗し、末尾は持ち続ける。
+        assert!(tail.retry().is_err());
+        assert_eq!(tail.frames(), 50);
+        // 空きができれば書き足して閉じる。
+        storage.full.store(false, Ordering::SeqCst);
+        assert_eq!(tail.retry().unwrap(), Some(150));
+        assert_eq!(tail.frames(), 0);
+        assert_eq!(tail.retry().unwrap(), None);
+        let bytes = storage.bytes.lock().unwrap().clone();
+        let mut reader = crate::journal::JournalReader::new(&bytes[..]).unwrap();
+        let mut all = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            all.extend(block);
+        }
+        assert_eq!(all.len(), 150);
+        assert!(all[100..].iter().all(|&v| (v - 0.2).abs() < 1e-6));
     }
 }

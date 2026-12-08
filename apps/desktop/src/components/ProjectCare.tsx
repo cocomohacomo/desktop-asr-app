@@ -4,6 +4,7 @@ import type {
   CommandResult,
   ProjectView,
 } from "@desktop-asr/contract";
+import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./HomeScreen.module.css";
 
@@ -15,6 +16,21 @@ export interface ProjectCareProps {
 
 /** ホームの折りたたみ: 開いているプロジェクトの保存履歴・バックアップ・自動保存（APP-08 / APP-17）。 */
 export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
+  const savedInterval = backups?.intervalMinutes ?? 30;
+  // 入力中の値。確定（フォーカスを外す・Enter）で送り、コアの値が変わったら追従する。
+  const [intervalDraft, setIntervalDraft] = useState(String(savedInterval));
+  useEffect(() => setIntervalDraft(String(savedInterval)), [savedInterval]);
+  const commitInterval = () => {
+    const minutes = Number(intervalDraft);
+    if (intervalDraft.trim() === "" || !Number.isFinite(minutes)) {
+      setIntervalDraft(String(savedInterval));
+      return;
+    }
+    if (minutes === savedInterval) return;
+    void onCommand({ type: "SetBackupInterval", minutes }).then((result) => {
+      if (result.status !== "accepted") setIntervalDraft(String(savedInterval));
+    });
+  };
   return (
     <details className={styles.details}>
       <summary>{project.name} の保存履歴とバックアップ</summary>
@@ -85,18 +101,18 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
             type="number"
             min={10}
             step={10}
-            defaultValue={backups?.intervalMinutes ?? 30}
-            onBlur={(e) => {
-              const minutes = Number(e.target.value);
-              if (!Number.isFinite(minutes)) return;
-              void onCommand({ type: "SetBackupInterval", minutes });
+            value={intervalDraft}
+            onChange={(e) => setIntervalDraft(e.target.value)}
+            onBlur={commitInterval}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitInterval();
             }}
           />
         </label>
         <label className={styles.interval}>
           自動保存
           <select
-            defaultValue={
+            value={
               backups?.autosaveMinutes == null
                 ? ""
                 : String(backups.autosaveMinutes)

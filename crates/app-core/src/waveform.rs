@@ -70,6 +70,8 @@ pub struct WaveformJob {
 impl Core {
     /// 文書の音声を替える（波形は作り直す）。`identity` は中身の識別情報（分かれば）。
     pub(crate) fn set_audio(&mut self, track: Option<AudioTrack>, identity: Option<String>) {
+        // 音声が替わったら、前の録音の書けていない末尾は今の文書のものではない。
+        self.audio_tail = None;
         let w = &mut self.waveform;
         w.epoch += 1;
         w.identity = identity;

@@ -199,6 +199,12 @@ impl Actor {
         {
             return (rejected, Vec::new());
         }
+        // 録音の末尾が書けていなければ、書き足してから保存する（書けなければ保存しない）。
+        let tail_events = self.retry_recording_tail();
+        self.broadcast(&tail_events);
+        if let Some(rejected) = self.core.audio_tail_rejection() {
+            return (rejected, Vec::new());
+        }
         // 新しい保存先なら、先に編集ロックを取る（ほかで編集中なら保存しない, 16.17.7）。
         let target_path = target
             .map(PathBuf::from)

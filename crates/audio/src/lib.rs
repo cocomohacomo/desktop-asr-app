@@ -43,6 +43,7 @@ pub use reader::{
 };
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
+    UnsavedTail,
 };
 pub use resample::{StreamResampler, TARGET_RATE, to_target_rate};
 

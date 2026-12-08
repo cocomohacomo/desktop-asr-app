@@ -314,7 +314,7 @@ impl Actor {
     /// 周期の合図: 時期なら自動バックアップを始める。
     pub(super) fn tick(&mut self) -> Vec<CoreEvent> {
         let now = std::time::Instant::now();
-        let mut events = Vec::new();
+        let mut events = self.retry_recording_tail();
         // 自動保存（10.2）: 手動の保存と同じ（保存履歴も残す）。
         if self.core.autosave_due(now) {
             events.extend(self.save(None).1);

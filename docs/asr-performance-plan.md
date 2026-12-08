@@ -1,7 +1,7 @@
 # sherpa-embed-asr 性能最大化・体感速度最適化 実装計画
 
 - 文書バージョン: v0.3
-- 対応基本仕様: v3.14 / 対応実装コード計画: implementation-code-plan.md v0.2
+- 対応基本仕様: v3.14 / 対応実装コード計画: implementation-code-plan.md v0.3
 - 対象ライブラリ: cocomohacomo/sherpa-embed-asr main（`asr_c_api.h` ABI 0.20.0）
 - 根拠: ライブラリの `include/sherpa_embed_asr/asr_c_api.h`、`docs/CONFIG.md`、`docs/PHASE13/16/24*.md`、`docs/TEXT_WORKER.md`、`docs/REALTIME_FEEDBACK.md`、`docs/CPU_OVERSUBSCRIPTION.md`、`docs/DOWNSIZING.md`、`docs/SPEC_REPORT.md` の静的確認。
 - 状態: §1〜§11 の数値はライブラリ側の実測（4コアVMおよび目標機 i5-10310U）からの引用。アプリ（crates/asr-adapter）での計測結果と採用値は §12（Linux 4コアのクラウドコンテナでの値。目標機での再計測が必要）。

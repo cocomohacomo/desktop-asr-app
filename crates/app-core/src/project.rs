@@ -202,7 +202,7 @@ impl Core {
             project: ProjectView {
                 path: project.path.as_ref().map(|p| p.display().to_string()),
                 name,
-                dirty: project.is_dirty(),
+                dirty: project.is_dirty() || self.audio_tail.is_some(),
                 revisions: project
                     .history
                     .revisions
@@ -267,7 +267,7 @@ impl Core {
                 SaveState::Saving
             } else if project.failed {
                 SaveState::Failed
-            } else if project.is_dirty() {
+            } else if project.is_dirty() || self.audio_tail.is_some() {
                 SaveState::Dirty
             } else {
                 SaveState::Saved
@@ -297,7 +297,7 @@ impl Core {
         if let Some(rejection) = self.saving_rejection() {
             return Err(rejection);
         }
-        if self.project.is_dirty() && !discard_unsaved {
+        if (self.project.is_dirty() || self.audio_tail.is_some()) && !discard_unsaved {
             return Err(rejected(
                 RejectCode::UnsavedChanges,
                 "保存していない変更があります。保存するか、変更を破棄してから操作してください。",
