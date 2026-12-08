@@ -9,6 +9,7 @@
 | [docs/basic-specification.md](docs/basic-specification.md) | 基本仕様（製品動作の正本） |
 | [docs/implementation-roadmap.md](docs/implementation-roadmap.md) | 実装フェーズ・受入基準 |
 | [docs/implementation-code-plan.md](docs/implementation-code-plan.md) | コード構成・UIとコアの契約・並行開発の手順と進捗 |
+| [docs/product-level-refactor-execution-plan.md](docs/product-level-refactor-execution-plan.md) | 製品レベルの音声保全・メモリ・速度・健全性リファクタ実行指示書 |
 | [docs/ui-state-contract.md](docs/ui-state-contract.md) | 画面（APP-01〜17）ごとの状態と操作の対応表 |
 | [docs/asr-performance-plan.md](docs/asr-performance-plan.md) | ASRの性能・体感速度の計画 |
 | [docs/pen-dev-ui-design-instructions.md](docs/pen-dev-ui-design-instructions.md) | pen.dev によるUIデザイン作成指示 |
