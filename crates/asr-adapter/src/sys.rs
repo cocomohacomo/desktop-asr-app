@@ -12,6 +12,32 @@ use std::path::Path;
 
 use libloading::Library;
 
+/// ライブラリを開く。Windows では、依存する DLL（ONNX Runtime など）をライブラリと同じフォルダから
+/// 先に探す（実行ファイルの隣でない `asr/` からも読める。System32 の古い `onnxruntime.dll` を拾わない）。
+fn open_library(path: &Path) -> Result<Library, libloading::Error> {
+    #[cfg(windows)]
+    {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        };
+        // 絶対パスでないと DLL_LOAD_DIR は使えない。
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        // SAFETY: 信頼できる配布物のライブラリを読む（初期化処理が走る）。
+        unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                path,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        }
+        .map(Library::from)
+    }
+    #[cfg(not(windows))]
+    {
+        // SAFETY: 信頼できる配布物のライブラリを読む（初期化処理が走る）。
+        unsafe { Library::new(path) }
+    }
+}
+
 pub const HEADER_VERSION: &str = "0.20.0";
 
 pub const EVENT_PARTIAL: i32 = 1;
@@ -173,8 +199,7 @@ macro_rules! api {
         impl Api {
             /// ライブラリを読み込み、使う関数をすべて解決する。足りない関数があれば失敗する。
             pub fn load(path: &Path) -> Result<Self, String> {
-                // SAFETY: 信頼できる配布物のライブラリを読む（初期化処理が走る）。
-                let lib = unsafe { Library::new(path) }.map_err(|e| format!("{}: {e}", path.display()))?;
+                let lib = open_library(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 $(
                     // SAFETY: 型はヘッダーの宣言を写したもの。
                     let $name = unsafe {
