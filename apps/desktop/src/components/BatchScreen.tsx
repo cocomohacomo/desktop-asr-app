@@ -1,10 +1,10 @@
-import type { BatchView, Command } from "@desktop-asr/contract";
+import type { CommandResult, BatchView, Command } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import styles from "./BatchScreen.module.css";
 
 export interface BatchScreenProps {
   batch: BatchView | null;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onBack: () => void;
   askEnqueue: () => Promise<{ paths: string[]; outputDir: string } | null>;
   askRelocate: () => Promise<string | null>;

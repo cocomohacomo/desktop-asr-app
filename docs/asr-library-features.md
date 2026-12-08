@@ -1,0 +1,48 @@
+# ASR ライブラリ（sherpa-embed-asr 0.20.0）の機能とアプリでの使い方
+
+- 日付: 2026-12-08（ライブラリ `0b1f308` を取り込み。前回は `8018d76`、間に 215 コミット）
+- 正本はライブラリの `include/sherpa_embed_asr/asr_c_api.h` と `docs/LIBRARY.md`。アプリはこの C の窓口を
+  `crates/asr-adapter/src/sys.rs` で実行時に読み込む（107 関数のうち 56 を使う）。
+
+## 1. 今回の更新でアプリに関係するもの
+
+| 変更 | 内容 | アプリの対応 |
+|---|---|---|
+| `AsrEvent.lost_head_sec`（末尾に追加） | 確定（FINAL）で、発話の始めのうちエンジンが持てなかった秒数。通常 0。本文はその後ろだけ | 写しに追加（256 バイト）。0.05 秒以上なら警告の知らせ `asrLostHead`（範囲を指定した再認識を勧める） |
+| `asr_audio_reader_open/read/status/close` | 音声ファイルをブロックごとに読む（PCM 全体を持たない。1 時間 48 kHz ステレオで RSS 1357 MB → 40 MB）。WAV/FLAC/MP3/CAF は直接、Ogg は圧縮データから、M4A/AAC/WMA は Windows の OS デコーダ | 未使用。アプリの取り込みは自前（`crates/audio`, symphonia: WAV・MP3・AAC/M4A・ALAC）でブロックごとに読んでいる。WMA・Ogg が要るならこれに替える候補 |
+| `asr_audio_decode_file` | 中身が上のリーダーで最後まで読む実装に。壊れた・途中で切れたファイルは末尾で `ASR_ERR_FORMAT`（それまでのフレームは返る） | 試験（`asr-adapter/tests`）だけで使う |
+| 統計（`asr_engine_stats_json`） | `pool_asr_threads`、`session_audio_dropped`、`span_head_lost`、`mix_cancelled`、`vad_zero_padded`、話者の付け直しの上限超え（`relabel_*_forced`・`relabel_consensus_skipped`） | 新しい項目は画面に出さない（§3 の 3） |
+| 入力の検査 | 1〜64 チャンネル、1 kHz〜768 kHz。範囲外は拒否 | アプリの録音・取り込みは範囲内 |
+| 設定 `storage.session_audio_max_hours`（既定 12 時間） | セッション音声の上限 | アプリはセッション音声を使わない（音声の正本は .vdoc） |
+| 声紋ストア | ラベル・拒否・解除をストアのロックの中で読み直して適用（他の保持者の変更を上書きしない） | そのまま恩恵（API は同じ） |
+| Windows の修正（実機 PC21T0075） | モデル取得・numpy のパック・テストの停止。ORT の版の衝突（API 28 と 1.24.1）は sherpa-onnx の wheel 側の問題 | アプリは ASR の DLL を `asr\` から先に探す（`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`）ので、同梱の ORT を使う |
+
+構造体の互換: 欄は末尾にだけ足される。アプリはネイティブの `asr_event_struct_size()` が写し（256）以上であることを
+読み込み時に確かめ、古いライブラリ（248）は「互換でない」として使わない（配布物は必ず組で作り直す）。
+
+## 2. 機能の一覧（C の窓口）
+
+| 分野 | 関数 | アプリ |
+|---|---|---|
+| 版・構造体 | `asr_version`・`asr_event_struct_size`・`asr_config_struct_size`・`asr_error_name`・`asr_engine_last_error(_code)` | 使う（読み込み時の照合・エラー） |
+| エンジンの作成 | `asr_config_init_sized`・`asr_engine_create_sized`・`asr_engine_is_ready`・`asr_engine_init_warnings`・`asr_options_dump`・`asr_bundle_check` | 使う（`_sized` 系）。`create`/`create_ex`/`init_defaults`/`init_low_mem` は旧形 |
+| 音声の供給 | `asr_engine_push_pcm`・`flush`・`drain`・`pending_sec`・`reset`・`reset_diarization`・`set_options`・`rtf`・`stats_json` | 使う（モノラル）。`push_pcm_channels`/`_interleaved`（複数チャンネル）は未使用 |
+| イベント | PARTIAL・FINAL・SPEAKER・TURN・OVERLAP・RELABEL・CORRECTION・NORMALIZED・METRICS・ERROR・LLM_CONTEXT | 部分・確定・話者・補正候補・正文化を使う |
+| 話者 | `rename_speaker`・`speakers_json`・`diarization_available` | 使う。`relabel(_speakers)`・`label/reject/unlabel/merge_speaker`・`move_segment`・`label_requests_json`・`set_soft_cap`・`speaker_count` は未使用（話者の付け替えはアプリの文書側で行う） |
+| 声紋（エンジン） | `voiceprint_available`・`voiceprint_reload`・`voiceprint_profiles` | 使う。`suggest/save/delete`・`enroll_speaker` は未使用（登録は下のストアで行う） |
+| 声紋ストア | `asr_voiceprint_db_*`（開く・一覧・登録・ファイルから登録・削除・名前・有効/無効・状態） | 使う（話者ライブラリの画面） |
+| ホットワード・辞書 | `set_hotwords`・`hotwords_json` | 使う。`asr_dictionary_apply` は未使用（辞書はアプリ管理 DB → ホットワード） |
+| 確定の編集 | `asr_engine_edit_final` | 使う（ライブラリの学習に返す） |
+| 同音異義 | `homophones_json`・`choose_homophone`・`homophone_evidence`・`add_homophone_evidence` | 未使用（候補はイベントの補正候補で受ける） |
+| 文章の処理（エンジン外） | `asr_text_*`（正文化・選択・保留・確定・マスク確率） | 未使用（正文化はエンジンのイベント） |
+| 文書の外部連携 | `export`・`transcript_clear`・`segment_count`・`llm_session_json`・`polish_*` | `export`・`transcript_clear` を使う。LLM 系は使わない（外部送信なし） |
+| 設定・セッション | `export/import_settings(_ex)`・`export/import_session`・`save_session_audio` | 設定の書き出し・取り込みを使う。セッションは使わない |
+| 暗号化 | `asr_seal_available`・`asr_file_seal`・`asr_file_unseal` | 使う（声紋の保護の有無の確認）。`asr_user_dir` は未使用 |
+| 音声ファイル | `asr_audio_decode_file/_memory`・`asr_audio_reader_*` | 試験だけ（上の §1） |
+| モデル | `asr_optimize_model` | 使う（モデルの最適化） |
+
+## 3. 今後の候補（必要になったら）
+
+1. Windows で WMA・Ogg を取り込むなら、取り込みを `asr_audio_reader_*` に替える（OS のデコーダを使えて、ブロックごとに読む）。
+2. 2 ch 以上の会議録音を話者ごとに分けるなら `push_pcm_channels` と `input_mode=separate`（`mix_cancelled` を避ける）。
+3. `stats_json` の `span_head_lost`・`vad_zero_padded` を診断ログに出す（取りこぼしの調査用）。

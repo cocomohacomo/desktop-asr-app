@@ -134,6 +134,8 @@ pub struct AsrEvent {
     pub channel: i32,
     // Language profiles
     pub language: *const c_char,
+    // Input integrity: 発話の先頭でエンジンが持てなかった秒数（通常 0）
+    pub lost_head_sec: f64,
 }
 
 #[derive(Debug)]
@@ -298,11 +300,11 @@ pub fn read_string_rc(mut call: impl FnMut(*mut c_char, i32) -> c_int) -> Result
 mod tests {
     use super::{AsrConfig, AsrEvent};
 
-    /// 64ビット環境で、0.20.0 の実ライブラリが返した大きさと一致すること（P0-01で確認した値）。
+    /// 64ビット環境で、0.20.0（`lost_head_sec` を足した後）の実ライブラリが返す大きさと一致すること。
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn struct_sizes_match_library_0_20_0() {
-        assert_eq!(size_of::<AsrEvent>(), 248);
+    fn struct_sizes_match_header_with_lost_head_sec() {
+        assert_eq!(size_of::<AsrEvent>(), 256);
         assert_eq!(size_of::<AsrConfig>(), 96);
     }
 }

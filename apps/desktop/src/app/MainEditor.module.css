@@ -34,22 +34,6 @@
   border-right: 1px solid var(--border-subtle);
 }
 
-.select {
-  height: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--type-ui-size);
-}
-
-.select:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
 .position {
   font-family: var(--type-mono);
   font-size: var(--type-mono-size);

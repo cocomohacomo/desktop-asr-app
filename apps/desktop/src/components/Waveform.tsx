@@ -32,7 +32,7 @@ export interface WaveformProps {
   onUserScroll: () => void;
   onResync: () => void;
   onCollapse?: () => void;
-  onCommand: (command: Command) => Promise<CommandResult | unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
 }
 
 function formatSample(samples: number, rate: number): string {
@@ -154,13 +154,9 @@ export function Waveform({
         to: draft.to,
       });
       if (
-        result &&
-        typeof result === "object" &&
-        "status" in result &&
-        result.status === "rejected" &&
-        "message" in result
+        result.status === "rejected"
       ) {
-        setBoundaryError(String(result.message ?? "境界を動かせません"));
+        setBoundaryError(result.message || "境界を動かせません");
         return;
       }
     } else {
@@ -172,13 +168,9 @@ export function Waveform({
         to,
       });
       if (
-        result &&
-        typeof result === "object" &&
-        "status" in result &&
-        result.status === "rejected" &&
-        "message" in result
+        result.status === "rejected"
       ) {
-        setBoundaryError(String(result.message ?? "範囲を再認識できません"));
+        setBoundaryError(result.message || "範囲を再認識できません");
         return;
       }
     }

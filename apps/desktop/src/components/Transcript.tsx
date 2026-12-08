@@ -1,4 +1,5 @@
 import type {
+  CommandResult,
   Command,
   DocumentView,
   PartialView,
@@ -37,7 +38,7 @@ export interface TranscriptProps {
   followSegmentId?: string | null;
   onUserScrollTranscript?: () => void;
   onActiveSegment?: (segmentId: string | null) => void;
-  onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   /** 見出しの右の操作（録音・再生・速度・音量）。 */
   headerActions?: ReactNode;
   /** 下の帯の左（再生位置・再生状態）。 */

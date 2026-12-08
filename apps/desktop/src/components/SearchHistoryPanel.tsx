@@ -1,4 +1,4 @@
-import type { Command, DocumentView, ProjectView } from "@desktop-asr/contract";
+import type { CommandResult, Command, DocumentView, ProjectView } from "@desktop-asr/contract";
 import { useMemo, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./SearchHistoryPanel.module.css";
@@ -6,7 +6,7 @@ import styles from "./SearchHistoryPanel.module.css";
 export interface SearchHistoryPanelProps {
   document: DocumentView | null;
   project: ProjectView | null;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onJumpToSegment: (segmentId: string) => void;
 }
 

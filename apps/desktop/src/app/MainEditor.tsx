@@ -1,5 +1,11 @@
 import type { LeftoverView, RecoveryView } from "@desktop-asr/contract";
-import { AudioWaveform, Mic, PanelLeftOpen, PanelRightOpen, Square } from "lucide-react";
+import {
+  AudioWaveform,
+  Mic,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Square,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
@@ -7,6 +13,7 @@ import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
+import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
@@ -22,13 +29,7 @@ import {
 } from "./keyboardShortcuts.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
 import { useStreamVisuals } from "./useStreamVisuals.ts";
-import {
-  nextWaveformSync,
-  type WaveformSyncMode,
-} from "./waveformSync.ts";
-
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-const VOLUMES = [0, 25, 50, 75, 100];
+import { nextWaveformSync, type WaveformSyncMode } from "./waveformSync.ts";
 
 export interface MainEditorProps {
   backend: Backend;
@@ -66,7 +67,9 @@ export function MainEditor({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [waveformCollapsed, setWaveformCollapsed] = useState(false);
-  const [leftMode, setLeftMode] = useState<"chunks" | "search">(initialLeftMode);
+  const [leftMode, setLeftMode] = useState<"chunks" | "search">(
+    initialLeftMode,
+  );
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const recording = session.status?.recording.state === "recording";
@@ -109,7 +112,13 @@ export function MainEditor({
         });
       }
       if (action === "startRecognition") {
-        if (!hasAudio || asrRunning || engineUnavailable || saving || recording) {
+        if (
+          !hasAudio ||
+          asrRunning ||
+          engineUnavailable ||
+          saving ||
+          recording
+        ) {
           return;
         }
         void session.run({ type: "StartRecognition" });
@@ -147,10 +156,8 @@ export function MainEditor({
     .join(" ");
 
   const playing = session.playback?.mode === "segmentLoop";
-  const rate = session.playback?.rate ?? 1;
-  const volume = session.playback?.volume ?? 1;
   const recognitionDisabledReason = readOnly
-    ? session.project?.readOnly ?? "読み取り専用です"
+    ? (session.project?.readOnly ?? "読み取り専用です")
     : engineUnavailable
       ? "認識エンジンが使えません"
       : asrRunning
@@ -185,55 +192,7 @@ export function MainEditor({
       >
         文字起こし
       </Button>
-      <Button
-        variant={playing ? "primary" : "default"}
-        aria-pressed={playing}
-        onClick={() =>
-          void session.run({
-            type: "SetPlaybackMode",
-            mode: playing ? "stop" : "segmentLoop",
-          })
-        }
-      >
-        ループ再生
-      </Button>
-      <select
-        className={styles.select}
-        aria-label="再生速度"
-        value={RATES.includes(rate) ? rate : ""}
-        onChange={(e) =>
-          void session.run({ type: "SetRate", rate: Number(e.target.value) })
-        }
-      >
-        {!RATES.includes(rate) && <option value="">{rate.toFixed(1)}×</option>}
-        {RATES.map((r) => (
-          <option key={r} value={r}>
-            {Number.isInteger(r) ? r.toFixed(1) : r}×
-          </option>
-        ))}
-      </select>
-      <select
-        className={styles.select}
-        aria-label="音量"
-        value={Math.round(volume * 100)}
-        onChange={(e) =>
-          void session.run({
-            type: "SetVolume",
-            volume: Number(e.target.value) / 100,
-          })
-        }
-      >
-        {VOLUMES.includes(Math.round(volume * 100)) ? null : (
-          <option value={Math.round(volume * 100)}>
-            音量 {Math.round(volume * 100)}%
-          </option>
-        )}
-        {VOLUMES.map((v) => (
-          <option key={v} value={v}>
-            音量 {v}%
-          </option>
-        ))}
-      </select>
+      <PlaybackControls playback={session.playback} onCommand={session.run} />
       {waveformCollapsed && (
         <IconButton
           icon={AudioWaveform}
@@ -247,7 +206,10 @@ export function MainEditor({
   const footerStart = (
     <>
       <span className={styles.position}>
-        {formatClock(stream.playbackPosition, session.document?.audio?.sampleRate ?? 16_000)}
+        {formatClock(
+          stream.playbackPosition,
+          session.document?.audio?.sampleRate ?? 16_000,
+        )}
       </span>
       <span>{playing ? "ループ再生中" : "再生停止中"}</span>
     </>
@@ -287,10 +249,7 @@ export function MainEditor({
         inputLevel={stream.inputLevel}
       />
       {session.project?.readOnly && (
-        <ReadOnlyBanner
-          reason={session.project.readOnly}
-          onSaveAs={onSaveAs}
-        />
+        <ReadOnlyBanner reason={session.project.readOnly} onSaveAs={onSaveAs} />
       )}
       <RecoverySummary
         recoveries={recoveries}
@@ -298,7 +257,11 @@ export function MainEditor({
         onGoHome={onGoHome}
       />
       {showShortcuts && (
-        <div className={styles.shortcuts} role="region" aria-label="キーボード一覧">
+        <div
+          className={styles.shortcuts}
+          role="region"
+          aria-label="キーボード一覧"
+        >
           {KEYBOARD_SHORTCUTS.map((item) => (
             <div key={item.keys} className={styles.shortcutRow}>
               <kbd>{item.keys}</kbd>

@@ -1,4 +1,5 @@
 import type {
+  CommandResult,
   AsrSettingsView,
   Command,
   FeatureEntry,
@@ -22,7 +23,7 @@ export interface AsrSettingsPaneProps {
   settings: AsrSettingsView | null;
   features: FeatureEntry[];
   voiceprints?: VoiceprintLibraryView | null;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
 }
 
@@ -287,11 +288,7 @@ export function AsrSettingsPane({
                           profileIds: next,
                         }).then((result) => {
                           if (
-                            result &&
-                            typeof result === "object" &&
-                            "status" in result &&
                             result.status === "rejected" &&
-                            "code" in result &&
                             result.code === "UnknownVoiceprint"
                           ) {
                             void onCommand({ type: "RefreshVoiceprints" });

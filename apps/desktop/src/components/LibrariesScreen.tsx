@@ -1,4 +1,5 @@
 import type {
+  CommandResult,
   AppDbBackupsView,
   Command,
   DictionaryTerm,
@@ -20,7 +21,7 @@ export interface LibrariesScreenProps {
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
   features: FeatureEntry[];
   appDbBackups: AppDbBackupsView | null;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onBack: () => void;
   askPath: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
   askPassphrase: () => Promise<string | null>;

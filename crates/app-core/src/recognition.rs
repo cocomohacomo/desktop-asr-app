@@ -22,6 +22,9 @@ use domain::{
 
 use crate::core::{Core, SpeakerEntry};
 
+/// これ以上欠けたら知らせる（秒）。
+const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
+
 /// 認識器（ライブエンジン）。操作はすべて待たずに戻るか、短時間で戻ること。
 pub trait Recognizer: Send + Sync {
     /// 新しい会議として時間軸を 0 から始める（以前のイベントは届かなくなる）。
@@ -647,6 +650,17 @@ impl Core {
                     doc_revision: self.revision(),
                     segment_ids: vec![Id16(segment_id.to_string())],
                 });
+                // ライブラリが発話の先頭を持てなかった（負荷が高すぎたなど。通常は起きない）。
+                if event.lost_head_sec >= LOST_HEAD_NOTICE_SEC {
+                    events.push(CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "asrLostHead".into(),
+                        message: format!(
+                            "発話の始めの {:.1} 秒を文字にできませんでした（{:.0} 秒付近）。必要なら範囲を指定して再認識してください。",
+                            event.lost_head_sec, event.speech_t0
+                        ),
+                    });
+                }
             }
             Err(e) => events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,

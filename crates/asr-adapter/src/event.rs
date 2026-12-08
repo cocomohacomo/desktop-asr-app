@@ -100,6 +100,8 @@ pub struct AsrEvent {
     pub rss_bytes: i64,
     pub channel: i32,
     pub language: Option<String>,
+    /// FINAL: 発話の先頭でエンジンが持てなかった秒数（通常 0。本文はその後ろだけ）。
+    pub lost_head_sec: f64,
 }
 
 impl AsrEvent {
@@ -137,6 +139,7 @@ impl AsrEvent {
             rss_bytes: 0,
             channel: 0,
             language: None,
+            lost_head_sec: 0.0,
         }
     }
 
@@ -186,6 +189,7 @@ impl AsrEvent {
                 rss_bytes: raw.rss_bytes,
                 channel: raw.channel,
                 language: sys::owned(raw.language).filter(|s| !s.is_empty()),
+                lost_head_sec: raw.lost_head_sec,
             }
         }
     }

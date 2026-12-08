@@ -1,10 +1,10 @@
-import type { Command, LeftoverView } from "@desktop-asr/contract";
+import type { CommandResult, Command, LeftoverView } from "@desktop-asr/contract";
 import { Button } from "./Button.tsx";
 import styles from "./LeftoverBanner.module.css";
 
 export interface LeftoverBannerProps {
   leftovers: LeftoverView[];
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onRecover: (leftoverId: string) => void;
 }
 

@@ -1,4 +1,5 @@
 import type {
+  CommandResult,
   ChunkState,
   ChunkView,
   Command,
@@ -27,7 +28,7 @@ export interface ChunkListProps {
   recognitionLocks: RecognitionLock[];
   compact?: boolean;
   readOnly?: boolean;
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
 }
 
@@ -147,13 +148,9 @@ export function ChunkList({
       chunkIds: [...selected],
     });
     if (
-      result &&
-      typeof result === "object" &&
-      "status" in result &&
-      result.status === "rejected" &&
-      "message" in result
+      result.status === "rejected"
     ) {
-      setMergeError(String(result.message));
+      setMergeError(result.message);
       return;
     }
     setSelected(new Set());

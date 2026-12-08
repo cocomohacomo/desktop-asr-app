@@ -1,4 +1,5 @@
 import type {
+  CommandResult,
   BackupsView,
   Command,
   LeftoverView,
@@ -30,6 +31,7 @@ import { formatDateTime } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { LeftoverBanner } from "./LeftoverBanner.tsx";
+import { ProjectCare } from "./ProjectCare.tsx";
 import { RecoveryBanner } from "./RecoveryBanner.tsx";
 import styles from "./HomeScreen.module.css";
 
@@ -39,7 +41,7 @@ export interface HomeScreenProps {
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
   recentProjects: RecentProjectView[];
-  onCommand: (command: Command) => Promise<unknown>;
+  onCommand: (command: Command) => Promise<CommandResult>;
   onNewProject: () => void;
   onOpenProject: () => void;
   onOpenRecent: (path: string) => void;
@@ -58,7 +60,11 @@ const STATE_BADGE: Record<
 > = {
   available: { label: "利用可能", icon: CircleCheck, className: "badgeOk" },
   readOnly: { label: "読み取り専用", icon: Lock, className: "badgeWarn" },
-  unavailable: { label: "アクセス不可", icon: CircleAlert, className: "badgeError" },
+  unavailable: {
+    label: "アクセス不可",
+    icon: CircleAlert,
+    className: "badgeError",
+  },
 };
 
 function NavItem({
@@ -108,7 +114,8 @@ export function HomeScreen({
   onOpenBatch,
 }: HomeScreenProps) {
   const [filter, setFilter] = useState("");
-  const hasProject = Boolean(project?.path) || Boolean(project && project.name !== "無題");
+  const hasProject =
+    Boolean(project?.path) || Boolean(project && project.name !== "無題");
   const query = filter.trim();
   const rows = recentProjects.filter(
     (r) => !query || r.name.includes(query) || r.folder.includes(query),
@@ -124,7 +131,11 @@ export function HomeScreen({
         <nav className={styles.nav} aria-label="ワークスペース">
           <p className={styles.navHeading}>ワークスペース</p>
           <NavItem icon={House} label="ホーム" active />
-          <NavItem icon={FileAudio} label="音声を取り込む" onClick={onImportAudio} />
+          <NavItem
+            icon={FileAudio}
+            label="音声を取り込む"
+            onClick={onImportAudio}
+          />
           <NavItem icon={Layers} label="バッチ処理" onClick={onOpenBatch} />
           <NavItem
             icon={Search}
@@ -166,22 +177,22 @@ export function HomeScreen({
           </div>
 
           <div className={styles.notices}>
-          <RecoveryBanner
-            recoveries={recoveries}
-            onApply={onApplyRecovery}
-            onDefer={(recoveryId) =>
-              void onCommand({ type: "DiscardRecoveryLater", recoveryId })
-            }
-            onDelete={(recoveryId) =>
-              void onCommand({ type: "DeleteRecovery", recoveryId })
-            }
-          />
+            <RecoveryBanner
+              recoveries={recoveries}
+              onApply={onApplyRecovery}
+              onDefer={(recoveryId) =>
+                void onCommand({ type: "DiscardRecoveryLater", recoveryId })
+              }
+              onDelete={(recoveryId) =>
+                void onCommand({ type: "DeleteRecovery", recoveryId })
+              }
+            />
 
-          <LeftoverBanner
-            leftovers={leftovers}
-            onCommand={onCommand}
-            onRecover={onRecoverLeftover}
-          />
+            <LeftoverBanner
+              leftovers={leftovers}
+              onCommand={onCommand}
+              onRecover={onRecoverLeftover}
+            />
           </div>
 
           <div className={styles.cards}>
@@ -236,7 +247,9 @@ export function HomeScreen({
               <IconButton
                 icon={RotateCw}
                 label="状態を調べ直す"
-                onClick={() => void onCommand({ type: "RefreshRecentProjects" })}
+                onClick={() =>
+                  void onCommand({ type: "RefreshRecentProjects" })
+                }
               />
             </div>
             {recentProjects.length === 0 ? (
@@ -296,7 +309,9 @@ export function HomeScreen({
                             {row.state === "unavailable" && (
                               <Button
                                 onClick={() =>
-                                  void onCommand({ type: "RefreshRecentProjects" })
+                                  void onCommand({
+                                    type: "RefreshRecentProjects",
+                                  })
                                 }
                               >
                                 場所を確認
@@ -333,113 +348,11 @@ export function HomeScreen({
           </section>
 
           {project?.path && (
-            <details className={styles.details}>
-              <summary>
-                {project.name} の保存履歴とバックアップ
-              </summary>
-      <section className={styles.panel} aria-label="保存履歴">
-        <h2 className={styles.heading}>保存履歴</h2>
-        {(project?.revisions.length ?? 0) === 0 ? (
-          <p className={styles.empty}>履歴はまだありません。</p>
-        ) : (
-          <ul className={styles.list}>
-            {project.revisions.map((rev) => (
-              <li key={rev.id} className={styles.row}>
-                <span>
-                  世代 {rev.generation} · {rev.createdAt}
-                  {rev.note ? ` · ${rev.note}` : ""}
-                </span>
-                <Button
-                  onClick={() =>
-                    void onCommand({
-                      type: "RestoreRevision",
-                      revisionId: rev.id,
-                    })
-                  }
-                >
-                  この世代を基点に
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className={styles.panel} aria-label="バックアップ">
-        <div className={styles.headingRow}>
-          <h2 className={styles.heading}>プロジェクト Backup</h2>
-          <Button
-            disabled={!project?.path}
-            onClick={() => void onCommand({ type: "BackupProject" })}
-          >
-            今すぐ作成
-          </Button>
-        </div>
-        <p className={styles.meta}>
-          周期 {backups?.intervalMinutes ?? 30} 分
-          {backups?.running ? " · 作成中" : ""}
-        </p>
-        <ul className={styles.list}>
-          {(backups?.items ?? []).map((item) => (
-            <li key={item.id} className={styles.row}>
-              <span>
-                {item.createdAt} · 世代 {item.generation}
-              </span>
-              <Button
-                onClick={() =>
-                  void onCommand({
-                    type: "RestoreBackup",
-                    backupId: item.id,
-                  })
-                }
-              >
-                復元
-              </Button>
-            </li>
-          ))}
-        </ul>
-        <label className={styles.interval}>
-          バックアップ間隔（分）
-          <input
-            type="number"
-            min={10}
-            step={10}
-            defaultValue={backups?.intervalMinutes ?? 30}
-            onBlur={(e) => {
-              const minutes = Number(e.target.value);
-              if (!Number.isFinite(minutes)) return;
-              void onCommand({ type: "SetBackupInterval", minutes });
-            }}
-          />
-        </label>
-        <label className={styles.interval}>
-          自動保存
-          <select
-            defaultValue={
-              backups?.autosaveMinutes == null
-                ? ""
-                : String(backups.autosaveMinutes)
-            }
-            onChange={(e) => {
-              const raw = e.target.value;
-              const minutes = raw === "" ? null : Number(raw);
-              void onCommand({ type: "SetAutosaveInterval", minutes });
-            }}
-          >
-            <option value="">無効（既定）</option>
-            {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
-              <option key={m} value={m}>
-                {m} 分
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className={styles.meta}>
-          自動保存は保存先のあるプロジェクトだけが対象です。未保存の新規は自動保存しません。
-        </p>
-      </section>
-
-            </details>
+            <ProjectCare
+              project={project}
+              backups={backups}
+              onCommand={onCommand}
+            />
           )}
         </main>
       </div>
