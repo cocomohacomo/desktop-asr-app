@@ -207,6 +207,69 @@ fn bundled_asr_dirs(resource_dir: Option<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// 取り込める音声の拡張子（ダイアログの絞り込み）。
+const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "mp4", "aac", "flac", "ogg"];
+
+/// ファイルを選ぶ（OS の標準のダイアログ）。`kind` は選ぶものの種類、`multiple` は複数選ぶか。
+/// 選ばなければ `None`。`DESKTOP_ASR_PATH_PROMPT` があればダイアログを出さず `Err("prompt")`
+/// （UI がパスの入力欄で聞く。WebDriver の試験用）。
+#[tauri::command]
+async fn choose_paths(
+    app: tauri::AppHandle,
+    kind: String,
+    suggested: Option<String>,
+) -> Result<Option<Vec<String>>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if std::env::var_os("DESKTOP_ASR_PATH_PROMPT").is_some() {
+        return Err("prompt".into());
+    }
+    let dialog = app.dialog().file();
+    let to_strings = |paths: Vec<tauri_plugin_dialog::FilePath>| -> Vec<String> {
+        paths
+            .into_iter()
+            .filter_map(|p| p.into_path().ok())
+            .map(|p| p.display().to_string())
+            .collect()
+    };
+    let one = |p: Option<tauri_plugin_dialog::FilePath>| p.map(|p| to_strings(vec![p]));
+    let picked = match kind.as_str() {
+        "openProject" => one(dialog
+            .set_title("プロジェクトを開く")
+            .add_filter("プロジェクト（.vdoc）", &["vdoc"])
+            .blocking_pick_file()),
+        "importAudio" | "relocateAudio" => one(dialog
+            .set_title(if kind == "importAudio" {
+                "音声を取り込む"
+            } else {
+                "入力ファイルの場所"
+            })
+            .add_filter("音声", AUDIO_EXTENSIONS)
+            .blocking_pick_file()),
+        "batchAudio" => dialog
+            .set_title("バッチで文字起こしする音声")
+            .add_filter("音声", AUDIO_EXTENSIONS)
+            .blocking_pick_files()
+            .map(to_strings),
+        "batchOutput" => one(dialog.set_title("出力先のフォルダ").blocking_pick_folder()),
+        "saveProject" => one(dialog
+            .set_title("名前を付けて保存")
+            .add_filter("プロジェクト（.vdoc）", &["vdoc"])
+            .set_file_name(suggested.unwrap_or_else(|| "無題.vdoc".into()))
+            .blocking_save_file()),
+        "exportSettings" => one(dialog
+            .set_title("設定の書き出し先")
+            .add_filter("設定（.json）", &["json"])
+            .set_file_name(suggested.unwrap_or_else(|| "asr-settings.json".into()))
+            .blocking_save_file()),
+        "importSettings" => one(dialog
+            .set_title("設定の取り込み元")
+            .add_filter("設定（.json）", &["json"])
+            .blocking_pick_file()),
+        other => return Err(format!("選ぶものの種類が分かりません: {other}")),
+    };
+    Ok(picked.filter(|paths| !paths.is_empty()))
+}
+
 /// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
 fn recording_dir() -> Option<PathBuf> {
     std::env::var_os("DESKTOP_ASR_RECORDING_DIR").map(PathBuf::from)
@@ -378,6 +441,7 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             applog::init(data_dir.as_deref());
@@ -395,7 +459,8 @@ pub fn run() {
             contract_version,
             execute_command,
             subscribe_events,
-            subscribe_stream
+            subscribe_stream,
+            choose_paths
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

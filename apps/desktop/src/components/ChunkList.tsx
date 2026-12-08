@@ -1,13 +1,25 @@
 import type {
+  ChunkState,
   ChunkView,
   Command,
   DocumentView,
   RecognitionLock,
   RepresentativeSpeakerView,
 } from "@desktop-asr/contract";
+import {
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  LoaderCircle,
+  PanelLeftClose,
+  Search,
+  type LucideIcon,
+} from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
+import { formatClock, formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { IconButton } from "./IconButton.tsx";
 import styles from "./ChunkList.module.css";
 
 export interface ChunkListProps {
@@ -16,12 +28,35 @@ export interface ChunkListProps {
   compact?: boolean;
   readOnly?: boolean;
   onCommand: (command: Command) => Promise<unknown>;
+  onCollapse?: () => void;
 }
 
-function formatRange(chunk: ChunkView, rate: number): string {
-  const start = (chunk.start / rate).toFixed(1);
-  const end = (chunk.end / rate).toFixed(1);
-  return `${start}–${end}s`;
+type Filter = "all" | ChunkState;
+
+const STATE_INFO: Record<ChunkState, { label: string; icon: LucideIcon }> = {
+  unrecognized: { label: "未認識", icon: CircleDashed },
+  recognizing: { label: "認識中", icon: LoaderCircle },
+  recognized: { label: "認識済み", icon: CircleCheck },
+  error: { label: "認識エラー", icon: CircleAlert },
+};
+
+const STATE_CLASS: Record<ChunkState, string> = {
+  unrecognized: "stateIdle",
+  recognizing: "stateRunning",
+  recognized: "stateDone",
+  error: "stateError",
+};
+
+const FILTER_LABEL: Record<Filter, string> = {
+  all: "すべて",
+  unrecognized: "未認識",
+  recognizing: "認識中",
+  recognized: "認識済み",
+  error: "エラー",
+};
+
+function chunkName(index: number): string {
+  return `チャンク ${String(index + 1).padStart(2, "0")}`;
 }
 
 function speakerLabel(
@@ -61,6 +96,7 @@ export function ChunkList({
   compact = false,
   readOnly = false,
   onCommand,
+  onCollapse,
 }: ChunkListProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
@@ -71,6 +107,22 @@ export function ChunkList({
   const [focusIndex, setFocusIndex] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const visible = chunks
+    .map((chunk, index) => ({ chunk, index }))
+    .filter(({ chunk, index }) => {
+      if (filter !== "all" && chunk.state !== filter) return false;
+      const q = query.trim();
+      if (!q) return true;
+      const haystack = [
+        chunkName(index),
+        String(index + 1),
+        formatShort(chunk.start, rate),
+        speakerLabel(chunk.representativeSpeaker, names),
+      ].join(" ");
+      return haystack.includes(q);
+    });
 
   const toggle = (chunkId: string) => {
     setSelected((current) => {
@@ -85,7 +137,7 @@ export function ChunkList({
 
   const mergeSelected = async () => {
     if (!document || !canMerge) {
-      setMergeError("隣り合う Chunk だけ結合できます。");
+      setMergeError("隣り合うチャンクだけ結合できます。");
       return;
     }
     setMergeError(null);
@@ -162,8 +214,46 @@ export function ChunkList({
       onKeyDown={onListKeyDown}
     >
       <div className={styles.header}>
-        <span>チャンク</span>
-        {!compact && (
+        <h2 className={styles.title}>チャンク</h2>
+        {onCollapse && (
+          <IconButton
+            icon={PanelLeftClose}
+            label="左ペインを閉じる（Ctrl+1）"
+            onClick={onCollapse}
+          />
+        )}
+      </div>
+      {!compact && (
+        <div className={styles.tools}>
+          <label className={styles.search}>
+            <Search size={14} aria-hidden="true" />
+            <input
+              type="search"
+              placeholder="チャンクを検索"
+              aria-label="チャンクを検索"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          <div className={styles.summary}>
+            <span>全 {chunks.length} チャンク</span>
+            <select
+              aria-label="状態で絞り込む"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as Filter)}
+            >
+              {(Object.keys(FILTER_LABEL) as Filter[]).map((key) => (
+                <option key={key} value={key}>
+                  {FILTER_LABEL[key]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+      {!compact && selected.size > 0 && (
+        <div className={styles.selectionBar}>
+          <span>{selected.size} 件選択</span>
           <span className={styles.headerActions}>
             <Button
               disabled={readOnly || selected.size < 2 || !canMerge}
@@ -171,8 +261,8 @@ export function ChunkList({
                 readOnly
                   ? "読み取り専用です"
                   : canMerge
-                    ? "隣り合う Chunk を結合"
-                    : "隣り合う Chunk を 2 件以上選んでください"
+                    ? "隣り合うチャンクを結合"
+                    : "隣り合うチャンクを 2 件以上選んでください"
               }
               onClick={() => void mergeSelected()}
             >
@@ -180,15 +270,15 @@ export function ChunkList({
             </Button>
             <Button
               variant="primary"
-              disabled={readOnly || selected.size === 0}
+              disabled={readOnly}
               title={readOnly ? "読み取り専用です" : undefined}
               onClick={() => setConfirmOpen(true)}
             >
               再認識
             </Button>
           </span>
-        )}
-      </div>
+        </div>
+      )}
       {mergeError && <p className={styles.error}>{mergeError}</p>}
       {recognitionLocks.length > 0 && (
         <div className={styles.lockBar}>
@@ -196,7 +286,7 @@ export function ChunkList({
             <div key={lock.jobId} className={styles.lockItem}>
               <span>
                 {lock.state === "cancelling" ? "取消中" : "再認識中"} ·{" "}
-                {lock.lockedSegmentIds.length} Segment
+                {lock.lockedSegmentIds.length} 区間
               </span>
               {lock.state === "running" && (
                 <Button
@@ -212,9 +302,14 @@ export function ChunkList({
         </div>
       )}
       <ol className={styles.list} role="listbox" aria-multiselectable="true">
-        {chunks.map((chunk, index) => {
+        {chunks.length === 0 && (
+          <li className={styles.empty}>録音または音声の取り込みでチャンクができます。</li>
+        )}
+        {visible.map(({ chunk, index }) => {
           const checked = selected.has(chunk.id);
           const focused = index === focusIndex;
+          const info = STATE_INFO[chunk.state];
+          const Icon = info.icon;
           return (
             <li
               key={chunk.id}
@@ -227,39 +322,55 @@ export function ChunkList({
                 .join(" ")}
               role="option"
               aria-selected={checked}
-              onClick={() => setFocusIndex(index)}
+              title={speakerLabel(chunk.representativeSpeaker, names)}
+              onClick={(event) => {
+                setFocusIndex(index);
+                if (compact) return;
+                if (event.ctrlKey || event.metaKey || event.shiftKey) {
+                  toggle(chunk.id);
+                } else {
+                  setSelected((cur) =>
+                    cur.size === 1 && cur.has(chunk.id)
+                      ? new Set()
+                      : new Set([chunk.id]),
+                  );
+                }
+              }}
             >
-              {!compact && (
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  aria-label={`Chunk ${index + 1} を選択`}
-                  onChange={() => toggle(chunk.id)}
+              <div className={styles.meta}>
+                <span className={styles.name}>{chunkName(index)}</span>
+                <span className={styles.time}>
+                  {formatShort(chunk.start, rate)} – {formatShort(chunk.end, rate)}
+                </span>
+              </div>
+              {checked ? (
+                <span className={styles.selectedLabel}>選択中</span>
+              ) : (
+                <Icon
+                  size={16}
+                  className={`${styles.state} ${styles[STATE_CLASS[chunk.state]] ?? ""}`}
+                  aria-label={info.label}
                 />
               )}
-              <span className={styles.num}>{index + 1}</span>
-              <div className={styles.meta}>
-                <span className={styles.time}>
-                  {formatRange(chunk, rate)}
-                </span>
-                {!compact && (
-                  <span className={styles.speaker}>
-                    {speakerLabel(chunk.representativeSpeaker, names)} ·{" "}
-                    {chunk.state}
-                  </span>
-                )}
-              </div>
             </li>
           );
         })}
       </ol>
+      <div className={styles.footer}>
+        <span>音声全体</span>
+        <span className={styles.total}>
+          {document?.audio
+            ? formatClock(document.audio.totalSamples, rate)
+            : "—"}
+        </span>
+      </div>
 
       {confirmOpen && (
         <ConfirmDialog
-          title="選択した Chunk を再認識します"
+          title="選択したチャンクを再認識します"
           body={
-            `対象 Chunk: ${selected.size} 件。\n` +
-            "関連 Segment は処理中ロックされ、完了まで編集できません。\n" +
+            `対象チャンク: ${selected.size} 件。\n` +
+            "関連する区間は処理中ロックされ、完了まで編集できません。\n" +
             "音声原本は変更されず、認識結果だけが更新されます。"
           }
           confirmLabel="再認識を開始"

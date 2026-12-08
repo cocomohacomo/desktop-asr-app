@@ -1,0 +1,25 @@
+.banner {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--state-warning) 10%, var(--bg-panel));
+  color: var(--state-warning);
+  font-size: var(--type-ui-size);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.reason {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

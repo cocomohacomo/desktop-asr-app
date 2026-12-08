@@ -217,8 +217,13 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "Notice": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
+          // 同じ知らせが重なって届いても 1 件だけ出す。
           setNotices((current) => [
-            ...current.slice(-4),
+            ...current
+              .filter(
+                (n) => n.code !== event.code || n.message !== event.message,
+              )
+              .slice(-4),
             {
               id,
               level: event.level,

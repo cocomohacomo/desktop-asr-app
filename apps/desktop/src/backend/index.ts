@@ -5,7 +5,7 @@ import { createMockBackend } from "./mock/MockBackend.ts";
 import { SCENARIO_NAMES, type ScenarioName } from "./mock/scenarios.ts";
 import { createTauriBackend, isTauri } from "./tauriBackend.ts";
 
-export type { Backend, Unsubscribe } from "./Backend.ts";
+export type { Backend, PathKind, Unsubscribe } from "./Backend.ts";
 
 function scenarioFromUrl(): ScenarioName {
   const name = new URLSearchParams(window.location.search).get("scenario");

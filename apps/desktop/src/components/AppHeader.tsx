@@ -1,122 +1,106 @@
+import {
+  FilePen,
+  House,
+  Keyboard,
+  Redo2,
+  Search,
+  Settings,
+  Undo2,
+} from "lucide-react";
 import { Button } from "./Button.tsx";
+import { IconButton } from "./IconButton.tsx";
 import styles from "./AppHeader.module.css";
 
 export interface AppHeaderProps {
   projectName: string;
-  saveLabel: string;
-  recording: boolean;
-  inputLevel: number;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
   redoLabel: string | null;
   saving?: boolean;
   readOnly?: boolean;
+  searchOpen?: boolean;
+  onOpen: () => void;
   onSave: () => void;
   onSaveAs?: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onStartRecording: () => void;
-  onStopRecording: () => void;
-  onStartRecognition?: () => void;
-  recognitionDisabled?: boolean;
-  recognitionDisabledReason?: string;
   onGoHome: () => void;
-  onOpenLibraries: () => void;
+  onToggleSearch: () => void;
+  onOpenSettings: () => void;
+  onToggleShortcuts: () => void;
 }
 
-/** Header / AppHeader（APP-01 / APP-02 / APP-06 / APP-09）。 */
+/** Header / App and project（APP-01）: アプリ名・プロジェクト名と、開く・保存・元に戻す・検索・設定。 */
 export function AppHeader({
   projectName,
-  saveLabel,
-  recording,
-  inputLevel,
   canUndo,
   canRedo,
   undoLabel,
   redoLabel,
   saving = false,
   readOnly = false,
+  searchOpen = false,
+  onOpen,
   onSave,
   onSaveAs,
   onUndo,
   onRedo,
-  onStartRecording,
-  onStopRecording,
-  onStartRecognition,
-  recognitionDisabled = false,
-  recognitionDisabledReason,
   onGoHome,
-  onOpenLibraries,
+  onToggleSearch,
+  onOpenSettings,
+  onToggleShortcuts,
 }: AppHeaderProps) {
-  const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
   return (
     <header className={styles.header}>
-      <h1 className={styles.title}>{projectName}</h1>
-      <span className={styles.meta}>
-        {readOnly ? "読み取り専用" : saveLabel}
-      </span>
-      {recording && (
-        <span
-          className={styles.level}
-          title={`入力レベル ${levelPct}%`}
-          aria-label={`入力レベル ${levelPct}%`}
-        >
-          <span
-            className={styles.levelFill}
-            style={{ width: `${levelPct}%` }}
-          />
-        </span>
-      )}
-      <div className={styles.spacer} />
+      <span className={styles.app}>Desktop ASR</span>
+      <h1 className={styles.project} title={projectName}>
+        {projectName}
+      </h1>
       <div className={styles.actions}>
-        <Button onClick={onGoHome}>ホーム</Button>
-        <Button onClick={onOpenLibraries}>ライブラリ</Button>
-        {recording ? (
-          <Button variant="primary" onClick={onStopRecording}>
-            録音停止
-          </Button>
-        ) : (
-          <Button disabled={saving || readOnly} onClick={onStartRecording}>
-            録音開始
-          </Button>
-        )}
-        {onStartRecognition && (
-          <Button
-            disabled={recognitionDisabled || readOnly}
-            title={recognitionDisabledReason}
-            onClick={onStartRecognition}
-          >
-            文字起こし開始
-          </Button>
-        )}
-        <Button
-          disabled={!canUndo || saving || readOnly}
-          title={undoLabel ?? undefined}
-          onClick={onUndo}
-        >
-          元に戻す
+        <IconButton icon={House} label="ホーム" onClick={onGoHome} />
+        <Button disabled={saving} onClick={onOpen}>
+          開く
         </Button>
         <Button
-          disabled={!canRedo || saving || readOnly}
-          title={redoLabel ?? undefined}
-          onClick={onRedo}
-        >
-          やり直す
-        </Button>
-        {onSaveAs && (
-          <Button disabled={saving} onClick={onSaveAs}>
-            別名で保存
-          </Button>
-        )}
-        <Button
-          variant="primary"
           disabled={saving || readOnly}
-          title={readOnly ? "読み取り専用のため上書き保存できません" : undefined}
+          title={readOnly ? "読み取り専用のため上書き保存できません" : "保存（Ctrl+S）"}
           onClick={onSave}
         >
           {saving ? "保存中…" : "保存"}
         </Button>
+        {onSaveAs && (
+          <IconButton
+            icon={FilePen}
+            label="名前を付けて保存"
+            disabled={saving}
+            onClick={onSaveAs}
+          />
+        )}
+        <IconButton
+          icon={Undo2}
+          label={undoLabel ? `元に戻す: ${undoLabel}` : "元に戻す"}
+          disabled={!canUndo || saving || readOnly}
+          onClick={onUndo}
+        />
+        <IconButton
+          icon={Redo2}
+          label={redoLabel ? `やり直し: ${redoLabel}` : "やり直し"}
+          disabled={!canRedo || saving || readOnly}
+          onClick={onRedo}
+        />
+        <IconButton
+          icon={Search}
+          label="プロジェクト内検索・履歴"
+          pressed={searchOpen}
+          onClick={onToggleSearch}
+        />
+        <IconButton icon={Settings} label="設定" onClick={onOpenSettings} />
+        <IconButton
+          icon={Keyboard}
+          label="キーボードショートカット"
+          onClick={onToggleShortcuts}
+        />
       </div>
     </header>
   );

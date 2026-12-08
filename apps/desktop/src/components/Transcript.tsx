@@ -5,15 +5,28 @@ import type {
   SegmentView,
   SuggestionView,
 } from "@desktop-asr/contract";
+import { X } from "lucide-react";
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
 } from "react";
+import { formatClock } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { IconButton } from "./IconButton.tsx";
+import { Toggle } from "./Toggle.tsx";
 import styles from "./Transcript.module.css";
+
+const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
+  normalized: "正文化",
+  correction: "補正",
+  homophone: "同音異義",
+};
 
 export interface TranscriptProps {
   document: DocumentView | null;
@@ -25,6 +38,10 @@ export interface TranscriptProps {
   onUserScrollTranscript?: () => void;
   onActiveSegment?: (segmentId: string | null) => void;
   onCommand: (command: Command) => Promise<{ status: string; code?: string }>;
+  /** 見出しの右の操作（録音・再生・速度・音量）。 */
+  headerActions?: ReactNode;
+  /** 下の帯の左（再生位置・再生状態）。 */
+  footerStart?: ReactNode;
 }
 
 function primarySpeaker(
@@ -34,13 +51,6 @@ function primarySpeaker(
   const first = segment.speakerSpans[0]?.speakerId;
   if (!first) return "未割当";
   return names.get(first) ?? "話者";
-}
-
-function formatStart(samples: number, rate: number): string {
-  const total = Math.floor(samples / rate);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function groupSuggestions(
@@ -70,6 +80,8 @@ export function Transcript({
   onUserScrollTranscript,
   onActiveSegment,
   onCommand,
+  headerActions,
+  footerStart,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const names = useMemo(
@@ -85,6 +97,9 @@ export function Transcript({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmMerge, setConfirmMerge] = useState(false);
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
+  const [showSpeakers, setShowSpeakers] = useState(true);
+  const [showTimes, setShowTimes] = useState(true);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!editingId || !document) return;
@@ -165,30 +180,30 @@ export function Transcript({
     }
   };
 
-  const toggleSelect = (segmentId: string) => {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(segmentId)) next.delete(segmentId);
-      else next.add(segmentId);
-      const active = [...next].at(-1) ?? null;
-      onActiveSegment?.(active);
-      return next;
-    });
+  /** 左の欄（話者・時刻）を押して選ぶ。Ctrl・Shift で複数。 */
+  const selectSegment = (segmentId: string, event: MouseEvent) => {
+    if (editingId) return;
+    const multi = event.ctrlKey || event.metaKey || event.shiftKey;
+    const next = new Set(multi ? selected : []);
+    if (multi && next.has(segmentId)) next.delete(segmentId);
+    else next.add(segmentId);
+    setSelected(next);
+    onActiveSegment?.([...next].at(-1) ?? null);
   };
 
-  const splitSelected = async () => {
-    if (!document || selected.size !== 1) return;
-    const segmentId = [...selected][0]!;
-    const segment = document.segments.find((s) => s.id === segmentId);
-    if (!segment) return;
-    const offset = Math.floor([...segment.text].length / 2);
+  /** 編集中のカーソルの位置で分割する（編集中の文字は先に確定しない）。 */
+  const splitAtCaret = async (segment: SegmentView) => {
+    if (!document) return;
+    const textarea = editorRef.current;
+    const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
+    if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
     clearAutoReplaceHints();
-    await onCommand({
+    const result = await onCommand({
       type: "SplitSegment",
       baseDocRevision: document.docRevision,
-      at: { segmentId, offset },
+      at: { segmentId: segment.id, offset: caret },
     });
-    setSelected(new Set());
+    if (result.status !== "rejected") cancelEdit();
   };
 
   const assignSpeaker = async (speakerId: string | null) => {
@@ -202,46 +217,59 @@ export function Transcript({
     });
   };
 
+  const selectedCount = selected.size;
+  const speakers = document?.speakers ?? [];
+
   return (
-    <section className={styles.pane} aria-label="本文">
+    <section className={styles.pane} aria-label="文字起こし">
       <div className={styles.toolbar}>
-        <span>本文 · Enter 確定 / Esc 破棄 · 提案は明示適用</span>
-        <span className={styles.toolbarActions}>
+        <h2 className={styles.title}>文字起こし</h2>
+        {headerActions}
+      </div>
+      {selectedCount > 0 && (
+        <div className={styles.selectionBar} role="toolbar" aria-label="選択した発話の操作">
+          <span className={styles.selectionCount}>{selectedCount} 件を選択</span>
           <Button
-            disabled={readOnly || selected.size !== 1}
-            onClick={() => void splitSelected()}
-          >
-            分割
-          </Button>
-          <Button
-            disabled={readOnly || selected.size < 2}
+            disabled={readOnly || selectedCount < 2}
+            title="Ctrl・Shift を押しながら左の欄を押すと複数選べます"
             onClick={() => setConfirmMerge(true)}
           >
             結合
           </Button>
-          {(document?.speakers ?? []).map((speaker) => (
-            <Button
-              key={speaker.id}
-              disabled={readOnly || selected.size === 0}
-              onClick={() => void assignSpeaker(speaker.id)}
+          <label className={styles.speakerSelect}>
+            話者
+            <select
+              value=""
+              disabled={readOnly}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (value === "") return;
+                void assignSpeaker(value === "__none" ? null : value);
+              }}
             >
-              {speaker.name}
-            </Button>
-          ))}
-          <Button
-            disabled={readOnly || selected.size === 0}
-            onClick={() => void assignSpeaker(null)}
-          >
-            未割当
-          </Button>
-        </span>
-      </div>
+              <option value="">変更…</option>
+              {speakers.map((speaker) => (
+                <option key={speaker.id} value={speaker.id}>
+                  {speaker.name}
+                </option>
+              ))}
+              <option value="__none">未割当</option>
+            </select>
+          </label>
+          <span className={styles.spacer} />
+          <IconButton icon={X} label="選択を解除" onClick={() => setSelected(new Set())} />
+        </div>
+      )}
       <div
-        className={styles.body}
+        className={[
+          styles.body,
+          showSpeakers || showTimes ? "" : styles.noGutter,
+        ].join(" ")}
         onScroll={() => onUserScrollTranscript?.()}
       >
         {(document?.segments ?? []).map((segment) => {
           const editing = editingId === segment.id;
+          const isSelected = selected.has(segment.id);
           const showReplaced =
             Boolean(segment.autoReplaced) &&
             !hiddenAutoReplace.has(segment.id) &&
@@ -251,39 +279,52 @@ export function Transcript({
             segment.locked ? styles.locked : "",
             segment.editProtected ? styles.protected : "",
             showReplaced ? styles.replaced : "",
-            selected.has(segment.id) ? styles.selected : "",
+            isSelected ? styles.selected : "",
+            editing ? styles.editing : "",
           ]
             .filter(Boolean)
             .join(" ");
           const groups = groupSuggestions(
             segment.suggestions.filter((s) => !silentGone.has(s.id)),
           );
+          const speaker = primarySpeaker(segment, names);
           return (
             <article
               id={`segment-${segment.id}`}
               key={segment.id}
               className={classes}
             >
-              <span className={styles.time}>
-                <input
-                  type="checkbox"
-                  checked={selected.has(segment.id)}
-                  aria-label={`${segment.id} を選択`}
-                  disabled={readOnly || Boolean(editingId)}
-                  onChange={() => toggleSelect(segment.id)}
-                />{" "}
-                {formatStart(segment.start, rate)}
-              </span>
-              <span className={styles.speaker}>
-                {primarySpeaker(segment, names)}
-              </span>
-              <div>
+              {(showSpeakers || showTimes) && (
+                <button
+                  type="button"
+                  className={styles.gutter}
+                  aria-pressed={isSelected}
+                  aria-label={`${speaker} ${formatClock(segment.start, rate)} を選択`}
+                  disabled={Boolean(editingId)}
+                  onClick={(e) => selectSegment(segment.id, e)}
+                >
+                  {showSpeakers && (
+                    <span className={styles.speaker}>
+                      <span className={styles.marker} aria-hidden />
+                      {speaker}
+                    </span>
+                  )}
+                  {showTimes && (
+                    <span className={styles.time}>
+                      {formatClock(segment.start, rate)}
+                    </span>
+                  )}
+                </button>
+              )}
+              <span className={styles.boundary} aria-hidden />
+              <div className={styles.content}>
                 {editing ? (
                   <>
                     <textarea
+                      ref={editorRef}
                       className={styles.editor}
                       value={draft}
-                      aria-label="Segment を編集"
+                      aria-label="発話を編集"
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
@@ -296,17 +337,25 @@ export function Transcript({
                         確定（Enter）
                       </Button>
                       <Button onClick={cancelEdit}>破棄（Esc）</Button>
+                      <Button
+                        disabled={draft !== segment.text}
+                        title={
+                          draft !== segment.text
+                            ? "先に確定してから分割してください"
+                            : "カーソルの位置で 2 つに分けます"
+                        }
+                        onClick={() => void splitAtCaret(segment)}
+                      >
+                        カーソル位置で分割
+                      </Button>
                     </div>
-                    <p className={styles.help}>
-                      未確定中は他の Segment へ移らず、ここで確定か破棄してください。
-                    </p>
                   </>
                 ) : (
                   <p
                     className={styles.text}
                     tabIndex={readOnly || segment.locked ? -1 : 0}
                     role="button"
-                    aria-label="Segment を編集"
+                    aria-label="発話を編集"
                     onDoubleClick={() => beginEdit(segment)}
                     onKeyDown={(event) => {
                       if (readOnly || segment.locked) return;
@@ -318,7 +367,7 @@ export function Transcript({
                     title={
                       segment.locked
                         ? "再認識中のため編集できません"
-                        : "Enter / F2、またはダブルクリックで編集"
+                        : "ダブルクリック・Enter・F2 で編集"
                     }
                   >
                     {segment.text}
@@ -330,7 +379,7 @@ export function Transcript({
                     {segment.autoReplaced.kind === "normalized"
                       ? "正文化"
                       : "補正"}
-                    しました（Undoで戻せます）
+                    しました（元に戻すで戻せます）
                   </span>
                 )}
                 {[...groups.entries()].map(([key, items]) => {
@@ -339,13 +388,11 @@ export function Transcript({
                     <div key={key} className={styles.suggestions}>
                       {items.map((suggestion) => (
                         <span key={suggestion.id} className={styles.chip}>
-                          提案: 「
-                          {excerpt(
-                            segment.text,
-                            suggestion.from,
-                            suggestion.to,
-                          )}
-                          」→「{suggestion.replacement}」（{suggestion.kind}）
+                          <span className={styles.chipKind}>
+                            {SUGGESTION_KIND[suggestion.kind]}
+                          </span>
+                          「{excerpt(segment.text, suggestion.from, suggestion.to)}」→「
+                          {suggestion.replacement}」
                           <Button
                             variant="primary"
                             disabled={!document || segment.locked}
@@ -398,7 +445,7 @@ export function Transcript({
                       {items.length > 1 && (
                         <span className={styles.hint}>
                           同じ箇所の候補 {items.length} 件（{sample.from}–
-                          {sample.to}）
+                          {sample.to} 文字目）
                         </span>
                       )}
                     </div>
@@ -413,19 +460,42 @@ export function Transcript({
             className={`${styles.segment} ${styles.partial}`}
             aria-live="polite"
           >
-            <span className={styles.time}>—</span>
-            <span className={styles.speaker}>認識中</span>
+            {(showSpeakers || showTimes) && (
+              <span className={styles.gutter}>
+                <span className={styles.speaker}>認識中</span>
+              </span>
+            )}
+            <span className={styles.boundary} aria-hidden />
             <p className={styles.partialText}>{partial.text}</p>
           </article>
         )}
+        {document && document.segments.length === 0 && !partial && (
+          <p className={styles.empty}>
+            {document.audio
+              ? "まだ文字起こししていません。上の「文字起こし」で始めます。"
+              : "音声がありません。ホームの「音声から作成」か、上の録音で始めます。"}
+          </p>
+        )}
+      </div>
+      <div className={styles.footer}>
+        {footerStart}
+        <span className={styles.spacer} />
+        <span className={styles.option}>
+          話者
+          <Toggle checked={showSpeakers} label="話者を表示" onChange={setShowSpeakers} />
+        </span>
+        <span className={styles.option}>
+          時刻
+          <Toggle checked={showTimes} label="時刻を表示" onChange={setShowTimes} />
+        </span>
       </div>
 
       {confirmMerge && (
         <ConfirmDialog
-          title="選択した Segment を結合します"
+          title="選択した発話を結合します"
           body={
-            `対象 ${selected.size} 件を 1 つの Segment に結合します。\n` +
-            "この操作は Undo で戻せます。再認識中の Segment は結合できません。"
+            `${selectedCount} 件を 1 つの発話に結合します。\n` +
+            "元に戻すで戻せます。再認識中の発話は結合できません。"
           }
           confirmLabel="結合する"
           onCancel={() => setConfirmMerge(false)}

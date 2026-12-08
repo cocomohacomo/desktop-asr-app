@@ -606,7 +606,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       }
 
       if (command.type === "RequestWaveform") {
-        const buckets = Math.max(1, Math.min(command.buckets, 512));
+        const buckets = Math.max(1, Math.min(command.buckets, 8192));
         const lane = syntheticPeaks(buckets);
         const lanes = command.perChannel
           ? [lane, syntheticPeaks(buckets)]

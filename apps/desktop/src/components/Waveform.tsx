@@ -7,13 +7,17 @@ import type {
 } from "@desktop-asr/contract";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
   type UIEvent,
 } from "react";
+import { Link2, Link2Off, PanelRightClose } from "lucide-react";
+import { formatShort } from "../app/format.ts";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
+import { IconButton } from "./IconButton.tsx";
 import styles from "./Waveform.module.css";
 
 export interface WaveformProps {
@@ -27,6 +31,7 @@ export interface WaveformProps {
   syncMode: WaveformSyncMode;
   onUserScroll: () => void;
   onResync: () => void;
+  onCollapse?: () => void;
   onCommand: (command: Command) => Promise<CommandResult | unknown>;
 }
 
@@ -36,6 +41,10 @@ function formatSample(samples: number, rate: number): string {
   const s = total % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
+
+const PX_PER_SECOND = 18;
+const PX_PER_BAR = 4;
+const MAX_BUCKETS = 8192;
 
 type DraftMode =
   | { kind: "boundary"; chunkId: string; to: number; original: number }
@@ -54,20 +63,47 @@ export function Waveform({
   syncMode,
   onUserScroll,
   onResync,
+  onCollapse,
   onCommand,
 }: WaveformProps) {
   const total = document?.audio?.totalSamples ?? 1;
   const rate = document?.audio?.sampleRate ?? 16_000;
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(1);
+  const requestedBuckets = useRef(0);
   const ignoreScroll = useRef(false);
   const [draft, setDraft] = useState<DraftMode>(null);
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const dragKind = useRef<"none" | "boundary" | "range">("none");
+  const [view, setView] = useState({ top: 0, height: 0 });
+  const seconds = total / rate;
+  const laneHeight = Math.max(view.height, Math.round(seconds * PX_PER_SECOND));
+  const wantBuckets = Math.min(
+    MAX_BUCKETS,
+    Math.max(120, Math.round(laneHeight / PX_PER_BAR)),
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () =>
+      setView({ top: el.scrollTop, height: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!document?.audio) return;
-    if (waveform?.state === "ready" && peaks) return;
+    if (
+      peaks &&
+      waveform?.state === "ready" &&
+      requestedBuckets.current === wantBuckets
+    ) {
+      return;
+    }
+    requestedBuckets.current = wantBuckets;
     const id = requestId.current;
     requestId.current += 1;
     void onCommand({
@@ -75,18 +111,17 @@ export function Waveform({
       requestId: id,
       from: 0,
       to: document.audio.totalSamples,
-      buckets: 120,
+      buckets: wantBuckets,
       perChannel: false,
     });
-  }, [document, waveform?.state, peaks, onCommand]);
+  }, [document, waveform?.state, peaks, onCommand, wantBuckets]);
 
   useEffect(() => {
     if (syncMode !== "synced" || !scrollRef.current) return;
     const el = scrollRef.current;
-    const max = Math.max(1, el.scrollHeight - el.clientHeight);
     const ratio = Math.min(1, playbackPosition / total);
     ignoreScroll.current = true;
-    el.scrollTop = ratio * max;
+    el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight / 2);
     requestAnimationFrame(() => {
       ignoreScroll.current = false;
     });
@@ -102,6 +137,8 @@ export function Waveform({
   };
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    setView({ top: el.scrollTop, height: el.clientHeight });
     if (ignoreScroll.current) return;
     if (event.currentTarget.scrollTop === 0 && syncMode === "synced") return;
     onUserScroll();
@@ -243,16 +280,50 @@ export function Waveform({
       ? (Math.abs(draft.to - draft.from) / total) * 100
       : null;
 
+  const peakPath = useMemo(() => {
+    if (!peaks || buckets === 0) return null;
+    const parts: string[] = [];
+    for (let i = 0; i < buckets; i += 1) {
+      const amp = Math.max(
+        Math.abs(peaks.max[i] ?? 0),
+        Math.abs(peaks.min[i] ?? 0),
+      );
+      const w = Math.max(1, Math.sqrt(amp) * 100);
+      parts.push(`M${(50 - w / 2).toFixed(1)} ${i}h${w.toFixed(1)}v0.6h-${w.toFixed(1)}z`);
+    }
+    return parts.join("");
+  }, [peaks, buckets]);
+  const tickStep = seconds > 1800 ? 60 : seconds > 300 ? 15 : 5;
+  const ticks: number[] = [];
+  for (let t = 0; t <= seconds; t += tickStep) ticks.push(t);
+  const fromSample = laneHeight > 0 ? (view.top / laneHeight) * total : 0;
+  const toSample =
+    laneHeight > 0
+      ? Math.min(total, ((view.top + view.height) / laneHeight) * total)
+      : total;
+
   return (
     <aside className={styles.pane} aria-label="縦型波形">
       <div className={styles.header}>
-        <span>
-          波形 · {syncMode === "synced" ? "本文に同期" : "独立スクロール"}
-        </span>
-        {syncMode === "independent" && (
+        <h2 className={styles.title}>波形</h2>
+        {syncMode === "synced" ? (
+          <span className={styles.sync}>
+            <Link2 size={14} aria-hidden="true" />
+            同期中
+          </span>
+        ) : (
           <button type="button" className={styles.resync} onClick={onResync}>
+            <Link2Off size={14} aria-hidden="true" />
             同期に戻す
           </button>
+        )}
+        <span className={styles.spacer} />
+        {onCollapse && (
+          <IconButton
+            icon={PanelRightClose}
+            label="波形を隠す（Ctrl+2）"
+            onClick={onCollapse}
+          />
         )}
       </div>
       <div
@@ -266,28 +337,39 @@ export function Waveform({
         onMouseUp={onPointerUp}
         onKeyDown={onKeyDown}
         role="application"
-        aria-label="波形キャンバス。クリックで Seek。境界ハンドルまたは Shift+ドラッグで再認識"
+        aria-label="波形。クリックで再生位置を移動。境界をドラッグ、または Shift+ドラッグで範囲を再認識"
       >
-        <div className={styles.lane}>
-          {peaks &&
-            Array.from({ length: buckets }, (_, i) => {
-              const amp = Math.max(
-                Math.abs(peaks.max[i] ?? 0),
-                Math.abs(peaks.min[i] ?? 0),
-              );
-              const width = Math.max(8, Math.round(amp * 100));
-              return (
-                <div
-                  key={i}
-                  className={styles.peak}
-                  style={{
-                    top: `${(i / Math.max(buckets, 1)) * 100}%`,
-                    width: `${width}%`,
-                  }}
-                />
-              );
-            })}
-        </div>
+        <div className={styles.lane} style={{ height: `${laneHeight}px` }}>
+          {document?.audio &&
+            ticks.map((t) => (
+              <span
+                key={t}
+                className={styles.tick}
+                style={{ top: `${((t * rate) / total) * 100}%` }}
+              >
+                {formatShort(t * rate, rate)}
+              </span>
+            ))}
+          <div className={styles.axis} />
+          {peakPath && (
+            <svg
+              className={styles.peaks}
+              viewBox={`0 0 100 ${buckets}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path d={peakPath} />
+            </svg>
+          )}
+          {chunks.map((chunk, index) => (
+            <span
+              key={chunk.id}
+              className={styles.chunkLabel}
+              style={{ top: `${(chunk.end / total) * 100}%` }}
+            >
+              C{String(index + 1).padStart(2, "0")}
+            </span>
+          ))}
         {chunks.slice(0, -1).map((chunk) => {
           const provisional =
             draft?.kind === "boundary" && draft.chunkId === chunk.id
@@ -301,7 +383,7 @@ export function Waveform({
               className={styles.boundary}
               style={{ top: `${(provisional / total) * 100}%` }}
               title={`境界 ${formatSample(provisional, rate)}`}
-              aria-label={`Chunk 境界 ${chunk.id}`}
+              aria-label={`チャンク境界 ${formatSample(chunk.end, rate)}`}
               onMouseDown={(e) =>
                 onBoundaryPointerDown(e, chunk.id, chunk.end)
               }
@@ -347,17 +429,30 @@ export function Waveform({
           style={{ top: `${playTop}%` }}
           title={`再生 ${formatSample(playbackPosition, rate)}`}
         />
-        <div className={styles.note}>
-          {boundaryError
-            ? boundaryError
-            : draft
-              ? "Enter で確定 / Esc で取消"
-              : waveform?.state === "preparing"
-                ? "波形を準備中…"
-                : waveform?.state === "failed"
-                  ? waveform.reason ?? "波形の取得に失敗"
-                  : "クリック Seek · 境界ドラッグ · Shift+範囲"}
         </div>
+        {(boundaryError || draft || waveform?.state === "preparing" || waveform?.state === "failed") && (
+          <div className={styles.note}>
+            {boundaryError
+              ? boundaryError
+              : draft
+                ? "Enter で確定 / Esc で取消"
+                : waveform?.state === "preparing"
+                  ? "波形を準備中…"
+                  : waveform?.reason ?? "波形の取得に失敗"}
+          </div>
+        )}
+      </div>
+      <div className={styles.footer}>
+        {document?.audio ? (
+          <>
+            表示範囲{" "}
+            <span className={styles.range}>
+              {formatShort(fromSample, rate)} – {formatShort(toSample, rate)}
+            </span>
+          </>
+        ) : (
+          "音声なし"
+        )}
       </div>
     </aside>
   );

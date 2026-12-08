@@ -1,0 +1,37 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.button:disabled {
+  color: var(--state-disabled);
+  cursor: not-allowed;
+}
+
+.outlined {
+  border-color: var(--border-strong);
+}
+
+.pressed {
+  background: var(--bg-selected);
+  color: var(--state-selected);
+}
+
+.recording {
+  color: var(--state-recording);
+  border-color: var(--state-recording);
+}

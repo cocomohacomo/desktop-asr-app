@@ -23,6 +23,7 @@ audio = { workspace = true, features = ["device"] }
 contract.workspace = true
 domain.workspace = true
 tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
 
 [lints]
 workspace = true

@@ -10,8 +10,7 @@
 
 .workspace {
   display: grid;
-  grid-template-columns:
-    minmax(160px, 18%) minmax(var(--layout-center-min-width), 62%) minmax(200px, 20%);
+  grid-template-columns: var(--layout-left-width) minmax(0, 1fr) var(--layout-right-width);
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
@@ -19,35 +18,42 @@
 
 .center {
   display: grid;
-  grid-template-columns: 1fr var(--layout-waveform-width);
+  grid-template-columns: minmax(0, 1fr) var(--layout-waveform-width);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-panel);
 }
 
-.toolbar {
+.rail {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
+  justify-content: center;
+  padding-top: 10px;
   background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
 }
 
-.tool {
-  border: 1px solid var(--border-subtle);
+.select {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
   background: var(--bg-panel);
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
+  color: var(--text-primary);
   font: inherit;
-  font-size: var(--type-meta-size);
-  cursor: pointer;
+  font-size: var(--type-ui-size);
 }
 
-.tool:focus-visible {
+.select:focus-visible {
   outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.position {
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  color: var(--state-playing);
 }
 
 .shortcuts {
@@ -77,29 +83,17 @@
 }
 
 .leftCollapsed {
-  grid-template-columns:
-    minmax(var(--layout-center-min-width), 1fr) minmax(200px, 20%);
+  grid-template-columns: 40px minmax(0, 1fr) var(--layout-right-width);
 }
 
 .rightCollapsed {
-  grid-template-columns:
-    minmax(160px, 18%) minmax(var(--layout-center-min-width), 1fr);
+  grid-template-columns: var(--layout-left-width) minmax(0, 1fr) 40px;
 }
 
 .leftCollapsed.rightCollapsed {
-  grid-template-columns: 1fr;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
 }
 
 .waveformCollapsed {
-  grid-template-columns: 1fr;
-}
-
-@media (max-width: 1100px) {
-  .workspace {
-    grid-template-columns: 1fr;
-  }
-
-  .center {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(0, 1fr);
 }

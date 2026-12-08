@@ -5,8 +5,17 @@ import type {
   FeatureKey,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
-import { useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Info,
+  PanelRightClose,
+  SlidersHorizontal,
+} from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
+import { IconButton } from "./IconButton.tsx";
+import { Toggle } from "./Toggle.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
 export interface AsrSettingsPaneProps {
@@ -14,61 +23,96 @@ export interface AsrSettingsPaneProps {
   features: FeatureEntry[];
   voiceprints?: VoiceprintLibraryView | null;
   onCommand: (command: Command) => Promise<unknown>;
+  onCollapse?: () => void;
 }
 
-function featureLabel(features: FeatureEntry[], key: FeatureKey): string {
+/** 機能の状態。使えるときは何も出さない。 */
+function featureNote(features: FeatureEntry[], key: FeatureKey): string | null {
   const entry = features.find((f) => f.key === key);
-  if (!entry) return "—";
+  if (!entry) return null;
   switch (entry.state.kind) {
     case "available":
-      return "available";
+      return null;
     case "experimental":
-      return "experimental";
+      return "試験的";
     case "modelDependent":
-      return "modelDependent";
+      return "モデルによる";
     case "unverified":
-      return "unverified";
+      return "未検証";
     case "unavailable":
-      return `unavailable: ${entry.state.reason}`;
+      return `使えません: ${entry.state.reason}`;
   }
 }
 
-function applyLabel(
-  apply: AsrSettingsView["engine"],
-): string {
+function applyLabel(apply: AsrSettingsView["engine"]): string {
   switch (apply.kind) {
     case "applied":
-      return "適用済み";
+      return "反映済み";
     case "waitingForIdle":
-      return "アイドル待ち";
+      return "認識が止まったら反映";
     case "applying":
-      return "適用中";
+      return "反映中";
     case "failed":
-      return `失敗: ${apply.reason}`;
+      return `反映に失敗: ${apply.reason}`;
   }
 }
 
-function scopeText(
-  project: boolean | null,
-  app: boolean,
-  effective: boolean,
-): string {
-  const source = project == null ? "共通既定" : "プロジェクト上書き";
-  return `${source} · 実効 ${effective ? "オン" : "オフ"} · 共通 ${app ? "オン" : "オフ"}`;
+type ProjectSetting = "normalize" | "english" | "speakers";
+
+function Section({
+  title,
+  defaultOpen,
+  children,
+}: {
+  title: string;
+  defaultOpen: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <section className={styles.section}>
+      <button
+        type="button"
+        className={styles.sectionHeader}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Chevron size={14} aria-hidden="true" />
+        {title}
+      </button>
+      {open && <div className={styles.sectionBody}>{children}</div>}
+    </section>
+  );
 }
 
-/** Right / AsrSettings（APP-15）。 */
+/** Right / AsrSettings（APP-01 / APP-15）: 基本設定と詳細設定。 */
 export function AsrSettingsPane({
   settings,
   features,
   voiceprints = null,
   onCommand,
+  onCollapse,
 }: AsrSettingsPaneProps) {
-  const [hotwordsDraft, setHotwordsDraft] = useState("");
+  const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
+
+  const header = (
+    <div className={styles.header}>
+      <h2 className={styles.title}>認識設定</h2>
+      {onCollapse && (
+        <IconButton
+          icon={PanelRightClose}
+          label="右ペインを閉じる（Ctrl+3）"
+          onClick={onCollapse}
+        />
+      )}
+    </div>
+  );
+
   if (!settings) {
     return (
-      <aside className={styles.pane} aria-label="ASR設定">
-        <div className={styles.header}>ASR 設定</div>
+      <aside className={styles.pane} aria-label="認識設定">
+        {header}
         <div className={styles.body}>
           <p className={styles.note}>設定を読み込み中…</p>
         </div>
@@ -78,10 +122,10 @@ export function AsrSettingsPane({
 
   const setApp = (
     patch: Partial<{
-      english: boolean | null;
-      normalize: boolean | null;
-      speakers: boolean | null;
-      suggestTerms: boolean | null;
+      english: boolean;
+      normalize: boolean;
+      speakers: boolean;
+      suggestTerms: boolean;
     }>,
   ) =>
     void onCommand({
@@ -92,250 +136,268 @@ export function AsrSettingsPane({
       suggestTerms: patch.suggestTerms ?? null,
     });
 
+  const setProject = (setting: ProjectSetting, value: boolean | null) =>
+    void onCommand({ type: "SetProjectAsrSetting", setting, value });
+
+  /** 本文の切り替え（プロジェクトで上書き）と、共通既定に戻すリンク。 */
+  const projectToggle = (
+    setting: ProjectSetting,
+    label: string,
+    project: boolean | null,
+    effective: boolean,
+    feature: FeatureKey,
+    disabledReason?: string | null,
+  ) => {
+    const note = disabledReason ?? featureNote(features, feature);
+    return (
+      <div className={styles.toggleRow}>
+        <div className={styles.toggleText}>
+          <span className={styles.label}>{label}</span>
+          <span className={styles.scope}>
+            {project == null ? "共通既定" : "プロジェクト"}・
+            {effective ? "オン" : "オフ"}
+            {project != null && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className={styles.link}
+                  onClick={() => setProject(setting, null)}
+                >
+                  共通に戻す
+                </button>
+              </>
+            )}
+          </span>
+          {note && <span className={styles.feature}>{note}</span>}
+        </div>
+        <Toggle
+          checked={effective}
+          label={label}
+          disabled={Boolean(disabledReason)}
+          onChange={(value) => setProject(setting, value)}
+        />
+      </div>
+    );
+  };
+
+  const activeProfiles = (voiceprints?.profiles ?? []).filter((p) => p.active);
+  const knownIds = settings.knownSpeakers?.map((s) => s.id) ?? null;
+  const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
+
   return (
-    <aside className={styles.pane} aria-label="ASR設定" tabIndex={0}>
-      <div className={styles.header}>ASR 設定</div>
+    <aside className={styles.pane} aria-label="認識設定">
+      {header}
       <div className={styles.body}>
         {settings.storageProblem && (
           <p className={styles.warn}>{settings.storageProblem}</p>
         )}
 
-        <div className={styles.row}>
-          <span className={styles.label}>正文化</span>
-          <span className={styles.scope}>
-            {scopeText(
-              settings.projectNormalize,
-              settings.normalize,
-              settings.effectiveNormalize,
-            )}{" "}
-            · {featureLabel(features, "normalization")}
-          </span>
-          <div className={styles.controls}>
-            <Button
-              onClick={() => setApp({ normalize: !settings.normalize })}
-            >
-              共通を{settings.normalize ? "オフ" : "オン"}
-            </Button>
-            <Button
-              onClick={() =>
-                void onCommand({
-                  type: "SetProjectAsrSetting",
-                  setting: "normalize",
-                  value:
-                    settings.projectNormalize == null
-                      ? !settings.normalize
-                      : null,
-                })
-              }
-            >
-              {settings.projectNormalize == null
-                ? "プロジェクト上書き"
-                : "上書き解除"}
-            </Button>
+        <Section title="基本設定" defaultOpen>
+          {projectToggle(
+            "english",
+            "英語モデル",
+            settings.projectEnglish,
+            settings.effectiveEnglish,
+            "englishModel",
+            settings.englishUnavailable,
+          )}
+          {projectToggle(
+            "speakers",
+            "話者識別",
+            settings.projectSpeakers,
+            settings.effectiveSpeakers,
+            "diarization",
+          )}
+          {projectToggle(
+            "normalize",
+            "正文化",
+            settings.projectNormalize,
+            settings.effectiveNormalize,
+            "normalization",
+          )}
+
+          <div className={styles.field}>
+            <div className={styles.fieldHead}>
+              <span className={styles.label}>追加辞書</span>
+              <span className={styles.scopeStrong}>プロジェクト</span>
+            </div>
+            <div className={styles.valueBox}>
+              {settings.projectDictionaries.length === 0
+                ? "選んでいません"
+                : settings.projectDictionaries
+                    .map((d) => `${d.name}${d.available ? "" : "（見つかりません）"}`)
+                    .join("、")}
+            </div>
+            {featureNote(features, "dictionaryLive") && (
+              <span className={styles.feature}>
+                {featureNote(features, "dictionaryLive")}
+              </span>
+            )}
           </div>
-        </div>
 
-        <div className={styles.row}>
-          <span className={styles.label}>英語モデル</span>
-          <span
-            className={styles.scope}
-            title={settings.englishUnavailable ?? undefined}
-          >
-            {scopeText(
-              settings.projectEnglish,
-              settings.english,
-              settings.effectiveEnglish,
-            )}{" "}
-            · {featureLabel(features, "englishModel")}
-            {settings.englishUnavailable ? " · 未導入（任意）" : ""}
-          </span>
-          <div className={styles.controls}>
-            <Button
-              disabled={Boolean(settings.englishUnavailable)}
-              onClick={() => setApp({ english: !settings.english })}
-            >
-              共通を{settings.english ? "オフ" : "オン"}
-            </Button>
-            <Button
-              onClick={() =>
-                void onCommand({
-                  type: "SetProjectAsrSetting",
-                  setting: "english",
-                  value:
-                    settings.projectEnglish == null
-                      ? !settings.english
-                      : null,
-                })
-              }
-            >
-              {settings.projectEnglish == null
-                ? "プロジェクト上書き"
-                : "上書き解除"}
-            </Button>
-          </div>
-        </div>
-
-        <div className={styles.row}>
-          <span className={styles.label}>話者識別</span>
-          <span className={styles.scope}>
-            {scopeText(
-              settings.projectSpeakers,
-              settings.speakers,
-              settings.effectiveSpeakers,
-            )}{" "}
-            · {featureLabel(features, "diarization")}
-          </span>
-          <div className={styles.controls}>
-            <Button onClick={() => setApp({ speakers: !settings.speakers })}>
-              共通を{settings.speakers ? "オフ" : "オン"}
-            </Button>
-            <Button
-              onClick={() =>
-                void onCommand({
-                  type: "SetProjectAsrSetting",
-                  setting: "speakers",
-                  value:
-                    settings.projectSpeakers == null
-                      ? !settings.speakers
-                      : null,
-                })
-              }
-            >
-              {settings.projectSpeakers == null
-                ? "プロジェクト上書き"
-                : "上書き解除"}
-            </Button>
-          </div>
-        </div>
-
-        <div className={styles.row}>
-          <span className={styles.label}>用語候補</span>
-          <span className={styles.scope}>
-            {settings.suggestTerms ? "オン" : "オフ"} ·{" "}
-            {featureLabel(features, "contextCorrection")}
-          </span>
-          <div className={styles.controls}>
-            <Button
-              onClick={() =>
-                setApp({ suggestTerms: !settings.suggestTerms })
-              }
-            >
-              {settings.suggestTerms ? "オフにする" : "オンにする"}
-            </Button>
-          </div>
-        </div>
-
-        <div className={styles.row}>
-          <span className={styles.label}>追加辞書</span>
-          <span className={styles.scope}>
-            {settings.projectDictionaries.length === 0
-              ? "未選択"
-              : settings.projectDictionaries
-                  .map((d) => `${d.name}${d.available ? "" : "（不在）"}`)
-                  .join(" / ")}{" "}
-            · {featureLabel(features, "dictionaryLive")}
-          </span>
-        </div>
-
-        <div className={styles.row}>
-          <span className={styles.label}>認識する登録話者</span>
-          <span className={styles.scope}>
-            {settings.knownSpeakers == null
-              ? "限定しない"
-              : settings.knownSpeakers
-                  .map((s) => `${s.name}${s.available ? "" : "（不在）"}`)
-                  .join(" / ") || "なし"}{" "}
-            · {featureLabel(features, "diarization")}
-          </span>
-          <div className={styles.controls}>
-            <Button
-              onClick={() =>
+          <div className={styles.field}>
+            <div className={styles.fieldHead}>
+              <label className={styles.label} htmlFor="known-speakers">
+                既知話者候補
+              </label>
+              <span className={styles.scope}>
+                {knownIds == null ? "共通既定" : "プロジェクト"}
+              </span>
+            </div>
+            <select
+              id="known-speakers"
+              className={styles.select}
+              value={knownIds == null ? "" : "limited"}
+              onChange={(e) =>
                 void onCommand({
                   type: "SetProjectKnownSpeakers",
-                  profileIds: null,
+                  profileIds:
+                    e.target.value === ""
+                      ? null
+                      : activeProfiles.map((p) => p.id),
                 })
               }
             >
-              限定解除
-            </Button>
-            {(voiceprints?.profiles ?? [])
-              .filter((p) => p.active)
-              .map((profile) => {
-                const selected = settings.knownSpeakers?.some(
-                  (s) => s.id === profile.id,
-                );
-                return (
-                  <Button
-                    key={profile.id}
-                    variant={selected ? "primary" : "default"}
-                    onClick={() => {
-                      const current =
-                        settings.knownSpeakers?.map((s) => s.id) ?? [];
-                      const next = selected
-                        ? current.filter((id) => id !== profile.id)
-                        : [...current, profile.id];
-                      void onCommand({
-                        type: "SetProjectKnownSpeakers",
-                        profileIds: next,
-                      }).then((result) => {
-                        if (
-                          result &&
-                          typeof result === "object" &&
-                          "status" in result &&
-                          result.status === "rejected" &&
-                          "code" in result &&
-                          result.code === "UnknownVoiceprint"
-                        ) {
-                          void onCommand({ type: "RefreshVoiceprints" });
-                        }
-                      });
-                    }}
-                  >
-                    {profile.displayName}
-                  </Button>
-                );
-              })}
+              <option value="">限定しない</option>
+              <option value="limited" disabled={activeProfiles.length === 0}>
+                登録話者に限定
+              </option>
+            </select>
+            {knownIds != null && (
+              <div className={styles.chips}>
+                {activeProfiles.map((profile) => {
+                  const selected = knownIds.includes(profile.id);
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      aria-pressed={selected}
+                      className={[styles.chip, selected ? styles.chipOn : ""].join(" ")}
+                      onClick={() => {
+                        const next = selected
+                          ? knownIds.filter((id) => id !== profile.id)
+                          : [...knownIds, profile.id];
+                        void onCommand({
+                          type: "SetProjectKnownSpeakers",
+                          profileIds: next,
+                        }).then((result) => {
+                          if (
+                            result &&
+                            typeof result === "object" &&
+                            "status" in result &&
+                            result.status === "rejected" &&
+                            "code" in result &&
+                            result.code === "UnknownVoiceprint"
+                          ) {
+                            void onCommand({ type: "RefreshVoiceprints" });
+                          }
+                        });
+                      }}
+                    >
+                      {profile.displayName}
+                    </button>
+                  );
+                })}
+                {settings.knownSpeakers
+                  ?.filter((s) => !s.available)
+                  .map((s) => (
+                    <span key={s.id} className={styles.chipMissing}>
+                      {s.name}（見つかりません）
+                    </span>
+                  ))}
+              </div>
+            )}
           </div>
-        </div>
+        </Section>
 
-        <div className={styles.row}>
-          <span className={styles.label}>ホットワード</span>
-          <span className={styles.scope}>
-            {settings.hotwords.join("、") || "なし"} · 反映{" "}
-            {applyLabel(settings.hotwordsApply)} ·{" "}
-            {featureLabel(features, "hotwordsLive")}
-          </span>
-          {settings.rejectedHotwords.length > 0 && (
-            <span className={styles.warn}>
-              未採用: {settings.rejectedHotwords.join("、")}
+        <Section title="詳細設定" defaultOpen={false}>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="hotwords">
+              ホットワード
+            </label>
+            <div className={styles.inline}>
+              <input
+                id="hotwords"
+                className={styles.input}
+                value={hotwordsValue}
+                placeholder="読点かカンマで区切る"
+                onChange={(e) => setHotwordsDraft(e.target.value)}
+              />
+              <Button
+                disabled={hotwordsDraft == null}
+                onClick={() => {
+                  const terms = hotwordsValue
+                    .split(/[,、]/)
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+                  void onCommand({ type: "SetHotwords", terms });
+                  setHotwordsDraft(null);
+                }}
+              >
+                適用
+              </Button>
+            </div>
+            <span className={styles.scope}>
+              {applyLabel(settings.hotwordsApply)}
+              {featureNote(features, "hotwordsLive")
+                ? `・${featureNote(features, "hotwordsLive")}`
+                : ""}
             </span>
-          )}
-          <div className={styles.controls}>
-            <input
-              className={styles.input}
-              value={hotwordsDraft}
-              placeholder="カンマ区切りで入力"
-              onChange={(e) => setHotwordsDraft(e.target.value)}
-            />
-            <Button
-              variant="primary"
-              onClick={() => {
-                const terms = hotwordsDraft
-                  .split(/[,、]/)
-                  .map((t) => t.trim())
-                  .filter(Boolean);
-                void onCommand({ type: "SetHotwords", terms });
-              }}
-            >
-              適用
-            </Button>
+            {settings.rejectedHotwords.length > 0 && (
+              <span className={styles.warn}>
+                使えなかった語: {settings.rejectedHotwords.join("、")}
+              </span>
+            )}
           </div>
-        </div>
 
-        <p className={styles.note}>
-          エンジン反映: {applyLabel(settings.engine)}。値 / スコープ /
-          反映時期 / FeatureState を表示。
-        </p>
+          <div className={styles.toggleRow}>
+            <div className={styles.toggleText}>
+              <span className={styles.label}>用語の候補を出す</span>
+              <span className={styles.scope}>共通既定</span>
+              {featureNote(features, "contextCorrection") && (
+                <span className={styles.feature}>
+                  {featureNote(features, "contextCorrection")}
+                </span>
+              )}
+            </div>
+            <Toggle
+              checked={settings.suggestTerms}
+              label="用語の候補を出す"
+              onChange={(value) => setApp({ suggestTerms: value })}
+            />
+          </div>
+
+          <p className={styles.subhead}>
+            <SlidersHorizontal size={12} aria-hidden="true" />
+            共通既定（新しいプロジェクトにも使う）
+          </p>
+          {(
+            [
+              ["english", "英語モデル", settings.english],
+              ["speakers", "話者識別", settings.speakers],
+              ["normalize", "正文化", settings.normalize],
+            ] as const
+          ).map(([key, label, value]) => (
+            <div key={key} className={styles.toggleRow}>
+              <span className={styles.label}>{label}</span>
+              <Toggle
+                checked={value}
+                label={`共通既定: ${label}`}
+                disabled={key === "english" && Boolean(settings.englishUnavailable)}
+                onChange={(v) => setApp({ [key]: v })}
+              />
+            </div>
+          ))}
+          <p className={styles.note}>認識エンジン: {applyLabel(settings.engine)}</p>
+        </Section>
+      </div>
+      <div className={styles.footer}>
+        <span className={styles.footerLine}>
+          <Info size={12} aria-hidden="true" />
+          設定変更は自動保存
+        </span>
+        <span>原則、次の認識開始時に適用</span>
       </div>
     </aside>
   );

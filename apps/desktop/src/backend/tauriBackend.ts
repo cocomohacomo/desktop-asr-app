@@ -6,7 +6,7 @@ import type {
   StreamEvent,
 } from "@desktop-asr/contract";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { Backend, Unsubscribe } from "./Backend.ts";
+import type { Backend, PathKind, Unsubscribe } from "./Backend.ts";
 
 export function createTauriBackend(): Backend {
   return {
@@ -14,6 +14,18 @@ export function createTauriBackend(): Backend {
     contractVersion: () => invoke<string>("contract_version"),
     invoke: (command: Command) =>
       invoke<CommandResult>("execute_command", { command }),
+    async choosePaths(kind: PathKind, suggested?: string) {
+      try {
+        return await invoke<string[] | null>("choose_paths", {
+          kind,
+          suggested: suggested ?? null,
+        });
+      } catch (error) {
+        // 試験の設定（DESKTOP_ASR_PATH_PROMPT）ではダイアログを出さず、入力欄で聞く。
+        if (error === "prompt") return undefined;
+        throw error;
+      }
+    },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
       let active = true;
       const channel = new Channel<CoreEvent>();

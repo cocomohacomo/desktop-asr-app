@@ -9,6 +9,17 @@ import type {
 
 export type Unsubscribe = () => void;
 
+/** OS のダイアログで選ぶものの種類。 */
+export type PathKind =
+  | "openProject"
+  | "importAudio"
+  | "relocateAudio"
+  | "batchAudio"
+  | "batchOutput"
+  | "saveProject"
+  | "exportSettings"
+  | "importSettings";
+
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
 export interface Backend {
   /** 実装の種類（表示・デバッグ用）。 */
@@ -27,5 +38,13 @@ export interface Backend {
   subscribe(handler: (event: CoreEvent) => void): Unsubscribe;
   /** 高頻度ストリーム（再生位置・入力レベル・録音境界）。間引いてよい。 */
   subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe;
+  /**
+   * OS の標準のダイアログでファイル・フォルダを選ぶ（本番だけ）。選ばなければ `null`。
+   * 無い（Mock）・`undefined` を返す（試験でダイアログを出さない設定）ときは、UI がパスの入力欄で聞く。
+   */
+  choosePaths?(
+    kind: PathKind,
+    suggested?: string,
+  ): Promise<string[] | null | undefined>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }

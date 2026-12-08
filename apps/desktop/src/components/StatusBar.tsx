@@ -1,110 +1,114 @@
 import type { CommandResult, StatusView } from "@desktop-asr/contract";
+import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
 import styles from "./StatusBar.module.css";
 
 export interface StatusBarProps {
   status: StatusView | null;
   lastResult: CommandResult | null;
+  /** 録音中の入力レベル（0〜1）。 */
+  inputLevel?: number;
 }
 
-interface Chip {
-  key: string;
-  label: string;
-  tone?: "recording" | "warning" | "error";
+function recordingLabel(status: StatusView): string {
+  switch (status.recording.state) {
+    case "recording":
+      return "録音中";
+    case "starting":
+      return "録音を開始しています";
+    case "stopping":
+      return "録音を止めています";
+    default:
+      return "録音停止";
+  }
 }
 
-/** 契約の優先度で StatusBar に出すチップを選ぶ。 */
-function buildChips(status: StatusView): Chip[] {
-  const chips: Chip[] = [];
-  const persistIssue = status.issues.find(
-    (i) => i.code.toLowerCase().includes("persist") || i.level === "error",
+function asrLabel(status: StatusView): string {
+  if (status.engines.live === "preparing") return "認識の準備中";
+  if (status.engines.live === "error") return "認識を使えません";
+  if (status.asr.state === "running") return status.asr.stage ?? "認識中";
+  if (status.asr.state === "cancelling") return "認識を中止しています";
+  return "認識停止";
+}
+
+function saveLabel(status: StatusView): string {
+  switch (status.save.state) {
+    case "saving":
+      return "保存中";
+    case "dirty":
+      return "未保存の変更あり";
+    case "failed":
+      return "保存に失敗";
+    default:
+      return "保存済み";
+  }
+}
+
+/** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
+export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps) {
+  if (!status) return <div className={styles.bar} role="status" />;
+  const recording = status.recording.state === "recording";
+  const device = status.recording.device
+    ? `マイク：${status.recording.device}${status.recording.channels ? ` · ${status.recording.channels} ch` : ""}`
+    : null;
+  const levelPct = Math.round(Math.min(1, Math.max(0, inputLevel)) * 100);
+  // 問題は重いものから 1 つ（残りは件数）。
+  const issues = [...status.issues].sort(
+    (a, b) => Number(b.level === "error") - Number(a.level === "error"),
   );
-  if (status.recording.persistence === "failed") {
-    chips.push({ key: "persist", label: "音声保全に失敗", tone: "error" });
-  } else if (persistIssue) {
-    chips.push({
-      key: "issue",
-      label: persistIssue.message,
-      tone: persistIssue.level === "error" ? "error" : "warning",
-    });
-  }
-  if (status.save.state === "failed") {
-    chips.push({ key: "save-fail", label: "保存失敗", tone: "error" });
-  }
-  for (const issue of status.issues) {
-    if (chips.some((c) => c.key === "issue")) break;
-    if (issue.level === "error") {
-      chips.push({ key: "err", label: issue.message, tone: "error" });
-    }
-  }
-  if (status.recording.state === "recording") {
-    chips.push({ key: "rec", label: "録音中", tone: "recording" });
-  } else if (status.recording.state === "starting") {
-    chips.push({ key: "rec-start", label: "録音開始中" });
-  }
-  if (status.engines.live === "preparing") {
-    chips.push({ key: "prep", label: "認識準備中 …" });
-  }
-  if (status.asr.state === "running") {
-    chips.push({
-      key: "asr",
-      label: status.asr.stage ?? "認識中",
-    });
-  } else if (status.asr.state === "cancelling") {
-    chips.push({ key: "asr-cancel", label: "処理を中止しています" });
-  }
-  if (status.save.state === "saving") {
-    chips.push({ key: "saving", label: "保存中" });
-  } else if (status.save.state === "saved") {
-    chips.push({ key: "saved", label: "保存済み" });
-  } else if (status.save.state === "dirty") {
-    chips.push({ key: "dirty", label: "未保存の変更" });
-  }
-  if (status.batch.running > 0 || status.batch.queued > 0) {
-    chips.push({
-      key: "batch",
-      label: `バッチ 実行${status.batch.running}/待機${status.batch.queued}`,
-    });
-  }
-  if (status.limitedByMemory.length > 0) {
-    chips.push({
-      key: "mem",
-      label: "メモリ制限: 一部機能は録音停止中のみ",
-      tone: "warning",
-    });
-  }
-  if (status.recording.persistence === "ok" && status.recording.persistedUntil != null) {
-    chips.push({ key: "persist-ok", label: "永続化: 確認済み" });
-  }
-  return chips.slice(0, 4);
-}
-
-/** Header / StatusBar。本文テキストは載せない（R4）。 */
-export function StatusBar({ status, lastResult }: StatusBarProps) {
-  const chips = status ? buildChips(status) : [];
+  const persistFailed = status.recording.persistence === "failed";
+  const batch =
+    status.batch.running > 0 || status.batch.queued > 0
+      ? `バッチ 実行 ${status.batch.running} · 待機 ${status.batch.queued}`
+      : null;
   return (
     <div className={styles.bar} role="status">
-      {chips.map((chip) => (
-        <span
-          key={chip.key}
-          className={[
-            styles.chip,
-            chip.tone === "recording" ? styles.recording : "",
-            chip.tone === "warning" ? styles.warning : "",
-            chip.tone === "error" ? styles.error : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          {chip.label}
+      <span className={[styles.item, recording ? styles.recording : ""].join(" ")}>
+        {recording ? <Mic size={16} aria-hidden /> : <MicOff size={16} aria-hidden />}
+        {recordingLabel(status)}
+      </span>
+      {recording && (
+        <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>
+          <span className={styles.levelFill} style={{ width: `${levelPct}%` }} />
         </span>
-      ))}
-      {lastResult?.status === "rejected" && (
-        <span
-          className={styles.alert}
-          role="alert"
-          title={`内部コード: ${lastResult.code}`}
-        >
+      )}
+      {device && <span className={styles.item}>{device}</span>}
+      <span className={styles.item}>
+        <span>{`${asrLabel(status)} · `}</span>
+        <span className={status.save.state === "failed" ? styles.errorText : ""}>
+          {saveLabel(status)}
+        </span>
+      </span>
+      {batch && <span className={styles.item}>{batch}</span>}
+      <span className={styles.spacer} />
+      {persistFailed && (
+        <span className={[styles.item, styles.errorText].join(" ")}>
+          <CircleAlert size={14} aria-hidden />
+          音声の保全に失敗しました
+        </span>
+      )}
+      {lastResult?.status === "rejected" ? (
+        <span className={[styles.item, styles.errorText].join(" ")} role="alert">
+          <CircleAlert size={14} aria-hidden />
           {lastResult.message}
+        </span>
+      ) : (
+        issues[0] && (
+          <span
+            className={[
+              styles.item,
+              issues[0].level === "error" ? styles.errorText : styles.warningText,
+            ].join(" ")}
+            title={issues.map((i) => i.message).join("\n")}
+          >
+            <TriangleAlert size={14} aria-hidden />
+            {issues[0].message}
+            {issues.length > 1 && `（ほか ${issues.length - 1} 件）`}
+          </span>
+        )
+      )}
+      {status.limitedByMemory.length > 0 && (
+        <span className={[styles.item, styles.warningText].join(" ")}>
+          メモリ不足のため一部の機能を止めています
         </span>
       )}
     </div>

@@ -1,6 +1,6 @@
 import { CONTRACT_VERSION } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
-import type { Backend } from "../backend/index.ts";
+import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { HomeScreen } from "../components/HomeScreen.tsx";
@@ -36,6 +36,18 @@ type PromptKind =
   | null;
 
 type Screen = "home" | "editor" | "libraries" | "batch";
+
+/** 入力欄の種類 → OS のダイアログの種類。 */
+const PATH_KINDS = {
+  open: "openProject",
+  import: "importAudio",
+  saveAs: "saveProject",
+  exportSettings: "exportSettings",
+  importSettings: "importSettings",
+  batchPaths: "batchAudio",
+  batchOutput: "batchOutput",
+  relocate: "relocateAudio",
+} as const satisfies Record<string, PathKind>;
 
 /**
  * ホーム / 編集 / ライブラリを切り替えるアプリ殻。
@@ -85,6 +97,16 @@ export function AppShell({
       setPromptResolver(() => resolve);
     });
 
+  /** パスを選ぶ: 本番は OS のダイアログ、Mock・試験の設定では入力欄。複数は改行でつなぐ。 */
+  const askPath = async (
+    kind: keyof typeof PATH_KINDS,
+    suggested?: string,
+  ): Promise<string | null> => {
+    const picked = await backend.choosePaths?.(PATH_KINDS[kind], suggested);
+    if (picked === undefined) return askPrompt({ type: kind });
+    return picked ? picked.join("\n") : null;
+  };
+
   const runGuarded = (
     command:
       | { type: "NewProject" }
@@ -96,17 +118,32 @@ export function AppShell({
       | { type: "ApplyRecovery"; recoveryId: string },
   ) => runWithUnsavedConfirm(command, session.run, askUnsaved);
 
+  /** 名前を付けて保存の初期のファイル名。 */
+  const suggestedName = () => {
+    const name = session.project?.name ?? "無題";
+    return name.endsWith(".vdoc") ? name : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
+  };
+
   const onSave = () =>
     void runSaveFlow({
       runSave: () => session.run({ type: "Save" }),
-      askPath: () => askPrompt({ type: "saveAs" }),
+      askPath: () => askPath("saveAs", suggestedName()),
       runSaveAs: (path) => session.run({ type: "SaveAs", path }),
     });
 
   const onSaveAs = () => {
-    void askPrompt({ type: "saveAs" }).then((path) => {
+    void askPath("saveAs", suggestedName()).then((path) => {
       if (!path) return;
       void session.run({ type: "SaveAs", path });
+    });
+  };
+
+  const openProject = () => {
+    void askPath("open").then((path) => {
+      if (!path) return;
+      void runGuarded({ type: "OpenProject", path }).then((result) => {
+        if (result.status === "accepted") setScreen("editor");
+      });
     });
   };
 
@@ -146,16 +183,9 @@ export function AppShell({
               if (result.status === "accepted") setScreen("editor");
             });
           }}
-          onOpenProject={() => {
-            void askPrompt({ type: "open" }).then((path) => {
-              if (!path) return;
-              void runGuarded({ type: "OpenProject", path }).then((result) => {
-                if (result.status === "accepted") setScreen("editor");
-              });
-            });
-          }}
+          onOpenProject={openProject}
           onImportAudio={() => {
-            void askPrompt({ type: "import" }).then((path) => {
+            void askPath("import").then((path) => {
               if (!path) return;
               void session.run({ type: "ImportAudio", path }).then((result) => {
                 if (result.status === "accepted") setScreen("editor");
@@ -190,6 +220,7 @@ export function AppShell({
           backend={backend}
           session={session}
           versionNote={versionNote}
+          onOpen={openProject}
           onSave={() => void onSave()}
           onSaveAs={onSaveAs}
           onGoHome={() => setScreen("home")}
@@ -210,7 +241,7 @@ export function AppShell({
           appDbBackups={session.appDbBackups}
           onCommand={session.run}
           onBack={() => setScreen(returnScreen)}
-          askPath={(kind) => askPrompt({ type: kind })}
+          askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
         />
       )}
@@ -221,9 +252,9 @@ export function AppShell({
           onCommand={session.run}
           onBack={() => setScreen(returnScreen)}
           askEnqueue={async () => {
-            const pathsRaw = await askPrompt({ type: "batchPaths" });
+            const pathsRaw = await askPath("batchPaths");
             if (!pathsRaw) return null;
-            const outputDir = await askPrompt({ type: "batchOutput" });
+            const outputDir = await askPath("batchOutput");
             if (!outputDir) return null;
             const paths = pathsRaw
               .split(/[\n,;]/)
@@ -232,7 +263,7 @@ export function AppShell({
             if (paths.length === 0) return null;
             return { paths, outputDir };
           }}
-          askRelocate={() => askPrompt({ type: "relocate" })}
+          askRelocate={() => askPath("relocate")}
         />
       )}
 
