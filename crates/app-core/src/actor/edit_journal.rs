@@ -21,6 +21,8 @@ pub(super) struct JournalState {
     /// 今の実行が書いた記録。
     written: Option<PathBuf>,
     writing: bool,
+    /// 書いている記録とそのスレッド（終了時に書き終えを待ってから片付ける）。
+    writer: Option<(PathBuf, thread::JoinHandle<()>)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
     applied: Vec<PathBuf>,
 }
@@ -96,15 +98,19 @@ impl Actor {
         let job = self.core.begin_edit_journal();
         self.journal.writing = true;
         let sender = self.sender.clone();
+        let target = path.clone();
         let spawned = thread::Builder::new()
             .name("edit-journal".into())
             .spawn(move || {
                 let result = journal::write(&path, &job);
                 let _ = sender.send(Message::EditJournaled(job.key, path, result));
             });
-        if let Err(e) = spawned {
-            self.journal.writing = false;
-            eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
+        match spawned {
+            Ok(handle) => self.journal.writer = Some((target, handle)),
+            Err(e) => {
+                self.journal.writing = false;
+                eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
+            }
         }
     }
 
@@ -116,6 +122,7 @@ impl Actor {
         result: Result<(), String>,
     ) {
         self.journal.writing = false;
+        self.journal.writer = None;
         match result {
             Ok(()) => self.journal.written = Some(path),
             Err(e) => {
@@ -139,8 +146,13 @@ impl Actor {
 
     /// 終了時: 未保存の変更があれば最後の記録を書き（次の起動で戻せる）、無ければ片付ける。
     pub(super) fn journal_on_exit(&mut self) {
-        if self.journal.writing {
-            return;
+        // 書いている途中なら書き終えを待つ（待たずに終えると、保存済みでも記録が残る）。
+        if let Some((path, handle)) = self.journal.writer.take() {
+            let _ = handle.join();
+            self.journal.writing = false;
+            if path.exists() {
+                self.journal.written = Some(path);
+            }
         }
         let current = self
             .core

@@ -96,6 +96,8 @@ pub struct RecordedAudio {
     /// 永続化できなかった末尾（ジャーナルを開いたまま持つ）。無ければ全量がジャーナルにある。
     /// 捨てずに持ち続け、書けるようになったら [`UnsavedTail::retry`] でジャーナルへ書き足す。
     pub unsaved: Option<UnsavedTail>,
+    /// 入力が欠けて無音で埋めた区間（開始フレーム, フレーム数）。空なら欠落なし。
+    pub gaps: Vec<(u64, u64)>,
 }
 
 /// ジャーナルへ書けなかった録音の末尾。PCM とジャーナルの書き手を持ち、書けるまで何度でも試せる。
@@ -197,6 +199,7 @@ impl Recorder {
             dropped_seen: source.dropped_frames(),
             source,
             max_unsaved_frames,
+            gaps: Vec::new(),
             journal,
             resampler,
             handlers,
@@ -260,6 +263,7 @@ struct Worker {
     failed: bool,
     max_unsaved_frames: u64,
     dropped_seen: u64,
+    gaps: Vec<(u64, u64)>,
 }
 
 impl Worker {
@@ -326,6 +330,7 @@ impl Worker {
         let channels = usize::from(self.journal.format().channels);
         let silence = vec![0.0; usize::try_from(frames).unwrap_or(0) * channels];
         self.take(&silence);
+        self.gaps.push((at, frames));
         (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
 
@@ -378,6 +383,7 @@ impl Worker {
             captured,
             persisted,
             unsaved,
+            gaps: self.gaps,
         }));
     }
 }
@@ -656,6 +662,7 @@ mod tests {
         let (_, audio) = wait_stopped(&rx);
         // 欠けた 100 フレームは無音で埋め、後ろの音声の位置を保つ。
         assert_eq!(audio.captured, 3_100);
+        assert_eq!(audio.gaps, [(2_000, 100)]);
         let mut reader =
             crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
         let mut all = Vec::new();

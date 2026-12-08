@@ -122,6 +122,8 @@ enum Message {
     /// ホットワードの反映の結果（ホットワードの版つき）。
     Hotwords(u64, Result<Vec<String>, String>),
     Recording(Box<RecorderEvent>),
+    /// 録音の末尾の書き足しの結果（書けたか）。
+    TailRetried(audio::UnsavedTail, bool),
     JobFinished(JobId, Option<String>),
     /// 認識器が異常終了した（その世代）。次に使う前に作り直す。
     EnginePanicked(u64),
@@ -180,6 +182,8 @@ struct Actor {
     held_lock: Option<(PathBuf, PathBuf)>,
     /// 録音の末尾でジャーナルへ書けなかった分（書けるまで持ち、1 分ごとと保存の前に書き足す）。
     recording_tail: Option<audio::UnsavedTail>,
+    /// 末尾の書き足しを別スレッドで試している。
+    tail_retrying: bool,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
     pending_lock: Option<(PathBuf, PathBuf)>,
     /// 未保存の編集の記録。
@@ -314,6 +318,10 @@ impl Actor {
             }
             Message::AppDbBackedUp(result, manual) => {
                 let events = self.app_db_backup_finished(&result, manual);
+                self.broadcast(&events);
+            }
+            Message::TailRetried(tail, written) => {
+                let events = self.tail_retried(&tail, written);
                 self.broadcast(&events);
             }
             Message::Tick => {
@@ -763,6 +771,7 @@ impl CoreHandle {
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
+            tail_retrying: false,
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
             voiceprints: None,

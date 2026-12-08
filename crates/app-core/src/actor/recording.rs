@@ -146,23 +146,45 @@ impl Actor {
 }
 
 impl Actor {
-    /// 書けなかった録音の末尾をジャーナルへ書き足す（書けたら手放す。失敗したら持ち続ける）。
-    pub(super) fn retry_recording_tail(&mut self) -> Vec<CoreEvent> {
+    /// 書けなかった録音の末尾の書き足しを別スレッドで試す（アクターをディスクの書き込みで止めない）。
+    /// 結果は `Message::TailRetried` で届く。試している最中なら何もしない。
+    pub(super) fn retry_recording_tail(&mut self) {
         let Some(tail) = &self.recording_tail else {
-            return Vec::new();
+            return;
         };
         // 文書が替わった（破棄して開き直した）なら、もう今の文書の音声ではない。
         if self.core.audio_tail.is_none() {
             self.recording_tail = None;
+            return;
+        }
+        if self.tail_retrying {
+            return;
+        }
+        let (tail, sender) = (tail.clone(), self.sender.clone());
+        let spawned = thread::Builder::new()
+            .name("recording-tail".into())
+            .spawn(move || {
+                let written = tail.retry().is_ok();
+                let _ = sender.send(Message::TailRetried(tail, written));
+            });
+        match spawned {
+            Ok(_) => self.tail_retrying = true,
+            Err(e) => eprintln!("app-core: 録音の末尾を書き足すスレッドを起動できません: {e}"),
+        }
+    }
+
+    /// 書き足しの結果。書けたら手放して保存できるようにする。
+    pub(super) fn tail_retried(
+        &mut self,
+        tail: &audio::UnsavedTail,
+        written: bool,
+    ) -> Vec<CoreEvent> {
+        self.tail_retrying = false;
+        if !written || self.recording_tail.as_ref() != Some(tail) {
             return Vec::new();
         }
-        match tail.retry() {
-            Ok(_) => {
-                self.recording_tail = None;
-                self.core.audio_tail_written()
-            }
-            Err(_) => Vec::new(),
-        }
+        self.recording_tail = None;
+        self.core.audio_tail_written()
     }
 }
 

@@ -199,10 +199,9 @@ impl Actor {
         {
             return (rejected, Vec::new());
         }
-        // 録音の末尾が書けていなければ、書き足してから保存する（書けなければ保存しない）。
-        let tail_events = self.retry_recording_tail();
-        self.broadcast(&tail_events);
+        // 録音の末尾が書けていなければ保存しない。書き足しを試し、書けたら知らせる。
         if let Some(rejected) = self.core.audio_tail_rejection() {
+            self.retry_recording_tail();
             return (rejected, Vec::new());
         }
         // 新しい保存先なら、先に編集ロックを取る（ほかで編集中なら保存しない, 16.17.7）。

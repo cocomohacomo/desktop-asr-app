@@ -255,6 +255,27 @@ impl Core {
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
         let mut events = vec![self.status_event(), self.project_event()];
+        if !audio.gaps.is_empty() {
+            let rate = audio.format.sample_rate;
+            let total: u64 = audio.gaps.iter().map(|g| g.1).sum();
+            let places: Vec<String> = audio
+                .gaps
+                .iter()
+                .take(5)
+                .map(|&(at, _)| format!("{:.1} 秒", seconds(at, rate)))
+                .collect();
+            let more = if audio.gaps.len() > 5 { " ほか" } else { "" };
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "recordingGaps".into(),
+                message: format!(
+                    "この録音には入力の欠落が {} か所（計 {:.2} 秒）あり、無音で埋めています（位置: {}{more}）。完全な録音ではありません。",
+                    audio.gaps.len(),
+                    seconds(total, rate),
+                    places.join("、")
+                ),
+            });
+        }
         if let Some(frames) = self.audio_tail {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Error,
@@ -273,7 +294,7 @@ impl Core {
         self.audio_tail.map(|_| {
             CommandResult::rejected(
                 RejectCode::FileAccess,
-                "録音の末尾をまだディスクに書けていないため保存できません。空き容量を確保してください（音声はメモリに持っていて、書けたら保存できます）。",
+                "録音の末尾をまだディスクに書けていないため保存できません。書き足しを試しています。書けたら知らせるので、もう一度保存してください（空き容量を確保してください）。",
             )
         })
     }
