@@ -30,7 +30,7 @@ const BLOCK_HEADER_LEN: usize = 20;
 const MAX_BLOCK_FRAMES: u32 = 1 << 22; // Existing v1 reader compatibility.
 const WRITE_BLOCK_FRAMES: usize = 1 << 16;
 /// Bound allocations even when a journal header is malicious.
-const MAX_CHANNELS: u16 = 32;
+const MAX_CHANNELS: u16 = 64;
 const MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
 
 /// ジャーナルの音声形式。
@@ -171,7 +171,7 @@ impl<S: Storage> JournalWriter<S> {
         format: JournalFormat,
         created_ms: u64,
     ) -> Result<Self, AudioError> {
-        if format.sample_rate == 0 || format.channels == 0 {
+        if format.sample_rate == 0 || format.channels == 0 || format.channels > MAX_CHANNELS {
             return Err(AudioError::Format("録音形式が不正です。".into()));
         }
         let header = encode_header(format, created_ms);
@@ -352,9 +352,13 @@ pub struct JournalReader<R> {
 impl<R: Read> JournalReader<R> {
     pub fn new(mut inner: R) -> Result<Self, AudioError> {
         let mut header = [0u8; HEADER_SIZE];
-        inner
-            .read_exact(&mut header)
-            .map_err(|_| AudioError::Format("録音ファイルのヘッダーがありません。".into()))?;
+        inner.read_exact(&mut header).map_err(|e| {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                AudioError::Format("録音ファイルのヘッダーがありません。".into())
+            } else {
+                AudioError::io("録音ファイルを読めません", &e)
+            }
+        })?;
         let (format, created_ms) = decode_header(&header)?;
         Ok(Self {
             inner,
@@ -463,8 +467,11 @@ pub(crate) fn index_blocks(
     let mut head = [0u8; BLOCK_HEADER_LEN];
     while offset + BLOCK_HEADER_LEN as u64 <= length {
         file.seek(SeekFrom::Start(offset)).map_err(|e| io(&e))?;
-        if file.read_exact(&mut head).is_err() || &head[..4] != BLOCK_MAGIC {
-            break;
+        match file.read_exact(&mut head) {
+            Ok(()) if &head[..4] == BLOCK_MAGIC => {}
+            Ok(()) => break,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(io(&e)),
         }
         let frames = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         let first_frame = u64::from_le_bytes(head[8..16].try_into().expect("8 バイト"));
