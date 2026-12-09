@@ -13,7 +13,7 @@ use app_core::{
 };
 use asr_adapter::{AsrError, AsrEvent, Delivery, EngineInfo, EventKind};
 use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
-use domain::testing::SequentialIdSource;
+use domain::RandomIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
 const RATE: u32 = 16_000;
@@ -23,7 +23,7 @@ fn empty_core() -> Core {
     Core::new(
         TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
         Vec::new(),
-        Box::new(SequentialIdSource::default()),
+        Box::new(RandomIdSource),
     )
 }
 
