@@ -84,10 +84,7 @@ enum MailboxEvent {
 
 impl ControlMailbox {
     fn send(&self, control: Control) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed {
             return;
         }
@@ -689,7 +686,7 @@ mod tests {
 
 #[cfg(test)]
 mod mailbox_tests {
-    use super::{Control, ControlMailbox, MailboxEvent, MAX_PENDING_CONTROLS};
+    use super::{Control, ControlMailbox, MAX_PENDING_CONTROLS, MailboxEvent};
     use std::time::Duration;
 
     use crate::playback::PlayRange;
