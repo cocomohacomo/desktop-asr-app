@@ -298,3 +298,39 @@ where
         )
         .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_pre_overrun_audio_is_returned_before_the_gap_counter() {
+        let (mut producer, consumer) = rtrb::RingBuffer::new(4);
+        for sample in [1.0, 2.0, 3.0, 4.0] {
+            producer.push(sample).unwrap();
+        }
+        let shared = Arc::new(Shared::default());
+        shared.dropped.store(2, Ordering::Relaxed);
+        let mut source = MicSource {
+            consumer,
+            rate: 16_000,
+            channels: 1,
+            reported_dropped_frames: 0,
+            name: "test".into(),
+            shared,
+            stop: None,
+            worker: None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(source.dropped_frames(), 2);
+
+        // Data accepted after the overrun is exposed only on the next read.
+        producer.push(5.0).unwrap();
+        producer.push(6.0).unwrap();
+        out.clear();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        assert_eq!(out, [5.0, 6.0]);
+    }
+}
