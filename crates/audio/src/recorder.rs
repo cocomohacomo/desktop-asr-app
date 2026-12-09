@@ -892,7 +892,7 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("audio-tail-emergency-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let main = dir.join("recording.jrn");
+        let main = dir.join(format!("recording-{id}.jrn"));
         let mut writer = JournalWriter::create(&main, JournalFormat {
             sample_rate: 16_000,
             channels: 1,
