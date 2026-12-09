@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use contract::{CommandResult, CoreEvent, NoticeLevel, RecoveryKind, RecoveryView, RejectCode};
 use domain::Id16;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use vdoc::{History, ProjectSnapshot, RevisionPlan};
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
@@ -44,6 +45,9 @@ pub struct EditJournalMeta {
     pub base_revision: Option<String>,
     /// 音声の読み出し元。
     pub audio: Option<JournalAudio>,
+    /// Hash of the exact snapshot paired with this metadata (legacy journals omit it).
+    #[serde(default)]
+    pub snapshot_sha256: Option<String>,
 }
 
 /// 音声の読み出し元（復旧時に開き直す）。
@@ -97,23 +101,92 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    // Keep the last known-good pair before replacing either member. If the process
+    // dies between snapshot and metadata commits, recovery can still use this pair.
+    if inspect(path).is_ok() {
+        let backup = backup_path(path);
+        copy_atomic(path, &backup)?;
+        copy_atomic(&meta_path(path), &meta_path(&backup))?;
+    }
     vdoc::save(path, &job.snapshot).map_err(|e| e.message)?;
-    let body = serde_json::to_vec_pretty(&job.meta).map_err(|e| e.to_string())?;
+    let mut meta_value = job.meta.clone();
+    meta_value.snapshot_sha256 = Some(hash_file(path)?);
+    let body = serde_json::to_vec_pretty(&meta_value).map_err(|e| e.to_string())?;
     let meta = meta_path(path);
     let temp = meta.with_extension("json.tmp");
-    std::fs::write(&temp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&temp).map_err(|e| e.to_string())?;
+        file.write_all(&body).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())?;
+    sync_parent(&meta);
+    Ok(())
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{stem}.bak.vdoc"))
+}
+
+fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
+    let temp = target.with_extension("vdoc.tmp");
+    std::fs::copy(source, &temp).map_err(|e| e.to_string())?;
+    std::fs::File::open(&temp).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    if target.exists() {
+        std::fs::remove_file(target).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&temp, target).map_err(|e| e.to_string())
+}
+
+fn hash_file(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// 記録を消す（.vdoc と情報）。
 pub fn remove(path: &Path) -> std::io::Result<()> {
-    let meta = meta_path(path);
-    let first = std::fs::remove_file(path);
-    let second = std::fs::remove_file(&meta);
-    match (first, second) {
-        (Err(e), _) | (_, Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    let backup = backup_path(path);
+    let primary = if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc")) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        path.with_file_name(name.trim_end_matches(".bak.vdoc").to_owned() + ".vdoc")
+    } else {
+        path.to_path_buf()
+    };
+    let paths = [
+        primary.clone(), meta_path(&primary),
+        backup.clone(), meta_path(&backup),
+    ];
+    let mut first_error = None;
+    for candidate in paths {
+        if let Err(error) = std::fs::remove_file(candidate)
+            && error.kind() != std::io::ErrorKind::NotFound
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
     }
+    first_error.map_or(Ok(()), Err)
 }
 
 /// 置き場にある記録を調べる（起動時。`skip` で始まるもの＝今回の実行のものは除く）。
@@ -126,6 +199,7 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
         .map(|e| e.path())
         .filter(|p| {
             p.extension().is_some_and(|e| e == "vdoc")
+                && !p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
                 && !p
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with(skip))
@@ -135,10 +209,17 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
     found
         .into_iter()
         .enumerate()
-        .map(|(n, path)| EditRecovery {
-            id: format!("edit-{n}"),
-            meta: inspect(&path),
-            path,
+        .map(|(n, path)| {
+            let primary = inspect(&path);
+            if primary.is_err() {
+                let backup = backup_path(&path);
+                if backup.exists()
+                    && let Ok(meta) = inspect(&backup)
+                {
+                    return EditRecovery { id: format!("edit-{n}"), path: backup, meta: Ok(meta) };
+                }
+            }
+            EditRecovery { id: format!("edit-{n}"), meta: primary, path }
         })
         // 同じ PC でまだ動いている実行（アプリを 2 つ開いている）の記録は、残ったものではない。
         .filter(|item| {
@@ -162,6 +243,11 @@ fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
         return Err(format!("記録の版（{}）に対応していません。", meta.version));
     }
     vdoc::open(path).map_err(|e| format!("記録を開けません: {}", e.message))?;
+    if let Some(expected) = &meta.snapshot_sha256
+        && hash_file(path)?.ne(expected)
+    {
+        return Err("記録の情報とスナップショットが一致しません。".into());
+    }
     Ok(meta)
 }
 
