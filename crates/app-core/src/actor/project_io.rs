@@ -226,11 +226,8 @@ impl Actor {
         if let Some(t) = target_path
             && self.held_lock.as_ref().map(|(v, _)| v) != Some(&t)
         {
-            match crate::lock::acquire(
-                &t,
-                self.core.project_state().project_id(),
-                &self.lock_owner,
-            ) {
+            match crate::lock::acquire(&t, self.core.project_state().project_id(), &self.lock_owner)
+            {
                 crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
                 crate::lock::Acquired::Unwritable(reason) => {
                     return (
