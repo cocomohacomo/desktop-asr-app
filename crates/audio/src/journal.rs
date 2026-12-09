@@ -221,7 +221,9 @@ impl<S: Storage> JournalWriter<S> {
 
     /// Allocated bytes retained by the unsaved PCM buffer.
     pub fn pending_bytes(&self) -> usize {
-        self.pending.capacity().saturating_mul(std::mem::size_of::<f32>())
+        self.pending
+            .capacity()
+            .saturating_mul(std::mem::size_of::<f32>())
     }
 
     /// まだ永続化できていない音声（失敗時に別の場所へ退避するため）。
@@ -434,9 +436,11 @@ impl<R: Read> JournalReader<R> {
         self.offset += (BLOCK_HEADER_LEN + body.len()) as u64;
         self.frames += u64::from(frames);
         self.blocks += 1;
-        Ok(Some(body.chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect()))
+        Ok(Some(
+            body.chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect(),
+        ))
     }
 }
 
