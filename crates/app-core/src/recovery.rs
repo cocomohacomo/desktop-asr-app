@@ -403,6 +403,35 @@ mod tests {
     }
 
     #[test]
+    fn emergency_merge_respects_active_recording_claim() {
+        let root = std::env::temp_dir().join(format!("emergency-claim-{}", std::process::id()));
+        let (rec, emergency) = (root.join("rec"), root.join("emergency"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&rec).unwrap();
+        std::fs::create_dir_all(&emergency).unwrap();
+        let format = audio::JournalFormat { sample_rate: 16_000, channels: 1 };
+        let main = rec.join("recording-claim.jrn");
+        let mut writer = audio::JournalWriter::create(&main, format, 0).unwrap();
+        writer.append(&[0.1; 10]);
+        writer.finish().unwrap();
+        let part = audio::emergency_part_path(&emergency, &main, 10);
+        let mut writer = audio::JournalWriter::create(&part, format, 0).unwrap();
+        writer.append(&[0.2; 5]);
+        writer.finish().unwrap();
+
+        let marker = super::create_active_marker(&main, &crate::lock::Owner::current()).unwrap();
+        assert!(super::merge_emergency_parts(&emergency, &rec).is_empty());
+        assert!(part.exists(), "active recording's emergency part must remain untouched");
+        assert_eq!(audio::recover(&main).unwrap().frames, 10);
+
+        super::remove_active_marker(&marker).unwrap();
+        assert!(super::merge_emergency_parts(&emergency, &rec).is_empty());
+        assert!(!part.exists());
+        assert_eq!(audio::recover(&main).unwrap().frames, 15);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn iso8601_from_unix_ms() {
         assert_eq!(super::iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(super::iso8601(1_765_065_600_000), "2025-12-07T00:00:00Z");
