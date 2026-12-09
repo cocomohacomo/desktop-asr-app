@@ -1137,7 +1137,7 @@ mod gaps_integrity_tests {
 
     #[test]
     fn parses_valid_ordered_gap_ranges() {
-        let (root, journal) = fixture("valid", Some(b"0 12\\n12 3\\n40 2\\n"));
+        let (root, journal) = fixture("valid", Some(b"0 12\n12 3\n40 2\n"));
         assert_eq!(read_gaps(&journal).unwrap(), [(0, 12), (12, 3), (40, 2)]);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1145,11 +1145,11 @@ mod gaps_integrity_tests {
     #[test]
     fn rejects_malformed_zero_length_overlapping_and_overflow_ranges() {
         for (name, contents) in [
-            ("malformed", &b"10 nope\\n"[..]),
-            ("extra", &b"10 2 trailing\\n"[..]),
-            ("zero", &b"10 0\\n"[..]),
-            ("overlap", &b"10 5\\n14 2\\n"[..]),
-            ("overflow", &b"18446744073709551615 1\\n"[..]),
+            ("malformed", &b"10 nope\n"[..]),
+            ("extra", &b"10 2 trailing\n"[..]),
+            ("zero", &b"10 0\n"[..]),
+            ("overlap", &b"10 5\n14 2\n"[..]),
+            ("overflow", &b"18446744073709551615 1\n"[..]),
         ] {
             let (root, journal) = fixture(name, Some(contents));
             assert_eq!(read_gaps(&journal).unwrap_err().kind(), ErrorKind::InvalidData, "{name}");
