@@ -14,6 +14,7 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -468,6 +469,27 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_db_never_overwrites_an_existing_destination_sidecar() {
+        let dir = std::env::temp_dir().join(format!("db-move-collision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("source.db");
+        let to = dir.join("target.db");
+        let from_wal = PathBuf::from(format!("{}-wal", from.display()));
+        let to_wal = PathBuf::from(format!("{}-wal", to.display()));
+        std::fs::write(&from, b"source-db").unwrap();
+        std::fs::write(&from_wal, b"source-wal").unwrap();
+        std::fs::write(&to_wal, b"existing-target-wal").unwrap();
+
+        assert!(move_db(&from, &to).is_err());
+        assert_eq!(std::fs::read(&from).unwrap(), b"source-db");
+        assert_eq!(std::fs::read(&from_wal).unwrap(), b"source-wal");
+        assert_eq!(std::fs::read(&to_wal).unwrap(), b"existing-target-wal");
+        assert!(!to.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn move_db_rolls_back_when_a_sidecar_move_fails() {
