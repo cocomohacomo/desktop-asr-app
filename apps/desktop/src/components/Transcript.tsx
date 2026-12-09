@@ -150,7 +150,7 @@ export function Transcript({
     const cleaned = draft.replaceAll("\n", "");
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
-      baseDocRevision: documentRevision,
+      baseDocRevision: document.docRevision,
       ops: [
         {
           kind: "replace",
@@ -197,7 +197,7 @@ export function Transcript({
 
   /** 編集中のカーソルの位置で分割する（編集中の文字は先に確定しない）。 */
   const splitAtCaret = async (segment: SegmentView) => {
-    if (documentRevision === undefined) return;
+    if (!document) return;
     const textarea = editorRef.current;
     const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
     if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
@@ -360,11 +360,11 @@ export function Transcript({
                             variant="primary"
                             disabled={documentRevision === undefined || segment.locked}
                             onClick={() => {
-                              if (!document) return;
+                              if (documentRevision === undefined) return;
                               clearAutoReplaceHints();
                               void latest.current.onCommand({
                                 type: "ApplySuggestion",
-                                baseDocRevision: document.docRevision,
+                                baseDocRevision: documentRevision,
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
                               }).then((result) => {
