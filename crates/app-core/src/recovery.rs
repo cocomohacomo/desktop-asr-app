@@ -200,7 +200,9 @@ impl Core {
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
         let path = track.source.path.clone();
+        let rate_hz = track.sample_rate;
         self.set_audio(Some(track), None);
+        let gaps = crate::recording::gaps_notice(&audio::read_gaps(&path), rate_hz);
         if let Some(Ok(info)) = self
             .recovery
             .items
@@ -229,6 +231,7 @@ impl Core {
                 message: "残っていた録音を開きました。保存すると録音ファイルは片付けます。".into(),
             },
         ]);
+        events.extend(gaps);
         (CommandResult::Accepted, events)
     }
 

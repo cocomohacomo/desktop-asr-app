@@ -6,9 +6,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -108,6 +108,9 @@ impl std::fmt::Debug for Services {
     }
 }
 
+/// 録音中に認識へ渡せなかった区間（録音のフレーム位置）。
+pub(super) type LostRanges = Arc<Mutex<Vec<(u64, u64)>>>;
+
 /// 保存スレッドの結果。
 struct SaveDone {
     result: Result<vdoc::SaveOutcome, vdoc::VdocError>,
@@ -187,6 +190,10 @@ struct Actor {
     recording_tail: Option<audio::UnsavedTail>,
     /// 末尾の書き足しを別スレッドで試している。
     tail_retrying: bool,
+    /// 録音中に認識へ渡せなかった区間（録音スレッドが書く）。
+    lost_input: Option<LostRanges>,
+    /// 録音の後で再認識する区間。
+    catchup: std::collections::VecDeque<(u64, u64)>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
     pending_lock: Option<(PathBuf, PathBuf)>,
     /// 未保存の編集の記録。
@@ -312,6 +319,7 @@ impl Actor {
                 }
                 if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok)
                     && let Err(e) = std::fs::remove_file(&journal)
+                        .and_then(|()| remove_if_exists(&audio::gaps_path(&journal)))
                 {
                     eprintln!(
                         "desktop-asr: 録音ファイルを片付けられません（{}）: {e}",
@@ -382,6 +390,7 @@ impl Actor {
                 let (more, actions) = self.core.playback_after_change();
                 events.extend(more);
                 events.extend(self.perform(actions));
+                events.extend(self.start_catchup());
                 self.broadcast(&events);
             }
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
@@ -474,7 +483,9 @@ impl Actor {
                     Ok(path) => path,
                     Err(rejected) => return (rejected, Vec::new()),
                 };
-                match std::fs::remove_file(&path) {
+                match std::fs::remove_file(&path)
+                    .and_then(|()| remove_if_exists(&audio::gaps_path(&path)))
+                {
                     Ok(()) => (
                         CommandResult::Accepted,
                         self.core.recovery_deleted(recovery_id),
@@ -781,6 +792,8 @@ impl CoreHandle {
             held_lock: None,
             recording_tail: None,
             tail_retrying: false,
+            lost_input: None,
+            catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
             voiceprints: None,
@@ -886,4 +899,12 @@ fn deliver(sink: &mut EventSink, events: &[CoreEvent]) -> bool {
     events
         .iter()
         .all(|e| catch_unwind(AssertUnwindSafe(|| sink(e))).unwrap_or(false))
+}
+
+/// あれば消す（無ければ何もしない）。
+fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }

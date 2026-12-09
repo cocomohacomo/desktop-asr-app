@@ -1,11 +1,12 @@
 //! アクターの録音（開始・終了・録音器からの知らせ）。
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::thread::{self};
 
 use asr_adapter::Delivery;
 use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
-use contract::{CommandResult, CoreEvent, SamplePos, StreamEvent};
+use contract::{Command, CommandResult, CoreEvent, SamplePos, StreamEvent};
 
 use super::{Actor, Message, guarded, unavailable};
 use crate::recording::RecordingStart;
@@ -57,17 +58,31 @@ impl Actor {
         let feed = recognizer.clone();
         let lost_sender = self.sender.clone();
         // 渡せなかった音声は録音ごとにまとめ、最初の 1 回だけ知らせる（通知であふれさせない）。
+        // 区間（録音のフレーム位置）を記録し、録音の後で自動で再認識する。
         let mut lost_reported = false;
+        let lost_ranges = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        self.lost_input = Some(Arc::clone(&lost_ranges));
+        let rate = u64::from(source.sample_rate());
+        let mut fed16 = 0u64;
         let handlers = RecorderHandlers {
             on_event: Box::new(move |event| {
                 let _ = sender.send(Message::Recording(Box::new(event)));
             }),
             on_pcm: Box::new(move |pcm| {
                 let samples = pcm.len() as u64;
-                if let Some(recognizer) = &feed
-                    && let Err(reason) = recognizer.feed_live(pcm)
-                    && !lost_reported
-                {
+                let from16 = fed16;
+                fed16 += samples;
+                let Some(recognizer) = &feed else {
+                    return;
+                };
+                let Err(reason) = recognizer.feed_live(pcm) else {
+                    return;
+                };
+                let to_frame = |s: u64| s * rate / asr_adapter::SAMPLE_RATE as u64;
+                if let Ok(mut ranges) = lost_ranges.lock() {
+                    add_range(&mut ranges, (to_frame(from16), to_frame(fed16)));
+                }
+                if !lost_reported {
                     lost_reported = true;
                     let lost = Delivery::InputLost { samples, reason };
                     let _ = lost_sender.send(Message::Asr(None, Box::new(lost)));
@@ -143,6 +158,11 @@ impl Actor {
             }
             RecorderEvent::Stopped(audio) => {
                 self.recording_tail.clone_from(&audio.unsaved);
+                if let Some(lost) = self.lost_input.take()
+                    && let Ok(mut ranges) = lost.lock()
+                {
+                    self.catchup.extend(ranges.drain(..));
+                }
                 self.core.recording_stopped(&audio)
             }
         }
@@ -150,6 +170,30 @@ impl Actor {
 }
 
 impl Actor {
+    /// 録音中に認識へ渡せなかった区間を、空いたら 1 つずつ再認識する（認識結果の欠けを補う）。
+    pub(super) fn start_catchup(&mut self) -> Vec<CoreEvent> {
+        if self.core.recording().is_some() || self.core.recognition_busy() {
+            return Vec::new();
+        }
+        let Some((from, to)) = self.catchup.pop_front() else {
+            return Vec::new();
+        };
+        let (result, mut events) = self.execute(&Command::ReRecognizeRange {
+            from: SamplePos(from),
+            to: SamplePos(to),
+        });
+        if result == CommandResult::Accepted {
+            events.push(CoreEvent::Notice {
+                level: contract::NoticeLevel::Info,
+                code: "asrCatchUp".into(),
+                message: "録音中に認識できなかった区間を再認識しています。".into(),
+            });
+        } else {
+            eprintln!("app-core: 認識できなかった区間を再認識できません: {result:?}");
+        }
+        events
+    }
+
     /// 書けなかった録音の末尾の書き足しを別スレッドで試す（アクターをディスクの書き込みで止めない）。
     /// 結果は `Message::TailRetried` で届く。試している最中なら何もしない。
     pub(super) fn retry_recording_tail(&mut self) {
@@ -210,4 +254,16 @@ fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
         }
     }
     Err("録音ファイルの名前を決められません。".into())
+}
+
+/// 区間を加える。近い（1 秒未満の間）区間はまとめる（再認識の回数を減らす）。
+fn add_range(ranges: &mut Vec<(u64, u64)>, (from, to): (u64, u64)) {
+    const JOIN: u64 = 48_000;
+    if let Some(last) = ranges.last_mut()
+        && from <= last.1 + JOIN
+    {
+        last.1 = last.1.max(to);
+        return;
+    }
+    ranges.push((from, to));
 }

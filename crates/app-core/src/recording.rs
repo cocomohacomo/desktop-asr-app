@@ -56,6 +56,11 @@ impl Core {
         self.recording.as_ref()
     }
 
+    /// 認識（ファイル・再認識・録音中）の Job が動いている。
+    pub(crate) fn recognition_busy(&self) -> bool {
+        self.recognition.job.is_some()
+    }
+
     /// 録音を始められるか（デバイスを開く前の検査）。
     pub fn check_recording_start(&self) -> Result<(), CommandResult> {
         if self.recording.is_some() {
@@ -271,26 +276,8 @@ impl Core {
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
         let mut events = vec![self.status_event(), self.project_event()];
-        if !audio.gaps.is_empty() {
-            let rate = audio.format.sample_rate;
-            let total: u64 = audio.gaps.iter().map(|g| g.1).sum();
-            let places: Vec<String> = audio
-                .gaps
-                .iter()
-                .take(5)
-                .map(|&(at, _)| format!("{:.1} 秒", seconds(at, rate)))
-                .collect();
-            let more = if audio.gaps.len() > 5 { " ほか" } else { "" };
-            events.push(CoreEvent::Notice {
-                level: NoticeLevel::Warning,
-                code: "recordingGaps".into(),
-                message: format!(
-                    "この録音には入力の欠落が {} か所（計 {:.2} 秒）あり、無音で埋めています（位置: {}{more}）。完全な録音ではありません。",
-                    audio.gaps.len(),
-                    seconds(total, rate),
-                    places.join("、")
-                ),
-            });
+        if let Some(notice) = gaps_notice(&audio.gaps, audio.format.sample_rate) {
+            events.push(notice);
         }
         if let Some(frames) = self.audio_tail {
             events.push(CoreEvent::Notice {
@@ -357,6 +344,30 @@ impl Core {
             PersistenceState::Ok
         };
     }
+}
+
+/// 入力の欠落の一覧の通知（欠落が無ければ `None`）。
+pub(crate) fn gaps_notice(gaps: &[(u64, u64)], rate: u32) -> Option<CoreEvent> {
+    if gaps.is_empty() {
+        return None;
+    }
+    let total: u64 = gaps.iter().map(|g| g.1).sum();
+    let places: Vec<String> = gaps
+        .iter()
+        .take(5)
+        .map(|&(at, _)| format!("{:.1} 秒", seconds(at, rate)))
+        .collect();
+    let more = if gaps.len() > 5 { " ほか" } else { "" };
+    Some(CoreEvent::Notice {
+        level: NoticeLevel::Warning,
+        code: "recordingGaps".into(),
+        message: format!(
+            "この録音には入力の欠落が {} か所（計 {:.2} 秒）あり、無音で埋めています（位置: {}{more}）。完全な録音ではありません。",
+            gaps.len(),
+            seconds(total, rate),
+            places.join("、")
+        ),
+    })
 }
 
 fn seconds(frames: u64, rate: u32) -> f64 {

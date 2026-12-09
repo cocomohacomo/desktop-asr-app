@@ -525,7 +525,7 @@ impl Core {
             level: NoticeLevel::Warning,
             code: "asrInputLost".into(),
             message: format!(
-                "約 {seconds:.1} 秒分の音声を認識できませんでした（{reason}）。音声は残っているので、該当範囲を再認識すると補えます。"
+                "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
             ),
         }
     }

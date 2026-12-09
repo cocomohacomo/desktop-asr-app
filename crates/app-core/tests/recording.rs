@@ -340,10 +340,19 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
     });
     handle.execute(Command::StopRecording);
     status_where(&rx, |s| s.recording.state == RecordingState::Idle);
-    let lost = rx
-        .try_iter()
-        .filter(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInputLost"))
-        .count();
+    // 録音の後で、渡せなかった区間を自動で再認識する。
+    let mut lost = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = rx
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("再認識が始まらない");
+        match &event {
+            CoreEvent::Notice { code, .. } if code == "asrInputLost" => lost += 1,
+            CoreEvent::Notice { code, .. } if code == "asrCatchUp" => break,
+            _ => {}
+        }
+    }
     assert_eq!(lost, 0, "知らせるのは録音ごとに 1 回");
     let journal = std::fs::read_dir(&dir)
         .unwrap()

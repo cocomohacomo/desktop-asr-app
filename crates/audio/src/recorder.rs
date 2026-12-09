@@ -108,6 +108,34 @@ pub struct RecordedAudio {
     pub gaps: Vec<(u64, u64)>,
 }
 
+/// 入力の欠落の記録（録音ファイルの隣の `.gaps`。1 行に「開始フレーム フレーム数」）。
+/// 異常終了の後の復旧でも欠落の位置を示せるよう、欠落のたびに追記して `fsync` する。
+pub fn gaps_path(journal: &Path) -> PathBuf {
+    journal.with_extension("gaps")
+}
+
+/// 記録された欠落（無ければ空）。
+pub fn read_gaps(journal: &Path) -> Vec<(u64, u64)> {
+    std::fs::read_to_string(gaps_path(journal))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (at, frames) = line.split_once(' ')?;
+            Some((at.trim().parse().ok()?, frames.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(gaps_path(journal))?;
+    writeln!(file, "{at} {frames}")?;
+    file.sync_data()
+}
+
 /// 退避ジャーナルの名前: `<録音の名前>.from-<開始フレーム>.jrn`。
 pub fn emergency_part_path(dir: &Path, journal: &Path, start: u64) -> PathBuf {
     let stem = journal
@@ -454,6 +482,9 @@ impl Worker {
         let silence = vec![0.0; usize::try_from(frames).unwrap_or(0) * channels];
         self.take(&silence);
         self.gaps.push((at, frames));
+        if let Err(e) = append_gap(&self.path, at, frames) {
+            eprintln!("audio: 入力の欠落を記録できません: {e}");
+        }
         (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
 
@@ -813,6 +844,7 @@ mod tests {
         // 欠けた 100 フレームは無音で埋め、後ろの音声の位置を保つ。
         assert_eq!(audio.captured, 3_100);
         assert_eq!(audio.gaps, [(2_000, 100)]);
+        assert_eq!(read_gaps(&path), [(2_000, 100)]);
         let mut reader =
             crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
         let mut all = Vec::new();
