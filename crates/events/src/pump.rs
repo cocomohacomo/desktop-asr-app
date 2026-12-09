@@ -155,7 +155,6 @@ impl<E> Drop for EventPump<E> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
