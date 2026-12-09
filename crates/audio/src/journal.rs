@@ -437,8 +437,7 @@ pub(crate) fn index_blocks(
         let Some(block_end) = body_offset.checked_add(body) else {
             break;
         };
-        if frames == 0 || body > max_block_bytes || first_frame != next_frame
-            || block_end > length
+        if frames == 0 || body > max_block_bytes || first_frame != next_frame || block_end > length
         {
             break;
         }
