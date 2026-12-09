@@ -672,6 +672,7 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         &probe_rx,
         |e| matches!(e, CoreEvent::ProjectChanged { project } if project.read_only.is_none()),
     );
+    drop(probe);
     assert_eq!(
         reject_code(&handle.execute(Command::Save)),
         Some(RejectCode::Locked)
@@ -714,7 +715,25 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         &rx,
         |e| matches!(e, CoreEvent::ProjectChanged { project } if project.path.is_none()),
     );
-    assert!(!dir.join("copy.vdoc.lock").exists(), "閉じたら手放す");
+    assert!(
+        dir.join("copy.vdoc.lock").exists(),
+        "閉じても排他ロックの file identity は残す"
+    );
+
+    let reopened = CoreHandle::spawn(empty_core());
+    let (reopened_tx, reopened_rx) = mpsc::channel();
+    reopened.subscribe(Box::new(move |e| reopened_tx.send(e.clone()).is_ok()));
+    assert_eq!(
+        reopened.execute(Command::OpenProject {
+            path: copy.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &reopened_rx,
+        |e| matches!(e, CoreEvent::ProjectChanged { project } if project.read_only.is_none()),
+    );
 }
 
 fn wait_until(what: &str, cond: impl Fn() -> bool) {
