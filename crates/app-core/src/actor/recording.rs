@@ -26,7 +26,7 @@ impl Actor {
             .recording_dir
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-recordings"));
-        let config = match recording_config(&dir) {
+        let (config, marker) = match recording_config(&dir, &self.lock_owner) {
             Ok(config) => config,
             Err(message) => return unavailable(&message),
         };
@@ -66,14 +66,24 @@ impl Actor {
         // 録音スレッドの知らせはこのコマンドの処理後に届くので、先に始めてよい。
         let recorder = match Recorder::start(source, &config, handlers) {
             Ok(recorder) => recorder,
-            Err(e) => return unavailable(&e.to_string()),
+            Err(e) => {
+                // 開始前に失敗したファイルは復旧対象として残し、所有マーカーだけは
+                // stale PID 判定に任せる。既存ジャーナルを誤って消さない。
+                self.recording_marker = Some(marker);
+                return unavailable(&e.to_string());
+            }
         };
         match self.core.begin_recording(start, recognizer.is_some()) {
             Ok((_, events)) => {
+                self.recording_marker = Some(marker);
                 self.recorder = Some(recorder);
                 (CommandResult::Accepted, events)
             }
-            Err(rejected) => (rejected, Vec::new()),
+            Err(rejected) => {
+                drop(recorder);
+                self.recording_marker = Some(marker);
+                (rejected, Vec::new())
+            }
         }
     }
 
@@ -132,7 +142,10 @@ impl Actor {
                 self.core.recording_progress(captured, persisted)
             }
             RecorderEvent::PersistFailed { failure, message } => {
-                self.core.recording_persist_failed(&failure, &message)
+                let events = self.core.recording_persist_failed(&failure, &message);
+                // 仕様 16.26.2: 未永続化データを抱えたまま録音を継続しない。
+                self.finish_recording();
+                events
             }
             RecorderEvent::PersistRecovered => self.core.recording_persist_recovered(),
             RecorderEvent::SourceFailed(message) => {
@@ -141,14 +154,30 @@ impl Actor {
                 events
             }
             RecorderEvent::Stopped(audio) => {
+                let has_unsaved_tail = audio.unsaved.is_some();
                 self.recording_tail.clone_from(&audio.unsaved);
-                self.core.recording_stopped(&audio)
+                let events = self.core.recording_stopped(&audio);
+                if !has_unsaved_tail {
+                    self.release_recording_marker();
+                }
+                events
             }
         }
     }
 }
 
 impl Actor {
+    fn release_recording_marker(&mut self) {
+        if let Some(marker) = self.recording_marker.take()
+            && let Err(error) = crate::recovery::remove_active_marker(&marker)
+        {
+            eprintln!(
+                "app-core: 録音ジャーナルの所有マーカーを解除できません（{}）: {error}",
+                marker.display()
+            );
+        }
+    }
+
     /// 書けなかった録音の末尾をジャーナルへ書き足す（書けたら手放す。失敗したら持ち続ける）。
     pub(super) fn retry_recording_tail(&mut self) -> Vec<CoreEvent> {
         let Some(tail) = &self.recording_tail else {
@@ -157,11 +186,15 @@ impl Actor {
         // 文書が替わった（破棄して開き直した）なら、もう今の文書の音声ではない。
         if self.core.audio_tail.is_none() {
             self.recording_tail = None;
+            // 利用者が録音を破棄した場合も、残った永続化済み範囲は
+            // 次回起動時に復旧一覧へ出せるよう、Writerを閉じてからマーカーを解除する。
+            self.release_recording_marker();
             return Vec::new();
         }
         match tail.retry() {
             Ok(_) => {
                 self.recording_tail = None;
+                self.release_recording_marker();
                 self.core.audio_tail_written()
             }
             Err(_) => Vec::new(),
@@ -170,20 +203,31 @@ impl Actor {
 }
 
 /// 新しい録音ジャーナルの設定（既存のファイルと重ならない名前）。
-fn recording_config(dir: &Path) -> Result<RecorderConfig, String> {
+fn recording_config(
+    dir: &Path,
+    owner: &crate::lock::Owner,
+) -> Result<(RecorderConfig, PathBuf), String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("録音の保存先を作れません（{}）: {e}", dir.display()))?;
     let mut config = RecorderConfig::new(dir.join("recording.jrn"));
     for n in 0..1000 {
-        let name = if n == 0 {
-            format!("recording-{}.jrn", config.created_ms)
-        } else {
-            format!("recording-{}-{n}.jrn", config.created_ms)
-        };
+        let name = format!(
+            "recording-{}-{}-{n}.jrn",
+            config.created_ms, owner.instance
+        );
         let path = dir.join(name);
-        if !path.exists() {
-            config.journal_path = path;
-            return Ok(config);
+        if path.exists() {
+            continue;
+        }
+        match crate::recovery::create_active_marker(&path, owner) {
+            Ok(marker) => {
+                config.journal_path = path;
+                return Ok((config, marker));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("録音ジャーナルの所有マーカーを作れません: {error}"));
+            }
         }
     }
     Err("録音ファイルの名前を決められません。".into())
