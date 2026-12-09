@@ -95,7 +95,16 @@ impl JournalWriter<File> {
             .create_new(true)
             .open(path)
             .map_err(|e| AudioError::io("録音ファイルを作れません", &e))?;
-        let mut writer = Self::with_storage(file, format, created_ms)?;
+        // The path was created exclusively by this call. If writing or syncing the
+        // header fails, remove the incomplete file so a later emergency-spill retry can
+        // create a fresh journal at the same deterministic path.
+        let mut writer = match Self::with_storage(file, format, created_ms) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let _ = std::fs::remove_file(path);
+                return Err(error);
+            }
+        };
         writer.path = Some(path.to_owned());
         sync_parent(path);
         Ok(writer)
@@ -662,6 +671,20 @@ mod tests {
         assert_eq!(read_all(&path), ramp(150, 2, 0));
         // 既存のファイルは上書きしない。
         assert!(JournalWriter::create(&path, STEREO_48K, 1).is_err());
+    }
+
+    #[test]
+    fn failed_header_initialization_removes_exclusively_created_file() {
+        let path = temp("failed-header-init.jrn");
+        let invalid_format = JournalFormat {
+            sample_rate: 0,
+            channels: 1,
+        };
+        assert!(JournalWriter::create(&path, invalid_format, 0).is_err());
+        assert!(
+            !path.exists(),
+            "failed initialization must not leave a create_new path that blocks retries"
+        );
     }
 
     #[test]
