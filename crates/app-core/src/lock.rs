@@ -436,8 +436,9 @@ mod tests {
         release(lock, &me);
         // ロックファイルを残すことで、全プロセスが同じ file identity をロックする。
         assert!(lock_path(&vdoc, test_project_id(1)).exists());
-        let Acquired::Owned(next) = acquire(&vdoc, test_project_id(1), &other) else {
-            panic!("解放後に再取得できる");
+        let next_result = acquire(&vdoc, test_project_id(1), &other);
+        let Acquired::Owned(next) = next_result else {
+            panic!("解放後に再取得できる: {next_result:?}");
         };
         release(next, &other);
         let _ = std::fs::remove_dir_all(&dir);
