@@ -233,11 +233,15 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
         || channels == 0
         || channels > crate::journal::MAX_CHANNELS
     {
-        return Err(AudioError::Format("録音の入力形式が対応範囲外です。".into()));
+        return Err(AudioError::Format(
+            "録音の入力形式が対応範囲外です。".into(),
+        ));
     }
     let capacity = ring_capacity(rate, channels);
     if capacity == 0 {
-        return Err(AudioError::Format("録音の入力バッファ長が不正です。".into()));
+        return Err(AudioError::Format(
+            "録音の入力バッファ長が不正です。".into(),
+        ));
     }
     let (producer, consumer) = rtrb::RingBuffer::new(capacity);
 
