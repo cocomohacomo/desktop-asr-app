@@ -171,7 +171,7 @@ impl Actor {
 }
 
 impl Actor {
-    fn release_recording_marker(&mut self) {
+    pub(super) fn release_recording_marker(&mut self) {
         if let Some(marker) = self.recording_marker.take()
             && let Err(error) = crate::recovery::remove_active_marker(&marker)
         {
