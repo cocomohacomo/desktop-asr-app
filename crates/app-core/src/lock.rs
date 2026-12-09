@@ -593,10 +593,15 @@ mod tests {
 
         let dir = dir("multi-process");
         let vdoc = dir.join("meeting.vdoc");
-        let mut dead_process = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
-            .spawn()
-            .unwrap();
+        let mut dead_process =
+            std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+                .args(if cfg!(windows) {
+                    &["/C", "exit"][..]
+                } else {
+                    &[][..]
+                })
+                .spawn()
+                .unwrap();
         let dead = dead_process.id();
         dead_process.wait().unwrap();
         let stale = Owner {
@@ -627,13 +632,26 @@ mod tests {
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(children.iter().all(|(_, result)| result.exists()), "all subprocesses must report");
+        assert!(
+            children.iter().all(|(_, result)| result.exists()),
+            "all subprocesses must report"
+        );
         let outcomes: Vec<_> = children
             .iter()
             .map(|(_, result)| std::fs::read_to_string(result).unwrap())
             .collect();
-        assert_eq!(outcomes.iter().filter(|value| value.as_str() == "owned").count(), 1);
-        assert!(outcomes.iter().all(|value| value == "owned" || value == "readonly"));
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|value| value.as_str() == "owned")
+                .count(),
+            1
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|value| value == "owned" || value == "readonly")
+        );
 
         std::fs::write(&stop, b"stop").unwrap();
         for (mut child, _) in children {
