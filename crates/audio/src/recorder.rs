@@ -563,14 +563,10 @@ impl Worker {
         }
         self.dropped_seen = dropped;
         let at = self.captured();
-        // Persist the loss marker before continuing. If it cannot be made durable, stop
-        // instead of silently producing a recording whose timeline can no longer be trusted.
-        if let Err(e) = append_gap(&self.path, at, frames) {
-            let message = format!("入力の欠落を記録できないため録音を停止します: {e}");
-            (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
-            self.stop.store(true, Ordering::Release);
-            return;
-        }
+        // Keep the timeline correct in the journal and in the in-memory result even when
+        // the sidecar cannot be synced. The silence is the durable representation of the
+        // missing interval; the sidecar additionally preserves its semantic annotation.
+        let gap_result = append_gap(&self.path, at, frames);
         if let Some(last) = self.gaps.last_mut()
             && last.0.saturating_add(last.1) == at
         {
@@ -588,6 +584,13 @@ impl Worker {
                 .expect("count is bounded by the silence chunk");
             self.take(&silence[..count * channels]);
             remaining -= u64::try_from(count).expect("count is bounded by u64");
+        }
+        if let Err(e) = gap_result {
+            let message = format!(
+                "入力欠落の補助情報を保存できないため録音を停止します（音声と時間軸は保全しました）: {e}"
+            );
+            (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+            self.stop.store(true, Ordering::Release);
         }
         (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
@@ -991,6 +994,46 @@ mod tests {
         }
         assert!(all[2_000..2_100].iter().all(|&v| v == 0.0));
         assert!(all[2_100..].iter().all(|&v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn gap_sidecar_failure_keeps_silence_and_following_audio_in_timeline() {
+        let path = temp("gap-sidecar-failure.jrn");
+        let sidecar = gaps_path(&path);
+        std::fs::create_dir_all(&sidecar).unwrap(); // append_gap must fail.
+        let source = Dropping {
+            inner: Script {
+                rate: 16_000,
+                channels: 1,
+                data: vec![0.5; 3_000],
+                step: 1_000,
+                fail_at: None,
+                stopped: false,
+            },
+            reads: 0,
+        };
+        let (handlers, (rx, _pcm)) = handlers();
+        let recorder =
+            Recorder::start(Box::new(source), &RecorderConfig::new(&path), handlers).unwrap();
+        let (seen, audio) = wait_stopped(&rx);
+        assert!(seen.iter().any(|event| matches!(event, RecorderEvent::SourceFailed(_))));
+        assert_eq!(audio.captured, 3_100);
+        assert_eq!(audio.gaps, [(3_000, 100)]);
+        let samples = {
+            let mut reader =
+                crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
+            let mut all = Vec::new();
+            while let Some(block) = reader.next_block().unwrap() {
+                all.extend(block);
+            }
+            all
+        };
+        assert_eq!(samples.len(), 3_100);
+        assert!(samples[3_000..3_100].iter().all(|&sample| sample == 0.0));
+        assert!(samples[2_000..3_000].iter().all(|&sample| (sample - 0.5).abs() < 1e-6));
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(sidecar);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
