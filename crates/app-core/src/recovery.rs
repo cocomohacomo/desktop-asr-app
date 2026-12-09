@@ -6,7 +6,9 @@
 //! - 復旧は新しいプロジェクトとして開くだけ（録音ファイルはそのまま。保存した後に消す）。
 //!   一覧から外す（今回だけ）・利用者が選んだ削除はできるが、自動では消さない。
 
-use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
