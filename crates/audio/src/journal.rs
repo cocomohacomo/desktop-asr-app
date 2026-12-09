@@ -348,11 +348,16 @@ impl<R: Read> JournalReader<R> {
         let frames = u32::from_le_bytes(head[4..8].try_into().ok()?);
         let first = u64::from_le_bytes(head[8..16].try_into().ok()?);
         let crc = u32::from_le_bytes(head[16..20].try_into().ok()?);
-        if frames == 0 || frames > MAX_BLOCK_FRAMES || first != self.frames {
+        if frames == 0 || first != self.frames {
             return None;
         }
-        let samples = frames as usize * usize::from(self.format.channels);
-        let mut body = vec![0u8; samples * 4];
+        let channels = usize::from(self.format.channels);
+        let samples = usize::try_from(frames).ok()?.checked_mul(channels)?;
+        let body_len = samples.checked_mul(std::mem::size_of::<f32>())?;
+        if body_len > MAX_BLOCK_BYTES {
+            return None;
+        }
+        let mut body = vec![0u8; body_len];
         self.inner.read_exact(&mut body).ok()?;
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&head[4..16]);
