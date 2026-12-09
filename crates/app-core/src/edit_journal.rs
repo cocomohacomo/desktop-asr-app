@@ -152,7 +152,7 @@ fn create_temp_file(target: &Path) -> Result<(PathBuf, File), String> {
         let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
         match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => return Ok((temp, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.to_string()),
         }
     }
