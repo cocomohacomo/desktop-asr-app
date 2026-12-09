@@ -1001,4 +1001,3 @@ mod recording_stop_tests {
         assert!(workers.is_empty(), "finished handles must be released");
     }
 }
-
