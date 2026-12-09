@@ -167,10 +167,7 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
 
 /// Read gap metadata and verify every missing interval is inside the recovered audio timeline.
 /// Invalid metadata never changes or truncates the audio journal.
-pub fn read_gaps_for_frames(
-    journal: &Path,
-    total_frames: u64,
-) -> std::io::Result<Vec<(u64, u64)>> {
+pub fn read_gaps_for_frames(journal: &Path, total_frames: u64) -> std::io::Result<Vec<(u64, u64)>> {
     let gaps = read_gaps(journal)?;
     for (at, frames) in &gaps {
         let end = at.checked_add(*frames).ok_or_else(|| {
@@ -201,10 +198,9 @@ fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
         .open(&path)
     {
         Ok(file) => (file, true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
-            std::fs::OpenOptions::new().append(true).open(&path)?,
-            false,
-        ),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            (std::fs::OpenOptions::new().append(true).open(&path)?, false)
+        }
         Err(error) => return Err(error),
     };
     writeln!(file, "{at} {frames}")?;
