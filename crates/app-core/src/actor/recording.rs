@@ -226,7 +226,7 @@ fn recording_config(
                 config.journal_path = path;
                 return Ok((config, marker));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(format!("録音ジャーナルの所有マーカーを作れません: {error}"));
             }
