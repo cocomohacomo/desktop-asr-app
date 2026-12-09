@@ -16,7 +16,7 @@
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -199,10 +199,12 @@ struct Counters {
 }
 
 const STALL: Duration = Duration::from_millis(50);
+/// Bound queued PCM/control commands independently of the sample-count budget.
+const COMMAND_QUEUE_CAPACITY: usize = 64;
 
 /// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
 pub struct LiveEngine {
-    commands: Sender<Command>,
+    commands: SyncSender<Command>,
     worker: Option<JoinHandle<()>>,
     pump: Option<EventPump<Item>>,
     gate: Arc<Gate>,
@@ -245,7 +247,7 @@ impl LiveEngine {
                 eprintln!("asr-adapter: イベントハンドラで panic: {message}");
             },
         );
-        let (commands, receiver) = mpsc::channel();
+        let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
         let counters = Arc::new(Counters::default());
         let cancel_epoch = Arc::new(AtomicU64::new(0));
         let stopped = Arc::new(AtomicBool::new(false));
@@ -299,7 +301,7 @@ impl LiveEngine {
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         self.reserve_queue(n, true)?;
-        self.enqueue_reserved(samples, n)
+        self.enqueue_reserved(samples, n, true)
     }
 
     /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
@@ -316,7 +318,7 @@ impl LiveEngine {
             }
             return Err(error);
         }
-        self.enqueue_reserved(samples, n)
+        self.enqueue_reserved(samples, n, false)
     }
 
     /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
@@ -348,14 +350,27 @@ impl LiveEngine {
         }
     }
 
-    fn enqueue_reserved(&self, samples: Vec<f32>, n: u64) -> Result<()> {
+    fn enqueue_reserved(&self, samples: Vec<f32>, n: u64, wait_for_slot: bool) -> Result<()> {
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
-        self.commands
-            .send(Command::Pcm { epoch, samples })
-            .map_err(|_| {
+        let command = Command::Pcm { epoch, samples };
+        if wait_for_slot {
+            return self.commands.send(command).map_err(|_| {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
                 AsrError::Stopped
-            })
+            });
+        }
+        match self.commands.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                self.counters.skipped.fetch_add(n, Ordering::AcqRel);
+                Err(AsrError::Backlog { samples: n })
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                Err(AsrError::Stopped)
+            }
+        }
     }
 
     /// エンジンスレッドで `f` を実行して結果を待つ。それまでに feed した音声は先に渡す。
