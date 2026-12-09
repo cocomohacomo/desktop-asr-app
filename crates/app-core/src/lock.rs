@@ -216,7 +216,8 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
             let result = match read_owner(&mut file) {
                 Ok(Some(owner)) if owner.instance != me.instance => {
                     if owner.protocol == 0
-                        && (owner.host != me.host || process_alive(owner.pid) != Some(false)) {
+                        && (owner.host != me.host || process_alive(owner.pid) != Some(false))
+                    {
                         Some(format!("{} が編集中です", owner.describe()))
                     } else {
                         None
@@ -352,7 +353,10 @@ mod tests {
         barrier.wait();
         let results: Vec<_> = joins.into_iter().map(|j| j.join().unwrap()).collect();
         assert_eq!(
-            results.iter().filter(|(_, result)| matches!(result, Acquired::Owned(_))).count(),
+            results
+                .iter()
+                .filter(|(_, result)| matches!(result, Acquired::Owned(_)))
+                .count(),
             1
         );
         for (owner, result) in results {
