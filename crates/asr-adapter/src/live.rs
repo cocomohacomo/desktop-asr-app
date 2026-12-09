@@ -308,9 +308,8 @@ impl LiveEngine {
         if samples.is_empty() {
             return Ok(());
         }
-        let n = u64::try_from(samples.len()).map_err(|_| AsrError::Backlog {
-            samples: u64::MAX,
-        })?;
+        let n =
+            u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         if let Err(error) = self.reserve_queue(n, false) {
             self.counters.skipped.fetch_add(n, Ordering::AcqRel);
             return Err(error);
