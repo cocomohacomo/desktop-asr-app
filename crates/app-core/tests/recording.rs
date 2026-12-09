@@ -265,7 +265,12 @@ fn records_persists_recognizes_and_stops() {
         std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".active.json"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".active.json")
+            })
             .count(),
         0,
         "録音が完全に永続化されたら所有マーカーを解除する"
