@@ -1,6 +1,8 @@
 //! アクターの録音（開始・終了・録音器からの知らせ）。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self};
 
 use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
@@ -54,6 +56,8 @@ impl Actor {
         };
         let sender = self.sender.clone();
         let feed = recognizer.clone();
+        let feed_error_reported = Arc::new(AtomicBool::new(false));
+        let report_feed_error = Arc::clone(&feed_error_reported);
         let handlers = RecorderHandlers {
             on_event: Box::new(move |event| {
                 let _ = sender.send(Message::Recording(Box::new(event)));
@@ -61,8 +65,9 @@ impl Actor {
             on_pcm: Box::new(move |pcm| {
                 if let Some(recognizer) = &feed
                     && let Err(e) = recognizer.feed(pcm)
+                    && !report_feed_error.swap(true, Ordering::AcqRel)
                 {
-                    eprintln!("app-core: 認識器へ供給できません: {e}");
+                    eprintln!("app-core: 認識器への音声供給を停止しました: {e}");
                 }
             }),
         };
