@@ -91,16 +91,43 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// SQLite の DB と一緒にできるファイル（WAL など）も含めて動かす。
 fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)?;
-    for suffix in ["-wal", "-shm"] {
-        let mut side = from.as_os_str().to_owned();
-        side.push(suffix);
-        let side = PathBuf::from(side);
-        if side.exists() {
-            let mut target = to.as_os_str().to_owned();
-            target.push(suffix);
-            std::fs::rename(&side, PathBuf::from(target))?;
+    // Move sidecars first and the database last. If any rename fails, roll every
+    // completed move back in reverse order so callers never receive a half-moved DB.
+    let mut moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(4);
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let source = if suffix.is_empty() {
+            from.to_path_buf()
+        } else {
+            let mut name = from.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if !source.exists() {
+            continue;
         }
+        let target = if suffix.is_empty() {
+            to.to_path_buf()
+        } else {
+            let mut name = to.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if let Err(error) = std::fs::rename(&source, &target) {
+            let mut rollback_errors = Vec::new();
+            for (moved_to, moved_from) in moves.iter().rev() {
+                if let Err(rollback) = std::fs::rename(moved_to, moved_from) {
+                    rollback_errors.push(format!("{}: {rollback}", moved_to.display()));
+                }
+            }
+            if rollback_errors.is_empty() {
+                return Err(error);
+            }
+            return Err(std::io::Error::other(format!(
+                "移動に失敗しました: {error}; ロールバックにも失敗しました: {}",
+                rollback_errors.join(", ")
+            )));
+        }
+        moves.push((target, source));
     }
     Ok(())
 }
@@ -286,9 +313,13 @@ impl DbBackups {
             move_db(db, &aside).map_err(|e| format!("今の DB を退避できません: {e}"))?;
         }
         if let Err(e) = move_db(restored, db) {
-            // 置き換えられなければ元へ戻す。
-            let _ = move_db(&aside, db);
-            return Err(format!("DB を置き換えられません: {e}"));
+            // Preserve the original DB even when the replacement itself only partly moved.
+            let rollback = if aside.exists() {
+                move_db(&aside, db).err().map(|rollback| format!("; 元の DB の復元にも失敗しました: {rollback}"))
+            } else {
+                None
+            };
+            return Err(format!("DB を置き換えられません: {e}{}", rollback.unwrap_or_default()));
         }
         self.trim_aside(kind);
         Ok(aside)
