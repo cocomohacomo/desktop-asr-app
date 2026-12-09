@@ -143,6 +143,16 @@ pub fn merge_part<S: Storage>(
     start: u64,
 ) -> Result<(), AudioError> {
     main.persist()?;
+    // Do not treat a damaged/truncated tail as clean EOF. Preserve the part and
+    // report the damage; after the valid prefix is repaired, a later retry can
+    // merge that prefix idempotently without silently deleting the source.
+    let recovered = recover(part)?;
+    if recovered.discarded_bytes != 0 {
+        return Err(AudioError::Format(format!(
+            "退避した録音の末尾 {} バイトが破損しているため、退避ファイルを保持しました。",
+            recovered.discarded_bytes
+        )));
+    }
     let file = File::open(part).map_err(|e| AudioError::io("退避した録音を開けません", &e))?;
     let mut reader = JournalReader::new(io::BufReader::new(file))?;
     if reader.format() != main.format {
@@ -159,7 +169,11 @@ pub fn merge_part<S: Storage>(
     let channels = usize::from(main.format.channels);
     let mut position = start;
     while let Some(block) = reader.next_block()? {
-        let end = position + (block.len() / channels) as u64;
+        let block_frames = u64::try_from(block.len() / channels)
+            .map_err(|_| AudioError::Format("退避した録音の長さが不正です。".into()))?;
+        let end = position
+            .checked_add(block_frames)
+            .ok_or_else(|| AudioError::Format("退避した録音の位置が上限を超えています。".into()))?;
         let have = main.persisted_frames;
         if end > have {
             let skip = usize::try_from(have.saturating_sub(position)).unwrap_or(0) * channels;
@@ -946,6 +960,34 @@ mod tests {
             all.extend(b);
         }
         assert_eq!(all, ramp(25, 2, 0));
+    }
+
+    #[test]
+    fn damaged_emergency_tail_is_preserved_and_valid_prefix_can_be_retried() {
+        let main_path = temp("merge-damaged-main.jrn");
+        let part_path = temp("merge-damaged-part.jrn");
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 0).unwrap();
+        main.append(&ramp(10, 2, 0));
+        main.finish().unwrap();
+
+        let mut part = JournalWriter::create(&part_path, STEREO_48K, 0).unwrap();
+        part.append(&ramp(5, 2, 10));
+        part.finish().unwrap();
+        let mut bytes = std::fs::read(&part_path).unwrap();
+        bytes.extend_from_slice(b"BLK1\x10");
+        std::fs::write(&part_path, bytes).unwrap();
+
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        assert!(merge_part(&mut main, &part_path, 10).is_err());
+        assert_eq!(main.persisted_frames(), 10);
+        assert!(part_path.exists());
+
+        // recover() trimmed the torn tail while preserving the complete prefix.
+        merge_part(&mut main, &part_path, 10).unwrap();
+        assert_eq!(main.persisted_frames(), 15);
+        assert_eq!(read_all(&main_path), ramp(15, 2, 0));
+        let _ = std::fs::remove_file(main_path);
+        let _ = std::fs::remove_file(part_path);
     }
 
     #[test]
