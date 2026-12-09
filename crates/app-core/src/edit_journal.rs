@@ -10,6 +10,7 @@
 //!   違う・無いときは新しい未保存のプロジェクトとして開く（元の .vdoc は上書きしない）。
 //!   記録は復旧したものを保存した後に片付ける（自動では消さない）。
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use contract::{CommandResult, CoreEvent, NoticeLevel, RecoveryKind, RecoveryView, RejectCode};
@@ -165,7 +166,6 @@ fn hash_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..n]);
     }
-    use std::fmt::Write as _;
     let mut hash = String::with_capacity(64);
     for byte in hasher.finalize() {
         let _ = write!(hash, "{byte:02x}");
