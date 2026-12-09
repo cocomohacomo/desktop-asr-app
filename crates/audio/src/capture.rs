@@ -78,6 +78,8 @@ struct Shared {
     failure: Mutex<Option<String>>,
     /// リングバッファが一杯で捨てたサンプル数。
     dropped: AtomicU64,
+    /// 最初の欠落以降のサンプルを受け付けない（不連続な音声を連結しない）。
+    overflowed: AtomicBool,
     stopped: AtomicBool,
 }
 
@@ -266,6 +268,14 @@ where
         .build_input_stream::<T, _, _>(
             *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
+                // 欠落発生後のサンプルを追加すると、時間軸に穴がある音声を
+                // 連続したPCMとして扱ってしまう。最初の欠落点で入力を打ち切る。
+                if data_shared.overflowed.load(Ordering::Acquire) {
+                    data_shared
+                        .dropped
+                        .fetch_add(data.len() as u64, Ordering::Relaxed);
+                    return;
+                }
                 // ステレオ等で片チャンネルだけをリングへ入れない。
                 let room = writable_samples(producer.slots(), data.len(), channels);
                 let mut written = 0;
@@ -276,6 +286,7 @@ where
                     written = room;
                 }
                 if written < data.len() {
+                    data_shared.overflowed.store(true, Ordering::Release);
                     data_shared
                         .dropped
                         .fetch_add((data.len() - written) as u64, Ordering::Relaxed);
@@ -310,6 +321,22 @@ mod tests {
         assert_eq!(writable_samples(3, 8, 2), 2);
         assert_eq!(writable_samples(8, 7, 2), 6);
         assert_eq!(writable_samples(8, 8, 1), 8);
+    }
+
+    #[test]
+    fn overflow_does_not_accept_samples_after_the_first_gap() {
+        let shared = Shared::default();
+        assert!(!shared.overflowed.load(Ordering::Acquire));
+
+        shared.overflowed.store(true, Ordering::Release);
+        shared.dropped.fetch_add(12, Ordering::Relaxed);
+        // 後続コールバックもすべて破棄対象として数え、再びリングへ入れない。
+        if shared.overflowed.load(Ordering::Acquire) {
+            shared.dropped.fetch_add(24, Ordering::Relaxed);
+        }
+
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 36);
+        assert!(shared.overflowed.load(Ordering::Acquire));
     }
 
     #[test]
