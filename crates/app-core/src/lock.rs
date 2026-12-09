@@ -381,6 +381,7 @@ mod tests {
         let stale = Owner {
             pid: dead,
             instance: "dead".into(),
+            protocol: 0,
             ..me.clone()
         };
         std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
