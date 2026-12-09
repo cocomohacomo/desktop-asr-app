@@ -150,7 +150,7 @@ export function Transcript({
     const cleaned = draft.replaceAll("\n", "");
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
-      baseDocRevision: document.docRevision,
+      baseDocRevision: documentRevision,
       ops: [
         {
           kind: "replace",
@@ -197,7 +197,7 @@ export function Transcript({
 
   /** 編集中のカーソルの位置で分割する（編集中の文字は先に確定しない）。 */
   const splitAtCaret = async (segment: SegmentView) => {
-    if (!document) return;
+    if (documentRevision === undefined) return;
     const textarea = editorRef.current;
     const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
     if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
@@ -224,11 +224,13 @@ export function Transcript({
   const selectedCount = selected.size;
   const speakers = document?.speakers ?? [];
 
-  // 本文の一覧は、Partial・再生など本文以外の更新では作り直さない（長い文書の再描画を抑える）。
-  // 一覧の中の処理が使う親の関数は ref 経由で最新を呼ぶので、依存に入れなくてよい。
+  // Keep the expensive segment element tree stable when only unrelated document metadata changes.
+  // Event handlers read the current revision and callbacks through scalar dependencies/refs.
+  const segments = document?.segments ?? [];
+  const documentRevision = document?.docRevision;
   const segmentList = useMemo(
     () =>
-      (document?.segments ?? []).map((segment) => {
+      segments.map((segment) => {
           const editing = editingId === segment.id;
           const isSelected = selected.has(segment.id);
           const showReplaced =
@@ -356,7 +358,7 @@ export function Transcript({
                           {suggestion.replacement}」
                           <Button
                             variant="primary"
-                            disabled={!document || segment.locked}
+                            disabled={documentRevision === undefined || segment.locked}
                             onClick={() => {
                               if (!document) return;
                               clearAutoReplaceHints();
@@ -417,7 +419,8 @@ export function Transcript({
           );
         }),
     [
-      document,
+      segments,
+      documentRevision,
       editingId,
       draft,
       selected,
