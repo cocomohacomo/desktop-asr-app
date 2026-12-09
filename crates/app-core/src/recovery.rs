@@ -409,7 +409,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&rec).unwrap();
         std::fs::create_dir_all(&emergency).unwrap();
-        let format = audio::JournalFormat { sample_rate: 16_000, channels: 1 };
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
         let main = rec.join("recording-claim.jrn");
         let mut writer = audio::JournalWriter::create(&main, format, 0).unwrap();
         writer.append(&[0.1; 10]);
