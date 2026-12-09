@@ -611,6 +611,22 @@ mod tests {
     }
 
     #[test]
+    fn reader_rejects_oversized_block_before_allocating_body() {
+        let format = STEREO_48K;
+        let mut bytes = encode_header(format, 0).to_vec();
+        let oversized_frames =
+            u32::try_from(MAX_BLOCK_BYTES / (std::mem::size_of::<f32>() * 2) + 1).unwrap();
+        bytes.extend_from_slice(BLOCK_MAGIC);
+        bytes.extend_from_slice(&oversized_frames.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut reader = JournalReader::new(bytes.as_slice()).unwrap();
+        assert_eq!(reader.next_block().unwrap(), None);
+        assert_eq!(reader.frames_read(), 0);
+    }
+
+    #[test]
     fn recovery_drops_a_torn_tail() {
         let path = temp("torn.jrn");
         let mut w = JournalWriter::create(&path, STEREO_48K, 7).unwrap();
