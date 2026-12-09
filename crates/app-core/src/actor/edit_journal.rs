@@ -98,15 +98,16 @@ impl Actor {
             return;
         }
         let job = self.core.begin_edit_journal();
+        let key = job.key;
         self.journal.writing = true;
         self.journal.writing_path = Some(path.clone());
-        self.journal.writing_key = Some(job.key);
+        self.journal.writing_key = Some(key);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("edit-journal".into())
             .spawn(move || {
                 let result = journal::write(&path, &job);
-                let _ = sender.send(Message::EditJournaled(job.key, path, result.clone()));
+                let _ = sender.send(Message::EditJournaled(key, path, result.clone()));
                 result
             });
         match spawned {
@@ -115,7 +116,7 @@ impl Actor {
                 self.journal.writing = false;
                 self.journal.writing_path = None;
                 self.journal.writing_key = None;
-                self.core.edit_journal_failed(job.key);
+                self.core.edit_journal_failed(key);
                 eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
             }
         }
