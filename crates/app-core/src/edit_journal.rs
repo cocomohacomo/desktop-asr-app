@@ -131,7 +131,7 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
-    let temp = target.with_extension("vdoc.tmp");
+    let temp = target.with_file_name(format!("{}.tmp", target.file_name().unwrap_or_default().to_string_lossy()));
     std::fs::copy(source, &temp).map_err(|e| e.to_string())?;
     std::fs::File::open(&temp).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
     if target.exists() {
@@ -166,13 +166,13 @@ fn sync_parent(path: &Path) {
 
 /// 記録を消す（.vdoc と情報）。
 pub fn remove(path: &Path) -> std::io::Result<()> {
-    let backup = backup_path(path);
     let primary = if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc")) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         path.with_file_name(name.trim_end_matches(".bak.vdoc").to_owned() + ".vdoc")
     } else {
         path.to_path_buf()
     };
+    let backup = backup_path(&primary);
     let paths = [
         primary.clone(), meta_path(&primary),
         backup.clone(), meta_path(&backup),
