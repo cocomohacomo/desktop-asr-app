@@ -17,7 +17,7 @@ use contract::{
 use domain::{Id16, SampleRate};
 use vdoc::{
     AppStamp, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision, RevisionPlan,
-    SaveOutcome, VdocError, VdocErrorKind,
+    SaveDurability, SaveOutcome, VdocError, VdocErrorKind,
 };
 
 use crate::core::{Core, SpeakerEntry};
@@ -488,6 +488,7 @@ impl Core {
         };
         match result {
             Ok(outcome) => {
+                let durability = outcome.durability;
                 let saved = outcome.project;
                 self.project.failed = false;
                 self.project.saved_edits = job.edits;
@@ -522,13 +523,23 @@ impl Core {
                     self.status_event(),
                     self.project_event(),
                     CoreEvent::Notice {
-                        level: NoticeLevel::Info,
-                        code: "saved".into(),
-                        message: if dirty {
-                            "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
-                                .into()
+                        level: if matches!(durability, SaveDurability::Unconfirmed(_)) {
+                            NoticeLevel::Warning
                         } else {
-                            "保存しました。".into()
+                            NoticeLevel::Info
+                        },
+                        // Keep the stable saved event code for existing clients; the
+                        // warning level and message carry the durability distinction.
+                        code: "saved".into(),
+                        message: match durability {
+                            SaveDurability::Confirmed if dirty => {
+                                "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
+                                    .into()
+                            }
+                            SaveDurability::Confirmed => "保存しました。".into(),
+                            SaveDurability::Unconfirmed(reason) => format!(
+                                "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {reason}"
+                            ),
                         },
                     },
                 ]

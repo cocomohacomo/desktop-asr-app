@@ -6,7 +6,9 @@
 //!    書いた文書と読み直した文書が一致することを確かめる。
 //! 4. 一時ファイルを保存先の名前へ置き換える（rename。Unix はフォルダも fsync）。
 //!
-//! どこで失敗しても保存先は変えない。失敗した一時ファイルは消す（中身はメモリ上の文書と
+//! rename 前の失敗では保存先を変えない。rename 後にフォルダ同期が失敗した場合は、
+//! 保存内容とアプリ状態を一致させたうえで永続化の不確実性を警告する。
+//! 失敗した一時ファイルは消す（中身はメモリ上の文書と
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
 
@@ -74,9 +76,18 @@ pub struct ProjectSnapshot {
 }
 
 /// 保存の結果: 保存したファイルを開き直したもの（音声の位置・状態は新しいファイルのもの）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveDurability {
+    /// The containing directory was successfully synchronized.
+    Confirmed,
+    /// The replacement happened, but directory-entry durability could not be confirmed.
+    Unconfirmed(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct SaveOutcome {
     pub project: OpenedProject,
+    pub durability: SaveDurability,
 }
 
 fn io_error(context: &str) -> impl Fn(io::Error) -> VdocError + '_ {
@@ -465,9 +476,11 @@ fn sync_dir(target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)] // Unix と同じ呼び出し契約（Windows はディレクトリを同期できない）。
 fn sync_dir(_target: &Path) -> std::io::Result<()> {
-    Ok(())
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "この OS ではディレクトリエントリの同期を確認できません",
+    ))
 }
 
 /// 保存先が開いたときのままか（16.34.14）。
@@ -489,7 +502,8 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
     }
 }
 
-/// 保存する（一時ファイル → 検証 → 置き換え）。失敗しても `target` は変えない。
+/// 保存する（一時ファイル → 検証 → 置き換え）。
+/// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
 pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
     check_unchanged(target, snapshot.expected)?;
     let temp = temp_path(target);
@@ -530,16 +544,17 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
     std::fs::rename(&temp, target)
         .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
-    sync_dir(target).map_err(|e| {
-        VdocError::io(
-            "保存先は置き換わりましたが、フォルダの更新を確定できません",
-            &e,
-        )
-    })?;
-
+    // rename が成功した時点で保存先は新しい内容になっている。ここから先の失敗を
+    // Err として返すと、呼び出し側が旧 stamp のままになり次回保存が Conflict する。
+    // 検証済み temp の stamp は rename で保持されるため、それをそのまま採用する。
     project.path = target.to_path_buf();
     project.preserved.source = Some(target.to_path_buf());
-    project.stamp =
-        FileStamp::of(target).map_err(io_error("保存したファイルを確かめられません"))?;
-    Ok(SaveOutcome { project })
+    let durability = match sync_dir(target) {
+        Ok(()) => SaveDurability::Confirmed,
+        Err(error) => SaveDurability::Unconfirmed(error.to_string()),
+    };
+    Ok(SaveOutcome {
+        project,
+        durability,
+    })
 }

@@ -260,16 +260,26 @@ impl<S: Storage> JournalWriter<S> {
         }
         let channels = usize::from(self.format.channels);
         let max = WRITE_BLOCK_FRAMES * channels;
-        while !self.pending.is_empty() {
-            let take = self.pending.len().min(max);
-            let block = encode_block(&self.pending[..take], channels, self.persisted_frames);
+        // Keep a cursor into pending rather than draining each block. Vec::drain shifts
+        // the remaining PCM on every iteration, which becomes quadratic for large spills.
+        let mut consumed = 0usize;
+        while consumed < self.pending.len() {
+            let take = (self.pending.len() - consumed).min(max);
+            let end = consumed + take;
+            let block = encode_block(
+                &self.pending[consumed..end],
+                channels,
+                self.persisted_frames,
+            );
             let written = self
                 .storage
                 .write_at(self.persisted_len, &block)
                 .and_then(|()| self.storage.sync());
             if let Err(e) = written {
-                // 書きかけのブロックを残さない（残っても復旧で CRC により捨てられる）。
+                // Keep the successfully persisted prefix consumed, but retain the failed
+                // block and everything after it for a later retry.
                 let _ = self.storage.truncate(self.persisted_len);
+                self.pending.drain(..consumed);
                 let failure = IoFailure::from_io(&e);
                 self.failure = Some(failure.clone());
                 return Err(AudioError::Io {
@@ -279,8 +289,9 @@ impl<S: Storage> JournalWriter<S> {
             }
             self.persisted_len += block.len() as u64;
             self.persisted_frames += (take / channels) as u64;
-            self.pending.drain(..take);
+            consumed = end;
         }
+        self.pending.drain(..consumed);
         self.failure = None;
         Ok(self.persisted_frames)
     }
@@ -789,6 +800,65 @@ mod tests {
             self.bytes.truncate(len as usize);
             Ok(())
         }
+    }
+
+    #[test]
+    fn multi_block_persist_compacts_once_and_retains_only_unwritten_suffix() {
+        struct FailSecondWrite {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+        impl Storage for FailSecondWrite {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                self.writes += 1;
+                let offset = offset as usize;
+                self.bytes.truncate(offset);
+                if self.writes == 3 {
+                    self.bytes.extend_from_slice(&bytes[..bytes.len() / 3]);
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                self.bytes.truncate(len as usize);
+                Ok(())
+            }
+        }
+
+        let frames = WRITE_BLOCK_FRAMES + 10;
+        let samples = ramp(frames, 2, 0);
+        let mut writer = JournalWriter::with_storage(
+            FailSecondWrite {
+                bytes: Vec::new(),
+                writes: 0,
+            },
+            STEREO_48K,
+            0,
+        )
+        .unwrap();
+        writer.append(&samples);
+        assert!(writer.persist().is_err());
+        assert_eq!(
+            writer.persisted_frames(),
+            u64::try_from(WRITE_BLOCK_FRAMES).unwrap()
+        );
+        assert_eq!(
+            writer.pending(),
+            &samples[WRITE_BLOCK_FRAMES * 2..],
+            "the committed prefix is removed once and only the failed suffix remains"
+        );
+        writer.persist().unwrap();
+        assert_eq!(writer.persisted_frames(), u64::try_from(frames).unwrap());
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        let mut restored = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            restored.extend(block);
+        }
+        assert_eq!(restored, samples);
     }
 
     #[test]

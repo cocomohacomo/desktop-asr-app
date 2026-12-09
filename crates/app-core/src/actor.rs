@@ -223,6 +223,7 @@ struct Actor {
 impl Actor {
     #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
+        self.reap_recording_stops();
         match message {
             Message::Execute(command, reply) => {
                 let (result, mut events) = match self.core.read_only_rejection(&command) {
@@ -423,6 +424,12 @@ impl Actor {
             }
         }
         true
+    }
+
+    /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
+    /// 録音開始・停止のたびと通常メッセージ処理時に呼び、JoinHandle を蓄積させない。
+    fn reap_recording_stops(&mut self) {
+        reap_finished_recording_workers(&mut self.recording_stops);
     }
 
     /// 文書が替わったら再生を止める。
@@ -945,10 +952,52 @@ impl Actor {
     }
 }
 
+fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
+    let mut running = Vec::with_capacity(workers.len());
+    for worker in workers.drain(..) {
+        if worker.is_finished() {
+            if worker.join().is_err() {
+                eprintln!("app-core: 録音停止スレッドが異常終了しました");
+            }
+        } else {
+            running.push(worker);
+        }
+    }
+    *workers = running;
+}
+
 /// あれば消す（無ければ何もしない）。
 fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod recording_stop_tests {
+    use super::*;
+
+    #[test]
+    fn completed_recording_stop_handles_are_joined_and_removed() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let running = thread::spawn(move || {
+            let _ = release_rx.recv();
+        });
+        let completed = thread::spawn(|| {});
+        while !completed.is_finished() {
+            thread::yield_now();
+        }
+
+        let mut workers = vec![completed, running];
+        reap_finished_recording_workers(&mut workers);
+        assert_eq!(workers.len(), 1, "only the live worker should remain");
+
+        release_tx.send(()).unwrap();
+        while !workers[0].is_finished() {
+            thread::yield_now();
+        }
+        reap_finished_recording_workers(&mut workers);
+        assert!(workers.is_empty(), "finished handles must be released");
     }
 }
