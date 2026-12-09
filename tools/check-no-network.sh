@@ -9,7 +9,10 @@ cd "$(dirname "$0")/.."
 fail=0
 bad() { echo "NG: $*"; fail=1; }
 
-deps=$(cargo tree -p desktop-asr -e normal --prefix none 2>/dev/null | awk '{print $1}' | sort -u)
+if ! deps=$(cargo tree -p desktop-asr -e normal --prefix none 2>/dev/null | awk '{print $1}' | sort -u); then
+  bad "依存グラフを取得できない（cargo tree -p desktop-asr）"
+  deps=""
+fi
 for c in reqwest ureq hyper isahc curl attohttpc surf sentry opentelemetry tauri-plugin-http tauri-plugin-updater; do
   grep -qx "$c" <<<"$deps" && bad "依存に $c がある"
 done

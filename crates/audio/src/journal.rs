@@ -862,6 +862,61 @@ mod tests {
     }
 
     #[test]
+    fn sync_failure_keeps_audio_and_retries_without_advancing_durability() {
+        struct FailSyncOnce {
+            bytes: Vec<u8>,
+            fail_sync: bool,
+        }
+        impl Storage for FailSyncOnce {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                let offset = usize::try_from(offset).unwrap();
+                self.bytes.truncate(offset);
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                if std::mem::take(&mut self.fail_sync) {
+                    Err(io::Error::other("injected fsync failure"))
+                } else {
+                    Ok(())
+                }
+            }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                self.bytes.truncate(usize::try_from(len).unwrap());
+                Ok(())
+            }
+        }
+
+        let mut writer = JournalWriter::with_storage(
+            FailSyncOnce {
+                bytes: Vec::new(),
+                fail_sync: false,
+            },
+            STEREO_48K,
+            0,
+        )
+        .unwrap();
+        let samples = ramp(32, 2, 0);
+        writer.append(&samples);
+        writer.storage.fail_sync = true;
+
+        assert!(
+            writer.persist().is_err(),
+            "a failed fsync must not advance the durable boundary"
+        );
+        assert_eq!(writer.persisted_frames(), 0);
+        assert_eq!(writer.captured_frames(), 32);
+        assert_eq!(writer.pending(), samples);
+        assert_eq!(writer.storage.bytes.len() as u64, HEADER_LEN);
+
+        writer.persist().unwrap();
+        assert_eq!(writer.persisted_frames(), 32);
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), samples);
+        assert!(reader.next_block().unwrap().is_none());
+    }
+
+    #[test]
     fn disk_full_keeps_captured_audio_and_retries() {
         let mut w = JournalWriter::with_storage(Flaky::default(), STEREO_48K, 0).unwrap();
         w.append(&ramp(10, 2, 0));

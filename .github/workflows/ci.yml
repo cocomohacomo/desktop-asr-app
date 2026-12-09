@@ -33,6 +33,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev
       - run: cargo fmt --all --check
+      # オンプレミス要件: 外部通信・テレメトリの依存や権限を静的検査する。
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: bash tools/check-no-network.sh
       - run: cargo clippy --workspace --all-targets --all-features --locked
       # 生成済みの TypeScript 型が契約と一致することも検査する（crates/contract のテスト）
       # 実機（音声デバイス・ASRモデル）が必要なテストは #[ignore] とし、CIでは実行しない

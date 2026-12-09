@@ -21,3 +21,24 @@
 - 認識中の RSS 増加（約 0.65 GB）はエンジン（モデル・推論の作業領域）で、Segment 数に比例して増え続けない。
 - 実機（Windows・ノート PC）では CPU が少ないことが多いので、リリース判定では対象機で取り直す。
 - 録音と同時の認識・バッチの縮退（AT-021）は単体テストで確認済み。実機での同時負荷は未測定。
+
+
+## 録音ジャーナルの100ms永続化ベンチマーク（R07）
+
+録音ジャーナルの実ストレージ同期性能は、ASRのE2E測定とは分けて測る。
+次のコマンドは実ファイルに対して100ms相当（16kHz monoなら1,600 frames）のPCMを追記し、
+各回で sync_data を実行する。既定は1時間分（36,000回）で、実行環境の一時ディレクトリを使う。
+
+```bash
+cargo run --release -p audio --example journal_bench
+# ストレージを指定して60分試験
+JOURNAL_BENCH_DIR=/path/to/test-volume JOURNAL_BENCH_SECONDS=3600 \
+  cargo run --release -p audio --example journal_bench
+```
+
+結果には全体時間、実効スループット、persist処理遅延のp50/p95/p99/max、最大未保存PCM容量、
+ジャーナルサイズを出す。SSD・HDD・USBストレージ等で個別に実行し、結果とOS/FS/デバイスを
+記録すること。CIでは実機依存のため実行せず、ビルド・テスト対象としてコンパイルする。
+
+このベンチマークは実測ツールであり、まだ対象WindowsノートPC・USBストレージ等の測定結果を
+代替しない。リリース判定では実機結果を別途記録する。
