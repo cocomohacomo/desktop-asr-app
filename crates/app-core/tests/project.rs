@@ -725,7 +725,7 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         |e| matches!(e, CoreEvent::ProjectChanged { project } if project.path.is_none()),
     );
     assert!(
-        dir.join("copy.vdoc.lock").exists(),
+        project_lock_path(&copy).exists(),
         "閉じても排他ロックの file identity は残す"
     );
 
