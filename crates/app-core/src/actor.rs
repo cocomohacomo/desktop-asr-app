@@ -361,6 +361,7 @@ impl Actor {
                     let _ = self.sender.send(Message::ShutdownFinalize);
                     return true;
                 }
+                self.release_recording_marker();
                 self.release_lock();
                 self.journal_on_exit();
                 drop(self.services.player.take());
