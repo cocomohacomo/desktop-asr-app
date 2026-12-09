@@ -372,7 +372,7 @@ mod tests {
     use super::*;
 
     fn test_project_id(n: u8) -> Id16 {
-        Id16::parse(&format!("000000000000000{n}")).unwrap()
+        Id16::parse(&format!("{:015x}{n:x}", std::process::id())).unwrap()
     }
 
     fn dir(name: &str) -> PathBuf {
