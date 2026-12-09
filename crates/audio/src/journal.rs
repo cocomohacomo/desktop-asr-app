@@ -838,7 +838,10 @@ mod tests {
         ).unwrap();
         writer.append(&samples);
         assert!(writer.persist().is_err());
-        assert_eq!(writer.persisted_frames(), WRITE_BLOCK_FRAMES);
+        assert_eq!(
+            writer.persisted_frames(),
+            u64::try_from(WRITE_BLOCK_FRAMES).unwrap()
+        );
         assert_eq!(
             writer.pending(),
             &samples[WRITE_BLOCK_FRAMES * 2..],
