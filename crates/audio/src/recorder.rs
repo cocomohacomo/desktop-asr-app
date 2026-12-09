@@ -135,13 +135,23 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
     let mut gaps = Vec::new();
     let mut previous_end = 0_u64;
     for (index, line) in contents.lines().enumerate() {
-        let invalid = || std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{}:{}: invalid recording gap entry", path.display(), index + 1),
-        );
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}:{}: invalid recording gap entry", path.display(), index + 1),
+            )
+        };
         let mut fields = line.split_whitespace();
-        let at = fields.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
-        let frames = fields.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
+        let at = fields
+            .next()
+            .ok_or_else(invalid)?
+            .parse::<u64>()
+            .map_err(|_| invalid())?;
+        let frames = fields
+            .next()
+            .ok_or_else(invalid)?
+            .parse::<u64>()
+            .map_err(|_| invalid())?;
         if fields.next().is_some() || frames == 0 || at < previous_end {
             return Err(invalid());
         }
@@ -1110,7 +1120,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod gaps_integrity_tests {
     use super::read_gaps;
@@ -1118,7 +1127,10 @@ mod gaps_integrity_tests {
     use std::path::PathBuf;
 
     fn fixture(name: &str, contents: Option<&[u8]>) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("audio-gaps-{}-{name}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "audio-gaps-{}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let journal = root.join("recording.jrn");
@@ -1152,7 +1164,11 @@ mod gaps_integrity_tests {
             ("overflow", &b"18446744073709551615 1\n"[..]),
         ] {
             let (root, journal) = fixture(name, Some(contents));
-            assert_eq!(read_gaps(&journal).unwrap_err().kind(), ErrorKind::InvalidData, "{name}");
+            assert_eq!(
+                read_gaps(&journal).unwrap_err().kind(),
+                ErrorKind::InvalidData,
+                "{name}"
+            );
             let _ = std::fs::remove_dir_all(root);
         }
     }
