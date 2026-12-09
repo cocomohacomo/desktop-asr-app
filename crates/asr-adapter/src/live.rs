@@ -296,18 +296,11 @@ impl LiveEngine {
         if samples.is_empty() {
             return Ok(());
         }
-        let n = samples.len() as u64;
-        loop {
-            let queued = self.counters.queued.load(Ordering::Acquire);
-            if queued == 0 || queued + n <= self.max_queued {
-                break;
-            }
-            if self.is_stopped() {
-                return Err(AsrError::Stopped);
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        self.enqueue(samples)
+        let n = u64::try_from(samples.len()).map_err(|_| AsrError::Backlog {
+            samples: u64::MAX,
+        })?;
+        self.reserve_queue(n, true)?;
+        self.enqueue_reserved(samples, n)
     }
 
     /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
@@ -316,18 +309,44 @@ impl LiveEngine {
         if samples.is_empty() {
             return Ok(());
         }
-        let n = samples.len() as u64;
-        let queued = self.counters.queued.load(Ordering::Acquire);
-        if queued > 0 && queued + n > self.max_queued {
+        let n = u64::try_from(samples.len()).map_err(|_| AsrError::Backlog {
+            samples: u64::MAX,
+        })?;
+        if let Err(error) = self.reserve_queue(n, false) {
             self.counters.skipped.fetch_add(n, Ordering::AcqRel);
-            return Err(AsrError::Backlog { samples: n });
+            return Err(error);
         }
-        self.enqueue(samples)
+        self.enqueue_reserved(samples, n)
     }
 
-    fn enqueue(&self, samples: Vec<f32>) -> Result<()> {
-        let n = samples.len() as u64;
-        self.counters.queued.fetch_add(n, Ordering::AcqRel);
+    /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
+    fn reserve_queue(&self, n: u64, wait: bool) -> Result<()> {
+        if n > self.max_queued {
+            return Err(AsrError::Backlog { samples: n });
+        }
+        loop {
+            if self.is_stopped() {
+                return Err(AsrError::Stopped);
+            }
+            let queued = self.counters.queued.load(Ordering::Acquire);
+            let Some(next) = queued.checked_add(n) else {
+                return Err(AsrError::Backlog { samples: n });
+            };
+            if next <= self.max_queued
+                && self.counters.queued.compare_exchange_weak(
+                    queued, next, Ordering::AcqRel, Ordering::Acquire
+                ).is_ok()
+            {
+                return Ok(());
+            }
+            if !wait {
+                return Err(AsrError::Backlog { samples: n });
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn enqueue_reserved(&self, samples: Vec<f32>, n: u64) -> Result<()> {
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
         self.commands
             .send(Command::Pcm { epoch, samples })
