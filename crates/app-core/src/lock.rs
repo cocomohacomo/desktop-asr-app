@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 
 /// ロックの所有者（この実行）。
@@ -164,22 +165,42 @@ fn take_over_stale_lock(path: &Path, observed: &[u8], me: &Owner) -> bool {
     result.unwrap_or(false)
 }
 
-/// Acquire a short-lived cross-process claim. A stale claim is reclaimed by
-/// hard-linking it to a deterministic tombstone before unlinking the live name.
-/// The tombstone is intentionally retained: it is the one-winner token that
-/// prevents a delayed contender from reclaiming a newer claim generation.
+/// Serialize every mutation of a takeover claim with an OS-managed lock.
+///
+/// The guard file is stable and is never removed. The kernel releases its lock
+/// when the process exits, including after a crash. Claim contents remain as a
+/// compatibility marker for older app versions and to identify stale owners.
+fn claim_guard(path: &Path) -> std::io::Result<std::fs::File> {
+    let guard_path = appended_path(path, ".guard");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(guard_path)?;
+    FileExt::lock(&file)?;
+    Ok(file)
+}
+
+/// Acquire a short-lived cross-process claim. Claim writes are staged and linked
+/// only after the complete owner record is synced, so a crash cannot leave a
+/// partially-written claim at the public path. The OS guard serializes stale
+/// claim removal and creation, making recovery idempotent across restarts.
 pub(crate) fn acquire_claim(path: &Path, me: &Owner) -> std::io::Result<()> {
+    let _guard = claim_guard(path)?;
+    let pending = appended_path(path, ".pending");
+    // A pending file can only be left by a process that crashed while holding
+    // the OS guard. No cooperating writer can still be using it now.
+    match std::fs::remove_file(&pending) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
     let body = serde_json::to_vec(me).map_err(std::io::Error::other)?;
     for _ in 0..2 {
-        match OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
-                    drop(file);
-                    remove_claim_if_owned(path, me);
-                    return Err(error);
-                }
-                return Ok(());
-            }
+        match create_claim_atomically(path, &pending, &body) {
+            Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let observed = std::fs::read(path)?;
                 if !reclaim_stale_claim(path, &observed, me) {
@@ -198,8 +219,31 @@ pub(crate) fn acquire_claim(path: &Path, me: &Owner) -> std::io::Result<()> {
     ))
 }
 
-/// Only one contender can create the generation-specific hard link. If hard
-/// links are unsupported, or the claim is legacy/malformed, recovery fails closed.
+/// Publish a complete claim without exposing an empty or partially-written file.
+fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(pending)?;
+    if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(pending);
+        return Err(error);
+    }
+    drop(file);
+
+    // hard_link is atomic and does not replace an existing claim. If the
+    // filesystem does not support it, fail closed rather than weaken locking.
+    if let Err(error) = std::fs::hard_link(pending, path) {
+        let _ = std::fs::remove_file(pending);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(pending);
+    Ok(())
+}
+
+/// Called only while the stable OS guard is held. No cooperating contender can
+/// replace the claim between the identity check and unlink.
 fn reclaim_stale_claim(path: &Path, observed: &[u8], me: &Owner) -> bool {
     let Some(owner) = serde_json::from_slice::<Owner>(observed).ok() else {
         return false;
@@ -208,24 +252,19 @@ fn reclaim_stale_claim(path: &Path, observed: &[u8], me: &Owner) -> bool {
         || owner.instance.len() != 16
         || !owner.instance.bytes().all(|byte| byte.is_ascii_hexdigit())
         || owner_process_alive(&owner) != Some(false)
-    {
-        return false;
-    }
-    let tombstone = appended_path(path, &format!(".recovered-{}", owner.instance));
-    if std::fs::hard_link(path, &tombstone).is_err() {
-        return false;
-    }
-    if std::fs::read(&tombstone).ok().as_deref() != Some(observed)
         || std::fs::read(path).ok().as_deref() != Some(observed)
     {
-        // Keep the tombstone as evidence. Never delete a claim whose generation
-        // changed while it was being inspected.
         return false;
     }
     std::fs::remove_file(path).is_ok()
 }
 
 pub(crate) fn release_claim(path: &Path, me: &Owner) {
+    let Ok(_guard) = claim_guard(path) else {
+        // Leaving an owned claim behind is safe: the next process can identify
+        // it as stale after this process exits.
+        return;
+    };
     remove_claim_if_owned(path, me);
 }
 
@@ -499,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn crashed_takeover_claim_is_reclaimed_without_deleting_its_tombstone() {
+    fn crashed_takeover_claim_is_reclaimed_even_if_a_legacy_tombstone_exists() {
         let dir = dir("crashed-claim");
         let vdoc = dir.join("meeting.vdoc");
         let me = Owner::current();
@@ -528,10 +567,58 @@ mod tests {
             ..me.clone()
         };
         std::fs::write(&claim_path, serde_json::to_vec(&stale_claim).unwrap()).unwrap();
+        // A process may also have died while writing the staged claim.
+        std::fs::write(appended_path(&claim_path, ".pending"), b"partial claim").unwrap();
+        // Simulate R16's crash window: the old tombstone exists while the
+        // original stale claim remains. R17 must not depend on creating it again.
+        let legacy_tombstone = appended_path(&claim_path, ".recovered-deadc1a1dead0001");
+        std::fs::write(&legacy_tombstone, b"legacy recovery marker").unwrap();
 
         assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
         assert!(!claim_path.exists());
-        assert!(appended_path(&claim_path, ".recovered-deadc1a1dead0001").exists());
+        assert!(!appended_path(&claim_path, ".pending").exists());
+        assert!(legacy_tombstone.exists());
+        assert!(appended_path(&claim_path, ".guard").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_guard_is_released_after_abrupt_process_exit() {
+        const CHILD_ENV: &str = "APP_CORE_CLAIM_GUARD_CHILD";
+        if let Some(value) = std::env::var_os(CHILD_ENV) {
+            let path = PathBuf::from(value);
+            let _guard = claim_guard(&path).unwrap();
+            let owner = Owner::current();
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(&serde_json::to_vec(&owner).unwrap())
+                .unwrap();
+            file.sync_all().unwrap();
+            // Bypass Rust destructors to model an abrupt process termination.
+            std::process::exit(0);
+        }
+
+        let dir = dir("claim-guard-crash");
+        let claim_path = dir.join("meeting.takeover");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lock::tests::claim_guard_is_released_after_abrupt_process_exit",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, &claim_path)
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+
+        let me = Owner::current();
+        acquire_claim(&claim_path, &me).unwrap();
+        let recovered = std::fs::read(&claim_path).unwrap();
+        assert_eq!(serde_json::from_slice::<Owner>(&recovered).unwrap(), me);
+        release_claim(&claim_path, &me);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
