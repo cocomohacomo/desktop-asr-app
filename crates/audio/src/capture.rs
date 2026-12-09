@@ -224,7 +224,9 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     let rate = config.sample_rate;
     let channels = config.channels;
     if rate == 0 || channels == 0 || channels > 32 {
-        return Err(AudioError::Device("録音デバイスの形式が対応範囲外です。".into()));
+        return Err(AudioError::Device(
+            "録音デバイスの形式が対応範囲外です。".into(),
+        ));
     }
     let capacity = usize::try_from(rate)
         .ok()
