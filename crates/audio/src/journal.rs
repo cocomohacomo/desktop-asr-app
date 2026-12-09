@@ -969,13 +969,15 @@ mod tests {
         let mut writer = JournalWriter::with_storage(
             FailWriteAndTruncateOnce {
                 bytes: Vec::new(),
-                fail_write: true,
-                fail_truncate: true,
+                fail_write: false,
+                fail_truncate: false,
             },
             STEREO_48K,
             0,
         )
         .unwrap();
+        writer.storage.fail_write = true;
+        writer.storage.fail_truncate = true;
         writer.append(&samples);
         let error = writer.persist().unwrap_err();
         assert!(
