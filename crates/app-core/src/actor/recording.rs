@@ -121,7 +121,7 @@ impl Actor {
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
                     let finalize_sender = sender.clone();
-                    let finalize_job = job.clone();
+                    let finalize_job = job;
                     let finalized = thread::Builder::new()
                         .name("recording-asr-finalize".into())
                         .spawn(move || {
