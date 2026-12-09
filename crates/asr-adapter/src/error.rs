@@ -45,7 +45,10 @@ impl fmt::Display for AsrError {
                 message.as_deref().unwrap_or("")
             ),
             Self::Stopped => write!(f, "ASRエンジンは停止しています"),
-            Self::Backpressure => write!(f, "音声認識が処理に追いつかず、供給上限に達しました。録音音声は保存されています。録音終了後に再認識してください。"),
+            Self::Backpressure => write!(
+                f,
+                "音声認識が処理に追いつかず、供給上限に達しました。録音音声は保存されています。録音終了後に再認識してください。"
+            ),
             Self::Decode(m) => write!(f, "音声を読み込めません: {m}"),
         }
     }
