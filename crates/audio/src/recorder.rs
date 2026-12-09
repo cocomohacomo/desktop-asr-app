@@ -245,6 +245,62 @@ impl<S: Storage> UnsavedTail<S> {
     }
 }
 
+impl UnsavedTail<File> {
+    /// If the recording destination still cannot be written at shutdown, persist the
+    /// in-memory tail as an independently recoverable emergency part in the OS temp area.
+    pub fn persist_emergency(&self) -> Result<Option<PathBuf>, AudioError> {
+        let slot = self.0.lock().map_err(|_| {
+            AudioError::Device("録音の末尾を退避できません（内部の状態が壊れています）".into())
+        })?;
+        let Some(state) = slot.as_ref() else {
+            return Ok(None);
+        };
+        let main_path = state.main.path().ok_or_else(|| {
+            AudioError::Format("録音ファイルの保存先が分かりません。".into())
+        })?;
+        let (dir, start, samples) = if let Some((part_path, part_start, part_frames)) = &state.part {
+            let dir = part_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-emergency"));
+            (dir, part_start.saturating_add(*part_frames), state.after.as_slice())
+        } else {
+            (
+                std::env::temp_dir().join("desktop-asr-emergency"),
+                state.main.persisted_frames(),
+                state.main.pending_samples(),
+            )
+        };
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AudioError::io("緊急退避先を作れません", &e))?;
+        let path = emergency_part_path(&dir, main_path, start);
+        let mut writer = if path.exists() {
+            JournalWriter::open_append(&path)?
+        } else {
+            JournalWriter::create(&path, state.main.format(), 0)?
+        };
+        if writer.format() != state.main.format() {
+            return Err(AudioError::Format("緊急退避した録音の形式が合いません。".into()));
+        }
+        let channels = usize::from(writer.format().channels);
+        let skip = usize::try_from(writer.persisted_frames())
+            .ok()
+            .and_then(|frames| frames.checked_mul(channels))
+            .ok_or_else(|| AudioError::Format("緊急退避した録音の長さが不正です。".into()))?;
+        if skip > samples.len() {
+            return Err(AudioError::Format("緊急退避した録音が末尾より長くなっています。".into()));
+        }
+        writer.append(&samples[skip..]);
+        match writer.finish() {
+            Ok(_) => Ok(Some(path)),
+            Err(failed) => Err(failed.0),
+        }
+    }
+}
+
 impl<S: Storage> std::fmt::Debug for UnsavedTail<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UnsavedTail")
