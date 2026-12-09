@@ -1,6 +1,6 @@
 //! アクターの録音（開始・終了・録音器からの知らせ）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::{self};
 
 use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
@@ -80,7 +80,7 @@ impl Actor {
         };
         match self.core.begin_recording(start, recognizer.is_some()) {
             Ok((_, events)) => {
-                self.recording_marker = Some(marker);
+                self.recording_marker = Some(marker.to_path_buf());
                 self.recorder = Some(recorder);
                 (CommandResult::Accepted, events)
             }
