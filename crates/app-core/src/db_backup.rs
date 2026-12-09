@@ -297,11 +297,10 @@ impl DbBackups {
                 format!("バックアップの目録を書けません: {e}")
             })?;
         drop(file);
-        std::fs::rename(&temp, self.meta(id))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&temp);
-                format!("バックアップの目録を確定できません: {e}")
-            })?;
+        std::fs::rename(&temp, self.meta(id)).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("バックアップの目録を確定できません: {e}")
+        })?;
         sync_backup_dir(&self.dir)
             .map_err(|e| format!("バックアップの目録を永続化できません: {e}"))?;
         Ok(DbBackupInfo {
