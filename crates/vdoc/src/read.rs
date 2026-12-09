@@ -95,6 +95,32 @@ pub struct OpenedProject {
     pub history: History,
 }
 
+/// プロジェクト ID だけを読む。ロック状態の照会用に音声エントリ全体の検証を避ける。
+/// project.json の上限・JSON 形状・ID 形式は検査する。
+pub fn project_id(path: &Path) -> VdocResult<Id16> {
+    let file = File::open(path).map_err(|e| VdocError::io("ファイルを開けません", &e))?;
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| match e {
+        zip::result::ZipError::Io(io) => VdocError::io("ファイルを読めません", &io),
+        other => VdocError::new(
+            VdocErrorKind::NotVdoc,
+            format!(".vdoc（ZIP）として読めません: {other}"),
+        ),
+    })?;
+    let mut entry = zip
+        .by_name(PROJECT)
+        .map_err(|e| zip_error("project.json を読めません", &e))?;
+    if entry.size() > MAX_MANIFEST_BYTES {
+        return unsafe_("project.json が大きすぎます。");
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|e| VdocError::io("project.json を読めません", &e))?;
+    let project: ProjectFile = parse_json(&bytes, &Limits::default(), PROJECT)?;
+    Id16::parse(&project.project_id)
+        .ok_or_else(|| VdocError::new(VdocErrorKind::Reference, "プロジェクトIDが不正です。"))
+}
+
 /// 既定の上限で開く。
 pub fn open(path: &Path) -> VdocResult<OpenedProject> {
     open_with_limits(path, &Limits::default())
