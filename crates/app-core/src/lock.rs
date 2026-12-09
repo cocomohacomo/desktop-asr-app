@@ -20,7 +20,10 @@ pub struct Owner {
     pub host: String,
     pub user: String,
     pub pid: u32,
-    /// アプリの実行ごとの ID（PID の再利用と区別する）。
+    /// OS が示すプロセス開始識別子（PID 再利用を区別する）。旧ロックには存在しない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start: Option<String>,
+    /// アプリの実行ごとの ID。
     pub instance: String,
     pub acquired_at: String,
 }
@@ -32,6 +35,7 @@ impl Owner {
             host: host_name(),
             user: user_name(),
             pid: std::process::id(),
+            process_start: process_start_identity(std::process::id()),
             instance: format!("{:016x}", rand::random::<u64>()),
             acquired_at: vdoc::now_iso8601(),
         }
@@ -80,7 +84,11 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
                 "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
             );
         };
-        if owner.instance == me.instance {
+        if owner.instance == me.instance
+            && owner.pid == me.pid
+            && owner.host == me.host
+            && owner.process_start == me.process_start
+        {
             return Acquired::Owned(path);
         }
         if owner.host != me.host {
@@ -89,7 +97,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
                 owner.describe()
             ));
         }
-        match process_alive(owner.pid) {
+        match owner_process_alive(&owner) {
             Some(false) => {
                 // 同じ PC で所有者のプロセスが無い: 異常終了の残り。消して取り直す。
                 if std::fs::remove_file(&path).is_err() {
@@ -115,10 +123,14 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
         return Some("所有者の分からない編集ロックがあります".into());
     };
-    if owner.instance == me.instance {
+    if owner.instance == me.instance
+        && owner.pid == me.pid
+        && owner.host == me.host
+        && owner.process_start == me.process_start
+    {
         return None;
     }
-    if owner.host == me.host && process_alive(owner.pid) == Some(false) {
+    if owner.host == me.host && owner_process_alive(&owner) == Some(false) {
         return None;
     }
     Some(format!("{} が編集中です", owner.describe()))
@@ -139,7 +151,12 @@ pub fn release(lock: &Path, me: &Owner) {
     let mine = std::fs::read(lock)
         .ok()
         .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
-        .is_some_and(|o| o.instance == me.instance);
+        .is_some_and(|o| {
+            o.instance == me.instance
+                && o.pid == me.pid
+                && o.host == me.host
+                && o.process_start == me.process_start
+        });
     if mine {
         let _ = std::fs::remove_file(lock);
     }
@@ -171,6 +188,62 @@ fn user_name() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// ロック所有者のプロセスが同じ実行のまま生きているか。
+/// 古いロック（processStart なし）は PID が存在する限り安全側で「生存」と扱う。
+pub(crate) fn owner_process_alive(owner: &Owner) -> Option<bool> {
+    match process_alive(owner.pid) {
+        Some(false) => Some(false),
+        Some(true) => match &owner.process_start {
+            Some(expected) => process_start_identity(owner.pid).map(|actual| actual == *expected),
+            None => Some(true),
+        },
+        None => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_start_identity(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // comm（field 2）は空白や括弧を含められるため、最後の ')' から field 3 を読む。
+    let fields = stat.rsplit_once(')')?.1.split_whitespace();
+    fields.into_iter().nth(19).map(str::to_owned) // field 22: starttime ticks
+}
+
+#[cfg(windows)]
+fn process_start_identity(pid: u32) -> Option<String> {
+    let script = format!(
+        "(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks"
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(script)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(target_os = "macos")]
+fn process_start_identity(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn process_start_identity(_pid: u32) -> Option<String> {
+    None
 }
 
 /// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
@@ -242,6 +315,25 @@ mod tests {
     }
 
     #[test]
+    fn reused_pid_with_different_process_start_is_not_treated_as_owner() {
+        let current = Owner::current();
+        let stale = Owner {
+            process_start: Some("different-process-start".into()),
+            ..current
+        };
+        assert_eq!(owner_process_alive(&stale), Some(false));
+    }
+
+    #[test]
+    fn legacy_lock_with_live_pid_is_kept_as_active() {
+        let current = Owner {
+            process_start: None,
+            ..Owner::current()
+        };
+        assert_eq!(owner_process_alive(&current), Some(true));
+    }
+
+    #[test]
     fn stale_lock_of_a_dead_process_on_this_pc_is_taken_over() {
         let dir = dir("stale");
         let vdoc = dir.join("会議.vdoc");
@@ -259,6 +351,7 @@ mod tests {
         child.wait().unwrap();
         let stale = Owner {
             pid: dead,
+            process_start: None,
             instance: "dead".into(),
             ..me.clone()
         };
