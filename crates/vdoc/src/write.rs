@@ -402,21 +402,22 @@ fn write_container(
     w.json(PROJECT, &project)?;
     let files = to_files(&snapshot.document, &snapshot.speakers);
     let extra = |name: &str| preserved.file_extra.get(name);
-    let documents = [
-        (CHUNKS, with_extra(&files.chunks, extra(CHUNKS))),
-        (TRANSCRIPT, with_extra(&files.transcript, extra(TRANSCRIPT))),
-        (ALIGNMENT, with_extra(&files.alignment, extra(ALIGNMENT))),
-        (SPEAKERS, with_extra(&files.speakers, extra(SPEAKERS))),
-        (LINEAGE, with_extra(&files.lineage, extra(LINEAGE))),
-    ];
-    debug_assert!(documents.iter().map(|d| d.0).eq(DOCUMENT_FILES));
     let (mut shas, mut bodies) = (BTreeMap::new(), HashMap::new());
-    for (name, value) in documents {
+    let mut add_document = |name: &str, value: serde_json::Value| -> VdocResult<()> {
         let bytes = to_json(name, &value)?;
         let sha = w.bytes(name, true, &bytes)?;
         shas.insert(name.to_owned(), sha.clone());
         bodies.insert(sha, bytes);
-    }
+        Ok(())
+    };
+    // Serialize one document entry at a time rather than retaining five Value trees.
+    add_document(CHUNKS, with_extra(&files.chunks, extra(CHUNKS)))?;
+    add_document(TRANSCRIPT, with_extra(&files.transcript, extra(TRANSCRIPT)))?;
+    add_document(ALIGNMENT, with_extra(&files.alignment, extra(ALIGNMENT)))?;
+    add_document(SPEAKERS, with_extra(&files.speakers, extra(SPEAKERS)))?;
+    add_document(LINEAGE, with_extra(&files.lineage, extra(LINEAGE)))?;
+    drop(add_document);
+    debug_assert_eq!(DOCUMENT_FILES.len(), shas.len());
 
     copy_unknown(&mut w, preserved)?;
 
