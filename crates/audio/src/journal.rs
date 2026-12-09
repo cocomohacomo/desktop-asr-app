@@ -813,21 +813,23 @@ mod tests {
                 self.writes += 1;
                 let offset = offset as usize;
                 self.bytes.truncate(offset);
-                if self.writes == 2 {
+                if self.writes == 3 {
                     self.bytes.extend_from_slice(&bytes[..bytes.len() / 3]);
                     return Err(io::Error::from(io::ErrorKind::StorageFull));
                 }
                 self.bytes.extend_from_slice(bytes);
                 Ok(())
             }
-            fn sync(&mut self) -> io::Result<()> { Ok(()) }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
             fn truncate(&mut self, len: u64) -> io::Result<()> {
                 self.bytes.truncate(len as usize);
                 Ok(())
             }
         }
 
-        let frames = WRITE_BLOCK_FRAMES as usize + 10;
+        let frames = WRITE_BLOCK_FRAMES + 10;
         let samples = ramp(frames, 2, 0);
         let mut writer = JournalWriter::with_storage(
             FailSecondWrite { bytes: Vec::new(), writes: 0 },
@@ -839,11 +841,11 @@ mod tests {
         assert_eq!(writer.persisted_frames(), WRITE_BLOCK_FRAMES);
         assert_eq!(
             writer.pending(),
-            &samples[WRITE_BLOCK_FRAMES as usize * 2..],
+            &samples[WRITE_BLOCK_FRAMES * 2..],
             "the committed prefix is removed once and only the failed suffix remains"
         );
         writer.persist().unwrap();
-        assert_eq!(writer.persisted_frames(), frames as u64);
+        assert_eq!(writer.persisted_frames(), u64::try_from(frames).unwrap());
         let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
         let mut restored = Vec::new();
         while let Some(block) = reader.next_block().unwrap() {
