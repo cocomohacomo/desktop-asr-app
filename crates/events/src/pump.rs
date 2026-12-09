@@ -169,9 +169,7 @@ mod tests {
 
         let pump = EventPump::new(
             move |event: usize| {
-                if event == 1 {
-                    panic!("injected handler panic");
-                }
+                assert_ne!(event, 1, "injected handler panic");
                 delivered_by_handler.lock().unwrap().push(event);
             },
             move |_| {
