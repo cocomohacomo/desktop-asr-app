@@ -296,7 +296,11 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         return Some(true);
     }
     if cfg!(target_os = "linux") {
-        return Some(Path::new(&format!("/proc/{pid}")).exists());
+        return match std::fs::metadata(format!("/proc/{pid}")) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        };
     }
     if cfg!(windows) {
         let output = std::process::Command::new("tasklist")
@@ -308,13 +312,17 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         }
         return Some(String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")));
     }
-    // macOS など: kill -0（シグナルは送らない）。
-    let status = std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
+    // macOS など: ps で存在を確認する。kill -0 は EPERM と ESRCH を
+    // 同じ非ゼロ終了として扱うため、権限不足を「死亡」と誤認しない。
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "pid="])
+        .output()
         .ok()?;
-    Some(status.success())
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout);
+    Some(value.split_whitespace().any(|found| found == pid.to_string()))
 }
 
 #[cfg(test)]
