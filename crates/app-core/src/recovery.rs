@@ -357,7 +357,7 @@ mod tests {
         let marker = create_active_marker(&journal, &owner).unwrap();
 
         let found = journals_in(&dir);
-        assert!(found.is_empty());
+        assert_eq!(found, Vec::<PathBuf>::new());
         assert!(inspect(found).is_empty());
         assert_eq!(
             std::fs::read(&journal).unwrap(),
@@ -404,7 +404,7 @@ mod tests {
         std::fs::write(&journal, b"recording").unwrap();
         std::fs::write(active_marker_path(&journal), b"not-json").unwrap();
 
-        assert!(journals_in(&dir).is_empty());
+        assert_eq!(journals_in(&dir), Vec::<PathBuf>::new());
         let _ = std::fs::remove_dir_all(dir);
     }
 
