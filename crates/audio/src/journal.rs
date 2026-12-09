@@ -143,6 +143,9 @@ pub fn merge_part<S: Storage>(
     start: u64,
 ) -> Result<(), AudioError> {
     main.persist()?;
+    // Do not treat a damaged/truncated tail as clean EOF. Preserve the part and
+    // report the damage; after the valid prefix is repaired, a later retry can
+    // merge that prefix idempotently without silently deleting the source.
     let file = File::open(part).map_err(|e| AudioError::io("退避した録音を開けません", &e))?;
     let mut reader = JournalReader::new(io::BufReader::new(file))?;
     if reader.format() != main.format {
@@ -159,7 +162,11 @@ pub fn merge_part<S: Storage>(
     let channels = usize::from(main.format.channels);
     let mut position = start;
     while let Some(block) = reader.next_block()? {
-        let end = position + (block.len() / channels) as u64;
+        let block_frames = u64::try_from(block.len() / channels)
+            .map_err(|_| AudioError::Format("退避した録音の長さが不正です。".into()))?;
+        let end = position
+            .checked_add(block_frames)
+            .ok_or_else(|| AudioError::Format("退避した録音の位置が上限を超えています。".into()))?;
         let have = main.persisted_frames;
         if end > have {
             let skip = usize::try_from(have.saturating_sub(position)).unwrap_or(0) * channels;
@@ -170,6 +177,11 @@ pub fn merge_part<S: Storage>(
             }
         }
         position = end;
+    }
+    if reader.has_damaged_tail() {
+        return Err(AudioError::Format(
+            "退避した録音の末尾が破損しているため、退避ファイルを保持しました。".into(),
+        ));
     }
     Ok(())
 }
@@ -373,6 +385,7 @@ pub struct JournalReader<R> {
     frames: u64,
     blocks: u64,
     done: bool,
+    damaged_tail: bool,
 }
 
 impl<R: Read> JournalReader<R> {
@@ -394,6 +407,7 @@ impl<R: Read> JournalReader<R> {
             frames: 0,
             blocks: 0,
             done: false,
+            damaged_tail: false,
         })
     }
 
@@ -403,6 +417,11 @@ impl<R: Read> JournalReader<R> {
 
     pub fn frames_read(&self) -> u64 {
         self.frames
+    }
+
+    /// Whether the stream ended because of malformed/truncated data rather than clean EOF.
+    pub fn has_damaged_tail(&self) -> bool {
+        self.damaged_tail
     }
 
     /// 次の完全なブロック（インターリーブ）。終わり・破損で `None`。
@@ -419,42 +438,58 @@ impl<R: Read> JournalReader<R> {
 
     fn read_block(&mut self) -> Result<Option<Vec<f32>>, AudioError> {
         let mut head = [0u8; BLOCK_HEADER_LEN];
-        match self.inner.read_exact(&mut head) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        match self.inner.read(&mut head[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
             Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
         }
+        if let Err(error) = self.inner.read_exact(&mut head[1..]) {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                self.damaged_tail = true;
+                return Ok(None);
+            }
+            return Err(AudioError::io("録音ファイルを読めません", &error));
+        }
         if &head[..4] != BLOCK_MAGIC {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let frames = u32::from_le_bytes(head[4..8].try_into().expect("4 bytes"));
         let first = u64::from_le_bytes(head[8..16].try_into().expect("8 bytes"));
         let crc = u32::from_le_bytes(head[16..20].try_into().expect("4 bytes"));
         if frames == 0 || frames > MAX_BLOCK_FRAMES || first != self.frames {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let Some(samples) = usize::try_from(frames)
             .ok()
             .and_then(|f| f.checked_mul(usize::from(self.format.channels)))
         else {
+            self.damaged_tail = true;
             return Ok(None);
         };
         let Some(body_len) = samples.checked_mul(4) else {
+            self.damaged_tail = true;
             return Ok(None);
         };
         if body_len > MAX_BLOCK_BYTES {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let mut body = vec![0u8; body_len];
         match self.inner.read_exact(&mut body) {
             Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                self.damaged_tail = true;
+                return Ok(None);
+            }
             Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
         }
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&head[4..16]);
         hasher.update(&body);
         if hasher.finalize() != crc {
+            self.damaged_tail = true;
             return Ok(None);
         }
         self.offset += (BLOCK_HEADER_LEN + body.len()) as u64;
@@ -917,6 +952,64 @@ mod tests {
     }
 
     #[test]
+    fn failed_truncate_keeps_pending_audio_and_retry_replaces_partial_tail() {
+        struct FailWriteAndTruncateOnce {
+            bytes: Vec<u8>,
+            fail_write: bool,
+            fail_truncate: bool,
+        }
+        impl Storage for FailWriteAndTruncateOnce {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                let offset = usize::try_from(offset).unwrap();
+                self.bytes.truncate(offset);
+                if std::mem::take(&mut self.fail_write) {
+                    self.bytes.extend_from_slice(&bytes[..bytes.len() / 2]);
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                if std::mem::take(&mut self.fail_truncate) {
+                    return Err(io::Error::other("injected truncate failure"));
+                }
+                self.bytes.truncate(usize::try_from(len).unwrap());
+                Ok(())
+            }
+        }
+
+        let mut writer = JournalWriter::with_storage(
+            FailWriteAndTruncateOnce {
+                bytes: Vec::new(),
+                fail_write: false,
+                fail_truncate: false,
+            },
+            STEREO_48K,
+            0,
+        )
+        .unwrap();
+        let samples = ramp(64, 2, 0);
+        writer.append(&samples);
+        writer.storage.fail_write = true;
+        writer.storage.fail_truncate = true;
+
+        assert!(writer.persist().is_err());
+        assert_eq!(writer.persisted_frames(), 0);
+        assert_eq!(writer.pending(), samples);
+        assert!(writer.storage.bytes.len() > HEADER_LEN as usize);
+
+        // write_at starts at the durable boundary and overwrites the partial tail.
+        writer.persist().unwrap();
+        assert_eq!(writer.persisted_frames(), 64);
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), samples);
+        assert!(reader.next_block().unwrap().is_none());
+    }
+
+    #[test]
     fn disk_full_keeps_captured_audio_and_retries() {
         let mut w = JournalWriter::with_storage(Flaky::default(), STEREO_48K, 0).unwrap();
         w.append(&ramp(10, 2, 0));
@@ -946,6 +1039,39 @@ mod tests {
             all.extend(b);
         }
         assert_eq!(all, ramp(25, 2, 0));
+    }
+
+    #[test]
+    fn damaged_emergency_tail_is_preserved_and_valid_prefix_can_be_retried() {
+        let main_path = temp("merge-damaged-main.jrn");
+        let part_path = temp("merge-damaged-part.jrn");
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 0).unwrap();
+        main.append(&ramp(10, 2, 0));
+        main.finish().unwrap();
+
+        let mut part = JournalWriter::create(&part_path, STEREO_48K, 0).unwrap();
+        part.append(&ramp(5, 2, 10));
+        part.finish().unwrap();
+        let mut bytes = std::fs::read(&part_path).unwrap();
+        bytes.extend_from_slice(b"BLK1\x10");
+        std::fs::write(&part_path, bytes).unwrap();
+
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        assert!(merge_part(&mut main, &part_path, 10).is_err());
+        // The complete prefix is already committed; the damaged suffix remains in
+        // the source part and is reported by startup inspection.
+        assert_eq!(main.persisted_frames(), 15);
+        assert!(part_path.exists());
+
+        // Startup inspection reports and trims the damaged tail, retaining the
+        // valid prefix for a later idempotent merge.
+        let recovered = recover(&part_path).unwrap();
+        assert!(recovered.discarded_bytes > 0);
+        merge_part(&mut main, &part_path, 10).unwrap();
+        assert_eq!(main.persisted_frames(), 15);
+        assert_eq!(read_all(&main_path), ramp(15, 2, 0));
+        let _ = std::fs::remove_file(main_path);
+        let _ = std::fs::remove_file(part_path);
     }
 
     #[test]

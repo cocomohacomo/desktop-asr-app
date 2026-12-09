@@ -73,7 +73,9 @@ impl FileStamp {
         let meta = std::fs::metadata(path)?;
         Ok(Self {
             len: meta.len(),
-            modified: meta.modified().ok(),
+            // A missing timestamp must not silently weaken optimistic concurrency
+            // checks into length-only comparisons.
+            modified: Some(meta.modified()?),
         })
     }
 }
@@ -317,6 +319,38 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// Bound the aggregate expanded size, including opaque entries that are preserved
+/// without parsing. Audio has its own larger limit; every other entry shares the
+/// document/history budget.
+fn check_expanded_totals<'a>(
+    entries: impl IntoIterator<Item = (&'a str, u64)>,
+    audio_entry: Option<&str>,
+    limits: &Limits,
+) -> VdocResult<()> {
+    let mut non_audio_total = 0u64;
+    for (name, size) in entries {
+        if name == MANIFEST {
+            if size > MAX_MANIFEST_BYTES {
+                return unsafe_("Manifest が大きすぎます。");
+            }
+            continue;
+        }
+        if Some(name) == audio_entry {
+            if size > limits.max_audio_bytes {
+                return unsafe_("音声が大きすぎます。");
+            }
+            continue;
+        }
+        non_audio_total = non_audio_total
+            .checked_add(size)
+            .ok_or_else(|| VdocError::new(VdocErrorKind::Unsafe, "展開後の合計が大きすぎます。"))?;
+        if non_audio_total > limits.max_total_bytes {
+            return unsafe_("音声以外の展開後の合計が大きすぎます。");
+        }
+    }
+    Ok(())
+}
+
 fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> {
     if manifest.format != FORMAT_NAME {
         return fail(
@@ -385,6 +419,14 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
 
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
+    check_expanded_totals(
+        container
+            .entries
+            .iter()
+            .map(|(name, info)| (name.as_str(), info.size)),
+        project.audio.as_ref().map(|audio| audio.entry.as_str()),
+        limits,
+    )?;
     let Some(project_id) = Id16::parse(&project.project_id) else {
         return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
     };
@@ -755,4 +797,46 @@ fn verified(
         return unsafe_("展開後の合計が大きすぎます。");
     }
     Ok(bytes.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod aggregate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn opaque_entries_share_the_aggregate_expansion_budget() {
+        let limits = Limits {
+            max_total_bytes: 100,
+            max_audio_bytes: 1_000,
+            ..Limits::default()
+        };
+        let entries = [
+            ("manifest.json", 10),
+            ("project.json", 20),
+            ("chunks/chunks.json", 40),
+            ("vendor/one.bin", 30),
+            ("vendor/two.bin", 11),
+        ];
+        assert!(check_expanded_totals(entries, None, &limits).is_err());
+    }
+
+    #[test]
+    fn audio_uses_its_own_limit_and_is_excluded_from_document_total() {
+        let limits = Limits {
+            max_total_bytes: 100,
+            max_audio_bytes: 1_000,
+            ..Limits::default()
+        };
+        let entries = [
+            ("manifest.json", 10),
+            ("audio/original.wav", 900),
+            ("project.json", 50),
+            ("vendor/opaque.bin", 50),
+        ];
+        assert!(check_expanded_totals(entries, Some("audio/original.wav"), &limits).is_ok());
+        let too_large_audio = [("audio/original.wav", 1_001)];
+        assert!(
+            check_expanded_totals(too_large_audio, Some("audio/original.wav"), &limits).is_err()
+        );
+    }
 }

@@ -124,13 +124,23 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         if recording_is_active(&main) {
             continue;
         }
+        // Claim the main journal with the same exclusive active marker used by
+        // recording startup. This serializes recovery against another merger and
+        // prevents a new recorder from opening the journal during the merge.
+        let owner = Owner::current();
+        let Ok(marker) = create_active_marker(&main, &owner) else {
+            left.push(part);
+            continue;
+        };
         let merged = main.is_file()
             && audio::JournalWriter::open_append(&main)
                 .and_then(|mut writer| audio::merge_part(&mut writer, &part, start))
                 .is_ok();
-        if merged {
-            let _ = std::fs::remove_file(&part);
-        } else {
+        let removed = merged && std::fs::remove_file(&part).is_ok();
+        let _ = remove_active_marker(&marker);
+        if !removed {
+            // Keep the source part if merge or cleanup did not complete. A retry
+            // is safe because merge_part skips frames already present in main.
             left.push(part);
         }
     }
@@ -386,6 +396,47 @@ mod tests {
         assert_eq!(left, [orphan]);
         assert!(!part.exists());
         assert_eq!(audio::recover(&main).unwrap().frames, 140);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn emergency_merge_respects_active_recording_claim() {
+        let root = std::env::temp_dir().join(format!("emergency-claim-{}", std::process::id()));
+        let (rec, emergency) = (root.join("rec"), root.join("emergency"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&rec).unwrap();
+        std::fs::create_dir_all(&emergency).unwrap();
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let main = rec.join("recording-claim.jrn");
+        let mut writer = audio::JournalWriter::create(&main, format, 0).unwrap();
+        writer.append(&[0.1; 10]);
+        writer.finish().unwrap();
+        let part = audio::emergency_part_path(&emergency, &main, 10);
+        let mut writer = audio::JournalWriter::create(&part, format, 0).unwrap();
+        writer.append(&[0.2; 5]);
+        writer.finish().unwrap();
+
+        let marker = super::create_active_marker(&main, &crate::lock::Owner::current()).unwrap();
+        assert_eq!(
+            super::merge_emergency_parts(&emergency, &rec),
+            Vec::<std::path::PathBuf>::new()
+        );
+        assert!(
+            part.exists(),
+            "active recording's emergency part must remain untouched"
+        );
+        assert_eq!(audio::recover(&main).unwrap().frames, 10);
+
+        super::remove_active_marker(&marker).unwrap();
+        assert_eq!(
+            super::merge_emergency_parts(&emergency, &rec),
+            Vec::<std::path::PathBuf>::new()
+        );
+        assert!(!part.exists());
+        assert_eq!(audio::recover(&main).unwrap().frames, 15);
         let _ = std::fs::remove_dir_all(&root);
     }
 
