@@ -11,6 +11,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use domain::Id16;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
@@ -80,14 +81,40 @@ pub enum Acquired {
     Unwritable(String),
 }
 
-/// .vdoc のロックファイルの場所。
-pub fn lock_path(vdoc: &Path) -> PathBuf {
+/// 旧版が使っていた .vdoc 隣接ロック。移行期間中は存在するだけで安全側に倒す。
+fn legacy_lock_path(vdoc: &Path) -> PathBuf {
     let mut name = vdoc
         .file_name()
         .map(std::ffi::OsStr::to_os_string)
         .unwrap_or_default();
     name.push(".lock");
     vdoc.with_file_name(name)
+}
+
+/// プロジェクト ID に紐づく永続ロックファイル。
+/// 文書フォルダの 1 階層上に置くため、文書フォルダの移動・切断を妨げない。
+pub fn lock_path(vdoc: &Path, project_id: Id16) -> PathBuf {
+    let parent = vdoc
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let root = parent
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(parent);
+    root.join(".vdoc-locks").join(format!("{project_id}.lock"))
+}
+
+fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
+    let bytes = std::fs::read(legacy_lock_path(vdoc)).ok()?;
+    let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
+        return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
+    };
+    if owner.host != me.host || process_alive(owner.pid) != Some(false) {
+        Some(other_owner_reason(&owner, me))
+    } else {
+        Some("旧形式の編集ロックが残っています。旧バージョンが終了していることを確認し、ロックファイルを片付けてから開き直してください。".into())
+    }
 }
 
 fn read_owner(file: &mut File) -> std::io::Result<Option<Owner>> {
@@ -125,8 +152,16 @@ fn other_owner_reason(owner: &Owner, me: &Owner) -> String {
 }
 
 /// 編集権を取る。ロックファイルは削除せず、OS ロックを保持した File を返す。
-pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
-    let path = lock_path(vdoc);
+pub fn acquire(vdoc: &Path, project_id: Id16, me: &Owner) -> Acquired {
+    if let Some(reason) = legacy_lock_reason(vdoc, me) {
+        return Acquired::ReadOnly(reason);
+    }
+    let path = lock_path(vdoc, project_id);
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Acquired::Unwritable(error.to_string());
+    }
 
     // 同一プロセス内で同じ文書を再度開いた場合、既存の OS ロックを共有する。
     if let Ok(mut entries) = registry().lock() {
@@ -201,7 +236,11 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
 /// 他の実行が編集中か。OS ロックを一時取得して確認し、ファイルを変更せず解放する。
 /// 取得できない場合は他者が編集中。取得できた場合のみ旧ロックの PID を移行判定に使う。
 pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
-    let path = lock_path(vdoc);
+    if let Some(reason) = legacy_lock_reason(vdoc, me) {
+        return Some(reason);
+    }
+    let project_id = vdoc::project_id(vdoc).ok()?;
+    let path = lock_path(vdoc, project_id);
     let mut file = OpenOptions::new().read(true).write(true).open(path).ok()?;
     match file.try_lock_exclusive() {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -297,6 +336,10 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
 mod tests {
     use super::*;
 
+    fn test_project_id(n: u8) -> Id16 {
+        Id16::parse(&format!("000000000000000000000000000000{n:02x}")).unwrap()
+    }
+
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vdoc-lock-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -309,7 +352,7 @@ mod tests {
         let dir = dir("owner");
         let vdoc = dir.join("会議.vdoc");
         let me = Owner::current();
-        let Acquired::Owned(lock) = acquire(&vdoc, &me) else {
+        let Acquired::Owned(lock) = acquire(&vdoc, test_project_id(1), &me) else {
             panic!("取れる");
         };
         assert_eq!(lock.path(), dir.join("会議.vdoc.lock"));
@@ -320,10 +363,10 @@ mod tests {
             instance: "x".into(),
             ..Owner::current()
         };
-        assert!(matches!(acquire(&vdoc, &other), Acquired::ReadOnly(_)));
+        assert!(matches!(acquire(&vdoc, test_project_id(1), &other), Acquired::ReadOnly(_)));
         release(lock, &me);
         // ロックファイルを残すことで、全プロセスが同じ file identity をロックする。
-        assert!(lock_path(&vdoc).exists());
+        assert!(lock_path(&vdoc, test_project_id(1)).exists());
         let Acquired::Owned(next) = acquire(&vdoc, &other) else {
             panic!("解放後に再取得できる");
         };
@@ -346,7 +389,7 @@ mod tests {
                     ..Owner::current()
                 };
                 barrier.wait();
-                let result = acquire(&path, &owner);
+                let result = acquire(&path, test_project_id(2), &owner);
                 (owner, result)
             }));
         }
