@@ -77,10 +77,12 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Acquired::Unwritable(e.to_string()),
         }
-        let Some(owner) = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
-        else {
+        let Some(bytes) = std::fs::read(&path).ok() else {
+            return Acquired::ReadOnly(
+                "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
+            );
+        };
+        let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
             return Acquired::ReadOnly(
                 "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
             );
@@ -100,8 +102,10 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
         }
         match owner_process_alive(&owner) {
             Some(false) => {
-                // 同じ PC で所有者のプロセスが無い: 異常終了の残り。消して取り直す。
-                if std::fs::remove_file(&path).is_err() {
+                // Stale lock takeover must be serialized. Re-read under an exclusive
+                // claim before unlinking, otherwise a contender can delete a newly
+                // created live lock after observing the old stale contents.
+                if !take_over_stale_lock(&path, &bytes) {
                     break;
                 }
             }
@@ -135,6 +139,33 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
         return None;
     }
     Some(format!("{} が編集中です", owner.describe()))
+}
+
+/// Serialize stale-lock deletion. A leftover claim after a crash fails closed.
+fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
+    let mut claim_name = path.as_os_str().to_os_string();
+    claim_name.push(".takeover");
+    let claim_path = PathBuf::from(claim_name);
+    let Ok(mut claim) = OpenOptions::new().write(true).create_new(true).open(&claim_path) else {
+        return false;
+    };
+    let result = (|| {
+        claim.write_all(b"desktop-asr-lock-takeover")?;
+        claim.sync_all()?;
+        let current = std::fs::read(path)?;
+        if current != observed {
+            return Ok(false);
+        }
+        let owner = serde_json::from_slice::<Owner>(&current).ok();
+        if !owner.is_some_and(|owner| owner_process_alive(&owner) == Some(false)) {
+            return Ok(false);
+        }
+        std::fs::remove_file(path)?;
+        Ok(true)
+    })();
+    drop(claim);
+    let _ = std::fs::remove_file(claim_path);
+    result.unwrap_or(false)
 }
 
 fn create(path: &Path, me: &Owner) -> std::io::Result<()> {
@@ -375,6 +406,29 @@ mod tests {
         std::fs::write(lock_path(&vdoc), b"broken").unwrap();
         assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
         assert_eq!(std::fs::read(lock_path(&vdoc)).unwrap(), b"broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_lock_is_not_removed_while_another_takeover_claim_exists() {
+        let dir = dir("takeover-claim");
+        let vdoc = dir.join("meeting.vdoc");
+        let me = Owner::current();
+        let stale = Owner {
+            pid: u32::MAX,
+            process_start: None,
+            instance: "dead".into(),
+            ..me.clone()
+        };
+        let lock = lock_path(&vdoc);
+        let original = serde_json::to_vec(&stale).unwrap();
+        std::fs::write(&lock, &original).unwrap();
+        let mut claim_name = lock.as_os_str().to_os_string();
+        claim_name.push(".takeover");
+        std::fs::write(PathBuf::from(claim_name), b"claimed").unwrap();
+
+        assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
+        assert_eq!(std::fs::read(&lock).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
