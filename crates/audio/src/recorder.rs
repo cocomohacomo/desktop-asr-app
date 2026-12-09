@@ -68,7 +68,7 @@ impl RecorderConfig {
     pub fn new(journal_path: impl Into<PathBuf>) -> Self {
         Self {
             journal_path: journal_path.into(),
-            persist_interval: Duration::from_millis(500),
+            persist_interval: Duration::from_millis(100),
             max_unsaved: Duration::from_secs(5 * 60),
             max_unsaved_bytes: 512 * 1024 * 1024,
             emergency_dir: None,

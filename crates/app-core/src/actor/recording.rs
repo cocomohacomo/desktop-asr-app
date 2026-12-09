@@ -89,17 +89,32 @@ impl Actor {
                 }
             }),
         };
+        // 録音ファイルより先に占有印を作る（ほかのプロセスの起動時の検査から守る）。
+        let marker =
+            match crate::recovery::create_active_marker(&config.journal_path, &self.lock_owner) {
+                Ok(marker) => marker,
+                Err(e) => return unavailable(&format!("録音ファイルの占有印を作れません: {e}")),
+            };
         // 録音スレッドの知らせはこのコマンドの処理後に届くので、先に始めてよい。
         let recorder = match Recorder::start(source, &config, handlers) {
             Ok(recorder) => recorder,
-            Err(e) => return unavailable(&e.to_string()),
+            Err(e) => {
+                let _ = crate::recovery::remove_active_marker(&marker);
+                return unavailable(&e.to_string());
+            }
         };
         match self.core.begin_recording(start, recognizer.is_some()) {
             Ok((_, events)) => {
                 self.recorder = Some(recorder);
+                // 録音ファイルを使う間（保存で片付けるか、終了するまで）持つ。
+                self.active_markers.push(marker);
                 (CommandResult::Accepted, events)
             }
-            Err(rejected) => (rejected, Vec::new()),
+            Err(rejected) => {
+                drop(recorder);
+                let _ = crate::recovery::remove_active_marker(&marker);
+                (rejected, Vec::new())
+            }
         }
     }
 

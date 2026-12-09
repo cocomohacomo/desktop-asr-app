@@ -265,14 +265,17 @@ fn records_persists_recognizes_and_stops() {
     );
     let journal = std::fs::read_dir(&dir)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "jrn"))
+        .unwrap();
     let recovered = audio::recover(&journal).unwrap();
     assert_eq!(recovered.frames, u64::from(RATE));
     assert_eq!(recovered.format.channels, 2);
+    // 使っている間は占有印があり、終了で外す（未保存の録音は次の起動で復旧候補になる）。
+    let marker = journal.with_extension("active.json");
+    assert!(marker.exists());
     drop(handle);
+    assert!(!marker.exists());
 }
 
 #[test]
@@ -356,9 +359,8 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
     assert_eq!(lost, 0, "知らせるのは録音ごとに 1 回");
     let journal = std::fs::read_dir(&dir)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "jrn"))
+        .unwrap();
     assert_eq!(audio::recover(&journal).unwrap().frames, u64::from(RATE));
 }

@@ -6,11 +6,14 @@
 //! - 復旧は新しいプロジェクトとして開くだけ（録音ファイルはそのまま。保存した後に消す）。
 //!   一覧から外す（今回だけ）・利用者が選んだ削除はできるが、自動では消さない。
 
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use contract::{CommandResult, CoreEvent, RecoveryView, RejectCode};
 
 use crate::core::{Core, Outcome, reject};
+use crate::lock::{self, Owner};
 use crate::recognition::AudioTrack;
 
 /// 録音ファイルの拡張子。
@@ -37,7 +40,57 @@ pub struct RecoveryState {
     released: Option<PathBuf>,
 }
 
-/// 置き場にある録音ファイル（起動時の一覧）。
+/// 録音中（このプロセスが使っている）録音ファイルの占有印。ほかのプロセスの起動時の検査が、
+/// 使用中の録音ファイルを切り詰めたり復旧候補にしたりしないようにする。
+pub(crate) fn active_marker_path(journal: &Path) -> PathBuf {
+    journal.with_extension("active.json")
+}
+
+/// 占有印を作る（排他。所有者を書いて `fsync`）。
+pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<PathBuf> {
+    if let Some(parent) = journal.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let marker = active_marker_path(journal);
+    let body = serde_json::to_vec(owner).map_err(io::Error::other)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)?;
+    if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&marker);
+        return Err(error);
+    }
+    Ok(marker)
+}
+
+/// 占有印を外す（無ければ何もしない）。
+pub(crate) fn remove_active_marker(marker: &Path) -> io::Result<()> {
+    match std::fs::remove_file(marker) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// 録音ファイルがほかで使用中か。所有者が動いている・ほかの端末・判断できない
+/// （印が読めない・壊れている）ときは使用中として扱い、触らない。
+pub(crate) fn recording_is_active(journal: &Path) -> bool {
+    let bytes = match std::fs::read(active_marker_path(journal)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
+        return true;
+    };
+    if owner.host != lock::host_name() {
+        return true;
+    }
+    !matches!(lock::process_alive(owner.pid), Some(false))
+}
+
+/// 置き場にある録音ファイル（起動時の一覧）。使用中のものは除く。
 pub fn journals_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -49,6 +102,7 @@ pub fn journals_in(dir: &Path) -> Vec<PathBuf> {
             p.is_file()
                 && p.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION))
+                && !recording_is_active(p)
         })
         .collect();
     found.sort();
@@ -66,6 +120,10 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
     let mut left = Vec::new();
     for (part, stem, start) in audio::emergency_parts(emergency_dir) {
         let main = recording_dir.join(format!("{stem}.{JOURNAL_EXTENSION}"));
+        // 使用中の録音の退避は、その録音のプロセスが統合する。
+        if recording_is_active(&main) {
+            continue;
+        }
         let merged = main.is_file()
             && audio::JournalWriter::open_append(&main)
                 .and_then(|mut writer| audio::merge_part(&mut writer, &part, start))
@@ -280,6 +338,28 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_scan_skips_recordings_in_use() {
+        let dir = std::env::temp_dir().join(format!("active-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-1.jrn");
+        std::fs::write(&journal, b"x").unwrap();
+        // 動いているプロセス（自分）の印: 使用中として除く。
+        let marker = super::create_active_marker(&journal, &crate::lock::Owner::current()).unwrap();
+        assert_eq!(super::journals_in(&dir), Vec::<std::path::PathBuf>::new());
+        // 二重には作らない。
+        assert!(super::create_active_marker(&journal, &crate::lock::Owner::current()).is_err());
+        // 壊れた印: 判断できないので触らない。
+        std::fs::write(&marker, b"not-json").unwrap();
+        assert_eq!(super::journals_in(&dir), Vec::<std::path::PathBuf>::new());
+        // 外したら復旧候補に戻る。
+        super::remove_active_marker(&marker).unwrap();
+        super::remove_active_marker(&marker).unwrap();
+        assert_eq!(super::journals_in(&dir), [journal]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn emergency_part_is_merged_into_its_recording_at_startup() {
         let root = std::env::temp_dir().join(format!("emergency-merge-{}", std::process::id()));

@@ -192,6 +192,8 @@ struct Actor {
     tail_retrying: bool,
     /// 録音中に認識へ渡せなかった区間（録音スレッドが書く）。
     lost_input: Option<LostRanges>,
+    /// このプロセスが使っている録音ファイルの占有印。
+    active_markers: Vec<PathBuf>,
     /// 録音の後で再認識する区間。
     catchup: std::collections::VecDeque<(u64, u64)>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
@@ -322,6 +324,7 @@ impl Actor {
                 if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok)
                     && let Err(e) = std::fs::remove_file(&journal)
                         .and_then(|()| remove_if_exists(&audio::gaps_path(&journal)))
+                        .and_then(|()| self.release_marker(&journal))
                 {
                     eprintln!(
                         "desktop-asr: 録音ファイルを片付けられません（{}）: {e}",
@@ -803,6 +806,7 @@ impl CoreHandle {
             recording_tail: None,
             tail_retrying: false,
             lost_input: None,
+            active_markers: Vec::new(),
             catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
@@ -850,6 +854,12 @@ impl CoreHandle {
                         Err(fallback) => eprintln!(
                             "app-core: 緊急退避にも失敗しました。未保存音声を永続化できません: {fallback}"
                         ),
+                    }
+                }
+                // 録音ファイルはもう使わない（残ったものは次の起動で復旧候補になる）。
+                for marker in std::mem::take(&mut actor.active_markers) {
+                    if let Err(e) = crate::recovery::remove_active_marker(&marker) {
+                        eprintln!("app-core: 録音ファイルの占有印を外せません: {e}");
                     }
                 }
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
@@ -924,6 +934,15 @@ fn deliver(sink: &mut EventSink, events: &[CoreEvent]) -> bool {
     events
         .iter()
         .all(|e| catch_unwind(AssertUnwindSafe(|| sink(e))).unwrap_or(false))
+}
+
+impl Actor {
+    /// 片付けた録音ファイルの占有印を外す。
+    fn release_marker(&mut self, journal: &std::path::Path) -> std::io::Result<()> {
+        let marker = crate::recovery::active_marker_path(journal);
+        self.active_markers.retain(|m| *m != marker);
+        crate::recovery::remove_active_marker(&marker)
+    }
 }
 
 /// あれば消す（無ければ何もしない）。

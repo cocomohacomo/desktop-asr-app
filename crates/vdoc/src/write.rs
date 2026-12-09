@@ -456,16 +456,19 @@ fn temp_path(target: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn sync_dir(target: &Path) {
-    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty())
-        && let Ok(dir) = File::open(dir)
-    {
-        let _ = dir.sync_all();
-    }
+fn sync_dir(target: &Path) -> std::io::Result<()> {
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(dir)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_target: &Path) {}
+#[allow(clippy::unnecessary_wraps)] // Unix と同じ呼び出し契約（Windows はディレクトリを同期できない）。
+fn sync_dir(_target: &Path) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// 保存先が開いたときのままか（16.34.14）。
 fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()> {
@@ -527,7 +530,12 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
     std::fs::rename(&temp, target)
         .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
-    sync_dir(target);
+    sync_dir(target).map_err(|e| {
+        VdocError::io(
+            "保存先は置き換わりましたが、フォルダの更新を確定できません",
+            &e,
+        )
+    })?;
 
     project.path = target.to_path_buf();
     project.preserved.source = Some(target.to_path_buf());
