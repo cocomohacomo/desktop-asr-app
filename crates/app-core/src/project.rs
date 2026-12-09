@@ -528,11 +528,9 @@ impl Core {
                         } else {
                             NoticeLevel::Info
                         },
-                        code: if matches!(durability, SaveDurability::Unconfirmed(_)) {
-                            "savedDurabilityUnconfirmed".into()
-                        } else {
-                            "saved".into()
-                        },
+                        // Keep the stable saved event code for existing clients; the
+                        // warning level and message carry the durability distinction.
+                        code: "saved".into(),
                         message: match durability {
                             SaveDurability::Confirmed if dirty => {
                                 "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
