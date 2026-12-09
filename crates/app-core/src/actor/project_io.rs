@@ -49,7 +49,11 @@ impl Actor {
                 }
             }
         };
-        let acquired = crate::lock::acquire(\n            Path::new(path),\n            opened.meta.project_id,\n            &self.lock_owner,\n        );
+        let acquired = crate::lock::acquire(
+            Path::new(path),
+            opened.meta.project_id,
+            &self.lock_owner,
+        );
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
@@ -222,7 +226,11 @@ impl Actor {
         if let Some(t) = target_path
             && self.held_lock.as_ref().map(|(v, _)| v) != Some(&t)
         {
-            match crate::lock::acquire(\n                &t,\n                self.core.project_state().project_id(),\n                &self.lock_owner,\n            ) {
+            match crate::lock::acquire(
+                &t,
+                self.core.project_state().project_id(),
+                &self.lock_owner,
+            ) {
                 crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
                 crate::lock::Acquired::Unwritable(reason) => {
                     return (
