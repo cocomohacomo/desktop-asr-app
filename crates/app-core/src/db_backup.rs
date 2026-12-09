@@ -315,11 +315,16 @@ impl DbBackups {
         if let Err(e) = move_db(restored, db) {
             // Preserve the original DB even when the replacement itself only partly moved.
             let rollback = if aside.exists() {
-                move_db(&aside, db).err().map(|rollback| format!("; 元の DB の復元にも失敗しました: {rollback}"))
+                move_db(&aside, db)
+                    .err()
+                    .map(|rollback| format!("; 元の DB の復元にも失敗しました: {rollback}"))
             } else {
                 None
             };
-            return Err(format!("DB を置き換えられません: {e}{}", rollback.unwrap_or_default()));
+            return Err(format!(
+                "DB を置き換えられません: {e}{}",
+                rollback.unwrap_or_default()
+            ));
         }
         self.trim_aside(kind);
         Ok(aside)
