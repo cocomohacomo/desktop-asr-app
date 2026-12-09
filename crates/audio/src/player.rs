@@ -687,12 +687,12 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod mailbox_tests {
     use super::{Control, ControlMailbox, MailboxEvent, MAX_PENDING_CONTROLS};
-    use crate::playback::PlayRange;
     use std::time::Duration;
+
+    use crate::playback::PlayRange;
 
     #[test]
     fn repeated_state_controls_are_coalesced_and_pending_count_is_bounded() {
@@ -736,7 +736,10 @@ mod mailbox_tests {
         assert_eq!(speed, Some(2.0));
         assert_eq!(volume, Some(0.25));
         assert_eq!(seek, Some(200));
-        assert_eq!(range.map(|(range, restart)| (range.start, range.end, restart)), Some((50, 150, true)));
+        assert_eq!(
+            range.map(|(range, restart)| (range.start, range.end, restart)),
+            Some((50, 150, true))
+        );
     }
 
     #[test]
