@@ -6,7 +6,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -119,8 +119,10 @@ struct SaveDone {
 
 enum Message {
     Execute(Command, Sender<CommandResult>),
-    Subscribe(EventSink),
-    SubscribeStream(StreamSink),
+    Subscribe(u64, EventSink, Sender<bool>),
+    Unsubscribe(u64, Sender<()>),
+    SubscribeStream(u64, StreamSink, Sender<bool>),
+    UnsubscribeStream(u64, Sender<()>),
     Playback(PlayerReport),
     Attach(Box<Services>, EngineAvailability),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
@@ -167,6 +169,7 @@ enum Message {
 pub struct CoreHandle {
     sender: Sender<Message>,
     worker: Option<JoinHandle<()>>,
+    next_subscription_id: AtomicU64,
 }
 
 impl std::fmt::Debug for CoreHandle {
@@ -201,8 +204,8 @@ struct Actor {
     /// 未保存の編集の記録。
     journal: edit_journal::JournalState,
     services: Services,
-    sinks: Vec<EventSink>,
-    streams: Vec<StreamSink>,
+    sinks: Vec<(u64, EventSink)>,
+    streams: Vec<(u64, StreamSink)>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
@@ -244,14 +247,27 @@ impl Actor {
                 let _ = reply.send(result);
                 self.broadcast(&events);
             }
-            Message::Subscribe(mut sink) => {
+            Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
                 events.push(self.recent_event());
-                if deliver(&mut sink, &events) {
-                    self.sinks.push(sink);
+                let subscribed = deliver(&mut sink, &events);
+                if subscribed {
+                    self.sinks.push((id, sink));
                 }
+                let _ = reply.send(subscribed);
             }
-            Message::SubscribeStream(sink) => self.streams.push(sink),
+            Message::Unsubscribe(id, reply) => {
+                self.sinks.retain(|(current, _)| *current != id);
+                let _ = reply.send(());
+            }
+            Message::SubscribeStream(id, sink, reply) => {
+                self.streams.push((id, sink));
+                let _ = reply.send(true);
+            }
+            Message::UnsubscribeStream(id, reply) => {
+                self.streams.retain(|(current, _)| *current != id);
+                let _ = reply.send(());
+            }
             Message::Playback(report) => {
                 let events = match report {
                     PlayerReport::Position(position) => {
@@ -688,13 +704,14 @@ impl Actor {
     }
 
     fn stream(&mut self, event: &StreamEvent) {
-        self.streams
-            .retain_mut(|sink| catch_unwind(AssertUnwindSafe(|| sink(event))).unwrap_or(false));
+        self.streams.retain_mut(|(_, sink)| {
+            catch_unwind(AssertUnwindSafe(|| sink(event))).unwrap_or(false)
+        });
     }
 
     fn broadcast(&mut self, events: &[CoreEvent]) {
         if !events.is_empty() {
-            self.sinks.retain_mut(|sink| deliver(sink, events));
+            self.sinks.retain_mut(|(_, sink)| deliver(sink, events));
         }
     }
 }
@@ -879,6 +896,7 @@ impl CoreHandle {
         Self {
             sender,
             worker: Some(worker),
+            next_subscription_id: AtomicU64::new(1),
         }
     }
 
@@ -895,7 +913,23 @@ impl CoreHandle {
 
     /// イベントを購読する。最初に文書全体（`DocumentSnapshot`）と現在の状態が届く。
     pub fn subscribe(&self, sink: EventSink) {
-        let _ = self.sender.send(Message::Subscribe(sink));
+        let _ = self.subscribe_tracked(sink);
+    }
+
+    /// Register an event sink and return its ID after the actor has installed it.
+    pub fn subscribe_tracked(&self, sink: EventSink) -> Option<u64> {
+        let id = self.next_subscription_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, result) = mpsc::channel();
+        self.sender.send(Message::Subscribe(id, sink, reply)).ok()?;
+        result.recv().ok()?.then_some(id)
+    }
+
+    /// Remove an event sink and wait until the actor has applied the removal.
+    pub fn unsubscribe(&self, id: u64) {
+        let (reply, result) = mpsc::channel();
+        if self.sender.send(Message::Unsubscribe(id, reply)).is_ok() {
+            let _ = result.recv();
+        }
     }
 
     /// 認識器・音声読み込みを取り付ける（ライブエンジンの生成は裏で進む）。
@@ -907,7 +941,29 @@ impl CoreHandle {
 
     /// 高頻度ストリーム（再生位置・録音の境界）を購読する。
     pub fn subscribe_stream(&self, sink: StreamSink) {
-        let _ = self.sender.send(Message::SubscribeStream(sink));
+        let _ = self.subscribe_stream_tracked(sink);
+    }
+
+    /// Register a high-frequency stream sink and return its ID.
+    pub fn subscribe_stream_tracked(&self, sink: StreamSink) -> Option<u64> {
+        let id = self.next_subscription_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, result) = mpsc::channel();
+        self.sender
+            .send(Message::SubscribeStream(id, sink, reply))
+            .ok()?;
+        result.recv().ok()?.then_some(id)
+    }
+
+    /// Remove a high-frequency stream sink and wait until the actor has applied it.
+    pub fn unsubscribe_stream(&self, id: u64) {
+        let (reply, result) = mpsc::channel();
+        if self
+            .sender
+            .send(Message::UnsubscribeStream(id, reply))
+            .is_ok()
+        {
+            let _ = result.recv();
+        }
     }
 
     /// 再生器（`audio::Player`）の報告の受け口。
