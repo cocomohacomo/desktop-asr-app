@@ -6,7 +6,9 @@
 //!    書いた文書と読み直した文書が一致することを確かめる。
 //! 4. 一時ファイルを保存先の名前へ置き換える（rename。Unix はフォルダも fsync）。
 //!
-//! どこで失敗しても保存先は変えない。失敗した一時ファイルは消す（中身はメモリ上の文書と
+//! rename 前の失敗では保存先を変えない。rename 後にフォルダ同期が失敗した場合は、
+//! 保存内容とアプリ状態を一致させたうえで永続化の不確実性を警告する。
+//! 失敗した一時ファイルは消す（中身はメモリ上の文書と
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
 
@@ -500,7 +502,8 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
     }
 }
 
-/// 保存する（一時ファイル → 検証 → 置き換え）。失敗しても `target` は変えない。
+/// 保存する（一時ファイル → 検証 → 置き換え）。
+/// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
 pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
     check_unchanged(target, snapshot.expected)?;
     let temp = temp_path(target);
