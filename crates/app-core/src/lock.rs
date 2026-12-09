@@ -207,8 +207,11 @@ pub(crate) fn owner_process_alive(owner: &Owner) -> Option<bool> {
 fn process_start_identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm（field 2）は空白や括弧を含められるため、最後の ')' から field 3 を読む。
-    let fields = stat.rsplit_once(')')?.1.split_whitespace();
-    fields.into_iter().nth(19).map(str::to_owned) // field 22: starttime ticks
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)
+        .map(str::to_owned) // field 22: starttime ticks
 }
 
 #[cfg(windows)]
