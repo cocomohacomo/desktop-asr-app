@@ -692,6 +692,7 @@ mod tests {
 mod mailbox_tests {
     use super::{Control, ControlMailbox, MailboxEvent, MAX_PENDING_CONTROLS};
     use crate::playback::PlayRange;
+    use std::time::Duration;
 
     #[test]
     fn repeated_state_controls_are_coalesced_and_pending_count_is_bounded() {
