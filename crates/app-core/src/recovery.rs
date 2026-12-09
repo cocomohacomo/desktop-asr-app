@@ -6,9 +6,13 @@
 //! - 復旧は新しいプロジェクトとして開くだけ（録音ファイルはそのまま。保存した後に消す）。
 //!   一覧から外す（今回だけ）・利用者が選んだ削除はできるが、自動では消さない。
 
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use contract::{CommandResult, CoreEvent, RecoveryView, RejectCode};
+
+use crate::lock::{self, Owner};
 
 use crate::core::{Core, Outcome, reject};
 use crate::recognition::AudioTrack;
@@ -37,7 +41,83 @@ pub struct RecoveryState {
     released: Option<PathBuf>,
 }
 
+/// 録音中のファイルを他プロセスの起動時スキャンから保護するマーカー。
+/// ジャーナル本体より先に作成・fsync し、録音終了・末尾の再永続化後に削除する。
+pub(crate) fn active_marker_path(journal: &Path) -> PathBuf {
+    journal.with_extension("active.json")
+}
+
+/// 録音ジャーナルの所有マーカーを排他的に作成する。
+pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<PathBuf> {
+    if let Some(parent) = journal.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let marker = active_marker_path(journal);
+    let body = serde_json::to_vec(owner).map_err(io::Error::other)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)?;
+    let written = file.write_all(&body).and_then(|()| file.sync_all());
+    #[cfg(unix)]
+    let written = written.and_then(|()| sync_parent(&marker));
+    if let Err(error) = written {
+        drop(file);
+        let _ = std::fs::remove_file(&marker);
+        return Err(error);
+    }
+    Ok(marker)
+}
+
+/// 所有マーカーを解除する。ジャーナル本体を残す場合にも使用する。
+pub(crate) fn remove_active_marker(marker: &Path) -> io::Result<()> {
+    match std::fs::remove_file(marker) {
+        Ok(()) => {
+            #[cfg(unix)]
+            if let Some(parent) = marker.parent() {
+                File::open(if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                })?
+                .sync_all()?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 所有者が実行中、他ホスト、または状態不明ならアクティブとして保護する。
+/// 壊れたマーカーも安全側に倒してスキャンしない。
+fn recording_is_active(journal: &Path) -> bool {
+    let marker = active_marker_path(journal);
+    let bytes = match std::fs::read(marker) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
+        return true;
+    };
+    if owner.host != lock::host_name() {
+        return true;
+    }
+    !matches!(lock::process_alive(owner.pid), Some(false))
+}
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()
+}
+
 /// 置き場にある録音ファイル（起動時の一覧）。
+/// 実行中・所有者不明のジャーナルは、検査時の切り詰めで現行録音を壊さないよう除外する。
 pub fn journals_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -49,6 +129,7 @@ pub fn journals_in(dir: &Path) -> Vec<PathBuf> {
             p.is_file()
                 && p.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION))
+                && !recording_is_active(p)
         })
         .collect();
     found.sort();
@@ -253,6 +334,71 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "app-core-recording-recovery-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn startup_scan_skips_a_live_recording_journal() {
+        let dir = temp_dir("live");
+        let journal = dir.join("recording-live.jrn");
+        std::fs::write(&journal, b"active recording").unwrap();
+        let owner = Owner::current();
+        let marker = create_active_marker(&journal, &owner).unwrap();
+
+        assert!(journals_in(&dir).is_empty());
+
+        remove_active_marker(&marker).unwrap();
+        assert_eq!(journals_in(&dir), vec![journal]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn startup_scan_includes_a_journal_owned_by_a_dead_local_process() {
+        let dir = temp_dir("stale");
+        let journal = dir.join("recording-stale.jrn");
+        std::fs::write(&journal, b"stale recording").unwrap();
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        let owner = Owner {
+            pid: dead_pid,
+            instance: "dead-recording-instance".into(),
+            ..Owner::current()
+        };
+        let marker = create_active_marker(&journal, &owner).unwrap();
+
+        assert_eq!(journals_in(&dir), vec![journal]);
+        remove_active_marker(&marker).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn startup_scan_conservatively_skips_an_unreadable_owner_marker() {
+        let dir = temp_dir("broken");
+        let journal = dir.join("recording-broken.jrn");
+        std::fs::write(&journal, b"recording").unwrap();
+        std::fs::write(active_marker_path(&journal), b"not-json").unwrap();
+
+        assert!(journals_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn iso8601_from_unix_ms() {
         assert_eq!(super::iso8601(0), "1970-01-01T00:00:00Z");
