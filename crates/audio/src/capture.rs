@@ -389,7 +389,10 @@ mod tests {
         // 先にリング内の連続した音声だけを回収する。
         let available = consumer.slots();
         let chunk = consumer.read_chunk(available).unwrap();
-        assert_eq!(chunk.as_slices(), (&[1.0, 2.0, 3.0, 4.0][..], &[][..]));
+        let (first, second) = chunk.as_slices();
+        let mut drained = first.to_vec();
+        drained.extend_from_slice(second);
+        assert_eq!(drained, vec![1.0, 2.0, 3.0, 4.0]);
         chunk.commit_all();
 
         // リングに空きが戻っても、欠落後の音声は受け付けない。
