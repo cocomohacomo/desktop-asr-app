@@ -91,6 +91,12 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// SQLite の DB と一緒にできるファイル（WAL など）も含めて動かす。
 fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("SQLite database does not exist: {}", from.display()),
+        ));
+    }
     // Move sidecars first and the database last. If any rename fails, roll every
     // completed move back in reverse order so callers never receive a half-moved DB.
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(4);
