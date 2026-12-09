@@ -52,10 +52,19 @@ async fn execute_command(
 /// ウィンドウが閉じて送れなくなったら、コア側で購読を外す。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
-fn subscribe_events(state: State<'_, CoreState>, on_event: Channel<CoreEvent>) {
+fn subscribe_events(
+    state: State<'_, CoreState>,
+    on_event: Channel<CoreEvent>,
+) -> Result<u64, String> {
     state
         .0
-        .subscribe(Box::new(move |event| on_event.send(event.clone()).is_ok()));
+        .subscribe_tracked(Box::new(move |event| on_event.send(event.clone()).is_ok()))
+        .ok_or_else(|| "イベント購読を登録できません。".into())
+}
+
+#[tauri::command]
+fn unsubscribe_events(state: State<'_, CoreState>, subscription_id: u64) {
+    state.0.unsubscribe(subscription_id);
 }
 
 /// ASR ライブラリ（`.so` / `.dll` / `.dylib`）のパス。
@@ -437,10 +446,19 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandl
 /// 高頻度ストリーム（再生位置・録音の境界）を購読する。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
-fn subscribe_stream(state: State<'_, CoreState>, on_event: Channel<StreamEvent>) {
+fn subscribe_stream(
+    state: State<'_, CoreState>,
+    on_event: Channel<StreamEvent>,
+) -> Result<u64, String> {
     state
         .0
-        .subscribe_stream(Box::new(move |event| on_event.send(event.clone()).is_ok()));
+        .subscribe_stream_tracked(Box::new(move |event| on_event.send(event.clone()).is_ok()))
+        .ok_or_else(|| "ストリーム購読を登録できません。".into())
+}
+
+#[tauri::command]
+fn unsubscribe_stream(state: State<'_, CoreState>, subscription_id: u64) {
+    state.0.unsubscribe_stream(subscription_id);
 }
 
 /// 主のウィンドウを開く（設定は tauri.conf.json、`create: false` にしてここで作る）。
@@ -495,7 +513,9 @@ pub fn run() {
             contract_version,
             execute_command,
             subscribe_events,
+            unsubscribe_events,
             subscribe_stream,
+            unsubscribe_stream,
             choose_paths
         ])
         .run(tauri::generate_context!())

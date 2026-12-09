@@ -1,5 +1,6 @@
 //! コマンド処理・差分・コアアクター。
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app_core::projection::apply_patch;
@@ -308,4 +309,31 @@ fn コアアクターは購読時に全体を送りコマンドのイベント�
             .any(|e| matches!(e, CoreEvent::DocumentPatch { patch } if patch.doc_revision == 2))
     );
     assert_eq!(*once.lock().unwrap(), 1);
+}
+
+
+#[test]
+fn actor_subscription_is_removed_explicitly() {
+    let handle = CoreHandle::spawn(core());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let id = handle
+        .subscribe_tracked(Box::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            true
+        }))
+        .expect("subscription should be installed");
+    assert!(calls.load(Ordering::SeqCst) > 0, "initial snapshot is delivered");
+
+    handle.unsubscribe(id);
+    let before = calls.load(Ordering::SeqCst);
+    assert_eq!(
+        handle.execute(Command::SetVolume { volume: 0.5 }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        before,
+        "events after unsubscribe must not reach the removed sink"
+    );
 }

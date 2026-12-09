@@ -28,25 +28,46 @@ export function createTauriBackend(): Backend {
     },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
       let active = true;
+      let subscriptionId: number | undefined;
       const channel = new Channel<CoreEvent>();
       channel.onmessage = (event) => {
         if (active) handler(event);
       };
-      void invoke("subscribe_events", { onEvent: channel });
-      // コア側はウィンドウが閉じるまで送り続ける。購読解除はUI側で無視する。
+      void invoke<number>("subscribe_events", { onEvent: channel })
+        .then((id) => {
+          subscriptionId = id;
+          if (!active) void invoke("unsubscribe_events", { subscriptionId: id });
+        })
+        .catch(() => {
+          active = false;
+        });
       return () => {
         active = false;
+        if (subscriptionId !== undefined) {
+          void invoke("unsubscribe_events", { subscriptionId });
+        }
       };
     },
     subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {
       let active = true;
+      let subscriptionId: number | undefined;
       const channel = new Channel<StreamEvent>();
       channel.onmessage = (event) => {
         if (active) handler(event);
       };
-      void invoke("subscribe_stream", { onEvent: channel });
+      void invoke<number>("subscribe_stream", { onEvent: channel })
+        .then((id) => {
+          subscriptionId = id;
+          if (!active) void invoke("unsubscribe_stream", { subscriptionId: id });
+        })
+        .catch(() => {
+          active = false;
+        });
       return () => {
         active = false;
+        if (subscriptionId !== undefined) {
+          void invoke("unsubscribe_stream", { subscriptionId });
+        }
       };
     },
   };
