@@ -128,9 +128,7 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         // recording startup. This serializes recovery against another merger and
         // prevents a new recorder from opening the journal during the merge.
         let owner = Owner::current();
-        let marker = if let Ok(marker) = create_active_marker(&main, &owner) {
-            marker
-        } else {
+        let Ok(marker) = create_active_marker(&main, &owner) else {
             left.push(part);
             continue;
         };
@@ -424,7 +422,7 @@ mod tests {
         let marker = super::create_active_marker(&main, &crate::lock::Owner::current()).unwrap();
         assert_eq!(
             super::merge_emergency_parts(&emergency, &rec),
-            Vec::<PathBuf>::new()
+            Vec::<std::path::PathBuf>::new()
         );
         assert!(
             part.exists(),
