@@ -127,9 +127,26 @@ pub fn lock_path(vdoc: &Path, project_id: Id16) -> PathBuf {
 }
 
 fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
-    let bytes = match std::fs::read(legacy_lock_path(vdoc)) {
+    let path = legacy_lock_path(vdoc);
+    match std::fs::symlink_metadata(&path) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
+        Err(_) => {
+            return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
+        }
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Some("旧形式の編集ロックが通常ファイルではないため、読み取り専用で開きました。".into());
+        }
+        Ok(_) => {}
+    }
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => {
             return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
         }
