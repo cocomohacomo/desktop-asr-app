@@ -160,6 +160,24 @@ pub fn merge_part<S: Storage>(
         )));
     }
     let channels = usize::from(main.format.channels);
+    // When a spill overlaps already-persisted audio, compare the actual PCM bytes
+    // before skipping it. Matching frame counts alone cannot prove idempotency.
+    let mut existing = if start < main.persisted_frames {
+        let main_path = main.path.as_ref().ok_or_else(|| {
+            AudioError::Format(
+                "重複区間の音声を照合できないため、退避録音を統合できません。".into(),
+            )
+        })?;
+        let file = File::open(main_path)
+            .map_err(|e| AudioError::io("録音ファイルを照合用に開けません", &e))?;
+        Some(ExistingPcmCursor::new(
+            JournalReader::new(io::BufReader::new(file))?,
+            channels,
+        ))
+    } else {
+        None
+    };
+    let existing_frames = main.persisted_frames;
     let mut position = start;
     while let Some(block) = reader.next_block()? {
         let block_frames = u64::try_from(block.len() / channels)
@@ -167,7 +185,23 @@ pub fn merge_part<S: Storage>(
         let end = position
             .checked_add(block_frames)
             .ok_or_else(|| AudioError::Format("退避した録音の位置が上限を超えています。".into()))?;
-        let have = main.persisted_frames;
+        // Only compare against audio that existed before this merge began. Frames
+        // appended earlier in this same pass are already covered by the source block.
+        let have = existing_frames;
+        if let Some(cursor) = existing.as_mut() {
+            let skip_to = position.min(have);
+            if skip_to > cursor.position {
+                cursor.consume(None, skip_to - cursor.position)?;
+            }
+            let overlap_frames = end.min(have).saturating_sub(position);
+            if overlap_frames > 0 {
+                let overlap_samples = usize::try_from(overlap_frames)
+                    .ok()
+                    .and_then(|frames| frames.checked_mul(channels))
+                    .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
+                cursor.consume(Some(&block[..overlap_samples]), overlap_frames)?;
+            }
+        }
         if end > have {
             let skip = usize::try_from(have.saturating_sub(position)).unwrap_or(0) * channels;
             main.append(&block[skip..]);
@@ -184,6 +218,67 @@ pub fn merge_part<S: Storage>(
         ));
     }
     Ok(())
+}
+
+/// Sequentially compares or skips frames from an existing main journal without
+/// loading the complete recording into memory.
+struct ExistingPcmCursor<R> {
+    reader: JournalReader<R>,
+    channels: usize,
+    block: Vec<f32>,
+    offset: usize,
+    position: u64,
+}
+
+impl<R: Read> ExistingPcmCursor<R> {
+    fn new(reader: JournalReader<R>, channels: usize) -> Self {
+        Self {
+            reader,
+            channels,
+            block: Vec::new(),
+            offset: 0,
+            position: 0,
+        }
+    }
+
+    fn consume(&mut self, expected: Option<&[f32]>, frames: u64) -> Result<(), AudioError> {
+        let sample_count = usize::try_from(frames)
+            .ok()
+            .and_then(|count| count.checked_mul(self.channels))
+            .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
+        if expected.is_some_and(|samples| samples.len() != sample_count) {
+            return Err(AudioError::Format("重複区間の長さが一致しません。".into()));
+        }
+
+        let mut consumed = 0usize;
+        while consumed < sample_count {
+            if self.offset == self.block.len() {
+                self.block = self.reader.next_block()?.ok_or_else(|| {
+                    AudioError::Format("録音本体の重複区間が途中で終わっています。".into())
+                })?;
+                self.offset = 0;
+            }
+            let count = (sample_count - consumed).min(self.block.len() - self.offset);
+            if let Some(expected) = expected {
+                let actual = &self.block[self.offset..self.offset + count];
+                let wanted = &expected[consumed..consumed + count];
+                if actual
+                    .iter()
+                    .zip(wanted)
+                    .any(|(left, right)| left.to_bits() != right.to_bits())
+                {
+                    return Err(AudioError::Format(
+                        "退避録音の重複区間が既存の録音内容と一致しません。原本を保持しました。"
+                            .into(),
+                    ));
+                }
+            }
+            self.offset += count;
+            consumed += count;
+            self.position += (count / self.channels) as u64;
+        }
+        Ok(())
+    }
 }
 
 impl<S: Storage> JournalWriter<S> {
@@ -1070,6 +1165,51 @@ mod tests {
         merge_part(&mut main, &part_path, 10).unwrap();
         assert_eq!(main.persisted_frames(), 15);
         assert_eq!(read_all(&main_path), ramp(15, 2, 0));
+        let _ = std::fs::remove_file(main_path);
+        let _ = std::fs::remove_file(part_path);
+    }
+
+    #[test]
+    fn conflicting_overlap_is_rejected_without_modifying_main() {
+        let main_path = temp("merge-conflict-main.jrn");
+        let part_path = temp("merge-conflict-part.jrn");
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 1).unwrap();
+        main.append(&ramp(20, 2, 0));
+        main.finish().unwrap();
+
+        let mut conflicting_part = JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
+        conflicting_part.append(&[123.0; 10 * 2]);
+        conflicting_part.finish().unwrap();
+
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        assert!(merge_part(&mut main, &part_path, 10).is_err());
+        assert_eq!(main.persisted_frames(), 20);
+        assert_eq!(read_all(&main_path), ramp(20, 2, 0));
+
+        let _ = std::fs::remove_file(main_path);
+        let _ = std::fs::remove_file(part_path);
+    }
+
+    #[test]
+    fn overlap_verification_handles_existing_prefix_and_multiple_spill_blocks() {
+        let main_path = temp("merge-overlap-main.jrn");
+        let part_path = temp("merge-overlap-part.jrn");
+        let existing_frames = WRITE_BLOCK_FRAMES - 5;
+        let part_frames = WRITE_BLOCK_FRAMES + 10;
+
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 1).unwrap();
+        main.append(&ramp(existing_frames, 2, 0));
+        main.finish().unwrap();
+
+        let mut part = JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
+        part.append(&ramp(part_frames, 2, 0));
+        part.finish().unwrap();
+
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        merge_part(&mut main, &part_path, 0).unwrap();
+
+        assert_eq!(main.persisted_frames(), part_frames as u64);
+        assert_eq!(read_all(&main_path), ramp(part_frames, 2, 0));
         let _ = std::fs::remove_file(main_path);
         let _ = std::fs::remove_file(part_path);
     }
