@@ -69,7 +69,7 @@ impl RecorderConfig {
 pub enum RecorderEvent {
     /// 取得済み・永続化済みの境界（音源のフレーム数）。永続化のたびに届く。
     Progress { captured: u64, persisted: u64 },
-    /// 永続化に失敗した（録音は続く）。同じ失敗が続く間は1回だけ届く。
+    /// 永続化に失敗した（直ちに安全停止へ移る）。同じ失敗が続く間は1回だけ届く。
     PersistFailed { failure: IoFailure, message: String },
     /// 失敗の後、永続化できるようになった。
     PersistRecovered,
@@ -320,6 +320,9 @@ impl Worker {
                 }
             }
             Err(error) => {
+                // actor からの非同期通知を待たず、この録音ワーカー自身も次の反復で
+                // 入力を止める。マイクの既存リング内容だけを回収して finish する。
+                self.stop.store(true, Ordering::Release);
                 if !self.failed {
                     self.failed = true;
                     let failure = self
