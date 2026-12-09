@@ -216,6 +216,15 @@ fn records_persists_recognizes_and_stops() {
         CommandResult::Accepted
     );
     let status = status_where(&rx, |s| s.recording.state == RecordingState::Recording);
+    assert_eq!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".active.json"))
+            .count(),
+        1,
+        "録音中は所有マーカーが存在する"
+    );
     assert_eq!(status.recording.device.as_deref(), Some("試験用マイク"));
     assert_eq!(status.recording.channels, Some(2));
     assert_eq!(status.asr.state, AsrState::Running);
@@ -247,6 +256,15 @@ fn records_persists_recognizes_and_stops() {
     status_where(&rx, |s| {
         s.recording.state == RecordingState::Idle && s.asr.state == AsrState::Idle
     });
+    assert_eq!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".active.json"))
+            .count(),
+        0,
+        "録音が完全に永続化されたら所有マーカーを解除する"
+    );
     assert_eq!(recognizer.fed.load(Ordering::Acquire), 16_000);
 
     // 文書の音声は録音したもの。次の録音は空の文書でしか始められない。
