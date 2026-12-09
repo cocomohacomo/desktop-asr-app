@@ -815,6 +815,27 @@ mod tests {
         path
     }
 
+    #[test]
+    fn gap_ranges_must_fit_the_recovered_audio_timeline() {
+        let journal = temp("gap-range.jrn");
+        let sidecar = gaps_path(&journal);
+        std::fs::write(&sidecar, "10 5\\n20 10\\n").unwrap();
+        assert_eq!(
+            read_gaps_for_frames(&journal, 30).unwrap(),
+            vec![(10, 5), (20, 10)]
+        );
+        assert_eq!(
+            read_gaps_for_frames(&journal, 29).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        std::fs::write(&sidecar, "30 1\\n").unwrap();
+        assert_eq!(
+            read_gaps_for_frames(&journal, 30).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let _ = std::fs::remove_file(sidecar);
+    }
+
     type Collected = (mpsc::Receiver<RecorderEvent>, Arc<Mutex<Vec<f32>>>);
 
     fn handlers() -> (RecorderHandlers, Collected) {
