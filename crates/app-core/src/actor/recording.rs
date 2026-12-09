@@ -125,8 +125,10 @@ impl Actor {
                     let finalized = thread::Builder::new()
                         .name("recording-asr-finalize".into())
                         .spawn(move || {
-                            let result = guarded(&finalize_sender, generation, || recognizer.finish());
-                            let _ = finalize_sender.send(Message::JobFinished(finalize_job, result.err()));
+                            let result =
+                                guarded(&finalize_sender, generation, || recognizer.finish());
+                            let _ = finalize_sender
+                                .send(Message::JobFinished(finalize_job, result.err()));
                         });
                     if let Err(error) = finalized {
                         let _ = sender.send(Message::JobFinished(
