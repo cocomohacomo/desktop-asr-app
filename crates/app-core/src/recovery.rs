@@ -357,8 +357,9 @@ impl Core {
         let mut events = self.start_new_document(rate);
         let path = track.source.path.clone();
         let rate_hz = track.sample_rate;
+        let total_frames = track.frames;
         self.set_audio(Some(track), None);
-        let gaps = match audio::read_gaps(&path) {
+        let gaps = match audio::read_gaps_for_frames(&path, total_frames) {
             Ok(gaps) => crate::recording::gaps_notice(&gaps, rate_hz),
             Err(error) => Some(CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,
