@@ -324,6 +324,7 @@ impl Core {
                 extension: track.source.extension.clone(),
                 frames: track.frames,
             }),
+            snapshot_sha256: None,
         };
         let snapshot = ProjectSnapshot {
             meta: project.meta.clone(),
