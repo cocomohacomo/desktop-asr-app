@@ -89,6 +89,16 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
+#[cfg(unix)]
+fn sync_backup_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_backup_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// SQLite の DB と一緒にできるファイル（WAL など）も含めて動かす。
 fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_file() {
@@ -118,7 +128,15 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
             name.push(suffix);
             PathBuf::from(name)
         };
-        if let Err(error) = std::fs::rename(&source, &target) {
+        let move_result = if target.exists() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("SQLite destination already exists: {}", target.display()),
+            ))
+        } else {
+            std::fs::rename(&source, &target)
+        };
+        if let Err(error) = move_result {
             let mut rollback_errors = Vec::new();
             for (moved_to, moved_from) in moves.iter().rev() {
                 if let Err(rollback) = std::fs::rename(moved_to, moved_from) {
@@ -266,9 +284,25 @@ impl DbBackups {
         };
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         let temp = self.dir.join(format!("{id}.json.tmp"));
-        std::fs::write(&temp, json)
-            .and_then(|()| std::fs::rename(&temp, self.meta(id)))
-            .map_err(|e| format!("バックアップの目録を書けません: {e}"))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("バックアップの目録一時ファイルを作れません: {e}"))?;
+        file.write_all(&json)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("バックアップの目録を書けません: {e}")
+            })?;
+        drop(file);
+        std::fs::rename(&temp, self.meta(id))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("バックアップの目録を確定できません: {e}")
+            })?;
+        sync_backup_dir(&self.dir)
+            .map_err(|e| format!("バックアップの目録を永続化できません: {e}"))?;
         Ok(DbBackupInfo {
             id: id.to_owned(),
             created_at: meta.created_at,
@@ -304,6 +338,13 @@ impl DbBackups {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| "そのバックアップはありません。".to_owned())?;
+        if meta.schema != store::SCHEMA_VERSION {
+            return Err(format!(
+                "バックアップのDB形式（{}）は現在の形式（{}）と互換性がありません。",
+                meta.schema,
+                store::SCHEMA_VERSION
+            ));
+        }
         let bytes = self.sealer.unseal(&self.sealed(id)).map_err(|e| {
             format!("バックアップを読めません（別の PC・利用者の鍵か、壊れています）: {e}")
         })?;
