@@ -350,7 +350,8 @@ mod tests {
         assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
 
         // 先にリング内の連続した音声だけを回収する。
-        let chunk = consumer.read_chunk(consumer.slots()).unwrap();
+        let available = consumer.slots();
+        let chunk = consumer.read_chunk(available).unwrap();
         assert_eq!(chunk.as_slices(), (&[1.0, 2.0, 3.0, 4.0][..], &[][..]));
         chunk.commit_all();
 
