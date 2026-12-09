@@ -142,6 +142,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&path)
     {
         Ok(file) => file,
@@ -172,8 +173,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
                 return Acquired::ReadOnly(other_owner_reason(&owner, me));
             }
         }
-        Ok(None) => {}
-        Ok(Some(_)) => {}
+        Ok(None | Some(_)) => {}
         Err(_) => {
             let _ = FileExt::unlock(&file);
             return Acquired::ReadOnly(
