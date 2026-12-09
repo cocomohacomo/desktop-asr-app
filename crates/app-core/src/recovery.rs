@@ -128,12 +128,11 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         // recording startup. This serializes recovery against another merger and
         // prevents a new recorder from opening the journal during the merge.
         let owner = Owner::current();
-        let marker = match create_active_marker(&main, &owner) {
-            Ok(marker) => marker,
-            Err(_) => {
-                left.push(part);
-                continue;
-            }
+        let marker = if let Ok(marker) = create_active_marker(&main, &owner) {
+            marker
+        } else {
+            left.push(part);
+            continue;
         };
         let merged = main.is_file()
             && audio::JournalWriter::open_append(&main)
@@ -423,7 +422,10 @@ mod tests {
         writer.finish().unwrap();
 
         let marker = super::create_active_marker(&main, &crate::lock::Owner::current()).unwrap();
-        assert!(super::merge_emergency_parts(&emergency, &rec).is_empty());
+        assert_eq!(
+            super::merge_emergency_parts(&emergency, &rec),
+            Vec::<PathBuf>::new()
+        );
         assert!(
             part.exists(),
             "active recording's emergency part must remain untouched"
