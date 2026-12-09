@@ -27,10 +27,11 @@ const HEADER_LEN: u64 = HEADER_SIZE as u64;
 const BLOCK_MAGIC: &[u8; 4] = b"BLK1";
 const BLOCK_HEADER_LEN: usize = 20;
 /// 1 ブロックの上限（壊れた長さで巨大な確保をしないため）。
-const MAX_BLOCK_FRAMES: u32 = 1 << 16;
+const MAX_BLOCK_FRAMES: u32 = 1 << 22; // Existing v1 reader compatibility.
+const WRITE_BLOCK_FRAMES: usize = 1 << 16;
 /// Bound allocations even when a journal header is malicious.
 const MAX_CHANNELS: u16 = 32;
-const MAX_BLOCK_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
 
 /// ジャーナルの音声形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,7 +244,7 @@ impl<S: Storage> JournalWriter<S> {
             return Ok(self.persisted_frames);
         }
         let channels = usize::from(self.format.channels);
-        let max = MAX_BLOCK_FRAMES as usize * channels;
+        let max = WRITE_BLOCK_FRAMES * channels;
         while !self.pending.is_empty() {
             let take = self.pending.len().min(max);
             let block = encode_block(&self.pending[..take], channels, self.persisted_frames);
