@@ -478,12 +478,30 @@ impl Worker {
         }
         self.dropped_seen = dropped;
         let at = self.captured();
-        let channels = usize::from(self.journal.format().channels);
-        let silence = vec![0.0; usize::try_from(frames).unwrap_or(0) * channels];
-        self.take(&silence);
-        self.gaps.push((at, frames));
+        // Persist the loss marker before continuing. If it cannot be made durable, stop
+        // instead of silently producing a recording whose timeline can no longer be trusted.
         if let Err(e) = append_gap(&self.path, at, frames) {
-            eprintln!("audio: 入力の欠落を記録できません: {e}");
+            let message = format!("入力の欠落を記録できないため録音を停止します: {e}");
+            (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+            self.stop.store(true, Ordering::Release);
+            return;
+        }
+        if let Some(last) = self.gaps.last_mut()
+            && last.0.saturating_add(last.1) == at
+        {
+            last.1 = last.1.saturating_add(frames);
+        } else {
+            self.gaps.push((at, frames));
+        }
+        // Bound transient allocation independently of the device's reported loss count.
+        const SILENCE_CHUNK_FRAMES: u64 = 8_192;
+        let channels = usize::from(self.journal.format().channels);
+        let silence = vec![0.0; SILENCE_CHUNK_FRAMES as usize * channels];
+        let mut remaining = frames;
+        while remaining > 0 {
+            let count = remaining.min(SILENCE_CHUNK_FRAMES) as usize;
+            self.take(&silence[..count * channels]);
+            remaining -= count as u64;
         }
         (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
