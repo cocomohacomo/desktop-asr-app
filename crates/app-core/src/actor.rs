@@ -203,6 +203,8 @@ struct Actor {
     streams: Vec<StreamSink>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
+    /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
+    recording_stop: Option<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -406,6 +408,11 @@ impl Actor {
                 self.journal_on_exit();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
+                if let Some(worker) = self.recording_stop.take() {
+                    if worker.join().is_err() {
+                        eprintln!("app-core: 録音停止スレッドが異常終了しました");
+                    }
+                }
                 drop(self.services.player.take());
                 self.backup_on_exit();
                 self.app_db_backup_on_exit();
@@ -790,6 +797,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
+            recording_stop: None,
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
@@ -819,11 +827,9 @@ impl CoreHandle {
                 }
                 // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
                 for message in receiver.try_iter() {
-                    if let Message::Recording(event) = message
-                        && let audio::RecorderEvent::Stopped(audio) = *event
-                        && audio.unsaved.is_some()
-                    {
-                        actor.recording_tail = audio.unsaved;
+                    if let Message::Recording(event) = message {
+                        let events = actor.recording_event(*event);
+                        actor.broadcast(&events);
                     }
                 }
                 if let Some(tail) = actor.recording_tail.take()
