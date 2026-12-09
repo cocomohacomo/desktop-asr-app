@@ -88,6 +88,10 @@
   grid-template-columns: 116px minmax(0, 512px);
   column-gap: 17px;
   margin: 0 0 22px;
+  /* 画面外の発話は描画を省く（長い文書でもスクロール・入力を軽く保つ）。DOM は残すので
+     検索・選択・IME・scrollIntoView はそのまま使える。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 .noGutter .segment {

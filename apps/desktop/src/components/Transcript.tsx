@@ -101,6 +101,9 @@ export function Transcript({
   const [showSpeakers, setShowSpeakers] = useState(true);
   const [showTimes, setShowTimes] = useState(true);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
+  const latest = useRef({ onCommand, onActiveSegment });
+  latest.current = { onCommand, onActiveSegment };
 
   useEffect(() => {
     if (!editingId || !document) return;
@@ -145,7 +148,7 @@ export function Transcript({
       return;
     }
     const cleaned = draft.replaceAll("\n", "");
-    const result = await onCommand({
+    const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
       baseDocRevision: document.docRevision,
       ops: [
@@ -189,7 +192,7 @@ export function Transcript({
     if (multi && next.has(segmentId)) next.delete(segmentId);
     else next.add(segmentId);
     setSelected(next);
-    onActiveSegment?.([...next].at(-1) ?? null);
+    latest.current.onActiveSegment?.([...next].at(-1) ?? null);
   };
 
   /** 編集中のカーソルの位置で分割する（編集中の文字は先に確定しない）。 */
@@ -199,7 +202,7 @@ export function Transcript({
     const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
     if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
     clearAutoReplaceHints();
-    const result = await onCommand({
+    const result = await latest.current.onCommand({
       type: "SplitSegment",
       baseDocRevision: document.docRevision,
       at: { segmentId: segment.id, offset: caret },
@@ -210,7 +213,7 @@ export function Transcript({
   const assignSpeaker = async (speakerId: string | null) => {
     if (!document || selected.size === 0) return;
     clearAutoReplaceHints();
-    await onCommand({
+    await latest.current.onCommand({
       type: "AssignSpeaker",
       baseDocRevision: document.docRevision,
       target: { kind: "segments", segmentIds: [...selected] },
@@ -221,54 +224,11 @@ export function Transcript({
   const selectedCount = selected.size;
   const speakers = document?.speakers ?? [];
 
-  return (
-    <section className={styles.pane} aria-label="文字起こし">
-      <div className={styles.toolbar}>
-        <h2 className={styles.title}>文字起こし</h2>
-        {headerActions}
-      </div>
-      {selectedCount > 0 && (
-        <div className={styles.selectionBar} role="toolbar" aria-label="選択した発話の操作">
-          <span className={styles.selectionCount}>{selectedCount} 件を選択</span>
-          <Button
-            disabled={readOnly || selectedCount < 2}
-            title="Ctrl・Shift を押しながら左の欄を押すと複数選べます"
-            onClick={() => setConfirmMerge(true)}
-          >
-            結合
-          </Button>
-          <label className={styles.speakerSelect}>
-            話者
-            <select
-              value=""
-              disabled={readOnly}
-              onChange={(e) => {
-                const value = e.target.value;
-                if (value === "") return;
-                void assignSpeaker(value === "__none" ? null : value);
-              }}
-            >
-              <option value="">変更…</option>
-              {speakers.map((speaker) => (
-                <option key={speaker.id} value={speaker.id}>
-                  {speaker.name}
-                </option>
-              ))}
-              <option value="__none">未割当</option>
-            </select>
-          </label>
-          <span className={styles.spacer} />
-          <IconButton icon={X} label="選択を解除" onClick={() => setSelected(new Set())} />
-        </div>
-      )}
-      <div
-        className={[
-          styles.body,
-          showSpeakers || showTimes ? "" : styles.noGutter,
-        ].join(" ")}
-        onScroll={() => onUserScrollTranscript?.()}
-      >
-        {(document?.segments ?? []).map((segment) => {
+  // 本文の一覧は、Partial・再生など本文以外の更新では作り直さない（長い文書の再描画を抑える）。
+  // 一覧の中の処理が使う親の関数は ref 経由で最新を呼ぶので、依存に入れなくてよい。
+  const segmentList = useMemo(
+    () =>
+      (document?.segments ?? []).map((segment) => {
           const editing = editingId === segment.id;
           const isSelected = selected.has(segment.id);
           const showReplaced =
@@ -400,7 +360,7 @@ export function Transcript({
                             onClick={() => {
                               if (!document) return;
                               clearAutoReplaceHints();
-                              void onCommand({
+                              void latest.current.onCommand({
                                 type: "ApplySuggestion",
                                 baseDocRevision: document.docRevision,
                                 segmentId: segment.id,
@@ -423,7 +383,7 @@ export function Transcript({
                             disabled={!document || segment.locked}
                             onClick={() => {
                               clearAutoReplaceHints();
-                              void onCommand({
+                              void latest.current.onCommand({
                                 type: "DismissSuggestion",
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
@@ -455,7 +415,70 @@ export function Transcript({
               </div>
             </article>
           );
-        })}
+        }),
+    [
+      document,
+      editingId,
+      draft,
+      selected,
+      hiddenAutoReplace,
+      silentGone,
+      showSpeakers,
+      showTimes,
+      names,
+      readOnly,
+      rate,
+    ],
+  );
+
+  return (
+    <section className={styles.pane} aria-label="文字起こし">
+      <div className={styles.toolbar}>
+        <h2 className={styles.title}>文字起こし</h2>
+        {headerActions}
+      </div>
+      {selectedCount > 0 && (
+        <div className={styles.selectionBar} role="toolbar" aria-label="選択した発話の操作">
+          <span className={styles.selectionCount}>{selectedCount} 件を選択</span>
+          <Button
+            disabled={readOnly || selectedCount < 2}
+            title="Ctrl・Shift を押しながら左の欄を押すと複数選べます"
+            onClick={() => setConfirmMerge(true)}
+          >
+            結合
+          </Button>
+          <label className={styles.speakerSelect}>
+            話者
+            <select
+              value=""
+              disabled={readOnly}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (value === "") return;
+                void assignSpeaker(value === "__none" ? null : value);
+              }}
+            >
+              <option value="">変更…</option>
+              {speakers.map((speaker) => (
+                <option key={speaker.id} value={speaker.id}>
+                  {speaker.name}
+                </option>
+              ))}
+              <option value="__none">未割当</option>
+            </select>
+          </label>
+          <span className={styles.spacer} />
+          <IconButton icon={X} label="選択を解除" onClick={() => setSelected(new Set())} />
+        </div>
+      )}
+      <div
+        className={[
+          styles.body,
+          showSpeakers || showTimes ? "" : styles.noGutter,
+        ].join(" ")}
+        onScroll={() => onUserScrollTranscript?.()}
+      >
+        {segmentList}
         {partial && (
           <article
             className={`${styles.segment} ${styles.partial}`}
@@ -504,7 +527,7 @@ export function Transcript({
             setConfirmMerge(false);
             if (!document) return;
             clearAutoReplaceHints();
-            void onCommand({
+            void latest.current.onCommand({
               type: "MergeSegments",
               baseDocRevision: document.docRevision,
               segmentIds: [...selected],
