@@ -268,7 +268,7 @@ fn user_name() -> String {
 }
 
 /// 同じ PC のプロセスが生きているか。旧バージョンのロック移行時だけ使う。
-fn process_alive(pid: u32) -> Option<bool> {
+pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
     }
