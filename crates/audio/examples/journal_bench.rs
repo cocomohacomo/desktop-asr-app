@@ -23,10 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(3_600)
         .max(1);
     let dir = std::env::var_os("JOURNAL_BENCH_DIR")
-        .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let path = dir.join(format!("desktop-asr-journal-bench-{}-{nonce}.jrn"));
+    let path = dir.join(format!("desktop-asr-journal-bench-{nonce}.jrn"));
     let mut writer = JournalWriter::create(
         &path,
         JournalFormat {
@@ -67,7 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("persist_latency_us_p50={}", percentile(&latencies, 50));
     println!("persist_latency_us_p95={}", percentile(&latencies, 95));
     println!("persist_latency_us_p99={}", percentile(&latencies, 99));
-    println!("persist_latency_us_max={}", latencies.last().copied().unwrap_or(0));
+    println!(
+        "persist_latency_us_max={}",
+        latencies.last().copied().unwrap_or(0)
+    );
     println!("max_pending_pcm_bytes={max_pending_bytes}");
     println!("journal_bytes={bytes}");
     println!("persisted_frames={}", summary.frames);
