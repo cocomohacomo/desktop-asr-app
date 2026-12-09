@@ -888,15 +888,22 @@ mod tests {
         }
 
         let mut writer = JournalWriter::with_storage(
-            FailSyncOnce { bytes: Vec::new(), fail_sync: false },
+            FailSyncOnce {
+                bytes: Vec::new(),
+                fail_sync: false,
+            },
             STEREO_48K,
             0,
-        ).unwrap();
+        )
+        .unwrap();
         let samples = ramp(32, 2, 0);
         writer.append(&samples);
         writer.storage.fail_sync = true;
 
-        assert!(writer.persist().is_err(), "a failed fsync must not advance the durable boundary");
+        assert!(
+            writer.persist().is_err(),
+            "a failed fsync must not advance the durable boundary"
+        );
         assert_eq!(writer.persisted_frames(), 0);
         assert_eq!(writer.captured_frames(), 32);
         assert_eq!(writer.pending(), samples);
