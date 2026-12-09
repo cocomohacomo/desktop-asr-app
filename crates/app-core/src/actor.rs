@@ -401,6 +401,8 @@ impl Actor {
                 // バッチの処理中の Job を止め、中断と記録してから終える。
                 self.batch_on_exit();
                 self.release_lock();
+                // Finish an in-flight journal write before deciding whether its file is needed.
+                self.wait_for_edit_journal();
                 self.journal_on_exit();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
