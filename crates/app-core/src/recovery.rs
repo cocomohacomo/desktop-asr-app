@@ -551,7 +551,7 @@ mod tests {
         child.wait().unwrap();
 
         let recovered = super::inspect(vec![journal.clone()]);
-        assert!(recovered[0].info.is_err() == false);
+        assert!(recovered[0].info.is_ok());
         assert!(!super::active_marker_path(&journal).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
