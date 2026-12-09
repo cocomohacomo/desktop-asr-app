@@ -204,7 +204,7 @@ struct Actor {
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
-    recording_stop: Option<JoinHandle<()>>,
+    recording_stops: Vec<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -408,7 +408,7 @@ impl Actor {
                 self.journal_on_exit();
                 // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
-                if let Some(worker) = self.recording_stop.take() {
+                for worker in self.recording_stops.drain(..) {
                     if worker.join().is_err() {
                         eprintln!("app-core: 録音停止スレッドが異常終了しました");
                     }
@@ -797,7 +797,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
-            recording_stop: None,
+            recording_stops: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
