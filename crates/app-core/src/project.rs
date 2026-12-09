@@ -535,7 +535,8 @@ impl Core {
                         },
                         message: match durability {
                             SaveDurability::Confirmed if dirty => {
-                                "保存しました（保存中に届いた認識結果は、次の保存で保存します）。".into()
+                                "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
+                                    .into()
                             }
                             SaveDurability::Confirmed => "保存しました。".into(),
                             SaveDurability::Unconfirmed(reason) => format!(
