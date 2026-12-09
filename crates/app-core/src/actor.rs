@@ -429,17 +429,7 @@ impl Actor {
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
     /// 録音開始・停止のたびと通常メッセージ処理時に呼び、JoinHandle を蓄積させない。
     fn reap_recording_stops(&mut self) {
-        let mut running = Vec::with_capacity(self.recording_stops.len());
-        for worker in self.recording_stops.drain(..) {
-            if worker.is_finished() {
-                if worker.join().is_err() {
-                    eprintln!("app-core: 録音停止スレッドが異常終了しました");
-                }
-            } else {
-                running.push(worker);
-            }
-        }
-        self.recording_stops = running;
+        reap_finished_recording_workers(&mut self.recording_stops);
     }
 
     /// 文書が替わったら再生を止める。
@@ -959,6 +949,48 @@ impl Actor {
         let marker = crate::recovery::active_marker_path(journal);
         self.active_markers.retain(|m| *m != marker);
         crate::recovery::remove_active_marker(&marker)
+    }
+}
+
+fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
+    let mut running = Vec::with_capacity(workers.len());
+    for worker in workers.drain(..) {
+        if worker.is_finished() {
+            if worker.join().is_err() {
+                eprintln!("app-core: 録音停止スレッドが異常終了しました");
+            }
+        } else {
+            running.push(worker);
+        }
+    }
+    *workers = running;
+}
+
+#[cfg(test)]
+mod recording_stop_tests {
+    use super::*;
+
+    #[test]
+    fn completed_recording_stop_handles_are_joined_and_removed() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let running = thread::spawn(move || {
+            let _ = release_rx.recv();
+        });
+        let completed = thread::spawn(|| {});
+        while !completed.is_finished() {
+            thread::yield_now();
+        }
+
+        let mut workers = vec![completed, running];
+        reap_finished_recording_workers(&mut workers);
+        assert_eq!(workers.len(), 1, "only the live worker should remain");
+
+        release_tx.send(()).unwrap();
+        while !workers[0].is_finished() {
+            thread::yield_now();
+        }
+        reap_finished_recording_workers(&mut workers);
+        assert!(workers.is_empty(), "finished handles must be released");
     }
 }
 
