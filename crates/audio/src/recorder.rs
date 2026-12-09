@@ -1,7 +1,7 @@
 //! 録音の流れ: 音源 → 録音ジャーナル（永続化境界）＋ 16 kHz mono → ASR。
 //!
-//! 専用スレッドで音源から読み、受け取った音声はまずジャーナルへ渡す。永続化は一定間隔で行い、
-//! 失敗しても録音は続ける（音声はメモリに保持して再試行, AT-003）。ASR への供給は呼び出し側の
+//! 専用スレッドで音源から読み、受け取った音声はまずジャーナルへ渡す。永続化は最大100ms間隔で行い、
+//! 書き込み失敗時は入力を安全停止して未保存音声を保持する。ASR への供給は呼び出し側の
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
 use std::path::PathBuf;
@@ -17,6 +17,12 @@ use crate::{AudioError, IoFailure};
 /// 書き込み不能時に保持する未永続化 PCM の上限（32 MiB）。
 const MAX_PENDING_BYTES: u64 = 32 * 1024 * 1024;
 const PCM_SAMPLE_BYTES: u64 = 4;
+const MIN_PERSIST_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_PERSIST_INTERVAL: Duration = Duration::from_millis(100);
+
+fn bounded_persist_interval(interval: Duration) -> Duration {
+    interval.clamp(MIN_PERSIST_INTERVAL, MAX_PERSIST_INTERVAL)
+}
 
 /// 音源の読み取り結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +52,7 @@ pub trait Source: Send {
 #[derive(Debug, Clone)]
 pub struct RecorderConfig {
     pub journal_path: PathBuf,
-    /// 永続化（`fsync`）の間隔。
+    /// 永続化（`fsync`）の間隔。実効値は20〜100msに制限される。
     pub persist_interval: Duration,
     /// ジャーナルに記録する開始時刻（UNIX ミリ秒）。
     pub created_ms: u64,
@@ -56,7 +62,7 @@ impl RecorderConfig {
     pub fn new(journal_path: impl Into<PathBuf>) -> Self {
         Self {
             journal_path: journal_path.into(),
-            persist_interval: Duration::from_millis(500),
+            persist_interval: MAX_PERSIST_INTERVAL,
             created_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -189,7 +195,7 @@ impl Recorder {
             resampler,
             handlers,
             stop: Arc::clone(&stop),
-            interval: config.persist_interval,
+            interval: bounded_persist_interval(config.persist_interval),
             path: config.journal_path.clone(),
             failed: false,
         };
@@ -394,6 +400,22 @@ mod tests {
 
     use super::*;
     use crate::journal::recover;
+
+    #[test]
+    fn persistence_interval_is_bounded_to_reduce_the_volatile_audio_window() {
+        assert_eq!(
+            RecorderConfig::new("recording.jrn").persist_interval,
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            bounded_persist_interval(Duration::from_millis(1)),
+            Duration::from_millis(20)
+        );
+        assert_eq!(
+            bounded_persist_interval(Duration::from_secs(10)),
+            Duration::from_millis(100)
+        );
+    }
 
     /// 決まった音声を少しずつ返す音源。
     struct Script {
