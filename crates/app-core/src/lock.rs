@@ -93,16 +93,40 @@ fn legacy_lock_path(vdoc: &Path) -> PathBuf {
 
 /// プロジェクト ID に紐づく永続ロックファイル。
 /// 文書フォルダの 1 階層上に置くため、文書フォルダの移動・切断を妨げない。
+fn lock_root(parent: &Path) -> PathBuf {
+    let Some(ancestor) = parent
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    else {
+        return parent.to_path_buf();
+    };
+
+    // Unix の mount point 直下に文書がある場合、ロックも同じ mount 内に置く。
+    // そうしないと /mnt/share/file.vdoc のロックが /mnt 側へ出て共有されない。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(current), Ok(parent_meta)) =
+            (std::fs::metadata(parent), std::fs::metadata(ancestor))
+            && current.dev() != parent_meta.dev()
+        {
+            return parent.to_path_buf();
+        }
+    }
+
+    ancestor.to_path_buf()
+}
+
+/// プロジェクト ID に紐づく永続ロックファイル。
+/// 文書ディレクトリの 1 階層上を基点にするが、mount point 直下なら mount 内に置く。
 pub fn lock_path(vdoc: &Path, project_id: Id16) -> PathBuf {
     let parent = vdoc
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let root = parent
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(parent);
-    root.join(".vdoc-locks").join(format!("{project_id}.lock"))
+    lock_root(parent)
+        .join(".vdoc-locks")
+        .join(format!("{project_id}.lock"))
 }
 
 fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
