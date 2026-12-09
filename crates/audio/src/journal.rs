@@ -832,10 +832,14 @@ mod tests {
         let frames = WRITE_BLOCK_FRAMES + 10;
         let samples = ramp(frames, 2, 0);
         let mut writer = JournalWriter::with_storage(
-            FailSecondWrite { bytes: Vec::new(), writes: 0 },
+            FailSecondWrite {
+                bytes: Vec::new(),
+                writes: 0,
+            },
             STEREO_48K,
             0,
-        ).unwrap();
+        )
+        .unwrap();
         writer.append(&samples);
         assert!(writer.persist().is_err());
         assert_eq!(
