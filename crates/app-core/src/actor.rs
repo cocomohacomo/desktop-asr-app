@@ -860,7 +860,9 @@ impl CoreHandle {
 
     /// 認識器・音声読み込みを取り付ける（ライブエンジンの生成は裏で進む）。
     pub fn attach(&self, services: Services, engine: EngineAvailability) {
-        let _ = self.sender.send(Message::Attach(Box::new(services), engine));
+        let _ = self
+            .sender
+            .send(Message::Attach(Box::new(services), engine));
     }
 
     /// 高頻度ストリーム（再生位置・録音の境界）を購読する。
