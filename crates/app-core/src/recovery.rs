@@ -87,7 +87,7 @@ pub(crate) fn recording_is_active(journal: &Path) -> bool {
     if owner.host != lock::host_name() {
         return true;
     }
-    !matches!(lock::process_alive(owner.pid), Some(false))
+    !matches!(lock::owner_process_alive(&owner), Some(false))
 }
 
 /// 置き場にある録音ファイル（起動時の一覧）。使用中のものは除く。
