@@ -5,7 +5,7 @@
 //! 2. 一時成果物を .vdoc として開いて検証し、大きさと SHA-256 を数える。
 //! 3. 公開先の名前（既存のファイルと重ならない名前）と大きさ・SHA-256 を記録する（`publishing`）。
 //! 4. 公開先へハードリンクを張る（既にあれば張れない = 上書きしない。重なったら連番を進める）。
-//!    ハードリンクを張れないファイルシステムでは、直前に無いことを確かめて名前を変える。
+//!    ハードリンク非対応のファイルシステムでは安全性を優先して公開を失敗させる。
 //! 5. 一時成果物の名前を消す。
 //! 6. 完了を記録する。
 
@@ -168,19 +168,8 @@ pub(crate) fn finish(
 /// `from` を `to` として公開する。`to` が既にあれば `AlreadyExists`（上書きしない）。
 /// `from` が無くなる場合（名前の変更）もある。
 fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e),
-        Err(link_error) => {
-            // ハードリンクの無いファイルシステム: 直前に無いことを確かめて名前を変える。
-            if to.exists() {
-                return Err(std::io::Error::new(
-                    ErrorKind::AlreadyExists,
-                    "公開先が既にあります",
-                ));
-            }
-            std::fs::rename(from, to)
-                .map_err(|e| std::io::Error::new(e.kind(), format!("{link_error} / {e}")))
-        }
-    }
+    // hard_link は宛先が存在すれば原子的に AlreadyExists となる。
+    // exists() → rename() は TOCTOU 競合で既存ファイルを上書きし得るため、
+    // 非対応ファイルシステムでは安全性を優先してエラーを返す。
+    std::fs::hard_link(from, to)
 }
