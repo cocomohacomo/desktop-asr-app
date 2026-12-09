@@ -192,7 +192,6 @@ const MAX_QUEUED_COMMANDS: usize = 256;
 /// ライブラリ内部の未処理音声は性能計画の通常運用上限（§6）である2秒を超えて積まない。
 const MAX_ENGINE_PENDING_SEC: f64 = 2.0;
 
-/// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
 /// 未処理 PCM の予約。キュー投入前に上限を確保し、送信失敗時は呼び出し側が戻す。
 fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
     if samples == 0 || samples > MAX_QUEUED_SAMPLES {
@@ -207,6 +206,7 @@ fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
         .is_ok()
 }
 
+/// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
 pub struct LiveEngine {
     commands: SyncSender<Command>,
     feed_overloaded: Arc<AtomicBool>,
@@ -378,12 +378,11 @@ impl LiveEngine {
         self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
         drop(self.gate.take_partial());
         let stream = Arc::clone(&self.gate.stream);
-        let feed_overloaded = Arc::clone(&self.feed_overloaded);
+        self.feed_overloaded.store(false, Ordering::Release);
         let call: Call = Box::new(move |engine| {
             if let Err(e) = stop(engine) {
                 eprintln!("asr-adapter: 停止処理が失敗: {e}");
             }
-            feed_overloaded.store(false, Ordering::Release);
             // 止めている間に出たイベントは古い番号のまま。ここから新しい番号。
             stream.fetch_max(next, Ordering::AcqRel);
         });
