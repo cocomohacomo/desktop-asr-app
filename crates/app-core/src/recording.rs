@@ -290,6 +290,31 @@ mod tests {
     use crate::Core;
 
     #[test]
+    fn persistence_failure_marks_recording_as_stopping() {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        core.begin_recording(
+            super::RecordingStart {
+                path: "recording.jrn".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                device: None,
+            },
+            false,
+        )
+        .unwrap();
+
+        core.recording_persist_failed(&audio::IoFailure::StorageFull, "disk full");
+
+        let session = core.recording().unwrap();
+        assert!(session.persistence_failed);
+        assert!(session.stopping);
+    }
+
+    #[test]
     fn unwritten_tail_keeps_project_dirty_and_blocks_save_until_written() {
         let mut core = Core::new(
             TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
