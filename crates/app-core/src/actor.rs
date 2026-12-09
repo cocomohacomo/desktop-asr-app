@@ -182,6 +182,8 @@ struct Actor {
     held_lock: Option<(PathBuf, PathBuf)>,
     /// 録音の末尾でジャーナルへ書けなかった分（書けるまで持ち、1 分ごとと保存の前に書き足す）。
     recording_tail: Option<audio::UnsavedTail>,
+    /// 録音中ジャーナルの所有マーカー。末尾まで永続化するまで保持する。
+    recording_marker: Option<PathBuf>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
     pending_lock: Option<(PathBuf, PathBuf)>,
     /// 未保存の編集の記録。
@@ -301,13 +303,22 @@ impl Actor {
                 } else {
                     self.drop_pending_lock();
                 }
-                if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok)
-                    && let Err(e) = std::fs::remove_file(&journal)
-                {
-                    eprintln!(
-                        "desktop-asr: 録音ファイルを片付けられません（{}）: {e}",
-                        journal.display()
-                    );
+                if let Some(journal) = self.core.take_released_journal().filter(|_| saved_ok) {
+                    match std::fs::remove_file(&journal) {
+                        Ok(()) => {
+                            let marker = crate::recovery::active_marker_path(&journal);
+                            if let Err(e) = crate::recovery::remove_active_marker(&marker) {
+                                eprintln!(
+                                    "desktop-asr: 録音ファイルの所有マーカーを片付けられません（{}）: {e}",
+                                    marker.display()
+                                );
+                            }
+                        }
+                        Err(e) => eprintln!(
+                            "desktop-asr: 録音ファイルを片付けられません（{}）: {e}",
+                            journal.display()
+                        ),
+                    }
                 }
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
@@ -481,10 +492,19 @@ impl Actor {
                     Err(rejected) => return (rejected, Vec::new()),
                 };
                 match std::fs::remove_file(&path) {
-                    Ok(()) => (
-                        CommandResult::Accepted,
-                        self.core.recovery_deleted(recovery_id),
-                    ),
+                    Ok(()) => {
+                        let marker = crate::recovery::active_marker_path(&path);
+                        if let Err(e) = crate::recovery::remove_active_marker(&marker) {
+                            eprintln!(
+                                "desktop-asr: 録音ファイルの所有マーカーを片付けられません（{}）: {e}",
+                                marker.display()
+                            );
+                        }
+                        (
+                            CommandResult::Accepted,
+                            self.core.recovery_deleted(recovery_id),
+                        )
+                    },
                     Err(e) => (
                         CommandResult::rejected(
                             RejectCode::FileAccess,
@@ -787,6 +807,7 @@ impl CoreHandle {
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
+            recording_marker: None,
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
             voiceprints: None,
