@@ -112,7 +112,10 @@ pub fn project_id(path: &Path) -> VdocResult<Id16> {
     if entry.size() > MAX_MANIFEST_BYTES {
         return unsafe_("project.json が大きすぎます。");
     }
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    let capacity = usize::try_from(entry.size()).map_err(|_| {
+        VdocError::new(VdocErrorKind::Unsafe, "project.json が大きすぎます。")
+    })?;
+    let mut bytes = Vec::with_capacity(capacity);
     entry
         .read_to_end(&mut bytes)
         .map_err(|e| VdocError::io("project.json を読めません", &e))?;
