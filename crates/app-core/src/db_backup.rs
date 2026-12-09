@@ -406,3 +406,34 @@ impl Core {
         Some(self.app_db_event())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_db_rolls_back_when_a_sidecar_move_fails() {
+        let dir = std::env::temp_dir().join(format!("db-move-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("source.db");
+        let to = dir.join("target.db");
+        let from_wal = PathBuf::from(format!("{}-wal", from.display()));
+        let from_shm = PathBuf::from(format!("{}-shm", from.display()));
+        let to_wal = PathBuf::from(format!("{}-wal", to.display()));
+        let to_shm = PathBuf::from(format!("{}-shm", to.display()));
+        std::fs::write(&from, b"db").unwrap();
+        std::fs::write(&from_wal, b"wal").unwrap();
+        std::fs::write(&from_shm, b"shm").unwrap();
+        // Renaming a file over this directory fails after the WAL was already moved.
+        std::fs::create_dir(&to_shm).unwrap();
+
+        assert!(move_db(&from, &to).is_err());
+        assert_eq!(std::fs::read(&from).unwrap(), b"db");
+        assert_eq!(std::fs::read(&from_wal).unwrap(), b"wal");
+        assert_eq!(std::fs::read(&from_shm).unwrap(), b"shm");
+        assert!(!to.exists());
+        assert!(!to_wal.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
