@@ -39,7 +39,7 @@ pub use read::{
 };
 pub use recovery::{discard_leftover, find_leftovers, inspect_leftover, recover_leftover};
 pub use time::{format_utc, now_iso8601};
-pub use write::{AudioPayload, ProjectSnapshot, SaveOutcome, save};
+pub use write::{AudioPayload, ProjectSnapshot, SaveDurability, SaveOutcome, save};
 
 /// 原本音声のエントリ名（`audio/original.<ext>`）。
 pub fn audio_entry_name(extension: &str) -> String {
