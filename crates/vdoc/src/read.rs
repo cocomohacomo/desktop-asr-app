@@ -420,7 +420,10 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
     check_expanded_totals(
-        container.entries.iter().map(|(name, info)| (name.as_str(), info.size)),
+        container
+            .entries
+            .iter()
+            .map(|(name, info)| (name.as_str(), info.size)),
         project.audio.as_ref().map(|audio| audio.entry.as_str()),
         limits,
     )?;
@@ -796,7 +799,6 @@ fn verified(
     Ok(bytes.unwrap_or_default())
 }
 
-
 #[cfg(test)]
 mod aggregate_limit_tests {
     use super::*;
@@ -833,6 +835,8 @@ mod aggregate_limit_tests {
         ];
         assert!(check_expanded_totals(entries, Some("audio/original.wav"), &limits).is_ok());
         let too_large_audio = [("audio/original.wav", 1_001)];
-        assert!(check_expanded_totals(too_large_audio, Some("audio/original.wav"), &limits).is_err());
+        assert!(
+            check_expanded_totals(too_large_audio, Some("audio/original.wav"), &limits).is_err()
+        );
     }
 }
