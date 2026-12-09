@@ -714,7 +714,9 @@ fn journals(dir: &Path) -> Vec<PathBuf> {
                 .map(|e| e.path())
                 .filter(|p| {
                     p.extension().is_some_and(|e| e == "vdoc")
-                        && !p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
+                        && !p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
                 })
                 .collect()
         })
