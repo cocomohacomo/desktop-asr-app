@@ -27,11 +27,10 @@ const HEADER_LEN: u64 = HEADER_SIZE as u64;
 const BLOCK_MAGIC: &[u8; 4] = b"BLK1";
 const BLOCK_HEADER_LEN: usize = 20;
 /// 形式ヘッダーの上限。破損ファイルによる過大なメモリ確保を防ぐ。
-const MAX_CHANNELS: u16 = 32;
-const MAX_SAMPLE_RATE: u32 = 768_000;
-/// 1 ブロックの上限（壊れた長さで巨大な確保をしないため）。
-/// 32 ch でも PCM 本体は最大 32 MiB。
-const MAX_BLOCK_FRAMES: u32 = 1 << 18;
+pub(crate) const MAX_CHANNELS: u16 = 32;
+pub(crate) const MAX_SAMPLE_RATE: u32 = 768_000;
+/// 1 ブロックのPCM本体の上限。チャンネル数に関係なく一時確保を4 MiB以内にする。
+const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
 
 /// ジャーナルの音声形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +183,7 @@ impl<S: Storage> JournalWriter<S> {
         if whole_len == 0 {
             return Ok(self.persisted_frames);
         }
-        let max = MAX_BLOCK_FRAMES as usize * channels;
+        let max = (MAX_BLOCK_BYTES / std::mem::size_of::<f32>() / channels) * channels;
         // 成功するたびに Vec::drain(..) で残り全体を前詰めすると、
         // 大量の未書き込み音声で O(n²) のコピーになる。所有権を一時退避し、
         // 失敗した位置からの末尾だけを一度コピーして再試行可能にする。
@@ -416,7 +415,7 @@ pub(crate) fn index_blocks(
             break;
         };
         if frames == 0
-            || frames > MAX_BLOCK_FRAMES
+            || body > MAX_BLOCK_BYTES as u64
             || first_frame != next_frame
             || block_end > length
         {
