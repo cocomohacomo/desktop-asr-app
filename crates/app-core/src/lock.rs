@@ -176,6 +176,7 @@ fn claim_guard(path: &Path) -> std::io::Result<std::fs::File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(guard_path)?;
     FileExt::lock(&file)?;
     Ok(file)
@@ -220,14 +221,10 @@ pub(crate) fn acquire_claim(path: &Path, me: &Owner) -> std::io::Result<()> {
 
 /// Publish a complete claim without exposing an empty or partially-written file.
 fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io::Result<()> {
-    let mut file = match OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(pending)
-    {
-        Ok(file) => file,
-        Err(error) => return Err(error),
-    };
+        .open(pending)?;
     if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(pending);
