@@ -16,8 +16,10 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use crate::AudioError;
 use crate::recorder::{Source, SourceRead};
 
-/// リングバッファの長さ（秒）。録音スレッドが詰まってもこの間は取りこぼさない。
+/// リングバッファの目標長（秒）。
 const RING_SECONDS: usize = 4;
+/// 形式・チャンネル数に関係なく、入力リングのメモリを最大8 MiBに抑える。
+const MAX_RING_BYTES: usize = 8 * 1024 * 1024;
 
 /// 入力デバイス。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,7 +228,17 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     let config: cpal::StreamConfig = supported.into();
     let rate = config.sample_rate;
     let channels = config.channels;
-    let capacity = rate as usize * usize::from(channels) * RING_SECONDS;
+    if rate == 0
+        || rate > crate::journal::MAX_SAMPLE_RATE
+        || channels == 0
+        || channels > crate::journal::MAX_CHANNELS
+    {
+        return Err(AudioError::Format("録音の入力形式が対応範囲外です。".into()));
+    }
+    let capacity = ring_capacity(rate, channels);
+    if capacity == 0 {
+        return Err(AudioError::Format("録音の入力バッファ長が不正です。".into()));
+    }
     let (producer, consumer) = rtrb::RingBuffer::new(capacity);
 
     let stream = match format {
@@ -244,6 +256,21 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
         .play()
         .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))?;
     Ok((stream, consumer, rate, channels, name))
+}
+
+fn ring_capacity(rate: u32, channels: u16) -> usize {
+    let channels = usize::from(channels);
+    if channels == 0 {
+        return 0;
+    }
+    let target = usize::try_from(rate)
+        .ok()
+        .and_then(|rate| rate.checked_mul(channels))
+        .and_then(|samples| samples.checked_mul(RING_SECONDS))
+        .unwrap_or(usize::MAX);
+    let max_samples = MAX_RING_BYTES / std::mem::size_of::<f32>();
+    let samples = target.min(max_samples);
+    samples / channels * channels
 }
 
 fn writable_samples(available: usize, incoming: usize, channels: usize) -> usize {
@@ -327,6 +354,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_capacity_respects_memory_limit() {
+        assert_eq!(ring_capacity(48_000, 2), 48_000 * 2 * RING_SECONDS);
+        assert_eq!(
+            ring_capacity(crate::journal::MAX_SAMPLE_RATE, crate::journal::MAX_CHANNELS),
+            MAX_RING_BYTES / std::mem::size_of::<f32>()
+        );
+        assert_eq!(ring_capacity(48_000, 0), 0);
+    }
 
     #[test]
     fn ring_writes_only_complete_interleaved_frames() {
