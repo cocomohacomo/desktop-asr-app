@@ -72,6 +72,8 @@ pub struct Services {
     pub microphone: Option<Arc<dyn Microphone>>,
     /// 録音ジャーナルの置き場所（無ければ一時ディレクトリ）。
     pub recording_dir: Option<PathBuf>,
+    /// 録音先に書けないときの退避先（無ければ OS の一時フォルダの `desktop-asr-emergency`）。
+    pub emergency_dir: Option<PathBuf>,
     /// 再生器（報告は [`CoreHandle::playback_sink`] へ送るように作る）。
     pub player: Option<Player>,
     /// 声紋ストア（使えなければ理由）。
@@ -96,6 +98,7 @@ impl std::fmt::Debug for Services {
             .field("loader", &self.loader.is_some())
             .field("microphone", &self.microphone.is_some())
             .field("recording_dir", &self.recording_dir)
+            .field("emergency_dir", &self.emergency_dir)
             .field("player", &self.player.is_some())
             .field("voiceprints", &self.voiceprints)
             .field("data_dir", &self.data_dir)
@@ -256,7 +259,13 @@ impl Actor {
                 if services.recording_dir.is_none() {
                     services.recording_dir = data_dir.as_ref().map(|d| d.join("recordings"));
                 }
-                self.scan_recoveries(services.recording_dir.as_deref());
+                if services.emergency_dir.is_none() {
+                    services.emergency_dir = Some(crate::recovery::default_emergency_dir());
+                }
+                self.scan_recoveries(
+                    services.recording_dir.as_deref(),
+                    services.emergency_dir.as_deref(),
+                );
                 let sealer = services.sealer.take();
                 let recognizer = services.recognizer.take();
                 if let Some(factory) = &services.engines {

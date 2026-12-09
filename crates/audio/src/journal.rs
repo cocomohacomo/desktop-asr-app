@@ -96,6 +96,69 @@ impl JournalWriter<File> {
         sync_parent(path);
         Ok(writer)
     }
+
+    /// 既存のジャーナルを検査し（壊れた末尾は切り詰める）、続きを書けるように開く。
+    pub fn open_append(path: &Path) -> Result<Self, AudioError> {
+        let recovered = recover(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| AudioError::io("録音ファイルを開けません", &e))?;
+        let len = file
+            .metadata()
+            .map_err(|e| AudioError::io("録音ファイルを調べられません", &e))?
+            .len();
+        Ok(Self {
+            storage: file,
+            format: recovered.format,
+            path: Some(path.to_owned()),
+            persisted_len: len,
+            persisted_frames: recovered.frames,
+            pending: Vec::new(),
+            failure: None,
+        })
+    }
+}
+
+/// 退避ジャーナル `part`（`main` の `start` フレーム目からの続き）を `main` へ書き足す。
+/// すでに `main` にあるフレームは飛ばすので、途中で失敗しても繰り返してよい（冪等）。
+/// 失敗したら書きかけを捨て、`main` の永続化境界はそこまで進んだままになる。
+pub fn merge_part<S: Storage>(
+    main: &mut JournalWriter<S>,
+    part: &Path,
+    start: u64,
+) -> Result<(), AudioError> {
+    main.persist()?;
+    let file = File::open(part).map_err(|e| AudioError::io("退避した録音を開けません", &e))?;
+    let mut reader = JournalReader::new(io::BufReader::new(file))?;
+    if reader.format() != main.format {
+        return Err(AudioError::Format(
+            "退避した録音の形式が合いません。".into(),
+        ));
+    }
+    if start > main.persisted_frames {
+        return Err(AudioError::Format(format!(
+            "退避した録音の位置（{start}）が録音ファイルの終わり（{}）と続いていません。",
+            main.persisted_frames
+        )));
+    }
+    let channels = usize::from(main.format.channels);
+    let mut position = start;
+    while let Some(block) = reader.next_block()? {
+        let end = position + (block.len() / channels) as u64;
+        let have = main.persisted_frames;
+        if end > have {
+            let skip = usize::try_from(have.saturating_sub(position)).unwrap_or(0) * channels;
+            main.append(&block[skip..]);
+            if let Err(e) = main.persist() {
+                main.pending.clear();
+                return Err(e);
+            }
+        }
+        position = end;
+    }
+    Ok(())
 }
 
 impl<S: Storage> JournalWriter<S> {
@@ -155,6 +218,11 @@ impl<S: Storage> JournalWriter<S> {
     /// まだ永続化できていない音声（失敗時に別の場所へ退避するため）。
     pub fn pending(&self) -> &[f32] {
         &self.pending
+    }
+
+    /// まだ永続化していないサンプルを取り出す（別のジャーナルへ移すとき）。
+    pub fn take_pending(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.pending)
     }
 
     pub fn failure(&self) -> Option<&IoFailure> {
@@ -656,5 +724,39 @@ mod tests {
             all.extend(b);
         }
         assert_eq!(all, ramp(25, 2, 0));
+    }
+
+    #[test]
+    fn part_is_merged_once_even_when_repeated() {
+        let main_path = temp("merge-main.jrn");
+        let part_path = temp("merge-part.jrn");
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 1).unwrap();
+        main.append(&ramp(10, 2, 0));
+        main.persist().unwrap();
+        let mut part = JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
+        part.append(&ramp(5, 2, 10));
+        part.persist().unwrap();
+        part.append(&ramp(5, 2, 15));
+        part.finish().unwrap();
+        merge_part(&mut main, &part_path, 10).unwrap();
+        // もう一度でも二重にならない。
+        merge_part(&mut main, &part_path, 10).unwrap();
+        assert_eq!(main.persisted_frames(), 20);
+        drop(main);
+        // 異常終了の後: 開き直して続きを書ける。
+        let mut again = JournalWriter::open_append(&main_path).unwrap();
+        merge_part(&mut again, &part_path, 10).unwrap();
+        assert_eq!(again.persisted_frames(), 20);
+        again.append(&ramp(2, 2, 20));
+        again.finish().unwrap();
+        let mut reader = JournalReader::new(std::fs::File::open(&main_path).unwrap()).unwrap();
+        let mut all = Vec::new();
+        while let Some(b) = reader.next_block().unwrap() {
+            all.extend(b);
+        }
+        assert_eq!(all, ramp(22, 2, 0));
+        // 続いていない退避は統合しない。
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        assert!(merge_part(&mut main, &part_path, 30).is_err());
     }
 }

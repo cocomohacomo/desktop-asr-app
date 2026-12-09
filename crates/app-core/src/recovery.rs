@@ -55,6 +55,30 @@ pub fn journals_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// 録音先に書けないときの退避先の既定（OS の一時フォルダ。録音先とは別の場所）。
+pub fn default_emergency_dir() -> PathBuf {
+    std::env::temp_dir().join("desktop-asr-emergency")
+}
+
+/// 起動時: 退避した続きを、元の録音ファイル（`recording_dir` にあれば）へ統合する。
+/// 統合できたら退避を消す。元が無い・統合できない退避は、単独の録音として返す（消さない）。
+pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    for (part, stem, start) in audio::emergency_parts(emergency_dir) {
+        let main = recording_dir.join(format!("{stem}.{JOURNAL_EXTENSION}"));
+        let merged = main.is_file()
+            && audio::JournalWriter::open_append(&main)
+                .and_then(|mut writer| audio::merge_part(&mut writer, &part, start))
+                .is_ok();
+        if merged {
+            let _ = std::fs::remove_file(&part);
+        } else {
+            left.push(part);
+        }
+    }
+    left
+}
+
 /// 録音ファイルを検査し、壊れた末尾を切り詰める（最後の永続化境界まで戻す）。
 pub fn inspect(paths: Vec<PathBuf>) -> Vec<Recovery> {
     paths
@@ -253,6 +277,35 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn emergency_part_is_merged_into_its_recording_at_startup() {
+        let root = std::env::temp_dir().join(format!("emergency-merge-{}", std::process::id()));
+        let (rec, emergency) = (root.join("rec"), root.join("emergency"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&rec).unwrap();
+        std::fs::create_dir_all(&emergency).unwrap();
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let main = rec.join("recording-1.jrn");
+        let mut writer = audio::JournalWriter::create(&main, format, 0).unwrap();
+        writer.append(&[0.1; 100]);
+        writer.finish().unwrap();
+        let part = audio::emergency_part_path(&emergency, &main, 100);
+        let mut writer = audio::JournalWriter::create(&part, format, 0).unwrap();
+        writer.append(&[0.2; 40]);
+        writer.finish().unwrap();
+        // 元の無い退避は単独の録音として残す。
+        let orphan = audio::emergency_part_path(&emergency, &rec.join("gone.jrn"), 0);
+        std::fs::copy(&part, &orphan).unwrap();
+        let left = super::merge_emergency_parts(&emergency, &rec);
+        assert_eq!(left, [orphan]);
+        assert!(!part.exists());
+        assert_eq!(audio::recover(&main).unwrap().frames, 140);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn iso8601_from_unix_ms() {
         assert_eq!(super::iso8601(0), "1970-01-01T00:00:00Z");

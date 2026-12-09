@@ -28,7 +28,8 @@ mod output;
 #[cfg(feature = "device")]
 pub use capture::{InputDevice, MicSource, input_devices};
 pub use journal::{
-    JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, recover,
+    JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
+    recover,
 };
 #[cfg(feature = "device")]
 pub use output::DeviceOutput;
@@ -43,7 +44,7 @@ pub use reader::{
 };
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
-    UnsavedTail,
+    UnsavedTail, emergency_part_path, emergency_parts,
 };
 pub use resample::{StreamResampler, TARGET_RATE, to_target_rate};
 

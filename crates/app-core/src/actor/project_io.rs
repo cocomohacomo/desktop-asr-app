@@ -144,23 +144,24 @@ impl Actor {
     }
 
     /// 起動時に、録音の置き場に残っていた録音ファイルを調べる（その時点のものだけ）。
-    pub(super) fn scan_recoveries(&self, dir: Option<&Path>) {
-        let found = dir
-            .or(Some(
-                std::env::temp_dir()
-                    .join("desktop-asr-recordings")
-                    .as_path(),
-            ))
-            .map(crate::recovery::journals_in)
-            .unwrap_or_default();
-        if found.is_empty() {
-            return;
-        }
+    pub(super) fn scan_recoveries(&self, dir: Option<&Path>, emergency: Option<&Path>) {
+        let dir = dir.map_or_else(
+            || std::env::temp_dir().join("desktop-asr-recordings"),
+            Path::to_path_buf,
+        );
+        let emergency = emergency.map(Path::to_path_buf);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("recording-recovery".into())
             .spawn(move || {
-                let _ = sender.send(Message::Recoveries(crate::recovery::inspect(found)));
+                // 退避した続きを録音ファイルへ統合し、統合できなかった退避も一覧に入れる。
+                let mut found = crate::recovery::journals_in(&dir);
+                if let Some(emergency) = &emergency {
+                    found.extend(crate::recovery::merge_emergency_parts(emergency, &dir));
+                }
+                if !found.is_empty() {
+                    let _ = sender.send(Message::Recoveries(crate::recovery::inspect(found)));
+                }
             });
         if let Err(e) = spawned {
             eprintln!("desktop-asr: 残った録音の検査を起動できません: {e}");

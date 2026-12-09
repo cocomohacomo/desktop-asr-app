@@ -198,6 +198,22 @@ impl Core {
         ]
     }
 
+    /// 録音先に書けないため、続きを退避先へ書き始めた。
+    pub fn recording_spilled(&mut self, path: &std::path::Path, at: u64) -> Vec<CoreEvent> {
+        let Some(session) = &self.recording else {
+            return Vec::new();
+        };
+        vec![CoreEvent::Notice {
+            level: NoticeLevel::Warning,
+            code: "recordingSpilled".into(),
+            message: format!(
+                "録音先に書けないため、{:.1} 秒以降を退避先（{}）へ書いています。録音は続いています。書けるようになったら録音ファイルへ統合します。",
+                seconds(at, session.sample_rate),
+                path.display()
+            ),
+        }]
+    }
+
     /// 入力が欠けた（録音は無音で埋めて続いている）。録音ごとに最初の 1 回だけ知らせる。
     pub fn recording_overrun(&mut self, at: u64, frames: u64) -> Vec<CoreEvent> {
         let Some(session) = &mut self.recording else {
@@ -281,8 +297,13 @@ impl Core {
                 level: NoticeLevel::Error,
                 code: "recordingUnsaved".into(),
                 message: format!(
-                    "録音の末尾 {:.1} 秒をまだディスクに書けていません。音声はメモリに持っていて、書けるようになったら自動で書き足します。空き容量を確保してください（書き終えるまで保存できません。アプリを閉じると失われます）。",
-                    seconds(frames, audio.format.sample_rate)
+                    "録音の末尾 {:.1} 秒をまだ録音ファイルに書けていません。{}書けるようになったら自動で書き足します。空き容量を確保してください（書き終えるまで保存できません）。",
+                    seconds(frames, audio.format.sample_rate),
+                    if audio.unsaved.as_ref().and_then(audio::UnsavedTail::emergency_part).is_some() {
+                        "大半は退避先に保存済みで、アプリが落ちても次の起動で統合します。"
+                    } else {
+                        "音声はメモリに持っています（アプリを閉じる前に書けなければ失われます）。"
+                    }
                 ),
             });
         }

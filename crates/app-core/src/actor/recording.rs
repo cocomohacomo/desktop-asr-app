@@ -27,10 +27,13 @@ impl Actor {
             .recording_dir
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-recordings"));
-        let config = match recording_config(&dir) {
+        let mut config = match recording_config(&dir) {
             Ok(config) => config,
             Err(message) => return unavailable(&message),
         };
+        config
+            .emergency_dir
+            .clone_from(&self.services.emergency_dir);
         // 認識器があれば、新しい時間軸で供給を始める。
         let recognizer = self
             .services
@@ -131,6 +134,7 @@ impl Actor {
                 self.finish_recording();
                 events
             }
+            RecorderEvent::Spilled { path, at } => self.core.recording_spilled(&path, at),
             RecorderEvent::InputOverrun { at, frames } => self.core.recording_overrun(at, frames),
             RecorderEvent::UnsavedLimit { frames } => {
                 let events = self.core.recording_unsaved_limit(frames);

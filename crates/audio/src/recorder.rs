@@ -4,13 +4,13 @@
 //! 失敗しても録音は続ける（音声はメモリに保持して再試行, AT-003）。ASR への供給は呼び出し側の
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::journal::{JournalFormat, JournalWriter, Storage};
+use crate::journal::{JournalFormat, JournalWriter, Storage, merge_part};
 use crate::resample::StreamResampler;
 use crate::{AudioError, IoFailure};
 
@@ -52,6 +52,10 @@ pub struct RecorderConfig {
     pub created_ms: u64,
     /// ディスクに書けない間にメモリへ持つ音声の上限。超えたら録音を止める（黙って捨てない）。
     pub max_unsaved: Duration,
+    /// 録音先に書けないとき、続きを書く退避先（録音先とは別の場所）。無ければメモリに持つだけ。
+    pub emergency_dir: Option<PathBuf>,
+    /// 録音先に書けない状態がこれだけ続いたら退避先へ切り替える。
+    pub spill_after: Duration,
 }
 
 impl RecorderConfig {
@@ -60,6 +64,8 @@ impl RecorderConfig {
             journal_path: journal_path.into(),
             persist_interval: Duration::from_millis(500),
             max_unsaved: Duration::from_secs(5 * 60),
+            emergency_dir: None,
+            spill_after: Duration::from_secs(10),
             created_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -80,6 +86,8 @@ pub enum RecorderEvent {
     SourceFailed(String),
     /// 受け取りが間に合わず入力が欠けた（その分は無音で埋めた）。`at` は欠けた位置（フレーム）。
     InputOverrun { at: u64, frames: u64 },
+    /// 録音先に書けないため、`at` フレーム目からの続きを退避先 `path` へ書き始めた。
+    Spilled { path: PathBuf, at: u64 },
     /// ディスクに書けないまま、メモリに持てる上限に達した。録音を止める（続いて `Stopped`）。
     UnsavedLimit { frames: u64 },
     /// 録音が終わった。
@@ -100,8 +108,43 @@ pub struct RecordedAudio {
     pub gaps: Vec<(u64, u64)>,
 }
 
-/// ジャーナルへ書けなかった録音の末尾。PCM とジャーナルの書き手を持ち、書けるまで何度でも試せる。
-pub struct UnsavedTail<S: Storage = std::fs::File>(Arc<Mutex<Option<JournalWriter<S>>>>);
+/// 退避ジャーナルの名前: `<録音の名前>.from-<開始フレーム>.jrn`。
+pub fn emergency_part_path(dir: &Path, journal: &Path, start: u64) -> PathBuf {
+    let stem = journal
+        .file_stem()
+        .map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
+    dir.join(format!("{stem}.from-{start}.jrn"))
+}
+
+/// 退避先にある退避ジャーナル（パス, 元の録音の名前, 開始フレーム）。
+pub fn emergency_parts(dir: &Path) -> Vec<(PathBuf, String, u64)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(PathBuf, String, u64)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_str()?.strip_suffix(".jrn")?.to_owned();
+            let (stem, start) = name.rsplit_once(".from-")?;
+            Some((path.clone(), stem.to_owned(), start.parse().ok()?))
+        })
+        .collect();
+    found.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
+    found
+}
+
+/// ジャーナルへ書けなかった録音の末尾。書けるまで何度でも試せる。
+/// 退避先に書いた続き（`part`）があれば、それを録音ファイルへ統合してから閉じる。
+pub struct UnsavedTail<S: Storage = std::fs::File>(Arc<Mutex<Option<TailState<S>>>>);
+
+struct TailState<S: Storage> {
+    main: JournalWriter<S>,
+    /// 退避ジャーナル（パス, 開始フレーム, 書けたフレーム数）。
+    part: Option<(PathBuf, u64, u64)>,
+    /// 退避先にも書けなかった最後の音声（退避の続き）。
+    after: Vec<f32>,
+}
 
 impl<S: Storage> Clone for UnsavedTail<S> {
     fn clone(&self) -> Self {
@@ -110,31 +153,59 @@ impl<S: Storage> Clone for UnsavedTail<S> {
 }
 
 impl<S: Storage> UnsavedTail<S> {
-    fn new(writer: JournalWriter<S>) -> Self {
-        Self(Arc::new(Mutex::new(Some(writer))))
+    fn new(main: JournalWriter<S>, part: Option<(PathBuf, u64, u64)>, after: Vec<f32>) -> Self {
+        Self(Arc::new(Mutex::new(Some(TailState { main, part, after }))))
     }
 
-    /// まだ書けていないフレーム数（書き終えたら 0）。
+    /// まだ録音ファイルに入っていないフレーム数（書き終えたら 0）。
     pub fn frames(&self) -> u64 {
-        self.0.lock().map_or(0, |w| {
-            w.as_ref().map_or(0, JournalWriter::<S>::pending_frames)
+        self.0.lock().map_or(0, |state| {
+            state.as_ref().map_or(0, |t| {
+                let channels = u64::from(t.main.format().channels.max(1));
+                t.main.pending_frames()
+                    + t.part.as_ref().map_or(0, |p| p.2)
+                    + t.after.len() as u64 / channels
+            })
         })
     }
 
-    /// ジャーナルへ書き足して閉じる。書けたら `Some(ジャーナルのフレーム数)`、
+    /// 退避先へ書いた続き（あれば）。
+    pub fn emergency_part(&self) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .ok()?
+            .as_ref()?
+            .part
+            .as_ref()
+            .map(|p| p.0.clone())
+    }
+
+    /// 録音ファイルへ書き足して閉じる。書けたら `Some(録音のフレーム数)`、
     /// もう書き終えていれば `None`。失敗したら末尾はそのまま持ち続ける。
     pub fn retry(&self) -> Result<Option<u64>, AudioError> {
         let mut slot = self.0.lock().map_err(|_| {
             AudioError::Device("録音の末尾を書き直せません（内部の状態が壊れています）".into())
         })?;
-        let Some(writer) = slot.take() else {
+        let Some(mut state) = slot.take() else {
             return Ok(None);
         };
-        match writer.finish() {
+        if let Some((path, start, _)) = &state.part {
+            if let Err(e) = merge_part(&mut state.main, path, *start) {
+                *slot = Some(state);
+                return Err(e);
+            }
+            // 統合できたら退避は要らない（消せなくても次回の起動で重複なく扱える）。
+            let _ = std::fs::remove_file(path);
+            state.part = None;
+        }
+        let after = std::mem::take(&mut state.after);
+        state.main.append(&after);
+        match state.main.finish() {
             Ok(summary) => Ok(Some(summary.frames)),
             Err(failed) => {
-                let (error, writer) = *failed;
-                *slot = Some(writer);
+                let (error, main) = *failed;
+                state.main = main;
+                *slot = Some(state);
                 Err(error)
             }
         }
@@ -200,6 +271,12 @@ impl Recorder {
             source,
             max_unsaved_frames,
             gaps: Vec::new(),
+            emergency_dir: config.emergency_dir.clone(),
+            spill_frames: u64::try_from(
+                config.spill_after.as_millis() * u128::from(format.sample_rate) / 1000,
+            )
+            .unwrap_or(u64::MAX),
+            emergency: None,
             journal,
             resampler,
             handlers,
@@ -264,9 +341,55 @@ struct Worker {
     max_unsaved_frames: u64,
     dropped_seen: u64,
     gaps: Vec<(u64, u64)>,
+    emergency_dir: Option<PathBuf>,
+    spill_frames: u64,
+    /// 退避中のジャーナル（書き手, 開始フレーム, パス）。退避したら録音の終わりまでこちらへ書く。
+    emergency: Option<(JournalWriter, u64, PathBuf)>,
 }
 
 impl Worker {
+    fn active(&mut self) -> &mut JournalWriter {
+        match &mut self.emergency {
+            Some((writer, ..)) => writer,
+            None => &mut self.journal,
+        }
+    }
+
+    /// 取得したフレーム数（録音の先頭から）。
+    fn captured(&self) -> u64 {
+        self.emergency.as_ref().map_or_else(
+            || self.journal.captured_frames(),
+            |(w, start, _)| start + w.captured_frames(),
+        )
+    }
+
+    /// どこかのディスクへ永続化できたフレーム数（録音先＋退避先）。
+    fn persisted(&self) -> u64 {
+        self.emergency.as_ref().map_or_else(
+            || self.journal.persisted_frames(),
+            |(w, start, _)| start + w.persisted_frames(),
+        )
+    }
+
+    /// 録音先に書けない状態が続いたら、続きを退避先へ書く。
+    fn spill(&mut self) {
+        let Some(dir) = &self.emergency_dir else {
+            return;
+        };
+        let start = self.journal.persisted_frames();
+        let path = emergency_part_path(dir, &self.path, start);
+        let created = std::fs::create_dir_all(dir)
+            .map_err(|e| AudioError::io("退避先を作れません", &e))
+            .and_then(|()| JournalWriter::create(&path, self.journal.format(), 0));
+        let Ok(mut writer) = created else {
+            return;
+        };
+        let pending = self.journal.take_pending();
+        writer.append(&pending);
+        self.emergency = Some((writer, start, path.clone()));
+        (self.handlers.on_event)(RecorderEvent::Spilled { path, at: start });
+    }
+
     fn run(mut self) {
         const WAIT: Duration = Duration::from_millis(20);
         let mut buffer = Vec::new();
@@ -292,7 +415,7 @@ impl Worker {
             if last_persist.elapsed() >= self.interval {
                 last_persist = Instant::now();
                 self.persist();
-                let unsaved = self.journal.pending_frames();
+                let unsaved = self.active().pending_frames();
                 if !stopping && self.failed && unsaved > self.max_unsaved_frames {
                     (self.handlers.on_event)(RecorderEvent::UnsavedLimit { frames: unsaved });
                     stopping = true;
@@ -307,7 +430,7 @@ impl Worker {
         if samples.is_empty() {
             return;
         }
-        self.journal.append(samples);
+        self.active().append(samples);
         let mut pcm = Vec::new();
         if let Err(e) = self.resampler.process(samples, &mut pcm) {
             // 形式は開始時に検査済みなので起きない想定。録音は続ける。
@@ -326,7 +449,7 @@ impl Worker {
             return;
         }
         self.dropped_seen = dropped;
-        let at = self.journal.captured_frames();
+        let at = self.captured();
         let channels = usize::from(self.journal.format().channels);
         let silence = vec![0.0; usize::try_from(frames).unwrap_or(0) * channels];
         self.take(&silence);
@@ -335,7 +458,20 @@ impl Worker {
     }
 
     fn persist(&mut self) {
-        match self.journal.persist() {
+        let result = self.active().persist();
+        // 録音先に書けない状態が続いたら、続きを退避先へ書く（メモリに溜め続けない）。
+        if result.is_err()
+            && self.emergency.is_none()
+            && self.journal.pending_frames() >= self.spill_frames
+        {
+            self.spill();
+        }
+        let result = if self.emergency.is_some() && result.is_err() {
+            self.active().persist()
+        } else {
+            result
+        };
+        match result {
             Ok(_) => {
                 if std::mem::take(&mut self.failed) {
                     (self.handlers.on_event)(RecorderEvent::PersistRecovered);
@@ -345,7 +481,7 @@ impl Worker {
                 if !self.failed {
                     self.failed = true;
                     let failure = self
-                        .journal
+                        .active()
                         .failure()
                         .cloned()
                         .unwrap_or(IoFailure::Other(String::new()));
@@ -356,9 +492,10 @@ impl Worker {
                 }
             }
         }
+        let (captured, persisted) = (self.captured(), self.persisted());
         (self.handlers.on_event)(RecorderEvent::Progress {
-            captured: self.journal.captured_frames(),
-            persisted: self.journal.persisted_frames(),
+            captured,
+            persisted,
         });
     }
 
@@ -369,12 +506,25 @@ impl Worker {
         }
         self.persist();
         let format = self.journal.format();
-        let captured = self.journal.captured_frames();
-        let (persisted, unsaved) = match self.journal.finish() {
-            Ok(summary) => (summary.frames, None),
-            Err(failed) => {
-                let writer = failed.1;
-                (writer.persisted_frames(), Some(UnsavedTail::new(writer)))
+        let (captured, persisted) = (self.captured(), self.persisted());
+        let unsaved = if let Some((writer, start, path)) = self.emergency.take() {
+            // 退避した録音: 録音ファイルへの統合は後で（書けるようになったら）行う。
+            let (frames, after) = match writer.finish() {
+                Ok(summary) => (summary.frames, Vec::new()),
+                Err(failed) => {
+                    let mut writer = failed.1;
+                    (writer.persisted_frames(), writer.take_pending())
+                }
+            };
+            Some(UnsavedTail::new(
+                self.journal,
+                Some((path, start, frames)),
+                after,
+            ))
+        } else {
+            match self.journal.finish() {
+                Ok(_) => None,
+                Err(failed) => Some(UnsavedTail::new(failed.1, None, Vec::new())),
             }
         };
         (self.handlers.on_event)(RecorderEvent::Stopped(RecordedAudio {
@@ -613,7 +763,7 @@ mod tests {
         storage.full.store(true, Ordering::SeqCst);
         writer.append(&[0.2; 50]);
         let (_, writer) = *writer.finish().unwrap_err();
-        let tail = UnsavedTail::new(writer);
+        let tail = UnsavedTail::new(writer, None, Vec::new());
         assert_eq!(tail.frames(), 50);
         // 満杯のままなら失敗し、末尾は持ち続ける。
         assert!(tail.retry().is_err());
@@ -671,5 +821,53 @@ mod tests {
         }
         assert!(all[2_000..2_100].iter().all(|&v| v == 0.0));
         assert!(all[2_100..].iter().all(|&v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn spilled_part_and_last_audio_are_merged_into_the_journal() {
+        let storage = Switchable::default();
+        let format = JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let mut main = JournalWriter::with_storage(storage.clone(), format, 0).unwrap();
+        main.append(&[0.1; 100]);
+        main.persist().unwrap();
+        // 録音先に書けない間の続き（100〜150）は退避先へ、最後の 10 は書けずにメモリ。
+        let part = temp("spill-part.jrn");
+        let mut writer = JournalWriter::create(&part, format, 0).unwrap();
+        writer.append(&[0.2; 50]);
+        writer.finish().unwrap();
+        storage.full.store(true, Ordering::SeqCst);
+        let tail = UnsavedTail::new(main, Some((part.clone(), 100, 50)), vec![0.3; 10]);
+        assert_eq!(tail.frames(), 60);
+        assert_eq!(tail.emergency_part().as_deref(), Some(part.as_path()));
+        assert!(tail.retry().is_err());
+        assert!(part.exists(), "統合できるまで退避は消さない");
+        storage.full.store(false, Ordering::SeqCst);
+        assert_eq!(tail.retry().unwrap(), Some(160));
+        assert!(!part.exists());
+        let bytes = storage.bytes.lock().unwrap().clone();
+        let mut reader = crate::journal::JournalReader::new(&bytes[..]).unwrap();
+        let mut all = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            all.extend(block);
+        }
+        assert_eq!(all.len(), 160);
+        assert!((all[120] - 0.2).abs() < 1e-6 && (all[155] - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn emergency_parts_are_found_by_name() {
+        let dir = temp("parts-dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = emergency_part_path(&dir, Path::new("/x/recording-1.jrn"), 4800);
+        std::fs::write(&path, b"").unwrap();
+        std::fs::write(dir.join("other.jrn"), b"").unwrap();
+        assert_eq!(
+            emergency_parts(&dir),
+            [(path, "recording-1".to_owned(), 4800)]
+        );
     }
 }
