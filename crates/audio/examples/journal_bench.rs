@@ -18,7 +18,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES_PER_INTERVAL: usize = 1_600;
 
     let seconds = std::env::var("JOURNAL_BENCH_SECONDS")
-        .ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(3_600).max(1);
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(3_600)
+        .max(1);
     let dir = std::env::var_os("JOURNAL_BENCH_DIR")
         .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
@@ -26,7 +29,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = dir.join(format!("desktop-asr-journal-bench-{}-{nonce}.jrn"));
     let mut writer = JournalWriter::create(
         &path,
-        JournalFormat { sample_rate: RATE, channels: 1 },
+        JournalFormat {
+            sample_rate: RATE,
+            channels: 1,
+        },
         0,
     )?;
     let samples = vec![0.125_f32; FRAMES_PER_INTERVAL];
@@ -51,9 +57,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("interval_ms={INTERVAL_MS}");
     println!("iterations={iterations}");
     println!("elapsed_seconds={:.3}", elapsed.as_secs_f64());
-    let audio_seconds = Duration::from_millis(iterations.saturating_mul(INTERVAL_MS)).as_secs_f64();
+    let audio_seconds =
+        Duration::from_millis(iterations.saturating_mul(INTERVAL_MS)).as_secs_f64();
     println!("audio_seconds={audio_seconds:.3}");
-    println!("audio_to_wall_ratio={:.3}", audio_seconds / elapsed.as_secs_f64());
+    println!(
+        "audio_to_wall_ratio={:.3}",
+        audio_seconds / elapsed.as_secs_f64()
+    );
     println!("persist_latency_us_p50={}", percentile(&latencies, 50));
     println!("persist_latency_us_p95={}", percentile(&latencies, 95));
     println!("persist_latency_us_p99={}", percentile(&latencies, 99));
