@@ -56,9 +56,9 @@ impl Actor {
             outcome.1.extend(self.take_lock(Path::new(path), acquired));
             outcome.1.extend(self.remember_recent(Path::new(path)));
         } else if let crate::lock::Acquired::Owned(lock) = acquired
-            && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
+            && self.held_lock.as_ref().is_none_or(|(_, held)| held.path() != lock.path())
         {
-            crate::lock::release(&lock, &self.lock_owner);
+            crate::lock::release(lock, &self.lock_owner);
         }
         self.stop_after(outcome)
     }
@@ -91,7 +91,7 @@ impl Actor {
     ) -> Vec<CoreEvent> {
         match acquired {
             crate::lock::Acquired::Owned(lock) => {
-                if self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock) {
+                if self.held_lock.as_ref().is_none_or(|(_, held)| held.path() != lock.path()) {
                     self.release_lock();
                 }
                 self.held_lock = Some((vdoc.to_path_buf(), lock));
@@ -118,7 +118,7 @@ impl Actor {
     /// 持っている編集ロックを手放す。
     pub(super) fn release_lock(&mut self) {
         if let Some((_, lock)) = self.held_lock.take() {
-            crate::lock::release(&lock, &self.lock_owner);
+            crate::lock::release(lock, &self.lock_owner);
         }
     }
 
