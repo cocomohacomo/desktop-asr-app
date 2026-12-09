@@ -223,6 +223,7 @@ struct Actor {
 impl Actor {
     #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
+        self.reap_recording_stops();
         match message {
             Message::Execute(command, reply) => {
                 let (result, mut events) = match self.core.read_only_rejection(&command) {
@@ -423,6 +424,22 @@ impl Actor {
             }
         }
         true
+    }
+
+    /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
+    /// 録音開始・停止のたびと通常メッセージ処理時に呼び、JoinHandle を蓄積させない。
+    fn reap_recording_stops(&mut self) {
+        let mut running = Vec::with_capacity(self.recording_stops.len());
+        for worker in self.recording_stops.drain(..) {
+            if worker.is_finished() {
+                if worker.join().is_err() {
+                    eprintln!("app-core: 録音停止スレッドが異常終了しました");
+                }
+            } else {
+                running.push(worker);
+            }
+        }
+        self.recording_stops = running;
     }
 
     /// 文書が替わったら再生を止める。
