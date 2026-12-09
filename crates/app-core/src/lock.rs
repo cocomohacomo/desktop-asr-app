@@ -248,11 +248,8 @@ pub fn acquire(vdoc: &Path, project_id: Id16, me: &Owner) -> Acquired {
 
     if let Err(error) = file.try_lock_exclusive() {
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            let owner = read_owner(&mut file).ok().flatten();
-            return Acquired::ReadOnly(owner.map_or_else(
-                || "別のアプリが編集ロックを保持しています。".into(),
-                |owner| other_owner_reason(&owner, me),
-            ));
+            // Windows の byte-range lock は同じ範囲の読み取りも拒むため、所有者 JSON は読まない。
+            return Acquired::ReadOnly("別のアプリが編集ロックを保持しています。".into());
         }
         return Acquired::ReadOnly(format!(
             "編集ロックを確認できないため、読み取り専用で開きました（{error}）。"
@@ -303,15 +300,18 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     }
     let project_id = vdoc::project_id(vdoc).ok()?;
     let path = lock_path(vdoc, project_id);
+    if let Ok(entries) = registry().lock()
+        && entries
+            .get(&path)
+            .and_then(Weak::upgrade)
+            .is_some_and(|inner| inner.instance == me.instance)
+    {
+        return None;
+    }
     let mut file = OpenOptions::new().read(true).write(true).open(path).ok()?;
     match file.try_lock_exclusive() {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            let owner = read_owner(&mut file).ok().flatten();
-            match owner {
-                Some(owner) if owner.instance == me.instance => None,
-                Some(owner) => Some(format!("{} が編集中です", owner.describe())),
-                None => Some("所有者を確認できない編集ロックがあります".into()),
-            }
+            Some("別のアプリが編集ロックを保持しています".into())
         }
         Err(_) => Some("編集ロックの状態を確認できません".into()),
         Ok(()) => {
