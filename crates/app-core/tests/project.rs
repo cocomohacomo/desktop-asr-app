@@ -7,7 +7,7 @@ use std::time::Duration;
 use app_core::{AudioTrack, Core, CoreHandle, EngineAvailability, FileLoader, Services};
 use asr_adapter::{AsrEvent, Delivery, EventKind};
 use contract::{Command, CommandResult, CoreEvent, RejectCode, SaveState, TextOp, TextPos};
-use domain::testing::SequentialIdSource;
+use domain::RandomIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
 const RATE: u32 = 16_000;
@@ -68,7 +68,7 @@ fn empty_core() -> Core {
     Core::new(
         TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
         Vec::new(),
-        Box::new(SequentialIdSource::default()),
+        Box::new(RandomIdSource),
     )
 }
 
