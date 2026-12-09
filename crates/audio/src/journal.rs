@@ -1183,7 +1183,7 @@ mod tests {
 
         let mut conflicting_part =
             JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
-        conflicting_part.append(&vec![123.0; 10 * 2]);
+        conflicting_part.append(&[123.0; 10 * 2]);
         conflicting_part.finish().unwrap();
 
         let mut main = JournalWriter::open_append(&main_path).unwrap();
