@@ -14,6 +14,8 @@ use crate::journal::{JournalFormat, JournalWriter, Storage, merge_part};
 use crate::resample::StreamResampler;
 use crate::{AudioError, IoFailure};
 
+const SILENCE_CHUNK_FRAMES: usize = 8_192;
+
 /// 音源の読み取り結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRead {
@@ -505,14 +507,15 @@ impl Worker {
             self.gaps.push((at, frames));
         }
         // Bound transient allocation independently of the device's reported loss count.
-        const SILENCE_CHUNK_FRAMES: u64 = 8_192;
         let channels = usize::from(self.journal.format().channels);
-        let silence = vec![0.0; SILENCE_CHUNK_FRAMES as usize * channels];
+        let silence = vec![0.0; SILENCE_CHUNK_FRAMES * channels];
+        let chunk_frames = u64::try_from(SILENCE_CHUNK_FRAMES).expect("constant fits u64");
         let mut remaining = frames;
         while remaining > 0 {
-            let count = remaining.min(SILENCE_CHUNK_FRAMES) as usize;
+            let count = usize::try_from(remaining.min(chunk_frames))
+                .expect("count is bounded by the silence chunk");
             self.take(&silence[..count * channels]);
-            remaining -= count as u64;
+            remaining -= u64::try_from(count).expect("count is bounded by u64");
         }
         (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
     }
