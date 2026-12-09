@@ -80,8 +80,7 @@ impl AudioCache {
                     .is_none_or(|n| n > MAX_CACHE_BYTES)
             {
                 return Err(format!(
-                    "音声キャッシュの上限（{} bytes）に達しています。元の音声ファイルを引き続き使用します。",
-                    MAX_CACHE_BYTES
+                    "音声キャッシュの上限（{MAX_CACHE_BYTES} bytes）に達しています。元の音声ファイルを引き続き使用します。"
                 ));
             }
             self.copy(source, sha256, &target)?;
@@ -188,7 +187,7 @@ fn cache_bytes(dir: &Path) -> Result<u64, String> {
 fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
     let mut file = File::open(path).map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 1 << 20];
+    let mut buffer = vec![0u8; 1 << 16];
     loop {
         let n = file
             .read(&mut buffer)
