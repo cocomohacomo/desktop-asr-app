@@ -204,6 +204,17 @@ fn other_owner_reason(owner: &Owner, me: &Owner) -> String {
 
 /// 編集権を取る。ロックファイルは削除せず、OS ロックを保持した File を返す。
 pub fn acquire(vdoc: &Path, project_id: Id16, me: &Owner) -> Acquired {
+    let document_dir = vdoc
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match std::fs::metadata(document_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Acquired::Unwritable("保存先の親がフォルダーではありません。".into());
+        }
+        Err(error) => return Acquired::Unwritable(error.to_string()),
+    }
     if let Some(reason) = legacy_lock_reason(vdoc, me) {
         return Acquired::ReadOnly(reason);
     }
