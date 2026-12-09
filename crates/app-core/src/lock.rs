@@ -106,7 +106,13 @@ pub fn lock_path(vdoc: &Path, project_id: Id16) -> PathBuf {
 }
 
 fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
-    let bytes = std::fs::read(legacy_lock_path(vdoc)).ok()?;
+    let bytes = match std::fs::read(legacy_lock_path(vdoc)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
+        }
+    };
     let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
         return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
     };
@@ -356,7 +362,7 @@ mod tests {
             panic!("取れる");
         };
         assert_eq!(lock.path(), dir.join("会議.vdoc.lock"));
-        assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
+        assert!(matches!(acquire(&vdoc, test_project_id(1), &me), Acquired::Owned(_)));
 
         let other = Owner {
             host: "other-pc".into(),
@@ -367,7 +373,7 @@ mod tests {
         release(lock, &me);
         // ロックファイルを残すことで、全プロセスが同じ file identity をロックする。
         assert!(lock_path(&vdoc, test_project_id(1)).exists());
-        let Acquired::Owned(next) = acquire(&vdoc, &other) else {
+        let Acquired::Owned(next) = acquire(&vdoc, test_project_id(1), &other) else {
             panic!("解放後に再取得できる");
         };
         release(next, &other);
@@ -411,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_legacy_lock_is_recovered_but_corrupt_metadata_fails_closed() {
+    fn stale_os_lock_metadata_is_recovered_but_corrupt_metadata_fails_closed() {
         let dir = dir("stale");
         let vdoc = dir.join("会議.vdoc");
         let me = Owner::current();
@@ -431,15 +437,15 @@ mod tests {
             protocol: 0,
             ..me.clone()
         };
-        std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
-        let Acquired::Owned(lock) = acquire(&vdoc, &me) else {
+        std::fs::write(lock_path(&vdoc, test_project_id(3)), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let Acquired::Owned(lock) = acquire(&vdoc, test_project_id(1), &me) else {
             panic!("終了済みの旧ロックは回収できる");
         };
         release(lock, &me);
 
-        std::fs::write(lock_path(&vdoc), b"broken").unwrap();
-        assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
-        assert_eq!(std::fs::read(lock_path(&vdoc)).unwrap(), b"broken");
+        std::fs::write(lock_path(&vdoc, test_project_id(3)), b"broken").unwrap();
+        assert!(matches!(acquire(&vdoc, test_project_id(1), &me), Acquired::ReadOnly(_)));
+        assert_eq!(std::fs::read(lock_path(&vdoc, test_project_id(3))).unwrap(), b"broken");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
