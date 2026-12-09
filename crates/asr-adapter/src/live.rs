@@ -197,13 +197,24 @@ fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
     if samples == 0 || samples > MAX_QUEUED_SAMPLES {
         return false;
     }
-    queued
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            current
-                .checked_add(samples)
-                .filter(|next| *next <= MAX_QUEUED_SAMPLES)
-        })
-        .is_ok()
+    let mut current = queued.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current
+            .checked_add(samples)
+            .filter(|next| *next <= MAX_QUEUED_SAMPLES)
+        else {
+            return false;
+        };
+        match queued.compare_exchange_weak(
+            current,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 /// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
