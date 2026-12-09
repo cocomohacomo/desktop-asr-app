@@ -361,7 +361,7 @@ mod tests {
         let Acquired::Owned(lock) = acquire(&vdoc, test_project_id(1), &me) else {
             panic!("取れる");
         };
-        assert_eq!(lock.path(), dir.join("会議.vdoc.lock"));
+        assert_eq!(lock.path(), lock_path(&vdoc, test_project_id(1)));
         assert!(matches!(acquire(&vdoc, test_project_id(1), &me), Acquired::Owned(_)));
 
         let other = Owner {
