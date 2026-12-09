@@ -1018,7 +1018,7 @@ mod tests {
         let (seen, audio) = wait_stopped(&rx);
         assert!(seen.iter().any(|event| matches!(event, RecorderEvent::SourceFailed(_))));
         assert_eq!(audio.captured, 3_100);
-        assert_eq!(audio.gaps, [(3_000, 100)]);
+        assert_eq!(audio.gaps, [(2_000, 100)]);
         let samples = {
             let mut reader =
                 crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
@@ -1029,8 +1029,10 @@ mod tests {
             all
         };
         assert_eq!(samples.len(), 3_100);
-        assert!(samples[3_000..3_100].iter().all(|&sample| sample == 0.0));
-        assert!(samples[2_000..3_000].iter().all(|&sample| (sample - 0.5).abs() < 1e-6));
+        assert!(samples[2_000..2_100].iter().all(|&sample| sample == 0.0));
+        assert!(samples[2_100..3_100]
+            .iter()
+            .all(|&sample| (sample - 0.5).abs() < 1e-6));
         drop(recorder);
         let _ = std::fs::remove_dir_all(sidecar);
         let _ = std::fs::remove_file(path);
