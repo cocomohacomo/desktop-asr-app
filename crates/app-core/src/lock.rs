@@ -141,7 +141,9 @@ fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
             return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
         }
         Ok(metadata) if !metadata.file_type().is_file() => {
-            return Some("旧形式の編集ロックが通常ファイルではないため、読み取り専用で開きました。".into());
+            return Some(
+                "旧形式の編集ロックが通常ファイルではないため、読み取り専用で開きました。".into(),
+            );
         }
         Ok(_) => {}
     }
