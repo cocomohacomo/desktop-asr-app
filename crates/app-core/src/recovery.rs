@@ -486,7 +486,7 @@ mod tests {
             .unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        let stale = Owner {
+        let stale = crate::lock::Owner {
             pid: dead,
             process_start: None,
             instance: "dead-active-owner".into(),
