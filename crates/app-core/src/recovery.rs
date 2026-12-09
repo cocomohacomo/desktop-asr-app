@@ -477,10 +477,24 @@ mod tests {
             pid: dead,
             process_start: None,
             instance: "dead-active-owner".into(),
-            ..Owner::current()
+            ..crate::lock::Owner::current()
         };
         let marker = super::active_marker_path(&journal);
         std::fs::write(&marker, serde_json::to_vec(&stale).unwrap()).unwrap();
+        // The previous process may also have crashed while holding the marker
+        // takeover claim. Its owner identity allows safe one-winner reclamation.
+        let mut claim_name = marker.as_os_str().to_os_string();
+        claim_name.push(".takeover");
+        let stale_claim = crate::lock::Owner {
+            pid: dead,
+            process_start: None,
+            instance: "dead-marker-claim".into(),
+            ..crate::lock::Owner::current()
+        };
+        std::fs::write(
+            std::path::PathBuf::from(claim_name),
+            serde_json::to_vec(&stale_claim).unwrap(),
+        ).unwrap();
 
         let recovered = super::inspect(vec![journal.clone()]);
         assert_eq!(recovered.len(), 1);
@@ -491,13 +505,65 @@ mod tests {
     }
 
     #[test]
+    fn separate_process_marker_is_preserved_until_that_process_exits() {
+        const CHILD_ENV: &str = "APP_CORE_ACTIVE_MARKER_CHILD";
+        if let Some(path) = std::env::var_os(CHILD_ENV) {
+            let journal = std::path::PathBuf::from(path);
+            let marker = super::create_active_marker(
+                &journal,
+                &crate::lock::Owner::current(),
+            ).unwrap();
+            let ready = journal.with_extension("ready");
+            std::fs::write(&ready, b"ready").unwrap();
+            loop {
+                if journal.with_extension("stop").exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            super::remove_active_marker(&marker).unwrap();
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("process-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-process.jrn");
+        std::fs::write(&journal, b"process-owned").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recovery::tests::separate_process_marker_is_preserved_until_that_process_exits",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, &journal)
+            .spawn()
+            .unwrap();
+        let ready = journal.with_extension("ready");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready.exists(), "child process must publish its active marker");
+        assert!(super::recording_is_active(&journal));
+        assert!(super::journals_in(&dir).is_empty());
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let recovered = super::inspect(vec![journal.clone()]);
+        assert!(recovered[0].info.is_err() == false);
+        assert!(!super::active_marker_path(&journal).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn inspect_does_not_modify_journal_when_another_process_owns_marker() {
         let dir = std::env::temp_dir().join(format!("busy-inspect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let journal = dir.join("recording-busy.jrn");
         std::fs::write(&journal, b"must-remain-byte-identical").unwrap();
-        let marker = super::create_active_marker(&journal, &Owner::current()).unwrap();
+        let marker = super::create_active_marker(&journal, &crate::lock::Owner::current()).unwrap();
         let before = std::fs::read(&journal).unwrap();
 
         let recovered = super::inspect(vec![journal.clone()]);
