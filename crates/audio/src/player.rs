@@ -6,7 +6,7 @@
 //! 音量は出力側で掛けるので即時に効く。
 
 use std::collections::VecDeque;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -58,9 +58,135 @@ enum Control {
     Stop,
 }
 
+const MAX_PENDING_CONTROLS: usize = 5;
+
+#[derive(Default)]
+struct ControlState {
+    pending: VecDeque<Control>,
+    closed: bool,
+}
+
+/// Bounded, coalescing mailbox for state-like playback controls.
+/// Audio is never queued here; newer seek/range/rate/volume requests supersede
+/// older pending requests of the same kind. Stop and Play supersede all older
+/// pending controls, keeping UI bursts from growing an unbounded channel.
+#[derive(Default)]
+struct ControlMailbox {
+    state: Mutex<ControlState>,
+    ready: Condvar,
+}
+
+enum MailboxEvent {
+    Control(Control),
+    Timeout,
+    Closed,
+}
+
+impl ControlMailbox {
+    fn send(&self, control: Control) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.closed {
+            return;
+        }
+        match &control {
+            Control::Play(..) | Control::Stop => state.pending.clear(),
+            Control::SetRange(..) => state
+                .pending
+                .retain(|pending| !matches!(pending, Control::SetRange(..))),
+            Control::Seek(..) => state
+                .pending
+                .retain(|pending| !matches!(pending, Control::Seek(..))),
+            Control::Speed(..) => state
+                .pending
+                .retain(|pending| !matches!(pending, Control::Speed(..))),
+            Control::Volume(..) => state
+                .pending
+                .retain(|pending| !matches!(pending, Control::Volume(..))),
+        }
+        while state.pending.len() >= MAX_PENDING_CONTROLS {
+            state.pending.pop_front();
+        }
+        state.pending.push_back(control);
+        self.ready.notify_one();
+    }
+
+    fn receive(&self) -> MailboxEvent {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(control) = state.pending.pop_front() {
+                return MailboxEvent::Control(control);
+            }
+            if state.closed {
+                return MailboxEvent::Closed;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn receive_timeout(&self, timeout: Duration) -> MailboxEvent {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(control) = state.pending.pop_front() {
+            return MailboxEvent::Control(control);
+        }
+        if state.closed {
+            return MailboxEvent::Closed;
+        }
+        let (mut state, _) = self
+            .ready
+            .wait_timeout(state, timeout)
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(control) = state.pending.pop_front() {
+            MailboxEvent::Control(control)
+        } else if state.closed {
+            MailboxEvent::Closed
+        } else {
+            MailboxEvent::Timeout
+        }
+    }
+
+    fn try_receive(&self) -> Option<Control> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .pop_front()
+    }
+
+    fn close(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        state.pending.clear();
+        self.ready.notify_all();
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .len()
+    }
+}
+
 /// 再生器。操作は待たずに戻り、結果は `on_report` で届く。破棄すると止まる。
 pub struct Player {
-    control: Option<Sender<Control>>,
+    control: Arc<ControlMailbox>,
     worker: Option<JoinHandle<()>>,
     format: (u32, u16),
 }
@@ -80,13 +206,14 @@ impl Player {
         on_report: Box<dyn FnMut(PlayerReport) + Send>,
     ) -> Result<Self, AudioError> {
         let format = (sink.sample_rate(), sink.channels());
-        let (tx, rx) = mpsc::channel();
+        let control = Arc::new(ControlMailbox::default());
+        let worker_control = Arc::clone(&control);
         let worker = thread::Builder::new()
             .name("playback".into())
-            .spawn(move || Worker::new(sink, on_report).run(&rx))
+            .spawn(move || Worker::new(sink, on_report).run(&worker_control))
             .map_err(|e| AudioError::Device(format!("再生スレッドを起動できません: {e}")))?;
         Ok(Self {
-            control: Some(tx),
+            control,
             worker: Some(worker),
             format,
         })
@@ -124,15 +251,13 @@ impl Player {
     }
 
     fn send(&self, control: Control) {
-        if let Some(tx) = &self.control {
-            let _ = tx.send(control);
-        }
+        self.control.send(control);
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.control.take();
+        self.control.close();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -174,32 +299,29 @@ impl Worker {
         }
     }
 
-    fn run(mut self, rx: &Receiver<Control>) {
+    fn run(mut self, mailbox: &ControlMailbox) {
         loop {
-            let control = if self.playing || self.draining {
-                match rx.recv_timeout(Duration::from_millis(5)) {
-                    Ok(c) => Some(c),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
+            let next = if self.playing || self.draining {
+                mailbox.receive_timeout(Duration::from_millis(5))
             } else {
-                match rx.recv() {
-                    Ok(c) => Some(c),
-                    Err(_) => break,
-                }
+                mailbox.receive()
             };
-            if let Some(control) = control {
-                self.apply(control);
-                // 溜まった操作はまとめて反映する。
-                while let Ok(control) = rx.try_recv() {
+            match next {
+                MailboxEvent::Control(control) => {
                     self.apply(control);
+                    // 溜まった操作はまとめて反映する。
+                    while let Some(control) = mailbox.try_receive() {
+                        self.apply(control);
+                    }
                 }
+                MailboxEvent::Timeout => {}
+                MailboxEvent::Closed => break,
             }
             if let Some(message) = self.sink.failure() {
                 self.halt();
                 (self.on_report)(PlayerReport::Failed(message));
-                // 出力を失ったので、以後は操作を受けても鳴らさない。
-                while rx.recv().is_ok() {}
+                // 出力を失ったので、以後の操作を受け付けない。
+                mailbox.close();
                 break;
             }
             if self.playing {
@@ -368,6 +490,7 @@ impl Worker {
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -561,5 +684,74 @@ mod tests {
         let before = heard.len();
         thread::sleep(Duration::from_millis(30));
         assert_eq!(sink.state.lock().unwrap().heard.len(), before);
+    }
+}
+
+
+#[cfg(test)]
+mod mailbox_tests {
+    use super::{Control, ControlMailbox, MailboxEvent, MAX_PENDING_CONTROLS};
+    use crate::playback::PlayRange;
+
+    #[test]
+    fn repeated_state_controls_are_coalesced_and_pending_count_is_bounded() {
+        let mailbox = ControlMailbox::default();
+        mailbox.send(Control::Speed(1.5));
+        mailbox.send(Control::Speed(2.0));
+        mailbox.send(Control::Volume(0.25));
+        mailbox.send(Control::Seek(100));
+        mailbox.send(Control::Seek(200));
+        mailbox.send(Control::SetRange(
+            PlayRange {
+                start: 0,
+                end: 100,
+                looping: true,
+            },
+            false,
+        ));
+        mailbox.send(Control::SetRange(
+            PlayRange {
+                start: 50,
+                end: 150,
+                looping: true,
+            },
+            true,
+        ));
+
+        assert!(mailbox.pending_len() <= MAX_PENDING_CONTROLS);
+        let mut speed = None;
+        let mut volume = None;
+        let mut seek = None;
+        let mut range = None;
+        while let MailboxEvent::Control(control) = mailbox.receive_timeout(Duration::ZERO) {
+            match control {
+                Control::Speed(value) => speed = Some(value),
+                Control::Volume(value) => volume = Some(value),
+                Control::Seek(value) => seek = Some(value),
+                Control::SetRange(value, restart) => range = Some((value, restart)),
+                Control::Play(..) | Control::Stop => panic!("unexpected control"),
+            }
+        }
+        assert_eq!(speed, Some(2.0));
+        assert_eq!(volume, Some(0.25));
+        assert_eq!(seek, Some(200));
+        assert_eq!(range.map(|(range, restart)| (range.start, range.end, restart)), Some((50, 150, true)));
+    }
+
+    #[test]
+    fn stop_supersedes_all_queued_controls_and_close_wakes_idle_worker() {
+        let mailbox = ControlMailbox::default();
+        mailbox.send(Control::Speed(2.0));
+        mailbox.send(Control::Volume(0.5));
+        mailbox.send(Control::Stop);
+        assert_eq!(mailbox.pending_len(), 1);
+        assert!(matches!(
+            mailbox.receive_timeout(Duration::ZERO),
+            MailboxEvent::Control(Control::Stop)
+        ));
+        mailbox.close();
+        assert!(matches!(mailbox.receive(), MailboxEvent::Closed));
+        mailbox.send(Control::Stop);
+        assert_eq!(mailbox.pending_len(), 0);
     }
 }
