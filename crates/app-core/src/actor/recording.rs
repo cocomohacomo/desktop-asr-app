@@ -116,11 +116,23 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("recording-stop".into())
             .spawn(move || {
-                // 残りの音声を永続化し、認識器へ渡し終えてから確定させる。
+                // Join only the recorder worker. Final ASR draining is separate so shutdown
+                // can collect Stopped and persist its tail without waiting on native inference.
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                    let result = guarded(&sender, generation, || recognizer.finish());
-                    let _ = sender.send(Message::JobFinished(job, result.err()));
+                    let finalize_sender = sender.clone();
+                    let finalized = thread::Builder::new()
+                        .name("recording-asr-finalize".into())
+                        .spawn(move || {
+                            let result = guarded(&finalize_sender, generation, || recognizer.finish());
+                            let _ = finalize_sender.send(Message::JobFinished(job, result.err()));
+                        });
+                    if let Err(error) = finalized {
+                        let _ = sender.send(Message::JobFinished(
+                            job,
+                            Some(format!("認識の終了処理を起動できません: {error}")),
+                        ));
+                    }
                 }
             });
         match spawned {
