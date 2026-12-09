@@ -89,7 +89,9 @@ impl ControlMailbox {
             return;
         }
         match &control {
-            Control::Play(..) | Control::Stop => state.pending.clear(),
+            Control::Play(..) | Control::Stop => state.pending.retain(|pending| {
+                matches!(pending, Control::Speed(..) | Control::Volume(..))
+            }),
             Control::SetRange(..) => state
                 .pending
                 .retain(|pending| !matches!(pending, Control::SetRange(..))),
@@ -731,12 +733,21 @@ mod mailbox_tests {
     }
 
     #[test]
-    fn stop_supersedes_all_queued_controls_and_close_wakes_idle_worker() {
+    fn stop_supersedes_playback_controls_but_preserves_output_settings() {
         let mailbox = ControlMailbox::default();
         mailbox.send(Control::Speed(2.0));
         mailbox.send(Control::Volume(0.5));
+        mailbox.send(Control::Seek(500));
         mailbox.send(Control::Stop);
-        assert_eq!(mailbox.pending_len(), 1);
+        assert_eq!(mailbox.pending_len(), 3);
+        assert!(matches!(
+            mailbox.receive_timeout(Duration::ZERO),
+            MailboxEvent::Control(Control::Speed(2.0))
+        ));
+        assert!(matches!(
+            mailbox.receive_timeout(Duration::ZERO),
+            MailboxEvent::Control(Control::Volume(0.5))
+        ));
         assert!(matches!(
             mailbox.receive_timeout(Duration::ZERO),
             MailboxEvent::Control(Control::Stop)
