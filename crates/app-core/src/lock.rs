@@ -105,7 +105,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
                 // Stale lock takeover must be serialized. Re-read under an exclusive
                 // claim before unlinking, otherwise a contender can delete a newly
                 // created live lock after observing the old stale contents.
-                if !take_over_stale_lock(&path, &bytes) {
+                if !take_over_stale_lock(&path, &bytes, me) {
                     break;
                 }
             }
@@ -141,21 +141,14 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     Some(format!("{} が編集中です", owner.describe()))
 }
 
-/// Serialize stale-lock deletion. A leftover claim after a crash fails closed.
-fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
-    let mut claim_name = path.as_os_str().to_os_string();
-    claim_name.push(".takeover");
-    let claim_path = PathBuf::from(claim_name);
-    let Ok(mut claim) = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&claim_path)
-    else {
+/// Serialize stale-lock deletion. Claims carry process identity so a crashed
+/// claimant can be reclaimed without treating an unknown owner as dead.
+fn take_over_stale_lock(path: &Path, observed: &[u8], me: &Owner) -> bool {
+    let claim_path = appended_path(path, ".takeover");
+    if acquire_claim(&claim_path, me).is_err() {
         return false;
-    };
-    let result: std::io::Result<bool> = (|| {
-        claim.write_all(b"desktop-asr-lock-takeover")?;
-        claim.sync_all()?;
+    }
+    let result = (|| -> std::io::Result<bool> {
         let current = std::fs::read(path)?;
         if current != observed {
             return Ok(false);
@@ -167,9 +160,89 @@ fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
         std::fs::remove_file(path)?;
         Ok(true)
     })();
-    drop(claim);
-    let _ = std::fs::remove_file(claim_path);
+    release_claim(&claim_path, me);
     result.unwrap_or(false)
+}
+
+/// Acquire a short-lived cross-process claim. A stale claim is reclaimed by
+/// hard-linking it to a deterministic tombstone before unlinking the live name.
+/// The tombstone is intentionally retained: it is the one-winner token that
+/// prevents a delayed contender from reclaiming a newer claim generation.
+pub(crate) fn acquire_claim(path: &Path, me: &Owner) -> std::io::Result<()> {
+    let body = serde_json::to_vec(me).map_err(std::io::Error::other)?;
+    for _ in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    remove_claim_if_owned(path, me);
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let observed = std::fs::read(path)?;
+                if !reclaim_stale_claim(path, &observed, me) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "claim is owned by a live or unverifiable process",
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "claim could not be acquired",
+    ))
+}
+
+/// Only one contender can create the generation-specific hard link. If hard
+/// links are unsupported, or the claim is legacy/malformed, recovery fails closed.
+fn reclaim_stale_claim(path: &Path, observed: &[u8], me: &Owner) -> bool {
+    let Some(owner) = serde_json::from_slice::<Owner>(observed).ok() else {
+        return false;
+    };
+    if owner.host != me.host
+        || owner.instance.len() != 16
+        || !owner.instance.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || owner_process_alive(&owner) != Some(false)
+    {
+        return false;
+    }
+    let tombstone = appended_path(path, &format!(".recovered-{}", owner.instance));
+    if std::fs::hard_link(path, &tombstone).is_err() {
+        return false;
+    }
+    if std::fs::read(&tombstone).ok().as_deref() != Some(observed)
+        || std::fs::read(path).ok().as_deref() != Some(observed)
+    {
+        // Keep the tombstone as evidence. Never delete a claim whose generation
+        // changed while it was being inspected.
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
+pub(crate) fn release_claim(path: &Path, me: &Owner) {
+    remove_claim_if_owned(path, me);
+}
+
+fn remove_claim_if_owned(path: &Path, me: &Owner) {
+    let mine = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Owner>(&bytes).ok())
+        .is_some_and(|owner| owner == *me);
+    if mine {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn appended_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 fn create(path: &Path, me: &Owner) -> std::io::Result<()> {
@@ -422,6 +495,184 @@ mod tests {
         std::fs::write(lock_path(&vdoc), b"broken").unwrap();
         assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
         assert_eq!(std::fs::read(lock_path(&vdoc)).unwrap(), b"broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crashed_takeover_claim_is_reclaimed_without_deleting_its_tombstone() {
+        let dir = dir("crashed-claim");
+        let vdoc = dir.join("meeting.vdoc");
+        let me = Owner::current();
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let stale_lock = Owner {
+            pid: dead,
+            process_start: None,
+            instance: "dead-lock".into(),
+            ..me.clone()
+        };
+        std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale_lock).unwrap()).unwrap();
+        let claim_path = appended_path(&lock_path(&vdoc), ".takeover");
+        let stale_claim = Owner {
+            pid: dead,
+            process_start: None,
+            instance: "deadc1a1dead0001".into(),
+            ..me.clone()
+        };
+        std::fs::write(&claim_path, serde_json::to_vec(&stale_claim).unwrap()).unwrap();
+
+        assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
+        assert!(!claim_path.exists());
+        assert!(appended_path(&claim_path, ".recovered-deadc1a1dead0001").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_takeover_contenders_leave_exactly_one_live_owner() {
+        let dir = dir("parallel-takeover");
+        let vdoc = dir.join("meeting.vdoc");
+        let template = Owner::current();
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let stale = Owner {
+            pid: dead,
+            process_start: None,
+            instance: "dead".into(),
+            ..template
+        };
+        std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
+
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let path = vdoc.clone();
+                let owner = Owner::current();
+                std::thread::spawn(move || acquire(&path, &owner))
+            })
+            .collect();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Acquired::Owned(_)))
+                .count(),
+            1,
+            "only one concurrent contender may own the lock"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn separate_processes_compete_for_stale_lock_and_restart_recovers_winner() {
+        const CHILD_ENV: &str = "APP_CORE_LOCK_COMPETITOR";
+        if let Some(value) = std::env::var_os(CHILD_ENV) {
+            let encoded = value.to_string_lossy().into_owned();
+            let mut parts = encoded.split('|').map(str::to_owned);
+            let lock_target = PathBuf::from(parts.next().unwrap());
+            let result_path = PathBuf::from(parts.next().unwrap());
+            let stop_path = PathBuf::from(parts.next().unwrap());
+            let owner = Owner::current();
+            let result = match acquire(&lock_target, &owner) {
+                Acquired::Owned(_) => "owned",
+                Acquired::ReadOnly(_) => "readonly",
+                Acquired::Unwritable(_) => "unwritable",
+            };
+            std::fs::write(result_path, result).unwrap();
+            if result == "owned" {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                while !stop_path.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            return;
+        }
+
+        let dir = dir("multi-process");
+        let vdoc = dir.join("meeting.vdoc");
+        let mut dead_process =
+            std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+                .args(if cfg!(windows) {
+                    &["/C", "exit"][..]
+                } else {
+                    &[][..]
+                })
+                .spawn()
+                .unwrap();
+        let dead = dead_process.id();
+        dead_process.wait().unwrap();
+        let stale = Owner {
+            pid: dead,
+            process_start: None,
+            instance: "dead000000000001".into(),
+            ..Owner::current()
+        };
+        std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
+
+        let stop = dir.join("stop");
+        let children: Vec<_> = (0..6)
+            .map(|index| {
+                let result = dir.join(format!("result-{index}"));
+                let value = format!("{}|{}|{}", vdoc.display(), result.display(), stop.display());
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "lock::tests::separate_processes_compete_for_stale_lock_and_restart_recovers_winner", "--nocapture"])
+                    .env(CHILD_ENV, value)
+                    .spawn()
+                    .unwrap();
+                (child, result)
+            })
+            .collect();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while children.iter().any(|(_, result)| !result.exists())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            children.iter().all(|(_, result)| result.exists()),
+            "all subprocesses must report"
+        );
+        let outcomes: Vec<_> = children
+            .iter()
+            .map(|(_, result)| std::fs::read_to_string(result).unwrap())
+            .collect();
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|value| value.as_str() == "owned")
+                .count(),
+            1
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|value| value == "owned" || value == "readonly")
+        );
+
+        std::fs::write(&stop, b"stop").unwrap();
+        for (mut child, _) in children {
+            child.wait().unwrap();
+        }
+        let restarted = Owner::current();
+        assert!(matches!(acquire(&vdoc, &restarted), Acquired::Owned(_)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
