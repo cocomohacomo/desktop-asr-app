@@ -1003,7 +1003,7 @@ mod tests {
         // 欠けた 100 フレームは無音で埋め、後ろの音声の位置を保つ。
         assert_eq!(audio.captured, 3_100);
         assert_eq!(audio.gaps, [(2_000, 100)]);
-        assert_eq!(read_gaps(&path), [(2_000, 100)]);
+        assert_eq!(read_gaps(&path).unwrap(), [(2_000, 100)]);
         let mut reader =
             crate::journal::JournalReader::new(std::fs::File::open(&path).unwrap()).unwrap();
         let mut all = Vec::new();
