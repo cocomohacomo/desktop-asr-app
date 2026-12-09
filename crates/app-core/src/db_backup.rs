@@ -238,22 +238,28 @@ impl DbBackups {
         let summary = store::verify_file(plain)
             .map_err(|e| format!("複製した DB を確かめられません: {e}"))?;
         let bytes = std::fs::read(plain).map_err(|e| format!("複製した DB を読めません: {e}"))?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let sha256 = sha256_hex(&bytes);
         let sealed = self.sealed(id);
         self.sealer
             .seal(&sealed, &bytes)
             .map_err(|e| format!("DB のバックアップを暗号化できません: {e}"))?;
+        // Do not keep the plaintext snapshot alive while unsealing the verification
+        // copy. Both buffers scale with the full database size; overlapping them
+        // would unnecessarily double the backup's peak resident memory.
+        drop(bytes);
         let back = self
             .sealer
             .unseal(&sealed)
             .map_err(|e| format!("暗号化したバックアップを読み戻せません: {e}"))?;
-        if sha256_hex(&back) != sha256 {
+        if back.len() as u64 != size || sha256_hex(&back) != sha256 {
             return Err("暗号化したバックアップが元の DB と一致しません。".into());
         }
+        drop(back);
         let meta = Meta {
             created_at: vdoc::now_iso8601(),
             created_ms,
-            size: bytes.len() as u64,
+            size,
             sha256,
             schema: store::SCHEMA_VERSION,
             summary: summary.clone(),
