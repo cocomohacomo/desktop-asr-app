@@ -833,9 +833,19 @@ impl CoreHandle {
                     }
                 }
                 if let Some(tail) = actor.recording_tail.take()
-                    && let Err(e) = tail.retry()
+                    && let Err(error) = tail.retry()
                 {
-                    eprintln!("app-core: 終了時に録音の末尾を書けませんでした（書けた部分は次回起動時に復旧できます）: {e}");
+                    eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
+                    match tail.persist_emergency() {
+                        Ok(Some(path)) => eprintln!(
+                            "app-core: 未保存の録音末尾を緊急退避しました: {}",
+                            path.display()
+                        ),
+                        Ok(None) => eprintln!("app-core: 追加の未保存音声はありません"),
+                        Err(fallback) => eprintln!(
+                            "app-core: 緊急退避にも失敗しました。未保存音声を永続化できません: {fallback}"
+                        ),
+                    }
                 }
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);
