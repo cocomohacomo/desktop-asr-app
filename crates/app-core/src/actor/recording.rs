@@ -121,11 +121,12 @@ impl Actor {
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
                     let finalize_sender = sender.clone();
+                    let finalize_job = job.clone();
                     let finalized = thread::Builder::new()
                         .name("recording-asr-finalize".into())
                         .spawn(move || {
                             let result = guarded(&finalize_sender, generation, || recognizer.finish());
-                            let _ = finalize_sender.send(Message::JobFinished(job, result.err()));
+                            let _ = finalize_sender.send(Message::JobFinished(finalize_job, result.err()));
                         });
                     if let Err(error) = finalized {
                         let _ = sender.send(Message::JobFinished(
