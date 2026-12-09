@@ -427,8 +427,8 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
         }),
         CommandResult::Accepted
     );
-    // OS ロックの file identity は保持したまま、共有先の .vdoc だけが失われた状態を再現する。
-    std::fs::remove_file(share2.join("会議.vdoc")).unwrap();
+    // OS ロックの file identity を保ったまま共有ディレクトリを移動し、元の共有パスを失わせる。
+    std::fs::rename(&share2, dir.join("share2-moved")).unwrap();
     let local2 = dir.join("手元2.vdoc");
     save_as(&local2);
     assert_eq!(audio_frames(&local2), u64::from(RATE));
