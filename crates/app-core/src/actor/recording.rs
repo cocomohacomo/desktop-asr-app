@@ -216,10 +216,7 @@ fn recording_config(
         .map_err(|e| format!("録音の保存先を作れません（{}）: {e}", dir.display()))?;
     let mut config = RecorderConfig::new(dir.join("recording.jrn"));
     for n in 0..1000 {
-        let name = format!(
-            "recording-{}-{}-{n}.jrn",
-            config.created_ms, owner.instance
-        );
+        let name = format!("recording-{}-{}-{n}.jrn", config.created_ms, owner.instance);
         let path = dir.join(name);
         if path.exists() {
             continue;
