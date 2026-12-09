@@ -30,7 +30,7 @@ const BLOCK_HEADER_LEN: usize = 20;
 /// 形式ヘッダーの上限。破損ファイルによる過大なメモリ確保を防ぐ。
 pub(crate) const MAX_CHANNELS: u16 = 32;
 pub(crate) const MAX_SAMPLE_RATE: u32 = 768_000;
-/// 1 ブロックのPCM本体の上限。チャンネル数に関係なく一時確保を4 MiB以内にする。
+/// 1 ブロックのPCM本体の上限。チャンネル数に関係なく一時確保を`4 MiB`以内にする。
 const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
 /// v1 で使用していたフレーム上限。既存ジャーナルを読み取るために保持する。
 const LEGACY_MAX_BLOCK_FRAMES: u32 = 1 << 22;
