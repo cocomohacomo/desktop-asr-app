@@ -165,6 +165,32 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
     Ok(gaps)
 }
 
+/// Read gap metadata and verify every missing interval is inside the recovered audio timeline.
+/// Invalid metadata never changes or truncates the audio journal.
+pub fn read_gaps_for_frames(
+    journal: &Path,
+    total_frames: u64,
+) -> std::io::Result<Vec<(u64, u64)>> {
+    let gaps = read_gaps(journal)?;
+    for (at, frames) in &gaps {
+        let end = at.checked_add(*frames).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording gap range overflows the audio timeline",
+            )
+        })?;
+        if *at >= total_frames || end > total_frames {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "recording gap range {at}..{end} exceeds recovered audio length {total_frames}"
+                ),
+            ));
+        }
+    }
+    Ok(gaps)
+}
+
 fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
