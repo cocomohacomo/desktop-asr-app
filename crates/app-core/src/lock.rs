@@ -307,10 +307,11 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
     match file.try_lock_exclusive() {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             let owner = read_owner(&mut file).ok().flatten();
-            Some(owner.map_or_else(
-                || "所有者を確認できない編集ロックがあります".into(),
-                |owner| format!("{} が編集中です", owner.describe()),
-            ))
+            match owner {
+                Some(owner) if owner.instance == me.instance => None,
+                Some(owner) => Some(format!("{} が編集中です", owner.describe())),
+                None => Some("所有者を確認できない編集ロックがあります".into()),
+            }
         }
         Err(_) => Some("編集ロックの状態を確認できません".into()),
         Ok(()) => {
