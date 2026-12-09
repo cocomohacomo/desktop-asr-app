@@ -135,14 +135,22 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         "{}.tmp",
         target.file_name().unwrap_or_default().to_string_lossy()
     ));
-    std::fs::copy(source, &temp).map_err(|e| e.to_string())?;
-    std::fs::File::open(&temp)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| e.to_string())?;
-    if target.exists() {
-        std::fs::remove_file(target).map_err(|e| e.to_string())?;
+    let result = (|| {
+        std::fs::copy(source, &temp).map_err(|e| e.to_string())?;
+        std::fs::File::open(&temp)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        if target.exists() {
+            std::fs::remove_file(target).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&temp, target).map_err(|e| e.to_string())?;
+        sync_parent(target);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    std::fs::rename(&temp, target).map_err(|e| e.to_string())
+    result
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
@@ -213,17 +221,22 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
     let mut found: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "vdoc"))
+        .map(|p| {
+            if p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc")) {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                p.with_file_name(name.trim_end_matches(".bak.vdoc").to_owned() + ".vdoc")
+            } else {
+                p
+            }
+        })
         .filter(|p| {
-            p.extension().is_some_and(|e| e == "vdoc")
-                && !p
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
-                && !p
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(skip))
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(skip))
         })
         .collect();
     found.sort();
+    found.dedup();
     found
         .into_iter()
         .enumerate()
