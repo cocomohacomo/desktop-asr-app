@@ -11,6 +11,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use audio::AudioSource;
@@ -24,6 +25,8 @@ pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct AudioCache {
     dir: PathBuf,
+    /// Serialize capacity checks and writes across concurrent cache requests in this process.
+    gate: Arc<Mutex<()>>,
 }
 
 impl AudioCache {
@@ -32,6 +35,7 @@ impl AudioCache {
             .map_err(|e| format!("音声の写しの置き場を作れません（{}）: {e}", dir.display()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            gate: Arc::new(Mutex::new(())),
         })
     }
 
@@ -42,6 +46,7 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
+        let _guard = self.gate.lock().map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),
