@@ -574,8 +574,7 @@ mod tests {
         std::fs::write(appended_path(&claim_path, ".pending"), b"partial claim").unwrap();
         // Simulate R16's crash window: the old tombstone exists while the
         // original stale claim remains. R17 must not depend on creating it again.
-        let legacy_tombstone =
-            appended_path(&claim_path, ".recovered-deadc1a1dead0001");
+        let legacy_tombstone = appended_path(&claim_path, ".recovered-deadc1a1dead0001");
         std::fs::write(&legacy_tombstone, b"legacy recovery marker").unwrap();
 
         assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
@@ -598,7 +597,8 @@ mod tests {
                 .create_new(true)
                 .open(&path)
                 .unwrap();
-            file.write_all(&serde_json::to_vec(&owner).unwrap()).unwrap();
+            file.write_all(&serde_json::to_vec(&owner).unwrap())
+                .unwrap();
             file.sync_all().unwrap();
             // Bypass Rust destructors to model an abrupt process termination.
             std::process::exit(0);
