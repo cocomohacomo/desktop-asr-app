@@ -177,6 +177,7 @@ pub fn merge_part<S: Storage>(
     } else {
         None
     };
+    let existing_frames = main.persisted_frames;
     let mut position = start;
     while let Some(block) = reader.next_block()? {
         let block_frames = u64::try_from(block.len() / channels)
@@ -184,7 +185,9 @@ pub fn merge_part<S: Storage>(
         let end = position
             .checked_add(block_frames)
             .ok_or_else(|| AudioError::Format("退避した録音の位置が上限を超えています。".into()))?;
-        let have = main.persisted_frames;
+        // Only compare against audio that existed before this merge began. Frames
+        // appended earlier in this same pass are already covered by the source block.
+        let have = existing_frames;
         if let Some(cursor) = existing.as_mut() {
             if position > cursor.position {
                 cursor.consume(None, position - cursor.position)?;
