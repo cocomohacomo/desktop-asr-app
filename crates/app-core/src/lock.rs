@@ -161,7 +161,7 @@ fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
             return Ok(false);
         }
         let owner = serde_json::from_slice::<Owner>(&current).ok();
-        if !owner.is_some_and(|owner| owner_process_alive(&owner) == Some(false)) {
+        if owner.is_none_or(|owner| owner_process_alive(&owner) != Some(false)) {
             return Ok(false);
         }
         std::fs::remove_file(path)?;
