@@ -147,11 +147,8 @@ fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
         }
         Ok(_) => {}
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
-        }
+    let Ok(bytes) = std::fs::read(path) else {
+        return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
     };
     let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
         return Some("旧形式の編集ロックを確認できないため、読み取り専用で開きました。".into());
