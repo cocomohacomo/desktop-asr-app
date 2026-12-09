@@ -146,7 +146,11 @@ fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
     let mut claim_name = path.as_os_str().to_os_string();
     claim_name.push(".takeover");
     let claim_path = PathBuf::from(claim_name);
-    let Ok(mut claim) = OpenOptions::new().write(true).create_new(true).open(&claim_path) else {
+    let Ok(mut claim) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&claim_path)
+    else {
         return false;
     };
     let result = (|| {
@@ -322,7 +326,11 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         return None;
     }
     let value = String::from_utf8_lossy(&output.stdout);
-    Some(value.split_whitespace().any(|found| found == pid.to_string()))
+    Some(
+        value
+            .split_whitespace()
+            .any(|found| found == pid.to_string()),
+    )
 }
 
 #[cfg(test)]
