@@ -251,11 +251,11 @@ Actorは `actor/recording.rs`、`maintenance.rs`、`project_io.rs`、`waveform.r
 
 - `apps/desktop/src/app/noticeLabels.ts` は一部の通知コードを利用者向けタイトルに変換し、未知コードは汎用表示にする。
 - app-core、audio、asr-adapter等に `eprintln!` が残り、直接ログ出力が分散している。
-- 初期指摘で挙げられた `crates/domain/src/error.rs` は現行mainで確認できない。単一のdomain errorファイルが存在する前提で作業しない。
+- `crates/domain/src/error.rs` は存在し、`ErrorKind` / `DomainError` とUI拒否コードへの対応を定義している。ただし対象はドメイン操作の不変条件違反が中心であり、I/O・デバイス・ASR・復旧・リトライ可否までを横断する共通エラー体系ではない。
 
 ### 10.2 必要修正
 
-1. 実際の各crateのエラー型を棚卸しし、共通分類とcrate固有原因の境界を決める。
+1. 既存の `domain::ErrorKind/DomainError` を維持しつつ、各crateのエラー型を棚卸しする。DomainErrorへI/Oやデバイス障害を無理に集約せず、共通分類とcrate固有原因の境界を決める。
 2. 一時的I/O、永続的I/O、破損、競合、デバイス障害、ASR供給失敗、キャンセル、内部不変条件違反を分類する。
 3. リトライ可否・ユーザー操作・復旧方法・重大度を分類ごとに定義する。
 4. Job ID、Generation、Sample Position範囲を診断ログへ付与する。
