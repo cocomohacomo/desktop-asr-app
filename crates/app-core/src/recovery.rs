@@ -358,7 +358,16 @@ impl Core {
         let path = track.source.path.clone();
         let rate_hz = track.sample_rate;
         self.set_audio(Some(track), None);
-        let gaps = crate::recording::gaps_notice(&audio::read_gaps(&path), rate_hz);
+        let gaps = match audio::read_gaps(&path) {
+            Ok(gaps) => crate::recording::gaps_notice(&gaps, rate_hz),
+            Err(error) => Some(CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "recordingGapMetadataUnreadable".into(),
+                message: format!(
+                    "録音の音声は保持していますが、入力欠落情報を読み取れません。欠落位置を正確に確認できないため、完全な録音として扱わないでください（{error}）。"
+                ),
+            }),
+        };
         if let Some(Ok(info)) = self
             .recovery
             .items
