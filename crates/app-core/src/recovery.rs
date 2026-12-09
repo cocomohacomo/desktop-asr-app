@@ -356,7 +356,14 @@ mod tests {
         let owner = Owner::current();
         let marker = create_active_marker(&journal, &owner).unwrap();
 
-        assert!(journals_in(&dir).is_empty());
+        let found = journals_in(&dir);
+        assert!(found.is_empty());
+        assert!(inspect(found).is_empty());
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            b"active recording",
+            "起動時スキャンはライブジャーナルを変更しない"
+        );
 
         remove_active_marker(&marker).unwrap();
         assert_eq!(journals_in(&dir), vec![journal]);
