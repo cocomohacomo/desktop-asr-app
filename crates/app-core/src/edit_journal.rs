@@ -223,7 +223,9 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "vdoc"))
         .map(|p| {
-            if p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc")) {
+            if p.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
+            {
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
                 p.with_file_name(name.trim_end_matches(".bak.vdoc").to_owned() + ".vdoc")
             } else {
