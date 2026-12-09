@@ -146,13 +146,6 @@ pub fn merge_part<S: Storage>(
     // Do not treat a damaged/truncated tail as clean EOF. Preserve the part and
     // report the damage; after the valid prefix is repaired, a later retry can
     // merge that prefix idempotently without silently deleting the source.
-    let recovered = recover(part)?;
-    if recovered.discarded_bytes != 0 {
-        return Err(AudioError::Format(format!(
-            "退避した録音の末尾 {} バイトが破損しているため、退避ファイルを保持しました。",
-            recovered.discarded_bytes
-        )));
-    }
     let file = File::open(part).map_err(|e| AudioError::io("退避した録音を開けません", &e))?;
     let mut reader = JournalReader::new(io::BufReader::new(file))?;
     if reader.format() != main.format {
@@ -184,6 +177,11 @@ pub fn merge_part<S: Storage>(
             }
         }
         position = end;
+    }
+    if reader.has_damaged_tail() {
+        return Err(AudioError::Format(
+            "退避した録音の末尾が破損しているため、退避ファイルを保持しました。".into(),
+        ));
     }
     Ok(())
 }
@@ -387,6 +385,7 @@ pub struct JournalReader<R> {
     frames: u64,
     blocks: u64,
     done: bool,
+    damaged_tail: bool,
 }
 
 impl<R: Read> JournalReader<R> {
@@ -408,6 +407,7 @@ impl<R: Read> JournalReader<R> {
             frames: 0,
             blocks: 0,
             done: false,
+            damaged_tail: false,
         })
     }
 
@@ -417,6 +417,11 @@ impl<R: Read> JournalReader<R> {
 
     pub fn frames_read(&self) -> u64 {
         self.frames
+    }
+
+    /// Whether the stream ended because of malformed/truncated data rather than clean EOF.
+    pub fn has_damaged_tail(&self) -> bool {
+        self.damaged_tail
     }
 
     /// 次の完全なブロック（インターリーブ）。終わり・破損で `None`。
@@ -433,42 +438,58 @@ impl<R: Read> JournalReader<R> {
 
     fn read_block(&mut self) -> Result<Option<Vec<f32>>, AudioError> {
         let mut head = [0u8; BLOCK_HEADER_LEN];
-        match self.inner.read_exact(&mut head) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        match self.inner.read(&mut head[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
             Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
         }
+        if let Err(error) = self.inner.read_exact(&mut head[1..]) {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                self.damaged_tail = true;
+                return Ok(None);
+            }
+            return Err(AudioError::io("録音ファイルを読めません", &error));
+        }
         if &head[..4] != BLOCK_MAGIC {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let frames = u32::from_le_bytes(head[4..8].try_into().expect("4 bytes"));
         let first = u64::from_le_bytes(head[8..16].try_into().expect("8 bytes"));
         let crc = u32::from_le_bytes(head[16..20].try_into().expect("4 bytes"));
         if frames == 0 || frames > MAX_BLOCK_FRAMES || first != self.frames {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let Some(samples) = usize::try_from(frames)
             .ok()
             .and_then(|f| f.checked_mul(usize::from(self.format.channels)))
         else {
+            self.damaged_tail = true;
             return Ok(None);
         };
         let Some(body_len) = samples.checked_mul(4) else {
+            self.damaged_tail = true;
             return Ok(None);
         };
         if body_len > MAX_BLOCK_BYTES {
+            self.damaged_tail = true;
             return Ok(None);
         }
         let mut body = vec![0u8; body_len];
         match self.inner.read_exact(&mut body) {
             Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                self.damaged_tail = true;
+                return Ok(None);
+            }
             Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
         }
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&head[4..16]);
         hasher.update(&body);
         if hasher.finalize() != crc {
+            self.damaged_tail = true;
             return Ok(None);
         }
         self.offset += (BLOCK_HEADER_LEN + body.len()) as u64;
@@ -1037,7 +1058,10 @@ mod tests {
         assert_eq!(main.persisted_frames(), 10);
         assert!(part_path.exists());
 
-        // recover() trimmed the torn tail while preserving the complete prefix.
+        // Startup inspection reports and trims the damaged tail, retaining the
+        // valid prefix for a later idempotent merge.
+        let recovered = recover(&part_path).unwrap();
+        assert!(recovered.discarded_bytes > 0);
         merge_part(&mut main, &part_path, 10).unwrap();
         assert_eq!(main.persisted_frames(), 15);
         assert_eq!(read_all(&main_path), ramp(15, 2, 0));
