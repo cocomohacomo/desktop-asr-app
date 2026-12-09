@@ -70,10 +70,11 @@ impl Actor {
         let recorder = match Recorder::start(source, &config, handlers) {
             Ok(recorder) => recorder,
             Err(e) => {
-                // Recorder::start はワーカー起動前の失敗なので、この試行で作った
-                // 空のジャーナルと所有マーカーを片付けてから拒否する。
-                let _ = std::fs::remove_file(&config.journal_path);
-                let _ = crate::recovery::remove_active_marker(&marker);
+                // Recorder::start はワーカー起動前の失敗。ジャーナルが残っても
+                // ライターはいないため、所有マーカーを解除して検査可能にする。
+                if let Err(cleanup) = crate::recovery::remove_active_marker(&marker) {
+                    eprintln!("app-core: 録音開始失敗後の所有マーカーを解除できません: {cleanup}");
+                }
                 return unavailable(&e.to_string());
             }
         };
