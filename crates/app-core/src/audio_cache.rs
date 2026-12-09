@@ -213,7 +213,7 @@ mod tests {
         let source_path = dir.join("source.wav");
         let bytes = b"trusted audio bytes";
         std::fs::write(&source_path, bytes).unwrap();
-        let source = AudioSource::file(&source_path, "wav");
+        let source = AudioSource::file(source_path.clone());
         let expected = sha(bytes);
         let cached = cache.ensure(&source, &expected, "wav").unwrap();
         std::fs::write(&cached.path, b"corrupt audio bytes").unwrap();
