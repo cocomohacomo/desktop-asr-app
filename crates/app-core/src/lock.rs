@@ -216,9 +216,8 @@ fn process_start_identity(pid: u32) -> Option<String> {
 
 #[cfg(windows)]
 fn process_start_identity(pid: u32) -> Option<String> {
-    let script = format!(
-        "(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks"
-    );
+    let script =
+        format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks");
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(script)
