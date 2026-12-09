@@ -12,7 +12,7 @@
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -152,7 +152,7 @@ fn create_temp_file(target: &Path) -> Result<(PathBuf, File), String> {
         let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
         match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => return Ok((temp, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -203,6 +203,9 @@ fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
     std::fs::rename(temp, target).map_err(|e| e.to_string())
 }
 
+// On non-Unix platforms the portable standard library exposes no directory-sync
+// operation. Keep the common fallible signature so Unix durability failures propagate.
+#[allow(clippy::unnecessary_wraps)]
 fn sync_parent(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
