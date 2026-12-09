@@ -20,6 +20,8 @@ pub enum AsrError {
     },
     /// エンジンのスレッドが止まっている（停止済み、または異常終了）。
     Stopped,
+    /// ASR が追いつかず有界キューの上限に達した。音声の欠落後に誤った認識を続けない。
+    Backpressure,
     /// 音声ファイルの読み込み失敗。
     Decode(String),
 }
@@ -43,6 +45,7 @@ impl fmt::Display for AsrError {
                 message.as_deref().unwrap_or("")
             ),
             Self::Stopped => write!(f, "ASRエンジンは停止しています"),
+            Self::Backpressure => write!(f, "音声認識が処理に追いつかず、供給上限に達しました。録音音声は保存されています。録音終了後に再認識してください。"),
             Self::Decode(m) => write!(f, "音声を読み込めません: {m}"),
         }
     }
