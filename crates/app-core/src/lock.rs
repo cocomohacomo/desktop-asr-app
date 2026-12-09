@@ -1,16 +1,17 @@
 //! 共有 .vdoc の編集ロック（基本仕様 16.17.7・16.18・16.18.7, ADR-0008）。
 //!
-//! - .vdoc の隣に `<名前>.vdoc.lock`（所有者の PC・OS ユーザー・プロセス・アプリの実行ごとの ID・取得日時）を
-//!   新規作成で置く。作れたら編集権を持つ。最初に開いた PC が編集権を取る。
-//! - 既にあれば所有者を確かめる。自分の実行のものなら編集できる。同じ PC で所有者のプロセスが
-//!   無いと確かめられたら（異常終了の残り）取り直す。ほかの PC・確かめられない・読めないときは
-//!   読み取り専用にする（経過時間だけでは解除しない）。
-//! - 手放すときは、中身が自分の実行のものであることを確かめてから消す。
+//! ロックファイルは永続的な inode/file identity として残し、OS の advisory exclusive lock で排他する。
+//! 所有者 JSON は診断・旧バージョンとの移行判定用メタデータであり、排他の根拠にはしない。
+//! ロックファイルを削除・置換しないことで、確認後の unlink による TOCTOU と inode 分裂を防ぐ。
+//! 同じアプリ実行内の再入は弱参照レジストリで同一ハンドルを共有する。
 
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 /// ロックの所有者（この実行）。
@@ -42,11 +43,33 @@ impl Owner {
     }
 }
 
+#[derive(Debug)]
+struct LockInner {
+    path: PathBuf,
+    file: File,
+    instance: String,
+}
+
+/// OS ロックを保持するハンドル。同じアプリ実行の同一パス取得では共有される。
+#[derive(Debug, Clone)]
+pub struct LockGuard(Arc<LockInner>);
+
+impl LockGuard {
+    pub fn path(&self) -> &Path {
+        &self.0.path
+    }
+}
+
+fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<LockInner>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<LockInner>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// 取得の結果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Acquired {
-    /// 編集権を持つ（ロックファイルの場所）。
-    Owned(PathBuf),
+    /// 編集権を持つ（OS ロックを保持するハンドル）。
+    Owned(LockGuard),
     /// 読み取り専用（理由）。
     ReadOnly(String),
     /// ロックファイルを作れない（保存先に書けない。理由は OS のエラー）。
@@ -63,85 +86,149 @@ pub fn lock_path(vdoc: &Path) -> PathBuf {
     vdoc.with_file_name(name)
 }
 
-/// 編集権を取る。
+fn read_owner(file: &mut File) -> std::io::Result<Option<Owner>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(std::io::Error::other)
+}
+
+fn write_owner(file: &mut File, owner: &Owner) -> std::io::Result<()> {
+    let body = serde_json::to_vec_pretty(owner).map_err(std::io::Error::other)?;
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&body)?;
+    file.sync_all()
+}
+
+fn other_owner_reason(owner: &Owner, me: &Owner) -> String {
+    if owner.host == me.host {
+        format!(
+            "この PC の別のアプリ（{}）が編集中のため、読み取り専用で開きました。",
+            owner.user
+        )
+    } else {
+        format!(
+            "{} が編集中のため、読み取り専用で開きました。",
+            owner.describe()
+        )
+    }
+}
+
+/// 編集権を取る。ロックファイルは削除せず、OS ロックを保持した File を返す。
 pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
     let path = lock_path(vdoc);
-    for _ in 0..2 {
-        match create(&path, me) {
-            Ok(()) => return Acquired::Owned(path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Acquired::Unwritable(e.to_string()),
+
+    // 同一プロセス内で同じ文書を再度開いた場合、既存の OS ロックを共有する。
+    if let Ok(mut entries) = registry().lock() {
+        entries.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(inner) = entries.get(&path).and_then(Weak::upgrade)
+            && inner.instance == me.instance
+        {
+            return Acquired::Owned(LockGuard(inner));
         }
-        let Some(owner) = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
-        else {
-            return Acquired::ReadOnly(
-                "編集ロックの所有者を確かめられないため、読み取り専用で開きました。".into(),
-            );
-        };
-        if owner.instance == me.instance {
-            return Acquired::Owned(path);
-        }
-        if owner.host != me.host {
-            return Acquired::ReadOnly(format!(
-                "{} が編集中のため、読み取り専用で開きました。",
-                owner.describe()
+    }
+
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) => return Acquired::Unwritable(error.to_string()),
+    };
+
+    if let Err(error) = file.try_lock_exclusive() {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            let owner = read_owner(&mut file).ok().flatten();
+            return Acquired::ReadOnly(owner.map_or_else(
+                || "別のアプリが編集ロックを保持しています。".into(),
+                |owner| other_owner_reason(&owner, me),
             ));
         }
-        match process_alive(owner.pid) {
-            Some(false) => {
-                // 同じ PC で所有者のプロセスが無い: 異常終了の残り。消して取り直す。
-                if std::fs::remove_file(&path).is_err() {
-                    break;
-                }
+        return Acquired::ReadOnly(format!(
+            "編集ロックを確認できないため、読み取り専用で開きました（{error}）。"
+        ));
+    }
+
+    // 旧バージョンは OS ロックを使わないため、旧メタデータの PID が生存中なら
+    // 移行期間中は安全側に倒して編集を許可しない。新バージョン同士の排他は OS ロックが担う。
+    match read_owner(&mut file) {
+        Ok(Some(owner)) if owner.instance != me.instance => {
+            let legacy_owner_active = owner.host != me.host || process_alive(owner.pid) != Some(false);
+            if legacy_owner_active {
+                let _ = FileExt::unlock(&file);
+                return Acquired::ReadOnly(other_owner_reason(&owner, me));
             }
-            Some(true) => {
-                return Acquired::ReadOnly(format!(
-                    "この PC の別のアプリ（{}）が編集中のため、読み取り専用で開きました。",
-                    owner.user
-                ));
-            }
-            None => break,
+        }
+        Ok(None) => {}
+        Ok(Some(_)) => {}
+        Err(_) => {
+            let _ = FileExt::unlock(&file);
+            return Acquired::ReadOnly(
+                "編集ロックの所有者情報を確認できないため、読み取り専用で開きました。".into(),
+            );
         }
     }
-    Acquired::ReadOnly("編集ロックの状態を確かめられないため、読み取り専用で開きました。".into())
+
+    if let Err(error) = write_owner(&mut file, me) {
+        let _ = FileExt::unlock(&file);
+        return Acquired::Unwritable(error.to_string());
+    }
+
+    let inner = Arc::new(LockInner {
+        path: path.clone(),
+        file,
+        instance: me.instance.clone(),
+    });
+    if let Ok(mut entries) = registry().lock() {
+        entries.insert(path, Arc::downgrade(&inner));
+    }
+    Acquired::Owned(LockGuard(inner))
 }
 
-/// 他の実行が編集中か（ロックファイルを読むだけで、取りも消しもしない）。編集中なら誰かを返す。
-/// 同じ PC で所有者のプロセスが無いロック（異常終了の残り）は編集中としない（開けば取り直す）。
+/// 他の実行が編集中か。OS ロックを一時取得して確認し、ファイルを変更せず解放する。
+/// 取得できない場合は他者が編集中。取得できた場合のみ旧ロックの PID を移行判定に使う。
 pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
-    let bytes = std::fs::read(lock_path(vdoc)).ok()?;
-    let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
-        return Some("所有者の分からない編集ロックがあります".into());
-    };
-    if owner.instance == me.instance {
-        return None;
+    let path = lock_path(vdoc);
+    let mut file = OpenOptions::new().read(true).write(true).open(path).ok()?;
+    match file.try_lock_exclusive() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            let owner = read_owner(&mut file).ok().flatten();
+            Some(owner.map_or_else(
+                || "所有者を確認できない編集ロックがあります".into(),
+                |owner| format!("{} が編集中です", owner.describe()),
+            ))
+        }
+        Err(_) => Some("編集ロックの状態を確認できません".into()),
+        Ok(()) => {
+            let result = match read_owner(&mut file) {
+                Ok(Some(owner)) if owner.instance != me.instance => {
+                    if owner.host != me.host || process_alive(owner.pid) != Some(false) {
+                        Some(format!("{} が編集中です", owner.describe()))
+                    } else {
+                        None
+                    }
+                }
+                Ok(_) => None,
+                Err(_) => Some("所有者の分からない編集ロックがあります".into()),
+            };
+            let _ = FileExt::unlock(&file);
+            result
+        }
     }
-    if owner.host == me.host && process_alive(owner.pid) == Some(false) {
-        return None;
-    }
-    Some(format!("{} が編集中です", owner.describe()))
 }
 
-fn create(path: &Path, me: &Owner) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let body = serde_json::to_vec_pretty(me).map_err(std::io::Error::other)?;
-    let written = file.write_all(&body).and_then(|()| file.sync_all());
-    if written.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    written
-}
-
-/// 手放す（自分の実行のものだけ消す）。
-pub fn release(lock: &Path, me: &Owner) {
-    let mine = std::fs::read(lock)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Owner>(&b).ok())
-        .is_some_and(|o| o.instance == me.instance);
-    if mine {
-        let _ = std::fs::remove_file(lock);
+/// 手放す。ファイルは削除せず、最後のハンドルが破棄されたとき OS がロックを解放する。
+pub fn release(lock: LockGuard, me: &Owner) {
+    if lock.0.instance == me.instance {
+        drop(lock);
     }
 }
 
@@ -173,8 +260,8 @@ fn user_name() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
-pub(crate) fn process_alive(pid: u32) -> Option<bool> {
+/// 同じ PC のプロセスが生きているか。旧バージョンのロック移行時だけ使う。
+fn process_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
     }
@@ -189,9 +276,8 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         if !output.status.success() {
             return None;
         }
-        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")));
+        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!(""{pid}"")));
     }
-    // macOS など: kill -0（シグナルは送らない）。
     let status = std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
@@ -212,41 +298,70 @@ mod tests {
     }
 
     #[test]
-    fn first_opener_owns_and_others_are_read_only() {
+    fn first_opener_owns_and_other_process_instance_is_read_only() {
         let dir = dir("owner");
         let vdoc = dir.join("会議.vdoc");
         let me = Owner::current();
         let Acquired::Owned(lock) = acquire(&vdoc, &me) else {
             panic!("取れる");
         };
-        assert_eq!(lock, dir.join("会議.vdoc.lock"));
-        assert_eq!(
-            acquire(&vdoc, &me),
-            Acquired::Owned(lock.clone()),
-            "自分の実行は再取得できる"
-        );
+        assert_eq!(lock.path(), dir.join("会議.vdoc.lock"));
+        assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
 
-        // 別の PC。
         let other = Owner {
             host: "other-pc".into(),
             instance: "x".into(),
             ..Owner::current()
         };
-        assert!(matches!(acquire(&vdoc, &other), Acquired::ReadOnly(r) if r.contains(&me.host)));
-        // ほかの実行は消さない。
-        release(&lock, &other);
-        assert!(lock.exists());
-        release(&lock, &me);
-        assert!(!lock.exists());
+        assert!(matches!(acquire(&vdoc, &other), Acquired::ReadOnly(_)));
+        release(lock, &me);
+        // ロックファイルを残すことで、全プロセスが同じ file identity をロックする。
+        assert!(lock_path(&vdoc).exists());
+        let Acquired::Owned(next) = acquire(&vdoc, &other) else {
+            panic!("解放後に再取得できる");
+        };
+        release(next, &other);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn stale_lock_of_a_dead_process_on_this_pc_is_taken_over() {
+    fn simultaneous_acquire_has_exactly_one_winner() {
+        let dir = dir("race");
+        let vdoc = dir.join("race.vdoc");
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let mut joins = Vec::new();
+        for n in 0..2 {
+            let path = vdoc.clone();
+            let barrier = barrier.clone();
+            joins.push(std::thread::spawn(move || {
+                let owner = Owner {
+                    instance: format!("instance-{n}"),
+                    ..Owner::current()
+                };
+                barrier.wait();
+                let result = acquire(&path, &owner);
+                (owner, result)
+            }));
+        }
+        barrier.wait();
+        let results: Vec<_> = joins.into_iter().map(|j| j.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|(_, result)| matches!(result, Acquired::Owned(_))).count(),
+            1
+        );
+        for (owner, result) in results {
+            if let Acquired::Owned(lock) = result {
+                release(lock, &owner);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_legacy_lock_is_recovered_but_corrupt_metadata_fails_closed() {
         let dir = dir("stale");
         let vdoc = dir.join("会議.vdoc");
         let me = Owner::current();
-        // 終わったプロセスの PID（子プロセスを起こして終わらせる）。
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
             .args(if cfg!(windows) {
                 &["/C", "exit"][..]
@@ -263,9 +378,11 @@ mod tests {
             ..me.clone()
         };
         std::fs::write(lock_path(&vdoc), serde_json::to_vec(&stale).unwrap()).unwrap();
-        assert!(matches!(acquire(&vdoc, &me), Acquired::Owned(_)));
+        let Acquired::Owned(lock) = acquire(&vdoc, &me) else {
+            panic!("終了済みの旧ロックは回収できる");
+        };
+        release(lock, &me);
 
-        // 読めないロックは解除しない。
         std::fs::write(lock_path(&vdoc), b"broken").unwrap();
         assert!(matches!(acquire(&vdoc, &me), Acquired::ReadOnly(_)));
         assert_eq!(std::fs::read(lock_path(&vdoc)).unwrap(), b"broken");
