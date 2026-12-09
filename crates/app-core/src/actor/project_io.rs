@@ -49,11 +49,8 @@ impl Actor {
                 }
             }
         };
-        let acquired = crate::lock::acquire(
-            Path::new(path),
-            opened.meta.project_id,
-            &self.lock_owner,
-        );
+        let acquired =
+            crate::lock::acquire(Path::new(path), opened.meta.project_id, &self.lock_owner);
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
