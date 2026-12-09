@@ -198,7 +198,7 @@ fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
         return false;
     }
     queued
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             current
                 .checked_add(samples)
                 .filter(|next| *next <= MAX_QUEUED_SAMPLES)
