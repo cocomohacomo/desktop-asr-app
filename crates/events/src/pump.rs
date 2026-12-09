@@ -195,8 +195,9 @@ mod tests {
             |_: usize| panic!("injected handler panic"),
             |_| panic!("injected panic callback panic"),
         );
-        assert!(pump.post(1));
+        let poster = pump.poster();
+        assert!(poster.post(1));
         pump.close();
-        assert_eq!(pump.pending(), 0);
+        assert_eq!(poster.pending(), 0);
     }
 }
