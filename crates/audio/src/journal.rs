@@ -686,6 +686,31 @@ mod tests {
     }
 
     #[test]
+    fn journal_reader_propagates_non_eof_io_errors() {
+        struct FailAfterHeader(std::io::Cursor<Vec<u8>>);
+        impl Read for FailAfterHeader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.0.position() >= HEADER_LEN {
+                    return Err(io::Error::other("injected read failure"));
+                }
+                self.0.read(out)
+            }
+        }
+        let header = encode_header(STEREO_48K, 0).to_vec();
+        let mut reader = JournalReader::new(FailAfterHeader(std::io::Cursor::new(header))).unwrap();
+        assert!(matches!(reader.next_block(), Err(AudioError::Io { .. })));
+    }
+
+    #[test]
+    fn journal_header_rejects_excessive_channel_count() {
+        let mut header = encode_header(STEREO_48K, 0);
+        header[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+        let crc = crc32fast::hash(&header[..28]);
+        header[28..32].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(decode_header(&header), Err(AudioError::Format(_))));
+    }
+
+    #[test]
     fn not_a_journal_is_rejected() {
         let path = temp("other.bin");
         std::fs::write(&path, [0u8; 64]).unwrap();
