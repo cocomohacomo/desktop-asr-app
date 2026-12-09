@@ -360,10 +360,10 @@ impl<R: Read> JournalReader<R> {
         let samples = usize::try_from(frames).ok()?.checked_mul(channels)?;
         let body_len = samples.checked_mul(std::mem::size_of::<f32>())?;
         let max_body_bytes = if self.version == LEGACY_VERSION {
-            let legacy_max = usize::try_from(LEGACY_MAX_BLOCK_FRAMES).ok()?
+            usize::try_from(LEGACY_MAX_BLOCK_FRAMES)
+                .ok()?
                 .checked_mul(channels)?
-                .checked_mul(std::mem::size_of::<f32>())?;
-            legacy_max
+                .checked_mul(std::mem::size_of::<f32>())?
         } else {
             MAX_BLOCK_BYTES
         };
@@ -437,10 +437,7 @@ pub(crate) fn index_blocks(
         let Some(block_end) = body_offset.checked_add(body) else {
             break;
         };
-        if frames == 0
-            || body > max_block_bytes
-            || (version == VERSION && body > MAX_BLOCK_BYTES as u64)
-            || first_frame != next_frame
+        if frames == 0 || body > max_block_bytes || first_frame != next_frame
             || block_end > length
         {
             break;
