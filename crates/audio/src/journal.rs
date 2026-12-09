@@ -27,7 +27,10 @@ const HEADER_LEN: u64 = HEADER_SIZE as u64;
 const BLOCK_MAGIC: &[u8; 4] = b"BLK1";
 const BLOCK_HEADER_LEN: usize = 20;
 /// 1 ブロックの上限（壊れた長さで巨大な確保をしないため）。
-const MAX_BLOCK_FRAMES: u32 = 1 << 22;
+const MAX_BLOCK_FRAMES: u32 = 1 << 16;
+/// Bound allocations even when a journal header is malicious.
+const MAX_CHANNELS: u16 = 32;
+const MAX_BLOCK_BYTES: usize = 8 * 1024 * 1024;
 
 /// ジャーナルの音声形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,42 +374,59 @@ impl<R: Read> JournalReader<R> {
         if self.done {
             return Ok(None);
         }
-        let block = self.read_block();
+        let block = self.read_block()?;
         if block.is_none() {
             self.done = true;
         }
         Ok(block)
     }
 
-    fn read_block(&mut self) -> Option<Vec<f32>> {
+    fn read_block(&mut self) -> Result<Option<Vec<f32>>, AudioError> {
         let mut head = [0u8; BLOCK_HEADER_LEN];
-        self.inner.read_exact(&mut head).ok()?;
+        match self.inner.read_exact(&mut head) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
+        }
         if &head[..4] != BLOCK_MAGIC {
-            return None;
+            return Ok(None);
         }
-        let frames = u32::from_le_bytes(head[4..8].try_into().ok()?);
-        let first = u64::from_le_bytes(head[8..16].try_into().ok()?);
-        let crc = u32::from_le_bytes(head[16..20].try_into().ok()?);
+        let frames = u32::from_le_bytes(head[4..8].try_into().expect("4 bytes"));
+        let first = u64::from_le_bytes(head[8..16].try_into().expect("8 bytes"));
+        let crc = u32::from_le_bytes(head[16..20].try_into().expect("4 bytes"));
         if frames == 0 || frames > MAX_BLOCK_FRAMES || first != self.frames {
-            return None;
+            return Ok(None);
         }
-        let samples = frames as usize * usize::from(self.format.channels);
-        let mut body = vec![0u8; samples * 4];
-        self.inner.read_exact(&mut body).ok()?;
+        let Some(samples) = usize::try_from(frames)
+            .ok()
+            .and_then(|f| f.checked_mul(usize::from(self.format.channels)))
+        else {
+            return Ok(None);
+        };
+        let Some(body_len) = samples.checked_mul(4) else {
+            return Ok(None);
+        };
+        if body_len > MAX_BLOCK_BYTES {
+            return Ok(None);
+        }
+        let mut body = vec![0u8; body_len];
+        match self.inner.read_exact(&mut body) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(AudioError::io("録音ファイルを読めません", &e)),
+        }
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&head[4..16]);
         hasher.update(&body);
         if hasher.finalize() != crc {
-            return None;
+            return Ok(None);
         }
         self.offset += (BLOCK_HEADER_LEN + body.len()) as u64;
         self.frames += u64::from(frames);
         self.blocks += 1;
-        Some(
-            body.chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect(),
-        )
+        Ok(Some(body.chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()))
     }
 }
 
@@ -443,12 +463,15 @@ pub(crate) fn index_blocks(
         let frames = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         let first_frame = u64::from_le_bytes(head[8..16].try_into().expect("8 バイト"));
         let crc = u32::from_le_bytes([head[16], head[17], head[18], head[19]]);
-        let body = u64::from(frames) * frame_bytes;
+        let body = u64::from(frames)
+            .checked_mul(frame_bytes)
+            .ok_or_else(|| AudioError::Format("録音ブロックの長さが不正です。".into()))?;
         let body_offset = offset + BLOCK_HEADER_LEN as u64;
         if frames == 0
             || frames > MAX_BLOCK_FRAMES
+            || body > MAX_BLOCK_BYTES as u64
             || first_frame != next_frame
-            || body_offset + body > length
+            || body_offset.checked_add(body).is_none_or(|end| end > length)
         {
             break;
         }
@@ -471,7 +494,12 @@ pub(crate) fn read_block_at(
     format: JournalFormat,
 ) -> Result<Vec<f32>, AudioError> {
     let io = |e: &io::Error| AudioError::io("録音ファイルを読めません", e);
-    let len = block.frames as usize * usize::from(format.channels) * 4;
+    let len = usize::try_from(block.frames)
+        .ok()
+        .and_then(|frames| frames.checked_mul(usize::from(format.channels)))
+        .and_then(|samples| samples.checked_mul(4))
+        .filter(|len| *len <= MAX_BLOCK_BYTES)
+        .ok_or_else(|| AudioError::Format("録音ブロックの長さが不正です。".into()))?;
     let mut body = vec![0u8; len];
     file.seek(SeekFrom::Start(block.offset))
         .map_err(|e| io(&e))?;
@@ -520,7 +548,7 @@ fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioErr
     let channels = u16::from_le_bytes([h[10], h[11]]);
     let sample_rate = u32::from_le_bytes([h[12], h[13], h[14], h[15]]);
     let created_ms = u64::from_le_bytes(h[16..24].try_into().map_err(|_| bad("長さ"))?);
-    if channels == 0 || sample_rate == 0 {
+    if channels == 0 || channels > MAX_CHANNELS || sample_rate == 0 {
         return Err(bad("形式"));
     }
     Ok((
