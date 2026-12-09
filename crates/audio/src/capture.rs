@@ -163,13 +163,6 @@ impl Source for MicSource {
     fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
         let deadline = Instant::now() + wait;
         loop {
-            // Surface loss before exposing samples captured after that loss. The recorder
-            // inserts the silence gap between this read and the next non-empty read.
-            let dropped = self.dropped_frames();
-            if dropped > self.reported_dropped_frames {
-                self.reported_dropped_frames = dropped;
-                return SourceRead::Ok;
-            }
             let available = self.consumer.slots();
             if available > 0 {
                 if let Ok(chunk) = self.consumer.read_chunk(available) {
@@ -178,6 +171,15 @@ impl Source for MicSource {
                     out.extend_from_slice(b);
                     chunk.commit_all();
                 }
+                // The drained samples predate any overrun while the ring was full.
+                // Snapshot the counter only after draining; Recorder inserts the gap
+                // immediately after this batch and before the next read can expose newer data.
+                self.reported_dropped_frames = self.dropped_frames();
+                return SourceRead::Ok;
+            }
+            let dropped = self.dropped_frames();
+            if dropped > self.reported_dropped_frames {
+                self.reported_dropped_frames = dropped;
                 return SourceRead::Ok;
             }
             if self.worker.is_none() {
