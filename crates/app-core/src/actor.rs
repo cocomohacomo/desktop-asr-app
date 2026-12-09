@@ -191,6 +191,8 @@ struct Actor {
     streams: Vec<StreamSink>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
+    /// 非同期の録音停止ワーカー。終了時に join して最終通知を処理し終える。
+    recording_stoppers: Vec<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -375,6 +377,7 @@ impl Actor {
             Message::Recording(event) => {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
+                self.reap_recording_stoppers();
             }
             Message::JobFinished(job, error) => {
                 if self.feeding.as_ref().is_some_and(|f| f.job == job) {
@@ -385,6 +388,7 @@ impl Actor {
                 events.extend(more);
                 events.extend(self.perform(actions));
                 self.broadcast(&events);
+                self.reap_recording_stoppers();
             }
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
@@ -395,6 +399,11 @@ impl Actor {
                 // 未保存末尾を保持してから、ShutdownFinalize で終了可否を判断する。
                 self.batch_on_exit();
                 drop(self.recorder.take());
+                for stopper in self.recording_stoppers.drain(..) {
+                    if stopper.join().is_err() {
+                        eprintln!("app-core: 録音停止ワーカーが異常終了しました");
+                    }
+                }
                 let _ = self.sender.send(Message::ShutdownFinalize);
             }
         }
@@ -774,6 +783,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
+            recording_stoppers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
