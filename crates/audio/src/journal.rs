@@ -1058,7 +1058,9 @@ mod tests {
 
         let mut main = JournalWriter::open_append(&main_path).unwrap();
         assert!(merge_part(&mut main, &part_path, 10).is_err());
-        assert_eq!(main.persisted_frames(), 10);
+        // The complete prefix is already committed; the damaged suffix remains in
+        // the source part and is reported by startup inspection.
+        assert_eq!(main.persisted_frames(), 15);
         assert!(part_path.exists());
 
         // Startup inspection reports and trims the damaged tail, retaining the
