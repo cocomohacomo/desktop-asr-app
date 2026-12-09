@@ -296,9 +296,8 @@ impl LiveEngine {
         if samples.is_empty() {
             return Ok(());
         }
-        let n = u64::try_from(samples.len()).map_err(|_| AsrError::Backlog {
-            samples: u64::MAX,
-        })?;
+        let n =
+            u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         self.reserve_queue(n, true)?;
         self.enqueue_reserved(samples, n)
     }
@@ -333,9 +332,11 @@ impl LiveEngine {
                 return Err(AsrError::Backlog { samples: n });
             };
             if next <= self.max_queued
-                && self.counters.queued.compare_exchange_weak(
-                    queued, next, Ordering::AcqRel, Ordering::Acquire
-                ).is_ok()
+                && self
+                    .counters
+                    .queued
+                    .compare_exchange_weak(queued, next, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
             {
                 return Ok(());
             }
