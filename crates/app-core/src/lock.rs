@@ -570,7 +570,8 @@ mod tests {
     fn separate_processes_compete_for_stale_lock_and_restart_recovers_winner() {
         const CHILD_ENV: &str = "APP_CORE_LOCK_COMPETITOR";
         if let Some(value) = std::env::var_os(CHILD_ENV) {
-            let mut parts = value.to_string_lossy().split('|').map(str::to_owned);
+            let encoded = value.to_string_lossy().into_owned();
+            let mut parts = encoded.split('|').map(str::to_owned);
             let lock_target = PathBuf::from(parts.next().unwrap());
             let result_path = PathBuf::from(parts.next().unwrap());
             let stop_path = PathBuf::from(parts.next().unwrap());
@@ -631,7 +632,7 @@ mod tests {
             .iter()
             .map(|(_, result)| std::fs::read_to_string(result).unwrap())
             .collect();
-        assert_eq!(outcomes.iter().filter(|value| value == &&"owned".to_owned()).count(), 1);
+        assert_eq!(outcomes.iter().filter(|value| value.as_str() == "owned").count(), 1);
         assert!(outcomes.iter().all(|value| value == "owned" || value == "readonly"));
 
         std::fs::write(&stop, b"stop").unwrap();
