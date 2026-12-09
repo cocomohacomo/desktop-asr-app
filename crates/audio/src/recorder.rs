@@ -52,6 +52,8 @@ pub struct RecorderConfig {
     pub created_ms: u64,
     /// ディスクに書けない間にメモリへ持つ音声の上限。超えたら録音を止める（黙って捨てない）。
     pub max_unsaved: Duration,
+    /// Hard memory ceiling for PCM retained after a persistence failure.
+    pub max_unsaved_bytes: usize,
     /// 録音先に書けないとき、続きを書く退避先（録音先とは別の場所）。無ければメモリに持つだけ。
     pub emergency_dir: Option<PathBuf>,
     /// 録音先に書けない状態がこれだけ続いたら退避先へ切り替える。
@@ -64,6 +66,7 @@ impl RecorderConfig {
             journal_path: journal_path.into(),
             persist_interval: Duration::from_millis(500),
             max_unsaved: Duration::from_secs(5 * 60),
+            max_unsaved_bytes: 512 * 1024 * 1024,
             emergency_dir: None,
             spill_after: Duration::from_secs(10),
             created_ms: std::time::SystemTime::now()
@@ -294,10 +297,12 @@ impl Recorder {
         let max_unsaved_frames =
             u64::try_from(config.max_unsaved.as_millis() * u128::from(format.sample_rate) / 1000)
                 .unwrap_or(u64::MAX);
+        let max_unsaved_bytes = config.max_unsaved_bytes.max(4);
         let worker = Worker {
             dropped_seen: source.dropped_frames(),
             source,
             max_unsaved_frames,
+            max_unsaved_bytes,
             gaps: Vec::new(),
             emergency_dir: config.emergency_dir.clone(),
             spill_frames: u64::try_from(
@@ -367,6 +372,7 @@ struct Worker {
     path: PathBuf,
     failed: bool,
     max_unsaved_frames: u64,
+    max_unsaved_bytes: usize,
     dropped_seen: u64,
     gaps: Vec<(u64, u64)>,
     emergency_dir: Option<PathBuf>,
@@ -444,7 +450,10 @@ impl Worker {
                 last_persist = Instant::now();
                 self.persist();
                 let unsaved = self.active().pending_frames();
-                if !stopping && self.failed && unsaved > self.max_unsaved_frames {
+                let retained_bytes = self.active().pending_bytes();
+                if !stopping && self.failed
+                    && (unsaved > self.max_unsaved_frames || retained_bytes > self.max_unsaved_bytes)
+                {
                     (self.handlers.on_event)(RecorderEvent::UnsavedLimit { frames: unsaved });
                     stopping = true;
                     self.source.stop();
