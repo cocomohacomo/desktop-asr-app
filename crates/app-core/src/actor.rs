@@ -122,7 +122,7 @@ enum Message {
     Subscribe(EventSink),
     SubscribeStream(StreamSink),
     Playback(PlayerReport),
-    Attach(Services, EngineAvailability),
+    Attach(Box<Services>, EngineAvailability),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
     Asr(Option<u64>, Box<Delivery>),
     /// ホットワードの反映の結果（ホットワードの版つき）。
@@ -279,7 +279,7 @@ impl Actor {
                     self.core
                         .set_english_unavailable(factory.english_unavailable());
                 }
-                self.services = services;
+                self.services = *services;
                 self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
                 events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
@@ -860,7 +860,7 @@ impl CoreHandle {
 
     /// 認識器・音声読み込みを取り付ける（ライブエンジンの生成は裏で進む）。
     pub fn attach(&self, services: Services, engine: EngineAvailability) {
-        let _ = self.sender.send(Message::Attach(services, engine));
+        let _ = self.sender.send(Message::Attach(Box::new(services), engine));
     }
 
     /// 高頻度ストリーム（再生位置・録音の境界）を購読する。
