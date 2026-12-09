@@ -123,8 +123,13 @@ impl Actor {
                     let _ = sender.send(Message::JobFinished(job, result.err()));
                 }
             });
-        if let Err(e) = spawned {
-            eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
+        match spawned {
+            Ok(worker) => self.recording_stops.push(worker),
+            Err(e) => {
+                // Do not detach the recorder: if thread creation fails, stop it here so
+                // the worker is joined and its final Stopped event is queued before return.
+                eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
+            }
         }
     }
 
