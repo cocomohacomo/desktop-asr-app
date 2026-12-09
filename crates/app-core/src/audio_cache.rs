@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 
 /// 使っていない写しを残す日数。
 pub const KEEP_DAYS: u64 = 14;
+/// Hard ceiling for cached audio; source files remain usable when the cache is full.
+pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct AudioCache {
@@ -49,10 +51,29 @@ impl AudioCache {
             return Err("音声の記録が不正です。".into());
         }
         let target = self.dir.join(&name);
-        let len = source.slice.map(|s| s.len);
+        let expected_len = match source.slice {
+            Some(slice) => slice.len,
+            None => File::open(&source.path)
+                .and_then(|file| file.metadata())
+                .map_err(|e| format!("音声の大きさを調べられません: {e}"))?
+                .len(),
+        };
         let reusable = std::fs::metadata(&target)
-            .is_ok_and(|m| m.is_file() && len.is_none_or(|l| m.len() == l));
+            .is_ok_and(|m| m.is_file() && m.len() == expected_len)
+            && hash_matches(&target, sha256)?;
         if !reusable {
+            // A same-sized but corrupted cache entry must never be treated as valid.
+            let _ = std::fs::remove_file(&target);
+            self.prune(&target);
+            let current = cache_bytes(&self.dir)?;
+            if expected_len > MAX_CACHE_BYTES
+                || current.checked_add(expected_len).is_none_or(|n| n > MAX_CACHE_BYTES)
+            {
+                return Err(format!(
+                    "音声キャッシュの上限（{} bytes）に達しています。元の音声ファイルを引き続き使用します。",
+                    MAX_CACHE_BYTES
+                ));
+            }
             self.copy(source, sha256, &target)?;
         }
         touch(&target);
@@ -134,6 +155,32 @@ impl AudioCache {
             }
         }
     }
+}
+
+fn cache_bytes(dir: &Path) -> Result<u64, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+    let mut total = 0u64;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+        let metadata = entry.metadata().map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+        if metadata.is_file() && !entry.file_name().to_string_lossy().ends_with(".part") {
+            total = total.checked_add(metadata.len())
+                .ok_or_else(|| "音声キャッシュの大きさが上限を超えています。".to_owned())?;
+        }
+    }
+    Ok(total)
+}
+
+fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
+    let mut file = File::open(path).map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
+        if n == 0 { break; }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))
 }
 
 fn hex(bytes: &[u8]) -> String {
