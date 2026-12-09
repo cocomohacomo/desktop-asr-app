@@ -561,7 +561,7 @@ mod tests {
             "child process must publish its active marker"
         );
         assert!(super::recording_is_active(&journal));
-        assert!(super::journals_in(&dir).is_empty());
+        assert_eq!(super::journals_in(&dir), Vec::<std::path::PathBuf>::new());
         child.kill().unwrap();
         child.wait().unwrap();
 
