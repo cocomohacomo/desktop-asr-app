@@ -19,6 +19,7 @@ audio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
+fs2.workspace = true
 sha2 = "0.10"
 
 [dev-dependencies]
