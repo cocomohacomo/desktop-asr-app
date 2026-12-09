@@ -214,10 +214,6 @@ impl<S: Storage> JournalWriter<S> {
         &self.pending
     }
 
-    pub(crate) fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
     /// 取得済み境界（フレーム数）。
     pub fn captured_frames(&self) -> u64 {
         self.persisted_frames + self.pending_frames()
