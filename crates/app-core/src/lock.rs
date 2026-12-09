@@ -46,7 +46,7 @@ impl Owner {
 #[derive(Debug)]
 struct LockInner {
     path: PathBuf,
-    file: File,
+    _file: File,
     instance: String,
 }
 
@@ -184,7 +184,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
 
     let inner = Arc::new(LockInner {
         path: path.clone(),
-        file,
+        _file: file,
         instance: me.instance.clone(),
     });
     if let Ok(mut entries) = registry().lock() {
@@ -276,7 +276,7 @@ fn process_alive(pid: u32) -> Option<bool> {
         if !output.status.success() {
             return None;
         }
-        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!(""{pid}"")));
+        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")));
     }
     let status = std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
