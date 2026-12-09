@@ -250,7 +250,7 @@ impl<S: Storage> UnsavedTail<S> {
 impl UnsavedTail<File> {
     /// If the recording destination still cannot be written at shutdown, persist the
     /// in-memory tail as an independently recoverable emergency part in the OS temp area.
-    pub fn persist_emergency(&self) -> Result<Option<PathBuf>, AudioError> {
+    pub fn persist_emergency(&self, fallback_dir: &Path) -> Result<Option<PathBuf>, AudioError> {
         let slot = self.0.lock().map_err(|_| {
             AudioError::Device("録音の末尾を退避できません（内部の状態が壊れています）".into())
         })?;
@@ -274,7 +274,7 @@ impl UnsavedTail<File> {
             )
         } else {
             (
-                std::env::temp_dir().join("desktop-asr-emergency"),
+                fallback_dir.to_path_buf(),
                 state.main.persisted_frames(),
                 state.main.pending_samples(),
             )
@@ -906,7 +906,10 @@ mod tests {
         writer.append(&[0.1, 0.2, 0.3, 0.4]);
         let tail = UnsavedTail::new(writer, None, Vec::new());
 
-        let part = tail.persist_emergency().unwrap().unwrap();
+        let part = tail
+            .persist_emergency(&std::env::temp_dir().join("desktop-asr-emergency"))
+            .unwrap()
+            .unwrap();
         let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
         let recovered = reader.next_block().unwrap().unwrap();
         assert_eq!(recovered, [0.1, 0.2, 0.3, 0.4]);
