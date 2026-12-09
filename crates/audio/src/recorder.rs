@@ -124,7 +124,7 @@ pub fn gaps_path(journal: &Path) -> PathBuf {
 /// 記録された欠落（サイドカーが無ければ空）。
 ///
 /// 破損した行・重複・逆順・範囲オーバーフローは欠落情報の喪失につながるため、
-/// 黙って読み飛ばさず InvalidData として呼び出し元へ返す。
+/// 黙って読み飛ばさず `InvalidData` として呼び出し元へ返す。
 pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
     let path = gaps_path(journal);
     let contents = match std::fs::read_to_string(&path) {
