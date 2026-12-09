@@ -201,38 +201,10 @@ fn hash_file(path: &Path) -> Result<String, String> {
 }
 
 fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-
-        const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-        const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
-
-        #[link(name = "Kernel32")]
-        unsafe extern "system" {
-            fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
-        }
-
-        let source: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
-        let destination: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-        // MoveFileExW performs replacement without first removing the old target.
-        // WRITE_THROUGH asks Windows not to return until the move is flushed.
-        let succeeded = unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                destination.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if succeeded == 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(temp, target).map_err(|e| e.to_string())
-    }
+    // std::fs::rename maps to the platform replacement primitive (including
+    // MOVEFILE_REPLACE_EXISTING on Windows). The staged file is fully written and
+    // synced before this call, so the old target remains intact if staging fails.
+    std::fs::rename(temp, target).map_err(|e| e.to_string())
 }
 
 fn sync_parent(path: &Path) -> Result<(), String> {
