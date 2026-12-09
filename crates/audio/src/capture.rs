@@ -55,6 +55,8 @@ pub struct MicSource {
     consumer: rtrb::Consumer<f32>,
     rate: u32,
     channels: u16,
+    /// Cumulative dropped frames already surfaced to the recorder as an ordered gap.
+    reported_dropped_frames: u64,
     name: String,
     shared: Arc<Shared>,
     stop: Option<mpsc::Sender<()>>,
@@ -113,6 +115,7 @@ impl MicSource {
             consumer,
             rate,
             channels,
+            reported_dropped_frames: 0,
             name,
             shared,
             stop: Some(stop_tx),
@@ -160,6 +163,13 @@ impl Source for MicSource {
     fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
         let deadline = Instant::now() + wait;
         loop {
+            // Surface loss before exposing samples captured after that loss. The recorder
+            // inserts the silence gap between this read and the next non-empty read.
+            let dropped = self.dropped_frames();
+            if dropped > self.reported_dropped_frames {
+                self.reported_dropped_frames = dropped;
+                return SourceRead::Ok;
+            }
             let available = self.consumer.slots();
             if available > 0 {
                 if let Ok(chunk) = self.consumer.read_chunk(available) {
@@ -213,7 +223,14 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     let config: cpal::StreamConfig = supported.into();
     let rate = config.sample_rate;
     let channels = config.channels;
-    let capacity = rate as usize * usize::from(channels) * RING_SECONDS;
+    if rate == 0 || channels == 0 || channels > 32 {
+        return Err(AudioError::Device("録音デバイスの形式が対応範囲外です。".into()));
+    }
+    let capacity = usize::try_from(rate)
+        .ok()
+        .and_then(|r| r.checked_mul(usize::from(channels)))
+        .and_then(|n| n.checked_mul(RING_SECONDS))
+        .ok_or_else(|| AudioError::Device("録音バッファのサイズが大きすぎます。".into()))?;
     let (producer, consumer) = rtrb::RingBuffer::new(capacity);
 
     let stream = match format {
