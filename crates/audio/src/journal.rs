@@ -26,8 +26,12 @@ const HEADER_SIZE: usize = 32;
 const HEADER_LEN: u64 = HEADER_SIZE as u64;
 const BLOCK_MAGIC: &[u8; 4] = b"BLK1";
 const BLOCK_HEADER_LEN: usize = 20;
+/// 形式ヘッダーの上限。破損ファイルによる過大なメモリ確保を防ぐ。
+const MAX_CHANNELS: u16 = 32;
+const MAX_SAMPLE_RATE: u32 = 768_000;
 /// 1 ブロックの上限（壊れた長さで巨大な確保をしないため）。
-const MAX_BLOCK_FRAMES: u32 = 1 << 22;
+/// 32 ch でも PCM 本体は最大 32 MiB。
+const MAX_BLOCK_FRAMES: u32 = 1 << 18;
 
 /// ジャーナルの音声形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +97,13 @@ impl JournalWriter<File> {
             .map_err(|e| AudioError::io("録音ファイルを作れません", &e))?;
         let mut writer = Self::with_storage(file, format, created_ms)?;
         writer.path = Some(path.to_owned());
+        #[cfg(unix)]
+        if let Err(error) = sync_parent(path) {
+            drop(writer);
+            let _ = std::fs::remove_file(path);
+            return Err(AudioError::io("録音ファイルの作成を確定できません", &error));
+        }
+        #[cfg(not(unix))]
         sync_parent(path);
         Ok(writer)
     }
@@ -104,7 +115,11 @@ impl<S: Storage> JournalWriter<S> {
         format: JournalFormat,
         created_ms: u64,
     ) -> Result<Self, AudioError> {
-        if format.sample_rate == 0 || format.channels == 0 {
+        if format.sample_rate == 0
+            || format.sample_rate > MAX_SAMPLE_RATE
+            || format.channels == 0
+            || format.channels > MAX_CHANNELS
+        {
             return Err(AudioError::Format("録音形式が不正です。".into()));
         }
         let header = encode_header(format, created_ms);
@@ -131,11 +146,9 @@ impl<S: Storage> JournalWriter<S> {
         self.path.as_deref()
     }
 
-    /// 取得した音声（インターリーブ）を受け取る。端数のフレームは捨てる。
+    /// 取得した音声（インターリーブ）を受け取る。呼び出し境界の端数も次回へ持ち越す。
     pub fn append(&mut self, interleaved: &[f32]) {
-        let channels = usize::from(self.format.channels);
-        let whole = interleaved.len() / channels * channels;
-        self.pending.extend_from_slice(&interleaved[..whole]);
+        self.pending.extend_from_slice(interleaved);
     }
 
     /// 永続化を確認した境界（フレーム数）。
@@ -167,10 +180,18 @@ impl<S: Storage> JournalWriter<S> {
             return Ok(self.persisted_frames);
         }
         let channels = usize::from(self.format.channels);
+        let whole_len = self.pending.len() / channels * channels;
+        if whole_len == 0 {
+            return Ok(self.persisted_frames);
+        }
         let max = MAX_BLOCK_FRAMES as usize * channels;
-        while !self.pending.is_empty() {
-            let take = self.pending.len().min(max);
-            let block = encode_block(&self.pending[..take], channels, self.persisted_frames);
+        // 成功するたびに Vec::drain(..) で残り全体を前詰めすると、
+        // 大量の未書き込み音声で O(n²) のコピーになる。所有権を一時退避し、
+        // 失敗した位置からの末尾だけを一度コピーして再試行可能にする。
+        let pending = std::mem::take(&mut self.pending);
+        for (index, samples) in pending[..whole_len].chunks(max).enumerate() {
+            let first_frame = self.persisted_frames;
+            let block = encode_block(samples, channels, first_frame);
             let written = self
                 .storage
                 .write_at(self.persisted_len, &block)
@@ -178,6 +199,8 @@ impl<S: Storage> JournalWriter<S> {
             if let Err(e) = written {
                 // 書きかけのブロックを残さない（残っても復旧で CRC により捨てられる）。
                 let _ = self.storage.truncate(self.persisted_len);
+                let offset = index * max;
+                self.pending.extend_from_slice(&pending[offset..]);
                 let failure = IoFailure::from_io(&e);
                 self.failure = Some(failure.clone());
                 return Err(AudioError::Io {
@@ -186,9 +209,10 @@ impl<S: Storage> JournalWriter<S> {
                 });
             }
             self.persisted_len += block.len() as u64;
-            self.persisted_frames += (take / channels) as u64;
-            self.pending.drain(..take);
+            self.persisted_frames += (samples.len() / channels) as u64;
         }
+        // 完全なフレームに満たない末尾は、次回 append で補完できるよう保持する。
+        self.pending.extend_from_slice(&pending[whole_len..]);
         self.failure = None;
         Ok(self.persisted_frames)
     }
@@ -196,11 +220,17 @@ impl<S: Storage> JournalWriter<S> {
     /// 残りを永続化して閉じる。失敗しても取得済み音声は返す値から取り出せる。
     pub fn finish(mut self) -> Result<JournalSummary, Box<(AudioError, Self)>> {
         match self.persist() {
-            Ok(frames) => Ok(JournalSummary {
+            Ok(frames) if self.pending.is_empty() => Ok(JournalSummary {
                 path: self.path.clone(),
                 format: self.format,
                 frames,
             }),
+            Ok(_) => Err(Box::new((
+                AudioError::Format(
+                    "最後の音声フレームが不完全なため、完全な音声として確定できません。".into(),
+                ),
+                self,
+            ))),
             Err(e) => Err(Box::new((e, self))),
         }
     }
@@ -367,7 +397,10 @@ pub(crate) fn index_blocks(
     let mut offset = HEADER_LEN;
     let mut next_frame = 0;
     let mut head = [0u8; BLOCK_HEADER_LEN];
-    while offset + BLOCK_HEADER_LEN as u64 <= length {
+    while offset
+        .checked_add(BLOCK_HEADER_LEN as u64)
+        .is_some_and(|end| end <= length)
+    {
         file.seek(SeekFrom::Start(offset)).map_err(|e| io(&e))?;
         if file.read_exact(&mut head).is_err() || &head[..4] != BLOCK_MAGIC {
             break;
@@ -376,11 +409,16 @@ pub(crate) fn index_blocks(
         let first_frame = u64::from_le_bytes(head[8..16].try_into().expect("8 バイト"));
         let crc = u32::from_le_bytes([head[16], head[17], head[18], head[19]]);
         let body = u64::from(frames) * frame_bytes;
-        let body_offset = offset + BLOCK_HEADER_LEN as u64;
+        let Some(body_offset) = offset.checked_add(BLOCK_HEADER_LEN as u64) else {
+            break;
+        };
+        let Some(block_end) = body_offset.checked_add(body) else {
+            break;
+        };
         if frames == 0
             || frames > MAX_BLOCK_FRAMES
             || first_frame != next_frame
-            || body_offset + body > length
+            || block_end > length
         {
             break;
         }
@@ -391,7 +429,7 @@ pub(crate) fn index_blocks(
             crc,
         });
         next_frame += u64::from(frames);
-        offset = body_offset + body;
+        offset = block_end;
     }
     Ok((format, blocks))
 }
@@ -452,7 +490,8 @@ fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioErr
     let channels = u16::from_le_bytes([h[10], h[11]]);
     let sample_rate = u32::from_le_bytes([h[12], h[13], h[14], h[15]]);
     let created_ms = u64::from_le_bytes(h[16..24].try_into().map_err(|_| bad("長さ"))?);
-    if channels == 0 || sample_rate == 0 {
+    if channels == 0 || channels > MAX_CHANNELS || sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE
+    {
         return Err(bad("形式"));
     }
     Ok((
@@ -483,18 +522,17 @@ fn encode_block(samples: &[f32], channels: usize, first_frame: u64) -> Vec<u8> {
 }
 
 /// 新しいファイルの作成をディレクトリにも反映する（Unix のみ意味がある）。
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
 fn sync_parent(path: &Path) {
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = File::open(if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        })
-    {
-        let _ = dir.sync_all();
-    }
-    #[cfg(not(unix))]
     let _ = path;
 }
 
@@ -539,12 +577,33 @@ mod tests {
         assert_eq!((w.captured_frames(), w.persisted_frames()), (100, 0));
         w.persist().unwrap();
         w.append(&ramp(50, 2, 100));
-        w.append(&[9.0]); // 端数は捨てる
         let summary = w.finish().unwrap();
         assert_eq!(summary.frames, 150);
         assert_eq!(read_all(&path), ramp(150, 2, 0));
         // 既存のファイルは上書きしない。
         assert!(JournalWriter::create(&path, STEREO_48K, 1).is_err());
+    }
+
+    #[test]
+    fn append_preserves_a_frame_split_across_calls() {
+        let path = temp("split-frame.jrn");
+        let mut w = JournalWriter::create(&path, STEREO_48K, 0).unwrap();
+        w.append(&[0.25]);
+        assert_eq!(w.captured_frames(), 0);
+        w.append(&[0.5]);
+        assert_eq!(w.captured_frames(), 1);
+        let summary = w.finish().unwrap();
+        assert_eq!(summary.frames, 1);
+        assert_eq!(read_all(&path), vec![0.25, 0.5]);
+    }
+
+    #[test]
+    fn finish_does_not_silently_drop_an_incomplete_final_frame() {
+        let mut w = JournalWriter::with_storage(Flaky::default(), STEREO_48K, 0).unwrap();
+        w.append(&[0.25]);
+        let (error, writer) = *w.finish().unwrap_err();
+        assert!(matches!(error, AudioError::Format(_)));
+        assert_eq!(writer.pending(), &[0.25]);
     }
 
     #[test]
@@ -587,6 +646,26 @@ mod tests {
         bytes[HEADER_SIZE + block_len + BLOCK_HEADER_LEN + 3] ^= 0xff;
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(recover(&path).unwrap().frames, 10);
+    }
+
+    #[test]
+    fn rejects_unreasonable_audio_format_before_allocating() {
+        let bad_channels = JournalFormat {
+            sample_rate: 48_000,
+            channels: u16::MAX,
+        };
+        assert!(matches!(
+            JournalWriter::with_storage(Flaky::default(), bad_channels, 0),
+            Err(AudioError::Format(_))
+        ));
+        let bad_rate = JournalFormat {
+            sample_rate: u32::MAX,
+            channels: 2,
+        };
+        assert!(matches!(
+            JournalWriter::with_storage(Flaky::default(), bad_rate, 0),
+            Err(AudioError::Format(_))
+        ));
     }
 
     #[test]

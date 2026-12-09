@@ -143,6 +143,8 @@ enum Message {
     EditRecoveries(Vec<crate::edit_journal::EditRecovery>),
     /// 未保存の編集を記録する合図。
     JournalTick,
+    /// 録音の未永続化末尾を回収してから終了する。
+    ShutdownFinalize,
     /// 編集の記録を書き終えた（鍵・場所・結果）。
     EditJournaled((domain::Id16, u64), PathBuf, Result<(), String>),
     /// バッチの Job の進捗。
@@ -336,6 +338,23 @@ impl Actor {
             }
             Message::JournalTick => self.journal_tick(),
             Message::EditJournaled(key, path, result) => self.edit_journaled(key, path, result),
+            Message::ShutdownFinalize => {
+                let events = self.retry_recording_tail();
+                self.broadcast(&events);
+                if self.recording_tail.is_some() {
+                    // 未永続化の音声をメモリから捨てて終了しない。
+                    // 空き容量などが回復するまで、低頻度で書き込みを再試行する。
+                    thread::sleep(Duration::from_secs(1));
+                    let _ = self.sender.send(Message::ShutdownFinalize);
+                    return true;
+                }
+                self.release_lock();
+                self.journal_on_exit();
+                drop(self.services.player.take());
+                self.backup_on_exit();
+                self.app_db_backup_on_exit();
+                return false;
+            }
             Message::Recoveries(found) => {
                 let events = self.core.set_recoveries(found);
                 self.broadcast(&events);
@@ -372,16 +391,11 @@ impl Actor {
                 if let Some(feeding) = self.feeding.take() {
                     feeding.stop.store(true, Ordering::Release);
                 }
-                // バッチの処理中の Job を止め、中断と記録してから終える。
+                // バッチを先に止める。Recorder の Stopped 通知を actor が処理して
+                // 未保存末尾を保持してから、ShutdownFinalize で終了可否を判断する。
                 self.batch_on_exit();
-                self.release_lock();
-                self.journal_on_exit();
-                // 録音は残りを永続化してから止める。
                 drop(self.recorder.take());
-                drop(self.services.player.take());
-                self.backup_on_exit();
-                self.app_db_backup_on_exit();
-                return false;
+                let _ = self.sender.send(Message::ShutdownFinalize);
             }
         }
         true

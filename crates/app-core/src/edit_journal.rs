@@ -10,6 +10,8 @@
 //!   違う・無いときは新しい未保存のプロジェクトとして開く（元の .vdoc は上書きしない）。
 //!   記録は復旧したものを保存した後に片付ける（自動では消さない）。
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use contract::{CommandResult, CoreEvent, NoticeLevel, RecoveryKind, RecoveryView, RejectCode};
@@ -101,8 +103,35 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     let body = serde_json::to_vec_pretty(&job.meta).map_err(|e| e.to_string())?;
     let meta = meta_path(path);
     let temp = meta.with_extension("json.tmp");
-    std::fs::write(&temp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    file.write_all(&body).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    sync_parent(path).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    sync_parent(path);
+    Ok(())
+}
+
+/// メタデータの rename をディレクトリにも反映する（Unix のみ意味がある）。
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent(path: &Path) {
+    let _ = path;
 }
 
 /// 記録を消す（.vdoc と情報）。

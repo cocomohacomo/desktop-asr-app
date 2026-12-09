@@ -125,6 +125,15 @@ impl MicSource {
         self.shared.dropped.load(Ordering::Relaxed)
     }
 
+    fn capture_failure(&self) -> Option<String> {
+        let dropped = self.dropped_samples();
+        (dropped > 0).then(|| {
+            format!(
+                "録音バッファが満杯になり {dropped} サンプルを取得できませんでした。音声の欠落を防ぐため録音を停止しました。"
+            )
+        })
+    }
+
     fn close(&mut self) {
         self.shared.stopped.store(true, Ordering::Release);
         self.stop.take();
@@ -164,7 +173,13 @@ impl Source for MicSource {
                     out.extend_from_slice(b);
                     chunk.commit_all();
                 }
+                if let Some(message) = self.capture_failure() {
+                    return SourceRead::Failed(message);
+                }
                 return SourceRead::Ok;
+            }
+            if let Some(message) = self.capture_failure() {
+                return SourceRead::Failed(message);
             }
             if self.worker.is_none() {
                 return SourceRead::Ended;
@@ -229,6 +244,11 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     Ok((stream, consumer, rate, channels, name))
 }
 
+fn writable_samples(available: usize, incoming: usize, channels: usize) -> usize {
+    let channels = channels.max(1);
+    available.min(incoming) / channels * channels
+}
+
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -239,20 +259,26 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    let channels = usize::from(config.channels);
     let data_shared = Arc::clone(shared);
     let error_shared = Arc::clone(shared);
     device
         .build_input_stream::<T, _, _>(
             *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                let room = producer.slots().min(data.len());
-                if let Ok(chunk) = producer.write_chunk_uninit(room) {
+                // ステレオ等で片チャンネルだけをリングへ入れない。
+                let room = writable_samples(producer.slots(), data.len(), channels);
+                let mut written = 0;
+                if room > 0
+                    && let Ok(chunk) = producer.write_chunk_uninit(room)
+                {
                     chunk.fill_from_iter(data[..room].iter().map(|s| s.to_sample::<f32>()));
+                    written = room;
                 }
-                if room < data.len() {
+                if written < data.len() {
                     data_shared
                         .dropped
-                        .fetch_add((data.len() - room) as u64, Ordering::Relaxed);
+                        .fetch_add((data.len() - written) as u64, Ordering::Relaxed);
                 }
             },
             move |error: cpal::Error| {
@@ -272,4 +298,37 @@ where
             None,
         )
         .map_err(|e| AudioError::Device(format!("録音を開始できません: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_writes_only_complete_interleaved_frames() {
+        assert_eq!(writable_samples(1, 8, 2), 0);
+        assert_eq!(writable_samples(3, 8, 2), 2);
+        assert_eq!(writable_samples(8, 7, 2), 6);
+        assert_eq!(writable_samples(8, 8, 1), 8);
+    }
+
+    #[test]
+    fn ring_overflow_is_reported_as_capture_failure() {
+        let shared = Arc::new(Shared::default());
+        shared.dropped.store(17, Ordering::Relaxed);
+        let mut source = MicSource {
+            consumer: rtrb::RingBuffer::<f32>::new(8).1,
+            rate: 48_000,
+            channels: 2,
+            name: "test".into(),
+            shared,
+            stop: None,
+            worker: None,
+        };
+        let mut out = Vec::new();
+        assert!(matches!(
+            Source::read(&mut source, &mut out, Duration::ZERO),
+            SourceRead::Failed(message) if message.contains("17 サンプル")
+        ));
+    }
 }

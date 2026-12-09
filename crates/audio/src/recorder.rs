@@ -14,6 +14,10 @@ use crate::journal::{JournalFormat, JournalWriter, Storage};
 use crate::resample::StreamResampler;
 use crate::{AudioError, IoFailure};
 
+/// 書き込み不能時に保持する未永続化 PCM の上限（32 MiB）。
+const MAX_PENDING_BYTES: u64 = 32 * 1024 * 1024;
+const PCM_SAMPLE_BYTES: u64 = 4;
+
 /// 音源の読み取り結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRead {
@@ -250,6 +254,9 @@ impl Worker {
         let mut buffer = Vec::new();
         let mut last_persist = Instant::now();
         let mut stopping = false;
+        let mut failure_reported = false;
+        let pending_limit =
+            MAX_PENDING_BYTES / (PCM_SAMPLE_BYTES * u64::from(self.journal.format().channels));
         loop {
             if !stopping && self.stop.load(Ordering::Acquire) {
                 stopping = true;
@@ -258,11 +265,26 @@ impl Worker {
             buffer.clear();
             let read = self.source.read(&mut buffer, WAIT);
             self.take(&buffer);
+            if matches!(&read, SourceRead::Ok)
+                && !stopping
+                && self.journal.pending_frames() > pending_limit
+            {
+                // ディスク障害が長引いても PCM を無制限に RAM へ積み続けない。
+                // 取得を止めた後、音源側に残るリングバッファ分は最後まで回収する。
+                stopping = true;
+                failure_reported = true;
+                self.source.stop();
+                (self.handlers.on_event)(RecorderEvent::SourceFailed(format!(
+                    "保存先への書き込みが回復せず、未保存音声がメモリ保護上限（32 MiB）に達したため録音を停止しました。音声は保持して再試行します。空き容量を確保してください。"
+                )));
+            }
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
                 SourceRead::Ok | SourceRead::Ended => break,
                 SourceRead::Failed(message) => {
-                    (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+                    if !failure_reported {
+                        (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+                    }
                     break;
                 }
             }
@@ -322,16 +344,35 @@ impl Worker {
         if self.resampler.finish(&mut pcm).is_ok() && !pcm.is_empty() {
             (self.handlers.on_pcm)(pcm);
         }
-        self.persist();
         let format = self.journal.format();
         let captured = self.journal.captured_frames();
         let (persisted, unsaved) = match self.journal.finish() {
-            Ok(summary) => (summary.frames, None),
+            Ok(summary) => {
+                if std::mem::take(&mut self.failed) {
+                    (self.handlers.on_event)(RecorderEvent::PersistRecovered);
+                }
+                (summary.frames, None)
+            }
             Err(failed) => {
-                let writer = failed.1;
+                let (error, writer) = *failed;
+                if !self.failed {
+                    self.failed = true;
+                    let failure = writer
+                        .failure()
+                        .cloned()
+                        .unwrap_or_else(|| IoFailure::Other(error.to_string()));
+                    (self.handlers.on_event)(RecorderEvent::PersistFailed {
+                        failure,
+                        message: error.to_string(),
+                    });
+                }
                 (writer.persisted_frames(), Some(UnsavedTail::new(writer)))
             }
         };
+        (self.handlers.on_event)(RecorderEvent::Progress {
+            captured,
+            persisted,
+        });
         (self.handlers.on_event)(RecorderEvent::Stopped(RecordedAudio {
             path: self.path,
             format,
