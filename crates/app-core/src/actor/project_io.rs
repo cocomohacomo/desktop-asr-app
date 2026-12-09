@@ -124,9 +124,9 @@ impl Actor {
 
     pub(super) fn drop_pending_lock(&mut self) {
         if let Some((_, lock)) = self.pending_lock.take()
-            && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
+            && self.held_lock.as_ref().is_none_or(|(_, held)| held.path() != lock.path())
         {
-            crate::lock::release(&lock, &self.lock_owner);
+            crate::lock::release(lock, &self.lock_owner);
         }
     }
 
