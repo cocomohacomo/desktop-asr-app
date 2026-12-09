@@ -175,7 +175,7 @@ fn cache_bytes(dir: &Path) -> Result<u64, String> {
         let metadata = entry
             .metadata()
             .map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
-        if metadata.is_file() && !entry.file_name().to_string_lossy().ends_with(".part") {
+        if metadata.is_file() {
             total = total
                 .checked_add(metadata.len())
                 .ok_or_else(|| "音声キャッシュの大きさが上限を超えています。".to_owned())?;
