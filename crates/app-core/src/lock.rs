@@ -320,7 +320,7 @@ pub(crate) fn host_name() -> String {
         })
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| {
-            std::process::Command::new("hostname")
+            background_command("hostname")
                 .output()
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -376,7 +376,7 @@ fn query_process_start_identity(pid: u32) -> Option<String> {
 fn query_process_start_identity(pid: u32) -> Option<String> {
     let script =
         format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks");
-    let output = std::process::Command::new("powershell.exe")
+    let output = background_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(script)
         .output()
@@ -390,7 +390,7 @@ fn query_process_start_identity(pid: u32) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn query_process_start_identity(pid: u32) -> Option<String> {
-    let output = std::process::Command::new("ps")
+    let output = background_command("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;
@@ -406,6 +406,19 @@ fn query_process_start_identity(_pid: u32) -> Option<String> {
     None
 }
 
+/// 補助コマンドを起動する。Windows の GUI アプリから呼んでもコンソール窓を出さない。
+fn background_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
 pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
@@ -419,7 +432,7 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         };
     }
     if cfg!(windows) {
-        let output = std::process::Command::new("tasklist")
+        let output = background_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .ok()?;
@@ -430,7 +443,7 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     }
     // macOS など: ps で存在を確認する。kill -0 は EPERM と ESRCH を
     // 同じ非ゼロ終了として扱うため、権限不足を「死亡」と誤認しない。
-    let output = std::process::Command::new("ps")
+    let output = background_command("ps")
         .args(["-p", &pid.to_string(), "-o", "pid="])
         .output()
         .ok()?;
