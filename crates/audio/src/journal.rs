@@ -931,6 +931,61 @@ mod tests {
     }
 
     #[test]
+    fn failed_truncate_keeps_pending_audio_and_retry_replaces_partial_tail() {
+        struct FailWriteAndTruncateOnce {
+            bytes: Vec<u8>,
+            fail_write: bool,
+            fail_truncate: bool,
+        }
+        impl Storage for FailWriteAndTruncateOnce {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                let offset = usize::try_from(offset).unwrap();
+                self.bytes.truncate(offset);
+                if std::mem::take(&mut self.fail_write) {
+                    self.bytes.extend_from_slice(&bytes[..bytes.len() / 2]);
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> { Ok(()) }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                if std::mem::take(&mut self.fail_truncate) {
+                    return Err(io::Error::other("injected truncate failure"));
+                }
+                self.bytes.truncate(usize::try_from(len).unwrap());
+                Ok(())
+            }
+        }
+
+        let mut writer = JournalWriter::with_storage(
+            FailWriteAndTruncateOnce {
+                bytes: Vec::new(),
+                fail_write: false,
+                fail_truncate: false,
+            },
+            STEREO_48K,
+            0,
+        ).unwrap();
+        let samples = ramp(64, 2, 0);
+        writer.append(&samples);
+        writer.storage.fail_write = true;
+        writer.storage.fail_truncate = true;
+
+        assert!(writer.persist().is_err());
+        assert_eq!(writer.persisted_frames(), 0);
+        assert_eq!(writer.pending(), samples);
+        assert!(writer.storage.bytes.len() > HEADER_LEN as usize);
+
+        // write_at starts at the durable boundary and overwrites the partial tail.
+        writer.persist().unwrap();
+        assert_eq!(writer.persisted_frames(), 64);
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), samples);
+        assert!(reader.next_block().unwrap().is_none());
+    }
+
+    #[test]
     fn disk_full_keeps_captured_audio_and_retries() {
         let mut w = JournalWriter::with_storage(Flaky::default(), STEREO_48K, 0).unwrap();
         w.append(&ramp(10, 2, 0));
