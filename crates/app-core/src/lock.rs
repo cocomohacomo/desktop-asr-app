@@ -504,7 +504,11 @@ mod tests {
         let vdoc = dir.join("meeting.vdoc");
         let me = Owner::current();
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let dead = child.id();
@@ -557,9 +561,15 @@ mod tests {
                 std::thread::spawn(move || acquire(&path, &owner))
             })
             .collect();
-        let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
         assert_eq!(
-            results.iter().filter(|result| matches!(result, Acquired::Owned(_))).count(),
+            results
+                .iter()
+                .filter(|result| matches!(result, Acquired::Owned(_)))
+                .count(),
             1,
             "only one concurrent contender may own the lock"
         );
