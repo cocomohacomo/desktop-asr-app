@@ -22,7 +22,7 @@ pub(super) struct JournalState {
     written: Option<PathBuf>,
     writing: bool,
     /// In-flight writer. Joining it at shutdown prevents a late write from resurrecting a deleted journal.
-    writer: Option<thread::JoinHandle<()>>,
+    writer: Option<thread::JoinHandle<Result<(), String>>>,
     writing_path: Option<PathBuf>,
     writing_key: Option<(domain::Id16, u64)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
@@ -106,7 +106,8 @@ impl Actor {
             .name("edit-journal".into())
             .spawn(move || {
                 let result = journal::write(&path, &job);
-                let _ = sender.send(Message::EditJournaled(job.key, path, result));
+                let _ = sender.send(Message::EditJournaled(job.key, path, result.clone()));
+                result
             });
         match spawned {
             Ok(writer) => self.journal.writer = Some(writer),
@@ -167,19 +168,33 @@ impl Actor {
         self.journal.writing = false;
         let path = self.journal.writing_path.take();
         let key = self.journal.writing_key.take();
-        if joined.is_err() {
-            eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
-            if let Some(key) = key {
-                self.core.edit_journal_failed(key);
+        let write_succeeded = match joined {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                eprintln!("desktop-asr: 編集の記録を書けません: {e}");
+                if let Some(key) = key {
+                    self.core.edit_journal_failed(key);
+                }
+                false
             }
-        }
+            Err(_) => {
+                eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
+                if let Some(key) = key {
+                    self.core.edit_journal_failed(key);
+                }
+                false
+            }
+        };
         if let Some(path) = path {
             let current = self
                 .core
                 .dirty_project()
                 .and_then(|id| self.journal_file(id));
             if Some(&path) == current.as_ref() {
-                self.journal.written = Some(path);
+                if write_succeeded {
+                    self.journal.written = Some(path);
+                }
+                // On failure, journal_on_exit sees the dirty key as due and retries synchronously.
             } else if let Err(e) = journal::remove(&path) {
                 eprintln!("desktop-asr: 編集の記録を片付けられません: {e}");
             }
