@@ -46,23 +46,86 @@ pub(crate) fn active_marker_path(journal: &Path) -> PathBuf {
     journal.with_extension("active.json")
 }
 
-/// 占有印を作る（排他。所有者を書いて `fsync`）。
+/// 占有印を作る（排他。所有者を書いて `fsync`）。残存印は所有者の死亡を
+/// 確認し、世代固有のclaimを取得できた場合に限って回収する。
 pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<PathBuf> {
     if let Some(parent) = journal.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let marker = active_marker_path(journal);
     let body = serde_json::to_vec(owner).map_err(io::Error::other)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)?;
-    if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&marker);
-        return Err(error);
+    for _ in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&marker) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = remove_active_marker_owned(&marker, owner);
+                    return Err(error);
+                }
+                return Ok(marker);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !reclaim_stale_active_marker(&marker, owner)? {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
-    Ok(marker)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "active marker could not be acquired",
+    ))
+}
+
+fn reclaim_stale_active_marker(marker: &Path, me: &Owner) -> io::Result<bool> {
+    let observed = match std::fs::read(marker) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let Some(owner) = serde_json::from_slice::<Owner>(&observed).ok() else {
+        return Ok(false);
+    };
+    if owner.host != me.host || lock::owner_process_alive(&owner) != Some(false) {
+        return Ok(false);
+    }
+
+    let mut claim_name = marker.as_os_str().to_os_string();
+    claim_name.push(".takeover");
+    let claim_path = PathBuf::from(claim_name);
+    lock::acquire_claim(&claim_path, me)?;
+    let result = (|| -> io::Result<bool> {
+        let current = std::fs::read(marker)?;
+        if current != observed {
+            return Ok(false);
+        }
+        let current_owner = serde_json::from_slice::<Owner>(&current).ok();
+        if current_owner.is_none_or(|value| {
+            value.host != me.host || lock::owner_process_alive(&value) != Some(false)
+        }) {
+            return Ok(false);
+        }
+        std::fs::remove_file(marker)?;
+        Ok(true)
+    })();
+    lock::release_claim(&claim_path, me);
+    result
+}
+
+fn remove_active_marker_owned(marker: &Path, owner: &Owner) -> io::Result<()> {
+    let current = match std::fs::read(marker) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if serde_json::from_slice::<Owner>(&current).ok().as_ref() != Some(owner) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "active marker is no longer owned by this process",
+        ));
+    }
+    remove_active_marker(marker)
 }
 
 /// 占有印を外す（無ければ何もしない）。
@@ -152,10 +215,31 @@ pub fn inspect(paths: Vec<PathBuf>) -> Vec<Recovery> {
     paths
         .into_iter()
         .enumerate()
-        .map(|(n, path)| Recovery {
-            id: format!("rec-{n}"),
-            info: audio::recover(&path).map_err(|e| e.to_string()),
-            path,
+        .map(|(n, path)| {
+            // Reacquire the active marker around the destructive tail repair. This
+            // closes the scan-to-inspect race with a recorder starting in between.
+            let owner = Owner::current();
+            let info = match create_active_marker(&path, &owner) {
+                Ok(marker) => {
+                    let result = audio::recover(&path).map_err(|error| error.to_string());
+                    if let Err(error) = remove_active_marker_owned(&marker, &owner) {
+                        return Recovery {
+                            id: format!("rec-{n}"),
+                            path,
+                            info: Err(format!("復旧後に占有印を解放できません。録音ファイルは保持しています: {error}")),
+                        };
+                    }
+                    result
+                }
+                Err(error) => Err(format!(
+                    "録音ファイルの所有権を確保できないため、変更せず保持しました（読み取り専用）: {error}"
+                )),
+            };
+            Recovery {
+                id: format!("rec-{n}"),
+                path,
+                info,
+            }
         })
         .collect()
 }
@@ -367,6 +451,60 @@ mod tests {
         super::remove_active_marker(&marker).unwrap();
         super::remove_active_marker(&marker).unwrap();
         assert_eq!(super::journals_in(&dir), [journal]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dead_active_marker_is_reclaimed_and_journal_is_inspected() {
+        let dir = std::env::temp_dir().join(format!("dead-active-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-dead.jrn");
+        let mut writer = audio::JournalWriter::create(
+            &journal,
+            audio::JournalFormat { sample_rate: 16_000, channels: 1 },
+            0,
+        ).unwrap();
+        writer.append(&[0.25; 16]);
+        writer.finish().unwrap();
+
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let stale = Owner {
+            pid: dead,
+            process_start: None,
+            instance: "dead-active-owner".into(),
+            ..Owner::current()
+        };
+        let marker = super::active_marker_path(&journal);
+        std::fs::write(&marker, serde_json::to_vec(&stale).unwrap()).unwrap();
+
+        let recovered = super::inspect(vec![journal.clone()]);
+        assert_eq!(recovered.len(), 1);
+        assert!(recovered[0].info.is_ok());
+        assert!(!marker.exists());
+        assert_eq!(audio::recover(&journal).unwrap().frames, 16);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_does_not_modify_journal_when_another_process_owns_marker() {
+        let dir = std::env::temp_dir().join(format!("busy-inspect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-busy.jrn");
+        std::fs::write(&journal, b"must-remain-byte-identical").unwrap();
+        let marker = super::create_active_marker(&journal, &Owner::current()).unwrap();
+        let before = std::fs::read(&journal).unwrap();
+
+        let recovered = super::inspect(vec![journal.clone()]);
+        assert!(recovered[0].info.is_err());
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        assert!(marker.exists());
+        let _ = super::remove_active_marker(&marker);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
