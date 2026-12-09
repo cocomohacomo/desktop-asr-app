@@ -541,7 +541,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let journal = dir.join("recording-process.jrn");
-        std::fs::write(&journal, b"process-owned").unwrap();
+        let mut writer = audio::JournalWriter::create(
+            &journal,
+            audio::JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            },
+            0,
+        )
+        .unwrap();
+        writer.append(&[0.125; 8]);
+        writer.finish().unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
