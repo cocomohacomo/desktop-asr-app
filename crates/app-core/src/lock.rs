@@ -1,8 +1,8 @@
 //! 共有 .vdoc の編集ロック（基本仕様 16.17.7・16.18・16.18.7, ADR-0008）。
 //!
-//! ロックファイルは永続的な inode/file identity として残し、OS の advisory exclusive lock で排他する。
+//! projectId ごとのロックファイルを文書ディレクトリの外に永続配置し、OS の advisory exclusive lock で排他する。
 //! 所有者 JSON は診断・旧バージョンとの移行判定用メタデータであり、排他の根拠にはしない。
-//! ロックファイルを削除・置換しないことで、確認後の unlink による TOCTOU と inode 分裂を防ぐ。
+//! ロックファイルを削除・置換しないことで、確認後の unlink による TOCTOU と inode 分裂を防ぎ、文書フォルダの移動を妨げない。
 //! 同じアプリ実行内の再入は弱参照レジストリで同一ハンドルを共有する。
 
 use std::collections::HashMap;
@@ -123,10 +123,15 @@ fn legacy_lock_reason(vdoc: &Path, me: &Owner) -> Option<String> {
     }
 }
 
+const MAX_OWNER_BYTES: usize = 64 * 1024;
+
 fn read_owner(file: &mut File) -> std::io::Result<Option<Owner>> {
     file.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(128);
+    file.take((MAX_OWNER_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_OWNER_BYTES {
+        return Err(std::io::Error::other("編集ロックの所有者情報が大きすぎます"));
+    }
     if bytes.is_empty() {
         return Ok(None);
     }
