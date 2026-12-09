@@ -94,10 +94,7 @@ fn legacy_lock_path(vdoc: &Path) -> PathBuf {
 /// プロジェクト ID に紐づく永続ロックファイル。
 /// 文書フォルダの 1 階層上に置くため、文書フォルダの移動・切断を妨げない。
 fn lock_root(parent: &Path) -> PathBuf {
-    let Some(ancestor) = parent
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    else {
+    let Some(ancestor) = parent.parent().filter(|path| !path.as_os_str().is_empty()) else {
         return parent.to_path_buf();
     };
 
