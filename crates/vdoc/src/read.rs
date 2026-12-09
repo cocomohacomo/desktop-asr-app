@@ -402,31 +402,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     };
 
     let mut total = project_bytes.len() as u64;
-    let mut read = |name: &str| verified(&mut container, &manifest, name, limits, &mut total);
-    // Parse each JSON entry before reading the next one. Keeping all five compressed
-    // payloads alive together needlessly doubles peak memory for large transcripts.
-    let files = DocumentFiles {
-        chunks: {
-            let bytes = read(CHUNKS)?;
-            parse_json(&bytes, limits, CHUNKS)?
-        },
-        transcript: {
-            let bytes = read(TRANSCRIPT)?;
-            parse_json(&bytes, limits, TRANSCRIPT)?
-        },
-        alignment: {
-            let bytes = read(ALIGNMENT)?;
-            parse_json(&bytes, limits, ALIGNMENT)?
-        },
-        speakers: {
-            let bytes = read(SPEAKERS)?;
-            parse_json(&bytes, limits, SPEAKERS)?
-        },
-        lineage: {
-            let bytes = read(LINEAGE)?;
-            parse_json(&bytes, limits, LINEAGE)?
-        },
-    };
+    let files = read_document_files(&mut container, &manifest, limits, &mut total)?;
     let (history, revisions_extra) = read_history(&mut container, &manifest, limits, &mut total)?;
     let known: HashSet<&str> = [
         MANIFEST, PROJECT, CHUNKS, TRANSCRIPT, ALIGNMENT, SPEAKERS, LINEAGE, REVISIONS,
@@ -723,6 +699,38 @@ fn unknown_entries(
 }
 
 /// JSON エントリを読み、チェックサムと合計の上限を確かめる。
+/// Parse each JSON entry before reading the next so raw payload buffers do not overlap.
+fn read_document_files(
+    container: &mut Container,
+    manifest: &Manifest,
+    limits: &Limits,
+    total: &mut u64,
+) -> VdocResult<DocumentFiles> {
+    let mut read = |name: &str| verified(container, manifest, name, limits, total);
+    Ok(DocumentFiles {
+        chunks: {
+            let bytes = read(CHUNKS)?;
+            parse_json(&bytes, limits, CHUNKS)?
+        },
+        transcript: {
+            let bytes = read(TRANSCRIPT)?;
+            parse_json(&bytes, limits, TRANSCRIPT)?
+        },
+        alignment: {
+            let bytes = read(ALIGNMENT)?;
+            parse_json(&bytes, limits, ALIGNMENT)?
+        },
+        speakers: {
+            let bytes = read(SPEAKERS)?;
+            parse_json(&bytes, limits, SPEAKERS)?
+        },
+        lineage: {
+            let bytes = read(LINEAGE)?;
+            parse_json(&bytes, limits, LINEAGE)?
+        },
+    })
+}
+
 fn verified(
     container: &mut Container,
     manifest: &Manifest,
