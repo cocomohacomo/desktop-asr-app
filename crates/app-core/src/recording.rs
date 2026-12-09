@@ -145,6 +145,7 @@ impl Core {
             return Vec::new();
         };
         session.persistence_failed = true;
+        session.stopping = true;
         let guide = match failure {
             IoFailure::StorageFull => "ディスクの空きを増やしてください。",
             IoFailure::PermissionDenied => "保存先への書き込みが許可されていません。",
@@ -157,7 +158,7 @@ impl Core {
                 level: NoticeLevel::Error,
                 code: "recordingPersistFailed".into(),
                 message: format!(
-                    "録音を保存できません。録音は続けており、取得した音声は保持しています。{guide}（{message}）"
+                    "録音の永続化に失敗したため、安全停止します。取得済みの未永続化音声は保持して再試行します。{guide}（{message}）"
                 ),
             },
         ]
