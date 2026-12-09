@@ -256,15 +256,21 @@ impl UnsavedTail<File> {
         let Some(state) = slot.as_ref() else {
             return Ok(None);
         };
-        let main_path = state.main.path().ok_or_else(|| {
-            AudioError::Format("録音ファイルの保存先が分かりません。".into())
-        })?;
-        let (dir, start, samples) = if let Some((part_path, part_start, part_frames)) = &state.part {
+        let main_path = state
+            .main
+            .path()
+            .ok_or_else(|| AudioError::Format("録音ファイルの保存先が分かりません。".into()))?;
+        let (dir, start, samples) = if let Some((part_path, part_start, part_frames)) = &state.part
+        {
             let dir = part_path
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-emergency"));
-            (dir, part_start.saturating_add(*part_frames), state.after.as_slice())
+            (
+                dir,
+                part_start.saturating_add(*part_frames),
+                state.after.as_slice(),
+            )
         } else {
             (
                 std::env::temp_dir().join("desktop-asr-emergency"),
@@ -275,8 +281,7 @@ impl UnsavedTail<File> {
         if samples.is_empty() {
             return Ok(None);
         }
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| AudioError::io("緊急退避先を作れません", &e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| AudioError::io("緊急退避先を作れません", &e))?;
         let path = emergency_part_path(&dir, main_path, start);
         let mut writer = if path.exists() {
             JournalWriter::open_append(&path)?
@@ -284,7 +289,9 @@ impl UnsavedTail<File> {
             JournalWriter::create(&path, state.main.format(), 0)?
         };
         if writer.format() != state.main.format() {
-            return Err(AudioError::Format("緊急退避した録音の形式が合いません。".into()));
+            return Err(AudioError::Format(
+                "緊急退避した録音の形式が合いません。".into(),
+            ));
         }
         let channels = usize::from(writer.format().channels);
         let skip = usize::try_from(writer.persisted_frames())
@@ -292,7 +299,9 @@ impl UnsavedTail<File> {
             .and_then(|frames| frames.checked_mul(channels))
             .ok_or_else(|| AudioError::Format("緊急退避した録音の長さが不正です。".into()))?;
         if skip > samples.len() {
-            return Err(AudioError::Format("緊急退避した録音が末尾より長くなっています。".into()));
+            return Err(AudioError::Format(
+                "緊急退避した録音が末尾より長くなっています。".into(),
+            ));
         }
         // Persist in bounded chunks so the fallback does not duplicate a multi-minute
         // in-memory tail into a second equally large allocation.
