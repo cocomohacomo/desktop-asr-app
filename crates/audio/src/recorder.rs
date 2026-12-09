@@ -892,7 +892,7 @@ mod tests {
         let tail = UnsavedTail::new(writer, None, Vec::new());
 
         let part = tail.persist_emergency().unwrap().unwrap();
-        let mut reader = crate::JournalReader::new(File::open(&part).unwrap()).unwrap();
+        let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
         let recovered = reader.next_block().unwrap().unwrap();
         assert_eq!(recovered, [0.1, 0.2, 0.3, 0.4]);
         drop(tail);
