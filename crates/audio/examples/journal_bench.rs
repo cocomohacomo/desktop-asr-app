@@ -22,8 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(3_600)
         .max(1);
-    let dir = std::env::var_os("JOURNAL_BENCH_DIR")
-        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = std::env::var_os("JOURNAL_BENCH_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     std::fs::create_dir_all(&dir)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let path = dir.join(format!("desktop-asr-journal-bench-{nonce}.jrn"));
