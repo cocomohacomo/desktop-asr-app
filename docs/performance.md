@@ -36,7 +36,7 @@ JOURNAL_BENCH_DIR=/path/to/test-volume JOURNAL_BENCH_SECONDS=3600 \
   cargo run --release -p audio --example journal_bench
 ```
 
-結果には全体時間、実効スループット、sync遅延のp50/p95/p99/max、最大未保存PCM容量、
+結果には全体時間、実効スループット、persist処理遅延のp50/p95/p99/max、最大未保存PCM容量、
 ジャーナルサイズを出す。SSD・HDD・USBストレージ等で個別に実行し、結果とOS/FS/デバイスを
 記録すること。CIでは実機依存のため実行せず、ビルド・テスト対象としてコンパイルする。
 
