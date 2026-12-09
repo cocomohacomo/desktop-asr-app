@@ -58,8 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("interval_ms={INTERVAL_MS}");
     println!("iterations={iterations}");
     println!("elapsed_seconds={:.3}", elapsed.as_secs_f64());
-    let audio_seconds =
-        Duration::from_millis(iterations.saturating_mul(INTERVAL_MS)).as_secs_f64();
+    let audio_seconds = Duration::from_millis(iterations.saturating_mul(INTERVAL_MS)).as_secs_f64();
     println!("audio_seconds={audio_seconds:.3}");
     println!(
         "audio_to_wall_ratio={:.3}",
