@@ -241,11 +241,7 @@ impl<R: Read> ExistingPcmCursor<R> {
         }
     }
 
-    fn consume(
-        &mut self,
-        expected: Option<&[f32]>,
-        frames: u64,
-    ) -> Result<(), AudioError> {
+    fn consume(&mut self, expected: Option<&[f32]>, frames: u64) -> Result<(), AudioError> {
         let sample_count = usize::try_from(frames)
             .ok()
             .and_then(|count| count.checked_mul(self.channels))
@@ -1181,8 +1177,7 @@ mod tests {
         main.append(&ramp(20, 2, 0));
         main.finish().unwrap();
 
-        let mut conflicting_part =
-            JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
+        let mut conflicting_part = JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
         conflicting_part.append(&[123.0; 10 * 2]);
         conflicting_part.finish().unwrap();
 
