@@ -1196,6 +1196,30 @@ mod tests {
     }
 
     #[test]
+    fn overlap_verification_handles_existing_prefix_and_multiple_spill_blocks() {
+        let main_path = temp("merge-overlap-main.jrn");
+        let part_path = temp("merge-overlap-part.jrn");
+        let existing_frames = WRITE_BLOCK_FRAMES - 5;
+        let part_frames = WRITE_BLOCK_FRAMES + 10;
+
+        let mut main = JournalWriter::create(&main_path, STEREO_48K, 1).unwrap();
+        main.append(&ramp(existing_frames, 2, 0));
+        main.finish().unwrap();
+
+        let mut part = JournalWriter::create(&part_path, STEREO_48K, 1).unwrap();
+        part.append(&ramp(part_frames, 2, 0));
+        part.finish().unwrap();
+
+        let mut main = JournalWriter::open_append(&main_path).unwrap();
+        merge_part(&mut main, &part_path, 0).unwrap();
+
+        assert_eq!(main.persisted_frames(), part_frames as u64);
+        assert_eq!(read_all(&main_path), ramp(part_frames, 2, 0));
+        let _ = std::fs::remove_file(main_path);
+        let _ = std::fs::remove_file(part_path);
+    }
+
+    #[test]
     fn part_is_merged_once_even_when_repeated() {
         let main_path = temp("merge-main.jrn");
         let part_path = temp("merge-part.jrn");
