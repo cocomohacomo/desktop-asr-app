@@ -101,7 +101,10 @@ impl<E: Send + 'static> EventPump<E> {
                 for event in receiver {
                     // 1件のハンドラpanicで配送全体を止めない。
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler(event))) {
-                        on_panic(payload);
+                        // A diagnostic callback must not be able to terminate the
+                        // delivery worker. In particular, Final events already queued
+                        // behind this event must still be delivered.
+                        let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                 }
@@ -140,7 +143,7 @@ impl<E> EventPump<E> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(worker) = self.worker.take() {
-            // ハンドラのpanicは catch_unwind 済み。on_panic 自体のpanicはここでは握りつぶす。
+            // handler と on_panic の panic は配送ループ内で隔離する。
             let _ = worker.join();
         }
     }
@@ -149,5 +152,51 @@ impl<E> EventPump<E> {
 impl<E> Drop for EventPump<E> {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn panic_in_panic_callback_does_not_stop_later_events() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let delivered_by_handler = Arc::clone(&delivered);
+        let panic_callbacks = Arc::new(AtomicUsize::new(0));
+        let panic_callbacks_seen = Arc::clone(&panic_callbacks);
+
+        let pump = EventPump::new(
+            move |event: usize| {
+                if event == 1 {
+                    panic!("injected handler panic");
+                }
+                delivered_by_handler.lock().unwrap().push(event);
+            },
+            move |_| {
+                panic_callbacks_seen.fetch_add(1, Ordering::AcqRel);
+                panic!("injected panic callback panic");
+            },
+        );
+
+        assert!(pump.post(1));
+        assert!(pump.post(2));
+        pump.close();
+
+        assert_eq!(panic_callbacks.load(Ordering::Acquire), 1);
+        assert_eq!(*delivered.lock().unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn pending_returns_to_zero_after_handler_and_callback_panics() {
+        let pump = EventPump::new(
+            |_: usize| panic!("injected handler panic"),
+            |_| panic!("injected panic callback panic"),
+        );
+        assert!(pump.post(1));
+        pump.close();
+        assert_eq!(pump.pending(), 0);
     }
 }
