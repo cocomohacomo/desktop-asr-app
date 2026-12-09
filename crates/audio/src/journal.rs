@@ -218,6 +218,11 @@ impl<S: Storage> JournalWriter<S> {
         (self.pending.len() / usize::from(self.format.channels)) as u64
     }
 
+    /// Allocated bytes retained by the unsaved PCM buffer.
+    pub fn pending_bytes(&self) -> usize {
+        self.pending.capacity().saturating_mul(std::mem::size_of::<f32>())
+    }
+
     /// まだ永続化できていない音声（失敗時に別の場所へ退避するため）。
     pub fn pending(&self) -> &[f32] {
         &self.pending
