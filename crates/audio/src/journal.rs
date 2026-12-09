@@ -969,7 +969,9 @@ mod tests {
                 self.bytes.extend_from_slice(bytes);
                 Ok(())
             }
-            fn sync(&mut self) -> io::Result<()> { Ok(()) }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
             fn truncate(&mut self, len: u64) -> io::Result<()> {
                 if std::mem::take(&mut self.fail_truncate) {
                     return Err(io::Error::other("injected truncate failure"));
@@ -987,7 +989,8 @@ mod tests {
             },
             STEREO_48K,
             0,
-        ).unwrap();
+        )
+        .unwrap();
         let samples = ramp(64, 2, 0);
         writer.append(&samples);
         writer.storage.fail_write = true;
