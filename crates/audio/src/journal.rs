@@ -189,8 +189,9 @@ pub fn merge_part<S: Storage>(
         // appended earlier in this same pass are already covered by the source block.
         let have = existing_frames;
         if let Some(cursor) = existing.as_mut() {
-            if position > cursor.position {
-                cursor.consume(None, position - cursor.position)?;
+            let skip_to = position.min(have);
+            if skip_to > cursor.position {
+                cursor.consume(None, skip_to - cursor.position)?;
             }
             let overlap_frames = end.min(have).saturating_sub(position);
             if overlap_frames > 0 {
