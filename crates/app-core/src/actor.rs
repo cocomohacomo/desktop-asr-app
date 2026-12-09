@@ -505,7 +505,7 @@ impl Actor {
                             CommandResult::Accepted,
                             self.core.recovery_deleted(recovery_id),
                         )
-                    },
+                    }
                     Err(e) => (
                         CommandResult::rejected(
                             RejectCode::FileAccess,
