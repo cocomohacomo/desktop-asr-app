@@ -631,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v1_journal_keeps_its_previous_block_limit() {
+        let frames = (MAX_BLOCK_BYTES / (std::mem::size_of::<f32>() * 2)) + 1;
+        let samples = vec![0.125; frames * 2];
+        let mut header = encode_header(STEREO_48K, 17);
+        header[8..10].copy_from_slice(&LEGACY_VERSION.to_le_bytes());
+        let header_crc = crc32fast::hash(&header[..28]);
+        header[28..32].copy_from_slice(&header_crc.to_le_bytes());
+
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(&encode_block(&samples, 2, 0));
+
+        let mut reader = JournalReader::new(bytes.as_slice()).unwrap();
+        let block = reader.next_block().unwrap().expect("legacy v1 block");
+        assert_eq!(block.len(), samples.len());
+        assert_eq!(reader.frames_read(), frames as u64);
+
+        let path = temp("legacy-v1.jrn");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = OpenOptions::new().read(true).open(&path).unwrap();
+        let (format, index) = index_blocks(&mut file).unwrap();
+        assert_eq!(format, STEREO_48K);
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].frames, frames as u32);
+    }
+
+    #[test]
     fn reader_rejects_oversized_block_before_allocating_body() {
         let format = STEREO_48K;
         let mut bytes = encode_header(format, 0).to_vec();
