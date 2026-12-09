@@ -89,9 +89,9 @@ impl ControlMailbox {
             return;
         }
         match &control {
-            Control::Play(..) | Control::Stop => state.pending.retain(|pending| {
-                matches!(pending, Control::Speed(..) | Control::Volume(..))
-            }),
+            Control::Play(..) | Control::Stop => state
+                .pending
+                .retain(|pending| matches!(pending, Control::Speed(..) | Control::Volume(..))),
             Control::SetRange(..) => state
                 .pending
                 .retain(|pending| !matches!(pending, Control::SetRange(..))),
