@@ -4,6 +4,7 @@
 //! 失敗しても録音は続ける（音声はメモリに保持して再試行, AT-003）。ASR への供給は呼び出し側の
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
