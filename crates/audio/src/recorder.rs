@@ -138,7 +138,11 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
         let invalid = || {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("{}:{}: invalid recording gap entry", path.display(), index + 1),
+                format!(
+                    "{}:{}: invalid recording gap entry",
+                    path.display(),
+                    index + 1
+                ),
             )
         };
         let mut fields = line.split_whitespace();
@@ -1127,10 +1131,7 @@ mod gaps_integrity_tests {
     use std::path::PathBuf;
 
     fn fixture(name: &str, contents: Option<&[u8]>) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "audio-gaps-{}-{name}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("audio-gaps-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let journal = root.join("recording.jrn");
