@@ -278,12 +278,8 @@ fn writable_samples(available: usize, incoming: usize, channels: usize) -> usize
     available.min(incoming) / channels * channels
 }
 
-fn push_samples<T>(
-    producer: &mut rtrb::Producer<f32>,
-    data: &[T],
-    channels: usize,
-    shared: &Shared,
-) where
+fn push_samples<T>(producer: &mut rtrb::Producer<f32>, data: &[T], channels: usize, shared: &Shared)
+where
     T: SizedSample,
     f32: FromSample<T>,
 {
@@ -359,7 +355,10 @@ mod tests {
     fn ring_capacity_respects_memory_limit() {
         assert_eq!(ring_capacity(48_000, 2), 48_000 * 2 * RING_SECONDS);
         assert_eq!(
-            ring_capacity(crate::journal::MAX_SAMPLE_RATE, crate::journal::MAX_CHANNELS),
+            ring_capacity(
+                crate::journal::MAX_SAMPLE_RATE,
+                crate::journal::MAX_CHANNELS
+            ),
             MAX_RING_BYTES / std::mem::size_of::<f32>()
         );
         assert_eq!(ring_capacity(48_000, 0), 0);
