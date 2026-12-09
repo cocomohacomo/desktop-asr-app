@@ -251,6 +251,41 @@ fn writable_samples(available: usize, incoming: usize, channels: usize) -> usize
     available.min(incoming) / channels * channels
 }
 
+fn push_samples<T>(
+    producer: &mut rtrb::Producer<f32>,
+    data: &[T],
+    channels: usize,
+    shared: &Shared,
+) where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    // 欠落発生後のサンプルを追加すると、時間軸に穴がある音声を
+    // 連続したPCMとして扱ってしまう。最初の欠落点で入力を打ち切る。
+    if shared.overflowed.load(Ordering::Acquire) {
+        shared
+            .dropped
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        return;
+    }
+
+    // ステレオ等で片チャンネルだけをリングへ入れない。
+    let room = writable_samples(producer.slots(), data.len(), channels);
+    let mut written = 0;
+    if room > 0
+        && let Ok(chunk) = producer.write_chunk_uninit(room)
+    {
+        chunk.fill_from_iter(data[..room].iter().map(|s| s.to_sample::<f32>()));
+        written = room;
+    }
+    if written < data.len() {
+        shared.overflowed.store(true, Ordering::Release);
+        shared
+            .dropped
+            .fetch_add((data.len() - written) as u64, Ordering::Relaxed);
+    }
+}
+
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -268,29 +303,7 @@ where
         .build_input_stream::<T, _, _>(
             *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                // 欠落発生後のサンプルを追加すると、時間軸に穴がある音声を
-                // 連続したPCMとして扱ってしまう。最初の欠落点で入力を打ち切る。
-                if data_shared.overflowed.load(Ordering::Acquire) {
-                    data_shared
-                        .dropped
-                        .fetch_add(data.len() as u64, Ordering::Relaxed);
-                    return;
-                }
-                // ステレオ等で片チャンネルだけをリングへ入れない。
-                let room = writable_samples(producer.slots(), data.len(), channels);
-                let mut written = 0;
-                if room > 0
-                    && let Ok(chunk) = producer.write_chunk_uninit(room)
-                {
-                    chunk.fill_from_iter(data[..room].iter().map(|s| s.to_sample::<f32>()));
-                    written = room;
-                }
-                if written < data.len() {
-                    data_shared.overflowed.store(true, Ordering::Release);
-                    data_shared
-                        .dropped
-                        .fetch_add((data.len() - written) as u64, Ordering::Relaxed);
-                }
+                push_samples(&mut producer, data, channels, &data_shared);
             },
             move |error: cpal::Error| {
                 use cpal::ErrorKind as K;
@@ -324,19 +337,27 @@ mod tests {
     }
 
     #[test]
-    fn overflow_does_not_accept_samples_after_the_first_gap() {
+    fn overflow_stops_accepting_samples_after_the_first_gap() {
+        let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
         let shared = Shared::default();
-        assert!(!shared.overflowed.load(Ordering::Acquire));
 
-        shared.overflowed.store(true, Ordering::Release);
-        shared.dropped.fetch_add(12, Ordering::Relaxed);
-        // 後続コールバックもすべて破棄対象として数え、再びリングへ入れない。
-        if shared.overflowed.load(Ordering::Acquire) {
-            shared.dropped.fetch_add(24, Ordering::Relaxed);
-        }
+        push_samples(&mut producer, &[1.0, 2.0, 3.0, 4.0], 2, &shared);
+        assert_eq!(consumer.slots(), 4);
 
-        assert_eq!(shared.dropped.load(Ordering::Relaxed), 36);
+        // 余地がないため、このコールバックで欠落が発生して入力を閉じる。
+        push_samples(&mut producer, &[5.0, 6.0], 2, &shared);
         assert!(shared.overflowed.load(Ordering::Acquire));
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
+
+        // 先にリング内の連続した音声だけを回収する。
+        let chunk = consumer.read_chunk(consumer.slots()).unwrap();
+        assert_eq!(chunk.as_slices(), (&[1.0, 2.0, 3.0, 4.0][..], &[][..]));
+        chunk.commit_all();
+
+        // リングに空きが戻っても、欠落後の音声は受け付けない。
+        push_samples(&mut producer, &[7.0, 8.0], 2, &shared);
+        assert_eq!(consumer.slots(), 0);
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 4);
     }
 
     #[test]
