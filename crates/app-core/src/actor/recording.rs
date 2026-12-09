@@ -77,11 +77,27 @@ impl Actor {
         }
     }
 
+    /// 終了済みの録音停止ワーカーを回収する。
+    pub(super) fn reap_recording_stoppers(&mut self) {
+        let mut pending = Vec::new();
+        for stopper in self.recording_stoppers.drain(..) {
+            if stopper.is_finished() {
+                if stopper.join().is_err() {
+                    eprintln!("app-core: 録音停止ワーカーが異常終了しました");
+                }
+            } else {
+                pending.push(stopper);
+            }
+        }
+        self.recording_stoppers = pending;
+    }
+
     /// 録音スレッドを止め、録音中の認識を確定させる（待つ処理は別スレッドで行う）。
     pub(super) fn finish_recording(&mut self) {
         let Some(recorder) = self.recorder.take() else {
             return;
         };
+        self.reap_recording_stoppers();
         recorder.request_stop();
         let job = self.core.recording().and_then(|r| r.job);
         let recognizer = job.and(self.services.recognizer.clone());
@@ -97,8 +113,9 @@ impl Actor {
                     let _ = sender.send(Message::JobFinished(job, result.err()));
                 }
             });
-        if let Err(e) = spawned {
-            eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
+        match spawned {
+            Ok(stopper) => self.recording_stoppers.push(stopper),
+            Err(e) => eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}"),
         }
     }
 
