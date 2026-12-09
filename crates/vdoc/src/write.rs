@@ -464,6 +464,7 @@ fn sync_dir(target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Unix と同じ呼び出し契約を保つ。Windows の write-through は別実装が必要。
 fn sync_dir(_target: &Path) -> std::io::Result<()> {
     // std では Windows のディレクトリハンドルを移植可能に同期できない。
     // rename 自体の成功を保ち、OS 固有の write-through は別途対応する。
