@@ -121,16 +121,34 @@ pub fn gaps_path(journal: &Path) -> PathBuf {
     journal.with_extension("gaps")
 }
 
-/// 記録された欠落（無ければ空）。
-pub fn read_gaps(journal: &Path) -> Vec<(u64, u64)> {
-    std::fs::read_to_string(gaps_path(journal))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let (at, frames) = line.split_once(' ')?;
-            Some((at.trim().parse().ok()?, frames.trim().parse().ok()?))
-        })
-        .collect()
+/// 記録された欠落（サイドカーが無ければ空）。
+///
+/// 破損した行・重複・逆順・範囲オーバーフローは欠落情報の喪失につながるため、
+/// 黙って読み飛ばさず InvalidData として呼び出し元へ返す。
+pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
+    let path = gaps_path(journal);
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut gaps = Vec::new();
+    let mut previous_end = 0_u64;
+    for (index, line) in contents.lines().enumerate() {
+        let invalid = || std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}:{}: invalid recording gap entry", path.display(), index + 1),
+        );
+        let mut fields = line.split_whitespace();
+        let at = fields.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
+        let frames = fields.next().ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid())?;
+        if fields.next().is_some() || frames == 0 || at < previous_end {
+            return Err(invalid());
+        }
+        previous_end = at.checked_add(frames).ok_or_else(invalid)?;
+        gaps.push((at, frames));
+    }
+    Ok(gaps)
 }
 
 fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
@@ -1089,5 +1107,61 @@ mod tests {
             emergency_parts(&dir),
             [(path, "recording-1".to_owned(), 4800)]
         );
+    }
+}
+
+
+#[cfg(test)]
+mod gaps_integrity_tests {
+    use super::read_gaps;
+    use std::io::ErrorKind;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str, contents: Option<&[u8]>) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("audio-gaps-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let journal = root.join("recording.jrn");
+        if let Some(contents) = contents {
+            std::fs::write(super::gaps_path(&journal), contents).unwrap();
+        }
+        (root, journal)
+    }
+
+    #[test]
+    fn missing_gap_sidecar_means_no_recorded_gaps() {
+        let (root, journal) = fixture("missing", None);
+        assert_eq!(read_gaps(&journal).unwrap(), []);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn parses_valid_ordered_gap_ranges() {
+        let (root, journal) = fixture("valid", Some(b"0 12\\n12 3\\n40 2\\n"));
+        assert_eq!(read_gaps(&journal).unwrap(), [(0, 12), (12, 3), (40, 2)]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_malformed_zero_length_overlapping_and_overflow_ranges() {
+        for (name, contents) in [
+            ("malformed", &b"10 nope\\n"[..]),
+            ("extra", &b"10 2 trailing\\n"[..]),
+            ("zero", &b"10 0\\n"[..]),
+            ("overlap", &b"10 5\\n14 2\\n"[..]),
+            ("overflow", &b"18446744073709551615 1\\n"[..]),
+        ] {
+            let (root, journal) = fixture(name, Some(contents));
+            assert_eq!(read_gaps(&journal).unwrap_err().kind(), ErrorKind::InvalidData, "{name}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn propagates_non_not_found_io_errors() {
+        let (root, journal) = fixture("directory", None);
+        std::fs::create_dir(super::gaps_path(&journal)).unwrap();
+        assert!(read_gaps(&journal).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
