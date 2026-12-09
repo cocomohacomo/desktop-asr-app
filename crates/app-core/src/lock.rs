@@ -10,6 +10,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -203,8 +204,18 @@ pub(crate) fn owner_process_alive(owner: &Owner) -> Option<bool> {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn process_start_identity(pid: u32) -> Option<String> {
+    if pid == std::process::id() {
+        static CURRENT: OnceLock<Option<String>> = OnceLock::new();
+        return CURRENT
+            .get_or_init(|| query_process_start_identity(pid))
+            .clone();
+    }
+    query_process_start_identity(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn query_process_start_identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm（field 2）は空白や括弧を含められるため、最後の ')' から field 3 を読む。
     stat.rsplit_once(')')?
@@ -215,7 +226,7 @@ fn process_start_identity(pid: u32) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn process_start_identity(pid: u32) -> Option<String> {
+fn query_process_start_identity(pid: u32) -> Option<String> {
     let script =
         format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks");
     let output = std::process::Command::new("powershell.exe")
@@ -231,7 +242,7 @@ fn process_start_identity(pid: u32) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_start_identity(pid: u32) -> Option<String> {
+fn query_process_start_identity(pid: u32) -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
@@ -244,7 +255,7 @@ fn process_start_identity(pid: u32) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn process_start_identity(_pid: u32) -> Option<String> {
+fn query_process_start_identity(_pid: u32) -> Option<String> {
     None
 }
 
