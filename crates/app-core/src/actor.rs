@@ -836,7 +836,12 @@ impl CoreHandle {
                     && let Err(error) = tail.retry()
                 {
                     eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
-                    match tail.persist_emergency() {
+                    let emergency_dir = actor
+                        .services
+                        .emergency_dir
+                        .clone()
+                        .unwrap_or_else(crate::recovery::default_emergency_dir);
+                    match tail.persist_emergency(&emergency_dir) {
                         Ok(Some(path)) => eprintln!(
                             "app-core: 未保存の録音末尾を緊急退避しました: {}",
                             path.display()
