@@ -263,10 +263,10 @@ impl UnsavedTail<File> {
             .ok_or_else(|| AudioError::Format("録音ファイルの保存先が分かりません。".into()))?;
         let (dir, start, samples) = if let Some((part_path, part_start, part_frames)) = &state.part
         {
-            let dir = part_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| std::env::temp_dir().join("desktop-asr-emergency"));
+            let dir = part_path.parent().map_or_else(
+                || std::env::temp_dir().join("desktop-asr-emergency"),
+                Path::to_path_buf,
+            );
             (
                 dir,
                 part_start.saturating_add(*part_frames),
