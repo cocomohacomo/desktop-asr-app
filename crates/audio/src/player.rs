@@ -111,10 +111,7 @@ impl ControlMailbox {
     }
 
     fn receive(&self) -> MailboxEvent {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(control) = state.pending.pop_front() {
                 return MailboxEvent::Control(control);
@@ -130,10 +127,7 @@ impl ControlMailbox {
     }
 
     fn receive_timeout(&self, timeout: Duration) -> MailboxEvent {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(control) = state.pending.pop_front() {
             return MailboxEvent::Control(control);
         }
@@ -162,10 +156,7 @@ impl ControlMailbox {
     }
 
     fn close(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.closed = true;
         state.pending.clear();
         self.ready.notify_all();
