@@ -385,14 +385,17 @@ impl<S: Storage> JournalWriter<S> {
             if let Err(e) = written {
                 // Keep the successfully persisted prefix consumed, but retain the failed
                 // block and everything after it for a later retry.
-                let _ = self.storage.truncate(self.persisted_len);
+                let repair = self.storage.truncate(self.persisted_len);
                 self.pending.drain(..consumed);
                 let failure = IoFailure::from_io(&e);
                 self.failure = Some(failure.clone());
-                return Err(AudioError::Io {
-                    failure,
-                    message: format!("録音を保存できません: {e}"),
-                });
+                let message = match repair {
+                    Ok(()) => format!("録音を保存できません: {e}"),
+                    Err(truncate_error) => format!(
+                        "録音の書き込みに失敗し（{e}）、書きかけ部分の切り詰めにも失敗しました（{truncate_error}）。未保存音声は保持しています。"
+                    ),
+                };
+                return Err(AudioError::Io { failure, message });
             }
             self.persisted_len += block.len() as u64;
             self.persisted_frames += (take / channels) as u64;
