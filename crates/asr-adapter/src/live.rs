@@ -205,12 +205,7 @@ fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
         else {
             return false;
         };
-        match queued.compare_exchange_weak(
-            current,
-            next,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match queued.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             Err(actual) => current = actual,
         }
