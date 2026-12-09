@@ -652,7 +652,22 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         matches!(e, CoreEvent::ProjectChanged { project }
             if project.read_only.as_deref().is_some_and(|r| r.contains("other-pc")))
     });
-    assert!(!my_lock.exists(), "前の .vdoc の編集権は手放す");
+    assert!(my_lock.exists(), "排他ロックの file identity は削除せず残す");
+
+    // 前のプロジェクトの OS ロックは解放され、別の実行が取得できる。
+    let probe = CoreHandle::spawn(empty_core());
+    let (probe_tx, probe_rx) = mpsc::channel();
+    probe.subscribe(Box::new(move |e| probe_tx.send(e.clone()).is_ok()));
+    assert_eq!(
+        probe.execute(Command::OpenProject {
+            path: mine.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&probe_rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project } if project.read_only.is_none())
+    });
     assert_eq!(
         reject_code(&handle.execute(Command::Save)),
         Some(RejectCode::Locked)
