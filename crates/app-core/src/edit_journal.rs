@@ -216,10 +216,18 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
                 if backup.exists()
                     && let Ok(meta) = inspect(&backup)
                 {
-                    return EditRecovery { id: format!("edit-{n}"), path: backup, meta: Ok(meta) };
+                    return EditRecovery {
+                        id: format!("edit-{n}"),
+                        path: backup,
+                        meta: Ok(meta),
+                    };
                 }
             }
-            EditRecovery { id: format!("edit-{n}"), meta: primary, path }
+            EditRecovery {
+                id: format!("edit-{n}"),
+                meta: primary,
+                path,
+            }
         })
         // 同じ PC でまだ動いている実行（アプリを 2 つ開いている）の記録は、残ったものではない。
         .filter(|item| {
