@@ -128,9 +128,12 @@ const MAX_OWNER_BYTES: usize = 64 * 1024;
 fn read_owner(file: &mut File) -> std::io::Result<Option<Owner>> {
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::with_capacity(128);
-    file.take((MAX_OWNER_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    file.take((MAX_OWNER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_OWNER_BYTES {
-        return Err(std::io::Error::other("編集ロックの所有者情報が大きすぎます"));
+        return Err(std::io::Error::other(
+            "編集ロックの所有者情報が大きすぎます",
+        ));
     }
     if bytes.is_empty() {
         return Ok(None);
@@ -367,14 +370,20 @@ mod tests {
             panic!("取れる");
         };
         assert_eq!(lock.path(), lock_path(&vdoc, test_project_id(1)));
-        assert!(matches!(acquire(&vdoc, test_project_id(1), &me), Acquired::Owned(_)));
+        assert!(matches!(
+            acquire(&vdoc, test_project_id(1), &me),
+            Acquired::Owned(_)
+        ));
 
         let other = Owner {
             host: "other-pc".into(),
             instance: "x".into(),
             ..Owner::current()
         };
-        assert!(matches!(acquire(&vdoc, test_project_id(1), &other), Acquired::ReadOnly(_)));
+        assert!(matches!(
+            acquire(&vdoc, test_project_id(1), &other),
+            Acquired::ReadOnly(_)
+        ));
         release(lock, &me);
         // ロックファイルを残すことで、全プロセスが同じ file identity をロックする。
         assert!(lock_path(&vdoc, test_project_id(1)).exists());
@@ -451,8 +460,14 @@ mod tests {
         release(lock, &me);
 
         std::fs::write(lock_path(&vdoc, test_project_id(3)), b"broken").unwrap();
-        assert!(matches!(acquire(&vdoc, test_project_id(3), &me), Acquired::ReadOnly(_)));
-        assert_eq!(std::fs::read(lock_path(&vdoc, test_project_id(3))).unwrap(), b"broken");
+        assert!(matches!(
+            acquire(&vdoc, test_project_id(3), &me),
+            Acquired::ReadOnly(_)
+        ));
+        assert_eq!(
+            std::fs::read(lock_path(&vdoc, test_project_id(3))).unwrap(),
+            b"broken"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
