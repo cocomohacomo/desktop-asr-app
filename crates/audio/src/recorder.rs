@@ -893,10 +893,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("audio-tail-emergency-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
         let main = dir.join(format!("recording-{id}.jrn"));
-        let mut writer = JournalWriter::create(&main, JournalFormat {
-            sample_rate: 16_000,
-            channels: 1,
-        }, 0).unwrap();
+        let mut writer = JournalWriter::create(
+            &main,
+            JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            },
+            0,
+        )
+        .unwrap();
         writer.append(&[0.1, 0.2, 0.3, 0.4]);
         let tail = UnsavedTail::new(writer, None, Vec::new());
 
