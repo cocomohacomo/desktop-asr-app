@@ -21,6 +21,9 @@ impl Actor {
             Ok(source) => source,
             Err(message) => return unavailable(&message),
         };
+        if domain::SampleRate::new(source.sample_rate()).is_none() {
+            return unavailable("録音のサンプルレートが対応範囲外です。");
+        }
         let dir = self
             .services
             .recording_dir
@@ -67,9 +70,10 @@ impl Actor {
         let recorder = match Recorder::start(source, &config, handlers) {
             Ok(recorder) => recorder,
             Err(e) => {
-                // 開始前に失敗したファイルは復旧対象として残し、所有マーカーだけは
-                // stale PID 判定に任せる。既存ジャーナルを誤って消さない。
-                self.recording_marker = Some(marker);
+                // Recorder::start はワーカー起動前の失敗なので、この試行で作った
+                // 空のジャーナルと所有マーカーを片付けてから拒否する。
+                let _ = std::fs::remove_file(&config.journal_path);
+                let _ = crate::recovery::remove_active_marker(&marker);
                 return unavailable(&e.to_string());
             }
         };
