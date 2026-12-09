@@ -46,7 +46,10 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
-        let _guard = self.gate.lock().map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
+        let _guard = self
+            .gate
+            .lock()
+            .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),
@@ -72,7 +75,9 @@ impl AudioCache {
             self.prune(&target);
             let current = cache_bytes(&self.dir)?;
             if expected_len > MAX_CACHE_BYTES
-                || current.checked_add(expected_len).is_none_or(|n| n > MAX_CACHE_BYTES)
+                || current
+                    .checked_add(expected_len)
+                    .is_none_or(|n| n > MAX_CACHE_BYTES)
             {
                 return Err(format!(
                     "音声キャッシュの上限（{} bytes）に達しています。元の音声ファイルを引き続き使用します。",
@@ -163,11 +168,14 @@ impl AudioCache {
 }
 
 fn cache_bytes(dir: &Path) -> Result<u64, String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
     let mut total = 0u64;
     for entry in entries {
         let entry = entry.map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
-        let metadata = entry.metadata().map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
+        let metadata = entry
+            .metadata()
+            .map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
         if metadata.is_file() && !entry.file_name().to_string_lossy().ends_with(".part") {
             total = total
                 .checked_add(metadata.len())
