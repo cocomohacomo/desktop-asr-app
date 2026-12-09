@@ -19,6 +19,13 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
+fn project_lock_path(vdoc: &Path) -> PathBuf {
+    let project_id = vdoc::project_id(vdoc).unwrap();
+    let parent = vdoc.parent().unwrap();
+    let root = parent.parent().unwrap_or(parent);
+    root.join(".vdoc-locks").join(format!("{project_id}.lock"))
+}
+
 fn write_wav(path: &Path, frames: u32) {
     let data_len = frames * 2;
     let mut bytes = Vec::new();
@@ -635,7 +642,7 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         &rx,
         |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
     );
-    let my_lock = dir.join("p.vdoc.lock");
+    let my_lock = project_lock_path(&mine);
     assert!(my_lock.exists(), "保存した .vdoc の編集権を持つ");
 
     // ほかの PC が編集中の .vdoc。
@@ -706,7 +713,7 @@ fn ほかのpcが編集中の共有vdocは読み取り専用で開き_別名保�
         matches!(e, CoreEvent::ProjectChanged { project }
             if project.read_only.is_none() && project.path.as_deref() == copy.to_str())
     });
-    assert!(dir.join("copy.vdoc.lock").exists());
+    assert!(project_lock_path(&copy).exists());
     assert_eq!(
         handle.execute(Command::CloseProject {
             discard_unsaved: None
