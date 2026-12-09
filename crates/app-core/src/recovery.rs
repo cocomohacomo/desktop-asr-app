@@ -124,13 +124,26 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         if recording_is_active(&main) {
             continue;
         }
+        // Claim the main journal with the same exclusive active marker used by
+        // recording startup. This serializes recovery against another merger and
+        // prevents a new recorder from opening the journal during the merge.
+        let owner = Owner::current();
+        let marker = match create_active_marker(&main, &owner) {
+            Ok(marker) => marker,
+            Err(_) => {
+                left.push(part);
+                continue;
+            }
+        };
         let merged = main.is_file()
             && audio::JournalWriter::open_append(&main)
                 .and_then(|mut writer| audio::merge_part(&mut writer, &part, start))
                 .is_ok();
-        if merged {
-            let _ = std::fs::remove_file(&part);
-        } else {
+        let removed = merged && std::fs::remove_file(&part).is_ok();
+        let _ = remove_active_marker(&marker);
+        if !removed {
+            // Keep the source part if merge or cleanup did not complete. A retry
+            // is safe because merge_part skips frames already present in main.
             left.push(part);
         }
     }
