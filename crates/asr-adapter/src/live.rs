@@ -16,7 +16,7 @@
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -185,10 +185,32 @@ struct Counters {
 }
 
 const STALL: Duration = Duration::from_millis(50);
+/// ASR 供給キューの上限。超過時は不連続な認識を続けず、そのストリームを失敗扱いにする。
+const MAX_QUEUED_SAMPLES: u64 = (SAMPLE_RATE as u64) * 30;
+/// PCM の小分け投入によるコマンド数・Vec 管理コストも制限する。
+const MAX_QUEUED_COMMANDS: usize = 256;
+/// ライブラリ内部の未処理音声は性能計画の通常運用上限（§6）である2秒を超えて積まない。
+const MAX_ENGINE_PENDING_SEC: f64 = 2.0;
 
 /// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
+/// 未処理 PCM の予約。キュー投入前に上限を確保し、送信失敗時は呼び出し側が戻す。
+fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
+    if samples == 0 || samples > MAX_QUEUED_SAMPLES {
+        return false;
+    }
+    queued
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current
+                .checked_add(samples)
+                .filter(|next| *next <= MAX_QUEUED_SAMPLES)
+        })
+        .is_ok()
+}
+
 pub struct LiveEngine {
-    commands: Sender<Command>,
+    commands: SyncSender<Command>,
+    event_poster: EventPoster<Item>,
+    feed_overloaded: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pump: Option<EventPump<Item>>,
     gate: Arc<Gate>,
@@ -230,13 +252,15 @@ impl LiveEngine {
                 eprintln!("asr-adapter: イベントハンドラで panic: {message}");
             },
         );
-        let (commands, receiver) = mpsc::channel();
+        let (commands, receiver) = mpsc::sync_channel(MAX_QUEUED_COMMANDS);
+        let event_poster = pump.poster();
+        let feed_overloaded = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
         let cancel_epoch = Arc::new(AtomicU64::new(0));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker = {
             let library = library.clone();
-            let poster = pump.poster();
+            let poster = event_poster.clone();
             let gate = Arc::clone(&gate);
             let counters = Arc::clone(&counters);
             let cancel_epoch = Arc::clone(&cancel_epoch);
@@ -261,6 +285,8 @@ impl LiveEngine {
         };
         Self {
             commands,
+            event_poster,
+            feed_overloaded,
             worker: Some(worker),
             pump: Some(pump),
             gate,
@@ -279,15 +305,36 @@ impl LiveEngine {
         if samples.is_empty() {
             return Ok(());
         }
-        let n = samples.len() as u64;
-        self.counters.queued.fetch_add(n, Ordering::AcqRel);
+        if self.feed_overloaded.load(Ordering::Acquire) {
+            return Err(AsrError::Backpressure);
+        }
+        let n = u64::try_from(samples.len()).unwrap_or(u64::MAX);
+        if !reserve_samples(&self.counters.queued, n) {
+            return Err(self.overload_feed());
+        }
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
-        self.commands
-            .send(Command::Pcm { epoch, samples })
-            .map_err(|_| {
+        match self.commands.try_send(Command::Pcm { epoch, samples }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
-                AsrError::Stopped
-            })
+                Err(self.overload_feed())
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                Err(AsrError::Stopped)
+            }
+        }
+    }
+
+    /// キュー上限を超えた場合、欠落した音声の後をつなげて誤った認識を作らない。
+    fn overload_feed(&self) -> AsrError {
+        if !self.feed_overloaded.swap(true, Ordering::AcqRel) {
+            let next = self.gate.stream.load(Ordering::Acquire).saturating_add(1);
+            self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
+            drop(self.gate.take_partial());
+            self.event_poster.post(Item::Failed(AsrError::Backpressure));
+        }
+        AsrError::Backpressure
     }
 
     /// エンジンスレッドで `f` を実行して結果を待つ。それまでに feed した音声は先に渡す。
@@ -308,6 +355,9 @@ impl LiveEngine {
 
     /// 溜まった発話を確定させ、キュー済みの Final が出るまで待つ（録音の停止時）。
     pub fn finish(&self) -> Result<()> {
+        if self.feed_overloaded.load(Ordering::Acquire) {
+            return Err(AsrError::Backpressure);
+        }
         self.call(|engine| {
             engine.flush()?;
             engine.drain()
@@ -332,10 +382,12 @@ impl LiveEngine {
         self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
         drop(self.gate.take_partial());
         let stream = Arc::clone(&self.gate.stream);
+        let feed_overloaded = Arc::clone(&self.feed_overloaded);
         let call: Call = Box::new(move |engine| {
             if let Err(e) = stop(engine) {
                 eprintln!("asr-adapter: 停止処理が失敗: {e}");
             }
+            feed_overloaded.store(false, Ordering::Release);
             // 止めている間に出たイベントは古い番号のまま。ここから新しい番号。
             stream.fetch_max(next, Ordering::AcqRel);
         });
@@ -568,6 +620,11 @@ impl Worker {
             || (all && start < self.buffer.len())
         {
             let end = (start + max).min(self.buffer.len());
+            // ネイティブ側のキューにも上限を設ける。処理が追いつくまで供給スレッドを待たせ、
+            // Rust 側の有界キューがバックプレッシャーを受け持つ。
+            while engine.pending_sec() >= MAX_ENGINE_PENDING_SEC {
+                thread::sleep(Duration::from_millis(10));
+            }
             let began = Instant::now();
             let result = engine.push(&self.buffer[start..end]);
             self.record(began.elapsed(), end - start);
@@ -617,6 +674,17 @@ mod tests {
             accepted_from: AtomicU64::new(1),
             partial: Mutex::new(None),
         }
+    }
+
+    #[test]
+    fn queued_pcm_reservation_is_bounded_and_released() {
+        let queued = AtomicU64::new(0);
+        assert!(reserve_samples(&queued, MAX_QUEUED_SAMPLES - 1));
+        assert_eq!(queued.load(Ordering::Acquire), MAX_QUEUED_SAMPLES - 1);
+        assert!(!reserve_samples(&queued, 2));
+        queued.fetch_sub(MAX_QUEUED_SAMPLES - 1, Ordering::AcqRel);
+        assert!(reserve_samples(&queued, MAX_QUEUED_SAMPLES));
+        assert!(!reserve_samples(&queued, 1));
     }
 
     #[test]
