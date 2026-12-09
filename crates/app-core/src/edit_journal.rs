@@ -120,7 +120,7 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         file.write_all(&body).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&temp, &meta).map_err(|e| e.to_string())?;
+    replace_file(&temp, &meta)?;
     sync_parent(&meta);
     Ok(())
 }
@@ -170,6 +170,16 @@ fn hash_file(path: &Path) -> Result<String, String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if target.exists() {
+        // Windows rename does not replace an existing destination. The verified backup
+        // pair has already been written, so a crash in this small gap remains recoverable.
+        std::fs::remove_file(target).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(temp, target).map_err(|e| e.to_string())
 }
 
 fn sync_parent(path: &Path) {
