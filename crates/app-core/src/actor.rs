@@ -966,6 +966,14 @@ fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
     *workers = running;
 }
 
+/// あれば消す（無ければ何もしない）。
+fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod recording_stop_tests {
     use super::*;
@@ -994,10 +1002,3 @@ mod recording_stop_tests {
     }
 }
 
-/// あれば消す（無ければ何もしない）。
-fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
