@@ -63,6 +63,7 @@ fn subscribe_events(
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn unsubscribe_events(state: State<'_, CoreState>, subscription_id: u64) {
     state.0.unsubscribe(subscription_id);
 }
@@ -457,6 +458,7 @@ fn subscribe_stream(
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn unsubscribe_stream(state: State<'_, CoreState>, subscription_id: u64) {
     state.0.unsubscribe_stream(subscription_id);
 }
