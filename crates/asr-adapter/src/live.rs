@@ -209,7 +209,6 @@ fn reserve_samples(queued: &AtomicU64, samples: u64) -> bool {
 
 pub struct LiveEngine {
     commands: SyncSender<Command>,
-    event_poster: EventPoster<Item>,
     feed_overloaded: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pump: Option<EventPump<Item>>,
@@ -253,14 +252,13 @@ impl LiveEngine {
             },
         );
         let (commands, receiver) = mpsc::sync_channel(MAX_QUEUED_COMMANDS);
-        let event_poster = pump.poster();
         let feed_overloaded = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
         let cancel_epoch = Arc::new(AtomicU64::new(0));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker = {
             let library = library.clone();
-            let poster = event_poster.clone();
+            let poster = pump.poster();
             let gate = Arc::clone(&gate);
             let counters = Arc::clone(&counters);
             let cancel_epoch = Arc::clone(&cancel_epoch);
@@ -285,7 +283,6 @@ impl LiveEngine {
         };
         Self {
             commands,
-            event_poster,
             feed_overloaded,
             worker: Some(worker),
             pump: Some(pump),
@@ -332,7 +329,6 @@ impl LiveEngine {
             let next = self.gate.stream.load(Ordering::Acquire).saturating_add(1);
             self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
             drop(self.gate.take_partial());
-            self.event_poster.post(Item::Failed(AsrError::Backpressure));
         }
         AsrError::Backpressure
     }
