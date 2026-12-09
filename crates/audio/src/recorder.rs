@@ -274,9 +274,10 @@ impl Worker {
                 stopping = true;
                 failure_reported = true;
                 self.source.stop();
-                (self.handlers.on_event)(RecorderEvent::SourceFailed(format!(
+                (self.handlers.on_event)(RecorderEvent::SourceFailed(
                     "保存先への書き込みが回復せず、未保存音声がメモリ保護上限（32 MiB）に達したため録音を停止しました。音声は保持して再試行します。空き容量を確保してください。"
-                )));
+                        .into(),
+                ));
             }
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
