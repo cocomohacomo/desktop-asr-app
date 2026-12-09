@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES_PER_INTERVAL: usize = 1_600;
 
     let seconds = std::env::var("JOURNAL_BENCH_SECONDS")
-        .ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(3_600);
+        .ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(3_600).max(1);
     let dir = std::env::var_os("JOURNAL_BENCH_DIR")
         .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir)?;
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         latencies.push(sync_started.elapsed().as_micros());
         std::thread::sleep(Duration::from_millis(INTERVAL_MS));
     }
-    let summary = writer.finish().map_err(|(error, _)| error)?;
+    let summary = writer.finish().map_err(|failed| failed.0)?;
     let elapsed = started.elapsed();
     let bytes = std::fs::metadata(&path)?.len();
     latencies.sort_unstable();
@@ -51,11 +51,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("interval_ms={INTERVAL_MS}");
     println!("iterations={iterations}");
     println!("elapsed_seconds={:.3}", elapsed.as_secs_f64());
-    println!("audio_seconds={:.3}", iterations as f64 * 0.1);
-    println!("sync_latency_us_p50={}", percentile(&latencies, 50));
-    println!("sync_latency_us_p95={}", percentile(&latencies, 95));
-    println!("sync_latency_us_p99={}", percentile(&latencies, 99));
-    println!("sync_latency_us_max={}", latencies.last().copied().unwrap_or(0));
+    let audio_seconds = Duration::from_millis(iterations.saturating_mul(INTERVAL_MS)).as_secs_f64();
+    println!("audio_seconds={audio_seconds:.3}");
+    println!("audio_to_wall_ratio={:.3}", audio_seconds / elapsed.as_secs_f64());
+    println!("persist_latency_us_p50={}", percentile(&latencies, 50));
+    println!("persist_latency_us_p95={}", percentile(&latencies, 95));
+    println!("persist_latency_us_p99={}", percentile(&latencies, 99));
+    println!("persist_latency_us_max={}", latencies.last().copied().unwrap_or(0));
     println!("max_pending_pcm_bytes={max_pending_bytes}");
     println!("journal_bytes={bytes}");
     println!("persisted_frames={}", summary.frames);
