@@ -21,6 +21,10 @@ pub(super) struct JournalState {
     /// 今の実行が書いた記録。
     written: Option<PathBuf>,
     writing: bool,
+    /// In-flight writer. Joining it at shutdown prevents a late write from resurrecting a deleted journal.
+    writer: Option<thread::JoinHandle<()>>,
+    writing_path: Option<PathBuf>,
+    writing_key: Option<(domain::Id16, u64)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
     applied: Vec<PathBuf>,
 }
@@ -95,6 +99,8 @@ impl Actor {
         }
         let job = self.core.begin_edit_journal();
         self.journal.writing = true;
+        self.journal.writing_path = Some(path.clone());
+        self.journal.writing_key = Some(job.key);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("edit-journal".into())
@@ -102,9 +108,15 @@ impl Actor {
                 let result = journal::write(&path, &job);
                 let _ = sender.send(Message::EditJournaled(job.key, path, result));
             });
-        if let Err(e) = spawned {
-            self.journal.writing = false;
-            eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
+        match spawned {
+            Ok(writer) => self.journal.writer = Some(writer),
+            Err(e) => {
+                self.journal.writing = false;
+                self.journal.writing_path = None;
+                self.journal.writing_key = None;
+                self.core.edit_journal_failed(job.key);
+                eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
+            }
         }
     }
 
@@ -116,6 +128,14 @@ impl Actor {
         result: Result<(), String>,
     ) {
         self.journal.writing = false;
+        if let Some(writer) = self.journal.writer.take() {
+            if writer.join().is_err() {
+                eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
+                self.core.edit_journal_failed(key);
+            }
+        }
+        self.journal.writing_path = None;
+        self.journal.writing_key = None;
         match result {
             Ok(()) => self.journal.written = Some(path),
             Err(e) => {
@@ -135,6 +155,35 @@ impl Actor {
             }
         }
         self.journal_tick();
+    }
+
+    /// Wait for an in-flight writer before shutdown cleanup. The completion message may still be
+    /// queued behind Shutdown, so reconcile its file state here instead of relying on that message.
+    pub(super) fn wait_for_edit_journal(&mut self) {
+        let Some(writer) = self.journal.writer.take() else {
+            return;
+        };
+        let joined = writer.join();
+        self.journal.writing = false;
+        let path = self.journal.writing_path.take();
+        let key = self.journal.writing_key.take();
+        if joined.is_err() {
+            eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
+            if let Some(key) = key {
+                self.core.edit_journal_failed(key);
+            }
+        }
+        if let Some(path) = path {
+            let current = self
+                .core
+                .dirty_project()
+                .and_then(|id| self.journal_file(id));
+            if Some(&path) == current.as_ref() {
+                self.journal.written = Some(path);
+            } else if let Err(e) = journal::remove(&path) {
+                eprintln!("desktop-asr: 編集の記録を片付けられません: {e}");
+            }
+        }
     }
 
     /// 終了時: 未保存の変更があれば最後の記録を書き（次の起動で戻せる）、無ければ片付ける。
