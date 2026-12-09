@@ -421,7 +421,10 @@ mod tests {
 
         let marker = super::create_active_marker(&main, &crate::lock::Owner::current()).unwrap();
         assert!(super::merge_emergency_parts(&emergency, &rec).is_empty());
-        assert!(part.exists(), "active recording's emergency part must remain untouched");
+        assert!(
+            part.exists(),
+            "active recording's emergency part must remain untouched"
+        );
         assert_eq!(audio::recover(&main).unwrap().frames, 10);
 
         super::remove_active_marker(&marker).unwrap();
