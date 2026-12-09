@@ -153,7 +153,7 @@ fn take_over_stale_lock(path: &Path, observed: &[u8]) -> bool {
     else {
         return false;
     };
-    let result = (|| {
+    let result: std::io::Result<bool> = (|| {
         claim.write_all(b"desktop-asr-lock-takeover")?;
         claim.sync_all()?;
         let current = std::fs::read(path)?;
