@@ -73,7 +73,9 @@ impl FileStamp {
         let meta = std::fs::metadata(path)?;
         Ok(Self {
             len: meta.len(),
-            modified: meta.modified().ok(),
+            // A missing timestamp must not silently weaken optimistic concurrency
+            // checks into length-only comparisons.
+            modified: Some(meta.modified()?),
         })
     }
 }
