@@ -55,7 +55,11 @@ pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<
     let marker = active_marker_path(journal);
     let body = serde_json::to_vec(owner).map_err(io::Error::other)?;
     for _ in 0..2 {
-        match OpenOptions::new().write(true).create_new(true).open(&marker) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
                     drop(file);
@@ -462,15 +466,24 @@ mod tests {
         let journal = dir.join("recording-dead.jrn");
         let mut writer = audio::JournalWriter::create(
             &journal,
-            audio::JournalFormat { sample_rate: 16_000, channels: 1 },
+            audio::JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            },
             0,
-        ).unwrap();
+        )
+        .unwrap();
         writer.append(&[0.25; 16]);
         writer.finish().unwrap();
 
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
-            .spawn().unwrap();
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
         let dead = child.id();
         child.wait().unwrap();
         let stale = Owner {
@@ -494,7 +507,8 @@ mod tests {
         std::fs::write(
             std::path::PathBuf::from(claim_name),
             serde_json::to_vec(&stale_claim).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
 
         let recovered = super::inspect(vec![journal.clone()]);
         assert_eq!(recovered.len(), 1);
@@ -509,10 +523,8 @@ mod tests {
         const CHILD_ENV: &str = "APP_CORE_ACTIVE_MARKER_CHILD";
         if let Some(path) = std::env::var_os(CHILD_ENV) {
             let journal = std::path::PathBuf::from(path);
-            let marker = super::create_active_marker(
-                &journal,
-                &crate::lock::Owner::current(),
-            ).unwrap();
+            let marker =
+                super::create_active_marker(&journal, &crate::lock::Owner::current()).unwrap();
             let ready = journal.with_extension("ready");
             std::fs::write(&ready, b"ready").unwrap();
             loop {
@@ -544,7 +556,10 @@ mod tests {
         while !ready.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(ready.exists(), "child process must publish its active marker");
+        assert!(
+            ready.exists(),
+            "child process must publish its active marker"
+        );
         assert!(super::recording_is_active(&journal));
         assert!(super::journals_in(&dir).is_empty());
         child.kill().unwrap();
