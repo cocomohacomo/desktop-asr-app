@@ -311,7 +311,6 @@ fn コアアクターは購読時に全体を送りコマンドのイベント�
     assert_eq!(*once.lock().unwrap(), 1);
 }
 
-
 #[test]
 fn actor_subscription_is_removed_explicitly() {
     let handle = CoreHandle::spawn(core());
@@ -323,7 +322,10 @@ fn actor_subscription_is_removed_explicitly() {
             true
         }))
         .expect("subscription should be installed");
-    assert!(calls.load(Ordering::SeqCst) > 0, "initial snapshot is delivered");
+    assert!(
+        calls.load(Ordering::SeqCst) > 0,
+        "initial snapshot is delivered"
+    );
 
     handle.unsubscribe(id);
     let before = calls.load(Ordering::SeqCst);
