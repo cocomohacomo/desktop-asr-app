@@ -206,6 +206,24 @@ mod tests {
     }
 
     #[test]
+    fn same_size_corrupted_cache_is_rebuilt_from_source() {
+        let dir = std::env::temp_dir().join(format!("audio-cache-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir).unwrap();
+        let source_path = dir.join("source.wav");
+        let bytes = b"trusted audio bytes";
+        std::fs::write(&source_path, bytes).unwrap();
+        let source = AudioSource::file(&source_path, "wav");
+        let expected = sha(bytes);
+        let cached = cache.ensure(&source, &expected, "wav").unwrap();
+        std::fs::write(&cached.path, b"corrupt audio bytes").unwrap();
+        assert_eq!(std::fs::metadata(&cached.path).unwrap().len(), bytes.len() as u64);
+        let rebuilt = cache.ensure(&source, &expected, "wav").unwrap();
+        assert_eq!(std::fs::read(rebuilt.path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn copies_the_slice_once_and_rejects_a_wrong_hash() {
         let dir = std::env::temp_dir().join(format!("audio-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
