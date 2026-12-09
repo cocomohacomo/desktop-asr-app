@@ -24,6 +24,9 @@ pub struct Owner {
     /// アプリの実行ごとの ID（PID の再利用と区別する）。
     pub instance: String,
     pub acquired_at: String,
+    /// 0 は旧来の PID ベース形式、1 は OS 排他ロック形式。
+    #[serde(default)]
+    pub protocol: u8,
 }
 
 impl Owner {
@@ -35,6 +38,7 @@ impl Owner {
             pid: std::process::id(),
             instance: format!("{:016x}", rand::random::<u64>()),
             acquired_at: vdoc::now_iso8601(),
+            protocol: 1,
         }
     }
 
@@ -161,7 +165,7 @@ pub fn acquire(vdoc: &Path, me: &Owner) -> Acquired {
     // 移行期間中は安全側に倒して編集を許可しない。新バージョン同士の排他は OS ロックが担う。
     match read_owner(&mut file) {
         Ok(Some(owner)) if owner.instance != me.instance => {
-            let legacy_owner_active = owner.host != me.host || process_alive(owner.pid) != Some(false);
+            let legacy_owner_active = owner.protocol == 0\n                && (owner.host != me.host || process_alive(owner.pid) != Some(false));
             if legacy_owner_active {
                 let _ = FileExt::unlock(&file);
                 return Acquired::ReadOnly(other_owner_reason(&owner, me));
@@ -210,7 +214,7 @@ pub(crate) fn held_by_other(vdoc: &Path, me: &Owner) -> Option<String> {
         Ok(()) => {
             let result = match read_owner(&mut file) {
                 Ok(Some(owner)) if owner.instance != me.instance => {
-                    if owner.host != me.host || process_alive(owner.pid) != Some(false) {
+                    if owner.protocol == 0\n                        && (owner.host != me.host || process_alive(owner.pid) != Some(false)) {
                         Some(format!("{} が編集中です", owner.describe()))
                     } else {
                         None
