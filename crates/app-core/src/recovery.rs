@@ -501,7 +501,7 @@ mod tests {
         let stale_claim = crate::lock::Owner {
             pid: dead,
             process_start: None,
-            instance: "dead-marker-claim".into(),
+            instance: "deadbeef00000001".into(),
             ..crate::lock::Owner::current()
         };
         std::fs::write(
