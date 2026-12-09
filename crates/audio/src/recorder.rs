@@ -192,7 +192,6 @@ fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
     use std::io::Write;
     let path = gaps_path(journal);
     let (mut file, created) = match std::fs::OpenOptions::new()
-        .write(true)
         .append(true)
         .create_new(true)
         .open(&path)
