@@ -431,7 +431,10 @@ mod tests {
         assert_eq!(audio::recover(&main).unwrap().frames, 10);
 
         super::remove_active_marker(&marker).unwrap();
-        assert!(super::merge_emergency_parts(&emergency, &rec).is_empty());
+        assert_eq!(
+            super::merge_emergency_parts(&emergency, &rec),
+            Vec::<std::path::PathBuf>::new()
+        );
         assert!(!part.exists());
         assert_eq!(audio::recover(&main).unwrap().frames, 15);
         let _ = std::fs::remove_dir_all(&root);
