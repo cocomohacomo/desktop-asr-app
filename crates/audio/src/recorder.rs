@@ -15,6 +15,7 @@ use crate::resample::StreamResampler;
 use crate::{AudioError, IoFailure};
 
 const SILENCE_CHUNK_FRAMES: usize = 8_192;
+const EMERGENCY_CHUNK_SAMPLES: usize = 262_144;
 
 /// 音源の読み取り結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +294,12 @@ impl UnsavedTail<File> {
         if skip > samples.len() {
             return Err(AudioError::Format("緊急退避した録音が末尾より長くなっています。".into()));
         }
-        writer.append(&samples[skip..]);
+        // Persist in bounded chunks so the fallback does not duplicate a multi-minute
+        // in-memory tail into a second equally large allocation.
+        for chunk in samples[skip..].chunks(EMERGENCY_CHUNK_SAMPLES) {
+            writer.append(chunk);
+            writer.persist()?;
+        }
         match writer.finish() {
             Ok(_) => Ok(Some(path)),
             Err(failed) => Err(failed.0),
