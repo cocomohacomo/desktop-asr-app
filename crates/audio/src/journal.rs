@@ -936,6 +936,62 @@ mod tests {
     }
 
     #[test]
+    fn truncate_failure_is_reported_and_pending_audio_can_be_retried() {
+        struct FailWriteAndTruncateOnce {
+            bytes: Vec<u8>,
+            fail_write: bool,
+            fail_truncate: bool,
+        }
+        impl Storage for FailWriteAndTruncateOnce {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                let offset = usize::try_from(offset).unwrap();
+                self.bytes.truncate(offset);
+                if std::mem::take(&mut self.fail_write) {
+                    self.bytes.extend_from_slice(&bytes[..bytes.len() / 3]);
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                if std::mem::take(&mut self.fail_truncate) {
+                    return Err(io::Error::other("injected truncate failure"));
+                }
+                self.bytes.truncate(usize::try_from(len).unwrap());
+                Ok(())
+            }
+        }
+
+        let samples = ramp(64, 2, 0);
+        let mut writer = JournalWriter::with_storage(
+            FailWriteAndTruncateOnce {
+                bytes: Vec::new(),
+                fail_write: true,
+                fail_truncate: true,
+            },
+            STEREO_48K,
+            0,
+        )
+        .unwrap();
+        writer.append(&samples);
+        let error = writer.persist().unwrap_err();
+        assert!(
+            error.to_string().contains("切り詰めにも失敗"),
+            "both the write and repair failures must be visible: {error}"
+        );
+        assert_eq!(writer.persisted_frames(), 0);
+        assert_eq!(writer.pending(), samples);
+        writer.persist().unwrap();
+
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), samples);
+        assert!(reader.next_block().unwrap().is_none());
+    }
+
+    #[test]
     fn multi_block_persist_compacts_once_and_retains_only_unwritten_suffix() {
         struct FailSecondWrite {
             bytes: Vec<u8>,
