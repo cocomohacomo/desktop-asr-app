@@ -11,7 +11,10 @@
 //!   記録は復旧したものを保存した後に片付ける（自動では消さない）。
 
 use std::fmt::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use contract::{CommandResult, CoreEvent, NoticeLevel, RecoveryKind, RecoveryView, RejectCode};
 use domain::Id16;
@@ -114,16 +117,19 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     meta_value.snapshot_sha256 = Some(hash_file(path)?);
     let body = serde_json::to_vec_pretty(&meta_value).map_err(|e| e.to_string())?;
     let meta = meta_path(path);
-    let temp = meta.with_extension("json.tmp");
-    {
-        use std::io::Write as _;
-        let mut file = std::fs::File::create(&temp).map_err(|e| e.to_string())?;
+    let (temp, mut file) = create_temp_file(&meta)?;
+    let result = (|| {
         file.write_all(&body).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        replace_file(&temp, &meta)?;
+        sync_parent(&meta)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    replace_file(&temp, &meta)?;
-    sync_parent(&meta);
-    Ok(())
+    result
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -131,21 +137,42 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.bak.vdoc"))
 }
 
-fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
-    let temp = target.with_file_name(format!(
-        "{}.tmp",
-        target.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let result = (|| {
-        std::fs::copy(source, &temp).map_err(|e| e.to_string())?;
-        std::fs::File::open(&temp)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| e.to_string())?;
-        if target.exists() {
-            std::fs::remove_file(target).map_err(|e| e.to_string())?;
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Create a collision-resistant temporary file beside its destination. Keeping the
+/// temporary on the same volume is required for an atomic rename/replace.
+fn create_temp_file(target: &Path) -> Result<(PathBuf, File), String> {
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    for _ in 0..32 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            sequence
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
         }
-        std::fs::rename(&temp, target).map_err(|e| e.to_string())?;
-        sync_parent(target);
+    }
+    Err("一時ファイル名を確保できません。".into())
+}
+
+fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
+    let (temp, mut output) = create_temp_file(target)?;
+    let result = (|| {
+        let mut input = File::open(source).map_err(|e| e.to_string())?;
+        std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+        output.sync_all().map_err(|e| e.to_string())?;
+        drop(output);
+        // Never delete the last known-good target before the replacement is ready.
+        replace_file(&temp, target)?;
+        sync_parent(target)?;
         Ok(())
     })();
     if result.is_err() {
@@ -175,23 +202,97 @@ fn hash_file(path: &Path) -> Result<String, String> {
 
 fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
     #[cfg(windows)]
-    if target.exists() {
-        // Windows rename does not replace an existing destination. The verified backup
-        // pair has already been written, so a crash in this small gap remains recoverable.
-        std::fs::remove_file(target).map_err(|e| e.to_string())?;
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+
+        #[link(name = "Kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+        }
+
+        let source: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        // MoveFileExW performs replacement without first removing the old target.
+        // WRITE_THROUGH asks Windows not to return until the move is flushed.
+        let succeeded = unsafe {
+            MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if succeeded == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
     }
-    std::fs::rename(temp, target).map_err(|e| e.to_string())
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(temp, target).map_err(|e| e.to_string())
+    }
 }
 
-fn sync_parent(path: &Path) {
+fn sync_parent(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = std::fs::File::open(parent)
     {
-        let _ = dir.sync_all();
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| format!("親ディレクトリを永続化できません: {error}"))
     }
     #[cfg(not(unix))]
-    let _ = path;
+    {
+        let _ = path;
+        // Directory handles are not durably syncable through the portable std API.
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod atomic_replace_tests {
+    use super::*;
+
+    fn temp_path(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "desktop-asr-edit-journal-{label}-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn copy_atomic_replaces_existing_target_without_deleting_it_first() {
+        let source = temp_path("source");
+        let target = temp_path("target");
+        std::fs::write(&source, b"new-good-generation").unwrap();
+        std::fs::write(&target, b"old-good-generation").unwrap();
+
+        copy_atomic(&source, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-good-generation");
+        assert_eq!(std::fs::read(&source).unwrap(), b"new-good-generation");
+        let _ = std::fs::remove_file(source);
+        let _ = std::fs::remove_file(target);
+    }
+
+    #[test]
+    fn failed_copy_keeps_existing_target_untouched() {
+        let source = temp_path("missing-source");
+        let target = temp_path("preserved-target");
+        std::fs::write(&target, b"last-known-good").unwrap();
+
+        assert!(copy_atomic(&source, &target).is_err());
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"last-known-good");
+        let _ = std::fs::remove_file(target);
+    }
 }
 
 /// 記録を消す（.vdoc と情報）。
