@@ -120,9 +120,9 @@ struct SaveDone {
 enum Message {
     Execute(Command, Sender<CommandResult>),
     Subscribe(u64, EventSink, Sender<bool>),
-    Unsubscribe(u64),
+    Unsubscribe(u64, Sender<()>),
     SubscribeStream(u64, StreamSink, Sender<bool>),
-    UnsubscribeStream(u64),
+    UnsubscribeStream(u64, Sender<()>),
     Playback(PlayerReport),
     Attach(Box<Services>, EngineAvailability),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
@@ -256,13 +256,17 @@ impl Actor {
                 }
                 let _ = reply.send(subscribed);
             }
-            Message::Unsubscribe(id) => self.sinks.retain(|(current, _)| *current != id),
+            Message::Unsubscribe(id, reply) => {
+                self.sinks.retain(|(current, _)| *current != id);
+                let _ = reply.send(());
+            },
             Message::SubscribeStream(id, sink, reply) => {
                 self.streams.push((id, sink));
                 let _ = reply.send(true);
             }
-            Message::UnsubscribeStream(id) => {
+            Message::UnsubscribeStream(id, reply) => {
                 self.streams.retain(|(current, _)| *current != id);
+                let _ = reply.send(());
             }
             Message::Playback(report) => {
                 let events = match report {
@@ -920,9 +924,12 @@ impl CoreHandle {
         result.recv().ok()?.then_some(id)
     }
 
-    /// Remove an event sink on the actor's serialized message queue.
+    /// Remove an event sink and wait until the actor has applied the removal.
     pub fn unsubscribe(&self, id: u64) {
-        let _ = self.sender.send(Message::Unsubscribe(id));
+        let (reply, result) = mpsc::channel();
+        if self.sender.send(Message::Unsubscribe(id, reply)).is_ok() {
+            let _ = result.recv();
+        }
     }
 
     /// 認識器・音声読み込みを取り付ける（ライブエンジンの生成は裏で進む）。
@@ -947,9 +954,16 @@ impl CoreHandle {
         result.recv().ok()?.then_some(id)
     }
 
-    /// Remove a high-frequency stream sink on the actor's serialized message queue.
+    /// Remove a high-frequency stream sink and wait until the actor has applied it.
     pub fn unsubscribe_stream(&self, id: u64) {
-        let _ = self.sender.send(Message::UnsubscribeStream(id));
+        let (reply, result) = mpsc::channel();
+        if self
+            .sender
+            .send(Message::UnsubscribeStream(id, reply))
+            .is_ok()
+        {
+            let _ = result.recv();
+        }
     }
 
     /// 再生器（`audio::Player`）の報告の受け口。
