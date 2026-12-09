@@ -164,7 +164,8 @@ fn cache_bytes(dir: &Path) -> Result<u64, String> {
         let entry = entry.map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
         let metadata = entry.metadata().map_err(|e| format!("音声キャッシュを調べられません: {e}"))?;
         if metadata.is_file() && !entry.file_name().to_string_lossy().ends_with(".part") {
-            total = total.checked_add(metadata.len())
+            total = total
+                .checked_add(metadata.len())
                 .ok_or_else(|| "音声キャッシュの大きさが上限を超えています。".to_owned())?;
         }
     }
@@ -176,8 +177,12 @@ fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1 << 20];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
-        if n == 0 { break; }
+        let n = file
+            .read(&mut buffer)
+            .map_err(|e| format!("音声キャッシュを検証できません: {e}"))?;
+        if n == 0 {
+            break;
+        }
         hasher.update(&buffer[..n]);
     }
     Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))
@@ -217,7 +222,10 @@ mod tests {
         let expected = sha(bytes);
         let cached = cache.ensure(&source, &expected, "wav").unwrap();
         std::fs::write(&cached.path, b"corrupt audio bytes").unwrap();
-        assert_eq!(std::fs::metadata(&cached.path).unwrap().len(), bytes.len() as u64);
+        assert_eq!(
+            std::fs::metadata(&cached.path).unwrap().len(),
+            bytes.len() as u64
+        );
         let rebuilt = cache.ensure(&source, &expected, "wav").unwrap();
         assert_eq!(std::fs::read(rebuilt.path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(dir);
