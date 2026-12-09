@@ -18,7 +18,7 @@ use crate::recorder::{Source, SourceRead};
 
 /// リングバッファの目標長（秒）。
 const RING_SECONDS: usize = 4;
-/// 形式・チャンネル数に関係なく、入力リングのメモリを最大8 MiBに抑える。
+/// 形式・チャンネル数に関係なく、入力リングのメモリを最大`8 MiB`に抑える。
 const MAX_RING_BYTES: usize = 8 * 1024 * 1024;
 
 /// 入力デバイス。
