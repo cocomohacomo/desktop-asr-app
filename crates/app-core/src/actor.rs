@@ -259,7 +259,7 @@ impl Actor {
             Message::Unsubscribe(id, reply) => {
                 self.sinks.retain(|(current, _)| *current != id);
                 let _ = reply.send(());
-            },
+            }
             Message::SubscribeStream(id, sink, reply) => {
                 self.streams.push((id, sink));
                 let _ = reply.send(true);
