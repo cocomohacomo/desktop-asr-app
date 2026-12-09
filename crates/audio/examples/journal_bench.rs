@@ -1,7 +1,7 @@
 //! Measure real-file journal persistence latency at the recorder's 100ms cadence.
 //!
-//! Run with: cargo run --release -p audio --example journal_bench
-//! Optional: JOURNAL_BENCH_DIR=/mount JOURNAL_BENCH_SECONDS=3600
+//! Run with: `cargo run --release -p audio --example journal_bench`
+//! Optional: `JOURNAL_BENCH_DIR=/mount` `JOURNAL_BENCH_SECONDS=3600`
 
 use audio::{JournalFormat, JournalWriter};
 use std::path::PathBuf;
@@ -23,8 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(3_600)
         .max(1);
     let dir = std::env::var_os("JOURNAL_BENCH_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, PathBuf::from);
     std::fs::create_dir_all(&dir)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let path = dir.join(format!("desktop-asr-journal-bench-{nonce}.jrn"));
