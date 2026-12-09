@@ -274,10 +274,10 @@ fn records_persists_recognizes_and_stops() {
     );
     let journal = std::fs::read_dir(&dir)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jrn"))
+        .expect("録音ジャーナル");
     let recovered = audio::recover(&journal).unwrap();
     assert_eq!(recovered.frames, u64::from(RATE));
     assert_eq!(recovered.format.channels, 2);
