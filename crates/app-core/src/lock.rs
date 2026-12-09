@@ -437,14 +437,16 @@ mod tests {
             protocol: 0,
             ..me.clone()
         };
-        std::fs::write(lock_path(&vdoc, test_project_id(3)), serde_json::to_vec(&stale).unwrap()).unwrap();
-        let Acquired::Owned(lock) = acquire(&vdoc, test_project_id(1), &me) else {
-            panic!("終了済みの旧ロックは回収できる");
+        let stale_path = lock_path(&vdoc, test_project_id(3));
+        std::fs::create_dir_all(stale_path.parent().unwrap()).unwrap();
+        std::fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let Acquired::Owned(lock) = acquire(&vdoc, test_project_id(3), &me) else {
+            panic!("終了済みの OS ロック情報は回収できる");
         };
         release(lock, &me);
 
         std::fs::write(lock_path(&vdoc, test_project_id(3)), b"broken").unwrap();
-        assert!(matches!(acquire(&vdoc, test_project_id(1), &me), Acquired::ReadOnly(_)));
+        assert!(matches!(acquire(&vdoc, test_project_id(3), &me), Acquired::ReadOnly(_)));
         assert_eq!(std::fs::read(lock_path(&vdoc, test_project_id(3))).unwrap(), b"broken");
         let _ = std::fs::remove_dir_all(&dir);
     }
