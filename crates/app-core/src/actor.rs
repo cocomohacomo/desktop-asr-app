@@ -179,13 +179,13 @@ struct Actor {
     core: Core,
     /// 共有 .vdoc の編集ロックの所有者（この実行）と、持っているロック（.vdoc とロックファイル）。
     lock_owner: crate::lock::Owner,
-    held_lock: Option<(PathBuf, PathBuf)>,
+    held_lock: Option<(PathBuf, crate::lock::LockGuard)>,
     /// 録音の末尾でジャーナルへ書けなかった分（書けるまで持ち、1 分ごとと保存の前に書き足す）。
     recording_tail: Option<audio::UnsavedTail>,
     /// 録音中ジャーナルの所有マーカー。末尾まで永続化するまで保持する。
     recording_marker: Option<PathBuf>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
-    pending_lock: Option<(PathBuf, PathBuf)>,
+    pending_lock: Option<(PathBuf, crate::lock::LockGuard)>,
     /// 未保存の編集の記録。
     journal: edit_journal::JournalState,
     services: Services,
