@@ -80,7 +80,7 @@ impl Actor {
         };
         match self.core.begin_recording(start, recognizer.is_some()) {
             Ok((_, events)) => {
-                self.recording_marker = Some(marker.to_path_buf());
+                self.recording_marker = Some(marker.clone());
                 self.recorder = Some(recorder);
                 (CommandResult::Accepted, events)
             }
@@ -226,7 +226,7 @@ fn recording_config(
                 config.journal_path = path;
                 return Ok((config, marker));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
             Err(error) => {
                 return Err(format!("録音ジャーナルの所有マーカーを作れません: {error}"));
             }
