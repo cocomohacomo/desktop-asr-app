@@ -451,8 +451,10 @@ impl Worker {
                 self.persist();
                 let unsaved = self.active().pending_frames();
                 let retained_bytes = self.active().pending_bytes();
-                if !stopping && self.failed
-                    && (unsaved > self.max_unsaved_frames || retained_bytes > self.max_unsaved_bytes)
+                if !stopping
+                    && self.failed
+                    && (unsaved > self.max_unsaved_frames
+                        || retained_bytes > self.max_unsaved_bytes)
                 {
                     (self.handlers.on_event)(RecorderEvent::UnsavedLimit { frames: unsaved });
                     stopping = true;
