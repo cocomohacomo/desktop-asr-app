@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use crate::{AudioError, IoFailure};
 
 const MAGIC: &[u8; 8] = b"DASRJRN1";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
+const LEGACY_VERSION: u16 = 1;
 const HEADER_SIZE: usize = 32;
 const HEADER_LEN: u64 = HEADER_SIZE as u64;
 const BLOCK_MAGIC: &[u8; 4] = b"BLK1";
@@ -31,6 +32,8 @@ pub(crate) const MAX_CHANNELS: u16 = 32;
 pub(crate) const MAX_SAMPLE_RATE: u32 = 768_000;
 /// 1 ブロックのPCM本体の上限。チャンネル数に関係なく一時確保を4 MiB以内にする。
 const MAX_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+/// v1 で使用していたフレーム上限。既存ジャーナルを読み取るために保持する。
+const LEGACY_MAX_BLOCK_FRAMES: u32 = 1 << 22;
 
 /// ジャーナルの音声形式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +298,7 @@ pub struct JournalReader<R> {
     inner: R,
     format: JournalFormat,
     created_ms: u64,
+    version: u16,
     offset: u64,
     frames: u64,
     blocks: u64,
@@ -307,11 +311,12 @@ impl<R: Read> JournalReader<R> {
         inner
             .read_exact(&mut header)
             .map_err(|_| AudioError::Format("録音ファイルのヘッダーがありません。".into()))?;
-        let (format, created_ms) = decode_header(&header)?;
+        let (version, format, created_ms) = decode_header(&header)?;
         Ok(Self {
             inner,
             format,
             created_ms,
+            version,
             offset: HEADER_LEN,
             frames: 0,
             blocks: 0,
@@ -354,7 +359,15 @@ impl<R: Read> JournalReader<R> {
         let channels = usize::from(self.format.channels);
         let samples = usize::try_from(frames).ok()?.checked_mul(channels)?;
         let body_len = samples.checked_mul(std::mem::size_of::<f32>())?;
-        if body_len > MAX_BLOCK_BYTES {
+        let max_body_bytes = if self.version == LEGACY_VERSION {
+            let legacy_max = usize::try_from(LEGACY_MAX_BLOCK_FRAMES).ok()?
+                .checked_mul(channels)?
+                .checked_mul(std::mem::size_of::<f32>())?;
+            legacy_max
+        } else {
+            MAX_BLOCK_BYTES
+        };
+        if body_len > max_body_bytes {
             return None;
         }
         let mut body = vec![0u8; body_len];
@@ -395,8 +408,13 @@ pub(crate) fn index_blocks(
     let mut header = [0u8; HEADER_SIZE];
     file.read_exact(&mut header)
         .map_err(|_| AudioError::Format("録音ファイルのヘッダーがありません。".into()))?;
-    let (format, _) = decode_header(&header)?;
+    let (version, format, _) = decode_header(&header)?;
     let frame_bytes = u64::from(format.channels) * 4;
+    let max_block_bytes = if version == LEGACY_VERSION {
+        u64::from(LEGACY_MAX_BLOCK_FRAMES) * frame_bytes
+    } else {
+        MAX_BLOCK_BYTES as u64
+    };
     let mut blocks = Vec::new();
     let mut offset = HEADER_LEN;
     let mut next_frame = 0;
@@ -420,7 +438,8 @@ pub(crate) fn index_blocks(
             break;
         };
         if frames == 0
-            || body > MAX_BLOCK_BYTES as u64
+            || body > max_block_bytes
+            || (version == VERSION && body > MAX_BLOCK_BYTES as u64)
             || first_frame != next_frame
             || block_end > length
         {
@@ -478,7 +497,7 @@ fn encode_header(format: JournalFormat, created_ms: u64) -> [u8; HEADER_SIZE] {
     h
 }
 
-fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioError> {
+fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(u16, JournalFormat, u64), AudioError> {
     let bad = |m: &str| AudioError::Format(format!("録音ファイルではありません（{m}）。"));
     if &h[..8] != MAGIC {
         return Err(bad("識別子"));
@@ -488,7 +507,7 @@ fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioErr
         return Err(bad("ヘッダーの破損"));
     }
     let version = u16::from_le_bytes([h[8], h[9]]);
-    if version != VERSION {
+    if version != VERSION && version != LEGACY_VERSION {
         return Err(bad("未対応の版"));
     }
     let channels = u16::from_le_bytes([h[10], h[11]]);
@@ -499,6 +518,7 @@ fn decode_header(h: &[u8; HEADER_SIZE]) -> Result<(JournalFormat, u64), AudioErr
         return Err(bad("形式"));
     }
     Ok((
+        version,
         JournalFormat {
             sample_rate,
             channels,
