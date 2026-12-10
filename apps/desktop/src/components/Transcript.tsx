@@ -99,7 +99,7 @@ export function Transcript({
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [caretOffset, setCaretOffset] = useState<number | null>(0);
+  const caretOffsetRef = useRef<number | null>(0);
   /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
   const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
@@ -163,13 +163,13 @@ export function Transcript({
     clearAutoReplaceHints();
     setEditingId(segment.id);
     setDraft(segment.text);
-    setCaretOffset(0);
+    caretOffsetRef.current = 0;
   };
 
   const cancelEdit = () => {
     setEditingId(null);
     setDraft("");
-    setCaretOffset(null);
+    caretOffsetRef.current = null;
   };
 
   const commitEdit = async (segment: SegmentView) => {
@@ -253,6 +253,7 @@ export function Transcript({
     segment: SegmentView,
     speakerId: string | null,
   ) => {
+    const caretOffset = caretOffsetRef.current;
     if (!document || caretOffset === null || segment.locked || readOnly) return;
     clearAutoReplaceHints();
     await latest.current.onCommand({
@@ -383,25 +384,29 @@ export function Transcript({
                       aria-label="発話を編集"
                       onChange={(e) => {
                         setDraft(e.target.value);
-                        setCaretOffset(
-                          graphemeOffsetFromCodeUnit(e.target.value, e.currentTarget.selectionStart),
+                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
+                          e.target.value,
+                          e.currentTarget.selectionStart,
                         );
                       }}
-                      onSelect={(e) =>
-                        setCaretOffset(
-                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
-                        )
-                      }
-                      onClick={(e) =>
-                        setCaretOffset(
-                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
-                        )
-                      }
-                      onKeyUp={(e) =>
-                        setCaretOffset(
-                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
-                        )
-                      }
+                      onSelect={(e) => {
+                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
+                          draft,
+                          e.currentTarget.selectionStart,
+                        );
+                      }}
+                      onClick={(e) => {
+                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
+                          draft,
+                          e.currentTarget.selectionStart,
+                        );
+                      }}
+                      onKeyUp={(e) => {
+                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
+                          draft,
+                          e.currentTarget.selectionStart,
+                        );
+                      }}
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
                     />
@@ -429,12 +434,11 @@ export function Transcript({
                         <select
                           aria-label="カーソル位置の話者を変更"
                           value=""
-                          disabled={readOnly || segment.locked || caretOffset === null}
+                          disabled={readOnly || segment.locked}
                           onChange={(e) => {
                             const value = e.target.value;
                             if (value === "") return;
                             void assignSpeakerAtCaret(segment, value === "__none" ? null : value);
-                            e.currentTarget.value = "";
                           }}
                         >
                           <option value="">変更…</option>
@@ -580,7 +584,6 @@ export function Transcript({
       showTimes,
       names,
       speakers,
-      caretOffset,
       readOnly,
       rate,
     ],
