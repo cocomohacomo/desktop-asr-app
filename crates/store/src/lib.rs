@@ -16,9 +16,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// DB の形の版（`PRAGMA user_version`）。新しい版の DB は開かない。
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// 版を 1 つ上げる SQL（`MIGRATIONS[n]` は版 n+1 → n+2）。版を上げるときに足す。
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE dictionary_terms ADD COLUMN category TEXT;",
+];
 
 /// 移行前のバックアップの名前（`app.db` → `app.db.pre-v1.bak`）。
 pub fn pre_migration_backup(db: &Path, from: u32) -> PathBuf {
@@ -120,6 +122,9 @@ pub struct Term {
     pub aliases: Vec<String>,
     /// デコーダーへの加点（無ければライブラリが長さから決める）。
     pub boost: Option<f32>,
+    /// UIでの整理用カテゴリ。ASRエンジンには渡さない。
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// 辞書の一覧の 1 行。
@@ -195,6 +200,9 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
             )));
         }
     }
+    if let Some(category) = &term.category {
+        check_text(category, "カテゴリ")?;
+    }
     if let Some(boost) = term.boost
         && !(boost.is_finite() && boost > 0.0 && boost <= MAX_BOOST)
     {
@@ -253,6 +261,7 @@ CREATE TABLE dictionary_terms (
     reading       TEXT,
     aliases       TEXT NOT NULL,
     boost         REAL,
+    category      TEXT,
     PRIMARY KEY (dictionary_id, position)
 );
 ";
@@ -448,7 +457,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let mut statement = self.conn.prepare(
-            "SELECT term, reading, aliases, boost FROM dictionary_terms
+            "SELECT term, reading, aliases, boost, category FROM dictionary_terms
              WHERE dictionary_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map(params![id], |r| {
@@ -459,6 +468,7 @@ impl Store {
                 aliases: serde_json::from_str(&aliases).unwrap_or_default(),
                 #[allow(clippy::cast_possible_truncation)] // 保存した値は f32 の範囲
                 boost: r.get::<_, Option<f64>>(3)?.map(|b| b as f32),
+                category: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -482,8 +492,8 @@ impl Store {
             params![id],
         )?;
         let mut insert = tx.prepare(
-            "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost, category)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for (position, term) in terms.iter().enumerate() {
             let aliases =
@@ -495,6 +505,7 @@ impl Store {
                 term.reading,
                 aliases,
                 term.boost.map(f64::from),
+                term.category,
             ])?;
         }
         Ok(())
@@ -587,6 +598,9 @@ impl Store {
                     }
                     if existing.boost.is_none() {
                         existing.boost = imported.boost;
+                    }
+                    if existing.category.is_none() {
+                        existing.category.clone_from(&imported.category);
                     }
                     if *existing != before {
                         summary.merged_terms += 1;
