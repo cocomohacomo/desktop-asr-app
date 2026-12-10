@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  graphemeCaretOffset,
   graphemeLength,
   graphemeOffsetFromCodeUnit,
   graphemeSlice,
@@ -24,6 +25,14 @@ describe("grapheme-safe text offsets", () => {
     expect(graphemeOffsetFromCodeUnit(text, 2)).toBeNull();
     expect(graphemeOffsetFromCodeUnit(text, 4)).toBeNull();
     expect(graphemeOffsetFromCodeUnit(text, 99)).toBe(4);
+  });
+
+  it("accepts only a collapsed selection on an exact grapheme boundary", () => {
+    const text = "Aか\\u3099👩‍💻B";
+    expect(graphemeCaretOffset(text, 3, 3)).toBe(2);
+    expect(graphemeCaretOffset(text, 2, 2)).toBeNull();
+    expect(graphemeCaretOffset(text, 3, 8)).toBeNull();
+    expect(graphemeCaretOffset(text, 8, 8)).toBe(3);
   });
 
   it("clamps invalid negative offsets safely", () => {
