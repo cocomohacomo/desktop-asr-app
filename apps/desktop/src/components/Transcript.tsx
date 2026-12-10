@@ -20,6 +20,7 @@ import { formatClock } from "../app/format.ts";
 import { primarySpeakerLabel, speakerTextParts } from "../app/speakerText.ts";
 import { canEnrollVoiceprintFromSegment } from "../app/voiceprintEligibility.ts";
 import {
+  graphemeCaretOffset,
   graphemeLength,
   graphemeOffsetFromCodeUnit,
   graphemeSlice,
@@ -258,10 +259,7 @@ export function Transcript({
     selectionStart: number,
     selectionEnd: number,
   ) => {
-    const offset =
-      selectionStart === selectionEnd
-        ? graphemeOffsetFromCodeUnit(text, selectionStart)
-        : null;
+    const offset = graphemeCaretOffset(text, selectionStart, selectionEnd);
     caretOffsetRef.current = offset;
     setCaretValid(offset !== null);
   };
