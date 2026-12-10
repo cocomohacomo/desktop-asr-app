@@ -134,7 +134,7 @@ export function Waveform({
       buckets: wantBuckets,
       perChannel: false,
     });
-  }, [document, waveform?.state, peaks, onCommand, wantBuckets]);
+  }, [document, waveform?.state, peaks, peaksRequestId, onCommand, wantBuckets]);
 
   const followPosition = recording ? capturedUntil : playbackPosition;
   useEffect(() => {
