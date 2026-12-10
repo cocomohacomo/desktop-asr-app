@@ -1229,7 +1229,7 @@ mod gap_recovered_bounds_tests {
 
     #[test]
     fn accepts_gap_ranges_inside_recovered_prefix() {
-        let (root, journal) = fixture("valid", b"10 5\\n20 3\\n");
+        let (root, journal) = fixture("valid", b"10 5\n20 3\n");
         assert_eq!(
             read_gaps_within_frames(&journal, 23).unwrap(),
             vec![(10, 5), (20, 3)]
@@ -1240,9 +1240,9 @@ mod gap_recovered_bounds_tests {
     #[test]
     fn rejects_gap_start_at_or_beyond_recovered_end() {
         for (name, contents) in [
-            ("at-end", &b"20 1\\n"[..]),
-            ("past-end", &b"21 1\\n"[..]),
-            ("cross-end", &b"19 2\\n"[..]),
+            ("at-end", &b"20 1\n"[..]),
+            ("past-end", &b"21 1\n"[..]),
+            ("cross-end", &b"19 2\n"[..]),
         ] {
             let (root, journal) = fixture(name, contents);
             assert_eq!(
