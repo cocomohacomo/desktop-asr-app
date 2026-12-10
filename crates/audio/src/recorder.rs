@@ -608,18 +608,16 @@ impl Worker {
                 self.source.stop();
             }
             buffer.clear();
-            let read = match catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT)))
-            {
-                Ok(read) => read,
-                Err(_) => {
-                    // Some Source implementations may append samples before panicking.
-                    // Preserve that partial output before terminating the input loop.
-                    self.take(&buffer);
-                    self.emit_event(RecorderEvent::SourceFailed(
-                        "録音入力が異常終了しました。読み取り済み音声を永続化しています。".into(),
-                    ));
-                    break;
-                }
+            let Ok(read) =
+                catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT)))
+            else {
+                // Some Source implementations may append samples before panicking.
+                // Preserve that partial output before terminating the input loop.
+                self.take(&buffer);
+                self.emit_event(RecorderEvent::SourceFailed(
+                    "録音入力が異常終了しました。読み取り済み音声を永続化しています。".into(),
+                ));
+                break;
             };
             self.take(&buffer);
             self.fill_dropped();
