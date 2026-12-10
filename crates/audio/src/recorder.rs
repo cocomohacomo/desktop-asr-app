@@ -6,6 +6,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -581,10 +582,22 @@ impl Worker {
         let pending = self.journal.take_pending();
         writer.append(&pending);
         self.emergency = Some((writer, start, path.clone()));
-        (self.handlers.on_event)(RecorderEvent::Spilled { path, at: start });
+        self.emit_event(RecorderEvent::Spilled { path, at: start });
     }
 
     fn run(mut self) {
+        // Keep the Worker owned after a source/worker panic so finish() can persist
+        // everything already copied into the journal's pending buffer and emit Stopped.
+        if catch_unwind(AssertUnwindSafe(|| self.run_loop())).is_err() {
+            let _ = catch_unwind(AssertUnwindSafe(|| self.source.stop()));
+            self.emit_event(RecorderEvent::SourceFailed(
+                "録音処理が異常終了しました。取得済み音声を永続化しています。".into(),
+            ));
+        }
+        self.finish();
+    }
+
+    fn run_loop(&mut self) {
         const WAIT: Duration = Duration::from_millis(20);
         let mut buffer = Vec::new();
         let mut last_persist = Instant::now();
@@ -595,14 +608,25 @@ impl Worker {
                 self.source.stop();
             }
             buffer.clear();
-            let read = self.source.read(&mut buffer, WAIT);
+            let read = match catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT))) {
+                Ok(read) => read,
+                Err(_) => {
+                    // Some Source implementations may append samples before panicking.
+                    // Preserve that partial output before terminating the input loop.
+                    self.take(&buffer);
+                    self.emit_event(RecorderEvent::SourceFailed(
+                        "録音入力が異常終了しました。読み取り済み音声を永続化しています。".into(),
+                    ));
+                    break;
+                }
+            };
             self.take(&buffer);
             self.fill_dropped();
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
                 SourceRead::Ok | SourceRead::Ended => break,
                 SourceRead::Failed(message) => {
-                    (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+                    self.emit_event(RecorderEvent::SourceFailed(message));
                     break;
                 }
             }
@@ -616,13 +640,24 @@ impl Worker {
                     && (unsaved > self.max_unsaved_frames
                         || retained_bytes > self.max_unsaved_bytes)
                 {
-                    (self.handlers.on_event)(RecorderEvent::UnsavedLimit { frames: unsaved });
+                    self.emit_event(RecorderEvent::UnsavedLimit { frames: unsaved });
                     stopping = true;
                     self.source.stop();
                 }
             }
         }
-        self.finish();
+    }
+
+    fn emit_event(&mut self, event: RecorderEvent) {
+        if catch_unwind(AssertUnwindSafe(|| (self.handlers.on_event)(event))).is_err() {
+            eprintln!("audio: 録音イベントの受け取り先が異常終了しました");
+        }
+    }
+
+    fn emit_pcm(&mut self, pcm: Vec<f32>) {
+        if catch_unwind(AssertUnwindSafe(|| (self.handlers.on_pcm)(pcm))).is_err() {
+            eprintln!("audio: 録音PCMの受け取り先が異常終了しました");
+        }
     }
 
     fn take(&mut self, samples: &[f32]) {
@@ -636,7 +671,7 @@ impl Worker {
             eprintln!("audio: リサンプルに失敗: {e}");
         }
         if !pcm.is_empty() {
-            (self.handlers.on_pcm)(pcm);
+            self.emit_pcm(pcm);
         }
     }
 
@@ -675,10 +710,10 @@ impl Worker {
             let message = format!(
                 "入力欠落の補助情報を保存できないため録音を停止します（音声と時間軸は保全しました）: {e}"
             );
-            (self.handlers.on_event)(RecorderEvent::SourceFailed(message));
+            self.emit_event(RecorderEvent::SourceFailed(message));
             self.stop.store(true, Ordering::Release);
         }
-        (self.handlers.on_event)(RecorderEvent::InputOverrun { at, frames });
+        self.emit_event(RecorderEvent::InputOverrun { at, frames });
     }
 
     fn persist(&mut self) {
@@ -698,7 +733,7 @@ impl Worker {
         match result {
             Ok(_) => {
                 if std::mem::take(&mut self.failed) {
-                    (self.handlers.on_event)(RecorderEvent::PersistRecovered);
+                    self.emit_event(RecorderEvent::PersistRecovered);
                 }
             }
             Err(error) => {
@@ -709,7 +744,7 @@ impl Worker {
                         .failure()
                         .cloned()
                         .unwrap_or(IoFailure::Other(String::new()));
-                    (self.handlers.on_event)(RecorderEvent::PersistFailed {
+                    self.emit_event(RecorderEvent::PersistFailed {
                         failure,
                         message: error.to_string(),
                     });
@@ -717,7 +752,7 @@ impl Worker {
             }
         }
         let (captured, persisted) = (self.captured(), self.persisted());
-        (self.handlers.on_event)(RecorderEvent::Progress {
+        self.emit_event(RecorderEvent::Progress {
             captured,
             persisted,
         });
@@ -726,7 +761,7 @@ impl Worker {
     fn finish(mut self) {
         let mut pcm = Vec::new();
         if self.resampler.finish(&mut pcm).is_ok() && !pcm.is_empty() {
-            (self.handlers.on_pcm)(pcm);
+            self.emit_pcm(pcm);
         }
         self.persist();
         let format = self.journal.format();
@@ -751,7 +786,7 @@ impl Worker {
                 Err(failed) => Some(UnsavedTail::new(failed.1, None, Vec::new())),
             }
         };
-        (self.handlers.on_event)(RecorderEvent::Stopped(RecordedAudio {
+        self.emit_event(RecorderEvent::Stopped(RecordedAudio {
             path: self.path,
             format,
             captured,
@@ -808,6 +843,25 @@ mod tests {
         fn stop(&mut self) {
             self.stopped = true;
         }
+    }
+
+    /// The source appends a final block and then panics while reading.
+    struct PanickingRead {
+        reads: usize,
+    }
+
+    impl Source for PanickingRead {
+        fn sample_rate(&self) -> u32 { 16_000 }
+        fn channels(&self) -> u16 { 1 }
+        fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
+            self.reads += 1;
+            out.extend(std::iter::repeat_n(if self.reads == 1 { 0.25 } else { 0.5 }, 8));
+            if self.reads == 2 {
+                panic!("injected source panic after partial read");
+            }
+            SourceRead::Ok
+        }
+        fn stop(&mut self) {}
     }
 
     /// 2 回目の読み取りの後、100 フレームを捨てたことにする音源。
@@ -905,6 +959,20 @@ mod tests {
         assert_eq!(recover(&path).unwrap().frames, 48_000);
     }
 
+    #[test]
+    fn source_worker_panic_persists_partial_read_and_emits_stopped() {
+        let path = temp("source-panic.jrn");
+        let (handlers, (rx, _pcm)) = handlers();
+        let mut config = RecorderConfig::new(&path);
+        config.persist_interval = Duration::from_secs(60);
+        let recorder = Recorder::start(Box::new(PanickingRead { reads: 0 }), &config, handlers).unwrap();
+        let (events, audio) = wait_stopped(&rx);
+        recorder.stop();
+        assert!(events.iter().any(|event| matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))));
+        assert_eq!((audio.captured, audio.persisted), (16, 16));
+        assert!(audio.unsaved.is_none());
+        assert_eq!(recover(&path).unwrap().frames, 16);
+    }
     #[test]
     fn device_loss_keeps_what_was_captured() {
         let path = temp("lost.jrn");
