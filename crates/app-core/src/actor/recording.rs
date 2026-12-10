@@ -127,6 +127,8 @@ impl Actor {
         let job = self.core.recording().and_then(|r| r.job);
         let recognizer = job.and(self.services.recognizer.clone());
         let sender = self.sender.clone();
+        let fallback_sender = self.sender.clone();
+        let fallback_recognizer = recognizer.clone();
         let generation = self.engine.generation();
         let spawned = thread::Builder::new()
             .name("recording-stop".into())
@@ -145,9 +147,14 @@ impl Actor {
         match spawned {
             Ok(worker) => self.recording_stops.push(worker),
             Err(e) => {
-                // Do not detach the recorder: if thread creation fails, stop it here so
-                // the worker is joined and its final Stopped event is queued before return.
+                // The failed spawn drops its closure, which drops/stops and joins the
+                // recorder. Finalize synchronously as a last-resort path so Final events
+                // still pass through the same delivery barrier before JobFinished.
                 eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
+                if let (Some(job), Some(recognizer)) = (job, fallback_recognizer) {
+                    let result = guarded(&fallback_sender, generation, || recognizer.finish());
+                    let _ = fallback_sender.send(Message::JobFinished(job, result.err()));
+                }
             }
         }
     }
