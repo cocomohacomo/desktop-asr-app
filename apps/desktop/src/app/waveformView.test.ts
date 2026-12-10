@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   anchoredScrollTop,
   clampWaveformZoom,
+  isCurrentWaveformPeakResponse,
   waveformLaneHeight,
 } from "./waveformView.ts";
 
@@ -18,6 +19,18 @@ describe("waveform view geometry", () => {
     expect(waveformLaneHeight(60, 18, 1, 500)).toBe(1080);
     expect(waveformLaneHeight(60, 18, 2, 500)).toBe(2160);
     expect(waveformLaneHeight(10, 18, 0.5, 500)).toBe(500);
+  });
+
+
+  it("rejects stale or incomplete peak responses and accepts the current generation", () => {
+    const lanes = [
+      { min: [-0.1, -0.2], max: [0.2, 0.3] },
+      { min: [-0.3, -0.4], max: [0.4, 0.5] },
+    ];
+    expect(isCurrentWaveformPeakResponse(6, 7, lanes, 2)).toBe(false);
+    expect(isCurrentWaveformPeakResponse(7, 7, lanes, 2)).toBe(true);
+    expect(isCurrentWaveformPeakResponse(7, 7, lanes, 3)).toBe(false);
+    expect(isCurrentWaveformPeakResponse(7, 7, [], 2)).toBe(false);
   });
 
   it("preserves the sample under the pointer during zoom", () => {
