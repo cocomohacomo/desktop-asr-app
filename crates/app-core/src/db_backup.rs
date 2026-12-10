@@ -659,9 +659,8 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
             path.display()
         ));
     };
-    if let Some(parent) = db.parent() {
-        let _ = sync_directory(parent);
-    }
+    sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(|e| format!("DBの復旧結果を永続化できません。復旧記録を保持します: {e}"))?;
     clear_intent(dir).map_err(|e| format!("DB の置き換えの途中の記録を消せません: {e}"))?;
     Ok(outcome)
 }
