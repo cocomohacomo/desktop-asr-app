@@ -131,26 +131,15 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("recording-stop".into())
             .spawn(move || {
-                // Join only the recorder worker. Final ASR draining is separate so shutdown
-                // can collect Stopped and persist its tail without waiting on native inference.
+                // Stop and join the recorder first. Its Stopped event is enqueued before
+                // Finalization begins, so the actor can persist the captured tail while
+                // native inference drains on this worker thread.
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                    let finalize_sender = sender.clone();
-                    let finalize_job = job;
-                    let finalized = thread::Builder::new()
-                        .name("recording-asr-finalize".into())
-                        .spawn(move || {
-                            let result =
-                                guarded(&finalize_sender, generation, || recognizer.finish());
-                            let _ = finalize_sender
-                                .send(Message::JobFinished(finalize_job, result.err()));
-                        });
-                    if let Err(error) = finalized {
-                        let _ = sender.send(Message::JobFinished(
-                            job,
-                            Some(format!("認識の終了処理を起動できません: {error}")),
-                        ));
-                    }
+                    let result = guarded(&sender, generation, || recognizer.finish());
+                    // Recognizer::finish is a delivery barrier: all Final callbacks have
+                    // reached the actor queue before JobFinished is enqueued.
+                    let _ = sender.send(Message::JobFinished(job, result.err()));
                 }
             });
         match spawned {
