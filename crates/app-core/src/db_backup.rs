@@ -980,8 +980,8 @@ mod tests {
     fn recovery_parent_sync_failure_keeps_restore_intent_for_retry() {
         let (dir, backups, db, restored) = restore_fixture("recovery-parent-sync");
         let aside = backups.dir.join("before-restore-recovery-sync.db");
-        std::fs::rename(&db, &aside).unwrap();
-        std::fs::write(&db, b"new").unwrap();
+        move_db(&db, &aside).unwrap();
+        move_db(&restored, &db).unwrap();
         write_intent(
             &backups.dir,
             &RestoreIntent {
