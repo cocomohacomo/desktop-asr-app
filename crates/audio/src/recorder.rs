@@ -980,6 +980,9 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))
         }));
+        assert!(events.iter().any(|event| {
+            matches!(event, RecorderEvent::Progress { captured: 16, persisted: 16 })
+        }), "the final persistence notification must reach the caller");
         assert_eq!((audio.captured, audio.persisted), (16, 16));
         assert!(audio.unsaved.is_none());
         assert_eq!(recover(&path).unwrap().frames, 16);
