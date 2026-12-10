@@ -165,7 +165,6 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
     Ok(gaps)
 }
 
-
 /// Read gap metadata and verify every missing range lies inside the recovered PCM prefix.
 /// A stale or truncated journal must never make an out-of-range gap look trustworthy.
 pub fn read_gaps_within_frames(
