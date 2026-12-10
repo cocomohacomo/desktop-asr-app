@@ -262,7 +262,7 @@ impl DbBackups {
                     drop(file);
                     break (candidate, claim);
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(format!("バックアップ世代を予約できません: {error}")),
             }
         };
