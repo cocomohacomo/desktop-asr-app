@@ -976,6 +976,38 @@ mod tests {
     }
 
     #[test]
+    fn marker_reclaim_failure_preserves_the_stale_marker_for_retry() {
+        let dir = std::env::temp_dir().join(format!("marker-reclaim-fault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording.jrn");
+        std::fs::write(&journal, b"recording").unwrap();
+        let marker = super::active_marker_path(&journal);
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        let me = crate::lock::Owner::current();
+        let stale = crate::lock::Owner {
+            pid: dead_pid,
+            process_start: Some("dead-process-start".into()),
+            instance: "deadc1a1dead0001".into(),
+            ..me.clone()
+        };
+        let bytes = serde_json::to_vec(&stale).unwrap();
+        std::fs::write(&marker, &bytes).unwrap();
+        crate::fault::arm("recovery.marker_reclaim", 1);
+        assert!(super::reclaim_stale_active_marker(&marker, &me).is_err());
+        crate::fault::disarm();
+        assert_eq!(std::fs::read(&marker).unwrap(), bytes);
+        assert!(super::reclaim_stale_active_marker(&marker, &me).unwrap());
+        assert!(!marker.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn emergency_merge_respects_active_recording_claim() {
         let root = std::env::temp_dir().join(format!("emergency-claim-{}", std::process::id()));
         let (rec, emergency) = (root.join("rec"), root.join("emergency"));
