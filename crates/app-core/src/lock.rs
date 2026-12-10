@@ -657,6 +657,35 @@ mod tests {
     }
 
     #[test]
+    fn stale_claim_reclaim_failure_keeps_the_original_owner_record() {
+        let dir = dir("claim-reclaim-failure");
+        let path = dir.join("recording.claim");
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        let me = Owner::current();
+        let stale = Owner {
+            pid: dead_pid,
+            process_start: Some("dead-process-start".into()),
+            instance: "deadc1a1dead0001".into(),
+            ..me.clone()
+        };
+        let bytes = serde_json::to_vec(&stale).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        crate::fault::arm("lock.claim_reclaim", 1);
+        assert!(acquire_claim(&path, &me).is_err());
+        crate::fault::disarm();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "failed reclaim must not remove the old claim");
+        acquire_claim(&path, &me).unwrap();
+        release_claim(&path, &me);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn claim_guard_is_released_after_abrupt_process_exit() {
         const CHILD_ENV: &str = "APP_CORE_CLAIM_GUARD_CHILD";
         if let Some(value) = std::env::var_os(CHILD_ENV) {
