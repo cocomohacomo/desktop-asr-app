@@ -608,9 +608,7 @@ impl Worker {
                 self.source.stop();
             }
             buffer.clear();
-            let Ok(read) =
-                catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT)))
-            else {
+            let Ok(read) = catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT))) else {
                 // Some Source implementations may append samples before panicking.
                 // Preserve that partial output before terminating the input loop.
                 self.take(&buffer);
