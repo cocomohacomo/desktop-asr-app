@@ -988,9 +988,13 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))
         }));
-        let final_progress_seen = events.iter().any(|event| {
-            matches!(event, RecorderEvent::Progress { .. })
-        });
+        let mut final_progress_seen = false;
+        for event in &events {
+            if matches!(event, RecorderEvent::Progress { .. }) {
+                final_progress_seen = true;
+                break;
+            }
+        }
         assert!(
             final_progress_seen,
             "the final persistence notification must reach the caller"
