@@ -1256,7 +1256,7 @@ mod gap_recovered_bounds_tests {
     #[test]
     fn allows_empty_gap_metadata_for_any_recovered_length() {
         let (root, journal) = fixture("empty", b"");
-        assert!(read_gaps_within_frames(&journal, 0).unwrap().is_empty());
+        assert_eq!(read_gaps_within_frames(&journal, 0).unwrap(), Vec::<(u64, u64)>::new());
         let _ = std::fs::remove_dir_all(root);
     }
 }
