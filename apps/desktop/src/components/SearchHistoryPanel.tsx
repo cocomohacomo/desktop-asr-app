@@ -1,5 +1,6 @@
 import type { CommandResult, Command, DocumentView, ProjectView } from "@desktop-asr/contract";
 import { useMemo, useState } from "react";
+import { formatClock, formatDateTime } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import styles from "./SearchHistoryPanel.module.css";
 
@@ -18,6 +19,9 @@ export function SearchHistoryPanel({
   onJumpToSegment,
 }: SearchHistoryPanelProps) {
   const [query, setQuery] = useState("");
+  const rate = document?.audio?.sampleRate ?? 16_000;
+  const revisions = project?.revisions ?? [];
+  const latest = Math.max(0, ...revisions.map((r) => r.generation));
   const results = useMemo(() => {
     const q = query.trim();
     if (!q || !document) return [];
@@ -34,8 +38,11 @@ export function SearchHistoryPanel({
   return (
     <section className={styles.panel} aria-label="検索と履歴">
       <h2 className={styles.title}>検索・履歴</h2>
+      <p className={styles.note}>
+        プロジェクトの本文と保存された Revision を確認します。
+      </p>
       <label className={styles.field}>
-        本文検索
+        本文を検索
         <input
           className={styles.input}
           value={query}
@@ -43,6 +50,11 @@ export function SearchHistoryPanel({
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
+      {query.trim() && (
+        <p className={styles.count}>
+          {results.length}件 · 現在のプロジェクト
+        </p>
+      )}
       <ul className={styles.list}>
         {results.map((hit) => (
           <li key={hit.id} className={styles.row}>
@@ -51,6 +63,9 @@ export function SearchHistoryPanel({
               className={styles.hit}
               onClick={() => onJumpToSegment(hit.id)}
             >
+              <span className={styles.hitTime}>
+                {formatClock(hit.start, rate)}
+              </span>
               {hit.text}
             </button>
           </li>
@@ -60,15 +75,20 @@ export function SearchHistoryPanel({
         )}
       </ul>
 
-      <h3 className={styles.subtitle}>保存履歴</h3>
+      <h3 className={styles.subtitle}>
+        Revision 履歴
+        <span className={styles.count}> {revisions.length}件 / 最大10件</span>
+      </h3>
       <p className={styles.note}>
-        Undo/Redo とは別の永続 Revision。復元は基点の変更で、新規 Revision は作りません。
+        復元操作だけでは新しい Revision は作られません。セッション内の「元に戻す／やり直し」とは別です。
       </p>
       <ul className={styles.list}>
-        {(project?.revisions ?? []).map((rev) => (
+        {revisions.map((rev) => (
           <li key={rev.id} className={styles.row}>
             <span>
-              世代 {rev.generation} · {rev.createdAt}
+              R{String(rev.generation).padStart(3, "0")} ·{" "}
+              {formatDateTime(rev.createdAt)}
+              {rev.generation === latest ? " · 現在" : ""}
               {rev.note ? ` · ${rev.note}` : ""}
             </span>
             <Button
@@ -83,7 +103,7 @@ export function SearchHistoryPanel({
             </Button>
           </li>
         ))}
-        {(project?.revisions.length ?? 0) === 0 && (
+        {revisions.length === 0 && (
           <li className={styles.empty}>履歴はまだありません</li>
         )}
       </ul>

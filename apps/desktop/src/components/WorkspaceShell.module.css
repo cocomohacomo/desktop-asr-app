@@ -1,0 +1,134 @@
+/* APP-08〜14 共通の枠: 上の帯 44px・左のワークスペースナビ 211px・ページ見出し。 */
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-surface);
+  font-family: var(--type-ui);
+}
+
+.topbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  height: var(--layout-header-height);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.app {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.crumb {
+  font-size: var(--type-ui-size);
+  color: var(--text-secondary);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: 211px minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px 12px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.navHeading {
+  margin: 0 0 4px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.navItem:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.navItem:disabled {
+  color: var(--state-disabled);
+  cursor: not-allowed;
+}
+
+.navItem:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.navActive {
+  border-left-color: var(--state-selected);
+  background: var(--bg-selected);
+  color: var(--state-selected);
+  font-weight: 600;
+}
+
+.page {
+  min-width: 0;
+  overflow: auto;
+  padding: 32px 32px 40px;
+}
+
+.pageHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: 16px;
+}
+
+.title {
+  margin: 0 0 8px;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.lead {
+  margin: 0;
+  font-size: var(--type-ui-size);
+  color: var(--text-secondary);
+}
+
+
+.scope {
+  display: inline-block;
+  margin-bottom: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.headActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

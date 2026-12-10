@@ -9,20 +9,14 @@ import type {
 } from "@desktop-asr/contract";
 import {
   AudioLines,
-  BookText,
   CircleAlert,
   CircleCheck,
-  FileAudio,
   FilePlus,
   FolderOpen,
-  House,
-  Layers,
   Lock,
   RotateCw,
   Search,
-  Settings,
   SquarePen,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -34,6 +28,10 @@ import { LeftoverBanner } from "./LeftoverBanner.tsx";
 import { ProjectCare } from "./ProjectCare.tsx";
 import { RecoveryBanner } from "./RecoveryBanner.tsx";
 import styles from "./HomeScreen.module.css";
+import {
+  WorkspaceShell,
+  type WorkspaceNavHandlers,
+} from "./WorkspaceShell.tsx";
 
 export interface HomeScreenProps {
   project: ProjectView | null;
@@ -49,9 +47,7 @@ export interface HomeScreenProps {
   onRecoverLeftover: (leftoverId: string) => void;
   onApplyRecovery: (recoveryId: string) => void;
   onOpenEditor: () => void;
-  onOpenSearch: () => void;
-  onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
-  onOpenBatch: () => void;
+  nav: WorkspaceNavHandlers;
 }
 
 const STATE_BADGE: Record<
@@ -66,33 +62,6 @@ const STATE_BADGE: Record<
     className: "badgeError",
   },
 };
-
-function NavItem({
-  icon: Icon,
-  label,
-  active = false,
-  disabled = false,
-  onClick,
-}: {
-  icon: LucideIcon;
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  onClick?: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={[styles.navItem, active ? styles.navActive : ""].join(" ")}
-      aria-current={active ? "page" : undefined}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <Icon size={16} aria-hidden="true" />
-      {label}
-    </button>
-  );
-}
 
 /** APP-08 Home / Projects: 左のナビ・3 つの入口・最近開いたプロジェクト。 */
 export function HomeScreen({
@@ -109,9 +78,7 @@ export function HomeScreen({
   onRecoverLeftover,
   onApplyRecovery,
   onOpenEditor,
-  onOpenSearch,
-  onOpenLibraries,
-  onOpenBatch,
+  nav,
 }: HomeScreenProps) {
   const [filter, setFilter] = useState("");
   const hasProject =
@@ -122,60 +89,20 @@ export function HomeScreen({
   );
 
   return (
-    <div className={styles.shell}>
-      <header className={styles.topbar}>
-        <span className={styles.app}>Desktop ASR</span>
-        <span className={styles.crumb}>ワークスペース</span>
-      </header>
-      <div className={styles.body}>
-        <nav className={styles.nav} aria-label="ワークスペース">
-          <p className={styles.navHeading}>ワークスペース</p>
-          <NavItem icon={House} label="ホーム" active />
-          <NavItem
-            icon={FileAudio}
-            label="音声を取り込む"
-            onClick={onImportAudio}
-          />
-          <NavItem icon={Layers} label="バッチ処理" onClick={onOpenBatch} />
-          <NavItem
-            icon={Search}
-            label="検索・履歴"
-            disabled={!hasProject}
-            onClick={onOpenSearch}
-          />
-          <NavItem
-            icon={Users}
-            label="話者ライブラリ"
-            onClick={() => onOpenLibraries("voiceprints")}
-          />
-          <NavItem
-            icon={BookText}
-            label="辞書ライブラリ"
-            onClick={() => onOpenLibraries("dictionaries")}
-          />
-          <NavItem
-            icon={Settings}
-            label="設定"
-            onClick={() => onOpenLibraries("settings")}
-          />
-        </nav>
-
-        <main className={styles.page}>
-          <div className={styles.pageHead}>
-            <div>
-              <h1 className={styles.title}>ホーム</h1>
-              <p className={styles.lead}>
-                プロジェクトを作成するか、既存の .vdoc を開きます。
-              </p>
-            </div>
-            {hasProject && (
-              <Button onClick={onOpenEditor}>
-                <SquarePen size={14} aria-hidden="true" />
-                {project?.name ?? "編集中"} に戻る
-              </Button>
-            )}
-          </div>
-
+    <WorkspaceShell
+      active="home"
+      nav={nav}
+      title="ホーム"
+      description="プロジェクトを作成するか、既存の .vdoc を開きます。"
+      actions={
+        hasProject && (
+          <Button onClick={onOpenEditor}>
+            <SquarePen size={14} aria-hidden="true" />
+            {project?.name ?? "編集中"} に戻る
+          </Button>
+        )
+      }
+    >
           <div className={styles.notices}>
             <RecoveryBanner
               recoveries={recoveries}
@@ -354,8 +281,6 @@ export function HomeScreen({
               onCommand={onCommand}
             />
           )}
-        </main>
-      </div>
-    </div>
+    </WorkspaceShell>
   );
 }

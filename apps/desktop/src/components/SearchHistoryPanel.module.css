@@ -70,3 +70,17 @@
   color: var(--text-muted);
   font-size: var(--type-meta-size);
 }
+
+.count {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+}
+
+.hitTime {
+  display: block;
+  color: var(--text-secondary);
+  font-family: var(--type-mono);
+  font-size: var(--type-meta-size);
+}

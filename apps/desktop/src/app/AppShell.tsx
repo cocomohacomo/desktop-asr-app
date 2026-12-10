@@ -10,6 +10,7 @@ import {
 } from "../components/LibrariesScreen.tsx";
 import { NoticeStack } from "../components/NoticeStack.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
+import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { MainEditor } from "./MainEditor.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
 import {
@@ -154,6 +155,47 @@ export function AppShell({
     setScreen("libraries");
   };
 
+  const importAudio = () => {
+    void askPath("import").then((path) => {
+      if (!path) return;
+      void session.run({ type: "ImportAudio", path }).then((result) => {
+        if (result.status === "accepted") setScreen("editor");
+      });
+    });
+  };
+
+  const hasProject =
+    Boolean(session.project?.path) ||
+    Boolean(session.project && session.project.name !== "無題");
+
+  /** APP-08〜14 共通の左ナビ。補助画面どうしは同じ戻り先を引き継ぐ。 */
+  const workspaceNav: WorkspaceNavHandlers = {
+    onHome: () => setScreen("home"),
+    onImportAudio: importAudio,
+    onBatch: () => {
+      if (screen === "home" || screen === "editor") setReturnScreen(screen);
+      setScreen("batch");
+    },
+    onSearch: () => {
+      setOpenSearch(true);
+      setScreen("editor");
+    },
+    onLibrary: (tab) => {
+      setLibraryTab(tab);
+      if (screen === "home" || screen === "editor") setReturnScreen(screen);
+      setScreen("libraries");
+    },
+    searchDisabled: !hasProject && returnScreen !== "editor",
+  };
+
+  const returnToEditor =
+    hasProject || returnScreen === "editor"
+      ? () => {
+          setOpenSearch(false);
+          setScreen("editor");
+        }
+      : undefined;
+
   const versionNote =
     session.coreVersion && session.coreVersion !== CONTRACT_VERSION
       ? `（契約不一致 UI ${CONTRACT_VERSION} / コア ${session.coreVersion}）`
@@ -190,18 +232,7 @@ export function AppShell({
               if (result.status === "accepted") setScreen("editor");
             });
           }}
-          onOpenSearch={() => {
-            setOpenSearch(true);
-            setScreen("editor");
-          }}
-          onImportAudio={() => {
-            void askPath("import").then((path) => {
-              if (!path) return;
-              void session.run({ type: "ImportAudio", path }).then((result) => {
-                if (result.status === "accepted") setScreen("editor");
-              });
-            });
-          }}
+          onImportAudio={importAudio}
           onRecoverLeftover={(leftoverId) => {
             void runGuarded({ type: "RecoverLeftover", leftoverId }).then(
               (result) => {
@@ -217,11 +248,7 @@ export function AppShell({
             );
           }}
           onOpenEditor={() => setScreen("editor")}
-          onOpenLibraries={(tab) => openLibraries(tab, "home")}
-          onOpenBatch={() => {
-            setReturnScreen("home");
-            setScreen("batch");
-          }}
+          nav={workspaceNav}
         />
       )}
 
@@ -247,14 +274,14 @@ export function AppShell({
       {screen === "libraries" && (
         <LibrariesScreen
           tab={libraryTab}
-          onTabChange={setLibraryTab}
           voiceprints={session.voiceprints}
           dictionaries={session.dictionaries}
           dictionaryTerms={session.dictionaryTerms}
           features={session.features}
           appDbBackups={session.appDbBackups}
           onCommand={session.run}
-          onBack={() => setScreen(returnScreen)}
+          nav={workspaceNav}
+          onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
         />
@@ -264,7 +291,8 @@ export function AppShell({
         <BatchScreen
           batch={session.batch}
           onCommand={session.run}
-          onBack={() => setScreen(returnScreen)}
+          nav={workspaceNav}
+          onReturnToEditor={returnToEditor}
           askEnqueue={async () => {
             const pathsRaw = await askPath("batchPaths");
             if (!pathsRaw) return null;

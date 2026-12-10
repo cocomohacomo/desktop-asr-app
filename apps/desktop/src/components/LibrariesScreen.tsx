@@ -10,19 +10,48 @@ import type {
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./LibrariesScreen.module.css";
+import {
+  WorkspaceShell,
+  type WorkspaceNavHandlers,
+} from "./WorkspaceShell.tsx";
 
 export type LibraryTab = "voiceprints" | "dictionaries" | "settings";
 
+/** APP-12〜14 のページ見出し（範囲・題・説明）。 */
+const PAGE: Record<
+  LibraryTab,
+  { scope: string; title: string; description: string }
+> = {
+  voiceprints: {
+    scope: "アプリ共通ライブラリ",
+    title: "話者ライブラリ",
+    description:
+      "話者割当はプロジェクト、声紋本体は ASR ライブラリの暗号化声紋ストア（この PC）で管理します。",
+  },
+  dictionaries: {
+    scope: "アプリ共通ライブラリ",
+    title: "辞書ライブラリ",
+    description: "共通辞書と追加辞書の語句を管理します。",
+  },
+  settings: {
+    scope: "アプリ共通設定",
+    title: "設定",
+    description:
+      "この PC のアプリ共通設定を管理します。プロジェクト単位の認識条件は、編集画面の ASR 設定で変更します。",
+  },
+};
+
 export interface LibrariesScreenProps {
   tab: LibraryTab;
-  onTabChange: (tab: LibraryTab) => void;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
   features: FeatureEntry[];
   appDbBackups: AppDbBackupsView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
-  onBack: () => void;
+  nav: WorkspaceNavHandlers;
+  /** プロジェクトが開いているとき、編集画面へ戻る。 */
+  onReturnToEditor?: () => void;
   askPath: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
   askPassphrase: () => Promise<string | null>;
 }
@@ -30,14 +59,14 @@ export interface LibrariesScreenProps {
 /** APP-12 / APP-13 / APP-14 補助画面。 */
 export function LibrariesScreen({
   tab,
-  onTabChange,
   voiceprints,
   dictionaries,
   dictionaryTerms,
   features,
   appDbBackups,
   onCommand,
-  onBack,
+  nav,
+  onReturnToEditor,
   askPath,
   askPassphrase,
 }: LibrariesScreenProps) {
@@ -68,31 +97,18 @@ export function LibrariesScreen({
       : [];
 
   return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <Button onClick={onBack}>戻る</Button>
-        <h1 className={styles.title}>ライブラリと設定</h1>
-        <div className={styles.tabs} role="tablist">
-          {(
-            [
-              ["voiceprints", "話者"],
-              ["dictionaries", "辞書"],
-              ["settings", "設定"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              className={tab === id ? styles.tabActive : styles.tab}
-              onClick={() => onTabChange(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </header>
+    <WorkspaceShell
+      active={tab}
+      nav={nav}
+      scope={PAGE[tab].scope}
+      title={PAGE[tab].title}
+      description={PAGE[tab].description}
+      actions={
+        onReturnToEditor && (
+          <Button onClick={onReturnToEditor}>編集画面に戻る</Button>
+        )
+      }
+    >
 
       {tab === "voiceprints" && (
         <section className={styles.panel} aria-label="話者ライブラリ">
@@ -422,6 +438,6 @@ export function LibrariesScreen({
           </ul>
         </section>
       )}
-    </div>
+    </WorkspaceShell>
   );
 }

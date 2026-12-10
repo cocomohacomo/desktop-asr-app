@@ -1,83 +1,94 @@
-.page {
-  height: 100%;
-  overflow: auto;
-  background: linear-gradient(180deg, #eef2f6 0%, var(--bg-canvas) 40%);
-}
-
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-6);
-  border-bottom: 1px solid var(--border-subtle);
+/* APP-10 Batch Queue: 全体の進捗とファイル別の表。枠は WorkspaceShell。 */
+.panel {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
   background: var(--bg-panel);
 }
 
-.title {
-  margin: 0;
+.panelTitle {
+  margin: 0 0 8px;
   font-size: var(--type-heading-size);
 }
 
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-left: auto;
+.summary {
+  margin: 0 0 4px;
+  font-size: var(--type-ui-size);
+  font-weight: 600;
 }
 
-.summary,
 .warn {
-  margin: var(--space-4) var(--space-6) 0;
-  color: var(--text-secondary);
+  margin: 0 0 12px;
+  color: var(--state-warning);
   font-size: var(--type-meta-size);
 }
 
-.warn {
-  color: var(--state-warning);
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-ui-size);
 }
 
-.list {
-  list-style: none;
-  margin: var(--space-4) var(--space-6) var(--space-6);
-  padding: var(--space-3);
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+.table th {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  text-align: left;
 }
 
-.row {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-  align-items: flex-start;
-  padding: var(--space-3) 0;
-  border-top: 1px solid var(--border-subtle);
+.table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
 }
 
-.row:first-child {
-  border-top: 0;
+.empty {
+  color: var(--text-muted);
 }
 
 .name {
   color: var(--text-primary);
-  font-size: var(--type-ui-size);
 }
 
 .meta {
-  margin-top: var(--space-1);
+  margin: 2px 0 0;
   color: var(--text-muted);
   font-size: var(--type-meta-size);
 }
 
 .error {
-  margin-top: var(--space-1);
   color: var(--state-error);
+}
+
+.state {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
   font-size: var(--type-meta-size);
+}
+
+.stateError {
+  border-color: var(--state-error);
+  color: var(--state-error);
+}
+
+.stateOk {
+  border-color: var(--state-success);
+  color: var(--state-success);
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.note {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
 }
