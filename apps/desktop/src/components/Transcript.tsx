@@ -61,12 +61,13 @@ function primarySpeaker(
   segment: SegmentView,
   names: Map<string, string>,
 ): string {
-  const speakerIds = new Set(
-    segment.speakerSpans
-      .map((span) => span.speakerId)
-      .filter((id): id is string => id !== null),
-  );
-  if (speakerIds.size > 1) return "複数（" + speakerIds.size + "）";
+  const speakerIds = new Set(segment.speakerSpans.map((span) => span.speakerId));
+  if (speakerIds.size > 1) {
+    const namedSpeakers = [...speakerIds].filter((id) => id !== null).length;
+    return namedSpeakers > 0
+      ? "複数（" + namedSpeakers + "人・未割当を含む）"
+      : "未割当";
+  }
   const first = segment.speakerSpans[0]?.speakerId;
   if (!first) return "未割当";
   return names.get(first) ?? "話者";
@@ -308,6 +309,7 @@ export function Transcript({
     });
   };
 
+  const segments = document?.segments ?? [];
   const selectedCount = selected.size;
   const speakers = document?.speakers ?? [];
   const selectedSegment =
@@ -319,17 +321,19 @@ export function Transcript({
       .map((span) => span.speakerId)
       .filter((id): id is string => id !== null),
   );
+  const canAuditionSelectedSegment = Boolean(
+    selectedSegment && document?.audio && !selectedSegment.locked,
+  );
   const canEnrollSelectedVoiceprint = Boolean(
-    selectedSegment &&
-      document?.audio &&
+    canAuditionSelectedSegment &&
       !readOnly &&
-      !selectedSegment.locked &&
+      selectedSegment &&
       selectedSegment.end > selectedSegment.start &&
       (selectedSegment.end - selectedSegment.start) / rate >= 3 &&
       selectedSpeakerIds.size <= 1,
   );
   const auditionSelectedSegment = async () => {
-    if (!selectedSegment || !canEnrollSelectedVoiceprint) return;
+    if (!selectedSegment || !canAuditionSelectedSegment) return;
     const selectedResult = await latest.current.onCommand({
       type: "SetLoopSegment",
       segmentId: selectedSegment.id,
@@ -354,7 +358,6 @@ export function Transcript({
 
   // Keep the expensive segment element tree stable when only unrelated document metadata changes.
   // Event handlers read the current revision and callbacks through scalar dependencies/refs.
-  const segments = document?.segments ?? [];
   const documentRevision = document?.docRevision;
   const segmentList = useMemo(
     () =>
@@ -596,11 +599,11 @@ export function Transcript({
           {selectedSegment && (
             <>
               <Button
-                disabled={!canEnrollSelectedVoiceprint}
+                disabled={!canAuditionSelectedSegment}
                 title={
-                  canEnrollSelectedVoiceprint
+                  canAuditionSelectedSegment
                     ? "選択した発話をループ再生して試聴"
-                    : "3秒以上の単一話者の発話を選択してください"
+                    : "音声があり、再認識ロック中でない発話を選択してください"
                 }
                 onClick={() => void auditionSelectedSegment()}
               >
