@@ -430,7 +430,8 @@ impl Actor {
                 }
                 // バッチの処理中の Job を止め、中断と記録してから終える。
                 self.batch_on_exit();
-                self.release_lock();
+                // Keep the project lock until Final events and the final recovery snapshot
+                // have been persisted by the post-loop shutdown drain.
                 // Finish an in-flight journal write before deciding whether its file is needed.
                 self.wait_for_edit_journal();
                 // Stop/join feeders and recording before leaving the actor loop. Their
@@ -969,6 +970,8 @@ impl CoreHandle {
                 actor.journal_on_exit();
                 actor.backup_on_exit();
                 actor.app_db_backup_on_exit();
+                // No other process may open/write this project until final recovery data is durable.
+                actor.release_lock();
                 // 録音ファイルはもう使わない（残ったものは次の起動で復旧候補になる）。
                 for marker in std::mem::take(&mut actor.active_markers) {
                     if let Err(e) = crate::recovery::remove_active_marker(&marker) {
