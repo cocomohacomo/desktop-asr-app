@@ -416,17 +416,7 @@ impl Actor {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
             }
-            Message::JobFinished(job, error) => {
-                if self.feeding.as_ref().is_some_and(|f| f.job == job) {
-                    self.feeding = None;
-                }
-                let mut events = self.core.finish_job(job, error);
-                let (more, actions) = self.core.playback_after_change();
-                events.extend(more);
-                events.extend(self.perform(actions));
-                events.extend(self.start_catchup());
-                self.broadcast(&events);
-            }
+            Message::JobFinished(job, error) => self.job_finished(job, error, true),
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
                 if let Some(feeding) = self.feeding.take() {
@@ -438,8 +428,8 @@ impl Actor {
                 // Finish an in-flight journal write before deciding whether its file is needed.
                 self.wait_for_edit_journal();
                 self.journal_on_exit();
-                // 録音は残りを永続化してから止める。
-                drop(self.recorder.take());
+                // 録音中なら Final の確定処理まで開始し、worker の JoinHandle を保持する。
+                self.finish_recording();
                 for worker in self.recording_stops.drain(..) {
                     if worker.join().is_err() {
                         eprintln!("app-core: 録音停止スレッドが異常終了しました");
@@ -452,6 +442,20 @@ impl Actor {
             }
         }
         true
+    }
+
+    fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        if self.feeding.as_ref().is_some_and(|feeding| feeding.job == job) {
+            self.feeding = None;
+        }
+        let mut events = self.core.finish_job(job, error);
+        let (more, actions) = self.core.playback_after_change();
+        events.extend(more);
+        events.extend(self.perform(actions));
+        if resume_catchup {
+            events.extend(self.start_catchup());
+        }
+        self.broadcast(&events);
     }
 
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
@@ -890,9 +894,18 @@ impl CoreHandle {
                 }
                 // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
                 for message in receiver.try_iter() {
-                    if let Message::Recording(event) = message {
-                        let events = actor.recording_event(*event);
-                        actor.broadcast(&events);
+                    match message {
+                        Message::Recording(event) => {
+                            let events = actor.recording_event(*event);
+                            actor.broadcast(&events);
+                        }
+                        Message::Asr(generation, delivery) => {
+                            let events = actor.engine_delivery(generation, *delivery);
+                            actor.broadcast(&events);
+                        }
+                        Message::JobFinished(job, error) => actor.job_finished(job, error, false),
+                        Message::EnginePanicked(generation) => actor.engine_panicked(generation),
+                        _ => {}
                     }
                 }
                 if let Some(tail) = actor.recording_tail.take()
