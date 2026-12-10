@@ -225,12 +225,18 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         .write(true)
         .create_new(true)
         .open(pending)?;
-    if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
+    let staged = file.write_all(body).and_then(|()| file.sync_all())
+        .and_then(|()| crate::fault::point("lock.claim_staged").map_err(std::io::Error::other));
+    if let Err(error) = staged {
         drop(file);
         let _ = std::fs::remove_file(pending);
         return Err(error);
     }
     drop(file);
+    if let Err(error) = crate::fault::point("lock.claim_before_publish").map_err(std::io::Error::other) {
+        let _ = std::fs::remove_file(pending);
+        return Err(error);
+    }
 
     // hard_link is atomic and does not replace an existing claim. If the
     // filesystem does not support it, fail closed rather than weaken locking.
@@ -238,7 +244,10 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         let _ = std::fs::remove_file(pending);
         return Err(error);
     }
-    let _ = std::fs::remove_file(pending);
+    // If this phase fails or the process stops, keep the published owner claim.
+    // A later process can reclaim it only after verifying that this owner is dead.
+    crate::fault::point("lock.claim_published").map_err(std::io::Error::other)?;
+    std::fs::remove_file(pending)?;
     Ok(())
 }
 
@@ -256,7 +265,9 @@ fn reclaim_stale_claim(path: &Path, observed: &[u8], me: &Owner) -> bool {
     {
         return false;
     }
-    std::fs::remove_file(path).is_ok()
+    crate::fault::point("lock.claim_reclaim")
+        .and_then(|()| std::fs::remove_file(path).map_err(|e| e.to_string()))
+        .is_ok()
 }
 
 pub(crate) fn release_claim(path: &Path, me: &Owner) {
@@ -265,7 +276,9 @@ pub(crate) fn release_claim(path: &Path, me: &Owner) {
         // it as stale after this process exits.
         return;
     };
-    remove_claim_if_owned(path, me);
+    if crate::fault::point("lock.claim_release").is_ok() {
+        remove_claim_if_owned(path, me);
+    }
 }
 
 fn remove_claim_if_owned(path: &Path, me: &Owner) {
@@ -593,6 +606,49 @@ mod tests {
         assert!(legacy_tombstone.exists());
         assert!(appended_path(&claim_path, ".guard").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_fault_before_publish_leaves_no_public_claim() {
+        let dir = dir("claim-before-publish");
+        let path = dir.join("recording.claim");
+        let owner = Owner::current();
+        crate::fault::arm("lock.claim_before_publish", 1);
+        assert!(acquire_claim(&path, &owner).is_err());
+        crate::fault::disarm();
+        assert!(!path.exists(), "claim must not become visible before publication");
+        assert!(!appended_path(&path, ".pending").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn claim_fault_after_publish_keeps_owned_claim_until_release() {
+        let dir = dir("claim-after-publish");
+        let path = dir.join("recording.claim");
+        let owner = Owner::current();
+        crate::fault::arm("lock.claim_published", 1);
+        assert!(acquire_claim(&path, &owner).is_err());
+        crate::fault::disarm();
+        let published: Owner = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(published, owner, "published claim must contain the complete owner record");
+        release_claim(&path, &owner);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_claim_release_leaves_owner_marker_for_safe_recovery() {
+        let dir = dir("claim-release-failure");
+        let path = dir.join("recording.claim");
+        let owner = Owner::current();
+        acquire_claim(&path, &owner).unwrap();
+        crate::fault::arm("lock.claim_release", 1);
+        release_claim(&path, &owner);
+        crate::fault::disarm();
+        assert_eq!(serde_json::from_slice::<Owner>(&std::fs::read(&path).unwrap()).unwrap(), owner);
+        release_claim(&path, &owner);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
