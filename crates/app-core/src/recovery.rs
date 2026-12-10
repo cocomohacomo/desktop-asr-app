@@ -366,12 +366,15 @@ impl Core {
             .iter()
             .find(|recovery| recovery.id == id)
             .and_then(|recovery| recovery.info.as_ref().ok())
-            .map_or_else(|| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "recovered audio frame count is unavailable",
-                ))
-            }, |info| audio::read_gaps_within_frames(&path, info.frames));
+            .map_or_else(
+                || {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "recovered audio frame count is unavailable",
+                    ))
+                },
+                |info| audio::read_gaps_within_frames(&path, info.frames),
+            );
         let gaps = match gaps_result {
             Ok(gaps) => crate::recording::gaps_notice(&gaps, rate_hz),
             Err(error) => Some(CoreEvent::Notice {
