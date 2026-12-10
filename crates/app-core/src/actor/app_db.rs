@@ -7,7 +7,10 @@ use std::thread;
 use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
 
 use super::{Actor, Message};
-use crate::db_backup::{DB_BACKUP_INTERVAL, DbBackupInfo, DbBackups, Sealer, losses};
+use crate::db_backup::{
+    DB_BACKUP_INTERVAL, DbBackupInfo, DbBackups, InterruptedRestore, Sealer,
+    finish_interrupted_restore, losses,
+};
 
 type Outcome = (CommandResult, Vec<CoreEvent>);
 
@@ -68,6 +71,32 @@ impl Actor {
             }
         }
         let mut events = Vec::new();
+        // 前回、DB の置き換え（復元）の途中で止まっていたら、開く前に揃える。揃えられなければ
+        // DB を開かない（無い DB を空で作り直して、退避した元の DB を見失わないため）。
+        match finish_interrupted_restore(&data_dir.join(APP_DB_BACKUP_DIR)) {
+            Ok(InterruptedRestore::None) => {}
+            Ok(InterruptedRestore::Completed { aside }) => events.push(notice(
+                NoticeLevel::Warning,
+                "appDbRestoreFinished",
+                format!(
+                    "前回、設定・辞書の復元の途中で終了していましたが、復元は終わっていました。\
+                     戻す前のデータベースは {} に残しています。",
+                    aside.display()
+                ),
+            )),
+            Ok(InterruptedRestore::RolledBack) => events.push(notice(
+                NoticeLevel::Warning,
+                "appDbRestoreRolledBack",
+                "前回、設定・辞書の復元の途中で終了したため、復元する前のデータベースに戻しました。"
+                    .into(),
+            )),
+            Err(reason) => {
+                events.push(notice(NoticeLevel::Error, "appDbRestoreStuck", reason.clone()));
+                self.app_db.unavailable = Some(reason);
+                events.extend(self.app_db_changed());
+                return events;
+            }
+        }
         if db.exists()
             && matches!(store::Store::open(db), Err(store::StoreError::Corrupt(_)))
             && let Some(backups) = self.app_db.backups.clone()

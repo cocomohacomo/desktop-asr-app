@@ -23,6 +23,7 @@ mod core;
 mod db_backup;
 pub mod demo;
 mod edit_journal;
+mod fault;
 mod learning;
 mod lock;
 mod playback;

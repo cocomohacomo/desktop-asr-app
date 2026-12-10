@@ -105,6 +105,15 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// DB と一緒にできるファイル（WAL など）。本体は最後（空の接尾辞）。
+const DB_PARTS: [&str; 4] = ["-wal", "-shm", "-journal", ""];
+
+fn db_part(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// SQLite の DB と一緒にできるファイル（WAL など）も含めて動かす。
 fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_file() {
@@ -115,14 +124,8 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     // Never let platform-specific rename semantics overwrite an unrelated target
     // database or sidecar. Validate the complete destination set before moving any file.
-    for suffix in ["-wal", "-shm", "-journal", ""] {
-        let target = if suffix.is_empty() {
-            to.to_path_buf()
-        } else {
-            let mut name = to.as_os_str().to_owned();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
+    for suffix in DB_PARTS {
+        let target = db_part(to, suffix);
         if target.exists() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -133,25 +136,16 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
     // Move sidecars first and the database last. If any rename fails, roll every
     // completed move back in reverse order so callers never receive a half-moved DB.
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(4);
-    for suffix in ["-wal", "-shm", "-journal", ""] {
-        let source = if suffix.is_empty() {
-            from.to_path_buf()
-        } else {
-            let mut name = from.as_os_str().to_owned();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
+    for suffix in DB_PARTS {
+        let source = db_part(from, suffix);
         if !source.exists() {
             continue;
         }
-        let target = if suffix.is_empty() {
-            to.to_path_buf()
-        } else {
-            let mut name = to.as_os_str().to_owned();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
-        if let Err(error) = std::fs::rename(&source, &target) {
+        let target = db_part(to, suffix);
+        if let Err(error) = crate::fault::point("db_backup.move_part")
+            .map_err(std::io::Error::other)
+            .and_then(|()| std::fs::rename(&source, &target))
+        {
             let mut rollback_errors = Vec::new();
             for (moved_to, moved_from) in moves.iter().rev() {
                 if let Err(rollback) = std::fs::rename(moved_to, moved_from) {
@@ -172,11 +166,8 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn remove_db(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut side = path.as_os_str().to_owned();
-        side.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(side));
+    for suffix in DB_PARTS {
+        let _ = std::fs::remove_file(db_part(path, suffix));
     }
 }
 
@@ -394,11 +385,30 @@ impl DbBackups {
     }
 
     /// 今の DB を退避して、検査済みの `restored` に置き換える。退避したファイルを返す。
+    ///
+    /// 置き換えは複数の rename なので、始める前に「復元の途中」の記録（[`RESTORE_INTENT`]）を
+    /// 永続化し、終わってから消す。途中でプロセスが止まっても、次の起動で
+    /// [`finish_interrupted_restore`] が元の DB か置き換えた DB のどちらかに揃える
+    /// （空の DB を作って元の DB を見失わない）。
     pub fn replace(&self, db: &Path, restored: &Path, kind: &str) -> Result<PathBuf, String> {
         let aside = self.dir.join(format!("{kind}-{:013}.db", now_ms()));
-        if db.exists() {
-            move_db(db, &aside).map_err(|e| format!("今の DB を退避できません: {e}"))?;
+        let intent = RestoreIntent {
+            db: db.to_owned(),
+            aside: aside.clone(),
+            restored: restored.to_owned(),
+        };
+        write_intent(&self.dir, &intent)
+            .map_err(|e| format!("DB の置き換えを始められません（記録を書けません）: {e}"))?;
+        if db.exists()
+            && let Err(e) = move_db(db, &aside)
+        {
+            // move_db は自分で巻き戻す。巻き戻せなかったときは記録を残して次の起動で揃える。
+            if db.exists() {
+                let _ = clear_intent(&self.dir);
+            }
+            return Err(format!("今の DB を退避できません: {e}"));
         }
+        crate::fault::point("db_backup.replace_aside_done")?;
         if let Err(e) = move_db(restored, db) {
             // Preserve the original DB even when the replacement itself only partly moved.
             let rollback = if aside.exists() {
@@ -408,11 +418,18 @@ impl DbBackups {
             } else {
                 None
             };
+            if rollback.is_none() {
+                let _ = clear_intent(&self.dir);
+            }
             return Err(format!(
                 "DB を置き換えられません: {e}{}",
                 rollback.unwrap_or_default()
             ));
         }
+        let _ = sync_directory(db.parent().unwrap_or_else(|| Path::new(".")));
+        crate::fault::point("db_backup.replace_done")?;
+        clear_intent(&self.dir)
+            .map_err(|e| format!("DB は置き換えましたが、途中の記録を消せません: {e}"))?;
         self.trim_aside(kind);
         Ok(aside)
     }
@@ -443,6 +460,134 @@ impl DbBackups {
     pub fn scratch(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.restoring.db"))
     }
+}
+
+/// DB の置き換えの途中の記録（置き場の中）。
+pub const RESTORE_INTENT: &str = "restore-intent.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreIntent {
+    db: PathBuf,
+    aside: PathBuf,
+    restored: PathBuf,
+}
+
+fn write_intent(dir: &Path, intent: &RestoreIntent) -> std::io::Result<()> {
+    let body = serde_json::to_vec_pretty(intent).map_err(std::io::Error::other)?;
+    let target = dir.join(RESTORE_INTENT);
+    let temp = dir.join(format!("{RESTORE_INTENT}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(&body)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, &target)?;
+        sync_directory(dir)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn clear_intent(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join(RESTORE_INTENT)) {
+        Ok(()) => sync_directory(dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 途中で止まった DB の置き換えを揃えた結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterruptedRestore {
+    /// 途中の記録は無い。
+    None,
+    /// 置き換えは終わっていた（今の DB は復元したもの。元の DB は `aside`）。
+    Completed { aside: PathBuf },
+    /// 置き換えの前に止まっていたので元の DB に戻した。
+    RolledBack,
+}
+
+/// 起動時（DB を開く前）に、前回止まった DB の置き換えを揃える。
+///
+/// - DB の本体があれば、置き換えは終わっている（本体は最後に動かす）か始まっていない。
+///   退避の途中で WAL などだけ動いていれば DB の隣へ戻す。
+/// - DB の本体が無く退避した本体があれば、元の DB に戻す（復元途中のファイルは復元用の
+///   一時ファイルへ戻す）。
+/// - どちらも無ければ揃えられない: 記録を残して失敗を返す（空の DB で上書きしない）。
+pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, String> {
+    let path = dir.join(RESTORE_INTENT);
+    let intent: RestoreIntent = match std::fs::read(&path) {
+        Ok(body) => serde_json::from_slice(&body).map_err(|e| {
+            format!(
+                "DB の置き換えの途中の記録が壊れています（{}）: {e}",
+                path.display()
+            )
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(InterruptedRestore::None);
+        }
+        Err(error) => return Err(format!("DB の置き換えの途中の記録を読めません: {error}")),
+    };
+    let RestoreIntent {
+        db,
+        aside,
+        restored,
+    } = &intent;
+    let outcome = if db.is_file() {
+        if aside.is_file() {
+            InterruptedRestore::Completed {
+                aside: aside.clone(),
+            }
+        } else {
+            // 退避の途中（WAL などだけ先に動いた）なら、本体の隣へ戻す。
+            for suffix in &DB_PARTS[..3] {
+                let (moved, home) = (db_part(aside, suffix), db_part(db, suffix));
+                if moved.exists() && !home.exists() {
+                    std::fs::rename(&moved, &home)
+                        .map_err(|e| format!("DB の付随ファイルを戻せません: {e}"))?;
+                }
+            }
+            InterruptedRestore::RolledBack
+        }
+    } else if aside.is_file() {
+        // 置き換えの途中: DB の場所にある付随ファイルは復元したもの。復元用の一時ファイルへ戻す。
+        for suffix in &DB_PARTS[..3] {
+            let (stray, back) = (db_part(db, suffix), db_part(restored, suffix));
+            if stray.exists() {
+                if back.exists() {
+                    return Err(format!(
+                        "DB の置き換えを揃えられません（{} と {} の両方があります）。元の DB は {} にあります。",
+                        stray.display(),
+                        back.display(),
+                        aside.display()
+                    ));
+                }
+                std::fs::rename(&stray, &back)
+                    .map_err(|e| format!("復元途中のファイルを戻せません: {e}"))?;
+            }
+        }
+        move_db(aside, db)
+            .map_err(|e| format!("元の DB（{}）を戻せません: {e}", aside.display()))?;
+        InterruptedRestore::RolledBack
+    } else {
+        return Err(format!(
+            "DB の置き換えの途中で止まり、元の DB も置き換える DB も見つかりません（記録: {}）。\
+             空の DB で上書きしないよう、設定・辞書を読み込みません。",
+            path.display()
+        ));
+    };
+    if let Some(parent) = db.parent() {
+        let _ = sync_directory(parent);
+    }
+    clear_intent(dir).map_err(|e| format!("DB の置き換えの途中の記録を消せません: {e}"))?;
+    Ok(outcome)
 }
 
 /// 復元で失われる範囲（今の DB にあってバックアップに無い、または語が減る辞書）。
@@ -548,6 +693,148 @@ mod tests {
         assert_eq!(std::fs::read(&from_shm).unwrap(), b"shm");
         assert!(!to.exists());
         assert!(!to_wal.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct PlainSealer;
+    impl Sealer for PlainSealer {
+        fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+            std::fs::write(path, data).map_err(|e| e.to_string())
+        }
+        fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+            std::fs::read(path).map_err(|e| e.to_string())
+        }
+    }
+
+    /// 復元の置き換えの試験用の置き場（今の DB と WAL、復元する DB と WAL）。
+    fn restore_fixture(label: &str) -> (PathBuf, DbBackups, PathBuf, PathBuf) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "db-restore-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backups = DbBackups::open(&dir.join("backups"), Arc::new(PlainSealer)).unwrap();
+        let db = dir.join("app.db");
+        std::fs::write(&db, b"old").unwrap();
+        std::fs::write(db_part(&db, "-wal"), b"old-wal").unwrap();
+        let restored = backups.scratch("restore");
+        std::fs::write(&restored, b"new").unwrap();
+        std::fs::write(db_part(&restored, "-wal"), b"new-wal").unwrap();
+        (dir, backups, db, restored)
+    }
+
+    fn read(path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    fn aside_of(backups: &DbBackups) -> Option<PathBuf> {
+        std::fs::read_dir(&backups.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.extension().is_some_and(|e| e == "db")
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("before-restore-"))
+            })
+    }
+
+    /// 置き換えのどの段で止まっても、次の起動で「元の DB と WAL」か「復元した DB と WAL
+    /// （元の DB と WAL は退避先）」のどちらかに揃う（R22-B1）。
+    #[test]
+    fn restore_interrupted_at_any_step_is_settled_on_next_start() {
+        let (dir, backups, db, restored) = restore_fixture("probe");
+        let points = crate::fault::record(|| {
+            backups.replace(&db, &restored, "before-restore").unwrap();
+        });
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(points.len() >= 5, "故障注入点: {points:?}");
+
+        for (index, point) in points.iter().enumerate() {
+            let nth = points[..=index].iter().filter(|p| *p == point).count();
+            let (dir, backups, db, restored) = restore_fixture("crash");
+            crate::fault::arm_crash(point, nth);
+            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                backups.replace(&db, &restored, "before-restore")
+            }));
+            assert!(crashed.is_err(), "{point}#{nth} で止まる");
+
+            let settled = finish_interrupted_restore(&backups.dir).unwrap();
+            assert!(
+                !backups.dir.join(RESTORE_INTENT).exists(),
+                "{point}#{nth}: 記録を消す"
+            );
+            let current = (read(&db), read(&db_part(&db, "-wal")));
+            if current == (Some(b"old".to_vec()), Some(b"old-wal".to_vec())) {
+                assert_eq!(settled, InterruptedRestore::RolledBack, "{point}#{nth}");
+                // 復元する DB も失われていない（もう一度復元できる）。
+                assert_eq!(
+                    read(&restored).as_deref(),
+                    Some(&b"new"[..]),
+                    "{point}#{nth}"
+                );
+            } else {
+                assert_eq!(
+                    current,
+                    (Some(b"new".to_vec()), Some(b"new-wal".to_vec())),
+                    "{point}#{nth}: 元か復元のどちらかに揃う"
+                );
+                let aside = aside_of(&backups).expect("元の DB は退避先に残る");
+                assert_eq!(
+                    settled,
+                    InterruptedRestore::Completed {
+                        aside: aside.clone()
+                    }
+                );
+                assert_eq!(read(&aside).as_deref(), Some(&b"old"[..]));
+                assert_eq!(
+                    read(&db_part(&aside, "-wal")).as_deref(),
+                    Some(&b"old-wal"[..])
+                );
+            }
+            // もう一度呼んでも何もしない（冪等）。
+            assert_eq!(
+                finish_interrupted_restore(&backups.dir),
+                Ok(InterruptedRestore::None)
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn failed_restore_step_rolls_back_and_clears_the_record() {
+        let (dir, backups, db, restored) = restore_fixture("fail");
+        // 復元する WAL を動かした直後の 2 つ目の移動（復元の本体）を失敗させる。
+        crate::fault::arm("db_backup.move_part", 4);
+        assert!(backups.replace(&db, &restored, "before-restore").is_err());
+        assert_eq!(read(&db).as_deref(), Some(&b"old"[..]));
+        assert_eq!(
+            read(&db_part(&db, "-wal")).as_deref(),
+            Some(&b"old-wal"[..])
+        );
+        assert_eq!(read(&restored).as_deref(), Some(&b"new"[..]));
+        assert!(!backups.dir.join(RESTORE_INTENT).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_record_without_any_database_is_kept_and_reported() {
+        let (dir, backups, db, restored) = restore_fixture("lost");
+        write_intent(
+            &backups.dir,
+            &RestoreIntent {
+                db: db.clone(),
+                aside: backups.dir.join("before-restore-1.db"),
+                restored: restored.clone(),
+            },
+        )
+        .unwrap();
+        std::fs::remove_file(&db).unwrap();
+        assert!(finish_interrupted_restore(&backups.dir).is_err());
+        assert!(backups.dir.join(RESTORE_INTENT).exists(), "記録は残す");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

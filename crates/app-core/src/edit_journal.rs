@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use vdoc::{History, ProjectSnapshot, RevisionPlan};
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
+use crate::fault;
 use crate::recognition::AudioTrack;
 
 /// 記録の中身の版。
@@ -101,35 +102,59 @@ pub fn meta_path(snapshot: &Path) -> PathBuf {
 }
 
 /// 記録を書く（.vdoc を原子的に置き換えてから情報を置き換える）。
+///
+/// 世代はスナップショットの SHA-256 と順序番号で結ぶ（情報が指すハッシュと中身が違う組は
+/// 採らない）。どの段で落ちても、直前の正常な組（primary か backup）が必ず残る:
+/// 1. primary の組が正常なら、それを backup へ写す（backup の 2 ファイルの間で落ちても
+///    primary は未変更）。
+/// 2. primary のスナップショットを置き換える（ここから情報の置き換えまでは primary の組が
+///    不一致になり、1 の backup が使われる）。
+/// 3. 新しいハッシュを入れた情報を置き換える。
+///
+/// ディレクトリの永続化を確かめられなかったときは、組を揃えたうえで失敗を返す
+/// （書けたことにしない。次の機会に書き直す）。
 pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Keep the last known-good pair before replacing either member. If the process
-    // dies between snapshot and metadata commits, recovery can still use this pair.
     if inspect(path).is_ok() {
         let backup = backup_path(path);
+        fault::point("edit_journal.backup_snapshot")?;
         copy_atomic(path, &backup)?;
+        fault::point("edit_journal.backup_meta")?;
         copy_atomic(&meta_path(path), &meta_path(&backup))?;
     }
-    vdoc::save(path, &job.snapshot).map_err(|e| e.message)?;
+    fault::point("edit_journal.primary_snapshot")?;
+    let saved = vdoc::save(path, &job.snapshot).map_err(|e| e.message)?;
+    fault::point("edit_journal.primary_snapshot_written")?;
     let mut meta_value = job.meta.clone();
     meta_value.snapshot_sha256 = Some(hash_file(path)?);
     let body = serde_json::to_vec_pretty(&meta_value).map_err(|e| e.to_string())?;
     let meta = meta_path(path);
     let (temp, mut file) = create_temp_file(&meta)?;
-    let result = (|| {
+    let result = (|| -> Result<(), String> {
         file.write_all(&body).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
+        fault::point("edit_journal.primary_meta")?;
         replace_file(&temp, &meta)?;
+        fault::point("edit_journal.primary_meta_written")?;
         sync_parent(&meta)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    result
+    result?;
+    match saved.durability {
+        // Unix はディレクトリの同期を確かめられる。失敗は書けなかったものとして扱う。
+        vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => Err(format!(
+            "記録の置き換えを永続化できたか確かめられません: {reason}"
+        )),
+        // それ以外の OS は標準の手段でディレクトリを同期できない（rename の置き換えまでが
+        // 保証の範囲。基本仕様 16.26.3）。
+        _ => Ok(()),
+    }
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -618,4 +643,127 @@ pub fn open_audio(meta: &EditJournalMeta) -> Option<AudioTrack> {
     AudioTrack::open_source(audio.source())
         .ok()
         .filter(|t| t.frames == audio.frames)
+}
+
+/// R22-A: 書き込みのどの段で落ちても、最後の正常な世代が残る（EJ-01〜05, 07）。
+#[cfg(test)]
+mod crash_tests {
+    use super::*;
+    use domain::testing::SequentialIdSource;
+    use domain::{SampleRate, TranscriptDocument};
+
+    fn dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "desktop-asr-ej-crash-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 世代 `seq` の記録（中身の題名と情報の順序番号で世代が分かる）。
+    fn job(seq: u64) -> EditJournalWrite {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        let mut job = core.begin_edit_journal();
+        job.snapshot.meta.title = Some(format!("gen{seq}"));
+        job.meta.title = Some(format!("gen{seq}"));
+        job.meta.seq = seq;
+        // 別プロセスの記録に見せる（動いている実行として除外されないように）。
+        job.meta.pid = None;
+        job
+    }
+
+    /// 復旧の一覧が 1 件で、中身と情報が同じ世代の組であること。その世代を返す。
+    fn recovered_generation(dir: &Path) -> u64 {
+        let found = scan(dir, "never-skip");
+        assert_eq!(found.len(), 1, "記録が 1 件に見える");
+        let meta = found[0].meta.clone().expect("正常な組が残る");
+        let opened = vdoc::open(&found[0].path).unwrap();
+        assert_eq!(opened.meta.title, meta.title, "中身と情報が同じ世代");
+        meta.seq
+    }
+
+    #[test]
+    fn every_crash_point_keeps_the_last_good_generation() {
+        let probe = dir("probe");
+        let path = probe.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let points = fault::record(|| write(&path, &job(2)).unwrap());
+        assert!(points.len() >= 6, "故障注入点: {points:?}");
+
+        for point in points {
+            let dir = dir("point");
+            let path = dir.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            fault::arm(point, 1);
+            assert!(write(&path, &job(3)).is_err(), "{point} で落ちる");
+            let generation = recovered_generation(&dir);
+            assert!(
+                generation == 2 || generation == 3,
+                "{point}: 世代 {generation} は最後の正常な世代ではない"
+            );
+            if matches!(
+                point,
+                "edit_journal.backup_snapshot"
+                    | "edit_journal.backup_meta"
+                    | "edit_journal.primary_snapshot"
+            ) {
+                assert_eq!(generation, 2, "{point}: primary は未変更");
+            }
+            // 次の書き込み（再試行）で新しい世代になり、一覧は 1 件のまま。
+            write(&path, &job(4)).unwrap();
+            assert_eq!(recovered_generation(&dir), 4, "{point}: 再試行");
+            remove(&path).unwrap();
+            assert!(scan(&dir, "never-skip").is_empty(), "{point}: 片付け");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let _ = std::fs::remove_dir_all(probe);
+    }
+
+    #[test]
+    fn crash_on_the_first_generation_is_not_taken_as_good() {
+        let dir = dir("first");
+        let path = dir.join("run-project.vdoc");
+        fault::arm("edit_journal.primary_snapshot_written", 1);
+        assert!(write(&path, &job(1)).is_err());
+        // 情報のないスナップショットは正常な組として出さない（理由付きで出す）。
+        let found = scan(&dir, "never-skip");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].meta.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_metadata_without_hash_is_still_readable() {
+        let dir = dir("legacy");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(5)).unwrap();
+        let meta_file = meta_path(&path);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_file).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("snapshotSha256");
+        std::fs::write(&meta_file, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(recovered_generation(&dir), 5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn metadata_pointing_at_another_snapshot_is_rejected() {
+        let dir = dir("mismatch");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let old_meta = std::fs::read(meta_path(&path)).unwrap();
+        write(&path, &job(2)).unwrap();
+        // primary の情報だけ古い世代に戻す（世代の取り違え）→ backup（世代 1）の組を使う。
+        std::fs::write(meta_path(&path), old_meta).unwrap();
+        assert_eq!(recovered_generation(&dir), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
