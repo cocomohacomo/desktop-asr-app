@@ -43,6 +43,12 @@ export interface TranscriptProps {
   headerActions?: ReactNode;
   /** 下の帯の左（再生位置・再生状態）。 */
   footerStart?: ReactNode;
+  /** 見出し（保存中は「保存中は編集不可」を添える）。 */
+  title?: string;
+  /** 本文の上に出す案内（保存中・保存の結果）。 */
+  banner?: ReactNode;
+  /** 確定していない下書きの有無が変わった。 */
+  onEditingChange?: (editing: boolean) => void;
 }
 
 function primarySpeaker(
@@ -83,6 +89,9 @@ export function Transcript({
   onCommand,
   headerActions,
   footerStart,
+  title,
+  banner,
+  onEditingChange,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const names = useMemo(
@@ -92,6 +101,8 @@ export function Transcript({
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
+  const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
     () => new Set(),
   );
@@ -104,6 +115,15 @@ export function Transcript({
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
   latest.current = { onCommand, onActiveSegment };
+  const editingSegment = editingId
+    ? (document?.segments.find((s) => s.id === editingId) ?? null)
+    : null;
+  const dirty = editingSegment !== null && draft !== editingSegment.text;
+  const onEditingChangeRef = useRef(onEditingChange);
+  onEditingChangeRef.current = onEditingChange;
+  useEffect(() => {
+    onEditingChangeRef.current?.(dirty);
+  }, [dirty]);
 
   useEffect(() => {
     if (!editingId || !document) return;
@@ -132,6 +152,11 @@ export function Transcript({
 
   const beginEdit = (segment: SegmentView) => {
     if (readOnly || segment.locked) return;
+    if (dirty && editingId !== segment.id) {
+      // 下書きを黙って捨てない（pen.dev APP-16: 確定・破棄・編集に戻るを選ばせる）。
+      setPendingLeave(segment);
+      return;
+    }
     clearAutoReplaceHints();
     setEditingId(segment.id);
     setDraft(segment.text);
@@ -145,7 +170,7 @@ export function Transcript({
   const commitEdit = async (segment: SegmentView) => {
     if (!document || draft === segment.text) {
       cancelEdit();
-      return;
+      return true;
     }
     const cleaned = draft.replaceAll("\n", "");
     const result = await latest.current.onCommand({
@@ -169,6 +194,7 @@ export function Transcript({
     setEditingId(null);
     setDraft("");
     clearAutoReplaceHints();
+    return true;
   };
 
   const onEditorKeyDown = (
@@ -311,6 +337,9 @@ export function Transcript({
                       >
                         カーソル位置で分割
                       </Button>
+                      <span className={styles.draftHint}>
+                        別のセグメントに移る前に、確定または破棄
+                      </span>
                     </div>
                   </>
                 ) : (
@@ -335,6 +364,9 @@ export function Transcript({
                   >
                     {segment.text}
                   </p>
+                )}
+                {!editing && segment.locked && (
+                  <span className={styles.lockReason}>再認識でロック</span>
                 )}
                 {showReplaced && segment.autoReplaced && (
                   <span className={styles.hint}>
@@ -437,7 +469,7 @@ export function Transcript({
   return (
     <section className={styles.pane} aria-label="文字起こし">
       <div className={styles.toolbar}>
-        <h2 className={styles.title}>文字起こし</h2>
+        <h2 className={styles.title}>{title ?? "文字起こし"}</h2>
         {headerActions}
       </div>
       {selectedCount > 0 && (
@@ -481,6 +513,7 @@ export function Transcript({
         ].join(" ")}
         onScroll={() => onUserScrollTranscript?.()}
       >
+        {banner}
         {segmentList}
         {partial && (
           <article
@@ -489,7 +522,7 @@ export function Transcript({
           >
             {(showSpeakers || showTimes) && (
               <span className={styles.gutter}>
-                <span className={styles.speaker}>認識中</span>
+                <span className={styles.speaker}>認識途中</span>
               </span>
             )}
             <span className={styles.boundary} aria-hidden />
@@ -517,6 +550,45 @@ export function Transcript({
         </span>
       </div>
 
+      {pendingLeave && editingSegment && (
+        <ConfirmDialog
+          title="未確定の本文編集があります"
+          body="現在の Segment を離れる操作はまだ実行していません。"
+          details={[
+            {
+              label: "対象",
+              text: `${formatClock(editingSegment.start, rate)} · 編集中の Segment`,
+            },
+            {
+              label: "変更",
+              text: "確定で今回の編集を適用。破棄では今回の未確定入力だけを破棄し、元の確定本文は保持します。",
+            },
+            {
+              label: "取り消し",
+              text: "確定後はセッション内で元に戻せます。「編集に戻る」では入力を保持します。",
+            },
+          ]}
+          cancelLabel="編集に戻る"
+          secondaryLabel="破棄して移動"
+          confirmLabel="確定して移動"
+          onCancel={() => setPendingLeave(null)}
+          onSecondary={() => {
+            const target = pendingLeave;
+            setPendingLeave(null);
+            setEditingId(target.id);
+            setDraft(target.text);
+          }}
+          onConfirm={() => {
+            const target = pendingLeave;
+            setPendingLeave(null);
+            void commitEdit(editingSegment).then((ok) => {
+              if (!ok) return;
+              setEditingId(target.id);
+              setDraft(target.text);
+            });
+          }}
+        />
+      )}
       {confirmMerge && (
         <ConfirmDialog
           title="選択した発話を結合します"

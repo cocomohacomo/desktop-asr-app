@@ -6,7 +6,7 @@ import {
   PanelRightOpen,
   Square,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
@@ -20,7 +20,16 @@ import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
 import { Waveform, type WaveformProps } from "../components/Waveform.tsx";
+import {
+  editorStateLabel,
+  nextSaveBanner,
+  SAVE_BANNER_TEXT,
+  type SaveBanner,
+  type SaveSnapshot,
+  transcriptTitle,
+} from "./editorState.ts";
 import { formatClock } from "./format.ts";
+import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
 import {
   KEYBOARD_SHORTCUTS,
@@ -77,6 +86,23 @@ export function MainEditor({
   );
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [editingDraft, setEditingDraft] = useState(false);
+  const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
+  const previousSave = useRef<SaveSnapshot | undefined>(undefined);
+  const saveState = session.status?.save.state;
+  const lastSavedAt = session.status?.save.lastSavedAt;
+  useEffect(() => {
+    if (saveState === undefined) return;
+    // 失敗の理由はコアの Notice（saveFailed / saveConflict）の本文。
+    const failure = [...session.notices]
+      .reverse()
+      .find((n) => n.code === "saveFailed" || n.code === "saveConflict");
+    const next = { state: saveState, lastSavedAt };
+    setSaveBanner((current) =>
+      nextSaveBanner(current, previousSave.current, next, failure?.message ?? null),
+    );
+    previousSave.current = next;
+  }, [saveState, lastSavedAt, session.notices]);
   const recording = session.status?.recording.state === "recording";
   const saving = session.status?.save.state === "saving";
   const asrRunning = session.status?.asr.state === "running";
@@ -216,7 +242,15 @@ export function MainEditor({
           sampleRate={session.document?.audio?.sampleRate ?? 16_000}
         />
       </span>
-      <span>{playing ? "ループ再生中" : "再生停止中"}</span>
+      <span>
+        {editorStateLabel({
+          saving,
+          recording,
+          locked: session.recognitionLocks.length > 0,
+          editing: editingDraft,
+          playing,
+        })}
+      </span>
     </>
   );
 
@@ -289,6 +323,7 @@ export function MainEditor({
             document={session.document}
             recognitionLocks={session.recognitionLocks}
             compact={false}
+            recording={recording}
             readOnly={readOnly}
             onCommand={session.run}
             onCollapse={() => setLeftCollapsed(true)}
@@ -315,6 +350,16 @@ export function MainEditor({
             onUserScrollTranscript={session.clearFollowSegment}
             headerActions={headerActions}
             footerStart={footerStart}
+            title={transcriptTitle(saving)}
+            onEditingChange={setEditingDraft}
+            banner={
+              saveBanner && (
+                <SaveBannerView
+                  banner={saveBanner}
+                  onClose={() => setSaveBanner(null)}
+                />
+              )
+            }
             onActiveSegment={(segmentId) => {
               if (
                 session.playback?.mode === "segmentLoop" &&
@@ -413,5 +458,45 @@ function StreamWaveform({
       capturedUntil={capturedUntil}
       persistedUntil={persistedUntil}
     />
+  );
+}
+
+/** 保存中の編集の一時停止と保存範囲・保存の結果（pen.dev APP-06）。 */
+function SaveBannerView({
+  banner,
+  onClose,
+}: {
+  banner: SaveBanner;
+  onClose: () => void;
+}) {
+  if (banner.kind === "saving") {
+    return (
+      <div className={transcriptStyles.banner} role="status">
+        <span className={transcriptStyles.bannerTitle}>
+          {SAVE_BANNER_TEXT.savingLock}
+        </span>
+        <span>{SAVE_BANNER_TEXT.savingSnapshot}</span>
+      </div>
+    );
+  }
+  const failed = banner.kind === "failed";
+  return (
+    <div
+      className={`${transcriptStyles.banner} ${
+        failed ? transcriptStyles.bannerFailed : transcriptStyles.bannerSaved
+      }`}
+      role={failed ? "alert" : "status"}
+    >
+      <span className={transcriptStyles.bannerRow}>
+        <span className={transcriptStyles.bannerTitle}>
+          {failed
+            ? `${SAVE_BANNER_TEXT.failedTitle}${banner.reason ? ` · ${banner.reason}` : ""}`
+            : SAVE_BANNER_TEXT.savedTitle}
+        </span>
+        <span className={styles.bannerSpacer} />
+        <Button onClick={onClose}>閉じる</Button>
+      </span>
+      <span>{failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}</span>
+    </div>
   );
 }

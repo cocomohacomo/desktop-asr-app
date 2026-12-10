@@ -29,6 +29,31 @@ export interface ChunkListProps {
   readOnly?: boolean;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
+  /** 録音中（最後のチャンクが録音中のチャンク）。 */
+  recording?: boolean;
+}
+
+/**
+ * 再認識のロックでのチャンクの役割（pen.dev APP-05: 前・指定区間・後）。
+ * 指定区間が優先。どのロックにも重ならなければ `null`。
+ */
+export function chunkLockLabel(
+  chunk: { start: number; end: number },
+  locks: readonly RecognitionLock[],
+): string | null {
+  const overlaps = (start: number, end: number) =>
+    chunk.start < end && chunk.end > start;
+  let label: string | null = null;
+  for (const lock of locks) {
+    const { before, target, after } = lock.window;
+    if (overlaps(target.start, target.end)) return "指定区間・ロック";
+    if (before.kind === "audio" && overlaps(before.start, before.end)) {
+      label = "前・ロック";
+    } else if (after.kind === "audio" && overlaps(after.start, after.end)) {
+      label = "後・ロック";
+    }
+  }
+  return label;
 }
 
 type Filter = "all" | ChunkState;
@@ -97,6 +122,7 @@ export function ChunkList({
   readOnly = false,
   onCommand,
   onCollapse,
+  recording = false,
 }: ChunkListProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
@@ -349,6 +375,12 @@ export function ChunkList({
               </div>
               {checked ? (
                 <span className={styles.selectedLabel}>選択中</span>
+              ) : recording && index === chunks.length - 1 ? (
+                <span className={styles.liveLabel}>録音中</span>
+              ) : chunkLockLabel(chunk, recognitionLocks) ? (
+                <span className={styles.lockLabel}>
+                  {chunkLockLabel(chunk, recognitionLocks)}
+                </span>
               ) : (
                 <Icon
                   size={16}

@@ -258,6 +258,7 @@
 }
 
 .actions {
+  flex-wrap: wrap;
   display: flex;
   gap: var(--space-2);
   margin-top: var(--space-2);
@@ -294,4 +295,44 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.draftHint {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.banner {
+  margin: 8px 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 13px;
+  display: grid;
+  gap: 4px;
+}
+
+.bannerTitle {
+  font-weight: 600;
+}
+
+.bannerFailed {
+  border-color: var(--state-error);
+}
+
+.bannerSaved {
+  border-color: var(--state-success);
+}
+
+.bannerRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lockReason {
+  font-size: 12px;
+  color: var(--text-secondary);
 }

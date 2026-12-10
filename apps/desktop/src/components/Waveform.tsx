@@ -301,7 +301,7 @@ export function Waveform({
         {syncMode === "synced" ? (
           <span className={styles.sync}>
             <Link2 size={14} aria-hidden="true" />
-            同期中
+            {recording ? "録音に追従" : "同期中"}
           </span>
         ) : (
           <button type="button" className={styles.resync} onClick={onResync}>
@@ -414,6 +414,12 @@ export function Waveform({
               style={{ top: `${captureTop}%` }}
               title={`録音先頭 ${formatSample(capturedUntil, rate)}`}
             />
+            <span
+              className={styles.latestLabel}
+              style={{ top: `${captureTop}%` }}
+            >
+              最新 {formatSample(capturedUntil, rate)}
+            </span>
           </>
         )}
         <div

@@ -81,3 +81,7 @@
 .waveformCollapsed {
   grid-template-columns: minmax(0, 1fr);
 }
+
+.bannerSpacer {
+  flex: 1;
+}

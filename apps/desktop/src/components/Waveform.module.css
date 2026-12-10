@@ -247,3 +247,16 @@
   z-index: 2;
   pointer-events: none;
 }
+
+.latestLabel {
+  position: absolute;
+  right: 4%;
+  transform: translateY(-100%);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  padding: 0 3px;
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 2;
+}

@@ -6,6 +6,11 @@ export interface ConfirmDialogProps {
   body: string;
   confirmLabel: string;
   cancelLabel?: string;
+  /** 確定・取消のほかの選択肢（例: 破棄）。 */
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+  /** 対象・変更・取り消しなどの項目（pen.dev APP-16）。 */
+  details?: { label: string; text: string }[];
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -16,6 +21,9 @@ export function ConfirmDialog({
   body,
   confirmLabel,
   cancelLabel = "キャンセル",
+  secondaryLabel,
+  onSecondary,
+  details,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -34,8 +42,21 @@ export function ConfirmDialog({
         <p id="confirm-body" className={styles.body}>
           {body}
         </p>
+        {details && details.length > 0 && (
+          <dl className={styles.details}>
+            {details.map((item) => (
+              <div key={item.label} className={styles.detail}>
+                <dt>{item.label}</dt>
+                <dd>{item.text}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <div className={styles.actions}>
           <Button onClick={onCancel}>{cancelLabel}</Button>
+          {secondaryLabel && onSecondary && (
+            <Button onClick={onSecondary}>{secondaryLabel}</Button>
+          )}
           <Button variant="primary" onClick={onConfirm}>
             {confirmLabel}
           </Button>

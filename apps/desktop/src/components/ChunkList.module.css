@@ -232,3 +232,15 @@
 .compact .footer {
   display: none;
 }
+
+.liveLabel {
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--state-error);
+}
+
+.lockLabel {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
