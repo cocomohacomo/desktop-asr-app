@@ -1144,9 +1144,11 @@ mod tests {
             "writing an emergency copy does not mutate the source tail"
         );
 
-        let _ = std::fs::remove_file(part);
-        let _ = std::fs::remove_file(main);
-        let _ = std::fs::remove_dir_all(root);
+        drop(reader);
+        drop(tail);
+        std::fs::remove_file(part).unwrap();
+        std::fs::remove_file(main).unwrap();
+        std::fs::remove_dir(fallback).unwrap();
     }
 
     #[test]
