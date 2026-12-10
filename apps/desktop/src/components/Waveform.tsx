@@ -29,6 +29,7 @@ export interface WaveformProps {
   document: DocumentView | null;
   waveform: WaveformView | null;
   peaks: WaveformLane | null;
+  peaksRequestId: number | null;
   playbackPosition: number;
   capturedUntil: number;
   persistedUntil: number;
@@ -61,6 +62,7 @@ export function Waveform({
   document,
   waveform,
   peaks,
+  peaksRequestId,
   playbackPosition,
   capturedUntil,
   persistedUntil,
@@ -115,6 +117,8 @@ export function Waveform({
     if (
       peaks &&
       waveform?.state === "ready" &&
+      peaksRequestId === requestId.current - 1 &&
+      peaks.max.length === wantBuckets &&
       requestedBuckets.current === wantBuckets
     ) {
       return;
