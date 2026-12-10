@@ -1108,8 +1108,7 @@ mod tests {
         drop(tail);
         std::fs::remove_file(part).unwrap();
         std::fs::remove_file(main).unwrap();
-        // temp() uses one process-wide directory shared by parallel tests.
-        // Remove only this test's files, never the shared parent directory.
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 緊急退避先に一時的な障害があっても、失敗した試行で末尾を消費しない。
