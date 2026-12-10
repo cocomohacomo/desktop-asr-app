@@ -1110,6 +1110,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 緊急退避先に一時的な障害があっても、失敗した試行で末尾を消費しない。
+    /// 退避先が復旧した後の再試行で全サンプルを独立したジャーナルへ保存できる。
+    #[test]
+    fn failed_emergency_persist_keeps_tail_for_a_later_retry() {
+        let main = temp("emergency-retry-main.jrn");
+        let root = main.parent().unwrap().to_path_buf();
+        let mut writer = JournalWriter::create(
+            &main,
+            JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            },
+            0,
+        )
+        .unwrap();
+        writer.append(&[0.1, 0.2, 0.3, 0.4]);
+        let tail = UnsavedTail::new(writer, None, Vec::new());
+
+        let blocked = root.join("not-a-directory");
+        std::fs::write(&blocked, b"block").unwrap();
+        assert!(tail.persist_emergency(&blocked).is_err());
+        assert_eq!(tail.frames(), 4, "failed persistence must keep all PCM");
+
+        std::fs::remove_file(&blocked).unwrap();
+        let fallback = root.join("recovered-emergency");
+        let part = tail.persist_emergency(&fallback).unwrap().unwrap();
+        let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
+        assert_eq!(
+            reader.next_block().unwrap().unwrap(),
+            [0.1, 0.2, 0.3, 0.4]
+        );
+        assert_eq!(tail.frames(), 4, "writing an emergency copy does not mutate the source tail");
+
+        let _ = std::fs::remove_file(part);
+        let _ = std::fs::remove_file(main);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn unsaved_tail_is_kept_until_it_can_be_written() {
         let storage = Switchable::default();
