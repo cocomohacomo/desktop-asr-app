@@ -357,11 +357,17 @@ export function Waveform({
   const tickStep = seconds > 1800 ? 60 : seconds > 300 ? 15 : 5;
   const ticks: number[] = [];
   for (let t = 0; t <= seconds; t += tickStep) ticks.push(t);
-  const fromSample = laneHeight > 0 ? (view.top / laneHeight) * total : 0;
-  const toSample =
-    laneHeight > 0
-      ? Math.min(total, ((view.top + view.height) / laneHeight) * total)
-      : total;
+  const laneOffset = laneRef.current?.offsetTop ?? 0;
+  const fromRatio = Math.max(
+    0,
+    Math.min(1, (view.top - laneOffset) / Math.max(1, laneHeight)),
+  );
+  const toRatio = Math.max(
+    0,
+    Math.min(1, (view.top + view.height - laneOffset) / Math.max(1, laneHeight)),
+  );
+  const fromSample = fromRatio * total;
+  const toSample = Math.max(fromSample, toRatio * total);
 
   return (
     <aside className={styles.pane} aria-label="縦型波形">
