@@ -313,9 +313,11 @@ impl DbBackups {
         };
         let plain = self.dir.join(format!("{id}.creating.db"));
         remove_db(&plain);
-        let mut result = self.create_from(db, &id, &plain, created_ms);
+        let result = self.create_from(db, &id, &plain, created_ms);
         if let Err(error) = remove_db_checked(&plain) {
-            result = Err(match result {
+            // Keep the claim until process exit; the next startup sweep will only
+            // remove this plaintext staging file after proving the owner is dead.
+            return Err(match result {
                 Ok(_) => format!("バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"),
                 Err(reason) => format!("{reason}; 平文の一時DBの削除にも失敗しました: {error}"),
             });
