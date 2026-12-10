@@ -16,7 +16,7 @@ import {
   Search,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { formatClock, formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -101,8 +101,10 @@ export function ChunkList({
 }: ChunkListProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
-  const names = new Map(
-    (document?.speakers ?? []).map((s) => [s.id, s.name] as const),
+  const speakers = document?.speakers ?? [];
+  const names = useMemo(
+    () => new Map(speakers.map((speaker) => [speaker.id, speaker.name] as const)),
+    [speakers],
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [focusIndex, setFocusIndex] = useState(0);
@@ -110,20 +112,22 @@ export function ChunkList({
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const visible = chunks
-    .map((chunk, index) => ({ chunk, index }))
-    .filter(({ chunk, index }) => {
-      if (filter !== "all" && chunk.state !== filter) return false;
-      const q = query.trim();
-      if (!q) return true;
-      const haystack = [
-        chunkName(index),
-        String(index + 1),
-        formatShort(chunk.start, rate),
-        speakerLabel(chunk.representativeSpeaker, names),
-      ].join(" ");
-      return haystack.includes(q);
-    });
+  const visible = useMemo(() => {
+    const normalizedQuery = query.trim();
+    return chunks
+      .map((chunk, index) => ({ chunk, index }))
+      .filter(({ chunk, index }) => {
+        if (filter !== "all" && chunk.state !== filter) return false;
+        if (!normalizedQuery) return true;
+        const haystack = [
+          chunkName(index),
+          String(index + 1),
+          formatShort(chunk.start, rate),
+          speakerLabel(chunk.representativeSpeaker, names),
+        ].join(" ");
+        return haystack.includes(normalizedQuery);
+      });
+  }, [chunks, filter, query, rate, names]);
 
   const toggle = (chunkId: string) => {
     setSelected((current) => {
