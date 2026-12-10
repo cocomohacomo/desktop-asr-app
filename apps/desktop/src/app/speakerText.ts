@@ -13,9 +13,11 @@ export function primarySpeakerLabel(
   const speakerIds = new Set(segment.speakerSpans.map((span) => span.speakerId));
   if (speakerIds.size > 1) {
     const namedSpeakers = [...speakerIds].filter((id) => id !== null).length;
-    return namedSpeakers > 0
+    const includesUnassigned = speakerIds.has(null);
+    if (namedSpeakers === 0) return "未割当";
+    return includesUnassigned
       ? "複数（" + namedSpeakers + "人・未割当を含む）"
-      : "未割当";
+      : "複数（" + namedSpeakers + "人）";
   }
   const first = segment.speakerSpans[0]?.speakerId;
   if (!first) return "未割当";
