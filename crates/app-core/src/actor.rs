@@ -970,14 +970,17 @@ impl CoreHandle {
                 actor.journal_on_exit();
                 actor.backup_on_exit();
                 actor.app_db_backup_on_exit();
-                // No other process may open/write this project until final recovery data is durable.
-                actor.release_lock();
-                // 録音ファイルはもう使わない（残ったものは次の起動で復旧候補になる）。
+                // Remove recorder markers before releasing the project lock. Otherwise a
+                // new process could open the project and temporarily skip recovery because
+                // it observes a marker from a recorder that has already been joined.
                 for marker in std::mem::take(&mut actor.active_markers) {
                     if let Err(e) = crate::recovery::remove_active_marker(&marker) {
                         eprintln!("app-core: 録音ファイルの占有印を外せません: {e}");
                     }
                 }
+                // No other process may open/write this project until final recovery data
+                // and marker cleanup are complete.
+                actor.release_lock();
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);
                 }
