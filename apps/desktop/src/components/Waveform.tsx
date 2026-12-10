@@ -28,7 +28,7 @@ import styles from "./Waveform.module.css";
 export interface WaveformProps {
   document: DocumentView | null;
   waveform: WaveformView | null;
-  peaks: WaveformLane | null;
+  peaks: WaveformLane[];
   peaksRequestId: number | null;
   playbackPosition: number;
   capturedUntil: number;
@@ -89,6 +89,9 @@ export function Waveform({
   const dragKind = useRef<"none" | "boundary" | "range">("none");
   const [view, setView] = useState({ top: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
+  const [perChannel, setPerChannel] = useState(false);
+  const canShowChannelView = (document?.audio?.channels ?? 1) > 1;
+  const effectivePerChannel = canShowChannelView && perChannel;
   const seconds = total / rate;
   const laneHeight = waveformLaneHeight(
     seconds,
@@ -115,10 +118,11 @@ export function Waveform({
   useEffect(() => {
     if (!document?.audio) return;
     if (
-      peaks &&
+      peaks.length > 0 &&
       waveform?.state === "ready" &&
       peaksRequestId === requestId.current - 1 &&
-      peaks.max.length === wantBuckets &&
+      peaks.length === (effectivePerChannel ? document.audio.channels : 1) &&
+      peaks.every((lane) => lane.max.length === wantBuckets) &&
       requestedBuckets.current === wantBuckets
     ) {
       return;
@@ -132,9 +136,17 @@ export function Waveform({
       from: 0,
       to: document.audio.totalSamples,
       buckets: wantBuckets,
-      perChannel: false,
+      perChannel: effectivePerChannel,
     });
-  }, [document, waveform?.state, peaks, peaksRequestId, onCommand, wantBuckets]);
+  }, [
+    document,
+    waveform?.state,
+    peaks,
+    peaksRequestId,
+    onCommand,
+    wantBuckets,
+    effectivePerChannel,
+  ]);
 
   const followPosition = recording ? capturedUntil : playbackPosition;
   useEffect(() => {
@@ -331,7 +343,7 @@ export function Waveform({
   const playTop = (playbackPosition / total) * 100;
   const persistTop = (persistedUntil / total) * 100;
   const captureTop = (capturedUntil / total) * 100;
-  const buckets = peaks?.max.length ?? 0;
+  const buckets = peaks[0]?.max.length ?? 0;
   const chunks = document?.chunks ?? [];
 
   const draftTop =
@@ -345,19 +357,24 @@ export function Waveform({
       ? (Math.abs(draft.to - draft.from) / total) * 100
       : null;
 
-  const peakPath = useMemo(() => {
-    if (!peaks || buckets === 0) return null;
-    const parts: string[] = [];
-    for (let i = 0; i < buckets; i += 1) {
-      const amp = Math.max(
-        Math.abs(peaks.max[i] ?? 0),
-        Math.abs(peaks.min[i] ?? 0),
-      );
-      const w = Math.max(1, Math.sqrt(amp) * 100);
-      parts.push(`M${(50 - w / 2).toFixed(1)} ${i}h${w.toFixed(1)}v0.6h-${w.toFixed(1)}z`);
-    }
-    return parts.join("");
-  }, [peaks, buckets]);
+  const peakPaths = useMemo(() => {
+    if (buckets === 0 || peaks.length === 0) return [];
+    const lanes = effectivePerChannel ? peaks : peaks.slice(0, 1);
+    return lanes.map((lane) => {
+      const parts: string[] = [];
+      for (let i = 0; i < buckets; i += 1) {
+        const amp = Math.max(
+          Math.abs(lane.max[i] ?? 0),
+          Math.abs(lane.min[i] ?? 0),
+        );
+        const width = Math.max(1, Math.sqrt(amp) * 100);
+        parts.push(
+          `M${(50 - width / 2).toFixed(1)} ${i}h${width.toFixed(1)}v0.6h-${width.toFixed(1)}z`,
+        );
+      }
+      return parts.join("");
+    });
+  }, [peaks, buckets, effectivePerChannel]);
   const tickStep = seconds > 1800 ? 60 : seconds > 300 ? 15 : 5;
   const ticks: number[] = [];
   for (let t = 0; t <= seconds; t += tickStep) ticks.push(t);
@@ -377,6 +394,16 @@ export function Waveform({
     <aside className={styles.pane} aria-label="縦型波形">
       <div className={styles.header}>
         <h2 className={styles.title}>波形</h2>
+        {canShowChannelView && (
+          <button
+            type="button"
+            className={styles.channelToggle}
+            aria-pressed={effectivePerChannel}
+            onClick={() => setPerChannel((value) => !value)}
+          >
+            {effectivePerChannel ? "統合" : "チャンネル別"}
+          </button>
+        )}
         <div className={styles.zoomControls} aria-label="波形の拡大縮小">
           <button
             type="button"
@@ -467,15 +494,32 @@ export function Waveform({
               </span>
             ))}
           <div className={styles.axis} />
-          {peakPath && (
-            <svg
-              className={styles.peaks}
-              viewBox={`0 0 100 ${buckets}`}
-              preserveAspectRatio="none"
-              aria-hidden="true"
+          {peakPaths.length > 0 && (
+            <div
+              className={styles.peakGrid}
+              style={{
+                gridTemplateColumns: `repeat(${peakPaths.length}, minmax(0, 1fr))`,
+              }}
+              aria-label={
+                effectivePerChannel ? "チャンネル別波形" : "統合波形"
+              }
             >
-              <path d={peakPath} />
-            </svg>
+              {peakPaths.map((path, index) => (
+                <div className={styles.peakChannel} key={index}>
+                  <svg
+                    className={styles.channelPeaks}
+                    viewBox={`0 0 100 ${buckets}`}
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path d={path} />
+                  </svg>
+                  {effectivePerChannel && (
+                    <span className={styles.channelLabel}>CH {index + 1}</span>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
           {chunks.map((chunk, index) => (
             <span
