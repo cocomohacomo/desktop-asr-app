@@ -756,9 +756,6 @@ impl Worker {
     }
 
     fn finish(mut self) {
-        // Take the completion callback before consuming journal/path fields below.
-        // JournalWriter::finish owns the writer, so this callback must not borrow Worker.
-        let mut on_event = std::mem::replace(&mut self.handlers.on_event, Box::new(|_| {}));
         let mut pcm = Vec::new();
         if self.resampler.finish(&mut pcm).is_ok() && !pcm.is_empty() {
             self.emit_pcm(pcm);
@@ -766,6 +763,10 @@ impl Worker {
         self.persist();
         let format = self.journal.format();
         let (captured, persisted) = (self.captured(), self.persisted());
+        // Take the completion callback only after persist() has delivered its final
+        // Progress/PersistFailed notifications. JournalWriter::finish owns the writer,
+        // so the callback must not borrow Worker when Stopped is emitted below.
+        let mut on_event = std::mem::replace(&mut self.handlers.on_event, Box::new(|_| {}));
         let unsaved = if let Some((writer, start, path)) = self.emergency.take() {
             // 退避した録音: 録音ファイルへの統合は後で（書けるようになったら）行う。
             let (frames, after) = match writer.finish() {
