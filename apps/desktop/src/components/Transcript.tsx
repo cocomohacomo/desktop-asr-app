@@ -253,8 +253,15 @@ export function Transcript({
     if (result.status !== "rejected") cancelEdit();
   };
 
-  const updateCaretOffset = (text: string, codeUnitOffset: number) => {
-    const offset = graphemeOffsetFromCodeUnit(text, codeUnitOffset);
+  const updateCaretOffset = (
+    text: string,
+    selectionStart: number,
+    selectionEnd: number,
+  ) => {
+    const offset =
+      selectionStart === selectionEnd
+        ? graphemeOffsetFromCodeUnit(text, selectionStart)
+        : null;
     caretOffsetRef.current = offset;
     setCaretValid(offset !== null);
   };
@@ -406,10 +413,15 @@ export function Transcript({
                         updateCaretOffset(
                           e.target.value,
                           e.currentTarget.selectionStart,
+                          e.currentTarget.selectionEnd,
                         );
                       }}
                       onSelect={(e) => {
-                        updateCaretOffset(draft, e.currentTarget.selectionStart);
+                        updateCaretOffset(
+                          draft,
+                          e.currentTarget.selectionStart,
+                          e.currentTarget.selectionEnd,
+                        );
                       }}
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
