@@ -55,19 +55,8 @@ pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<
     let marker = active_marker_path(journal);
     let body = serde_json::to_vec(owner).map_err(io::Error::other)?;
     for _ in 0..2 {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker)
-        {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
-                    drop(file);
-                    let _ = remove_active_marker_owned(&marker, owner);
-                    return Err(error);
-                }
-                return Ok(marker);
-            }
+        match publish_marker(&marker, &body) {
+            Ok(()) => return Ok(marker),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if !reclaim_stale_active_marker(&marker, owner)? {
                     return Err(error);
@@ -82,17 +71,80 @@ pub(crate) fn create_active_marker(journal: &Path, owner: &Owner) -> io::Result<
     ))
 }
 
+/// 占有印を中身ごと一度に公開する（R24-2）。一時ファイルに書いて `fsync` してから、
+/// 既にあれば失敗するハードリンクで印の名前を付ける。作りかけ（空・途中）の印が見える
+/// 瞬間が無いので、途中で止まっても「読めない印」で録音が永久に使用中扱いにならない。
+/// ハードリンクを作れないファイルシステムでは、排他作成して書く（従来の方法）。
+fn publish_marker(marker: &Path, body: &[u8]) -> io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut name = marker.as_os_str().to_os_string();
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let temp = PathBuf::from(name);
+    let staged = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(body)?;
+        file.sync_all()?;
+        crate::fault::point("recovery.marker_staged").map_err(io::Error::other)
+    })();
+    if let Err(error) = staged {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    let linked = std::fs::hard_link(&temp, marker);
+    let _ = std::fs::remove_file(&temp);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => {
+            // ハードリンクに対応しない置き場。排他作成して書く。
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(marker)?;
+            if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(marker);
+                return Err(error);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 読めない（空・途中の）占有印は、これより古ければ止まった実行の残りとして回収する。
+/// 今の版は中身ごと公開するので読めない印は作らない。古い版が書いている途中の印を
+/// 誤って回収しないための猶予。
+const UNREADABLE_MARKER_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn unreadable_marker_is_stale(marker: &Path) -> bool {
+    std::fs::metadata(marker)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age >= UNREADABLE_MARKER_GRACE)
+}
+
 fn reclaim_stale_active_marker(marker: &Path, me: &Owner) -> io::Result<bool> {
     let observed = match std::fs::read(marker) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error),
     };
-    let Some(owner) = serde_json::from_slice::<Owner>(&observed).ok() else {
-        return Ok(false);
-    };
-    if owner.host != me.host || lock::owner_process_alive(&owner) != Some(false) {
-        return Ok(false);
+    match serde_json::from_slice::<Owner>(&observed).ok() {
+        Some(owner) => {
+            if owner.host != me.host || lock::owner_process_alive(&owner) != Some(false) {
+                return Ok(false);
+            }
+        }
+        None if unreadable_marker_is_stale(marker) => {}
+        None => return Ok(false),
     }
 
     let mut claim_name = marker.as_os_str().to_os_string();
@@ -104,10 +156,13 @@ fn reclaim_stale_active_marker(marker: &Path, me: &Owner) -> io::Result<bool> {
         if current != observed {
             return Ok(false);
         }
-        let current_owner = serde_json::from_slice::<Owner>(&current).ok();
-        if current_owner.is_none_or(|value| {
-            value.host != me.host || lock::owner_process_alive(&value) != Some(false)
-        }) {
+        let stale = match serde_json::from_slice::<Owner>(&current).ok() {
+            Some(value) => {
+                value.host == me.host && lock::owner_process_alive(&value) == Some(false)
+            }
+            None => unreadable_marker_is_stale(marker),
+        };
+        if !stale {
             return Ok(false);
         }
         std::fs::remove_file(marker)?;
@@ -149,7 +204,7 @@ pub(crate) fn recording_is_active(journal: &Path) -> bool {
         Err(_) => return true,
     };
     let Ok(owner) = serde_json::from_slice::<Owner>(&bytes) else {
-        return true;
+        return !unreadable_marker_is_stale(&active_marker_path(journal));
     };
     if owner.host != lock::host_name() {
         return true;
@@ -723,6 +778,49 @@ mod tests {
         let expected: Vec<f32> = [vec![0.1; 100], vec![0.2; 50], vec![0.3; 30]].concat();
         assert_eq!(samples, expected, "元の音声と退避が位置どおりに並ぶ");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R24-2: 占有印の作成の途中で止まっても、録音ファイルが永久に使用中扱いにならない。
+    #[test]
+    fn marker_creation_interrupted_never_hides_the_recording() {
+        use super::{
+            Owner, UNREADABLE_MARKER_GRACE, active_marker_path, create_active_marker,
+            recording_is_active, remove_active_marker_owned,
+        };
+        let dir = std::env::temp_dir().join(format!("marker-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-m.jrn");
+        std::fs::write(&journal, b"x").unwrap();
+        let owner = Owner::current();
+
+        // 中身を書いた後、名前を付ける前に止まる → 印は無い（一時ファイルだけ残る）。
+        crate::fault::arm_crash("recovery.marker_staged", 1);
+        let crashed = std::panic::catch_unwind(|| create_active_marker(&journal, &owner));
+        assert!(crashed.is_err());
+        assert!(!active_marker_path(&journal).exists());
+        assert!(!recording_is_active(&journal));
+
+        // 古い版が残した空の印: 新しいうちは使用中として扱い、古くなれば回収できる。
+        let marker = active_marker_path(&journal);
+        std::fs::write(&marker, b"").unwrap();
+        assert!(recording_is_active(&journal));
+        assert!(create_active_marker(&journal, &owner).is_err());
+        let old = std::time::SystemTime::now() - UNREADABLE_MARKER_GRACE * 2;
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!recording_is_active(&journal));
+        let marker = create_active_marker(&journal, &owner).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Owner>(&std::fs::read(&marker).unwrap()).unwrap(),
+            owner
+        );
+        remove_active_marker_owned(&marker, &owner).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
