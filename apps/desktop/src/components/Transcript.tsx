@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { formatClock } from "../app/format.ts";
+import { canEnrollVoiceprintFromSegment } from "../app/voiceprintEligibility.ts";
 import {
   graphemeLength,
   graphemeOffsetFromCodeUnit,
@@ -316,20 +317,17 @@ export function Transcript({
     selectedCount === 1
       ? (segments.find((segment) => selected.has(segment.id)) ?? null)
       : null;
-  const selectedSpeakerIds = new Set(
-    (selectedSegment?.speakerSpans ?? []).map((span) => span.speakerId),
-  );
   const canAuditionSelectedSegment = Boolean(
     selectedSegment && document?.audio && !selectedSegment.locked,
   );
   const canEnrollSelectedVoiceprint = Boolean(
-    canAuditionSelectedSegment &&
-      !readOnly &&
-      selectedSegment &&
-      selectedSegment.timePrecision === "segment" &&
-      selectedSegment.end > selectedSegment.start &&
-      (selectedSegment.end - selectedSegment.start) / rate >= 3 &&
-      selectedSpeakerIds.size <= 1,
+    selectedSegment &&
+      canEnrollVoiceprintFromSegment(
+        selectedSegment,
+        rate,
+        Boolean(document?.audio),
+        readOnly,
+      ),
   );
   const auditionSelectedSegment = async () => {
     if (!selectedSegment || !canAuditionSelectedSegment) return;
