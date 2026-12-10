@@ -223,6 +223,7 @@ fn sync_gap_parent(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn sync_gap_parent(_path: &Path) -> std::io::Result<()> {
     // std does not expose portable directory-entry synchronization.
     Ok(())
