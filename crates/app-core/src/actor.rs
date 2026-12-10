@@ -212,6 +212,8 @@ struct Actor {
     recorder: Option<Recorder>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
+    /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
+    feed_workers: Vec<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -231,6 +233,7 @@ impl Actor {
     #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
         self.reap_recording_stops();
+        self.reap_feed_workers();
         match message {
             Message::Execute(command, reply) => {
                 let rejected = self.core.read_only_rejection(&command);
@@ -429,6 +432,11 @@ impl Actor {
                 self.wait_for_edit_journal();
                 self.journal_on_exit();
                 // 録音中なら Final の確定処理まで開始し、worker の JoinHandle を保持する。
+                for worker in self.feed_workers.drain(..) {
+                    if worker.join().is_err() {
+                        eprintln!("app-core: 音声認識供給スレッドが異常終了しました");
+                    }
+                }
                 self.finish_recording();
                 for worker in self.recording_stops.drain(..) {
                     if worker.join().is_err() {
@@ -456,6 +464,11 @@ impl Actor {
             events.extend(self.start_catchup());
         }
         self.broadcast(&events);
+    }
+
+    /// Reap completed recognition feeder workers without blocking the actor.
+    fn reap_feed_workers(&mut self) {
+        reap_finished_workers(&mut self.feed_workers, "音声認識供給スレッド");
     }
 
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
@@ -676,11 +689,13 @@ impl Actor {
                 });
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
-        if let Err(e) = spawned {
-            self.feeding = None;
-            let mut events = events;
-            events.extend(self.core.finish_job(job.id, Some(e.to_string())));
-            return (CommandResult::Accepted, events);
+        match spawned {
+            Ok(worker) => self.feed_workers.push(worker),
+            Err(error) => {
+                self.feeding = None;
+                events.extend(self.core.finish_job(job.id, Some(error.to_string())));
+                return (CommandResult::Accepted, events);
+            }
         }
         (CommandResult::Accepted, events)
     }
@@ -863,6 +878,7 @@ impl CoreHandle {
             feeding: None,
             recorder: None,
             recording_stops: Vec::new(),
+            feed_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
@@ -1056,6 +1072,19 @@ impl Actor {
     }
 }
 
+fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>, label: &str) {
+    let mut running = Vec::with_capacity(workers.len());
+    for worker in workers.drain(..) {
+        if worker.is_finished() {
+            if worker.join().is_err() {
+                eprintln!("app-core: {label}が異常終了しました");
+            }
+        } else {
+            running.push(worker);
+        }
+    }
+    *workers = running;
+}
 fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
     let mut running = Vec::with_capacity(workers.len());
     for worker in workers.drain(..) {
