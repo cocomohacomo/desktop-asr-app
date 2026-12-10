@@ -1131,7 +1131,7 @@ fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> s
 /// Keep the project lock while removing every owned marker. The owner identity is
 /// process-scoped, not actor-thread-scoped, so leaving a marker behind and releasing the
 /// project lock could make another application instance treat it as live until this whole
-/// process exits. Retry with bounded backoff instead; release_lock runs only after this
+/// process exits. Retry with bounded backoff instead; `release_lock` runs only after this
 /// function has removed every marker.
 fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
     for marker in markers.clone() {
@@ -1154,7 +1154,7 @@ fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
 /// Do not let shutdown discard an in-memory PCM tail merely because both the primary
 /// journal and the first emergency write are temporarily unavailable. Retry with bounded
 /// backoff until either the primary journal or an independently recoverable emergency
-/// part is durable. CoreHandle::drop joins this worker, so shutdown intentionally remains
+/// part is durable. `CoreHandle::drop` joins this worker, so shutdown intentionally remains
 /// pending while accepted audio has no durable home.
 fn persist_recording_tail_before_shutdown(tail: &audio::UnsavedTail, emergency_dir: &Path) {
     let mut delay = Duration::from_millis(100);
@@ -1236,7 +1236,8 @@ mod shutdown_cleanup_tests {
         assert!(remove_active_marker_from_set(&mut markers, &marker).is_err());
         crate::fault::disarm();
 
-        assert_eq!(markers, [marker.clone()], "failed marker remains tracked");
+        assert_eq!(markers.len(), 1, "failed marker remains tracked");
+        assert_eq!(markers[0], marker);
         assert!(marker.exists(), "failed marker remains on disk");
         assert!(
             crate::recovery::recording_is_active(&journal),
@@ -1244,7 +1245,7 @@ mod shutdown_cleanup_tests {
         );
 
         cleanup_active_markers(&mut markers);
-        assert!(markers.is_empty());
+        assert_eq!(markers.len(), 0);
         assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
