@@ -1144,7 +1144,7 @@ mod tests {
         child.wait().unwrap();
         let dead_owner = Owner {
             pid: dead_pid,
-            process_start: None,
+            process_start: Some("dead-process-start".into()),
             instance: "deadc1a1dead0001".into(),
             ..Owner::current()
         };
