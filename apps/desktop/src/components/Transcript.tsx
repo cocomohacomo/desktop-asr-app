@@ -100,6 +100,7 @@ export function Transcript({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const caretOffsetRef = useRef<number | null>(0);
+  const [caretValid, setCaretValid] = useState(true);
   /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
   const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
@@ -164,12 +165,14 @@ export function Transcript({
     setEditingId(segment.id);
     setDraft(segment.text);
     caretOffsetRef.current = 0;
+    setCaretValid(true);
   };
 
   const cancelEdit = () => {
     setEditingId(null);
     setDraft("");
     caretOffsetRef.current = null;
+    setCaretValid(true);
   };
 
   const commitEdit = async (segment: SegmentView) => {
@@ -247,6 +250,12 @@ export function Transcript({
       at: { segmentId: segment.id, offset: caret },
     });
     if (result.status !== "rejected") cancelEdit();
+  };
+
+  const updateCaretOffset = (text: string, codeUnitOffset: number) => {
+    const offset = graphemeOffsetFromCodeUnit(text, codeUnitOffset);
+    caretOffsetRef.current = offset;
+    setCaretValid(offset !== null);
   };
 
   const assignSpeakerAtCaret = async (
@@ -393,16 +402,13 @@ export function Transcript({
                       aria-label="発話を編集"
                       onChange={(e) => {
                         setDraft(e.target.value);
-                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
+                        updateCaretOffset(
                           e.target.value,
                           e.currentTarget.selectionStart,
                         );
                       }}
                       onSelect={(e) => {
-                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
-                          draft,
-                          e.currentTarget.selectionStart,
-                        );
+                        updateCaretOffset(draft, e.currentTarget.selectionStart);
                       }}
                       onClick={(e) => {
                         caretOffsetRef.current = graphemeOffsetFromCodeUnit(
@@ -443,11 +449,18 @@ export function Transcript({
                         <select
                           aria-label="カーソル位置の話者を変更"
                           value=""
-                          disabled={readOnly || segment.locked || draft !== segment.text}
+                          disabled={
+                            readOnly ||
+                            segment.locked ||
+                            draft !== segment.text ||
+                            !caretValid
+                          }
                           title={
                             draft !== segment.text
                               ? "先に本文を確定してから話者を変更してください"
-                              : "カーソル位置の話者spanだけを変更します"
+                              : !caretValid
+                                ? "カーソルを文字の境界に移動してください"
+                                : "カーソル位置の話者spanだけを変更します"
                           }
                           onChange={(e) => {
                             const value = e.target.value;
@@ -603,6 +616,7 @@ export function Transcript({
       showTimes,
       names,
       speakers,
+      caretValid,
       readOnly,
       rate,
     ],
