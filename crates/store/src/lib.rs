@@ -513,7 +513,7 @@ impl Store {
 
     fn terms_in(tx: &Transaction<'_>, id: &str) -> StoreResult<Vec<Term>> {
         let mut statement = tx.prepare(
-            "SELECT term, reading, aliases, boost FROM dictionary_terms
+            "SELECT term, reading, aliases, boost, category FROM dictionary_terms
              WHERE dictionary_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map(params![id], |r| {
@@ -524,6 +524,7 @@ impl Store {
                 aliases: serde_json::from_str(&aliases).unwrap_or_default(),
                 #[allow(clippy::cast_possible_truncation)] // 保存した値は f32 の範囲
                 boost: r.get::<_, Option<f64>>(3)?.map(|b| b as f32),
+                category: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
