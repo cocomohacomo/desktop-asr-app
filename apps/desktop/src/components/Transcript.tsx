@@ -158,6 +158,10 @@ export function Transcript({
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmMerge, setConfirmMerge] = useState(false);
+  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
+    segmentId: string;
+    displayName: string;
+  } | null>(null);
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
   const [showSpeakers, setShowSpeakers] = useState(true);
   const [showTimes, setShowTimes] = useState(true);
@@ -306,6 +310,47 @@ export function Transcript({
 
   const selectedCount = selected.size;
   const speakers = document?.speakers ?? [];
+  const selectedSegment =
+    selectedCount === 1
+      ? (segments.find((segment) => selected.has(segment.id)) ?? null)
+      : null;
+  const selectedSpeakerIds = new Set(
+    (selectedSegment?.speakerSpans ?? [])
+      .map((span) => span.speakerId)
+      .filter((id): id is string => id !== null),
+  );
+  const canEnrollSelectedVoiceprint = Boolean(
+    selectedSegment &&
+      document?.audio &&
+      !readOnly &&
+      !selectedSegment.locked &&
+      selectedSegment.end > selectedSegment.start &&
+      (selectedSegment.end - selectedSegment.start) / rate >= 3 &&
+      selectedSpeakerIds.size <= 1,
+  );
+  const auditionSelectedSegment = async () => {
+    if (!selectedSegment || !canEnrollSelectedVoiceprint) return;
+    const selectedResult = await latest.current.onCommand({
+      type: "SetLoopSegment",
+      segmentId: selectedSegment.id,
+    });
+    if (selectedResult.status === "rejected") return;
+    await latest.current.onCommand({
+      type: "SetPlaybackMode",
+      mode: "segmentLoop",
+    });
+  };
+  const requestVoiceprintEnrollment = () => {
+    if (!selectedSegment || !canEnrollSelectedVoiceprint) return;
+    const currentName = primarySpeaker(selectedSegment, names);
+    const suggestedName = currentName === "未割当" ? "新規話者" : currentName;
+    const displayName = window.prompt("声紋の表示名", suggestedName);
+    if (!displayName?.trim()) return;
+    setPendingVoiceprint({
+      segmentId: selectedSegment.id,
+      displayName: displayName.trim(),
+    });
+  };
 
   // Keep the expensive segment element tree stable when only unrelated document metadata changes.
   // Event handlers read the current revision and callbacks through scalar dependencies/refs.
@@ -548,6 +593,28 @@ export function Transcript({
           >
             結合
           </Button>
+          {selectedSegment && (
+            <>
+              <Button
+                disabled={!canEnrollSelectedVoiceprint}
+                title={
+                  canEnrollSelectedVoiceprint
+                    ? "選択した発話をループ再生して試聴"
+                    : "3秒以上の単一話者の発話を選択してください"
+                }
+                onClick={() => void auditionSelectedSegment()}
+              >
+                試聴
+              </Button>
+              <Button
+                disabled={!canEnrollSelectedVoiceprint}
+                title="選択した発話を暗号化声紋ストアへ登録"
+                onClick={requestVoiceprintEnrollment}
+              >
+                声紋登録
+              </Button>
+            </>
+          )}
           <label className={styles.speakerSelect}>
             話者
             <select
@@ -673,6 +740,45 @@ export function Transcript({
               baseDocRevision: document.docRevision,
               segmentIds: [...selected],
             }).then(() => setSelected(new Set()));
+          }}
+        />
+      )}
+      {pendingVoiceprint && selectedSegment?.id === pendingVoiceprint.segmentId && (
+        <ConfirmDialog
+          title="声紋を登録します"
+          body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
+          details={[
+            { label: "登録名", text: pendingVoiceprint.displayName },
+            {
+              label: "音声範囲",
+              text: formatClock(selectedSegment.start, rate) + " – " +
+                formatClock(selectedSegment.end, rate),
+            },
+            {
+              label: "長さ",
+              text: ((selectedSegment.end - selectedSegment.start) / rate).toFixed(2) + " 秒（無音除外後に3秒以上の発話が必要）",
+            },
+            {
+              label: "保存先",
+              text: "このPCのASRライブラリ暗号化声紋ストア",
+            },
+          ]}
+          cancelLabel="登録しない"
+          confirmLabel="この音声で登録"
+          onCancel={() => setPendingVoiceprint(null)}
+          onConfirm={() => {
+            if (!selectedSegment || selectedSegment.id !== pendingVoiceprint.segmentId) return;
+            void latest.current.onCommand({
+              type: "EnrollVoiceprint",
+              profileId: null,
+              displayName: pendingVoiceprint.displayName,
+              from: selectedSegment.start,
+              to: selectedSegment.end,
+            }).then((result) => {
+              if (result.status !== "rejected") {
+                setPendingVoiceprint(null);
+              }
+            });
           }}
         />
       )}
