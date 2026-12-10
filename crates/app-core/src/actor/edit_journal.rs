@@ -9,6 +9,48 @@ use contract::{CommandResult, CoreEvent, RejectCode};
 use super::{Actor, Message};
 use crate::edit_journal::{self as journal, EditRestore};
 
+/// Retry a shutdown persistence operation with bounded backoff. The caller retains
+/// the source snapshot while this blocks, so a transient storage failure cannot turn into
+/// silent data loss. A permanent failure intentionally prevents graceful shutdown.
+fn retry_until_durable(
+    mut attempt: impl FnMut() -> Result<(), String>,
+    label: &str,
+) {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match attempt() {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("desktop-asr: {label}を永続化できません。保持して再試行します: {error}");
+            }
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod shutdown_persistence_tests {
+    use super::retry_until_durable;
+
+    #[test]
+    fn shutdown_persistence_retries_transient_failures_until_success() {
+        let mut attempts = 0;
+        retry_until_durable(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err("一時的な書き込み失敗".into())
+                } else {
+                    Ok(())
+                }
+            },
+            "test journal",
+        );
+        assert_eq!(attempts, 2);
+    }
+}
+
 /// 記録の間隔（最大 5 秒, 16.26.3）。
 pub(super) const JOURNAL_TICK: Duration = Duration::from_secs(5);
 /// 記録の置き場（アプリ管理領域の中）。
@@ -220,9 +262,10 @@ impl Actor {
             && self.core.edit_journal_due()
         {
             let job = self.core.begin_edit_journal();
-            if let Err(e) = journal::write(&path, &job) {
-                eprintln!("desktop-asr: 終了時に編集の記録を書けません: {e}");
-            }
+            // This is the last copy of unsaved user edits. Keep shutdown pending until
+            // the recovery journal has a durable generation instead of logging and dropping
+            // the only in-memory snapshot after one transient filesystem failure.
+            retry_until_durable(|| journal::write(&path, &job), "終了時の編集ジャーナル");
         }
     }
 
