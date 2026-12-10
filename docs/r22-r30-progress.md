@@ -111,3 +111,19 @@
 | CODE-22 | 実装 | 通常 CI は全ての故障試験を毎回実行（`cargo test --workspace`）。長時間は stress に分離 |
 
 未実施: CODE-06 の Recorder worker の panic 注入、CODE-17 の画面描画の試験（描画試験の基盤が無い）。
+
+## 第 4 弾: 残りの検証（`docs/claude-remaining-recovery-verification-handoff.md`, PR #26）
+
+- 基準 main: `c7cd7f3`（PR #25 の後）。実装コミット: `a72dad6`
+- 故障注入点の台帳: `docs/fault-point-ledger.md`（CODE-19）
+
+| ID | 実装 | 試験 | 判定 |
+|---|---|---|---|
+| CODE-03 | 子プロセスの試験の道具（`child_process.rs`）: 子を故障注入点で止め、親が「続けさせる」か OS に強制終了させる。`db_backup.extract_locked` / `prune_remove` の注入点を追加 | `db_backup::multiprocess_tests::{backup_vs_backup, backup_vs_restore, backup_vs_prune, restore_vs_restore, restore_vs_prune, prune_vs_prune}`。6 つの組み合わせについて、続けさせる場合と強制終了する場合の両方を試す。子がロックを持つ間、親は待つ。終わった後は DB・全世代・予約・復元の記録がそろう。`prune_waits_for_a_generation_being_extracted` | 完了。安全な失敗として次の 2 つを許す。どちらも何も壊さず理由を返す。(1) 復元の置き換えの途中で子が落ちた後の別プロセスの操作。揃うのは再起動時の揃え直しの後。(2) 先に走った整理が消した世代の抽出（「そのバックアップはありません」） |
+| CODE-05 | `audio::part_is_merged`（録音ファイルと退避を読み直して照合する。書き込みはしない）。`UnsavedTail::retry` は、照合できたときだけ退避を消すように変更（以前は統合の成功だけで消していた） | `persistence_failure_matrix_never_loses_or_duplicates_pcm`: 書き込み・途中までの書き込み・fsync・切り詰めの失敗、その連続、2〜3 ブロック目での失敗。12 通り × mono/stereo。`merge_failure_keeps_the_part_and_retry_is_exact`: 5 通り。`retry_removes_the_part_only_after_rereading_the_journal` | 完了。PCM はサンプル単位で全て照合する（ハッシュより強い一致）。rename と directory sync は録音ジャーナルに無い（台帳を参照） |
+| CODE-06 | — | `tests/shutdown_lifecycle.rs`: `source_panic_keeps_partial_audio_and_actor_stays_usable`（途中まで書いて panic した音源）、`stop_then_immediate_shutdown_keeps_audio_and_final`（停止スレッドの join の前に終了）、`double_stop_is_harmless`、`shutdown_while_source_read_is_waiting_does_not_hang` | 完了。対象外: 永続化の失敗と停止の同時発生（実デバイスの FS 障害は注入できない。audio の行列試験と `unsaved_tail_*` で代替）、占有印の片付けの途中での終了 |
+| CODE-11 | — | 同じファイル: `shutdown_while_recording_finalizes_and_releases_marker`（Drop の経路）、`panicking_subscriber_does_not_block_final_delivery_or_shutdown`。どれも終了が 20 秒以内に終わり、Final は 1 回だけ、全サンプルが順に録音ファイルにあり、占有印が外れることを確かめる。EventPump 単体の close・post・panic は既存の pump 試験 | 完了。対象外: 終了処理の途中の journal・backup・占有印の失敗の注入（台帳を参照） |
+| CODE-17 | Rust の試験が、IPC（serde の JSON）の実データ `apps/desktop/src/app/fixtures/noticeIpc.json` を固定する。画面の受け取りを `noticeQueue.ts` に切り出した。**修正**: `"constructor"` のような未知のコードが継承したプロパティを見出しにしていた（`Object.hasOwn` で判定するように変更） | `notice_ipc_fixture_matches_the_core_serialization`（Rust）→ `noticeIpc.test.tsx`（8 件）。全コードの見出し・順序・上限・重複・未知のコード・空や壊れた項目・HTML の無害化・閉じてからの再表示を、`NoticeStack` の描画で確かめる | 完了 |
+| CODE-19 | 台帳。注入点は全て一意で、仕掛けは `#[cfg(test)]` だけ | — | 完了 |
+| CODE-20 | 子プロセスの道具 | `killed_at_every_restore_and_backup_phase_recovers_on_restart`（8 点）、`killed_writer_process_leaves_a_complete_generation`（編集ジャーナルの全点）、`killed_processes_never_hide_or_duplicate_recordings`（占有印 4 点・退避の統合 3 点） | 完了。録音の途中の kill は無い（理由は台帳） |
+| CODE-21 | stress に新しい試験を追加した。フィルタで 1 件も選ばれなければ失敗する | Stress run（下に記録） | 下を参照 |
