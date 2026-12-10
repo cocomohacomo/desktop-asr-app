@@ -16,7 +16,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 struct Shared<E> {
-    sender: Mutex<Option<Sender<E>>>,
+    sender: Mutex<Option<Sender<(u64, E)>>>,
+    posted: AtomicU64,
+    completed: AtomicU64,
     pending: AtomicU64,
     drain_lock: Mutex<()>,
     drained: Condvar,
@@ -49,9 +51,12 @@ impl<E> EventPoster<E> {
     /// Wait until every event accepted before this barrier has completed its handler.
     /// The sender lock prevents a concurrent post from crossing the barrier unnoticed.
     fn drain(&self) {
-        let _sender = self.shared.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = {
+            let _sender = self.shared.sender.lock().unwrap_or_else(PoisonError::into_inner);
+            self.shared.posted.load(Ordering::Acquire)
+        };
         let mut guard = self.shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.pending() != 0 {
+        while self.shared.completed.load(Ordering::Acquire) < target {
             guard = self.shared.drained.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -67,11 +72,13 @@ impl<E> EventPoster<E> {
             return false;
         };
         // 送信より先に数える（配送側の減算が先行して負にならないように）。
+        let sequence = self.shared.posted.fetch_add(1, Ordering::AcqRel) + 1;
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.peak.fetch_max(now, Ordering::AcqRel);
-        if sender.send(event).is_ok() {
+        if sender.send((sequence, event)).is_ok() {
             true
         } else {
+            self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self.shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
                 self.shared.drained.notify_all();
@@ -112,9 +119,11 @@ impl<E: Send + 'static> EventPump<E> {
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
     {
-        let (sender, receiver) = mpsc::channel::<E>();
+        let (sender, receiver) = mpsc::channel::<(u64, E)>();
         let shared = Arc::new(Shared {
             sender: Mutex::new(Some(sender)),
+            posted: AtomicU64::new(0),
+            completed: AtomicU64::new(0),
             pending: AtomicU64::new(0),
             drain_lock: Mutex::new(()),
             drained: Condvar::new(),
@@ -124,7 +133,7 @@ impl<E: Send + 'static> EventPump<E> {
         let worker = thread::Builder::new()
             .name("event-pump".into())
             .spawn(move || {
-                for event in receiver {
+                for (sequence, event) in receiver {
                     // 1件のハンドラpanicで配送全体を止めない。
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler(event))) {
                         // A diagnostic callback must not be able to terminate the
@@ -132,10 +141,9 @@ impl<E: Send + 'static> EventPump<E> {
                         // behind this event must still be delivered.
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
-                    if worker_shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
-                        let _guard = worker_shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
-                        worker_shared.drained.notify_all();
-                    }
+                    worker_shared.completed.store(sequence, Ordering::Release);
+                    let _guard = worker_shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    worker_shared.drained.notify_all();
                 }
             })
             .expect("配送スレッドを起動できません");
@@ -324,6 +332,29 @@ mod tests {
         assert_eq!(delivered.load(Ordering::Acquire), 1);
         assert!(pump.post(2), "drain must not close the pump");
         pump.close();
+    }
+
+    #[test]
+    fn drain_does_not_deadlock_when_a_handler_posts_a_followup_event() {
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::clone(&delivered);
+        let poster_slot = Arc::new(Mutex::new(None::<EventPoster<u32>>));
+        let handler_poster = Arc::clone(&poster_slot);
+        let pump = EventPump::new(
+            move |event: u32| {
+                if event == 1 {
+                    let poster = handler_poster.lock().unwrap().as_ref().unwrap().clone();
+                    assert!(poster.post(2));
+                }
+                sink.fetch_add(1, Ordering::AcqRel);
+            },
+            |_| {},
+        );
+        *poster_slot.lock().unwrap() = Some(pump.poster());
+        assert!(pump.post(1));
+        pump.drain();
+        pump.close();
+        assert_eq!(delivered.load(Ordering::Acquire), 2);
     }
 
     #[test]
