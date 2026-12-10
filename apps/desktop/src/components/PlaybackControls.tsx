@@ -6,8 +6,10 @@ import type {
 import { Button } from "./Button.tsx";
 import styles from "./PlaybackControls.module.css";
 
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-const VOLUMES = [0, 25, 50, 75, 100];
+const RATES = Array.from({ length: 46 }, (_, index) =>
+  Number((0.5 + index * 0.1).toFixed(1)),
+);
+const VOLUMES = Array.from({ length: 21 }, (_, index) => index * 5);
 
 export interface PlaybackControlsProps {
   playback: PlaybackView | null;
