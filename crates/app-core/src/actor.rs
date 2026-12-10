@@ -453,7 +453,11 @@ impl Actor {
     }
 
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
-        if self.feeding.as_ref().is_some_and(|feeding| feeding.job == job) {
+        if self
+            .feeding
+            .as_ref()
+            .is_some_and(|feeding| feeding.job == job)
+        {
             self.feeding = None;
         }
         let mut events = self.core.finish_job(job, error);
@@ -687,12 +691,7 @@ impl Actor {
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
-                    feed(
-                        recognizer.as_ref(),
-                        &input,
-                        &stop,
-                        &finalize_on_stop,
-                    )
+                    feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop)
                 });
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
