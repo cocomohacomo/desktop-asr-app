@@ -52,12 +52,24 @@ impl<E> EventPoster<E> {
     /// The sender lock prevents a concurrent post from crossing the barrier unnoticed.
     fn drain(&self) {
         let target = {
-            let _sender = self.shared.sender.lock().unwrap_or_else(PoisonError::into_inner);
+            let _sender = self
+                .shared
+                .sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             self.shared.posted.load(Ordering::Acquire)
         };
-        let mut guard = self.shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self
+            .shared
+            .drain_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         while self.shared.completed.load(Ordering::Acquire) < target {
-            guard = self.shared.drained.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = self
+                .shared
+                .drained
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -80,7 +92,11 @@ impl<E> EventPoster<E> {
         } else {
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
-                let _guard = self.shared.drain_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let _guard = self
+                    .shared
+                    .drain_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 self.shared.drained.notify_all();
             }
             false
@@ -326,7 +342,8 @@ mod tests {
             |_| {},
         );
         assert!(pump.post(1));
-        seen.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        seen.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
         let release_thread = thread::spawn(move || {
             thread::sleep(std::time::Duration::from_millis(20));
             release.send(()).unwrap();
