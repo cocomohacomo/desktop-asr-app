@@ -925,7 +925,7 @@ mod tests {
         let published: Owner =
             serde_json::from_slice(&std::fs::read(active_marker_path(&journal)).unwrap()).unwrap();
         assert_eq!(published, owner);
-        remove_active_marker(&active_marker_path(&journal)).unwrap();
+        remove_active_marker_owned(&active_marker_path(&journal), &owner).unwrap();
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
             if entry
                 .file_name()
