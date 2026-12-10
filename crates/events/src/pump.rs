@@ -142,10 +142,11 @@ impl<E: Send + 'static> EventPump<E> {
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
                     worker_shared.completed.store(sequence, Ordering::Release);
+                    worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
-                            .drain_lock
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
+                        .drain_lock
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     worker_shared.drained.notify_all();
                 }
             })
