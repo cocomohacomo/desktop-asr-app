@@ -21,12 +21,11 @@ describe("waveform view geometry", () => {
   });
 
   it("preserves the sample under the pointer during zoom", () => {
-    const oldLaneTop = 100;
     const currentScrollTop = 300;
     const pointerViewportY = 180;
     const sampleRatio = 0.4;
     const newLaneHeight = 2400;
-    const newLaneTopBeforeScroll = oldLaneTop;
+    const newLaneTopBeforeScroll = 100;
     const nextScrollTop = anchoredScrollTop(
       currentScrollTop,
       newLaneTopBeforeScroll,
