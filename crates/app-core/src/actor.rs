@@ -943,13 +943,8 @@ impl CoreHandle {
                         _ => {}
                     }
                 }
-                // All accepted Final events are now reflected in Core. Only now write the
-                // last edit-recovery snapshot and backups, otherwise shutdown could persist
-                // a document that predates the final transcript update.
+                // Stop playback before final persistence; recording tails are retried below.
                 drop(actor.services.player.take());
-                actor.journal_on_exit();
-                actor.backup_on_exit();
-                actor.app_db_backup_on_exit();
                 if let Some(tail) = actor.recording_tail.take()
                     && let Err(error) = tail.retry()
                 {
@@ -970,6 +965,11 @@ impl CoreHandle {
                         ),
                     }
                 }
+                // Final ASR events and the last audio tail are now reflected in Core/on-disk
+                // journals. Persist only after both have been reconciled.
+                actor.journal_on_exit();
+                actor.backup_on_exit();
+                actor.app_db_backup_on_exit();
                 // 録音ファイルはもう使わない（残ったものは次の起動で復旧候補になる）。
                 for marker in std::mem::take(&mut actor.active_markers) {
                     if let Err(e) = crate::recovery::remove_active_marker(&marker) {
