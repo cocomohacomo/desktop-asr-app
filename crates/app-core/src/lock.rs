@@ -225,7 +225,9 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         .write(true)
         .create_new(true)
         .open(pending)?;
-    let staged = file.write_all(body).and_then(|()| file.sync_all())
+    let staged = file
+        .write_all(body)
+        .and_then(|()| file.sync_all())
         .and_then(|()| crate::fault::point("lock.claim_staged").map_err(std::io::Error::other));
     if let Err(error) = staged {
         drop(file);
@@ -233,8 +235,8 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         return Err(error);
     }
     drop(file);
-    if let Err(error) = crate::fault::point("lock.claim_before_publish")
-        .map_err(std::io::Error::other)
+    if let Err(error) =
+        crate::fault::point("lock.claim_before_publish").map_err(std::io::Error::other)
     {
         let _ = std::fs::remove_file(pending);
         return Err(error);
@@ -621,7 +623,10 @@ mod tests {
         crate::fault::arm("lock.claim_before_publish", 1);
         assert!(acquire_claim(&path, &owner).is_err());
         crate::fault::disarm();
-        assert!(!path.exists(), "claim must not become visible before publication");
+        assert!(
+            !path.exists(),
+            "claim must not become visible before publication"
+        );
         assert!(!appended_path(&path, ".pending").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -635,7 +640,10 @@ mod tests {
         assert!(acquire_claim(&path, &owner).is_err());
         crate::fault::disarm();
         let published: Owner = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(published, owner, "published claim must contain the complete owner record");
+        assert_eq!(
+            published, owner,
+            "published claim must contain the complete owner record"
+        );
         release_claim(&path, &owner);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -650,7 +658,10 @@ mod tests {
         crate::fault::arm("lock.claim_release", 1);
         release_claim(&path, &owner);
         crate::fault::disarm();
-        assert_eq!(serde_json::from_slice::<Owner>(&std::fs::read(&path).unwrap()).unwrap(), owner);
+        assert_eq!(
+            serde_json::from_slice::<Owner>(&std::fs::read(&path).unwrap()).unwrap(),
+            owner
+        );
         release_claim(&path, &owner);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -661,7 +672,11 @@ mod tests {
         let dir = dir("claim-reclaim-failure");
         let path = dir.join("recording.claim");
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let dead_pid = child.id();
@@ -678,7 +693,11 @@ mod tests {
         crate::fault::arm("lock.claim_reclaim", 1);
         assert!(acquire_claim(&path, &me).is_err());
         crate::fault::disarm();
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "failed reclaim must not remove the old claim");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "failed reclaim must not remove the old claim"
+        );
         acquire_claim(&path, &me).unwrap();
         release_claim(&path, &me);
         assert!(!path.exists());
