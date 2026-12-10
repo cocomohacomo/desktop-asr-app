@@ -112,8 +112,13 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
 /// The kernel releases this lock after a crash; it is never reclaimed by elapsed time.
 fn backup_operation_lock(dir: &Path) -> Result<File, String> {
     let path = dir.join(".operations.guard");
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(&path).map_err(|e| format!("バックアップ操作のロックを開けません: {e}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("バックアップ操作のロックを開けません: {e}"))?;
     FileExt::lock(&file).map_err(|e| format!("バックアップ操作を排他できません: {e}"))?;
     Ok(file)
 }
@@ -259,12 +264,20 @@ impl DbBackups {
     /// Clean staging files only after acquiring the OS-managed claim of a verifiably
     /// terminated owner. Age alone is not proof that a backup operation has stopped.
     fn sweep_stale_creations(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else { return; };
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
         let me = Owner::current();
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(id) = path.file_name().and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".claim")).map(str::to_owned) else { continue; };
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".claim"))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
             if lock::acquire_claim(&path, &me).is_err() {
                 // Live, remote, malformed, or unverifiable owners fail closed.
                 continue;
@@ -313,7 +326,7 @@ impl DbBackups {
             }
             match lock::acquire_claim(&claim, &owner) {
                 Ok(()) => break (candidate, claim),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(format!("バックアップ世代を予約できません: {error}")),
             }
         };
@@ -324,7 +337,9 @@ impl DbBackups {
             // Keep the claim until process exit; the next startup sweep will only
             // remove this plaintext staging file after proving the owner is dead.
             return Err(match result {
-                Ok(_) => format!("バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"),
+                Ok(_) => format!(
+                    "バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"
+                ),
                 Err(reason) => format!("{reason}; 平文の一時DBの削除にも失敗しました: {error}"),
             });
         }
@@ -509,8 +524,9 @@ impl DbBackups {
             ));
         }
         crate::fault::point("db_backup.replace_parent_sync")?;
-        sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|e| format!("DBを置き換えましたが親ディレクトリを同期できません。復旧記録を保持します: {e}"))?;
+        sync_directory(db.parent().unwrap_or_else(|| Path::new("."))).map_err(|e| {
+            format!("DBを置き換えましたが親ディレクトリを同期できません。復旧記録を保持します: {e}")
+        })?;
         crate::fault::point("db_backup.replace_done")?;
         clear_intent(&self.dir)
             .map_err(|e| format!("DB は置き換えましたが、途中の記録を消せません: {e}"))?;
@@ -998,7 +1014,9 @@ mod tests {
         assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
         assert_eq!(
             finish_interrupted_restore(&backups.dir),
-            Ok(InterruptedRestore::Completed { aside: aside.clone() })
+            Ok(InterruptedRestore::Completed {
+                aside: aside.clone()
+            })
         );
         assert!(!backups.dir.join(RESTORE_INTENT).exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -1073,8 +1091,12 @@ mod tests {
             acquired_tx.send(()).unwrap();
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(acquired_rx.recv_timeout(Duration::from_millis(100)).is_err(),
-            "a concurrent restore/backup mutation must wait for the shared OS lock");
+        assert!(
+            acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "a concurrent restore/backup mutation must wait for the shared OS lock"
+        );
         drop(held);
         acquired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         worker.join().unwrap();
@@ -1091,7 +1113,12 @@ mod tests {
         let owner = Owner::current();
         lock::acquire_claim(&claim, &owner).unwrap();
         let old = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-        std::fs::File::options().write(true).open(&claim).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&claim)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let plain = backups.dir.join(format!("{id}.creating.db"));
         let sealed = backups.sealed(id);
         let temp_meta = backups.dir.join(format!("{id}.json.tmp"));
@@ -1137,7 +1164,11 @@ mod tests {
         }
         // A verifiably dead owner can be reclaimed; elapsed time alone is not proof.
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let dead_pid = child.id();
