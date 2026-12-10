@@ -197,4 +197,61 @@ mod tests {
         pump.close();
         assert_eq!(poster.pending(), 0);
     }
+
+    /// R24-1/R25: 多数の投入スレッドと締め切りが競合しても、受け付けた（`post` が `true`
+    /// を返した）イベントは欠落・重複・投入元ごとの順序逆転なく届き、締め切り後は受け付けない。
+    #[test]
+    fn concurrent_posts_racing_close_are_delivered_exactly_once_in_order() {
+        use std::sync::Barrier;
+        const PRODUCERS: usize = 8;
+        const EACH: u64 = 2_000;
+        for round in 0..20 {
+            let delivered = Arc::new(Mutex::new(Vec::<(usize, u64)>::new()));
+            let sink = Arc::clone(&delivered);
+            let pump = EventPump::new(
+                move |event: (usize, u64)| {
+                    assert!(event.1 != 13, "handler panic is isolated");
+                    sink.lock().unwrap().push(event);
+                },
+                |_| {},
+            );
+            let barrier = Arc::new(Barrier::new(PRODUCERS + 1));
+            let producers: Vec<_> = (0..PRODUCERS)
+                .map(|producer| {
+                    let poster = pump.poster();
+                    let barrier = Arc::clone(&barrier);
+                    thread::spawn(move || {
+                        barrier.wait();
+                        let mut accepted = Vec::new();
+                        for n in 0..EACH {
+                            if poster.post((producer, n)) {
+                                accepted.push(n);
+                            } else {
+                                // 締め切り後は以後も受け付けない。
+                                assert!(!poster.post((producer, n + 1)));
+                                break;
+                            }
+                        }
+                        accepted
+                    })
+                })
+                .collect();
+            barrier.wait();
+            // 投入の途中で締め切る（回ごとに時期を変える）。
+            thread::sleep(std::time::Duration::from_micros(50 * (round % 5)));
+            pump.close();
+            let accepted: Vec<Vec<u64>> =
+                producers.into_iter().map(|p| p.join().unwrap()).collect();
+            let delivered = delivered.lock().unwrap();
+            for (producer, accepted) in accepted.iter().enumerate() {
+                let got: Vec<u64> = delivered
+                    .iter()
+                    .filter(|(p, _)| *p == producer)
+                    .map(|(_, n)| *n)
+                    .collect();
+                let expected: Vec<u64> = accepted.iter().copied().filter(|n| *n != 13).collect();
+                assert_eq!(got, expected, "round {round} producer {producer}");
+            }
+        }
+    }
 }

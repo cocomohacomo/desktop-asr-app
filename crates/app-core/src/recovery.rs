@@ -202,8 +202,11 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         let merged = main.is_file()
             && audio::JournalWriter::open_append(&main)
                 .and_then(|mut writer| audio::merge_part(&mut writer, &part, start))
-                .is_ok();
-        let removed = merged && std::fs::remove_file(&part).is_ok();
+                .is_ok()
+            && part_is_in_journal(&main, &part, start);
+        let removed = merged
+            && crate::fault::point("recovery.remove_merged_part").is_ok()
+            && std::fs::remove_file(&part).is_ok();
         let _ = remove_active_marker(&marker);
         if !removed {
             // Keep the source part if merge or cleanup did not complete. A retry
@@ -212,6 +215,17 @@ pub fn merge_emergency_parts(emergency_dir: &Path, recording_dir: &Path) -> Vec<
         }
     }
     left
+}
+
+/// 統合した退避が録音ファイルに全て入っているかを、開き直した録音ファイルで確かめる
+/// （R23-A4: 退避を消す前の検証）。退避の全フレームを録音ファイルの同じ位置と照合し、
+/// 足りなければ（照合で何かを書き足す必要があれば）入っていないとみなす。
+fn part_is_in_journal(main: &Path, part: &Path, start: u64) -> bool {
+    let Ok(mut writer) = audio::JournalWriter::open_append(main) else {
+        return false;
+    };
+    let before = writer.persisted_frames();
+    audio::merge_part(&mut writer, part, start).is_ok() && writer.persisted_frames() == before
 }
 
 /// 録音ファイルを検査し、壊れた末尾を切り詰める（最後の永続化境界まで戻す）。
@@ -651,6 +665,63 @@ mod tests {
         assert_eq!(left, [orphan]);
         assert!(!part.exists());
         assert_eq!(audio::recover(&main).unwrap().frames, 140);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R23-A1/A4: 複数の退避・削除前の停止・内容の違う重複を、元の音声を失わずに扱う。
+    #[test]
+    fn emergency_parts_merge_in_order_survive_crash_and_keep_conflicts() {
+        let root = std::env::temp_dir().join(format!("emergency-multi-{}", std::process::id()));
+        let (rec, emergency) = (root.join("rec"), root.join("emergency"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&rec).unwrap();
+        std::fs::create_dir_all(&emergency).unwrap();
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let write = |path: &std::path::Path, samples: &[f32]| {
+            let mut writer = audio::JournalWriter::create(path, format, 0).unwrap();
+            writer.append(samples);
+            writer.finish().unwrap();
+        };
+        let main = rec.join("recording-multi.jrn");
+        write(&main, &[0.1; 100]);
+        // 2 つの続く退避（名前の順と位置の順を逆にしても、位置の順に統合する）と、
+        // 既にある範囲に重なるのに中身が違う退避。
+        let first = audio::emergency_part_path(&emergency, &main, 100);
+        let second = audio::emergency_part_path(&emergency, &main, 150);
+        let conflict = audio::emergency_part_path(&emergency, &main, 50);
+        write(&second, &[0.3; 30]);
+        write(&first, &[0.2; 50]);
+        write(&conflict, &[0.9; 20]);
+
+        // 1 つ目を統合した後、退避を消す前に止まる。
+        crate::fault::arm_crash("recovery.remove_merged_part", 1);
+        let crashed = std::panic::catch_unwind(|| super::merge_emergency_parts(&emergency, &rec));
+        assert!(crashed.is_err());
+        // 止まった時点の占有印は（別プロセスの停止なら）古いものとして回収される。ここでは
+        // 同じプロセスの試験なので手で外す。
+        let _ = std::fs::remove_file(super::active_marker_path(&main));
+
+        let left = super::merge_emergency_parts(&emergency, &rec);
+        assert_eq!(
+            left,
+            std::slice::from_ref(&conflict),
+            "内容の違う退避は消さずに残す"
+        );
+        assert!(!first.exists() && !second.exists());
+        let recovered = audio::recover(&main).unwrap();
+        assert_eq!(recovered.frames, 180, "二重に入らない");
+        let mut reader =
+            audio::JournalReader::new(std::io::BufReader::new(std::fs::File::open(&main).unwrap()))
+                .unwrap();
+        let mut samples = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            samples.extend_from_slice(&block);
+        }
+        let expected: Vec<f32> = [vec![0.1; 100], vec![0.2; 50], vec![0.3; 30]].concat();
+        assert_eq!(samples, expected, "元の音声と退避が位置どおりに並ぶ");
         let _ = std::fs::remove_dir_all(&root);
     }
 
