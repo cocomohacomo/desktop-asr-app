@@ -269,14 +269,12 @@ impl DbBackups {
                 // Live, remote, malformed, or unverifiable owners fail closed.
                 continue;
             }
-            let cleanup = if self.meta(&id).exists() {
-                // A manifest means this generation was committed. Do not delete it.
-                Ok(())
-            } else {
-                remove_db_checked(&self.dir.join(format!("{id}.creating.db")))
-                    .and_then(|()| remove_file_if_exists(&self.sealed(&id)))
-                    .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))))
-            };
+            let committed = self.meta(&id).exists();
+            // Remove the plaintext staging DB and temporary manifest in either case.
+            // A committed manifest/sealed generation is preserved.
+            let cleanup = remove_db_checked(&self.dir.join(format!("{id}.creating.db")))
+                .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))))
+                .and_then(|()| if committed { Ok(()) } else { remove_file_if_exists(&self.sealed(&id)) });
             if let Err(error) = cleanup {
                 eprintln!("app-core: stale backup cleanup incomplete for {id}: {error}");
                 // Keep our claim until process exit; a later sweep can then retry safely.
@@ -315,8 +313,13 @@ impl DbBackups {
         };
         let plain = self.dir.join(format!("{id}.creating.db"));
         remove_db(&plain);
-        let result = self.create_from(db, &id, &plain, created_ms);
-        remove_db(&plain);
+        let mut result = self.create_from(db, &id, &plain, created_ms);
+        if let Err(error) = remove_db_checked(&plain) {
+            result = Err(match result {
+                Ok(_) => format!("バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"),
+                Err(reason) => format!("{reason}; 平文の一時DBの削除にも失敗しました: {error}"),
+            });
+        }
         if result.is_err() {
             // A manifest may have been published before a directory-sync error.
             // Preserve that potentially valid generation instead of deleting it.
