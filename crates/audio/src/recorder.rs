@@ -193,12 +193,40 @@ pub fn read_gaps_within_frames(
 
 fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
+    let path = gaps_path(journal);
+    let (mut file, created) = match std::fs::OpenOptions::new()
         .append(true)
-        .open(gaps_path(journal))?;
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            (std::fs::OpenOptions::new().append(true).open(&path)?, false)
+        }
+        Err(error) => return Err(error),
+    };
     writeln!(file, "{at} {frames}")?;
-    file.sync_data()
+    file.sync_all()?;
+    if created {
+        sync_gap_parent(&path)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_gap_parent(path: &Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn sync_gap_parent(_path: &Path) -> std::io::Result<()> {
+    // std does not expose portable directory-entry synchronization.
+    Ok(())
 }
 
 /// 退避ジャーナルの名前: `<録音の名前>.from-<開始フレーム>.jrn`。

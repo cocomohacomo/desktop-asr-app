@@ -385,14 +385,17 @@ impl<S: Storage> JournalWriter<S> {
             if let Err(e) = written {
                 // Keep the successfully persisted prefix consumed, but retain the failed
                 // block and everything after it for a later retry.
-                let _ = self.storage.truncate(self.persisted_len);
+                let repair = self.storage.truncate(self.persisted_len);
                 self.pending.drain(..consumed);
                 let failure = IoFailure::from_io(&e);
                 self.failure = Some(failure.clone());
-                return Err(AudioError::Io {
-                    failure,
-                    message: format!("録音を保存できません: {e}"),
-                });
+                let message = match repair {
+                    Ok(()) => format!("録音を保存できません: {e}"),
+                    Err(truncate_error) => format!(
+                        "録音の書き込みに失敗し（{e}）、書きかけ部分の切り詰めにも失敗しました（{truncate_error}）。未保存音声は保持しています。"
+                    ),
+                };
+                return Err(AudioError::Io { failure, message });
             }
             self.persisted_len += block.len() as u64;
             self.persisted_frames += (take / channels) as u64;
@@ -930,6 +933,64 @@ mod tests {
             self.bytes.truncate(len as usize);
             Ok(())
         }
+    }
+
+    #[test]
+    fn truncate_failure_is_reported_and_pending_audio_can_be_retried() {
+        struct FailWriteAndTruncateOnce {
+            bytes: Vec<u8>,
+            fail_write: bool,
+            fail_truncate: bool,
+        }
+        impl Storage for FailWriteAndTruncateOnce {
+            fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+                let offset = usize::try_from(offset).unwrap();
+                self.bytes.truncate(offset);
+                if std::mem::take(&mut self.fail_write) {
+                    self.bytes.extend_from_slice(&bytes[..bytes.len() / 3]);
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                if std::mem::take(&mut self.fail_truncate) {
+                    return Err(io::Error::other("injected truncate failure"));
+                }
+                self.bytes.truncate(usize::try_from(len).unwrap());
+                Ok(())
+            }
+        }
+
+        let samples = ramp(64, 2, 0);
+        let mut writer = JournalWriter::with_storage(
+            FailWriteAndTruncateOnce {
+                bytes: Vec::new(),
+                fail_write: false,
+                fail_truncate: false,
+            },
+            STEREO_48K,
+            0,
+        )
+        .unwrap();
+        writer.storage.fail_write = true;
+        writer.storage.fail_truncate = true;
+        writer.append(&samples);
+        let error = writer.persist().unwrap_err();
+        assert!(
+            error.to_string().contains("切り詰めにも失敗"),
+            "both the write and repair failures must be visible: {error}"
+        );
+        assert_eq!(writer.persisted_frames(), 0);
+        assert_eq!(writer.pending(), samples);
+        writer.persist().unwrap();
+
+        let mut reader = JournalReader::new(&writer.storage.bytes[..]).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), samples);
+        assert!(reader.next_block().unwrap().is_none());
     }
 
     #[test]
