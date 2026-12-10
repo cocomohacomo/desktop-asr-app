@@ -97,13 +97,26 @@ fn publish_marker(marker: &Path, body: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
+    if let Err(error) = crate::fault::point("recovery.marker_before_publish").map_err(io::Error::other) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
     let linked = std::fs::hard_link(&temp, marker);
-    let _ = std::fs::remove_file(&temp);
     match linked {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Ok(()) => {
+            // At this point the public marker is complete and durable. If the process
+            // stops now, recovery must treat it as an owned marker, not a partial file.
+            let published = crate::fault::point("recovery.marker_published").map_err(io::Error::other);
+            let _ = std::fs::remove_file(&temp);
+            published
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
         Err(_) => {
             // ハードリンクに対応しない置き場。排他作成して書く。
+            let _ = std::fs::remove_file(&temp);
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -113,7 +126,7 @@ fn publish_marker(marker: &Path, body: &[u8]) -> io::Result<()> {
                 let _ = std::fs::remove_file(marker);
                 return Err(error);
             }
-            Ok(())
+            crate::fault::point("recovery.marker_fallback_published").map_err(io::Error::other)
         }
     }
 }
@@ -165,6 +178,7 @@ fn reclaim_stale_active_marker(marker: &Path, me: &Owner) -> io::Result<bool> {
         if !stale {
             return Ok(false);
         }
+        crate::fault::point("recovery.marker_reclaim").map_err(io::Error::other)?;
         std::fs::remove_file(marker)?;
         Ok(true)
     })();
@@ -189,6 +203,7 @@ fn remove_active_marker_owned(marker: &Path, owner: &Owner) -> io::Result<()> {
 
 /// 占有印を外す（無ければ何もしない）。
 pub(crate) fn remove_active_marker(marker: &Path) -> io::Result<()> {
+    crate::fault::point("recovery.marker_remove").map_err(io::Error::other)?;
     match std::fs::remove_file(marker) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
@@ -893,6 +908,25 @@ mod tests {
         assert!(!active_marker_path(&journal).exists());
         assert!(!recording_is_active(&journal));
 
+        // Before publication, failure leaves no public marker.
+        crate::fault::arm("recovery.marker_before_publish", 1);
+        assert!(create_active_marker(&journal, &owner).is_err());
+        crate::fault::disarm();
+        assert!(!active_marker_path(&journal).exists());
+
+        // After the atomic link, a crash leaves a complete owner marker that protects the journal.
+        crate::fault::arm_crash("recovery.marker_published", 1);
+        let published_crash = std::panic::catch_unwind(|| create_active_marker(&journal, &owner));
+        assert!(published_crash.is_err());
+        assert!(recording_is_active(&journal));
+        assert_eq!(serde_json::from_slice::<Owner>(&std::fs::read(active_marker_path(&journal)).unwrap()).unwrap(), owner);
+        remove_active_marker(&active_marker_path(&journal)).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("recording-m.active.json.") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+
         // 古い版が残した空の印: 新しいうちは使用中として扱い、古くなれば回収できる。
         let marker = active_marker_path(&journal);
         std::fs::write(&marker, b"").unwrap();
@@ -912,6 +946,25 @@ mod tests {
             owner
         );
         remove_active_marker_owned(&marker, &owner).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marker_remove_failure_preserves_active_marker() {
+        let dir = std::env::temp_dir().join(format!("marker-remove-fault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording.jrn");
+        std::fs::write(&journal, b"recording").unwrap();
+        let owner = crate::lock::Owner::current();
+        let marker = super::create_active_marker(&journal, &owner).unwrap();
+        crate::fault::arm("recovery.marker_remove", 1);
+        assert!(super::remove_active_marker(&marker).is_err());
+        crate::fault::disarm();
+        assert!(marker.exists());
+        assert!(super::recording_is_active(&journal));
+        super::remove_active_marker_owned(&marker, &owner).unwrap();
+        assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
