@@ -945,25 +945,13 @@ impl CoreHandle {
                 }
                 // Stop playback before final persistence; recording tails are retried below.
                 drop(actor.services.player.take());
-                if let Some(tail) = actor.recording_tail.take()
-                    && let Err(error) = tail.retry()
-                {
-                    eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
+                if let Some(tail) = actor.recording_tail.take() {
                     let emergency_dir = actor
                         .services
                         .emergency_dir
                         .clone()
                         .unwrap_or_else(crate::recovery::default_emergency_dir);
-                    match tail.persist_emergency(&emergency_dir) {
-                        Ok(Some(path)) => eprintln!(
-                            "app-core: 未保存の録音末尾を緊急退避しました: {}",
-                            path.display()
-                        ),
-                        Ok(None) => eprintln!("app-core: 追加の未保存音声はありません"),
-                        Err(fallback) => eprintln!(
-                            "app-core: 緊急退避にも失敗しました。未保存音声を永続化できません: {fallback}"
-                        ),
-                    }
+                    persist_recording_tail_before_shutdown(&tail, &emergency_dir);
                 }
                 // Final ASR events and the last audio tail are now reflected in Core/on-disk
                 // journals. Persist only after both have been reconciled.
@@ -973,11 +961,7 @@ impl CoreHandle {
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
                 // it observes a marker from a recorder that has already been joined.
-                for marker in std::mem::take(&mut actor.active_markers) {
-                    if let Err(e) = crate::recovery::remove_active_marker(&marker) {
-                        eprintln!("app-core: 録音ファイルの占有印を外せません: {e}");
-                    }
-                }
+                cleanup_active_markers(&mut actor.active_markers);
                 // No other process may open/write this project until final recovery data
                 // and marker cleanup are complete.
                 actor.release_lock();
@@ -1098,8 +1082,7 @@ impl Actor {
     /// 片付けた録音ファイルの占有印を外す。
     fn release_marker(&mut self, journal: &std::path::Path) -> std::io::Result<()> {
         let marker = crate::recovery::active_marker_path(journal);
-        self.active_markers.retain(|m| *m != marker);
-        crate::recovery::remove_active_marker(&marker)
+        remove_active_marker_from_set(&mut self.active_markers, &marker)
     }
 }
 
@@ -1137,6 +1120,80 @@ fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
         other => other,
     }
 }
+/// Remove an active marker from disk before dropping its in-memory ownership record.
+/// On failure the record stays tracked so later cleanup can retry it.
+fn remove_active_marker_from_set(
+    markers: &mut Vec<PathBuf>,
+    marker: &Path,
+) -> std::io::Result<()> {
+    crate::recovery::remove_active_marker(marker)?;
+    markers.retain(|owned| owned != marker);
+    Ok(())
+}
+
+/// Retry transient marker-removal failures once. If both attempts fail, keep the marker
+/// on disk and retain its path until Actor is dropped. The dead-owner recovery path can
+/// then reclaim it after this process exits; never delete the recovery guard optimistically.
+fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
+    for marker in markers.clone() {
+        if let Err(first) = remove_active_marker_from_set(markers, &marker)
+            && let Err(retry) = remove_active_marker_from_set(markers, &marker)
+        {
+            eprintln!(
+                "app-core: 録音ファイルの占有印を外せません（再試行後も失敗）: {first}; {retry}"
+            );
+        }
+    }
+}
+
+/// Do not let shutdown discard an in-memory PCM tail merely because both the primary
+/// journal and the first emergency write are temporarily unavailable. Retry with bounded
+/// backoff until either the primary journal or an independently recoverable emergency
+/// part is durable. CoreHandle::drop joins this worker, so shutdown intentionally remains
+/// pending while accepted audio has no durable home.
+fn persist_recording_tail_before_shutdown(
+    tail: &audio::UnsavedTail,
+    emergency_dir: &Path,
+) {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match tail.retry() {
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
+            }
+        }
+
+        match tail.persist_emergency(emergency_dir) {
+            Ok(Some(path)) => {
+                eprintln!(
+                    "app-core: 未保存の録音末尾を緊急退避しました: {}",
+                    path.display()
+                );
+                return;
+            }
+            Ok(None) => {
+                // An already-spilled part is independently recoverable even when there
+                // are no additional in-memory samples to append to it.
+                if tail.frames() == 0
+                    || tail.emergency_part().is_some_and(|path| path.is_file())
+                {
+                    return;
+                }
+                eprintln!("app-core: 緊急退避対象の末尾が残っています。再試行します");
+            }
+            Err(fallback) => {
+                eprintln!(
+                    "app-core: 緊急退避にも失敗しました。音声を保持して再試行します: {fallback}"
+                );
+            }
+        }
+
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+}
+
 
 #[cfg(test)]
 mod recording_stop_tests {
