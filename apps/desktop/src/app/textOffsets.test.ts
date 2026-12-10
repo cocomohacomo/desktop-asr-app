@@ -28,7 +28,7 @@ describe("grapheme-safe text offsets", () => {
   });
 
   it("accepts only a collapsed selection on an exact grapheme boundary", () => {
-    const text = "Aか\\u3099👩‍💻B";
+    const text = "Aか\u3099👩‍💻B";
     expect(graphemeCaretOffset(text, 3, 3)).toBe(2);
     expect(graphemeCaretOffset(text, 2, 2)).toBeNull();
     expect(graphemeCaretOffset(text, 3, 8)).toBeNull();
