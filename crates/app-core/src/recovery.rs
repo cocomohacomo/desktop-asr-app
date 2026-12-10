@@ -358,7 +358,24 @@ impl Core {
         let path = track.source.path.clone();
         let rate_hz = track.sample_rate;
         self.set_audio(Some(track), None);
-        let gaps = match audio::read_gaps(&path) {
+        // Validate gap metadata against the exact recovered PCM prefix. A sidecar
+        // from another generation or a truncated journal must not claim gaps beyond EOF.
+        let gaps_result = self
+            .recovery
+            .items
+            .iter()
+            .find(|recovery| recovery.id == id)
+            .and_then(|recovery| recovery.info.as_ref().ok())
+            .map_or_else(
+                || {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "recovered audio frame count is unavailable",
+                    ))
+                },
+                |info| audio::read_gaps_within_frames(&path, info.frames),
+            );
+        let gaps = match gaps_result {
             Ok(gaps) => crate::recording::gaps_notice(&gaps, rate_hz),
             Err(error) => Some(CoreEvent::Notice {
                 level: contract::NoticeLevel::Error,

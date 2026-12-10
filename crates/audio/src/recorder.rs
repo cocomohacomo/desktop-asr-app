@@ -165,6 +165,32 @@ pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
     Ok(gaps)
 }
 
+/// Read gap metadata and verify every missing range lies inside the recovered PCM prefix.
+/// A stale or truncated journal must never make an out-of-range gap look trustworthy.
+pub fn read_gaps_within_frames(
+    journal: &Path,
+    recovered_frames: u64,
+) -> std::io::Result<Vec<(u64, u64)>> {
+    let gaps = read_gaps(journal)?;
+    for (at, frames) in &gaps {
+        let end = at.checked_add(*frames).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "recording gap range overflows",
+            )
+        })?;
+        if *at >= recovered_frames || end > recovered_frames {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "recording gap range {at}..{end} exceeds recovered audio length {recovered_frames}"
+                ),
+            ));
+        }
+    }
+    Ok(gaps)
+}
+
 fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
@@ -1179,6 +1205,61 @@ mod gaps_integrity_tests {
         let (root, journal) = fixture("directory", None);
         std::fs::create_dir(super::gaps_path(&journal)).unwrap();
         assert!(read_gaps(&journal).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod gap_recovered_bounds_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str, contents: &[u8]) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "audio-recorder-gap-bounds-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let journal = root.join("recording.jrn");
+        std::fs::write(gaps_path(&journal), contents).unwrap();
+        (root, journal)
+    }
+
+    #[test]
+    fn accepts_gap_ranges_inside_recovered_prefix() {
+        let (root, journal) = fixture("valid", b"10 5\n20 3\n");
+        assert_eq!(
+            read_gaps_within_frames(&journal, 23).unwrap(),
+            vec![(10, 5), (20, 3)]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_gap_start_at_or_beyond_recovered_end() {
+        for (name, contents) in [
+            ("at-end", &b"20 1\n"[..]),
+            ("past-end", &b"21 1\n"[..]),
+            ("cross-end", &b"19 2\n"[..]),
+        ] {
+            let (root, journal) = fixture(name, contents);
+            assert_eq!(
+                read_gaps_within_frames(&journal, 20).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData,
+                "{name}"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn allows_empty_gap_metadata_for_any_recovered_length() {
+        let (root, journal) = fixture("empty", b"");
+        assert_eq!(
+            read_gaps_within_frames(&journal, 0).unwrap(),
+            Vec::<(u64, u64)>::new()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

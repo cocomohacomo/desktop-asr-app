@@ -14,6 +14,8 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,6 +91,20 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
+/// Persist a directory entry after publishing a new backup manifest.
+#[allow(clippy::unnecessary_wraps)]
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(path)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// SQLite の DB と一緒にできるファイル（WAL など）も含めて動かす。
 fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_file() {
@@ -96,6 +112,23 @@ fn move_db(from: &Path, to: &Path) -> std::io::Result<()> {
             std::io::ErrorKind::NotFound,
             format!("SQLite database does not exist: {}", from.display()),
         ));
+    }
+    // Never let platform-specific rename semantics overwrite an unrelated target
+    // database or sidecar. Validate the complete destination set before moving any file.
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let target = if suffix.is_empty() {
+            to.to_path_buf()
+        } else {
+            let mut name = to.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if target.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("SQLite restore target already exists: {}", target.display()),
+            ));
+        }
     }
     // Move sidecars first and the database last. If any rename fails, roll every
     // completed move back in reverse order so callers never receive a half-moved DB.
@@ -208,12 +241,31 @@ impl DbBackups {
     /// 世代を作る。成功したら古い世代を消す。
     pub fn create(&self, db: &Path) -> Result<DbBackupInfo, String> {
         let created_ms = now_ms();
-        let mut id = format!("appdb-{created_ms:013}");
         let mut n = 1;
-        while self.meta(&id).exists() || self.sealed(&id).exists() {
-            id = format!("appdb-{created_ms:013}-{n}");
+        let (id, claim) = loop {
+            let candidate = if n == 1 {
+                format!("appdb-{created_ms:013}")
+            } else {
+                format!("appdb-{created_ms:013}-{n}")
+            };
             n += 1;
-        }
+            let claim = self.dir.join(format!("{candidate}.claim"));
+            let temp_meta = self.dir.join(format!("{candidate}.json.tmp"));
+            if self.meta(&candidate).exists()
+                || self.sealed(&candidate).exists()
+                || temp_meta.exists()
+            {
+                continue;
+            }
+            match OpenOptions::new().write(true).create_new(true).open(&claim) {
+                Ok(file) => {
+                    drop(file);
+                    break (candidate, claim);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(format!("バックアップ世代を予約できません: {error}")),
+            }
+        };
         let plain = self.dir.join(format!("{id}.creating.db"));
         remove_db(&plain);
         let result = self.create_from(db, &id, &plain, created_ms);
@@ -221,9 +273,14 @@ impl DbBackups {
         if result.is_err() {
             let _ = std::fs::remove_file(self.sealed(&id));
             let _ = std::fs::remove_file(self.meta(&id));
+            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
         } else {
             self.prune(&id);
         }
+        // Release the reservation only after success is fully published or failure
+        // cleanup has completed. This prevents another creator from reusing the ID
+        // while this operation is still deleting its staging files.
+        let _ = std::fs::remove_file(&claim);
         result
     }
 
@@ -266,9 +323,19 @@ impl DbBackups {
         };
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         let temp = self.dir.join(format!("{id}.json.tmp"));
-        std::fs::write(&temp, json)
-            .and_then(|()| std::fs::rename(&temp, self.meta(id)))
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("バックアップの目録一時ファイルを作れません: {e}"))?;
+        file.write_all(&json)
+            .and_then(|()| file.sync_all())
             .map_err(|e| format!("バックアップの目録を書けません: {e}"))?;
+        drop(file);
+        std::fs::rename(&temp, self.meta(id))
+            .map_err(|e| format!("バックアップの目録を確定できません: {e}"))?;
+        sync_directory(&self.dir)
+            .map_err(|e| format!("バックアップの目録を永続化できません: {e}"))?;
         Ok(DbBackupInfo {
             id: id.to_owned(),
             created_at: meta.created_at,
@@ -291,6 +358,7 @@ impl DbBackups {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some(id) = name.strip_suffix(".sealed")
                     && !valid.iter().any(|v| v == id)
+                    && !self.dir.join(format!("{id}.claim")).exists()
                 {
                     let _ = std::fs::remove_file(entry.path());
                 }
@@ -304,6 +372,13 @@ impl DbBackups {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| "そのバックアップはありません。".to_owned())?;
+        if meta.schema != store::SCHEMA_VERSION {
+            return Err(format!(
+                "このバックアップのDB schema {} は現在の版 {} と互換性がありません。",
+                meta.schema,
+                store::SCHEMA_VERSION
+            ));
+        }
         let bytes = self.sealer.unseal(&self.sealed(id)).map_err(|e| {
             format!("バックアップを読めません（別の PC・利用者の鍵か、壊れています）: {e}")
         })?;
@@ -429,8 +504,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn move_db_rolls_back_when_a_sidecar_move_fails() {
-        let dir = std::env::temp_dir().join(format!("db-move-rollback-{}", std::process::id()));
+    fn move_db_rejects_existing_target_sidecar_without_moving_source() {
+        let dir = std::env::temp_dir().join(format!("db-move-collision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("source.db");
+        let to = dir.join("target.db");
+        let from_wal = PathBuf::from(format!("{}-wal", from.display()));
+        let to_wal = PathBuf::from(format!("{}-wal", to.display()));
+        std::fs::write(&from, b"db").unwrap();
+        std::fs::write(&from_wal, b"source-wal").unwrap();
+        std::fs::write(&to_wal, b"target-wal").unwrap();
+
+        let error = move_db(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&from).unwrap(), b"db");
+        assert_eq!(std::fs::read(&from_wal).unwrap(), b"source-wal");
+        assert_eq!(std::fs::read(&to_wal).unwrap(), b"target-wal");
+        assert!(!to.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn move_db_preflights_all_sidecars_before_moving_anything() {
+        let dir = std::env::temp_dir().join(format!("db-move-preflight-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let from = dir.join("source.db");
@@ -442,7 +539,7 @@ mod tests {
         std::fs::write(&from, b"db").unwrap();
         std::fs::write(&from_wal, b"wal").unwrap();
         std::fs::write(&from_shm, b"shm").unwrap();
-        // Renaming a file over this directory fails after the WAL was already moved.
+        // An existing destination sidecar must be rejected before any source member moves.
         std::fs::create_dir(&to_shm).unwrap();
 
         assert!(move_db(&from, &to).is_err());
