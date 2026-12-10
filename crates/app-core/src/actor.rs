@@ -1196,6 +1196,63 @@ fn persist_recording_tail_before_shutdown(
 
 
 #[cfg(test)]
+mod shutdown_cleanup_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "app-core-shutdown-marker-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording.jrn");
+        std::fs::write(&journal, b"fixture").unwrap();
+        let marker = crate::recovery::create_active_marker(
+            &journal,
+            &crate::lock::Owner::current(),
+        )
+        .unwrap();
+        (dir, journal, marker)
+    }
+
+    #[test]
+    fn shutdown_marker_cleanup_retries_a_transient_remove_failure() {
+        let (dir, _journal, marker) = fixture("transient");
+        let mut markers = vec![marker.clone()];
+
+        crate::fault::arm("recovery.marker_remove", 1);
+        cleanup_active_markers(&mut markers);
+        crate::fault::disarm();
+
+        assert!(markers.is_empty(), "successful retry releases ownership");
+        assert!(!marker.exists(), "marker is removed after retry");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shutdown_marker_cleanup_keeps_failed_marker_fail_closed() {
+        let (dir, journal, marker) = fixture("persistent");
+        let mut markers = vec![marker.clone()];
+
+        crate::fault::fail_from("recovery.marker_remove", 1);
+        cleanup_active_markers(&mut markers);
+        crate::fault::disarm();
+
+        assert_eq!(markers, [marker.clone()], "failed marker remains tracked");
+        assert!(marker.exists(), "failed marker remains on disk");
+        assert!(
+            crate::recovery::recording_is_active(&journal),
+            "recovery must not treat a still-owned recording as idle"
+        );
+
+        crate::recovery::remove_active_marker(&marker).unwrap();
+        assert!(!marker.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
 mod recording_stop_tests {
     use super::*;
 
