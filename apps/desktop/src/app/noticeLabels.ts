@@ -99,3 +99,69 @@ export function shouldShowNoticeMessage(
   if (!b) return false;
   return a !== b;
 }
+
+export interface NoticeGuidance {
+  impact: string;
+  preserved: string;
+  nextAction: string;
+}
+
+/** APP-17: Explain consequence, preservation status, and the next safe action. */
+const NOTICE_GUIDANCE: Record<string, NoticeGuidance> = {
+  saveFailed: {
+    impact: "今回の変更は保存先へ反映されていません。",
+    preserved: "保存前のプロジェクトファイルを上書きしない状態で保持します。",
+    nextAction: "保存先の空き容量・アクセス権を確認し、別名保存または再保存してください。",
+  },
+  saveConflict: {
+    impact: "保存先が外部で変更されています。自動上書きは行いません。",
+    preserved: "現在の編集内容と保存先の既存ファイルを別々に保持します。",
+    nextAction: "保存先の状態を確認し、必要なら別名で保存してください。",
+  },
+  recordingPersistFailed: {
+    impact: "録音音声の永続化に失敗しています。録音の継続は安全ではありません。",
+    preserved: "最後に永続化が確認された位置より後ろを、保存済みと見なさないでください。",
+    nextAction: "録音を安全停止し、ステータスバーの永続化位置とホームの復旧一覧を確認してください。",
+  },
+  recordingUnsaved: {
+    impact: "録音の一部がまだ永続化されていません。",
+    preserved: "永続化済みの音声範囲は保全対象です。未永続化分は保存済みではありません。",
+    nextAction: "録音を停止し、永続化位置を確認してください。異常終了後は復旧一覧を確認してください。",
+  },
+  recordingUnsavedLimit: {
+    impact: "未永続化データが上限に達しました。録音継続を制限します。",
+    preserved: "最後に永続化が確認された音声範囲を保全対象とします。",
+    nextAction: "録音を停止し、ディスク容量と保存先へのアクセスを確認してください。",
+  },
+  recordingDeviceLost: {
+    impact: "入力デバイスが切断され、録音入力が止まりました。",
+    preserved: "切断前に永続化された音声範囲を保持します。",
+    nextAction: "デバイスを再接続し、入力レベルを確認してから録音を再開してください。",
+  },
+  asrInputLost: {
+    impact: "認識処理が音声入力に追いつかず、一部区間を取りこぼしました。",
+    preserved: "録音音声と既に確定した文字起こしデータは別に保持します。",
+    nextAction: "録音音声を確認し、対象区間を再認識してください。",
+  },
+  batchJobFailed: {
+    impact: "このファイルのジョブが失敗しました。他のジョブとは独立しています。",
+    preserved: "完了済みの成果物と入力ファイルは変更しません。",
+    nextAction: "エラー内容を確認し、このジョブだけ再試行するか入力ファイルを再指定してください。",
+  },
+  appDbRecoveryFailed: {
+    impact: "設定・辞書のバックアップから復元できませんでした。",
+    preserved: "壊れたデータベースとバックアップ世代は自動削除しません。",
+    nextAction: "表示された保存先とエラーを記録し、別のバックアップ世代の状態を確認してください。",
+  },
+  asrUnavailable: {
+    impact: "文字起こしエンジンを利用できません。編集・保存機能とは分離されています。",
+    preserved: "既存のプロジェクトと音声原本は認識エンジンの失敗によって変更しません。",
+    nextAction: "診断ログでモデル・DLL・実行環境の状態を確認してください。",
+  },
+};
+
+export function noticeGuidance(code: string): NoticeGuidance | null {
+  return Object.hasOwn(NOTICE_GUIDANCE, code)
+    ? (NOTICE_GUIDANCE[code] ?? null)
+    : null;
+}
