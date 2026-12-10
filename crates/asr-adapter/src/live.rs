@@ -401,7 +401,14 @@ impl LiveEngine {
         self.call(|engine| {
             engine.flush()?;
             engine.drain()
-        })
+        })?;
+        // Native drain guarantees callbacks have posted their events. Wait for the
+        // delivery worker too, so the caller can enqueue JobFinished only after every
+        // Final has reached its downstream receiver.
+        if let Some(pump) = &self.pump {
+            pump.drain();
+        }
+        Ok(())
     }
 
     /// 停止・取り消し: 呼んだ時点から、今のストリームのイベントと未供給の音声を捨てる。
