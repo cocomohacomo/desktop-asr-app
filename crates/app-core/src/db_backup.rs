@@ -594,6 +594,9 @@ pub enum InterruptedRestore {
 ///   一時ファイルへ戻す）。
 /// - どちらも無ければ揃えられない: 記録を残して失敗を返す（空の DB で上書きしない）。
 pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, String> {
+    if !dir.exists() {
+        return Ok(InterruptedRestore::None);
+    }
     let _operations = backup_operation_lock(dir)?;
     let path = dir.join(RESTORE_INTENT);
     let intent: RestoreIntent = match std::fs::read(&path) {
@@ -1005,6 +1008,8 @@ mod tests {
         let claim = backups.dir.join(format!("{id}.claim"));
         let owner = Owner::current();
         lock::acquire_claim(&claim, &owner).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        std::fs::File::options().write(true).open(&claim).unwrap().set_modified(old).unwrap();
         let plain = backups.dir.join(format!("{id}.creating.db"));
         let sealed = backups.sealed(id);
         let temp_meta = backups.dir.join(format!("{id}.json.tmp"));
