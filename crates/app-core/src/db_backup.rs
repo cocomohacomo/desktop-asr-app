@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn move_db_preflights_all_sidecars_before_moving_anything() {
-        let dir = std::env::temp_dir().join(format!("db-move-rollback-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("db-move-preflight-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let from = dir.join("source.db");
@@ -529,7 +529,7 @@ mod tests {
         std::fs::write(&from, b"db").unwrap();
         std::fs::write(&from_wal, b"wal").unwrap();
         std::fs::write(&from_shm, b"shm").unwrap();
-        // Renaming a file over this directory fails after the WAL was already moved.
+        // An existing destination sidecar must be rejected before any source member moves.
         std::fs::create_dir(&to_shm).unwrap();
 
         assert!(move_db(&from, &to).is_err());
