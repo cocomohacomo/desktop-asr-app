@@ -181,7 +181,7 @@ export function LibrariesScreen({
                 <div>
                   <div className={styles.name}>{profile.displayName}</div>
                   <div className={styles.meta}>
-                    {profile.samples} samples / {profile.seconds}s ·{" "}
+                    {profile.samples} サンプル / {profile.seconds} 秒 ·{" "}
                     {profile.active ? "識別オン" : "識別オフ"}
                   </div>
                 </div>
