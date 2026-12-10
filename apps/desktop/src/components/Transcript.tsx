@@ -418,7 +418,7 @@ export function Transcript({
                       }}
                       onSelect={(e) => {
                         updateCaretOffset(
-                          draft,
+                          e.currentTarget.value,
                           e.currentTarget.selectionStart,
                           e.currentTarget.selectionEnd,
                         );
