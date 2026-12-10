@@ -250,6 +250,13 @@ impl DbBackups {
             };
             n += 1;
             let claim = self.dir.join(format!("{candidate}.claim"));
+            let temp_meta = self.dir.join(format!("{candidate}.json.tmp"));
+            if self.meta(&candidate).exists()
+                || self.sealed(&candidate).exists()
+                || temp_meta.exists()
+            {
+                continue;
+            }
             match OpenOptions::new().write(true).create_new(true).open(&claim) {
                 Ok(file) => {
                     drop(file);
@@ -263,7 +270,6 @@ impl DbBackups {
         remove_db(&plain);
         let result = self.create_from(db, &id, &plain, created_ms);
         remove_db(&plain);
-        let _ = std::fs::remove_file(&claim);
         if result.is_err() {
             let _ = std::fs::remove_file(self.sealed(&id));
             let _ = std::fs::remove_file(self.meta(&id));
@@ -271,6 +277,10 @@ impl DbBackups {
         } else {
             self.prune(&id);
         }
+        // Release the reservation only after success is fully published or failure
+        // cleanup has completed. This prevents another creator from reusing the ID
+        // while this operation is still deleting its staging files.
+        let _ = std::fs::remove_file(&claim);
         result
     }
 
