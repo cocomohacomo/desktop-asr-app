@@ -133,3 +133,24 @@
 - CI（push）: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/48560219570 — 成功。rust の ubuntu-latest・windows-latest と frontend の 3 ジョブ。
 - Stress（workflow_dispatch、倍率 10）: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/48560230555 — 成功。ubuntu-latest・windows-latest。2026-12-10 13:47〜14:00 UTC。ログに、1 件以上の試験が通った結果の行が ubuntu で 166 行、windows で 160 行ある（フィルタの選び漏れはない）。
 - ローカル（Linux）: fmt、clippy（`-D warnings`）、`cargo test --workspace --all-features` は全て成功。no-network 検査、`pnpm typecheck` / `test`（19 ファイル 54 件）/ `build` も成功。
+
+
+## 第5弾: 終了時の永続化失敗をフェイルクローズ化（2026-12-10）
+
+- 基準 main: `0d367b5`
+- 対象ブランチ: `fix/shutdown-failure-recovery-20261210`
+- 目的: Stop / Actor Shutdown の終了経路で、一時的な永続化失敗をログだけで終わらせて最後のメモリ上の写しを破棄しない。
+
+| ID | 変更 | 回帰試験 | 判定 |
+|---|---|---|---|
+| CODE-06 | Shutdown時の録音末尾は、まず録音ジャーナルへの再試行を行い、失敗時は独立した緊急ジャーナルへ退避。両方が失敗した場合は指数バックオフ（最大5秒）で、いずれかが永続化できるまで末尾を保持する | `failed_emergency_persist_keeps_tail_for_a_later_retry`。既存の `stop_then_immediate_shutdown_keeps_audio_and_final` / `source_panic_keeps_partial_audio_and_actor_stays_usable` と組み合わせて回帰を確認 | 修正・テスト追加 |
+| CODE-11 | 終了時の未保存編集ジャーナルは、永続化成功までバックオフ付きで再試行。占有印はディスク上の削除成功後だけ所有リストから外し、終了時削除に失敗した場合はバックオフ付きで再試行し、全占有印を除去するまでプロジェクトロックを解放しない | `shutdown_persistence_retries_transient_failures_until_success`、`shutdown_marker_cleanup_retries_a_transient_remove_failure`、`failed_marker_removal_keeps_the_marker_and_ownership_record` | 修正・テスト追加 |
+
+### 終了時の安全性と制約
+
+- 末尾PCMまたは未保存編集に永続化先がない状態では、正常終了を完了させない。ストレージ障害が永続する場合、`CoreHandle::drop` は回復まで待機する。これは応答性よりデータ保全を優先するフェイルクローズ動作である。
+- 占有印の削除が失敗した場合、プロジェクトロックを保持したままバックオフ付きで再試行する。所有者識別はプロセス単位なので、アクタースレッド終了だけではdead-ownerにならない。全印の削除が成功するまでロックを解放しない。
+- Backup / App DB Backupの作成失敗は、既存プロジェクトや現行DBを削除・置換しないため、元データを維持したままバックアップ失敗として扱う。
+- 追加した試験は、末尾退避の一時失敗→再試行と、Shutdownライフサイクルの正常なStop/Final配送を個別に検証する。実OSのディスクフル状態を使った「物理マイクのStopとファイルシステム障害の同時発生」はCIでポータブルに再現できず、実デバイス試験として残す。強制kill時のプロセスメモリ上だけに残るPCMまで保証するものではない。
+
+この節が過去の各段階の進捗記録より後の、終了時失敗処理に関する最新状態を示す。

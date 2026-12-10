@@ -945,25 +945,13 @@ impl CoreHandle {
                 }
                 // Stop playback before final persistence; recording tails are retried below.
                 drop(actor.services.player.take());
-                if let Some(tail) = actor.recording_tail.take()
-                    && let Err(error) = tail.retry()
-                {
-                    eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
+                if let Some(tail) = actor.recording_tail.take() {
                     let emergency_dir = actor
                         .services
                         .emergency_dir
                         .clone()
                         .unwrap_or_else(crate::recovery::default_emergency_dir);
-                    match tail.persist_emergency(&emergency_dir) {
-                        Ok(Some(path)) => eprintln!(
-                            "app-core: 未保存の録音末尾を緊急退避しました: {}",
-                            path.display()
-                        ),
-                        Ok(None) => eprintln!("app-core: 追加の未保存音声はありません"),
-                        Err(fallback) => eprintln!(
-                            "app-core: 緊急退避にも失敗しました。未保存音声を永続化できません: {fallback}"
-                        ),
-                    }
+                    persist_recording_tail_before_shutdown(&tail, &emergency_dir);
                 }
                 // Final ASR events and the last audio tail are now reflected in Core/on-disk
                 // journals. Persist only after both have been reconciled.
@@ -973,11 +961,7 @@ impl CoreHandle {
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
                 // it observes a marker from a recorder that has already been joined.
-                for marker in std::mem::take(&mut actor.active_markers) {
-                    if let Err(e) = crate::recovery::remove_active_marker(&marker) {
-                        eprintln!("app-core: 録音ファイルの占有印を外せません: {e}");
-                    }
-                }
+                cleanup_active_markers(&mut actor.active_markers);
                 // No other process may open/write this project until final recovery data
                 // and marker cleanup are complete.
                 actor.release_lock();
@@ -1098,8 +1082,7 @@ impl Actor {
     /// 片付けた録音ファイルの占有印を外す。
     fn release_marker(&mut self, journal: &std::path::Path) -> std::io::Result<()> {
         let marker = crate::recovery::active_marker_path(journal);
-        self.active_markers.retain(|m| *m != marker);
-        crate::recovery::remove_active_marker(&marker)
+        remove_active_marker_from_set(&mut self.active_markers, &marker)
     }
 }
 
@@ -1135,6 +1118,136 @@ fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => other,
+    }
+}
+/// Remove an active marker from disk before dropping its in-memory ownership record.
+/// On failure the record stays tracked so later cleanup can retry it.
+fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> std::io::Result<()> {
+    crate::recovery::remove_active_marker(marker)?;
+    markers.retain(|owned| owned.as_path() != marker);
+    Ok(())
+}
+
+/// Keep the project lock while removing every owned marker. The owner identity is
+/// process-scoped, not actor-thread-scoped, so leaving a marker behind and releasing the
+/// project lock could make another application instance treat it as live until this whole
+/// process exits. Retry with bounded backoff instead; `release_lock` runs only after this
+/// function has removed every marker.
+fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
+    for marker in markers.clone() {
+        let mut delay = Duration::from_millis(100);
+        loop {
+            match remove_active_marker_from_set(markers, &marker) {
+                Ok(()) => break,
+                Err(error) => {
+                    eprintln!(
+                        "app-core: 録音ファイルの占有印を外せません。プロジェクトロックを保持して再試行します: {error}"
+                    );
+                }
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    }
+}
+
+/// Do not let shutdown discard an in-memory PCM tail merely because both the primary
+/// journal and the first emergency write are temporarily unavailable. Retry with bounded
+/// backoff until either the primary journal or an independently recoverable emergency
+/// part is durable. `CoreHandle::drop` joins this worker, so shutdown intentionally remains
+/// pending while accepted audio has no durable home.
+fn persist_recording_tail_before_shutdown(tail: &audio::UnsavedTail, emergency_dir: &Path) {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match tail.retry() {
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("app-core: 録音先への末尾書き込みに失敗しました: {error}");
+            }
+        }
+
+        match tail.persist_emergency(emergency_dir) {
+            Ok(Some(path)) => {
+                eprintln!(
+                    "app-core: 未保存の録音末尾を緊急退避しました: {}",
+                    path.display()
+                );
+                return;
+            }
+            Ok(None) => {
+                // An already-spilled part is independently recoverable even when there
+                // are no additional in-memory samples to append to it.
+                if tail.frames() == 0 || tail.emergency_part().is_some_and(|path| path.is_file()) {
+                    return;
+                }
+                eprintln!("app-core: 緊急退避対象の末尾が残っています。再試行します");
+            }
+            Err(fallback) => {
+                eprintln!(
+                    "app-core: 緊急退避にも失敗しました。音声を保持して再試行します: {fallback}"
+                );
+            }
+        }
+
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod shutdown_cleanup_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "app-core-shutdown-marker-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording.jrn");
+        std::fs::write(&journal, b"fixture").unwrap();
+        let marker =
+            crate::recovery::create_active_marker(&journal, &crate::lock::Owner::current())
+                .unwrap();
+        (dir, journal, marker)
+    }
+
+    #[test]
+    fn shutdown_marker_cleanup_retries_a_transient_remove_failure() {
+        let (dir, _journal, marker) = fixture("transient");
+        let mut markers = vec![marker.clone()];
+
+        crate::fault::arm("recovery.marker_remove", 1);
+        cleanup_active_markers(&mut markers);
+        crate::fault::disarm();
+
+        assert!(markers.is_empty(), "successful retry releases ownership");
+        assert!(!marker.exists(), "marker is removed after retry");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_marker_removal_keeps_the_marker_and_ownership_record() {
+        let (dir, journal, marker) = fixture("persistent");
+        let mut markers = vec![marker.clone()];
+
+        crate::fault::arm("recovery.marker_remove", 1);
+        assert!(remove_active_marker_from_set(&mut markers, &marker).is_err());
+        crate::fault::disarm();
+
+        assert_eq!(markers.len(), 1, "failed marker remains tracked");
+        assert_eq!(markers[0], marker);
+        assert!(marker.exists(), "failed marker remains on disk");
+        assert!(
+            crate::recovery::recording_is_active(&journal),
+            "recovery must not treat a still-owned recording as idle"
+        );
+
+        cleanup_active_markers(&mut markers);
+        assert_eq!(markers.len(), 0);
+        assert!(!marker.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
