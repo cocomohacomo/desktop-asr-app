@@ -9,6 +9,7 @@ import type {
 } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./LibrariesScreen.module.css";
 import {
   WorkspaceShell,
@@ -106,6 +107,9 @@ export function LibrariesScreen({
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
   );
   const [termDraft, setTermDraft] = useState("");
+  const [termQuery, setTermQuery] = useState("");
+  const [termError, setTermError] = useState<string | null>(null);
+  const [pendingDeleteTerm, setPendingDeleteTerm] = useState<string | null>(null);
   const [bulkDraft, setBulkDraft] = useState("");
 
   useEffect(() => {
@@ -127,6 +131,47 @@ export function LibrariesScreen({
     dictionaryTerms?.dictionaryId === selectedDict
       ? dictionaryTerms.terms
       : [];
+
+  const updateDictionaryTerms = async (next: DictionaryTerm[]) => {
+    const result = await onCommand({
+      type: "SetDictionaryTerms",
+      dictionaryId: selectedDict,
+      terms: next,
+    });
+    if (result.status === "rejected") {
+      setTermError(result.message);
+      return false;
+    }
+    setTermError(null);
+    return true;
+  };
+
+  const editTerm = async (term: DictionaryTerm) => {
+    const nextText = window.prompt("用語", term.term);
+    if (nextText === null || !nextText.trim()) return;
+    const next = terms.map((item) =>
+      item.term === term.term
+        ? { ...item, term: nextText.trim() }
+        : item,
+    );
+    await updateDictionaryTerms(next);
+  };
+
+  const deletePendingTerm = async () => {
+    if (pendingDeleteTerm === null) return;
+    const next = terms.filter((term) => term.term !== pendingDeleteTerm);
+    if (await updateDictionaryTerms(next)) setPendingDeleteTerm(null);
+  };
+
+  const filteredTerms = terms.filter((term) => {
+    const query = termQuery.trim().toLocaleLowerCase();
+    if (!query) return true;
+    return [
+      term.term,
+      term.reading ?? "",
+      ...term.aliases,
+    ].some((value) => value.toLocaleLowerCase().includes(query));
+  });
 
   return (
     <WorkspaceShell
@@ -317,6 +362,17 @@ export function LibrariesScreen({
           <div className={styles.toolbar}>
             <input
               className={styles.input}
+              type="search"
+              value={termQuery}
+              placeholder="用語・読み・別名を検索"
+              aria-label="用語・読み・別名を検索"
+              onChange={(e) => setTermQuery(e.target.value)}
+            />
+          </div>
+          {termError && <p className={styles.warn} role="alert">{termError}</p>}
+          <div className={styles.toolbar}>
+            <input
+              className={styles.input}
               value={termDraft}
               placeholder="用語を追加"
               onChange={(e) => setTermDraft(e.target.value)}
@@ -383,7 +439,7 @@ export function LibrariesScreen({
             </Button>
           </div>
           <ul className={styles.list}>
-            {terms.map((term) => (
+            {filteredTerms.map((term) => (
               <li key={`${term.term}-${term.reading}`} className={styles.row}>
                 <span>
                   {term.term}
@@ -392,9 +448,29 @@ export function LibrariesScreen({
                     ? ` · 別名 ${term.aliases.join("/")}`
                     : ""}
                 </span>
+                <div className={styles.actions}>
+                  <Button onClick={() => void editTerm(term)}>用語を編集</Button>
+                  <Button onClick={() => setPendingDeleteTerm(term.term)}>削除</Button>
+                </div>
               </li>
             ))}
+            {filteredTerms.length === 0 && (
+              <li className={styles.empty}>
+                {terms.length === 0
+                  ? "この辞書には用語がありません。"
+                  : "検索条件に一致する用語はありません。"}
+              </li>
+            )}
           </ul>
+          {pendingDeleteTerm !== null && (
+            <ConfirmDialog
+              title="辞書の用語を削除します"
+              body={`「${pendingDeleteTerm}」を辞書から削除します。次回の認識エンジン再生成後、辞書の置換対象から外れます。`}
+              confirmLabel="削除する"
+              onCancel={() => setPendingDeleteTerm(null)}
+              onConfirm={() => void deletePendingTerm()}
+            />
+          )}
         </section>
       )}
 
