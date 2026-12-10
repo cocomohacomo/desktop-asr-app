@@ -1004,6 +1004,29 @@ mod tests {
     }
 
     #[test]
+    fn backup_operation_lock_serializes_restore_and_backup_mutation_paths() {
+        let dir = std::env::temp_dir().join(format!("db-operation-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = backup_operation_lock(&dir).unwrap();
+        let other_dir = dir.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _guard = backup_operation_lock(&other_dir).unwrap();
+            acquired_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(acquired_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a concurrent restore/backup mutation must wait for the shared OS lock");
+        drop(held);
+        acquired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn stale_age_does_not_reclaim_a_live_backup_claim() {
         let dir = std::env::temp_dir().join(format!("db-live-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
