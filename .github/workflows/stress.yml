@@ -34,23 +34,40 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
       # 配送の競合（受け付けたイベントの欠落・重複・順序）と、保存・復元・録音統合・占有印・
-      # 「開く」の世代の全故障点（CODE-21/22）。失敗した試験の名前・故障点・期待状態は
-      # 出力に残り、ログを成果物として保存する。
+      # 「開く」の世代の全故障点（CODE-21/22）、別プロセスの競合と強制終了（CODE-03/20）、
+      # 録音の停止とアクターの終了（CODE-06/11）。失敗した試験の名前・故障点・期待状態は
+      # 出力に残り、ログを成果物として保存する（音声・文字起こし本文はログに出さない）。
       - name: stress
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
+          # 選んだ試験が 1 件以上走って全て通ったことを確かめる（フィルタの選び漏れを防ぐ）。
+          run() {
+            local out
+            out=$(cargo test --locked "$@" 2>&1) || { echo "$out"; return 1; }
+            echo "$out" | grep -E "^test |test result"
+            if ! echo "$out" | grep -Eq "test result: ok\. [1-9][0-9]* passed"; then
+              echo "::error::試験が選ばれていません: $*"
+              return 1
+            fi
+          }
           {
             echo "DESKTOP_ASR_STRESS=$DESKTOP_ASR_STRESS os=${{ runner.os }} sha=$GITHUB_SHA"
-            cargo test --locked -p events -- concurrent_posts_racing_close
-            cargo test --locked -p events -- closed_pump
-            cargo test --locked -p events -- peak_pending
+            run -p events --lib -- concurrent_posts_racing_close
+            run -p events --lib -- closed_pump
+            run -p events --lib -- peak_pending
+            # 決定的な故障の組み合わせ（1 回で全て回る）。
+            run -p audio --lib -- persistence_failure_matrix
+            run -p audio --lib -- merge_failure_keeps
+            run -p app-core --test notice_labels
             for round in $(seq 1 "$DESKTOP_ASR_STRESS"); do
               echo "== round $round"
-              for filter in crash_tests db_backup emergency marker racing open_tests; do
-                cargo test --locked -p app-core --lib -- "$filter"
+              for filter in crash_tests db_backup emergency marker racing open_tests \
+                multiprocess_tests killed_; do
+                run -p app-core --lib -- "$filter"
               done
-              cargo test --locked -p app-core --test app_db_backup concurrent
+              run -p app-core --test app_db_backup concurrent
+              run -p app-core --test shutdown_lifecycle
             done
           } 2>&1 | tee stress.log
       - if: failure()

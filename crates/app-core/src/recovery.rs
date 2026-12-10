@@ -1059,4 +1059,124 @@ mod tests {
         assert_eq!(super::iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(super::iso8601(1_765_065_600_000), "2025-12-07T00:00:00Z");
     }
+
+    fn kill_fixture(label: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "recovery-kill-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (rec, emergency) = (root.join("rec"), root.join("emergency"));
+        std::fs::create_dir_all(&rec).unwrap();
+        std::fs::create_dir_all(&emergency).unwrap();
+        (root, rec, emergency)
+    }
+
+    const KILL_TEST: &str = "recovery::tests::killed_processes_never_hide_or_duplicate_recordings";
+    const FORMAT: audio::JournalFormat = audio::JournalFormat {
+        sample_rate: 16_000,
+        channels: 1,
+    };
+
+    fn write_journal(path: &std::path::Path, samples: &[f32]) {
+        let mut writer = audio::JournalWriter::create(path, FORMAT, 0).unwrap();
+        writer.append(samples);
+        writer.finish().unwrap();
+    }
+
+    /// 録音ファイルの PCM を全て読む（フレームの範囲と中身の照合用）。
+    fn samples(path: &std::path::Path) -> Vec<f32> {
+        let file = std::fs::File::open(path).unwrap();
+        let mut reader = audio::JournalReader::new(std::io::BufReader::new(file)).unwrap();
+        let mut all = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            all.extend(block);
+        }
+        all
+    }
+
+    /// CODE-20: 占有印の公開・回収・削除と、退避の統合の各段で子プロセスを OS に強制終了
+    /// させても、録音が永久に使用中に見えたり、退避の音声が失われ・重複したりしない。
+    #[test]
+    fn killed_processes_never_hide_or_duplicate_recordings() {
+        if let Some((scenario, work)) = crate::child_process::scenario() {
+            let (rec, emergency) = (work.join("rec"), work.join("emergency"));
+            let journal = rec.join("recording-kill.jrn");
+            match scenario.as_str() {
+                "marker" => {
+                    let marker =
+                        super::create_active_marker(&journal, &crate::lock::Owner::current())
+                            .unwrap();
+                    super::remove_active_marker(&marker).unwrap();
+                }
+                "merge" => {
+                    let _ = super::merge_emergency_parts(&emergency, &rec);
+                }
+                other => panic!("知らない筋書き: {other}"),
+            }
+            return;
+        }
+        let marker_points = [
+            "recovery.marker_staged",
+            "recovery.marker_before_publish",
+            "recovery.marker_published",
+            "recovery.marker_remove",
+        ];
+        for point in marker_points {
+            let (root, rec, _) = kill_fixture("marker");
+            let journal = rec.join("recording-kill.jrn");
+            write_journal(&journal, &[0.25; 8]);
+            let mut child = crate::child_process::spawn(KILL_TEST, "marker", &root, Some(point));
+            assert!(child.wait_reached(), "{point}: 子が来ない");
+            child.kill();
+            // 落ちたプロセスの印は使用中とみなさず、回収して検査・再録音できる。
+            assert!(
+                !super::recording_is_active(&journal),
+                "{point}: 使用中に見える"
+            );
+            let recovered = super::inspect(vec![journal.clone()]);
+            assert_eq!(recovered[0].info.as_ref().unwrap().frames, 8, "{point}");
+            let marker = super::create_active_marker(&journal, &crate::lock::Owner::current())
+                .unwrap_or_else(|e| panic!("{point}: 印を取り直せない: {e}"));
+            super::remove_active_marker(&marker).unwrap();
+            let _ = std::fs::remove_dir_all(root);
+        }
+
+        // 退避の統合: 統合の前後・退避の削除の前で落ちても、再起動後の統合で音声は
+        // 全て 1 回ずつ・順に録音ファイルに入り、退避は検証の後にだけ消える。
+        let merge_points = [
+            "recovery.marker_published",
+            "recovery.remove_merged_part",
+            "recovery.marker_remove",
+        ];
+        let head: Vec<f32> = (0..100u16).map(|i| f32::from(i) / 1000.0).collect();
+        let tail: Vec<f32> = (100..160u16).map(|i| f32::from(i) / 1000.0).collect();
+        for point in merge_points {
+            let (root, rec, emergency) = kill_fixture("merge");
+            let journal = rec.join("recording-kill.jrn");
+            write_journal(&journal, &head);
+            let part = audio::emergency_part_path(&emergency, &journal, 100);
+            write_journal(&part, &tail);
+            let mut child = crate::child_process::spawn(KILL_TEST, "merge", &root, Some(point));
+            assert!(child.wait_reached(), "{point}: 子が来ない");
+            child.kill();
+            // 落ちた時点で、退避か録音ファイルのどちらかに全ての音声がある。
+            let in_main = samples(&journal);
+            assert!(
+                part.exists() || in_main.len() == 160,
+                "{point}: 退避を消したのに録音ファイルに入っていない"
+            );
+            // 再起動後の統合。
+            let left = super::merge_emergency_parts(&emergency, &rec);
+            assert!(left.is_empty(), "{point}: 残った退避 {left:?}");
+            assert!(!part.exists(), "{point}: 統合済みの退避が消えない");
+            let all = samples(&journal);
+            let expected: Vec<f32> = head.iter().chain(&tail).copied().collect();
+            assert_eq!(all, expected, "{point}: 欠落・重複・順序の逆転");
+            assert!(!super::recording_is_active(&journal));
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }

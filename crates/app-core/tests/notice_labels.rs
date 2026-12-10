@@ -46,9 +46,8 @@ fn codes_in(source: &str) -> Vec<String> {
     codes
 }
 
-#[test]
-fn every_notice_code_has_a_ui_title() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+/// コアが出す全ての Notice コード（重複なし・並べ替え済み）。
+fn all_codes(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     rust_files(&root.join("crates"), &mut files);
     rust_files(&root.join("apps/desktop/src-tauri/src"), &mut files);
@@ -59,6 +58,13 @@ fn every_notice_code_has_a_ui_title() {
         .collect();
     codes.sort();
     codes.dedup();
+    codes
+}
+
+#[test]
+fn every_notice_code_has_a_ui_title() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let codes = all_codes(&root);
     assert!(codes.len() > 40, "見つかったコード: {codes:?}");
     let labels =
         std::fs::read_to_string(root.join("apps/desktop/src/app/noticeLabels.ts")).unwrap();
@@ -69,5 +75,64 @@ fn every_notice_code_has_a_ui_title() {
     assert!(
         missing.is_empty(),
         "見出しの無い Notice コード: {missing:?}"
+    );
+}
+
+/// 画面の試験（`noticeIpc.test.tsx`）が読む IPC の実データ。
+const FIXTURE: &str = "apps/desktop/src/app/fixtures/noticeIpc.json";
+
+/// CODE-17: コアの Notice を IPC（Tauri の Channel は serde の JSON をそのまま渡す）で
+/// 送る形に直した実データを、画面の試験の入力として固定する。全てのコードと、境界の例
+/// （未知のコード・空の本文・HTML を含む本文・同じ知らせの重複・順序）を含む。
+/// コードが増える・形が変わると一致しなくなる（`UPDATE_IPC_FIXTURES=1` で書き直す）。
+#[test]
+fn notice_ipc_fixture_matches_the_core_serialization() {
+    use contract::{CoreEvent, NoticeLevel};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let notice = |level, code: &str, message: &str| {
+        serde_json::to_value(CoreEvent::Notice {
+            level,
+            code: code.into(),
+            message: message.into(),
+        })
+        .unwrap()
+    };
+    let levels = [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error];
+    let mut known: Vec<serde_json::Value> = Vec::new();
+    for (i, code) in all_codes(&root).iter().enumerate() {
+        known.push(notice(levels[i % 3], code, &format!("{code} の詳細")));
+    }
+    let edge = vec![
+        notice(NoticeLevel::Warning, "futureNoticeV2", "新しい版の知らせ"),
+        notice(NoticeLevel::Info, "constructor", "継承した名前のコード"),
+        notice(NoticeLevel::Info, "saved", ""),
+        notice(
+            NoticeLevel::Error,
+            "saveFailed",
+            "<img src=x onerror=alert(1)> を保存できません",
+        ),
+        notice(NoticeLevel::Info, "saved", "保存しました。"),
+        notice(NoticeLevel::Info, "saved", "保存しました。"),
+        notice(NoticeLevel::Warning, "backupFailed", "1 件目"),
+        notice(NoticeLevel::Warning, "backupFailed", "2 件目"),
+    ];
+    for value in known.iter().chain(&edge) {
+        // IPC で渡るのは種別・水準・コード・本文の 4 つだけ（音声・文字起こし本文などの
+        // 大きな・秘密のデータを載せる場所が無い）。
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["code", "level", "message", "type"]);
+    }
+    let body = serde_json::to_string_pretty(&serde_json::json!({ "known": known, "edge": edge }))
+        .unwrap()
+        + "\n";
+    let path = root.join(FIXTURE);
+    if std::env::var_os("UPDATE_IPC_FIXTURES").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &body).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed.replace("\r\n", "\n") == body,
+        "{FIXTURE} がコアの Notice と合いません。UPDATE_IPC_FIXTURES=1 で書き直してください"
     );
 }

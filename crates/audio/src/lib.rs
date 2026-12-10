@@ -29,7 +29,7 @@ mod output;
 pub use capture::{InputDevice, MicSource, input_devices};
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
-    recover,
+    part_is_merged, recover,
 };
 #[cfg(feature = "device")]
 pub use output::DeviceOutput;

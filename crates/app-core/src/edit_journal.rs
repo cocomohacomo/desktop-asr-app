@@ -833,4 +833,41 @@ mod crash_tests {
         assert!(path.exists() && backup_path(&path).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// CODE-20: 書き込みの各段で子プロセスを OS に強制終了させても（後始末も Drop も
+    /// 走らない）、再起動後の一覧は直前の正常な世代か新しい世代の完全な組になる。
+    #[test]
+    fn killed_writer_process_leaves_a_complete_generation() {
+        const TEST: &str =
+            "edit_journal::crash_tests::killed_writer_process_leaves_a_complete_generation";
+        if let Some((scenario, work)) = crate::child_process::scenario() {
+            assert_eq!(scenario, "write");
+            write(&work.join("run-project.vdoc"), &job(3)).unwrap();
+            return;
+        }
+        let probe = dir("kill-probe");
+        let path = probe.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let points = fault::record(|| write(&path, &job(2)).unwrap());
+        let _ = std::fs::remove_dir_all(probe);
+        for point in points {
+            let work = dir("kill");
+            let path = work.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            let mut child = crate::child_process::spawn(TEST, "write", &work, Some(point));
+            assert!(child.wait_reached(), "{point}: 子が来ない");
+            child.kill();
+            let generation = recovered_generation(&work);
+            assert!(
+                generation == 2 || generation == 3,
+                "{point}: 世代 {generation} は最後の正常な世代ではない"
+            );
+            // 再起動後の書き込みは通常どおり新しい世代になる（書きかけの一時ファイルが
+            // 残っていても邪魔をしない）。
+            write(&path, &job(4)).unwrap();
+            assert_eq!(recovered_generation(&work), 4, "{point}: 再試行");
+            let _ = std::fs::remove_dir_all(work);
+        }
+    }
 }

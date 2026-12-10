@@ -24,6 +24,11 @@ import {
 } from "@desktop-asr/contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
+import {
+  appendNotice,
+  noticeFromPayload,
+  removeNotice,
+} from "./noticeQueue.ts";
 import { PartialDisplayBuffer } from "./partialDisplay.ts";
 
 export interface NoticeItem {
@@ -224,19 +229,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
           // 同じ知らせが重なって届いても 1 件だけ出す。
-          setNotices((current) => [
-            ...current
-              .filter(
-                (n) => n.code !== event.code || n.message !== event.message,
-              )
-              .slice(-4),
-            {
-              id,
-              level: event.level,
-              code: event.code,
-              message: event.message,
-            },
-          ]);
+          setNotices((current) =>
+            appendNotice(current, noticeFromPayload(id, event)),
+          );
           break;
         }
         case "UndoStateChanged":
@@ -268,7 +263,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   );
 
   const dismissNotice = useCallback((id: number) => {
-    setNotices((current) => current.filter((item) => item.id !== id));
+    setNotices((current) => removeNotice(current, id));
   }, []);
 
   const clearFollowSegment = useCallback(() => {

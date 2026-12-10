@@ -220,6 +220,34 @@ pub fn merge_part<S: Storage>(
     Ok(())
 }
 
+/// 退避 `part` の全フレームが、録音ファイル `main` の `start` からの位置に同じ中身で
+/// 入っているかを、両方を開き直して読み比べる（書き込みはしない。CODE-05）。
+/// 退避を消してよいのは、これが `Ok(true)` を返したときだけ。
+pub fn part_is_merged(main: &Path, part: &Path, start: u64) -> Result<bool, AudioError> {
+    let open = |path: &Path| -> Result<JournalReader<io::BufReader<File>>, AudioError> {
+        let file = File::open(path).map_err(|e| AudioError::io("録音を照合用に開けません", &e))?;
+        JournalReader::new(io::BufReader::new(file))
+    };
+    let mut part_reader = open(part)?;
+    let main_reader = open(main)?;
+    if part_reader.format() != main_reader.format() {
+        return Ok(false);
+    }
+    let channels = usize::from(main_reader.format().channels);
+    let mut cursor = ExistingPcmCursor::new(main_reader, channels);
+    if cursor.consume(None, start).is_err() {
+        return Ok(false);
+    }
+    while let Some(block) = part_reader.next_block()? {
+        let frames = u64::try_from(block.len() / channels)
+            .map_err(|_| AudioError::Format("退避した録音の長さが不正です。".into()))?;
+        if cursor.consume(Some(&block), frames).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(!part_reader.has_damaged_tail())
+}
+
 /// Sequentially compares or skips frames from an existing main journal without
 /// loading the complete recording into memory.
 struct ExistingPcmCursor<R> {
@@ -1307,5 +1335,283 @@ mod tests {
         // 続いていない退避は統合しない。
         let mut main = JournalWriter::open_append(&main_path).unwrap();
         assert!(merge_part(&mut main, &part_path, 30).is_err());
+    }
+
+    /// CODE-05 の故障の種類。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Fault {
+        /// 何も書けずに失敗。
+        Write,
+        /// ブロックの途中まで書けて失敗（満杯）。
+        PartialWrite,
+        /// 書けたが `fsync` に失敗。
+        Sync,
+        /// 書きかけの切り詰めに失敗。
+        Truncate,
+    }
+
+    /// 実ファイルに書き、決めた呼び出しで故障を起こす記憶域。
+    /// `plan` は（故障, その種類の操作の何回目か。1 から）。
+    struct Scripted {
+        file: File,
+        plan: Vec<(Fault, usize)>,
+        writes: usize,
+        syncs: usize,
+        truncates: usize,
+    }
+
+    impl Scripted {
+        fn fault(&self, kinds: &[Fault], nth: usize) -> Option<Fault> {
+            self.plan
+                .iter()
+                .find(|(fault, at)| kinds.contains(fault) && *at == nth)
+                .map(|(fault, _)| *fault)
+        }
+    }
+
+    impl Storage for Scripted {
+        fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+            self.writes += 1;
+            match self.fault(&[Fault::Write, Fault::PartialWrite], self.writes) {
+                Some(Fault::Write) => Err(io::Error::other("write failed")),
+                Some(_) => {
+                    Storage::write_at(&mut self.file, offset, &bytes[..bytes.len() / 2])?;
+                    Err(io::Error::from(io::ErrorKind::StorageFull))
+                }
+                None => Storage::write_at(&mut self.file, offset, bytes),
+            }
+        }
+        fn sync(&mut self) -> io::Result<()> {
+            self.syncs += 1;
+            if self.fault(&[Fault::Sync], self.syncs).is_some() {
+                return Err(io::Error::other("sync failed"));
+            }
+            self.file.sync_data()
+        }
+        fn truncate(&mut self, len: u64) -> io::Result<()> {
+            self.truncates += 1;
+            if self.fault(&[Fault::Truncate], self.truncates).is_some() {
+                return Err(io::Error::other("truncate failed"));
+            }
+            self.file.set_len(len)
+        }
+    }
+
+    /// 強制終了した直後にディスクから読み戻せる音声（完全なブロックだけ。壊れた末尾は捨てる）。
+    fn durable(path: &Path) -> Vec<f32> {
+        let mut reader = JournalReader::new(File::open(path).unwrap()).unwrap();
+        let mut all = Vec::new();
+        while let Some(block) = reader.next_block().unwrap() {
+            all.extend(block);
+        }
+        all
+    }
+
+    /// CODE-05: 永続化の境界（書き込み・途中までの書き込み・fsync・切り詰め）の失敗と、
+    /// その連続・組み合わせ。受け取った全フレームについて、いつ止まっても
+    /// - ディスクから読める音声は受け取った音声の先頭部分（壊れた・書きかけを採らない）、
+    /// - 永続化済みと保持中（未保存）を合わせると、受け取った音声の全部（欠落・重複なし）、
+    /// - 失敗した永続化を成功扱いしない（永続化済みのフレーム数が進まない）、
+    /// - 再試行で、受け取った音声が欠落・重複・順序の逆転なく全て書ける。
+    #[test]
+    fn persistence_failure_matrix_never_loses_or_duplicates_pcm() {
+        use Fault::{PartialWrite, Sync, Truncate, Write};
+        let frames = WRITE_BLOCK_FRAMES * 2 + 7;
+        let plans: &[&[(Fault, usize)]] = &[
+            &[(Write, 1)],
+            &[(PartialWrite, 1)],
+            &[(Sync, 1)],
+            &[(Write, 1), (Truncate, 1)],
+            &[(PartialWrite, 1), (Truncate, 1)],
+            &[(Sync, 1), (Truncate, 1)],
+            // 2 回続けて失敗する（再試行も失敗する）。
+            &[(Write, 1), (Write, 2)],
+            &[
+                (PartialWrite, 1),
+                (PartialWrite, 2),
+                (Truncate, 1),
+                (Truncate, 2),
+            ],
+            &[(Sync, 1), (Write, 2), (Truncate, 2)],
+            // 1 回の永続化の 2 ブロック目・3 ブロック目で失敗する（先頭のブロックは書けている）。
+            &[(Write, 2)],
+            &[(PartialWrite, 3), (Truncate, 1)],
+            &[(Sync, 2), (Sync, 3)],
+        ];
+        for (n, plan) in plans.iter().enumerate() {
+            for channels in [1u16, 2] {
+                let path = temp(&format!("matrix-{n}-{channels}.jrn"));
+                let format = JournalFormat {
+                    sample_rate: 16_000,
+                    channels,
+                };
+                // ヘッダーを書いてから、故障を仕掛けた記憶域に差し替える。
+                let header = JournalWriter::create(&path, format, 0).unwrap();
+                let persisted_len = header.persisted_len;
+                drop(header);
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .unwrap();
+                let mut writer = JournalWriter {
+                    storage: Scripted {
+                        file,
+                        plan: plan.to_vec(),
+                        writes: 0,
+                        syncs: 0,
+                        truncates: 0,
+                    },
+                    format,
+                    path: Some(path.clone()),
+                    persisted_len,
+                    persisted_frames: 0,
+                    pending: Vec::new(),
+                    failure: None,
+                };
+                let channels = usize::from(channels);
+                let first = ramp(frames, channels, 0);
+                let second = ramp(frames / 3, channels, frames);
+                let all: Vec<f32> = first.iter().chain(&second).copied().collect();
+                writer.append(&first);
+                let mut received = first.len();
+                let mut failures = 0;
+                for attempt in 0..6 {
+                    if attempt == 2 {
+                        // 失敗の後も録音は続く（後から来た音声も同じ順で保持する）。
+                        writer.append(&second);
+                        received = all.len();
+                    }
+                    let before = writer.persisted_frames();
+                    let result = writer.persist();
+                    if result.is_err() {
+                        failures += 1;
+                        assert!(writer.failure().is_some(), "{plan:?}: 失敗を記録する");
+                    }
+                    let persisted = usize::try_from(writer.persisted_frames()).unwrap() * channels;
+                    assert!(persisted >= usize::try_from(before).unwrap() * channels);
+                    // 永続化済み + 保持中 = 受け取った全部（順序どおり）。
+                    let mut kept = all[..persisted].to_vec();
+                    kept.extend_from_slice(writer.pending());
+                    assert_eq!(
+                        kept,
+                        all[..received],
+                        "{plan:?}: 欠落・重複（試行 {attempt}）"
+                    );
+                    // 強制終了したとして読めるのは、受け取った音声の先頭部分だけで、
+                    // 永続化済みと言った分は必ず読める。
+                    let on_disk = durable(&path);
+                    assert!(on_disk.len() >= persisted, "{plan:?}: 永続化済みが読めない");
+                    assert_eq!(
+                        on_disk,
+                        all[..on_disk.len()],
+                        "{plan:?}: 壊れた音声を採った"
+                    );
+                    if result.is_ok() && attempt >= 2 {
+                        break;
+                    }
+                }
+                assert!(failures >= 1, "{plan:?}: 故障が起きていない");
+                let summary = writer.finish().expect("再試行で書ける");
+                assert_eq!(summary.frames, u64::try_from(all.len() / channels).unwrap());
+                assert_eq!(durable(&path), all, "{plan:?}: 最終的な中身");
+                assert_eq!(recover(&path).unwrap().frames, summary.frames);
+            }
+        }
+    }
+
+    /// CODE-05: 退避の統合の途中（録音ファイルへの書き込み・fsync）で失敗しても、退避は
+    /// 残り、再試行で欠落・重複なく統合できる。統合の途中までの音声は照合して飛ばす。
+    #[test]
+    fn merge_failure_keeps_the_part_and_retry_is_exact() {
+        use Fault::{PartialWrite, Sync, Truncate, Write};
+        let plans: &[&[(Fault, usize)]] = &[
+            &[(Write, 1)],
+            &[(Write, 2)],
+            &[(PartialWrite, 2), (Truncate, 1)],
+            &[(Sync, 3)],
+            &[(Write, 2), (Write, 3)],
+        ];
+        for (n, plan) in plans.iter().enumerate() {
+            let format = JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            };
+            let main_path = temp(&format!("merge-main-{n}.jrn"));
+            let part_path = temp(&format!("merge-part-{n}.jrn"));
+            let head = ramp(100, 1, 0);
+            let tail = ramp(WRITE_BLOCK_FRAMES * 2 + 5, 1, 100);
+            let mut main = JournalWriter::create(&main_path, format, 0).unwrap();
+            main.append(&head);
+            main.finish().unwrap();
+            // 退避は複数ブロック（統合も複数回の書き込みになる）。
+            let mut part = JournalWriter::create(&part_path, format, 0).unwrap();
+            for chunk in tail.chunks(WRITE_BLOCK_FRAMES / 2) {
+                part.append(chunk);
+                part.persist().unwrap();
+            }
+            part.finish().unwrap();
+            let part_bytes = std::fs::read(&part_path).unwrap();
+
+            let open = |plan: Vec<(Fault, usize)>| {
+                let plain = JournalWriter::open_append(&main_path).unwrap();
+                JournalWriter {
+                    storage: Scripted {
+                        file: OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(&main_path)
+                            .unwrap(),
+                        plan,
+                        writes: 0,
+                        syncs: 0,
+                        truncates: 0,
+                    },
+                    format,
+                    path: Some(main_path.clone()),
+                    persisted_len: plain.persisted_len,
+                    persisted_frames: plain.persisted_frames,
+                    pending: Vec::new(),
+                    failure: None,
+                }
+            };
+            let mut failures = 0;
+            for _ in 0..4 {
+                let mut writer = open(if failures == 0 {
+                    plan.to_vec()
+                } else {
+                    Vec::new()
+                });
+                match merge_part(&mut writer, &part_path, 100) {
+                    Ok(()) => break,
+                    Err(_) => failures += 1,
+                }
+                // 失敗しても退避はそのまま（統合は退避を消さない）。録音ファイルは
+                // 元の音声に続く退避の先頭部分。
+                assert_eq!(std::fs::read(&part_path).unwrap(), part_bytes, "{plan:?}");
+                let on_disk = durable(&main_path);
+                let expected: Vec<f32> = head.iter().chain(&tail).copied().collect();
+                assert_eq!(on_disk, expected[..on_disk.len()], "{plan:?}");
+                assert!(on_disk.len() >= head.len(), "{plan:?}: 元の音声を失った");
+                if on_disk.len() < head.len() + tail.len() {
+                    // 途中までしか入っていない退避は「統合済み」と判定しない（消させない）。
+                    assert!(
+                        !part_is_merged(&main_path, &part_path, 100).unwrap(),
+                        "{plan:?}"
+                    );
+                }
+            }
+            assert!(failures >= 1, "{plan:?}: 故障が起きていない");
+            let expected: Vec<f32> = head.iter().chain(&tail).copied().collect();
+            assert_eq!(durable(&main_path), expected, "{plan:?}: 統合後の中身");
+            assert!(part_is_merged(&main_path, &part_path, 100).unwrap());
+            // 位置がずれた・中身が違う退避は統合済みとみなさない。
+            assert!(!part_is_merged(&main_path, &part_path, 99).unwrap());
+            assert!(!part_is_merged(&main_path, &part_path, 101).unwrap());
+            // もう一度統合しても何も足さない（冪等）。
+            let mut writer = JournalWriter::open_append(&main_path).unwrap();
+            merge_part(&mut writer, &part_path, 100).unwrap();
+            assert_eq!(durable(&main_path), expected, "{plan:?}: 二重統合");
+        }
     }
 }

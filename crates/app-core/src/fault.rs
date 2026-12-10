@@ -14,6 +14,7 @@
 pub(crate) fn point(name: &'static str) -> Result<(), String> {
     #[cfg(test)]
     {
+        test_support::pause_in_child(name);
         if test_support::hit(name) {
             return Err(format!("故障注入: {name}"));
         }
@@ -23,11 +24,45 @@ pub(crate) fn point(name: &'static str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub(crate) use test_support::{arm, arm_crash, disarm, fail_from, record};
+pub(crate) use test_support::{
+    PAUSE_AT_ENV, PAUSE_DIR_ENV, arm, arm_crash, disarm, fail_from, record,
+};
 
 #[cfg(test)]
 mod test_support {
     use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 子プロセスの試験（CODE-03/20）: この名前の点に来たら止まる。
+    pub(crate) const PAUSE_AT_ENV: &str = "APP_CORE_PAUSE_AT";
+    /// 止まったことを `reached` で知らせ、`release` が置かれるまで待つ置き場。
+    pub(crate) const PAUSE_DIR_ENV: &str = "APP_CORE_PAUSE_DIR";
+
+    /// 子プロセスとして起動され、`name` で止まるよう指定されていれば、親に到達を知らせて
+    /// 親が `release` を置くまで（または親に強制終了されるまで）待つ。最初の 1 回だけ。
+    /// 待つ間も、それまでに取ったロック・予約・書きかけのファイルはそのまま持ち続ける。
+    pub(super) fn pause_in_child(name: &'static str) {
+        static TARGET: OnceLock<Option<(String, PathBuf)>> = OnceLock::new();
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let target = TARGET.get_or_init(|| {
+            Some((
+                std::env::var(PAUSE_AT_ENV).ok()?,
+                PathBuf::from(std::env::var_os(PAUSE_DIR_ENV)?),
+            ))
+        });
+        let Some((at, dir)) = target else {
+            return;
+        };
+        if at != name || DONE.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        std::fs::write(dir.join("reached"), name).expect("到達を親へ知らせられません");
+        while !dir.join("release").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
 
     #[derive(Default)]
     struct State {

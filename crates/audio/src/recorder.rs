@@ -316,8 +316,14 @@ impl<S: Storage> UnsavedTail<S> {
                 *slot = Some(state);
                 return Err(e);
             }
-            // 統合できたら退避は要らない（消せなくても次回の起動で重複なく扱える）。
-            let _ = std::fs::remove_file(path);
+            // 統合した中身を読み直して照合できたときだけ退避を消す（CODE-05）。照合できない・
+            // 消せないときは退避を残す（次回の起動で、照合してから重複なく統合する）。
+            let verified = state.main.path().is_some_and(|main| {
+                crate::journal::part_is_merged(main, path, *start).unwrap_or(false)
+            });
+            if verified {
+                let _ = std::fs::remove_file(path);
+            }
             state.part = None;
         }
         let after = std::mem::take(&mut state.after);
@@ -1225,6 +1231,29 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// CODE-05: 書けるようになった後の統合では、録音ファイルを読み直して退避の全フレームを
+    /// 照合できたときだけ退避を消す。
+    #[test]
+    fn retry_removes_the_part_only_after_rereading_the_journal() {
+        let format = JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let main_path = temp("verified-main.jrn");
+        let part = temp("verified-part.jrn");
+        let mut main = JournalWriter::create(&main_path, format, 0).unwrap();
+        main.append(&[0.1; 100]);
+        main.persist().unwrap();
+        let mut writer = JournalWriter::create(&part, format, 0).unwrap();
+        writer.append(&[0.2; 50]);
+        writer.finish().unwrap();
+        let tail = UnsavedTail::new(main, Some((part.clone(), 100, 50)), vec![0.3; 10]);
+        assert_eq!(tail.retry().unwrap(), Some(160));
+        assert!(!part.exists(), "照合できた退避は消す");
+        assert_eq!(recover(&main_path).unwrap().frames, 160);
+        let _ = std::fs::remove_file(main_path);
+    }
+
     #[test]
     fn spilled_part_and_last_audio_are_merged_into_the_journal() {
         let storage = Switchable::default();
@@ -1248,7 +1277,9 @@ mod tests {
         assert!(part.exists(), "統合できるまで退避は消さない");
         storage.full.store(false, Ordering::SeqCst);
         assert_eq!(tail.retry().unwrap(), Some(160));
-        assert!(!part.exists());
+        // 保存先のパスが無い（読み直して照合できない）ので、退避は消さずに残す。
+        assert!(part.exists());
+        let _ = std::fs::remove_file(&part);
         let bytes = storage.bytes.lock().unwrap().clone();
         let mut reader = crate::journal::JournalReader::new(&bytes[..]).unwrap();
         let mut all = Vec::new();

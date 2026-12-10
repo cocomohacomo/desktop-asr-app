@@ -429,6 +429,9 @@ impl DbBackups {
     fn prune(&self, keep: &str) {
         for old in self.list().iter().skip(DB_BACKUP_GENERATIONS) {
             if old.id != keep && !self.dir.join(format!("{}.claim", old.id)).exists() {
+                if crate::fault::point("db_backup.prune_remove").is_err() {
+                    return;
+                }
                 let _ = std::fs::remove_file(self.meta(&old.id));
                 let _ = std::fs::remove_file(self.sealed(&old.id));
             }
@@ -450,6 +453,7 @@ impl DbBackups {
     /// 世代を読み戻して検査し、平文の DB を `out` に書く。中身の概要を返す。
     pub fn extract(&self, id: &str, out: &Path) -> Result<StoreSummary, String> {
         let _operations = backup_operation_lock(&self.dir)?;
+        crate::fault::point("db_backup.extract_locked")?;
         let meta: Meta = std::fs::read(self.meta(id))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -1199,5 +1203,336 @@ mod tests {
         );
         assert_eq!(backups.list().len(), 2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// CODE-03/20: 別プロセスのバックアップ・復元・整理の競合と、強制終了後の回復。
+///
+/// 子プロセスを故障注入点で止めて操作のロックを持たせたまま、親が別の操作を始める。
+/// 親の操作は子が続くか終わる（強制終了でも OS がロックを外す）まで進まないこと、
+/// 終わった後に DB・世代・予約・復元の記録がそろっていることを確かめる。
+#[cfg(test)]
+mod multiprocess_tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::child_process::{self, Child};
+
+    const TEST: &str = "db_backup::multiprocess_tests::child_entry";
+    const MARK: &str = "mark";
+
+    struct PlainSealer;
+    impl Sealer for PlainSealer {
+        fn seal(&self, path: &Path, data: &[u8]) -> Result<(), String> {
+            std::fs::write(path, data).map_err(|e| e.to_string())
+        }
+        fn unseal(&self, path: &Path) -> Result<Vec<u8>, String> {
+            std::fs::read(path).map_err(|e| e.to_string())
+        }
+    }
+
+    fn backups(work: &Path) -> DbBackups {
+        DbBackups::open(&work.join("backups"), Arc::new(PlainSealer)).unwrap()
+    }
+
+    fn set_mark(db: &Path, value: &str) {
+        store::Store::open(db)
+            .unwrap()
+            .set_setting(MARK, &value)
+            .unwrap();
+    }
+
+    fn mark(db: &Path) -> String {
+        store::Store::open(db)
+            .unwrap()
+            .setting::<String>(MARK)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Backup,
+        Restore,
+        /// 上限を超えた世代がある状態での作成（作成の後に古い世代を消す）。
+        Prune,
+    }
+
+    /// 1 つの操作を実行する（親でも子でも同じ手順）。
+    fn run(op: Op, work: &Path) -> Result<(), String> {
+        let backups = backups(work);
+        let db = work.join("app.db");
+        match op {
+            Op::Backup | Op::Prune => backups.create(&db).map(|_| ()),
+            Op::Restore => {
+                let id = backups
+                    .list()
+                    .last()
+                    .map(|b| b.id.clone())
+                    .ok_or("世代がありません")?;
+                let scratch = backups.scratch(&format!("restore-{}", std::process::id()));
+                remove_db(&scratch);
+                backups.extract(&id, &scratch)?;
+                backups.replace(&db, &scratch, "before-restore").map(|_| ())
+            }
+        }
+    }
+
+    /// 子として起動されたときの入口。親として走るときは何もしない。
+    #[test]
+    fn child_entry() {
+        let Some((scenario, work)) = child_process::scenario() else {
+            return;
+        };
+        let op = match scenario.as_str() {
+            "backup" => Op::Backup,
+            "restore" => Op::Restore,
+            "prune" => Op::Prune,
+            other => panic!("知らない筋書き: {other}"),
+        };
+        run(op, &work).unwrap();
+    }
+
+    /// 最も古い世代は印 "gen-0"、今の DB は印 "current"。`generations` 個の世代を持つ。
+    fn fixture(label: &str, generations: usize) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let work = std::env::temp_dir().join(format!(
+            "db-multiprocess-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let db = work.join("app.db");
+        let backups = backups(&work);
+        for n in 0..generations {
+            set_mark(&db, &format!("gen-{n}"));
+            backups.create(&db).unwrap();
+            // 作成時刻（ミリ秒）で世代を並べるので、同じ時刻にしない。
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        set_mark(&db, "current");
+        work
+    }
+
+    /// 操作の後に揃っているべきこと。`marks` は DB の印として許す値（空なら今の DB か
+    /// どれかの世代の印）。
+    fn assert_consistent(work: &Path, marks: &[&str]) {
+        let backups = backups(work);
+        let db = work.join("app.db");
+        store::verify_file(&db).expect("DB は検査を通る");
+        let mark = mark(&db);
+        let allowed = if marks.is_empty() {
+            mark == "current" || mark.starts_with("gen-")
+        } else {
+            marks.contains(&mark.as_str())
+        };
+        assert!(allowed, "DB の印 {mark} は {marks:?} のどれか");
+        assert!(
+            !backups.dir.join(RESTORE_INTENT).exists(),
+            "復元の途中の記録が残っていない"
+        );
+        let list = backups.list();
+        assert!(!list.is_empty() && list.len() <= DB_BACKUP_GENERATIONS + 1);
+        for info in &list {
+            let out = backups.scratch(&format!("verify-{}", info.id));
+            remove_db(&out);
+            backups
+                .extract(&info.id, &out)
+                .expect("一覧の世代は全て読み戻せる");
+            remove_db(&out);
+        }
+        for entry in std::fs::read_dir(&backups.dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.ends_with(".creating.db") && !name.ends_with(".json.tmp"),
+                "作りかけが残っている: {name}"
+            );
+            if let Some(id) = name.strip_suffix(".sealed") {
+                assert!(list.iter().any(|b| b.id == id), "目録の無い本体: {name}");
+            }
+        }
+    }
+
+    fn start_parent(op: Op, work: &Path) -> mpsc::Receiver<Result<(), String>> {
+        let (tx, rx) = mpsc::channel();
+        let work = work.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(run(op, &work));
+        });
+        rx
+    }
+
+    fn pause_point(op: Op) -> &'static str {
+        match op {
+            Op::Backup => "db_backup.create_sealed",
+            Op::Restore => "db_backup.replace_aside_done",
+            Op::Prune => "db_backup.prune_remove",
+        }
+    }
+
+    fn scenario(op: Op) -> &'static str {
+        match op {
+            Op::Backup => "backup",
+            Op::Restore => "restore",
+            Op::Prune => "prune",
+        }
+    }
+
+    /// 子が `first` の途中でロックを持っている間、親の `second` は進まない。
+    /// 子を続けさせる（`kill == false`）か強制終了すると、親の操作が終わり、全体が揃う。
+    fn race(first: Op, second: Op, kill: bool) {
+        let generations = if matches!(first, Op::Prune) || matches!(second, Op::Prune) {
+            DB_BACKUP_GENERATIONS + 1
+        } else {
+            1
+        };
+        let work = fixture(&format!("{first:?}-{second:?}-{kill}"), generations);
+        let mut child: Child =
+            child_process::spawn(TEST, scenario(first), &work, Some(pause_point(first)));
+        assert!(child.wait_reached(), "{first:?}: 子が途中の点に来ない");
+        let done = start_parent(second, &work);
+        assert!(
+            done.recv_timeout(Duration::from_millis(300)).is_err(),
+            "{first:?} の途中で {second:?} が進んだ（ロックで待つはず）"
+        );
+        if kill {
+            child.kill();
+        } else {
+            child.release();
+            child.wait_success();
+        }
+        let result = done
+            .recv_timeout(Duration::from_secs(60))
+            .expect("親の操作が終わらない");
+        // 安全な失敗として許すのは次の 2 つだけ（どちらも何も壊さず理由を返す）:
+        // - 子が復元の置き換えの途中で落ちた: DB が揃うのは再起動時の揃え直しの後。
+        //   動いている別プロセスは、開いている DB の下で揃え直さない。
+        // - 親が選んだ世代を、先に走った子の整理が消した: 「その世代はありません」。
+        let tolerated = match (&result, first, second) {
+            (Ok(()), ..) => true,
+            (Err(_), Op::Restore, _) if kill => true,
+            (Err(e), Op::Prune, Op::Restore) => e.contains("そのバックアップはありません"),
+            _ => false,
+        };
+        assert!(tolerated, "{first:?} の後の {second:?} が失敗: {result:?}");
+        // 強制終了した復元は、起動時の揃え直しで旧 DB か復元した DB のどちらかに揃う。
+        finish_interrupted_restore(&backups(&work).dir).unwrap();
+        // 強制終了した作成の残り（予約・平文の複製）は、次の作成で片付く。
+        backups(&work).create(&work.join("app.db")).unwrap();
+        assert_consistent(&work, &[]);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn backup_vs_backup() {
+        race(Op::Backup, Op::Backup, false);
+        race(Op::Backup, Op::Backup, true);
+    }
+
+    #[test]
+    fn backup_vs_restore() {
+        race(Op::Backup, Op::Restore, false);
+        race(Op::Restore, Op::Backup, false);
+        race(Op::Backup, Op::Restore, true);
+        race(Op::Restore, Op::Backup, true);
+    }
+
+    #[test]
+    fn backup_vs_prune() {
+        race(Op::Backup, Op::Prune, false);
+        race(Op::Prune, Op::Backup, false);
+        race(Op::Prune, Op::Backup, true);
+    }
+
+    #[test]
+    fn restore_vs_restore() {
+        race(Op::Restore, Op::Restore, false);
+        race(Op::Restore, Op::Restore, true);
+    }
+
+    #[test]
+    fn restore_vs_prune() {
+        race(Op::Restore, Op::Prune, false);
+        race(Op::Prune, Op::Restore, false);
+        race(Op::Prune, Op::Restore, true);
+    }
+
+    #[test]
+    fn prune_vs_prune() {
+        race(Op::Prune, Op::Prune, false);
+        race(Op::Prune, Op::Prune, true);
+    }
+
+    /// 復元が抽出の途中（ロックを持って世代を読んでいる間）に、別プロセスの整理は
+    /// その世代を消さない（整理はロックを待つ）。
+    #[test]
+    fn prune_waits_for_a_generation_being_extracted() {
+        let work = fixture("extract-vs-prune", DB_BACKUP_GENERATIONS);
+        let oldest = backups(&work).list().last().unwrap().id.clone();
+        let mut child =
+            child_process::spawn(TEST, "restore", &work, Some("db_backup.extract_locked"));
+        assert!(child.wait_reached());
+        let done = start_parent(Op::Prune, &work);
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(
+            backups(&work).sealed(&oldest).exists(),
+            "抽出中の世代は残る"
+        );
+        child.release();
+        child.wait_success();
+        done.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        assert_consistent(&work, &["gen-0"]);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// CODE-20: 復元・作成の各段で子プロセスを強制終了しても、再起動後の揃え直しで
+    /// 旧 DB か復元した DB のどちらかに揃い、正常な世代を失わない。
+    #[test]
+    fn killed_at_every_restore_and_backup_phase_recovers_on_restart() {
+        let restore_points = [
+            "db_backup.extract_locked",
+            "db_backup.move_part",
+            "db_backup.replace_aside_done",
+            "db_backup.replace_parent_sync",
+            "db_backup.replace_done",
+        ];
+        let backup_points = [
+            "db_backup.create_sealed",
+            "db_backup.create_meta",
+            "db_backup.prune_remove",
+        ];
+        let cases = restore_points
+            .iter()
+            .map(|p| ("restore", *p))
+            .chain(backup_points.iter().map(|p| ("prune", *p)));
+        for (scenario, point) in cases {
+            let work = fixture(point, DB_BACKUP_GENERATIONS + 1);
+            let before: Vec<String> = backups(&work).list().into_iter().map(|b| b.id).collect();
+            let mut child = child_process::spawn(TEST, scenario, &work, Some(point));
+            assert!(child.wait_reached(), "{point}: 子が来ない");
+            child.kill();
+            // 再起動: 起動時の揃え直しの後、DB は旧か復元済みのどちらか。
+            let outcome = finish_interrupted_restore(&backups(&work).dir)
+                .unwrap_or_else(|e| panic!("{point}: 揃え直しに失敗: {e}"));
+            let db = work.join("app.db");
+            let now = mark(&db);
+            assert!(
+                now == "current" || now.starts_with("gen-"),
+                "{point}: DB の印 {now}（{outcome:?}）"
+            );
+            if matches!(outcome, InterruptedRestore::RolledBack) {
+                assert_eq!(now, "current", "{point}: 戻したなら旧 DB");
+            }
+            // 強制終了した作成の世代は一覧に出ないか、出るなら完全。既存の世代は失わない
+            // （整理の途中なら、上限を超えた分だけが消えうる）。
+            let after: Vec<String> = backups(&work).list().into_iter().map(|b| b.id).collect();
+            let lost = before.iter().filter(|id| !after.contains(id)).count();
+            assert!(lost <= 1, "{point}: 失った世代 {lost}");
+            // 次の操作が通り、作りかけが片付く。
+            backups(&work).create(&db).unwrap();
+            assert_consistent(&work, &[]);
+            let _ = std::fs::remove_dir_all(work);
+        }
     }
 }

@@ -19,6 +19,8 @@ mod actor;
 mod audio_cache;
 mod backup;
 mod batch;
+#[cfg(test)]
+mod child_process;
 mod core;
 mod db_backup;
 pub mod demo;

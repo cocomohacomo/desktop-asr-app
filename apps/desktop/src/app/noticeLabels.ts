@@ -80,7 +80,11 @@ const NOTICE_TITLES: Record<string, string> = {
 };
 
 export function noticeTitle(code: string): string {
-  return NOTICE_TITLES[code] ?? "お知らせ";
+  // 未知のコード（新しい版の知らせ・"constructor" のような名前）は汎用の見出しにする。
+  // 継承したプロパティを見出しとして使わない。
+  return Object.hasOwn(NOTICE_TITLES, code)
+    ? (NOTICE_TITLES[code] ?? "お知らせ")
+    : "お知らせ";
 }
 
 /** 見出しと本文が実質同じなら本文を出さない（§15.3）。 */
