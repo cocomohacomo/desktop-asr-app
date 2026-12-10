@@ -1122,10 +1122,7 @@ fn remove_if_exists(path: &std::path::Path) -> std::io::Result<()> {
 }
 /// Remove an active marker from disk before dropping its in-memory ownership record.
 /// On failure the record stays tracked so later cleanup can retry it.
-fn remove_active_marker_from_set(
-    markers: &mut Vec<PathBuf>,
-    marker: &Path,
-) -> std::io::Result<()> {
+fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> std::io::Result<()> {
     crate::recovery::remove_active_marker(marker)?;
     markers.retain(|owned| owned.as_path() != marker);
     Ok(())
@@ -1159,10 +1156,7 @@ fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
 /// backoff until either the primary journal or an independently recoverable emergency
 /// part is durable. CoreHandle::drop joins this worker, so shutdown intentionally remains
 /// pending while accepted audio has no durable home.
-fn persist_recording_tail_before_shutdown(
-    tail: &audio::UnsavedTail,
-    emergency_dir: &Path,
-) {
+fn persist_recording_tail_before_shutdown(tail: &audio::UnsavedTail, emergency_dir: &Path) {
     let mut delay = Duration::from_millis(100);
     loop {
         match tail.retry() {
@@ -1183,9 +1177,7 @@ fn persist_recording_tail_before_shutdown(
             Ok(None) => {
                 // An already-spilled part is independently recoverable even when there
                 // are no additional in-memory samples to append to it.
-                if tail.frames() == 0
-                    || tail.emergency_part().is_some_and(|path| path.is_file())
-                {
+                if tail.frames() == 0 || tail.emergency_part().is_some_and(|path| path.is_file()) {
                     return;
                 }
                 eprintln!("app-core: 緊急退避対象の末尾が残っています。再試行します");
@@ -1202,7 +1194,6 @@ fn persist_recording_tail_before_shutdown(
     }
 }
 
-
 #[cfg(test)]
 mod shutdown_cleanup_tests {
     use super::*;
@@ -1216,11 +1207,9 @@ mod shutdown_cleanup_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let journal = dir.join("recording.jrn");
         std::fs::write(&journal, b"fixture").unwrap();
-        let marker = crate::recovery::create_active_marker(
-            &journal,
-            &crate::lock::Owner::current(),
-        )
-        .unwrap();
+        let marker =
+            crate::recovery::create_active_marker(&journal, &crate::lock::Owner::current())
+                .unwrap();
         (dir, journal, marker)
     }
 
