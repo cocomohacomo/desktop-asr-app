@@ -608,9 +608,7 @@ impl Worker {
                 self.source.stop();
             }
             buffer.clear();
-            let read_result = catch_unwind(AssertUnwindSafe(|| {
-                self.source.read(&mut buffer, WAIT)
-            }));
+            let read_result = self.read_source(&mut buffer, WAIT);
             let Ok(read) = read_result else {
                 // Some Source implementations may append samples before panicking.
                 // Preserve that partial output before terminating the input loop.
@@ -648,6 +646,13 @@ impl Worker {
         }
     }
 
+    fn read_source(
+        &mut self,
+        buffer: &mut Vec<f32>,
+        wait: Duration,
+    ) -> std::thread::Result<SourceRead> {
+        catch_unwind(AssertUnwindSafe(|| self.source.read(buffer, wait)))
+    }
     fn emit_event(&mut self, event: RecorderEvent) {
         if catch_unwind(AssertUnwindSafe(|| (self.handlers.on_event)(event))).is_err() {
             eprintln!("audio: 録音イベントの受け取り先が異常終了しました");
@@ -983,9 +988,16 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))
         }));
-        assert!(events.iter().any(|event| {
-            matches!(event, RecorderEvent::Progress { captured: 16, persisted: 16 })
-        }), "the final persistence notification must reach the caller");
+        let final_progress_seen = events.iter().any(|event| match event {
+            RecorderEvent::Progress { captured, persisted } => {
+                *captured == 16 && *persisted == 16
+            }
+            _ => false,
+        });
+        assert!(
+            final_progress_seen,
+            "the final persistence notification must reach the caller"
+        );
         assert_eq!((audio.captured, audio.persisted), (16, 16));
         assert!(audio.unsaved.is_none());
         assert_eq!(recover(&path).unwrap().frames, 16);
