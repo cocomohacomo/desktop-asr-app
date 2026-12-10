@@ -184,6 +184,8 @@ impl std::fmt::Debug for CoreHandle {
 struct Feeding {
     job: JobId,
     stop: Arc<AtomicBool>,
+    /// Shutdown drains queued audio into Final; explicit user cancellation does not.
+    finalize_on_stop: Arc<AtomicBool>,
 }
 
 struct Actor {
@@ -423,6 +425,7 @@ impl Actor {
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
                 if let Some(feeding) = self.feeding.take() {
+                    feeding.finalize_on_stop.store(true, Ordering::Release);
                     feeding.stop.store(true, Ordering::Release);
                 }
                 // バッチの処理中の Job を止め、中断と記録してから終える。
@@ -670,9 +673,11 @@ impl Actor {
             events.push(self.core.playback_event());
         }
         let stop = Arc::new(AtomicBool::new(false));
+        let finalize_on_stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
             job: job.id,
             stop: Arc::clone(&stop),
+            finalize_on_stop: Arc::clone(&finalize_on_stop),
         });
         let sender = self.sender.clone();
         let generation = self.engine.generation();
@@ -682,7 +687,12 @@ impl Actor {
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
-                    feed(recognizer.as_ref(), &input, &stop)
+                    feed(
+                        recognizer.as_ref(),
+                        &input,
+                        &stop,
+                        &finalize_on_stop,
+                    )
                 });
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
@@ -771,26 +781,38 @@ fn feed(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
     stop: &AtomicBool,
+    finalize_on_stop: &AtomicBool,
 ) -> Result<(), String> {
     const STEP: usize = asr_adapter::SAMPLE_RATE;
     recognizer.new_session()?;
-    match input {
+    let fed = match input {
         RecognitionInput::Samples(samples) => {
+            let mut result = Ok(());
             for piece in samples.chunks(STEP) {
                 if stop.load(Ordering::Acquire) {
-                    return Ok(());
+                    break;
                 }
-                recognizer.feed(piece.to_vec())?;
+                if let Err(error) = recognizer.feed(piece.to_vec()) {
+                    result = Err(error);
+                    break;
+                }
             }
+            result
         }
-        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop)?,
+        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop),
         RecognitionInput::FileRange { source, start, end } => {
-            feed_file(recognizer, source, *start, *end, stop)?;
+            feed_file(recognizer, source, *start, *end, stop)
         }
-    }
+    };
     if stop.load(Ordering::Acquire) {
-        return Ok(());
+        if finalize_on_stop.load(Ordering::Acquire) {
+            // Shutdown is not an explicit cancellation. Flush samples already accepted
+            // by the engine so their Final events precede JobFinished.
+            recognizer.finish()?;
+        }
+        return fed;
     }
+    fed?;
     recognizer.finish()
 }
 
