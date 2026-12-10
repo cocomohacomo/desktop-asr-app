@@ -144,7 +144,7 @@
 | ID | 変更 | 回帰試験 | 判定 |
 |---|---|---|---|
 | CODE-06 | Shutdown時の録音末尾は、まず録音ジャーナルへの再試行を行い、失敗時は独立した緊急ジャーナルへ退避。両方が失敗した場合は指数バックオフ（最大5秒）で、いずれかが永続化できるまで末尾を保持する | `failed_emergency_persist_keeps_tail_for_a_later_retry`。既存の `stop_then_immediate_shutdown_keeps_audio_and_final` / `source_panic_keeps_partial_audio_and_actor_stays_usable` と組み合わせて回帰を確認 | 修正・テスト追加 |
-| CODE-11 | 終了時の未保存編集ジャーナルは、永続化成功までバックオフ付きで再試行。占有印はディスク上の削除成功後だけ所有リストから外し、終了時削除は一度再試行。2回失敗した印は残し、次回起動のdead-owner回収に委ねる | `shutdown_persistence_retries_transient_failures_until_success`、`shutdown_marker_cleanup_retries_a_transient_remove_failure`、`failed_marker_removal_keeps_the_marker_and_ownership_record` | 修正・テスト追加 |
+| CODE-11 | 終了時の未保存編集ジャーナルは、永続化成功までバックオフ付きで再試行。占有印はディスク上の削除成功後だけ所有リストから外し、終了時削除に失敗した場合はバックオフ付きで再試行し、全占有印を除去するまでプロジェクトロックを解放しない | `shutdown_persistence_retries_transient_failures_until_success`、`shutdown_marker_cleanup_retries_a_transient_remove_failure`、`failed_marker_removal_keeps_the_marker_and_ownership_record` | 修正・テスト追加 |
 
 ### 終了時の安全性と制約
 
