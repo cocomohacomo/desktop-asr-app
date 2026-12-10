@@ -20,6 +20,7 @@ import type { WaveformSyncMode } from "../app/waveformSync.ts";
 import {
   anchoredScrollTop,
   clampWaveformZoom,
+  isCurrentWaveformPeakResponse,
   waveformLaneHeight,
 } from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -118,10 +119,13 @@ export function Waveform({
   useEffect(() => {
     if (!document?.audio) return;
     if (
-      peaks.length > 0 &&
       waveform?.state === "ready" &&
-      peaksRequestId === requestId.current - 1 &&
-      peaks.every((lane) => lane.max.length === wantBuckets) &&
+      isCurrentWaveformPeakResponse(
+        peaksRequestId,
+        requestId.current - 1,
+        peaks,
+        wantBuckets,
+      ) &&
       requestedBuckets.current === wantBuckets
     ) {
       return;
