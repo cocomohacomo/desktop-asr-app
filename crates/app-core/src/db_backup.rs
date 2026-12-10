@@ -508,6 +508,7 @@ impl DbBackups {
                 rollback.unwrap_or_default()
             ));
         }
+        crate::fault::point("db_backup.replace_parent_sync")?;
         sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
             .map_err(|e| format!("DBを置き換えましたが親ディレクトリを同期できません。復旧記録を保持します: {e}"))?;
         crate::fault::point("db_backup.replace_done")?;
@@ -670,6 +671,7 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
             path.display()
         ));
     };
+    crate::fault::point("db_backup.recovery_parent_sync")?;
     sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
         .map_err(|e| format!("DBの復旧結果を永続化できません。復旧記録を保持します: {e}"))?;
     clear_intent(dir).map_err(|e| format!("DB の置き換えの途中の記録を消せません: {e}"))?;
@@ -952,6 +954,53 @@ mod tests {
             read(&db_part(&restored, "-wal")).as_deref(),
             Some(&b"new-wal"[..])
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replace_parent_sync_failure_keeps_restore_intent_until_restart_reconciles() {
+        let (dir, backups, db, restored) = restore_fixture("replace-parent-sync");
+        crate::fault::arm("db_backup.replace_parent_sync", 1);
+        assert!(backups.replace(&db, &restored, "before-restore").is_err());
+        crate::fault::disarm();
+        assert!(backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::Completed {
+                aside: aside_of(&backups).unwrap(),
+            })
+        );
+        assert!(!backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_parent_sync_failure_keeps_restore_intent_for_retry() {
+        let (dir, backups, db, restored) = restore_fixture("recovery-parent-sync");
+        let aside = backups.dir.join("before-restore-recovery-sync.db");
+        std::fs::rename(&db, &aside).unwrap();
+        std::fs::write(&db, b"new").unwrap();
+        write_intent(
+            &backups.dir,
+            &RestoreIntent {
+                db: db.clone(),
+                aside: aside.clone(),
+                restored: restored.clone(),
+            },
+        )
+        .unwrap();
+        crate::fault::arm("db_backup.recovery_parent_sync", 1);
+        assert!(finish_interrupted_restore(&backups.dir).is_err());
+        crate::fault::disarm();
+        assert!(backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::Completed { aside: aside.clone() })
+        );
+        assert!(!backups.dir.join(RESTORE_INTENT).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
