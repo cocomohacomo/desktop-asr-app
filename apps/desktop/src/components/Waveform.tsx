@@ -78,7 +78,6 @@ export function Waveform({
   const pendingZoomAnchor = useRef<{
     sampleRatio: number;
     viewportY: number;
-    previousLaneTop: number;
   } | null>(null);
   const requestId = useRef(1);
   const requestedBuckets = useRef(0);
@@ -154,7 +153,6 @@ export function Waveform({
     const nextLaneTop = lane.getBoundingClientRect().top;
     const nextScroll = anchoredScrollTop(
       el.scrollTop,
-      anchor.previousLaneTop,
       nextLaneTop,
       anchor.sampleRatio,
       lane.getBoundingClientRect().height,
@@ -191,7 +189,6 @@ export function Waveform({
       pendingZoomAnchor.current = {
         sampleRatio,
         viewportY: pointerY,
-        previousLaneTop: lane.offsetTop,
       };
     }
     setZoom(nextZoom);
