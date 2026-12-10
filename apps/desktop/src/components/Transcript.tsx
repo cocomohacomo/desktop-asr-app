@@ -99,6 +99,8 @@ export function Transcript({
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const caretOffsetRef = useRef<number | null>(0);
+  const [caretValid, setCaretValid] = useState(true);
   /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
   const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
@@ -162,11 +164,15 @@ export function Transcript({
     clearAutoReplaceHints();
     setEditingId(segment.id);
     setDraft(segment.text);
+    caretOffsetRef.current = 0;
+    setCaretValid(true);
   };
 
   const cancelEdit = () => {
     setEditingId(null);
     setDraft("");
+    caretOffsetRef.current = null;
+    setCaretValid(true);
   };
 
   const commitEdit = async (segment: SegmentView) => {
@@ -195,6 +201,8 @@ export function Transcript({
     if (result.status === "rejected") return;
     setEditingId(null);
     setDraft("");
+    caretOffsetRef.current = null;
+    setCaretValid(true);
     clearAutoReplaceHints();
     return true;
   };
@@ -243,6 +251,43 @@ export function Transcript({
       at: { segmentId: segment.id, offset: caret },
     });
     if (result.status !== "rejected") cancelEdit();
+  };
+
+  const updateCaretOffset = (
+    text: string,
+    selectionStart: number,
+    selectionEnd: number,
+  ) => {
+    const offset =
+      selectionStart === selectionEnd
+        ? graphemeOffsetFromCodeUnit(text, selectionStart)
+        : null;
+    caretOffsetRef.current = offset;
+    setCaretValid(offset !== null);
+  };
+
+  const assignSpeakerAtCaret = async (
+    segment: SegmentView,
+    speakerId: string | null,
+  ) => {
+    const caretOffset = caretOffsetRef.current;
+    if (
+      !document ||
+      caretOffset === null ||
+      segment.locked ||
+      readOnly ||
+      draft !== segment.text
+    ) return;
+    clearAutoReplaceHints();
+    await latest.current.onCommand({
+      type: "AssignSpeaker",
+      baseDocRevision: document.docRevision,
+      target: {
+        kind: "spanAt",
+        at: { segmentId: segment.id, offset: caretOffset },
+      },
+      speakerId,
+    });
   };
 
   const assignSpeaker = async (speakerId: string | null) => {
@@ -363,7 +408,21 @@ export function Transcript({
                       className={styles.editor}
                       value={draft}
                       aria-label="発話を編集"
-                      onChange={(e) => setDraft(e.target.value)}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        updateCaretOffset(
+                          e.target.value,
+                          e.currentTarget.selectionStart,
+                          e.currentTarget.selectionEnd,
+                        );
+                      }}
+                      onSelect={(e) => {
+                        updateCaretOffset(
+                          e.currentTarget.value,
+                          e.currentTarget.selectionStart,
+                          e.currentTarget.selectionEnd,
+                        );
+                      }}
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
                     />
@@ -386,6 +445,42 @@ export function Transcript({
                       >
                         カーソル位置で分割
                       </Button>
+                      <label className={styles.speakerSelect}>
+                        カーソル位置の話者
+                        <select
+                          aria-label="カーソル位置の話者を変更"
+                          value=""
+                          disabled={
+                            readOnly ||
+                            segment.locked ||
+                            draft !== segment.text ||
+                            !caretValid
+                          }
+                          title={
+                            draft !== segment.text
+                              ? "先に本文を確定してから話者を変更してください"
+                              : !caretValid
+                                ? "カーソルを文字の境界に移動してください"
+                                : "カーソル位置の話者spanだけを変更します"
+                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            if (value === "") return;
+                            void assignSpeakerAtCaret(
+                              segment,
+                              value === "__none" ? null : value,
+                            );
+                          }}
+                        >
+                          <option value="">変更…</option>
+                          {speakers.map((speaker) => (
+                            <option key={speaker.id} value={speaker.id}>
+                              {speaker.name}
+                            </option>
+                          ))}
+                          <option value="__none">未割当</option>
+                        </select>
+                      </label>
                       <span className={styles.draftHint}>
                         別のセグメントに移る前に、確定または破棄
                       </span>
@@ -521,6 +616,8 @@ export function Transcript({
       showSpeakers,
       showTimes,
       names,
+      speakers,
+      caretValid,
       readOnly,
       rate,
     ],
