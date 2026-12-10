@@ -1127,21 +1127,29 @@ fn remove_active_marker_from_set(
     marker: &Path,
 ) -> std::io::Result<()> {
     crate::recovery::remove_active_marker(marker)?;
-    markers.retain(|owned| owned != marker);
+    markers.retain(|owned| owned.as_path() != marker);
     Ok(())
 }
 
-/// Retry transient marker-removal failures once. If both attempts fail, keep the marker
-/// on disk and retain its path until Actor is dropped. The dead-owner recovery path can
-/// then reclaim it after this process exits; never delete the recovery guard optimistically.
+/// Keep the project lock while removing every owned marker. The owner identity is
+/// process-scoped, not actor-thread-scoped, so leaving a marker behind and releasing the
+/// project lock could make another application instance treat it as live until this whole
+/// process exits. Retry with bounded backoff instead; release_lock runs only after this
+/// function has removed every marker.
 fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
     for marker in markers.clone() {
-        if let Err(first) = remove_active_marker_from_set(markers, &marker)
-            && let Err(retry) = remove_active_marker_from_set(markers, &marker)
-        {
-            eprintln!(
-                "app-core: 録音ファイルの占有印を外せません（再試行後も失敗）: {first}; {retry}"
-            );
+        let mut delay = Duration::from_millis(100);
+        loop {
+            match remove_active_marker_from_set(markers, &marker) {
+                Ok(()) => break,
+                Err(error) => {
+                    eprintln!(
+                        "app-core: 録音ファイルの占有印を外せません。プロジェクトロックを保持して再試行します: {error}"
+                    );
+                }
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(5));
         }
     }
 }
@@ -1231,12 +1239,12 @@ mod shutdown_cleanup_tests {
     }
 
     #[test]
-    fn shutdown_marker_cleanup_keeps_failed_marker_fail_closed() {
+    fn failed_marker_removal_keeps_the_marker_and_ownership_record() {
         let (dir, journal, marker) = fixture("persistent");
         let mut markers = vec![marker.clone()];
 
-        crate::fault::fail_from("recovery.marker_remove", 1);
-        cleanup_active_markers(&mut markers);
+        crate::fault::arm("recovery.marker_remove", 1);
+        assert!(remove_active_marker_from_set(&mut markers, &marker).is_err());
         crate::fault::disarm();
 
         assert_eq!(markers, [marker.clone()], "failed marker remains tracked");
@@ -1246,7 +1254,8 @@ mod shutdown_cleanup_tests {
             "recovery must not treat a still-owned recording as idle"
         );
 
-        crate::recovery::remove_active_marker(&marker).unwrap();
+        cleanup_active_markers(&mut markers);
+        assert!(markers.is_empty());
         assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
