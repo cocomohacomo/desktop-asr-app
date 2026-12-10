@@ -760,6 +760,9 @@ impl Worker {
     }
 
     fn finish(mut self) {
+        // Take the completion callback before consuming journal/path fields below.
+        // JournalWriter::finish owns the writer, so this callback must not borrow Worker.
+        let mut on_event = std::mem::replace(&mut self.handlers.on_event, Box::new(|_| {}));
         let mut pcm = Vec::new();
         if self.resampler.finish(&mut pcm).is_ok() && !pcm.is_empty() {
             self.emit_pcm(pcm);
@@ -787,14 +790,17 @@ impl Worker {
                 Err(failed) => Some(UnsavedTail::new(failed.1, None, Vec::new())),
             }
         };
-        self.emit_event(RecorderEvent::Stopped(RecordedAudio {
+        let stopped = RecorderEvent::Stopped(RecordedAudio {
             path: self.path,
             format,
             captured,
             persisted,
             unsaved,
             gaps: self.gaps,
-        }));
+        });
+        if catch_unwind(AssertUnwindSafe(|| on_event(stopped))).is_err() {
+            eprintln!("audio: 録音イベントの受け取り先が異常終了しました");
+        }
     }
 }
 
