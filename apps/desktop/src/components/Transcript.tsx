@@ -17,6 +17,12 @@ import {
   type ReactNode,
 } from "react";
 import { formatClock } from "../app/format.ts";
+import {
+  graphemeLength,
+  graphemeOffsetFromCodeUnit,
+  graphemeSlice,
+  graphemes,
+} from "../app/textOffsets.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -55,9 +61,53 @@ function primarySpeaker(
   segment: SegmentView,
   names: Map<string, string>,
 ): string {
+  const speakerIds = new Set(
+    segment.speakerSpans
+      .map((span) => span.speakerId)
+      .filter((id): id is string => id !== null),
+  );
+  if (speakerIds.size > 1) return "複数（" + speakerIds.size + "）";
   const first = segment.speakerSpans[0]?.speakerId;
   if (!first) return "未割当";
   return names.get(first) ?? "話者";
+}
+
+interface SpeakerTextPart {
+  text: string;
+  speaker: string | null;
+}
+
+/** Segment内の話者spanを、書記素位置を保って本文へ投影する。 */
+function speakerTextParts(
+  segment: SegmentView,
+  names: Map<string, string>,
+): SpeakerTextPart[] {
+  const units = graphemes(segment.text);
+  const spans = [...segment.speakerSpans].sort(
+    (a, b) => a.from - b.from || a.to - b.to,
+  );
+  const parts: SpeakerTextPart[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    const from = Math.max(cursor, Math.min(units.length, span.from));
+    const to = Math.max(from, Math.min(units.length, span.to));
+    if (from > cursor) {
+      parts.push({ text: units.slice(cursor, from).join(""), speaker: null });
+    }
+    if (to > from) {
+      parts.push({
+        text: units.slice(from, to).join(""),
+        speaker: span.speakerId
+          ? (names.get(span.speakerId) ?? "話者")
+          : "未割当",
+      });
+    }
+    cursor = Math.max(cursor, to);
+  }
+  if (cursor < units.length) {
+    parts.push({ text: units.slice(cursor).join(""), speaker: null });
+  }
+  return parts.length > 0 ? parts : [{ text: segment.text, speaker: null }];
 }
 
 function groupSuggestions(
@@ -74,7 +124,7 @@ function groupSuggestions(
 }
 
 function excerpt(text: string, from: number, to: number): string {
-  return [...text].slice(from, to).join("");
+  return graphemeSlice(text, from, to);
 }
 
 /** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
@@ -183,7 +233,7 @@ export function Transcript({
             start: { segmentId: segment.id, offset: 0 },
             end: {
               segmentId: segment.id,
-              offset: [...segment.text].length,
+              offset: graphemeLength(segment.text),
             },
           },
           text: cleaned,
@@ -225,8 +275,15 @@ export function Transcript({
   const splitAtCaret = async (segment: SegmentView) => {
     if (!document) return;
     const textarea = editorRef.current;
-    const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
-    if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
+    const caret = textarea
+      ? graphemeOffsetFromCodeUnit(draft, textarea.selectionStart)
+      : 0;
+    if (
+      draft !== segment.text ||
+      caret === null ||
+      caret <= 0 ||
+      caret >= graphemeLength(segment.text)
+    ) return;
     clearAutoReplaceHints();
     const result = await latest.current.onCommand({
       type: "SplitSegment",
@@ -362,7 +419,16 @@ export function Transcript({
                         : "ダブルクリック・Enter・F2 で編集"
                     }
                   >
-                    {segment.text}
+                    {speakerTextParts(segment, names).map((part, index) => (
+                      <span key={index}>
+                        {part.speaker && segment.speakerSpans.length > 1 && (
+                          <span className={styles.inlineSpeaker}>
+                            {part.speaker}
+                          </span>
+                        )}
+                        {part.text}
+                      </span>
+                    ))}
                   </p>
                 )}
                 {!editing && segment.locked && (
