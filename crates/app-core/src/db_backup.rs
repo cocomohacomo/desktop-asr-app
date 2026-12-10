@@ -14,11 +14,13 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fs4::FileExt;
 
 use contract::{AppDbBackupView, AppDbBackupsView, CoreEvent};
 use serde::{Deserialize, Serialize};
@@ -26,13 +28,12 @@ use sha2::{Digest, Sha256};
 use store::StoreSummary;
 
 use crate::core::Core;
+use crate::lock::{self, Owner};
 
 /// 保つ世代の数（16.19.14）。
 pub const DB_BACKUP_GENERATIONS: usize = 7;
 /// 自動バックアップの周期（1 日, 16.19.14）。
 pub const DB_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// これより古い作成の予約は、止まった作成の残りとみなす。
-const STALE_CLAIM: Duration = Duration::from_secs(10 * 60);
 /// 残す「復元前・壊れていた DB」の数。
 const KEPT_ASIDE: usize = 3;
 
@@ -105,6 +106,30 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+/// Serialize backup creation/pruning, extraction and database replacement across processes.
+/// The kernel releases this lock after a crash; it is never reclaimed by elapsed time.
+fn backup_operation_lock(dir: &Path) -> Result<File, String> {
+    let path = dir.join(".operations.guard");
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(&path).map_err(|e| format!("バックアップ操作のロックを開けません: {e}"))?;
+    FileExt::lock(&file).map_err(|e| format!("バックアップ操作を排他できません: {e}"))?;
+    Ok(file)
+}
+
+fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn remove_db_checked(path: &Path) -> std::io::Result<()> {
+    for suffix in DB_PARTS {
+        remove_file_if_exists(&db_part(path, suffix))?;
+    }
+    Ok(())
 }
 
 /// DB と一緒にできるファイル（WAL など）。本体は最後（空の接尾辞）。
@@ -231,39 +256,35 @@ impl DbBackups {
         })
     }
 
-    /// 止まった作成の残り（予約・平文の複製・暗号化済みの本体・目録の一時ファイル）を片付ける。
-    /// 予約が [`STALE_CLAIM`] より古ければ、その作成は止まっている（作成は数秒で終わる）。
-    /// 平文の複製（`.creating.db`）を置き場に残さないため（CODE-19）。
+    /// Clean staging files only after acquiring the OS-managed claim of a verifiably
+    /// terminated owner. Age alone is not proof that a backup operation has stopped.
     fn sweep_stale_creations(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return; };
+        let me = Owner::current();
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(id) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".claim"))
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            let stale = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age >= STALE_CLAIM);
-            if !stale || self.meta(&id).exists() {
+            let Some(id) = path.file_name().and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".claim")).map(str::to_owned) else { continue; };
+            if lock::acquire_claim(&path, &me).is_err() {
+                // Live, remote, malformed, or unverifiable owners fail closed.
                 continue;
             }
-            remove_db(&self.dir.join(format!("{id}.creating.db")));
-            let _ = std::fs::remove_file(self.sealed(&id));
-            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
-            let _ = std::fs::remove_file(&path);
+            let cleanup = if self.meta(&id).exists() {
+                // A manifest means this generation was committed. Do not delete it.
+                Ok(())
+            } else {
+                remove_db_checked(&self.dir.join(format!("{id}.creating.db")))
+                    .and_then(|()| remove_file_if_exists(&self.sealed(&id)))
+                    .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))))
+            };
+            if let Err(error) = cleanup {
+                eprintln!("app-core: stale backup cleanup incomplete for {id}: {error}");
+                // Keep our claim until process exit; a later sweep can then retry safely.
+                continue;
+            }
+            lock::release_claim(&path, &me);
         }
     }
-
     /// 世代を作る。成功したら古い世代を消す。
     pub fn create(&self, db: &Path) -> Result<DbBackupInfo, String> {
         self.sweep_stale_creations();
