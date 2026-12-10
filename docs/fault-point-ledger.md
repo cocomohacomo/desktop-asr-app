@@ -1,6 +1,6 @@
 # 永続化の故障注入点の台帳（CODE-19）
 
-- 対象 main: `c7cd7f3`（PR #25 の後）＋ 本ブランチ `claude/clever-mayer-kpafh6`
+- 初期基準 main: `c7cd7f3`（PR #25 の後）。CODE-03〜21の実装は `a72dad6` 以降、終了時保全の追加は `fix/shutdown-failure-recovery-20261210`（基準 main `0d367b5`）
 - 故障注入の継ぎ目: `crates/app-core/src/fault.rs`。本番では `point()` は常に `Ok` を返し、
   試験用の仕掛け（`arm` / `arm_crash` / `fail_from` / `record` と子プロセスの一時停止）は全て
   `#[cfg(test)]` でだけコンパイルされる。本番のビルドで有効になる経路は無い。
