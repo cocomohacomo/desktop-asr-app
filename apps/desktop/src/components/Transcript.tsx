@@ -17,6 +17,13 @@ import {
   type ReactNode,
 } from "react";
 import { formatClock } from "../app/format.ts";
+import { primarySpeakerLabel, speakerTextParts } from "../app/speakerText.ts";
+import { canEnrollVoiceprintFromSegment } from "../app/voiceprintEligibility.ts";
+import {
+  graphemeLength,
+  graphemeOffsetFromCodeUnit,
+  graphemeSlice,
+} from "../app/textOffsets.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -51,15 +58,6 @@ export interface TranscriptProps {
   onEditingChange?: (editing: boolean) => void;
 }
 
-function primarySpeaker(
-  segment: SegmentView,
-  names: Map<string, string>,
-): string {
-  const first = segment.speakerSpans[0]?.speakerId;
-  if (!first) return "未割当";
-  return names.get(first) ?? "話者";
-}
-
 function groupSuggestions(
   suggestions: SuggestionView[],
 ): Map<string, SuggestionView[]> {
@@ -74,7 +72,7 @@ function groupSuggestions(
 }
 
 function excerpt(text: string, from: number, to: number): string {
-  return [...text].slice(from, to).join("");
+  return graphemeSlice(text, from, to);
 }
 
 /** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
@@ -108,6 +106,10 @@ export function Transcript({
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmMerge, setConfirmMerge] = useState(false);
+  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
+    segmentId: string;
+    displayName: string;
+  } | null>(null);
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
   const [showSpeakers, setShowSpeakers] = useState(true);
   const [showTimes, setShowTimes] = useState(true);
@@ -183,7 +185,7 @@ export function Transcript({
             start: { segmentId: segment.id, offset: 0 },
             end: {
               segmentId: segment.id,
-              offset: [...segment.text].length,
+              offset: graphemeLength(segment.text),
             },
           },
           text: cleaned,
@@ -225,8 +227,15 @@ export function Transcript({
   const splitAtCaret = async (segment: SegmentView) => {
     if (!document) return;
     const textarea = editorRef.current;
-    const caret = textarea ? [...draft.slice(0, textarea.selectionStart)].length : 0;
-    if (draft !== segment.text || caret <= 0 || caret >= [...segment.text].length) return;
+    const caret = textarea
+      ? graphemeOffsetFromCodeUnit(draft, textarea.selectionStart)
+      : 0;
+    if (
+      draft !== segment.text ||
+      caret === null ||
+      caret <= 0 ||
+      caret >= graphemeLength(segment.text)
+    ) return;
     clearAutoReplaceHints();
     const result = await latest.current.onCommand({
       type: "SplitSegment",
@@ -247,12 +256,51 @@ export function Transcript({
     });
   };
 
+  const segments = document?.segments ?? [];
   const selectedCount = selected.size;
   const speakers = document?.speakers ?? [];
+  const selectedSegment =
+    selectedCount === 1
+      ? (segments.find((segment) => selected.has(segment.id)) ?? null)
+      : null;
+  const canAuditionSelectedSegment = Boolean(
+    selectedSegment && document?.audio && !selectedSegment.locked,
+  );
+  const canEnrollSelectedVoiceprint = Boolean(
+    selectedSegment &&
+      canEnrollVoiceprintFromSegment(
+        selectedSegment,
+        rate,
+        Boolean(document?.audio),
+        readOnly,
+      ),
+  );
+  const auditionSelectedSegment = async () => {
+    if (!selectedSegment || !canAuditionSelectedSegment) return;
+    const selectedResult = await latest.current.onCommand({
+      type: "SetLoopSegment",
+      segmentId: selectedSegment.id,
+    });
+    if (selectedResult.status === "rejected") return;
+    await latest.current.onCommand({
+      type: "SetPlaybackMode",
+      mode: "segmentLoop",
+    });
+  };
+  const requestVoiceprintEnrollment = () => {
+    if (!selectedSegment || !canEnrollSelectedVoiceprint) return;
+    const currentName = primarySpeakerLabel(selectedSegment, names);
+    const suggestedName = currentName === "未割当" ? "新規話者" : currentName;
+    const displayName = window.prompt("声紋の表示名", suggestedName);
+    if (!displayName?.trim()) return;
+    setPendingVoiceprint({
+      segmentId: selectedSegment.id,
+      displayName: displayName.trim(),
+    });
+  };
 
   // Keep the expensive segment element tree stable when only unrelated document metadata changes.
   // Event handlers read the current revision and callbacks through scalar dependencies/refs.
-  const segments = document?.segments ?? [];
   const documentRevision = document?.docRevision;
   const segmentList = useMemo(
     () =>
@@ -276,7 +324,8 @@ export function Transcript({
           const groups = groupSuggestions(
             segment.suggestions.filter((s) => !silentGone.has(s.id)),
           );
-          const speaker = primarySpeaker(segment, names);
+          const speaker = primarySpeakerLabel(segment, names);
+          const textParts = speakerTextParts(segment, names);
           return (
             <article
               id={`segment-${segment.id}`}
@@ -362,7 +411,18 @@ export function Transcript({
                         : "ダブルクリック・Enter・F2 で編集"
                     }
                   >
-                    {segment.text}
+                    {textParts.map((part, index) => (
+                      <span key={index}>
+                        {part.speaker &&
+                          segment.speakerSpans.length > 1 &&
+                          textParts[index - 1]?.speaker !== part.speaker && (
+                            <span className={styles.inlineSpeaker}>
+                              {part.speaker}
+                            </span>
+                          )}
+                        {part.text}
+                      </span>
+                    ))}
                   </p>
                 )}
                 {!editing && segment.locked && (
@@ -482,6 +542,28 @@ export function Transcript({
           >
             結合
           </Button>
+          {selectedSegment && (
+            <>
+              <Button
+                disabled={!canAuditionSelectedSegment}
+                title={
+                  canAuditionSelectedSegment
+                    ? "選択した発話をループ再生して試聴"
+                    : "音声があり、再認識ロック中でない発話を選択してください"
+                }
+                onClick={() => void auditionSelectedSegment()}
+              >
+                試聴
+              </Button>
+              <Button
+                disabled={!canEnrollSelectedVoiceprint}
+                title="選択した発話を暗号化声紋ストアへ登録"
+                onClick={requestVoiceprintEnrollment}
+              >
+                声紋登録
+              </Button>
+            </>
+          )}
           <label className={styles.speakerSelect}>
             話者
             <select
@@ -607,6 +689,45 @@ export function Transcript({
               baseDocRevision: document.docRevision,
               segmentIds: [...selected],
             }).then(() => setSelected(new Set()));
+          }}
+        />
+      )}
+      {pendingVoiceprint && selectedSegment?.id === pendingVoiceprint.segmentId && (
+        <ConfirmDialog
+          title="声紋を登録します"
+          body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
+          details={[
+            { label: "登録名", text: pendingVoiceprint.displayName },
+            {
+              label: "音声範囲",
+              text: formatClock(selectedSegment.start, rate) + " – " +
+                formatClock(selectedSegment.end, rate),
+            },
+            {
+              label: "長さ",
+              text: ((selectedSegment.end - selectedSegment.start) / rate).toFixed(2) + " 秒（無音除外後に3秒以上の発話が必要）",
+            },
+            {
+              label: "保存先",
+              text: "このPCのASRライブラリ暗号化声紋ストア",
+            },
+          ]}
+          cancelLabel="登録しない"
+          confirmLabel="この音声で登録"
+          onCancel={() => setPendingVoiceprint(null)}
+          onConfirm={() => {
+            if (!selectedSegment || selectedSegment.id !== pendingVoiceprint.segmentId) return;
+            void latest.current.onCommand({
+              type: "EnrollVoiceprint",
+              profileId: null,
+              displayName: pendingVoiceprint.displayName,
+              from: selectedSegment.start,
+              to: selectedSegment.end,
+            }).then((result) => {
+              if (result.status !== "rejected") {
+                setPendingVoiceprint(null);
+              }
+            });
           }}
         />
       )}

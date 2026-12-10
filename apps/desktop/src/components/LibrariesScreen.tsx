@@ -18,6 +18,38 @@ import {
 export type LibraryTab = "voiceprints" | "dictionaries" | "settings";
 
 /** APP-12〜14 のページ見出し（範囲・題・説明）。 */
+function voiceprintStateLabel(
+  state: VoiceprintLibraryView["state"] | undefined,
+): string {
+  if (!state) return "未確認";
+  switch (state.kind) {
+    case "ready":
+      return "利用可能";
+    case "loading":
+      return "読み込み中";
+    case "unavailable":
+      return "利用不可: " + state.reason;
+    case "accessDenied":
+      return "アクセスできません: " + state.reason;
+  }
+}
+
+function featureStateLabel(entry: FeatureEntry | undefined): string {
+  if (!entry) return "未確認";
+  switch (entry.state.kind) {
+    case "available":
+      return "利用可能";
+    case "experimental":
+      return "試験的";
+    case "modelDependent":
+      return "モデル依存";
+    case "unverified":
+      return "未検証";
+    case "unavailable":
+      return "利用不可: " + entry.state.reason;
+  }
+}
+
 const PAGE: Record<
   LibraryTab,
   { scope: string; title: string; description: string }
@@ -119,20 +151,9 @@ export function LibrariesScreen({
             >
               再読込
             </Button>
-            <Button
-              variant="primary"
-              onClick={() =>
-                void onCommand({
-                  type: "EnrollVoiceprint",
-                  profileId: null,
-                  displayName: `新規話者${(voiceprints?.profiles.length ?? 0) + 1}`,
-                  from: 0,
-                  to: 48_000,
-                })
-              }
-            >
-              新規登録（Mock 3秒）
-            </Button>
+            <span className={styles.meta}>
+              登録は編集画面で発話を選択し、試聴・確認してから行います。
+            </span>
             <Button
               onClick={() => {
                 void askPassphrase().then((passphrase) => {
@@ -148,20 +169,11 @@ export function LibrariesScreen({
             </Button>
           </div>
           <p className={styles.meta}>
-            状態:{" "}
-            {voiceprints?.state.kind === "ready"
-              ? "ready"
-              : voiceprints?.state.kind === "loading"
-                ? "loading"
-                : voiceprints?.state.kind === "unavailable"
-                  ? `unavailable (${voiceprints.state.reason})`
-                  : voiceprints?.state.kind === "accessDenied"
-                    ? `accessDenied (${voiceprints.state.reason})`
-                    : "—"}
+            状態: {voiceprintStateLabel(voiceprints?.state)}
             {voiceprints?.working ? " · 更新中" : ""}
             {" · "}
-            voiceprint:{" "}
-            {features.find((f) => f.key === "voiceprint")?.state.kind ?? "—"}
+            声紋機能:{" "}
+            {featureStateLabel(features.find((f) => f.key === "voiceprint"))}
           </p>
           <ul className={styles.list}>
             {(voiceprints?.profiles ?? []).map((profile) => (
@@ -169,7 +181,7 @@ export function LibrariesScreen({
                 <div>
                   <div className={styles.name}>{profile.displayName}</div>
                   <div className={styles.meta}>
-                    {profile.samples} samples / {profile.seconds}s ·{" "}
+                    {profile.samples} サンプル / {profile.seconds} 秒 ·{" "}
                     {profile.active ? "識別オン" : "識別オフ"}
                   </div>
                 </div>

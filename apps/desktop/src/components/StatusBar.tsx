@@ -43,6 +43,42 @@ function saveLabel(status: StatusView): string {
   }
 }
 
+function offlineEngineLabel(status: StatusView): string | null {
+  switch (status.engines.offline) {
+    case "released":
+      return null;
+    case "loading":
+      return "再認識エンジン読み込み中";
+    case "ready":
+      return "再認識エンジン待機中";
+    case "busy":
+      return "再認識エンジン使用中";
+  }
+}
+
+function memoryLimitedFeatureLabel(
+  key: StatusView["limitedByMemory"][number],
+): string {
+  switch (key) {
+    case "normalization":
+      return "正文化";
+    case "contextCorrection":
+      return "文脈補正";
+    case "diarization":
+      return "話者識別";
+    case "voiceprint":
+      return "声紋";
+    case "englishModel":
+      return "英語モデル";
+    case "arrayMode":
+      return "音源分離";
+    case "hotwordsLive":
+      return "ホットワード即時反映";
+    case "dictionaryLive":
+      return "辞書即時反映";
+  }
+}
+
 /** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
 export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps) {
   if (!status) return <div className={styles.bar} role="status" />;
@@ -56,6 +92,7 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
     (a, b) => Number(b.level === "error") - Number(a.level === "error"),
   );
   const persistFailed = status.recording.persistence === "failed";
+  const offlineEngine = offlineEngineLabel(status);
   const batch =
     status.batch.running > 0 || status.batch.queued > 0
       ? `バッチ 実行 ${status.batch.running} · 待機 ${status.batch.queued}`
@@ -79,6 +116,7 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
         </span>
       </span>
       {batch && <span className={styles.item}>{batch}</span>}
+      {offlineEngine && <span className={styles.item}>{offlineEngine}</span>}
       <span className={styles.spacer} />
       {persistFailed && (
         <span className={[styles.item, styles.errorText].join(" ")}>
@@ -108,7 +146,7 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
       )}
       {status.limitedByMemory.length > 0 && (
         <span className={[styles.item, styles.warningText].join(" ")}>
-          メモリ不足のため一部の機能を止めています
+          メモリ制限: {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
         </span>
       )}
     </div>
