@@ -437,6 +437,10 @@ pub struct DictionaryTerm {
     pub aliases: Vec<String>,
     /// デコーダーへの加点（0 より大きく 10 以下）。無ければ長さから決まる。
     pub boost: Option<f32>,
+    /// UIでの整理用カテゴリ。ASRエンジンには渡さない。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 /// 本文上の論理位置（Segment と書記素オフセット）。
