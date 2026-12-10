@@ -202,6 +202,7 @@ export function Transcript({
     setEditingId(null);
     setDraft("");
     caretOffsetRef.current = null;
+    setCaretValid(true);
     clearAutoReplaceHints();
     return true;
   };
@@ -409,18 +410,6 @@ export function Transcript({
                       }}
                       onSelect={(e) => {
                         updateCaretOffset(draft, e.currentTarget.selectionStart);
-                      }}
-                      onClick={(e) => {
-                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
-                          draft,
-                          e.currentTarget.selectionStart,
-                        );
-                      }}
-                      onKeyUp={(e) => {
-                        caretOffsetRef.current = graphemeOffsetFromCodeUnit(
-                          draft,
-                          e.currentTarget.selectionStart,
-                        );
                       }}
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
