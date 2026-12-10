@@ -65,3 +65,31 @@
 .dismiss:focus-visible {
   outline: 2px solid var(--focus-ring);
 }
+
+.guidance {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.guidance > div {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+}
+
+.guidance dt {
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.guidance dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.45;
+}
