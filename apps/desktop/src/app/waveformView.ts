@@ -29,7 +29,6 @@ export function waveformLaneHeight(
 /** Keep the sample under the pointer at the same viewport Y after a zoom. */
 export function anchoredScrollTop(
   currentScrollTop: number,
-  oldLaneTop: number,
   newLaneTop: number,
   sampleRatio: number,
   newLaneHeight: number,
