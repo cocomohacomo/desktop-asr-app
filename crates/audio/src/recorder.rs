@@ -872,10 +872,7 @@ mod tests {
         fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
             self.reads += 1;
             out.extend([if self.reads == 1 { 0.25 } else { 0.5 }; 8]);
-            assert!(
-                self.reads != 2,
-                "injected source panic after partial read"
-            );
+            assert_ne!(self.reads, 2, "injected source panic after partial read");
             SourceRead::Ok
         }
         fn stop(&mut self) {}
