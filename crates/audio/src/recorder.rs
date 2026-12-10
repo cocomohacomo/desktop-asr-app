@@ -5,8 +5,8 @@
 //! 詰まらない関数（`LiveEngine::feed` など）で行い、永続化を待たせない。
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -608,7 +608,9 @@ impl Worker {
                 self.source.stop();
             }
             buffer.clear();
-            let read = match catch_unwind(AssertUnwindSafe(|| self.source.read(&mut buffer, WAIT))) {
+            let read = match catch_unwind(AssertUnwindSafe(|| {
+                self.source.read(&mut buffer, WAIT)
+            })) {
                 Ok(read) => read,
                 Err(_) => {
                     // Some Source implementations may append samples before panicking.
@@ -855,7 +857,7 @@ mod tests {
         fn channels(&self) -> u16 { 1 }
         fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
             self.reads += 1;
-            out.extend(std::iter::repeat_n(if self.reads == 1 { 0.25 } else { 0.5 }, 8));
+            out.extend([if self.reads == 1 { 0.25 } else { 0.5 }; 8]);
             if self.reads == 2 {
                 panic!("injected source panic after partial read");
             }
@@ -965,10 +967,17 @@ mod tests {
         let (handlers, (rx, _pcm)) = handlers();
         let mut config = RecorderConfig::new(&path);
         config.persist_interval = Duration::from_secs(60);
-        let recorder = Recorder::start(Box::new(PanickingRead { reads: 0 }), &config, handlers).unwrap();
+        let recorder = Recorder::start(
+            Box::new(PanickingRead { reads: 0 }),
+            &config,
+            handlers,
+        )
+        .unwrap();
         let (events, audio) = wait_stopped(&rx);
         recorder.stop();
-        assert!(events.iter().any(|event| matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))));
+        assert!(events.iter().any(|event| {
+            matches!(event, RecorderEvent::SourceFailed(message) if message.contains("異常終了"))
+        }));
         assert_eq!((audio.captured, audio.persisted), (16, 16));
         assert!(audio.unsaved.is_none());
         assert_eq!(recover(&path).unwrap().frames, 16);
