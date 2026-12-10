@@ -14,9 +14,14 @@ import {
   type MouseEvent,
   type UIEvent,
 } from "react";
-import { Link2, Link2Off, PanelRightClose } from "lucide-react";
+import { Link2, Link2Off, Minus, PanelRightClose, Plus, RotateCcw } from "lucide-react";
 import { formatShort } from "../app/format.ts";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
+import {
+  anchoredScrollTop,
+  clampWaveformZoom,
+  waveformLaneHeight,
+} from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Waveform.module.css";
 
@@ -69,6 +74,12 @@ export function Waveform({
   const total = document?.audio?.totalSamples ?? 1;
   const rate = document?.audio?.sampleRate ?? 16_000;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const laneRef = useRef<HTMLDivElement>(null);
+  const pendingZoomAnchor = useRef<{
+    sampleRatio: number;
+    viewportY: number;
+    previousLaneTop: number;
+  } | null>(null);
   const requestId = useRef(1);
   const requestedBuckets = useRef(0);
   const ignoreScroll = useRef(false);
@@ -76,8 +87,14 @@ export function Waveform({
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const dragKind = useRef<"none" | "boundary" | "range">("none");
   const [view, setView] = useState({ top: 0, height: 0 });
+  const [zoom, setZoom] = useState(1);
   const seconds = total / rate;
-  const laneHeight = Math.max(view.height, Math.round(seconds * PX_PER_SECOND));
+  const laneHeight = waveformLaneHeight(
+    seconds,
+    PX_PER_SECOND,
+    zoom,
+    view.height,
+  );
   const wantBuckets = Math.min(
     MAX_BUCKETS,
     Math.max(120, Math.round(laneHeight / PX_PER_BAR)),
@@ -116,24 +133,79 @@ export function Waveform({
     });
   }, [document, waveform?.state, peaks, onCommand, wantBuckets]);
 
+  const followPosition = recording ? capturedUntil : playbackPosition;
   useEffect(() => {
     if (syncMode !== "synced" || !scrollRef.current) return;
     const el = scrollRef.current;
-    const ratio = Math.min(1, playbackPosition / total);
+    const ratio = Math.min(1, Math.max(0, followPosition / total));
     ignoreScroll.current = true;
-    el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight / 2);
+    el.scrollTop = Math.max(0, ratio * laneHeight - el.clientHeight / 2);
     requestAnimationFrame(() => {
       ignoreScroll.current = false;
     });
-  }, [playbackPosition, syncMode, total]);
+  }, [followPosition, recording, syncMode, total, laneHeight]);
+
+  useEffect(() => {
+    const anchor = pendingZoomAnchor.current;
+    const el = scrollRef.current;
+    const lane = laneRef.current;
+    if (!anchor || !el || !lane) return;
+    const viewportTop = el.getBoundingClientRect().top + anchor.viewportY;
+    const nextLaneTop = lane.getBoundingClientRect().top;
+    const nextScroll = anchoredScrollTop(
+      el.scrollTop,
+      anchor.previousLaneTop,
+      nextLaneTop,
+      anchor.sampleRatio,
+      lane.getBoundingClientRect().height,
+      viewportTop,
+    );
+    pendingZoomAnchor.current = null;
+    ignoreScroll.current = true;
+    el.scrollTop = nextScroll;
+    requestAnimationFrame(() => {
+      ignoreScroll.current = false;
+    });
+  }, [zoom, laneHeight]);
+
+  const setZoomAt = (nextValue: number, clientY?: number) => {
+    const el = scrollRef.current;
+    const lane = laneRef.current;
+    const nextZoom = clampWaveformZoom(nextValue);
+    if (nextZoom === zoom) return;
+    if (el && lane) {
+      const viewportRect = el.getBoundingClientRect();
+      const laneRect = lane.getBoundingClientRect();
+      const pointerY =
+        clientY == null
+          ? Math.max(0, Math.min(el.clientHeight, el.clientHeight / 2))
+          : Math.max(0, Math.min(el.clientHeight, clientY - viewportRect.top));
+      const sampleRatio = Math.max(
+        0,
+        Math.min(
+          1,
+          (viewportRect.top + pointerY - laneRect.top) /
+            Math.max(1, laneRect.height),
+        ),
+      );
+      pendingZoomAnchor.current = {
+        sampleRatio,
+        viewportY: pointerY,
+        previousLaneTop: lane.offsetTop,
+      };
+    }
+    setZoom(nextZoom);
+  };
 
   const sampleAtClientY = (clientY: number): number => {
-    const el = scrollRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    const y = clientY - rect.top + el.scrollTop;
-    const height = Math.max(1, el.scrollHeight);
-    return Math.round(Math.min(1, Math.max(0, y / height)) * total);
+    const lane = laneRef.current;
+    if (!lane) return 0;
+    const rect = lane.getBoundingClientRect();
+    const ratio = Math.max(
+      0,
+      Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)),
+    );
+    return Math.round(ratio * total);
   };
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -298,6 +370,39 @@ export function Waveform({
     <aside className={styles.pane} aria-label="縦型波形">
       <div className={styles.header}>
         <h2 className={styles.title}>波形</h2>
+        <div className={styles.zoomControls} aria-label="波形の拡大縮小">
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形を縮小"
+            title="波形を縮小（Ctrl+ホイール下）"
+            disabled={zoom <= 0.5}
+            onClick={() => setZoomAt(zoom - 0.25)}
+          >
+            <Minus size={13} aria-hidden="true" />
+          </button>
+          <span className={styles.zoomValue}>{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形を拡大"
+            title="波形を拡大（Ctrl+ホイール上）"
+            disabled={zoom >= 4}
+            onClick={() => setZoomAt(zoom + 0.25)}
+          >
+            <Plus size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形の倍率をリセット"
+            title="波形の倍率を100%に戻す"
+            disabled={zoom === 1}
+            onClick={() => setZoomAt(1)}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </button>
+        </div>
         {syncMode === "synced" ? (
           <span className={styles.sync}>
             <Link2 size={14} aria-hidden="true" />
@@ -328,10 +433,22 @@ export function Waveform({
         onMouseMove={onPointerMove}
         onMouseUp={onPointerUp}
         onKeyDown={onKeyDown}
+        onWheel={(event) => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          setZoomAt(
+            zoom + (event.deltaY < 0 ? 0.25 : -0.25),
+            event.clientY,
+          );
+        }}
         role="application"
         aria-label="波形。クリックで再生位置を移動。境界をドラッグ、または Shift+ドラッグで範囲を再認識"
       >
-        <div className={styles.lane} style={{ height: `${laneHeight}px` }}>
+        <div
+          ref={laneRef}
+          className={styles.lane}
+          style={{ height: `${laneHeight}px` }}
+        >
           {document?.audio &&
             ticks.map((t) => (
               <span
