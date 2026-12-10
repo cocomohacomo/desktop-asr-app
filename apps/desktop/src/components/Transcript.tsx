@@ -254,7 +254,13 @@ export function Transcript({
     speakerId: string | null,
   ) => {
     const caretOffset = caretOffsetRef.current;
-    if (!document || caretOffset === null || segment.locked || readOnly) return;
+    if (
+      !document ||
+      caretOffset === null ||
+      segment.locked ||
+      readOnly ||
+      draft !== segment.text
+    ) return;
     clearAutoReplaceHints();
     await latest.current.onCommand({
       type: "AssignSpeaker",
@@ -437,7 +443,12 @@ export function Transcript({
                         <select
                           aria-label="カーソル位置の話者を変更"
                           value=""
-                          disabled={readOnly || segment.locked}
+                          disabled={readOnly || segment.locked || draft !== segment.text}
+                          title={
+                            draft !== segment.text
+                              ? "先に本文を確定してから話者を変更してください"
+                              : "カーソル位置の話者spanだけを変更します"
+                          }
                           onChange={(e) => {
                             const value = e.target.value;
                             if (value === "") return;
