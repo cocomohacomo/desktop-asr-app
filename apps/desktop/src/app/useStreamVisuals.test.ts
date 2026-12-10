@@ -4,6 +4,28 @@ import { createStreamStore } from "./useStreamVisuals.ts";
 describe("createStreamStore", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("retains every peak lane and its request identity", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const store = createStreamStore();
+    const firstLane = { min: [-0.2], max: [0.4] };
+    const secondLane = { min: [-0.5], max: [0.7] };
+    store.apply({
+      type: "WaveformPeaks",
+      requestId: 42,
+      from: 0,
+      to: 16_000,
+      lanes: [firstLane, secondLane],
+    });
+    frames[0]!(0);
+    expect(store.get().peaks).toEqual([firstLane, secondLane]);
+    expect(store.get().peaksRequestId).toBe(42);
+  });
+
   it("溜めた更新を rAF ごとに 1 回だけ知らせ、未発火の間は前の値を返す", () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {

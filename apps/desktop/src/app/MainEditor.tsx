@@ -438,6 +438,7 @@ function StreamStatusBar({
 
 type StreamFields =
   | "peaks"
+  | "peaksRequestId"
   | "playbackPosition"
   | "capturedUntil"
   | "persistedUntil";
@@ -447,6 +448,7 @@ function StreamWaveform({
   ...props
 }: Omit<WaveformProps, StreamFields> & { store: StreamStore }) {
   const peaks = useStreamValue(store, (v) => v.peaks);
+  const peaksRequestId = useStreamValue(store, (v) => v.peaksRequestId);
   const playbackPosition = useStreamValue(store, (v) => v.playbackPosition);
   const capturedUntil = useStreamValue(store, (v) => v.capturedUntil);
   const persistedUntil = useStreamValue(store, (v) => v.persistedUntil);
@@ -454,6 +456,7 @@ function StreamWaveform({
     <Waveform
       {...props}
       peaks={peaks}
+      peaksRequestId={peaksRequestId}
       playbackPosition={playbackPosition}
       capturedUntil={capturedUntil}
       persistedUntil={persistedUntil}

@@ -13,10 +13,12 @@
 .header {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  height: 48px;
-  padding: 0 8px 0 10px;
+  min-height: 48px;
+  height: auto;
+  padding: 4px 8px 4px 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -259,4 +261,107 @@
   border-radius: 3px;
   pointer-events: none;
   z-index: 2;
+}
+
+.zoomControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+
+.zoomButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.zoomButton:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.zoomButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.zoomValue {
+  min-width: 38px;
+  text-align: center;
+  font-family: var(--type-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.channelToggle {
+  flex: 0 0 auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 3px 5px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.channelToggle[aria-pressed="true"] {
+  border-color: var(--state-selected);
+  color: var(--state-selected);
+  background: var(--bg-elevated);
+}
+
+.channelToggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.peakGrid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  pointer-events: none;
+  opacity: 0.75;
+}
+
+.peakChannel {
+  position: relative;
+  min-width: 0;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.peakChannel:last-child {
+  border-right: 0;
+}
+
+.channelPeaks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--state-playing);
+}
+
+.channelLabel {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-family: var(--type-mono);
+  font-size: 9px;
 }

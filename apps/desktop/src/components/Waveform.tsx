@@ -14,16 +14,23 @@ import {
   type MouseEvent,
   type UIEvent,
 } from "react";
-import { Link2, Link2Off, PanelRightClose } from "lucide-react";
+import { Link2, Link2Off, Minus, PanelRightClose, Plus, RotateCcw } from "lucide-react";
 import { formatShort } from "../app/format.ts";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
+import {
+  anchoredScrollTop,
+  clampWaveformZoom,
+  isCurrentWaveformPeakResponse,
+  waveformLaneHeight,
+} from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Waveform.module.css";
 
 export interface WaveformProps {
   document: DocumentView | null;
   waveform: WaveformView | null;
-  peaks: WaveformLane | null;
+  peaks: WaveformLane[];
+  peaksRequestId: number | null;
   playbackPosition: number;
   capturedUntil: number;
   persistedUntil: number;
@@ -56,6 +63,7 @@ export function Waveform({
   document,
   waveform,
   peaks,
+  peaksRequestId,
   playbackPosition,
   capturedUntil,
   persistedUntil,
@@ -69,6 +77,11 @@ export function Waveform({
   const total = document?.audio?.totalSamples ?? 1;
   const rate = document?.audio?.sampleRate ?? 16_000;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const laneRef = useRef<HTMLDivElement>(null);
+  const pendingZoomAnchor = useRef<{
+    sampleRatio: number;
+    viewportY: number;
+  } | null>(null);
   const requestId = useRef(1);
   const requestedBuckets = useRef(0);
   const ignoreScroll = useRef(false);
@@ -76,8 +89,17 @@ export function Waveform({
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const dragKind = useRef<"none" | "boundary" | "range">("none");
   const [view, setView] = useState({ top: 0, height: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [perChannel, setPerChannel] = useState(false);
+  const canShowChannelView = (document?.audio?.channels ?? 1) > 1;
+  const effectivePerChannel = canShowChannelView && perChannel;
   const seconds = total / rate;
-  const laneHeight = Math.max(view.height, Math.round(seconds * PX_PER_SECOND));
+  const laneHeight = waveformLaneHeight(
+    seconds,
+    PX_PER_SECOND,
+    zoom,
+    view.height,
+  );
   const wantBuckets = Math.min(
     MAX_BUCKETS,
     Math.max(120, Math.round(laneHeight / PX_PER_BAR)),
@@ -97,8 +119,13 @@ export function Waveform({
   useEffect(() => {
     if (!document?.audio) return;
     if (
-      peaks &&
       waveform?.state === "ready" &&
+      isCurrentWaveformPeakResponse(
+        peaksRequestId,
+        requestId.current - 1,
+        peaks,
+        wantBuckets,
+      ) &&
       requestedBuckets.current === wantBuckets
     ) {
       return;
@@ -112,28 +139,89 @@ export function Waveform({
       from: 0,
       to: document.audio.totalSamples,
       buckets: wantBuckets,
-      perChannel: false,
+      perChannel: effectivePerChannel,
     });
-  }, [document, waveform?.state, peaks, onCommand, wantBuckets]);
+  }, [
+    document,
+    waveform?.state,
+    peaks,
+    peaksRequestId,
+    onCommand,
+    wantBuckets,
+    effectivePerChannel,
+  ]);
 
+  const followPosition = recording ? capturedUntil : playbackPosition;
   useEffect(() => {
     if (syncMode !== "synced" || !scrollRef.current) return;
     const el = scrollRef.current;
-    const ratio = Math.min(1, playbackPosition / total);
+    const ratio = Math.min(1, Math.max(0, followPosition / total));
     ignoreScroll.current = true;
-    el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight / 2);
+    el.scrollTop = Math.max(0, ratio * laneHeight - el.clientHeight / 2);
     requestAnimationFrame(() => {
       ignoreScroll.current = false;
     });
-  }, [playbackPosition, syncMode, total]);
+  }, [followPosition, recording, syncMode, total, laneHeight]);
+
+  useEffect(() => {
+    const anchor = pendingZoomAnchor.current;
+    const el = scrollRef.current;
+    const lane = laneRef.current;
+    if (!anchor || !el || !lane) return;
+    const viewportTop = el.getBoundingClientRect().top + anchor.viewportY;
+    const nextLaneTop = lane.getBoundingClientRect().top;
+    const nextScroll = anchoredScrollTop(
+      el.scrollTop,
+      nextLaneTop,
+      anchor.sampleRatio,
+      lane.getBoundingClientRect().height,
+      viewportTop,
+    );
+    pendingZoomAnchor.current = null;
+    ignoreScroll.current = true;
+    el.scrollTop = nextScroll;
+    requestAnimationFrame(() => {
+      ignoreScroll.current = false;
+    });
+  }, [zoom, laneHeight]);
+
+  const setZoomAt = (nextValue: number, clientY?: number) => {
+    const el = scrollRef.current;
+    const lane = laneRef.current;
+    const nextZoom = clampWaveformZoom(nextValue);
+    if (nextZoom === zoom) return;
+    if (el && lane) {
+      const viewportRect = el.getBoundingClientRect();
+      const laneRect = lane.getBoundingClientRect();
+      const pointerY =
+        clientY == null
+          ? Math.max(0, Math.min(el.clientHeight, el.clientHeight / 2))
+          : Math.max(0, Math.min(el.clientHeight, clientY - viewportRect.top));
+      const sampleRatio = Math.max(
+        0,
+        Math.min(
+          1,
+          (viewportRect.top + pointerY - laneRect.top) /
+            Math.max(1, laneRect.height),
+        ),
+      );
+      pendingZoomAnchor.current = {
+        sampleRatio,
+        viewportY: pointerY,
+      };
+    }
+    setZoom(nextZoom);
+  };
 
   const sampleAtClientY = (clientY: number): number => {
-    const el = scrollRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    const y = clientY - rect.top + el.scrollTop;
-    const height = Math.max(1, el.scrollHeight);
-    return Math.round(Math.min(1, Math.max(0, y / height)) * total);
+    const lane = laneRef.current;
+    if (!lane) return 0;
+    const rect = lane.getBoundingClientRect();
+    const ratio = Math.max(
+      0,
+      Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)),
+    );
+    return Math.round(ratio * total);
   };
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -258,8 +346,15 @@ export function Waveform({
   const playTop = (playbackPosition / total) * 100;
   const persistTop = (persistedUntil / total) * 100;
   const captureTop = (capturedUntil / total) * 100;
-  const buckets = peaks?.max.length ?? 0;
+  const buckets = peaks[0]?.max.length ?? 0;
   const chunks = document?.chunks ?? [];
+  const channelPeaksIncomplete = Boolean(
+    effectivePerChannel &&
+      document?.audio &&
+      waveform?.state === "ready" &&
+      peaksRequestId === requestId.current - 1 &&
+      peaks.length < document.audio.channels,
+  );
 
   const draftTop =
     draft?.kind === "boundary"
@@ -272,32 +367,86 @@ export function Waveform({
       ? (Math.abs(draft.to - draft.from) / total) * 100
       : null;
 
-  const peakPath = useMemo(() => {
-    if (!peaks || buckets === 0) return null;
-    const parts: string[] = [];
-    for (let i = 0; i < buckets; i += 1) {
-      const amp = Math.max(
-        Math.abs(peaks.max[i] ?? 0),
-        Math.abs(peaks.min[i] ?? 0),
-      );
-      const w = Math.max(1, Math.sqrt(amp) * 100);
-      parts.push(`M${(50 - w / 2).toFixed(1)} ${i}h${w.toFixed(1)}v0.6h-${w.toFixed(1)}z`);
-    }
-    return parts.join("");
-  }, [peaks, buckets]);
+  const peakPaths = useMemo(() => {
+    if (buckets === 0 || peaks.length === 0) return [];
+    const lanes = effectivePerChannel ? peaks : peaks.slice(0, 1);
+    return lanes.map((lane) => {
+      const parts: string[] = [];
+      for (let i = 0; i < buckets; i += 1) {
+        const amp = Math.max(
+          Math.abs(lane.max[i] ?? 0),
+          Math.abs(lane.min[i] ?? 0),
+        );
+        const width = Math.max(1, Math.sqrt(amp) * 100);
+        parts.push(
+          `M${(50 - width / 2).toFixed(1)} ${i}h${width.toFixed(1)}v0.6h-${width.toFixed(1)}z`,
+        );
+      }
+      return parts.join("");
+    });
+  }, [peaks, buckets, effectivePerChannel]);
   const tickStep = seconds > 1800 ? 60 : seconds > 300 ? 15 : 5;
   const ticks: number[] = [];
   for (let t = 0; t <= seconds; t += tickStep) ticks.push(t);
-  const fromSample = laneHeight > 0 ? (view.top / laneHeight) * total : 0;
-  const toSample =
-    laneHeight > 0
-      ? Math.min(total, ((view.top + view.height) / laneHeight) * total)
-      : total;
+  const laneOffset = laneRef.current?.offsetTop ?? 0;
+  const fromRatio = Math.max(
+    0,
+    Math.min(1, (view.top - laneOffset) / Math.max(1, laneHeight)),
+  );
+  const toRatio = Math.max(
+    0,
+    Math.min(1, (view.top + view.height - laneOffset) / Math.max(1, laneHeight)),
+  );
+  const fromSample = fromRatio * total;
+  const toSample = Math.max(fromSample, toRatio * total);
 
   return (
     <aside className={styles.pane} aria-label="縦型波形">
       <div className={styles.header}>
         <h2 className={styles.title}>波形</h2>
+        {canShowChannelView && (
+          <button
+            type="button"
+            className={styles.channelToggle}
+            aria-pressed={effectivePerChannel}
+            onClick={() => setPerChannel((value) => !value)}
+          >
+            {effectivePerChannel ? "統合" : "チャンネル別"}
+          </button>
+        )}
+        <div className={styles.zoomControls} aria-label="波形の拡大縮小">
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形を縮小"
+            title="波形を縮小（Ctrl+ホイール下）"
+            disabled={zoom <= 0.5}
+            onClick={() => setZoomAt(zoom - 0.25)}
+          >
+            <Minus size={13} aria-hidden="true" />
+          </button>
+          <span className={styles.zoomValue}>{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形を拡大"
+            title="波形を拡大（Ctrl+ホイール上）"
+            disabled={zoom >= 4}
+            onClick={() => setZoomAt(zoom + 0.25)}
+          >
+            <Plus size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={styles.zoomButton}
+            aria-label="波形の倍率をリセット"
+            title="波形の倍率を100%に戻す"
+            disabled={zoom === 1}
+            onClick={() => setZoomAt(1)}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </button>
+        </div>
         {syncMode === "synced" ? (
           <span className={styles.sync}>
             <Link2 size={14} aria-hidden="true" />
@@ -328,10 +477,22 @@ export function Waveform({
         onMouseMove={onPointerMove}
         onMouseUp={onPointerUp}
         onKeyDown={onKeyDown}
+        onWheel={(event) => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          setZoomAt(
+            zoom + (event.deltaY < 0 ? 0.25 : -0.25),
+            event.clientY,
+          );
+        }}
         role="application"
         aria-label="波形。クリックで再生位置を移動。境界をドラッグ、または Shift+ドラッグで範囲を再認識"
       >
-        <div className={styles.lane} style={{ height: `${laneHeight}px` }}>
+        <div
+          ref={laneRef}
+          className={styles.lane}
+          style={{ height: `${laneHeight}px` }}
+        >
           {document?.audio &&
             ticks.map((t) => (
               <span
@@ -343,15 +504,32 @@ export function Waveform({
               </span>
             ))}
           <div className={styles.axis} />
-          {peakPath && (
-            <svg
-              className={styles.peaks}
-              viewBox={`0 0 100 ${buckets}`}
-              preserveAspectRatio="none"
-              aria-hidden="true"
+          {peakPaths.length > 0 && (
+            <div
+              className={styles.peakGrid}
+              style={{
+                gridTemplateColumns: `repeat(${peakPaths.length}, minmax(0, 1fr))`,
+              }}
+              aria-label={
+                effectivePerChannel ? "チャンネル別波形" : "統合波形"
+              }
             >
-              <path d={peakPath} />
-            </svg>
+              {peakPaths.map((path, index) => (
+                <div className={styles.peakChannel} key={index}>
+                  <svg
+                    className={styles.channelPeaks}
+                    viewBox={`0 0 100 ${buckets}`}
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path d={path} />
+                  </svg>
+                  {effectivePerChannel && (
+                    <span className={styles.channelLabel}>CH {index + 1}</span>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
           {chunks.map((chunk, index) => (
             <span
@@ -428,15 +606,17 @@ export function Waveform({
           title={`再生 ${formatSample(playbackPosition, rate)}`}
         />
         </div>
-        {(boundaryError || draft || waveform?.state === "preparing" || waveform?.state === "failed") && (
+        {(boundaryError || draft || channelPeaksIncomplete || waveform?.state === "preparing" || waveform?.state === "failed") && (
           <div className={styles.note}>
             {boundaryError
               ? boundaryError
               : draft
                 ? "Enter で確定 / Esc で取消"
-                : waveform?.state === "preparing"
-                  ? "波形を準備中…"
-                  : waveform?.reason ?? "波形の取得に失敗"}
+                : channelPeaksIncomplete
+                  ? "一部のチャンネルの波形を取得できません"
+                  : waveform?.state === "preparing"
+                    ? "波形を準備中…"
+                    : waveform?.reason ?? "波形の取得に失敗"}
           </div>
         )}
       </div>
