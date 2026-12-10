@@ -99,6 +99,7 @@ export function Transcript({
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [caretOffset, setCaretOffset] = useState<number | null>(0);
   /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
   const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
@@ -162,11 +163,13 @@ export function Transcript({
     clearAutoReplaceHints();
     setEditingId(segment.id);
     setDraft(segment.text);
+    setCaretOffset(0);
   };
 
   const cancelEdit = () => {
     setEditingId(null);
     setDraft("");
+    setCaretOffset(null);
   };
 
   const commitEdit = async (segment: SegmentView) => {
@@ -195,6 +198,7 @@ export function Transcript({
     if (result.status === "rejected") return;
     setEditingId(null);
     setDraft("");
+    setCaretOffset(null);
     clearAutoReplaceHints();
     return true;
   };
@@ -243,6 +247,20 @@ export function Transcript({
       at: { segmentId: segment.id, offset: caret },
     });
     if (result.status !== "rejected") cancelEdit();
+  };
+
+  const assignSpeakerAtCaret = async (
+    segment: SegmentView,
+    speakerId: string | null,
+  ) => {
+    if (!document || caretOffset === null || segment.locked || readOnly) return;
+    clearAutoReplaceHints();
+    await latest.current.onCommand({
+      type: "AssignSpeaker",
+      baseDocRevision: document.docRevision,
+      target: { kind: "spanAt", at: { segmentId: segment.id, offset: caretOffset } },
+      speakerId,
+    });
   };
 
   const assignSpeaker = async (speakerId: string | null) => {
@@ -363,7 +381,27 @@ export function Transcript({
                       className={styles.editor}
                       value={draft}
                       aria-label="発話を編集"
-                      onChange={(e) => setDraft(e.target.value)}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        setCaretOffset(
+                          graphemeOffsetFromCodeUnit(e.target.value, e.currentTarget.selectionStart),
+                        );
+                      }}
+                      onSelect={(e) =>
+                        setCaretOffset(
+                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
+                        )
+                      }
+                      onClick={(e) =>
+                        setCaretOffset(
+                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
+                        )
+                      }
+                      onKeyUp={(e) =>
+                        setCaretOffset(
+                          graphemeOffsetFromCodeUnit(draft, e.currentTarget.selectionStart),
+                        )
+                      }
                       onKeyDown={(e) => onEditorKeyDown(e, segment)}
                       autoFocus
                     />
@@ -386,6 +424,26 @@ export function Transcript({
                       >
                         カーソル位置で分割
                       </Button>
+                      <label className={styles.speakerSelect}>
+                        カーソル位置の話者
+                        <select
+                          aria-label="カーソル位置の話者を変更"
+                          value=""
+                          disabled={readOnly || segment.locked || caretOffset === null}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            if (value === "") return;
+                            void assignSpeakerAtCaret(segment, value === "__none" ? null : value);
+                            e.currentTarget.value = "";
+                          }}
+                        >
+                          <option value="">変更…</option>
+                          {speakers.map((speaker) => (
+                            <option key={speaker.id} value={speaker.id}>{speaker.name}</option>
+                          ))}
+                          <option value="__none">未割当</option>
+                        </select>
+                      </label>
                       <span className={styles.draftHint}>
                         別のセグメントに移る前に、確定または破棄
                       </span>
