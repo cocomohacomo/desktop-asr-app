@@ -29,7 +29,6 @@ describe("waveform view geometry", () => {
     const newLaneTopBeforeScroll = oldLaneTop;
     const nextScrollTop = anchoredScrollTop(
       currentScrollTop,
-      oldLaneTop,
       newLaneTopBeforeScroll,
       sampleRatio,
       newLaneHeight,
