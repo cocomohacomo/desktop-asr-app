@@ -184,6 +184,8 @@ impl std::fmt::Debug for CoreHandle {
 struct Feeding {
     job: JobId,
     stop: Arc<AtomicBool>,
+    /// Shutdown drains queued audio into Final; explicit user cancellation does not.
+    finalize_on_stop: Arc<AtomicBool>,
 }
 
 struct Actor {
@@ -212,6 +214,8 @@ struct Actor {
     recorder: Option<Recorder>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
+    /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
+    feed_workers: Vec<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -231,6 +235,7 @@ impl Actor {
     #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
         self.reap_recording_stops();
+        self.reap_feed_workers();
         match message {
             Message::Execute(command, reply) => {
                 let rejected = self.core.read_only_rejection(&command);
@@ -416,42 +421,59 @@ impl Actor {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
             }
-            Message::JobFinished(job, error) => {
-                if self.feeding.as_ref().is_some_and(|f| f.job == job) {
-                    self.feeding = None;
-                }
-                let mut events = self.core.finish_job(job, error);
-                let (more, actions) = self.core.playback_after_change();
-                events.extend(more);
-                events.extend(self.perform(actions));
-                events.extend(self.start_catchup());
-                self.broadcast(&events);
-            }
+            Message::JobFinished(job, error) => self.job_finished(job, error, true),
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
                 if let Some(feeding) = self.feeding.take() {
+                    feeding.finalize_on_stop.store(true, Ordering::Release);
                     feeding.stop.store(true, Ordering::Release);
                 }
                 // バッチの処理中の Job を止め、中断と記録してから終える。
                 self.batch_on_exit();
-                self.release_lock();
+                // Keep the project lock until Final events and the final recovery snapshot
+                // have been persisted by the post-loop shutdown drain.
                 // Finish an in-flight journal write before deciding whether its file is needed.
                 self.wait_for_edit_journal();
-                self.journal_on_exit();
-                // 録音は残りを永続化してから止める。
-                drop(self.recorder.take());
+                // Stop/join feeders and recording before leaving the actor loop. Their
+                // Recording/ASR/JobFinished messages are drained by the outer worker below.
+                for worker in self.feed_workers.drain(..) {
+                    if worker.join().is_err() {
+                        eprintln!("app-core: 音声認識供給スレッドが異常終了しました");
+                    }
+                }
+                self.finish_recording();
                 for worker in self.recording_stops.drain(..) {
                     if worker.join().is_err() {
                         eprintln!("app-core: 録音停止スレッドが異常終了しました");
                     }
                 }
-                drop(self.services.player.take());
-                self.backup_on_exit();
-                self.app_db_backup_on_exit();
                 return false;
             }
         }
         true
+    }
+
+    fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        if self
+            .feeding
+            .as_ref()
+            .is_some_and(|feeding| feeding.job == job)
+        {
+            self.feeding = None;
+        }
+        let mut events = self.core.finish_job(job, error);
+        let (more, actions) = self.core.playback_after_change();
+        events.extend(more);
+        events.extend(self.perform(actions));
+        if resume_catchup {
+            events.extend(self.start_catchup());
+        }
+        self.broadcast(&events);
+    }
+
+    /// Reap completed recognition feeder workers without blocking the actor.
+    fn reap_feed_workers(&mut self) {
+        reap_finished_workers(&mut self.feed_workers, "音声認識供給スレッド");
     }
 
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
@@ -656,9 +678,11 @@ impl Actor {
             events.push(self.core.playback_event());
         }
         let stop = Arc::new(AtomicBool::new(false));
+        let finalize_on_stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
             job: job.id,
             stop: Arc::clone(&stop),
+            finalize_on_stop: Arc::clone(&finalize_on_stop),
         });
         let sender = self.sender.clone();
         let generation = self.engine.generation();
@@ -668,15 +692,17 @@ impl Actor {
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
-                    feed(recognizer.as_ref(), &input, &stop)
+                    feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop)
                 });
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
-        if let Err(e) = spawned {
-            self.feeding = None;
-            let mut events = events;
-            events.extend(self.core.finish_job(job.id, Some(e.to_string())));
-            return (CommandResult::Accepted, events);
+        match spawned {
+            Ok(worker) => self.feed_workers.push(worker),
+            Err(error) => {
+                self.feeding = None;
+                events.extend(self.core.finish_job(job.id, Some(error.to_string())));
+                return (CommandResult::Accepted, events);
+            }
         }
         (CommandResult::Accepted, events)
     }
@@ -755,26 +781,38 @@ fn feed(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
     stop: &AtomicBool,
+    finalize_on_stop: &AtomicBool,
 ) -> Result<(), String> {
     const STEP: usize = asr_adapter::SAMPLE_RATE;
     recognizer.new_session()?;
-    match input {
+    let fed = match input {
         RecognitionInput::Samples(samples) => {
+            let mut result = Ok(());
             for piece in samples.chunks(STEP) {
                 if stop.load(Ordering::Acquire) {
-                    return Ok(());
+                    break;
                 }
-                recognizer.feed(piece.to_vec())?;
+                if let Err(error) = recognizer.feed(piece.to_vec()) {
+                    result = Err(error);
+                    break;
+                }
             }
+            result
         }
-        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop)?,
+        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop),
         RecognitionInput::FileRange { source, start, end } => {
-            feed_file(recognizer, source, *start, *end, stop)?;
+            feed_file(recognizer, source, *start, *end, stop)
         }
-    }
+    };
     if stop.load(Ordering::Acquire) {
-        return Ok(());
+        if finalize_on_stop.load(Ordering::Acquire) {
+            // Shutdown is not an explicit cancellation. Flush samples already accepted
+            // by the engine so their Final events precede JobFinished.
+            recognizer.finish()?;
+        }
+        return fed;
     }
+    fed?;
     recognizer.finish()
 }
 
@@ -859,6 +897,7 @@ impl CoreHandle {
             feeding: None,
             recorder: None,
             recording_stops: Vec::new(),
+            feed_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
@@ -890,11 +929,22 @@ impl CoreHandle {
                 }
                 // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
                 for message in receiver.try_iter() {
-                    if let Message::Recording(event) = message {
-                        let events = actor.recording_event(*event);
-                        actor.broadcast(&events);
+                    match message {
+                        Message::Recording(event) => {
+                            let events = actor.recording_event(*event);
+                            actor.broadcast(&events);
+                        }
+                        Message::Asr(generation, delivery) => {
+                            let events = actor.engine_delivery(generation, *delivery);
+                            actor.broadcast(&events);
+                        }
+                        Message::JobFinished(job, error) => actor.job_finished(job, error, false),
+                        Message::EnginePanicked(generation) => actor.engine_panicked(generation),
+                        _ => {}
                     }
                 }
+                // Stop playback before final persistence; recording tails are retried below.
+                drop(actor.services.player.take());
                 if let Some(tail) = actor.recording_tail.take()
                     && let Err(error) = tail.retry()
                 {
@@ -915,12 +965,22 @@ impl CoreHandle {
                         ),
                     }
                 }
-                // 録音ファイルはもう使わない（残ったものは次の起動で復旧候補になる）。
+                // Final ASR events and the last audio tail are now reflected in Core/on-disk
+                // journals. Persist only after both have been reconciled.
+                actor.journal_on_exit();
+                actor.backup_on_exit();
+                actor.app_db_backup_on_exit();
+                // Remove recorder markers before releasing the project lock. Otherwise a
+                // new process could open the project and temporarily skip recovery because
+                // it observes a marker from a recorder that has already been joined.
                 for marker in std::mem::take(&mut actor.active_markers) {
                     if let Err(e) = crate::recovery::remove_active_marker(&marker) {
                         eprintln!("app-core: 録音ファイルの占有印を外せません: {e}");
                     }
                 }
+                // No other process may open/write this project until final recovery data
+                // and marker cleanup are complete.
+                actor.release_lock();
                 if let Some((_, cancel)) = actor.waveform_cancel.take() {
                     cancel.store(true, Ordering::Release);
                 }
@@ -1043,6 +1103,19 @@ impl Actor {
     }
 }
 
+fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>, label: &str) {
+    let mut running = Vec::with_capacity(workers.len());
+    for worker in workers.drain(..) {
+        if worker.is_finished() {
+            if worker.join().is_err() {
+                eprintln!("app-core: {label}が異常終了しました");
+            }
+        } else {
+            running.push(worker);
+        }
+    }
+    *workers = running;
+}
 fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
     let mut running = Vec::with_capacity(workers.len());
     for worker in workers.drain(..) {

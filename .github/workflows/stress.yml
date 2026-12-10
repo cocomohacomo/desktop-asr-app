@@ -42,11 +42,14 @@ jobs:
           set -o pipefail
           {
             echo "DESKTOP_ASR_STRESS=$DESKTOP_ASR_STRESS os=${{ runner.os }} sha=$GITHUB_SHA"
-            cargo test --locked -p events -- concurrent_posts_racing_close closed_pump peak_pending
+            cargo test --locked -p events -- concurrent_posts_racing_close
+            cargo test --locked -p events -- closed_pump
+            cargo test --locked -p events -- peak_pending
             for round in $(seq 1 "$DESKTOP_ASR_STRESS"); do
               echo "== round $round"
-              cargo test --locked -p app-core --lib -- \
-                crash_tests db_backup emergency marker racing open_tests
+              for filter in crash_tests db_backup emergency marker racing open_tests; do
+                cargo test --locked -p app-core --lib -- "$filter"
+              done
               cargo test --locked -p app-core --test app_db_backup concurrent
             done
           } 2>&1 | tee stress.log

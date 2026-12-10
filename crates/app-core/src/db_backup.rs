@@ -14,11 +14,13 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fs4::FileExt;
 
 use contract::{AppDbBackupView, AppDbBackupsView, CoreEvent};
 use serde::{Deserialize, Serialize};
@@ -26,13 +28,12 @@ use sha2::{Digest, Sha256};
 use store::StoreSummary;
 
 use crate::core::Core;
+use crate::lock::{self, Owner};
 
 /// 保つ世代の数（16.19.14）。
 pub const DB_BACKUP_GENERATIONS: usize = 7;
 /// 自動バックアップの周期（1 日, 16.19.14）。
 pub const DB_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// これより古い作成の予約は、止まった作成の残りとみなす。
-const STALE_CLAIM: Duration = Duration::from_secs(10 * 60);
 /// 残す「復元前・壊れていた DB」の数。
 const KEPT_ASIDE: usize = 3;
 
@@ -105,6 +106,35 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+/// Serialize backup creation/pruning, extraction and database replacement across processes.
+/// The kernel releases this lock after a crash; it is never reclaimed by elapsed time.
+fn backup_operation_lock(dir: &Path) -> Result<File, String> {
+    let path = dir.join(".operations.guard");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("バックアップ操作のロックを開けません: {e}"))?;
+    FileExt::lock(&file).map_err(|e| format!("バックアップ操作を排他できません: {e}"))?;
+    Ok(file)
+}
+
+fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn remove_db_checked(path: &Path) -> std::io::Result<()> {
+    for suffix in DB_PARTS {
+        remove_file_if_exists(&db_part(path, suffix))?;
+    }
+    Ok(())
 }
 
 /// DB と一緒にできるファイル（WAL など）。本体は最後（空の接尾辞）。
@@ -231,13 +261,13 @@ impl DbBackups {
         })
     }
 
-    /// 止まった作成の残り（予約・平文の複製・暗号化済みの本体・目録の一時ファイル）を片付ける。
-    /// 予約が [`STALE_CLAIM`] より古ければ、その作成は止まっている（作成は数秒で終わる）。
-    /// 平文の複製（`.creating.db`）を置き場に残さないため（CODE-19）。
+    /// Clean staging files only after acquiring the OS-managed claim of a verifiably
+    /// terminated owner. Age alone is not proof that a backup operation has stopped.
     fn sweep_stale_creations(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
+        let me = Owner::current();
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(id) = path
@@ -248,25 +278,35 @@ impl DbBackups {
             else {
                 continue;
             };
-            let stale = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age >= STALE_CLAIM);
-            if !stale || self.meta(&id).exists() {
+            if lock::acquire_claim(&path, &me).is_err() {
+                // Live, remote, malformed, or unverifiable owners fail closed.
                 continue;
             }
-            remove_db(&self.dir.join(format!("{id}.creating.db")));
-            let _ = std::fs::remove_file(self.sealed(&id));
-            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
-            let _ = std::fs::remove_file(&path);
+            let committed = self.meta(&id).exists();
+            // Remove the plaintext staging DB and temporary manifest in either case.
+            // A committed manifest/sealed generation is preserved.
+            let cleanup = remove_db_checked(&self.dir.join(format!("{id}.creating.db")))
+                .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))))
+                .and_then(|()| {
+                    if committed {
+                        Ok(())
+                    } else {
+                        remove_file_if_exists(&self.sealed(&id))
+                    }
+                });
+            if let Err(error) = cleanup {
+                eprintln!("app-core: stale backup cleanup incomplete for {id}: {error}");
+                // Keep our claim until process exit; a later sweep can then retry safely.
+                continue;
+            }
+            lock::release_claim(&path, &me);
         }
     }
-
     /// 世代を作る。成功したら古い世代を消す。
     pub fn create(&self, db: &Path) -> Result<DbBackupInfo, String> {
+        let _operations = backup_operation_lock(&self.dir)?;
         self.sweep_stale_creations();
+        let owner = Owner::current();
         let created_ms = now_ms();
         let mut n = 1;
         let (id, claim) = loop {
@@ -284,11 +324,8 @@ impl DbBackups {
             {
                 continue;
             }
-            match OpenOptions::new().write(true).create_new(true).open(&claim) {
-                Ok(file) => {
-                    drop(file);
-                    break (candidate, claim);
-                }
+            match lock::acquire_claim(&claim, &owner) {
+                Ok(()) => break (candidate, claim),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(format!("バックアップ世代を予約できません: {error}")),
             }
@@ -296,18 +333,33 @@ impl DbBackups {
         let plain = self.dir.join(format!("{id}.creating.db"));
         remove_db(&plain);
         let result = self.create_from(db, &id, &plain, created_ms);
-        remove_db(&plain);
+        if let Err(error) = remove_db_checked(&plain) {
+            // Keep the claim until process exit; the next startup sweep will only
+            // remove this plaintext staging file after proving the owner is dead.
+            return Err(match result {
+                Ok(_) => format!(
+                    "バックアップは作成しましたが、平文の一時DBを削除できません。復旧時に再試行します: {error}"
+                ),
+                Err(reason) => format!("{reason}; 平文の一時DBの削除にも失敗しました: {error}"),
+            });
+        }
         if result.is_err() {
-            let _ = std::fs::remove_file(self.sealed(&id));
-            let _ = std::fs::remove_file(self.meta(&id));
-            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
+            // A manifest may have been published before a directory-sync error.
+            // Preserve that potentially valid generation instead of deleting it.
+            if !self.meta(&id).exists() {
+                let cleanup = remove_db_checked(&plain)
+                    .and_then(|()| remove_file_if_exists(&self.sealed(&id)))
+                    .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))));
+                if let Err(error) = cleanup {
+                    eprintln!("app-core: failed backup cleanup for {id}: {error}");
+                    // Keep the owner claim until process exit so cleanup can be retried safely.
+                    return result;
+                }
+            }
         } else {
             self.prune(&id);
         }
-        // Release the reservation only after success is fully published or failure
-        // cleanup has completed. This prevents another creator from reusing the ID
-        // while this operation is still deleting its staging files.
-        let _ = std::fs::remove_file(&claim);
+        lock::release_claim(&claim, &owner);
         result
     }
 
@@ -376,7 +428,7 @@ impl DbBackups {
     /// 新しい世代ができた後に、古い世代を上限を超える分だけ消す。目録の無い作りかけも消す。
     fn prune(&self, keep: &str) {
         for old in self.list().iter().skip(DB_BACKUP_GENERATIONS) {
-            if old.id != keep {
+            if old.id != keep && !self.dir.join(format!("{}.claim", old.id)).exists() {
                 let _ = std::fs::remove_file(self.meta(&old.id));
                 let _ = std::fs::remove_file(self.sealed(&old.id));
             }
@@ -397,6 +449,7 @@ impl DbBackups {
 
     /// 世代を読み戻して検査し、平文の DB を `out` に書く。中身の概要を返す。
     pub fn extract(&self, id: &str, out: &Path) -> Result<StoreSummary, String> {
+        let _operations = backup_operation_lock(&self.dir)?;
         let meta: Meta = std::fs::read(self.meta(id))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -429,6 +482,7 @@ impl DbBackups {
     /// [`finish_interrupted_restore`] が元の DB か置き換えた DB のどちらかに揃える
     /// （空の DB を作って元の DB を見失わない）。
     pub fn replace(&self, db: &Path, restored: &Path, kind: &str) -> Result<PathBuf, String> {
+        let _operations = backup_operation_lock(&self.dir)?;
         let aside = self.dir.join(format!("{kind}-{:013}.db", now_ms()));
         let intent = RestoreIntent {
             db: db.to_owned(),
@@ -469,7 +523,10 @@ impl DbBackups {
                 rollback.unwrap_or_default()
             ));
         }
-        let _ = sync_directory(db.parent().unwrap_or_else(|| Path::new(".")));
+        crate::fault::point("db_backup.replace_parent_sync")?;
+        sync_directory(db.parent().unwrap_or_else(|| Path::new("."))).map_err(|e| {
+            format!("DBを置き換えましたが親ディレクトリを同期できません。復旧記録を保持します: {e}")
+        })?;
         crate::fault::point("db_backup.replace_done")?;
         clear_intent(&self.dir)
             .map_err(|e| format!("DB は置き換えましたが、途中の記録を消せません: {e}"))?;
@@ -565,6 +622,10 @@ pub enum InterruptedRestore {
 ///   一時ファイルへ戻す）。
 /// - どちらも無ければ揃えられない: 記録を残して失敗を返す（空の DB で上書きしない）。
 pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, String> {
+    if !dir.exists() {
+        return Ok(InterruptedRestore::None);
+    }
+    let _operations = backup_operation_lock(dir)?;
     let path = dir.join(RESTORE_INTENT);
     let intent: RestoreIntent = match std::fs::read(&path) {
         Ok(body) => serde_json::from_slice(&body).map_err(|e| {
@@ -626,9 +687,9 @@ pub fn finish_interrupted_restore(dir: &Path) -> Result<InterruptedRestore, Stri
             path.display()
         ));
     };
-    if let Some(parent) = db.parent() {
-        let _ = sync_directory(parent);
-    }
+    crate::fault::point("db_backup.recovery_parent_sync")?;
+    sync_directory(db.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(|e| format!("DBの復旧結果を永続化できません。復旧記録を保持します: {e}"))?;
     clear_intent(dir).map_err(|e| format!("DB の置き換えの途中の記録を消せません: {e}"))?;
     Ok(outcome)
 }
@@ -912,6 +973,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn replace_parent_sync_failure_keeps_restore_intent_until_restart_reconciles() {
+        let (dir, backups, db, restored) = restore_fixture("replace-parent-sync");
+        crate::fault::arm("db_backup.replace_parent_sync", 1);
+        assert!(backups.replace(&db, &restored, "before-restore").is_err());
+        crate::fault::disarm();
+        assert!(backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::Completed {
+                aside: aside_of(&backups).unwrap(),
+            })
+        );
+        assert!(!backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_parent_sync_failure_keeps_restore_intent_for_retry() {
+        let (dir, backups, db, restored) = restore_fixture("recovery-parent-sync");
+        let aside = backups.dir.join("before-restore-recovery-sync.db");
+        move_db(&db, &aside).unwrap();
+        move_db(&restored, &db).unwrap();
+        write_intent(
+            &backups.dir,
+            &RestoreIntent {
+                db: db.clone(),
+                aside: aside.clone(),
+                restored: restored.clone(),
+            },
+        )
+        .unwrap();
+        crate::fault::arm("db_backup.recovery_parent_sync", 1);
+        assert!(finish_interrupted_restore(&backups.dir).is_err());
+        crate::fault::disarm();
+        assert!(backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::Completed {
+                aside: aside.clone()
+            })
+        );
+        assert!(!backups.dir.join(RESTORE_INTENT).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// CODE-04: 壊れた記録は揃え方が分からないので、DB に触らず記録も残す。
     #[test]
     fn corrupt_restore_record_leaves_everything_untouched() {
@@ -966,6 +1076,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn backup_operation_lock_serializes_restore_and_backup_mutation_paths() {
+        let dir = std::env::temp_dir().join(format!("db-operation-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = backup_operation_lock(&dir).unwrap();
+        let other_dir = dir.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _guard = backup_operation_lock(&other_dir).unwrap();
+            acquired_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "a concurrent restore/backup mutation must wait for the shared OS lock"
+        );
+        drop(held);
+        acquired_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stale_age_does_not_reclaim_a_live_backup_claim() {
+        let dir = std::env::temp_dir().join(format!("db-live-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backups = DbBackups::open(&dir, Arc::new(PlainSealer)).unwrap();
+        let id = "appdb-live-test";
+        let claim = backups.dir.join(format!("{id}.claim"));
+        let owner = Owner::current();
+        lock::acquire_claim(&claim, &owner).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&claim)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let plain = backups.dir.join(format!("{id}.creating.db"));
+        let sealed = backups.sealed(id);
+        let temp_meta = backups.dir.join(format!("{id}.json.tmp"));
+        std::fs::write(&plain, b"in-progress plaintext").unwrap();
+        std::fs::write(&sealed, b"in-progress sealed").unwrap();
+        std::fs::write(&temp_meta, b"in-progress metadata").unwrap();
+        backups.sweep_stale_creations();
+        assert!(claim.exists());
+        assert_eq!(std::fs::read(&plain).unwrap(), b"in-progress plaintext");
+        assert_eq!(std::fs::read(&sealed).unwrap(), b"in-progress sealed");
+        assert_eq!(std::fs::read(&temp_meta).unwrap(), b"in-progress metadata");
+        lock::release_claim(&claim, &owner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// CODE-19: 作成のどの段で止まっても、作りかけの世代は一覧に出ず、既存の世代は残る。
     /// 止まった作成の残り（平文の複製を含む）は、予約が古くなった後の作成で片付く。
     #[test]
@@ -994,19 +1162,28 @@ mod tests {
                 "{point}: 作りかけは出ない"
             );
         }
-        // 予約を古くすると、次の作成で残りが片付く（平文の複製も残らない）。
-        let old = std::time::SystemTime::now() - STALE_CLAIM * 2;
+        // A verifiably dead owner can be reclaimed; elapsed time alone is not proof.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        let dead_owner = Owner {
+            pid: dead_pid,
+            process_start: Some("dead-process-start".into()),
+            instance: "deadc1a1dead0001".into(),
+            ..Owner::current()
+        };
         for entry in std::fs::read_dir(&backups.dir).unwrap().flatten() {
             if entry.path().extension().is_some_and(|e| e == "claim") {
-                std::fs::File::options()
-                    .write(true)
-                    .open(entry.path())
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
+                std::fs::write(entry.path(), serde_json::to_vec(&dead_owner).unwrap()).unwrap();
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
         backups.create(&db).unwrap();
         let names: Vec<String> = std::fs::read_dir(&backups.dir)
             .unwrap()
