@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { noticeTitle, shouldShowNoticeMessage } from "./noticeLabels.ts";
+import { noticeGuidance, noticeTitle, shouldShowNoticeMessage } from "./noticeLabels.ts";
 
 describe("noticeTitle", () => {
   it("既知コードは利用者向け見出しにする", () => {
@@ -28,3 +28,22 @@ describe("shouldShowNoticeMessage", () => {
   });
 });
 
+
+describe("noticeGuidance", () => {
+  it("provides four-part recovery guidance for critical data errors", () => {
+    const recording = noticeGuidance("recordingPersistFailed");
+    expect(recording).not.toBeNull();
+    expect(recording?.impact).toContain("永続化");
+    expect(recording?.preserved).toContain("保存済み");
+    expect(recording?.nextAction).toContain("録音を安全停止");
+
+    const save = noticeGuidance("saveConflict");
+    expect(save?.impact).toContain("自動上書き");
+    expect(save?.preserved).toContain("別々に保持");
+    expect(save?.nextAction).toContain("別名");
+  });
+
+  it("does not invent recovery steps for unknown notice codes", () => {
+    expect(noticeGuidance("futureUnknownNotice")).toBeNull();
+  });
+});
