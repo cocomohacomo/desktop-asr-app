@@ -233,7 +233,9 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         return Err(error);
     }
     drop(file);
-    if let Err(error) = crate::fault::point("lock.claim_before_publish").map_err(std::io::Error::other) {
+    if let Err(error) = crate::fault::point("lock.claim_before_publish")
+        .map_err(std::io::Error::other)
+    {
         let _ = std::fs::remove_file(pending);
         return Err(error);
     }
