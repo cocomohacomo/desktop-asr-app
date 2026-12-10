@@ -996,6 +996,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn stale_age_does_not_reclaim_a_live_backup_claim() {
+        let dir = std::env::temp_dir().join(format!("db-live-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backups = DbBackups::open(&dir, Arc::new(PlainSealer)).unwrap();
+        let id = "appdb-live-test";
+        let claim = backups.dir.join(format!("{id}.claim"));
+        let owner = Owner::current();
+        lock::acquire_claim(&claim, &owner).unwrap();
+        let plain = backups.dir.join(format!("{id}.creating.db"));
+        let sealed = backups.sealed(id);
+        let temp_meta = backups.dir.join(format!("{id}.json.tmp"));
+        std::fs::write(&plain, b"in-progress plaintext").unwrap();
+        std::fs::write(&sealed, b"in-progress sealed").unwrap();
+        std::fs::write(&temp_meta, b"in-progress metadata").unwrap();
+        backups.sweep_stale_creations();
+        assert!(claim.exists());
+        assert_eq!(std::fs::read(&plain).unwrap(), b"in-progress plaintext");
+        assert_eq!(std::fs::read(&sealed).unwrap(), b"in-progress sealed");
+        assert_eq!(std::fs::read(&temp_meta).unwrap(), b"in-progress metadata");
+        lock::release_claim(&claim, &owner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// CODE-19: 作成のどの段で止まっても、作りかけの世代は一覧に出ず、既存の世代は残る。
     /// 止まった作成の残り（平文の複製を含む）は、予約が古くなった後の作成で片付く。
     #[test]
@@ -1024,19 +1048,24 @@ mod tests {
                 "{point}: 作りかけは出ない"
             );
         }
-        // 予約を古くすると、次の作成で残りが片付く（平文の複製も残らない）。
-        let old = std::time::SystemTime::now() - STALE_CLAIM * 2;
+        // A verifiably dead owner can be reclaimed; elapsed time alone is not proof.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+        let dead_owner = Owner {
+            pid: dead_pid,
+            process_start: None,
+            instance: "deadc1a1dead0001".into(),
+            ..Owner::current()
+        };
         for entry in std::fs::read_dir(&backups.dir).unwrap().flatten() {
             if entry.path().extension().is_some_and(|e| e == "claim") {
-                std::fs::File::options()
-                    .write(true)
-                    .open(entry.path())
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
+                std::fs::write(entry.path(), serde_json::to_vec(&dead_owner).unwrap()).unwrap();
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
         backups.create(&db).unwrap();
         let names: Vec<String> = std::fs::read_dir(&backups.dir)
             .unwrap()
