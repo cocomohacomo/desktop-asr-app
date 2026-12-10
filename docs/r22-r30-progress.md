@@ -127,3 +127,9 @@
 | CODE-19 | 台帳。注入点は全て一意で、仕掛けは `#[cfg(test)]` だけ | — | 完了 |
 | CODE-20 | 子プロセスの道具 | `killed_at_every_restore_and_backup_phase_recovers_on_restart`（8 点）、`killed_writer_process_leaves_a_complete_generation`（編集ジャーナルの全点）、`killed_processes_never_hide_or_duplicate_recordings`（占有印 4 点・退避の統合 3 点） | 完了。録音の途中の kill は無い（理由は台帳） |
 | CODE-21 | stress に新しい試験を追加した。フィルタで 1 件も選ばれなければ失敗する | Stress run（下に記録） | 下を参照 |
+
+### CI・Stress の実行結果（対象コミット `a72dad6`）
+
+- CI（push）: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/48560219570 — 成功。rust の ubuntu-latest・windows-latest と frontend の 3 ジョブ。
+- Stress（workflow_dispatch、倍率 10）: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/48560230555 — 成功。ubuntu-latest・windows-latest。2026-12-10 13:47〜14:00 UTC。ログに、1 件以上の試験が通った結果の行が ubuntu で 166 行、windows で 160 行ある（フィルタの選び漏れはない）。
+- ローカル（Linux）: fmt、clippy（`-D warnings`）、`cargo test --workspace --all-features` は全て成功。no-network 検査、`pnpm typecheck` / `test`（19 ファイル 54 件）/ `build` も成功。
