@@ -430,8 +430,8 @@ impl Actor {
                 self.release_lock();
                 // Finish an in-flight journal write before deciding whether its file is needed.
                 self.wait_for_edit_journal();
-                self.journal_on_exit();
-                // 録音中なら Final の確定処理まで開始し、worker の JoinHandle を保持する。
+                // Stop/join feeders and recording before leaving the actor loop. Their
+                // Recording/ASR/JobFinished messages are drained by the outer worker below.
                 for worker in self.feed_workers.drain(..) {
                     if worker.join().is_err() {
                         eprintln!("app-core: 音声認識供給スレッドが異常終了しました");
@@ -443,9 +443,6 @@ impl Actor {
                         eprintln!("app-core: 録音停止スレッドが異常終了しました");
                     }
                 }
-                drop(self.services.player.take());
-                self.backup_on_exit();
-                self.app_db_backup_on_exit();
                 return false;
             }
         }
@@ -924,6 +921,13 @@ impl CoreHandle {
                         _ => {}
                     }
                 }
+                // All accepted Final events are now reflected in Core. Only now write the
+                // last edit-recovery snapshot and backups, otherwise shutdown could persist
+                // a document that predates the final transcript update.
+                drop(actor.services.player.take());
+                actor.journal_on_exit();
+                actor.backup_on_exit();
+                actor.app_db_backup_on_exit();
                 if let Some(tail) = actor.recording_tail.take()
                     && let Err(error) = tail.retry()
                 {
