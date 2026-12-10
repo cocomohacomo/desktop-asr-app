@@ -97,8 +97,8 @@ fn publish_marker(marker: &Path, body: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    if let Err(error) = crate::fault::point("recovery.marker_before_publish")
-        .map_err(io::Error::other)
+    if let Err(error) =
+        crate::fault::point("recovery.marker_before_publish").map_err(io::Error::other)
     {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
@@ -108,8 +108,8 @@ fn publish_marker(marker: &Path, body: &[u8]) -> io::Result<()> {
         Ok(()) => {
             // At this point the public marker is complete and durable. If the process
             // stops now, recovery must treat it as an owned marker, not a partial file.
-            let published = crate::fault::point("recovery.marker_published")
-                .map_err(io::Error::other);
+            let published =
+                crate::fault::point("recovery.marker_published").map_err(io::Error::other);
             let _ = std::fs::remove_file(&temp);
             published
         }
@@ -922,14 +922,16 @@ mod tests {
         let published_crash = std::panic::catch_unwind(|| create_active_marker(&journal, &owner));
         assert!(published_crash.is_err());
         assert!(recording_is_active(&journal));
-        let published: Owner = serde_json::from_slice(
-            &std::fs::read(active_marker_path(&journal)).unwrap(),
-        )
-        .unwrap();
+        let published: Owner =
+            serde_json::from_slice(&std::fs::read(active_marker_path(&journal)).unwrap()).unwrap();
         assert_eq!(published, owner);
         remove_active_marker(&active_marker_path(&journal)).unwrap();
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("recording-m.active.json.") {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("recording-m.active.json.")
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -984,7 +986,11 @@ mod tests {
         std::fs::write(&journal, b"recording").unwrap();
         let marker = super::active_marker_path(&journal);
         let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let dead_pid = child.id();
