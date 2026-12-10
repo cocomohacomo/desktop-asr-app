@@ -12,10 +12,7 @@ use crate::edit_journal::{self as journal, EditRestore};
 /// Retry a shutdown persistence operation with bounded backoff. The caller retains
 /// the source snapshot while this blocks, so a transient storage failure cannot turn into
 /// silent data loss. A permanent failure intentionally prevents graceful shutdown.
-fn retry_until_durable(
-    mut attempt: impl FnMut() -> Result<(), String>,
-    label: &str,
-) {
+fn retry_until_durable(mut attempt: impl FnMut() -> Result<(), String>, label: &str) {
     let mut delay = Duration::from_millis(100);
     loop {
         match attempt() {
