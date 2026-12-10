@@ -7,7 +7,7 @@ export interface StreamVisuals {
   inputLevel: number;
   capturedUntil: number;
   persistedUntil: number;
-  peaks: WaveformLane | null;
+  peaks: WaveformLane[];
   peaksRequestId: number | null;
 }
 
@@ -16,7 +16,7 @@ const EMPTY: StreamVisuals = {
   inputLevel: 0,
   capturedUntil: 0,
   persistedUntil: 0,
-  peaks: null,
+  peaks: [],
   peaksRequestId: null,
 };
 
@@ -60,7 +60,7 @@ export function createStreamStore(): StreamStore & {
           latest.persistedUntil = event.persistedUntil;
           break;
         case "WaveformPeaks":
-          latest.peaks = event.lanes[0] ?? null;
+          latest.peaks = [...event.lanes];
           latest.peaksRequestId = event.requestId;
           break;
         default:
