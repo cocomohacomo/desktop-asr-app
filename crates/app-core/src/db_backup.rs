@@ -274,7 +274,13 @@ impl DbBackups {
             // A committed manifest/sealed generation is preserved.
             let cleanup = remove_db_checked(&self.dir.join(format!("{id}.creating.db")))
                 .and_then(|()| remove_file_if_exists(&self.dir.join(format!("{id}.json.tmp"))))
-                .and_then(|()| if committed { Ok(()) } else { remove_file_if_exists(&self.sealed(&id)) });
+                .and_then(|()| {
+                    if committed {
+                        Ok(())
+                    } else {
+                        remove_file_if_exists(&self.sealed(&id))
+                    }
+                });
             if let Err(error) = cleanup {
                 eprintln!("app-core: stale backup cleanup incomplete for {id}: {error}");
                 // Keep our claim until process exit; a later sweep can then retry safely.
