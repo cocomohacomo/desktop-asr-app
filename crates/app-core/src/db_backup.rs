@@ -14,7 +14,7 @@
 //!   世代から自動で復元する（空の DB で黙って上書きしない）。
 //! - 作成と検査は別スレッドで行う（アクター）。ここはファイルの読み書きだけ。
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,10 +92,11 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Persist a directory entry after publishing a new backup manifest.
+#[allow(clippy::unnecessary_wraps)]
 fn sync_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        File::open(path)?.sync_all()
+        std::fs::File::open(path)?.sync_all()
     }
     #[cfg(not(unix))]
     {
@@ -266,6 +267,7 @@ impl DbBackups {
         if result.is_err() {
             let _ = std::fs::remove_file(self.sealed(&id));
             let _ = std::fs::remove_file(self.meta(&id));
+            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
         } else {
             self.prune(&id);
         }
@@ -514,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn move_db_rolls_back_when_a_sidecar_move_fails() {
+    fn move_db_preflights_all_sidecars_before_moving_anything() {
         let dir = std::env::temp_dir().join(format!("db-move-rollback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
