@@ -1104,10 +1104,12 @@ mod tests {
         let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
         let recovered = reader.next_block().unwrap().unwrap();
         assert_eq!(recovered, [0.1, 0.2, 0.3, 0.4]);
+        drop(reader);
         drop(tail);
-        let _ = std::fs::remove_file(part);
-        let _ = std::fs::remove_file(main);
-        let _ = std::fs::remove_dir_all(dir);
+        std::fs::remove_file(part).unwrap();
+        std::fs::remove_file(main).unwrap();
+        // temp() uses one process-wide directory shared by parallel tests.
+        // Remove only this test's files, never the shared parent directory.
     }
 
     /// 緊急退避先に一時的な障害があっても、失敗した試行で末尾を消費しない。
