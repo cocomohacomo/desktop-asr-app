@@ -121,7 +121,7 @@ export function Waveform({
       peaks.length > 0 &&
       waveform?.state === "ready" &&
       peaksRequestId === requestId.current - 1 &&
-      peaks.length === (effectivePerChannel ? document.audio.channels : 1) &&
+      peaks.length > 0 &&
       peaks.every((lane) => lane.max.length === wantBuckets) &&
       requestedBuckets.current === wantBuckets
     ) {
@@ -345,6 +345,12 @@ export function Waveform({
   const captureTop = (capturedUntil / total) * 100;
   const buckets = peaks[0]?.max.length ?? 0;
   const chunks = document?.chunks ?? [];
+  const channelPeaksIncomplete = Boolean(
+    effectivePerChannel &&
+      document?.audio &&
+      peaks.length > 0 &&
+      peaks.length < document.audio.channels,
+  );
 
   const draftTop =
     draft?.kind === "boundary"
@@ -596,13 +602,15 @@ export function Waveform({
           title={`再生 ${formatSample(playbackPosition, rate)}`}
         />
         </div>
-        {(boundaryError || draft || waveform?.state === "preparing" || waveform?.state === "failed") && (
+        {(boundaryError || draft || channelPeaksIncomplete || waveform?.state === "preparing" || waveform?.state === "failed") && (
           <div className={styles.note}>
             {boundaryError
               ? boundaryError
               : draft
                 ? "Enter で確定 / Esc で取消"
-                : waveform?.state === "preparing"
+                : channelPeaksIncomplete
+                  ? "一部のチャンネルの波形を取得できません"
+                  : waveform?.state === "preparing"
                   ? "波形を準備中…"
                   : waveform?.reason ?? "波形の取得に失敗"}
           </div>
