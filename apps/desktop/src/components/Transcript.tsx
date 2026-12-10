@@ -317,9 +317,7 @@ export function Transcript({
       ? (segments.find((segment) => selected.has(segment.id)) ?? null)
       : null;
   const selectedSpeakerIds = new Set(
-    (selectedSegment?.speakerSpans ?? [])
-      .map((span) => span.speakerId)
-      .filter((id): id is string => id !== null),
+    (selectedSegment?.speakerSpans ?? []).map((span) => span.speakerId),
   );
   const canAuditionSelectedSegment = Boolean(
     selectedSegment && document?.audio && !selectedSegment.locked,
@@ -328,6 +326,7 @@ export function Transcript({
     canAuditionSelectedSegment &&
       !readOnly &&
       selectedSegment &&
+      selectedSegment.timePrecision === "segment" &&
       selectedSegment.end > selectedSegment.start &&
       (selectedSegment.end - selectedSegment.start) / rate >= 3 &&
       selectedSpeakerIds.size <= 1,
@@ -382,6 +381,7 @@ export function Transcript({
             segment.suggestions.filter((s) => !silentGone.has(s.id)),
           );
           const speaker = primarySpeaker(segment, names);
+          const textParts = speakerTextParts(segment, names);
           return (
             <article
               id={`segment-${segment.id}`}
@@ -467,13 +467,15 @@ export function Transcript({
                         : "ダブルクリック・Enter・F2 で編集"
                     }
                   >
-                    {speakerTextParts(segment, names).map((part, index) => (
+                    {textParts.map((part, index) => (
                       <span key={index}>
-                        {part.speaker && segment.speakerSpans.length > 1 && (
-                          <span className={styles.inlineSpeaker}>
-                            {part.speaker}
-                          </span>
-                        )}
+                        {part.speaker &&
+                          segment.speakerSpans.length > 1 &&
+                          textParts[index - 1]?.speaker !== part.speaker && (
+                            <span className={styles.inlineSpeaker}>
+                              {part.speaker}
+                            </span>
+                          )}
                         {part.text}
                       </span>
                     ))}
