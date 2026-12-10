@@ -198,7 +198,7 @@ export function Transcript({
     if (result.status === "rejected") return;
     setEditingId(null);
     setDraft("");
-    setCaretOffset(null);
+    caretOffsetRef.current = null;
     clearAutoReplaceHints();
     return true;
   };
@@ -259,7 +259,10 @@ export function Transcript({
     await latest.current.onCommand({
       type: "AssignSpeaker",
       baseDocRevision: document.docRevision,
-      target: { kind: "spanAt", at: { segmentId: segment.id, offset: caretOffset } },
+      target: {
+        kind: "spanAt",
+        at: { segmentId: segment.id, offset: caretOffset },
+      },
       speakerId,
     });
   };
@@ -438,12 +441,17 @@ export function Transcript({
                           onChange={(e) => {
                             const value = e.target.value;
                             if (value === "") return;
-                            void assignSpeakerAtCaret(segment, value === "__none" ? null : value);
+                            void assignSpeakerAtCaret(
+                              segment,
+                              value === "__none" ? null : value,
+                            );
                           }}
                         >
                           <option value="">変更…</option>
                           {speakers.map((speaker) => (
-                            <option key={speaker.id} value={speaker.id}>{speaker.name}</option>
+                            <option key={speaker.id} value={speaker.id}>
+                              {speaker.name}
+                            </option>
                           ))}
                           <option value="__none">未割当</option>
                         </select>
