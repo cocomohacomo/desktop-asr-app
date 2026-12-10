@@ -579,6 +579,8 @@ export function Transcript({
       showSpeakers,
       showTimes,
       names,
+      speakers,
+      caretOffset,
       readOnly,
       rate,
     ],
