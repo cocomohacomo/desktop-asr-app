@@ -347,7 +347,8 @@ export function Waveform({
   const channelPeaksIncomplete = Boolean(
     effectivePerChannel &&
       document?.audio &&
-      peaks.length > 0 &&
+      waveform?.state === "ready" &&
+      peaksRequestId === requestId.current - 1 &&
       peaks.length < document.audio.channels,
   );
 
