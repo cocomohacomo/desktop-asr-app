@@ -31,6 +31,8 @@ use crate::core::Core;
 pub const DB_BACKUP_GENERATIONS: usize = 7;
 /// 自動バックアップの周期（1 日, 16.19.14）。
 pub const DB_BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// これより古い作成の予約は、止まった作成の残りとみなす。
+const STALE_CLAIM: Duration = Duration::from_secs(10 * 60);
 /// 残す「復元前・壊れていた DB」の数。
 const KEPT_ASIDE: usize = 3;
 
@@ -229,8 +231,42 @@ impl DbBackups {
         })
     }
 
+    /// 止まった作成の残り（予約・平文の複製・暗号化済みの本体・目録の一時ファイル）を片付ける。
+    /// 予約が [`STALE_CLAIM`] より古ければ、その作成は止まっている（作成は数秒で終わる）。
+    /// 平文の複製（`.creating.db`）を置き場に残さないため（CODE-19）。
+    fn sweep_stale_creations(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".claim"))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= STALE_CLAIM);
+            if !stale || self.meta(&id).exists() {
+                continue;
+            }
+            remove_db(&self.dir.join(format!("{id}.creating.db")));
+            let _ = std::fs::remove_file(self.sealed(&id));
+            let _ = std::fs::remove_file(self.dir.join(format!("{id}.json.tmp")));
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     /// 世代を作る。成功したら古い世代を消す。
     pub fn create(&self, db: &Path) -> Result<DbBackupInfo, String> {
+        self.sweep_stale_creations();
         let created_ms = now_ms();
         let mut n = 1;
         let (id, claim) = loop {
@@ -304,6 +340,7 @@ impl DbBackups {
             return Err("暗号化したバックアップが元の DB と一致しません。".into());
         }
         drop(back);
+        crate::fault::point("db_backup.create_sealed")?;
         let meta = Meta {
             created_at: vdoc::now_iso8601(),
             created_ms,
@@ -323,6 +360,7 @@ impl DbBackups {
             .and_then(|()| file.sync_all())
             .map_err(|e| format!("バックアップの目録を書けません: {e}"))?;
         drop(file);
+        crate::fault::point("db_backup.create_meta")?;
         std::fs::rename(&temp, self.meta(id))
             .map_err(|e| format!("バックアップの目録を確定できません: {e}"))?;
         sync_directory(&self.dir)
@@ -402,8 +440,13 @@ impl DbBackups {
         if db.exists()
             && let Err(e) = move_db(db, &aside)
         {
-            // move_db は自分で巻き戻す。巻き戻せなかったときは記録を残して次の起動で揃える。
-            if db.exists() {
+            // move_db は自分で巻き戻す。巻き戻せず退避先に一部（WAL など）が残ったときは
+            // 記録を残し、次の起動で DB の隣へ戻す。
+            if db.exists()
+                && DB_PARTS
+                    .iter()
+                    .all(|suffix| !db_part(&aside, suffix).exists())
+            {
                 let _ = clear_intent(&self.dir);
             }
             return Err(format!("今の DB を退避できません: {e}"));
@@ -835,6 +878,149 @@ mod tests {
         std::fs::remove_file(&db).unwrap();
         assert!(finish_interrupted_restore(&backups.dir).is_err());
         assert!(backups.dir.join(RESTORE_INTENT).exists(), "記録は残す");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-04: 置き換えに失敗し、ロールバックも失敗したら記録を残し、次の起動で元の DB に戻す。
+    #[test]
+    fn failed_rollback_keeps_the_record_and_next_start_restores_the_old_database() {
+        let (dir, backups, db, restored) = restore_fixture("rollback");
+        // 退避の 2 回の移動は通し、3 回目（復元する WAL）以降の移動を全て失敗させる
+        // （置き換えもロールバックも失敗する）。
+        crate::fault::fail_from("db_backup.move_part", 3);
+        let result = backups.replace(&db, &restored, "before-restore");
+        crate::fault::disarm();
+        let error = result.unwrap_err();
+        assert!(error.contains("元の DB の復元にも失敗"), "{error}");
+        assert!(backups.dir.join(RESTORE_INTENT).exists(), "記録を残す");
+        assert!(!db.exists(), "元の DB は退避先にある");
+        // 次の起動: 元の DB と WAL に戻し、復元する DB も残す。
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::RolledBack)
+        );
+        assert_eq!(read(&db).as_deref(), Some(&b"old"[..]));
+        assert_eq!(
+            read(&db_part(&db, "-wal")).as_deref(),
+            Some(&b"old-wal"[..])
+        );
+        assert_eq!(read(&restored).as_deref(), Some(&b"new"[..]));
+        assert_eq!(
+            read(&db_part(&restored, "-wal")).as_deref(),
+            Some(&b"new-wal"[..])
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-04: 壊れた記録は揃え方が分からないので、DB に触らず記録も残す。
+    #[test]
+    fn corrupt_restore_record_leaves_everything_untouched() {
+        let (dir, backups, db, _restored) = restore_fixture("corrupt-intent");
+        std::fs::write(backups.dir.join(RESTORE_INTENT), b"{not json").unwrap();
+        assert!(finish_interrupted_restore(&backups.dir).is_err());
+        assert!(backups.dir.join(RESTORE_INTENT).exists());
+        assert_eq!(read(&db).as_deref(), Some(&b"old"[..]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-04: 退避の途中で失敗し、巻き戻しも失敗して WAL だけ退避先に残ったら、記録を残し、
+    /// 次の起動で WAL を DB の隣へ戻す（WAL の中身を失わない）。
+    #[test]
+    fn stranded_wal_from_a_failed_aside_move_is_returned_on_next_start() {
+        let (dir, backups, db, restored) = restore_fixture("stranded");
+        // 退避の 1 回目（WAL）は通し、2 回目（本体）と巻き戻しを失敗させる。
+        crate::fault::fail_from("db_backup.move_part", 2);
+        let result = backups.replace(&db, &restored, "before-restore");
+        crate::fault::disarm();
+        assert!(result.is_err());
+        // 巻き戻しは move_db の中の rename なので故障点を通らず成功する。WAL は戻っている。
+        assert_eq!(
+            read(&db_part(&db, "-wal")).as_deref(),
+            Some(&b"old-wal"[..])
+        );
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::None)
+        );
+        // 巻き戻しも失敗した状態（WAL だけ退避先）を作り、次の起動で戻ることを確かめる。
+        let aside = backups.dir.join("before-restore-0000000000002.db");
+        write_intent(
+            &backups.dir,
+            &RestoreIntent {
+                db: db.clone(),
+                aside: aside.clone(),
+                restored: restored.clone(),
+            },
+        )
+        .unwrap();
+        std::fs::rename(db_part(&db, "-wal"), db_part(&aside, "-wal")).unwrap();
+        assert_eq!(
+            finish_interrupted_restore(&backups.dir),
+            Ok(InterruptedRestore::RolledBack)
+        );
+        assert_eq!(read(&db).as_deref(), Some(&b"old"[..]));
+        assert_eq!(
+            read(&db_part(&db, "-wal")).as_deref(),
+            Some(&b"old-wal"[..])
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-19: 作成のどの段で止まっても、作りかけの世代は一覧に出ず、既存の世代は残る。
+    /// 止まった作成の残り（平文の複製を含む）は、予約が古くなった後の作成で片付く。
+    #[test]
+    fn interrupted_backup_creation_is_invisible_and_swept_later() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "db-create-crash-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("app.db");
+        drop(store::Store::open(&db).unwrap());
+        let backups = DbBackups::open(&dir.join("backups"), Arc::new(PlainSealer)).unwrap();
+        let good = backups.create(&db).unwrap();
+        for point in ["db_backup.create_sealed", "db_backup.create_meta"] {
+            crate::fault::arm_crash(point, 1);
+            let crashed =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| backups.create(&db)));
+            assert!(crashed.is_err(), "{point}");
+            let listed: Vec<String> = backups.list().into_iter().map(|b| b.id).collect();
+            assert_eq!(
+                listed,
+                std::slice::from_ref(&good.id),
+                "{point}: 作りかけは出ない"
+            );
+        }
+        // 予約を古くすると、次の作成で残りが片付く（平文の複製も残らない）。
+        let old = std::time::SystemTime::now() - STALE_CLAIM * 2;
+        for entry in std::fs::read_dir(&backups.dir).unwrap().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "claim") {
+                std::fs::File::options()
+                    .write(true)
+                    .open(entry.path())
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        backups.create(&db).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&backups.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|n| {
+                let extension = Path::new(n).extension().and_then(|e| e.to_str());
+                !n.contains(".creating.") && !matches!(extension, Some("claim" | "tmp"))
+            }),
+            "{names:?}"
+        );
+        assert_eq!(backups.list().len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -78,7 +78,7 @@ export function areAdjacent(
   indexOf: ReadonlyMap<string, number>,
   selectedIds: Iterable<string>,
 ): boolean {
-  const indices = [...selectedIds]
+  const indices = [...new Set(selectedIds)]
     .map((id) => indexOf.get(id) ?? -1)
     .filter((i) => i >= 0)
     .sort((a, b) => a - b);

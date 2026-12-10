@@ -298,3 +298,52 @@ fn 世代は上限まで_壊れた世代は戻さない() {
     drop(store);
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// CODE-03: 同時に作っても世代 ID が重ならず、作った世代は全て開け、
+/// 上限を超えた分の整理が作成中の世代や他の作成を壊さない。
+#[test]
+fn concurrent_backups_get_distinct_generations_and_prune_keeps_valid_ones() {
+    let data = dir("concurrent");
+    let db = data.join("app.db");
+    drop(store::Store::open(&db).unwrap());
+    let backups = DbBackups::open(&data.join("backups"), Arc::new(FakeSealer(7))).unwrap();
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let backups = backups.clone();
+            let db = db.clone();
+            std::thread::spawn(move || {
+                (0..3)
+                    .map(|_| backups.create(&db).map(|info| info.id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+        })
+        .collect();
+    let mut created: Vec<String> = workers
+        .into_iter()
+        .flat_map(|worker| worker.join().unwrap().unwrap())
+        .collect();
+    created.sort();
+    let unique = created.len();
+    created.dedup();
+    assert_eq!(created.len(), unique, "世代 ID が重なった");
+    let listed = backups.list();
+    assert!(!listed.is_empty() && listed.len() <= DB_BACKUP_GENERATIONS);
+    for info in &listed {
+        let out = data.join(format!("{}.check.db", info.id));
+        backups.extract(&info.id, &out).unwrap();
+    }
+    // 作りかけ・予約の残りが無い。
+    let leftovers: Vec<String> = std::fs::read_dir(data.join("backups"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            Path::new(n)
+                .extension()
+                .is_some_and(|e| e == "claim" || e == "tmp")
+                || n.contains(".creating.")
+        })
+        .collect();
+    assert_eq!(leftovers, Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(data);
+}

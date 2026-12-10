@@ -293,4 +293,26 @@ mod tests {
         pump.close();
         assert_eq!(peak, 10);
     }
+
+    /// CODE-11: 締め切り後に残った投入口は受け付けず、破棄（close を呼ばない）でも投入済みは全て届く。
+    #[test]
+    fn closed_pump_rejects_late_posts_and_drop_drains_everything() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::new(
+            move |n: u32| {
+                thread::sleep(std::time::Duration::from_millis(1));
+                sink.lock().unwrap().push(n);
+            },
+            |_| {},
+        );
+        let late = pump.poster();
+        for n in 0..50 {
+            assert!(pump.post(n));
+        }
+        drop(pump);
+        assert_eq!(*delivered.lock().unwrap(), (0..50).collect::<Vec<_>>());
+        assert!(!late.post(99), "締め切り後は受け付けない");
+        assert_eq!(late.pending(), 0);
+    }
 }

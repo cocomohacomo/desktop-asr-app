@@ -8,14 +8,14 @@ on:
     inputs:
       scale:
         description: "繰り返しの倍率（DESKTOP_ASR_STRESS）"
-        default: "50"
+        default: "10"
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  DESKTOP_ASR_STRESS: ${{ inputs.scale || '50' }}
+  DESKTOP_ASR_STRESS: ${{ inputs.scale || '10' }}
 
 jobs:
   stress:
@@ -33,6 +33,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-      # 配送の競合（受け付けたイベントの欠落・重複・順序）と、保存・復元・録音統合の全故障点。
-      - run: cargo test --locked -p events concurrent_posts_racing_close
-      - run: cargo test --locked -p app-core --lib -- crash_tests db_backup emergency marker
+      # 配送の競合（受け付けたイベントの欠落・重複・順序）と、保存・復元・録音統合・占有印・
+      # 「開く」の世代の全故障点（CODE-21/22）。失敗した試験の名前・故障点・期待状態は
+      # 出力に残り、ログを成果物として保存する。
+      - name: stress
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "DESKTOP_ASR_STRESS=$DESKTOP_ASR_STRESS os=${{ runner.os }} sha=$GITHUB_SHA"
+            cargo test --locked -p events -- concurrent_posts_racing_close closed_pump peak_pending
+            for round in $(seq 1 "$DESKTOP_ASR_STRESS"); do
+              echo "== round $round"
+              cargo test --locked -p app-core --lib -- \
+                crash_tests db_backup emergency marker racing open_tests
+              cargo test --locked -p app-core --test app_db_backup concurrent
+            done
+          } 2>&1 | tee stress.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-log-${{ runner.os }}
+          path: stress.log

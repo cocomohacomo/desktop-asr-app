@@ -23,7 +23,7 @@ pub(crate) fn point(name: &'static str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub(crate) use test_support::{arm, arm_crash, record};
+pub(crate) use test_support::{arm, arm_crash, disarm, fail_from, record};
 
 #[cfg(test)]
 mod test_support {
@@ -33,6 +33,9 @@ mod test_support {
     struct State {
         /// 点の名前・残りの通過回数・panic するか。
         armed: Option<(&'static str, usize, bool)>,
+        /// この点の n 回目以降を毎回失敗させる（連続失敗・ロールバックの失敗）。
+        from: Option<(&'static str, usize)>,
+        hits: usize,
         recording: Option<Vec<&'static str>>,
     }
 
@@ -45,6 +48,14 @@ mod test_support {
             let mut state = state.borrow_mut();
             if let Some(points) = state.recording.as_mut() {
                 points.push(name);
+            }
+            if let Some((from, nth)) = state.from
+                && from == name
+            {
+                state.hits += 1;
+                if state.hits >= nth {
+                    return true;
+                }
             }
             match state.armed {
                 Some((armed, 1, crash)) if armed == name => {
@@ -65,6 +76,25 @@ mod test_support {
     /// `name` の `nth` 回目（1 から）を失敗させる。
     pub(crate) fn arm(name: &'static str, nth: usize) {
         STATE.with(|state| state.borrow_mut().armed = Some((name, nth.max(1), false)));
+    }
+
+    /// `name` の `nth` 回目（1 から）以降を、解除するまで毎回失敗させる。
+    pub(crate) fn fail_from(name: &'static str, nth: usize) {
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.from = Some((name, nth.max(1)));
+            state.hits = 0;
+        });
+    }
+
+    /// 仕掛けを全て外す。
+    pub(crate) fn disarm() {
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.armed = None;
+            state.from = None;
+            state.hits = 0;
+        });
     }
 
     /// `name` の `nth` 回目（1 から）で処理を止める（panic。後始末を走らせない）。

@@ -114,6 +114,12 @@ pub fn meta_path(snapshot: &Path) -> PathBuf {
 /// ディレクトリの永続化を確かめられなかったときは、組を揃えたうえで失敗を返す
 /// （書けたことにしない。次の機会に書き直す）。
 pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
+    // 同じプロセスの書き手（定期の書き込みと終了時の書き込み）を直列にする（CODE-01）。
+    // 並ぶと、primary の写しを backup へ取る間に primary が置き換わり、両方の組が
+    // 食い違う（どちらも正常でなくなる）ことがある。別プロセスは記録の名前が違う。
+    let _serial = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -156,6 +162,9 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+
+/// 記録の書き込み・削除を直列にする。
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn backup_path(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -293,6 +302,9 @@ mod atomic_replace_tests {
 
 /// 記録を消す（.vdoc と情報）。
 pub fn remove(path: &Path) -> std::io::Result<()> {
+    let _serial = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let primary = if path
         .file_name()
         .is_some_and(|n| n.to_string_lossy().ends_with(".bak.vdoc"))
@@ -764,6 +776,61 @@ mod crash_tests {
         // primary の情報だけ古い世代に戻す（世代の取り違え）→ backup（世代 1）の組を使う。
         std::fs::write(meta_path(&path), old_meta).unwrap();
         assert_eq!(recovered_generation(&dir), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-01: 同じ記録へ同時に書いても、一覧には書いたどれかの世代の完全な組が 1 件だけ出る。
+    #[test]
+    fn concurrent_writers_never_leave_both_pairs_inconsistent() {
+        let dir = dir("writers");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let jobs: Vec<EditJournalWrite> = (2..10).map(job).collect();
+        std::thread::scope(|scope| {
+            for job in &jobs {
+                let path = path.clone();
+                scope.spawn(move || {
+                    for _ in 0..3 {
+                        write(&path, job).unwrap();
+                    }
+                });
+            }
+        });
+        let generation = recovered_generation(&dir);
+        assert!((2..10).contains(&generation));
+        // backup も完全な組（primary を壊したら backup の世代が出る）。
+        std::fs::write(&path, b"broken").unwrap();
+        let backup = recovered_generation(&dir);
+        assert!((1..10).contains(&backup));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CODE-02: 一覧を何度作っても同じ結果で、記録を変えない（冪等）。読めない情報は理由付きで
+    /// 出し、記録は消さない。
+    #[test]
+    fn scanning_is_idempotent_and_never_deletes_unreadable_records() {
+        let dir = dir("scan");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        write(&path, &job(2)).unwrap();
+        let before: Vec<_> = scan(&dir, "never-skip")
+            .into_iter()
+            .map(|item| (item.path, item.meta.map(|m| m.seq)))
+            .collect();
+        for _ in 0..3 {
+            let again: Vec<_> = scan(&dir, "never-skip")
+                .into_iter()
+                .map(|item| (item.path, item.meta.map(|m| m.seq)))
+                .collect();
+            assert_eq!(again, before);
+        }
+        // primary も backup も情報が壊れている → 理由付きで出し、ファイルは残す。
+        std::fs::write(meta_path(&path), b"{").unwrap();
+        std::fs::write(meta_path(&backup_path(&path)), b"{").unwrap();
+        let found = scan(&dir, "never-skip");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].meta.is_err());
+        assert!(path.exists() && backup_path(&path).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

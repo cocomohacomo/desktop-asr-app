@@ -82,3 +82,32 @@
 - R25-2 の永続 spill、R26-1 のストリーミング、R28-2 の仮想化、R29-1〜3 は上表の理由で見送り。
 - R27-1 の世代・編集の競合は決定的に再現する試験が無い（既存の「開く」の統合試験で回帰のみ確認）。
 - 複数プロセスの同時起動（実プロセス）の試験は lock.rs の既存試験（子プロセス）に依る。marker/claim の各段の停止試験は未追加。
+
+## 第 3 弾: CODE-01〜22（`docs/r22-r30-code-only-backlog.md`）
+
+| Task | 結果 | 変更・試験 |
+|---|---|---|
+| CODE-01 | 修正 | 同一プロセスの編集ジャーナルの書き込み・削除を直列化（定期と終了時の書き込みが並ぶと primary と backup の組が両方食い違い得た）。`concurrent_writers_never_leave_both_pairs_inconsistent` |
+| CODE-02 | 試験 | `scanning_is_idempotent_and_never_deletes_unreadable_records`（再走査で同じ結果、壊れた情報は理由付きで残す）。停止・ハッシュ不一致・旧形式は第 1 弾の試験 |
+| CODE-03 | 試験 | `concurrent_backups_get_distinct_generations_and_prune_keeps_valid_ones`（4 スレッド×3 回、ID 重複なし・上限内・全世代が開ける・残骸なし。20 回反復で安定） |
+| CODE-04 | 修正＋試験 | 退避の途中で失敗し巻き戻しにも失敗して WAL が退避先に残るとき、記録を消していた → 残して次の起動で戻す。ロールバック失敗・壊れた記録・取り残された WAL の試験 |
+| CODE-05 | 既存試験で確認 | journal: write/sync/truncate/disk full の失敗と再試行（`sync_failure_keeps_audio…`, `failed_truncate…`, `disk_full…`）、末尾の退避（`unsaved_tail_can_be_persisted_as_an_emergency_part`） |
+| CODE-06 | 既存試験で確認 | デバイス喪失・停止で取得済みを保持（`device_loss_keeps_what_was_captured`, `unsaved_tail_is_kept_until_it_can_be_written`）。Recorder の worker panic の注入は未追加 |
+| CODE-07 | 第 1 弾で試験 | 複数退避・削除前の停止・内容の違う重複 |
+| CODE-08 | 既存試験で確認 | 0 長・逆順・重複・overlap・overflow・範囲外・sidecar 無し（`rejects_malformed_zero_length…`, `rejects_gap_start_at_or_beyond…`, `missing_gap_sidecar…`） |
+| CODE-09 | 第 1 弾＋既存 | 公開前の停止（`marker_creation_interrupted…`）、落ちたプロセスの占有印と取り込みの予約の回収（`dead_active_marker_is_reclaimed…`） |
+| CODE-10 | 試験 | 実プロセス 4 つで同じ録音の占有印を同時に取りに行き、取れるのは 1 つ。勝者を kill した後は回収して検査できる |
+| CODE-11 | 試験 | 締め切り後の投入口は拒否し、close なしの破棄でも投入済みを全て届ける。締め切りと投入の競合は第 1 弾 |
+| CODE-12 | 試験 | 読み込みを試験から止める継ぎ目で、古い「開く」の結果を反映しない・読み込み中の変更を上書きしないことを決定的に再現 |
+| CODE-13 | 試験 | 読み込みスレッドの panic でアクターも今のプロジェクトも無事 |
+| CODE-14 | 修正＋試験 | 重複した ID を渡すと隣接判定を誤っていた → 重複を除く。空・単一・飛び飛び・消えた ID・並べ替え |
+| CODE-15 | レビュー | Transcript の memo の依存（文書の版・編集中・下書き・選択・表示設定・話者・読み取り専用）に漏れなし。ハンドラは版と ref で最新を読む |
+| CODE-16 | レビュー | 見出しは原因と状態を表す文言。詳細の本文はコアのメッセージ |
+| CODE-17 | 既存 | 未知コードは「お知らせ」＋内部コードを詳細に表示（NoticeStack）。全コードの見出しは `notice_labels.rs` で検査 |
+| CODE-18 | 修正 | ログの静的レビュー。本文・声紋・秘密値の出力なし。ハンドラの panic の文言（配送中の本文を含み得る）を先頭 120 文字に制限。録音・退避ファイルの場所は復旧に要るため残す |
+| CODE-19 | 修正＋試験 | DB バックアップ作成に故障点 2 つ。作成途中で止まると平文の DB 複製（`.creating.db`）が置き場に残り続けていた → 古い予約の残りを次の作成で片付ける |
+| CODE-20 | 試験 | 実プロセスの kill（CODE-10）。後始末を走らせない停止は `arm_crash`（panic） |
+| CODE-21 | 実装 | stress: 倍率回の反復、失敗時にログ（試験名・故障点・期待状態を含む）を成果物として保存 |
+| CODE-22 | 実装 | 通常 CI は全ての故障試験を毎回実行（`cargo test --workspace`）。長時間は stress に分離 |
+
+未実施: CODE-06 の Recorder worker の panic 注入、CODE-17 の画面描画の試験（描画試験の基盤が無い）。

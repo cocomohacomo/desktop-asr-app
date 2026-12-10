@@ -28,6 +28,8 @@ fn prepare_open(
     path: &str,
     cache: Option<&crate::audio_cache::AudioCache>,
 ) -> Result<Prepared, CommandResult> {
+    #[cfg(test)]
+    open_tests::gate(path);
     let unreadable = |message: String| {
         CommandResult::rejected(
             RejectCode::ProjectUnreadable,
@@ -399,5 +401,177 @@ impl Actor {
             }
             Err(message) => unavailable(&message),
         }
+    }
+}
+
+/// CODE-12/13: 「開く」の世代・読み込み中の変更・読み込みスレッドの異常。
+#[cfg(test)]
+mod open_tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Duration;
+
+    use contract::{Command, CommandResult, CoreEvent, RejectCode};
+    use domain::testing::SequentialIdSource;
+    use domain::{SampleRate, TranscriptDocument};
+
+    use crate::{Core, CoreHandle};
+
+    /// 試験が選んだファイルの読み込みを、合図まで止める。
+    /// 名前に `open-panic` を含むファイルの読み込みは panic する（読み込みスレッドの異常）。
+    /// 止めるファイルと、再開の合図の受け口（並列の試験が混ざらないようファイルごと）。
+    /// 止めるファイル・止まった合図の送り口・再開の合図の受け口。
+    type Gate = (String, Sender<()>, Receiver<()>);
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+    pub(super) fn gate(path: &str) {
+        assert!(
+            !path.contains("open-panic"),
+            "読み込みスレッドの異常（試験）"
+        );
+        let waiting = {
+            let mut gates = GATES.lock().unwrap();
+            gates
+                .iter()
+                .position(|(gated, _, _)| gated == path)
+                .map(|at| gates.remove(at))
+        };
+        if let Some((_, reached, release)) = waiting {
+            let _ = reached.send(());
+            let _ = release.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    /// `path` の読み込みを、返す合図を送るまで止める。
+    fn hold(path: &str) -> (Sender<()>, Receiver<()>) {
+        let (release, wait) = mpsc::channel();
+        let (reached, at_gate) = mpsc::channel();
+        GATES.lock().unwrap().push((path.to_owned(), reached, wait));
+        (release, at_gate)
+    }
+
+    fn core() -> Core {
+        Core::new(
+            TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        )
+    }
+
+    /// 題名 `title` の .vdoc（音声なし）を作る。
+    fn project(dir: &std::path::Path, name: &str, title: &str) -> String {
+        let mut job = core().begin_edit_journal();
+        job.snapshot.meta.title = Some(title.into());
+        let path = dir.join(name);
+        vdoc::save(&path, &job.snapshot).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn title_of(rx: &Receiver<CoreEvent>) -> Option<String> {
+        let mut title = None;
+        while let Ok(event) = rx.recv_timeout(Duration::from_millis(200)) {
+            if let CoreEvent::ProjectChanged { project } = event {
+                title = project.path.clone();
+            }
+        }
+        title
+    }
+
+    fn setup(label: &str) -> (std::path::PathBuf, CoreHandle, Receiver<CoreEvent>) {
+        let dir = std::env::temp_dir().join(format!("open-worker-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handle = CoreHandle::spawn(core());
+        let (tx, rx) = mpsc::channel();
+        handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+        (dir, handle, rx)
+    }
+
+    /// `slow` を開いている間に `during` を実行し、読み込みを再開して遅い方の結果を返す。
+    fn open_slowly_while(handle: &CoreHandle, slow: &str, during: Command) -> CommandResult {
+        let (release, at_gate) = hold(slow);
+        std::thread::scope(|scope| {
+            let slow_open = scope.spawn(|| {
+                handle.execute(Command::OpenProject {
+                    path: slow.to_owned(),
+                    discard_unsaved: Some(true),
+                })
+            });
+            at_gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            // 読み込みの間もアクターは応答する。
+            assert_eq!(handle.execute(during), CommandResult::Accepted);
+            release.send(()).unwrap();
+            slow_open.join().unwrap()
+        })
+    }
+
+    /// 遅い「開く」の後に別の「開く」が先に終われば、遅い方の結果は反映しない。
+    #[test]
+    fn stale_open_result_is_not_applied() {
+        let (dir, handle, rx) = setup("stale");
+        let slow = project(&dir, "slow.vdoc", "遅い");
+        let fast = project(&dir, "fast.vdoc", "速い");
+        let during = Command::OpenProject {
+            path: fast.clone(),
+            discard_unsaved: Some(true),
+        };
+        let result = open_slowly_while(&handle, &slow, during);
+        assert!(
+            matches!(
+                &result,
+                CommandResult::Rejected {
+                    code: RejectCode::StaleRevision,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert_eq!(title_of(&rx), Some(fast));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込み中に今のプロジェクトが変わったら（ここでは新規作成）、開かない。
+    #[test]
+    fn project_changed_while_loading_is_not_overwritten() {
+        let (dir, handle, rx) = setup("changed");
+        let slow = project(&dir, "slow.vdoc", "遅い");
+        let during = Command::NewProject {
+            discard_unsaved: Some(true),
+        };
+        let result = open_slowly_while(&handle, &slow, during);
+        assert!(
+            matches!(
+                &result,
+                CommandResult::Rejected {
+                    code: RejectCode::UnsavedChanges,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert_ne!(title_of(&rx), Some(slow));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込みスレッドが異常終了しても、アクターは動き続け、今のプロジェクトは変わらない。
+    #[test]
+    fn panicking_loader_leaves_the_actor_and_project_intact() {
+        let (dir, handle, rx) = setup("panic");
+        let good = project(&dir, "good.vdoc", "正常");
+        let broken = project(&dir, "x-open-panic.vdoc", "壊れ");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        assert_eq!(open(&good), CommandResult::Accepted);
+        assert!(!matches!(open(&broken), CommandResult::Accepted));
+        assert_eq!(title_of(&rx), Some(good.clone()));
+        assert_eq!(open(&good), CommandResult::Accepted);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -676,6 +676,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// CODE-10: 複数のプロセスが同じ録音ファイルの占有印を同時に取りに行っても、取れるのは
+    /// 1 つだけ。勝ったプロセスが落ちた後は、別のプロセスが回収して検査できる。
+    #[test]
+    fn processes_racing_for_one_recording_get_exactly_one_marker() {
+        const RACE_ENV: &str = "APP_CORE_MARKER_RACE_CHILD";
+        let name = "recovery::tests::processes_racing_for_one_recording_get_exactly_one_marker";
+        if let Some(path) = std::env::var_os(RACE_ENV) {
+            let journal = std::path::PathBuf::from(path);
+            let go = journal.with_extension("go");
+            while !go.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let won = super::create_active_marker(&journal, &crate::lock::Owner::current()).is_ok();
+            let result = journal.with_extension(format!(
+                "{}.{}",
+                std::process::id(),
+                if won { "won" } else { "lost" }
+            ));
+            std::fs::write(result, b"").unwrap();
+            if won {
+                // 印を持ったまま止められる（異常終了）のを待つ。
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("marker-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("recording-race.jrn");
+        let mut writer = audio::JournalWriter::create(
+            &journal,
+            audio::JournalFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            },
+            0,
+        )
+        .unwrap();
+        writer.append(&[0.25; 8]);
+        writer.finish().unwrap();
+        let children: Vec<_> = (0..4)
+            .map(|_| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--nocapture"])
+                    .env(RACE_ENV, &journal)
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        std::fs::write(journal.with_extension("go"), b"").unwrap();
+        let results = || -> Vec<String> {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| {
+                    std::path::Path::new(n)
+                        .extension()
+                        .is_some_and(|e| e == "won" || e == "lost")
+                })
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while results().len() < 4 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let results = results();
+        let won = results
+            .iter()
+            .filter(|n| {
+                std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e == "won")
+            })
+            .count();
+        // 勝ったプロセスが生きている間は、使用中として触らない。
+        assert!(super::recording_is_active(&journal));
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(results.len(), 4, "{results:?}");
+        assert_eq!(won, 1, "占有印を取れたプロセスはちょうど 1 つ: {results:?}");
+        // 勝ったプロセスが落ちた後は回収して検査できる。
+        let recovered = super::inspect(vec![journal.clone()]);
+        assert!(recovered[0].info.is_ok(), "{:?}", recovered[0].info);
+        assert_eq!(recovered[0].info.as_ref().unwrap().frames, 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn inspect_does_not_modify_journal_when_another_process_owns_marker() {
         let dir = std::env::temp_dir().join(format!("busy-inspect-{}", std::process::id()));

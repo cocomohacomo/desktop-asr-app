@@ -248,7 +248,10 @@ impl LiveEngine {
                     .map(|s| (*s).to_owned())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_default();
-                eprintln!("asr-adapter: イベントハンドラで panic: {message}");
+                // panic の文言は配送中のイベント（文字起こし本文など）を含み得るので、
+                // 診断に要る先頭だけを出す（CODE-18）。
+                let short: String = message.chars().take(120).collect();
+                eprintln!("asr-adapter: イベントハンドラで panic: {short}");
             },
         );
         let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
