@@ -38,3 +38,16 @@ export function anchoredScrollTop(
   const delta = newSampleViewportY - pointerViewportY;
   return Math.max(0, currentScrollTop + delta);
 }
+
+export function isCurrentWaveformPeakResponse(
+  responseRequestId: number | null,
+  expectedRequestId: number,
+  lanes: readonly { max: readonly number[] }[],
+  expectedBuckets: number,
+): boolean {
+  return (
+    responseRequestId === expectedRequestId &&
+    lanes.length > 0 &&
+    lanes.every((lane) => lane.max.length === expectedBuckets)
+  );
+}
