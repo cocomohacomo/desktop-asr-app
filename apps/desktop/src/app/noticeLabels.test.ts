@@ -27,3 +27,4 @@ describe("shouldShowNoticeMessage", () => {
     ).toBe(true);
   });
 });
+

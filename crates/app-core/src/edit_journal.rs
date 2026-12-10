@@ -441,7 +441,7 @@ impl Core {
             && self.recovery.journaled != Some(self.edit_key())
     }
 
-    fn edit_key(&self) -> (Id16, u64) {
+    pub(crate) fn edit_key(&self) -> (Id16, u64) {
         let project = self.project_state();
         (project.project_id(), project.edits)
     }

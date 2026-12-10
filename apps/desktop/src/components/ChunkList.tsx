@@ -1,7 +1,6 @@
 import type {
   CommandResult,
   ChunkState,
-  ChunkView,
   Command,
   DocumentView,
   RecognitionLock,
@@ -74,13 +73,13 @@ function speakerLabel(
   }
 }
 
-function areAdjacent(
-  chunks: ChunkView[],
-  selectedIds: string[],
+/** 選んだ Chunk が隣り合っているか。`indexOf` は Chunk ID → 位置（R28-1: 選択数×Chunk 数の探索をしない）。 */
+export function areAdjacent(
+  indexOf: ReadonlyMap<string, number>,
+  selectedIds: Iterable<string>,
 ): boolean {
-  if (selectedIds.length < 2) return false;
-  const indices = selectedIds
-    .map((id) => chunks.findIndex((c) => c.id === id))
+  const indices = [...selectedIds]
+    .map((id) => indexOf.get(id) ?? -1)
     .filter((i) => i >= 0)
     .sort((a, b) => a - b);
   if (indices.length < 2) return false;
@@ -138,7 +137,11 @@ export function ChunkList({
     });
   };
 
-  const canMerge = areAdjacent(chunks, [...selected]);
+  const indexOf = useMemo(
+    () => new Map(chunks.map((chunk, index) => [chunk.id, index] as const)),
+    [chunks],
+  );
+  const canMerge = useMemo(() => areAdjacent(indexOf, selected), [indexOf, selected]);
 
   const mergeSelected = async () => {
     if (!document || !canMerge) {

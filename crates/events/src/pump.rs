@@ -18,6 +18,8 @@ use std::thread::{self, JoinHandle};
 struct Shared<E> {
     sender: Mutex<Option<Sender<E>>>,
     pending: AtomicU64,
+    /// 未配送数の最大値（滞留の計測。Final を捨てない無界キューの監視用, R25-2）。
+    peak: AtomicU64,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -53,7 +55,8 @@ impl<E> EventPoster<E> {
             return false;
         };
         // 送信より先に数える（配送側の減算が先行して負にならないように）。
-        self.shared.pending.fetch_add(1, Ordering::AcqRel);
+        let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.peak.fetch_max(now, Ordering::AcqRel);
         if sender.send(event).is_ok() {
             true
         } else {
@@ -65,6 +68,11 @@ impl<E> EventPoster<E> {
     /// 未配送のイベント数（滞留の計測用）。
     pub fn pending(&self) -> u64 {
         self.shared.pending.load(Ordering::Acquire)
+    }
+
+    /// これまでの未配送数の最大値。
+    pub fn peak_pending(&self) -> u64 {
+        self.shared.peak.load(Ordering::Acquire)
     }
 }
 
@@ -93,6 +101,7 @@ impl<E: Send + 'static> EventPump<E> {
         let shared = Arc::new(Shared {
             sender: Mutex::new(Some(sender)),
             pending: AtomicU64::new(0),
+            peak: AtomicU64::new(0),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -128,6 +137,10 @@ impl<E> EventPump<E> {
 
     pub fn pending(&self) -> u64 {
         self.poster.pending()
+    }
+
+    pub fn peak_pending(&self) -> u64 {
+        self.poster.peak_pending()
     }
 
     /// 新規投入を締め切り、投入済みイベントをすべて配送し終えるまで待つ。
@@ -205,7 +218,12 @@ mod tests {
         use std::sync::Barrier;
         const PRODUCERS: usize = 8;
         const EACH: u64 = 2_000;
-        for round in 0..20 {
+        // nightly（耐久）では DESKTOP_ASR_STRESS 倍に増やす（R30-4）。
+        let scale = std::env::var("DESKTOP_ASR_STRESS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1);
+        for round in 0..20 * scale {
             let delivered = Arc::new(Mutex::new(Vec::<(usize, u64)>::new()));
             let sink = Arc::clone(&delivered);
             let pump = EventPump::new(
@@ -253,5 +271,26 @@ mod tests {
                 assert_eq!(got, expected, "round {round} producer {producer}");
             }
         }
+    }
+
+    #[test]
+    fn peak_pending_records_the_backlog_high_water_mark() {
+        let (release, wait) = mpsc::channel::<()>();
+        let pump = EventPump::new(
+            move |_: u32| {
+                let _ = wait.recv();
+            },
+            |_| {},
+        );
+        for n in 0..10 {
+            assert!(pump.post(n));
+        }
+        assert!(pump.peak_pending() >= 9);
+        for _ in 0..10 {
+            release.send(()).unwrap();
+        }
+        let peak = pump.peak_pending();
+        pump.close();
+        assert_eq!(peak, 10);
     }
 }

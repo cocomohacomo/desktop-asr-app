@@ -97,6 +97,10 @@ pub struct FeedStats {
     pub skipped_samples: u64,
     /// push が失敗して認識されなかったサンプル数。
     pub failed_samples: u64,
+    /// 配送待ちのイベント（Final など。捨てないので上限は無い。滞留の監視, R25-2）。
+    pub events_pending: u64,
+    /// 配送待ちのイベントの最大値。
+    pub events_pending_peak: u64,
 }
 
 impl FeedStats {
@@ -487,6 +491,8 @@ impl LiveEngine {
             engine_pending_sec: f64::from_bits(c.pending_bits.load(Ordering::Acquire)),
             skipped_samples: c.skipped.load(Ordering::Acquire),
             failed_samples: c.failed.load(Ordering::Acquire),
+            events_pending: self.pump.as_ref().map_or(0, EventPump::pending),
+            events_pending_peak: self.pump.as_ref().map_or(0, EventPump::peak_pending),
         }
     }
 

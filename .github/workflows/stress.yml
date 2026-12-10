@@ -1,0 +1,38 @@
+name: Stress
+
+# 長時間の競合・故障注入（R30-4）。通常の CI とは分け、毎日と手動で回す。
+on:
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "繰り返しの倍率（DESKTOP_ASR_STRESS）"
+        default: "50"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DESKTOP_ASR_STRESS: ${{ inputs.scale || '50' }}
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+      # 配送の競合（受け付けたイベントの欠落・重複・順序）と、保存・復元・録音統合の全故障点。
+      - run: cargo test --locked -p events concurrent_posts_racing_close
+      - run: cargo test --locked -p app-core --lib -- crash_tests db_backup emergency marker

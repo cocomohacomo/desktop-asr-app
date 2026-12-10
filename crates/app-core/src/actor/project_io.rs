@@ -1,6 +1,7 @@
 //! アクターのファイル操作のうち、プロジェクトを開く・保存する・音声を取り込む・ロック・復旧。
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::thread::{self};
 
 use contract::{Command, CommandResult, CoreEvent, RejectCode};
@@ -9,8 +10,74 @@ use super::{Actor, Message, SaveDone, audio_cache_failed, unavailable};
 use crate::playback::PlaybackAction;
 use crate::recognition::AudioTrack;
 
+/// 読み込んだ .vdoc・音声・知らせ。
+type Prepared = (vdoc::OpenedProject, Option<AudioTrack>, Vec<CoreEvent>);
+
+/// 別スレッドで読み込んだ「開く」の結果。
+pub(super) struct OpenDone {
+    generation: u64,
+    edit_key: (domain::Id16, u64),
+    path: String,
+    discard_unsaved: bool,
+    prepared: Result<Prepared, CommandResult>,
+    pub(super) reply: Sender<CommandResult>,
+}
+
+/// .vdoc を読み、音声を開いて記録と照らす（ファイルは変えない。どのスレッドでもよい）。
+fn prepare_open(
+    path: &str,
+    cache: Option<&crate::audio_cache::AudioCache>,
+) -> Result<Prepared, CommandResult> {
+    let unreadable = |message: String| {
+        CommandResult::rejected(
+            RejectCode::ProjectUnreadable,
+            format!("{message}。ファイルは変更していません。"),
+        )
+    };
+    let opened = vdoc::open(Path::new(path))
+        .map_err(|e| unreadable(format!("開けません: {}", e.message)))?;
+    let mut notices = Vec::new();
+    let track = match &opened.audio {
+        None => None,
+        Some(entry) => {
+            match AudioTrack::open_source(local_audio(cache, entry, &opened.path, &mut notices)) {
+                Ok(track)
+                    if track.sample_rate == entry.meta.sample_rate
+                        && track.channels == entry.meta.channels
+                        && track.frames == entry.meta.frames =>
+                {
+                    Some(track)
+                }
+                Ok(_) => return Err(unreadable("音声の形式・長さが記録と違います".into())),
+                Err(e) => return Err(unreadable(format!("音声を読めません: {e}"))),
+            }
+        }
+    };
+    Ok((opened, track, notices))
+}
+
+/// 開いた .vdoc の音声の読み出し元: 手元の写し（作れなければ .vdoc の中を直接読み、知らせる）。
+fn local_audio(
+    cache: Option<&crate::audio_cache::AudioCache>,
+    entry: &vdoc::AudioEntry,
+    path: &Path,
+    notices: &mut Vec<CoreEvent>,
+) -> audio::AudioSource {
+    let inside = entry.source(path);
+    let Some(cache) = cache else {
+        return inside;
+    };
+    match cache.ensure(&inside, &entry.sha256, &entry.extension) {
+        Ok(local) => local,
+        Err(reason) => {
+            notices.push(audio_cache_failed(&reason));
+            inside
+        }
+    }
+}
+
 impl Actor {
-    /// .vdoc を開く。読み込み・検査はコマンドの応答前に終える（開いている間の操作を受けない）。
+    /// .vdoc を開く（同じスレッドで読み込む。復旧・バックアップからの復元の続き）。
     pub(super) fn open_project(
         &mut self,
         path: &str,
@@ -19,35 +86,96 @@ impl Actor {
         if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
             return (rejection, Vec::new());
         }
-        let unreadable = |message: String| {
-            (
+        let prepared = prepare_open(path, self.maintenance.audio_cache.as_ref());
+        self.apply_open(path, prepared, discard_unsaved)
+    }
+
+    /// 利用者の「開く」（R27-1）: 読み込み・音声の検査・手元の写しは別スレッドで行い、
+    /// その間もほかのコマンドとイベントを処理する。応答は読み終えてから返す。
+    /// すぐ断るときは送り先と応答を返す（呼び出し側が送る）。
+    pub(super) fn begin_open_project(
+        &mut self,
+        path: &str,
+        discard_unsaved: bool,
+        reply: Sender<CommandResult>,
+    ) -> Option<(Sender<CommandResult>, CommandResult)> {
+        if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
+            return Some((reply, rejection));
+        }
+        self.open_generation += 1;
+        let generation = self.open_generation;
+        let edit_key = self.core.edit_key();
+        let cache = self.maintenance.audio_cache.clone();
+        let sender = self.sender.clone();
+        let path = path.to_owned();
+        let task = move || {
+            let prepared = prepare_open(&path, cache.as_ref());
+            let _ = sender.send(Message::Opened(Box::new(OpenDone {
+                generation,
+                edit_key,
+                path,
+                discard_unsaved,
+                prepared,
+                reply,
+            })));
+        };
+        // スレッドを作れなければ、このスレッドで読む（応答は同じ経路で届く）。
+        let task = std::sync::Arc::new(std::sync::Mutex::new(Some(task)));
+        let worker = std::sync::Arc::clone(&task);
+        let spawned = thread::Builder::new()
+            .name("project-open".into())
+            .spawn(move || {
+                if let Some(task) = worker.lock().ok().and_then(|mut slot| slot.take()) {
+                    task();
+                }
+            });
+        if spawned.is_err()
+            && let Some(task) = task.lock().ok().and_then(|mut slot| slot.take())
+        {
+            task();
+        }
+        None
+    }
+
+    /// 別スレッドで読み込んだ結果を反映する。新しい「開く」が来ていれば捨て、読み込み中に
+    /// 今のプロジェクトが変わっていれば（未保存を捨てる許可は読み込み前の状態に対するもの）開かない。
+    pub(super) fn finish_open_project(
+        &mut self,
+        done: OpenDone,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if done.generation != self.open_generation {
+            return (
                 CommandResult::rejected(
-                    RejectCode::ProjectUnreadable,
-                    format!("{message}。ファイルは変更していません。"),
+                    RejectCode::StaleRevision,
+                    "後から別のファイルを開いたため、このファイルは開きませんでした。",
                 ),
                 Vec::new(),
-            )
-        };
-        let opened = match vdoc::open(Path::new(path)) {
-            Ok(opened) => opened,
-            Err(e) => return unreadable(format!("開けません: {}", e.message)),
-        };
-        let mut notices = Vec::new();
-        let track = match &opened.audio {
-            None => None,
-            Some(entry) => {
-                match AudioTrack::open_source(self.local_audio(entry, &opened.path, &mut notices)) {
-                    Ok(track)
-                        if track.sample_rate == entry.meta.sample_rate
-                            && track.channels == entry.meta.channels
-                            && track.frames == entry.meta.frames =>
-                    {
-                        Some(track)
-                    }
-                    Ok(_) => return unreadable("音声の形式・長さが記録と違います".into()),
-                    Err(e) => return unreadable(format!("音声を読めません: {e}")),
-                }
-            }
+            );
+        }
+        if self.core.edit_key() != done.edit_key {
+            return (
+                CommandResult::rejected(
+                    RejectCode::UnsavedChanges,
+                    "読み込んでいる間に今のプロジェクトが変わったため、開くのをやめました。もう一度開いてください。",
+                ),
+                Vec::new(),
+            );
+        }
+        if let Err(rejection) = self.core.check_project_switch(done.discard_unsaved) {
+            return (rejection, Vec::new());
+        }
+        self.apply_open(&done.path, done.prepared, done.discard_unsaved)
+    }
+
+    fn apply_open(
+        &mut self,
+        path: &str,
+        prepared: Result<Prepared, CommandResult>,
+        discard_unsaved: bool,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let (opened, track, notices) = match prepared {
+            Ok(prepared) => prepared,
+            Err(rejection) => return (rejection, Vec::new()),
         };
         let acquired = crate::lock::acquire(Path::new(path), &self.lock_owner);
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
@@ -61,26 +189,6 @@ impl Actor {
             crate::lock::release(&lock, &self.lock_owner);
         }
         self.stop_after(outcome)
-    }
-
-    /// 開いた .vdoc の音声の読み出し元: 手元の写し（作れなければ .vdoc の中を直接読み、知らせる）。
-    pub(super) fn local_audio(
-        &self,
-        entry: &vdoc::AudioEntry,
-        path: &Path,
-        notices: &mut Vec<CoreEvent>,
-    ) -> audio::AudioSource {
-        let inside = entry.source(path);
-        let Some(cache) = &self.maintenance.audio_cache else {
-            return inside;
-        };
-        match cache.ensure(&inside, &entry.sha256, &entry.extension) {
-            Ok(local) => local,
-            Err(reason) => {
-                notices.push(audio_cache_failed(&reason));
-                inside
-            }
-        }
     }
 
     /// 開いた .vdoc の編集ロックの結果を反映する（前のロックは手放す）。

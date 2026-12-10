@@ -139,6 +139,8 @@ enum Message {
     /// 保存スレッドの結果。
     /// 保存の結果と、音声の手元の写し（作れなければその理由）。
     Saved(Box<SaveDone>),
+    /// 別スレッドで読み込んだ .vdoc（応答はここで返す）。
+    Opened(Box<project_io::OpenDone>),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
     /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
@@ -220,6 +222,8 @@ struct Actor {
     engine: engine::EngineSlot,
     /// バッチ文字起こし。
     batch: batch::BatchRun,
+    /// 別スレッドで読み込み中の「開く」の世代（新しい「開く」で古い結果を捨てる, R27-1）。
+    open_generation: u64,
     sender: Sender<Message>,
 }
 
@@ -229,23 +233,31 @@ impl Actor {
         self.reap_recording_stops();
         match message {
             Message::Execute(command, reply) => {
-                let (result, mut events) = match self.core.read_only_rejection(&command) {
+                let rejected = self.core.read_only_rejection(&command);
+                if rejected.is_none()
+                    && let Command::OpenProject {
+                        path,
+                        discard_unsaved,
+                    } = &command
+                {
+                    // 読み込み・検査は別スレッド。応答は読み終えてから（Message::Opened）。
+                    if let Some((reply, result)) =
+                        self.begin_open_project(path, discard_unsaved.unwrap_or(false), reply)
+                    {
+                        let _ = reply.send(result);
+                    }
+                    return true;
+                }
+                let (result, events) = match rejected {
                     Some(rejected) => (rejected, Vec::new()),
                     None => self.execute(&command),
                 };
-                // 別のプロジェクトになったら編集ロックを手放す。
-                self.sync_lock();
-                if matches!(result, CommandResult::Accepted) {
-                    // 編集で再生対象の Segment が消えた・範囲が変わった。
-                    let (more, actions) = self.core.playback_after_change();
-                    events.extend(more);
-                    events.extend(self.perform(actions));
-                    // 別のプロジェクトになったらバックアップの一覧も替わる。
-                    events.extend(self.refresh_backups());
-                }
-                // 結果を先に返し、イベントは同じスレッドで投入順に配る。
-                let _ = reply.send(result);
-                self.broadcast(&events);
+                self.complete_command(result, events, &reply);
+            }
+            Message::Opened(done) => {
+                let reply = done.reply.clone();
+                let (result, events) = self.finish_open_project(*done);
+                self.complete_command(result, events, &reply);
             }
             Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
@@ -449,6 +461,28 @@ impl Actor {
     }
 
     /// 文書が替わったら再生を止める。
+    /// コマンドの後始末（ロック・再生・バックアップの一覧）をして応答し、イベントを配る。
+    fn complete_command(
+        &mut self,
+        result: CommandResult,
+        mut events: Vec<CoreEvent>,
+        reply: &Sender<CommandResult>,
+    ) {
+        // 別のプロジェクトになったら編集ロックを手放す。
+        self.sync_lock();
+        if matches!(result, CommandResult::Accepted) {
+            // 編集で再生対象の Segment が消えた・範囲が変わった。
+            let (more, actions) = self.core.playback_after_change();
+            events.extend(more);
+            events.extend(self.perform(actions));
+            // 別のプロジェクトになったらバックアップの一覧も替わる。
+            events.extend(self.refresh_backups());
+        }
+        // 結果を先に返し、イベントは同じスレッドで投入順に配る。
+        let _ = reply.send(result);
+        self.broadcast(&events);
+    }
+
     fn stop_after(
         &mut self,
         outcome: (CommandResult, Vec<CoreEvent>),
@@ -840,6 +874,7 @@ impl CoreHandle {
             waveform_cancel: None,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
+            open_generation: 0,
             sender: sender.clone(),
         };
         let worker = thread::Builder::new()
