@@ -1,4 +1,5 @@
 import {
+  noticeGuidance,
   noticeTitle,
   shouldShowNoticeMessage,
 } from "../app/noticeLabels.ts";
@@ -23,6 +24,9 @@ export function NoticeStack({
       {notices.map((notice) => {
         const title = noticeTitle(notice.code);
         const showMessage = shouldShowNoticeMessage(title, notice.message);
+        const guidance = notice.level === "error" || notice.level === "warning"
+          ? noticeGuidance(notice.code)
+          : null;
         return (
         <div
           key={notice.id}
@@ -40,6 +44,22 @@ export function NoticeStack({
             <span className={styles.title}>{title}</span>
             {showMessage && (
               <span className={styles.message}>{notice.message}</span>
+            )}
+            {guidance && (
+              <dl className={styles.guidance}>
+                <div>
+                  <dt>影響</dt>
+                  <dd>{guidance.impact}</dd>
+                </div>
+                <div>
+                  <dt>保全</dt>
+                  <dd>{guidance.preserved}</dd>
+                </div>
+                <div>
+                  <dt>次の操作</dt>
+                  <dd>{guidance.nextAction}</dd>
+                </div>
+              </dl>
             )}
           </div>
           <div className={styles.actions}>
