@@ -244,9 +244,12 @@ fn create_claim_atomically(path: &Path, pending: &Path, body: &[u8]) -> std::io:
         let _ = std::fs::remove_file(pending);
         return Err(error);
     }
-    // If this phase fails or the process stops, keep the published owner claim.
+    // If this phase panics (crash simulation), keep the published owner claim.
     // A later process can reclaim it only after verifying that this owner is dead.
-    crate::fault::point("lock.claim_published").map_err(std::io::Error::other)?;
+    if let Err(error) = crate::fault::point("lock.claim_published").map_err(std::io::Error::other) {
+        let _ = std::fs::remove_file(pending);
+        return Err(error);
+    }
     std::fs::remove_file(pending)?;
     Ok(())
 }
