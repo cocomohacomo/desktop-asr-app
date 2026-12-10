@@ -1137,11 +1137,12 @@ mod tests {
         let fallback = root.join("recovered-emergency");
         let part = tail.persist_emergency(&fallback).unwrap().unwrap();
         let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
+        assert_eq!(reader.next_block().unwrap().unwrap(), [0.1, 0.2, 0.3, 0.4]);
         assert_eq!(
-            reader.next_block().unwrap().unwrap(),
-            [0.1, 0.2, 0.3, 0.4]
+            tail.frames(),
+            4,
+            "writing an emergency copy does not mutate the source tail"
         );
-        assert_eq!(tail.frames(), 4, "writing an emergency copy does not mutate the source tail");
 
         let _ = std::fs::remove_file(part);
         let _ = std::fs::remove_file(main);
