@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import {
+  graphemeLength,
+  graphemeOffsetFromCodeUnit,
+  graphemeSlice,
+  graphemes,
+} from "./textOffsets.ts";
+
+describe("grapheme-safe text offsets", () => {
+  it("keeps combining marks, emoji modifiers, and ZWJ sequences intact", () => {
+    const text = "Aか\u3099👩‍💻🇯🇵B";
+    expect(graphemes(text)).toEqual(["A", "か\u3099", "👩‍💻", "🇯🇵", "B"]);
+    expect(graphemeLength(text)).toBe(5);
+    expect(graphemeSlice(text, 1, 4)).toBe("か\u3099👩‍💻🇯🇵");
+  });
+
+  it("converts only exact UTF-16 grapheme boundaries", () => {
+    const text = "Aか\u3099👩‍💻B";
+    expect(graphemeOffsetFromCodeUnit(text, 0)).toBe(0);
+    expect(graphemeOffsetFromCodeUnit(text, 1)).toBe(1);
+    expect(graphemeOffsetFromCodeUnit(text, 3)).toBe(2);
+    expect(graphemeOffsetFromCodeUnit(text, 8)).toBe(3);
+    expect(graphemeOffsetFromCodeUnit(text, 9)).toBe(4);
+    expect(graphemeOffsetFromCodeUnit(text, 2)).toBeNull();
+    expect(graphemeOffsetFromCodeUnit(text, 4)).toBeNull();
+    expect(graphemeOffsetFromCodeUnit(text, 99)).toBe(4);
+  });
+
+  it("clamps invalid negative offsets safely", () => {
+    expect(graphemeOffsetFromCodeUnit("abc", -1)).toBe(0);
+  });
+});
