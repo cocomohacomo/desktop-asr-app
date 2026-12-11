@@ -241,7 +241,7 @@ impl AsrMailboxMetrics {
 
 struct QueuedAsr {
     generation: Option<u64>,
-    delivery: Box<Delivery>,
+    delivery: Option<Box<Delivery>>,
     id: u64,
     metrics: Arc<AsrMailboxMetrics>,
     applied: bool,
@@ -262,7 +262,7 @@ impl QueuedAsr {
             _ => { metrics.control_accepted.fetch_add(1, Ordering::AcqRel); }
         }
         metrics.enqueued.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (Instant::now(), bytes));
-        Self { generation, delivery: Box::new(delivery), id, metrics, applied: false }
+        Self { generation, delivery: Some(Box::new(delivery)), id, metrics, applied: false }
     }
 
     fn mark_applied(&mut self, stale: bool) {
@@ -560,7 +560,7 @@ impl Actor {
             }
             Message::Asr(mut queued) => {
                 let stale = queued.generation.is_some_and(|generation| generation != self.engine.generation());
-                let events = self.engine_delivery(queued.generation, *queued.delivery);
+                let events = self.engine_delivery(queued.generation, *queued.delivery.take().expect("ASR delivery is present"));
                 queued.mark_applied(stale);
                 self.broadcast(&events);
             }
@@ -1125,7 +1125,7 @@ impl CoreHandle {
                         }
                         Message::Asr(mut queued) => {
                             let stale = queued.generation.is_some_and(|generation| generation != actor.engine.generation());
-                            let events = actor.engine_delivery(queued.generation, *queued.delivery);
+                            let events = actor.engine_delivery(queued.generation, *queued.delivery.take().expect("ASR delivery is present"));
                             queued.mark_applied(stale);
                             actor.broadcast(&events);
                         }
