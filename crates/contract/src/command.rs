@@ -423,6 +423,12 @@ pub enum Command {
         setting: ProjectAsrSetting,
         value: Option<bool>,
     },
+    /// 認識モードのプロジェクトでの上書き（`null` でアプリ共通の値に戻す, UX-07）。.vdoc に保存し、
+    /// ライブ・ファイル認識の両方で次のエンジンから使う。
+    #[serde(rename_all = "camelCase")]
+    SetProjectRecognitionMode {
+        mode: Option<RecognitionMode>,
+    },
     /// 既知話者の限定（声紋の人の ID）。`null` なら限定しない（登録済みの全員を識別に使う）。
     /// 限定中は、ほかの人と識別された発話を誰にも割り当てない。プロジェクトの変更として保存する。
     #[serde(rename_all = "camelCase")]

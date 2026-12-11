@@ -114,14 +114,8 @@ export function handleSettingsCommand(
       }
       asr.primaryLanguage = command.primaryLanguage;
     }
-    if (command.mode != null) {
-      asr.recognitionMode = command.mode;
-      asr.recognitionModeNote =
-        command.mode === "separate"
-          ? "チャンネルごとに 1 人の話者として認識します。1 チャンネルの音声は mix と同じ結果になります。"
-          : null;
-    }
-    bundle.asr = asr;
+    if (command.mode != null) asr.recognitionMode = command.mode;
+    bundle.asr = recomputeEffective(asr);
     mutators.emitAll([
       { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
     ]);
@@ -161,6 +155,16 @@ export function handleSettingsCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "SetProjectRecognitionMode") {
+    bundle.asr = recomputeEffective({
+      ...bundle.asr,
+      projectRecognitionMode: command.mode,
+    });
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
   if (command.type === "SetProjectAsrSetting") {
     let asr = { ...bundle.asr };
     if (command.setting === "english") asr.projectEnglish = command.value;

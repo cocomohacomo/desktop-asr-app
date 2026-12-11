@@ -973,6 +973,7 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
             id: "spk_a".into(),
             name: "山田".into(),
         }]),
+        recognition_mode: Some("separate".into()),
     };
     save(&target, &snap).unwrap();
     let opened = open(&target).unwrap();
@@ -984,7 +985,8 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
             "english": true,
             "dictionaries": [{"id": "abcdefgh12345678", "name": "医療"}],
             "speakers": false,
-            "knownSpeakers": [{"id": "spk_a", "name": "山田"}]
+            "knownSpeakers": [{"id": "spk_a", "name": "山田"}],
+            "recognitionMode": "separate"
         })
     );
     // 上書きが無ければ項目ごと書かない（版 1.1 のファイルは既定の設定で開く）。

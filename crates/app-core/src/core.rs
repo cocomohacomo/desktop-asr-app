@@ -518,6 +518,7 @@ impl Core {
             | Command::SetKeyBindings { .. }
             | Command::SetHotwords { .. }
             | Command::SetProjectAsrSetting { .. }
+            | Command::SetProjectRecognitionMode { .. }
             | Command::SetProjectDictionaries { .. }
             | Command::SetProjectKnownSpeakers { .. }
             | Command::CreateDictionary { .. }

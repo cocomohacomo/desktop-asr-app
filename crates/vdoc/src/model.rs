@@ -130,6 +130,9 @@ pub struct ProjectSettings {
     /// 限定中は、ここに無い人と識別された発話を誰にも割り当てない（強制割当しない, 16.20.5）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_speakers: Option<Vec<DictionaryRef>>,
+    /// 認識モードの上書き（`auto` / `mix` / `separate`。知らない値は読むときに無視する）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognition_mode: Option<String>,
 }
 
 impl ProjectSettings {
@@ -139,6 +142,7 @@ impl ProjectSettings {
             && self.dictionaries.is_empty()
             && self.speakers.is_none()
             && self.known_speakers.is_none()
+            && self.recognition_mode.is_none()
     }
 }
 

@@ -43,6 +43,13 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
     target: { kind: "asrPane" },
   },
   {
+    name: "認識モードの上書き",
+    scope: "プロジェクト",
+    where: "編集画面 › 認識設定 › このプロジェクト",
+    storedIn: "プロジェクト（.vdoc）",
+    target: { kind: "asrPane" },
+  },
+  {
     name: "英語モデル・話者識別・正文化の上書き",
     scope: "プロジェクト",
     where: "編集画面 › 認識設定 › このプロジェクト",

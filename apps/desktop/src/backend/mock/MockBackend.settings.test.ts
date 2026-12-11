@@ -7,6 +7,23 @@ function nextTick(): Promise<void> {
 }
 
 describe("MockBackend APP-12/13/14/15", () => {
+  it("認識モードのプロジェクト上書きが実際のモードになる（A5）", async () => {
+    const backend = createMockBackend("idle");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    await backend.invoke({ type: "SetProjectRecognitionMode", mode: "mix" });
+    await nextTick();
+    const last = [...events]
+      .reverse()
+      .find((e) => e.type === "AsrSettingsChanged");
+    expect(last?.type === "AsrSettingsChanged" && last.settings).toMatchObject({
+      recognitionMode: "auto",
+      projectRecognitionMode: "mix",
+      effectiveRecognitionMode: "mix",
+    });
+  });
+
   it("SetAsrSettings で AsrSettingsChanged が届く", async () => {
     const backend = createMockBackend("idle");
     const events: CoreEvent[] = [];

@@ -480,7 +480,9 @@ impl Core {
                 known_speakers: self.known_speakers(),
                 suggest_terms: s.suggest_terms,
                 recognition_mode: s.recognition_mode,
-                recognition_mode_note: mode_note(s.recognition_mode),
+                recognition_mode_note: mode_note(self.effective_recognition_mode()),
+                project_recognition_mode: self.project_recognition_mode(),
+                effective_recognition_mode: self.effective_recognition_mode(),
                 input_mode_used: s.input_mode_used.clone(),
                 primary_language: s.primary_language.clone(),
                 languages: LANGUAGES
@@ -536,7 +538,7 @@ impl Core {
         let (english, normalize, speakers) = self.wanted_engine();
         EngineConfig {
             dictionary,
-            mode: self.settings.recognition_mode,
+            mode: self.effective_recognition_mode(),
             language: self.settings.primary_language.clone(),
             ..EngineConfig::new(english, normalize, speakers)
         }
@@ -633,6 +635,7 @@ impl Core {
             Command::SetProjectAsrSetting { setting, value } => {
                 self.set_project_asr_setting(setting, value)
             }
+            Command::SetProjectRecognitionMode { mode } => self.set_project_recognition_mode(mode),
             Command::SetProjectDictionaries { dictionary_ids } => {
                 self.set_project_dictionaries(&dictionary_ids)
             }
@@ -747,6 +750,44 @@ impl Core {
             self.settings.changed = true;
         }
         (CommandResult::Accepted, events)
+    }
+
+    /// プロジェクトの認識モードの上書き（.vdoc の値。知らない値は無いものとする）。
+    pub(crate) fn project_recognition_mode(&self) -> Option<RecognitionMode> {
+        match self.project.settings.recognition_mode.as_deref()? {
+            "auto" => Some(RecognitionMode::Auto),
+            "mix" => Some(RecognitionMode::Mix),
+            "separate" => Some(RecognitionMode::Separate),
+            _ => None,
+        }
+    }
+
+    /// 実際に使う認識モード（プロジェクトの上書き、無ければアプリ共通）。
+    pub fn effective_recognition_mode(&self) -> RecognitionMode {
+        self.project_recognition_mode()
+            .unwrap_or(self.settings.recognition_mode)
+    }
+
+    /// `SetProjectRecognitionMode`。
+    pub fn set_project_recognition_mode(
+        &mut self,
+        mode: Option<RecognitionMode>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let value = mode.map(|m| {
+            match m {
+                RecognitionMode::Auto => "auto",
+                RecognitionMode::Mix => "mix",
+                RecognitionMode::Separate => "separate",
+            }
+            .to_owned()
+        });
+        if self.project.settings.recognition_mode == value {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        self.project.settings.recognition_mode = value;
+        self.project_settings_changed();
+        self.mark_changed();
+        (CommandResult::Accepted, vec![self.project_event()])
     }
 
     /// `SetProjectAsrSetting`。

@@ -1135,3 +1135,35 @@ fn メモリが足りなければ重い機能を止めて知らせ_機能の状�
     let last = created(&factory).last().cloned().unwrap();
     assert!(last.english && last.speakers);
 }
+
+#[test]
+fn 認識モードのプロジェクト上書きがエンジン設定に効き_保存の対象になる() {
+    let mut core = empty_core();
+    assert_eq!(core.wanted_engine_config(None).mode, RecognitionMode::Auto);
+    assert_eq!(
+        core.execute(&Command::SetProjectRecognitionMode {
+            mode: Some(RecognitionMode::Separate),
+        })
+        .0,
+        CommandResult::Accepted
+    );
+    assert!(core.project_state().is_dirty());
+    assert_eq!(
+        core.wanted_engine_config(None).mode,
+        RecognitionMode::Separate
+    );
+    let settings = settings_in(&core.take_settings_changes()).unwrap();
+    assert_eq!(settings.recognition_mode, RecognitionMode::Auto);
+    assert_eq!(
+        settings.project_recognition_mode,
+        Some(RecognitionMode::Separate)
+    );
+    assert_eq!(
+        settings.effective_recognition_mode,
+        RecognitionMode::Separate
+    );
+    assert!(settings.recognition_mode_note.is_some());
+    // アプリ共通の値に戻す。
+    core.execute(&Command::SetProjectRecognitionMode { mode: None });
+    assert_eq!(core.wanted_engine_config(None).mode, RecognitionMode::Auto);
+}

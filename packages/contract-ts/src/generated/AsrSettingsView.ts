@@ -58,6 +58,14 @@ recognitionModeNote: string | null,
  */
 inputModeUsed: string | null, 
 /**
+ * 認識モードのプロジェクトでの上書き（無ければアプリ共通の値, A5）。
+ */
+projectRecognitionMode: RecognitionMode | null, 
+/**
+ * 実際に使う認識モード（上書き、無ければアプリ共通）。
+ */
+effectiveRecognitionMode: RecognitionMode, 
+/**
  * 主言語（言語識別が不確実なときに使う言語）。
  */
 primaryLanguage: string, 

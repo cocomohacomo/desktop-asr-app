@@ -51,6 +51,8 @@ export function defaultAsrSettings(
     recognitionMode: "auto",
     recognitionModeNote: null,
     inputModeUsed: null,
+    projectRecognitionMode: null,
+    effectiveRecognitionMode: "auto",
     primaryLanguage: "ja",
     languages: [
       { code: "ja", label: "日本語", unavailable: null },
@@ -150,19 +152,22 @@ export function defaultVoiceprints(): VoiceprintLibraryView {
   };
 }
 
-export function recomputeEffective(
-  settings: AsrSettingsView,
-): AsrSettingsView {
+export function recomputeEffective(settings: AsrSettingsView): AsrSettingsView {
   const effectiveEnglish =
     settings.englishUnavailable != null
       ? false
       : (settings.projectEnglish ?? settings.english);
-  const effectiveNormalize =
-    settings.projectNormalize ?? settings.normalize;
-  const effectiveSpeakers =
-    settings.projectSpeakers ?? settings.speakers;
+  const effectiveNormalize = settings.projectNormalize ?? settings.normalize;
+  const effectiveSpeakers = settings.projectSpeakers ?? settings.speakers;
+  const effectiveRecognitionMode =
+    settings.projectRecognitionMode ?? settings.recognitionMode;
   return {
     ...settings,
+    effectiveRecognitionMode,
+    recognitionModeNote:
+      effectiveRecognitionMode === "separate"
+        ? "チャンネルごとに 1 人の話者として認識します。1 チャンネルの音声は mix と同じ結果になります。"
+        : null,
     effectiveEnglish,
     effectiveNormalize,
     effectiveSpeakers,

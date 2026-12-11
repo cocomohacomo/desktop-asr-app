@@ -356,6 +356,58 @@ export function AsrSettingsPane({
         </Section>
 
         <Section title="このプロジェクト" defaultOpen>
+          <div className={styles.field}>
+            <div className={styles.fieldHead}>
+              <label
+                className={styles.label}
+                htmlFor="project-recognition-mode"
+              >
+                認識モード
+              </label>
+              <span
+                className={
+                  settings.projectRecognitionMode
+                    ? styles.scopeStrong
+                    : styles.scope
+                }
+              >
+                {settings.projectRecognitionMode ? "プロジェクト" : "共通既定"}
+              </span>
+            </div>
+            <select
+              id="project-recognition-mode"
+              className={styles.select}
+              value={settings.projectRecognitionMode ?? ""}
+              onChange={(e) =>
+                void onCommand({
+                  type: "SetProjectRecognitionMode",
+                  mode:
+                    e.target.value === ""
+                      ? null
+                      : (e.target.value as RecognitionMode),
+                })
+              }
+            >
+              <option value="">
+                アプリ共通に従う（
+                {
+                  RECOGNITION_MODES.find(
+                    ([m]) => m === settings.recognitionMode,
+                  )?.[1]
+                }
+                ）
+              </option>
+              {RECOGNITION_MODES.map(([mode, label]) => (
+                <option key={mode} value={mode}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <span className={styles.scope}>
+              このプロジェクトのライブ・ファイル認識で使います（.vdoc に保存）。
+            </span>
+          </div>
+
           {projectToggle(
             "english",
             "英語モデル",

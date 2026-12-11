@@ -592,6 +592,10 @@ pub struct AsrSettingsView {
     /// 直近の認識でライブラリが選んだ入力の扱い（`mix` / `separate` / `array`。auto の判定結果）。
     /// まだ認識していない、またはライブラリが報告しなければ無し。
     pub input_mode_used: Option<String>,
+    /// 認識モードのプロジェクトでの上書き（無ければアプリ共通の値, A5）。
+    pub project_recognition_mode: Option<crate::RecognitionMode>,
+    /// 実際に使う認識モード（上書き、無ければアプリ共通）。
+    pub effective_recognition_mode: crate::RecognitionMode,
     /// 主言語（言語識別が不確実なときに使う言語）。
     pub primary_language: String,
     /// 主言語に選べる言語（使えないものは理由つき）。

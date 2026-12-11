@@ -252,6 +252,7 @@ impl Core {
             | Command::ReRecognizeRange { .. }
             | Command::MoveChunkBoundary { .. }
             | Command::SetProjectAsrSetting { .. }
+            | Command::SetProjectRecognitionMode { .. }
             | Command::SetProjectKnownSpeakers { .. }
             | Command::SetProjectDictionaries { .. } => true,
             Command::SaveAs { path } => self.project.path.as_deref() == Some(Path::new(path)),
