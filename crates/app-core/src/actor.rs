@@ -1476,3 +1476,57 @@ mod recording_stop_tests {
         assert!(workers.is_empty(), "finished handles must be released");
     }
 }
+
+
+#[cfg(test)]
+mod asr_mailbox_metrics_tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_metrics_track_accept_apply_and_release() {
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let mut queued = QueuedAsr::new(
+            None,
+            Delivery::InputLost {
+                samples: 16_000,
+                reason: "input overrun".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        let pending = metrics.snapshot();
+        assert_eq!(pending.accepted, 1);
+        assert_eq!(pending.pending, 1);
+        assert_eq!(pending.peak_pending, 1);
+        assert_eq!(pending.queued_payload_bytes, "input overrun".len() as u64);
+        assert_eq!(pending.control_accepted, 1);
+        assert!(pending.oldest_pending_age <= Duration::from_secs(1));
+
+        queued.mark_applied(false);
+        drop(queued);
+        let drained = metrics.snapshot();
+        assert_eq!(drained.applied, 1);
+        assert_eq!(drained.pending, 0);
+        assert_eq!(drained.queued_payload_bytes, 0);
+        assert_eq!(drained.oldest_pending_age, Duration::ZERO);
+    }
+
+    #[test]
+    fn stale_generation_is_counted_separately_from_applied_events() {
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let mut queued = QueuedAsr::new(
+            Some(7),
+            Delivery::InputLost {
+                samples: 1,
+                reason: "stale".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        queued.mark_applied(true);
+        drop(queued);
+        let stats = metrics.snapshot();
+        assert_eq!(stats.accepted, 1);
+        assert_eq!(stats.applied, 0);
+        assert_eq!(stats.stale_rejected, 1);
+        assert_eq!(stats.pending, 0);
+    }
+}
