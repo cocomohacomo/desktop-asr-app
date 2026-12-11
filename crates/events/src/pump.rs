@@ -24,6 +24,7 @@ struct Shared<E> {
     pending: AtomicU64,
     accepted: AtomicU64,
     completed_count: AtomicU64,
+    handler_panics: AtomicU64,
     pending_bytes: AtomicU64,
     peak_pending_bytes: AtomicU64,
     size_of: Arc<dyn Fn(&E) -> u64 + Send + Sync>,
@@ -40,6 +41,7 @@ struct Shared<E> {
 pub struct EventPumpStats {
     pub accepted: u64,
     pub completed: u64,
+    pub handler_panics: u64,
     pub pending: u64,
     pub peak_pending: u64,
     pub pending_payload_bytes: u64,
@@ -175,6 +177,7 @@ impl<E> EventPoster<E> {
         EventPumpStats {
             accepted: self.shared.accepted.load(Ordering::Acquire),
             completed: self.shared.completed_count.load(Ordering::Acquire),
+            handler_panics: self.shared.handler_panics.load(Ordering::Acquire),
             pending: self.shared.pending.load(Ordering::Acquire),
             peak_pending: self.shared.peak.load(Ordering::Acquire),
             pending_payload_bytes: self.shared.pending_bytes.load(Ordering::Acquire),
@@ -227,6 +230,7 @@ impl<E: Send + 'static> EventPump<E> {
             pending: AtomicU64::new(0),
             accepted: AtomicU64::new(0),
             completed_count: AtomicU64::new(0),
+            handler_panics: AtomicU64::new(0),
             pending_bytes: AtomicU64::new(0),
             peak_pending_bytes: AtomicU64::new(0),
             size_of: Arc::new(size_of),
@@ -242,6 +246,7 @@ impl<E: Send + 'static> EventPump<E> {
                 for (sequence, event) in receiver {
                     // 1件のハンドラpanicで配送全体を止めない。
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler(event))) {
+                        worker_shared.handler_panics.fetch_add(1, Ordering::AcqRel);
                         // A diagnostic callback must not be able to terminate the
                         // delivery worker. In particular, Final events already queued
                         // behind this event must still be delivered.
@@ -583,6 +588,7 @@ mod pressure_metrics_tests {
         let in_flight = pump.stats();
         assert_eq!(in_flight.accepted, 1);
         assert_eq!(in_flight.completed, 0);
+        assert_eq!(in_flight.handler_panics, 0);
         assert_eq!(in_flight.pending, 1);
         assert_eq!(in_flight.pending_payload_bytes, 5);
         assert_eq!(in_flight.peak_pending_payload_bytes, 5);
@@ -593,6 +599,7 @@ mod pressure_metrics_tests {
         let completed = pump.stats();
         assert_eq!(completed.accepted, 1);
         assert_eq!(completed.completed, 1);
+        assert_eq!(completed.handler_panics, 0);
         assert_eq!(completed.pending, 0);
         assert_eq!(completed.pending_payload_bytes, 0);
         assert_eq!(completed.peak_pending_payload_bytes, 5);
