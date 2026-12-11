@@ -425,7 +425,8 @@ mod tests {
             |_| {},
         );
         assert!(pump.post(1));
-        seen.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        seen.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
         assert!(pump.post(2));
         thread::sleep(std::time::Duration::from_millis(20));
         assert!(
