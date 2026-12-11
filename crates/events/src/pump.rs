@@ -383,6 +383,32 @@ mod tests {
     }
 
     #[test]
+    fn oldest_pending_age_tracks_the_uncompleted_head_event() {
+        let (release, wait) = mpsc::channel::<()>();
+        let (entered, seen) = mpsc::channel::<()>();
+        let pump = EventPump::new(
+            move |_: u32| {
+                let _ = entered.send(());
+                let _ = wait.recv();
+            },
+            |_| {},
+        );
+        assert!(pump.post(1));
+        seen.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        assert!(pump.post(2));
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            pump.oldest_pending_age() >= std::time::Duration::from_millis(15),
+            "age must include the event currently blocking the single consumer"
+        );
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        pump.drain();
+        assert_eq!(pump.oldest_pending_age(), Duration::ZERO);
+        pump.close();
+    }
+
+    #[test]
     fn peak_pending_records_the_backlog_high_water_mark() {
         let (release, wait) = mpsc::channel::<()>();
         let pump = EventPump::new(
