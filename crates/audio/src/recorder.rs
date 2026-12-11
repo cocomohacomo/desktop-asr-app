@@ -1134,9 +1134,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "audio-tail-emergency-{id}-{channels}"
-            ));
+            let dir = std::env::temp_dir().join(format!("audio-tail-emergency-{id}-{channels}"));
             std::fs::create_dir_all(&dir).unwrap();
             let main = dir.join("recording.jrn");
             let format = JournalFormat {
@@ -1153,8 +1151,8 @@ mod tests {
             let tail = UnsavedTail::new(writer, None, samples.clone());
 
             let part = tail.persist_emergency(&dir).unwrap().unwrap();
-            let mut reader = crate::JournalReader::new(std::fs::File::open(&part).unwrap())
-                .unwrap();
+            let mut reader =
+                crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
             let mut recovered = Vec::new();
             while let Some(block) = reader.next_block().unwrap() {
                 recovered.extend(block);
