@@ -22,12 +22,28 @@ struct Shared<E> {
     posted: AtomicU64,
     completed: AtomicU64,
     pending: AtomicU64,
+    accepted: AtomicU64,
+    pending_bytes: AtomicU64,
+    peak_pending_bytes: AtomicU64,
+    size_of: Arc<dyn Fn(&E) -> u64 + Send + Sync>,
     drain_lock: Mutex<()>,
     drained: Condvar,
     /// 未配送数の最大値（滞留の計測。Final を捨てない無界キューの監視用, R25-2）。
     peak: AtomicU64,
     /// Enqueue timestamps retained until handler completion for end-to-end age metrics.
-    queued_at: Mutex<HashMap<u64, Instant>>,
+    queued_at: Mutex<HashMap<u64, (Instant, u64)>>,
+}
+
+/// EventPump の累積・滞留メトリクス。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventPumpStats {
+    pub accepted: u64,
+    pub completed: u64,
+    pub pending: u64,
+    pub peak_pending: u64,
+    pub pending_payload_bytes: u64,
+    pub peak_pending_payload_bytes: u64,
+    pub oldest_pending_age: Duration,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -89,14 +105,18 @@ impl<E> EventPoster<E> {
         };
         // 送信より先に数える（配送側の減算が先行して負にならないように）。
         let sequence = self.shared.posted.fetch_add(1, Ordering::AcqRel) + 1;
+        let bytes = (self.shared.size_of)(&event);
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
+        let pending_bytes = self.shared.pending_bytes.fetch_add(bytes, Ordering::AcqRel) + bytes;
+        self.shared.peak_pending_bytes.fetch_max(pending_bytes, Ordering::AcqRel);
         self.shared.peak.fetch_max(now, Ordering::AcqRel);
         self.shared
             .queued_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(sequence, Instant::now());
+            .insert(sequence, (Instant::now(), bytes));
         if sender.send((sequence, event)).is_ok() {
+            self.shared.accepted.fetch_add(1, Ordering::AcqRel);
             true
         } else {
             self.shared
@@ -104,6 +124,7 @@ impl<E> EventPoster<E> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&sequence);
+            self.shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self
@@ -134,9 +155,22 @@ impl<E> EventPoster<E> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .map(Instant::elapsed)
+            .map(|(at, _)| at.elapsed())
             .max()
             .unwrap_or(Duration::ZERO)
+    }
+
+    pub fn stats(&self) -> EventPumpStats {
+        let queued = self.shared.queued_at.lock().unwrap_or_else(PoisonError::into_inner);
+        EventPumpStats {
+            accepted: self.shared.accepted.load(Ordering::Acquire),
+            completed: self.shared.completed.load(Ordering::Acquire),
+            pending: self.shared.pending.load(Ordering::Acquire),
+            peak_pending: self.shared.peak.load(Ordering::Acquire),
+            pending_payload_bytes: self.shared.pending_bytes.load(Ordering::Acquire),
+            peak_pending_payload_bytes: self.shared.peak_pending_bytes.load(Ordering::Acquire),
+            oldest_pending_age: queued.values().map(|(at, _)| at.elapsed()).max().unwrap_or_default(),
+        }
     }
 }
 
@@ -156,10 +190,20 @@ impl<E> fmt::Debug for EventPump<E> {
 }
 
 impl<E: Send + 'static> EventPump<E> {
-    pub fn new<H, P>(mut handler: H, mut on_panic: P) -> Self
+    pub fn new<H, P>(handler: H, on_panic: P) -> Self
     where
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
+    {
+        Self::new_with_size(handler, on_panic, |_| std::mem::size_of::<E>() as u64)
+    }
+
+    /// Construct a pump with a caller-provided estimate of heap-backed payload bytes.
+    pub fn new_with_size<H, P, S>(mut handler: H, mut on_panic: P, size_of: S) -> Self
+    where
+        H: FnMut(E) + Send + 'static,
+        P: FnMut(Box<dyn Any + Send>) + Send + 'static,
+        S: Fn(&E) -> u64 + Send + Sync + 'static,
     {
         let (sender, receiver) = mpsc::channel::<(u64, E)>();
         let shared = Arc::new(Shared {
@@ -167,6 +211,10 @@ impl<E: Send + 'static> EventPump<E> {
             posted: AtomicU64::new(0),
             completed: AtomicU64::new(0),
             pending: AtomicU64::new(0),
+            accepted: AtomicU64::new(0),
+            pending_bytes: AtomicU64::new(0),
+            peak_pending_bytes: AtomicU64::new(0),
+            size_of: Arc::new(size_of),
             drain_lock: Mutex::new(()),
             drained: Condvar::new(),
             peak: AtomicU64::new(0),
@@ -185,11 +233,13 @@ impl<E: Send + 'static> EventPump<E> {
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
                     worker_shared.completed.store(sequence, Ordering::Release);
-                    worker_shared
+                    let bytes = worker_shared
                         .queued_at
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&sequence);
+                        .remove(&sequence)
+                        .map_or(0, |(_, bytes)| bytes);
+                    worker_shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
                         .drain_lock
@@ -226,6 +276,10 @@ impl<E> EventPump<E> {
     /// 最古の未完了イベントが受理されてからの経過時間。
     pub fn oldest_pending_age(&self) -> Duration {
         self.poster.oldest_pending_age()
+    }
+
+    pub fn stats(&self) -> EventPumpStats {
+        self.poster.stats()
     }
 
     /// Wait until all events accepted before this call have completed their handlers.
