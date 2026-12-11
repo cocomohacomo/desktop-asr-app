@@ -4,4 +4,4 @@ pub mod generation;
 pub mod pump;
 
 pub use generation::JobGenerationTracker;
-pub use pump::{EventPoster, EventPump};
+pub use pump::{EventPoster, EventPump, EventPumpStats};
