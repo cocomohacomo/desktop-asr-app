@@ -272,9 +272,17 @@ impl QueuedAsr {
         self.metrics.accepted.fetch_sub(1, Ordering::AcqRel);
         self.metrics.send_failures.fetch_add(1, Ordering::AcqRel);
         match self.delivery.as_deref() {
-            Some(Delivery::Partial(_)) => { self.metrics.partial_accepted.fetch_sub(1, Ordering::AcqRel); }
-            Some(Delivery::Event(_)) => { self.metrics.semantic_accepted.fetch_sub(1, Ordering::AcqRel); }
-            Some(_) => { self.metrics.control_accepted.fetch_sub(1, Ordering::AcqRel); }
+            Some(Delivery::Partial(_)) => {
+                self.metrics.partial_accepted.fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(Delivery::Event(_)) => {
+                self.metrics
+                    .semantic_accepted
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(_) => {
+                self.metrics.control_accepted.fetch_sub(1, Ordering::AcqRel);
+            }
             None => {}
         }
     }
@@ -293,9 +301,17 @@ impl QueuedAsr {
 
 impl Drop for QueuedAsr {
     fn drop(&mut self) {
-        if let Some((_, bytes)) = self.metrics.enqueued.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id) {
+        if let Some((_, bytes)) = self
+            .metrics
+            .enqueued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id)
+        {
             self.metrics.pending.fetch_sub(1, Ordering::AcqRel);
-            self.metrics.queued_payload_bytes.fetch_sub(bytes, Ordering::AcqRel);
+            self.metrics
+                .queued_payload_bytes
+                .fetch_sub(bytes, Ordering::AcqRel);
         }
     }
 }
@@ -318,7 +334,6 @@ fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
         Delivery::Ready(_) | Delivery::Failed(_) => std::mem::size_of_val(delivery) as u64,
     }
 }
-
 
 pub(super) fn send_asr(
     sender: &Sender<Message>,
@@ -587,8 +602,13 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::Asr(mut queued) => {
-                let stale = queued.generation.is_some_and(|generation| generation != self.engine.generation());
-                let events = self.engine_delivery(queued.generation, *queued.delivery.take().expect("ASR delivery is present"));
+                let stale = queued
+                    .generation
+                    .is_some_and(|generation| generation != self.engine.generation());
+                let events = self.engine_delivery(
+                    queued.generation,
+                    *queued.delivery.take().expect("ASR delivery is present"),
+                );
                 queued.mark_applied(stale);
                 self.broadcast(&events);
             }
@@ -1152,8 +1172,13 @@ impl CoreHandle {
                             actor.broadcast(&events);
                         }
                         Message::Asr(mut queued) => {
-                            let stale = queued.generation.is_some_and(|generation| generation != actor.engine.generation());
-                            let events = actor.engine_delivery(queued.generation, *queued.delivery.take().expect("ASR delivery is present"));
+                            let stale = queued
+                                .generation
+                                .is_some_and(|generation| generation != actor.engine.generation());
+                            let events = actor.engine_delivery(
+                                queued.generation,
+                                *queued.delivery.take().expect("ASR delivery is present"),
+                            );
                             queued.mark_applied(stale);
                             actor.broadcast(&events);
                         }
@@ -1505,7 +1530,6 @@ mod recording_stop_tests {
     }
 }
 
-
 #[cfg(test)]
 mod asr_mailbox_metrics_tests {
     use super::*;
@@ -1558,7 +1582,6 @@ mod asr_mailbox_metrics_tests {
         assert_eq!(stats.pending, 0);
     }
 }
-
 
 #[cfg(test)]
 mod asr_mailbox_send_failure_tests {
