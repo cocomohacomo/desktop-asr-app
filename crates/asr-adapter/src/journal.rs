@@ -442,19 +442,26 @@ mod tests {
     }
     #[test]
     fn append_reopen_roundtrip_preserves_event_fields_and_identity() {
-        let p = path("roundtrip"); let _ = std::fs::remove_file(&p);
+        let p = path("roundtrip");
+        let _ = std::fs::remove_file(&p);
         let mut j = DurableEventJournal::open(&p).unwrap();
         let mut e = AsrEvent::new(EventKind::Final, "確定本文");
         e.t1 = f64::NAN;
         e.speech_t0 = f64::INFINITY;
         e.char_times = vec![0.1, -0.0];
-        e.seq = 44; e.stream = 8; e.raw_text = Some("raw".into());
-        e.speaker = Some("spk".into()); e.t0 = 1.25;
-        assert_eq!(j.append(12, &e).unwrap(), 1); drop(j);
+        e.seq = 44;
+        e.stream = 8;
+        e.raw_text = Some("raw".into());
+        e.speaker = Some("spk".into());
+        e.t0 = 1.25;
+        assert_eq!(j.append(12, &e).unwrap(), 1);
+        drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
         let record = j.next_record().unwrap().unwrap();
-        assert_eq!(record.sequence, 1); assert_eq!(record.generation, 12);
-        assert_eq!(record.stream, 8); assert_eq!(record.event.seq, 44);
+        assert_eq!(record.sequence, 1);
+        assert_eq!(record.generation, 12);
+        assert_eq!(record.stream, 8);
+        assert_eq!(record.event.seq, 44);
         assert_eq!(record.event.text, "確定本文");
         assert!(record.event.t1.is_nan());
         assert_eq!(record.event.speech_t0, f64::INFINITY);
@@ -464,45 +471,80 @@ mod tests {
     }
     #[test]
     fn unknown_event_kind_is_roundtripped_without_code_collision() {
-        let p = path("unknown"); let _ = std::fs::remove_file(&p);
+        let p = path("unknown");
+        let _ = std::fs::remove_file(&p);
         let mut j = DurableEventJournal::open(&p).unwrap();
-        j.append(1, &AsrEvent::new(EventKind::Unknown(0), "unknown")).unwrap(); drop(j);
+        j.append(1, &AsrEvent::new(EventKind::Unknown(0), "unknown"))
+            .unwrap();
+        drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
-        assert_eq!(j.next_record().unwrap().unwrap().event.kind, EventKind::Unknown(0));
+        assert_eq!(
+            j.next_record().unwrap().unwrap().event.kind,
+            EventKind::Unknown(0)
+        );
         let _ = std::fs::remove_file(p);
     }
     #[test]
     fn torn_final_header_and_payload_are_truncated() {
-        for (name, tail) in [("header", vec![b'A', b'S']), ("payload", {
-            let mut v = Vec::new(); v.extend_from_slice(MAGIC); v.extend_from_slice(&VERSION.to_le_bytes());
-            v.extend_from_slice(&0_u16.to_le_bytes()); v.extend_from_slice(&2_u64.to_le_bytes());
-            v.extend_from_slice(&1_u64.to_le_bytes()); v.extend_from_slice(&1_u64.to_le_bytes());
-            v.extend_from_slice(&100_u32.to_le_bytes()); v.extend_from_slice(&0_u32.to_le_bytes()); v.extend_from_slice(b"short"); v
-        })] {
-            let p = path(name); let _ = std::fs::remove_file(&p);
+        for (name, tail) in [
+            ("header", vec![b'A', b'S']),
+            ("payload", {
+                let mut v = Vec::new();
+                v.extend_from_slice(MAGIC);
+                v.extend_from_slice(&VERSION.to_le_bytes());
+                v.extend_from_slice(&0_u16.to_le_bytes());
+                v.extend_from_slice(&2_u64.to_le_bytes());
+                v.extend_from_slice(&1_u64.to_le_bytes());
+                v.extend_from_slice(&1_u64.to_le_bytes());
+                v.extend_from_slice(&100_u32.to_le_bytes());
+                v.extend_from_slice(&0_u32.to_le_bytes());
+                v.extend_from_slice(b"short");
+                v
+            }),
+        ] {
+            let p = path(name);
+            let _ = std::fs::remove_file(&p);
             let mut j = DurableEventJournal::open(&p).unwrap();
-            j.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap(); drop(j);
-            let mut f = OpenOptions::new().append(true).open(&p).unwrap(); f.write_all(&tail).unwrap(); drop(f);
-            let mut j = DurableEventJournal::open(&p).unwrap(); assert_eq!(j.next_record().unwrap().unwrap().event.text, "first"); assert!(j.next_record().unwrap().is_none());
+            j.append(1, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            drop(j);
+            let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(&tail).unwrap();
+            drop(f);
+            let mut j = DurableEventJournal::open(&p).unwrap();
+            assert_eq!(j.next_record().unwrap().unwrap().event.text, "first");
+            assert!(j.next_record().unwrap().is_none());
             let _ = std::fs::remove_file(p);
         }
     }
     #[test]
     fn complete_record_checksum_corruption_fails_closed() {
-        let p = path("corrupt"); let _ = std::fs::remove_file(&p);
+        let p = path("corrupt");
+        let _ = std::fs::remove_file(&p);
         let mut j = DurableEventJournal::open(&p).unwrap();
-        j.append(1, &AsrEvent::new(EventKind::Final, "retain")).unwrap(); drop(j);
-        let mut bytes = std::fs::read(&p).unwrap(); *bytes.last_mut().unwrap() ^= 1;
+        j.append(1, &AsrEvent::new(EventKind::Final, "retain"))
+            .unwrap();
+        drop(j);
+        let mut bytes = std::fs::read(&p).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&p, &bytes).unwrap();
-        assert!(matches!(DurableEventJournal::open(&p), Err(JournalError::ChecksumMismatch { .. })));
+        assert!(matches!(
+            DurableEventJournal::open(&p),
+            Err(JournalError::ChecksumMismatch { .. })
+        ));
         assert_eq!(std::fs::metadata(&p).unwrap().len(), bytes.len() as u64);
         let _ = std::fs::remove_file(p);
     }
     #[test]
     fn partial_events_are_not_journaled() {
-        let p = path("partial"); let _ = std::fs::remove_file(&p);
+        let p = path("partial");
+        let _ = std::fs::remove_file(&p);
         let mut j = DurableEventJournal::open(&p).unwrap();
-        assert!(j.append(1, &AsrEvent::new(EventKind::Partial, "partial")).is_err());
-        drop(j); let _ = std::fs::remove_file(p);
+        assert!(
+            j.append(1, &AsrEvent::new(EventKind::Partial, "partial"))
+                .is_err()
+        );
+        drop(j);
+        let _ = std::fs::remove_file(p);
     }
 }
