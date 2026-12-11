@@ -343,7 +343,9 @@ impl LiveEngine {
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         let frames = n / u64::from(channels);
         self.reserve_queue(n, true)?;
-        self.counters.queued_frames.fetch_add(frames, Ordering::AcqRel);
+        self.counters
+            .queued_frames
+            .fetch_add(frames, Ordering::AcqRel);
         self.enqueue_reserved(samples, channels, n, frames, true)
     }
 
@@ -423,7 +425,9 @@ impl LiveEngine {
         if wait_for_slot {
             return self.commands.send(command).map_err(|_| {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
-                self.counters.queued_frames.fetch_sub(frames, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 AsrError::Stopped
             });
         }
