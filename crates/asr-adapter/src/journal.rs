@@ -136,21 +136,29 @@ impl EventDto {
 }
 
 #[derive(Debug)]
-pub struct DurableEventJournal { path: PathBuf, file: File, next_sequence: u64, poisoned: bool }
+pub struct DurableEventJournal { path: PathBuf, file: File, next_sequence: u64, read_offset: u64, read_previous: u64, poisoned: bool }
 impl DurableEventJournal {
     /// Open or create the journal. Only an incomplete final record is truncated.
-    pub fn open(path: impl AsRef<Path>) -> Result<(Self, Vec<JournalRecord>), JournalError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
-        let records = recover(&mut file)?;
-        let next_sequence = records.last().map_or(1, |r| r.sequence.checked_add(1).unwrap_or(u64::MAX));
-        file.seek(SeekFrom::End(0))?;
-        Ok((Self { path, file, next_sequence, poisoned: false }, records))
+        let last_sequence = scan_and_repair(&mut file)?;
+        let next_sequence = last_sequence.checked_add(1).unwrap_or(u64::MAX);
+        file.seek(SeekFrom::Start(0))?;
+        Ok(Self { path, file, next_sequence, read_offset: 0, read_previous: 0, poisoned: false })
     }
     pub fn path(&self) -> &Path { &self.path }
+
+    /// Read the next validated record without loading the complete journal into memory.
+    pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        let Some((record, next_offset)) = read_record(&mut self.file, self.read_offset, self.read_previous, false)? else { return Ok(None); };
+        self.read_previous = record.sequence;
+        self.read_offset = next_offset;
+        Ok(Some(record))
+    }
 
     /// sync_data completes before this method acknowledges the append.
     pub fn append(&mut self, generation: u64, event: &AsrEvent) -> Result<u64, JournalError> {
@@ -195,53 +203,71 @@ impl DurableEventJournal {
     }
 }
 
-fn recover(file: &mut File) -> Result<Vec<JournalRecord>, JournalError> {
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0))?;
-    file.read_to_end(&mut bytes)?;
-    let mut offset = 0_usize;
+fn scan_and_repair(file: &mut File) -> Result<u64, JournalError> {
+    let mut offset = 0_u64;
     let mut previous = 0_u64;
-    let mut records = Vec::new();
-    while offset < bytes.len() {
-        if bytes.len() - offset < HEADER_LEN {
-            file.set_len(offset as u64)?;
-            file.sync_data()?;
-            break;
-        }
-        let h = &bytes[offset..offset + HEADER_LEN];
-        if &h[..4] != MAGIC { return Err(JournalError::InvalidHeader { offset: offset as u64, reason: "bad magic" }); }
-        let version = u16::from_le_bytes(h[4..6].try_into().expect("fixed header"));
-        let flags = u16::from_le_bytes(h[6..8].try_into().expect("fixed header"));
-        if version != VERSION { return Err(JournalError::InvalidHeader { offset: offset as u64, reason: "unsupported version" }); }
-        if flags != 0 { return Err(JournalError::InvalidHeader { offset: offset as u64, reason: "unsupported flags" }); }
-        let sequence = u64::from_le_bytes(h[8..16].try_into().expect("fixed header"));
-        let generation = u64::from_le_bytes(h[16..24].try_into().expect("fixed header"));
-        let stream = u64::from_le_bytes(h[24..32].try_into().expect("fixed header"));
-        let len = u32::from_le_bytes(h[32..36].try_into().expect("fixed header")) as usize;
-        let expected = u32::from_le_bytes(h[36..40].try_into().expect("fixed header"));
-        if len > MAX_PAYLOAD_LEN { return Err(JournalError::PayloadTooLarge { length: len }); }
-        if sequence <= previous { return Err(JournalError::NonMonotonicSequence { offset: offset as u64 }); }
-        let end = offset + HEADER_LEN + len;
-        if end > bytes.len() {
-            file.set_len(offset as u64)?;
-            file.sync_data()?;
-            break;
-        }
-        let payload = &bytes[offset + HEADER_LEN..end];
-        if crc32c_parts(&h[..36], payload) != expected {
-            return Err(JournalError::ChecksumMismatch { offset: offset as u64 });
-        }
-        let dto: EventDto = serde_json::from_slice(payload)?;
-        let event = dto.into_event(stream, offset as u64)?;
-        if event.kind == EventKind::Partial {
-            return Err(JournalError::InvalidHeader { offset: offset as u64, reason: "journal contains Partial" });
-        }
-        records.push(JournalRecord { sequence, generation, stream, event });
-        previous = sequence;
-        offset = end;
+    while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
+        previous = record.sequence;
+        offset = next_offset;
     }
     file.seek(SeekFrom::End(0))?;
-    Ok(records)
+    Ok(previous)
+}
+
+fn read_record(
+    file: &mut File,
+    offset: u64,
+    previous: u64,
+    truncate_torn_tail: bool,
+) -> Result<Option<(JournalRecord, u64)>, JournalError> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut header = [0_u8; HEADER_LEN];
+    let mut read = 0;
+    while read < HEADER_LEN {
+        let count = file.read(&mut header[read..])?;
+        if count == 0 {
+            if read == 0 { return Ok(None); }
+            if truncate_torn_tail {
+                file.set_len(offset)?;
+                file.sync_data()?;
+                return Ok(None);
+            }
+            return Err(JournalError::InvalidHeader { offset, reason: "truncated header after open" });
+        }
+        read += count;
+    }
+    if &header[..4] != MAGIC { return Err(JournalError::InvalidHeader { offset, reason: "bad magic" }); }
+    let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed header"));
+    let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed header"));
+    if version != VERSION { return Err(JournalError::InvalidHeader { offset, reason: "unsupported version" }); }
+    if flags != 0 { return Err(JournalError::InvalidHeader { offset, reason: "unsupported flags" }); }
+    let sequence = u64::from_le_bytes(header[8..16].try_into().expect("fixed header"));
+    let generation = u64::from_le_bytes(header[16..24].try_into().expect("fixed header"));
+    let stream = u64::from_le_bytes(header[24..32].try_into().expect("fixed header"));
+    let length = u32::from_le_bytes(header[32..36].try_into().expect("fixed header")) as usize;
+    let expected_crc = u32::from_le_bytes(header[36..40].try_into().expect("fixed header"));
+    if length > MAX_PAYLOAD_LEN { return Err(JournalError::PayloadTooLarge { length }); }
+    if sequence <= previous { return Err(JournalError::NonMonotonicSequence { offset }); }
+    let mut payload = vec![0_u8; length];
+    let mut payload_read = 0;
+    while payload_read < length {
+        let count = file.read(&mut payload[payload_read..])?;
+        if count == 0 {
+            if truncate_torn_tail {
+                file.set_len(offset)?;
+                file.sync_data()?;
+                return Ok(None);
+            }
+            return Err(JournalError::InvalidHeader { offset, reason: "truncated payload after open" });
+        }
+        payload_read += count;
+    }
+    if crc32c_parts(&header[..36], &payload) != expected_crc { return Err(JournalError::ChecksumMismatch { offset }); }
+    let dto: EventDto = serde_json::from_slice(&payload)?;
+    let event = dto.into_event(stream, offset)?;
+    if event.kind == EventKind::Partial { return Err(JournalError::InvalidHeader { offset, reason: "journal contains Partial" }); }
+    let next_offset = offset + HEADER_LEN as u64 + length as u64;
+    Ok(Some((JournalRecord { sequence, generation, stream, event }, next_offset)))
 }
 
 fn crc32c_parts(header: &[u8], payload: &[u8]) -> u32 {
@@ -263,15 +289,17 @@ mod tests {
     #[test]
     fn append_reopen_roundtrip_preserves_event_fields_and_identity() {
         let p = path("roundtrip"); let _ = std::fs::remove_file(&p);
-        let (mut j, _) = DurableEventJournal::open(&p).unwrap();
+        let mut j = DurableEventJournal::open(&p).unwrap();
         let mut e = AsrEvent::new(EventKind::Final, "確定本文");
         e.seq = 44; e.stream = 8; e.raw_text = Some("raw".into());
         e.speaker = Some("spk".into()); e.char_times = vec![0.1, 0.2]; e.t0 = 1.25;
         assert_eq!(j.append(12, &e).unwrap(), 1); drop(j);
-        let (_j, records) = DurableEventJournal::open(&p).unwrap();
-        assert_eq!(records.len(), 1); assert_eq!(records[0].generation, 12);
-        assert_eq!(records[0].stream, 8); assert_eq!(records[0].event.seq, 44);
-        assert_eq!(records[0].event.text, "確定本文"); assert_eq!(records[0].event.char_times, vec![0.1, 0.2]);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        let record = j.next_record().unwrap().unwrap();
+        assert_eq!(record.sequence, 1); assert_eq!(record.generation, 12);
+        assert_eq!(record.stream, 8); assert_eq!(record.event.seq, 44);
+        assert_eq!(record.event.text, "確定本文"); assert_eq!(record.event.char_times, vec![0.1, 0.2]);
+        assert!(j.next_record().unwrap().is_none());
         let _ = std::fs::remove_file(p);
     }
     #[test]
@@ -279,8 +307,8 @@ mod tests {
         let p = path("unknown"); let _ = std::fs::remove_file(&p);
         let (mut j, _) = DurableEventJournal::open(&p).unwrap();
         j.append(1, &AsrEvent::new(EventKind::Unknown(0), "unknown")).unwrap(); drop(j);
-        let (_j, records) = DurableEventJournal::open(&p).unwrap();
-        assert_eq!(records[0].event.kind, EventKind::Unknown(0));
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(j.next_record().unwrap().unwrap().event.kind, EventKind::Unknown(0));
         let _ = std::fs::remove_file(p);
     }
     #[test]
@@ -295,7 +323,7 @@ mod tests {
             let (mut j, _) = DurableEventJournal::open(&p).unwrap();
             j.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap(); drop(j);
             let mut f = OpenOptions::new().append(true).open(&p).unwrap(); f.write_all(&tail).unwrap(); drop(f);
-            let (_j, records) = DurableEventJournal::open(&p).unwrap(); assert_eq!(records.len(), 1);
+            let mut j = DurableEventJournal::open(&p).unwrap(); assert_eq!(j.next_record().unwrap().unwrap().event.text, "first"); assert!(j.next_record().unwrap().is_none());
             let _ = std::fs::remove_file(p);
         }
     }
