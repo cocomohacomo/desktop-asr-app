@@ -57,28 +57,28 @@ struct EventDto {
     other_speaker: Option<String>,
     speaker_name: Option<String>,
     speaker_status: Option<String>,
-    speaker_confidence: f64,
-    t0: f64,
-    t1: f64,
-    speech_t0: f64,
-    speech_t1: f64,
-    t0_unix: f64,
-    t1_unix: f64,
-    char_times: Vec<f64>,
+\    speaker_confidence: u64,
+\    t0: u64,
+\    t1: u64,
+\    speech_t0: u64,
+\    speech_t1: u64,
+\    t0_unix: u64,
+\    t1_unix: u64,
+    char_times: Vec<u64>,
     turn_index: i32,
     speaker_count: i32,
     overlapped: bool,
     backchannel: bool,
     correction_applied: bool,
-    correction_prob: f64,
+\    correction_prob: u64,
     correction_options: Option<String>,
-    rtf: f64,
-    audio_sec: f64,
-    wall_sec: f64,
+\    rtf: u64,
+\    audio_sec: u64,
+\    wall_sec: u64,
     rss_bytes: i64,
     channel: i32,
     language: Option<String>,
-    lost_head_sec: f64,
+\    lost_head_sec: u64,
 }
 impl EventDto {
     fn from_event(e: &AsrEvent) -> Self {
@@ -95,14 +95,14 @@ impl EventDto {
             kind_code, kind_unknown, event_sequence: e.seq, text: e.text.clone(),
             raw_text: e.raw_text.clone(), speaker: e.speaker.clone(),
             other_speaker: e.other_speaker.clone(), speaker_name: e.speaker_name.clone(),
-            speaker_status: e.speaker_status.clone(), speaker_confidence: e.speaker_confidence,
-            t0: e.t0, t1: e.t1, speech_t0: e.speech_t0, speech_t1: e.speech_t1,
-            t0_unix: e.t0_unix, t1_unix: e.t1_unix, char_times: e.char_times.clone(),
+            speaker_status: e.speaker_status.clone(), \speaker_confidence: e.speaker_confidence.to_bits(),
+            \t0: e.t0.to_bits(), \t1: e.t1.to_bits(), \speech_t0: e.speech_t0.to_bits(), \speech_t1: e.speech_t1.to_bits(),
+            \t0_unix: e.t0_unix.to_bits(), \t1_unix: e.t1_unix.to_bits(), char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
             turn_index: e.turn_index, speaker_count: e.speaker_count, overlapped: e.overlapped,
             backchannel: e.backchannel, correction_applied: e.correction_applied,
-            correction_prob: e.correction_prob, correction_options: e.correction_options.clone(),
-            rtf: e.rtf, audio_sec: e.audio_sec, wall_sec: e.wall_sec, rss_bytes: e.rss_bytes,
-            channel: e.channel, language: e.language.clone(), lost_head_sec: e.lost_head_sec,
+            \correction_prob: e.correction_prob.to_bits(), correction_options: e.correction_options.clone(),
+            \rtf: e.rtf.to_bits(), \audio_sec: e.audio_sec.to_bits(), \wall_sec: e.wall_sec.to_bits(), rss_bytes: e.rss_bytes,
+            channel: e.channel, language: e.language.clone(), \lost_head_sec: e.lost_head_sec.to_bits(),
         }
     }
     fn into_event(self, stream: u64, offset: u64) -> Result<AsrEvent, JournalError> {
@@ -122,15 +122,15 @@ impl EventDto {
             kind, seq: self.event_sequence, stream, received_at: std::time::Instant::now(),
             text: self.text, raw_text: self.raw_text, speaker: self.speaker,
             other_speaker: self.other_speaker, speaker_name: self.speaker_name,
-            speaker_status: self.speaker_status, speaker_confidence: self.speaker_confidence,
-            t0: self.t0, t1: self.t1, speech_t0: self.speech_t0, speech_t1: self.speech_t1,
-            t0_unix: self.t0_unix, t1_unix: self.t1_unix, char_times: self.char_times,
+            speaker_status: self.speaker_status, \speaker_confidence: f64::from_bits(self.speaker_confidence),
+            \t0: f64::from_bits(self.t0), \t1: f64::from_bits(self.t1), \speech_t0: f64::from_bits(self.speech_t0), \speech_t1: f64::from_bits(self.speech_t1),
+            \t0_unix: f64::from_bits(self.t0_unix), \t1_unix: f64::from_bits(self.t1_unix), char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
             turn_index: self.turn_index, speaker_count: self.speaker_count,
             overlapped: self.overlapped, backchannel: self.backchannel,
-            correction_applied: self.correction_applied, correction_prob: self.correction_prob,
-            correction_options: self.correction_options, rtf: self.rtf, audio_sec: self.audio_sec,
-            wall_sec: self.wall_sec, rss_bytes: self.rss_bytes, channel: self.channel,
-            language: self.language, lost_head_sec: self.lost_head_sec,
+            correction_applied: self.correction_applied, \correction_prob: f64::from_bits(self.correction_prob),
+            correction_options: self.correction_options, \rtf: f64::from_bits(self.rtf), \audio_sec: f64::from_bits(self.audio_sec),
+            \wall_sec: f64::from_bits(self.wall_sec), rss_bytes: self.rss_bytes, channel: self.channel,
+            language: self.language, \lost_head_sec: f64::from_bits(self.lost_head_sec),
         })
     }
 }
@@ -291,6 +291,9 @@ mod tests {
         let p = path("roundtrip"); let _ = std::fs::remove_file(&p);
         let mut j = DurableEventJournal::open(&p).unwrap();
         let mut e = AsrEvent::new(EventKind::Final, "確定本文");
+        e.t1 = f64::NAN;
+        e.speech_t0 = f64::INFINITY;
+        e.char_times = vec![0.1, -0.0];
         e.seq = 44; e.stream = 8; e.raw_text = Some("raw".into());
         e.speaker = Some("spk".into()); e.char_times = vec![0.1, 0.2]; e.t0 = 1.25;
         assert_eq!(j.append(12, &e).unwrap(), 1); drop(j);
@@ -298,7 +301,10 @@ mod tests {
         let record = j.next_record().unwrap().unwrap();
         assert_eq!(record.sequence, 1); assert_eq!(record.generation, 12);
         assert_eq!(record.stream, 8); assert_eq!(record.event.seq, 44);
-        assert_eq!(record.event.text, "確定本文"); assert_eq!(record.event.char_times, vec![0.1, 0.2]);
+        assert_eq!(record.event.text, "確定本文");
+        assert!(record.event.t1.is_nan());
+        assert_eq!(record.event.speech_t0, f64::INFINITY);
+        assert_eq!(record.event.char_times[1].to_bits(), (-0.0_f64).to_bits());
         assert!(j.next_record().unwrap().is_none());
         let _ = std::fs::remove_file(p);
     }
