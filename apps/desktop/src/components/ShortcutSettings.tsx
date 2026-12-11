@@ -20,6 +20,9 @@ export interface ShortcutSettingsProps {
   onCommand: (command: Command) => Promise<CommandResult>;
 }
 
+/** 1 つの操作に割り当てられるキーの数（コアの検査と同じ）。 */
+const MAX_KEYS = 4;
+
 const CATEGORIES: ShortcutCategory[] = [
   "ファイル",
   "編集",
@@ -38,7 +41,9 @@ export function ShortcutSettings({
   const bindings = useMemo(() => resolveBindings(overrides), [overrides]);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<ShortcutCategory | "all">("all");
+  // 次に押したキーを割り当てる操作と、置き換えるか足すか（C3）。
   const [capturing, setCapturing] = useState<ShortcutAction | null>(null);
+  const [adding, setAdding] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   const save = async (next: ReturnType<typeof resolveBindings>) => {
@@ -72,7 +77,17 @@ export function ShortcutSettings({
         return;
       }
       setCapturing(null);
-      void save({ ...bindings, [action]: [combo] });
+      const current = bindings[action];
+      if (
+        adding &&
+        current.some((k) => k.toLowerCase() === combo.toLowerCase())
+      ) {
+        return;
+      }
+      void save({
+        ...bindings,
+        [action]: adding ? [...current, combo] : [combo],
+      });
     };
 
   const q = query.trim().toLowerCase();
@@ -138,9 +153,32 @@ export function ShortcutSettings({
                 {rows.map((def) => (
                   <li key={def.action} className={styles.row}>
                     <span className={styles.label}>{def.label}</span>
-                    <kbd className={styles.keys}>
-                      {keysLabel(bindings, def.action)}
-                    </kbd>
+                    <span className={styles.keys}>
+                      {bindings[def.action].length === 0 && (
+                        <kbd className={styles.key}>なし</kbd>
+                      )}
+                      {bindings[def.action].map((key) => (
+                        <kbd key={key} className={styles.key}>
+                          {key}
+                          <button
+                            type="button"
+                            className={styles.removeKey}
+                            aria-label={`${def.label}の ${key} を外す`}
+                            title="このキーを外す"
+                            onClick={() =>
+                              void save({
+                                ...bindings,
+                                [def.action]: bindings[def.action].filter(
+                                  (k) => k !== key,
+                                ),
+                              })
+                            }
+                          >
+                            ×
+                          </button>
+                        </kbd>
+                      ))}
+                    </span>
                     {capturing === def.action ? (
                       <button
                         type="button"
@@ -152,15 +190,34 @@ export function ShortcutSettings({
                         キーを押してください（Esc で取消）
                       </button>
                     ) : (
-                      <Button
-                        onClick={() => {
-                          setProblem(null);
-                          setCapturing(def.action);
-                        }}
-                        aria-label={`${def.label}のキーを変更`}
-                      >
-                        変更
-                      </Button>
+                      <>
+                        <Button
+                          disabled={bindings[def.action].length >= MAX_KEYS}
+                          title={
+                            bindings[def.action].length >= MAX_KEYS
+                              ? `1 つの操作に割り当てられるキーは ${MAX_KEYS} つまでです`
+                              : undefined
+                          }
+                          aria-label={`${def.label}にキーを追加`}
+                          onClick={() => {
+                            setProblem(null);
+                            setAdding(true);
+                            setCapturing(def.action);
+                          }}
+                        >
+                          追加
+                        </Button>
+                        <Button
+                          onClick={() => {
+                            setProblem(null);
+                            setAdding(false);
+                            setCapturing(def.action);
+                          }}
+                          aria-label={`${def.label}のキーを変更`}
+                        >
+                          変更
+                        </Button>
+                      </>
                     )}
                     <Button
                       disabled={!changed.has(def.action)}

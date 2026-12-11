@@ -20,6 +20,7 @@ import { formatClock, formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./ChunkList.module.css";
 
 export interface ChunkListProps {
@@ -124,11 +125,13 @@ export function ChunkList({
   onCollapse,
   recording = false,
 }: ChunkListProps) {
+  const closeHint = useShortcutHint("左ペインを閉じる", "toggleLeft");
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
   const speakers = document?.speakers ?? [];
   const names = useMemo(
-    () => new Map(speakers.map((speaker) => [speaker.id, speaker.name] as const)),
+    () =>
+      new Map(speakers.map((speaker) => [speaker.id, speaker.name] as const)),
     [speakers],
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -167,7 +170,10 @@ export function ChunkList({
     () => new Map(chunks.map((chunk, index) => [chunk.id, index] as const)),
     [chunks],
   );
-  const canMerge = useMemo(() => areAdjacent(indexOf, selected), [indexOf, selected]);
+  const canMerge = useMemo(
+    () => areAdjacent(indexOf, selected),
+    [indexOf, selected],
+  );
 
   const mergeSelected = async () => {
     if (!document || !canMerge) {
@@ -180,9 +186,7 @@ export function ChunkList({
       baseDocRevision: document.docRevision,
       chunkIds: [...selected],
     });
-    if (
-      result.status === "rejected"
-    ) {
+    if (result.status === "rejected") {
       setMergeError(result.message);
       return;
     }
@@ -200,7 +204,10 @@ export function ChunkList({
       setFocusIndex((i) => Math.max(0, i - 1));
     }
     // 16.22.5 / 16.34.1: Shift+左右は Chunk 単位の選択拡張
-    if (event.shiftKey && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+    if (
+      event.shiftKey &&
+      (event.key === "ArrowRight" || event.key === "ArrowLeft")
+    ) {
       event.preventDefault();
       const current = chunks[focusIndex];
       if (!current) return;
@@ -248,7 +255,7 @@ export function ChunkList({
         {onCollapse && (
           <IconButton
             icon={PanelLeftClose}
-            label="左ペインを閉じる（Ctrl+1）"
+            label={closeHint}
             onClick={onCollapse}
           />
         )}
@@ -333,7 +340,9 @@ export function ChunkList({
       )}
       <ol className={styles.list} role="listbox" aria-multiselectable="true">
         {chunks.length === 0 && (
-          <li className={styles.empty}>録音または音声の取り込みでチャンクができます。</li>
+          <li className={styles.empty}>
+            録音または音声の取り込みでチャンクができます。
+          </li>
         )}
         {visible.map(({ chunk, index }) => {
           const checked = selected.has(chunk.id);
@@ -370,7 +379,8 @@ export function ChunkList({
               <div className={styles.meta}>
                 <span className={styles.name}>{chunkName(index)}</span>
                 <span className={styles.time}>
-                  {formatShort(chunk.start, rate)} – {formatShort(chunk.end, rate)}
+                  {formatShort(chunk.start, rate)} –{" "}
+                  {formatShort(chunk.end, rate)}
                 </span>
               </div>
               {checked ? (

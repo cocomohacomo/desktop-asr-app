@@ -23,6 +23,7 @@ import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -122,6 +123,7 @@ export function AsrSettingsPane({
   onCommand,
   onCollapse,
 }: AsrSettingsPaneProps) {
+  const closeHint = useShortcutHint("右ペインを閉じる", "toggleRight");
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
 
   const header = (
@@ -130,7 +132,7 @@ export function AsrSettingsPane({
       {onCollapse && (
         <IconButton
           icon={PanelRightClose}
-          label="右ペインを閉じる（Ctrl+3）"
+          label={closeHint}
           onClick={onCollapse}
         />
       )}

@@ -73,13 +73,30 @@
 }
 
 .keys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.key {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
   font-family: var(--type-mono);
   font-size: var(--type-mono-size);
-  padding: 1px 6px;
+  padding: 1px 4px 1px 6px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
-  white-space: nowrap;
+}
+
+.removeKey {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
 }
 
 .capture {

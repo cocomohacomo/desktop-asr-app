@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
 
 export interface AppHeaderProps {
@@ -51,6 +52,7 @@ export function AppHeader({
   onOpenSettings,
   onToggleShortcuts,
 }: AppHeaderProps) {
+  const saveHint = useShortcutHint("保存", "save");
   return (
     <header className={styles.header}>
       <span className={styles.app}>Desktop ASR</span>
@@ -64,7 +66,7 @@ export function AppHeader({
         </Button>
         <Button
           disabled={saving || readOnly}
-          title={readOnly ? "読み取り専用のため上書き保存できません" : "保存（Ctrl+S）"}
+          title={readOnly ? "読み取り専用のため上書き保存できません" : saveHint}
           onClick={onSave}
         >
           {saving ? "保存中…" : "保存"}

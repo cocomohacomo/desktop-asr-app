@@ -32,6 +32,7 @@ import {
 } from "./editorState.ts";
 import { formatClock } from "./format.ts";
 import type { NoticeAction } from "./noticeGuide.ts";
+import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
 import {
@@ -285,165 +286,170 @@ export function MainEditor({
   );
 
   return (
-    <div className={styles.shell}>
-      <AppHeader
-        projectName={projectName}
-        canUndo={session.canUndo}
-        canRedo={session.canRedo}
-        undoLabel={session.undoLabel}
-        redoLabel={session.redoLabel}
-        saving={saving}
-        readOnly={readOnly}
-        searchOpen={!leftCollapsed && leftMode === "search"}
-        onOpen={onOpen}
-        onSave={onSave}
-        onSaveAs={onSaveAs}
-        onUndo={() => void session.run({ type: "Undo" })}
-        onRedo={() => void session.run({ type: "Redo" })}
-        onGoHome={onGoHome}
-        onToggleSearch={() => {
-          if (leftCollapsed) {
-            setLeftCollapsed(false);
-            setLeftMode("search");
-          } else {
-            setLeftMode((m) => (m === "chunks" ? "search" : "chunks"));
-          }
-        }}
-        onOpenSettings={() => onOpenLibraries("settings")}
-        onToggleShortcuts={() => setShowShortcuts((v) => !v)}
-      />
-      <StreamStatusBar
-        store={stream}
-        status={session.status}
-        lastResult={session.lastResult}
-        onAction={runNoticeAction}
-      />
-      {session.project?.readOnly && (
-        <ReadOnlyBanner reason={session.project.readOnly} onSaveAs={onSaveAs} />
-      )}
-      <RecoverySummary
-        recoveries={recoveries}
-        leftovers={leftovers}
-        onGoHome={onGoHome}
-      />
-      {showShortcuts && (
-        <ShortcutSettings
-          overrides={session.keyBindings}
-          onCommand={session.run}
+    <ShortcutBindingsContext.Provider value={bindings}>
+      <div className={styles.shell}>
+        <AppHeader
+          projectName={projectName}
+          canUndo={session.canUndo}
+          canRedo={session.canRedo}
+          undoLabel={session.undoLabel}
+          redoLabel={session.redoLabel}
+          saving={saving}
+          readOnly={readOnly}
+          searchOpen={!leftCollapsed && leftMode === "search"}
+          onOpen={onOpen}
+          onSave={onSave}
+          onSaveAs={onSaveAs}
+          onUndo={() => void session.run({ type: "Undo" })}
+          onRedo={() => void session.run({ type: "Redo" })}
+          onGoHome={onGoHome}
+          onToggleSearch={() => {
+            if (leftCollapsed) {
+              setLeftCollapsed(false);
+              setLeftMode("search");
+            } else {
+              setLeftMode((m) => (m === "chunks" ? "search" : "chunks"));
+            }
+          }}
+          onOpenSettings={() => onOpenLibraries("settings")}
+          onToggleShortcuts={() => setShowShortcuts((v) => !v)}
         />
-      )}
-      <div className={workspaceClass}>
-        {leftCollapsed ? (
-          <div className={styles.rail}>
-            <IconButton
-              icon={PanelLeftOpen}
-              label={`左ペインを開く（${keysLabel(bindings, "toggleLeft")}）`}
-              onClick={() => setLeftCollapsed(false)}
-            />
-          </div>
-        ) : leftMode === "chunks" ? (
-          <ChunkList
-            document={session.document}
-            recognitionLocks={session.recognitionLocks}
-            compact={false}
-            recording={recording}
-            readOnly={readOnly}
-            onCommand={session.run}
-            onCollapse={() => setLeftCollapsed(true)}
-          />
-        ) : (
-          <SearchHistoryPanel
-            document={session.document}
-            project={session.project}
-            onCommand={session.run}
-            onJumpToSegment={(id) => {
-              setFocusSegmentId(id);
-              setLeftMode("chunks");
-            }}
+        <StreamStatusBar
+          store={stream}
+          status={session.status}
+          lastResult={session.lastResult}
+          onAction={runNoticeAction}
+        />
+        {session.project?.readOnly && (
+          <ReadOnlyBanner
+            reason={session.project.readOnly}
+            onSaveAs={onSaveAs}
           />
         )}
-        <div className={centerClass}>
-          <Transcript
-            document={session.document}
-            partial={session.partial}
-            partialRate={partialRate}
+        <RecoverySummary
+          recoveries={recoveries}
+          leftovers={leftovers}
+          onGoHome={onGoHome}
+        />
+        {showShortcuts && (
+          <ShortcutSettings
+            overrides={session.keyBindings}
             onCommand={session.run}
-            readOnly={saving || readOnly}
-            focusSegmentId={focusSegmentId}
-            followSegmentId={session.followSegmentId}
-            onUserScrollTranscript={session.clearFollowSegment}
-            headerActions={headerActions}
-            footerStart={footerStart}
-            title={transcriptTitle(saving)}
-            onEditingChange={setEditingDraft}
-            banner={
-              saveBanner && (
-                <SaveBannerView
-                  banner={saveBanner}
-                  onClose={() => setSaveBanner(null)}
-                />
-              )
-            }
-            onActiveSegment={(segmentId) => {
-              if (
-                session.playback?.mode === "segmentLoop" &&
-                segmentId &&
-                session.playback.segmentId !== segmentId
-              ) {
-                void session.run({
-                  type: "SetLoopSegment",
-                  segmentId,
-                });
-              }
-            }}
           />
-          {!waveformCollapsed && (
-            <StreamWaveform
-              store={stream}
+        )}
+        <div className={workspaceClass}>
+          {leftCollapsed ? (
+            <div className={styles.rail}>
+              <IconButton
+                icon={PanelLeftOpen}
+                label={`左ペインを開く（${keysLabel(bindings, "toggleLeft")}）`}
+                onClick={() => setLeftCollapsed(false)}
+              />
+            </div>
+          ) : leftMode === "chunks" ? (
+            <ChunkList
               document={session.document}
-              waveform={session.waveform}
+              recognitionLocks={session.recognitionLocks}
+              compact={false}
               recording={recording}
-              syncMode={syncMode}
-              onUserScroll={() =>
-                setSyncMode((m) =>
-                  nextWaveformSync(m, { type: "userScrolledWaveform" }),
-                )
-              }
-              onResync={() =>
-                setSyncMode((m) =>
-                  nextWaveformSync(m, { type: "requestResync" }),
-                )
-              }
-              onCollapse={() => setWaveformCollapsed(true)}
+              readOnly={readOnly}
               onCommand={session.run}
+              onCollapse={() => setLeftCollapsed(true)}
+            />
+          ) : (
+            <SearchHistoryPanel
+              document={session.document}
+              project={session.project}
+              onCommand={session.run}
+              onJumpToSegment={(id) => {
+                setFocusSegmentId(id);
+                setLeftMode("chunks");
+              }}
+            />
+          )}
+          <div className={centerClass}>
+            <Transcript
+              document={session.document}
+              partial={session.partial}
+              partialRate={partialRate}
+              onCommand={session.run}
+              readOnly={saving || readOnly}
+              focusSegmentId={focusSegmentId}
+              followSegmentId={session.followSegmentId}
+              onUserScrollTranscript={session.clearFollowSegment}
+              headerActions={headerActions}
+              footerStart={footerStart}
+              title={transcriptTitle(saving)}
+              onEditingChange={setEditingDraft}
+              banner={
+                saveBanner && (
+                  <SaveBannerView
+                    banner={saveBanner}
+                    onClose={() => setSaveBanner(null)}
+                  />
+                )
+              }
+              onActiveSegment={(segmentId) => {
+                if (
+                  session.playback?.mode === "segmentLoop" &&
+                  segmentId &&
+                  session.playback.segmentId !== segmentId
+                ) {
+                  void session.run({
+                    type: "SetLoopSegment",
+                    segmentId,
+                  });
+                }
+              }}
+            />
+            {!waveformCollapsed && (
+              <StreamWaveform
+                store={stream}
+                document={session.document}
+                waveform={session.waveform}
+                recording={recording}
+                syncMode={syncMode}
+                onUserScroll={() =>
+                  setSyncMode((m) =>
+                    nextWaveformSync(m, { type: "userScrolledWaveform" }),
+                  )
+                }
+                onResync={() =>
+                  setSyncMode((m) =>
+                    nextWaveformSync(m, { type: "requestResync" }),
+                  )
+                }
+                onCollapse={() => setWaveformCollapsed(true)}
+                onCommand={session.run}
+              />
+            )}
+          </div>
+          {rightCollapsed ? (
+            <div className={styles.rail}>
+              <IconButton
+                icon={PanelRightOpen}
+                label={`右ペインを開く（${keysLabel(bindings, "toggleRight")}）`}
+                onClick={() => setRightCollapsed(false)}
+              />
+            </div>
+          ) : (
+            <AsrSettingsPane
+              settings={session.asrSettings}
+              features={session.features}
+              voiceprints={session.voiceprints}
+              status={session.status}
+              partialRate={partialRate}
+              onPartialRate={(rate) => {
+                setPartialRate(rate);
+                savePartialRate(rate);
+              }}
+              onCommand={session.run}
+              onCollapse={() => setRightCollapsed(true)}
             />
           )}
         </div>
-        {rightCollapsed ? (
-          <div className={styles.rail}>
-            <IconButton
-              icon={PanelRightOpen}
-              label={`右ペインを開く（${keysLabel(bindings, "toggleRight")}）`}
-              onClick={() => setRightCollapsed(false)}
-            />
-          </div>
-        ) : (
-          <AsrSettingsPane
-            settings={session.asrSettings}
-            features={session.features}
-            voiceprints={session.voiceprints}
-            status={session.status}
-            partialRate={partialRate}
-            onPartialRate={(rate) => {
-              setPartialRate(rate);
-              savePartialRate(rate);
-            }}
-            onCommand={session.run}
-            onCollapse={() => setRightCollapsed(true)}
-          />
-        )}
       </div>
-    </div>
+    </ShortcutBindingsContext.Provider>
   );
 }
 

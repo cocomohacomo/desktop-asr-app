@@ -14,7 +14,14 @@ import {
   type MouseEvent,
   type UIEvent,
 } from "react";
-import { Link2, Link2Off, Minus, PanelRightClose, Plus, RotateCcw } from "lucide-react";
+import {
+  Link2,
+  Link2Off,
+  Minus,
+  PanelRightClose,
+  Plus,
+  RotateCcw,
+} from "lucide-react";
 import { formatShort } from "../app/format.ts";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
 import {
@@ -24,6 +31,7 @@ import {
   waveformLaneHeight,
 } from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
+import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./Waveform.module.css";
 
 export interface WaveformProps {
@@ -74,6 +82,7 @@ export function Waveform({
   onCollapse,
   onCommand,
 }: WaveformProps) {
+  const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
   const total = document?.audio?.totalSamples ?? 1;
   const rate = document?.audio?.sampleRate ?? 16_000;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -241,9 +250,7 @@ export function Waveform({
         chunkId: draft.chunkId,
         to: draft.to,
       });
-      if (
-        result.status === "rejected"
-      ) {
+      if (result.status === "rejected") {
         setBoundaryError(result.message || "境界を動かせません");
         return;
       }
@@ -255,9 +262,7 @@ export function Waveform({
         from,
         to,
       });
-      if (
-        result.status === "rejected"
-      ) {
+      if (result.status === "rejected") {
         setBoundaryError(result.message || "範囲を再認識できません");
         return;
       }
@@ -350,10 +355,10 @@ export function Waveform({
   const chunks = document?.chunks ?? [];
   const channelPeaksIncomplete = Boolean(
     effectivePerChannel &&
-      document?.audio &&
-      waveform?.state === "ready" &&
-      peaksRequestId === requestId.current - 1 &&
-      peaks.length < document.audio.channels,
+    document?.audio &&
+    waveform?.state === "ready" &&
+    peaksRequestId === requestId.current - 1 &&
+    peaks.length < document.audio.channels,
   );
 
   const draftTop =
@@ -395,7 +400,10 @@ export function Waveform({
   );
   const toRatio = Math.max(
     0,
-    Math.min(1, (view.top + view.height - laneOffset) / Math.max(1, laneHeight)),
+    Math.min(
+      1,
+      (view.top + view.height - laneOffset) / Math.max(1, laneHeight),
+    ),
   );
   const fromSample = fromRatio * total;
   const toSample = Math.max(fromSample, toRatio * total);
@@ -462,7 +470,7 @@ export function Waveform({
         {onCollapse && (
           <IconButton
             icon={PanelRightClose}
-            label="波形を隠す（Ctrl+2）"
+            label={hideHint}
             onClick={onCollapse}
           />
         )}
@@ -480,10 +488,7 @@ export function Waveform({
         onWheel={(event) => {
           if (!event.ctrlKey && !event.metaKey) return;
           event.preventDefault();
-          setZoomAt(
-            zoom + (event.deltaY < 0 ? 0.25 : -0.25),
-            event.clientY,
-          );
+          setZoomAt(zoom + (event.deltaY < 0 ? 0.25 : -0.25), event.clientY);
         }}
         role="application"
         aria-label="波形。クリックで再生位置を移動。境界をドラッグ、または Shift+ドラッグで範囲を再認識"
@@ -510,9 +515,7 @@ export function Waveform({
               style={{
                 gridTemplateColumns: `repeat(${peakPaths.length}, minmax(0, 1fr))`,
               }}
-              aria-label={
-                effectivePerChannel ? "チャンネル別波形" : "統合波形"
-              }
+              aria-label={effectivePerChannel ? "チャンネル別波形" : "統合波形"}
             >
               {peakPaths.map((path, index) => (
                 <div className={styles.peakChannel} key={index}>
@@ -540,73 +543,79 @@ export function Waveform({
               C{String(index + 1).padStart(2, "0")}
             </span>
           ))}
-        {chunks.slice(0, -1).map((chunk) => {
-          const provisional =
-            draft?.kind === "boundary" && draft.chunkId === chunk.id
-              ? draft.to
-              : chunk.end;
-          return (
-            <button
-              key={chunk.id}
-              type="button"
-              data-boundary="1"
-              className={styles.boundary}
-              style={{ top: `${(provisional / total) * 100}%` }}
-              title={`境界 ${formatSample(provisional, rate)}`}
-              aria-label={`チャンク境界 ${formatSample(chunk.end, rate)}`}
-              onMouseDown={(e) =>
-                onBoundaryPointerDown(e, chunk.id, chunk.end)
-              }
+          {chunks.slice(0, -1).map((chunk) => {
+            const provisional =
+              draft?.kind === "boundary" && draft.chunkId === chunk.id
+                ? draft.to
+                : chunk.end;
+            return (
+              <button
+                key={chunk.id}
+                type="button"
+                data-boundary="1"
+                className={styles.boundary}
+                style={{ top: `${(provisional / total) * 100}%` }}
+                title={`境界 ${formatSample(provisional, rate)}`}
+                aria-label={`チャンク境界 ${formatSample(chunk.end, rate)}`}
+                onMouseDown={(e) =>
+                  onBoundaryPointerDown(e, chunk.id, chunk.end)
+                }
+              />
+            );
+          })}
+          {draft?.kind === "range" &&
+            draftTop != null &&
+            draftHeight != null && (
+              <div
+                className={styles.rangeDraft}
+                style={{ top: `${draftTop}%`, height: `${draftHeight}%` }}
+              />
+            )}
+          {draft?.kind === "boundary" && draftTop != null && (
+            <div
+              className={styles.boundaryDraft}
+              style={{ top: `${draftTop}%` }}
             />
-          );
-        })}
-        {draft?.kind === "range" && draftTop != null && draftHeight != null && (
+          )}
+          {recording && (
+            <>
+              <div
+                className={styles.persistMark}
+                style={{ top: `${persistTop}%` }}
+                title={`永続化 ${formatSample(persistedUntil, rate)}`}
+              />
+              <div
+                className={styles.unpersisted}
+                style={{
+                  top: `${persistTop}%`,
+                  height: `${Math.max(0, captureTop - persistTop)}%`,
+                }}
+                title="未永続化区間"
+              />
+              <div
+                className={styles.headMark}
+                style={{ top: `${captureTop}%` }}
+                title={`録音先頭 ${formatSample(capturedUntil, rate)}`}
+              />
+              <span
+                className={styles.latestLabel}
+                style={{ top: `${captureTop}%` }}
+              >
+                最新 {formatSample(capturedUntil, rate)}
+              </span>
+            </>
+          )}
           <div
-            className={styles.rangeDraft}
-            style={{ top: `${draftTop}%`, height: `${draftHeight}%` }}
+            className={styles.playhead}
+            style={{ top: `${playTop}%` }}
+            title={`再生 ${formatSample(playbackPosition, rate)}`}
           />
-        )}
-        {draft?.kind === "boundary" && draftTop != null && (
-          <div
-            className={styles.boundaryDraft}
-            style={{ top: `${draftTop}%` }}
-          />
-        )}
-        {recording && (
-          <>
-            <div
-              className={styles.persistMark}
-              style={{ top: `${persistTop}%` }}
-              title={`永続化 ${formatSample(persistedUntil, rate)}`}
-            />
-            <div
-              className={styles.unpersisted}
-              style={{
-                top: `${persistTop}%`,
-                height: `${Math.max(0, captureTop - persistTop)}%`,
-              }}
-              title="未永続化区間"
-            />
-            <div
-              className={styles.headMark}
-              style={{ top: `${captureTop}%` }}
-              title={`録音先頭 ${formatSample(capturedUntil, rate)}`}
-            />
-            <span
-              className={styles.latestLabel}
-              style={{ top: `${captureTop}%` }}
-            >
-              最新 {formatSample(capturedUntil, rate)}
-            </span>
-          </>
-        )}
-        <div
-          className={styles.playhead}
-          style={{ top: `${playTop}%` }}
-          title={`再生 ${formatSample(playbackPosition, rate)}`}
-        />
         </div>
-        {(boundaryError || draft || channelPeaksIncomplete || waveform?.state === "preparing" || waveform?.state === "failed") && (
+        {(boundaryError ||
+          draft ||
+          channelPeaksIncomplete ||
+          waveform?.state === "preparing" ||
+          waveform?.state === "failed") && (
           <div className={styles.note}>
             {boundaryError
               ? boundaryError
@@ -616,7 +625,7 @@ export function Waveform({
                   ? "一部のチャンネルの波形を取得できません"
                   : waveform?.state === "preparing"
                     ? "波形を準備中…"
-                    : waveform?.reason ?? "波形の取得に失敗"}
+                    : (waveform?.reason ?? "波形の取得に失敗")}
           </div>
         )}
       </div>
