@@ -136,7 +136,7 @@ impl EventDto {
 }
 
 #[derive(Debug)]
-pub struct DurableEventJournal { path: PathBuf, file: File, next_sequence: u64 }
+pub struct DurableEventJournal { path: PathBuf, file: File, next_sequence: u64, poisoned: bool }
 impl DurableEventJournal {
     /// Open or create the journal. Only an incomplete final record is truncated.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, Vec<JournalRecord>), JournalError> {
@@ -144,17 +144,20 @@ impl DurableEventJournal {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
         let records = recover(&mut file)?;
         let next_sequence = records.last().map_or(1, |r| r.sequence.checked_add(1).unwrap_or(u64::MAX));
         file.seek(SeekFrom::End(0))?;
-        Ok((Self { path, file, next_sequence }, records))
+        Ok((Self { path, file, next_sequence, poisoned: false }, records))
     }
     pub fn path(&self) -> &Path { &self.path }
 
     /// sync_data completes before this method acknowledges the append.
     pub fn append(&mut self, generation: u64, event: &AsrEvent) -> Result<u64, JournalError> {
         let offset = self.file.seek(SeekFrom::End(0))?;
+        if self.poisoned {
+            return Err(JournalError::InvalidHeader { offset, reason: "journal requires reopen after a failed append" });
+        }
         if event.kind == EventKind::Partial {
             return Err(JournalError::InvalidHeader { offset, reason: "Partial events are coalesced in memory" });
         }
@@ -176,9 +179,17 @@ impl DurableEventJournal {
         header[32..36].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         let crc = crc32c_parts(&header[..36], &payload);
         header[36..40].copy_from_slice(&crc.to_le_bytes());
-        self.file.write_all(&header)?;
-        self.file.write_all(&payload)?;
-        self.file.sync_data()?;
+        let write_result = (|| -> io::Result<()> {
+            self.file.write_all(&header)?;
+            self.file.write_all(&payload)?;
+            self.file.sync_data()
+        })();
+        if let Err(error) = write_result {
+            // The durable outcome is uncertain after an I/O error. Do not append behind
+            // a possible torn record; require recovery through open() before reuse.
+            self.poisoned = true;
+            return Err(JournalError::Io(error));
+        }
         self.next_sequence += 1;
         Ok(sequence)
     }
