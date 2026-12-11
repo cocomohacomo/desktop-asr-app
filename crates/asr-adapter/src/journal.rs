@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn unknown_event_kind_is_roundtripped_without_code_collision() {
         let p = path("unknown"); let _ = std::fs::remove_file(&p);
-        let (mut j, _) = DurableEventJournal::open(&p).unwrap();
+        let mut j = DurableEventJournal::open(&p).unwrap();
         j.append(1, &AsrEvent::new(EventKind::Unknown(0), "unknown")).unwrap(); drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
         assert_eq!(j.next_record().unwrap().unwrap().event.kind, EventKind::Unknown(0));
@@ -320,7 +320,7 @@ mod tests {
             v.extend_from_slice(&100_u32.to_le_bytes()); v.extend_from_slice(&0_u32.to_le_bytes()); v.extend_from_slice(b"short"); v
         })] {
             let p = path(name); let _ = std::fs::remove_file(&p);
-            let (mut j, _) = DurableEventJournal::open(&p).unwrap();
+            let mut j = DurableEventJournal::open(&p).unwrap();
             j.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap(); drop(j);
             let mut f = OpenOptions::new().append(true).open(&p).unwrap(); f.write_all(&tail).unwrap(); drop(f);
             let mut j = DurableEventJournal::open(&p).unwrap(); assert_eq!(j.next_record().unwrap().unwrap().event.text, "first"); assert!(j.next_record().unwrap().is_none());
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn complete_record_checksum_corruption_fails_closed() {
         let p = path("corrupt"); let _ = std::fs::remove_file(&p);
-        let (mut j, _) = DurableEventJournal::open(&p).unwrap();
+        let mut j = DurableEventJournal::open(&p).unwrap();
         j.append(1, &AsrEvent::new(EventKind::Final, "retain")).unwrap(); drop(j);
         let mut bytes = std::fs::read(&p).unwrap(); *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&p, &bytes).unwrap();
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn partial_events_are_not_journaled() {
         let p = path("partial"); let _ = std::fs::remove_file(&p);
-        let (mut j, _) = DurableEventJournal::open(&p).unwrap();
+        let mut j = DurableEventJournal::open(&p).unwrap();
         assert!(j.append(1, &AsrEvent::new(EventKind::Partial, "partial")).is_err());
         drop(j); let _ = std::fs::remove_file(p);
     }
