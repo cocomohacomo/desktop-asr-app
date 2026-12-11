@@ -103,6 +103,8 @@
 
 ## 6. 実装記録
 
+次の工程の一覧は `docs/ux-next-steps.md`。
+
 ### UX-04 第1段（2026-12-11）
 
 - `apps/desktop/src/app/textDiff.ts`: 書記素単位の共通先頭・末尾を除いた最小のinsert/delete/replace。結合文字・ZWJ絵文字・繰り返し文字のテスト。
