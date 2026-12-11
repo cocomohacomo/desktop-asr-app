@@ -47,6 +47,8 @@
 
 ## E. 実機受入（Windows 実機が要る）
 
+手順と結果の記入欄: `docs/cursor-ux-acceptance-instructions.md`（Cursor 向け）。
+
 - モデルの読み込み、実マイクでの録音、ライブ認識・再認識（A2 の後は separate を含む）。
 - 入力デバイスの抜き差し、チャンネル配置、デバイスを切り替えた後の録音（UX-06）。
 - M4A / AAC など各形式の取り込み（UX-08）。
