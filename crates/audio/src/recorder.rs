@@ -1141,14 +1141,17 @@ mod tests {
                 sample_rate: 16_000,
                 channels,
             };
-            let writer = JournalWriter::create(&main, format, 0).unwrap();
+            let mut writer = JournalWriter::create(&main, format, 0).unwrap();
             let total_frames = (EMERGENCY_CHUNK_SAMPLES / usize::from(channels)) * 2 + 17;
             let total_samples = total_frames * usize::from(channels);
             let samples: Vec<f32> = (0..total_samples)
                 .map(|index| f32::from(u16::try_from(index % 65_521).unwrap()) / 65_521.0)
                 .collect();
             assert_eq!(samples.len() % usize::from(channels), 0);
-            let tail = UnsavedTail::new(writer, None, samples.clone());
+            // Model the real unsaved-tail state: samples are pending in the main
+            // journal after a failed persist, not in the separate post-spill buffer.
+            writer.append(&samples);
+            let tail = UnsavedTail::new(writer, None, Vec::new());
 
             let part = tail.persist_emergency(&dir).unwrap().unwrap();
             let mut reader =
