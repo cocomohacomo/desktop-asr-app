@@ -594,7 +594,10 @@ impl LiveEngine {
 
     pub fn stats(&self) -> FeedStats {
         let c = &self.counters;
-        let event_stats = self.pump.as_ref().map_or_else(Default::default, EventPump::stats);
+        let event_stats = self
+            .pump
+            .as_ref()
+            .map_or_else(Default::default, EventPump::stats);
         FeedStats {
             queued_samples: c.queued.load(Ordering::Acquire),
             queued_frames: c.queued_frames.load(Ordering::Acquire),
