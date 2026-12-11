@@ -1633,7 +1633,10 @@ mod asr_pipeline_stats_tests {
             without_upstream.pending_payload_bytes_estimate,
             actor.queued_payload_bytes
         );
-        assert_eq!(without_upstream.oldest_pending_age, actor.oldest_pending_age);
+        assert_eq!(
+            without_upstream.oldest_pending_age,
+            actor.oldest_pending_age
+        );
     }
 
     #[test]
