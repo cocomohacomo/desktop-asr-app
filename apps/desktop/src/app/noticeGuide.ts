@@ -178,9 +178,9 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     next: "時刻のある位置を選んでください。",
   },
   NoTargetSegment: {
-    impact: "対象の Segment がありません。",
+    impact: "対象の発話がありません。",
     preserved: NOTHING_CHANGED,
-    next: "Segment を選んでください。",
+    next: "発話を選んでください。",
   },
   SplitAtEdge: {
     impact: "先頭・末尾では分割できません。",
@@ -195,12 +195,12 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
   MergeNotAdjacent: {
     impact: "隣り合っていないため結合できません。",
     preserved: NOTHING_CHANGED,
-    next: "隣り合う Segment を選んでください。",
+    next: "隣り合う発話を選んでください。",
   },
   ChunksNotAdjacent: {
     impact: "隣り合っていないため結合できません。",
     preserved: NOTHING_CHANGED,
-    next: "隣り合う Chunk を選んでください。",
+    next: "隣り合うチャンクを選んでください。",
   },
   GraphemeBoundary: {
     impact: "文字の途中は指定できません。",

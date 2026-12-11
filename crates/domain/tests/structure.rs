@@ -324,7 +324,7 @@ fn chunk結合はsegmentの時刻と話者を変えず関連だけを再導出�
     let d = standard();
     let merged = merge_chunks(&d, &[c(1), c(2)], &mut SequentialIdSource::default()).unwrap();
     let [merged_chunk] = merged.chunks() else {
-        panic!("Chunkは1つ")
+        panic!("チャンクは1つ")
     };
     assert_eq!(merged_chunk.range, range(0, 32_000));
     assert!(Arc::ptr_eq(&d.segments()[0], &merged.segments()[0])); // Segmentはそのまま

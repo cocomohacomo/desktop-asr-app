@@ -28,7 +28,7 @@ fn id(value: impl std::fmt::Display) -> Id16 {
 }
 
 fn offset(value: usize) -> u32 {
-    u32::try_from(value).expect("1つのSegmentの書記素数は u32 に収まる")
+    u32::try_from(value).expect("1つの発話の書記素数は u32 に収まる")
 }
 
 /// 文書全体の射影。

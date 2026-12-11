@@ -41,14 +41,14 @@ impl TranscriptDocument {
             if !chunk_ids.insert(chunk.id) {
                 return fail(
                     ErrorKind::DuplicateId,
-                    format!("Chunk ID が重複しています: {}", chunk.id),
+                    format!("チャンク ID が重複しています: {}", chunk.id),
                 );
             }
             if i > 0 && chunks[i - 1].range.intersects(&chunk.range) {
                 return fail(
                     ErrorKind::ChunksOverlap,
                     format!(
-                        "Chunkの範囲が重なっています: {:?} / {:?}",
+                        "チャンクの範囲が重なっています: {:?} / {:?}",
                         chunks[i - 1],
                         chunk
                     ),
@@ -61,14 +61,14 @@ impl TranscriptDocument {
             if index.insert(segment.id(), i).is_some() {
                 return fail(
                     ErrorKind::DuplicateId,
-                    format!("Segment ID が重複しています: {}", segment.id()),
+                    format!("発話 ID が重複しています: {}", segment.id()),
                 );
             }
             if !chunks.iter().any(|c| c.range.intersects(&segment.range())) {
                 return fail(
                     ErrorKind::SegmentWithoutChunk,
                     format!(
-                        "Segmentに関連するChunkがありません（時間範囲が交差するChunkが必要）: {} {}",
+                        "発話に関連するチャンクがありません（時間範囲が交差するチャンクが必要）: {} {}",
                         segment.id(),
                         segment.range()
                     ),

@@ -463,7 +463,7 @@ fn chunk結合は結合と再認識を1つのundo単位にする() {
     core.apply_delivery(Delivery::Event(final_event("結合後", (2.0, 6.0))));
     let events = core.finish_job(job.id, None);
     assert!(events.iter().any(|e| matches!(e,
-        CoreEvent::UndoStateChanged { undo_label: Some(label), .. } if label == "Chunk結合・再認識")));
+        CoreEvent::UndoStateChanged { undo_label: Some(label), .. } if label == "チャンク結合・再認識")));
     let chunks: Vec<(u64, u64)> = core
         .document()
         .chunks()

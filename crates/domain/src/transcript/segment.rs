@@ -107,7 +107,7 @@ impl Segment {
         language: Option<String>,
     ) -> DomainResult<Self> {
         if chars.is_empty() {
-            return fail(ErrorKind::SegmentEmpty, "空のSegmentは確定できません。");
+            return fail(ErrorKind::SegmentEmpty, "空の発話は確定できません。");
         }
         if chars.iter().any(|c| c.text.is_empty()) {
             return fail(ErrorKind::SegmentEmpty, "空の文字は保持できません。");
@@ -118,7 +118,7 @@ impl Segment {
         {
             return fail(
                 ErrorKind::SegmentContainsLineBreak,
-                "Segment内に改行文字は保持できません。",
+                "発話内に改行文字は保持できません。",
             );
         }
         let texts: Vec<&str> = chars.iter().map(|c| c.text.as_str()).collect();

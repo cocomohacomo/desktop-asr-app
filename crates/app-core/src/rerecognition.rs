@@ -79,7 +79,7 @@ impl Core {
         &mut self,
         chunk_ids: &[Id16],
     ) -> Result<StartedJob, CommandResult> {
-        self.rerecognize_chunks(chunk_ids, "Chunk結合・再認識")
+        self.rerecognize_chunks(chunk_ids, "チャンク結合・再認識")
     }
 
     fn rerecognize_chunks(
@@ -96,7 +96,7 @@ impl Core {
                 None => {
                     return Err(rejected(
                         RejectCode::InvariantViolation,
-                        format!("Chunkがありません: {}", value.0),
+                        format!("チャンクがありません: {}", value.0),
                     ));
                 }
             }
@@ -105,7 +105,7 @@ impl Core {
         let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
             return Err(rejected(
                 RejectCode::InvariantViolation,
-                "再認識するChunkを選んでください。",
+                "再認識するチャンクを選んでください。",
             ));
         };
         if chunks
@@ -114,7 +114,7 @@ impl Core {
         {
             return Err(rejected(
                 RejectCode::ChunksNotAdjacent,
-                "隣接していないChunkはまとめて再認識できません。",
+                "隣接していないチャンクはまとめて再認識できません。",
             ));
         }
         let target = first.range.hull(&last.range);
@@ -133,7 +133,7 @@ impl Core {
                 "再認識する範囲がありません。",
             ));
         };
-        self.start_rerecognition(target, "Chunk分割・再認識")
+        self.start_rerecognition(target, "チャンク分割・再認識")
     }
 
     /// 既存の Chunk 境界（`chunk_id` の終わり＝隣の Chunk の始まり）を `to` へ動かして再認識する。
@@ -147,7 +147,7 @@ impl Core {
         else {
             return Err(rejected(
                 RejectCode::InvariantViolation,
-                format!("Chunkがありません: {}", chunk_id.0),
+                format!("チャンクがありません: {}", chunk_id.0),
             ));
         };
         let boundary = chunk.range.end();
@@ -159,7 +159,7 @@ impl Core {
         else {
             return Err(rejected(
                 RejectCode::ChunksNotAdjacent,
-                "隣に接したChunkが無いため、境界を動かせません。",
+                "隣に接したチャンクが無いため、境界を動かせません。",
             ));
         };
         let rate = self.recognition.audio.as_ref().map_or(0, |a| a.sample_rate);
@@ -172,14 +172,14 @@ impl Core {
             return Err(rejected(
                 RejectCode::NoValidTime,
                 format!(
-                    "動かした後のChunkが短すぎます（{MIN_CONTEXT_SECONDS} 秒以上にしてください）。"
+                    "動かした後のチャンクが短すぎます（{MIN_CONTEXT_SECONDS} 秒以上にしてください）。"
                 ),
             ));
         }
         let Some(target) = SampleRange::new(start, to.0) else {
             return Err(rejected(RejectCode::NoValidTime, "境界の位置が不正です。"));
         };
-        self.start_rerecognition_moving(target, "Chunk境界の変更・再認識", Some(boundary.0))
+        self.start_rerecognition_moving(target, "チャンク境界の変更・再認識", Some(boundary.0))
     }
 
     fn start_rerecognition(

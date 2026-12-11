@@ -71,7 +71,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "PendingEdit",
-      message: "複数の Segment への編集は 1 つの範囲操作で送ってください。",
+      message: "複数の発話への編集は 1 つの範囲操作で送ってください。",
     };
   }
   const from = document.segments.findIndex(
@@ -84,7 +84,7 @@ function crossSegmentEdit(
     return {
       status: "rejected",
       code: "NoTargetSegment",
-      message: "対象の Segment がありません。",
+      message: "対象の発話がありません。",
     };
   }
   const targets = document.segments.slice(from, to + 1);
@@ -176,7 +176,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の Segment がありません。",
+        message: "対象の発話がありません。",
       };
     }
     if (segment.locked) {
@@ -191,7 +191,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "SplitAtEdge",
-        message: "Segment の端では分割できません。",
+        message: "発話の端では分割できません。",
       };
     }
     const leftText = joinGraphemes(parts.slice(0, command.at.offset));
@@ -234,7 +234,7 @@ export function handleEditCommand(
     const afterId = index > 0 ? document.segments[index - 1]!.id : null;
     const segments = [...document.segments];
     segments.splice(index, 1, left, right);
-    mutators.pushHistory("Segment 分割");
+    mutators.pushHistory("発話分割");
     mutators.setDocument({
       ...document,
       segments,
@@ -273,7 +273,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "InvariantViolation",
-        message: "結合には 2 件以上の Segment が必要です。",
+        message: "結合には 2 件以上の発話が必要です。",
       };
     }
     const indices = command.segmentIds.map((sid) =>
@@ -283,7 +283,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の Segment がありません。",
+        message: "対象の発話がありません。",
       };
     }
     const ordered = [...indices].sort((a, b) => a - b);
@@ -292,7 +292,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "MergeNotAdjacent",
-          message: "隣り合う Segment だけ結合できます。",
+          message: "隣り合う発話だけ結合できます。",
         };
       }
     }
@@ -330,7 +330,7 @@ export function handleEditCommand(
     );
     const insertAt = ordered[0]!;
     segments.splice(insertAt, 0, merged);
-    mutators.pushHistory("Segment 結合");
+    mutators.pushHistory("発話結合");
     mutators.setDocument({
       ...document,
       segments,
@@ -369,7 +369,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "InvariantViolation",
-        message: "結合には 2 件以上の Chunk が必要です。",
+        message: "結合には 2 件以上のチャンクが必要です。",
       };
     }
     const indices = command.chunkIds.map((cid) =>
@@ -379,7 +379,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "UnknownItem",
-        message: "対象の Chunk がありません。",
+        message: "対象のチャンクがありません。",
       };
     }
     const ordered = [...indices].sort((a, b) => a - b);
@@ -388,7 +388,7 @@ export function handleEditCommand(
         return {
           status: "rejected",
           code: "ChunksNotAdjacent",
-          message: "隣り合う Chunk だけ結合できます。",
+          message: "隣り合うチャンクだけ結合できます。",
         };
       }
     }
@@ -408,7 +408,7 @@ export function handleEditCommand(
         .filter((cid, i, arr) => arr.indexOf(cid) === i),
     }));
     const baseRevision = document.docRevision;
-    mutators.pushHistory("Chunk 結合");
+    mutators.pushHistory("チャンク結合");
     mutators.setDocument({
       ...document,
       chunks,
@@ -442,7 +442,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の Segment がありません。",
+        message: "対象の発話がありません。",
       };
     }
     const missing = segmentIds.filter(
@@ -452,7 +452,7 @@ export function handleEditCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の Segment がありません。",
+        message: "対象の発話がありません。",
       };
     }
     if (

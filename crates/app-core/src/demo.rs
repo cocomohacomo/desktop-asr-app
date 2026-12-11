@@ -46,7 +46,7 @@ fn segment(n: u32, start: u64, end: u64, parts: &[(&str, char)]) -> Arc<Segment>
             TimePrecision::Segment,
             Some("ja".into()),
         )
-        .expect("有効なSegment"),
+        .expect("有効な発話"),
     )
 }
 
@@ -67,7 +67,7 @@ pub fn document() -> (TranscriptDocument, Vec<SpeakerEntry>) {
         TimePrecision::ChunkFallback,
         Some("ja".into()),
     )
-    .expect("有効なSegment");
+    .expect("有効な発話");
     let segments = vec![
         segment(1, 0, 4 * S, &[("本日の打ち合わせを始めます。", 'a')]),
         segment(

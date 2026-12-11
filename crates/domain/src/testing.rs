@@ -72,7 +72,7 @@ pub fn seg(
             TimePrecision::Segment,
             None,
         )
-        .expect("有効なSegment"),
+        .expect("有効な発話"),
     )
 }
 
@@ -97,7 +97,7 @@ pub fn aligned(
         .collect();
     Arc::new(
         Segment::new(s(n), range(start, end), chars, TimePrecision::Segment, None)
-            .expect("有効なSegment"),
+            .expect("有効な発話"),
     )
 }
 
@@ -118,7 +118,7 @@ pub fn with_speakers(
         .collect();
     Arc::new(
         Segment::new(s(n), range(start, end), chars, TimePrecision::Segment, None)
-            .expect("有効なSegment"),
+            .expect("有効な発話"),
     )
 }
 

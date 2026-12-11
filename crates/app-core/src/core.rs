@@ -432,13 +432,13 @@ impl Core {
             Command::SplitSegment {
                 base_doc_revision,
                 at,
-            } => self.edit(*base_doc_revision, "Segment分割", |doc, ids| {
+            } => self.edit(*base_doc_revision, "発話分割", |doc, ids| {
                 Ok(structure::split_segment(doc, position(at)?, ids)?.document)
             }),
             Command::MergeSegments {
                 base_doc_revision,
                 segment_ids,
-            } => self.edit(*base_doc_revision, "Segment結合", |doc, ids| {
+            } => self.edit(*base_doc_revision, "発話結合", |doc, ids| {
                 let targets = segment_ids
                     .iter()
                     .map(segment_id)
@@ -448,7 +448,7 @@ impl Core {
             Command::MergeChunks {
                 base_doc_revision,
                 chunk_ids,
-            } => self.edit(*base_doc_revision, "Chunk結合", |doc, ids| {
+            } => self.edit(*base_doc_revision, "チャンク結合", |doc, ids| {
                 let targets = chunk_ids
                     .iter()
                     .map(chunk_id)

@@ -15,7 +15,7 @@ const segments = [
 ];
 
 describe("selectionSpan", () => {
-  it("Segment をまたぐ選択を文書順の範囲にする", () => {
+  it("発話をまたぐ選択を文書順の範囲にする", () => {
     expect(
       selectionSpan(
         segments,
@@ -41,7 +41,7 @@ describe("selectionSpan", () => {
     });
   });
 
-  it("空の選択・書記素の途中・不明な Segment は null", () => {
+  it("空の選択・書記素の途中・不明な発話は null", () => {
     const p = { segmentId: "a", codeUnit: 2 };
     expect(selectionSpan(segments, p, p)).toBeNull();
     expect(
@@ -66,13 +66,13 @@ describe("spanEditOp / segmentsInSpan", () => {
       text: "XY",
     });
   });
-  it("範囲内の Segment を文書順に返す", () => {
+  it("範囲内の発話を文書順に返す", () => {
     expect(segmentsInSpan(segments, range)).toEqual(["a", "b", "c"]);
   });
 });
 
 describe("spanText", () => {
-  it("本文だけを Segment ごとに改行でつなぐ", () => {
+  it("本文だけを発話ごとに改行でつなぐ", () => {
     expect(
       spanText(segments, {
         start: { segmentId: "a", offset: 3 },

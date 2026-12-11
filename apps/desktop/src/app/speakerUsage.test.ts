@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { speakerUsage } from "./speakerUsage.ts";
 
 describe("speakerUsage", () => {
-  it("Segment 単位で話者の参照を数え、未割当は空文字", () => {
+  it("発話単位で話者の参照を数え、未割当は空文字", () => {
     const usage = speakerUsage([
       {
         speakerSpans: [

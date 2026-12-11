@@ -81,8 +81,8 @@ export const FIXED_SHORTCUTS: readonly {
   label: string;
   category: ShortcutCategory;
 }[] = [
-  { keys: "Enter / F2（Segment）", label: "編集開始", category: "編集" },
-  { keys: "Enter（編集中）", label: "Segment 確定", category: "編集" },
+  { keys: "Enter / F2（発話）", label: "編集開始", category: "編集" },
+  { keys: "Enter（編集中）", label: "発話確定", category: "編集" },
   {
     keys: "Esc（編集中・仮操作）",
     label: "破棄 / 仮境界取消",
@@ -92,7 +92,7 @@ export const FIXED_SHORTCUTS: readonly {
   { keys: "Shift+↑↓（波形）", label: "仮境界を微調整", category: "再生・認識" },
   {
     keys: "Shift+←→（チャンク）",
-    label: "隣接 Chunk を選択拡張",
+    label: "隣接チャンクを選択拡張",
     category: "再生・認識",
   },
   {
@@ -102,7 +102,7 @@ export const FIXED_SHORTCUTS: readonly {
   },
   {
     keys: "M（チャンク選択）",
-    label: "隣り合う Chunk を結合",
+    label: "隣り合うチャンクを結合",
     category: "再生・認識",
   },
   { keys: "Tab", label: "フォーカス移動", category: "表示" },

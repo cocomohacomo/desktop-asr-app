@@ -91,7 +91,7 @@ impl DocumentChange {
             if i < b.len() && j < a.len() {
                 assert!(
                     Arc::ptr_eq(&b[i], &a[j]),
-                    "Segmentの順序が入れ替わる変更は差分として表現できません。"
+                    "発話の順序が入れ替わる変更は差分として表現できません。"
                 );
                 anchor = Some(b[i].id());
                 i += 1;
@@ -151,15 +151,13 @@ impl DocumentChange {
                 Some(anchor) => match segments.iter().position(|s| s.id() == anchor) {
                     Some(i) => i + 1,
                     None => {
-                        return conflict(format!(
-                            "位置決めに使うSegmentが見つかりません: {anchor}"
-                        ));
+                        return conflict(format!("位置決めに使う発話が見つかりません: {anchor}"));
                     }
                 },
                 None => 0,
             };
             let Some(actual) = segments.get(start..start + expected.len()) else {
-                return conflict("変更対象のSegmentが見つかりません。");
+                return conflict("変更対象の発話が見つかりません。");
             };
             if let Some((_, e)) = actual
                 .iter()
@@ -167,7 +165,7 @@ impl DocumentChange {
                 .find(|(x, e)| !Arc::ptr_eq(x, e))
             {
                 return conflict(format!(
-                    "変更対象のSegmentが別の操作で変更されています: {}",
+                    "変更対象の発話が別の操作で変更されています: {}",
                     e.id()
                 ));
             }
@@ -183,7 +181,7 @@ impl DocumentChange {
             .iter()
             .any(|c| !current.chunks().contains(c))
         {
-            return conflict("変更対象のChunkが別の操作で変更されています。");
+            return conflict("変更対象のチャンクが別の操作で変更されています。");
         }
         let mut chunks: Vec<Chunk> = current
             .chunks()

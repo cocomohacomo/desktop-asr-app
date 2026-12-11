@@ -106,6 +106,13 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
     target: { kind: "asrPane" },
   },
   {
+    name: "波形の拡大率・チャンネル別表示",
+    scope: "この PC",
+    where: "編集画面 › 波形ペインの見出し",
+    storedIn: "この PC のブラウザ領域",
+    target: { kind: "editor" },
+  },
+  {
     name: "自動保存・バックアップ間隔",
     scope: "アプリ共通",
     where: "ホーム › プロジェクトのバックアップ",

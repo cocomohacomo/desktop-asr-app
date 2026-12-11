@@ -107,7 +107,7 @@ impl Core {
         let segment = self.document().segment(id).ok_or_else(|| {
             rejected(
                 RejectCode::NoTargetSegment,
-                "再生するSegmentが見つかりません。",
+                "再生する発話が見つかりません。",
             )
         })?;
         let range = segment.range();
@@ -121,7 +121,7 @@ impl Core {
         if range.start().0 >= frames {
             return Err(rejected(
                 RejectCode::NoValidTime,
-                "このSegmentは有効な音声時間がないため再生できません。",
+                "この発話は有効な音声時間がないため再生できません。",
             ));
         }
         Ok(range)
@@ -144,7 +144,7 @@ impl Core {
                 let Some(segment) = self.playback.segment else {
                     return rejected(
                         RejectCode::NoTargetSegment,
-                        "再生するSegmentがありません。本文にカーソルを置いてください。",
+                        "再生する発話がありません。本文にカーソルを置いてください。",
                     );
                 };
                 let source = match self.playable_source() {
@@ -175,7 +175,7 @@ impl Core {
         let Some(segment) =
             SegmentId::parse(&id.0).filter(|s| self.document().segment(*s).is_some())
         else {
-            return rejected(RejectCode::NoTargetSegment, "Segmentが見つかりません。");
+            return rejected(RejectCode::NoTargetSegment, "発話が見つかりません。");
         };
         if self.playback.segment == Some(segment) {
             return (CommandResult::Accepted, Vec::new(), Vec::new());
@@ -286,7 +286,7 @@ impl Core {
                     CoreEvent::Notice {
                         level: NoticeLevel::Info,
                         code: "playbackTargetRemoved".into(),
-                        message: "再生中のSegmentがなくなったため、再生を止めました。".into(),
+                        message: "再生中の発話がなくなったため、再生を止めました。".into(),
                     },
                 ],
                 vec![PlaybackAction::Stop],

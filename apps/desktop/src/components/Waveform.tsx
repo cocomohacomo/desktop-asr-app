@@ -1,3 +1,4 @@
+import { loadWaveformPrefs, saveWaveformPrefs } from "../app/waveformPrefs.ts";
 import type {
   Command,
   CommandResult,
@@ -98,8 +99,13 @@ export function Waveform({
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const dragKind = useRef<"none" | "boundary" | "range">("none");
   const [view, setView] = useState({ top: 0, height: 0 });
-  const [zoom, setZoom] = useState(1);
-  const [perChannel, setPerChannel] = useState(false);
+  // 拡大率とチャンネル別は、開き直しても残す（この PC に保存。UX-09）。
+  const [initialPrefs] = useState(loadWaveformPrefs);
+  const [zoom, setZoom] = useState(initialPrefs.zoom);
+  const [perChannel, setPerChannel] = useState(initialPrefs.perChannel);
+  useEffect(() => {
+    saveWaveformPrefs({ zoom, perChannel });
+  }, [zoom, perChannel]);
   const canShowChannelView = (document?.audio?.channels ?? 1) > 1;
   const effectivePerChannel = canShowChannelView && perChannel;
   const seconds = total / rate;

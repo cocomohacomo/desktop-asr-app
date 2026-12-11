@@ -130,7 +130,7 @@ pub fn replace(
         Some(caret) => insert(&deleted.document, caret, input),
         None => Err(DomainError::new(
             ErrorKind::NoTargetSegment,
-            "選択範囲のSegmentがすべて削除されるため、入力文字の所属先Segmentがありません。",
+            "選択範囲の発話がすべて削除されるため、入力文字の所属先発話がありません。",
         )),
     }
 }

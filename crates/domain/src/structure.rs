@@ -25,7 +25,7 @@ pub fn split_segment(
     if position.offset == 0 || position.offset >= segment.len() {
         return fail(
             ErrorKind::SplitAtEdge,
-            "Segmentの先頭・末尾では分割できません（空Segmentを作らない）。",
+            "発話の先頭・末尾では分割できません（空発話を作らない）。",
         );
     }
 
@@ -78,33 +78,24 @@ pub fn merge_segments(
     ids: &mut dyn IdSource,
 ) -> DomainResult<EditResult> {
     if segment_ids.len() < 2 {
-        return fail(
-            ErrorKind::MergeTooFew,
-            "結合には2つ以上のSegmentが必要です。",
-        );
+        return fail(ErrorKind::MergeTooFew, "結合には2つ以上の発話が必要です。");
     }
     let mut indexes = Vec::with_capacity(segment_ids.len());
     for &id in segment_ids {
         let Some(i) = document.index_of(id) else {
-            return fail(
-                ErrorKind::UnknownSegment,
-                format!("Segmentがありません: {id}"),
-            );
+            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
         };
         indexes.push(i);
     }
     indexes.sort_unstable();
     indexes.dedup();
     if indexes.len() < 2 {
-        return fail(
-            ErrorKind::MergeTooFew,
-            "結合には2つ以上のSegmentが必要です。",
-        );
+        return fail(ErrorKind::MergeTooFew, "結合には2つ以上の発話が必要です。");
     }
     if indexes.windows(2).any(|w| w[1] != w[0] + 1) {
         return fail(
             ErrorKind::MergeNotAdjacent,
-            "隣接していないSegmentは結合できません（間のSegmentを暗黙に結合しない）。",
+            "隣接していない発話は結合できません（間の発話を暗黙に結合しない）。",
         );
     }
 
@@ -219,10 +210,7 @@ pub fn assign_speaker(
     let mut segments = document.segments().to_vec();
     for &id in segment_ids {
         let Some(index) = document.index_of(id) else {
-            return fail(
-                ErrorKind::UnknownSegment,
-                format!("Segmentがありません: {id}"),
-            );
+            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
         };
         let segment = &document.segments()[index];
         let chars = segment
@@ -252,7 +240,7 @@ pub fn assign_speaker_to_span_at(
         .speaker_spans()
         .into_iter()
         .find(|s| s.start <= char_index && char_index < s.end())
-        .expect("空でないSegmentの各文字はいずれかのspanに属する");
+        .expect("空でない発話の各文字はいずれかのspanに属する");
 
     let mut chars = segment.chars().to_vec();
     for c in &mut chars[span.start..span.end()] {
@@ -278,14 +266,20 @@ pub fn merge_chunks(
     let mut targets: Vec<Chunk> = Vec::new();
     for &id in chunk_ids {
         let Some(chunk) = document.chunk(id) else {
-            return fail(ErrorKind::UnknownChunk, format!("Chunkがありません: {id}"));
+            return fail(
+                ErrorKind::UnknownChunk,
+                format!("チャンクがありません: {id}"),
+            );
         };
         if !targets.contains(chunk) {
             targets.push(*chunk);
         }
     }
     if targets.len() < 2 {
-        return fail(ErrorKind::MergeTooFew, "結合には2つ以上のChunkが必要です。");
+        return fail(
+            ErrorKind::MergeTooFew,
+            "結合には2つ以上のチャンクが必要です。",
+        );
     }
     targets.sort_by_key(|c| c.range.start());
     if targets
@@ -294,7 +288,7 @@ pub fn merge_chunks(
     {
         return fail(
             ErrorKind::ChunksNotAdjacent,
-            "隣接していないChunkは結合できません。",
+            "隣接していないチャンクは結合できません。",
         );
     }
 

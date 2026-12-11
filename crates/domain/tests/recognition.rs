@@ -152,7 +152,7 @@ fn 結果で3つのchunkとsegmentを置き換えundoで戻る() {
             range(3 * SEC, 4 * SEC)
         ]
     );
-    assert!(next.chunk(c(4)).is_some(), "範囲外の Chunk は残る");
+    assert!(next.chunk(c(4)).is_some(), "範囲外のチャンクは残る");
     assert!(
         next.chunk(c(1)).is_none() && next.chunk(c(2)).is_none(),
         "ID は新規"

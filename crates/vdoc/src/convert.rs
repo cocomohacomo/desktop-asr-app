@@ -186,14 +186,14 @@ fn segment_of(
     let mut next = 0;
     for span in &dto.speakers {
         if span.from != next || span.len == 0 || span.from + span.len > chars.len() {
-            return reference(format!("Segment {} の話者の範囲が不正です。", dto.id));
+            return reference(format!("発話 {} の話者の範囲が不正です。", dto.id));
         }
         let speaker = match &span.speaker {
             None => None,
             Some(value) => {
                 let speaker = SpeakerId(id(value, "話者")?);
                 if !speakers.contains(&speaker) {
-                    return reference(format!("Segment {} の話者 {value} がありません。", dto.id));
+                    return reference(format!("発話 {} の話者 {value} がありません。", dto.id));
                 }
                 Some(speaker)
             }
@@ -204,10 +204,7 @@ fn segment_of(
         next = span.from + span.len;
     }
     if next != chars.len() {
-        return reference(format!(
-            "Segment {} の話者の範囲が本文と合いません。",
-            dto.id
-        ));
+        return reference(format!("発話 {} の話者の範囲が本文と合いません。", dto.id));
     }
 
     if let Some(times) = times {
@@ -215,7 +212,7 @@ fn segment_of(
         for t in &times.chars {
             if t.index >= chars.len() || !seen.insert(t.index) || t.end.is_some_and(|e| e < t.start)
             {
-                return reference(format!("Segment {} の文字時刻が不正です。", dto.id));
+                return reference(format!("発話 {} の文字時刻が不正です。", dto.id));
             }
             chars[t.index].alignment = Some(CharAlignment {
                 start: SamplePosition(t.start),
@@ -264,7 +261,7 @@ pub(crate) fn from_files(
             range: range(c.start, c.end, "Chunk", &c.id)?,
         };
         if audio_frames.is_some_and(|frames| c.end > frames) {
-            return reference(format!("Chunk {} が音声の外にあります。", c.id));
+            return reference(format!("チャンク {} が音声の外にあります。", c.id));
         }
         chunks.push(chunk);
     }
@@ -281,7 +278,7 @@ pub(crate) fn from_files(
         segments.push(Arc::new(segment));
     }
     if let Some(orphan) = times.keys().next() {
-        return reference(format!("文字時刻の Segment {orphan} がありません。"));
+        return reference(format!("文字時刻の発話 {orphan} がありません。"));
     }
 
     let mut lineage = Vec::with_capacity(files.lineage.records.len());
@@ -310,7 +307,7 @@ pub(crate) fn from_files(
         .zip(&files.chunks.chunks)
         .any(|(a, b)| a.id.to_string() != b.id)
     {
-        return reference("Chunk が時間の順に並んでいません。");
+        return reference("チャンクが時間の順に並んでいません。");
     }
     Ok((document, speakers))
 }

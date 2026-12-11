@@ -257,7 +257,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "対象の Segment がありません。",
+        message: "対象の発話がありません。",
       };
     }
     if (current.locked) {

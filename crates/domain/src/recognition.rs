@@ -224,13 +224,13 @@ pub struct RecognizedSegment {
 /// 計画の Chunk・Segment がすべて文書にあるか。
 fn check_plan(document: &TranscriptDocument, plan: &RecognitionPlan) -> DomainResult<()> {
     if let Some(id) = plan.chunks.iter().find(|id| document.chunk(**id).is_none()) {
-        return fail(ErrorKind::UnknownChunk, format!("Chunkがありません: {id}"));
+        return fail(
+            ErrorKind::UnknownChunk,
+            format!("チャンクがありません: {id}"),
+        );
     }
     if let Some(id) = plan.segments.iter().find(|id| !document.contains(**id)) {
-        return fail(
-            ErrorKind::UnknownSegment,
-            format!("Segmentがありません: {id}"),
-        );
+        return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
     }
     Ok(())
 }

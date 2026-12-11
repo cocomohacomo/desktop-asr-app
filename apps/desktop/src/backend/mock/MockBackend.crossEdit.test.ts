@@ -20,7 +20,7 @@ async function snapshot(
   });
 }
 
-describe("MockBackend UX-04 Segment をまたぐ編集", () => {
+describe("MockBackend UX-04 発話をまたぐ編集", () => {
   it("1 つの置換で先頭の残り＋入力と末尾の残りを残し、間を消す", async () => {
     const backend = createMockBackend("editing");
     await nextTick();
@@ -56,7 +56,7 @@ describe("MockBackend UX-04 Segment をまたぐ編集", () => {
     );
   });
 
-  it("複数の操作に分けた Segment 横断は拒否する", async () => {
+  it("複数の操作に分けた発話横断は拒否する", async () => {
     const backend = createMockBackend("editing");
     await nextTick();
     const doc = await snapshot(backend);

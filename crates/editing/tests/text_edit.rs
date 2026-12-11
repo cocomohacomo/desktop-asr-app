@@ -31,7 +31,7 @@ fn 挿入文字は挿入位置のsegmentに属し時刻は未割り当て() {
     );
     let result = insert(&d, at(1, 1), "XY").unwrap();
     let [segment] = result.document.segments() else {
-        panic!("Segmentは1つ")
+        panic!("発話は1つ")
     };
     assert_eq!(segment.text(), "あXYいう");
     assert!(segment.chars()[1].alignment.is_none());

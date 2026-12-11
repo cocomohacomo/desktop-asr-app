@@ -24,7 +24,7 @@ describe("MockBackend APP-05/10", () => {
     expect(batch?.type === "BatchChanged" && batch.batch.jobs.length).toBe(2);
   });
 
-  it("RequestReRecognition で Segment が locked になる", async () => {
+  it("RequestReRecognition で発話が locked になる", async () => {
     const backend = createMockBackend("editing");
     const events: CoreEvent[] = [];
     backend.subscribe((e) => events.push(e));

@@ -122,7 +122,7 @@ export function handleRecognitionCommand(
       return {
         status: "rejected",
         code: "InvariantViolation",
-        message: "再認識する Chunk がありません。",
+        message: "再認識するチャンクがありません。",
       };
     }
     const document = mutators.getDocument();
@@ -133,7 +133,7 @@ export function handleRecognitionCommand(
       return {
         status: "rejected",
         code: "UnknownItem",
-        message: "対象の Chunk が見つかりません。",
+        message: "対象のチャンクが見つかりません。",
       };
     }
     const start = Math.min(...chunks.map((c) => c.start));
@@ -189,7 +189,7 @@ export function handleRecognitionCommand(
       return {
         status: "rejected",
         code: "NoTargetSegment",
-        message: "範囲に Segment がありません。",
+        message: "範囲に発話がありません。",
       };
     }
     const jobId = id("j", bundle.nextJobSerial);

@@ -1041,11 +1041,11 @@ export function Transcript({
       {pendingLeave && editingSegment && (
         <ConfirmDialog
           title="未確定の本文編集があります"
-          body="現在の Segment を離れる操作はまだ実行していません。"
+          body="現在の発話を離れる操作はまだ実行していません。"
           details={[
             {
               label: "対象",
-              text: `${formatClock(editingSegment.start, rate)} · 編集中の Segment`,
+              text: `${formatClock(editingSegment.start, rate)} · 編集中の発話`,
             },
             {
               label: "変更",

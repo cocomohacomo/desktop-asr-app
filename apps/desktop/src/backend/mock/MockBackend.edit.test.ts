@@ -48,7 +48,7 @@ describe("MockBackend APP-04 split/merge/assign", () => {
     ).resolves.toEqual({ status: "accepted" });
   });
 
-  it("MergeChunks で隣り合う Chunk を結合できる", async () => {
+  it("MergeChunks で隣り合うチャンクを結合できる", async () => {
     const backend = createMockBackend("suggestions");
     const events: CoreEvent[] = [];
     backend.subscribe((e) => events.push(e));

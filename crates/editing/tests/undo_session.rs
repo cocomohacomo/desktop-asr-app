@@ -32,11 +32,11 @@ fn 分割のundoはidと系譜と時刻を含めて復元しredoで再適用す�
     let split = split_segment(&d, at(1, 2), &mut SequentialIdSource::default())
         .unwrap()
         .document;
-    history.record("Segment分割", DocumentChange::compute(&d, &split));
+    history.record("発話分割", DocumentChange::compute(&d, &split));
 
     let undone = history.undo(&split).unwrap();
     let [restored] = undone.segments() else {
-        panic!("Segmentは1つ")
+        panic!("発話は1つ")
     };
     assert!(Arc::ptr_eq(&d.segments()[0], restored));
     assert_eq!(undone.lineage().len(), 0);
@@ -54,7 +54,7 @@ fn undoは操作後に届いた範囲外のfinalを消さない() {
     let merged = merge_segments(&d, &[s(1), s(2)], &mut SequentialIdSource::default())
         .unwrap()
         .document;
-    history.record("Segment結合", DocumentChange::compute(&d, &merged));
+    history.record("発話結合", DocumentChange::compute(&d, &merged));
     let with_final = append_final(&merged, 50, "新しい発話");
     let undone = history.undo(&with_final).unwrap();
     assert_eq!(texts(&undone), "こんにちは|今日は|晴れです|新しい発話");
@@ -70,7 +70,7 @@ fn chunk結合のundoはchunkと系譜を戻す() {
         &mut SequentialIdSource::default(),
     )
     .unwrap();
-    history.record("Chunk結合", DocumentChange::compute(&d, &merged));
+    history.record("チャンク結合", DocumentChange::compute(&d, &merged));
     let undone = history.undo(&merged).unwrap();
     assert_eq!(undone.chunks(), d.chunks());
     assert_eq!(undone.lineage().len(), 0);

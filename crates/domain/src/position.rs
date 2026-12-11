@@ -50,14 +50,14 @@ pub fn locate(
     let Some(index) = document.index_of(position.segment) else {
         return fail(
             ErrorKind::UnknownSegment,
-            format!("Segmentがありません: {}", position.segment),
+            format!("発話がありません: {}", position.segment),
         );
     };
     let segment = Arc::clone(&document.segments()[index]);
     if position.offset > segment.len() {
         return fail(
             ErrorKind::InvalidPosition,
-            format!("位置がSegmentの範囲外です: {position:?}"),
+            format!("位置が発話の範囲外です: {position:?}"),
         );
     }
     Ok((index, segment))
