@@ -118,7 +118,7 @@ export function handleSettingsCommand(
       asr.recognitionMode = command.mode;
       asr.recognitionModeNote =
         command.mode === "separate"
-          ? "音声は 1 チャンネルにまとめて認識しているため、チャンネル別の認識はまだ行われません（mix と同じ結果になります）。"
+          ? "チャンネルごとに 1 人の話者として認識します。1 チャンネルの音声は mix と同じ結果になります。"
           : null;
     }
     bundle.asr = asr;

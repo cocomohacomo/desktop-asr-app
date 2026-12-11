@@ -181,6 +181,18 @@ impl Engine {
         .map(drop)
     }
 
+    /// 時刻のそろった多チャンネルの 16 kHz PCM（インターリーブ）を渡す。扱いはオプション `input_mode`。
+    pub fn push_interleaved(&mut self, frames: &[f32], channels: u16) -> Result<()> {
+        let channels_i32 = i32::from(channels.max(1));
+        let n = i32::try_from(frames.len() / usize::from(channels.max(1)))
+            .map_err(|_| AsrError::InvalidOptions("一度に渡す音声が長すぎます".into()))?;
+        // SAFETY: frames は呼び出し中有効で、n * channels 個の値を持つ。
+        check!(self, "asr_engine_push_pcm_interleaved", unsafe {
+            (self.api.asr_engine_push_pcm_interleaved)(self.raw, frames.as_ptr(), n, channels_i32)
+        })
+        .map(drop)
+    }
+
     /// バッファ中の発話を確定させる（ワーカーのキュー済み Final も待つ）。
     pub fn flush(&mut self) -> Result<()> {
         // SAFETY: raw は有効。

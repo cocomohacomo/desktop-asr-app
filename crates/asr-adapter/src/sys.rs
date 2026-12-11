@@ -231,6 +231,7 @@ api! {
     asr_error_name: fn(i32) -> *const c_char;
     asr_engine_set_callback: fn(*mut AsrEngine, Option<EventCallback>, *mut c_void);
     asr_engine_push_pcm: fn(*mut AsrEngine, *const f32, i32) -> c_int;
+    asr_engine_push_pcm_interleaved: fn(*mut AsrEngine, *const f32, i32, i32) -> c_int;
     asr_engine_flush: fn(*mut AsrEngine) -> c_int;
     asr_engine_drain: fn(*mut AsrEngine) -> c_int;
     asr_engine_reset: fn(*mut AsrEngine) -> c_int;

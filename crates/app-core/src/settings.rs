@@ -218,13 +218,12 @@ fn language_unavailable(code: &str) -> Option<String> {
     }
 }
 
-/// 選んだモードがそのまま働かない理由。今の取り込み・録音は音声を 1 チャンネルにまとめて
-/// 渡すため、separate のチャンネル別認識は行われない（auto は 1 チャンネルなら mix を選ぶ）。
+/// 選んだモードの補足。separate はチャンネルごとに認識するが、1 チャンネルの音声には分けるものが無い。
 fn mode_note(mode: RecognitionMode) -> Option<String> {
     match mode {
         RecognitionMode::Mix | RecognitionMode::Auto => None,
         RecognitionMode::Separate => Some(
-            "音声は 1 チャンネルにまとめて認識しているため、チャンネル別の認識はまだ行われません（mix と同じ結果になります）。"
+            "チャンネルごとに 1 人の話者として認識します。1 チャンネルの音声は mix と同じ結果になります。"
                 .into(),
         ),
     }

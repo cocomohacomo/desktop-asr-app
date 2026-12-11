@@ -868,7 +868,7 @@ fn audio_cache_failed(reason: &str) -> CoreEvent {
     }
 }
 
-/// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz mono へ変換しながら供給する。
+/// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz へ変換しながら供給する。
 fn feed_file(
     recognizer: &dyn Recognizer,
     source: &audio::AudioSource,
@@ -877,10 +877,10 @@ fn feed_file(
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
-    let mut resampler = audio::StreamResampler::new(reader.sample_rate(), reader.channels())
-        .map_err(|e| e.to_string())?;
+    let mut feeder =
+        crate::recognition::FileFeeder::new(recognizer, reader.sample_rate(), reader.channels())?;
     let frames = u64::from(reader.sample_rate());
-    let (mut position, mut raw, mut pcm) = (start, Vec::new(), Vec::new());
+    let (mut position, mut raw) = (start, Vec::new());
     while position < end {
         if stop.load(Ordering::Acquire) {
             return Ok(());
@@ -894,18 +894,9 @@ fn feed_file(
             break;
         }
         position += n as u64;
-        resampler
-            .process(&raw, &mut pcm)
-            .map_err(|e| e.to_string())?;
-        if !pcm.is_empty() {
-            recognizer.feed(std::mem::take(&mut pcm))?;
-        }
+        feeder.feed(recognizer, &raw)?;
     }
-    resampler.finish(&mut pcm).map_err(|e| e.to_string())?;
-    if !pcm.is_empty() {
-        recognizer.feed(pcm)?;
-    }
-    Ok(())
+    feeder.finish(recognizer)
 }
 
 /// 認識器の呼び出しを panic から守る。落ちたらアクターへ知らせ（作り直す）、失敗として返す。

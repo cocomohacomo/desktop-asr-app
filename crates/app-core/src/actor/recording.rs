@@ -9,9 +9,25 @@ use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
 use contract::{Command, CommandResult, CoreEvent, SamplePos, StreamEvent};
 
 use super::{Actor, Message, guarded, unavailable};
+use crate::Recognizer;
 use crate::recording::RecordingStart;
 
 impl Actor {
+    /// 認識器があれば、新しい時間軸で供給を始める。
+    fn recording_recognizer(&self) -> Option<Arc<dyn Recognizer>> {
+        self.services
+            .recognizer
+            .clone()
+            .filter(|_| self.core.engine_usable())
+            .filter(|r| match r.new_session() {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("app-core: 録音中の認識を始められません: {e}");
+                    false
+                }
+            })
+    }
+
     pub(super) fn start_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
         let Some(microphone) = self.services.microphone.clone() else {
             return unavailable("録音機能がありません。");
@@ -35,19 +51,14 @@ impl Actor {
         config
             .emergency_dir
             .clone_from(&self.services.emergency_dir);
-        // 認識器があれば、新しい時間軸で供給を始める。
-        let recognizer = self
-            .services
-            .recognizer
-            .clone()
-            .filter(|_| self.core.engine_usable())
-            .filter(|r| match r.new_session() {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("app-core: 録音中の認識を始められません: {e}");
-                    false
-                }
-            });
+        let recognizer = self.recording_recognizer();
+        // 認識モードが mix 以外なら、多チャンネルを分けたまま認識へ渡す。
+        config.keep_channels = recognizer.as_ref().is_some_and(|r| r.keeps_channels());
+        let channels = if config.keep_channels {
+            source.channels().max(1)
+        } else {
+            1
+        };
         let start = RecordingStart {
             path: config.journal_path.to_string_lossy().into_owned(),
             sample_rate: source.sample_rate(),
@@ -69,13 +80,14 @@ impl Actor {
                 let _ = sender.send(Message::Recording(Box::new(event)));
             }),
             on_pcm: Box::new(move |pcm| {
-                let samples = pcm.len() as u64;
+                // 時間はチャンネルあたりのサンプル数で数える。
+                let samples = (pcm.len() / usize::from(channels)) as u64;
                 let from16 = fed16;
                 fed16 += samples;
                 let Some(recognizer) = &feed else {
                     return;
                 };
-                let Err(reason) = recognizer.feed_live(pcm) else {
+                let Err(reason) = feed_live(recognizer.as_ref(), pcm, channels) else {
                     return;
                 };
                 let to_frame = |s: u64| s * rate / asr_adapter::SAMPLE_RATE as u64;
@@ -297,4 +309,13 @@ fn add_range(ranges: &mut Vec<(u64, u64)>, (from, to): (u64, u64)) {
         return;
     }
     ranges.push((from, to));
+}
+
+/// 録音の音声を認識へ渡す（2 チャンネル以上ならインターリーブのまま）。
+fn feed_live(recognizer: &dyn Recognizer, pcm: Vec<f32>, channels: u16) -> Result<(), String> {
+    if channels > 1 {
+        recognizer.feed_live_channels(pcm, channels)
+    } else {
+        recognizer.feed_live(pcm)
+    }
 }

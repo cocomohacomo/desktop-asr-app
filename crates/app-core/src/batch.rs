@@ -421,9 +421,9 @@ fn feed_governed(
         RecognitionInput::File(source) | RecognitionInput::FileRange { source, .. } => {
             let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
             let rate = reader.sample_rate();
-            let mut resampler =
-                audio::StreamResampler::new(rate, reader.channels()).map_err(|e| e.to_string())?;
-            let (mut position, mut raw, mut pcm) = (0u64, Vec::new(), Vec::new());
+            let mut feeder =
+                crate::recognition::FileFeeder::new(recognizer, rate, reader.channels())?;
+            let (mut position, mut raw) = (0u64, Vec::new());
             loop {
                 if !gate(Duration::from_secs(1)) {
                     return Ok(());
@@ -436,18 +436,10 @@ fn feed_governed(
                     break;
                 }
                 position += n as u64;
-                resampler
-                    .process(&raw, &mut pcm)
-                    .map_err(|e| e.to_string())?;
-                if !pcm.is_empty() {
-                    recognizer.feed(std::mem::take(&mut pcm))?;
-                }
+                feeder.feed(recognizer, &raw)?;
                 progress(position);
             }
-            resampler.finish(&mut pcm).map_err(|e| e.to_string())?;
-            if !pcm.is_empty() {
-                recognizer.feed(pcm)?;
-            }
+            feeder.finish(recognizer)?;
         }
     }
     Ok(())

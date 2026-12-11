@@ -50,7 +50,7 @@ pub use recorder::{
     UnsavedTail, emergency_part_path, emergency_parts, gaps_path, read_gaps,
     read_gaps_within_frames,
 };
-pub use resample::{StreamResampler, TARGET_RATE, to_target_rate};
+pub use resample::{ChannelResampler, Converter, StreamResampler, TARGET_RATE, to_target_rate};
 
 /// 書き込み失敗の分類（画面の案内を分けるため, AT-003）。
 #[derive(Debug, Clone, PartialEq, Eq)]

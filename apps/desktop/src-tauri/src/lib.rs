@@ -169,7 +169,7 @@ impl EngineFactory for LiveEngines {
             },
             FeatureEntry {
                 key: K::ArrayMode,
-                state: unavailable("多チャンネルの音声をまだ認識へ渡していません。"),
+                state: S::ModelDependent,
             },
             FeatureEntry {
                 key: K::HotwordsLive,

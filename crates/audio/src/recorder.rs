@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::journal::{JournalFormat, JournalWriter, Storage, merge_part};
-use crate::resample::StreamResampler;
+use crate::resample::Converter;
 use crate::{AudioError, IoFailure};
 
 const SILENCE_CHUNK_FRAMES: usize = 8_192;
@@ -63,6 +63,8 @@ pub struct RecorderConfig {
     pub emergency_dir: Option<PathBuf>,
     /// 録音先に書けない状態がこれだけ続いたら退避先へ切り替える。
     pub spill_after: Duration,
+    /// ASR へ渡す音声のチャンネルを分けたままにする（2 チャンネル以上のとき。既定は mono）。
+    pub keep_channels: bool,
 }
 
 impl RecorderConfig {
@@ -74,6 +76,7 @@ impl RecorderConfig {
             max_unsaved_bytes: 512 * 1024 * 1024,
             emergency_dir: None,
             spill_after: Duration::from_secs(10),
+            keep_channels: false,
             created_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -427,7 +430,8 @@ impl<S: Storage> PartialEq for UnsavedTail<S> {
 /// 録音スレッドが呼ぶ関数。
 pub struct RecorderHandlers {
     pub on_event: Box<dyn FnMut(RecorderEvent) + Send>,
-    /// ASR 用の 16 kHz mono。詰まらないこと（永続化を遅らせないため）。
+    /// ASR 用の 16 kHz（[`RecorderConfig::keep_channels`] なら元のチャンネル数のインターリーブ、
+    /// そうでなければ mono）。詰まらないこと（永続化を遅らせないため）。
     pub on_pcm: Box<dyn FnMut(Vec<f32>) + Send>,
 }
 
@@ -457,7 +461,7 @@ impl Recorder {
             sample_rate: source.sample_rate(),
             channels: source.channels(),
         };
-        let resampler = StreamResampler::new(format.sample_rate, format.channels)?;
+        let resampler = Converter::new(format.sample_rate, format.channels, config.keep_channels)?;
         let journal = JournalWriter::create(&config.journal_path, format, config.created_ms)?;
         let device = source.device_name();
         let stop = Arc::new(AtomicBool::new(false));
@@ -532,7 +536,7 @@ impl Drop for Recorder {
 struct Worker {
     source: Box<dyn Source>,
     journal: JournalWriter,
-    resampler: StreamResampler,
+    resampler: Converter,
     handlers: RecorderHandlers,
     stop: Arc<AtomicBool>,
     interval: Duration,

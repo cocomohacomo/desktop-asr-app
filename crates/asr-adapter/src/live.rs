@@ -112,7 +112,12 @@ impl FeedStats {
 type Call = Box<dyn FnOnce(&mut Engine) + Send>;
 
 enum Command {
-    Pcm { epoch: u64, samples: Vec<f32> },
+    /// `samples` は `channels` チャンネルのインターリーブ（1 なら mono）。
+    Pcm {
+        epoch: u64,
+        channels: u16,
+        samples: Vec<f32>,
+    },
     Call(Call),
     Shutdown,
 }
@@ -216,6 +221,8 @@ pub struct LiveEngine {
     cancel_epoch: Arc<AtomicU64>,
     stopped: Arc<AtomicBool>,
     max_queued: u64,
+    /// オプション `input_mode` が mix 以外（auto・separate）: チャンネルを分けて渡す意味がある。
+    keeps_channels: bool,
 }
 
 impl std::fmt::Debug for LiveEngine {
@@ -254,6 +261,11 @@ impl LiveEngine {
                 eprintln!("asr-adapter: イベントハンドラで panic: {short}");
             },
         );
+        let keeps_channels = config
+            .options
+            .extra
+            .iter()
+            .any(|(key, value)| key == "input_mode" && value != "mix");
         let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
         let counters = Arc::new(Counters::default());
         let cancel_epoch = Arc::new(AtomicU64::new(0));
@@ -276,6 +288,7 @@ impl LiveEngine {
                         cancel_epoch,
                         feed: config.feed,
                         buffer: Vec::new(),
+                        buffer_channels: 1,
                         buffer_epoch: 0,
                     };
                     worker.run(&library, &config.options, config.warmup.as_deref());
@@ -292,7 +305,13 @@ impl LiveEngine {
             cancel_epoch,
             stopped,
             max_queued: config.feed.max_queued_samples.max(1) as u64,
+            keeps_channels,
         }
+    }
+
+    /// 多チャンネルを分けたまま渡す設定か（`input_mode` が auto・separate）。
+    pub fn keeps_channels(&self) -> bool {
+        self.keeps_channels
     }
 
     /// 16 kHz mono の PCM を渡す。待たずに戻る。
@@ -302,20 +321,43 @@ impl LiveEngine {
 
     /// 上限（[`FeedPolicy::max_queued_samples`]）を超えるときは、減るまで待つ（ファイルの認識向け）。
     pub fn feed_owned(&self, samples: Vec<f32>) -> Result<()> {
+        self.feed_interleaved(samples, 1)
+    }
+
+    /// 時刻のそろった多チャンネルの音声（16 kHz、`channels` チャンネルのインターリーブ）を渡す。
+    /// 1 チャンネルなら [`Self::feed_owned`] と同じ。扱い方はオプション `input_mode` に従う。
+    pub fn feed_interleaved(&self, samples: Vec<f32>, channels: u16) -> Result<()> {
         if samples.is_empty() {
             return Ok(());
+        }
+        let channels = channels.max(1);
+        if samples.len() % usize::from(channels) != 0 {
+            return Err(AsrError::InvalidOptions(
+                "多チャンネルの音声がフレームの途中で切れています".into(),
+            ));
         }
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         self.reserve_queue(n, true)?;
-        self.enqueue_reserved(samples, n, true)
+        self.enqueue_reserved(samples, channels, n, true)
     }
 
     /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
     /// 音声そのものは呼び出し側（録音ジャーナル）に残るので、後で再認識できる。
     pub fn try_feed_owned(&self, samples: Vec<f32>) -> Result<()> {
+        self.try_feed_interleaved(samples, 1)
+    }
+
+    /// 多チャンネル（インターリーブ）を待たずに渡す。上限の扱いは [`Self::try_feed_owned`] と同じ。
+    pub fn try_feed_interleaved(&self, samples: Vec<f32>, channels: u16) -> Result<()> {
         if samples.is_empty() {
             return Ok(());
+        }
+        let channels = channels.max(1);
+        if samples.len() % usize::from(channels) != 0 {
+            return Err(AsrError::InvalidOptions(
+                "多チャンネルの音声がフレームの途中で切れています".into(),
+            ));
         }
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
@@ -325,7 +367,7 @@ impl LiveEngine {
             }
             return Err(error);
         }
-        self.enqueue_reserved(samples, n, false)
+        self.enqueue_reserved(samples, channels, n, false)
     }
 
     /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
@@ -357,9 +399,19 @@ impl LiveEngine {
         }
     }
 
-    fn enqueue_reserved(&self, samples: Vec<f32>, n: u64, wait_for_slot: bool) -> Result<()> {
+    fn enqueue_reserved(
+        &self,
+        samples: Vec<f32>,
+        channels: u16,
+        n: u64,
+        wait_for_slot: bool,
+    ) -> Result<()> {
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
-        let command = Command::Pcm { epoch, samples };
+        let command = Command::Pcm {
+            epoch,
+            channels,
+            samples,
+        };
         if wait_for_slot {
             return self.commands.send(command).map_err(|_| {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
@@ -548,6 +600,8 @@ struct Worker {
     cancel_epoch: Arc<AtomicU64>,
     feed: FeedPolicy,
     buffer: Vec<f32>,
+    /// buffer のチャンネル数（インターリーブ）。
+    buffer_channels: u16,
     /// buffer の音声が送られたときの取り消し世代。
     buffer_epoch: u64,
 }
@@ -574,13 +628,21 @@ impl Worker {
 
         while let Ok(command) = self.receiver.recv() {
             match command {
-                Command::Pcm { epoch, samples } => {
-                    self.accept(epoch, samples);
+                Command::Pcm {
+                    epoch,
+                    channels,
+                    samples,
+                } => {
+                    self.accept(&mut engine, epoch, channels, samples);
                     // 続けて届いている PCM はまとめる（遅れているときほど大きく）。
                     let mut pending = None;
                     while self.buffer.len() < self.feed.max_push_samples {
                         match self.receiver.try_recv() {
-                            Ok(Command::Pcm { epoch, samples }) => self.accept(epoch, samples),
+                            Ok(Command::Pcm {
+                                epoch,
+                                channels,
+                                samples,
+                            }) => self.accept(&mut engine, epoch, channels, samples),
                             Ok(other) => {
                                 pending = Some(other);
                                 break;
@@ -619,13 +681,20 @@ impl Worker {
     }
 
     /// 取り消し前に送られた音声は捨てる。
-    fn accept(&mut self, epoch: u64, samples: Vec<f32>) {
+    /// チャンネル数が変わるなら、溜めた分を先に渡してから切り替える。
+    fn accept(&mut self, engine: &mut Engine, epoch: u64, channels: u16, samples: Vec<f32>) {
         self.drop_stale();
         if epoch < self.buffer_epoch {
             self.counters
                 .queued
                 .fetch_sub(samples.len() as u64, Ordering::AcqRel);
-        } else if self.buffer.is_empty() {
+            return;
+        }
+        if channels != self.buffer_channels {
+            self.push(engine, true);
+            self.buffer_channels = channels;
+        }
+        if self.buffer.is_empty() {
             self.buffer = samples;
         } else {
             self.buffer.extend_from_slice(&samples);
@@ -647,8 +716,12 @@ impl Worker {
     /// 操作の前に溜めた音声を全部渡す（flush が直前の音声を含むように）。false なら終了。
     fn control(&mut self, engine: &mut Engine, command: Command) -> bool {
         match command {
-            Command::Pcm { epoch, samples } => {
-                self.accept(epoch, samples);
+            Command::Pcm {
+                epoch,
+                channels,
+                samples,
+            } => {
+                self.accept(engine, epoch, channels, samples);
                 self.push(engine, false);
                 true
             }
@@ -663,17 +736,22 @@ impl Worker {
     }
 
     fn push(&mut self, engine: &mut Engine, all: bool) {
-        let max = self.feed.max_push_samples.max(1);
+        // 上限・下限はチャンネルあたりのサンプル数。切る位置はフレームの境目にそろえる。
+        let channels = usize::from(self.buffer_channels.max(1));
+        let max = self.feed.max_push_samples.max(1) * channels;
+        let min = self.feed.min_push_samples.max(1) * channels;
         let mut start = 0;
-        while self.buffer.len() - start >= self.feed.min_push_samples.max(1)
-            || (all && start < self.buffer.len())
-        {
+        while self.buffer.len() - start >= min || (all && start < self.buffer.len()) {
             let end = (start + max).min(self.buffer.len());
             let began = Instant::now();
-            let result = engine.push(&self.buffer[start..end]);
-            self.record(began.elapsed(), end - start);
+            let result = if channels == 1 {
+                engine.push(&self.buffer[start..end])
+            } else {
+                engine.push_interleaved(&self.buffer[start..end], self.buffer_channels)
+            };
+            self.record(began.elapsed(), end - start, (end - start) / channels);
             if let Err(e) = result {
-                let lost = (end - start) as u64;
+                let lost = ((end - start) / channels) as u64;
                 self.counters.failed.fetch_add(lost, Ordering::AcqRel);
                 self.poster.post(Item::InputLost(lost, e.to_string()));
             }
@@ -688,11 +766,12 @@ impl Worker {
         }
     }
 
-    fn record(&self, elapsed: Duration, samples: usize) {
+    /// `samples` は渡した値の数（キューの予算）、`frames` は時間の長さ（チャンネルあたり）。
+    fn record(&self, elapsed: Duration, samples: usize, frames: usize) {
         let c = &self.counters;
         let ns = elapsed.as_nanos() as u64;
         c.queued.fetch_sub(samples as u64, Ordering::AcqRel);
-        c.pushed.fetch_add(samples as u64, Ordering::AcqRel);
+        c.pushed.fetch_add(frames as u64, Ordering::AcqRel);
         c.calls.fetch_add(1, Ordering::AcqRel);
         c.total_ns.fetch_add(ns, Ordering::AcqRel);
         c.max_ns.fetch_max(ns, Ordering::AcqRel);

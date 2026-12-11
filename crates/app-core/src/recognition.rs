@@ -31,6 +31,19 @@ pub trait Recognizer: Send + Sync {
     fn new_session(&self) -> Result<(), String>;
     /// 16 kHz mono の PCM を渡す。未処理が上限を超えていれば減るまで待つ（ファイルの認識向け）。
     fn feed(&self, samples: Vec<f32>) -> Result<(), String>;
+    /// 時刻のそろった多チャンネルの 16 kHz PCM（`channels` チャンネルのインターリーブ）を渡す。
+    /// 待ち方は [`Self::feed`] と同じ。既定は平均して mono で渡す（多チャンネルを扱えない認識器）。
+    fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.feed(mix_down(&interleaved, channels))
+    }
+    /// 多チャンネルの音声を [`Self::feed_channels`] で分けたまま渡すべきか（認識モードが mix 以外）。
+    fn keeps_channels(&self) -> bool {
+        false
+    }
+    /// 録音から多チャンネル（インターリーブ）を渡す。待ち方は [`Self::feed_live`] と同じ。
+    fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.feed_live(mix_down(&interleaved, channels))
+    }
     /// 録音から渡す。決して待たず、追いつかなければ渡さずに失敗を返す（録音を止めない）。
     fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
         self.feed(samples)
@@ -64,6 +77,59 @@ pub trait Recognizer: Send + Sync {
     }
 }
 
+/// 音声ファイルの読み出しを 16 kHz へ変換して認識器へ渡す。認識器がチャンネルを分けて
+/// 扱えて、2 チャンネル以上なら分けたまま、そうでなければ mono に混ぜて渡す。
+pub(crate) struct FileFeeder(audio::Converter);
+
+impl FileFeeder {
+    pub(crate) fn new(
+        recognizer: &dyn Recognizer,
+        rate: u32,
+        channels: u16,
+    ) -> Result<Self, String> {
+        audio::Converter::new(rate, channels, recognizer.keeps_channels())
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+
+    /// `raw`（インターリーブ）を変換して渡す。
+    pub(crate) fn feed(&mut self, recognizer: &dyn Recognizer, raw: &[f32]) -> Result<(), String> {
+        let mut pcm = Vec::new();
+        self.0.process(raw, &mut pcm).map_err(|e| e.to_string())?;
+        self.deliver(recognizer, pcm)
+    }
+
+    /// 残りを出し切って渡す。
+    pub(crate) fn finish(&mut self, recognizer: &dyn Recognizer) -> Result<(), String> {
+        let mut pcm = Vec::new();
+        self.0.finish(&mut pcm).map_err(|e| e.to_string())?;
+        self.deliver(recognizer, pcm)
+    }
+
+    fn deliver(&self, recognizer: &dyn Recognizer, pcm: Vec<f32>) -> Result<(), String> {
+        match self.0.output_channels() {
+            _ if pcm.is_empty() => Ok(()),
+            1 => recognizer.feed(pcm),
+            channels => recognizer.feed_channels(pcm, channels),
+        }
+    }
+}
+
+/// インターリーブの多チャンネルを平均して mono にする。
+#[must_use]
+pub fn mix_down(interleaved: &[f32], channels: u16) -> Vec<f32> {
+    let channels = usize::from(channels.max(1));
+    if channels == 1 {
+        return interleaved.to_vec();
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let gain = 1.0 / channels as f32;
+    interleaved
+        .chunks_exact(channels)
+        .map(|frame| frame.iter().sum::<f32>() * gain)
+        .collect()
+}
+
 impl Recognizer for asr_adapter::LiveEngine {
     fn new_session(&self) -> Result<(), String> {
         asr_adapter::LiveEngine::new_session(self).map_err(|e| e.to_string())
@@ -75,6 +141,20 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
         self.try_feed_owned(samples).map_err(|e| e.to_string())
+    }
+
+    fn keeps_channels(&self) -> bool {
+        asr_adapter::LiveEngine::keeps_channels(self)
+    }
+
+    fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.feed_interleaved(interleaved, channels)
+            .map_err(|e| e.to_string())
+    }
+
+    fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.try_feed_interleaved(interleaved, channels)
+            .map_err(|e| e.to_string())
     }
 
     fn finish(&self) -> Result<(), String> {
@@ -731,5 +811,68 @@ mod tests {
     fn alignment_without_times_is_all_none() {
         let graphemes = text::graphemes("はい");
         assert_eq!(align(&graphemes, &[], &[]), vec![None, None]);
+    }
+}
+
+#[cfg(test)]
+mod feeder_tests {
+    use super::{FileFeeder, Recognizer, mix_down};
+    use std::sync::Mutex;
+
+    /// 渡された（チャンネル数, 値の数）を記録する。
+    struct Seen {
+        keeps: bool,
+        calls: Mutex<Vec<(u16, usize)>>,
+    }
+
+    impl Recognizer for Seen {
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
+            self.calls.lock().unwrap().push((1, samples.len()));
+            Ok(())
+        }
+        fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((channels, interleaved.len()));
+            Ok(())
+        }
+        fn keeps_channels(&self) -> bool {
+            self.keeps
+        }
+        fn finish(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn fed(keeps: bool, channels: u16) -> Vec<(u16, usize)> {
+        let seen = Seen {
+            keeps,
+            calls: Mutex::new(Vec::new()),
+        };
+        let mut feeder = FileFeeder::new(&seen, 16_000, channels).unwrap();
+        let raw = vec![0.1f32; 1_600 * usize::from(channels)];
+        feeder.feed(&seen, &raw).unwrap();
+        feeder.finish(&seen).unwrap();
+        seen.calls.into_inner().unwrap()
+    }
+
+    #[test]
+    fn チャンネルを分ける認識器には多チャンネルのまま渡す() {
+        assert_eq!(fed(true, 2), vec![(2, 3_200)]);
+        // mix の認識器・1 チャンネルの音声は今まで通り mono。
+        assert_eq!(fed(false, 2), vec![(1, 1_600)]);
+        assert_eq!(fed(true, 1), vec![(1, 1_600)]);
+    }
+
+    #[test]
+    fn 既定の多チャンネル供給は平均して_mono_にする() {
+        assert_eq!(mix_down(&[0.2, 0.4, 1.0, 0.0], 2), vec![0.3, 0.5]);
     }
 }

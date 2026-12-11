@@ -137,6 +137,109 @@ impl StreamResampler {
     }
 }
 
+/// 16 kHz への変換: mono に混ぜるか、チャンネルを分けたままにするか。
+#[derive(Debug)]
+pub enum Converter {
+    Mono(Box<StreamResampler>),
+    Channels(ChannelResampler),
+}
+
+impl Converter {
+    /// `keep_channels` で 2 チャンネル以上なら分けたまま、そうでなければ mono にする。
+    pub fn new(rate: u32, channels: u16, keep_channels: bool) -> Result<Self, AudioError> {
+        if keep_channels && channels > 1 {
+            ChannelResampler::new(rate, channels).map(Self::Channels)
+        } else {
+            StreamResampler::new(rate, channels).map(|r| Self::Mono(Box::new(r)))
+        }
+    }
+
+    /// 出力のチャンネル数（インターリーブ）。
+    #[must_use]
+    pub fn output_channels(&self) -> u16 {
+        match self {
+            Self::Mono(_) => 1,
+            Self::Channels(r) => r.channels(),
+        }
+    }
+
+    pub fn process(&mut self, interleaved: &[f32], out: &mut Vec<f32>) -> Result<(), AudioError> {
+        match self {
+            Self::Mono(r) => r.process(interleaved, out),
+            Self::Channels(r) => r.process(interleaved, out),
+        }
+    }
+
+    pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<(), AudioError> {
+        match self {
+            Self::Mono(r) => r.finish(out),
+            Self::Channels(r) => r.finish(out),
+        }
+    }
+}
+
+/// チャンネルを混ぜずに 16 kHz へ変換する（多チャンネルの認識向け）。出力もインターリーブ。
+/// 各チャンネルは同じ長さの入力を同じ変換に通すので、出力の長さはそろう。
+#[derive(Debug)]
+pub struct ChannelResampler {
+    channels: Vec<StreamResampler>,
+    split: Vec<f32>,
+    outputs: Vec<Vec<f32>>,
+}
+
+impl ChannelResampler {
+    pub fn new(rate: u32, channels: u16) -> Result<Self, AudioError> {
+        if channels == 0 {
+            return Err(AudioError::Format("0 チャンネルは扱えません。".into()));
+        }
+        Ok(Self {
+            channels: (0..channels)
+                .map(|_| StreamResampler::new(rate, 1))
+                .collect::<Result<_, _>>()?,
+            split: Vec::new(),
+            outputs: vec![Vec::new(); usize::from(channels)],
+        })
+    }
+
+    #[must_use]
+    pub fn channels(&self) -> u16 {
+        u16::try_from(self.channels.len()).unwrap_or(u16::MAX)
+    }
+
+    /// インターリーブの入力を渡し、出せる分の 16 kHz（インターリーブ）を `out` へ追記する。
+    pub fn process(&mut self, interleaved: &[f32], out: &mut Vec<f32>) -> Result<(), AudioError> {
+        let n = self.channels.len();
+        for (index, resampler) in self.channels.iter_mut().enumerate() {
+            self.split.clear();
+            self.split
+                .extend(interleaved.chunks_exact(n).map(|frame| frame[index]));
+            resampler.process(&self.split, &mut self.outputs[index])?;
+        }
+        self.interleave(out);
+        Ok(())
+    }
+
+    /// 残りを出し切る。
+    pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<(), AudioError> {
+        for (resampler, output) in self.channels.iter_mut().zip(&mut self.outputs) {
+            resampler.finish(output)?;
+        }
+        self.interleave(out);
+        Ok(())
+    }
+
+    fn interleave(&mut self, out: &mut Vec<f32>) {
+        let frames = self.outputs.iter().map(Vec::len).min().unwrap_or(0);
+        out.reserve(frames * self.outputs.len());
+        for i in 0..frames {
+            out.extend(self.outputs.iter().map(|channel| channel[i]));
+        }
+        for channel in &mut self.outputs {
+            channel.drain(..frames);
+        }
+    }
+}
+
 impl Inner {
     /// 溜まった入力をチャンク単位で処理する。`last` なら端数も無音で埋めて処理する。
     fn drain(&mut self, out: &mut Vec<f32>, last: bool) -> Result<(), AudioError> {
@@ -300,5 +403,28 @@ mod tests {
     fn invalid_format_is_rejected() {
         assert!(StreamResampler::new(0, 1).is_err());
         assert!(StreamResampler::new(48_000, 0).is_err());
+    }
+
+    #[test]
+    fn channels_stay_apart_and_match_mono_conversion() {
+        let left = sine(48_000, 300.0, 0.5);
+        let right: Vec<f32> = left.iter().map(|v| v * 0.25).collect();
+        let stereo: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .flat_map(|(l, r)| [*l, *r])
+            .collect();
+        let mut resampler = ChannelResampler::new(48_000, 2).unwrap();
+        let mut out = Vec::new();
+        for piece in stereo.chunks(2 * 777) {
+            resampler.process(piece, &mut out).unwrap();
+        }
+        resampler.finish(&mut out).unwrap();
+        let mono_left = to_target_rate(&left, 48_000, 1).unwrap();
+        assert_eq!(out.len(), mono_left.len() * 2);
+        for (i, frame) in out.chunks_exact(2).enumerate() {
+            assert!((frame[0] - mono_left[i]).abs() < 1e-4);
+            assert!((frame[1] - mono_left[i] * 0.25).abs() < 1e-4);
+        }
     }
 }
