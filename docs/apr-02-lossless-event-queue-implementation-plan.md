@@ -6,7 +6,9 @@ Branch: `fix/apr-02-lossless-event-queue-20261212`
 
 ## Status
 
-Implementation started with architecture verification and a safety contract. No queue semantics are changed in this first commit. The current implementation is intentionally left lossless while the replacement is designed and tested. A naive bounded-channel conversion is explicitly prohibited.
+Implementation is in progress. APR-02-A now includes EventPump oldest-pending-age tracking and Actor ASR-mailbox accounting. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
+
+Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics are separate layers; a unified cross-layer snapshot and EventPump byte accounting remain outstanding.
 
 ## Confirmed current topology
 
@@ -46,11 +48,12 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 
 ### APR-02-A: End-to-end accounting and pressure observability
 
-- Add queue accounting at both EventPump and Actor ingress.
-- Track accepted, applied, pending, peak pending, approximate queued payload bytes, and oldest pending age.
+- [x] Add pending/peak and oldest-age accounting at EventPump; add accepted/applied/pending/peak/bytes/age and class accounting at Actor ASR ingress.
+- [ ] Add accepted/applied/byte accounting to EventPump and expose a unified end-to-end snapshot.
+- [x] Track these metrics at Actor ASR ingress; EventPump still needs accepted/applied and payload-byte counters.
 - Distinguish ASR Final/semantic events from coalescible Partial and non-ASR control messages.
-- Ensure counters are decremented on normal handling, stale-generation rejection, shutdown drain, send failure, and panic paths.
-- Add deterministic slow-consumer tests proving metrics include both queue layers.
+- [x] Actor pending and byte counters release on normal handling, stale-generation rejection, shutdown drain, and send failure; panic/unwind releases pending via envelope Drop and leaves accepted/applied divergence visible.
+- [ ] Add deterministic slow-consumer tests proving metrics include both queue layers and expose the combined backlog.
 - Do not change delivery or dropping behavior in this phase.
 
 ### APR-02-B: Durable event journal format
