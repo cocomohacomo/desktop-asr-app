@@ -23,6 +23,7 @@ struct Shared<E> {
     completed: AtomicU64,
     pending: AtomicU64,
     accepted: AtomicU64,
+    completed_count: AtomicU64,
     pending_bytes: AtomicU64,
     peak_pending_bytes: AtomicU64,
     size_of: Arc<dyn Fn(&E) -> u64 + Send + Sync>,
@@ -115,8 +116,8 @@ impl<E> EventPoster<E> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(sequence, (Instant::now(), bytes));
+        self.shared.accepted.fetch_add(1, Ordering::AcqRel);
         if sender.send((sequence, event)).is_ok() {
-            self.shared.accepted.fetch_add(1, Ordering::AcqRel);
             true
         } else {
             self.shared
@@ -124,6 +125,7 @@ impl<E> EventPoster<E> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&sequence);
+            self.shared.accepted.fetch_sub(1, Ordering::AcqRel);
             self.shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -164,7 +166,7 @@ impl<E> EventPoster<E> {
         let queued = self.shared.queued_at.lock().unwrap_or_else(PoisonError::into_inner);
         EventPumpStats {
             accepted: self.shared.accepted.load(Ordering::Acquire),
-            completed: self.shared.completed.load(Ordering::Acquire),
+            completed: self.shared.completed_count.load(Ordering::Acquire),
             pending: self.shared.pending.load(Ordering::Acquire),
             peak_pending: self.shared.peak.load(Ordering::Acquire),
             pending_payload_bytes: self.shared.pending_bytes.load(Ordering::Acquire),
@@ -212,6 +214,7 @@ impl<E: Send + 'static> EventPump<E> {
             completed: AtomicU64::new(0),
             pending: AtomicU64::new(0),
             accepted: AtomicU64::new(0),
+            completed_count: AtomicU64::new(0),
             pending_bytes: AtomicU64::new(0),
             peak_pending_bytes: AtomicU64::new(0),
             size_of: Arc::new(size_of),
@@ -240,6 +243,7 @@ impl<E: Send + 'static> EventPump<E> {
                         .remove(&sequence)
                         .map_or(0, |(_, bytes)| bytes);
                     worker_shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
+                    worker_shared.completed_count.fetch_add(1, Ordering::AcqRel);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
                         .drain_lock
