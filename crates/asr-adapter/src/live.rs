@@ -103,6 +103,8 @@ pub struct FeedStats {
     pub events_pending: u64,
     /// 配送待ちのイベントの最大値。
     pub events_pending_peak: u64,
+    /// 最古の未完了イベントが配送キューに受理されてからの経過時間。
+    pub events_oldest_pending_age: Duration,
 }
 
 impl FeedStats {
