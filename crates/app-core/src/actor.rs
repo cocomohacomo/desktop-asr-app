@@ -210,13 +210,29 @@ pub struct AsrMailboxStats {
 /// pending_upper_bound は両層の pending の和。単一配送スレッドから Actor への
 /// handoff 中は同じ1件が両層に計上されるため、最大1件だけ過大になる。
 /// payload bytes は各層の概算値の和であり、allocator 実使用量ではない。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AsrPipelineStats {
     pub actor: AsrMailboxStats,
     pub upstream: Option<FeedStats>,
     pub pending_upper_bound: u64,
     pub pending_payload_bytes_estimate: u64,
     pub oldest_pending_age: Duration,
+}
+
+fn combine_asr_pipeline_stats(
+    actor: AsrMailboxStats,
+    upstream: Option<FeedStats>,
+) -> AsrPipelineStats {
+    let upstream_pending = upstream.map_or(0, |stats| stats.events_pending);
+    let upstream_bytes = upstream.map_or(0, |stats| stats.events_pending_payload_bytes);
+    let upstream_age = upstream.map_or(Duration::ZERO, |stats| stats.events_oldest_pending_age);
+    AsrPipelineStats {
+        actor,
+        upstream,
+        pending_upper_bound: actor.pending.saturating_add(upstream_pending),
+        pending_payload_bytes_estimate: actor.queued_payload_bytes.saturating_add(upstream_bytes),
+        oldest_pending_age: actor.oldest_pending_age.max(upstream_age),
+    }
 }
 
 struct AsrMailboxMetrics {
@@ -1365,16 +1381,7 @@ impl CoreHandle {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let upstream = recognizer.and_then(|recognizer| recognizer.delivery_stats());
-        let upstream_pending = upstream.map_or(0, |stats| stats.events_pending);
-        let upstream_bytes = upstream.map_or(0, |stats| stats.events_pending_payload_bytes);
-        let upstream_age = upstream.map_or(Duration::ZERO, |stats| stats.events_oldest_pending_age);
-        AsrPipelineStats {
-            actor,
-            upstream,
-            pending_upper_bound: actor.pending.saturating_add(upstream_pending),
-            pending_payload_bytes_estimate: actor.queued_payload_bytes.saturating_add(upstream_bytes),
-            oldest_pending_age: actor.oldest_pending_age.max(upstream_age),
-        }
+        combine_asr_pipeline_stats(actor, upstream)
     }
 }
 
@@ -1592,6 +1599,57 @@ mod recording_stop_tests {
         }
         reap_finished_recording_workers(&mut workers);
         assert!(workers.is_empty(), "finished handles must be released");
+    }
+}
+
+#[cfg(test)]
+mod asr_pipeline_stats_tests {
+    use super::*;
+
+    #[test]
+    fn cross_layer_snapshot_is_conservative_and_handles_missing_upstream() {
+        let actor = AsrMailboxStats {
+            pending: 7,
+            queued_payload_bytes: 900,
+            oldest_pending_age: Duration::from_millis(80),
+            ..AsrMailboxStats::default()
+        };
+        let upstream = FeedStats {
+            events_pending: 3,
+            events_pending_payload_bytes: 400,
+            events_oldest_pending_age: Duration::from_millis(120),
+            ..FeedStats::default()
+        };
+        let combined = combine_asr_pipeline_stats(actor, Some(upstream));
+        assert_eq!(combined.pending_upper_bound, 10);
+        assert_eq!(combined.pending_payload_bytes_estimate, 1_300);
+        assert_eq!(combined.oldest_pending_age, Duration::from_millis(120));
+        assert_eq!(combined.actor, actor);
+        assert_eq!(combined.upstream, Some(upstream));
+
+        let without_upstream = combine_asr_pipeline_stats(actor, None);
+        assert_eq!(without_upstream.pending_upper_bound, actor.pending);
+        assert_eq!(
+            without_upstream.pending_payload_bytes_estimate,
+            actor.queued_payload_bytes
+        );
+        assert_eq!(without_upstream.oldest_pending_age, actor.oldest_pending_age);
+    }
+
+    #[test]
+    fn cross_layer_pending_upper_bound_saturates_on_overflow() {
+        let actor = AsrMailboxStats {
+            pending: u64::MAX,
+            ..AsrMailboxStats::default()
+        };
+        let upstream = FeedStats {
+            events_pending: 1,
+            ..FeedStats::default()
+        };
+        assert_eq!(
+            combine_asr_pipeline_stats(actor, Some(upstream)).pending_upper_bound,
+            u64::MAX
+        );
     }
 }
 
