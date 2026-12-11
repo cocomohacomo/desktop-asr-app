@@ -617,4 +617,3 @@ mod pressure_metrics_tests {
         assert_eq!(stats.pending, 0);
     }
 }
-
