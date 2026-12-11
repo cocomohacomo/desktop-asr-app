@@ -105,6 +105,13 @@ pub struct FeedStats {
     pub events_pending_peak: u64,
     /// 最古の未完了イベントが配送キューに受理されてからの経過時間。
     pub events_oldest_pending_age: Duration,
+    /// EventPump が受理した非 coalesced イベントの累積件数。
+    pub events_accepted: u64,
+    /// EventPump ハンドラが完了した累積件数。
+    pub events_completed: u64,
+    /// EventPump に滞留する payload の概算バイト数。
+    pub events_pending_payload_bytes: u64,
+    pub events_peak_pending_payload_bytes: u64,
 }
 
 impl FeedStats {
@@ -132,6 +139,26 @@ enum Item {
     Ready(EngineInfo),
     Failed(AsrError),
     InputLost(u64, String),
+}
+
+fn item_payload_bytes(item: &Item) -> u64 {
+    fn event_bytes(event: &AsrEvent) -> u64 {
+        let mut bytes = event.text.len() + event.raw_text.as_ref().map_or(0, String::len);
+        bytes += event.speaker.as_ref().map_or(0, String::len);
+        bytes += event.other_speaker.as_ref().map_or(0, String::len);
+        bytes += event.speaker_name.as_ref().map_or(0, String::len);
+        bytes += event.speaker_status.as_ref().map_or(0, String::len);
+        bytes += event.correction_options.as_ref().map_or(0, String::len);
+        bytes += event.language.as_ref().map_or(0, String::len);
+        bytes += event.char_times.len() * std::mem::size_of::<f64>();
+        bytes as u64
+    }
+    match item {
+        Item::Event(event) => event_bytes(event),
+        Item::InputLost(_, reason) => reason.len() as u64,
+        Item::Ready(_) | Item::Failed(_) => std::mem::size_of_val(item) as u64,
+        Item::PartialReady => 0,
+    }
 }
 
 /// コールバック内: 捨てるものは早く捨て、Partial はスロットへ、他は配送列へ。
@@ -252,7 +279,7 @@ impl LiveEngine {
             partial: Mutex::new(None),
         });
         let pump_gate = Arc::clone(&gate);
-        let pump = EventPump::new(
+        let pump = EventPump::new_with_size(
             move |item: Item| deliver(&pump_gate, item, &mut handler),
             |payload: Box<dyn Any + Send>| {
                 let message = payload
@@ -265,6 +292,7 @@ impl LiveEngine {
                 let short: String = message.chars().take(120).collect();
                 eprintln!("asr-adapter: イベントハンドラで panic: {short}");
             },
+            item_payload_bytes,
         );
         let keeps_channels = config
             .options
@@ -583,6 +611,10 @@ impl LiveEngine {
                 .pump
                 .as_ref()
                 .map_or(Duration::ZERO, EventPump::oldest_pending_age),
+            events_accepted: self.pump.as_ref().map_or(0, |pump| pump.stats().accepted),
+            events_completed: self.pump.as_ref().map_or(0, |pump| pump.stats().completed),
+            events_pending_payload_bytes: self.pump.as_ref().map_or(0, |pump| pump.stats().pending_payload_bytes),
+            events_peak_pending_payload_bytes: self.pump.as_ref().map_or(0, |pump| pump.stats().peak_pending_payload_bytes),
         }
     }
 
