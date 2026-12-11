@@ -194,6 +194,7 @@ pub struct AsrMailboxStats {
     pub accepted: u64,
     pub applied: u64,
     pub stale_rejected: u64,
+    pub send_failures: u64,
     pub pending: u64,
     pub peak_pending: u64,
     pub queued_payload_bytes: u64,
@@ -210,6 +211,7 @@ struct AsrMailboxMetrics {
     accepted: AtomicU64,
     applied: AtomicU64,
     stale_rejected: AtomicU64,
+    send_failures: AtomicU64,
     pending: AtomicU64,
     peak_pending: AtomicU64,
     queued_payload_bytes: AtomicU64,
@@ -227,6 +229,7 @@ impl AsrMailboxMetrics {
             accepted: self.accepted.load(Ordering::Acquire),
             applied: self.applied.load(Ordering::Acquire),
             stale_rejected: self.stale_rejected.load(Ordering::Acquire),
+            send_failures: self.send_failures.load(Ordering::Acquire),
             pending: self.pending.load(Ordering::Acquire),
             peak_pending: self.peak_pending.load(Ordering::Acquire),
             queued_payload_bytes: self.queued_payload_bytes.load(Ordering::Acquire),
@@ -263,6 +266,17 @@ impl QueuedAsr {
         }
         metrics.enqueued.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (Instant::now(), bytes));
         Self { generation, delivery: Some(Box::new(delivery)), id, metrics, applied: false }
+    }
+
+    fn mark_send_failed(&mut self) {
+        self.metrics.accepted.fetch_sub(1, Ordering::AcqRel);
+        self.metrics.send_failures.fetch_add(1, Ordering::AcqRel);
+        match self.delivery.as_deref() {
+            Some(Delivery::Partial(_)) => { self.metrics.partial_accepted.fetch_sub(1, Ordering::AcqRel); }
+            Some(Delivery::Event(_)) => { self.metrics.semantic_accepted.fetch_sub(1, Ordering::AcqRel); }
+            Some(_) => { self.metrics.control_accepted.fetch_sub(1, Ordering::AcqRel); }
+            None => {}
+        }
     }
 
     fn mark_applied(&mut self, stale: bool) {
@@ -302,6 +316,20 @@ fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
         Delivery::Event(event) | Delivery::Partial(event) => event_bytes(event),
         Delivery::InputLost { reason, .. } => reason.len() as u64,
         Delivery::Ready(_) | Delivery::Failed(_) => std::mem::size_of_val(delivery) as u64,
+    }
+}
+
+
+pub(super) fn send_asr(
+    sender: &Sender<Message>,
+    generation: Option<u64>,
+    delivery: Delivery,
+    metrics: Arc<AsrMailboxMetrics>,
+) {
+    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(generation, delivery, metrics))) {
+        if let Message::Asr(mut queued) = error.0 {
+            queued.mark_send_failed();
+        }
     }
 }
 
@@ -1250,7 +1278,7 @@ impl CoreHandle {
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
         move |delivery| {
-            let _ = sender.send(Message::Asr(QueuedAsr::new(None, delivery, Arc::clone(&metrics))));
+            send_asr(&sender, None, delivery, Arc::clone(&metrics));
         }
     }
 
