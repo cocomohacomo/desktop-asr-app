@@ -2,8 +2,11 @@ import type { DictionaryTerm } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import {
   filterTerms,
+  renameCategory,
   termCategories,
   termFromDraft,
+  visibleRange,
+  withCategory,
 } from "./dictionaryTerms.ts";
 
 const t = (
@@ -64,5 +67,33 @@ describe("dictionaryTerms", () => {
       boost: 2,
       category: null,
     });
+  });
+});
+
+describe("カテゴリの一括変更と一覧の仮想化", () => {
+  const terms = [t("甲", "人名"), t("乙", "人名"), t("丙", null)];
+
+  it("選んだ語だけカテゴリを変え、空欄は未分類にする", () => {
+    expect(
+      withCategory(terms, new Set(["甲", "丙"]), " 社名 ").map(
+        (x) => x.category,
+      ),
+    ).toEqual(["社名", "人名", "社名"]);
+    expect(withCategory(terms, new Set(["甲"]), "")[0]!.category).toBeNull();
+  });
+
+  it("カテゴリの改名は同じカテゴリの語すべてに効く", () => {
+    expect(
+      renameCategory(terms, "人名", "氏名").map((x) => x.category),
+    ).toEqual(["氏名", "氏名", null]);
+  });
+
+  it("表示範囲はスクロール位置と前後の余白で決まる", () => {
+    expect(visibleRange(0, 360, 36, 20000, 5)).toEqual({ start: 0, end: 15 });
+    expect(visibleRange(36000, 360, 36, 20000, 5)).toEqual({
+      start: 995,
+      end: 1015,
+    });
+    expect(visibleRange(1e9, 360, 36, 3, 5)).toEqual({ start: 3, end: 3 });
   });
 });

@@ -49,3 +49,40 @@ export function termFromDraft(draft: {
     category: draft.category.trim() || null,
   };
 }
+
+/** 選んだ用語のカテゴリをまとめて変える（`null` で未分類に戻す）。 */
+export function withCategory(
+  terms: readonly DictionaryTerm[],
+  names: ReadonlySet<string>,
+  category: string | null,
+): DictionaryTerm[] {
+  const next = category?.trim() || null;
+  return terms.map((t) => (names.has(t.term) ? { ...t, category: next } : t));
+}
+
+/** カテゴリの名前を変える（同じ名前のカテゴリがあればまとまる。空欄は未分類）。 */
+export function renameCategory(
+  terms: readonly DictionaryTerm[],
+  from: string,
+  to: string,
+): DictionaryTerm[] {
+  const next = to.trim() || null;
+  return terms.map((t) => (t.category === from ? { ...t, category: next } : t));
+}
+
+/** 一覧の表示範囲（行の高さが一定の仮想化）。前後に `overscan` 行ずつ余分に描く。 */
+export function visibleRange(
+  scrollTop: number,
+  viewport: number,
+  rowHeight: number,
+  count: number,
+  overscan = 10,
+): { start: number; end: number } {
+  const first = Math.floor(Math.max(0, scrollTop) / rowHeight);
+  const start = Math.min(count, Math.max(0, first - overscan));
+  const end = Math.min(
+    count,
+    first + Math.ceil(viewport / rowHeight) + overscan,
+  );
+  return { start, end: Math.max(start, end) };
+}

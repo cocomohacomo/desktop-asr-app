@@ -90,3 +90,31 @@
   padding: var(--space-2) 0;
   color: var(--text-secondary);
 }
+
+.virtual {
+  display: block;
+  overflow-y: auto;
+}
+
+.fixedRow {
+  box-sizing: border-box;
+  height: 40px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.fixedRow .term {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editingRow {
+  background: var(--bg-panel);
+}
+
+.selectAll {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  margin-right: var(--space-3);
+}
