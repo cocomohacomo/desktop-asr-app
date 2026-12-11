@@ -12,7 +12,6 @@
 mod engine;
 mod error;
 mod event;
-mod journal;
 mod library;
 mod live;
 mod options;
@@ -22,7 +21,6 @@ mod voiceprint;
 pub use engine::{Engine, EngineInfo, EventSink};
 pub use error::{AsrError, Result};
 pub use event::{AsrEvent, EventKind};
-pub use journal::{DurableEventJournal, JournalError, JournalRecord};
 pub use library::{DecodedAudio, Library, LibraryInfo, NativeSamples};
 pub use live::{Delivery, FeedPolicy, FeedStats, LiveConfig, LiveEngine, SAMPLE_RATE};
 pub use options::{DiarizationBackend, EngineOptions, PartialCadence, transducer_missing};
