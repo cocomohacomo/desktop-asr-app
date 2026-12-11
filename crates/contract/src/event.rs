@@ -68,6 +68,10 @@ pub enum CoreEvent {
     ProjectChanged {
         project: ProjectView,
     },
+    /// 入力デバイスの一覧と選択（`RequestInputDevices`・`SetInputDevice` の後）。
+    InputDevicesChanged {
+        devices: InputDevicesView,
+    },
     /// `InspectAudio` の結果（APP-09, UX-08）。
     AudioInspected {
         inspection: AudioInspectionView,
@@ -180,6 +184,33 @@ pub struct RecentProjectView {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// 録音の入力デバイス（UX-06）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InputDeviceView {
+    /// `SetInputDevice` に渡す ID（OS が付けるもの。次回も同じデバイスを選ぶ）。
+    pub id: String,
+    pub name: String,
+    /// OS の既定の入力デバイス。
+    pub is_default: bool,
+    /// 既定の録音形式（取得できなければ無し）。
+    pub channels: Option<u16>,
+    pub sample_rate: Option<u32>,
+}
+
+/// 入力デバイスの一覧と選択（UX-06）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InputDevicesView {
+    pub devices: Vec<InputDeviceView>,
+    /// 選んだデバイスの ID。無しなら OS の既定を使う。
+    pub selected: Option<String>,
+    /// 選んだデバイスが今の一覧に無い（外れた・名前が変わった）。録音の開始は失敗する。
+    pub selected_missing: bool,
+    /// 一覧を取得できなかった理由。
+    pub error: Option<String>,
 }
 
 /// 取り込む音声を事前に調べた結果（APP-09, UX-08）。原本は読むだけで変えない。

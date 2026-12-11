@@ -151,14 +151,22 @@ impl EngineFactory for LiveEngines {
     }
 }
 
-/// 既定の入力デバイス（マイク）。
+/// 入力デバイス（マイク）。選んだデバイスが無ければ開始を失敗させる（既定へ黙って切り替えない）。
 struct DefaultMicrophone;
 
 impl Microphone for DefaultMicrophone {
     fn open(&self) -> Result<Box<dyn audio::Source>, String> {
-        audio::MicSource::open(None)
+        self.open_device(None)
+    }
+
+    fn open_device(&self, device_id: Option<&str>) -> Result<Box<dyn audio::Source>, String> {
+        audio::MicSource::open(device_id)
             .map(|mic| Box::new(mic) as Box<dyn audio::Source>)
             .map_err(|e| e.to_string())
+    }
+
+    fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {
+        audio::input_devices().map_err(|e| e.to_string())
     }
 }
 

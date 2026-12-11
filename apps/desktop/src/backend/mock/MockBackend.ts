@@ -49,6 +49,10 @@ import {
   settingsSnapshotEvents,
 } from "./settingsOps.ts";
 import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
+import {
+  handleInputDeviceCommand,
+  type InputDeviceState,
+} from "./inputDevices.ts";
 
 interface HistoryEntry {
   document: DocumentView;
@@ -219,6 +223,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     ...recognitionSnapshotEvents(recognitionBundle),
     ...recoverySnapshotEvents(recoveryBundle),
   ];
+
+  const inputDeviceState: InputDeviceState = { selected: null };
 
   const pushHistory = (label: string) => {
     undoStack.push({ document: cloneDocument(document), label });
@@ -707,6 +713,13 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         },
       );
       if (recognitionResult) return recognitionResult;
+
+      const deviceResult = handleInputDeviceCommand(
+        command,
+        inputDeviceState,
+        emitAll,
+      );
+      if (deviceResult) return deviceResult;
 
       const editResult = handleEditCommand(command, {
         getDocument: () => document,

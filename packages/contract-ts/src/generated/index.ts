@@ -33,6 +33,8 @@ export type { FeatureEntry } from "./FeatureEntry";
 export type { FeatureKey } from "./FeatureKey";
 export type { FeatureState } from "./FeatureState";
 export type { Id16 } from "./Id16";
+export type { InputDeviceView } from "./InputDeviceView";
+export type { InputDevicesView } from "./InputDevicesView";
 export type { Issue } from "./Issue";
 export type { LeftoverView } from "./LeftoverView";
 export type { LiveEngineState } from "./LiveEngineState";

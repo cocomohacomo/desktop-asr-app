@@ -54,6 +54,8 @@ pub(crate) struct Settings {
     pub(crate) speakers: bool,
     pub(crate) suggest_terms: bool,
     pub(crate) hotwords: Vec<String>,
+    /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
+    pub(crate) input_device: Option<String>,
     rejected: Vec<String>,
     pub(crate) english_unavailable: Option<String>,
     engine_apply: SettingsApply,
@@ -79,6 +81,7 @@ impl Default for Settings {
             speakers: true,
             suggest_terms: true,
             hotwords: Vec::new(),
+            input_device: None,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
             engine_apply: SettingsApply::Applied,
@@ -111,6 +114,11 @@ impl Settings {
             .flatten()
             .filter(|terms| check_hotwords(terms).is_ok())
             .unwrap_or_default();
+        self.input_device = store
+            .setting::<String>(crate::input_device::INPUT_DEVICE)
+            .ok()
+            .flatten()
+            .filter(|id| !id.is_empty());
         self.dictionaries = store.dictionaries().unwrap_or_default();
         self.store = Some(store);
         self.dictionary_version += 1;

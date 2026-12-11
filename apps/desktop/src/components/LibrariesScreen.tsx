@@ -5,10 +5,12 @@ import type {
   DictionaryTerm,
   DictionaryView,
   FeatureEntry,
+  InputDevicesView,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
+import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import styles from "./LibrariesScreen.module.css";
 import {
   WorkspaceShell,
@@ -82,6 +84,7 @@ export interface LibrariesScreenProps {
   appDbBackups: AppDbBackupsView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   nav: WorkspaceNavHandlers;
+  inputDevices: InputDevicesView | null;
   /** プロジェクトが開いているとき、編集画面へ戻る。 */
   onReturnToEditor?: () => void;
   askPath: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
@@ -98,6 +101,7 @@ export function LibrariesScreen({
   appDbBackups,
   onCommand,
   nav,
+  inputDevices,
   onReturnToEditor,
   askPath,
   askPassphrase,
@@ -398,6 +402,9 @@ export function LibrariesScreen({
         </section>
       )}
 
+      {tab === "settings" && (
+        <InputDevicePanel inputDevices={inputDevices} onCommand={onCommand} />
+      )}
       {tab === "settings" && (
         <section className={styles.panel} aria-label="設定">
           <h2 className={styles.subheading}>設定の書き出し・取り込み</h2>

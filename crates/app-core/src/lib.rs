@@ -27,6 +27,7 @@ pub mod demo;
 mod edit_journal;
 mod fault;
 mod import_check;
+mod input_device;
 mod learning;
 mod lock;
 mod playback;

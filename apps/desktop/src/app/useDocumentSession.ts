@@ -1,6 +1,7 @@
 import {
   applyPatch,
   type AudioInspectionView,
+  type InputDevicesView,
   type AppDbBackupsView,
   type AsrSettingsView,
   type BackupsView,
@@ -60,6 +61,8 @@ export interface DocumentSession {
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
   /** 最後に届いた取り込み前の検査結果（APP-09）。 */
   audioInspection: AudioInspectionView | null;
+  /** 入力デバイスの一覧と選択（UX-06）。 */
+  inputDevices: InputDevicesView | null;
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
@@ -103,6 +106,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [features, setFeatures] = useState<FeatureEntry[]>([]);
   const [audioInspection, setAudioInspection] =
     useState<AudioInspectionView | null>(null);
+  const [inputDevices, setInputDevices] = useState<InputDevicesView | null>(
+    null,
+  );
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
     [],
@@ -205,6 +211,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "AudioInspected":
           setAudioInspection(event.inspection);
           break;
+        case "InputDevicesChanged":
+          setInputDevices(event.devices);
+          break;
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -295,6 +304,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     dictionaries,
     dictionaryTerms,
     audioInspection,
+    inputDevices,
     features,
     batch,
     recognitionLocks,

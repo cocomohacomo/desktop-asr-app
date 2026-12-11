@@ -51,7 +51,21 @@ pub trait AudioLoader: Send + Sync {
 
 /// 録音の音源（マイク）を開く。
 pub trait Microphone: Send + Sync {
+    /// OS の既定の入力デバイスを開く。
     fn open(&self) -> Result<Box<dyn Source>, String>;
+
+    /// 指定の入力デバイス（無しは既定）を開く（UX-06）。
+    fn open_device(&self, device_id: Option<&str>) -> Result<Box<dyn Source>, String> {
+        match device_id {
+            None => self.open(),
+            Some(_) => Err("この環境では入力デバイスを選べません。".into()),
+        }
+    }
+
+    /// 使える入力デバイスの一覧（UX-06）。
+    fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// 音声ファイルを開く標準の読み込み（形式だけを調べ、中身は必要なときに少しずつ読む）。
@@ -515,10 +529,28 @@ impl Actor {
         outcome
     }
 
+    fn input_device_list(&self) -> Result<Vec<audio::InputDevice>, String> {
+        match &self.services.microphone {
+            Some(microphone) => microphone.devices(),
+            None => Err("録音機能がありません。".into()),
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // コマンドの種類ごとの振り分け（処理は各モジュール）
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
+            Command::RequestInputDevices => {
+                let list = self.input_device_list();
+                (
+                    CommandResult::Accepted,
+                    vec![self.core.input_devices_event(&list)],
+                )
+            }
+            Command::SetInputDevice { device_id } => {
+                let list = self.input_device_list();
+                self.core.set_input_device(device_id.as_deref(), &list)
+            }
             Command::InspectAudio { path } => (
                 CommandResult::Accepted,
                 vec![CoreEvent::AudioInspected {

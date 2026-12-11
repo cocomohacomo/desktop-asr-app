@@ -12,6 +12,7 @@
 //!
 //! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
 
+mod device_info;
 mod journal;
 mod peaks;
 mod playback;
@@ -26,7 +27,8 @@ mod capture;
 mod output;
 
 #[cfg(feature = "device")]
-pub use capture::{InputDevice, MicSource, input_devices};
+pub use capture::{MicSource, input_devices};
+pub use device_info::InputDevice;
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
     part_is_merged, recover,

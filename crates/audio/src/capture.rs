@@ -4,6 +4,7 @@
 //! 録音スレッドが [`Source::read`] で取り出す。ストリームは専用スレッドが持つ
 //! （ストリームが `Send` でない環境があるため）。
 
+use crate::InputDevice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -19,15 +20,6 @@ use crate::recorder::{Source, SourceRead};
 /// リングバッファの長さ（秒）。録音スレッドが詰まってもこの間は取りこぼさない。
 const RING_SECONDS: usize = 4;
 
-/// 入力デバイス。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputDevice {
-    /// 保存して次回も同じデバイスを選ぶための ID。
-    pub id: String,
-    pub name: String,
-    pub is_default: bool,
-}
-
 /// 使える入力デバイスの一覧。
 pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
     let host = cpal::default_host();
@@ -41,10 +33,15 @@ pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
             let name = device
                 .description()
                 .map_or_else(|_| id.to_string(), |d| d.name().to_owned());
+            let config = device.default_input_config().ok();
             Some(InputDevice {
                 is_default: default.as_ref() == Some(&id),
                 id: id.to_string(),
                 name,
+                channels: config.as_ref().map(cpal::SupportedStreamConfig::channels),
+                sample_rate: config
+                    .as_ref()
+                    .map(cpal::SupportedStreamConfig::sample_rate),
             })
         })
         .collect())

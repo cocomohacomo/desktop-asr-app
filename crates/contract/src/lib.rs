@@ -26,11 +26,11 @@ pub use document::{
 pub use event::{
     AppDbBackupView, AppDbBackupsView, AsrSettingsView, AudioInspectionView, AudioVerdict,
     BackupView, BackupsView, BatchJobState, BatchJobView, BatchStage, BatchThrottle, BatchView,
-    CoreEvent, DictionaryView, FeatureEntry, FeatureKey, FeatureState, LeftoverView, NoticeLevel,
-    PlaybackView, ProjectDictionaryView, ProjectView, RecentProjectState, RecentProjectView,
-    RecoveryKind, RecoveryView, RevisionPart, RevisionView, SettingsApply, StreamEvent,
-    VoiceprintBackupKind, VoiceprintBackupView, VoiceprintLibraryView, VoiceprintProfileView,
-    VoiceprintStoreState, WaveformLane, WaveformState, WaveformView,
+    CoreEvent, DictionaryView, FeatureEntry, FeatureKey, FeatureState, InputDeviceView,
+    InputDevicesView, LeftoverView, NoticeLevel, PlaybackView, ProjectDictionaryView, ProjectView,
+    RecentProjectState, RecentProjectView, RecoveryKind, RecoveryView, RevisionPart, RevisionView,
+    SettingsApply, StreamEvent, VoiceprintBackupKind, VoiceprintBackupView, VoiceprintLibraryView,
+    VoiceprintProfileView, VoiceprintStoreState, WaveformLane, WaveformState, WaveformView,
 };
 pub use status::{
     AsrState, AsrStatus, BatchStatus, EngineStatus, Issue, LiveEngineState, OfflineEngineState,

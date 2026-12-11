@@ -128,6 +128,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_unsaved: Option<bool>,
     },
+    /// 入力デバイスの一覧を取り直す（UX-06）。結果は `InputDevicesChanged`。
+    RequestInputDevices,
+    /// 録音に使う入力デバイス（`null` は OS の既定）。アプリ共通の設定として保存し、次の録音から使う。
+    #[serde(rename_all = "camelCase")]
+    SetInputDevice {
+        device_id: Option<String>,
+    },
     /// 取り込む前に音声を調べる（形式・長さ・先頭と末尾のデコード, UX-08）。結果は `AudioInspected`。
     /// 原本は読むだけ。文書・プロジェクトは変えない。
     #[serde(rename_all = "camelCase")]

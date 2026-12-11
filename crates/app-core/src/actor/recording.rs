@@ -19,7 +19,7 @@ impl Actor {
         if let Err(rejected) = self.core.check_recording_start() {
             return (rejected, Vec::new());
         }
-        let source = match microphone.open() {
+        let source = match microphone.open_device(self.core.input_device()) {
             Ok(source) => source,
             Err(message) => return unavailable(&message),
         };

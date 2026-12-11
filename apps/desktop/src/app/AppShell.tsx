@@ -313,6 +313,7 @@ export function AppShell({
           dictionaryTerms={session.dictionaryTerms}
           features={session.features}
           appDbBackups={session.appDbBackups}
+          inputDevices={session.inputDevices}
           onCommand={session.run}
           nav={workspaceNav}
           onReturnToEditor={returnToEditor}
