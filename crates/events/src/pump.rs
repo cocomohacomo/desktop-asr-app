@@ -8,12 +8,14 @@
 //! 投入するイベントは、コールバック外で有効な値（アプリ所有のコピー）であること。
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 struct Shared<E> {
     sender: Mutex<Option<Sender<(u64, E)>>>,
@@ -24,6 +26,8 @@ struct Shared<E> {
     drained: Condvar,
     /// 未配送数の最大値（滞留の計測。Final を捨てない無界キューの監視用, R25-2）。
     peak: AtomicU64,
+    /// Enqueue timestamps retained until handler completion for end-to-end age metrics.
+    queued_at: Mutex<HashMap<u64, Instant>>,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -87,9 +91,19 @@ impl<E> EventPoster<E> {
         let sequence = self.shared.posted.fetch_add(1, Ordering::AcqRel) + 1;
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.peak.fetch_max(now, Ordering::AcqRel);
+        self.shared
+            .queued_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(sequence, Instant::now());
         if sender.send((sequence, event)).is_ok() {
             true
         } else {
+            self.shared
+                .queued_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&sequence);
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self
@@ -111,6 +125,18 @@ impl<E> EventPoster<E> {
     /// これまでの未配送数の最大値。
     pub fn peak_pending(&self) -> u64 {
         self.shared.peak.load(Ordering::Acquire)
+    }
+
+    /// 最古の未完了イベントがキューへ受理されてからの経過時間。
+    pub fn oldest_pending_age(&self) -> Duration {
+        self.shared
+            .queued_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(Instant::elapsed)
+            .max()
+            .unwrap_or(Duration::ZERO)
     }
 }
 
@@ -144,6 +170,7 @@ impl<E: Send + 'static> EventPump<E> {
             drain_lock: Mutex::new(()),
             drained: Condvar::new(),
             peak: AtomicU64::new(0),
+            queued_at: Mutex::new(HashMap::new()),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -158,6 +185,11 @@ impl<E: Send + 'static> EventPump<E> {
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
                     worker_shared.completed.store(sequence, Ordering::Release);
+                    worker_shared
+                        .queued_at
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&sequence);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
                         .drain_lock
@@ -189,6 +221,11 @@ impl<E> EventPump<E> {
 
     pub fn peak_pending(&self) -> u64 {
         self.poster.peak_pending()
+    }
+
+    /// 最古の未完了イベントが受理されてからの経過時間。
+    pub fn oldest_pending_age(&self) -> Duration {
+        self.poster.oldest_pending_age()
     }
 
     /// Wait until all events accepted before this call have completed their handlers.
@@ -376,6 +413,33 @@ mod tests {
         pump.drain();
         pump.close();
         assert_eq!(delivered.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn oldest_pending_age_tracks_the_uncompleted_head_event() {
+        let (release, wait) = mpsc::channel::<()>();
+        let (entered, seen) = mpsc::channel::<()>();
+        let pump = EventPump::new(
+            move |_: u32| {
+                let _ = entered.send(());
+                let _ = wait.recv();
+            },
+            |_| {},
+        );
+        assert!(pump.post(1));
+        seen.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert!(pump.post(2));
+        thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            pump.oldest_pending_age() >= std::time::Duration::from_millis(15),
+            "age must include the event currently blocking the single consumer"
+        );
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        pump.drain();
+        assert_eq!(pump.oldest_pending_age(), Duration::ZERO);
+        pump.close();
     }
 
     #[test]

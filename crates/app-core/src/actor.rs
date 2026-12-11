@@ -8,9 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asr_adapter::Delivery;
 use audio::{PlayRange, Player, PlayerReport, Recorder, RecorderEvent, Source};
@@ -141,7 +141,7 @@ enum Message {
     Playback(PlayerReport),
     Attach(Box<Services>, EngineAvailability),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
-    Asr(Option<u64>, Box<Delivery>),
+    Asr(QueuedAsr),
     /// ホットワードの反映の結果（ホットワードの版つき）。
     Hotwords(u64, Result<Vec<String>, String>),
     Recording(Box<RecorderEvent>),
@@ -187,12 +187,198 @@ enum Message {
     Shutdown,
 }
 
+/// Actor mailbox の ASR 配送を end-to-end で計測するスナップショット。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AsrMailboxStats {
+    pub accepted: u64,
+    pub applied: u64,
+    pub stale_rejected: u64,
+    pub send_failures: u64,
+    pub pending: u64,
+    pub peak_pending: u64,
+    pub queued_payload_bytes: u64,
+    pub peak_queued_payload_bytes: u64,
+    pub partial_accepted: u64,
+    pub semantic_accepted: u64,
+    pub control_accepted: u64,
+    pub oldest_pending_age: Duration,
+}
+
+#[derive(Default)]
+struct AsrMailboxMetrics {
+    next_id: AtomicU64,
+    accepted: AtomicU64,
+    applied: AtomicU64,
+    stale_rejected: AtomicU64,
+    send_failures: AtomicU64,
+    pending: AtomicU64,
+    peak_pending: AtomicU64,
+    queued_payload_bytes: AtomicU64,
+    peak_queued_payload_bytes: AtomicU64,
+    partial_accepted: AtomicU64,
+    semantic_accepted: AtomicU64,
+    control_accepted: AtomicU64,
+    enqueued: Mutex<std::collections::HashMap<u64, (Instant, u64)>>,
+}
+
+impl AsrMailboxMetrics {
+    fn snapshot(&self) -> AsrMailboxStats {
+        let enqueued = self.enqueued.lock().unwrap_or_else(PoisonError::into_inner);
+        AsrMailboxStats {
+            accepted: self.accepted.load(Ordering::Acquire),
+            applied: self.applied.load(Ordering::Acquire),
+            stale_rejected: self.stale_rejected.load(Ordering::Acquire),
+            send_failures: self.send_failures.load(Ordering::Acquire),
+            pending: self.pending.load(Ordering::Acquire),
+            peak_pending: self.peak_pending.load(Ordering::Acquire),
+            queued_payload_bytes: self.queued_payload_bytes.load(Ordering::Acquire),
+            peak_queued_payload_bytes: self.peak_queued_payload_bytes.load(Ordering::Acquire),
+            partial_accepted: self.partial_accepted.load(Ordering::Acquire),
+            semantic_accepted: self.semantic_accepted.load(Ordering::Acquire),
+            control_accepted: self.control_accepted.load(Ordering::Acquire),
+            oldest_pending_age: enqueued
+                .values()
+                .map(|(at, _)| at.elapsed())
+                .max()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+struct QueuedAsr {
+    generation: Option<u64>,
+    delivery: Option<Box<Delivery>>,
+    id: u64,
+    metrics: Arc<AsrMailboxMetrics>,
+    applied: bool,
+}
+
+impl QueuedAsr {
+    fn new(generation: Option<u64>, delivery: Delivery, metrics: Arc<AsrMailboxMetrics>) -> Self {
+        let bytes = delivery_payload_bytes(&delivery);
+        let id = metrics.next_id.fetch_add(1, Ordering::AcqRel) + 1;
+        let pending = metrics.pending.fetch_add(1, Ordering::AcqRel) + 1;
+        metrics.peak_pending.fetch_max(pending, Ordering::AcqRel);
+        let queued_bytes = metrics
+            .queued_payload_bytes
+            .fetch_add(bytes, Ordering::AcqRel)
+            + bytes;
+        metrics
+            .peak_queued_payload_bytes
+            .fetch_max(queued_bytes, Ordering::AcqRel);
+        metrics.accepted.fetch_add(1, Ordering::AcqRel);
+        match &delivery {
+            Delivery::Partial(_) => {
+                metrics.partial_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+            Delivery::Event(_) => {
+                metrics.semantic_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+            _ => {
+                metrics.control_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        metrics
+            .enqueued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (Instant::now(), bytes));
+        Self {
+            generation,
+            delivery: Some(Box::new(delivery)),
+            id,
+            metrics,
+            applied: false,
+        }
+    }
+
+    fn mark_send_failed(&mut self) {
+        self.metrics.accepted.fetch_sub(1, Ordering::AcqRel);
+        self.metrics.send_failures.fetch_add(1, Ordering::AcqRel);
+        match self.delivery.as_deref() {
+            Some(Delivery::Partial(_)) => {
+                self.metrics.partial_accepted.fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(Delivery::Event(_)) => {
+                self.metrics
+                    .semantic_accepted
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+            Some(_) => {
+                self.metrics.control_accepted.fetch_sub(1, Ordering::AcqRel);
+            }
+            None => {}
+        }
+    }
+
+    fn mark_applied(&mut self, stale: bool) {
+        if !self.applied {
+            if stale {
+                self.metrics.stale_rejected.fetch_add(1, Ordering::AcqRel);
+            } else {
+                self.metrics.applied.fetch_add(1, Ordering::AcqRel);
+            }
+            self.applied = true;
+        }
+    }
+}
+
+impl Drop for QueuedAsr {
+    fn drop(&mut self) {
+        if let Some((_, bytes)) = self
+            .metrics
+            .enqueued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id)
+        {
+            self.metrics.pending.fetch_sub(1, Ordering::AcqRel);
+            self.metrics
+                .queued_payload_bytes
+                .fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+}
+
+fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
+    fn event_bytes(event: &asr_adapter::AsrEvent) -> u64 {
+        let mut bytes = event.text.len() + event.raw_text.as_ref().map_or(0, String::len);
+        bytes += event.speaker.as_ref().map_or(0, String::len);
+        bytes += event.other_speaker.as_ref().map_or(0, String::len);
+        bytes += event.speaker_name.as_ref().map_or(0, String::len);
+        bytes += event.speaker_status.as_ref().map_or(0, String::len);
+        bytes += event.correction_options.as_ref().map_or(0, String::len);
+        bytes += event.language.as_ref().map_or(0, String::len);
+        bytes += event.char_times.len() * std::mem::size_of::<f64>();
+        bytes as u64
+    }
+    match delivery {
+        Delivery::Event(event) | Delivery::Partial(event) => event_bytes(event),
+        Delivery::InputLost { reason, .. } => reason.len() as u64,
+        Delivery::Ready(_) | Delivery::Failed(_) => std::mem::size_of_val(delivery) as u64,
+    }
+}
+
+fn send_asr(
+    sender: &Sender<Message>,
+    generation: Option<u64>,
+    delivery: Delivery,
+    metrics: Arc<AsrMailboxMetrics>,
+) {
+    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(generation, delivery, metrics))) {
+        if let Message::Asr(mut queued) = error.0 {
+            queued.mark_send_failed();
+        }
+    }
+}
+
 /// コアアクターへの窓口。複数スレッドから使えるよう `Sync` にしてある。
 /// 破棄すると受け付け済みのコマンドを処理し終えてからスレッドを止める。
 pub struct CoreHandle {
     sender: Sender<Message>,
     worker: Option<JoinHandle<()>>,
     next_subscription_id: AtomicU64,
+    asr_metrics: Arc<AsrMailboxMetrics>,
 }
 
 impl std::fmt::Debug for CoreHandle {
@@ -252,6 +438,7 @@ struct Actor {
     /// 別スレッドで読み込み中の「開く」の世代（新しい「開く」で古い結果を捨てる, R27-1）。
     open_generation: u64,
     sender: Sender<Message>,
+    asr_metrics: Arc<AsrMailboxMetrics>,
 }
 
 impl Actor {
@@ -438,8 +625,15 @@ impl Actor {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
-            Message::Asr(generation, delivery) => {
-                let events = self.engine_delivery(generation, *delivery);
+            Message::Asr(mut queued) => {
+                let stale = queued
+                    .generation
+                    .is_some_and(|generation| generation != self.engine.generation());
+                let events = self.engine_delivery(
+                    queued.generation,
+                    *queued.delivery.take().expect("ASR delivery is present"),
+                );
+                queued.mark_applied(stale);
                 self.broadcast(&events);
             }
             Message::Hotwords(version, result) => self.hotwords_report(version, result),
@@ -953,6 +1147,7 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
 impl CoreHandle {
     pub fn spawn(core: Core) -> Self {
         let (sender, receiver) = mpsc::channel::<Message>();
+        let asr_metrics = Arc::new(AsrMailboxMetrics::default());
         let mut actor = Actor {
             core,
             services: Services::default(),
@@ -980,6 +1175,7 @@ impl CoreHandle {
             batch: batch::BatchRun::default(),
             open_generation: 0,
             sender: sender.clone(),
+            asr_metrics: Arc::clone(&asr_metrics),
         };
         let worker = thread::Builder::new()
             .name("core-actor".into())
@@ -999,8 +1195,15 @@ impl CoreHandle {
                             let events = actor.recording_event(*event);
                             actor.broadcast(&events);
                         }
-                        Message::Asr(generation, delivery) => {
-                            let events = actor.engine_delivery(generation, *delivery);
+                        Message::Asr(mut queued) => {
+                            let stale = queued
+                                .generation
+                                .is_some_and(|generation| generation != actor.engine.generation());
+                            let events = actor.engine_delivery(
+                                queued.generation,
+                                *queued.delivery.take().expect("ASR delivery is present"),
+                            );
+                            queued.mark_applied(stale);
                             actor.broadcast(&events);
                         }
                         Message::JobFinished(job, error) => actor.job_finished(job, error, false),
@@ -1041,6 +1244,7 @@ impl CoreHandle {
             sender,
             worker: Some(worker),
             next_subscription_id: AtomicU64::new(1),
+            asr_metrics,
         }
     }
 
@@ -1121,9 +1325,15 @@ impl CoreHandle {
     /// 認識器（`LiveEngine`）のイベントの受け口。アクターのスレッドで順に反映される。
     pub fn asr_sink(&self) -> impl FnMut(Delivery) + Send + 'static {
         let sender = self.sender.clone();
+        let metrics = Arc::clone(&self.asr_metrics);
         move |delivery| {
-            let _ = sender.send(Message::Asr(None, Box::new(delivery)));
+            send_asr(&sender, None, delivery, Arc::clone(&metrics));
         }
+    }
+
+    /// Actor 側 ASR mailbox の累積・滞留状況。payload bytes はヒープ上の主要可変データの概算。
+    pub fn asr_mailbox_stats(&self) -> AsrMailboxStats {
+        self.asr_metrics.snapshot()
     }
 }
 
@@ -1341,5 +1551,85 @@ mod recording_stop_tests {
         }
         reap_finished_recording_workers(&mut workers);
         assert!(workers.is_empty(), "finished handles must be released");
+    }
+}
+
+#[cfg(test)]
+mod asr_mailbox_metrics_tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_metrics_track_accept_apply_and_release() {
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let mut queued = QueuedAsr::new(
+            None,
+            Delivery::InputLost {
+                samples: 16_000,
+                reason: "input overrun".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        let pending = metrics.snapshot();
+        assert_eq!(pending.accepted, 1);
+        assert_eq!(pending.pending, 1);
+        assert_eq!(pending.peak_pending, 1);
+        assert_eq!(pending.queued_payload_bytes, "input overrun".len() as u64);
+        assert_eq!(pending.control_accepted, 1);
+        assert!(pending.oldest_pending_age <= Duration::from_secs(1));
+
+        queued.mark_applied(false);
+        drop(queued);
+        let drained = metrics.snapshot();
+        assert_eq!(drained.applied, 1);
+        assert_eq!(drained.pending, 0);
+        assert_eq!(drained.queued_payload_bytes, 0);
+        assert_eq!(drained.oldest_pending_age, Duration::ZERO);
+    }
+
+    #[test]
+    fn stale_generation_is_counted_separately_from_applied_events() {
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let mut queued = QueuedAsr::new(
+            Some(7),
+            Delivery::InputLost {
+                samples: 1,
+                reason: "stale".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        queued.mark_applied(true);
+        drop(queued);
+        let stats = metrics.snapshot();
+        assert_eq!(stats.accepted, 1);
+        assert_eq!(stats.applied, 0);
+        assert_eq!(stats.stale_rejected, 1);
+        assert_eq!(stats.pending, 0);
+    }
+}
+
+#[cfg(test)]
+mod asr_mailbox_send_failure_tests {
+    use super::*;
+
+    #[test]
+    fn failed_mailbox_send_is_not_reported_as_accepted_or_pending() {
+        let (sender, receiver) = mpsc::channel::<Message>();
+        drop(receiver);
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        send_asr(
+            &sender,
+            None,
+            Delivery::InputLost {
+                samples: 1,
+                reason: "send failure".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        let stats = metrics.snapshot();
+        assert_eq!(stats.accepted, 0);
+        assert_eq!(stats.send_failures, 1);
+        assert_eq!(stats.pending, 0);
+        assert_eq!(stats.queued_payload_bytes, 0);
+        assert_eq!(stats.control_accepted, 0);
     }
 }

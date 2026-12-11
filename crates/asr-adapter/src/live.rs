@@ -103,6 +103,8 @@ pub struct FeedStats {
     pub events_pending: u64,
     /// 配送待ちのイベントの最大値。
     pub events_pending_peak: u64,
+    /// 最古の未完了イベントが配送キューに受理されてからの経過時間。
+    pub events_oldest_pending_age: Duration,
 }
 
 impl FeedStats {
@@ -577,6 +579,10 @@ impl LiveEngine {
             failed_samples: c.failed.load(Ordering::Acquire),
             events_pending: self.pump.as_ref().map_or(0, EventPump::pending),
             events_pending_peak: self.pump.as_ref().map_or(0, EventPump::peak_pending),
+            events_oldest_pending_age: self
+                .pump
+                .as_ref()
+                .map_or(Duration::ZERO, EventPump::oldest_pending_age),
         }
     }
 

@@ -1,0 +1,103 @@
+# APR-02: Lossless event queues and bounded memory execution plan
+
+Date: 2026-12-12
+Base: `d6df6aabc264189fb159b60d44ab597b9307ce78`
+Branch: `fix/apr-02-lossless-event-queue-20261212`
+
+## Status
+
+Implementation is in progress. APR-02-A now includes EventPump oldest-pending-age tracking and Actor ASR-mailbox accounting. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
+
+Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics are separate layers; a unified cross-layer snapshot and EventPump byte accounting remain outstanding.
+
+## Confirmed current topology
+
+1. `crates/asr-adapter/src/live.rs`
+   - ASR callbacks route non-Partial events to `EventPump<Item>`.
+   - Partial is already coalesced in a single latest-value slot.
+   - `FeedStats.events_pending/events_pending_peak` count only EventPump backlog.
+2. `crates/events/src/pump.rs`
+   - `EventPump` uses `std::sync::mpsc::channel`, which is unbounded.
+   - Accepted events are sequenced and delivered in order; close drains accepted events.
+   - Handler panics are isolated so later events continue.
+3. `crates/app-core/src/actor.rs`
+   - `CoreHandle` uses another unbounded `mpsc::channel<Message>`.
+   - ASR deliveries are forwarded as `Message::Asr` to the actor.
+   - During shutdown the actor joins feeder/recorder workers, drains queued Recording/ASR/JobFinished messages, then persists journals and tears down services.
+4. `crates/app-core/src/actor/engine.rs`
+   - Engine callbacks send `Message::Asr` directly to the actor mailbox.
+5. The EventPump pending metric does not include messages already accepted by the actor mailbox. Therefore a low EventPump pending count does not prove that end-to-end backlog is low.
+
+## Non-negotiable invariants
+
+- A successfully accepted Final/semantic ASR event is never silently dropped.
+- Per-producer and end-to-end event order is preserved; stream-generation filtering remains explicit.
+- Partial may be coalesced to the latest value, but Final, speaker, normalization, readiness/failure, and input-loss notifications may not be coalesced or discarded.
+- Shutdown must not report completion while accepted Final events remain unapplied or unreconciled.
+- Any event moved out of RAM must have a durable, checksummed representation and a recoverable commit/applied state before its in-memory copy is released.
+- A crash between persistence and application must cause replay or deterministic deduplication, never loss or duplicate document mutation.
+- Slow consumers must not force ASR SDK callback threads to block indefinitely.
+- Backpressure must be explicit and bounded. No hidden unbounded side queue may be introduced.
+- Audio recording/journal durability remains independent of ASR event queue durability. A missing ASR result must remain detectable as an input/recognition gap, not be misreported as complete transcription.
+
+## Why a simple bounded channel is unsafe
+
+A bounded `sync_channel` at EventPump or Actor ingress would either block the producer (possibly an SDK callback / worker whose progress is required for finish or shutdown) or return a send failure. Dropping a Final on either path violates the product's data-integrity requirement. A second unbounded overflow queue merely moves the memory leak.
+
+## Implementation sequence
+
+### APR-02-A: End-to-end accounting and pressure observability
+
+- [x] Add pending/peak and oldest-age accounting at EventPump; add accepted/applied/pending/peak/bytes/age and class accounting at Actor ASR ingress.
+- [ ] Add accepted/applied/byte accounting to EventPump and expose a unified end-to-end snapshot.
+- [x] Track these metrics at Actor ASR ingress; EventPump still needs accepted/applied and payload-byte counters.
+- Distinguish ASR Final/semantic events from coalescible Partial and non-ASR control messages.
+- [x] Actor pending and byte counters release on normal handling, stale-generation rejection, shutdown drain, and send failure; panic/unwind releases pending via envelope Drop and leaves accepted/applied divergence visible.
+- [ ] Add deterministic slow-consumer tests proving metrics include both queue layers and expose the combined backlog.
+- Do not change delivery or dropping behavior in this phase.
+
+### APR-02-B: Durable event journal format
+
+- Define a versioned append-only record format for spillable ASR deliveries.
+- Each record includes monotonic sequence, engine generation, stream identity where available, event kind, payload length, checksum, and record framing/version.
+- Define fsync/commit boundaries and torn-tail recovery.
+- Verify whether all nested ASR event payload types have stable serde representations. If not, add explicit versioned DTOs rather than serializing Rust implementation details.
+- Do not serialize Partial; keep its latest-value slot in memory.
+
+### APR-02-C: Bounded in-memory queue with durable overflow
+
+- Introduce a bounded RAM queue for non-coalescible deliveries.
+- When RAM budget is reached, append to the durable journal before releasing the payload from memory.
+- Maintain a single ordered sequence across RAM and spill records. The consumer must merge/read strictly by sequence.
+- If durable append fails, retain the payload and enter explicit degraded/backpressure state. Never report successful acceptance and then discard it.
+- Add configurable limits for RAM bytes, maximum spill bytes, and low-disk behavior. Limits must not silently delete unacknowledged records.
+
+### APR-02-D: Actor mailbox integration
+
+- Apply the same accepted/applied accounting to actor ASR ingress.
+- Avoid a second independent ordering domain: the durable sequence and actor apply cursor must make replay idempotent.
+- Preserve ordering relative to lifecycle messages (finish, job-finished, cancel, shutdown). Establish barriers so JobFinished cannot overtake earlier Final events.
+- Keep ordinary synchronous command semantics and existing bounded command path unchanged.
+
+### APR-02-E: Recovery, shutdown, and stress verification
+
+- Recover unacknowledged records on startup/session recovery where the owning project/job can be identified.
+- Persist the applied cursor only after Core state/journal changes are durable, or make Core application idempotent by event identity.
+- Shutdown drains through the same ordered consumer and verifies accepted == applied (excluding explicitly rejected stale generations).
+- Add fault injection at record append, fsync, read, checksum, cursor update, and compaction.
+- Add long-session, Final flood, slow actor, slow UI subscriber, disk-full, abrupt process termination, and repeated shutdown tests.
+- Run Linux and Windows CI plus stress workflow. Measure peak RSS and event latency; do not claim a memory bound until measurements include both queue layers and spill buffers.
+
+## Acceptance criteria
+
+- No accepted Final/semantic delivery is lost in normal operation, shutdown, or recoverable crash scenarios.
+- No duplicate document mutation after replay.
+- Global order is preserved across in-memory and spilled records, including the Final-before-JobFinished barrier.
+- RAM backlog stays within the configured budget under a deliberately stalled consumer, apart from a documented single-record/producer transient bound.
+- Disk usage is bounded by an explicit policy that never deletes unacknowledged events. On capacity exhaustion, the system reports a durable, actionable degraded state and retains data rather than silently dropping it.
+- Metrics report end-to-end accepted/applied backlog, not only EventPump pending.
+- Linux and Windows CI pass; stress tests demonstrate the above with reproducible assertions.
+
+## Immediate next coding unit
+
+Implement APR-02-A accounting first. It is deliberately behavior-preserving and creates the measurements needed to size the durable spill design. Review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown before changing the mailbox abstraction.
