@@ -73,6 +73,7 @@ impl Actor {
         let sender = self.sender.clone();
         let feed = recognizer.clone();
         let lost_sender = self.sender.clone();
+        let lost_metrics = Arc::clone(&self.asr_metrics);
         // 渡せなかった音声は録音ごとにまとめ、最初の 1 回だけ知らせる（通知であふれさせない）。
         // 区間（録音のフレーム位置）を記録し、録音の後で自動で再認識する。
         let mut lost_reported = false;
@@ -102,7 +103,8 @@ impl Actor {
                 if !lost_reported {
                     lost_reported = true;
                     let lost = Delivery::InputLost { samples, reason };
-                    let _ = lost_sender.send(Message::Asr(None, Box::new(lost)));
+                    let queued = super::QueuedAsr::new(None, lost, Arc::clone(&lost_metrics));
+                    let _ = lost_sender.send(Message::Asr(queued));
                 }
             }),
         };
