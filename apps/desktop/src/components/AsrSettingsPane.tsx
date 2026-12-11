@@ -111,7 +111,7 @@ function Section({
   );
 }
 
-/** Right / AsrSettings（APP-01 / APP-15）: 基本設定と詳細設定。 */
+/** Right / AsrSettings（APP-01 / APP-15）: アプリ共通・このプロジェクト・詳細設定（C2）。 */
 export function AsrSettingsPane({
   settings,
   features,
@@ -272,7 +272,7 @@ export function AsrSettingsPane({
           </Section>
         )}
 
-        <Section title="基本設定" defaultOpen>
+        <Section title="アプリ共通（すべてのプロジェクト）" defaultOpen>
           <div className={styles.field}>
             <div className={styles.fieldHead}>
               <label className={styles.label} htmlFor="recognition-mode">
@@ -353,7 +353,9 @@ export function AsrSettingsPane({
                 </span>
               ))}
           </div>
+        </Section>
 
+        <Section title="このプロジェクト" defaultOpen>
           {projectToggle(
             "english",
             "英語モデル",
@@ -473,7 +475,7 @@ export function AsrSettingsPane({
           </div>
         </Section>
 
-        <Section title="詳細設定" defaultOpen={false}>
+        <Section title="詳細設定（アプリ共通）" defaultOpen={false}>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="hotwords">
               ホットワード

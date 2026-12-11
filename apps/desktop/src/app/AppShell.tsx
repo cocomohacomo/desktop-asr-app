@@ -316,6 +316,16 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
+          onOpenSetting={(target) => {
+            if (target.kind === "library") setLibraryTab(target.tab);
+            else if (target.kind === "home") setScreen("home");
+            else if (session.document) {
+              setScreen("editor");
+              if (target.kind === "asrPane") {
+                setAsrSettingsRequest((n) => n + 1);
+              }
+            }
+          }}
         />
       )}
 

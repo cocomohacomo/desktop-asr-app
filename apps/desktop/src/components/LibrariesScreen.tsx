@@ -14,6 +14,11 @@ import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import { SettingsMap } from "./SettingsMap.tsx";
+import {
+  INPUT_DEVICE_ANCHOR,
+  SETTINGS_EXPORT_ANCHOR,
+  type SettingTarget,
+} from "../app/settingsMap.ts";
 import styles from "./LibrariesScreen.module.css";
 import {
   WorkspaceShell,
@@ -94,6 +99,8 @@ export interface LibrariesScreenProps {
     kind: "exportSettings" | "importSettings",
   ) => Promise<string | null>;
   askPassphrase: () => Promise<string | null>;
+  /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
+  onOpenSetting?: (target: SettingTarget) => void;
 }
 
 /** APP-12 / APP-13 / APP-14 補助画面。 */
@@ -110,6 +117,7 @@ export function LibrariesScreen({
   onReturnToEditor,
   askPath,
   askPassphrase,
+  onOpenSetting,
 }: LibrariesScreenProps) {
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
@@ -380,12 +388,24 @@ export function LibrariesScreen({
         </section>
       )}
 
-      {tab === "settings" && <SettingsMap />}
       {tab === "settings" && (
-        <InputDevicePanel inputDevices={inputDevices} onCommand={onCommand} />
+        <SettingsMap
+          onOpen={onOpenSetting}
+          editorAvailable={Boolean(onReturnToEditor)}
+        />
       )}
       {tab === "settings" && (
-        <section className={styles.panel} aria-label="設定">
+        <div id={INPUT_DEVICE_ANCHOR} tabIndex={-1}>
+          <InputDevicePanel inputDevices={inputDevices} onCommand={onCommand} />
+        </div>
+      )}
+      {tab === "settings" && (
+        <section
+          id={SETTINGS_EXPORT_ANCHOR}
+          tabIndex={-1}
+          className={styles.panel}
+          aria-label="設定"
+        >
           <h2 className={styles.subheading}>設定の書き出し・取り込み</h2>
           <div className={styles.toolbar}>
             <Button

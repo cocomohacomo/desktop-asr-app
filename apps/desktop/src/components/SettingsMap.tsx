@@ -1,8 +1,28 @@
-import { SETTINGS_MAP } from "../app/settingsMap.ts";
+import { Button } from "./Button.tsx";
+import { SETTINGS_MAP, type SettingTarget } from "../app/settingsMap.ts";
 import styles from "./SettingsMap.module.css";
 
 /** 設定の置き場所（UX-17）: どの設定がどの範囲で、どこで変えるか。 */
-export function SettingsMap() {
+export function SettingsMap({
+  onOpen,
+  editorAvailable = true,
+}: {
+  /** 一覧の行から変える画面へ移る（C2）。同じ画面の中の節はここで移る。 */
+  onOpen?: (target: SettingTarget) => void;
+  /** 編集画面を開けるか（プロジェクトが開いている）。 */
+  editorAvailable?: boolean;
+}) {
+  const open = (target: SettingTarget) => {
+    if (target.kind === "anchor") {
+      const element = window.document.getElementById(target.id);
+      element?.scrollIntoView({ block: "start" });
+      element?.focus({ preventScroll: true });
+      return;
+    }
+    onOpen?.(target);
+  };
+  const needsEditor = (target: SettingTarget) =>
+    target.kind === "asrPane" || target.kind === "editor";
   return (
     <section className={styles.panel} aria-label="設定の置き場所">
       <h2 className={styles.heading}>設定の置き場所</h2>
@@ -17,6 +37,9 @@ export function SettingsMap() {
             <th scope="col">範囲</th>
             <th scope="col">変える場所</th>
             <th scope="col">保存先</th>
+            <th scope="col">
+              <span className={styles.hidden}>開く</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -28,6 +51,22 @@ export function SettingsMap() {
               </td>
               <td>{s.where}</td>
               <td>{s.storedIn}</td>
+              <td>
+                {(onOpen || s.target.kind === "anchor") && (
+                  <Button
+                    disabled={needsEditor(s.target) && !editorAvailable}
+                    title={
+                      needsEditor(s.target) && !editorAvailable
+                        ? "プロジェクトを開くと変えられます"
+                        : `${s.where} を開く`
+                    }
+                    aria-label={`${s.name} を変える場所を開く`}
+                    onClick={() => open(s.target)}
+                  >
+                    開く
+                  </Button>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
