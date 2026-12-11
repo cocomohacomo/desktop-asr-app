@@ -146,12 +146,15 @@ impl TextStage {
 
     /// 射影へ自動置き換えの印と提案を入れる。
     pub(crate) fn project(&self, document: &TranscriptDocument, view: &mut DocumentView) {
+        // Build the lookup once. Re-scanning every document Segment for every View
+        // Segment made each projection quadratic as transcripts grew.
+        let by_id: HashMap<String, _> = document
+            .segments()
+            .iter()
+            .map(|segment| (segment.id().to_string(), segment))
+            .collect();
         for segment_view in &mut view.segments {
-            let Some(segment) = document
-                .segments()
-                .iter()
-                .find(|s| s.id().to_string() == segment_view.id.0)
-            else {
+            let Some(segment) = by_id.get(&segment_view.id.0).copied() else {
                 continue;
             };
             let Some(entry) = self.segments.get(&segment.id()) else {

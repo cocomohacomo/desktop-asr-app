@@ -400,9 +400,21 @@ impl UnsavedTail<File> {
                 "緊急退避した録音が末尾より長くなっています。".into(),
             ));
         }
-        // Persist in bounded chunks so the fallback does not duplicate a multi-minute
-        // in-memory tail into a second equally large allocation.
-        for chunk in samples[skip..].chunks(EMERGENCY_CHUNK_SAMPLES) {
+        // Emergency chunks must begin and end on interleaved frame boundaries.
+        // JournalWriter::append intentionally ignores an incomplete trailing frame,
+        // so reject malformed in-memory tails rather than silently losing samples.
+        if channels == 0 || skip % channels != 0 || (samples.len() - skip) % channels != 0 {
+            return Err(AudioError::Format(
+                "緊急退避する録音がチャンネルフレーム境界に揃っていません。".into(),
+            ));
+        }
+        // Persist in bounded frame-aligned chunks so the fallback does not duplicate
+        // a multi-minute in-memory tail into a second equally large allocation.
+        let chunk_frames = (EMERGENCY_CHUNK_SAMPLES / channels).max(1);
+        let chunk_samples = chunk_frames
+            .checked_mul(channels)
+            .ok_or_else(|| AudioError::Format("緊急退避チャンクの長さが不正です。".into()))?;
+        for chunk in samples[skip..].chunks(chunk_samples) {
             writer.append(chunk);
             writer.persist()?;
         }
@@ -1113,6 +1125,49 @@ mod tests {
         std::fs::remove_file(part).unwrap();
         std::fs::remove_file(main).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn emergency_persist_preserves_multichannel_pcm_across_chunk_boundaries() {
+        for channels in [3_u16, 5, 6, 8] {
+            let id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("audio-tail-emergency-{id}-{channels}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let main = dir.join("recording.jrn");
+            let format = JournalFormat {
+                sample_rate: 16_000,
+                channels,
+            };
+            let mut writer = JournalWriter::create(&main, format, 0).unwrap();
+            let total_frames = (EMERGENCY_CHUNK_SAMPLES / usize::from(channels)) * 2 + 17;
+            let total_samples = total_frames * usize::from(channels);
+            let samples: Vec<f32> = (0..total_samples)
+                .map(|index| f32::from(u16::try_from(index % 65_521).unwrap()) / 65_521.0)
+                .collect();
+            assert_eq!(samples.len() % usize::from(channels), 0);
+            // Model the real unsaved-tail state: samples are pending in the main
+            // journal after a failed persist, not in the separate post-spill buffer.
+            writer.append(&samples);
+            let tail = UnsavedTail::new(writer, None, Vec::new());
+
+            let part = tail.persist_emergency(&dir).unwrap().unwrap();
+            let mut reader =
+                crate::JournalReader::new(std::fs::File::open(&part).unwrap()).unwrap();
+            let mut recovered = Vec::new();
+            while let Some(block) = reader.next_block().unwrap() {
+                recovered.extend(block);
+            }
+            assert_eq!(recovered, samples, "{channels}ch emergency PCM changed");
+
+            drop(reader);
+            drop(tail);
+            std::fs::remove_file(part).unwrap();
+            std::fs::remove_file(main).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 
     /// 緊急退避先に一時的な障害があっても、失敗した試行で末尾を消費しない。

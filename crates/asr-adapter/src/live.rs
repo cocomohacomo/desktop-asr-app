@@ -85,6 +85,8 @@ pub enum Delivery {
 pub struct FeedStats {
     /// feed 済みで、まだ push していないサンプル数（ASR の遅れ）。
     pub queued_samples: u64,
+    /// 未 push 音声のフレーム数（チャンネル数で補正済み、遅延時間用）。
+    pub queued_frames: u64,
     pub pushed_samples: u64,
     pub push_calls: u64,
     pub push_total: Duration,
@@ -105,7 +107,7 @@ pub struct FeedStats {
 
 impl FeedStats {
     pub fn queued_sec(&self) -> f64 {
-        self.queued_samples as f64 / SAMPLE_RATE as f64
+        self.queued_frames as f64 / SAMPLE_RATE as f64
     }
 }
 
@@ -197,6 +199,7 @@ impl Gate {
 #[derive(Default)]
 struct Counters {
     queued: AtomicU64,
+    queued_frames: AtomicU64,
     pushed: AtomicU64,
     calls: AtomicU64,
     total_ns: AtomicU64,
@@ -338,8 +341,12 @@ impl LiveEngine {
         }
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
+        let frames = n / u64::from(channels);
         self.reserve_queue(n, true)?;
-        self.enqueue_reserved(samples, channels, n, true)
+        self.counters
+            .queued_frames
+            .fetch_add(frames, Ordering::AcqRel);
+        self.enqueue_reserved(samples, channels, n, frames, true)
     }
 
     /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
@@ -361,13 +368,17 @@ impl LiveEngine {
         }
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
+        let frames = n / u64::from(channels);
         if let Err(error) = self.reserve_queue(n, false) {
             if matches!(&error, AsrError::Backlog { .. }) {
                 self.counters.skipped.fetch_add(n, Ordering::AcqRel);
             }
             return Err(error);
         }
-        self.enqueue_reserved(samples, channels, n, false)
+        self.counters
+            .queued_frames
+            .fetch_add(frames, Ordering::AcqRel);
+        self.enqueue_reserved(samples, channels, n, frames, false)
     }
 
     /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
@@ -404,6 +415,7 @@ impl LiveEngine {
         samples: Vec<f32>,
         channels: u16,
         n: u64,
+        frames: u64,
         wait_for_slot: bool,
     ) -> Result<()> {
         let epoch = self.cancel_epoch.load(Ordering::Acquire);
@@ -415,6 +427,9 @@ impl LiveEngine {
         if wait_for_slot {
             return self.commands.send(command).map_err(|_| {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 AsrError::Stopped
             });
         }
@@ -422,11 +437,17 @@ impl LiveEngine {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 self.counters.skipped.fetch_add(n, Ordering::AcqRel);
                 Err(AsrError::Backlog { samples: n })
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 Err(AsrError::Stopped)
             }
         }
@@ -545,6 +566,7 @@ impl LiveEngine {
         let c = &self.counters;
         FeedStats {
             queued_samples: c.queued.load(Ordering::Acquire),
+            queued_frames: c.queued_frames.load(Ordering::Acquire),
             pushed_samples: c.pushed.load(Ordering::Acquire),
             push_calls: c.calls.load(Ordering::Acquire),
             push_total: Duration::from_nanos(c.total_ns.load(Ordering::Acquire)),
@@ -688,6 +710,10 @@ impl Worker {
             self.counters
                 .queued
                 .fetch_sub(samples.len() as u64, Ordering::AcqRel);
+            self.counters.queued_frames.fetch_sub(
+                (samples.len() / usize::from(channels.max(1))) as u64,
+                Ordering::AcqRel,
+            );
             return;
         }
         if channels != self.buffer_channels {
@@ -708,6 +734,10 @@ impl Worker {
             self.counters
                 .queued
                 .fetch_sub(self.buffer.len() as u64, Ordering::AcqRel);
+            self.counters.queued_frames.fetch_sub(
+                (self.buffer.len() / usize::from(self.buffer_channels.max(1))) as u64,
+                Ordering::AcqRel,
+            );
             self.buffer.clear();
             self.buffer_epoch = current;
         }
@@ -771,6 +801,7 @@ impl Worker {
         let c = &self.counters;
         let ns = elapsed.as_nanos() as u64;
         c.queued.fetch_sub(samples as u64, Ordering::AcqRel);
+        c.queued_frames.fetch_sub(frames as u64, Ordering::AcqRel);
         c.pushed.fetch_add(frames as u64, Ordering::AcqRel);
         c.calls.fetch_add(1, Ordering::AcqRel);
         c.total_ns.fetch_add(ns, Ordering::AcqRel);
@@ -879,6 +910,16 @@ mod tests {
         gate.accepted_from.store(2, Ordering::Release);
         assert!(!gate.accepts(&event(1, 1)));
         assert!(gate.accepts(&event(2, 2)));
+    }
+
+    #[test]
+    fn queued_duration_uses_frames_not_interleaved_sample_count() {
+        let stats = FeedStats {
+            queued_samples: 48_000,
+            queued_frames: 8_000,
+            ..FeedStats::default()
+        };
+        assert_eq!(stats.queued_sec(), 0.5);
     }
 
     #[test]
