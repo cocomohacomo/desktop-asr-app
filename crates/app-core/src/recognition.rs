@@ -40,6 +40,10 @@ pub trait Recognizer: Send + Sync {
     fn keeps_channels(&self) -> bool {
         false
     }
+    /// 直近の認識でライブラリが選んだ入力の扱い（`input_mode_used`）。確定を待った後に呼ぶ。
+    fn input_mode_used(&self) -> Option<String> {
+        None
+    }
     /// 録音から多チャンネル（インターリーブ）を渡す。待ち方は [`Self::feed_live`] と同じ。
     fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.feed_live(mix_down(&interleaved, channels))
@@ -145,6 +149,11 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn keeps_channels(&self) -> bool {
         asr_adapter::LiveEngine::keeps_channels(self)
+    }
+
+    fn input_mode_used(&self) -> Option<String> {
+        let stats = self.call(|engine| engine.stats()).ok()?;
+        stats.get("input_mode_used")?.as_str().map(str::to_owned)
     }
 
     fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {

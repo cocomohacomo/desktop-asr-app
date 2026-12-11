@@ -14,7 +14,7 @@
 |---|---|---|---|
 | A1 | ✅ 済（2026-12-11）メモリ不足の判定と機能の状態をコアから送る。今は `StatusView.limitedByMemory` が常に空で、`FeatureStates` は Mock だけ（UX-14） | app-core（status・settings）、Tauri（空きメモリの取得） | 実アプリで「エンジンの状態」に制限・理由が出る。メモリの判定と状態の変化に回帰試験がある |
 | A2 | ✅ 済（2026-12-11、チャンネル別 Final は実機で確認）多チャンネルの供給。録音・取り込み・再認識の入力をチャンネルごとにエンジンへ渡す（`asr_engine_push_pcm_channels` / `push_pcm_interleaved`）（UX-07・UX-06） | audio（多チャンネルのリサンプル）、asr-adapter（`LiveEngine` の供給経路）、app-core（`Recognizer::feed`・`RecognitionInput`） | separate で、チャンネルごとの Final が `channel` と話者付きで届く。mix・auto の結果が今と変わらない。separate の注記を外す |
-| A3 | ライブラリが選んだモード（`input_mode_used`）を表示する（UX-07） | app-core（`engine_stats`）、契約、認識設定ペイン | auto の判定結果（mix / separate / array）が設定ペインに出る |
+| A3 | ✅ 済（2026-12-11）ライブラリが選んだモード（`input_mode_used`）を表示する（UX-07） | app-core（`engine_stats`）、契約、認識設定ペイン | auto の判定結果（mix / separate / array）が設定ペインに出る |
 | A4 | 入力チャンネルの選択と入力レベルの診断（UX-06） | 契約、audio、app-core、`InputDevicePanel` | 使うチャンネルを選べ、録音前にレベルを確かめられる |
 | A5 | 認識モードのプロジェクト上書き（UX-07） | 契約（`ProjectAsrSetting`）、.vdoc、設定ペイン | 上書きが .vdoc に保存され、ライブ・ファイル認識の両方に効く |
 

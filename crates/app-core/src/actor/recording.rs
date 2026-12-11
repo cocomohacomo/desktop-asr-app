@@ -151,6 +151,9 @@ impl Actor {
                 recorder.stop();
                 if let (Some(job), Some(recognizer)) = (job, recognizer) {
                     let result = guarded(&sender, generation, || recognizer.finish());
+                    if result.is_ok() {
+                        let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+                    }
                     // Recognizer::finish is a delivery barrier: all Final callbacks have
                     // reached the actor queue before JobFinished is enqueued.
                     let _ = sender.send(Message::JobFinished(job, result.err()));

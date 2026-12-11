@@ -585,6 +585,9 @@ pub struct AsrSettingsView {
     pub recognition_mode: crate::RecognitionMode,
     /// 選んだモードがそのまま働かない理由（1 チャンネルの音声では mix と同じ、など）。
     pub recognition_mode_note: Option<String>,
+    /// 直近の認識でライブラリが選んだ入力の扱い（`mix` / `separate` / `array`。auto の判定結果）。
+    /// まだ認識していない、またはライブラリが報告しなければ無し。
+    pub input_mode_used: Option<String>,
     /// 主言語（言語識別が不確実なときに使う言語）。
     pub primary_language: String,
     /// 主言語に選べる言語（使えないものは理由つき）。

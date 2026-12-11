@@ -50,6 +50,7 @@ export function defaultAsrSettings(
     suggestTerms: true,
     recognitionMode: "auto",
     recognitionModeNote: null,
+    inputModeUsed: null,
     primaryLanguage: "ja",
     languages: [
       { code: "ja", label: "日本語", unavailable: null },

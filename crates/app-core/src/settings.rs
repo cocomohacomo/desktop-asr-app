@@ -86,6 +86,8 @@ pub(crate) struct Settings {
     pub(crate) features: Vec<contract::FeatureEntry>,
     /// メモリ不足で止めている機能（16.37.4）。
     pub(crate) limited_by_memory: Vec<contract::FeatureKey>,
+    /// 直近の認識でライブラリが選んだ入力の扱い（A3）。
+    pub(crate) input_mode_used: Option<String>,
     /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
     pub(crate) input_device: Option<String>,
     rejected: Vec<String>,
@@ -119,6 +121,7 @@ impl Default for Settings {
             key_bindings_changed: false,
             features: Vec::new(),
             limited_by_memory: Vec::new(),
+            input_mode_used: None,
             input_device: None,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -467,6 +470,7 @@ impl Core {
                 suggest_terms: s.suggest_terms,
                 recognition_mode: s.recognition_mode,
                 recognition_mode_note: mode_note(s.recognition_mode),
+                input_mode_used: s.input_mode_used.clone(),
                 primary_language: s.primary_language.clone(),
                 languages: LANGUAGES
                     .iter()

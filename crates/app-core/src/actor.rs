@@ -147,6 +147,8 @@ enum Message {
     /// 録音の末尾の書き足しの結果（書けたか）。
     TailRetried(audio::UnsavedTail, bool),
     JobFinished(JobId, Option<String>),
+    /// 認識の後にライブラリが報告した入力の扱い（A3）。
+    InputModeUsed(Option<String>),
     /// 認識器が異常終了した（その世代）。次に使う前に作り直す。
     EnginePanicked(u64),
     Voiceprint(Box<VoiceprintDone>),
@@ -439,6 +441,10 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::JobFinished(job, error) => self.job_finished(job, error, true),
+            Message::InputModeUsed(used) => {
+                let events = self.core.set_input_mode_used(used);
+                self.broadcast(&events);
+            }
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
                 if let Some(feeding) = self.feeding.take() {
@@ -735,6 +741,9 @@ impl Actor {
                 let result = guarded(&sender, generation, || {
                     feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop)
                 });
+                if result.is_ok() {
+                    let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+                }
                 let _ = sender.send(Message::JobFinished(job.id, result.err()));
             });
         match spawned {

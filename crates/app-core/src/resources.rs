@@ -61,6 +61,16 @@ impl Core {
         self.settings.changed = true;
         vec![self.status_event()]
     }
+
+    /// 認識の後に、ライブラリが選んだ入力の扱いを受け取る（変われば認識設定を送り直す）。
+    pub fn set_input_mode_used(&mut self, used: Option<String>) -> Vec<CoreEvent> {
+        let used = used.filter(|m| !m.is_empty());
+        if used.is_none() || used == self.settings.input_mode_used {
+            return Vec::new();
+        }
+        self.settings.input_mode_used = used;
+        vec![self.asr_settings_event()]
+    }
 }
 
 #[cfg(test)]
@@ -79,5 +89,27 @@ mod tests {
             limited_by_memory(Some(500)),
             vec![FeatureKey::EnglishModel, FeatureKey::Diarization]
         );
+    }
+
+    #[test]
+    fn ライブラリが選んだ入力の扱いを認識設定で知らせる() {
+        let mut core = Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        );
+        assert_eq!(core.set_input_mode_used(None), Vec::new());
+        let events = core.set_input_mode_used(Some("separate".into()));
+        assert!(matches!(
+            &events[..],
+            [CoreEvent::AsrSettingsChanged { settings }]
+                if settings.input_mode_used.as_deref() == Some("separate")
+        ));
+        // 同じ値・報告なしは送り直さない（前の値を保つ）。
+        assert_eq!(
+            core.set_input_mode_used(Some("separate".into())),
+            Vec::new()
+        );
+        assert_eq!(core.set_input_mode_used(Some(String::new())), Vec::new());
     }
 }

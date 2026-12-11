@@ -22,6 +22,7 @@ import { Button } from "./Button.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
+import { inputModeUsedText } from "../app/inputModeUsed.ts";
 import styles from "./AsrSettingsPane.module.css";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -303,6 +304,11 @@ export function AsrSettingsPane({
             {settings.recognitionModeNote && (
               <span className={styles.feature}>
                 {settings.recognitionModeNote}
+              </span>
+            )}
+            {inputModeUsedText(settings.inputModeUsed) && (
+              <span className={styles.scope} data-testid="input-mode-used">
+                {inputModeUsedText(settings.inputModeUsed)}
               </span>
             )}
           </div>
