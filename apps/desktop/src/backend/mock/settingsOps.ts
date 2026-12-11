@@ -578,8 +578,75 @@ export function handleSettingsCommand(
         reading: null,
         aliases: command.alias ? [command.alias] : [],
         boost: null,
+        category: null,
       },
     ];
+    bundle.terms.set(command.dictionaryId, next);
+    bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
+    mutators.emitAll([
+      {
+        type: "DictionariesChanged",
+        dictionaries: structuredClone(bundle.dictionaries),
+      },
+      {
+        type: "DictionaryTerms",
+        dictionaryId: command.dictionaryId,
+        terms: structuredClone(next),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (
+    command.type === "UpdateDictionaryTerm" ||
+    command.type === "DeleteDictionaryTerm"
+  ) {
+    if (!bundle.dictionaries.some((d) => d.id === command.dictionaryId)) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: "辞書が見つかりません。",
+      };
+    }
+    const current = bundle.terms.get(command.dictionaryId) ?? [];
+    const target =
+      command.type === "UpdateDictionaryTerm" ? command.original : command.term;
+    if (target != null && !current.some((t) => t.term === target)) {
+      return {
+        status: "rejected",
+        code: "UnknownItem",
+        message: `用語「${target}」が見つかりません。`,
+      };
+    }
+    let next: DictionaryTerm[];
+    if (command.type === "DeleteDictionaryTerm") {
+      next = current.filter((t) => t.term !== command.term);
+    } else {
+      const term = {
+        ...command.term,
+        term: command.term.term.trim(),
+        reading: command.term.reading || null,
+        category: command.term.category || null,
+      };
+      if (!term.term) {
+        return {
+          status: "rejected",
+          code: "InvalidSetting",
+          message: "用語が空です。",
+        };
+      }
+      next =
+        command.original == null
+          ? [...current, term]
+          : current.map((t) => (t.term === command.original ? term : t));
+      if (new Set(next.map((t) => t.term)).size !== next.length) {
+        return {
+          status: "rejected",
+          code: "InvalidSetting",
+          message: `同じ用語が 2 回あります: 「${term.term}」`,
+        };
+      }
+    }
     bundle.terms.set(command.dictionaryId, next);
     bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
     mutators.emitAll([

@@ -11,6 +11,7 @@ fn term(text: &str) -> Term {
         reading: None,
         aliases: Vec::new(),
         boost: None,
+        category: None,
     }
 }
 
@@ -70,6 +71,7 @@ fn 辞書を作り_語を置き換え_消せる() {
             reading: Some("くばねてぃす".into()),
             aliases: vec!["kube".into()],
             boost: Some(4.0),
+            category: None,
         },
         term("占星学"),
     ];

@@ -19,4 +19,8 @@ aliases: Array<string>,
 /**
  * デコーダーへの加点（0 より大きく 10 以下）。無ければ長さから決まる。
  */
-boost: number | null, };
+boost: number | null, 
+/**
+ * 分類（人名・製品名など, 64 文字まで）。エンジンへは渡さない（UX-12）。
+ */
+category: string | null, };

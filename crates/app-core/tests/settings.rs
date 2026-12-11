@@ -54,6 +54,7 @@ fn term(text: &str) -> DictionaryTerm {
         reading: None,
         aliases: Vec::new(),
         boost: None,
+        category: None,
     }
 }
 
@@ -1015,4 +1016,65 @@ fn 設定を書き出して別の環境へ取り込む() {
             .into_owned(),
     });
     assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
+}
+
+#[test]
+fn 用語を1語ずつ書き換え_消す() {
+    let mut core = empty_core();
+    let id = || "common".to_owned();
+    let terms_of = |events: &[CoreEvent]| match events {
+        [CoreEvent::DictionaryTerms { terms, .. }] => terms.clone(),
+        other => panic!("語の一覧が届かない: {other:?}"),
+    };
+    let (_, events) = core.execute(&Command::UpdateDictionaryTerm {
+        dictionary_id: id(),
+        original: None,
+        term: DictionaryTerm {
+            category: Some("地名".into()),
+            ..term("落石")
+        },
+    });
+    assert_eq!(terms_of(&events)[0].category.as_deref(), Some("地名"));
+    core.execute(&Command::UpdateDictionaryTerm {
+        dictionary_id: id(),
+        original: None,
+        term: term("見積"),
+    });
+
+    // 書き換え: 名前と分類を変える。ほかの語と重なる名前は拒否して変えない。
+    let (result, events) = core.execute(&Command::UpdateDictionaryTerm {
+        dictionary_id: id(),
+        original: Some("落石".into()),
+        term: DictionaryTerm {
+            category: Some("災害".into()),
+            ..term("落石事故")
+        },
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let names: Vec<_> = terms_of(&events).into_iter().map(|t| t.term).collect();
+    assert_eq!(names, ["落石事故", "見積"]);
+    let (result, _) = core.execute(&Command::UpdateDictionaryTerm {
+        dictionary_id: id(),
+        original: Some("見積".into()),
+        term: term("落石事故"),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, _) = core.execute(&Command::UpdateDictionaryTerm {
+        dictionary_id: id(),
+        original: Some("無い語".into()),
+        term: term("別"),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::UnknownItem));
+
+    // 消す。
+    let (_, events) = core.execute(&Command::DeleteDictionaryTerm {
+        dictionary_id: id(),
+        term: "落石事故".into(),
+    });
+    assert_eq!(terms_of(&events).len(), 1);
+    let (result, _) = core.execute(&Command::DeleteDictionaryTerm {
+        dictionary_id: id(),
+        term: "落石事故".into(),
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::UnknownItem));
 }

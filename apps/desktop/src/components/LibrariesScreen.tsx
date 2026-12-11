@@ -10,6 +10,7 @@ import type {
 } from "@desktop-asr/contract";
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
+import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import styles from "./LibrariesScreen.module.css";
 import {
@@ -87,7 +88,9 @@ export interface LibrariesScreenProps {
   inputDevices: InputDevicesView | null;
   /** プロジェクトが開いているとき、編集画面へ戻る。 */
   onReturnToEditor?: () => void;
-  askPath: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPath: (
+    kind: "exportSettings" | "importSettings",
+  ) => Promise<string | null>;
   askPassphrase: () => Promise<string | null>;
 }
 
@@ -109,7 +112,6 @@ export function LibrariesScreen({
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
   );
-  const [termDraft, setTermDraft] = useState("");
   const [bulkDraft, setBulkDraft] = useState("");
 
   useEffect(() => {
@@ -128,9 +130,7 @@ export function LibrariesScreen({
   }, [tab, selectedDict, onCommand]);
 
   const terms =
-    dictionaryTerms?.dictionaryId === selectedDict
-      ? dictionaryTerms.terms
-      : [];
+    dictionaryTerms?.dictionaryId === selectedDict ? dictionaryTerms.terms : [];
 
   return (
     <WorkspaceShell
@@ -145,7 +145,6 @@ export function LibrariesScreen({
         )
       }
     >
-
       {tab === "voiceprints" && (
         <section className={styles.panel} aria-label="話者ライブラリ">
           <div className={styles.toolbar}>
@@ -203,10 +202,7 @@ export function LibrariesScreen({
                   </Button>
                   <Button
                     onClick={() => {
-                      const name = window.prompt(
-                        "表示名",
-                        profile.displayName,
-                      );
+                      const name = window.prompt("表示名", profile.displayName);
                       if (!name) return;
                       void onCommand({
                         type: "RenameVoiceprint",
@@ -319,26 +315,6 @@ export function LibrariesScreen({
           </ul>
           <h2 className={styles.subheading}>用語</h2>
           <div className={styles.toolbar}>
-            <input
-              className={styles.input}
-              value={termDraft}
-              placeholder="用語を追加"
-              onChange={(e) => setTermDraft(e.target.value)}
-            />
-            <Button
-              disabled={!selectedDict || !termDraft.trim()}
-              onClick={() => {
-                void onCommand({
-                  type: "AddDictionaryTerm",
-                  dictionaryId: selectedDict,
-                  term: termDraft.trim(),
-                  alias: null,
-                });
-                setTermDraft("");
-              }}
-            >
-              追加
-            </Button>
             <Button
               disabled={!selectedDict}
               onClick={() =>
@@ -373,6 +349,7 @@ export function LibrariesScreen({
                       reading: reading?.trim() || null,
                       aliases: [],
                       boost: null,
+                      category: null,
                     };
                   })
                   .filter((t) => t.term.length > 0);
@@ -386,19 +363,14 @@ export function LibrariesScreen({
               一覧を置き換え
             </Button>
           </div>
-          <ul className={styles.list}>
-            {terms.map((term) => (
-              <li key={`${term.term}-${term.reading}`} className={styles.row}>
-                <span>
-                  {term.term}
-                  {term.reading ? `（${term.reading}）` : ""}
-                  {term.aliases.length > 0
-                    ? ` · 別名 ${term.aliases.join("/")}`
-                    : ""}
-                </span>
-              </li>
-            ))}
-          </ul>
+          {selectedDict && (
+            <DictionaryTermList
+              key={selectedDict}
+              dictionaryId={selectedDict}
+              terms={terms}
+              onCommand={onCommand}
+            />
+          )}
         </section>
       )}
 

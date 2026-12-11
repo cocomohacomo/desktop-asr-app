@@ -512,6 +512,8 @@ impl Core {
             | Command::DeleteDictionary { .. }
             | Command::SetDictionaryTerms { .. }
             | Command::AddDictionaryTerm { .. }
+            | Command::UpdateDictionaryTerm { .. }
+            | Command::DeleteDictionaryTerm { .. }
             | Command::ExportSettings { .. }
             | Command::ImportSettings { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),

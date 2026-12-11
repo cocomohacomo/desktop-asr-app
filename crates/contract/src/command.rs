@@ -443,6 +443,21 @@ pub enum Command {
         /// 誤って認識された表記（用語へ置き換える別名）。
         alias: Option<String>,
     },
+    /// 1 語を書き換える（`original` の用語の語を `term` に。`original` が無ければ足す, UX-12）。
+    /// 辞書の規則に合わなければ `InvalidSetting`、`original` が無ければ `UnknownItem`。
+    /// 変えた後の語は `DictionaryTerms` で届く。
+    #[serde(rename_all = "camelCase")]
+    UpdateDictionaryTerm {
+        dictionary_id: String,
+        original: Option<String>,
+        term: DictionaryTerm,
+    },
+    /// 1 語を消す。変えた後の語は `DictionaryTerms` で届く。
+    #[serde(rename_all = "camelCase")]
+    DeleteDictionaryTerm {
+        dictionary_id: String,
+        term: String,
+    },
     /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定は含めない）。
     ExportSettings {
         path: String,
@@ -506,6 +521,9 @@ pub struct DictionaryTerm {
     pub aliases: Vec<String>,
     /// デコーダーへの加点（0 より大きく 10 以下）。無ければ長さから決まる。
     pub boost: Option<f32>,
+    /// 分類（人名・製品名など, 64 文字まで）。エンジンへは渡さない（UX-12）。
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// 本文上の論理位置（Segment と書記素オフセット）。

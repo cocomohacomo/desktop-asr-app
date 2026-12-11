@@ -281,6 +281,7 @@ fn to_view(term: Term) -> DictionaryTerm {
         reading: term.reading,
         aliases: term.aliases,
         boost: term.boost,
+        category: term.category,
     }
 }
 
@@ -290,6 +291,7 @@ fn from_view(term: DictionaryTerm) -> Term {
         reading: term.reading.filter(|r| !r.is_empty()),
         aliases: term.aliases,
         boost: term.boost,
+        category: term.category.filter(|c| !c.is_empty()),
     }
 }
 
@@ -628,6 +630,15 @@ impl Core {
             } => self.add_dictionary_term(&dictionary_id, term, alias),
             Command::ExportSettings { path } => self.export_settings(&path),
             Command::ImportSettings { path } => self.import_settings(&path),
+            Command::UpdateDictionaryTerm {
+                dictionary_id,
+                original,
+                term,
+            } => self.update_dictionary_term(&dictionary_id, original.as_deref(), term),
+            Command::DeleteDictionaryTerm {
+                dictionary_id,
+                term,
+            } => self.delete_dictionary_term(&dictionary_id, &term),
             Command::RequestDictionaryTerms { dictionary_id } => {
                 self.dictionary_terms(&dictionary_id)
             }
@@ -934,6 +945,77 @@ impl Core {
         }
     }
 
+    /// `UpdateDictionaryTerm`。`original` の語を置き換える（無ければ末尾に足す）。辞書の規則
+    /// （同じ用語の重複など）に合わなければ何も変えない。変えた後の語の一覧を返す。
+    pub fn update_dictionary_term(
+        &mut self,
+        id: &str,
+        original: Option<&str>,
+        term: DictionaryTerm,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let term = from_view(term);
+        self.edit_terms(id, |terms| {
+            match original {
+                Some(original) => {
+                    let Some(slot) = terms.iter_mut().find(|t| t.term == original) else {
+                        return Err(format!("用語「{original}」が見つかりません。"));
+                    };
+                    *slot = term;
+                }
+                None => terms.push(term),
+            }
+            Ok(())
+        })
+    }
+
+    /// `DeleteDictionaryTerm`。変えた後の語の一覧を返す。
+    pub fn delete_dictionary_term(
+        &mut self,
+        id: &str,
+        term: &str,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        self.edit_terms(id, |terms| {
+            let before = terms.len();
+            terms.retain(|t| t.term != term);
+            if terms.len() == before {
+                return Err(format!("用語「{term}」が見つかりません。"));
+            }
+            Ok(())
+        })
+    }
+
+    /// 辞書の語を読み、`edit` で変えて書き戻す（1 語の操作）。
+    fn edit_terms(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut Vec<Term>) -> Result<(), String>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let mut missing = None;
+        let result = self.with_store(|s| {
+            let mut terms = s.terms(id)?;
+            if let Err(message) = edit(&mut terms) {
+                missing = Some(message);
+                return Ok(None);
+            }
+            s.set_terms(id, &terms)?;
+            Ok(Some(terms))
+        });
+        match result {
+            Ok(Some(terms)) => {
+                self.refresh_dictionaries(true);
+                (
+                    CommandResult::Accepted,
+                    vec![CoreEvent::DictionaryTerms {
+                        dictionary_id: id.to_owned(),
+                        terms: terms.into_iter().map(to_view).collect(),
+                    }],
+                )
+            }
+            Ok(None) => rejected(RejectCode::UnknownItem, missing.unwrap_or_default()),
+            Err(rejection) => rejection,
+        }
+    }
+
     /// `AddDictionaryTerm`。同じ用語があれば別名を加え、無ければ語を足す（規則は辞書と同じ）。
     pub fn add_dictionary_term(
         &mut self,
@@ -956,6 +1038,7 @@ impl Core {
                     reading: None,
                     aliases: alias.into_iter().collect(),
                     boost: None,
+                    category: None,
                 }),
             }
             s.set_terms(id, &terms)?;

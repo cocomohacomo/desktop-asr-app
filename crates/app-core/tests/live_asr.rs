@@ -304,6 +304,7 @@ fn settings_reach_the_real_engine() {
                 reading: Some("くばねてぃす".into()),
                 aliases: vec!["kube".into()],
                 boost: None,
+                category: None,
             }],
         }),
         CommandResult::Accepted
@@ -389,6 +390,7 @@ fn app_db_backup_with_library_seal() {
                 reading: None,
                 aliases: Vec::new(),
                 boost: None,
+                category: None,
             }],
         )
         .unwrap();

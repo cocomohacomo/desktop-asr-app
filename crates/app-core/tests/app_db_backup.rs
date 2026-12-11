@@ -105,6 +105,7 @@ fn term(text: &str) -> DictionaryTerm {
         reading: None,
         aliases: Vec::new(),
         boost: None,
+        category: None,
     }
 }
 
@@ -277,6 +278,7 @@ fn 世代は上限まで_壊れた世代は戻さない() {
                     reading: None,
                     aliases: Vec::new(),
                     boost: None,
+                    category: None,
                 }],
             )
             .unwrap();

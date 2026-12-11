@@ -16,9 +16,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// DB の形の版（`PRAGMA user_version`）。新しい版の DB は開かない。
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// 版を 1 つ上げる SQL（`MIGRATIONS[n]` は版 n+1 → n+2）。版を上げるときに足す。
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    // 版 1 → 2: 用語のカテゴリ（UX-12）。
+    "ALTER TABLE dictionary_terms ADD COLUMN category TEXT;",
+];
 
 /// 移行前のバックアップの名前（`app.db` → `app.db.pre-v1.bak`）。
 pub fn pre_migration_backup(db: &Path, from: u32) -> PathBuf {
@@ -120,6 +123,8 @@ pub struct Term {
     pub aliases: Vec<String>,
     /// デコーダーへの加点（無ければライブラリが長さから決める）。
     pub boost: Option<f32>,
+    /// 分類（人名・製品名など。利用者が付ける。エンジンへは渡さない）。
+    pub category: Option<String>,
 }
 
 /// 辞書の一覧の 1 行。
@@ -195,6 +200,9 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
             )));
         }
     }
+    if let Some(category) = &term.category {
+        check_text(category, "カテゴリ")?;
+    }
     if let Some(boost) = term.boost
         && !(boost.is_finite() && boost > 0.0 && boost <= MAX_BOOST)
     {
@@ -253,6 +261,7 @@ CREATE TABLE dictionary_terms (
     reading       TEXT,
     aliases       TEXT NOT NULL,
     boost         REAL,
+    category      TEXT,
     PRIMARY KEY (dictionary_id, position)
 );
 ";
@@ -448,7 +457,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let mut statement = self.conn.prepare(
-            "SELECT term, reading, aliases, boost FROM dictionary_terms
+            "SELECT term, reading, aliases, boost, category FROM dictionary_terms
              WHERE dictionary_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map(params![id], |r| {
@@ -459,6 +468,7 @@ impl Store {
                 aliases: serde_json::from_str(&aliases).unwrap_or_default(),
                 #[allow(clippy::cast_possible_truncation)] // 保存した値は f32 の範囲
                 boost: r.get::<_, Option<f64>>(3)?.map(|b| b as f32),
+                category: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -482,8 +492,9 @@ impl Store {
             params![id],
         )?;
         let mut insert = tx.prepare(
-            "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO dictionary_terms
+                 (dictionary_id, position, term, reading, aliases, boost, category)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for (position, term) in terms.iter().enumerate() {
             let aliases =
@@ -495,6 +506,7 @@ impl Store {
                 term.reading,
                 aliases,
                 term.boost.map(f64::from),
+                term.category,
             ])?;
         }
         Ok(())
@@ -502,7 +514,7 @@ impl Store {
 
     fn terms_in(tx: &Transaction<'_>, id: &str) -> StoreResult<Vec<Term>> {
         let mut statement = tx.prepare(
-            "SELECT term, reading, aliases, boost FROM dictionary_terms
+            "SELECT term, reading, aliases, boost, category FROM dictionary_terms
              WHERE dictionary_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map(params![id], |r| {
@@ -513,6 +525,7 @@ impl Store {
                 aliases: serde_json::from_str(&aliases).unwrap_or_default(),
                 #[allow(clippy::cast_possible_truncation)] // 保存した値は f32 の範囲
                 boost: r.get::<_, Option<f64>>(3)?.map(|b| b as f32),
+                category: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -768,13 +781,17 @@ mod migration_tests {
         assert!(
             migrate(
                 &mut conn,
-                1,
-                &["ALTER TABLE settings ADD COLUMN a TEXT", "BROKEN SQL"]
+                SCHEMA_VERSION,
+                &[
+                    MIGRATIONS[0],
+                    "ALTER TABLE settings ADD COLUMN a TEXT",
+                    "BROKEN SQL"
+                ]
             )
             .is_err()
         );
-        assert_eq!(version(&conn), 1);
-        let backup = pre_migration_backup(&db, 1);
+        assert_eq!(version(&conn), SCHEMA_VERSION);
+        let backup = pre_migration_backup(&db, SCHEMA_VERSION);
         assert!(backup.exists(), "移行前のバックアップ");
         drop(conn);
         assert_eq!(
@@ -787,8 +804,13 @@ mod migration_tests {
 
         // 成功する移行: 版が上がり、データは残り、バックアップは消さない。
         let mut conn = Connection::open(&db).unwrap();
-        migrate(&mut conn, 1, &["ALTER TABLE settings ADD COLUMN a TEXT"]).unwrap();
-        assert_eq!(version(&conn), 2);
+        migrate(
+            &mut conn,
+            SCHEMA_VERSION,
+            &[MIGRATIONS[0], "ALTER TABLE settings ADD COLUMN a TEXT"],
+        )
+        .unwrap();
+        assert_eq!(version(&conn), SCHEMA_VERSION + 1);
         let theme: String = conn
             .query_row(
                 "SELECT value FROM settings WHERE key = 'ui.theme'",
@@ -799,7 +821,7 @@ mod migration_tests {
         assert_eq!(theme, "\"dark\"");
         assert!(backup.exists());
         let old = Connection::open(&backup).unwrap();
-        assert_eq!(version(&old), 1, "バックアップは移行前の版");
+        assert_eq!(version(&old), SCHEMA_VERSION, "バックアップは移行前の版");
         drop((conn, old));
 
         // 新しい版の DB（アプリを戻した）は開かず、変えない。
@@ -812,5 +834,51 @@ mod migration_tests {
         assert!(matches!(Store::open(&db), Err(StoreError::NewerSchema(_))));
         assert_eq!(std::fs::read(&db).unwrap(), before);
         let _ = std::fs::remove_dir_all(db.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 版 1 の DB（カテゴリの列が無い）を開くと、移行前のバックアップを作って版 2 へ上げる。
+    #[test]
+    fn 版1のdbを移行して用語を残す() {
+        let dir = std::env::temp_dir().join(format!("store-migrate-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let v1 = SCHEMA.replace("    category      TEXT,\n", "");
+            conn.execute_batch(&v1).unwrap();
+            conn.execute(
+                "INSERT INTO dictionaries (id, name, common, seq) VALUES ('common', '共通辞書', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO dictionary_terms (dictionary_id, position, term, reading, aliases, boost)
+                 VALUES ('common', 0, '落石', NULL, '[]', NULL)",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert!(pre_migration_backup(&path, 1).exists());
+        let mut terms = store.terms(COMMON_DICTIONARY).unwrap();
+        assert_eq!(terms[0].term, "落石");
+        assert_eq!(terms[0].category, None);
+        terms[0].category = Some("地名".into());
+        store.set_terms(COMMON_DICTIONARY, &terms).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.terms(COMMON_DICTIONARY).unwrap()[0]
+                .category
+                .as_deref(),
+            Some("地名")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

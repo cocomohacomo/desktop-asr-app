@@ -46,15 +46,73 @@ describe("MockBackend APP-12/13/14/15", () => {
     const last = [...events]
       .reverse()
       .find((e) => e.type === "AsrSettingsChanged");
-    expect(last?.type === "AsrSettingsChanged" && last.settings.recognitionMode).toBe(
-      "separate",
-    );
+    expect(
+      last?.type === "AsrSettingsChanged" && last.settings.recognitionMode,
+    ).toBe("separate");
     expect(
       last?.type === "AsrSettingsChanged" && last.settings.recognitionModeNote,
     ).toBeTruthy();
     await expect(
-      backend.invoke({ type: "SetRecognitionOptions", mode: null, primaryLanguage: "en" }),
-    ).resolves.toMatchObject({ status: "rejected", code: "FeatureUnavailable" });
+      backend.invoke({
+        type: "SetRecognitionOptions",
+        mode: null,
+        primaryLanguage: "en",
+      }),
+    ).resolves.toMatchObject({
+      status: "rejected",
+      code: "FeatureUnavailable",
+    });
+  });
+
+  it("UpdateDictionaryTerm / DeleteDictionaryTerm は 1 語ずつ変え、重複を拒否する", async () => {
+    const backend = createMockBackend("idle");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    const term = {
+      term: "御中様",
+      reading: null,
+      aliases: [],
+      boost: null,
+      category: "敬称",
+    };
+    await expect(
+      backend.invoke({
+        type: "UpdateDictionaryTerm",
+        dictionaryId: "dict-common",
+        original: "御中",
+        term,
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      backend.invoke({
+        type: "UpdateDictionaryTerm",
+        dictionaryId: "dict-common",
+        original: "株式会社",
+        term: { ...term },
+      }),
+    ).resolves.toMatchObject({ status: "rejected", code: "InvalidSetting" });
+    await expect(
+      backend.invoke({
+        type: "DeleteDictionaryTerm",
+        dictionaryId: "dict-common",
+        term: "株式会社",
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    await nextTick();
+    const last = [...events]
+      .reverse()
+      .find((e) => e.type === "DictionaryTerms");
+    expect(
+      last?.type === "DictionaryTerms" && last.terms.map((t) => t.term),
+    ).toEqual(["御中様"]);
+    await expect(
+      backend.invoke({
+        type: "DeleteDictionaryTerm",
+        dictionaryId: "dict-common",
+        term: "株式会社",
+      }),
+    ).resolves.toMatchObject({ status: "rejected", code: "UnknownItem" });
   });
 
   it("BackupVoiceprints は短いパスフレーズを拒否する", async () => {
@@ -80,8 +138,7 @@ describe("MockBackend APP-12/13/14/15", () => {
     await nextTick();
     expect(
       events.some(
-        (e) =>
-          e.type === "DictionaryTerms" && e.dictionaryId === "dict-extra",
+        (e) => e.type === "DictionaryTerms" && e.dictionaryId === "dict-extra",
       ),
     ).toBe(true);
     await backend.invoke({

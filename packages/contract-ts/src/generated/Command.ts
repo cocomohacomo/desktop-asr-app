@@ -30,4 +30,4 @@ primaryLanguage: string | null, } | { "type": "SetKeyBindings", bindings: Array<
 /**
  * 誤って認識された表記（用語へ置き換える別名）。
  */
-alias: string | null, } | { "type": "ExportSettings", path: string, } | { "type": "ImportSettings", path: string, } | { "type": "BackupAppDb" } | { "type": "RestoreAppDb", backupId: string, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };
+alias: string | null, } | { "type": "UpdateDictionaryTerm", dictionaryId: string, original: string | null, term: DictionaryTerm, } | { "type": "DeleteDictionaryTerm", dictionaryId: string, term: string, } | { "type": "ExportSettings", path: string, } | { "type": "ImportSettings", path: string, } | { "type": "BackupAppDb" } | { "type": "RestoreAppDb", backupId: string, } | { "type": "RequestDictionaryTerms", dictionaryId: string, };

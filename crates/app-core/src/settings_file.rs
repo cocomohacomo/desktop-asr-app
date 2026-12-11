@@ -71,6 +71,8 @@ struct TermPart {
     aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     boost: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
 }
 
 /// 拒否（コマンドの結果）。
@@ -185,6 +187,7 @@ fn prepare(
                     reading: t.reading,
                     aliases: t.aliases,
                     boost: t.boost,
+                    category: t.category,
                 })
                 .collect(),
         })
@@ -226,6 +229,7 @@ impl Core {
                             reading: t.reading,
                             aliases: t.aliases,
                             boost: t.boost,
+                            category: t.category,
                         })
                         .collect(),
                 })
