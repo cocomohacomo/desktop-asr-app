@@ -84,13 +84,13 @@ function memoryLimitedFeatureLabel(
   }
 }
 
-/** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
 /** 拒否の影響・データの状態（ツールチップ）。 */
 function rejectTitle(code: RejectCode): string {
   const guide = rejectGuide(code);
   return [guide.impact, guide.preserved].filter(Boolean).join("\n");
 }
 
+/** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
 export function StatusBar({
   status,
   lastResult,
@@ -180,7 +180,10 @@ export function StatusBar({
         )
       )}
       {status.limitedByMemory.length > 0 && (
-        <span className={[styles.item, styles.warningText].join(" ")}>
+        <span
+          className={[styles.item, styles.warningText].join(" ")}
+          title="メモリが足りないため止めています。ほかのアプリを閉じてメモリを空けると、次の認識の開始時に使えるようになります（詳細は認識設定の「エンジンの状態」）。"
+        >
           メモリ制限:{" "}
           {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
         </span>

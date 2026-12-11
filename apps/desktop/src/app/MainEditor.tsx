@@ -415,6 +415,7 @@ export function MainEditor({
             settings={session.asrSettings}
             features={session.features}
             voiceprints={session.voiceprints}
+            status={session.status}
             onCommand={session.run}
             onCollapse={() => setRightCollapsed(true)}
           />

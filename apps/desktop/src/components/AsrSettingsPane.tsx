@@ -4,6 +4,7 @@ import type {
   Command,
   FeatureEntry,
   FeatureKey,
+  StatusView,
   RecognitionMode,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
@@ -15,11 +16,12 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { engineDetails } from "../app/engineDetails.ts";
 import { Button } from "./Button.tsx";
+import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import styles from "./AsrSettingsPane.module.css";
-
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
   ["auto", "自動（auto）"],
@@ -30,13 +32,16 @@ const RECOGNITION_MODES: [RecognitionMode, string][] = [
 const RECOGNITION_MODE_HINTS: Record<RecognitionMode, string> = {
   auto: "チャンネルの特性から選びます。判断できなければ mix にします。",
   mix: "全チャンネルを 1 つにまとめて認識します。通常のステレオ録音向け。",
-  separate: "チャンネルごとに認識し、チャンネルを話者に対応付けます。個別マイク向け。",
+  separate:
+    "チャンネルごとに認識し、チャンネルを話者に対応付けます。個別マイク向け。",
 };
 
 export interface AsrSettingsPaneProps {
   settings: AsrSettingsView | null;
   features: FeatureEntry[];
   voiceprints?: VoiceprintLibraryView | null;
+  /** エンジンの状態（UX-14）。 */
+  status?: StatusView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
 }
@@ -106,6 +111,7 @@ export function AsrSettingsPane({
   settings,
   features,
   voiceprints = null,
+  status = null,
   onCommand,
   onCollapse,
 }: AsrSettingsPaneProps) {
@@ -163,7 +169,9 @@ export function AsrSettingsPane({
     feature: FeatureKey,
     disabledReason?: string | null,
   ) => {
-    const note = disabledReason ? "未導入（任意）" : featureNote(features, feature);
+    const note = disabledReason
+      ? "未導入（任意）"
+      : featureNote(features, feature);
     return (
       <div className={styles.toggleRow}>
         <div className={styles.toggleText}>
@@ -185,7 +193,10 @@ export function AsrSettingsPane({
             )}
           </span>
           {note && (
-            <span className={styles.feature} title={disabledReason ?? undefined}>
+            <span
+              className={styles.feature}
+              title={disabledReason ?? undefined}
+            >
               {note}
             </span>
           )}
@@ -200,6 +211,12 @@ export function AsrSettingsPane({
     );
   };
 
+  const engineRows = engineDetails(
+    status ?? null,
+    settings,
+    features,
+    voiceprints,
+  );
   const activeProfiles = (voiceprints?.profiles ?? []).filter((p) => p.active);
   const knownIds = settings.knownSpeakers?.map((s) => s.id) ?? null;
   const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
@@ -211,6 +228,13 @@ export function AsrSettingsPane({
         {settings.storageProblem && (
           <p className={styles.warn}>{settings.storageProblem}</p>
         )}
+
+        <Section
+          title="エンジンの状態"
+          defaultOpen={engineRows.some((r) => r.tone === "limited")}
+        >
+          <EngineDetails rows={engineRows} />
+        </Section>
 
         <Section title="基本設定" defaultOpen>
           <div className={styles.field}>
@@ -242,7 +266,9 @@ export function AsrSettingsPane({
               {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
             </span>
             {settings.recognitionModeNote && (
-              <span className={styles.feature}>{settings.recognitionModeNote}</span>
+              <span className={styles.feature}>
+                {settings.recognitionModeNote}
+              </span>
             )}
           </div>
 
@@ -266,7 +292,11 @@ export function AsrSettingsPane({
               }
             >
               {settings.languages.map((l) => (
-                <option key={l.code} value={l.code} disabled={l.unavailable != null}>
+                <option
+                  key={l.code}
+                  value={l.code}
+                  disabled={l.unavailable != null}
+                >
                   {l.unavailable ? `${l.label}（選べません）` : l.label}
                 </option>
               ))}
@@ -315,7 +345,10 @@ export function AsrSettingsPane({
               {settings.projectDictionaries.length === 0
                 ? "選んでいません"
                 : settings.projectDictionaries
-                    .map((d) => `${d.name}${d.available ? "" : "（見つかりません）"}`)
+                    .map(
+                      (d) =>
+                        `${d.name}${d.available ? "" : "（見つかりません）"}`,
+                    )
                     .join("、")}
             </div>
             {featureNote(features, "dictionaryLive") && (
@@ -362,7 +395,10 @@ export function AsrSettingsPane({
                       key={profile.id}
                       type="button"
                       aria-pressed={selected}
-                      className={[styles.chip, selected ? styles.chipOn : ""].join(" ")}
+                      className={[
+                        styles.chip,
+                        selected ? styles.chipOn : "",
+                      ].join(" ")}
                       onClick={() => {
                         const next = selected
                           ? knownIds.filter((id) => id !== profile.id)
@@ -469,12 +505,16 @@ export function AsrSettingsPane({
               <Toggle
                 checked={value}
                 label={`共通既定: ${label}`}
-                disabled={key === "english" && Boolean(settings.englishUnavailable)}
+                disabled={
+                  key === "english" && Boolean(settings.englishUnavailable)
+                }
                 onChange={(v) => setApp({ [key]: v })}
               />
             </div>
           ))}
-          <p className={styles.note}>認識エンジン: {applyLabel(settings.engine)}</p>
+          <p className={styles.note}>
+            認識エンジン: {applyLabel(settings.engine)}
+          </p>
         </Section>
       </div>
       <div className={styles.footer}>
