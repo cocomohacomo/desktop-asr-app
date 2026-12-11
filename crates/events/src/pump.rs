@@ -8,14 +8,14 @@
 //! 投入するイベントは、コールバック外で有効な値（アプリ所有のコピー）であること。
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 struct Shared<E> {
     sender: Mutex<Option<Sender<(u64, E)>>>,
