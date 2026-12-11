@@ -95,3 +95,8 @@
   display: flex;
   justify-content: flex-end;
 }
+
+.dropActive {
+  outline: 2px dashed var(--focus-ring);
+  outline-offset: -4px;
+}

@@ -46,5 +46,12 @@ export interface Backend {
     kind: PathKind,
     suggested?: string,
   ): Promise<string[] | null | undefined>;
+  /**
+   * ウィンドウへファイルを落としたときに、そのパスを知らせる（本番だけ）。
+   * 無い（Mock）ときは、UI が DOM のドロップからファイル名を拾う。
+   */
+  onFileDrop?(handler: (paths: string[]) => void): Unsubscribe;
+  /** パスにファイルが既にあるか（上書きの事前確認用）。無いときは確認しない。 */
+  pathExists?(path: string): Promise<boolean>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }

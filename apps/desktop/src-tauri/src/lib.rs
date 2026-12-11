@@ -309,6 +309,13 @@ const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "mp4", "aac", "flac", "
 /// ファイルを選ぶ（OS の標準のダイアログ）。`kind` は選ぶものの種類、`multiple` は複数選ぶか。
 /// 選ばなければ `None`。`DESKTOP_ASR_PATH_PROMPT` があればダイアログを出さず `Err("prompt")`
 /// （UI がパスの入力欄で聞く。WebDriver の試験用）。
+/// 上書きの事前確認用: パスにファイルが既にあるか。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn path_exists(path: String) -> bool {
+    std::path::Path::new(&path).exists()
+}
+
 #[tauri::command]
 async fn choose_paths(
     app: tauri::AppHandle,
@@ -604,7 +611,8 @@ pub fn run() {
             unsubscribe_events,
             subscribe_stream,
             unsubscribe_stream,
-            choose_paths
+            choose_paths,
+            path_exists
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

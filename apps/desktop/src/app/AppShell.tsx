@@ -1,5 +1,5 @@
 import { CONTRACT_VERSION } from "@desktop-asr/contract";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -165,13 +165,46 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     setScreen("import");
   };
 
+  const inspectImport = (path: string) => {
+    setImportPath(path);
+    setImportSavePath(null);
+    void session.run({ type: "InspectAudio", path });
+  };
+
   const chooseImportFile = () => {
     void askPath("import").then((path) => {
-      if (!path) return;
-      setImportPath(path);
-      setImportSavePath(null);
-      void session.run({ type: "InspectAudio", path });
+      if (path) inspectImport(path);
     });
+  };
+
+  // 取り込み画面にファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
+  const inspectImportRef = useRef(inspectImport);
+  inspectImportRef.current = inspectImport;
+  useEffect(() => {
+    if (screen !== "import" || !backend.onFileDrop) return undefined;
+    return backend.onFileDrop((paths) => {
+      if (paths[0]) inspectImportRef.current(paths[0]);
+    });
+  }, [backend, screen]);
+
+  /** 同名のファイルがあるときの上書き確認（OS のダイアログは自分で確かめる）。 */
+  const [overwritePath, setOverwritePath] = useState<string | null>(null);
+  const chooseImportSave = async () => {
+    const name = importInspection?.fileName ?? "無題";
+    const picked = await backend.choosePaths?.(
+      PATH_KINDS.saveAs,
+      suggestedProjectName(name),
+    );
+    const path =
+      picked === undefined
+        ? await askPrompt({ type: "saveAs" })
+        : (picked?.join("\n") ?? null);
+    if (!path) return;
+    if (picked === undefined && (await backend.pathExists?.(path))) {
+      setOverwritePath(path);
+      return;
+    }
+    setImportSavePath(path);
   };
 
   const runImport = async () => {
@@ -338,12 +371,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           savePath={importSavePath}
           busy={importing}
           onChooseFile={chooseImportFile}
-          onChooseSave={() => {
-            const name = importInspection?.fileName ?? "無題";
-            void askPath("saveAs", suggestedProjectName(name)).then((path) => {
-              if (path) setImportSavePath(path);
-            });
+          nativeDrop={Boolean(backend.onFileDrop)}
+          onDropPaths={(paths) => {
+            if (paths[0]) inspectImport(paths[0]);
           }}
+          onChooseSave={() => void chooseImportSave()}
           onClearSave={() => setImportSavePath(null)}
           onImport={() => void runImport()}
           onOpenBatch={workspaceNav.onBatch}
@@ -402,6 +434,19 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
             .then(() => session.dismissNotice(notice.id));
         }}
       />
+
+      {overwritePath && (
+        <ConfirmDialog
+          title="同じ名前のファイルがあります"
+          body={`${overwritePath}\n取り込んで保存すると、このファイルを上書きします。`}
+          confirmLabel="上書きする"
+          onCancel={() => setOverwritePath(null)}
+          onConfirm={() => {
+            setImportSavePath(overwritePath);
+            setOverwritePath(null);
+          }}
+        />
+      )}
 
       {unsavedResolver && (
         <ConfirmDialog

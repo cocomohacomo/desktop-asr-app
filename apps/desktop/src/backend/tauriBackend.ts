@@ -6,6 +6,7 @@ import type {
   StreamEvent,
 } from "@desktop-asr/contract";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Backend, PathKind, Unsubscribe } from "./Backend.ts";
 
 export function createTauriBackend(): Backend {
@@ -26,6 +27,28 @@ export function createTauriBackend(): Backend {
         throw error;
       }
     },
+    pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+    onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
+      let active = true;
+      let unlisten: (() => void) | undefined;
+      void getCurrentWebview()
+        .onDragDropEvent((event) => {
+          if (active && event.payload.type === "drop") {
+            handler(event.payload.paths);
+          }
+        })
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        })
+        .catch(() => {
+          active = false;
+        });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
       let active = true;
       let subscriptionId: number | undefined;
@@ -36,7 +59,8 @@ export function createTauriBackend(): Backend {
       void invoke<number>("subscribe_events", { onEvent: channel })
         .then((id) => {
           subscriptionId = id;
-          if (!active) void invoke("unsubscribe_events", { subscriptionId: id });
+          if (!active)
+            void invoke("unsubscribe_events", { subscriptionId: id });
         })
         .catch(() => {
           active = false;
@@ -58,7 +82,8 @@ export function createTauriBackend(): Backend {
       void invoke<number>("subscribe_stream", { onEvent: channel })
         .then((id) => {
           subscriptionId = id;
-          if (!active) void invoke("unsubscribe_stream", { subscriptionId: id });
+          if (!active)
+            void invoke("unsubscribe_stream", { subscriptionId: id });
         })
         .catch(() => {
           active = false;

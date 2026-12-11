@@ -1,4 +1,5 @@
 import type { AudioInspectionView } from "@desktop-asr/contract";
+import { useState } from "react";
 import { formatDuration } from "../app/format.ts";
 import {
   VERDICT_LABEL,
@@ -27,6 +28,10 @@ export interface ImportScreenProps {
   onClearSave: () => void;
   onImport: () => void;
   onOpenBatch: () => void;
+  /** 本番はウィンドウへのドロップを Tauri が知らせる（DOM のドロップは使わない）。 */
+  nativeDrop?: boolean;
+  /** DOM のドロップで拾ったファイル（Mock ではファイル名をパスとして扱う）。 */
+  onDropPaths?: (paths: string[]) => void;
 }
 
 function Fact({ label, value }: { label: string; value: string }) {
@@ -50,7 +55,10 @@ export function ImportScreen({
   onClearSave,
   onImport,
   onOpenBatch,
+  nativeDrop = false,
+  onDropPaths,
 }: ImportScreenProps) {
+  const [dragging, setDragging] = useState(false);
   const checking = path !== null && inspection === null;
   const ready = canImport(inspection);
   const verdictClass =
@@ -67,14 +75,29 @@ export function ImportScreen({
       title="新規プロジェクト"
       description="音声を検証し、新しい .vdoc の保存先を確認します。"
     >
-      <section className={styles.panel} aria-label="1. 音声ファイル">
+      <section
+        className={`${styles.panel} ${dragging ? styles.dropActive : ""}`}
+        aria-label="1. 音声ファイル"
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          if (nativeDrop) return;
+          const names = Array.from(event.dataTransfer.files, (f) => f.name);
+          if (names.length > 0) onDropPaths?.(names);
+        }}
+      >
         <h2 className={styles.panelTitle}>1. 音声ファイル</h2>
         <div className={styles.row}>
           <Button variant={path ? "default" : "primary"} onClick={onChooseFile}>
             {path ? "別の音声を選ぶ" : "音声ファイルを選ぶ"}
           </Button>
           <span className={styles.hint}>
-            複数ファイルはバッチ処理へ送れます。
+            ここへ音声ファイルをドロップしても選べます。複数ファイルはバッチ処理へ送れます。
           </span>
           <Button onClick={onOpenBatch}>複数音声をまとめて取り込む</Button>
         </div>
@@ -95,10 +118,7 @@ export function ImportScreen({
             )}
             {inspection && (
               <dl className={styles.facts}>
-                <Fact
-                  label="形式"
-                  value={inspection.format ?? "—"}
-                />
+                <Fact label="形式" value={inspection.format ?? "—"} />
                 <Fact
                   label="長さ"
                   value={
@@ -132,7 +152,8 @@ export function ImportScreen({
           </div>
         )}
         <p className={styles.note}>
-          原本音声は変更しません。新しい .vdoc に原本を保持します。取込に失敗しても元のファイルは変更されません。
+          原本音声は変更しません。新しい .vdoc
+          に原本を保持します。取込に失敗しても元のファイルは変更されません。
         </p>
       </section>
 
@@ -141,9 +162,7 @@ export function ImportScreen({
         <dl className={`${styles.facts} ${styles.factsWide}`}>
           <Fact
             label="作成するファイル"
-            value={
-              inspection ? suggestedProjectName(inspection.fileName) : "—"
-            }
+            value={inspection ? suggestedProjectName(inspection.fileName) : "—"}
           />
           <Fact
             label="保存先"
@@ -162,7 +181,7 @@ export function ImportScreen({
           )}
         </div>
         <p className={styles.note}>
-          既存ファイルと同名の場合は、別名を指定してください。
+          既存ファイルと同名のときは、上書きする前に確認します。
         </p>
       </section>
 
