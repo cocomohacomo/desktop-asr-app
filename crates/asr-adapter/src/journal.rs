@@ -1,0 +1,571 @@
+//! Versioned, checksummed journal for non-coalescible ASR events.
+//!
+//! This module establishes the durable record contract before queue integration.
+
+use crate::{AsrEvent, EventKind};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 4] = b"ASRJ";
+const VERSION: u16 = 1;
+const HEADER_LEN: usize = 40;
+const MAX_PAYLOAD_LEN: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JournalRecord {
+    pub sequence: u64,
+    pub generation: u64,
+    pub stream: u64,
+    pub event: AsrEvent,
+}
+
+#[derive(Debug)]
+pub enum JournalError {
+    Io(io::Error),
+    Encode(serde_json::Error),
+    InvalidHeader { offset: u64, reason: &'static str },
+    ChecksumMismatch { offset: u64 },
+    NonMonotonicSequence { offset: u64 },
+    PayloadTooLarge { length: usize },
+}
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "ASR event journal I/O: {e}"),
+            Self::Encode(e) => write!(f, "ASR event journal encoding: {e}"),
+            Self::InvalidHeader { offset, reason } => {
+                write!(f, "invalid ASR journal record at {offset}: {reason}")
+            }
+            Self::ChecksumMismatch { offset } => {
+                write!(f, "ASR journal checksum mismatch at {offset}")
+            }
+            Self::NonMonotonicSequence { offset } => {
+                write!(f, "ASR journal sequence is not increasing at {offset}")
+            }
+            Self::PayloadTooLarge { length } => {
+                write!(f, "ASR journal payload is too large: {length}")
+            }
+        }
+    }
+}
+impl std::error::Error for JournalError {}
+impl From<io::Error> for JournalError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<serde_json::Error> for JournalError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Encode(e)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EventDto {
+    kind_code: i32,
+    event_flags: u8,
+    event_sequence: u64,
+    text: String,
+    raw_text: Option<String>,
+    speaker: Option<String>,
+    other_speaker: Option<String>,
+    speaker_name: Option<String>,
+    speaker_status: Option<String>,
+    speaker_confidence: u64,
+    t0: u64,
+    t1: u64,
+    speech_t0: u64,
+    speech_t1: u64,
+    t0_unix: u64,
+    t1_unix: u64,
+    char_times: Vec<u64>,
+    turn_index: i32,
+    speaker_count: i32,
+    correction_prob: u64,
+    correction_options: Option<String>,
+    rtf: u64,
+    audio_sec: u64,
+    wall_sec: u64,
+    rss_bytes: i64,
+    channel: i32,
+    language: Option<String>,
+    lost_head_sec: u64,
+}
+impl EventDto {
+    fn from_event(e: &AsrEvent) -> Self {
+        let (kind_code, kind_unknown) = match e.kind {
+            EventKind::Partial => (1, false),
+            EventKind::Final => (2, false),
+            EventKind::Speaker => (3, false),
+            EventKind::Polished => (4, false),
+            EventKind::Metrics => (5, false),
+            EventKind::Error => (6, false),
+            EventKind::Turn => (7, false),
+            EventKind::Overlap => (8, false),
+            EventKind::Relabel => (9, false),
+            EventKind::LlmContext => (10, false),
+            EventKind::Correction => (11, false),
+            EventKind::Normalized => (12, false),
+            EventKind::Unknown(raw) => (raw, true),
+        };
+        let mut event_flags = u8::from(kind_unknown);
+        if e.overlapped {
+            event_flags |= 1 << 1;
+        }
+        if e.backchannel {
+            event_flags |= 1 << 2;
+        }
+        if e.correction_applied {
+            event_flags |= 1 << 3;
+        }
+        Self {
+            kind_code,
+            event_flags,
+            event_sequence: e.seq,
+            text: e.text.clone(),
+            raw_text: e.raw_text.clone(),
+            speaker: e.speaker.clone(),
+            other_speaker: e.other_speaker.clone(),
+            speaker_name: e.speaker_name.clone(),
+            speaker_status: e.speaker_status.clone(),
+            speaker_confidence: e.speaker_confidence.to_bits(),
+            t0: e.t0.to_bits(),
+            t1: e.t1.to_bits(),
+            speech_t0: e.speech_t0.to_bits(),
+            speech_t1: e.speech_t1.to_bits(),
+            t0_unix: e.t0_unix.to_bits(),
+            t1_unix: e.t1_unix.to_bits(),
+            char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
+            turn_index: e.turn_index,
+            speaker_count: e.speaker_count,
+            correction_prob: e.correction_prob.to_bits(),
+            correction_options: e.correction_options.clone(),
+            rtf: e.rtf.to_bits(),
+            audio_sec: e.audio_sec.to_bits(),
+            wall_sec: e.wall_sec.to_bits(),
+            rss_bytes: e.rss_bytes,
+            channel: e.channel,
+            language: e.language.clone(),
+            lost_head_sec: e.lost_head_sec.to_bits(),
+        }
+    }
+    fn into_event(self, stream: u64, offset: u64) -> Result<AsrEvent, JournalError> {
+        if self.event_flags & !0x0f != 0 {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "unsupported event flags",
+            });
+        }
+        let kind = if self.event_flags & 1 != 0 {
+            EventKind::Unknown(self.kind_code)
+        } else {
+            match self.kind_code {
+                1 => EventKind::Partial,
+                2 => EventKind::Final,
+                3 => EventKind::Speaker,
+                4 => EventKind::Polished,
+                5 => EventKind::Metrics,
+                6 => EventKind::Error,
+                7 => EventKind::Turn,
+                8 => EventKind::Overlap,
+                9 => EventKind::Relabel,
+                10 => EventKind::LlmContext,
+                11 => EventKind::Correction,
+                12 => EventKind::Normalized,
+                _ => {
+                    return Err(JournalError::InvalidHeader {
+                        offset,
+                        reason: "unknown stable event kind code",
+                    });
+                }
+            }
+        };
+        Ok(AsrEvent {
+            kind,
+            seq: self.event_sequence,
+            stream,
+            received_at: std::time::Instant::now(),
+            text: self.text,
+            raw_text: self.raw_text,
+            speaker: self.speaker,
+            other_speaker: self.other_speaker,
+            speaker_name: self.speaker_name,
+            speaker_status: self.speaker_status,
+            speaker_confidence: f64::from_bits(self.speaker_confidence),
+            t0: f64::from_bits(self.t0),
+            t1: f64::from_bits(self.t1),
+            speech_t0: f64::from_bits(self.speech_t0),
+            speech_t1: f64::from_bits(self.speech_t1),
+            t0_unix: f64::from_bits(self.t0_unix),
+            t1_unix: f64::from_bits(self.t1_unix),
+            char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
+            turn_index: self.turn_index,
+            speaker_count: self.speaker_count,
+            overlapped: self.event_flags & (1 << 1) != 0,
+            backchannel: self.event_flags & (1 << 2) != 0,
+            correction_applied: self.event_flags & (1 << 3) != 0,
+            correction_prob: f64::from_bits(self.correction_prob),
+            correction_options: self.correction_options,
+            rtf: f64::from_bits(self.rtf),
+            audio_sec: f64::from_bits(self.audio_sec),
+            wall_sec: f64::from_bits(self.wall_sec),
+            rss_bytes: self.rss_bytes,
+            channel: self.channel,
+            language: self.language,
+            lost_head_sec: f64::from_bits(self.lost_head_sec),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct DurableEventJournal {
+    path: PathBuf,
+    file: File,
+    next_sequence: u64,
+    read_offset: u64,
+    read_previous: u64,
+    poisoned: bool,
+}
+impl DurableEventJournal {
+    /// Open or create the journal. Only an incomplete final record is truncated.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        let last_sequence = scan_and_repair(&mut file)?;
+        let next_sequence = last_sequence.saturating_add(1);
+        file.seek(SeekFrom::Start(0))?;
+        Ok(Self {
+            path,
+            file,
+            next_sequence,
+            read_offset: 0,
+            read_previous: 0,
+            poisoned: false,
+        })
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Read the next validated record without loading the complete journal into memory.
+    pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        let Some((record, next_offset)) =
+            read_record(&mut self.file, self.read_offset, self.read_previous, false)?
+        else {
+            return Ok(None);
+        };
+        self.read_previous = record.sequence;
+        self.read_offset = next_offset;
+        Ok(Some(record))
+    }
+
+    /// `sync_data` completes before this method acknowledges the append.
+    pub fn append(&mut self, generation: u64, event: &AsrEvent) -> Result<u64, JournalError> {
+        let offset = self.file.seek(SeekFrom::End(0))?;
+        if self.poisoned {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal requires reopen after a failed append",
+            });
+        }
+        if event.kind == EventKind::Partial {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "Partial events are coalesced in memory",
+            });
+        }
+        if self.next_sequence == u64::MAX {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal sequence exhausted",
+            });
+        }
+        let payload = serde_json::to_vec(&EventDto::from_event(event))?;
+        if payload.len() > MAX_PAYLOAD_LEN || payload.len() > u32::MAX as usize {
+            return Err(JournalError::PayloadTooLarge {
+                length: payload.len(),
+            });
+        }
+        let sequence = self.next_sequence;
+        let mut header = [0_u8; HEADER_LEN];
+        header[0..4].copy_from_slice(MAGIC);
+        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&0_u16.to_le_bytes());
+        header[8..16].copy_from_slice(&sequence.to_le_bytes());
+        header[16..24].copy_from_slice(&generation.to_le_bytes());
+        header[24..32].copy_from_slice(&event.stream.to_le_bytes());
+        header[32..36].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        let crc = crc32c_parts(&header[..36], &payload);
+        header[36..40].copy_from_slice(&crc.to_le_bytes());
+        let write_result = (|| -> io::Result<()> {
+            self.file.write_all(&header)?;
+            self.file.write_all(&payload)?;
+            self.file.sync_data()
+        })();
+        if let Err(error) = write_result {
+            // The durable outcome is uncertain after an I/O error. Do not append behind
+            // a possible torn record; require recovery through open() before reuse.
+            self.poisoned = true;
+            return Err(JournalError::Io(error));
+        }
+        self.next_sequence += 1;
+        Ok(sequence)
+    }
+}
+
+fn scan_and_repair(file: &mut File) -> Result<u64, JournalError> {
+    let mut offset = 0_u64;
+    let mut previous = 0_u64;
+    while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
+        previous = record.sequence;
+        offset = next_offset;
+    }
+    file.seek(SeekFrom::End(0))?;
+    Ok(previous)
+}
+
+fn read_record(
+    file: &mut File,
+    offset: u64,
+    previous: u64,
+    truncate_torn_tail: bool,
+) -> Result<Option<(JournalRecord, u64)>, JournalError> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut header = [0_u8; HEADER_LEN];
+    let mut read = 0;
+    while read < HEADER_LEN {
+        let count = file.read(&mut header[read..])?;
+        if count == 0 {
+            if read == 0 {
+                return Ok(None);
+            }
+            if truncate_torn_tail {
+                file.set_len(offset)?;
+                file.sync_data()?;
+                return Ok(None);
+            }
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "truncated header after open",
+            });
+        }
+        read += count;
+    }
+    if &header[..4] != MAGIC {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "bad magic",
+        });
+    }
+    let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed header"));
+    let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed header"));
+    if version != VERSION {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "unsupported version",
+        });
+    }
+    if flags != 0 {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "unsupported flags",
+        });
+    }
+    let sequence = u64::from_le_bytes(header[8..16].try_into().expect("fixed header"));
+    let generation = u64::from_le_bytes(header[16..24].try_into().expect("fixed header"));
+    let stream = u64::from_le_bytes(header[24..32].try_into().expect("fixed header"));
+    let length = u32::from_le_bytes(header[32..36].try_into().expect("fixed header")) as usize;
+    let expected_crc = u32::from_le_bytes(header[36..40].try_into().expect("fixed header"));
+    if length > MAX_PAYLOAD_LEN {
+        return Err(JournalError::PayloadTooLarge { length });
+    }
+    if sequence <= previous {
+        return Err(JournalError::NonMonotonicSequence { offset });
+    }
+    let mut payload = vec![0_u8; length];
+    let mut payload_read = 0;
+    while payload_read < length {
+        let count = file.read(&mut payload[payload_read..])?;
+        if count == 0 {
+            if truncate_torn_tail {
+                file.set_len(offset)?;
+                file.sync_data()?;
+                return Ok(None);
+            }
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "truncated payload after open",
+            });
+        }
+        payload_read += count;
+    }
+    if crc32c_parts(&header[..36], &payload) != expected_crc {
+        return Err(JournalError::ChecksumMismatch { offset });
+    }
+    let dto: EventDto = serde_json::from_slice(&payload)?;
+    let event = dto.into_event(stream, offset)?;
+    if event.kind == EventKind::Partial {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "journal contains Partial",
+        });
+    }
+    let next_offset = offset + HEADER_LEN as u64 + length as u64;
+    Ok(Some((
+        JournalRecord {
+            sequence,
+            generation,
+            stream,
+            event,
+        },
+        next_offset,
+    )))
+}
+
+fn crc32c_parts(header: &[u8], payload: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for byte in header.iter().chain(payload) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("asr-journal-{}-{name}.bin", std::process::id()))
+    }
+    #[test]
+    fn append_reopen_roundtrip_preserves_event_fields_and_identity() {
+        let p = path("roundtrip");
+        let _ = std::fs::remove_file(&p);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        let mut e = AsrEvent::new(EventKind::Final, "確定本文");
+        e.t1 = f64::NAN;
+        e.speech_t0 = f64::INFINITY;
+        e.char_times = vec![0.1, -0.0];
+        e.seq = 44;
+        e.stream = 8;
+        e.raw_text = Some("raw".into());
+        e.speaker = Some("spk".into());
+        e.overlapped = true;
+        e.backchannel = true;
+        e.correction_applied = true;
+        e.t0 = 1.25;
+        assert_eq!(j.append(12, &e).unwrap(), 1);
+        drop(j);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        let record = j.next_record().unwrap().unwrap();
+        assert_eq!(record.sequence, 1);
+        assert_eq!(record.generation, 12);
+        assert_eq!(record.stream, 8);
+        assert_eq!(record.event.seq, 44);
+        assert_eq!(record.event.text, "確定本文");
+        assert!(record.event.t1.is_nan());
+        assert_eq!(record.event.speech_t0, f64::INFINITY);
+        assert!(record.event.overlapped);
+        assert!(record.event.backchannel);
+        assert!(record.event.correction_applied);
+        assert_eq!(record.event.char_times[1].to_bits(), (-0.0_f64).to_bits());
+        assert!(j.next_record().unwrap().is_none());
+        let _ = std::fs::remove_file(p);
+    }
+    #[test]
+    fn unknown_event_kind_is_roundtripped_without_code_collision() {
+        let p = path("unknown");
+        let _ = std::fs::remove_file(&p);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        j.append(1, &AsrEvent::new(EventKind::Unknown(0), "unknown"))
+            .unwrap();
+        drop(j);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(
+            j.next_record().unwrap().unwrap().event.kind,
+            EventKind::Unknown(0)
+        );
+        let _ = std::fs::remove_file(p);
+    }
+    #[test]
+    fn torn_final_header_and_payload_are_truncated() {
+        for (name, tail) in [
+            ("header", vec![b'A', b'S']),
+            ("payload", {
+                let mut v = Vec::new();
+                v.extend_from_slice(MAGIC);
+                v.extend_from_slice(&VERSION.to_le_bytes());
+                v.extend_from_slice(&0_u16.to_le_bytes());
+                v.extend_from_slice(&2_u64.to_le_bytes());
+                v.extend_from_slice(&1_u64.to_le_bytes());
+                v.extend_from_slice(&1_u64.to_le_bytes());
+                v.extend_from_slice(&100_u32.to_le_bytes());
+                v.extend_from_slice(&0_u32.to_le_bytes());
+                v.extend_from_slice(b"short");
+                v
+            }),
+        ] {
+            let p = path(name);
+            let _ = std::fs::remove_file(&p);
+            let mut j = DurableEventJournal::open(&p).unwrap();
+            j.append(1, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            drop(j);
+            let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(&tail).unwrap();
+            drop(f);
+            let mut j = DurableEventJournal::open(&p).unwrap();
+            assert_eq!(j.next_record().unwrap().unwrap().event.text, "first");
+            assert!(j.next_record().unwrap().is_none());
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    #[test]
+    fn complete_record_checksum_corruption_fails_closed() {
+        let p = path("corrupt");
+        let _ = std::fs::remove_file(&p);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        j.append(1, &AsrEvent::new(EventKind::Final, "retain"))
+            .unwrap();
+        drop(j);
+        let mut bytes = std::fs::read(&p).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(matches!(
+            DurableEventJournal::open(&p),
+            Err(JournalError::ChecksumMismatch { .. })
+        ));
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), bytes.len() as u64);
+        let _ = std::fs::remove_file(p);
+    }
+    #[test]
+    fn crc32c_matches_the_standard_check_value() {
+        assert_eq!(crc32c_parts(&[], b"123456789"), 0xe306_9283);
+    }
+
+    #[test]
+    fn partial_events_are_not_journaled() {
+        let p = path("partial");
+        let _ = std::fs::remove_file(&p);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        assert!(
+            j.append(1, &AsrEvent::new(EventKind::Partial, "partial"))
+                .is_err()
+        );
+        drop(j);
+        let _ = std::fs::remove_file(p);
+    }
+}

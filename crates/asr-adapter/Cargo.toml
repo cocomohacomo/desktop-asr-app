@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 events.workspace = true
 libloading.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 # FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / sys.rs / voiceprint.rs に閉じ込める）。

@@ -1,12 +1,14 @@
 # APR-02: Lossless event queues and bounded memory execution plan
 
 Date: 2026-12-12
-Base: `d6df6aabc264189fb159b60d44ab597b9307ce78`
-Branch: `fix/apr-02-lossless-event-queue-20261212`
+Base: `8996f01d412df776b5d0a0523a80ebca21df1bfd`
+Branch: `feat/apr-02-b-durable-asr-event-journal-20261212`
 
 ## Status
 
-Implementation is in progress. APR-02-A includes EventPump and Actor ASR-mailbox accounting. EventPump now tracks accepted/completed, pending/peak, estimated payload bytes/peak, and oldest age; Actor tracks its own accepted/applied/stale/send-failed and backlog metrics. These are separate per-layer snapshots, not yet a single exported end-to-end aggregate. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
+APR-02-A is merged. EventPump and Actor ASR mailbox expose separate per-layer accounting; a unified transfer-aware aggregate is still outstanding. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
+
+APR-02-B is in progress. The first durable journal implementation uses an explicit versioned DTO, stable event-kind codes (including lossless unknown-kind preservation), journal-global sequence, engine generation, stream identity, payload length, CRC32C, and fixed record framing. Append calls `sync_data` before acknowledging; an I/O failure poisons the writer until reopen. Startup validation streams one bounded record at a time, truncates only an incomplete final header/payload, and fails closed on complete-record corruption. Partial remains in the in-memory coalescing slot. The journal is not yet connected to EventPump or Actor; applied cursor and replay semantics remain outstanding.
 
 Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics are separate layers; a unified cross-layer snapshot and EventPump byte accounting remain outstanding.
 
@@ -59,11 +61,15 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 
 ### APR-02-B: Durable event journal format
 
-- Define a versioned append-only record format for spillable ASR deliveries.
-- Each record includes monotonic sequence, engine generation, stream identity where available, event kind, payload length, checksum, and record framing/version.
-- Define fsync/commit boundaries and torn-tail recovery.
-- Verify whether all nested ASR event payload types have stable serde representations. If not, add explicit versioned DTOs rather than serializing Rust implementation details.
-- Do not serialize Partial; keep its latest-value slot in memory.
+- [x] Define a versioned append-only record format and explicit DTO for all `AsrEvent` semantic fields; reconstruct process-local `Instant` during replay.
+- [x] Include journal sequence, engine generation, stream identity, event kind, payload length, CRC32C checksum, and fixed framing/version.
+- [x] Call `sync_data` before acknowledging append; fail closed after append I/O errors until reopen.
+- [x] Stream validation/recovery one bounded record at a time; truncate only incomplete final headers/payloads.
+- [x] Fail closed on complete-record checksum/header corruption; preserve unknown event-kind values.
+- [x] Exclude Partial from durable records.
+- [ ] Add applied cursor and replay idempotency semantics.
+- [ ] Add crash/fault injection and Linux/Windows validation.
+- [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
 
 ### APR-02-C: Bounded in-memory queue with durable overflow
 
