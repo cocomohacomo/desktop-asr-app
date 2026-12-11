@@ -8,7 +8,7 @@
 //! 投入するイベントは、コールバック外で有効な値（アプリ所有のコピー）であること。
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +27,7 @@ struct Shared<E> {
     /// 未配送数の最大値（滞留の計測。Final を捨てない無界キューの監視用, R25-2）。
     peak: AtomicU64,
     /// Enqueue timestamps retained until handler completion for end-to-end age metrics.
-    queued_at: Mutex<VecDeque<Instant>>,
+    queued_at: Mutex<HashMap<u64, Instant>>,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -95,7 +95,7 @@ impl<E> EventPoster<E> {
             .queued_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_back(Instant::now());
+            .insert(sequence, Instant::now());
         if sender.send((sequence, event)).is_ok() {
             true
         } else {
@@ -103,7 +103,7 @@ impl<E> EventPoster<E> {
                 .queued_at
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .pop_back();
+                .remove(&sequence);
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self
@@ -133,8 +133,10 @@ impl<E> EventPoster<E> {
             .queued_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .front()
-            .map_or(Duration::ZERO, Instant::elapsed)
+            .values()
+            .map(Instant::elapsed)
+            .max()
+            .unwrap_or(Duration::ZERO)
     }
 }
 
@@ -168,7 +170,7 @@ impl<E: Send + 'static> EventPump<E> {
             drain_lock: Mutex::new(()),
             drained: Condvar::new(),
             peak: AtomicU64::new(0),
-            queued_at: Mutex::new(VecDeque::new()),
+            queued_at: Mutex::new(HashMap::new()),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -187,7 +189,7 @@ impl<E: Send + 'static> EventPump<E> {
                         .queued_at
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .pop_front();
+                        .remove(&sequence);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
                         .drain_lock
