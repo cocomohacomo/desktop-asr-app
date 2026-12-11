@@ -38,6 +38,20 @@ export function graphemeOffsetFromCodeUnit(
   return offset === text.length ? graphemeOffset : null;
 }
 
+/**
+ * Converts a collapsed DOM selection to the canonical grapheme caret offset.
+ * A range selection is not a caret and must not be used for span-at-caret
+ * operations. Returns null for a UTF-16 position inside a grapheme cluster.
+ */
+export function graphemeCaretOffset(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+): number | null {
+  if (selectionStart !== selectionEnd) return null;
+  return graphemeOffsetFromCodeUnit(text, selectionStart);
+}
+
 export function graphemeSlice(
   text: string,
   start: number,
