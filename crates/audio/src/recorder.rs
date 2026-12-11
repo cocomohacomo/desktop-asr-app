@@ -1144,7 +1144,8 @@ mod tests {
                 channels,
             };
             let writer = JournalWriter::create(&main, format, 0).unwrap();
-            let total_samples = EMERGENCY_CHUNK_SAMPLES * 2 + usize::from(channels) * 17;
+            let total_frames = (EMERGENCY_CHUNK_SAMPLES / usize::from(channels)) * 2 + 17;
+            let total_samples = total_frames * usize::from(channels);
             let samples: Vec<f32> = (0..total_samples)
                 .map(|index| (index % 65_521) as f32 / 65_521.0)
                 .collect();
