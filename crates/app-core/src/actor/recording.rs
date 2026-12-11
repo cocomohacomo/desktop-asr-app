@@ -29,15 +29,20 @@ impl Actor {
     }
 
     pub(super) fn start_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
-        let Some(microphone) = self.services.microphone.clone() else {
+        if self.services.microphone.is_none() {
             return unavailable("録音機能がありません。");
-        };
+        }
         if let Err(rejected) = self.core.check_recording_start() {
             return (rejected, Vec::new());
         }
-        let source = match microphone.open_device(self.core.input_device()) {
+        // 入力レベルの確認中なら止めてから同じデバイスを開く。
+        let mut test_events = self.end_level_test_events();
+        let source = match self.open_input() {
             Ok(source) => source,
-            Err(message) => return unavailable(&message),
+            Err(message) => {
+                let (result, _) = unavailable(&message);
+                return (result, test_events);
+            }
         };
         let dir = self
             .services
@@ -120,7 +125,8 @@ impl Actor {
                 self.recorder = Some(recorder);
                 // 録音ファイルを使う間（保存で片付けるか、終了するまで）持つ。
                 self.active_markers.push(marker);
-                (CommandResult::Accepted, events)
+                test_events.extend(events);
+                (CommandResult::Accepted, test_events)
             }
             Err(rejected) => {
                 drop(recorder);

@@ -215,6 +215,10 @@ pub struct InputDevicesView {
     pub selected_missing: bool,
     /// 一覧を取得できなかった理由。
     pub error: Option<String>,
+    /// 録音に使う入力チャンネル（0 始まり）。無しならすべて。
+    pub selected_channels: Option<Vec<u16>>,
+    /// 入力レベルの確認中（録音はしていない）。
+    pub level_test: bool,
 }
 
 /// 取り込む音声を事前に調べた結果（APP-09, UX-08）。原本は読むだけで変えない。

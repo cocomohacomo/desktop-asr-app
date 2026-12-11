@@ -316,6 +316,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
+          backend={backend}
           onOpenSetting={(target) => {
             if (target.kind === "library") setLibraryTab(target.tab);
             else if (target.kind === "home") setScreen("home");

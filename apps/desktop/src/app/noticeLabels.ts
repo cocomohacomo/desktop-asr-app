@@ -51,6 +51,7 @@ const NOTICE_TITLES: Record<string, string> = {
   reRecognitionFailed: "再認識に失敗しました",
   reRecognitionRejected: "再認識できません",
   recordingDeviceLost: "録音デバイスが外れました",
+  inputLevelTestStopped: "入力レベルの確認を止めました",
   recordingGapMetadataUnreadable: "録音の欠落情報を読めません",
   recordingGaps: "録音に欠落区間があります",
   recordingOverrun: "録音の入力が一部欠落しました",

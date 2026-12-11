@@ -5,7 +5,9 @@ import type {
   CoreEvent,
   InputDeviceView,
   InputDevicesView,
+  StreamEvent,
 } from "@desktop-asr/contract";
+import { amplitudeDbfs } from "../../app/inputLevel.ts";
 
 const DEVICES: InputDeviceView[] = [
   {
@@ -26,6 +28,20 @@ const DEVICES: InputDeviceView[] = [
 
 export interface InputDeviceState {
   selected: string | null;
+  channels: number[] | null;
+  /** 入力レベルの確認のタイマー。 */
+  levelTest: ReturnType<typeof setInterval> | null;
+}
+
+function activeDevice(state: InputDeviceState): InputDeviceView | undefined {
+  return state.selected
+    ? DEVICES.find((d) => d.id === state.selected)
+    : DEVICES.find((d) => d.isDefault);
+}
+
+function stopTest(state: InputDeviceState) {
+  if (state.levelTest !== null) clearInterval(state.levelTest);
+  state.levelTest = null;
 }
 
 function view(state: InputDeviceState): InputDevicesView {
@@ -35,6 +51,8 @@ function view(state: InputDeviceState): InputDevicesView {
     selectedMissing:
       state.selected !== null && !DEVICES.some((d) => d.id === state.selected),
     error: null,
+    selectedChannels: state.channels,
+    levelTest: state.levelTest !== null,
   };
 }
 
@@ -42,7 +60,48 @@ export function handleInputDeviceCommand(
   command: Command,
   state: InputDeviceState,
   emitAll: (events: CoreEvent[]) => void,
+  emitStream: (event: StreamEvent) => void = () => {},
 ): CommandResult | null {
+  if (command.type === "SetInputChannels") {
+    const picked = command.channels ? [...new Set(command.channels)] : null;
+    if (picked && picked.length === 0) {
+      return {
+        status: "rejected",
+        code: "InvalidSetting",
+        message: "使う入力チャンネルを 1 つ以上選んでください。",
+      };
+    }
+    const total = activeDevice(state)?.channels ?? null;
+    const over = picked?.find((c) => total !== null && c >= total);
+    if (over !== undefined) {
+      return {
+        status: "rejected",
+        code: "InvalidSetting",
+        message: `入力チャンネル ${over + 1} はありません（このデバイスは ${total} チャンネル）。`,
+      };
+    }
+    stopTest(state);
+    state.channels = picked;
+    emitAll([{ type: "InputDevicesChanged", devices: view(state) }]);
+    return { status: "accepted" };
+  }
+  if (command.type === "SetInputLevelTest") {
+    stopTest(state);
+    if (command.active) {
+      const count =
+        state.channels?.length ?? activeDevice(state)?.channels ?? 1;
+      state.levelTest = setInterval(() => {
+        emitStream({
+          type: "InputLevel",
+          channels: Array.from({ length: count }, (_, i) =>
+            amplitudeDbfs((0.1 + Math.random() * 0.5) / (i + 1)),
+          ),
+        });
+      }, 50);
+    }
+    emitAll([{ type: "InputDevicesChanged", devices: view(state) }]);
+    return { status: "accepted" };
+  }
   if (command.type === "RequestInputDevices") {
     emitAll([{ type: "InputDevicesChanged", devices: view(state) }]);
     return { status: "accepted" };
@@ -56,6 +115,8 @@ export function handleInputDeviceCommand(
         message: "選んだ入力デバイスが見つかりません。一覧を更新してください。",
       };
     }
+    if (state.selected !== id) state.channels = null;
+    stopTest(state);
     state.selected = id;
     emitAll([{ type: "InputDevicesChanged", devices: view(state) }]);
     return { status: "accepted" };

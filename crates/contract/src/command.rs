@@ -149,6 +149,16 @@ pub enum Command {
     SetInputDevice {
         device_id: Option<String>,
     },
+    /// 録音に使う入力チャンネル（0 始まり、`null` はすべて, UX-06）。アプリ共通の設定として保存する。
+    /// 入力デバイスを変えると、すべてに戻る。
+    #[serde(rename_all = "camelCase")]
+    SetInputChannels {
+        channels: Option<Vec<u16>>,
+    },
+    /// 録音前の入力レベルの確認を始める・止める（UX-06）。レベルは `InputLevel` で届く。録音は始まらない。
+    SetInputLevelTest {
+        active: bool,
+    },
     /// 取り込む前に音声を調べる（形式・長さ・先頭と末尾のデコード, UX-08）。結果は `AudioInspected`。
     /// 原本は読むだけ。文書・プロジェクトは変えない。
     #[serde(rename_all = "camelCase")]

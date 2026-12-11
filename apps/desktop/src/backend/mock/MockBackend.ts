@@ -49,6 +49,7 @@ import {
   settingsSnapshotEvents,
 } from "./settingsOps.ts";
 import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
+import { amplitudeDbfs } from "../../app/inputLevel.ts";
 import {
   handleInputDeviceCommand,
   type InputDeviceState,
@@ -91,10 +92,7 @@ function defaultPlayback(): PlaybackView {
   };
 }
 
-function defaultWaveform(
-  document: DocumentView,
-  ready: boolean,
-): WaveformView {
+function defaultWaveform(document: DocumentView, ready: boolean): WaveformView {
   const audio = document.audio;
   return {
     state: ready ? "ready" : "none",
@@ -224,7 +222,11 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     ...recoverySnapshotEvents(recoveryBundle),
   ];
 
-  const inputDeviceState: InputDeviceState = { selected: null };
+  const inputDeviceState: InputDeviceState = {
+    selected: null,
+    channels: null,
+    levelTest: null,
+  };
 
   const pushHistory = (label: string) => {
     undoStack.push({ document: cloneDocument(document), label });
@@ -318,7 +320,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           },
         };
         const level = 0.15 + Math.random() * 0.7;
-        emitStream({ type: "InputLevel", channels: [level] });
+        emitStream({ type: "InputLevel", channels: [amplitudeDbfs(level)] });
         emitStream({
           type: "RecordingHead",
           capturedUntil,
@@ -329,8 +331,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     streamTimers.push(
       setInterval(() => {
         partialGeneration += 1;
-        const anchor =
-          document.segments.at(-1)?.id ?? null;
+        const anchor = document.segments.at(-1)?.id ?? null;
         const dots = ".".repeat((partialGeneration % 3) + 1);
         emitAll([
           {
@@ -448,8 +449,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       status: "rejected",
       code: "Locked",
       message:
-        projectBundle.project.readOnly +
-        " 別名で保存すると編集できます。",
+        projectBundle.project.readOnly + " 別名で保存すると編集できます。",
     };
   };
 
@@ -465,6 +465,14 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       if (command.type === "StartRecording") {
         const locked = rejectIfReadOnly();
         if (locked) return locked;
+        // 録音を始めると入力レベルの確認は止まる（コアと同じ）。
+        if (inputDeviceState.levelTest !== null) {
+          handleInputDeviceCommand(
+            { type: "SetInputLevelTest", active: false },
+            inputDeviceState,
+            emitAll,
+          );
+        }
         if (
           status.recording.state === "recording" ||
           status.recording.state === "starting"
@@ -659,11 +667,9 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       });
       if (projectResult) return projectResult;
 
-      const settingsResult = handleSettingsCommand(
-        command,
-        settingsBundle,
-        { emitAll },
-      );
+      const settingsResult = handleSettingsCommand(command, settingsBundle, {
+        emitAll,
+      });
       if (settingsResult) return settingsResult;
 
       const batchResult = handleBatchCommand(command, batchBundle, {
@@ -720,6 +726,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command,
         inputDeviceState,
         emitAll,
+        emitStream,
       );
       if (deviceResult) return deviceResult;
 
@@ -1022,8 +1029,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           level: "warning",
           code: "readOnly",
           message:
-            projectBundle.project.readOnly +
-            " 別名で保存すると編集できます。",
+            projectBundle.project.readOnly + " 別名で保存すると編集できます。",
         });
       }
       emit(openEvents, [handler]);

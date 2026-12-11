@@ -90,6 +90,10 @@ pub(crate) struct Settings {
     pub(crate) input_mode_used: Option<String>,
     /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
     pub(crate) input_device: Option<String>,
+    /// 録音に使う入力チャンネル（無しはすべて, UX-06）。
+    pub(crate) input_channels: Option<Vec<u16>>,
+    /// 入力レベルの確認中（保存しない）。
+    pub(crate) input_level_test: bool,
     rejected: Vec<String>,
     pub(crate) english_unavailable: Option<String>,
     engine_apply: SettingsApply,
@@ -123,6 +127,8 @@ impl Default for Settings {
             limited_by_memory: Vec::new(),
             input_mode_used: None,
             input_device: None,
+            input_channels: None,
+            input_level_test: false,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
             engine_apply: SettingsApply::Applied,
@@ -178,6 +184,11 @@ impl Settings {
             .ok()
             .flatten()
             .filter(|id| !id.is_empty());
+        self.input_channels = store
+            .setting::<Vec<u16>>(crate::input_device::INPUT_CHANNELS)
+            .ok()
+            .flatten()
+            .filter(|c| !c.is_empty());
         self.dictionaries = store.dictionaries().unwrap_or_default();
         self.store = Some(store);
         self.dictionary_version += 1;

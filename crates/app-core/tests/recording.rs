@@ -364,3 +364,52 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
         .unwrap();
     assert_eq!(audio::recover(&journal).unwrap().frames, u64::from(RATE));
 }
+
+#[test]
+fn 選んだチャンネルで入力レベルを確かめ_録音の開始で確認を止める() {
+    let Setup { handle, rx, .. } = setup("level");
+    let (stx, srx) = mpsc::channel();
+    handle.subscribe_stream(Box::new(move |e| stx.send(e.clone()).is_ok()));
+    assert_eq!(
+        handle.execute(Command::SetInputChannels {
+            channels: Some(vec![1, 1]),
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SetInputLevelTest { active: true }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::InputDevicesChanged { devices }
+            if devices.level_test && devices.selected_channels == Some(vec![1]))
+    });
+    // 選んだ 1 チャンネルだけのレベルが届く（0.1 ≒ -20 dBFS）。
+    let level = loop {
+        if let contract::StreamEvent::InputLevel { channels } = srx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("レベルが届きません")
+        {
+            break channels;
+        }
+    };
+    assert_eq!(level.len(), 1);
+    assert!((level[0] + 20.0).abs() < 0.5, "{level:?}");
+
+    // 録音を始めると確認は止まり、録音も選んだチャンネルで行う。
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::InputDevicesChanged { devices } if !devices.level_test),
+    );
+    let status = status_where(&rx, |s| s.recording.state == RecordingState::Recording);
+    assert_eq!(status.recording.channels, Some(1));
+    assert_eq!(
+        reject_code(&handle.execute(Command::SetInputLevelTest { active: true })),
+        Some(RejectCode::Locked)
+    );
+    handle.execute(Command::StopRecording);
+}

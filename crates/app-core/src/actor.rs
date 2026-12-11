@@ -28,6 +28,7 @@ mod app_db;
 mod batch;
 mod edit_journal;
 mod engine;
+mod level_test;
 mod maintenance;
 mod project_io;
 mod recent;
@@ -149,6 +150,10 @@ enum Message {
     JobFinished(JobId, Option<String>),
     /// 認識の後にライブラリが報告した入力の扱い（A3）。
     InputModeUsed(Option<String>),
+    /// 入力レベル（チャンネル別の dBFS）。録音中と確認中に届く。
+    InputLevel(Vec<f32>),
+    /// 入力レベルの確認が自分で終わった（理由つきなら失敗）。
+    LevelTestEnded(Option<String>),
     /// 認識器が異常終了した（その世代）。次に使う前に作り直す。
     EnginePanicked(u64),
     Voiceprint(Box<VoiceprintDone>),
@@ -228,6 +233,8 @@ struct Actor {
     streams: Vec<(u64, StreamSink)>,
     feeding: Option<Feeding>,
     recorder: Option<Recorder>,
+    /// 録音前の入力レベルの確認（A4）。
+    level_test: Option<level_test::LevelTest>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
     /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
@@ -441,12 +448,20 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::JobFinished(job, error) => self.job_finished(job, error, true),
+            Message::InputLevel(channels) => {
+                self.stream(&StreamEvent::InputLevel { channels });
+            }
+            Message::LevelTestEnded(reason) => {
+                let events = self.level_test_ended(reason);
+                self.broadcast(&events);
+            }
             Message::InputModeUsed(used) => {
                 let events = self.core.set_input_mode_used(used);
                 self.broadcast(&events);
             }
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
             Message::Shutdown => {
+                self.stop_level_test();
                 if let Some(feeding) = self.feeding.take() {
                     feeding.finalize_on_stop.store(true, Ordering::Release);
                     feeding.stop.store(true, Ordering::Release);
@@ -557,9 +572,17 @@ impl Actor {
                 )
             }
             Command::SetInputDevice { device_id } => {
+                // 確認中のデバイスは変えた後のものではないので止める。
+                let _ = self.end_level_test_events();
                 let list = self.input_device_list();
                 self.core.set_input_device(device_id.as_deref(), &list)
             }
+            Command::SetInputChannels { channels } => {
+                let _ = self.end_level_test_events();
+                let list = self.input_device_list();
+                self.core.set_input_channels(channels.as_deref(), &list)
+            }
+            Command::SetInputLevelTest { active } => self.set_level_test(*active),
             Command::InspectAudio { path } => (
                 CommandResult::Accepted,
                 vec![CoreEvent::AudioInspected {
@@ -937,6 +960,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             recorder: None,
+            level_test: None,
             recording_stops: Vec::new(),
             feed_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),

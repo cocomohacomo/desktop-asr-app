@@ -10,6 +10,7 @@ use contract::{CommandResult, CoreEvent, InputDeviceView, InputDevicesView, Reje
 use crate::core::{Core, Outcome, reject};
 
 pub(crate) const INPUT_DEVICE: &str = "audio.inputDevice";
+pub(crate) const INPUT_CHANNELS: &str = "audio.inputChannels";
 
 /// OS から取った一覧（取れなければ理由）。
 pub(crate) type DeviceList = Result<Vec<InputDevice>, String>;
@@ -18,6 +19,68 @@ impl Core {
     /// 録音に使う入力デバイス（無しは OS の既定）。
     pub fn input_device(&self) -> Option<&str> {
         self.settings.input_device.as_deref()
+    }
+
+    /// 録音に使う入力チャンネル（無しはすべて）。
+    pub fn input_channels(&self) -> Option<&[u16]> {
+        self.settings.input_channels.as_deref()
+    }
+
+    /// 入力レベルの確認中かを覚える（一覧の表示に出す）。
+    pub(crate) fn set_input_level_test(&mut self, active: bool, list: &DeviceList) -> CoreEvent {
+        self.settings.input_level_test = active;
+        self.input_devices_event(list)
+    }
+
+    /// 使う入力チャンネルを選ぶ。選んだデバイス（無しは既定）のチャンネル数を超える番号は拒否する。
+    pub(crate) fn set_input_channels(
+        &mut self,
+        channels: Option<&[u16]>,
+        list: &DeviceList,
+    ) -> Outcome {
+        let mut next: Option<Vec<u16>> = None;
+        if let Some(channels) = channels {
+            let mut picked: Vec<u16> = Vec::new();
+            for &c in channels {
+                if !picked.contains(&c) {
+                    picked.push(c);
+                }
+            }
+            if picked.is_empty() {
+                return reject(
+                    RejectCode::InvalidSetting,
+                    "使う入力チャンネルを 1 つ以上選んでください。",
+                );
+            }
+            let available = list.as_ref().ok().and_then(|devices| {
+                devices
+                    .iter()
+                    .find(|d| match &self.settings.input_device {
+                        Some(id) => &d.id == id,
+                        None => d.is_default,
+                    })
+                    .and_then(|d| d.channels)
+            });
+            if let Some(available) = available
+                && let Some(&over) = picked.iter().find(|&&c| c >= available)
+            {
+                return reject(
+                    RejectCode::InvalidSetting,
+                    format!(
+                        "入力チャンネル {} はありません（このデバイスは {available} チャンネル）。",
+                        over + 1
+                    ),
+                );
+            }
+            next = Some(picked);
+        }
+        let mut events = Vec::new();
+        if self.settings.input_channels != next {
+            self.settings.input_channels.clone_from(&next);
+            events.extend(self.persist_setting(INPUT_CHANNELS, &next.unwrap_or_default()));
+        }
+        events.push(self.input_devices_event(list));
+        (CommandResult::Accepted, events)
     }
 
     pub(crate) fn input_devices_event(&self, list: &DeviceList) -> CoreEvent {
@@ -48,6 +111,8 @@ impl Core {
                 selected,
                 selected_missing,
                 error,
+                selected_channels: self.settings.input_channels.clone(),
+                level_test: self.settings.input_level_test,
             },
         }
     }
@@ -77,6 +142,10 @@ impl Core {
         if self.settings.input_device != next {
             self.settings.input_device.clone_from(&next);
             events.extend(self.persist_setting(INPUT_DEVICE, &next.unwrap_or_default()));
+            // チャンネルの番号はデバイスごとなので、すべてに戻す。
+            if self.settings.input_channels.take().is_some() {
+                events.extend(self.persist_setting(INPUT_CHANNELS, &Vec::<u16>::new()));
+            }
         }
         events.push(self.input_devices_event(list));
         (CommandResult::Accepted, events)
@@ -174,5 +243,26 @@ mod tests {
         };
         assert_eq!(devices.error.as_deref(), Some("列挙できません"));
         assert!(!devices.selected_missing);
+    }
+
+    #[test]
+    fn チャンネルはデバイスの数まで選べ_デバイスを変えるとすべてに戻る() {
+        let mut core = core();
+        let list: DeviceList = Ok(vec![device("a", true), device("b", false)]);
+        let (result, events) = core.set_input_channels(Some(&[1, 0, 1]), &list);
+        assert_eq!(result, CommandResult::Accepted);
+        assert_eq!(view(&events).selected_channels, Some(vec![1, 0]));
+        let (result, _) = core.set_input_channels(Some(&[2]), &list);
+        assert!(matches!(
+            result,
+            CommandResult::Rejected {
+                code: RejectCode::InvalidSetting,
+                ..
+            }
+        ));
+        assert_eq!(core.input_channels(), Some(&[1, 0][..]));
+        let (_, events) = core.set_input_device(Some("b"), &list);
+        assert_eq!(view(&events).selected_channels, None);
+        assert_eq!(core.input_channels(), None);
     }
 }

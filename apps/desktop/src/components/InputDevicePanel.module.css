@@ -34,3 +34,65 @@
   color: var(--state-error);
   font-size: var(--type-meta-size);
 }
+
+.channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.legend {
+  padding: 0 var(--space-1);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.channel {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.meters {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meterRow {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-1);
+}
+
+.meterLabel {
+  width: 3rem;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.meter {
+  position: relative;
+  flex: 1 1 auto;
+  max-width: 320px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.meterFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--state-success, #2e7d32);
+}
+
+.meterClip {
+  background: var(--state-error);
+}

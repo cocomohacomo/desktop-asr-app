@@ -14,6 +14,7 @@ import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import { SettingsMap } from "./SettingsMap.tsx";
+import type { Backend } from "../backend/index.ts";
 import {
   INPUT_DEVICE_ANCHOR,
   SETTINGS_EXPORT_ANCHOR,
@@ -101,6 +102,8 @@ export interface LibrariesScreenProps {
   askPassphrase: () => Promise<string | null>;
   /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
   onOpenSetting?: (target: SettingTarget) => void;
+  /** 入力レベルの確認でレベルを受け取る（A4）。 */
+  backend?: Backend;
 }
 
 /** APP-12 / APP-13 / APP-14 補助画面。 */
@@ -118,6 +121,7 @@ export function LibrariesScreen({
   askPath,
   askPassphrase,
   onOpenSetting,
+  backend,
 }: LibrariesScreenProps) {
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
@@ -396,7 +400,11 @@ export function LibrariesScreen({
       )}
       {tab === "settings" && (
         <div id={INPUT_DEVICE_ANCHOR} tabIndex={-1}>
-          <InputDevicePanel inputDevices={inputDevices} onCommand={onCommand} />
+          <InputDevicePanel
+            inputDevices={inputDevices}
+            onCommand={onCommand}
+            backend={backend}
+          />
         </div>
       )}
       {tab === "settings" && (

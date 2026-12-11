@@ -1,10 +1,14 @@
 import type { StreamEvent, WaveformLane } from "@desktop-asr/contract";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Backend } from "../backend/index.ts";
+import { levelFraction } from "./inputLevel.ts";
 
 export interface StreamVisuals {
   playbackPosition: number;
+  /** 入力レベルの最大のチャンネル（0〜1）。 */
   inputLevel: number;
+  /** チャンネル別の入力レベル（0〜1）。 */
+  inputLevels: number[];
   capturedUntil: number;
   persistedUntil: number;
   peaks: WaveformLane[];
@@ -14,6 +18,7 @@ export interface StreamVisuals {
 const EMPTY: StreamVisuals = {
   playbackPosition: 0,
   inputLevel: 0,
+  inputLevels: [],
   capturedUntil: 0,
   persistedUntil: 0,
   peaks: [],
@@ -53,7 +58,8 @@ export function createStreamStore(): StreamStore & {
           latest.playbackPosition = event.position;
           break;
         case "InputLevel":
-          latest.inputLevel = event.channels[0] ?? 0;
+          latest.inputLevels = event.channels.map(levelFraction);
+          latest.inputLevel = Math.max(0, ...latest.inputLevels);
           break;
         case "RecordingHead":
           latest.capturedUntil = event.capturedUntil;

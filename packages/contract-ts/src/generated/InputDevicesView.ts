@@ -16,4 +16,12 @@ selectedMissing: boolean,
 /**
  * 一覧を取得できなかった理由。
  */
-error: string | null, };
+error: string | null, 
+/**
+ * 録音に使う入力チャンネル（0 始まり）。無しならすべて。
+ */
+selectedChannels: Array<number> | null, 
+/**
+ * 入力レベルの確認中（録音はしていない）。
+ */
+levelTest: boolean, };
