@@ -65,3 +65,20 @@
 .dismiss:focus-visible {
   outline: 2px solid var(--focus-ring);
 }
+
+.guide {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--space-2);
+  margin: var(--space-1) 0 0;
+  font-size: var(--type-meta-size);
+}
+
+.guide dt {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.guide dd {
+  margin: 0;
+}

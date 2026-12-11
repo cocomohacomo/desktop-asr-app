@@ -1,7 +1,5 @@
-import {
-  noticeTitle,
-  shouldShowNoticeMessage,
-} from "../app/noticeLabels.ts";
+import { noticeTitle, shouldShowNoticeMessage } from "../app/noticeLabels.ts";
+import { noticeGuide } from "../app/noticeGuide.ts";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import styles from "./NoticeStack.module.css";
 
@@ -23,46 +21,61 @@ export function NoticeStack({
       {notices.map((notice) => {
         const title = noticeTitle(notice.code);
         const showMessage = shouldShowNoticeMessage(title, notice.message);
+        const guide = noticeGuide(notice.code, notice.level);
         return (
-        <div
-          key={notice.id}
-          className={[
-            styles.item,
-            notice.level === "error" ? styles.error : "",
-            notice.level === "warning" ? styles.warning : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-          role={notice.level === "error" ? "alert" : "status"}
-          title={`内部コード: ${notice.code}`}
-        >
-          <div className={styles.body}>
-            <span className={styles.title}>{title}</span>
-            {showMessage && (
-              <span className={styles.message}>{notice.message}</span>
-            )}
-          </div>
-          <div className={styles.actions}>
-            {notice.code === "termSuggested" &&
-              notice.term &&
-              onAcceptTerm && (
-                <button
-                  type="button"
-                  className={styles.dismiss}
-                  onClick={() => onAcceptTerm(notice)}
-                >
-                  辞書に追加
-                </button>
+          <div
+            key={notice.id}
+            className={[
+              styles.item,
+              notice.level === "error" ? styles.error : "",
+              notice.level === "warning" ? styles.warning : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            role={notice.level === "error" ? "alert" : "status"}
+            title={`内部コード: ${notice.code}`}
+          >
+            <div className={styles.body}>
+              <span className={styles.title}>{title}</span>
+              {showMessage && (
+                <span className={styles.message}>{notice.message}</span>
               )}
-            <button
-              type="button"
-              className={styles.dismiss}
-              onClick={() => onDismiss(notice.id)}
-            >
-              閉じる
-            </button>
+              {guide && (
+                <dl className={styles.guide}>
+                  <dt>影響</dt>
+                  <dd>{guide.impact}</dd>
+                  {guide.preserved && (
+                    <>
+                      <dt>データ</dt>
+                      <dd>{guide.preserved}</dd>
+                    </>
+                  )}
+                  <dt>次の操作</dt>
+                  <dd>{guide.next}</dd>
+                </dl>
+              )}
+            </div>
+            <div className={styles.actions}>
+              {notice.code === "termSuggested" &&
+                notice.term &&
+                onAcceptTerm && (
+                  <button
+                    type="button"
+                    className={styles.dismiss}
+                    onClick={() => onAcceptTerm(notice)}
+                  >
+                    辞書に追加
+                  </button>
+                )}
+              <button
+                type="button"
+                className={styles.dismiss}
+                onClick={() => onDismiss(notice.id)}
+              >
+                閉じる
+              </button>
+            </div>
           </div>
-        </div>
         );
       })}
     </div>

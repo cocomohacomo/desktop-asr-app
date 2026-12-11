@@ -53,3 +53,8 @@
 .errorText {
   color: var(--state-error);
 }
+
+.next {
+  color: var(--text-secondary);
+  margin-left: var(--space-2);
+}

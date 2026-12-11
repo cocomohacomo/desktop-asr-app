@@ -1,6 +1,11 @@
-import type { CommandResult, StatusView } from "@desktop-asr/contract";
+import type {
+  CommandResult,
+  RejectCode,
+  StatusView,
+} from "@desktop-asr/contract";
 import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
 import styles from "./StatusBar.module.css";
+import { rejectGuide } from "../app/noticeGuide.ts";
 
 export interface StatusBarProps {
   status: StatusView | null;
@@ -80,7 +85,17 @@ function memoryLimitedFeatureLabel(
 }
 
 /** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
-export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps) {
+/** 拒否の影響・データの状態（ツールチップ）。 */
+function rejectTitle(code: RejectCode): string {
+  const guide = rejectGuide(code);
+  return [guide.impact, guide.preserved].filter(Boolean).join("\n");
+}
+
+export function StatusBar({
+  status,
+  lastResult,
+  inputLevel = 0,
+}: StatusBarProps) {
   if (!status) return <div className={styles.bar} role="status" />;
   const recording = status.recording.state === "recording";
   const device = status.recording.device
@@ -99,19 +114,30 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
       : null;
   return (
     <div className={styles.bar} role="status">
-      <span className={[styles.item, recording ? styles.recording : ""].join(" ")}>
-        {recording ? <Mic size={16} aria-hidden /> : <MicOff size={16} aria-hidden />}
+      <span
+        className={[styles.item, recording ? styles.recording : ""].join(" ")}
+      >
+        {recording ? (
+          <Mic size={16} aria-hidden />
+        ) : (
+          <MicOff size={16} aria-hidden />
+        )}
         {recordingLabel(status)}
       </span>
       {recording && (
         <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>
-          <span className={styles.levelFill} style={{ width: `${levelPct}%` }} />
+          <span
+            className={styles.levelFill}
+            style={{ width: `${levelPct}%` }}
+          />
         </span>
       )}
       {device && <span className={styles.item}>{device}</span>}
       <span className={styles.item}>
         <span>{`${asrLabel(status)} · `}</span>
-        <span className={status.save.state === "failed" ? styles.errorText : ""}>
+        <span
+          className={status.save.state === "failed" ? styles.errorText : ""}
+        >
           {saveLabel(status)}
         </span>
       </span>
@@ -125,16 +151,25 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
         </span>
       )}
       {lastResult?.status === "rejected" ? (
-        <span className={[styles.item, styles.errorText].join(" ")} role="alert">
+        <span
+          className={[styles.item, styles.errorText].join(" ")}
+          role="alert"
+          title={rejectTitle(lastResult.code)}
+        >
           <CircleAlert size={14} aria-hidden />
           {lastResult.message}
+          <span className={styles.next}>
+            {rejectGuide(lastResult.code).next}
+          </span>
         </span>
       ) : (
         issues[0] && (
           <span
             className={[
               styles.item,
-              issues[0].level === "error" ? styles.errorText : styles.warningText,
+              issues[0].level === "error"
+                ? styles.errorText
+                : styles.warningText,
             ].join(" ")}
             title={issues.map((i) => i.message).join("\n")}
           >
@@ -146,7 +181,8 @@ export function StatusBar({ status, lastResult, inputLevel = 0 }: StatusBarProps
       )}
       {status.limitedByMemory.length > 0 && (
         <span className={[styles.item, styles.warningText].join(" ")}>
-          メモリ制限: {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
+          メモリ制限:{" "}
+          {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
         </span>
       )}
     </div>
