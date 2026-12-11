@@ -91,9 +91,19 @@ impl<E> EventPoster<E> {
         let sequence = self.shared.posted.fetch_add(1, Ordering::AcqRel) + 1;
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.peak.fetch_max(now, Ordering::AcqRel);
+        self.shared
+            .queued_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(Instant::now());
         if sender.send((sequence, event)).is_ok() {
             true
         } else {
+            self.shared
+                .queued_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_back();
             self.shared.completed.store(sequence, Ordering::Release);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self
@@ -115,6 +125,16 @@ impl<E> EventPoster<E> {
     /// これまでの未配送数の最大値。
     pub fn peak_pending(&self) -> u64 {
         self.shared.peak.load(Ordering::Acquire)
+    }
+
+    /// 最古の未完了イベントがキューへ受理されてからの経過時間。
+    pub fn oldest_pending_age(&self) -> Duration {
+        self.shared
+            .queued_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .front()
+            .map_or(Duration::ZERO, Instant::elapsed)
     }
 }
 
@@ -148,6 +168,7 @@ impl<E: Send + 'static> EventPump<E> {
             drain_lock: Mutex::new(()),
             drained: Condvar::new(),
             peak: AtomicU64::new(0),
+            queued_at: Mutex::new(VecDeque::new()),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -162,6 +183,11 @@ impl<E: Send + 'static> EventPump<E> {
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
                     worker_shared.completed.store(sequence, Ordering::Release);
+                    worker_shared
+                        .queued_at
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pop_front();
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
                         .drain_lock
@@ -193,6 +219,11 @@ impl<E> EventPump<E> {
 
     pub fn peak_pending(&self) -> u64 {
         self.poster.peak_pending()
+    }
+
+    /// 最古の未完了イベントが受理されてからの経過時間。
+    pub fn oldest_pending_age(&self) -> Duration {
+        self.poster.oldest_pending_age()
     }
 
     /// Wait until all events accepted before this call have completed their handlers.
