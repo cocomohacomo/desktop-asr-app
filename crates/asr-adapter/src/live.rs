@@ -105,12 +105,12 @@ pub struct FeedStats {
     pub events_pending_peak: u64,
     /// 最古の未完了イベントが配送キューに受理されてからの経過時間。
     pub events_oldest_pending_age: Duration,
-    /// EventPump が受理した非 coalesced イベントの累積件数。
+    /// `EventPump` が受理した非 coalesced イベントの累積件数。
     pub events_accepted: u64,
-    /// EventPump ハンドラが完了した累積件数。
+    /// `EventPump` ハンドラが完了した累積件数。
     pub events_completed: u64,
     pub events_handler_panics: u64,
-    /// EventPump に滞留する payload の概算バイト数。
+    /// `EventPump` に滞留する payload の概算バイト数。
     pub events_pending_payload_bytes: u64,
     pub events_peak_pending_payload_bytes: u64,
 }
