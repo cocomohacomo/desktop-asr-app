@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  extendStep,
   segmentsInSpan,
   selectionSpan,
   spanEditOp,
   spanText,
+  startsComposition,
 } from "./documentSelection.ts";
 
 const segments = [
@@ -77,5 +79,25 @@ describe("spanText", () => {
         end: { segmentId: "c", offset: 1 },
       }),
     ).toBe("ちは\n👨‍👩‍👧です\nお");
+  });
+});
+
+describe("Shift+矢印と IME の判定", () => {
+  it("矢印を選択の伸ばし方に変える", () => {
+    expect(extendStep("ArrowLeft")).toEqual({
+      direction: "backward",
+      granularity: "character",
+    });
+    expect(extendStep("ArrowDown")).toEqual({
+      direction: "forward",
+      granularity: "line",
+    });
+    expect(extendStep("a")).toBeNull();
+  });
+
+  it("変換の始まりを見分ける", () => {
+    expect(startsComposition({ key: "Process" })).toBe(true);
+    expect(startsComposition({ key: "a", keyCode: 229 })).toBe(true);
+    expect(startsComposition({ key: "a", keyCode: 65 })).toBe(false);
   });
 });

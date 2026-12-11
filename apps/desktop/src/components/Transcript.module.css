@@ -350,3 +350,21 @@
   line-height: 1.4;
   vertical-align: 0.12em;
 }
+
+/* Segment をまたぐ選択への IME 入力を受ける隠し欄（UX-04）。見えないが変換窓は出る。 */
+.imeProxy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+}
+
+.body:focus {
+  outline: none;
+}

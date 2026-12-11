@@ -20,7 +20,10 @@ export function selectionSpan(
   const toPos = (point: SegmentPoint) => {
     const i = index(point.segmentId);
     if (i < 0) return null;
-    const offset = graphemeOffsetFromCodeUnit(segments[i]!.text, point.codeUnit);
+    const offset = graphemeOffsetFromCodeUnit(
+      segments[i]!.text,
+      point.codeUnit,
+    );
     return offset === null ? null : { i, segmentId: point.segmentId, offset };
   };
   const a = toPos(anchor);
@@ -110,4 +113,54 @@ export function spanText(
       return graphemeSlice(text, from, to);
     })
     .join("\n");
+}
+
+/**
+ * 本文要素の中の UTF-16 位置を DOM の（node, offset）に変える（`pointFromDom` の逆）。
+ * 話者名など本文でない文字は数えない。範囲外なら末尾。
+ */
+export function domPointIn(
+  host: Element,
+  codeUnit: number,
+): { node: Node; offset: number } {
+  const walker = window.document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  let rest = codeUnit;
+  let last: { node: Node; offset: number } = { node: host, offset: 0 };
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement?.closest(`[${NON_TEXT_ATTR}]`)) continue;
+    const length = text.textContent?.length ?? 0;
+    if (rest <= length) return { node: text, offset: rest };
+    rest -= length;
+    last = { node: text, offset: length };
+  }
+  return last;
+}
+
+/** Shift+矢印で選択を伸ばす向きと単位（Selection.modify の引数）。矢印でなければ null。 */
+export function extendStep(
+  key: string,
+): {
+  direction: "backward" | "forward";
+  granularity: "character" | "line";
+} | null {
+  switch (key) {
+    case "ArrowLeft":
+      return { direction: "backward", granularity: "character" };
+    case "ArrowRight":
+      return { direction: "forward", granularity: "character" };
+    case "ArrowUp":
+      return { direction: "backward", granularity: "line" };
+    case "ArrowDown":
+      return { direction: "forward", granularity: "line" };
+    default:
+      return null;
+  }
+}
+
+/** IME の変換が始まるキー入力か（変換中の keydown は key が "Process"、keyCode が 229）。 */
+export function startsComposition(event: {
+  key: string;
+  keyCode?: number;
+}): boolean {
+  return event.key === "Process" || event.keyCode === 229;
 }

@@ -5,10 +5,12 @@ import type {
   PartialView,
   SegmentView,
   SuggestionView,
+  TextSpan,
 } from "@desktop-asr/contract";
 import { X } from "lucide-react";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,6 +36,9 @@ import {
   selectionSpan,
   spanEditOp,
   spanText,
+  domPointIn,
+  extendStep,
+  startsComposition,
 } from "../app/documentSelection.ts";
 import { minimalSegmentOps } from "../app/textDiff.ts";
 import { Button } from "./Button.tsx";
@@ -142,6 +147,7 @@ export function Transcript({
   const [showTimes, setShowTimes] = useState(true);
   const [managingSpeakers, setManagingSpeakers] = useState(false);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
   latest.current = { onCommand, onActiveSegment };
@@ -273,6 +279,14 @@ export function Transcript({
       cancelEdit();
     } else if (
       !dirty &&
+      event.shiftKey &&
+      extendStep(event.key) &&
+      selectAcross(event.currentTarget, segment, event.key)
+    ) {
+      // 本文の端で Shift+矢印: 編集をやめ、隣の Segment へ続く選択にする（UX-04）。
+      event.preventDefault();
+    } else if (
+      !dirty &&
       !event.shiftKey &&
       (event.key === "ArrowUp" ||
         event.key === "ArrowLeft" ||
@@ -294,6 +308,52 @@ export function Transcript({
     }
   };
 
+  /** 編集の後に作る表示中の本文の選択（編集欄が本文に戻ってから DOM に置く）。 */
+  const pendingSelectionRef = useRef<{
+    anchor: { segmentId: string; codeUnit: number };
+    focus: { segmentId: string; codeUnit: number };
+  } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (editingId || !pending) return;
+    pendingSelectionRef.current = null;
+    const host = (id: string) =>
+      bodyRef.current?.querySelector(
+        `[${SEGMENT_TEXT_ATTR}="${CSS.escape(id)}"]`,
+      );
+    const anchorHost = host(pending.anchor.segmentId);
+    const focusHost = host(pending.focus.segmentId);
+    if (!anchorHost || !focusHost) return;
+    const a = domPointIn(anchorHost, pending.anchor.codeUnit);
+    const f = domPointIn(focusHost, pending.focus.codeUnit);
+    const selection = window.getSelection();
+    selection?.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+    (focusHost as HTMLElement).focus({ preventScroll: true });
+  }, [editingId]);
+
+  /** 編集欄の端から隣の Segment へ選択を伸ばす。端でなければ false（編集欄の中で選ぶ）。 */
+  const selectAcross = (
+    textarea: HTMLTextAreaElement,
+    segment: SegmentView,
+    key: string,
+  ) => {
+    const back = key === "ArrowUp" || key === "ArrowLeft";
+    const caret =
+      textarea.selectionDirection === "backward"
+        ? textarea.selectionStart
+        : textarea.selectionEnd;
+    if (back ? caret !== 0 : caret !== textarea.value.length) return false;
+    const next = neighbourSegment(segment.id, back ? -1 : 1);
+    if (!next) return false;
+    const anchor = back ? textarea.selectionEnd : textarea.selectionStart;
+    pendingSelectionRef.current = {
+      anchor: { segmentId: segment.id, codeUnit: anchor },
+      focus: { segmentId: next.id, codeUnit: back ? next.text.length : 0 },
+    };
+    cancelEdit();
+    return true;
+  };
+
   /**
    * 表示中の本文で、Segment をまたいだ選択への削除・入力・貼り付け・切り取り（UX-04）。
    * 1 つの TextOp にまとめて送るので、確定・Undo は 1 単位。隣の Segment は自動で結合しない。
@@ -308,9 +368,9 @@ export function Transcript({
     return selectionSpan(document.segments, anchor, focus);
   };
 
-  const editSelection = async (text: string) => {
+  const editSelection = async (text: string, span?: TextSpan | null) => {
     if (!document || readOnly || editingId) return false;
-    const range = currentSelectionSpan();
+    const range = span ?? currentSelectionSpan();
     if (!range) return false;
     const ids = new Set(segmentsInSpan(document.segments, range));
     if (document.segments.some((s) => ids.has(s.id) && s.locked)) return false;
@@ -324,11 +384,46 @@ export function Transcript({
     return true;
   };
 
+  /** Segment をまたぐ選択への IME 入力を受ける隠し欄と、その間の選択範囲（UX-04）。 */
+  const imeRef = useRef<HTMLTextAreaElement>(null);
+  const imeSpanRef = useRef<TextSpan | null>(null);
+  const finishIme = (text: string) => {
+    const span = imeSpanRef.current;
+    imeSpanRef.current = null;
+    const proxy = imeRef.current;
+    if (proxy) proxy.value = "";
+    if (span && text !== "") void editSelection(text, span);
+    bodyRef.current?.focus({ preventScroll: true });
+  };
+
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (editingId || readOnly || event.nativeEvent.isComposing) return;
+    if (editingId || readOnly) return;
     if (event.target instanceof HTMLTextAreaElement) return;
     if (event.target instanceof HTMLInputElement) return;
     if (event.target instanceof HTMLSelectElement) return;
+    const step = event.shiftKey ? extendStep(event.key) : null;
+    const selection = window.getSelection();
+    if (
+      step &&
+      selection &&
+      selection.rangeCount > 0 &&
+      currentSelectionSpan()
+    ) {
+      // 表示中の本文の選択を Segment をまたいで伸ばす。
+      event.preventDefault();
+      selection.modify("extend", step.direction, step.granularity);
+      return;
+    }
+    if (startsComposition(event.nativeEvent)) {
+      // 変換の入力は隠し欄で受け、確定した文字で選択を 1 操作で置き換える。
+      const span = currentSelectionSpan();
+      const proxy = imeRef.current;
+      if (!span || !proxy) return;
+      imeSpanRef.current = span;
+      proxy.focus({ preventScroll: true });
+      return;
+    }
+    if (event.nativeEvent.isComposing) return;
     const printable =
       event.key.length === 1 &&
       !event.ctrlKey &&
@@ -852,11 +947,29 @@ export function Transcript({
           styles.body,
           showSpeakers || showTimes ? "" : styles.noGutter,
         ].join(" ")}
+        ref={bodyRef}
+        tabIndex={-1}
         onScroll={() => onUserScrollTranscript?.()}
         onKeyDown={onBodyKeyDown}
         onPaste={onBodyPaste}
         onCut={onBodyCut}
       >
+        <textarea
+          ref={imeRef}
+          className={styles.imeProxy}
+          aria-hidden
+          tabIndex={-1}
+          data-testid="ime-proxy"
+          onCompositionEnd={(e) => finishIme(e.currentTarget.value)}
+          onInput={(e) => {
+            if (!(e.nativeEvent as InputEvent).isComposing) {
+              finishIme(e.currentTarget.value);
+            }
+          }}
+          onBlur={() => {
+            imeSpanRef.current = null;
+          }}
+        />
         {banner}
         {segmentList}
         {partial && (

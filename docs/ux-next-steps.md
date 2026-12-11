@@ -22,7 +22,7 @@
 
 | # | 工程 | 対象 | 完了条件 |
 |---|---|---|---|
-| B1 | 文書全体を 1 つの編集面にした連続キャレット。Shift+矢印での横断選択、Segment をまたぐ選択中の IME 入力（UX-04） | `Transcript.tsx`、`documentSelection.ts` | キーボードだけで Segment をまたいで選択・入力でき、1 操作が 1 Undo 単位。IME の変換中に確定しない |
+| B1 | ✅ 済（2026-12-11、Segment 単位の編集欄は維持。実 IME は実機で確認）文書全体を 1 つの編集面にした連続キャレット。Shift+矢印での横断選択、Segment をまたぐ選択中の IME 入力（UX-04） | `Transcript.tsx`、`documentSelection.ts` | キーボードだけで Segment をまたいで選択・入力でき、1 操作が 1 Undo 単位。IME の変換中に確定しない |
 | B2 | 話者の削除、話者ラベル（役割）、一覧からの一括割当（UX-05） | 契約、`speakers.rs`、`SpeakerManager` | 削除で参照中の span を未割当に戻し、Undo で戻る。一括割当が 1 Undo 単位 |
 | B3 | 波形の表示設定（ズーム・チャンネル）の永続化（UX-09） | Waveform、設定 | 開き直しても表示設定が残る |
 
