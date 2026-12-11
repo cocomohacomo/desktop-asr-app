@@ -579,7 +579,8 @@ impl LiveEngine {
             failed_samples: c.failed.load(Ordering::Acquire),
             events_pending: self.pump.as_ref().map_or(0, EventPump::pending),
             events_pending_peak: self.pump.as_ref().map_or(0, EventPump::peak_pending),
-            events_oldest_pending_age: self\n                .pump\n                .as_ref()\n                .map_or(Duration::ZERO, EventPump::oldest_pending_age),
+            events_oldest_pending_age: self
+                .pump\n                .as_ref()\n                .map_or(Duration::ZERO, EventPump::oldest_pending_age),
         }
     }
 
