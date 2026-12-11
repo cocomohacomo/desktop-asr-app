@@ -25,6 +25,7 @@ mod core;
 mod db_backup;
 pub mod demo;
 mod edit_journal;
+mod enroll_quality;
 mod fault;
 mod import_check;
 mod input_device;

@@ -435,20 +435,26 @@
       "type": "Notice"
     },
     {
-      "code": "voiceprintReadFailed",
+      "code": "voiceprintQualityLow",
       "level": "warning",
+      "message": "voiceprintQualityLow の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "voiceprintReadFailed",
+      "level": "error",
       "message": "voiceprintReadFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintRestored",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintTooShort",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintTooShort の詳細",
       "type": "Notice"
     }

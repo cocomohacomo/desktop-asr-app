@@ -41,6 +41,8 @@ pub enum VoiceprintErrorKind {
     NotFound,
     /// 登録に使う話者モデルが無い。
     NotReady,
+    /// 登録に使う音声の品質が足りない（短い・雑音・音割れ）。何も書いていない。
+    Quality,
     Other,
 }
 
@@ -255,8 +257,17 @@ pub fn run_op(store: &mut dyn Voiceprints, op: VoiceprintOp, ctx: &OpContext) ->
             end,
             id,
             name,
-        } => read_mono(source, *start, *end)
-            .and_then(|(pcm, rate)| store.enroll(&pcm, rate, id, name)),
+        } => read_mono(source, *start, *end).and_then(|(pcm, rate)| {
+            let problems = crate::enroll_quality::assess(&pcm, rate).problems();
+            if problems.is_empty() {
+                store.enroll(&pcm, rate, id, name)
+            } else {
+                Err(VoiceprintError::new(
+                    VoiceprintErrorKind::Quality,
+                    problems.join("。"),
+                ))
+            }
+        }),
         VoiceprintOp::Rename { id, name } => store.rename(id, name).map(|()| 0),
         VoiceprintOp::SetActive { id, active } => store.set_active(id, *active).map(|()| 0),
         VoiceprintOp::Delete { id } => store.delete(id).map(|()| 0),
@@ -828,6 +839,14 @@ fn failure_notice(op: &VoiceprintOp, error: &VoiceprintError) -> CoreEvent {
             NoticeLevel::Error,
             "voiceprintModelMissing",
             format!("{what}。話者モデルが見つかりません。"),
+        ),
+        VoiceprintErrorKind::Quality => notice(
+            NoticeLevel::Warning,
+            "voiceprintQualityLow",
+            format!(
+                "{what}。{}。雑音の少ない、ひとりの声がはっきり入った区間を選んでください。",
+                error.message
+            ),
         ),
         VoiceprintErrorKind::Other => notice(
             NoticeLevel::Error,

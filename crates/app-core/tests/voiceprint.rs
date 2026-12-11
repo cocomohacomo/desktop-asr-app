@@ -26,7 +26,8 @@ use domain::{SampleRate, TranscriptDocument};
 
 const RATE: u32 = 16_000;
 
-fn write_wav(path: &Path, frames: u32, channels: u16) {
+/// `pauses` が偽なら間の無い一定の音（声と雑音の区別が付かない）。
+fn write_wav_with(path: &Path, frames: u32, channels: u16, pauses: bool) {
     let data_len = frames * 2 * u32::from(channels);
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -41,11 +42,18 @@ fn write_wav(path: &Path, frames: u32, channels: u16) {
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
-    for _ in 0..frames {
-        // 左 0.5・右 -0.25 → mono は 0.125。
-        bytes.extend_from_slice(&16_384i16.to_le_bytes());
+    for i in 0..frames {
+        // 声: 左 0.5・右 -0.25 → mono は 0.125。2 秒ごとに最後の 0.25 秒は小さな音（間）にし、
+        // 登録の品質検査（声の長さ・雑音との差）が声として数えられるようにする。
+        let pause = pauses && (i / (RATE / 4)) % 8 == 7;
+        let (left, right) = if pause {
+            (16i16, -8i16)
+        } else {
+            (16_384, -8_192)
+        };
+        bytes.extend_from_slice(&left.to_le_bytes());
         if channels == 2 {
-            bytes.extend_from_slice(&(-8_192i16).to_le_bytes());
+            bytes.extend_from_slice(&right.to_le_bytes());
         }
     }
     std::fs::write(path, bytes).unwrap();
@@ -281,8 +289,12 @@ fn with_store(name: &str) -> Setup {
 }
 
 fn import(s: &Setup, seconds: u32, channels: u16) {
+    import_with(s, seconds, channels, true);
+}
+
+fn import_with(s: &Setup, seconds: u32, channels: u16, pauses: bool) {
     let wav = s.dir.join("a.wav");
-    write_wav(&wav, RATE * seconds, channels);
+    write_wav_with(&wav, RATE * seconds, channels, pauses);
     let path = wav.to_string_lossy().into_owned();
     assert_eq!(
         s.handle.execute(Command::ImportAudio { path }),
@@ -505,4 +517,19 @@ fn too_little_voice_is_reported() {
         (NoticeLevel::Warning, "voiceprintTooShort".into())
     );
     assert_eq!(s.reloads.0.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn poor_audio_is_reported_with_reasons_and_not_enrolled() {
+    let s = with_store("quality");
+    // 間の無い一定の音: 声と雑音の区別が付かないので、登録しない。
+    import_with(&s, 6, 1, false);
+    assert_eq!(enroll(&s, None, "佐藤", 0.0, 6.0), CommandResult::Accepted);
+    let view = settled(&s.events);
+    assert_eq!(view.profiles.len(), 0);
+    assert_eq!(
+        notice(&s.events),
+        (NoticeLevel::Warning, "voiceprintQualityLow".into())
+    );
+    assert_eq!(s.store.state.lock().unwrap().enrolled.len(), 0);
 }

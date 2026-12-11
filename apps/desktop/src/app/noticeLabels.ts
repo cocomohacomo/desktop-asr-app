@@ -78,6 +78,7 @@ const NOTICE_TITLES: Record<string, string> = {
   voiceprintReadFailed: "声紋を読めません",
   voiceprintRestored: "声紋を戻しました",
   voiceprintTooShort: "声紋の登録には音声が短すぎます",
+  voiceprintQualityLow: "声紋の登録に使う音声の品質が足りません",
 };
 
 export function noticeTitle(code: string): string {

@@ -21,7 +21,10 @@ import {
 } from "react";
 import { formatClock } from "../app/format.ts";
 import { primarySpeakerLabel, speakerTextParts } from "../app/speakerText.ts";
-import { canEnrollVoiceprintFromSegment } from "../app/voiceprintEligibility.ts";
+import {
+  VOICEPRINT_CONDITIONS,
+  voiceprintEnrollBlocker,
+} from "../app/voiceprintEligibility.ts";
 import {
   graphemeCaretOffset,
   graphemeLength,
@@ -546,15 +549,15 @@ export function Transcript({
   const canAuditionSelectedSegment = Boolean(
     selectedSegment && document?.audio && !selectedSegment.locked,
   );
-  const canEnrollSelectedVoiceprint = Boolean(
-    selectedSegment &&
-    canEnrollVoiceprintFromSegment(
-      selectedSegment,
-      rate,
-      Boolean(document?.audio),
-      readOnly,
-    ),
-  );
+  const voiceprintBlocker = selectedSegment
+    ? voiceprintEnrollBlocker(
+        selectedSegment,
+        rate,
+        Boolean(document?.audio),
+        readOnly,
+      )
+    : "発話を選んでください";
+  const canEnrollSelectedVoiceprint = voiceprintBlocker === null;
   const auditionSelectedSegment = async () => {
     if (!selectedSegment || !canAuditionSelectedSegment) return;
     const selectedResult = await latest.current.onCommand({
@@ -907,7 +910,11 @@ export function Transcript({
               </Button>
               <Button
                 disabled={!canEnrollSelectedVoiceprint}
-                title="選択した発話を暗号化声紋ストアへ登録"
+                title={
+                  voiceprintBlocker === null
+                    ? "選択した発話を暗号化声紋ストアへ登録"
+                    : `声紋登録できません: ${voiceprintBlocker}`
+                }
                 onClick={requestVoiceprintEnrollment}
               >
                 声紋登録
@@ -1111,7 +1118,13 @@ export function Transcript({
                   (
                     (selectedSegment.end - selectedSegment.start) /
                     rate
-                  ).toFixed(2) + " 秒（無音除外後に3秒以上の発話が必要）",
+                  ).toFixed(2) + " 秒",
+              },
+              {
+                label: "条件",
+                text:
+                  VOICEPRINT_CONDITIONS +
+                  "。満たさないときは登録せず、理由をお知らせします。",
               },
               {
                 label: "保存先",
