@@ -145,7 +145,9 @@ enum Item {
 fn item_payload_bytes(item: &Item) -> u64 {
     fn json_bytes(value: &serde_json::Value) -> u64 {
         match value {
-            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                0
+            }
             serde_json::Value::String(value) => value.len() as u64,
             serde_json::Value::Array(values) => values.iter().map(json_bytes).sum(),
             serde_json::Value::Object(values) => values
@@ -183,7 +185,10 @@ fn item_payload_bytes(item: &Item) -> u64 {
         Item::Event(event) => event_bytes(event),
         Item::InputLost(_, reason) => reason.len() as u64,
         Item::Ready(info) => {
-            info.init_warnings.iter().map(|warning| warning.len() as u64).sum::<u64>()
+            info.init_warnings
+                .iter()
+                .map(|warning| warning.len() as u64)
+                .sum::<u64>()
                 + json_bytes(&info.effective_options)
         }
         Item::Failed(error) => error_bytes(error),
