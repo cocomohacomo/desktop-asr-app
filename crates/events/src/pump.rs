@@ -543,3 +543,45 @@ mod tests {
         assert_eq!(late.pending(), 0);
     }
 }
+
+
+#[cfg(test)]
+mod pressure_metrics_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn metrics_cover_accepted_handler_in_flight_and_payload_release() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let pump = EventPump::new_with_size(
+            move |payload: String| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                drop(payload);
+            },
+            |_| {},
+            |payload: &String| payload.len() as u64,
+        );
+
+        assert!(pump.post("final".to_owned()));
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let in_flight = pump.stats();
+        assert_eq!(in_flight.accepted, 1);
+        assert_eq!(in_flight.completed, 0);
+        assert_eq!(in_flight.pending, 1);
+        assert_eq!(in_flight.pending_payload_bytes, 5);
+        assert_eq!(in_flight.peak_pending_payload_bytes, 5);
+        assert!(in_flight.oldest_pending_age <= Duration::from_secs(1));
+
+        release_tx.send(()).unwrap();
+        pump.drain();
+        let completed = pump.stats();
+        assert_eq!(completed.accepted, 1);
+        assert_eq!(completed.completed, 1);
+        assert_eq!(completed.pending, 0);
+        assert_eq!(completed.pending_payload_bytes, 0);
+        assert_eq!(completed.peak_pending_payload_bytes, 5);
+    }
+}
