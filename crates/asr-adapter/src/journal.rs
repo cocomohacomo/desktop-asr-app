@@ -65,7 +65,7 @@ impl From<serde_json::Error> for JournalError {
 #[derive(Serialize, Deserialize)]
 struct EventDto {
     kind_code: i32,
-    kind_unknown: bool,
+    event_flags: u8,
     event_sequence: u64,
     text: String,
     raw_text: Option<String>,
@@ -83,9 +83,6 @@ struct EventDto {
     char_times: Vec<u64>,
     turn_index: i32,
     speaker_count: i32,
-    overlapped: bool,
-    backchannel: bool,
-    correction_applied: bool,
     correction_prob: u64,
     correction_options: Option<String>,
     rtf: u64,
@@ -113,9 +110,13 @@ impl EventDto {
             EventKind::Normalized => (12, false),
             EventKind::Unknown(raw) => (raw, true),
         };
+        let mut event_flags = u8::from(kind_unknown);
+        if e.overlapped { event_flags |= 1 << 1; }
+        if e.backchannel { event_flags |= 1 << 2; }
+        if e.correction_applied { event_flags |= 1 << 3; }
         Self {
             kind_code,
-            kind_unknown,
+            event_flags,
             event_sequence: e.seq,
             text: e.text.clone(),
             raw_text: e.raw_text.clone(),
@@ -148,7 +149,13 @@ impl EventDto {
         }
     }
     fn into_event(self, stream: u64, offset: u64) -> Result<AsrEvent, JournalError> {
-        let kind = if self.kind_unknown {
+        if self.event_flags & !0x0f != 0 {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "unsupported event flags",
+            });
+        }
+        let kind = if self.event_flags & 1 != 0 {
             EventKind::Unknown(self.kind_code)
         } else {
             match self.kind_code {
@@ -193,9 +200,9 @@ impl EventDto {
             char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
             turn_index: self.turn_index,
             speaker_count: self.speaker_count,
-            overlapped: self.overlapped,
-            backchannel: self.backchannel,
-            correction_applied: self.correction_applied,
+            overlapped: self.event_flags & (1 << 1) != 0,
+            backchannel: self.event_flags & (1 << 2) != 0,
+            correction_applied: self.event_flags & (1 << 3) != 0,
             correction_prob: f64::from_bits(self.correction_prob),
             correction_options: self.correction_options,
             rtf: f64::from_bits(self.rtf),
@@ -232,7 +239,7 @@ impl DurableEventJournal {
             .write(true)
             .open(&path)?;
         let last_sequence = scan_and_repair(&mut file)?;
-        let next_sequence = last_sequence.checked_add(1).unwrap_or(u64::MAX);
+        let next_sequence = last_sequence.saturating_add(1);
         file.seek(SeekFrom::Start(0))?;
         Ok(Self {
             path,
@@ -259,7 +266,7 @@ impl DurableEventJournal {
         Ok(Some(record))
     }
 
-    /// sync_data completes before this method acknowledges the append.
+    /// `sync_data` completes before this method acknowledges the append.
     pub fn append(&mut self, generation: u64, event: &AsrEvent) -> Result<u64, JournalError> {
         let offset = self.file.seek(SeekFrom::End(0))?;
         if self.poisoned {
