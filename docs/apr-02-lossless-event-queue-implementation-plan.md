@@ -6,7 +6,7 @@ Branch: `fix/apr-02-lossless-event-queue-20261212`
 
 ## Status
 
-Implementation is in progress. APR-02-A now includes EventPump oldest-pending-age tracking and Actor ASR-mailbox accounting. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
+Implementation is in progress. APR-02-A includes EventPump and Actor ASR-mailbox accounting. EventPump now tracks accepted/completed, pending/peak, estimated payload bytes/peak, and oldest age; Actor tracks its own accepted/applied/stale/send-failed and backlog metrics. These are separate per-layer snapshots, not yet a single exported end-to-end aggregate. Queue semantics remain unchanged: both queues are still unbounded and lossless; a naive bounded-channel conversion is explicitly prohibited.
 
 Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics are separate layers; a unified cross-layer snapshot and EventPump byte accounting remain outstanding.
 
@@ -49,8 +49,9 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 ### APR-02-A: End-to-end accounting and pressure observability
 
 - [x] Add pending/peak and oldest-age accounting at EventPump; add accepted/applied/pending/peak/bytes/age and class accounting at Actor ASR ingress.
-- [ ] Add accepted/applied/byte accounting to EventPump and expose a unified end-to-end snapshot.
-- [x] Track these metrics at Actor ASR ingress; EventPump still needs accepted/applied and payload-byte counters.
+- [x] Add accepted/completed/estimated-byte accounting to EventPump and expose per-layer snapshots through FeedStats.
+- [ ] Provide a unified end-to-end snapshot spanning EventPump and Actor ingress; current public APIs expose the two layers separately.
+- [x] Track these metrics at Actor ASR ingress and EventPump ingress; snapshots remain layer-specific.
 - Distinguish ASR Final/semantic events from coalescible Partial and non-ASR control messages.
 - [x] Actor pending and byte counters release on normal handling, stale-generation rejection, shutdown drain, and send failure; panic/unwind releases pending via envelope Drop and leaves accepted/applied divergence visible.
 - [ ] Add deterministic slow-consumer tests proving metrics include both queue layers and expose the combined backlog.
@@ -100,4 +101,4 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 
 ## Immediate next coding unit
 
-Implement APR-02-A accounting first. It is deliberately behavior-preserving and creates the measurements needed to size the durable spill design. Review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown before changing the mailbox abstraction.
+Finish APR-02-A by deciding and implementing a safe cross-layer stats aggregation contract without adding a hot-path lock or coupling ASR callback threads to Actor internals. Then begin APR-02-B: inspect `AsrEvent` and nested payload stability, define explicit versioned spill DTOs, and test encoding/checksum/framing/torn-tail recovery before wiring any queue to disk. Review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown before changing the mailbox abstraction.
