@@ -30,6 +30,9 @@ jobs:
       # Tauri（WebKitGTK）と録音（cpal → ALSA）のビルドに必要なライブラリ
       - if: runner.os == 'Linux'
         run: |
+          # GitHub-hosted runners may include a Microsoft feed that intermittently returns 403.
+          # The Rust/Tauri native dependencies below are provided by Ubuntu repositories.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev
       - run: cargo fmt --all --check
