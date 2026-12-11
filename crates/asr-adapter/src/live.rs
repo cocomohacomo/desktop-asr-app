@@ -105,6 +105,14 @@ pub struct FeedStats {
     pub events_pending_peak: u64,
     /// 最古の未完了イベントが配送キューに受理されてからの経過時間。
     pub events_oldest_pending_age: Duration,
+    /// `EventPump` が受理した非 coalesced イベントの累積件数。
+    pub events_accepted: u64,
+    /// `EventPump` ハンドラが完了した累積件数。
+    pub events_completed: u64,
+    pub events_handler_panics: u64,
+    /// `EventPump` に滞留する payload の概算バイト数。
+    pub events_pending_payload_bytes: u64,
+    pub events_peak_pending_payload_bytes: u64,
 }
 
 impl FeedStats {
@@ -132,6 +140,60 @@ enum Item {
     Ready(EngineInfo),
     Failed(AsrError),
     InputLost(u64, String),
+}
+
+fn item_payload_bytes(item: &Item) -> u64 {
+    fn json_bytes(value: &serde_json::Value) -> u64 {
+        match value {
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                0
+            }
+            serde_json::Value::String(value) => value.len() as u64,
+            serde_json::Value::Array(values) => values.iter().map(json_bytes).sum(),
+            serde_json::Value::Object(values) => values
+                .iter()
+                .map(|(key, value)| key.len() as u64 + json_bytes(value))
+                .sum(),
+        }
+    }
+    fn error_bytes(error: &AsrError) -> u64 {
+        match error {
+            AsrError::Load(message)
+            | AsrError::Incompatible(message)
+            | AsrError::InvalidOptions(message)
+            | AsrError::Create(message)
+            | AsrError::Decode(message) => message.len() as u64,
+            AsrError::Call { name, message, .. } => {
+                name.as_ref().map_or(0, String::len) as u64
+                    + message.as_ref().map_or(0, String::len) as u64
+            }
+            AsrError::Stopped | AsrError::Backlog { .. } => 0,
+        }
+    }
+    fn event_bytes(event: &AsrEvent) -> u64 {
+        let mut bytes = event.text.len() + event.raw_text.as_ref().map_or(0, String::len);
+        bytes += event.speaker.as_ref().map_or(0, String::len);
+        bytes += event.other_speaker.as_ref().map_or(0, String::len);
+        bytes += event.speaker_name.as_ref().map_or(0, String::len);
+        bytes += event.speaker_status.as_ref().map_or(0, String::len);
+        bytes += event.correction_options.as_ref().map_or(0, String::len);
+        bytes += event.language.as_ref().map_or(0, String::len);
+        bytes += event.char_times.len() * std::mem::size_of::<f64>();
+        bytes as u64
+    }
+    match item {
+        Item::Event(event) => event_bytes(event),
+        Item::InputLost(_, reason) => reason.len() as u64,
+        Item::Ready(info) => {
+            info.init_warnings
+                .iter()
+                .map(|warning| warning.len() as u64)
+                .sum::<u64>()
+                + json_bytes(&info.effective_options)
+        }
+        Item::Failed(error) => error_bytes(error),
+        Item::PartialReady => 0,
+    }
 }
 
 /// コールバック内: 捨てるものは早く捨て、Partial はスロットへ、他は配送列へ。
@@ -252,7 +314,7 @@ impl LiveEngine {
             partial: Mutex::new(None),
         });
         let pump_gate = Arc::clone(&gate);
-        let pump = EventPump::new(
+        let pump = EventPump::new_with_size(
             move |item: Item| deliver(&pump_gate, item, &mut handler),
             |payload: Box<dyn Any + Send>| {
                 let message = payload
@@ -265,6 +327,7 @@ impl LiveEngine {
                 let short: String = message.chars().take(120).collect();
                 eprintln!("asr-adapter: イベントハンドラで panic: {short}");
             },
+            item_payload_bytes,
         );
         let keeps_channels = config
             .options
@@ -566,6 +629,10 @@ impl LiveEngine {
 
     pub fn stats(&self) -> FeedStats {
         let c = &self.counters;
+        let event_stats = self
+            .pump
+            .as_ref()
+            .map_or_else(Default::default, EventPump::stats);
         FeedStats {
             queued_samples: c.queued.load(Ordering::Acquire),
             queued_frames: c.queued_frames.load(Ordering::Acquire),
@@ -577,12 +644,14 @@ impl LiveEngine {
             engine_pending_sec: f64::from_bits(c.pending_bits.load(Ordering::Acquire)),
             skipped_samples: c.skipped.load(Ordering::Acquire),
             failed_samples: c.failed.load(Ordering::Acquire),
-            events_pending: self.pump.as_ref().map_or(0, EventPump::pending),
-            events_pending_peak: self.pump.as_ref().map_or(0, EventPump::peak_pending),
-            events_oldest_pending_age: self
-                .pump
-                .as_ref()
-                .map_or(Duration::ZERO, EventPump::oldest_pending_age),
+            events_pending: event_stats.pending,
+            events_pending_peak: event_stats.peak_pending,
+            events_oldest_pending_age: event_stats.oldest_pending_age,
+            events_accepted: event_stats.accepted,
+            events_completed: event_stats.completed,
+            events_handler_panics: event_stats.handler_panics,
+            events_pending_payload_bytes: event_stats.pending_payload_bytes,
+            events_peak_pending_payload_bytes: event_stats.peak_pending_payload_bytes,
         }
     }
 
