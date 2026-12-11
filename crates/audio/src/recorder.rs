@@ -1145,7 +1145,7 @@ mod tests {
             let total_frames = (EMERGENCY_CHUNK_SAMPLES / usize::from(channels)) * 2 + 17;
             let total_samples = total_frames * usize::from(channels);
             let samples: Vec<f32> = (0..total_samples)
-                .map(|index| (index % 65_521) as f32 / 65_521.0)
+                .map(|index| f32::from(u16::try_from(index % 65_521).unwrap()) / 65_521.0)
                 .collect();
             assert_eq!(samples.len() % usize::from(channels), 0);
             let tail = UnsavedTail::new(writer, None, samples.clone());
