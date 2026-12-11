@@ -193,8 +193,7 @@ impl Actor {
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
         let sink = Box::new(move |delivery| {
-            let queued = super::QueuedAsr::new(Some(generation), delivery, Arc::clone(&metrics));
-            let _ = sender.send(Message::Asr(queued));
+            super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
         self.set_recognizer(None);
