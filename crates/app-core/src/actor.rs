@@ -1558,3 +1558,31 @@ mod asr_mailbox_metrics_tests {
         assert_eq!(stats.pending, 0);
     }
 }
+
+
+#[cfg(test)]
+mod asr_mailbox_send_failure_tests {
+    use super::*;
+
+    #[test]
+    fn failed_mailbox_send_is_not_reported_as_accepted_or_pending() {
+        let (sender, receiver) = mpsc::channel::<Message>();
+        drop(receiver);
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        send_asr(
+            &sender,
+            None,
+            Delivery::InputLost {
+                samples: 1,
+                reason: "send failure".into(),
+            },
+            Arc::clone(&metrics),
+        );
+        let stats = metrics.snapshot();
+        assert_eq!(stats.accepted, 0);
+        assert_eq!(stats.send_failures, 1);
+        assert_eq!(stats.pending, 0);
+        assert_eq!(stats.queued_payload_bytes, 0);
+        assert_eq!(stats.control_accepted, 0);
+    }
+}
