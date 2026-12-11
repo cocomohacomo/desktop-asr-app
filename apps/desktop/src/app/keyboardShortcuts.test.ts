@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  bindingProblem,
+  comboFromEvent,
   isTypingTarget,
+  overridesFrom,
+  resolveBindings,
   shortcutActionFromEvent,
 } from "./keyboardShortcuts.ts";
+
+const key = (
+  k: string,
+  mods: Partial<
+    Record<"ctrlKey" | "metaKey" | "shiftKey" | "altKey", boolean>
+  > = {},
+) => ({
+  key: k,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  altKey: false,
+  ...mods,
+});
 
 describe("keyboardShortcuts", () => {
   it("主要ショートカットを解釈する", () => {
@@ -73,5 +91,41 @@ describe("keyboardShortcuts", () => {
     } as unknown as HTMLElement;
     expect(isTypingTarget(input)).toBe(true);
     expect(isTypingTarget(div)).toBe(false);
+  });
+
+  it("キーの表記を作る（⌘ は Ctrl、修飾だけは無し）", () => {
+    expect(comboFromEvent(key("r", { ctrlKey: true, shiftKey: true }))).toBe(
+      "Ctrl+Shift+R",
+    );
+    expect(comboFromEvent(key("k", { metaKey: true }))).toBe("Ctrl+K");
+    expect(comboFromEvent(key(" "))).toBe("Space");
+    expect(comboFromEvent(key("Shift", { shiftKey: true }))).toBeNull();
+  });
+
+  it("変更を重ね、既定と違う操作だけを保存する", () => {
+    const bindings = resolveBindings([
+      { action: "save", keys: ["Ctrl+K"] },
+      { action: "unknown", keys: ["Ctrl+J"] },
+    ]);
+    expect(shortcutActionFromEvent(key("k", { ctrlKey: true }), bindings)).toBe(
+      "save",
+    );
+    expect(shortcutActionFromEvent(key("s", { ctrlKey: true }), bindings)).toBe(
+      "none",
+    );
+    expect(overridesFrom(bindings)).toEqual([
+      { action: "save", keys: ["Ctrl+K"] },
+    ]);
+    expect(overridesFrom(resolveBindings())).toEqual([]);
+  });
+
+  it("OS 標準・文字入力・競合を拒否する", () => {
+    const bindings = resolveBindings();
+    expect(bindingProblem(bindings, "save", "Ctrl+C")).toMatch("OS 標準");
+    expect(bindingProblem(bindings, "save", "K")).toMatch("文字の入力");
+    expect(bindingProblem(bindings, "save", "Ctrl+Z")).toMatch("元に戻す");
+    expect(bindingProblem(bindings, "save", "Ctrl+S")).toBeNull();
+    expect(bindingProblem(bindings, "save", "Ctrl+K")).toBeNull();
+    expect(bindingProblem(bindings, "save", "F5")).toBeNull();
   });
 });

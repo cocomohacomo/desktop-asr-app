@@ -6,10 +6,11 @@ import {
   PanelRightOpen,
   Square,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
+import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
@@ -32,7 +33,8 @@ import { formatClock } from "./format.ts";
 import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
 import {
-  KEYBOARD_SHORTCUTS,
+  keysLabel,
+  resolveBindings,
   isTypingTarget,
   shortcutActionFromEvent,
 } from "./keyboardShortcuts.ts";
@@ -86,6 +88,10 @@ export function MainEditor({
   );
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const bindings = useMemo(
+    () => resolveBindings(session.keyBindings),
+    [session.keyBindings],
+  );
   const [editingDraft, setEditingDraft] = useState(false);
   const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
   const previousSave = useRef<SaveSnapshot | undefined>(undefined);
@@ -99,7 +105,12 @@ export function MainEditor({
       .find((n) => n.code === "saveFailed" || n.code === "saveConflict");
     const next = { state: saveState, lastSavedAt };
     setSaveBanner((current) =>
-      nextSaveBanner(current, previousSave.current, next, failure?.message ?? null),
+      nextSaveBanner(
+        current,
+        previousSave.current,
+        next,
+        failure?.message ?? null,
+      ),
     );
     previousSave.current = next;
   }, [saveState, lastSavedAt, session.notices]);
@@ -126,7 +137,7 @@ export function MainEditor({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const action = shortcutActionFromEvent(event);
+      const action = shortcutActionFromEvent(event, bindings);
       if (action === "none") return;
       const typing = isTypingTarget(event.target);
       if (typing && action !== "save") return;
@@ -161,6 +172,7 @@ export function MainEditor({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    bindings,
     onSave,
     onGoHome,
     session,
@@ -218,7 +230,10 @@ export function MainEditor({
       />
       <Button
         disabled={recognitionDisabledReason !== undefined}
-        title={recognitionDisabledReason ?? "文字起こし（Ctrl+Enter）"}
+        title={
+          recognitionDisabledReason ??
+          `文字起こし（${keysLabel(bindings, "startRecognition")}）`
+        }
         onClick={() => void session.run({ type: "StartRecognition" })}
       >
         文字起こし
@@ -227,7 +242,7 @@ export function MainEditor({
       {waveformCollapsed && (
         <IconButton
           icon={AudioWaveform}
-          label="波形を表示（Ctrl+2）"
+          label={`波形を表示（${keysLabel(bindings, "toggleWaveform")}）`}
           onClick={() => setWaveformCollapsed(false)}
         />
       )}
@@ -296,25 +311,17 @@ export function MainEditor({
         onGoHome={onGoHome}
       />
       {showShortcuts && (
-        <div
-          className={styles.shortcuts}
-          role="region"
-          aria-label="キーボード一覧"
-        >
-          {KEYBOARD_SHORTCUTS.map((item) => (
-            <div key={item.keys} className={styles.shortcutRow}>
-              <kbd>{item.keys}</kbd>
-              <span>{item.action}</span>
-            </div>
-          ))}
-        </div>
+        <ShortcutSettings
+          overrides={session.keyBindings}
+          onCommand={session.run}
+        />
       )}
       <div className={workspaceClass}>
         {leftCollapsed ? (
           <div className={styles.rail}>
             <IconButton
               icon={PanelLeftOpen}
-              label="左ペインを開く（Ctrl+1）"
+              label={`左ペインを開く（${keysLabel(bindings, "toggleLeft")}）`}
               onClick={() => setLeftCollapsed(false)}
             />
           </div>
@@ -399,7 +406,7 @@ export function MainEditor({
           <div className={styles.rail}>
             <IconButton
               icon={PanelRightOpen}
-              label="右ペインを開く（Ctrl+3）"
+              label={`右ペインを開く（${keysLabel(bindings, "toggleRight")}）`}
               onClick={() => setRightCollapsed(false)}
             />
           </div>
@@ -499,7 +506,9 @@ function SaveBannerView({
         <span className={styles.bannerSpacer} />
         <Button onClick={onClose}>閉じる</Button>
       </span>
-      <span>{failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}</span>
+      <span>
+        {failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}
+      </span>
     </div>
   );
 }

@@ -1,22 +1,12 @@
-/** 主要操作のキーボード一覧（リリース判定 7 / 16.34.1）。 */
-export const KEYBOARD_SHORTCUTS = [
-  { keys: "Ctrl+S", action: "保存" },
-  { keys: "Ctrl+Z", action: "元に戻す" },
-  { keys: "Ctrl+Y / Ctrl+Shift+Z", action: "やり直す" },
-  { keys: "Ctrl+O", action: "ホーム（プロジェクト）" },
-  { keys: "Space（入力中以外）", action: "再生 / 停止" },
-  { keys: "Ctrl+Shift+R", action: "文字起こし開始" },
-  { keys: "Ctrl+1 / 2 / 3", action: "左ペイン / 波形 / 右ペインの開閉" },
-  { keys: "Enter / F2（Segment）", action: "編集開始" },
-  { keys: "Enter（編集中）", action: "Segment 確定" },
-  { keys: "Esc（編集中・仮操作）", action: "破棄 / 仮境界取消" },
-  { keys: "Shift+↑↓（波形）", action: "仮境界を微調整" },
-  { keys: "Shift+←→（チャンク）", action: "隣接 Chunk を選択拡張" },
-  { keys: "Enter（チャンク選択）", action: "再認識確認" },
-  { keys: "M（チャンク選択）", action: "隣り合う Chunk を結合" },
-  { keys: "Shift+↑↓（本文）", action: "文字範囲選択（標準）" },
-  { keys: "Tab", action: "フォーカス移動（フォーカスリング表示）" },
-] as const;
+import type { KeyBinding } from "@desktop-asr/contract";
+
+/**
+ * キーボードショートカット（リリース判定 7 / 16.34.1 / UX-11）。
+ *
+ * - 変更できる操作（`SHORTCUT_ACTIONS`）と、文脈で決まる固定の操作（`FIXED_SHORTCUTS`）に分ける。
+ * - 変更はコアに `SetKeyBindings` で送り、既定から変えた操作だけを保存する。
+ * - OS 標準の操作（コピー・貼り付けなど）と、文字入力を妨げるキー（修飾なしの文字）は割り当てない。
+ */
 
 export type ShortcutAction =
   | "save"
@@ -27,33 +17,240 @@ export type ShortcutAction =
   | "startRecognition"
   | "toggleLeft"
   | "toggleWaveform"
-  | "toggleRight"
-  | "none";
+  | "toggleRight";
+
+export type ShortcutCategory = "ファイル" | "編集" | "再生・認識" | "表示";
+
+export interface ShortcutDefinition {
+  action: ShortcutAction;
+  label: string;
+  category: ShortcutCategory;
+  defaults: readonly string[];
+}
+
+export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
+  { action: "save", label: "保存", category: "ファイル", defaults: ["Ctrl+S"] },
+  {
+    action: "home",
+    label: "ホーム（プロジェクト）",
+    category: "ファイル",
+    defaults: ["Ctrl+O"],
+  },
+  { action: "undo", label: "元に戻す", category: "編集", defaults: ["Ctrl+Z"] },
+  {
+    action: "redo",
+    label: "やり直す",
+    category: "編集",
+    defaults: ["Ctrl+Y", "Ctrl+Shift+Z"],
+  },
+  {
+    action: "togglePlayback",
+    label: "再生 / 停止（入力中以外）",
+    category: "再生・認識",
+    defaults: ["Space"],
+  },
+  {
+    action: "startRecognition",
+    label: "文字起こし開始",
+    category: "再生・認識",
+    defaults: ["Ctrl+Shift+R"],
+  },
+  {
+    action: "toggleLeft",
+    label: "左ペインの開閉",
+    category: "表示",
+    defaults: ["Ctrl+1"],
+  },
+  {
+    action: "toggleWaveform",
+    label: "波形の開閉",
+    category: "表示",
+    defaults: ["Ctrl+2"],
+  },
+  {
+    action: "toggleRight",
+    label: "右ペインの開閉",
+    category: "表示",
+    defaults: ["Ctrl+3"],
+  },
+];
+
+/** 文脈で決まる固定のキー（変更できない。OS 標準・編集の基本操作）。 */
+export const FIXED_SHORTCUTS: readonly {
+  keys: string;
+  label: string;
+  category: ShortcutCategory;
+}[] = [
+  { keys: "Enter / F2（Segment）", label: "編集開始", category: "編集" },
+  { keys: "Enter（編集中）", label: "Segment 確定", category: "編集" },
+  {
+    keys: "Esc（編集中・仮操作）",
+    label: "破棄 / 仮境界取消",
+    category: "編集",
+  },
+  { keys: "Shift+↑↓（本文）", label: "文字範囲選択（標準）", category: "編集" },
+  { keys: "Shift+↑↓（波形）", label: "仮境界を微調整", category: "再生・認識" },
+  {
+    keys: "Shift+←→（チャンク）",
+    label: "隣接 Chunk を選択拡張",
+    category: "再生・認識",
+  },
+  {
+    keys: "Enter（チャンク選択）",
+    label: "再認識確認",
+    category: "再生・認識",
+  },
+  {
+    keys: "M（チャンク選択）",
+    label: "隣り合う Chunk を結合",
+    category: "再生・認識",
+  },
+  { keys: "Tab", label: "フォーカス移動", category: "表示" },
+];
+
+/** OS・ブラウザの標準操作として残すキー。 */
+const RESERVED: Record<string, string> = {
+  "ctrl+c": "コピー",
+  "ctrl+v": "貼り付け",
+  "ctrl+x": "切り取り",
+  "ctrl+a": "すべて選択",
+  "ctrl+f": "検索",
+  "ctrl+p": "印刷",
+  "ctrl+w": "ウィンドウを閉じる",
+  "ctrl+q": "終了",
+  "alt+f4": "ウィンドウを閉じる",
+  "alt+tab": "ウィンドウの切り替え",
+  enter: "確定・編集開始",
+  escape: "取り消し",
+  tab: "フォーカス移動",
+  f2: "編集開始",
+  "shift+tab": "フォーカス移動",
+};
+
+export type Bindings = Record<ShortcutAction, string[]>;
+
+type KeyEventLike = Pick<
+  KeyboardEvent,
+  "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey"
+>;
+
+const KEY_NAMES: Record<string, string> = {
+  " ": "Space",
+  arrowup: "↑",
+  arrowdown: "↓",
+  arrowleft: "←",
+  arrowright: "→",
+  escape: "Escape",
+  enter: "Enter",
+  tab: "Tab",
+  backspace: "Backspace",
+  delete: "Delete",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pagedown: "PageDown",
+};
+
+/** キー操作の表記（`Ctrl+Shift+R` など）。修飾キーだけのときは `null`。Mac の ⌘ は Ctrl と同じ扱い。 */
+export function comboFromEvent(event: KeyEventLike): string | null {
+  const raw = event.key;
+  if (
+    [
+      "Control",
+      "Shift",
+      "Alt",
+      "Meta",
+      "OS",
+      "Process",
+      "Dead",
+      "Unidentified",
+    ].includes(raw)
+  ) {
+    return null;
+  }
+  const lower = raw.toLowerCase();
+  const name = KEY_NAMES[lower] ?? (raw.length === 1 ? raw.toUpperCase() : raw);
+  const parts: string[] = [];
+  if (event.ctrlKey || event.metaKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  parts.push(name);
+  return parts.join("+");
+}
+
+const norm = (combo: string) => combo.trim().toLowerCase();
+
+/** 既定に、保存した変更を重ねる。知らない操作の変更は無視する。 */
+export function resolveBindings(
+  overrides: readonly KeyBinding[] = [],
+): Bindings {
+  const out = {} as Bindings;
+  for (const def of SHORTCUT_ACTIONS) out[def.action] = [...def.defaults];
+  for (const o of overrides) {
+    if (o.action in out) out[o.action as ShortcutAction] = [...o.keys];
+  }
+  return out;
+}
+
+/** 既定と違う操作だけを、保存する形にする。 */
+export function overridesFrom(bindings: Bindings): KeyBinding[] {
+  return SHORTCUT_ACTIONS.filter(
+    (def) =>
+      bindings[def.action].length !== def.defaults.length ||
+      bindings[def.action].some(
+        (k, i) => norm(k) !== norm(def.defaults[i] ?? ""),
+      ),
+  ).map((def) => ({ action: def.action, keys: [...bindings[def.action]] }));
+}
 
 /**
- * グローバル修飾キー操作。Space / ペイン固有キーは呼び出し側で扱う。
+ * キーを `action` に割り当てられない理由（無ければ `null`）。OS 標準・文字入力・他の操作との競合を見る。
+ */
+export function bindingProblem(
+  bindings: Bindings,
+  action: ShortcutAction,
+  combo: string,
+): string | null {
+  const key = norm(combo);
+  const reserved = RESERVED[key];
+  if (reserved)
+    return `${combo} は OS 標準の「${reserved}」に使うため割り当てられません。`;
+  const parts = key.split("+");
+  const hasMod = parts.includes("ctrl") || parts.includes("alt");
+  const base = parts[parts.length - 1] ?? "";
+  if (!hasMod && base.length === 1) {
+    return `${combo} は文字の入力に使うため、Ctrl か Alt と組み合わせてください。`;
+  }
+  for (const def of SHORTCUT_ACTIONS) {
+    if (def.action === action) continue;
+    if (bindings[def.action].some((k) => norm(k) === key)) {
+      return `${combo} は「${def.label}」に割り当て済みです。`;
+    }
+  }
+  return null;
+}
+
+/**
+ * グローバルな操作。Space / ペイン固有キーの抑止は呼び出し側で行う。
  * 16.22.5: 本文入力中は文字入力を妨げない。
  */
 export function shortcutActionFromEvent(
-  event: Pick<
-    KeyboardEvent,
-    "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey"
-  >,
-): ShortcutAction {
-  const mod = event.ctrlKey || event.metaKey;
-  const key = event.key.toLowerCase();
-
-  if (mod && key === "s") return "save";
-  if (mod && key === "z" && event.shiftKey) return "redo";
-  if (mod && key === "y") return "redo";
-  if (mod && key === "z") return "undo";
-  if (mod && key === "o") return "home";
-  if (mod && event.shiftKey && key === "r") return "startRecognition";
-  if (mod && !event.shiftKey && key === "1") return "toggleLeft";
-  if (mod && !event.shiftKey && key === "2") return "toggleWaveform";
-  if (mod && !event.shiftKey && key === "3") return "toggleRight";
-  if (!mod && !event.altKey && key === " ") return "togglePlayback";
+  event: KeyEventLike,
+  bindings: Bindings = resolveBindings(),
+): ShortcutAction | "none" {
+  const combo = comboFromEvent(event);
+  if (!combo) return "none";
+  const key = norm(combo);
+  for (const def of SHORTCUT_ACTIONS) {
+    if (bindings[def.action].some((k) => norm(k) === key)) return def.action;
+  }
   return "none";
+}
+
+/** 操作の表示用のキー（無ければ「なし」）。 */
+export function keysLabel(bindings: Bindings, action: ShortcutAction): string {
+  const keys = bindings[action];
+  return keys.length === 0 ? "なし" : keys.join(" / ");
 }
 
 /** 入力欄・編集中はグローバル Space 等を抑止する。 */

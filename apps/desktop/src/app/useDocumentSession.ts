@@ -2,6 +2,7 @@ import {
   applyPatch,
   type AudioInspectionView,
   type InputDevicesView,
+  type KeyBinding,
   type AppDbBackupsView,
   type AsrSettingsView,
   type BackupsView,
@@ -63,6 +64,8 @@ export interface DocumentSession {
   audioInspection: AudioInspectionView | null;
   /** 入力デバイスの一覧と選択（UX-06）。 */
   inputDevices: InputDevicesView | null;
+  /** キー割り当ての変更（既定から変えた操作だけ, UX-11）。 */
+  keyBindings: KeyBinding[];
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
@@ -109,6 +112,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [inputDevices, setInputDevices] = useState<InputDevicesView | null>(
     null,
   );
+  const [keyBindings, setKeyBindings] = useState<KeyBinding[]>([]);
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
     [],
@@ -214,6 +218,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "InputDevicesChanged":
           setInputDevices(event.devices);
           break;
+        case "KeyBindingsChanged":
+          setKeyBindings(event.bindings);
+          break;
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -305,6 +312,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     dictionaryTerms,
     audioInspection,
     inputDevices,
+    keyBindings,
     features,
     batch,
     recognitionLocks,

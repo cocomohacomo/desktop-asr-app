@@ -28,6 +28,7 @@ mod edit_journal;
 mod fault;
 mod import_check;
 mod input_device;
+mod key_bindings;
 mod learning;
 mod lock;
 mod playback;

@@ -1,5 +1,6 @@
 // ASR 設定・話者・辞書の Mock 操作（APP-12〜15）。
 import type {
+  KeyBinding,
   AsrSettingsView,
   Command,
   CommandResult,
@@ -26,6 +27,7 @@ export interface SettingsBundle {
   features: FeatureEntry[];
   nextVpSerial: number;
   nextDictSerial: number;
+  keyBindings: KeyBinding[];
 }
 
 export function initialSettingsBundle(): SettingsBundle {
@@ -38,12 +40,11 @@ export function initialSettingsBundle(): SettingsBundle {
     features: defaultFeatures(),
     nextVpSerial: 3,
     nextDictSerial: 3,
+    keyBindings: [],
   };
 }
 
-export function settingsSnapshotEvents(
-  bundle: SettingsBundle,
-): CoreEvent[] {
+export function settingsSnapshotEvents(bundle: SettingsBundle): CoreEvent[] {
   return [
     { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
     {
@@ -55,6 +56,10 @@ export function settingsSnapshotEvents(
       dictionaries: structuredClone(bundle.dictionaries),
     },
     { type: "FeatureStates", features: structuredClone(bundle.features) },
+    {
+      type: "KeyBindingsChanged",
+      bindings: structuredClone(bundle.keyBindings),
+    },
   ];
 }
 
@@ -77,10 +82,26 @@ export function handleSettingsCommand(
   bundle: SettingsBundle,
   mutators: SettingsMutators,
 ): CommandResult | null {
+  if (command.type === "SetKeyBindings") {
+    const problem = keyBindingsProblem(command.bindings);
+    if (problem) {
+      return { status: "rejected", code: "InvalidSetting", message: problem };
+    }
+    bundle.keyBindings = structuredClone(command.bindings);
+    mutators.emitAll([
+      {
+        type: "KeyBindingsChanged",
+        bindings: structuredClone(bundle.keyBindings),
+      },
+    ]);
+    return { status: "accepted" };
+  }
   if (command.type === "SetRecognitionOptions") {
     const asr = { ...bundle.asr };
     if (command.primaryLanguage != null) {
-      const language = asr.languages.find((l) => l.code === command.primaryLanguage);
+      const language = asr.languages.find(
+        (l) => l.code === command.primaryLanguage,
+      );
       const reason = language
         ? language.unavailable
         : `「${command.primaryLanguage}」のモデルがありません。`;
@@ -239,7 +260,10 @@ export function handleSettingsCommand(
         message: "声紋登録の範囲が不正です。",
       };
     }
-    const seconds = Math.max(1, Math.floor((command.to - command.from) / 16_000));
+    const seconds = Math.max(
+      1,
+      Math.floor((command.to - command.from) / 16_000),
+    );
     if (command.profileId) {
       const index = bundle.voiceprints.profiles.findIndex(
         (p) => p.id === command.profileId,
@@ -634,5 +658,30 @@ export function handleSettingsCommand(
     return { status: "accepted" };
   }
 
+  return null;
+}
+
+/** コアの `key_bindings::check` と同じ規則（操作の重複・キーの競合）。 */
+function keyBindingsProblem(bindings: KeyBinding[]): string | null {
+  if (bindings.length > 64) return "割り当ては 64 個までです。";
+  const actions = new Set<string>();
+  const keys = new Map<string, string>();
+  for (const b of bindings) {
+    if (!b.action || [...b.action].length > 64)
+      return "操作の名前が正しくありません。";
+    if (actions.has(b.action)) return `操作「${b.action}」が二度あります。`;
+    actions.add(b.action);
+    if (b.keys.length > 4) return "1 つの操作のキーは 4 個までです。";
+    for (const key of b.keys) {
+      const normalized = key.trim().toLowerCase();
+      if (!normalized || [...key].length > 64)
+        return "キーの表記が正しくありません。";
+      const other = keys.get(normalized);
+      if (other) {
+        return `「${key}」は「${other}」と「${b.action}」の両方に割り当てられています。`;
+      }
+      keys.set(normalized, b.action);
+    }
+  }
   return null;
 }

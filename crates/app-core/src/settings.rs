@@ -79,6 +79,9 @@ pub(crate) struct Settings {
     pub(crate) hotwords: Vec<String>,
     pub(crate) recognition_mode: RecognitionMode,
     pub(crate) primary_language: String,
+    /// キー割り当ての変更（既定から変えた操作だけ, UX-11）。
+    pub(crate) key_bindings: Vec<contract::KeyBinding>,
+    pub(crate) key_bindings_changed: bool,
     /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
     pub(crate) input_device: Option<String>,
     rejected: Vec<String>,
@@ -108,6 +111,8 @@ impl Default for Settings {
             hotwords: Vec::new(),
             recognition_mode: RecognitionMode::Auto,
             primary_language: MAIN_LANGUAGE.into(),
+            key_bindings: Vec::new(),
+            key_bindings_changed: false,
             input_device: None,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -152,6 +157,13 @@ impl Settings {
             .flatten()
             .filter(|code| language_unavailable(code).is_none())
             .unwrap_or_else(|| MAIN_LANGUAGE.into());
+        self.key_bindings = store
+            .setting::<Vec<contract::KeyBinding>>(crate::key_bindings::KEY_BINDINGS)
+            .ok()
+            .flatten()
+            .filter(|b| crate::key_bindings::check(b).is_ok())
+            .unwrap_or_default();
+        self.key_bindings_changed = true;
         self.input_device = store
             .setting::<String>(crate::input_device::INPUT_DEVICE)
             .ok()
@@ -491,10 +503,12 @@ impl Core {
         if std::mem::take(&mut self.settings.dictionaries_changed) {
             events.push(self.dictionaries_event());
         }
+        if std::mem::take(&mut self.settings.key_bindings_changed) {
+            events.push(self.key_bindings_event());
+        }
         events
     }
 
-    /// エンジンに求める設定（辞書のファイルは呼び出し側が決める）。英語モデルが使えなければ英語なし。
     /// 求めるエンジンの設定（辞書は呼び出し側が作る）。ライブ・ファイル認識で共通。
     pub fn wanted_engine_config(&self, dictionary: Option<std::path::PathBuf>) -> EngineConfig {
         let (english, normalize, speakers) = self.wanted_engine();
@@ -506,6 +520,7 @@ impl Core {
         }
     }
 
+    /// エンジンに求める英語認識・正文化・話者識別。英語モデルが使えなければ英語なし。
     pub fn wanted_engine(&self) -> (bool, bool, bool) {
         let (english, normalize, speakers) = self.effective();
         (
@@ -585,6 +600,7 @@ impl Core {
                 mode,
                 primary_language,
             } => self.set_recognition_options(mode, primary_language),
+            Command::SetKeyBindings { bindings } => self.set_key_bindings(bindings),
             Command::SetProjectKnownSpeakers { profile_ids } => {
                 self.set_project_known_speakers(profile_ids.as_deref())
             }

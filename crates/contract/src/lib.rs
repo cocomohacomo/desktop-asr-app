@@ -13,8 +13,8 @@ pub mod event;
 pub mod status;
 
 pub use command::{
-    AssignSpeakerTarget, Command, CommandResult, DictionaryTerm, PlaybackMode, ProjectAsrSetting,
-    RecognitionMode, RejectCode, TextOp, TextPos, TextSpan,
+    AssignSpeakerTarget, Command, CommandResult, DictionaryTerm, KeyBinding, PlaybackMode,
+    ProjectAsrSetting, RecognitionMode, RejectCode, TextOp, TextPos, TextSpan,
 };
 pub use common::{Id16, Progress, SamplePos};
 pub use document::{
@@ -40,7 +40,7 @@ pub use status::{
 };
 
 /// 契約のバージョン（SemVer）。UIは起動時に一致を確認する。
-pub const CONTRACT_VERSION: &str = "0.23.0";
+pub const CONTRACT_VERSION: &str = "0.24.0";
 
 /// TypeScript の型定義を `out_dir` へ生成する（既存の内容は消す）。生成したファイル数を返す。
 ///

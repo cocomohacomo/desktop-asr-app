@@ -323,6 +323,7 @@ impl Core {
             self.waveform_event(),
             self.asr_settings_event(),
             self.dictionaries_event(),
+            self.key_bindings_event(),
             self.app_db_event(),
             self.batch_event(),
         ]
@@ -501,6 +502,7 @@ impl Core {
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetAsrSettings { .. }
             | Command::SetRecognitionOptions { .. }
+            | Command::SetKeyBindings { .. }
             | Command::SetHotwords { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectDictionaries { .. }

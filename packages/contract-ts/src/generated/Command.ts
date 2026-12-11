@@ -2,6 +2,7 @@
 import type { AssignSpeakerTarget } from "./AssignSpeakerTarget";
 import type { DictionaryTerm } from "./DictionaryTerm";
 import type { Id16 } from "./Id16";
+import type { KeyBinding } from "./KeyBinding";
 import type { PlaybackMode } from "./PlaybackMode";
 import type { ProjectAsrSetting } from "./ProjectAsrSetting";
 import type { RecognitionMode } from "./RecognitionMode";
@@ -25,7 +26,7 @@ suggestTerms: boolean | null, } | { "type": "SetRecognitionOptions", mode: Recog
 /**
  * 主言語の言語コード（`AsrSettingsView.languages` のうち使えるもの）。
  */
-primaryLanguage: string | null, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "AddDictionaryTerm", dictionaryId: string, term: string, 
+primaryLanguage: string | null, } | { "type": "SetKeyBindings", bindings: Array<KeyBinding>, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "AddDictionaryTerm", dictionaryId: string, term: string, 
 /**
  * 誤って認識された表記（用語へ置き換える別名）。
  */

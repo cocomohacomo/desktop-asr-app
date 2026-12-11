@@ -387,6 +387,12 @@ pub enum Command {
         #[serde(default)]
         primary_language: Option<String>,
     },
+    /// キーボードショートカットの割り当て（UX-11）。既定から変えた操作だけを送り、今の一覧と
+    /// 置き換える（空なら全部既定へ戻す）。同じキーを二つの操作に割り当てると `InvalidSetting`。
+    /// アプリ共通の設定で、状態は `KeyBindingsChanged` で届く。
+    SetKeyBindings {
+        bindings: Vec<KeyBinding>,
+    },
     /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
     /// .vdoc に保存する（Undo の対象ではない）。
     SetProjectAsrSetting {
@@ -458,6 +464,13 @@ pub enum Command {
     RequestDictionaryTerms {
         dictionary_id: String,
     },
+}
+
+/// 1 つの操作のキー割り当て。`keys` は UI の表記（例 `Ctrl+Shift+R`）。空なら割り当てなし。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct KeyBinding {
+    pub action: String,
+    pub keys: Vec<String>,
 }
 
 /// 認識モード（基本仕様 16.12・16.36）。array は通常の選択肢にしない（auto の内部選択だけ）。

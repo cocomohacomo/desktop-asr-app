@@ -96,6 +96,10 @@ pub enum CoreEvent {
     AsrSettingsChanged {
         settings: AsrSettingsView,
     },
+    /// キーボードショートカットの割り当て（既定から変えた操作だけ, UX-11）。購読開始時にも届く。
+    KeyBindingsChanged {
+        bindings: Vec<crate::KeyBinding>,
+    },
     /// 辞書の一覧（共通辞書が先）。
     DictionariesChanged {
         dictionaries: Vec<DictionaryView>,

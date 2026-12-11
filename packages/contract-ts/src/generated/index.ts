@@ -36,6 +36,7 @@ export type { Id16 } from "./Id16";
 export type { InputDeviceView } from "./InputDeviceView";
 export type { InputDevicesView } from "./InputDevicesView";
 export type { Issue } from "./Issue";
+export type { KeyBinding } from "./KeyBinding";
 export type { LanguageOption } from "./LanguageOption";
 export type { LeftoverView } from "./LeftoverView";
 export type { LiveEngineState } from "./LiveEngineState";
@@ -92,4 +93,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.23.0";
+export const CONTRACT_VERSION = "0.24.0";
