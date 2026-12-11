@@ -594,6 +594,7 @@ impl LiveEngine {
 
     pub fn stats(&self) -> FeedStats {
         let c = &self.counters;
+        let event_stats = self.pump.as_ref().map_or_else(Default::default, EventPump::stats);
         FeedStats {
             queued_samples: c.queued.load(Ordering::Acquire),
             queued_frames: c.queued_frames.load(Ordering::Acquire),
@@ -605,16 +606,13 @@ impl LiveEngine {
             engine_pending_sec: f64::from_bits(c.pending_bits.load(Ordering::Acquire)),
             skipped_samples: c.skipped.load(Ordering::Acquire),
             failed_samples: c.failed.load(Ordering::Acquire),
-            events_pending: self.pump.as_ref().map_or(0, EventPump::pending),
-            events_pending_peak: self.pump.as_ref().map_or(0, EventPump::peak_pending),
-            events_oldest_pending_age: self
-                .pump
-                .as_ref()
-                .map_or(Duration::ZERO, EventPump::oldest_pending_age),
-            events_accepted: self.pump.as_ref().map_or(0, |pump| pump.stats().accepted),
-            events_completed: self.pump.as_ref().map_or(0, |pump| pump.stats().completed),
-            events_pending_payload_bytes: self.pump.as_ref().map_or(0, |pump| pump.stats().pending_payload_bytes),
-            events_peak_pending_payload_bytes: self.pump.as_ref().map_or(0, |pump| pump.stats().peak_pending_payload_bytes),
+            events_pending: event_stats.pending,
+            events_pending_peak: event_stats.peak_pending,
+            events_oldest_pending_age: event_stats.oldest_pending_age,
+            events_accepted: event_stats.accepted,
+            events_completed: event_stats.completed,
+            events_pending_payload_bytes: event_stats.pending_payload_bytes,
+            events_peak_pending_payload_bytes: event_stats.peak_pending_payload_bytes,
         }
     }
 
