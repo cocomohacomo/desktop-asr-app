@@ -1,5 +1,6 @@
 import {
   applyPatch,
+  type AudioInspectionView,
   type AppDbBackupsView,
   type AsrSettingsView,
   type BackupsView,
@@ -57,6 +58,8 @@ export interface DocumentSession {
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  /** 最後に届いた取り込み前の検査結果（APP-09）。 */
+  audioInspection: AudioInspectionView | null;
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
@@ -98,6 +101,8 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     terms: DictionaryTerm[];
   } | null>(null);
   const [features, setFeatures] = useState<FeatureEntry[]>([]);
+  const [audioInspection, setAudioInspection] =
+    useState<AudioInspectionView | null>(null);
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
     [],
@@ -197,6 +202,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "FeatureStates":
           setFeatures(event.features);
           break;
+        case "AudioInspected":
+          setAudioInspection(event.inspection);
+          break;
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -286,6 +294,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     voiceprints,
     dictionaries,
     dictionaryTerms,
+    audioInspection,
     features,
     batch,
     recognitionLocks,

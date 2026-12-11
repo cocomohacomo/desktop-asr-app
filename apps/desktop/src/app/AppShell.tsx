@@ -4,6 +4,7 @@ import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { HomeScreen } from "../components/HomeScreen.tsx";
+import { ImportScreen } from "../components/ImportScreen.tsx";
 import {
   LibrariesScreen,
   type LibraryTab,
@@ -11,6 +12,7 @@ import {
 import { NoticeStack } from "../components/NoticeStack.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
 import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
+import { suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
 import {
@@ -21,7 +23,7 @@ import { useDocumentSession } from "./useDocumentSession.ts";
 
 export interface AppShellProps {
   backend: Backend;
-  initialScreen?: "home" | "editor" | "libraries" | "batch";
+  initialScreen?: "home" | "editor" | "libraries" | "batch" | "import";
 }
 
 type PromptKind =
@@ -36,7 +38,7 @@ type PromptKind =
   | { type: "relocate" }
   | null;
 
-type Screen = "home" | "editor" | "libraries" | "batch";
+type Screen = "home" | "editor" | "libraries" | "batch" | "import";
 
 /** 入力欄の種類 → OS のダイアログの種類。 */
 const PATH_KINDS = {
@@ -155,13 +157,45 @@ export function AppShell({
     setScreen("libraries");
   };
 
+  // APP-09: 音声を検査 → 出力先を確認 → 取り込む（UX-08）。
+  const [importPath, setImportPath] = useState<string | null>(null);
+  const [importSavePath, setImportSavePath] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const importInspection =
+    importPath && session.audioInspection?.path === importPath
+      ? session.audioInspection
+      : null;
+
   const importAudio = () => {
+    setImportPath(null);
+    setImportSavePath(null);
+    setScreen("import");
+  };
+
+  const chooseImportFile = () => {
     void askPath("import").then((path) => {
       if (!path) return;
-      void session.run({ type: "ImportAudio", path }).then((result) => {
-        if (result.status === "accepted") setScreen("editor");
-      });
+      setImportPath(path);
+      setImportSavePath(null);
+      void session.run({ type: "InspectAudio", path });
     });
+  };
+
+  const runImport = async () => {
+    if (!importPath) return;
+    setImporting(true);
+    try {
+      const result = await session.run({ type: "ImportAudio", path: importPath });
+      if (result.status !== "accepted") return;
+      if (importSavePath) {
+        await session.run({ type: "SaveAs", path: importSavePath });
+      }
+      setImportPath(null);
+      setImportSavePath(null);
+      setScreen("editor");
+    } finally {
+      setImporting(false);
+    }
   };
 
   const hasProject =
@@ -284,6 +318,26 @@ export function AppShell({
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
+        />
+      )}
+
+      {screen === "import" && (
+        <ImportScreen
+          nav={workspaceNav}
+          path={importPath}
+          inspection={importInspection}
+          savePath={importSavePath}
+          busy={importing}
+          onChooseFile={chooseImportFile}
+          onChooseSave={() => {
+            const name = importInspection?.fileName ?? "無題";
+            void askPath("saveAs", suggestedProjectName(name)).then((path) => {
+              if (path) setImportSavePath(path);
+            });
+          }}
+          onClearSave={() => setImportSavePath(null)}
+          onImport={() => void runImport()}
+          onOpenBatch={workspaceNav.onBatch}
         />
       )}
 

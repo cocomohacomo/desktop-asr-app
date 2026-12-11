@@ -68,6 +68,10 @@ pub enum CoreEvent {
     ProjectChanged {
         project: ProjectView,
     },
+    /// `InspectAudio` の結果（APP-09, UX-08）。
+    AudioInspected {
+        inspection: AudioInspectionView,
+    },
     /// 最近開いたプロジェクト（APP-08。新しい順。購読開始時・開く・保存・外す・調べ直しで届く）。
     RecentProjectsChanged {
         projects: Vec<RecentProjectView>,
@@ -176,6 +180,44 @@ pub struct RecentProjectView {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// 取り込む音声を事前に調べた結果（APP-09, UX-08）。原本は読むだけで変えない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInspectionView {
+    /// 調べたファイル（`ImportAudio` に渡す）。
+    pub path: String,
+    /// ファイル名。
+    pub file_name: String,
+    pub verdict: AudioVerdict,
+    /// 形式の表示（例: `WAV`）。判別できなければ無し。
+    pub format: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+    /// 長さ（フレーム数）。
+    #[ts(type = "number | null")]
+    pub frames: Option<u64>,
+    #[ts(type = "number | null")]
+    pub size_bytes: Option<u64>,
+    /// 判定の理由・注意（日本語）。
+    pub message: Option<String>,
+}
+
+/// 事前検査の判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioVerdict {
+    /// 形式を判別し、先頭と末尾をデコードできた。
+    Supported,
+    /// デコードできたが、OS・環境のデコーダーに依る形式（M4A/AAC など）。
+    EnvironmentDependent,
+    /// 形式を判別できない・この形式のデコーダーが無い。
+    Unsupported,
+    /// 形式は分かるが、途中でデコードに失敗した（壊れている・途中で切れている）。
+    Broken,
+    /// ファイルを開けない（見つからない・権限が無い）。
+    Unreadable,
 }
 
 /// 最近開いたプロジェクトの状態（ファイルを調べた結果。開いてみるまで確かではない）。

@@ -1,0 +1,97 @@
+/* APP-09 Import Audio: 検査と出力先の 2 段。枠は WorkspaceShell。 */
+.panel {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+}
+
+.panelTitle {
+  margin: 0 0 12px;
+  font-size: var(--type-heading-size);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.file {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.fileHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px 16px;
+  margin: 12px 0 0;
+}
+
+.factsWide {
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr);
+  margin: 0 0 12px;
+}
+
+.fact dt {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.fact dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: var(--type-meta-size);
+}
+
+.badgeOk {
+  border-color: var(--state-success);
+  color: var(--state-success);
+}
+
+.badgeError {
+  border-color: var(--state-error);
+  color: var(--state-error);
+}
+
+.badgeInfo {
+  color: var(--text-secondary);
+}
+
+.hint,
+.note {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.error {
+  margin: 8px 0 0;
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+}

@@ -13,6 +13,7 @@ import styles from "./WorkspaceShell.module.css";
 
 export type WorkspacePage =
   | "home"
+  | "import"
   | "batch"
   | "voiceprints"
   | "dictionaries"
@@ -95,7 +96,7 @@ export function WorkspaceShell({
           <NavItem
             icon={FileAudio}
             label="音声を取り込む"
-            active={false}
+            active={active === "import"}
             onClick={nav.onImportAudio}
           />
           <NavItem

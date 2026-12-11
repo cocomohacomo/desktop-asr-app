@@ -529,6 +529,66 @@ pub fn read_all(reader: &mut dyn AudioReader) -> Result<Vec<f32>, AudioError> {
     }
 }
 
+/// 取り込む前に調べた音声の形（UX-08）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioProbe {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u64,
+}
+
+/// 事前検査で取り込めないと分かった理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeError {
+    /// ファイルを開けない（見つからない・権限が無い・読めない）。
+    Unreadable(String),
+    /// 形式を判別できない・デコーダーが無い。
+    Unsupported(String),
+    /// 形式は分かるが中身をデコードできない・空・途中で切れている。
+    Broken(String),
+}
+
+/// 先頭と末尾の近くを試しにデコードする長さ（フレーム）。
+const PROBE_FRAMES: usize = 4_096;
+
+/// 音声ファイルを取り込む前に調べる。原本は読むだけで変えない。
+///
+/// 形式の判別に加え、先頭と末尾の近くを実際にデコードして、途中で切れたファイルを見つける。
+pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
+    let file = File::open(path)
+        .map_err(|e| ProbeError::Unreadable(format!("音声ファイルを開けません: {e}")))?;
+    let extension = path.extension().and_then(|e| e.to_str());
+    let mut audio = FileAudio::from_media(Box::new(file), extension).map_err(|e| match e {
+        AudioError::Io { message, .. } => ProbeError::Unreadable(message),
+        AudioError::Format(message) | AudioError::Device(message) => {
+            ProbeError::Unsupported(message)
+        }
+    })?;
+    let frames = audio.frames();
+    if frames == 0 {
+        return Err(ProbeError::Broken("音声が空です。".into()));
+    }
+    let mut scratch = Vec::new();
+    let tail = frames.saturating_sub(PROBE_FRAMES as u64);
+    for start in [0, tail] {
+        scratch.clear();
+        let read = audio
+            .read_at(start, PROBE_FRAMES, &mut scratch)
+            .map_err(|e| ProbeError::Broken(format!("音声をデコードできません: {e}")))?;
+        if read == 0 {
+            return Err(ProbeError::Broken(
+                "音声の途中から先を読めません（ファイルが途中で切れている可能性があります）。"
+                    .into(),
+            ));
+        }
+    }
+    Ok(AudioProbe {
+        sample_rate: audio.sample_rate(),
+        channels: audio.channels(),
+        frames,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 mod tests {
@@ -576,6 +636,48 @@ mod tests {
         let n = reader.read_at(start, frames, &mut out).unwrap();
         assert_eq!(out.len(), n * usize::from(reader.channels()));
         out
+    }
+
+    #[test]
+    fn probe_reports_shape_and_rejects_bad_files() {
+        let path = temp("probe.wav");
+        write_wav(&path, 48_000, 2, 20_000);
+        assert_eq!(
+            probe_file(&path),
+            Ok(AudioProbe {
+                sample_rate: 48_000,
+                channels: 2,
+                frames: 20_000,
+            })
+        );
+
+        let missing = temp("missing.wav");
+        assert!(matches!(
+            probe_file(&missing),
+            Err(ProbeError::Unreadable(_))
+        ));
+
+        let text = temp("note.wav");
+        std::fs::write(&text, b"not audio at all").unwrap();
+        assert!(matches!(probe_file(&text), Err(ProbeError::Unsupported(_))));
+
+        let empty = temp("empty.wav");
+        write_wav(&empty, 16_000, 1, 0);
+        assert!(matches!(
+            probe_file(&empty),
+            Err(ProbeError::Broken(_) | ProbeError::Unsupported(_))
+        ));
+        // ヘッダーより短く切れたファイルは、末尾を読めないので壊れていると判定する。
+        let cut = temp("cut.wav");
+        write_wav(&cut, 16_000, 1, 40_000);
+        let bytes = std::fs::read(&cut).unwrap();
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(matches!(probe_file(&cut), Err(ProbeError::Broken(_))));
+
+        // 元のファイルは変えない。
+        let before = std::fs::read(&path).unwrap();
+        let _ = probe_file(&path);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

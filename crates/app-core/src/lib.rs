@@ -26,6 +26,7 @@ mod db_backup;
 pub mod demo;
 mod edit_journal;
 mod fault;
+mod import_check;
 mod learning;
 mod lock;
 mod playback;

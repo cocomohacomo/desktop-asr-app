@@ -20,6 +20,7 @@ import {
   sampleLeftovers,
 } from "./projectState.ts";
 import { type ScenarioName, id, idleStatus, loadScenario } from "./scenarios.ts";
+import { mockInspectAudio } from "./importCheck.ts";
 
 export interface ProjectBundle {
   open: boolean;
@@ -403,6 +404,13 @@ export function handleProjectCommand(
     bundle.project = defaultProject(null, false, []);
     bundle.backups = defaultBackups(null);
     mutators.emitAll(mutators.fullSnapshot());
+    return { status: "accepted" };
+  }
+
+  if (command.type === "InspectAudio") {
+    mutators.emitAll([
+      { type: "AudioInspected", inspection: mockInspectAudio(command.path) },
+    ]);
     return { status: "accepted" };
   }
 

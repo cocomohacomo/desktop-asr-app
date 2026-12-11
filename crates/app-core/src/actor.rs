@@ -519,6 +519,12 @@ impl Actor {
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
+            Command::InspectAudio { path } => (
+                CommandResult::Accepted,
+                vec![CoreEvent::AudioInspected {
+                    inspection: crate::import_check::inspect_audio(path),
+                }],
+            ),
             Command::NewProject { discard_unsaved } | Command::CloseProject { discard_unsaved } => {
                 let outcome = self.core.new_project(discard_unsaved.unwrap_or(false));
                 self.stop_after(outcome)

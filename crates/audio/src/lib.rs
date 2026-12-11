@@ -40,7 +40,8 @@ pub use peaks::{
 pub use playback::{PlayRange, Rendered, Renderer};
 pub use player::{OutputSink, Player, PlayerReport};
 pub use reader::{
-    AudioReader, AudioSource, ByteSlice, FileAudio, JournalAudio, open_audio, open_source, read_all,
+    AudioProbe, AudioReader, AudioSource, ByteSlice, FileAudio, JournalAudio, ProbeError,
+    open_audio, open_source, probe_file, read_all,
 };
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,

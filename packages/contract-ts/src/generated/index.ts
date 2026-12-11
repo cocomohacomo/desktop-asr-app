@@ -6,6 +6,8 @@ export type { AsrState } from "./AsrState";
 export type { AsrStatus } from "./AsrStatus";
 export type { AssignSpeakerTarget } from "./AssignSpeakerTarget";
 export type { AudioInfo } from "./AudioInfo";
+export type { AudioInspectionView } from "./AudioInspectionView";
+export type { AudioVerdict } from "./AudioVerdict";
 export type { AutoReplaced } from "./AutoReplaced";
 export type { AutoReplacedKind } from "./AutoReplacedKind";
 export type { BackupView } from "./BackupView";

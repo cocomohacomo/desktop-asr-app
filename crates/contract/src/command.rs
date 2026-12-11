@@ -128,6 +128,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_unsaved: Option<bool>,
     },
+    /// 取り込む前に音声を調べる（形式・長さ・先頭と末尾のデコード, UX-08）。結果は `AudioInspected`。
+    /// 原本は読むだけ。文書・プロジェクトは変えない。
+    #[serde(rename_all = "camelCase")]
+    InspectAudio {
+        path: String,
+    },
     ImportAudio {
         path: String,
     },
