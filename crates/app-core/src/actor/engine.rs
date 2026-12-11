@@ -191,8 +191,9 @@ impl Actor {
         self.engine.generation += 1;
         let generation = self.engine.generation;
         let sender = self.sender.clone();
+        let metrics = Arc::clone(&self.asr_metrics);
         let sink = Box::new(move |delivery| {
-            let queued = super::QueuedAsr::new(Some(generation), delivery, Arc::clone(&self.asr_metrics));
+            let queued = super::QueuedAsr::new(Some(generation), delivery, Arc::clone(&metrics));
             let _ = sender.send(Message::Asr(queued));
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
