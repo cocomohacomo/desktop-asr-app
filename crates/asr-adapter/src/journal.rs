@@ -463,6 +463,9 @@ mod tests {
         e.stream = 8;
         e.raw_text = Some("raw".into());
         e.speaker = Some("spk".into());
+        e.overlapped = true;
+        e.backchannel = true;
+        e.correction_applied = true;
         e.t0 = 1.25;
         assert_eq!(j.append(12, &e).unwrap(), 1);
         drop(j);
@@ -475,6 +478,9 @@ mod tests {
         assert_eq!(record.event.text, "確定本文");
         assert!(record.event.t1.is_nan());
         assert_eq!(record.event.speech_t0, f64::INFINITY);
+        assert!(record.event.overlapped);
+        assert!(record.event.backchannel);
+        assert!(record.event.correction_applied);
         assert_eq!(record.event.char_times[1].to_bits(), (-0.0_f64).to_bits());
         assert!(j.next_record().unwrap().is_none());
         let _ = std::fs::remove_file(p);
@@ -545,6 +551,11 @@ mod tests {
         assert_eq!(std::fs::metadata(&p).unwrap().len(), bytes.len() as u64);
         let _ = std::fs::remove_file(p);
     }
+    #[test]
+    fn crc32c_matches_the_standard_check_value() {
+        assert_eq!(crc32c_parts(&[], b"123456789"), 0xe306_9283);
+    }
+
     #[test]
     fn partial_events_are_not_journaled() {
         let p = path("partial");
