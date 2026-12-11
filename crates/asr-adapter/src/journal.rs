@@ -295,7 +295,7 @@ mod tests {
         e.speech_t0 = f64::INFINITY;
         e.char_times = vec![0.1, -0.0];
         e.seq = 44; e.stream = 8; e.raw_text = Some("raw".into());
-        e.speaker = Some("spk".into()); e.char_times = vec![0.1, 0.2]; e.t0 = 1.25;
+        e.speaker = Some("spk".into()); e.t0 = 1.25;
         assert_eq!(j.append(12, &e).unwrap(), 1); drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
         let record = j.next_record().unwrap().unwrap();
