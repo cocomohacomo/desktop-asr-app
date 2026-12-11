@@ -127,7 +127,9 @@ impl<E> EventPoster<E> {
                 .remove(&sequence);
             self.shared.accepted.fetch_sub(1, Ordering::AcqRel);
             self.shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
-            self.shared.completed.store(sequence, Ordering::Release);
+            // The sender mutex serializes posts, so rolling back the failed tail
+            // keeps the drain target contiguous without marking earlier work complete.
+            self.shared.posted.fetch_sub(1, Ordering::AcqRel);
             if self.shared.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _guard = self
                     .shared
