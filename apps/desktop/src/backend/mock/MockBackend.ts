@@ -688,6 +688,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "CreateSpeaker" ||
         command.type === "RenameSpeaker" ||
         command.type === "MergeSpeakers" ||
+        command.type === "DeleteSpeaker" ||
+        command.type === "SetSpeakerRole" ||
         command.type === "ApplySuggestion" ||
         command.type === "DismissSuggestion" ||
         command.type === "Undo" ||

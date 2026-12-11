@@ -22,6 +22,8 @@ use crate::speakers::SpeakerOp;
 pub struct SpeakerEntry {
     pub id: SpeakerId,
     pub name: String,
+    /// 役割のラベル（UX-05）。
+    pub role: Option<String>,
 }
 
 /// `baseDocRevision` からの編集を受け付ける過去の版の数。
@@ -503,6 +505,13 @@ impl Core {
                 source_id,
                 target_id,
             } => self.merge_speakers(*base_doc_revision, source_id, target_id),
+            Command::DeleteSpeaker {
+                base_doc_revision,
+                speaker_id,
+            } => self.delete_speaker(*base_doc_revision, speaker_id),
+            Command::SetSpeakerRole { speaker_id, role } => {
+                self.set_speaker_role(speaker_id, role.as_deref())
+            }
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetAsrSettings { .. }
             | Command::SetRecognitionOptions { .. }
@@ -660,6 +669,7 @@ fn speaker_views(speakers: &[SpeakerEntry]) -> Vec<SpeakerView> {
         .map(|s| SpeakerView {
             id: Id16(s.id.to_string()),
             name: s.name.clone(),
+            role: s.role.clone(),
         })
         .collect()
 }

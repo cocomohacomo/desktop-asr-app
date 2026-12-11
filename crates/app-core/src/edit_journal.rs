@@ -496,6 +496,7 @@ impl Core {
                 .map(|s| vdoc::Speaker {
                     id: s.id,
                     name: s.name.clone(),
+                    role: s.role.clone(),
                 })
                 .collect(),
             audio: None,
@@ -572,6 +573,7 @@ impl Core {
             .map(|s| SpeakerEntry {
                 id: s.id,
                 name: s.name,
+                role: s.role,
             })
             .collect();
         self.recognition.clear_speaker_map();

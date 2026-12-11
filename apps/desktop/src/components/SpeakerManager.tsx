@@ -15,6 +15,8 @@ export interface SpeakerManagerProps {
   readOnly: boolean;
   onCommand: (command: Command) => Promise<CommandResult>;
   onClose: () => void;
+  /** 本文で選んでいる発話（一覧から一括で割り当てる, UX-05）。 */
+  selectedSegmentIds?: string[];
 }
 
 function SpeakerRow({
@@ -22,19 +24,32 @@ function SpeakerRow({
   others,
   usage,
   readOnly,
+  selectedCount,
   onRename,
+  onRole,
   onMerge,
+  onDelete,
+  onAssign,
 }: {
   speaker: SpeakerView;
   others: SpeakerView[];
   usage: number;
   readOnly: boolean;
+  selectedCount: number;
   onRename: (name: string) => Promise<boolean>;
+  onRole: (role: string) => void;
   onMerge: (target: SpeakerView) => void;
+  onDelete: () => void;
+  onAssign: () => void;
 }) {
   const [name, setName] = useState(speaker.name);
   useEffect(() => setName(speaker.name), [speaker.name]);
   const changed = name.trim() !== speaker.name;
+  const [role, setRole] = useState(speaker.role ?? "");
+  useEffect(() => setRole(speaker.role ?? ""), [speaker.role]);
+  const commitRole = () => {
+    if ((role.trim() || null) !== (speaker.role ?? null)) onRole(role);
+  };
   return (
     <li className={styles.row}>
       <form
@@ -62,7 +77,30 @@ function SpeakerRow({
           名前を変更
         </Button>
       </form>
+      <input
+        className={styles.role}
+        value={role}
+        placeholder="役割（司会など）"
+        aria-label={`${speaker.name} の役割`}
+        disabled={readOnly}
+        onChange={(e) => setRole(e.target.value)}
+        onBlur={commitRole}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commitRole();
+          } else if (e.key === "Escape" && role !== (speaker.role ?? "")) {
+            e.preventDefault();
+            setRole(speaker.role ?? "");
+          }
+        }}
+      />
       <span className={styles.usage}>{usage} 件の発話</span>
+      {selectedCount > 0 && (
+        <Button disabled={readOnly} onClick={onAssign}>
+          選択中の {selectedCount} 件に割り当て
+        </Button>
+      )}
       <select
         className={styles.select}
         aria-label={`${speaker.name} を統合する先`}
@@ -80,16 +118,20 @@ function SpeakerRow({
           </option>
         ))}
       </select>
+      <Button disabled={readOnly} onClick={onDelete}>
+        削除
+      </Button>
     </li>
   );
 }
 
-/** UX-05: 話者の作成・改名・統合。どれも 1 操作として元に戻せる。 */
+/** UX-05: 話者の作成・改名・統合・削除・役割・一括割当。どれも 1 操作として元に戻せる。 */
 export function SpeakerManager({
   document,
   readOnly,
   onCommand,
   onClose,
+  selectedSegmentIds = [],
 }: SpeakerManagerProps) {
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +139,7 @@ export function SpeakerManager({
     source: SpeakerView;
     target: SpeakerView;
   } | null>(null);
+  const [removing, setRemoving] = useState<SpeakerView | null>(null);
   const firstField = useRef<HTMLInputElement | null>(null);
   const usage = speakerUsage(document.segments);
 
@@ -105,7 +148,7 @@ export function SpeakerManager({
   }, []);
 
   // 行が消えてフォーカスが外れても Esc で閉じられるよう、window で受ける。
-  const mergeOpen = merge !== null;
+  const mergeOpen = merge !== null || removing !== null;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || mergeOpen || event.defaultPrevented) return;
@@ -145,7 +188,7 @@ export function SpeakerManager({
           話者の管理
         </h2>
         <p className={styles.lead}>
-          このプロジェクトの話者を作成・改名・統合します。どれも元に戻すで戻せます。声紋は変更しません。
+          このプロジェクトの話者を作成・改名・統合・削除し、役割を付けます。どれも元に戻すで戻せます。声紋は変更しません。
         </p>
         {error && (
           <p className={styles.error} role="alert">
@@ -178,10 +221,27 @@ export function SpeakerManager({
               others={document.speakers.filter((s) => s.id !== speaker.id)}
               usage={usage.get(speaker.id) ?? 0}
               readOnly={readOnly}
+              selectedCount={selectedSegmentIds.length}
               onRename={(name) =>
                 run({ type: "RenameSpeaker", speakerId: speaker.id, name })
               }
+              onRole={(role) =>
+                void run({
+                  type: "SetSpeakerRole",
+                  speakerId: speaker.id,
+                  role: role.trim() || null,
+                })
+              }
               onMerge={(target) => setMerge({ source: speaker, target })}
+              onDelete={() => setRemoving(speaker)}
+              onAssign={() =>
+                void run({
+                  type: "AssignSpeaker",
+                  baseDocRevision: document.docRevision,
+                  target: { kind: "segments", segmentIds: selectedSegmentIds },
+                  speakerId: speaker.id,
+                })
+              }
             />
           ))}
           {document.speakers.length === 0 && (
@@ -189,12 +249,42 @@ export function SpeakerManager({
           )}
         </ul>
         <p className={styles.note}>
-          未割当の発話: {usage.get("") ?? 0} 件。割り当ては本文の左の欄で発話を選んで行います。
+          未割当の発話: {usage.get("") ?? 0}{" "}
+          件。本文の左の欄で発話を選ぶと、ここから一括で割り当てられます（1
+          操作で元に戻せます）。
         </p>
         <div className={styles.actions}>
           <Button onClick={onClose}>閉じる（Esc）</Button>
         </div>
       </div>
+      {removing && (
+        <ConfirmDialog
+          title="話者を削除"
+          body="一覧から外し、この話者の発話を未割当に戻します。"
+          details={[
+            { label: "対象", text: `「${removing.name}」` },
+            {
+              label: "変更",
+              text: `発話 ${usage.get(removing.id) ?? 0} 件の話者を未割当に戻します。本文と時刻は変えません。`,
+            },
+            {
+              label: "取り消し",
+              text: "削除は1操作として元に戻せます。声紋は削除しません。",
+            },
+          ]}
+          confirmLabel="削除"
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            const speaker = removing;
+            setRemoving(null);
+            void run({
+              type: "DeleteSpeaker",
+              baseDocRevision: document.docRevision,
+              speakerId: speaker.id,
+            }).then(() => firstField.current?.focus());
+          }}
+        />
+      )}
       {merge && (
         <ConfirmDialog
           title="2件の話者を統合"

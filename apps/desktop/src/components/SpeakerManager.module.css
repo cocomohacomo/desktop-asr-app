@@ -39,6 +39,7 @@
 
 .create,
 .rename {
+  flex: 1 1 100%;
   display: flex;
   gap: var(--space-2);
   align-items: center;
@@ -66,12 +67,23 @@
 }
 
 .row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
   align-items: center;
   padding: var(--space-2) 0;
   border-top: 1px solid var(--border-subtle);
+}
+
+.role {
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
 }
 
 .usage {

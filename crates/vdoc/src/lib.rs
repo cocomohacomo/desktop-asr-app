@@ -54,4 +54,6 @@ pub const TEMP_PREFIX: &str = ".vdoc-save-";
 pub struct Speaker {
     pub id: domain::SpeakerId,
     pub name: String,
+    /// 役割のラベル（無しは未設定）。
+    pub role: Option<String>,
 }

@@ -65,7 +65,7 @@
 | UX-02 | 部分実装 | Segment選択、試聴、明示確認後の声紋登録導線あり。暗号化ストアでの実機登録・品質条件の実環境検証は未実施。 |
 | UX-03 | 部分実装 | 複数speaker spanの本文表示とspan-at-caret割当あり。話者の作成・改名・統合などのCRUDは未実装。 |
 | UX-04 | 部分実装 | 確定は編集開始時点の本文との最小差分TextOp（全文置換を廃止）、編集開始revisionを基点に送り編集中のFinalをコアで合成。表示中の本文でSegmentをまたぐ選択の削除・文字入力・貼り付け・切り取りを1つのTextOp（1 Undo単位、隣は自動結合しない）で確定。未確定変更が無いとき矢印キーで隣のSegmentへキャレットを連続移動。編集欄の端で Shift+矢印を押すと編集をやめて隣の Segment へ続く選択にし、表示中の本文では Shift+矢印で選択を Segment をまたいで伸ばす。Segment をまたぐ選択中の IME 入力は隠し欄で受け、確定した文字で選択を 1 つの TextOp（1 Undo 単位）で置き換える（B1）。残り: 文書全体を 1 つの contenteditable にする作り替えは行わない（Segment 単位の編集欄を保つ）。実 IME（WebView2・WebKit）での確認は実機（E）。 |
-| UX-05 | 部分実装 | CreateSpeaker / RenameSpeaker / MergeSpeakers をRust契約・TS生成・Mock・コア・UIで追加。話者一覧の変更を本文の変更と同じUndo単位（`UndoEntry.extra`）に入れ、統合は話者spanの付け替えと一覧からの削除を1操作で確定（ASRの話者ラベルの対応も付け替え、Undoで戻す）。声紋ストアは変更しない。名前の空・重複・64文字超は拒否。UIは「話者を管理」ダイアログ（キーボードだけで作成・改名・統合、参照数と未割当数を表示）。残り: 話者の削除、話者ラベル（役割）、一覧からの一括割当の導線。 |
+| UX-05 | 部分実装 | CreateSpeaker / RenameSpeaker / MergeSpeakers をRust契約・TS生成・Mock・コア・UIで追加。話者一覧の変更を本文の変更と同じUndo単位（`UndoEntry.extra`）に入れ、統合は話者spanの付け替えと一覧からの削除を1操作で確定（ASRの話者ラベルの対応も付け替え、Undoで戻す）。声紋ストアは変更しない。名前の空・重複・64文字超は拒否。UIは「話者を管理」ダイアログ（キーボードだけで作成・改名・統合、参照数と未割当数を表示）。`DeleteSpeaker`（参照を未割当に戻し一覧から外す、1 Undo 単位）と `SetSpeakerRole`（役割ラベル、.vdoc の speakers に任意項目 `role`）を追加し、話者の管理で削除・役割の入力・本文で選んだ発話への一括割当（`AssignSpeaker` の Segments、1 Undo 単位）ができる（B2）。 |
 | UX-06 | 部分実装 | `RequestInputDevices` / `SetInputDevice` / `InputDevicesChanged` を追加。OS の入力デバイス一覧（既定・チャンネル数・サンプルレート）を表示し、選んだ ID をアプリ共通設定（アプリ管理DB）に保存して次の録音から使う。選んだデバイスが外れたら一覧で示し、録音の開始は失敗させる（既定へ黙って切り替えない）。設定画面に「音声入力デバイス」。残り: 入力チャンネルの選択（現在は全チャンネルを保存し、認識はモノラル化）、録音中の抜き差しの実機受入、入力レベルの診断表示。 |
 | UX-07 | 部分実装 | `SetRecognitionOptions { mode, primaryLanguage }` を追加し、`AsrSettingsView` に認識モード・注記・主言語・選べる言語を加えた。アプリ共通設定として保存し、エンジン設定（`EngineConfig.mode`・`language`）に入れてライブ・ファイル認識の双方で同じ値からエンジンを作る（変われば録音・認識の後に作り直す）。ライブラリへは `input_mode`・`language` として渡す。主モデルは日本語だけなので、英語は理由つきで主言語に選べない。認識設定ペインに選択欄。認識モードが mix 以外（auto・separate）なら、録音・取り込み・再認識・バッチの多チャンネル音声をチャンネルを混ぜずに 16 kHz へ変換し、`asr_engine_push_pcm_interleaved` で渡す（A2）。mix と 1 チャンネルの音声は今まで通り mono。認識（ファイル・録音）の確定の後に統計の `input_mode_used` を読み、`AsrSettingsView.inputModeUsed` で送って認識設定ペインに「直近の認識で使われた扱い」を出す（A3）。残り: プロジェクトでの上書き、separate のチャンネル別 Final の実機確認。 |
 | UX-08 | 部分実装 | `InspectAudio` → `AudioInspected`（形式・長さ・サンプルレート・チャンネル・サイズ、先頭と末尾の試しデコード、判定 supported / environmentDependent / unsupported / broken / unreadable）。原本は読むだけ。APP-09の2段の画面（1. 音声を検査、2. 出力先を確認）を追加し、デコードを確認できたときだけ取り込める。保存先を選んだ場合は取り込み後に SaveAs。残り: ドロップでの選択、同名ファイルの事前確認、実機の各形式（M4A/AAC 等）の受入。 |
@@ -206,4 +206,12 @@
 - 表示中の本文: Shift+矢印は `Selection.modify("extend", …)` で Segment をまたいで伸ばす（`extendStep`）。
 - IME: 横断選択中に変換が始まる（`Process` / 229）と隠し欄へ移し、確定（`compositionend`）した文字で選択範囲を 1 つの TextOp で置き換える。取り消しは 1 回で戻る。
 - 確認: Mock で編集欄の末尾から Shift+→ 3 回で次の Segment の先頭 2 文字まで選び、変換の確定で 1 操作に置き換わり、Ctrl+Z 1 回で戻ることを確かめた。判定関数に単体試験。
+
+### B2（2026-12-11）: 話者の削除・役割・一覧からの一括割当
+
+- 契約 0.27.0: `SpeakerView.role`、`DeleteSpeaker { baseDocRevision, speakerId }`、`SetSpeakerRole { speakerId, role }`。
+- .vdoc: `speakers.json` の各話者に任意の `role`（無ければ書かない。古いファイルはそのまま読める）。
+- app-core: `SpeakerOp::Deleted`（参照を未割当へ、ASR の話者ラベルの対応も外し Undo で戻す）、`SpeakerOp::RoleChanged`。読み取り専用では拒否。
+- UI: 話者の管理の各行に役割の入力（Enter・フォーカスを外すと確定、Esc で戻す）、削除（確認ダイアログ）、本文で選んだ発話があれば「選択中の N 件に割り当て」。
+- 試験: コア（削除と Undo、役割の付け外しと Undo）、Mock（削除・役割と Undo）。Mock で一括割当と行の表示を確かめた。
 

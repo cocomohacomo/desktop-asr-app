@@ -673,6 +673,7 @@ impl Core {
         self.add_speaker(SpeakerEntry {
             id,
             name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
+            role: None,
         });
         Some(id)
     }

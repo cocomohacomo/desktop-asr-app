@@ -142,6 +142,8 @@ pub enum RepresentativeSpeakerView {
 pub struct SpeakerView {
     pub id: Id16,
     pub name: String,
+    /// 役割のラベル（司会・記録など。無しは未設定, UX-05）。
+    pub role: Option<String>,
 }
 
 /// 再認識のロック（ui-state-contract §3.4）。

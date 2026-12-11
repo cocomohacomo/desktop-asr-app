@@ -16,10 +16,12 @@ fn core() -> Core {
         SpeakerEntry {
             id: sp('a'),
             name: "A".into(),
+            role: None,
         },
         SpeakerEntry {
             id: sp('b'),
             name: "B".into(),
+            role: None,
         },
     ];
     Core::new(

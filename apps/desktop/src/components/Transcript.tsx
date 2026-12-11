@@ -999,7 +999,7 @@ export function Transcript({
         <span className={styles.spacer} />
         <Button
           disabled={!document}
-          title="話者の作成・改名・統合"
+          title="話者の作成・改名・統合・削除・役割"
           onClick={() => setManagingSpeakers(true)}
         >
           話者を管理
@@ -1028,6 +1028,7 @@ export function Transcript({
           readOnly={readOnly}
           onCommand={(command) => latest.current.onCommand(command)}
           onClose={() => setManagingSpeakers(false)}
+          selectedSegmentIds={[...selected]}
         />
       )}
       {pendingLeave && editingSegment && (

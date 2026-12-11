@@ -10,10 +10,12 @@ fn core() -> Core {
         SpeakerEntry {
             id: sp('a'),
             name: "A".into(),
+            role: None,
         },
         SpeakerEntry {
             id: sp('b'),
             name: "B".into(),
+            role: None,
         },
     ];
     Core::new(
@@ -200,4 +202,50 @@ fn 不正な名前と不明な話者は拒否し状態を変えない() {
     });
     assert_eq!(result, CommandResult::Accepted);
     assert_eq!(events.len(), 0);
+}
+
+#[test]
+fn 削除は参照を未割り当てに戻し_undo_で戻る() {
+    let mut core = core();
+    let before = core.view().clone();
+    assert!(span_count(&before, &id('a')) > 0);
+    let view = run(
+        &mut core,
+        before.clone(),
+        &Command::DeleteSpeaker {
+            base_doc_revision: before.doc_revision,
+            speaker_id: id('a'),
+        },
+    );
+    assert_eq!(names(&view), ["B"]);
+    assert_eq!(span_count(&view, &id('a')), 0);
+    let view = run(&mut core, view, &Command::Undo);
+    assert_eq!(names(&view), ["A", "B"]);
+    assert_eq!(view.segments, before.segments);
+}
+
+#[test]
+fn 役割を付け外しでき_undo_の対象になる() {
+    let mut core = core();
+    let view = core.view().clone();
+    let view = run(
+        &mut core,
+        view,
+        &Command::SetSpeakerRole {
+            speaker_id: id('a'),
+            role: Some("  司会 ".into()),
+        },
+    );
+    assert_eq!(view.speakers[0].role.as_deref(), Some("司会"));
+    let view = run(
+        &mut core,
+        view,
+        &Command::SetSpeakerRole {
+            speaker_id: id('a'),
+            role: Some(String::new()),
+        },
+    );
+    assert_eq!(view.speakers[0].role, None);
+    let view = run(&mut core, view, &Command::Undo);
+    assert_eq!(view.speakers[0].role.as_deref(), Some("司会"));
 }

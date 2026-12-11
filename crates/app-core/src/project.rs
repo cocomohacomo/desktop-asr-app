@@ -240,6 +240,8 @@ impl Core {
             | Command::CreateSpeaker { .. }
             | Command::RenameSpeaker { .. }
             | Command::MergeSpeakers { .. }
+            | Command::DeleteSpeaker { .. }
+            | Command::SetSpeakerRole { .. }
             | Command::ApplySuggestion { .. }
             | Command::Undo
             | Command::Redo
@@ -353,6 +355,7 @@ impl Core {
             .map(|s| SpeakerEntry {
                 id: s.id,
                 name: s.name.clone(),
+                role: s.role.clone(),
             })
             .collect();
         let identity = opened
@@ -453,6 +456,7 @@ impl Core {
                 .map(|s| vdoc::Speaker {
                     id: s.id,
                     name: s.name.clone(),
+                    role: s.role.clone(),
                 })
                 .collect(),
             audio,
@@ -596,6 +600,7 @@ impl Core {
             .map(|s| SpeakerEntry {
                 id: s.id,
                 name: s.name,
+                role: s.role,
             })
             .collect();
         self.recognition.clear_speaker_map();

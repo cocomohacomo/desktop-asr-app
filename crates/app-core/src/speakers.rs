@@ -1,4 +1,4 @@
-//! 話者の作成・改名・統合（UX-05）。
+//! 話者の作成・改名・統合・削除・役割（UX-05）。
 //!
 //! 話者一覧の変更は本文の変更と同じ Undo 単位に入れる（`UndoEntry.extra`）。統合は本文の話者 span の
 //! 付け替えと一覧からの削除を 1 操作で確定し、どちらかが失敗したら何も変えない。
@@ -29,6 +29,18 @@ pub(crate) enum SpeakerOp {
         index: usize,
         target: SpeakerId,
         labels: Vec<String>,
+    },
+    /// `removed` を一覧の `index` から外し、参照を未割り当てに戻した。`labels` は ASR の話者ラベルの
+    /// うち `removed` を指していたもの（削除後は対応を外す。次に出れば新しい話者になる）。
+    Deleted {
+        removed: SpeakerEntry,
+        index: usize,
+        labels: Vec<String>,
+    },
+    RoleChanged {
+        id: SpeakerId,
+        before: Option<String>,
+        after: Option<String>,
     },
 }
 
@@ -74,7 +86,11 @@ impl Core {
         };
         let taken: Vec<SpeakerId> = self.speakers.iter().map(|s| s.id).collect();
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
-        let op = SpeakerOp::Created(SpeakerEntry { id, name });
+        let op = SpeakerOp::Created(SpeakerEntry {
+            id,
+            name,
+            role: None,
+        });
         self.record_speaker_ops("話者の作成", op)
     }
 
@@ -116,13 +132,7 @@ impl Core {
             return reject(RejectCode::UnknownItem, "統合先の話者が見つかりません。");
         }
         let removed = self.speakers[index].clone();
-        let labels = self
-            .recognition
-            .speakers
-            .iter()
-            .filter(|(_, id)| *id == source)
-            .map(|(label, _)| label.clone())
-            .collect();
+        let labels = self.labels_of(source);
         let op = SpeakerOp::Merged {
             removed,
             index,
@@ -132,6 +142,61 @@ impl Core {
         self.edit_with_speakers(base, "話者の統合", vec![op], |doc| {
             structure::replace_speaker(doc, source, Some(target))
         })
+    }
+
+    pub(crate) fn delete_speaker(&mut self, base: u64, speaker: &Id16) -> Outcome {
+        let Some(id) = parse(speaker) else {
+            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+        };
+        let Some(index) = self.speakers.iter().position(|s| s.id == id) else {
+            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+        };
+        let removed = self.speakers[index].clone();
+        let labels = self.labels_of(id);
+        let op = SpeakerOp::Deleted {
+            removed,
+            index,
+            labels,
+        };
+        self.edit_with_speakers(base, "話者の削除", vec![op], |doc| {
+            structure::replace_speaker(doc, id, None)
+        })
+    }
+
+    pub(crate) fn set_speaker_role(&mut self, speaker: &Id16, role: Option<&str>) -> Outcome {
+        if let Some(rejection) = self.saving_rejection() {
+            return (rejection, Vec::new());
+        }
+        let Some(entry) = parse(speaker).and_then(|id| self.speakers.iter().find(|s| s.id == id))
+        else {
+            return reject(RejectCode::UnknownItem, "話者が見つかりません。");
+        };
+        let after = role.map(str::trim).filter(|r| !r.is_empty());
+        if after.is_some_and(|r| r.chars().count() > MAX_NAME_CHARS) {
+            return reject(
+                RejectCode::InvalidSetting,
+                format!("役割は {MAX_NAME_CHARS} 文字までです。"),
+            );
+        }
+        let after = after.map(str::to_owned);
+        if after == entry.role {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        let op = SpeakerOp::RoleChanged {
+            id: entry.id,
+            before: entry.role.clone(),
+            after,
+        };
+        self.record_speaker_ops("話者の役割の変更", op)
+    }
+
+    fn labels_of(&self, id: SpeakerId) -> Vec<String> {
+        self.recognition
+            .speakers
+            .iter()
+            .filter(|(_, s)| *s == id)
+            .map(|(label, _)| label.clone())
+            .collect()
     }
 
     /// 話者一覧の変更を前向きに当てる（記録・Redo）。
@@ -155,6 +220,19 @@ impl Core {
                         if labels.contains(label) {
                             *id = *target;
                         }
+                    }
+                }
+                SpeakerOp::Deleted {
+                    removed, labels, ..
+                } => {
+                    self.speakers.retain(|s| s.id != removed.id);
+                    self.recognition
+                        .speakers
+                        .retain(|(label, _)| !labels.contains(label));
+                }
+                SpeakerOp::RoleChanged { id, after, .. } => {
+                    if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
+                        s.role.clone_from(after);
                     }
                 }
             }
@@ -185,6 +263,24 @@ impl Core {
                         if labels.contains(label) {
                             *id = removed.id;
                         }
+                    }
+                }
+                SpeakerOp::Deleted {
+                    removed,
+                    index,
+                    labels,
+                } => {
+                    if !self.speakers.iter().any(|s| s.id == removed.id) {
+                        let at = (*index).min(self.speakers.len());
+                        self.speakers.insert(at, removed.clone());
+                    }
+                    for label in labels {
+                        self.recognition.speakers.push((label.clone(), removed.id));
+                    }
+                }
+                SpeakerOp::RoleChanged { id, before, .. } => {
+                    if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
+                        s.role.clone_from(before);
                     }
                 }
             }

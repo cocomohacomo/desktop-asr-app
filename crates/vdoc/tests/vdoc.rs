@@ -83,10 +83,12 @@ fn speakers() -> Vec<Speaker> {
         Speaker {
             id: sp('a'),
             name: "山田".into(),
+            role: None,
         },
         Speaker {
             id: sp('b'),
             name: "佐藤".into(),
+            role: None,
         },
     ]
 }

@@ -99,10 +99,12 @@ pub fn document() -> (TranscriptDocument, Vec<SpeakerEntry>) {
         SpeakerEntry {
             id: speaker('a'),
             name: "話者A".into(),
+            role: None,
         },
         SpeakerEntry {
             id: speaker('b'),
             name: "話者B".into(),
+            role: None,
         },
     ];
     (document, speakers)

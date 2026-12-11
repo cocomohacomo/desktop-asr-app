@@ -68,4 +68,37 @@ describe("MockBackend UX-05 話者の管理", () => {
     expect(undone.speakers).toEqual(before.speakers);
     expect(undone.segments).toEqual(before.segments);
   });
+
+  it("削除で参照を未割当に戻し、役割を付けられ、どちらも Undo で戻る", async () => {
+    const backend = createMockBackend("editing");
+    await nextTick();
+    const before = await snapshot(backend);
+    const target = before.speakers[1]!;
+    await backend.invoke({
+      type: "SetSpeakerRole",
+      speakerId: target.id,
+      role: " 記録 ",
+    });
+    expect((await snapshot(backend)).speakers[1]!.role).toBe("記録");
+    const withRole = await snapshot(backend);
+    expect(
+      await backend.invoke({
+        type: "DeleteSpeaker",
+        baseDocRevision: withRole.docRevision,
+        speakerId: target.id,
+      }),
+    ).toEqual({ status: "accepted" });
+    const deleted = await snapshot(backend);
+    expect(deleted.speakers.some((s) => s.id === target.id)).toBe(false);
+    expect(
+      deleted.segments.some((s) =>
+        s.speakerSpans.some((span) => span.speakerId === target.id),
+      ),
+    ).toBe(false);
+    await backend.invoke({ type: "Undo" });
+    await backend.invoke({ type: "Undo" });
+    const undone = await snapshot(backend);
+    expect(undone.speakers).toEqual(before.speakers);
+    expect(undone.segments).toEqual(before.segments);
+  });
 });

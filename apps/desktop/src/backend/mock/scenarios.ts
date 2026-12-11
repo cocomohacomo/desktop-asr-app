@@ -64,6 +64,7 @@ function speakersAbc(): SpeakerView[] {
   return ["A", "B", "C"].map((name, i) => ({
     id: id("spk", i + 1),
     name: `話者${name}`,
+    role: name === "A" ? "司会" : null,
   }));
 }
 
@@ -175,7 +176,11 @@ function editing(): Scenario {
       timePrecision: "segment",
       chunkIds: [chunks[0]!.id],
       speakerSpans: [
-        { from: 0, to: [..."本日はですね、よろしくお願いします。"].length, speakerId: speakers[0]!.id },
+        {
+          from: 0,
+          to: [..."本日はですね、よろしくお願いします。"].length,
+          speakerId: speakers[0]!.id,
+        },
       ],
       language: "ja",
       editProtected: true,
@@ -190,7 +195,11 @@ function editing(): Scenario {
       timePrecision: "segment",
       chunkIds: [chunks[0]!.id, chunks[1]!.id],
       speakerSpans: [
-        { from: 0, to: [..."資料は共有済みです。"].length, speakerId: speakers[1]!.id },
+        {
+          from: 0,
+          to: [..."資料は共有済みです。"].length,
+          speakerId: speakers[1]!.id,
+        },
       ],
       language: "ja",
       editProtected: false,
@@ -206,7 +215,11 @@ function editing(): Scenario {
       timePrecision: "segment",
       chunkIds: [chunks[1]!.id],
       speakerSpans: [
-        { from: 0, to: [..."次の議題に移ります。"].length, speakerId: speakers[0]!.id },
+        {
+          from: 0,
+          to: [..."次の議題に移ります。"].length,
+          speakerId: speakers[0]!.id,
+        },
       ],
       language: "ja",
       editProtected: false,

@@ -109,6 +109,7 @@ pub(crate) fn to_files(document: &TranscriptDocument, speakers: &[Speaker]) -> D
                 .map(|s| SpeakerDto {
                     id: s.id.to_string(),
                     name: s.name.clone(),
+                    role: s.role.clone(),
                 })
                 .collect(),
             extra: serde_json::Map::new(),
@@ -165,6 +166,7 @@ fn speakers_of(file: &SpeakersFile) -> VdocResult<Vec<Speaker>> {
             Ok(Speaker {
                 id,
                 name: s.name.clone(),
+                role: s.role.clone(),
             })
         })
         .collect()

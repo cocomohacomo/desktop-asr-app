@@ -251,6 +251,9 @@ pub(crate) struct AlignmentFile {
 pub(crate) struct SpeakerDto {
     pub id: String,
     pub name: String,
+    /// 役割のラベル（後から足した項目。無ければ書かない）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

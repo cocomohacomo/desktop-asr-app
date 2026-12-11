@@ -70,6 +70,20 @@ pub enum Command {
         source_id: Id16,
         target_id: Id16,
     },
+    /// 話者を一覧から外し、参照している本文の話者 span を未割り当てに戻す（UX-05）。
+    /// 付け替えと一覧の変更は 1 つの Undo 単位。声紋ストアは変えない。
+    #[serde(rename_all = "camelCase")]
+    DeleteSpeaker {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        speaker_id: Id16,
+    },
+    /// 話者の役割ラベルを変える（`role: null` で外す, UX-05）。前後の空白は除く。Undo の対象。
+    #[serde(rename_all = "camelCase")]
+    SetSpeakerRole {
+        speaker_id: Id16,
+        role: Option<String>,
+    },
     /// 提案（`SegmentView.suggestions`）を本文へ適用する（16.37.2）。利用者の編集として 1 Undo 単位。
     /// 同じ箇所の別の候補は消える。適用できない（本文が変わって箇所が無い）提案は `UnknownItem`。
     #[serde(rename_all = "camelCase")]
