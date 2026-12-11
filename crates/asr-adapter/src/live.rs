@@ -903,6 +903,16 @@ mod tests {
     }
 
     #[test]
+    fn queued_duration_uses_frames_not_interleaved_sample_count() {
+        let stats = FeedStats {
+            queued_samples: 48_000,
+            queued_frames: 8_000,
+            ..FeedStats::default()
+        };
+        assert_eq!(stats.queued_sec(), 0.5);
+    }
+
+    #[test]
     fn default_feed_policy_batches_40ms_and_caps_one_second() {
         let policy = FeedPolicy::default();
         assert_eq!(policy.min_push_samples, 640);
