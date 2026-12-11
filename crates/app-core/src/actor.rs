@@ -187,7 +187,6 @@ enum Message {
     Shutdown,
 }
 
-
 /// Actor mailbox の ASR 配送を end-to-end で計測するスナップショット。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AsrMailboxStats {
