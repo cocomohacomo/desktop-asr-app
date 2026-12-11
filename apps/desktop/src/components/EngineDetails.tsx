@@ -11,7 +11,7 @@ export function EngineDetails({ rows }: { rows: EngineDetailRow[] }) {
           <div className={styles.head}>
             <span className={styles.label}>{row.label}</span>
             <span className={[styles.state, styles[row.tone]].join(" ")}>
-              {row.state}
+              {row.stateLabel}
             </span>
           </div>
           {row.detail && <span className={styles.detail}>{row.detail}</span>}

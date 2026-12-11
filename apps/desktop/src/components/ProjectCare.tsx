@@ -4,6 +4,7 @@ import type {
   CommandResult,
   ProjectView,
 } from "@desktop-asr/contract";
+import { formatDateTime } from "../app/format.ts";
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./HomeScreen.module.css";
@@ -43,7 +44,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
             {project.revisions.map((rev) => (
               <li key={rev.id} className={styles.row}>
                 <span>
-                  世代 {rev.generation} · {rev.createdAt}
+                  世代 {rev.generation} · {formatDateTime(rev.createdAt)}
                   {rev.note ? ` · ${rev.note}` : ""}
                 </span>
                 <Button
@@ -80,7 +81,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
           {(backups?.items ?? []).map((item) => (
             <li key={item.id} className={styles.row}>
               <span>
-                {item.createdAt} · 世代 {item.generation}
+                {formatDateTime(item.createdAt)} · 世代 {item.generation}
               </span>
               <Button
                 onClick={() =>

@@ -12,7 +12,7 @@ const status = (over: Partial<StatusView> = {}) =>
 describe("engineDetails", () => {
   it("両エンジンの状態を出す", () => {
     const rows = engineDetails(status(), null, [], null);
-    expect(rows.map((r) => [r.label, r.state])).toEqual([
+    expect(rows.map((r) => [r.label, r.stateLabel])).toEqual([
       ["リアルタイム認識", "使えます"],
       ["再認識・ファイル認識", "待機（未読み込み）"],
     ]);

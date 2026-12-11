@@ -8,6 +8,7 @@ import type {
   InputDevicesView,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
+import { formatDateTime } from "../app/format.ts";
 import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
@@ -232,7 +233,11 @@ export function LibrariesScreen({
             {(voiceprints?.backups ?? []).map((backup) => (
               <li key={backup.id} className={styles.row}>
                 <span>
-                  {backup.createdAt} · {backup.kind} · {backup.profiles} 人
+                  {formatDateTime(backup.createdAt)} ·{" "}
+                  {backup.kind === "passphrase"
+                    ? "パスフレーズ用"
+                    : "この PC 用"}{" "}
+                  · {backup.profiles} 人
                 </span>
                 <Button
                   onClick={() =>
@@ -412,7 +417,8 @@ export function LibrariesScreen({
             {(appDbBackups?.items ?? []).map((item) => (
               <li key={item.id} className={styles.row}>
                 <span>
-                  {item.createdAt} · 辞書 {item.dictionaries} / 語 {item.terms}
+                  {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} /
+                  語 {item.terms}
                 </span>
                 <Button
                   onClick={() =>

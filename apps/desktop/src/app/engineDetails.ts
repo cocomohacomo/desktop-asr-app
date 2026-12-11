@@ -9,7 +9,7 @@ import type {
 /** エンジンの状態の 1 行（UX-14）。 */
 export interface EngineDetailRow {
   label: string;
-  state: string;
+  stateLabel: string;
   /** 何が起きている・何ができないか。 */
   detail?: string;
   /** 制限を解く条件。 */
@@ -50,14 +50,14 @@ function liveRow(
     case "preparing":
       return {
         label: "リアルタイム認識",
-        state: "準備中",
+        stateLabel: "準備中",
         detail: "モデルを読み込んでいます。",
         tone: "busy",
       };
     case "error":
       return {
         label: "リアルタイム認識",
-        state: "使えません",
+        stateLabel: "使えません",
         detail:
           failed ??
           "認識エンジンを起動できません。録音・編集・保存は使えます。",
@@ -67,7 +67,7 @@ function liveRow(
     case "ready":
       return {
         label: "リアルタイム認識",
-        state: "使えます",
+        stateLabel: "使えます",
         detail: failed
           ? `新しい設定を反映できず、前の設定で動いています: ${failed}`
           : undefined,
@@ -83,18 +83,18 @@ function offlineRow(status: StatusView): EngineDetailRow {
     case "released":
       return {
         label,
-        state: "待機（未読み込み）",
+        stateLabel: "待機（未読み込み）",
         detail: "メモリを空けるため、使うときに読み込みます。",
         tone: "ok",
       };
     case "loading":
-      return { label, state: "読み込み中", tone: "busy" };
+      return { label, stateLabel: "読み込み中", tone: "busy" };
     case "ready":
-      return { label, state: "使えます", tone: "ok" };
+      return { label, stateLabel: "使えます", tone: "ok" };
     case "busy":
       return {
         label,
-        state: "処理中",
+        stateLabel: "処理中",
         detail: "終わるまで次の再認識・一括処理は待ちます。",
         tone: "busy",
       };
@@ -117,7 +117,7 @@ export function engineDetails(
   const limited = (label: string, detail: string, remedy: string) => {
     if (seen.has(label)) return;
     seen.add(label);
-    rows.push({ label, state: "制限中", detail, remedy, tone: "limited" });
+    rows.push({ label, stateLabel: "制限中", detail, remedy, tone: "limited" });
   };
   for (const key of status.limitedByMemory) {
     limited(

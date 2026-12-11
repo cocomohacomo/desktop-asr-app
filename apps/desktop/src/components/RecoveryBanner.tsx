@@ -1,4 +1,5 @@
 import type { Command, RecoveryView } from "@desktop-asr/contract";
+import { formatDateTime } from "../app/format.ts";
 import { useState } from "react";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -30,7 +31,7 @@ function metaLine(item: RecoveryView): string {
       "未保存の編集",
       item.title ? `題名 ${item.title}` : null,
       item.projectPath ? `元 ${item.projectPath}` : "新規相当（保存先なし）",
-      item.createdAt ? `最終記録 ${item.createdAt}` : null,
+      item.createdAt ? `最終記録 ${formatDateTime(item.createdAt)}` : null,
     ];
     return parts.filter(Boolean).join(" · ");
   }
