@@ -12,6 +12,8 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -24,6 +26,8 @@ struct Shared<E> {
     drained: Condvar,
     /// 未配送数の最大値（滞留の計測。Final を捨てない無界キューの監視用, R25-2）。
     peak: AtomicU64,
+    /// Enqueue timestamps retained until handler completion for end-to-end age metrics.
+    queued_at: Mutex<VecDeque<Instant>>,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
