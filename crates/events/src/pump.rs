@@ -604,4 +604,17 @@ mod pressure_metrics_tests {
         assert_eq!(completed.pending_payload_bytes, 0);
         assert_eq!(completed.peak_pending_payload_bytes, 5);
     }
+
+    #[test]
+    fn handler_panics_are_visible_even_when_the_worker_recovers() {
+        let pump = EventPump::new(|_: u8| panic!("injected handler panic"), |_| {});
+        assert!(pump.post(1));
+        pump.drain();
+        let stats = pump.stats();
+        assert_eq!(stats.accepted, 1);
+        assert_eq!(stats.completed, 1);
+        assert_eq!(stats.handler_panics, 1);
+        assert_eq!(stats.pending, 0);
+    }
 }
+
