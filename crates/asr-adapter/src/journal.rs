@@ -2,11 +2,11 @@
 //!
 //! This module establishes the durable record contract before queue integration.
 
+use crate::{AsrEvent, EventKind};
+use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use crate::{AsrEvent, EventKind};
 
 const MAGIC: &[u8; 4] = b"ASRJ";
 const VERSION: u16 = 1;
@@ -35,16 +35,32 @@ impl std::fmt::Display for JournalError {
         match self {
             Self::Io(e) => write!(f, "ASR event journal I/O: {e}"),
             Self::Encode(e) => write!(f, "ASR event journal encoding: {e}"),
-            Self::InvalidHeader { offset, reason } => write!(f, "invalid ASR journal record at {offset}: {reason}"),
-            Self::ChecksumMismatch { offset } => write!(f, "ASR journal checksum mismatch at {offset}"),
-            Self::NonMonotonicSequence { offset } => write!(f, "ASR journal sequence is not increasing at {offset}"),
-            Self::PayloadTooLarge { length } => write!(f, "ASR journal payload is too large: {length}"),
+            Self::InvalidHeader { offset, reason } => {
+                write!(f, "invalid ASR journal record at {offset}: {reason}")
+            }
+            Self::ChecksumMismatch { offset } => {
+                write!(f, "ASR journal checksum mismatch at {offset}")
+            }
+            Self::NonMonotonicSequence { offset } => {
+                write!(f, "ASR journal sequence is not increasing at {offset}")
+            }
+            Self::PayloadTooLarge { length } => {
+                write!(f, "ASR journal payload is too large: {length}")
+            }
         }
     }
 }
 impl std::error::Error for JournalError {}
-impl From<io::Error> for JournalError { fn from(e: io::Error) -> Self { Self::Io(e) } }
-impl From<serde_json::Error> for JournalError { fn from(e: serde_json::Error) -> Self { Self::Encode(e) } }
+impl From<io::Error> for JournalError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<serde_json::Error> for JournalError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Encode(e)
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct EventDto {
@@ -83,26 +99,52 @@ struct EventDto {
 impl EventDto {
     fn from_event(e: &AsrEvent) -> Self {
         let (kind_code, kind_unknown) = match e.kind {
-            EventKind::Partial => (1, false), EventKind::Final => (2, false),
-            EventKind::Speaker => (3, false), EventKind::Polished => (4, false),
-            EventKind::Metrics => (5, false), EventKind::Error => (6, false),
-            EventKind::Turn => (7, false), EventKind::Overlap => (8, false),
-            EventKind::Relabel => (9, false), EventKind::LlmContext => (10, false),
-            EventKind::Correction => (11, false), EventKind::Normalized => (12, false),
+            EventKind::Partial => (1, false),
+            EventKind::Final => (2, false),
+            EventKind::Speaker => (3, false),
+            EventKind::Polished => (4, false),
+            EventKind::Metrics => (5, false),
+            EventKind::Error => (6, false),
+            EventKind::Turn => (7, false),
+            EventKind::Overlap => (8, false),
+            EventKind::Relabel => (9, false),
+            EventKind::LlmContext => (10, false),
+            EventKind::Correction => (11, false),
+            EventKind::Normalized => (12, false),
             EventKind::Unknown(raw) => (raw, true),
         };
         Self {
-            kind_code, kind_unknown, event_sequence: e.seq, text: e.text.clone(),
-            raw_text: e.raw_text.clone(), speaker: e.speaker.clone(),
-            other_speaker: e.other_speaker.clone(), speaker_name: e.speaker_name.clone(),
-            speaker_status: e.speaker_status.clone(), speaker_confidence: e.speaker_confidence.to_bits(),
-            t0: e.t0.to_bits(), t1: e.t1.to_bits(), speech_t0: e.speech_t0.to_bits(), speech_t1: e.speech_t1.to_bits(),
-            t0_unix: e.t0_unix.to_bits(), t1_unix: e.t1_unix.to_bits(), char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
-            turn_index: e.turn_index, speaker_count: e.speaker_count, overlapped: e.overlapped,
-            backchannel: e.backchannel, correction_applied: e.correction_applied,
-            correction_prob: e.correction_prob.to_bits(), correction_options: e.correction_options.clone(),
-            rtf: e.rtf.to_bits(), audio_sec: e.audio_sec.to_bits(), wall_sec: e.wall_sec.to_bits(), rss_bytes: e.rss_bytes,
-            channel: e.channel, language: e.language.clone(), lost_head_sec: e.lost_head_sec.to_bits(),
+            kind_code,
+            kind_unknown,
+            event_sequence: e.seq,
+            text: e.text.clone(),
+            raw_text: e.raw_text.clone(),
+            speaker: e.speaker.clone(),
+            other_speaker: e.other_speaker.clone(),
+            speaker_name: e.speaker_name.clone(),
+            speaker_status: e.speaker_status.clone(),
+            speaker_confidence: e.speaker_confidence.to_bits(),
+            t0: e.t0.to_bits(),
+            t1: e.t1.to_bits(),
+            speech_t0: e.speech_t0.to_bits(),
+            speech_t1: e.speech_t1.to_bits(),
+            t0_unix: e.t0_unix.to_bits(),
+            t1_unix: e.t1_unix.to_bits(),
+            char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
+            turn_index: e.turn_index,
+            speaker_count: e.speaker_count,
+            overlapped: e.overlapped,
+            backchannel: e.backchannel,
+            correction_applied: e.correction_applied,
+            correction_prob: e.correction_prob.to_bits(),
+            correction_options: e.correction_options.clone(),
+            rtf: e.rtf.to_bits(),
+            audio_sec: e.audio_sec.to_bits(),
+            wall_sec: e.wall_sec.to_bits(),
+            rss_bytes: e.rss_bytes,
+            channel: e.channel,
+            language: e.language.clone(),
+            lost_head_sec: e.lost_head_sec.to_bits(),
         }
     }
     fn into_event(self, stream: u64, offset: u64) -> Result<AsrEvent, JournalError> {
@@ -110,33 +152,72 @@ impl EventDto {
             EventKind::Unknown(self.kind_code)
         } else {
             match self.kind_code {
-                1 => EventKind::Partial, 2 => EventKind::Final, 3 => EventKind::Speaker,
-                4 => EventKind::Polished, 5 => EventKind::Metrics, 6 => EventKind::Error,
-                7 => EventKind::Turn, 8 => EventKind::Overlap, 9 => EventKind::Relabel,
-                10 => EventKind::LlmContext, 11 => EventKind::Correction,
+                1 => EventKind::Partial,
+                2 => EventKind::Final,
+                3 => EventKind::Speaker,
+                4 => EventKind::Polished,
+                5 => EventKind::Metrics,
+                6 => EventKind::Error,
+                7 => EventKind::Turn,
+                8 => EventKind::Overlap,
+                9 => EventKind::Relabel,
+                10 => EventKind::LlmContext,
+                11 => EventKind::Correction,
                 12 => EventKind::Normalized,
-                _ => return Err(JournalError::InvalidHeader { offset, reason: "unknown stable event kind code" }),
+                _ => {
+                    return Err(JournalError::InvalidHeader {
+                        offset,
+                        reason: "unknown stable event kind code",
+                    });
+                }
             }
         };
         Ok(AsrEvent {
-            kind, seq: self.event_sequence, stream, received_at: std::time::Instant::now(),
-            text: self.text, raw_text: self.raw_text, speaker: self.speaker,
-            other_speaker: self.other_speaker, speaker_name: self.speaker_name,
-            speaker_status: self.speaker_status, speaker_confidence: f64::from_bits(self.speaker_confidence),
-            t0: f64::from_bits(self.t0), t1: f64::from_bits(self.t1), speech_t0: f64::from_bits(self.speech_t0), speech_t1: f64::from_bits(self.speech_t1),
-            t0_unix: f64::from_bits(self.t0_unix), t1_unix: f64::from_bits(self.t1_unix), char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
-            turn_index: self.turn_index, speaker_count: self.speaker_count,
-            overlapped: self.overlapped, backchannel: self.backchannel,
-            correction_applied: self.correction_applied, correction_prob: f64::from_bits(self.correction_prob),
-            correction_options: self.correction_options, rtf: f64::from_bits(self.rtf), audio_sec: f64::from_bits(self.audio_sec),
-            wall_sec: f64::from_bits(self.wall_sec), rss_bytes: self.rss_bytes, channel: self.channel,
-            language: self.language, lost_head_sec: f64::from_bits(self.lost_head_sec),
+            kind,
+            seq: self.event_sequence,
+            stream,
+            received_at: std::time::Instant::now(),
+            text: self.text,
+            raw_text: self.raw_text,
+            speaker: self.speaker,
+            other_speaker: self.other_speaker,
+            speaker_name: self.speaker_name,
+            speaker_status: self.speaker_status,
+            speaker_confidence: f64::from_bits(self.speaker_confidence),
+            t0: f64::from_bits(self.t0),
+            t1: f64::from_bits(self.t1),
+            speech_t0: f64::from_bits(self.speech_t0),
+            speech_t1: f64::from_bits(self.speech_t1),
+            t0_unix: f64::from_bits(self.t0_unix),
+            t1_unix: f64::from_bits(self.t1_unix),
+            char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
+            turn_index: self.turn_index,
+            speaker_count: self.speaker_count,
+            overlapped: self.overlapped,
+            backchannel: self.backchannel,
+            correction_applied: self.correction_applied,
+            correction_prob: f64::from_bits(self.correction_prob),
+            correction_options: self.correction_options,
+            rtf: f64::from_bits(self.rtf),
+            audio_sec: f64::from_bits(self.audio_sec),
+            wall_sec: f64::from_bits(self.wall_sec),
+            rss_bytes: self.rss_bytes,
+            channel: self.channel,
+            language: self.language,
+            lost_head_sec: f64::from_bits(self.lost_head_sec),
         })
     }
 }
 
 #[derive(Debug)]
-pub struct DurableEventJournal { path: PathBuf, file: File, next_sequence: u64, read_offset: u64, read_previous: u64, poisoned: bool }
+pub struct DurableEventJournal {
+    path: PathBuf,
+    file: File,
+    next_sequence: u64,
+    read_offset: u64,
+    read_previous: u64,
+    poisoned: bool,
+}
 impl DurableEventJournal {
     /// Open or create the journal. Only an incomplete final record is truncated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
