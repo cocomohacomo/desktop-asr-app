@@ -104,13 +104,17 @@ export function spanText(
   segments: readonly { id: string; text: string }[],
   range: TextSpan,
 ): string {
-  const ids = segmentsInSpan(segments, range);
-  return ids
-    .map((id) => {
-      const text = segments.find((s) => s.id === id)!.text;
-      const from = id === range.start.segmentId ? range.start.offset : 0;
-      const to = id === range.end.segmentId ? range.end.offset : undefined;
-      return graphemeSlice(text, from, to);
+  const fromIndex = segments.findIndex((segment) => segment.id === range.start.segmentId);
+  const toIndex = segments.findIndex((segment) => segment.id === range.end.segmentId);
+  if (fromIndex < 0 || toIndex < fromIndex) return "";
+  return segments
+    .slice(fromIndex, toIndex + 1)
+    .map((segment) => {
+      const from =
+        segment.id === range.start.segmentId ? range.start.offset : 0;
+      const to =
+        segment.id === range.end.segmentId ? range.end.offset : undefined;
+      return graphemeSlice(segment.text, from, to);
     })
     .join("\n");
 }
