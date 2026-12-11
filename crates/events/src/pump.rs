@@ -36,7 +36,7 @@ struct Shared<E> {
     queued_at: Mutex<HashMap<u64, (Instant, u64)>>,
 }
 
-/// EventPump の累積・滞留メトリクス。
+/// `EventPump` の累積・滞留メトリクス。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EventPumpStats {
     pub accepted: u64,
