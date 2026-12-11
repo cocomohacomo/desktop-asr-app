@@ -237,7 +237,11 @@ impl AsrMailboxMetrics {
             partial_accepted: self.partial_accepted.load(Ordering::Acquire),
             semantic_accepted: self.semantic_accepted.load(Ordering::Acquire),
             control_accepted: self.control_accepted.load(Ordering::Acquire),
-            oldest_pending_age: enqueued.values().map(|(at, _)| at.elapsed()).max().unwrap_or_default(),
+            oldest_pending_age: enqueued
+                .values()
+                .map(|(at, _)| at.elapsed())
+                .max()
+                .unwrap_or_default(),
         }
     }
 }
@@ -256,16 +260,37 @@ impl QueuedAsr {
         let id = metrics.next_id.fetch_add(1, Ordering::AcqRel) + 1;
         let pending = metrics.pending.fetch_add(1, Ordering::AcqRel) + 1;
         metrics.peak_pending.fetch_max(pending, Ordering::AcqRel);
-        let queued_bytes = metrics.queued_payload_bytes.fetch_add(bytes, Ordering::AcqRel) + bytes;
-        metrics.peak_queued_payload_bytes.fetch_max(queued_bytes, Ordering::AcqRel);
+        let queued_bytes = metrics
+            .queued_payload_bytes
+            .fetch_add(bytes, Ordering::AcqRel)
+            + bytes;
+        metrics
+            .peak_queued_payload_bytes
+            .fetch_max(queued_bytes, Ordering::AcqRel);
         metrics.accepted.fetch_add(1, Ordering::AcqRel);
         match &delivery {
-            Delivery::Partial(_) => { metrics.partial_accepted.fetch_add(1, Ordering::AcqRel); }
-            Delivery::Event(_) => { metrics.semantic_accepted.fetch_add(1, Ordering::AcqRel); }
-            _ => { metrics.control_accepted.fetch_add(1, Ordering::AcqRel); }
+            Delivery::Partial(_) => {
+                metrics.partial_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+            Delivery::Event(_) => {
+                metrics.semantic_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+            _ => {
+                metrics.control_accepted.fetch_add(1, Ordering::AcqRel);
+            }
         }
-        metrics.enqueued.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (Instant::now(), bytes));
-        Self { generation, delivery: Some(Box::new(delivery)), id, metrics, applied: false }
+        metrics
+            .enqueued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (Instant::now(), bytes));
+        Self {
+            generation,
+            delivery: Some(Box::new(delivery)),
+            id,
+            metrics,
+            applied: false,
+        }
     }
 
     fn mark_send_failed(&mut self) {
