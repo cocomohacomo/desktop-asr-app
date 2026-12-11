@@ -225,17 +225,35 @@ impl DurableEventJournal {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
         let last_sequence = scan_and_repair(&mut file)?;
         let next_sequence = last_sequence.checked_add(1).unwrap_or(u64::MAX);
         file.seek(SeekFrom::Start(0))?;
-        Ok(Self { path, file, next_sequence, read_offset: 0, read_previous: 0, poisoned: false })
+        Ok(Self {
+            path,
+            file,
+            next_sequence,
+            read_offset: 0,
+            read_previous: 0,
+            poisoned: false,
+        })
     }
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     /// Read the next validated record without loading the complete journal into memory.
     pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
-        let Some((record, next_offset)) = read_record(&mut self.file, self.read_offset, self.read_previous, false)? else { return Ok(None); };
+        let Some((record, next_offset)) =
+            read_record(&mut self.file, self.read_offset, self.read_previous, false)?
+        else {
+            return Ok(None);
+        };
         self.read_previous = record.sequence;
         self.read_offset = next_offset;
         Ok(Some(record))
@@ -245,17 +263,28 @@ impl DurableEventJournal {
     pub fn append(&mut self, generation: u64, event: &AsrEvent) -> Result<u64, JournalError> {
         let offset = self.file.seek(SeekFrom::End(0))?;
         if self.poisoned {
-            return Err(JournalError::InvalidHeader { offset, reason: "journal requires reopen after a failed append" });
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal requires reopen after a failed append",
+            });
         }
         if event.kind == EventKind::Partial {
-            return Err(JournalError::InvalidHeader { offset, reason: "Partial events are coalesced in memory" });
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "Partial events are coalesced in memory",
+            });
         }
         if self.next_sequence == u64::MAX {
-            return Err(JournalError::InvalidHeader { offset, reason: "journal sequence exhausted" });
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal sequence exhausted",
+            });
         }
         let payload = serde_json::to_vec(&EventDto::from_event(event))?;
         if payload.len() > MAX_PAYLOAD_LEN || payload.len() > u32::MAX as usize {
-            return Err(JournalError::PayloadTooLarge { length: payload.len() });
+            return Err(JournalError::PayloadTooLarge {
+                length: payload.len(),
+            });
         }
         let sequence = self.next_sequence;
         let mut header = [0_u8; HEADER_LEN];
@@ -307,28 +336,52 @@ fn read_record(
     while read < HEADER_LEN {
         let count = file.read(&mut header[read..])?;
         if count == 0 {
-            if read == 0 { return Ok(None); }
+            if read == 0 {
+                return Ok(None);
+            }
             if truncate_torn_tail {
                 file.set_len(offset)?;
                 file.sync_data()?;
                 return Ok(None);
             }
-            return Err(JournalError::InvalidHeader { offset, reason: "truncated header after open" });
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "truncated header after open",
+            });
         }
         read += count;
     }
-    if &header[..4] != MAGIC { return Err(JournalError::InvalidHeader { offset, reason: "bad magic" }); }
+    if &header[..4] != MAGIC {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "bad magic",
+        });
+    }
     let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed header"));
     let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed header"));
-    if version != VERSION { return Err(JournalError::InvalidHeader { offset, reason: "unsupported version" }); }
-    if flags != 0 { return Err(JournalError::InvalidHeader { offset, reason: "unsupported flags" }); }
+    if version != VERSION {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "unsupported version",
+        });
+    }
+    if flags != 0 {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "unsupported flags",
+        });
+    }
     let sequence = u64::from_le_bytes(header[8..16].try_into().expect("fixed header"));
     let generation = u64::from_le_bytes(header[16..24].try_into().expect("fixed header"));
     let stream = u64::from_le_bytes(header[24..32].try_into().expect("fixed header"));
     let length = u32::from_le_bytes(header[32..36].try_into().expect("fixed header")) as usize;
     let expected_crc = u32::from_le_bytes(header[36..40].try_into().expect("fixed header"));
-    if length > MAX_PAYLOAD_LEN { return Err(JournalError::PayloadTooLarge { length }); }
-    if sequence <= previous { return Err(JournalError::NonMonotonicSequence { offset }); }
+    if length > MAX_PAYLOAD_LEN {
+        return Err(JournalError::PayloadTooLarge { length });
+    }
+    if sequence <= previous {
+        return Err(JournalError::NonMonotonicSequence { offset });
+    }
     let mut payload = vec![0_u8; length];
     let mut payload_read = 0;
     while payload_read < length {
@@ -339,23 +392,43 @@ fn read_record(
                 file.sync_data()?;
                 return Ok(None);
             }
-            return Err(JournalError::InvalidHeader { offset, reason: "truncated payload after open" });
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "truncated payload after open",
+            });
         }
         payload_read += count;
     }
-    if crc32c_parts(&header[..36], &payload) != expected_crc { return Err(JournalError::ChecksumMismatch { offset }); }
+    if crc32c_parts(&header[..36], &payload) != expected_crc {
+        return Err(JournalError::ChecksumMismatch { offset });
+    }
     let dto: EventDto = serde_json::from_slice(&payload)?;
     let event = dto.into_event(stream, offset)?;
-    if event.kind == EventKind::Partial { return Err(JournalError::InvalidHeader { offset, reason: "journal contains Partial" }); }
+    if event.kind == EventKind::Partial {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "journal contains Partial",
+        });
+    }
     let next_offset = offset + HEADER_LEN as u64 + length as u64;
-    Ok(Some((JournalRecord { sequence, generation, stream, event }, next_offset)))
+    Ok(Some((
+        JournalRecord {
+            sequence,
+            generation,
+            stream,
+            event,
+        },
+        next_offset,
+    )))
 }
 
 fn crc32c_parts(header: &[u8], payload: &[u8]) -> u32 {
     let mut crc = !0_u32;
     for byte in header.iter().chain(payload) {
         crc ^= u32::from(*byte);
-        for _ in 0..8 { crc = (crc >> 1) ^ (0x82f6_3b78 & 0_u32.wrapping_sub(crc & 1)); }
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 & 0_u32.wrapping_sub(crc & 1));
+        }
     }
     !crc
 }
