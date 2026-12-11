@@ -95,14 +95,14 @@ impl EventDto {
             kind_code, kind_unknown, event_sequence: e.seq, text: e.text.clone(),
             raw_text: e.raw_text.clone(), speaker: e.speaker.clone(),
             other_speaker: e.other_speaker.clone(), speaker_name: e.speaker_name.clone(),
-            speaker_status: e.speaker_status.clone(), \speaker_confidence: e.speaker_confidence.to_bits(),
-            \t0: e.t0.to_bits(), \t1: e.t1.to_bits(), \speech_t0: e.speech_t0.to_bits(), \speech_t1: e.speech_t1.to_bits(),
-            \t0_unix: e.t0_unix.to_bits(), \t1_unix: e.t1_unix.to_bits(), char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
+            speaker_status: e.speaker_status.clone(), speaker_confidence: e.speaker_confidence.to_bits(),
+            t0: e.t0.to_bits(), t1: e.t1.to_bits(), speech_t0: e.speech_t0.to_bits(), speech_t1: e.speech_t1.to_bits(),
+            t0_unix: e.t0_unix.to_bits(), t1_unix: e.t1_unix.to_bits(), char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
             turn_index: e.turn_index, speaker_count: e.speaker_count, overlapped: e.overlapped,
             backchannel: e.backchannel, correction_applied: e.correction_applied,
-            \correction_prob: e.correction_prob.to_bits(), correction_options: e.correction_options.clone(),
-            \rtf: e.rtf.to_bits(), \audio_sec: e.audio_sec.to_bits(), \wall_sec: e.wall_sec.to_bits(), rss_bytes: e.rss_bytes,
-            channel: e.channel, language: e.language.clone(), \lost_head_sec: e.lost_head_sec.to_bits(),
+            correction_prob: e.correction_prob.to_bits(), correction_options: e.correction_options.clone(),
+            rtf: e.rtf.to_bits(), audio_sec: e.audio_sec.to_bits(), wall_sec: e.wall_sec.to_bits(), rss_bytes: e.rss_bytes,
+            channel: e.channel, language: e.language.clone(), lost_head_sec: e.lost_head_sec.to_bits(),
         }
     }
     fn into_event(self, stream: u64, offset: u64) -> Result<AsrEvent, JournalError> {
@@ -122,15 +122,15 @@ impl EventDto {
             kind, seq: self.event_sequence, stream, received_at: std::time::Instant::now(),
             text: self.text, raw_text: self.raw_text, speaker: self.speaker,
             other_speaker: self.other_speaker, speaker_name: self.speaker_name,
-            speaker_status: self.speaker_status, \speaker_confidence: f64::from_bits(self.speaker_confidence),
-            \t0: f64::from_bits(self.t0), \t1: f64::from_bits(self.t1), \speech_t0: f64::from_bits(self.speech_t0), \speech_t1: f64::from_bits(self.speech_t1),
-            \t0_unix: f64::from_bits(self.t0_unix), \t1_unix: f64::from_bits(self.t1_unix), char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
+            speaker_status: self.speaker_status, speaker_confidence: f64::from_bits(self.speaker_confidence),
+            t0: f64::from_bits(self.t0), t1: f64::from_bits(self.t1), speech_t0: f64::from_bits(self.speech_t0), speech_t1: f64::from_bits(self.speech_t1),
+            t0_unix: f64::from_bits(self.t0_unix), t1_unix: f64::from_bits(self.t1_unix), char_times: self.char_times.into_iter().map(f64::from_bits).collect(),
             turn_index: self.turn_index, speaker_count: self.speaker_count,
             overlapped: self.overlapped, backchannel: self.backchannel,
-            correction_applied: self.correction_applied, \correction_prob: f64::from_bits(self.correction_prob),
-            correction_options: self.correction_options, \rtf: f64::from_bits(self.rtf), \audio_sec: f64::from_bits(self.audio_sec),
-            \wall_sec: f64::from_bits(self.wall_sec), rss_bytes: self.rss_bytes, channel: self.channel,
-            language: self.language, \lost_head_sec: f64::from_bits(self.lost_head_sec),
+            correction_applied: self.correction_applied, correction_prob: f64::from_bits(self.correction_prob),
+            correction_options: self.correction_options, rtf: f64::from_bits(self.rtf), audio_sec: f64::from_bits(self.audio_sec),
+            wall_sec: f64::from_bits(self.wall_sec), rss_bytes: self.rss_bytes, channel: self.channel,
+            language: self.language, lost_head_sec: f64::from_bits(self.lost_head_sec),
         })
     }
 }
