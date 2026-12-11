@@ -109,7 +109,9 @@ impl<E> EventPoster<E> {
         let bytes = (self.shared.size_of)(&event);
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
         let pending_bytes = self.shared.pending_bytes.fetch_add(bytes, Ordering::AcqRel) + bytes;
-        self.shared.peak_pending_bytes.fetch_max(pending_bytes, Ordering::AcqRel);
+        self.shared
+            .peak_pending_bytes
+            .fetch_max(pending_bytes, Ordering::AcqRel);
         self.shared.peak.fetch_max(now, Ordering::AcqRel);
         self.shared
             .queued_at
@@ -165,7 +167,11 @@ impl<E> EventPoster<E> {
     }
 
     pub fn stats(&self) -> EventPumpStats {
-        let queued = self.shared.queued_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let queued = self
+            .shared
+            .queued_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         EventPumpStats {
             accepted: self.shared.accepted.load(Ordering::Acquire),
             completed: self.shared.completed_count.load(Ordering::Acquire),
@@ -173,7 +179,11 @@ impl<E> EventPoster<E> {
             peak_pending: self.shared.peak.load(Ordering::Acquire),
             pending_payload_bytes: self.shared.pending_bytes.load(Ordering::Acquire),
             peak_pending_payload_bytes: self.shared.peak_pending_bytes.load(Ordering::Acquire),
-            oldest_pending_age: queued.values().map(|(at, _)| at.elapsed()).max().unwrap_or_default(),
+            oldest_pending_age: queued
+                .values()
+                .map(|(at, _)| at.elapsed())
+                .max()
+                .unwrap_or_default(),
         }
     }
 }
@@ -244,7 +254,9 @@ impl<E: Send + 'static> EventPump<E> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&sequence)
                         .map_or(0, |(_, bytes)| bytes);
-                    worker_shared.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
+                    worker_shared
+                        .pending_bytes
+                        .fetch_sub(bytes, Ordering::AcqRel);
                     worker_shared.completed_count.fetch_add(1, Ordering::AcqRel);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
                     let _guard = worker_shared
@@ -545,7 +557,6 @@ mod tests {
         assert_eq!(late.pending(), 0);
     }
 }
-
 
 #[cfg(test)]
 mod pressure_metrics_tests {
