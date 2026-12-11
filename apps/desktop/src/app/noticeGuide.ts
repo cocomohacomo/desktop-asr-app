@@ -9,7 +9,18 @@ export interface NoticeGuide {
   impact: string;
   preserved?: string;
   next: string;
+  /** 次の操作へ 1 クリックで進むボタン（C1）。無ければ説明だけ。 */
+  action?: NoticeAction;
 }
+
+/** 知らせから進める次の操作。画面側（AppShell）が実行する。 */
+export type NoticeAction = "saveAs" | "openAsrSettings" | "openSettings";
+
+export const NOTICE_ACTION_LABELS: Record<NoticeAction, string> = {
+  saveAs: "別名で保存",
+  openAsrSettings: "認識設定を開く",
+  openSettings: "設定を開く",
+};
 
 const SAVED_FILE = "保存済みのプロジェクトファイルは変わりません。";
 const EDITS_KEPT =
@@ -22,21 +33,25 @@ const GUIDES: Record<string, NoticeGuide> = {
     impact: "プロジェクトを保存できませんでした。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,
     next: "保存先の空き容量・書き込み権限を確かめて保存し直すか、別名で保存してください。",
+    action: "saveAs",
   },
   saveConflict: {
     impact: "保存先のファイルがほかから変更されています。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,
     next: "上書きせず、別名で保存してから内容を見比べてください。",
+    action: "saveAs",
   },
   readOnly: {
     impact: "このプロジェクトは読み取り専用で開いています。",
     preserved: SAVED_FILE,
     next: "編集するには別名で保存してください。",
+    action: "saveAs",
   },
   recordingDeviceLost: {
     impact: "録音デバイスが外れたため、録音を止めました。",
     preserved: "それまでに取得した音声は保持しています。",
     next: "デバイスをつなぎ直すか、設定の「音声入力デバイス」で選び直してから録音を再開してください。",
+    action: "openSettings",
   },
   recordingPersistFailed: {
     impact: "録音は続けていますが、録音ファイルへ書き込めていません。",
@@ -68,11 +83,13 @@ const GUIDES: Record<string, NoticeGuide> = {
     impact: "文字起こしが止まりました。",
     preserved: "ここまでに確定した本文と音声は残っています。",
     next: "認識設定を確かめてから、文字起こしをやり直してください。",
+    action: "openAsrSettings",
   },
   asrUnavailable: {
     impact: "音声認識を使えません。",
     preserved: "録音・編集・保存はそのまま使えます。",
     next: "認識設定の状態を確かめてください。",
+    action: "openAsrSettings",
   },
   asrInputLost: {
     impact: "認識が追いつかず、一部の区間を認識していません。",
@@ -83,6 +100,7 @@ const GUIDES: Record<string, NoticeGuide> = {
     impact: "認識の設定を反映できませんでした。",
     preserved: "前に動いた設定があれば、その設定で認識を続けます。",
     next: "認識設定を見直してください。",
+    action: "openAsrSettings",
   },
   reRecognitionFailed: {
     impact: "再認識できませんでした。",
@@ -98,6 +116,7 @@ const GUIDES: Record<string, NoticeGuide> = {
     impact: "設定を保存できませんでした。",
     preserved: "変更はこの起動中だけ有効で、アプリを閉じると失われます。",
     next: "保存先の空き容量・権限を確かめてください。",
+    action: "openSettings",
   },
   dictionaryNotWritten: {
     impact: "辞書を音声認識へ渡せませんでした。",
@@ -113,6 +132,7 @@ const GUIDES: Record<string, NoticeGuide> = {
     impact: "設定・辞書を戻せませんでした。",
     preserved: SETTINGS_KEPT,
     next: "別の世代を選んで戻し直してください。",
+    action: "openSettings",
   },
   backupFailed: {
     impact: "プロジェクトのバックアップを作れませんでした。",
@@ -201,11 +221,13 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     impact: "メモリが足りないため使えません。",
     preserved: NOTHING_CHANGED,
     next: "ほかのアプリを閉じるか、軽い設定に変えてください。",
+    action: "openAsrSettings",
   },
   FeatureUnavailable: {
     impact: "この環境では使えない機能です。",
     preserved: NOTHING_CHANGED,
     next: "設定で機能の状態と理由を確かめてください。",
+    action: "openAsrSettings",
   },
   UnknownVoiceprint: {
     impact: "声紋が見つかりません。",
@@ -226,6 +248,7 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     impact: "保存先が決まっていません。",
     preserved: EDITS_KEPT,
     next: "別名で保存して保存先を選んでください。",
+    action: "saveAs",
   },
   ProjectUnreadable: {
     impact: "プロジェクトを読めません。",

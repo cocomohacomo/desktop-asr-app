@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { noticeGuide, rejectGuide } from "./noticeGuide.ts";
+import {
+  NOTICE_ACTION_LABELS,
+  noticeGuide,
+  rejectGuide,
+} from "./noticeGuide.ts";
 
 describe("noticeGuide", () => {
   it("既知のエラーは影響・データ・次の操作を持つ", () => {
@@ -29,6 +33,21 @@ describe("noticeGuide", () => {
       "FileAccess",
     ] as const) {
       expect(rejectGuide(code).next).toBeTruthy();
+    }
+  });
+
+  it("主要なエラーは次の操作をボタンで持つ（C1）", () => {
+    expect(noticeGuide("saveFailed", "error")?.action).toBe("saveAs");
+    expect(noticeGuide("asrFailed", "error")?.action).toBe("openAsrSettings");
+    expect(noticeGuide("recordingDeviceLost", "error")?.action).toBe(
+      "openSettings",
+    );
+    expect(rejectGuide("SaveLocationRequired").action).toBe("saveAs");
+    expect(rejectGuide("MemoryLimited").action).toBe("openAsrSettings");
+    // 未知のエラーは押して進める先が無い。
+    expect(noticeGuide("unknownCode", "error")?.action).toBeUndefined();
+    for (const label of Object.values(NOTICE_ACTION_LABELS)) {
+      expect(label.length).toBeGreaterThan(0);
     }
   });
 });

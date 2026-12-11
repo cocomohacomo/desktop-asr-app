@@ -5,13 +5,19 @@ import type {
 } from "@desktop-asr/contract";
 import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
 import styles from "./StatusBar.module.css";
-import { rejectGuide } from "../app/noticeGuide.ts";
+import {
+  NOTICE_ACTION_LABELS,
+  rejectGuide,
+  type NoticeAction,
+} from "../app/noticeGuide.ts";
 
 export interface StatusBarProps {
   status: StatusView | null;
   lastResult: CommandResult | null;
   /** 録音中の入力レベル（0〜1）。 */
   inputLevel?: number;
+  /** 拒否の説明の「次の操作」を実行する（C1）。 */
+  onAction?: (action: NoticeAction) => void;
 }
 
 function recordingLabel(status: StatusView): string {
@@ -95,7 +101,12 @@ export function StatusBar({
   status,
   lastResult,
   inputLevel = 0,
+  onAction,
 }: StatusBarProps) {
+  const rejectAction =
+    lastResult?.status === "rejected"
+      ? rejectGuide(lastResult.code).action
+      : undefined;
   if (!status) return <div className={styles.bar} role="status" />;
   const recording = status.recording.state === "recording";
   const device = status.recording.device
@@ -161,6 +172,15 @@ export function StatusBar({
           <span className={styles.next}>
             {rejectGuide(lastResult.code).next}
           </span>
+          {rejectAction && onAction && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={() => onAction(rejectAction)}
+            >
+              {NOTICE_ACTION_LABELS[rejectAction]}
+            </button>
+          )}
         </span>
       ) : (
         issues[0] && (

@@ -15,10 +15,7 @@ import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
-import {
-  runWithUnsavedConfirm,
-  type UnsavedDecision,
-} from "./unsavedFlow.ts";
+import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
 
 export interface AppShellProps {
@@ -55,12 +52,10 @@ const PATH_KINDS = {
 /**
  * ホーム / 編集 / ライブラリを切り替えるアプリ殻。
  */
-export function AppShell({
-  backend,
-  initialScreen = "home",
-}: AppShellProps) {
+export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const session = useDocumentSession(backend);
   const [screen, setScreen] = useState<Screen>(initialScreen);
+  const [asrSettingsRequest, setAsrSettingsRequest] = useState(0);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");
   const [openSearch, setOpenSearch] = useState(false);
   const [returnScreen, setReturnScreen] = useState<Screen>("home");
@@ -74,11 +69,7 @@ export function AppShell({
 
   useEffect(() => {
     const name = new URLSearchParams(window.location.search).get("scenario");
-    if (
-      name === "home" ||
-      name === "leftovers" ||
-      name === "recoveries"
-    ) {
+    if (name === "home" || name === "leftovers" || name === "recoveries") {
       setScreen("home");
       return;
     }
@@ -125,7 +116,9 @@ export function AppShell({
   /** 名前を付けて保存の初期のファイル名。 */
   const suggestedName = () => {
     const name = session.project?.name ?? "無題";
-    return name.endsWith(".vdoc") ? name : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
+    return name.endsWith(".vdoc")
+      ? name
+      : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
   };
 
   const onSave = () =>
@@ -185,7 +178,10 @@ export function AppShell({
     if (!importPath) return;
     setImporting(true);
     try {
-      const result = await session.run({ type: "ImportAudio", path: importPath });
+      const result = await session.run({
+        type: "ImportAudio",
+        path: importPath,
+      });
       if (result.status !== "accepted") return;
       if (importSavePath) {
         await session.run({ type: "SaveAs", path: importSavePath });
@@ -302,6 +298,7 @@ export function AppShell({
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
+          asrSettingsRequest={asrSettingsRequest}
         />
       )}
 
@@ -367,6 +364,15 @@ export function AppShell({
       <NoticeStack
         notices={session.notices}
         onDismiss={session.dismissNotice}
+        onAction={(action, notice) => {
+          session.dismissNotice(notice.id);
+          if (action === "saveAs") onSaveAs();
+          else if (action === "openSettings") openLibraries("settings", screen);
+          else {
+            if (session.document) setScreen("editor");
+            setAsrSettingsRequest((n) => n + 1);
+          }
+        }}
         onAcceptTerm={(notice) => {
           const dictionaryId =
             session.dictionaries.find((d) => !d.common)?.id ??

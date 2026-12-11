@@ -58,3 +58,15 @@
   color: var(--text-secondary);
   margin-left: var(--space-2);
 }
+
+/* 拒否の説明から次の操作へ進むボタン（C1）。 */
+.action {
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

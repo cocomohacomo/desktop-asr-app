@@ -31,6 +31,7 @@ import {
   transcriptTitle,
 } from "./editorState.ts";
 import { formatClock } from "./format.ts";
+import type { NoticeAction } from "./noticeGuide.ts";
 import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
 import {
@@ -60,6 +61,8 @@ export interface MainEditorProps {
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
+  /** 増えるたびに認識設定ペインを開く（知らせの「認識設定を開く」, C1）。 */
+  asrSettingsRequest?: number;
 }
 
 /**
@@ -77,12 +80,22 @@ export function MainEditor({
   onOpenLibraries,
   leftovers,
   recoveries,
+  asrSettingsRequest = 0,
 }: MainEditorProps) {
   // 再生位置・入力レベル・波形は使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
+  // 知らせの「認識設定を開く」（C1）: 右の認識設定ペインを開く。
+  useEffect(() => {
+    if (asrSettingsRequest) setRightCollapsed(false);
+  }, [asrSettingsRequest]);
+  const runNoticeAction = (action: NoticeAction) => {
+    if (action === "saveAs") onSaveAs();
+    else if (action === "openAsrSettings") setRightCollapsed(false);
+    else onOpenLibraries("settings");
+  };
   const [waveformCollapsed, setWaveformCollapsed] = useState(false);
   const [leftMode, setLeftMode] = useState<"chunks" | "search">(
     initialLeftMode,
@@ -303,6 +316,7 @@ export function MainEditor({
         store={stream}
         status={session.status}
         lastResult={session.lastResult}
+        onAction={runNoticeAction}
       />
       {session.project?.readOnly && (
         <ReadOnlyBanner reason={session.project.readOnly} onSaveAs={onSaveAs} />

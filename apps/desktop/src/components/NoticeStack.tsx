@@ -1,5 +1,9 @@
 import { noticeTitle, shouldShowNoticeMessage } from "../app/noticeLabels.ts";
-import { noticeGuide } from "../app/noticeGuide.ts";
+import {
+  NOTICE_ACTION_LABELS,
+  noticeGuide,
+  type NoticeAction,
+} from "../app/noticeGuide.ts";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import styles from "./NoticeStack.module.css";
 
@@ -7,6 +11,8 @@ export interface NoticeStackProps {
   notices: NoticeItem[];
   onDismiss: (id: number) => void;
   onAcceptTerm?: (notice: NoticeItem) => void;
+  /** 説明の「次の操作」を実行する（C1）。無ければボタンを出さない。 */
+  onAction?: (action: NoticeAction, notice: NoticeItem) => void;
 }
 
 /** Notice イベントの短い通知（利用者向け見出し。コードは title 詳細）。 */
@@ -14,6 +20,7 @@ export function NoticeStack({
   notices,
   onDismiss,
   onAcceptTerm,
+  onAction,
 }: NoticeStackProps) {
   if (notices.length === 0) return null;
   return (
@@ -56,6 +63,15 @@ export function NoticeStack({
               )}
             </div>
             <div className={styles.actions}>
+              {guide?.action && onAction && (
+                <button
+                  type="button"
+                  className={styles.dismiss}
+                  onClick={() => onAction(guide.action!, notice)}
+                >
+                  {NOTICE_ACTION_LABELS[guide.action]}
+                </button>
+              )}
               {notice.code === "termSuggested" &&
                 notice.term &&
                 onAcceptTerm && (

@@ -119,4 +119,22 @@ describe("Notice: コア → IPC → 画面", () => {
   it("知らせが無ければ何も出さない", () => {
     expect(render([])).toBe("");
   });
+
+  it("次の操作があり受け手があれば、ボタンを出す（C1）", () => {
+    const notice: NoticeItem = {
+      id: 1,
+      level: "error",
+      code: "saveFailed",
+      message: "保存できません",
+    } as NoticeItem;
+    const withAction = renderToStaticMarkup(
+      <NoticeStack
+        notices={[notice]}
+        onDismiss={() => {}}
+        onAction={() => {}}
+      />,
+    );
+    expect(withAction).toContain(">別名で保存</button>");
+    expect(render([notice])).not.toContain(">別名で保存</button>");
+  });
 });
