@@ -131,6 +131,46 @@ fn 本文編集の確定は1つの差分とundo単位になる() {
 }
 
 #[test]
+fn segmentをまたぐ範囲の置換は1操作で確定し隣を結合しない() {
+    let mut core = core();
+    let before = core.view().clone();
+    // 「こんにちは|今日は|晴れです」の「にちは|今日は|晴」を「X」に置き換える。
+    let (result, events) = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![TextOp::Replace {
+            range: span((1, 2), (3, 1)),
+            text: "X".into(),
+        }],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let replayed = replay(before, &events);
+    assert_eq!(&replayed, core.view());
+    assert_eq!(texts(&replayed), "こんX|れです");
+    // 先頭Segmentの話者は入力した文字にも引き継がれ、末尾Segmentは元の話者のまま。
+    assert_eq!(
+        replayed.segments[0].speaker_spans[0].speaker_id,
+        Some(Id16(sp('a').to_string()))
+    );
+
+    let (undo, events) = core.execute(&Command::Undo);
+    assert_eq!(undo, CommandResult::Accepted);
+    let replayed = replay(replayed, &events);
+    assert_eq!(texts(&replayed), "こんにちは|今日は|晴れです");
+}
+
+#[test]
+fn 未確定の範囲の外へ広がる複数操作は拒否する() {
+    let mut core = core();
+    let (result, events) = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![insert(1, 0, "A"), insert(3, 0, "B")],
+    });
+    assert_eq!(code(&result), Some(RejectCode::PendingEdit));
+    assert_eq!(events.len(), 0);
+    assert_eq!(texts(core.view()), "こんにちは|今日は|晴れです");
+}
+
+#[test]
 fn 古い版を基準にした編集は対象が重ならなければ最新へ適用する() {
     let mut core = core();
     let first = core.execute(&Command::CommitSegmentEdit {

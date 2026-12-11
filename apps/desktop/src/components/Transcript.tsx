@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -25,6 +26,16 @@ import {
   graphemeOffsetFromCodeUnit,
   graphemeSlice,
 } from "../app/textOffsets.ts";
+import {
+  NON_TEXT_ATTR,
+  SEGMENT_TEXT_ATTR,
+  pointFromDom,
+  segmentsInSpan,
+  selectionSpan,
+  spanEditOp,
+  spanText,
+} from "../app/documentSelection.ts";
+import { minimalSegmentOps } from "../app/textDiff.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -100,6 +111,13 @@ export function Transcript({
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  /** 編集を始めた時点の本文と文書 revision。差分と古い revision の判定の基点。 */
+  const [editBase, setEditBase] = useState<{
+    text: string;
+    docRevision: number;
+  } | null>(null);
+  /** 編集を始めた直後に置くキャレット（隣の Segment へ移ったとき）。 */
+  const initialCaretRef = useRef<"start" | "end">("start");
   const caretOffsetRef = useRef<number | null>(0);
   const [caretValid, setCaretValid] = useState(true);
   /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
@@ -123,7 +141,8 @@ export function Transcript({
   const editingSegment = editingId
     ? (document?.segments.find((s) => s.id === editingId) ?? null)
     : null;
-  const dirty = editingSegment !== null && draft !== editingSegment.text;
+  const dirty =
+    editingSegment !== null && editBase !== null && draft !== editBase.text;
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
   useEffect(() => {
@@ -136,8 +155,16 @@ export function Transcript({
     if (!stillThere) {
       setEditingId(null);
       setDraft("");
+      setEditBase(null);
     }
   }, [document, editingId]);
+
+  useEffect(() => {
+    const textarea = editorRef.current;
+    if (!editingId || !textarea) return;
+    const at = initialCaretRef.current === "end" ? textarea.value.length : 0;
+    textarea.setSelectionRange(at, at);
+  }, [editingId]);
 
   useEffect(() => {
     if (!focusSegmentId) return;
@@ -155,70 +182,170 @@ export function Transcript({
     setHiddenAutoReplace(new Set());
   };
 
-  const beginEdit = (segment: SegmentView) => {
+  const startEditing = (
+    segment: SegmentView,
+    caret: "start" | "end" = "start",
+  ) => {
+    clearAutoReplaceHints();
+    initialCaretRef.current = caret;
+    setEditingId(segment.id);
+    setDraft(segment.text);
+    setEditBase({
+      text: segment.text,
+      docRevision: document?.docRevision ?? 0,
+    });
+    caretOffsetRef.current = caret === "end" ? graphemeLength(segment.text) : 0;
+    setCaretValid(true);
+  };
+
+  const beginEdit = (
+    segment: SegmentView,
+    caret: "start" | "end" = "start",
+  ) => {
     if (readOnly || segment.locked) return;
     if (dirty && editingId !== segment.id) {
       // 下書きを黙って捨てない（pen.dev APP-16: 確定・破棄・編集に戻るを選ばせる）。
       setPendingLeave(segment);
       return;
     }
-    clearAutoReplaceHints();
-    setEditingId(segment.id);
-    setDraft(segment.text);
-    caretOffsetRef.current = 0;
-    setCaretValid(true);
+    startEditing(segment, caret);
   };
 
   const cancelEdit = () => {
     setEditingId(null);
     setDraft("");
+    setEditBase(null);
     caretOffsetRef.current = null;
     setCaretValid(true);
   };
 
   const commitEdit = async (segment: SegmentView) => {
-    if (!document || draft === segment.text) {
+    const base = editBase ?? {
+      text: segment.text,
+      docRevision: document?.docRevision ?? 0,
+    };
+    // 全文置換は文字ごとの時刻・話者を失うので、編集開始時点の本文との差分だけを送る。
+    // 編集中に届いた Final などはコアが編集開始の revision から合成する。
+    const ops = minimalSegmentOps(segment.id, base.text, draft);
+    if (!document || ops.length === 0) {
       cancelEdit();
       return true;
     }
-    const cleaned = draft.replaceAll("\n", "");
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
-      baseDocRevision: document.docRevision,
-      ops: [
-        {
-          kind: "replace",
-          range: {
-            start: { segmentId: segment.id, offset: 0 },
-            end: {
-              segmentId: segment.id,
-              offset: graphemeLength(segment.text),
-            },
-          },
-          text: cleaned,
-        },
-      ],
+      baseDocRevision: base.docRevision,
+      ops,
     });
-    if (result.status === "rejected") return;
-    setEditingId(null);
-    setDraft("");
-    caretOffsetRef.current = null;
-    setCaretValid(true);
+    if (result.status === "rejected") return false;
+    cancelEdit();
     clearAutoReplaceHints();
     return true;
+  };
+
+  /** 前後の編集できる Segment（ロック中は飛ばす）。 */
+  const neighbourSegment = (segmentId: string, step: -1 | 1) => {
+    const list = document?.segments ?? [];
+    let i = list.findIndex((s) => s.id === segmentId) + step;
+    while (i >= 0 && i < list.length) {
+      if (!list[i]!.locked) return list[i]!;
+      i += step;
+    }
+    return null;
   };
 
   const onEditorKeyDown = (
     event: KeyboardEvent<HTMLTextAreaElement>,
     segment: SegmentView,
   ) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void commitEdit(segment);
     } else if (event.key === "Escape") {
       event.preventDefault();
       cancelEdit();
+    } else if (
+      !dirty &&
+      !event.shiftKey &&
+      (event.key === "ArrowUp" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowRight")
+    ) {
+      // 未確定の変更が無ければ、本文の端から隣の Segment へキャレットを続けて移す。
+      const textarea = event.currentTarget;
+      const back = event.key === "ArrowUp" || event.key === "ArrowLeft";
+      const atEdge = back
+        ? textarea.selectionStart === 0 && textarea.selectionEnd === 0
+        : textarea.selectionStart === textarea.value.length &&
+          textarea.selectionEnd === textarea.value.length;
+      if (!atEdge) return;
+      const next = neighbourSegment(segment.id, back ? -1 : 1);
+      if (!next) return;
+      event.preventDefault();
+      startEditing(next, back ? "end" : "start");
     }
+  };
+
+  /**
+   * 表示中の本文で、Segment をまたいだ選択への削除・入力・貼り付け・切り取り（UX-04）。
+   * 1 つの TextOp にまとめて送るので、確定・Undo は 1 単位。隣の Segment は自動で結合しない。
+   */
+  const currentSelectionSpan = () => {
+    const selection = window.getSelection();
+    if (!document || !selection || selection.rangeCount === 0) return null;
+    if (!selection.anchorNode || !selection.focusNode) return null;
+    const anchor = pointFromDom(selection.anchorNode, selection.anchorOffset);
+    const focus = pointFromDom(selection.focusNode, selection.focusOffset);
+    if (!anchor || !focus) return null;
+    return selectionSpan(document.segments, anchor, focus);
+  };
+
+  const editSelection = async (text: string) => {
+    if (!document || readOnly || editingId) return false;
+    const range = currentSelectionSpan();
+    if (!range) return false;
+    const ids = new Set(segmentsInSpan(document.segments, range));
+    if (document.segments.some((s) => ids.has(s.id) && s.locked)) return false;
+    clearAutoReplaceHints();
+    const result = await latest.current.onCommand({
+      type: "CommitSegmentEdit",
+      baseDocRevision: document.docRevision,
+      ops: [spanEditOp(range, text)],
+    });
+    if (result.status !== "rejected") window.getSelection()?.removeAllRanges();
+    return true;
+  };
+
+  const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (editingId || readOnly || event.nativeEvent.isComposing) return;
+    if (event.target instanceof HTMLTextAreaElement) return;
+    if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLSelectElement) return;
+    const printable =
+      event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (event.key !== "Backspace" && event.key !== "Delete" && !printable) {
+      return;
+    }
+    if (!currentSelectionSpan()) return;
+    event.preventDefault();
+    void editSelection(printable ? event.key : "");
+  };
+
+  const onBodyPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (editingId || readOnly) return;
+    if (!currentSelectionSpan()) return;
+    event.preventDefault();
+    void editSelection(event.clipboardData.getData("text/plain"));
+  };
+
+  const onBodyCut = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (editingId || readOnly) return;
+    const range = currentSelectionSpan();
+    if (!range || !document) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", spanText(document.segments, range));
+    void editSelection("");
   };
 
   /** 左の欄（話者・時刻）を押して選ぶ。Ctrl・Shift で複数。 */
@@ -486,6 +613,7 @@ export function Transcript({
                   </>
                 ) : (
                   <p
+                    {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
                     className={styles.text}
                     tabIndex={readOnly || segment.locked ? -1 : 0}
                     role="button"
@@ -509,7 +637,10 @@ export function Transcript({
                         {part.speaker &&
                           segment.speakerSpans.length > 1 &&
                           textParts[index - 1]?.speaker !== part.speaker && (
-                            <span className={styles.inlineSpeaker}>
+                            <span
+                              className={styles.inlineSpeaker}
+                              {...{ [NON_TEXT_ATTR]: "" }}
+                            >
                               {part.speaker}
                             </span>
                           )}
@@ -689,6 +820,9 @@ export function Transcript({
           showSpeakers || showTimes ? "" : styles.noGutter,
         ].join(" ")}
         onScroll={() => onUserScrollTranscript?.()}
+        onKeyDown={onBodyKeyDown}
+        onPaste={onBodyPaste}
+        onCut={onBodyCut}
       >
         {banner}
         {segmentList}
@@ -752,16 +886,14 @@ export function Transcript({
           onSecondary={() => {
             const target = pendingLeave;
             setPendingLeave(null);
-            setEditingId(target.id);
-            setDraft(target.text);
+            startEditing(target);
           }}
           onConfirm={() => {
             const target = pendingLeave;
             setPendingLeave(null);
             void commitEdit(editingSegment).then((ok) => {
               if (!ok) return;
-              setEditingId(target.id);
-              setDraft(target.text);
+              startEditing(target);
             });
           }}
         />

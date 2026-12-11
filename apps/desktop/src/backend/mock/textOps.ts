@@ -1,8 +1,10 @@
 import type { TextOp } from "@desktop-asr/contract";
 
-/** 書記素クラスタ列として文字列を扱う（UI・Mock 共通）。 */
+import { graphemes as graphemeClusters } from "../../app/textOffsets.ts";
+
+/** 書記素クラスタ列として文字列を扱う（UI と同じ Intl.Segmenter）。 */
 export function graphemes(text: string): string[] {
-  return [...text];
+  return graphemeClusters(text);
 }
 
 export function joinGraphemes(parts: string[]): string {
@@ -11,7 +13,7 @@ export function joinGraphemes(parts: string[]): string {
 
 /**
  * 単一 Segment 向けに TextOp を適用する（Mock 用の簡易実装）。
- * 複数 Segment にまたがる範囲は扱わない。
+ * 複数 Segment にまたがる範囲は editOps の crossSegmentEdit が扱う。
  */
 export function applyTextOps(
   text: string,

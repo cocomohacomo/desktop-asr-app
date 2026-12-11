@@ -898,7 +898,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           return {
             status: "rejected",
             code: "InvariantViolation",
-            message: "Mock では1つの Segment への編集のみ扱います。",
+            message: "編集操作がありません。",
           };
         }
         const segmentId = [...segmentIds][0]!;

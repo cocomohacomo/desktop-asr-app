@@ -6,6 +6,7 @@ import type {
   DocumentView,
   SegmentView,
   StatusView,
+  TextOp,
 } from "@desktop-asr/contract";
 import { graphemes, joinGraphemes } from "./textOps.ts";
 import { id } from "./scenarios.ts";
@@ -34,10 +35,132 @@ function rejectStale(base: number, current: number): CommandResult | null {
   return null;
 }
 
+/** TextOp が触る Segment の ID。 */
+function opSegmentIds(ops: TextOp[]): Set<string> {
+  return new Set(
+    ops.flatMap((op) =>
+      op.kind === "insert"
+        ? [op.at.segmentId]
+        : [op.range.start.segmentId, op.range.end.segmentId],
+    ),
+  );
+}
+
+/**
+ * Segment をまたぐ 1 件の削除・置換（UX-04）。コアの text_edit と同じく、
+ * 先頭 Segment の残りに入力を足し、間の Segment を消し、末尾 Segment の残りを残す。
+ * 空になった Segment は消し、隣の Segment は自動で結合しない。
+ */
+function crossSegmentEdit(
+  command: Extract<Command, { type: "CommitSegmentEdit" }>,
+  mutators: EditMutators,
+): CommandResult {
+  const document = mutators.getDocument();
+  const stale = rejectStale(command.baseDocRevision, document.docRevision);
+  if (stale) return stale;
+  if (mutators.getStatus().save.state === "saving") {
+    return {
+      status: "rejected",
+      code: "Saving",
+      message: "保存が終わるまで編集できません。",
+    };
+  }
+  const op = command.ops[0];
+  if (command.ops.length !== 1 || !op || op.kind === "insert") {
+    return {
+      status: "rejected",
+      code: "PendingEdit",
+      message: "複数の Segment への編集は 1 つの範囲操作で送ってください。",
+    };
+  }
+  const from = document.segments.findIndex(
+    (s) => s.id === op.range.start.segmentId,
+  );
+  const to = document.segments.findIndex(
+    (s) => s.id === op.range.end.segmentId,
+  );
+  if (from < 0 || to < from) {
+    return {
+      status: "rejected",
+      code: "NoTargetSegment",
+      message: "対象の Segment がありません。",
+    };
+  }
+  const targets = document.segments.slice(from, to + 1);
+  if (targets.some((s) => s.locked)) {
+    return {
+      status: "rejected",
+      code: "Locked",
+      message: "再認識中のため操作できません。",
+    };
+  }
+  const first = graphemes(targets[0]!.text);
+  const last = graphemes(targets.at(-1)!.text);
+  if (op.range.start.offset > first.length || op.range.end.offset > last.length) {
+    return {
+      status: "rejected",
+      code: "InvariantViolation",
+      message: "範囲が本文の外です。",
+    };
+  }
+  const head = joinGraphemes(first.slice(0, op.range.start.offset));
+  const inserted = op.kind === "replace" ? op.text.replaceAll("\n", "") : "";
+  const tail = joinGraphemes(last.slice(op.range.end.offset));
+  const firstText = head + inserted;
+  const edited = (segment: SegmentView, text: string): SegmentView => ({
+    ...segment,
+    text,
+    editProtected: true,
+    autoReplaced: undefined,
+    suggestions: [],
+    speakerSpans: [
+      {
+        from: 0,
+        to: graphemes(text).length,
+        speakerId: segment.speakerSpans[0]?.speakerId ?? null,
+      },
+    ],
+  });
+  const insert: SegmentView[] = [];
+  if (firstText !== "") insert.push(edited(targets[0]!, firstText));
+  if (tail !== "") insert.push(edited(targets.at(-1)!, tail));
+  const baseRevision = document.docRevision;
+  const afterId = from > 0 ? document.segments[from - 1]!.id : null;
+  const segments = [
+    ...document.segments.slice(0, from),
+    ...insert,
+    ...document.segments.slice(to + 1),
+  ];
+  mutators.pushHistory("本文編集");
+  mutators.setDocument({ ...document, segments, docRevision: baseRevision + 1 });
+  mutators.markDirty();
+  mutators.emitAll([
+    {
+      type: "DocumentPatch",
+      patch: {
+        baseRevision,
+        docRevision: baseRevision + 1,
+        segmentBlocks: [
+          { afterId, removeIds: targets.map((s) => s.id), insert },
+        ],
+      },
+    },
+    mutators.undoEvent(),
+    { type: "StatusChanged", status: structuredClone(mutators.getStatus()) },
+  ]);
+  return { status: "accepted" };
+}
+
 export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
 ): CommandResult | null {
+  if (
+    command.type === "CommitSegmentEdit" &&
+    opSegmentIds(command.ops).size > 1
+  ) {
+    return crossSegmentEdit(command, mutators);
+  }
   if (command.type === "SplitSegment") {
     const document = mutators.getDocument();
     const stale = rejectStale(command.baseDocRevision, document.docRevision);
