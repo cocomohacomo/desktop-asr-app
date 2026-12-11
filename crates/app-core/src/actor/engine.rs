@@ -142,15 +142,9 @@ impl Actor {
     pub(super) fn maintain_engine(&mut self) {
         let mut events = Vec::new();
         if let Some(factory) = self.services.engines.clone() {
-            let (english, normalize, speakers) = self.core.wanted_engine();
             let (dictionary, written) = self.engine_dictionary();
             events.extend(written);
-            let wanted = EngineConfig {
-                english,
-                normalize,
-                speakers,
-                dictionary,
-            };
+            let wanted = self.core.wanted_engine_config(dictionary);
             if self.engine.failed.as_ref() == Some(&wanted) {
                 // 失敗した設定は、設定が変わるまで試さない（状態は失敗のまま）。
             } else if self.engine.current.as_ref() == Some(&wanted) {

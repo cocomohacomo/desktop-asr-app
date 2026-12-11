@@ -48,6 +48,18 @@ export function defaultAsrSettings(
     effectiveSpeakers: true,
     knownSpeakers: null,
     suggestTerms: true,
+    recognitionMode: "auto",
+    recognitionModeNote: null,
+    primaryLanguage: "ja",
+    languages: [
+      { code: "ja", label: "日本語", unavailable: null },
+      {
+        code: "en",
+        label: "英語",
+        unavailable:
+          "英語は追加の言語として認識します（英語認識）。主モデルは日本語だけを同梱しています。",
+      },
+    ],
     hotwords: ["議事録", "見積"],
     rejectedHotwords: [],
     engine: { kind: "applied" },

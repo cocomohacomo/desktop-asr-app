@@ -11,7 +11,8 @@ use app_core::{
 };
 use asr_adapter::{AsrError, Delivery, EngineInfo};
 use contract::{
-    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, RejectCode, SettingsApply,
+    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, RecognitionMode,
+    RejectCode, SettingsApply,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -259,6 +260,55 @@ fn created(factory: &FakeFactory) -> Vec<EngineConfig> {
 }
 
 #[test]
+fn 認識モードと主言語はエンジンの設定として作り直す() {
+    let dir = dir("mode");
+    let factory = Arc::new(FakeFactory::default());
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    // 認識モード・主言語（UX-07）: エンジンの設定として作り直す。使えない主言語は拒否する。
+    let before = created(&factory).len();
+    assert_eq!(created(&factory)[0].mode, RecognitionMode::Auto);
+    assert_eq!(
+        handle.execute(Command::SetRecognitionOptions {
+            mode: Some(RecognitionMode::Separate),
+            primary_language: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        s.recognition_mode == RecognitionMode::Separate
+            && s.recognition_mode_note.is_some()
+            && s.engine == SettingsApply::Applied
+    });
+    let configs = created(&factory);
+    assert_eq!(configs.len(), before + 1);
+    assert_eq!(configs.last().unwrap().mode, RecognitionMode::Separate);
+    assert_eq!(configs.last().unwrap().language, "ja");
+    assert!(matches!(
+        handle.execute(Command::SetRecognitionOptions {
+            mode: None,
+            primary_language: Some("en".into()),
+        }),
+        CommandResult::Rejected {
+            code: RejectCode::FeatureUnavailable,
+            ..
+        }
+    ));
+    assert_eq!(
+        handle.execute(Command::SetRecognitionOptions {
+            mode: Some(RecognitionMode::Auto),
+            primary_language: Some("ja".into()),
+        }),
+        CommandResult::Accepted
+    );
+    wait_settings(&rx, |s| {
+        s.recognition_mode == RecognitionMode::Auto && s.engine == SettingsApply::Applied
+    });
+}
+
+#[test]
 fn 設定どおりにエンジンを作り_変わると作り直し_保存する() {
     let dir = dir("engine");
     let data = dir.join("data");
@@ -269,12 +319,7 @@ fn 設定どおりにエンジンを作り_変わると作り直し_保存する
     });
     assert_eq!(
         created(&factory),
-        vec![EngineConfig {
-            english: false,
-            normalize: true,
-            speakers: true,
-            dictionary: None
-        }]
+        vec![EngineConfig::new(false, true, true)]
     );
 
     // ホットワードは作り直さずにそのまま反映し、使われない語を知らせる。

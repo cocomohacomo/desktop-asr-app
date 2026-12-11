@@ -12,7 +12,8 @@ use std::path::Path;
 
 use contract::{
     AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, DictionaryView,
-    NoticeLevel, ProjectAsrSetting, ProjectDictionaryView, RejectCode, SettingsApply,
+    LanguageOption, NoticeLevel, ProjectAsrSetting, ProjectDictionaryView, RecognitionMode,
+    RejectCode, SettingsApply,
 };
 use store::{COMMON_DICTIONARY, DictionaryInfo, Store, StoreError, Term};
 
@@ -26,6 +27,10 @@ pub(crate) const NORMALIZE: &str = "asr.normalize";
 pub(crate) const SPEAKERS: &str = "asr.speakers";
 pub(crate) const SUGGEST_TERMS: &str = "asr.suggestTerms";
 pub(crate) const HOTWORDS: &str = "asr.hotwords";
+pub(crate) const RECOGNITION_MODE: &str = "asr.recognitionMode";
+pub(crate) const PRIMARY_LANGUAGE: &str = "asr.primaryLanguage";
+/// 主モデルの言語（同梱するモデルは日本語）。
+pub const MAIN_LANGUAGE: &str = "ja";
 /// プロジェクトのバックアップの周期（分）。
 pub(crate) const BACKUP_MINUTES: &str = "backup.intervalMinutes";
 /// 自動保存の間隔（分）。0 はしない。
@@ -42,6 +47,24 @@ pub struct EngineConfig {
     pub speakers: bool,
     /// 用語辞書のファイル（ライブラリの JSON 形式）。無ければ辞書なし。
     pub dictionary: Option<std::path::PathBuf>,
+    /// 認識モード（ライブラリの `input_mode`）。
+    pub mode: RecognitionMode,
+    /// 主言語（ライブラリの `language`。言語識別が不確実なときの言語）。
+    pub language: String,
+}
+
+impl EngineConfig {
+    /// 既定（英語なし・正文化・話者識別あり・辞書なし・auto・日本語）。
+    pub fn new(english: bool, normalize: bool, speakers: bool) -> Self {
+        Self {
+            english,
+            normalize,
+            speakers,
+            dictionary: None,
+            mode: RecognitionMode::Auto,
+            language: MAIN_LANGUAGE.into(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -54,6 +77,8 @@ pub(crate) struct Settings {
     pub(crate) speakers: bool,
     pub(crate) suggest_terms: bool,
     pub(crate) hotwords: Vec<String>,
+    pub(crate) recognition_mode: RecognitionMode,
+    pub(crate) primary_language: String,
     /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
     pub(crate) input_device: Option<String>,
     rejected: Vec<String>,
@@ -81,6 +106,8 @@ impl Default for Settings {
             speakers: true,
             suggest_terms: true,
             hotwords: Vec::new(),
+            recognition_mode: RecognitionMode::Auto,
+            primary_language: MAIN_LANGUAGE.into(),
             input_device: None,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -114,6 +141,17 @@ impl Settings {
             .flatten()
             .filter(|terms| check_hotwords(terms).is_ok())
             .unwrap_or_default();
+        self.recognition_mode = store
+            .setting(RECOGNITION_MODE)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.primary_language = store
+            .setting::<String>(PRIMARY_LANGUAGE)
+            .ok()
+            .flatten()
+            .filter(|code| language_unavailable(code).is_none())
+            .unwrap_or_else(|| MAIN_LANGUAGE.into());
         self.input_device = store
             .setting::<String>(crate::input_device::INPUT_DEVICE)
             .ok()
@@ -143,6 +181,34 @@ impl Settings {
                 vec![notice(NoticeLevel::Warning, "settingsNotSaved", message)]
             }
         }
+    }
+}
+
+/// 主言語の候補（コードと表示名）。
+const LANGUAGES: [(&str, &str); 2] = [(MAIN_LANGUAGE, "日本語"), ("en", "英語")];
+
+/// 主言語にできない理由。主モデルは日本語だけなので、ほかの言語は追加モデル（英語認識）として
+/// 使い、主言語にはできない。
+fn language_unavailable(code: &str) -> Option<String> {
+    match code {
+        MAIN_LANGUAGE => None,
+        "en" => Some(
+            "英語は追加の言語として認識します（英語認識）。主モデルは日本語だけを同梱しています。"
+                .into(),
+        ),
+        _ => Some(format!("「{code}」のモデルがありません。")),
+    }
+}
+
+/// 選んだモードがそのまま働かない理由。今の取り込み・録音は音声を 1 チャンネルにまとめて
+/// 渡すため、separate のチャンネル別認識は行われない（auto は 1 チャンネルなら mix を選ぶ）。
+fn mode_note(mode: RecognitionMode) -> Option<String> {
+    match mode {
+        RecognitionMode::Mix | RecognitionMode::Auto => None,
+        RecognitionMode::Separate => Some(
+            "音声は 1 チャンネルにまとめて認識しているため、チャンネル別の認識はまだ行われません（mix と同じ結果になります）。"
+                .into(),
+        ),
     }
 }
 
@@ -380,6 +446,17 @@ impl Core {
                 effective_speakers,
                 known_speakers: self.known_speakers(),
                 suggest_terms: s.suggest_terms,
+                recognition_mode: s.recognition_mode,
+                recognition_mode_note: mode_note(s.recognition_mode),
+                primary_language: s.primary_language.clone(),
+                languages: LANGUAGES
+                    .iter()
+                    .map(|(code, label)| LanguageOption {
+                        code: (*code).into(),
+                        label: (*label).into(),
+                        unavailable: language_unavailable(code),
+                    })
+                    .collect(),
                 hotwords: s.hotwords.clone(),
                 rejected_hotwords: s.rejected.clone(),
                 engine: s.engine_apply.clone(),
@@ -418,6 +495,17 @@ impl Core {
     }
 
     /// エンジンに求める設定（辞書のファイルは呼び出し側が決める）。英語モデルが使えなければ英語なし。
+    /// 求めるエンジンの設定（辞書は呼び出し側が作る）。ライブ・ファイル認識で共通。
+    pub fn wanted_engine_config(&self, dictionary: Option<std::path::PathBuf>) -> EngineConfig {
+        let (english, normalize, speakers) = self.wanted_engine();
+        EngineConfig {
+            dictionary,
+            mode: self.settings.recognition_mode,
+            language: self.settings.primary_language.clone(),
+            ..EngineConfig::new(english, normalize, speakers)
+        }
+    }
+
     pub fn wanted_engine(&self) -> (bool, bool, bool) {
         let (english, normalize, speakers) = self.effective();
         (
@@ -493,6 +581,10 @@ impl Core {
                 speakers,
                 suggest_terms,
             } => self.set_asr_settings(english, normalize, speakers, suggest_terms),
+            Command::SetRecognitionOptions {
+                mode,
+                primary_language,
+            } => self.set_recognition_options(mode, primary_language),
             Command::SetProjectKnownSpeakers { profile_ids } => {
                 self.set_project_known_speakers(profile_ids.as_deref())
             }
@@ -570,6 +662,38 @@ impl Core {
         {
             self.settings.suggest_terms = suggest;
             events.extend(self.settings.persist(SUGGEST_TERMS, &suggest));
+            self.settings.changed = true;
+        }
+        (CommandResult::Accepted, events)
+    }
+
+    /// `SetRecognitionOptions`。使えない主言語は拒否する（何も変えない）。
+    pub fn set_recognition_options(
+        &mut self,
+        mode: Option<RecognitionMode>,
+        primary_language: Option<String>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if let Some(code) = &primary_language
+            && let Some(reason) = language_unavailable(code)
+        {
+            return rejected(
+                RejectCode::FeatureUnavailable,
+                format!("主言語にできません: {reason}"),
+            );
+        }
+        let mut events = Vec::new();
+        if let Some(mode) = mode
+            && mode != self.settings.recognition_mode
+        {
+            self.settings.recognition_mode = mode;
+            events.extend(self.settings.persist(RECOGNITION_MODE, &mode));
+            self.settings.changed = true;
+        }
+        if let Some(code) = primary_language
+            && code != self.settings.primary_language
+        {
+            events.extend(self.settings.persist(PRIMARY_LANGUAGE, &code));
+            self.settings.primary_language = code;
             self.settings.changed = true;
         }
         (CommandResult::Accepted, events)

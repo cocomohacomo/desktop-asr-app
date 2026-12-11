@@ -377,6 +377,16 @@ pub enum Command {
         #[serde(default)]
         suggest_terms: Option<bool>,
     },
+    /// 認識モード・主言語（UX-07, 基本仕様 16.12）。変える項目だけを送る。アプリ共通の設定で、
+    /// エンジンの生成時の設定なので録音・認識の終わった後に作り直して反映する（ライブ・ファイル共通）。
+    #[serde(rename_all = "camelCase")]
+    SetRecognitionOptions {
+        #[serde(default)]
+        mode: Option<RecognitionMode>,
+        /// 主言語の言語コード（`AsrSettingsView.languages` のうち使えるもの）。
+        #[serde(default)]
+        primary_language: Option<String>,
+    },
     /// プロジェクトでの上書き（`value` が無ければアプリ共通の値に戻す）。プロジェクトの変更として
     /// .vdoc に保存する（Undo の対象ではない）。
     SetProjectAsrSetting {
@@ -448,6 +458,19 @@ pub enum Command {
     RequestDictionaryTerms {
         dictionary_id: String,
     },
+}
+
+/// 認識モード（基本仕様 16.12・16.36）。array は通常の選択肢にしない（auto の内部選択だけ）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecognitionMode {
+    /// チャンネルの特性から mix / separate を選ぶ（不確実なら mix）。既定。
+    #[default]
+    Auto,
+    /// 全チャンネルをモノラルに混ぜて認識する。
+    Mix,
+    /// チャンネルごとに認識し、チャンネルと話者を対応付ける（個別マイク向け）。
+    Separate,
 }
 
 /// プロジェクトで上書きできる ASR 設定。

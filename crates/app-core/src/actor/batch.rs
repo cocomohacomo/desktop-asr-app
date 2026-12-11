@@ -14,7 +14,6 @@ use contract::{
 use super::{Actor, Message};
 use crate::batch::{BatchProgress, Governor, JobContext, JobOutcome, run_job};
 use crate::recognition::{AudioTrack, EngineAvailability};
-use crate::settings::EngineConfig;
 
 type Outcome = (CommandResult, Vec<CoreEvent>);
 
@@ -270,14 +269,8 @@ impl Actor {
             return Vec::new();
         };
         let (job, db_path, factory) = (job, db_path, factory);
-        let (english, normalize, speakers) = self.core.wanted_engine();
         let (dictionary, mut events) = self.engine_dictionary();
-        let config = EngineConfig {
-            english,
-            normalize,
-            speakers,
-            dictionary,
-        };
+        let config = self.core.wanted_engine_config(dictionary);
         let stop = Arc::new(AtomicBool::new(false));
         let sender = self.sender.clone();
         let done_sender = self.sender.clone();

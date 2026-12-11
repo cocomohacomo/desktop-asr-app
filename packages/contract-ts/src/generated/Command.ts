@@ -4,6 +4,7 @@ import type { DictionaryTerm } from "./DictionaryTerm";
 import type { Id16 } from "./Id16";
 import type { PlaybackMode } from "./PlaybackMode";
 import type { ProjectAsrSetting } from "./ProjectAsrSetting";
+import type { RecognitionMode } from "./RecognitionMode";
 import type { SamplePos } from "./SamplePos";
 import type { TextOp } from "./TextOp";
 import type { TextPos } from "./TextPos";
@@ -20,7 +21,11 @@ speakers: boolean | null,
 /**
  * 本文の修正から用語の候補を出す（登録はユーザーの操作だけ, 16.19.6）。
  */
-suggestTerms: boolean | null, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "AddDictionaryTerm", dictionaryId: string, term: string, 
+suggestTerms: boolean | null, } | { "type": "SetRecognitionOptions", mode: RecognitionMode | null, 
+/**
+ * 主言語の言語コード（`AsrSettingsView.languages` のうち使えるもの）。
+ */
+primaryLanguage: string | null, } | { "type": "SetProjectAsrSetting", setting: ProjectAsrSetting, value: boolean | null, } | { "type": "SetProjectKnownSpeakers", profileIds: Array<string> | null, } | { "type": "SetProjectDictionaries", dictionaryIds: Array<string>, } | { "type": "SetHotwords", terms: Array<string>, } | { "type": "CreateDictionary", name: string, } | { "type": "RenameDictionary", dictionaryId: string, name: string, } | { "type": "DeleteDictionary", dictionaryId: string, } | { "type": "SetDictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "AddDictionaryTerm", dictionaryId: string, term: string, 
 /**
  * 誤って認識された表記（用語へ置き換える別名）。
  */

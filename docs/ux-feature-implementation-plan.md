@@ -67,7 +67,7 @@
 | UX-04 | 部分実装 | 確定は編集開始時点の本文との最小差分TextOp（全文置換を廃止）、編集開始revisionを基点に送り編集中のFinalをコアで合成。表示中の本文でSegmentをまたぐ選択の削除・文字入力・貼り付け・切り取りを1つのTextOp（1 Undo単位、隣は自動結合しない）で確定。未確定変更が無いとき矢印キーで隣のSegmentへキャレットを連続移動。残り: 文書全体を1つの編集面にした連続キャレット（Segmentをまたぐ選択中のIME入力、Shift+矢印での横断選択）。 |
 | UX-05 | 部分実装 | CreateSpeaker / RenameSpeaker / MergeSpeakers をRust契約・TS生成・Mock・コア・UIで追加。話者一覧の変更を本文の変更と同じUndo単位（`UndoEntry.extra`）に入れ、統合は話者spanの付け替えと一覧からの削除を1操作で確定（ASRの話者ラベルの対応も付け替え、Undoで戻す）。声紋ストアは変更しない。名前の空・重複・64文字超は拒否。UIは「話者を管理」ダイアログ（キーボードだけで作成・改名・統合、参照数と未割当数を表示）。残り: 話者の削除、話者ラベル（役割）、一覧からの一括割当の導線。 |
 | UX-06 | 部分実装 | `RequestInputDevices` / `SetInputDevice` / `InputDevicesChanged` を追加。OS の入力デバイス一覧（既定・チャンネル数・サンプルレート）を表示し、選んだ ID をアプリ共通設定（アプリ管理DB）に保存して次の録音から使う。選んだデバイスが外れたら一覧で示し、録音の開始は失敗させる（既定へ黙って切り替えない）。設定画面に「音声入力デバイス」。残り: 入力チャンネルの選択（現在は全チャンネルを保存し、認識はモノラル化）、録音中の抜き差しの実機受入、入力レベルの診断表示。 |
-| UX-07 | 未実装 | ASR設定は英語モデル・話者識別・正文化等。auto/mix/separateと主言語の設定・契約・エンジン反映がない。 |
+| UX-07 | 部分実装 | `SetRecognitionOptions { mode, primaryLanguage }` を追加し、`AsrSettingsView` に認識モード・注記・主言語・選べる言語を加えた。アプリ共通設定として保存し、エンジン設定（`EngineConfig.mode`・`language`）に入れてライブ・ファイル認識の双方で同じ値からエンジンを作る（変われば録音・認識の後に作り直す）。ライブラリへは `input_mode`・`language` として渡す。主モデルは日本語だけなので、英語は理由つきで主言語に選べない。認識設定ペインに選択欄。残り: 多チャンネルの供給（`push_pcm_channels`。今は 1 チャンネルにまとめるため separate は mix と同じで、その旨を注記で表示）、プロジェクトでの上書き、ライブラリが選んだモード（`input_mode_used`）の表示。 |
 | UX-08 | 部分実装 | `InspectAudio` → `AudioInspected`（形式・長さ・サンプルレート・チャンネル・サイズ、先頭と末尾の試しデコード、判定 supported / environmentDependent / unsupported / broken / unreadable）。原本は読むだけ。APP-09の2段の画面（1. 音声を検査、2. 出力先を確認）を追加し、デコードを確認できたときだけ取り込める。保存先を選んだ場合は取り込み後に SaveAs。残り: ドロップでの選択、同名ファイルの事前確認、実機の各形式（M4A/AAC 等）の受入。 |
 | UX-09 | 部分実装 | 波形ズーム、ポインター位置アンカー、マルチチャンネル表示、録音/永続化境界表示あり。ズーム・チャンネル等の表示設定永続化と統合受入が残る。 |
 | UX-10 | 実装済み | 再生速度0.5〜5.0倍0.1刻み、音量5%刻みのUIとコマンドあり。実機の出力品質試験は別途。 |
@@ -132,3 +132,10 @@
 - `Microphone` トレイトに `open_device`・`devices` を足した（既定の実装は従来どおり既定デバイスだけ）。Tauri の実装は cpal で列挙・指定して開く。
 - コア `input_device.rs`: 選択の検証（今の一覧に無い ID・列挙の失敗は拒否、既定へ戻すのは常に可）、保存、一覧の表示（選んだものが無い印）。
 - UI: 設定画面の「音声入力デバイス」。Mock は 2 台の仮デバイス。
+
+### UX-07 第1段（2026-12-11）
+
+- 契約 0.23.0: `RecognitionMode`（auto / mix / separate。array は出さない）、`LanguageOption`、`SetRecognitionOptions`。
+- コア: `Core::wanted_engine_config` でライブ・バッチが同じ設定のスナップショットを使う。使えない主言語は `FeatureUnavailable` で拒否（何も変えない）。保存した値が使えなくなっていれば日本語に戻して読む。
+- Tauri: `input_mode`・`language` をエンジンのオプションへ。
+- 試験: コアの作り直し・拒否（`tests/settings.rs`）、Mock（`MockBackend.settings.test.ts`）。

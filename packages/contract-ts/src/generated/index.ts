@@ -36,6 +36,7 @@ export type { Id16 } from "./Id16";
 export type { InputDeviceView } from "./InputDeviceView";
 export type { InputDevicesView } from "./InputDevicesView";
 export type { Issue } from "./Issue";
+export type { LanguageOption } from "./LanguageOption";
 export type { LeftoverView } from "./LeftoverView";
 export type { LiveEngineState } from "./LiveEngineState";
 export type { NoticeLevel } from "./NoticeLevel";
@@ -52,6 +53,7 @@ export type { RecentProjectState } from "./RecentProjectState";
 export type { RecentProjectView } from "./RecentProjectView";
 export type { RecognitionLock } from "./RecognitionLock";
 export type { RecognitionLockState } from "./RecognitionLockState";
+export type { RecognitionMode } from "./RecognitionMode";
 export type { RecognitionWindowView } from "./RecognitionWindowView";
 export type { RecordingState } from "./RecordingState";
 export type { RecordingStatus } from "./RecordingStatus";
@@ -90,4 +92,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.22.0";
+export const CONTRACT_VERSION = "0.23.0";

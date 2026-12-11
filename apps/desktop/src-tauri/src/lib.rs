@@ -113,6 +113,15 @@ impl LiveEngines {
     }
 }
 
+/// 認識モード → ライブラリの `input_mode`。
+fn input_mode(mode: contract::RecognitionMode) -> &'static str {
+    match mode {
+        contract::RecognitionMode::Auto => "auto",
+        contract::RecognitionMode::Mix => "mix",
+        contract::RecognitionMode::Separate => "separate",
+    }
+}
+
 impl EngineFactory for LiveEngines {
     fn english_unavailable(&self) -> Option<String> {
         self.english.as_ref().err().cloned()
@@ -137,6 +146,13 @@ impl EngineFactory for LiveEngines {
             let dir = self.english.clone()?;
             options.languages = vec![("en".into(), dir)];
         }
+        // 認識モード・主言語（UX-07）。多チャンネルの供給はまだ無いので、mono の入力では mix と同じ。
+        options
+            .extra
+            .push(("input_mode".into(), input_mode(config.mode).into()));
+        options
+            .extra
+            .push(("language".into(), config.language.clone()));
         // 区切り文字を含むパスなどは作る前に断る。
         options
             .to_options_string()

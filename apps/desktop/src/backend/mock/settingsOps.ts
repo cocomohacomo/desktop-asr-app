@@ -77,6 +77,35 @@ export function handleSettingsCommand(
   bundle: SettingsBundle,
   mutators: SettingsMutators,
 ): CommandResult | null {
+  if (command.type === "SetRecognitionOptions") {
+    const asr = { ...bundle.asr };
+    if (command.primaryLanguage != null) {
+      const language = asr.languages.find((l) => l.code === command.primaryLanguage);
+      const reason = language
+        ? language.unavailable
+        : `「${command.primaryLanguage}」のモデルがありません。`;
+      if (reason) {
+        return {
+          status: "rejected",
+          code: "FeatureUnavailable",
+          message: `主言語にできません: ${reason}`,
+        };
+      }
+      asr.primaryLanguage = command.primaryLanguage;
+    }
+    if (command.mode != null) {
+      asr.recognitionMode = command.mode;
+      asr.recognitionModeNote =
+        command.mode === "separate"
+          ? "音声は 1 チャンネルにまとめて認識しているため、チャンネル別の認識はまだ行われません（mix と同じ結果になります）。"
+          : null;
+    }
+    bundle.asr = asr;
+    mutators.emitAll([
+      { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+    ]);
+    return { status: "accepted" };
+  }
   if (command.type === "SetAsrSettings") {
     let asr = { ...bundle.asr };
     if (command.english !== undefined && command.english !== null) {

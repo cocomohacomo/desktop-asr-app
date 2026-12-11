@@ -500,6 +500,7 @@ impl Core {
             } => self.merge_speakers(*base_doc_revision, source_id, target_id),
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetAsrSettings { .. }
+            | Command::SetRecognitionOptions { .. }
             | Command::SetHotwords { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectDictionaries { .. }

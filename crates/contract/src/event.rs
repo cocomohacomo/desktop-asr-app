@@ -577,6 +577,14 @@ pub struct AsrSettingsView {
     pub known_speakers: Option<Vec<ProjectDictionaryView>>,
     /// 本文の修正から用語の候補（`TermSuggested`）を出すか（既定は有効）。
     pub suggest_terms: bool,
+    /// 認識モード（アプリ共通, UX-07）。
+    pub recognition_mode: crate::RecognitionMode,
+    /// 選んだモードがそのまま働かない理由（1 チャンネルの音声では mix と同じ、など）。
+    pub recognition_mode_note: Option<String>,
+    /// 主言語（言語識別が不確実なときに使う言語）。
+    pub primary_language: String,
+    /// 主言語に選べる言語（使えないものは理由つき）。
+    pub languages: Vec<LanguageOption>,
     pub hotwords: Vec<String>,
     /// モデルが書けない文字を含むため使われないホットワード。
     pub rejected_hotwords: Vec<String>,
@@ -586,6 +594,18 @@ pub struct AsrSettingsView {
     pub hotwords_apply: SettingsApply,
     /// 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
     pub storage_problem: Option<String>,
+}
+
+/// 主言語の選択肢。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageOption {
+    /// 言語コード（`ja`・`en`）。
+    pub code: String,
+    /// 表示名（日本語）。
+    pub label: String,
+    /// 主言語にできない理由（無ければ選べる）。
+    pub unavailable: Option<String>,
 }
 
 /// 設定のエンジンへの適用の状態。

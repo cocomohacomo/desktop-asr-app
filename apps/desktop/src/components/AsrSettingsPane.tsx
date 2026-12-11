@@ -4,6 +4,7 @@ import type {
   Command,
   FeatureEntry,
   FeatureKey,
+  RecognitionMode,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import {
@@ -18,6 +19,19 @@ import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import styles from "./AsrSettingsPane.module.css";
+
+
+const RECOGNITION_MODES: [RecognitionMode, string][] = [
+  ["auto", "自動（auto）"],
+  ["mix", "まとめて認識（mix）"],
+  ["separate", "チャンネル別（separate）"],
+];
+
+const RECOGNITION_MODE_HINTS: Record<RecognitionMode, string> = {
+  auto: "チャンネルの特性から選びます。判断できなければ mix にします。",
+  mix: "全チャンネルを 1 つにまとめて認識します。通常のステレオ録音向け。",
+  separate: "チャンネルごとに認識し、チャンネルを話者に対応付けます。個別マイク向け。",
+};
 
 export interface AsrSettingsPaneProps {
   settings: AsrSettingsView | null;
@@ -199,6 +213,76 @@ export function AsrSettingsPane({
         )}
 
         <Section title="基本設定" defaultOpen>
+          <div className={styles.field}>
+            <div className={styles.fieldHead}>
+              <label className={styles.label} htmlFor="recognition-mode">
+                認識モード
+              </label>
+              <span className={styles.scope}>共通既定</span>
+            </div>
+            <select
+              id="recognition-mode"
+              className={styles.select}
+              value={settings.recognitionMode}
+              onChange={(e) =>
+                void onCommand({
+                  type: "SetRecognitionOptions",
+                  mode: e.target.value as RecognitionMode,
+                  primaryLanguage: null,
+                })
+              }
+            >
+              {RECOGNITION_MODES.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <span className={styles.scope}>
+              {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
+            </span>
+            {settings.recognitionModeNote && (
+              <span className={styles.feature}>{settings.recognitionModeNote}</span>
+            )}
+          </div>
+
+          <div className={styles.field}>
+            <div className={styles.fieldHead}>
+              <label className={styles.label} htmlFor="primary-language">
+                主言語
+              </label>
+              <span className={styles.scope}>共通既定</span>
+            </div>
+            <select
+              id="primary-language"
+              className={styles.select}
+              value={settings.primaryLanguage}
+              onChange={(e) =>
+                void onCommand({
+                  type: "SetRecognitionOptions",
+                  mode: null,
+                  primaryLanguage: e.target.value,
+                })
+              }
+            >
+              {settings.languages.map((l) => (
+                <option key={l.code} value={l.code} disabled={l.unavailable != null}>
+                  {l.unavailable ? `${l.label}（選べません）` : l.label}
+                </option>
+              ))}
+            </select>
+            <span className={styles.scope}>
+              言語の判定が不確かな発話はこの言語で認識します。
+            </span>
+            {settings.languages
+              .filter((l) => l.unavailable)
+              .map((l) => (
+                <span key={l.code} className={styles.feature}>
+                  {l.label}: {l.unavailable}
+                </span>
+              ))}
+          </div>
+
           {projectToggle(
             "english",
             "英語モデル",

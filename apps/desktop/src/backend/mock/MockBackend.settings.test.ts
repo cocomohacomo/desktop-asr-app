@@ -30,6 +30,33 @@ describe("MockBackend APP-12/13/14/15", () => {
     ).toBe(true);
   });
 
+  it("SetRecognitionOptions はモードを変え、使えない主言語を拒否する", async () => {
+    const backend = createMockBackend("idle");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    await expect(
+      backend.invoke({
+        type: "SetRecognitionOptions",
+        mode: "separate",
+        primaryLanguage: null,
+      }),
+    ).resolves.toEqual({ status: "accepted" });
+    await nextTick();
+    const last = [...events]
+      .reverse()
+      .find((e) => e.type === "AsrSettingsChanged");
+    expect(last?.type === "AsrSettingsChanged" && last.settings.recognitionMode).toBe(
+      "separate",
+    );
+    expect(
+      last?.type === "AsrSettingsChanged" && last.settings.recognitionModeNote,
+    ).toBeTruthy();
+    await expect(
+      backend.invoke({ type: "SetRecognitionOptions", mode: null, primaryLanguage: "en" }),
+    ).resolves.toMatchObject({ status: "rejected", code: "FeatureUnavailable" });
+  });
+
   it("BackupVoiceprints は短いパスフレーズを拒否する", async () => {
     const backend = createMockBackend();
     await expect(
