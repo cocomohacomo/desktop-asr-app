@@ -359,7 +359,7 @@ fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
     }
 }
 
-pub(super) fn send_asr(
+fn send_asr(
     sender: &Sender<Message>,
     generation: Option<u64>,
     delivery: Delivery,
