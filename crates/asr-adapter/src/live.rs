@@ -375,7 +375,9 @@ impl LiveEngine {
             }
             return Err(error);
         }
-        self.counters.queued_frames.fetch_add(frames, Ordering::AcqRel);
+        self.counters
+            .queued_frames
+            .fetch_add(frames, Ordering::AcqRel);
         self.enqueue_reserved(samples, channels, n, frames, false)
     }
 
@@ -435,13 +437,17 @@ impl LiveEngine {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
-                self.counters.queued_frames.fetch_sub(frames, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 self.counters.skipped.fetch_add(n, Ordering::AcqRel);
                 Err(AsrError::Backlog { samples: n })
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.counters.queued.fetch_sub(n, Ordering::AcqRel);
-                self.counters.queued_frames.fetch_sub(frames, Ordering::AcqRel);
+                self.counters
+                    .queued_frames
+                    .fetch_sub(frames, Ordering::AcqRel);
                 Err(AsrError::Stopped)
             }
         }
