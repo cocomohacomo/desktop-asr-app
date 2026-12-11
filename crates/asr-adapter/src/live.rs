@@ -109,6 +109,7 @@ pub struct FeedStats {
     pub events_accepted: u64,
     /// EventPump ハンドラが完了した累積件数。
     pub events_completed: u64,
+    pub events_handler_panics: u64,
     /// EventPump に滞留する payload の概算バイト数。
     pub events_pending_payload_bytes: u64,
     pub events_peak_pending_payload_bytes: u64,
@@ -142,6 +143,31 @@ enum Item {
 }
 
 fn item_payload_bytes(item: &Item) -> u64 {
+    fn json_bytes(value: &serde_json::Value) -> u64 {
+        match value {
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+            serde_json::Value::String(value) => value.len() as u64,
+            serde_json::Value::Array(values) => values.iter().map(json_bytes).sum(),
+            serde_json::Value::Object(values) => values
+                .iter()
+                .map(|(key, value)| key.len() as u64 + json_bytes(value))
+                .sum(),
+        }
+    }
+    fn error_bytes(error: &AsrError) -> u64 {
+        match error {
+            AsrError::Load(message)
+            | AsrError::Incompatible(message)
+            | AsrError::InvalidOptions(message)
+            | AsrError::Create(message)
+            | AsrError::Decode(message) => message.len() as u64,
+            AsrError::Call { name, message, .. } => {
+                name.as_ref().map_or(0, String::len) as u64
+                    + message.as_ref().map_or(0, String::len) as u64
+            }
+            AsrError::Stopped | AsrError::Backlog { .. } => 0,
+        }
+    }
     fn event_bytes(event: &AsrEvent) -> u64 {
         let mut bytes = event.text.len() + event.raw_text.as_ref().map_or(0, String::len);
         bytes += event.speaker.as_ref().map_or(0, String::len);
@@ -156,7 +182,11 @@ fn item_payload_bytes(item: &Item) -> u64 {
     match item {
         Item::Event(event) => event_bytes(event),
         Item::InputLost(_, reason) => reason.len() as u64,
-        Item::Ready(_) | Item::Failed(_) => std::mem::size_of_val(item) as u64,
+        Item::Ready(info) => {
+            info.init_warnings.iter().map(|warning| warning.len() as u64).sum::<u64>()
+                + json_bytes(&info.effective_options)
+        }
+        Item::Failed(error) => error_bytes(error),
         Item::PartialReady => 0,
     }
 }
@@ -614,6 +644,7 @@ impl LiveEngine {
             events_oldest_pending_age: event_stats.oldest_pending_age,
             events_accepted: event_stats.accepted,
             events_completed: event_stats.completed,
+            events_handler_panics: event_stats.handler_panics,
             events_pending_payload_bytes: event_stats.pending_payload_bytes,
             events_peak_pending_payload_bytes: event_stats.peak_pending_payload_bytes,
         }
