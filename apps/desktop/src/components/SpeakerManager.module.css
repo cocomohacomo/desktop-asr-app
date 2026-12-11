@@ -1,0 +1,94 @@
+/* UX-05 話者の管理（pen.dev APP-16 の話者の登録・統合に合わせる）。 */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #1c1f24 35%, transparent);
+}
+
+.dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  padding: var(--space-5);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 40px color-mix(in srgb, #1c1f24 18%, transparent);
+}
+
+.title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-heading-size);
+}
+
+.lead,
+.note {
+  margin: 0 0 var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+}
+
+.error {
+  margin: 0 0 var(--space-3);
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+}
+
+.create,
+.rename {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.create {
+  margin-bottom: var(--space-4);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.list {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.usage {
+  color: var(--text-secondary);
+  font-size: var(--type-meta-size);
+  white-space: nowrap;
+}
+
+.select {
+  font: inherit;
+}
+
+.empty {
+  color: var(--text-muted);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+}

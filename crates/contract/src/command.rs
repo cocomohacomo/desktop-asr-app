@@ -50,6 +50,26 @@ pub enum Command {
         target: AssignSpeakerTarget,
         speaker_id: Option<Id16>,
     },
+    /// 話者を作る（UX-05）。名前は前後の空白を除き、空・重複は拒否する。Undo の対象。
+    #[serde(rename_all = "camelCase")]
+    CreateSpeaker {
+        name: String,
+    },
+    /// 話者の表示名を変える（UX-05）。参照（本文の話者 span）は変わらない。Undo の対象。
+    #[serde(rename_all = "camelCase")]
+    RenameSpeaker {
+        speaker_id: Id16,
+        name: String,
+    },
+    /// `source` を参照する本文の話者 span をすべて `target` に付け替え、`source` を一覧から外す（UX-05）。
+    /// 付け替えと一覧の変更は 1 つの Undo 単位。声紋ストア（他プロジェクトと共有）は変えない。
+    #[serde(rename_all = "camelCase")]
+    MergeSpeakers {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        source_id: Id16,
+        target_id: Id16,
+    },
     /// 提案（`SegmentView.suggestions`）を本文へ適用する（16.37.2）。利用者の編集として 1 Undo 単位。
     /// 同じ箇所の別の候補は消える。適用できない（本文が変わって箇所が無い）提案は `UnknownItem`。
     #[serde(rename_all = "camelCase")]

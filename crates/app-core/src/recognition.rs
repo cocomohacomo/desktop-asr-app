@@ -204,7 +204,7 @@ pub struct RecognitionState {
     pub job: Option<ActiveJob>,
     generation: Generation,
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
-    speakers: Vec<(String, SpeakerId)>,
+    pub(crate) speakers: Vec<(String, SpeakerId)>,
     partial_shown: bool,
     /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,

@@ -237,6 +237,9 @@ impl Core {
             | Command::MergeSegments { .. }
             | Command::MergeChunks { .. }
             | Command::AssignSpeaker { .. }
+            | Command::CreateSpeaker { .. }
+            | Command::RenameSpeaker { .. }
+            | Command::MergeSpeakers { .. }
             | Command::ApplySuggestion { .. }
             | Command::Undo
             | Command::Redo

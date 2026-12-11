@@ -65,7 +65,7 @@
 | UX-02 | 部分実装 | Segment選択、試聴、明示確認後の声紋登録導線あり。暗号化ストアでの実機登録・品質条件の実環境検証は未実施。 |
 | UX-03 | 部分実装 | 複数speaker spanの本文表示とspan-at-caret割当あり。話者の作成・改名・統合などのCRUDは未実装。 |
 | UX-04 | 部分実装 | 確定は編集開始時点の本文との最小差分TextOp（全文置換を廃止）、編集開始revisionを基点に送り編集中のFinalをコアで合成。表示中の本文でSegmentをまたぐ選択の削除・文字入力・貼り付け・切り取りを1つのTextOp（1 Undo単位、隣は自動結合しない）で確定。未確定変更が無いとき矢印キーで隣のSegmentへキャレットを連続移動。残り: 文書全体を1つの編集面にした連続キャレット（Segmentをまたぐ選択中のIME入力、Shift+矢印での横断選択）。 |
-| UX-05 | 未実装 | ASR由来のspeaker追加と既存話者への割当はある。利用者向けCreate/Rename/Mergeコマンド、共有話者参照の整合、Undo/Redo、永続化までの一連の実装がない。 |
+| UX-05 | 部分実装 | CreateSpeaker / RenameSpeaker / MergeSpeakers をRust契約・TS生成・Mock・コア・UIで追加。話者一覧の変更を本文の変更と同じUndo単位（`UndoEntry.extra`）に入れ、統合は話者spanの付け替えと一覧からの削除を1操作で確定（ASRの話者ラベルの対応も付け替え、Undoで戻す）。声紋ストアは変更しない。名前の空・重複・64文字超は拒否。UIは「話者を管理」ダイアログ（キーボードだけで作成・改名・統合、参照数と未割当数を表示）。残り: 話者の削除、話者ラベル（役割）、一覧からの一括割当の導線。 |
 | UX-06 | 未実装 | 録音は既定入力デバイスを使用。低レベルのMicSourceはdevice ID指定に対応するが、一覧取得・UI選択・チャンネル選択・設定反映の契約がない。 |
 | UX-07 | 未実装 | ASR設定は英語モデル・話者識別・正文化等。auto/mix/separateと主言語の設定・契約・エンジン反映がない。 |
 | UX-08 | 未実装 | 音声取り込みはファイル選択後に同期ロードする。形式/デコード事前検査と保存先を含む2段階フローがない。 |
@@ -111,3 +111,11 @@
 - Mock: Segment横断の1操作の削除・置換、書記素をIntl.Segmenterでそろえた。複数操作の横断は拒否（コアと同じくPendingEdit）。
 - コアの回帰テスト: 横断置換が1差分・1 Undo単位で隣を結合しないこと、範囲外へ広がる複数操作の拒否。
 - 未対応: Segmentをまたぐ選択中のIME入力（表示中の本文は編集面ではないため、IMEは編集モードで行う）、Shift+矢印での横断選択。Mockは古いrevisionを一律拒否し、単一Segment編集で話者spanを1つにまとめる（コアは合成・保持する）。
+
+### UX-05 第1段（2026-12-11）
+
+- 契約: `CreateSpeaker { name }`、`RenameSpeaker { speakerId, name }`、`MergeSpeakers { baseDocRevision, sourceId, targetId }`。読み取り専用では拒否。
+- `editing::UndoHistory<X>`: Undo単位に文書外の変更（`extra`）を載せられるようにした（既定は `()`）。
+- コア `speakers.rs`: `SpeakerOp`（作成・改名・統合）を前向き・逆向きに当てる。Undo/Redoは文書の変更と話者一覧の変更を同時に戻す・進める。統合は `domain::structure::replace_speaker` で本文の話者を付け替え、ロック中の範囲に触れるなら拒否。
+- 回帰テスト: `crates/app-core/tests/speakers.rs`（作成・改名のUndo/Redo、統合の原子性と本文不変、拒否時の無変更）、Mock・UIの集計テスト。
+- 永続化は既存の .vdoc 保存（話者一覧はスナップショットに含まれる）とリカバリジャーナルを使う。

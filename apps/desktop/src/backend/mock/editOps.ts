@@ -10,6 +10,7 @@ import type {
 } from "@desktop-asr/contract";
 import { graphemes, joinGraphemes } from "./textOps.ts";
 import { id } from "./scenarios.ts";
+import { handleSpeakerCommand } from "./speakerOps.ts";
 
 export interface EditMutators {
   getDocument: () => DocumentView;
@@ -155,6 +156,8 @@ export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
 ): CommandResult | null {
+  const speakerResult = handleSpeakerCommand(command, mutators);
+  if (speakerResult) return speakerResult;
   if (
     command.type === "CommitSegmentEdit" &&
     opSegmentIds(command.ops).size > 1

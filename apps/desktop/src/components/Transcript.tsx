@@ -39,6 +39,7 @@ import { minimalSegmentOps } from "../app/textDiff.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { SpeakerManager } from "./SpeakerManager.tsx";
 import { Toggle } from "./Toggle.tsx";
 import styles from "./Transcript.module.css";
 
@@ -134,6 +135,7 @@ export function Transcript({
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
   const [showSpeakers, setShowSpeakers] = useState(true);
   const [showTimes, setShowTimes] = useState(true);
+  const [managingSpeakers, setManagingSpeakers] = useState(false);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
@@ -851,6 +853,13 @@ export function Transcript({
       <div className={styles.footer}>
         {footerStart}
         <span className={styles.spacer} />
+        <Button
+          disabled={!document}
+          title="話者の作成・改名・統合"
+          onClick={() => setManagingSpeakers(true)}
+        >
+          話者を管理
+        </Button>
         <span className={styles.option}>
           話者
           <Toggle checked={showSpeakers} label="話者を表示" onChange={setShowSpeakers} />
@@ -861,6 +870,14 @@ export function Transcript({
         </span>
       </div>
 
+      {managingSpeakers && document && (
+        <SpeakerManager
+          document={document}
+          readOnly={readOnly}
+          onCommand={(command) => latest.current.onCommand(command)}
+          onClose={() => setManagingSpeakers(false)}
+        />
+      )}
       {pendingLeave && editingSegment && (
         <ConfirmDialog
           title="未確定の本文編集があります"

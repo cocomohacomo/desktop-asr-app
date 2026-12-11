@@ -181,6 +181,35 @@ pub fn group_contiguous(
     groups
 }
 
+/// 文書全体で `from` の話者を `to` に付け替える（話者の統合, UX-05）。
+/// 文字・時刻・Segment 構成は変えない。参照が無ければ文書は変わらない。
+pub fn replace_speaker(
+    document: &TranscriptDocument,
+    from: SpeakerId,
+    to: Option<SpeakerId>,
+) -> DomainResult<TranscriptDocument> {
+    let mut segments = document.segments().to_vec();
+    for (index, segment) in document.segments().iter().enumerate() {
+        if !segment.chars().iter().any(|c| c.speaker == Some(from)) {
+            continue;
+        }
+        let chars = segment
+            .chars()
+            .iter()
+            .cloned()
+            .map(|c| {
+                if c.speaker == Some(from) {
+                    c.with_speaker(to)
+                } else {
+                    c
+                }
+            })
+            .collect();
+        segments[index] = Arc::new(segment.with_chars(chars)?);
+    }
+    document.with_segments(segments)
+}
+
 /// 指定Segmentの全文字の話者を変更する（`None` は未割り当て）。対象全体で1操作（16.29.2）。
 pub fn assign_speaker(
     document: &TranscriptDocument,

@@ -37,6 +37,7 @@ mod recovery;
 mod rerecognition;
 mod settings;
 mod settings_file;
+mod speakers;
 mod text_stage;
 mod voiceprint;
 mod voiceprint_backup;

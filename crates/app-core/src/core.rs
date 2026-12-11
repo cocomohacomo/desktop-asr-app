@@ -15,6 +15,7 @@ use editing::{DocumentChange, EditSession, UndoHistory};
 
 use crate::projection;
 use crate::recognition::RecognitionState;
+use crate::speakers::SpeakerOp;
 
 /// 話者の登録情報（表示名）。声紋は ASR ライブラリの声紋ストアが正本（`voiceprint`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +34,8 @@ pub struct Core {
     revision: u64,
     /// 直近の版（`baseDocRevision` を基準にした編集の適用に使う）。
     recent: VecDeque<(u64, TranscriptDocument)>,
-    history: UndoHistory,
-    speakers: Vec<SpeakerEntry>,
+    pub(crate) history: UndoHistory<Vec<SpeakerOp>>,
+    pub(crate) speakers: Vec<SpeakerEntry>,
     view: DocumentView,
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
@@ -188,7 +189,7 @@ impl Core {
             recent: VecDeque::from([(revision, document.clone())]),
             document,
             revision,
-            history: UndoHistory::new(),
+            history: UndoHistory::default(),
             speakers,
             view,
             ids,
@@ -240,7 +241,7 @@ impl Core {
         self.mark_changed();
         self.document = document;
         self.speakers = speakers;
-        self.history = UndoHistory::new();
+        self.history = UndoHistory::default();
         self.text_stage.clear();
         self.recent = VecDeque::from([(self.revision, self.document.clone())]);
         self.view = self.project();
@@ -282,8 +283,15 @@ impl Core {
         change: DocumentChange,
         document: TranscriptDocument,
     ) -> Vec<CoreEvent> {
-        self.history.record(label, change);
+        self.record(label, change);
         self.commit(document)
+    }
+
+    /// 本文だけの操作を Undo 単位として記録する（空の変更は記録しない）。
+    fn record(&mut self, label: &str, change: DocumentChange) {
+        if !change.is_empty() {
+            self.history.record_with(label, change, Vec::new());
+        }
     }
 
     pub fn document(&self) -> &TranscriptDocument {
@@ -468,13 +476,28 @@ impl Core {
                 "再認識中の範囲に関わる操作は、再認識が終わってから行ってください。",
             ),
             Command::Undo => match self.history.undo(&self.document) {
-                Ok(document) => (CommandResult::Accepted, self.commit(document)),
+                Ok(document) => {
+                    let ops = self.history.peek_redo().map(|e| e.extra.clone());
+                    self.revert_speaker_ops(&ops.unwrap_or_default());
+                    (CommandResult::Accepted, self.commit(document))
+                }
                 Err(e) => reject_error(&e),
             },
             Command::Redo => match self.history.redo(&self.document) {
-                Ok(document) => (CommandResult::Accepted, self.commit(document)),
+                Ok(document) => {
+                    let ops = self.history.peek_undo().map(|e| e.extra.clone());
+                    self.apply_speaker_ops(&ops.unwrap_or_default());
+                    (CommandResult::Accepted, self.commit(document))
+                }
                 Err(e) => reject_error(&e),
             },
+            Command::CreateSpeaker { name } => self.create_speaker(name),
+            Command::RenameSpeaker { speaker_id, name } => self.rename_speaker(speaker_id, name),
+            Command::MergeSpeakers {
+                base_doc_revision,
+                source_id,
+                target_id,
+            } => self.merge_speakers(*base_doc_revision, source_id, target_id),
             Command::CancelJob { job_id } => self.cancel_job(job_id),
             Command::SetAsrSettings { .. }
             | Command::SetHotwords { .. }
@@ -509,6 +532,30 @@ impl Core {
             &mut dyn IdSource,
         ) -> DomainResult<TranscriptDocument>,
     ) -> Outcome {
+        self.edit_inner(base, label, Vec::new(), operation)
+    }
+
+    /// 本文の操作と話者一覧の変更を 1 つの Undo 単位として確定する（話者の統合）。
+    pub(crate) fn edit_with_speakers(
+        &mut self,
+        base: u64,
+        label: &str,
+        ops: Vec<SpeakerOp>,
+        operation: impl FnOnce(&TranscriptDocument) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        self.edit_inner(base, label, ops, |doc, _| operation(doc))
+    }
+
+    fn edit_inner(
+        &mut self,
+        base: u64,
+        label: &str,
+        ops: Vec<SpeakerOp>,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
         if let Some(rejection) = self.saving_rejection() {
             return (rejection, Vec::new());
         }
@@ -528,7 +575,7 @@ impl Core {
             Err(e) => return reject_error(&e),
         };
         let change = DocumentChange::compute(&base_document, &edited);
-        if change.is_empty() {
+        if change.is_empty() && ops.is_empty() {
             return (CommandResult::Accepted, Vec::new());
         }
         if self.touches_lock(&change) {
@@ -539,7 +586,12 @@ impl Core {
         }
         match change.apply_to(&self.document) {
             Ok(document) => {
-                self.history.record(label, change);
+                if ops.is_empty() {
+                    self.record(label, change);
+                } else {
+                    self.apply_speaker_ops(&ops);
+                    self.history.record_with(label, change, ops);
+                }
                 (CommandResult::Accepted, self.commit(document))
             }
             Err(e) => reject_error(&e),
@@ -547,7 +599,7 @@ impl Core {
     }
 
     /// 新しい文書を確定し、版を進め、差分イベントを作る。
-    fn commit(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
+    pub(crate) fn commit(&mut self, document: TranscriptDocument) -> Vec<CoreEvent> {
         self.publish(document, true)
     }
 
