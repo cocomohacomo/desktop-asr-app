@@ -65,7 +65,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
 
       <section className={styles.panel} aria-label="バックアップ">
         <div className={styles.headingRow}>
-          <h2 className={styles.heading}>プロジェクト Backup</h2>
+          <h2 className={styles.heading}>プロジェクトのバックアップ</h2>
           <Button
             disabled={!project?.path}
             onClick={() => void onCommand({ type: "BackupProject" })}
@@ -97,7 +97,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
           ))}
         </ul>
         <label className={styles.interval}>
-          バックアップ間隔（分）
+          バックアップ間隔（分・アプリ共通）
           <input
             type="number"
             min={10}
@@ -111,7 +111,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
           />
         </label>
         <label className={styles.interval}>
-          自動保存
+          自動保存（アプリ共通）
           <select
             value={
               backups?.autosaveMinutes == null

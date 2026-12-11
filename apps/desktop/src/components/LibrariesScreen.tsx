@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
+import { SettingsMap } from "./SettingsMap.tsx";
 import styles from "./LibrariesScreen.module.css";
 import {
   WorkspaceShell,
@@ -379,6 +380,7 @@ export function LibrariesScreen({
         </section>
       )}
 
+      {tab === "settings" && <SettingsMap />}
       {tab === "settings" && (
         <InputDevicePanel inputDevices={inputDevices} onCommand={onCommand} />
       )}
