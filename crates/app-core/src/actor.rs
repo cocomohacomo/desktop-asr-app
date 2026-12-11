@@ -204,7 +204,6 @@ pub struct AsrMailboxStats {
     pub oldest_pending_age: Duration,
 }
 
-#[derive(Default)]
 /// EventPump と Actor mailbox をまたぐ保守的な ASR 滞留スナップショット。
 ///
 /// pending_upper_bound は両層の pending の和。単一配送スレッドから Actor への
@@ -235,6 +234,7 @@ fn combine_asr_pipeline_stats(
     }
 }
 
+#[derive(Default)]
 struct AsrMailboxMetrics {
     next_id: AtomicU64,
     accepted: AtomicU64,
