@@ -327,13 +327,16 @@ impl Actor {
                 );
                 let sealer = services.sealer.take();
                 let recognizer = services.recognizer.take();
+                let mut feature_events = Vec::new();
                 if let Some(factory) = &services.engines {
                     self.core
                         .set_english_unavailable(factory.english_unavailable());
+                    feature_events = self.core.set_features(factory.features());
                 }
                 self.services = *services;
                 self.set_recognizer(recognizer);
                 let mut events = self.core.set_engine(engine);
+                events.extend(feature_events);
                 events.extend(self.attach_voiceprints(voiceprints, data_dir.as_deref()));
                 events.extend(self.attach_batch(data_dir.as_deref()));
                 events.extend(self.attach_data_dir(data_dir.as_deref(), tick, sealer));

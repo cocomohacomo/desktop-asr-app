@@ -23,6 +23,14 @@ use crate::settings::EngineConfig;
 pub trait EngineFactory: Send + Sync {
     /// 英語認識を使えない理由（英語モデルが無いなど）。
     fn english_unavailable(&self) -> Option<String>;
+    /// 機能の状態（UX-14）。分からなければ空。
+    fn features(&self) -> Vec<contract::FeatureEntry> {
+        Vec::new()
+    }
+    /// 空きメモリ（MB）。測れなければ `None`（メモリによる制限をしない）。
+    fn available_memory_mb(&self) -> Option<u64> {
+        None
+    }
     /// 設定どおりの認識器を作る。モデルの読み込みは裏で進め、待たずに戻る。
     /// 準備の完了・失敗は `sink` へ `Delivery::Ready` / `Delivery::Failed` で知らせる。
     fn create(
@@ -142,6 +150,13 @@ impl Actor {
     pub(super) fn maintain_engine(&mut self) {
         let mut events = Vec::new();
         if let Some(factory) = self.services.engines.clone() {
+            // 録音・認識中はメモリを測り直さない（実行中の条件を変えない）。
+            if self.feeding.is_none() && self.recorder.is_none() {
+                events.extend(
+                    self.core
+                        .set_available_memory(factory.available_memory_mb()),
+                );
+            }
             let (dictionary, written) = self.engine_dictionary();
             events.extend(written);
             let wanted = self.core.wanted_engine_config(dictionary);

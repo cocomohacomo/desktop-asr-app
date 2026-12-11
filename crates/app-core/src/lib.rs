@@ -38,6 +38,7 @@ mod recognition;
 mod recording;
 mod recovery;
 mod rerecognition;
+pub mod resources;
 mod settings;
 mod settings_file;
 mod speakers;

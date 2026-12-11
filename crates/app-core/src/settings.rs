@@ -82,6 +82,10 @@ pub(crate) struct Settings {
     /// キー割り当ての変更（既定から変えた操作だけ, UX-11）。
     pub(crate) key_bindings: Vec<contract::KeyBinding>,
     pub(crate) key_bindings_changed: bool,
+    /// 機能の状態（エンジンの作り手から, UX-14）。
+    pub(crate) features: Vec<contract::FeatureEntry>,
+    /// メモリ不足で止めている機能（16.37.4）。
+    pub(crate) limited_by_memory: Vec<contract::FeatureKey>,
     /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
     pub(crate) input_device: Option<String>,
     rejected: Vec<String>,
@@ -113,6 +117,8 @@ impl Default for Settings {
             primary_language: MAIN_LANGUAGE.into(),
             key_bindings: Vec::new(),
             key_bindings_changed: false,
+            features: Vec::new(),
+            limited_by_memory: Vec::new(),
             input_device: None,
             rejected: Vec::new(),
             english_unavailable: Some("音声認識のエンジンがありません。".into()),
@@ -525,10 +531,13 @@ impl Core {
     /// エンジンに求める英語認識・正文化・話者識別。英語モデルが使えなければ英語なし。
     pub fn wanted_engine(&self) -> (bool, bool, bool) {
         let (english, normalize, speakers) = self.effective();
+        let limited = &self.settings.limited_by_memory;
         (
-            english && self.settings.english_unavailable.is_none(),
+            english
+                && self.settings.english_unavailable.is_none()
+                && !limited.contains(&contract::FeatureKey::EnglishModel),
             normalize,
-            speakers,
+            speakers && !limited.contains(&contract::FeatureKey::Diarization),
         )
     }
 

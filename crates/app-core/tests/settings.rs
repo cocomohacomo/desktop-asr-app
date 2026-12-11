@@ -185,11 +185,26 @@ struct FakeFactory {
     fail_english: bool,
     hotwords: Arc<Mutex<Vec<Vec<String>>>>,
     hold: Arc<Mutex<Option<Receiver<()>>>>,
+    /// 空きメモリ（MB）。
+    memory: Mutex<Option<u64>>,
 }
 
 impl EngineFactory for FakeFactory {
     fn english_unavailable(&self) -> Option<String> {
         None
+    }
+
+    fn available_memory_mb(&self) -> Option<u64> {
+        *self.memory.lock().unwrap()
+    }
+
+    fn features(&self) -> Vec<contract::FeatureEntry> {
+        vec![contract::FeatureEntry {
+            key: contract::FeatureKey::ArrayMode,
+            state: contract::FeatureState::Unavailable {
+                reason: "未対応".into(),
+            },
+        }]
     }
 
     fn create(
@@ -1077,4 +1092,46 @@ fn 用語を1語ずつ書き換え_消す() {
         term: "落石事故".into(),
     });
     assert_eq!(reject_code(&result), Some(RejectCode::UnknownItem));
+}
+
+#[test]
+fn メモリが足りなければ重い機能を止めて知らせ_機能の状態を送る() {
+    let dir = dir("memory");
+    let factory = Arc::new(FakeFactory::default());
+    *factory.memory.lock().unwrap() = Some(500);
+    let (handle, rx) = start(&factory, &dir.join("data"));
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::FeatureStates { features } if features.len() == 1),
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::StatusChanged { status } if status.limited_by_memory
+            == [contract::FeatureKey::EnglishModel, contract::FeatureKey::Diarization])
+    });
+    // 英語を有効にしても、メモリが空くまでは英語・話者識別なしで作る。
+    handle.execute(Command::SetAsrSettings {
+        english: Some(true),
+        normalize: None,
+        speakers: None,
+        suggest_terms: None,
+    });
+    wait_settings(&rx, |s| s.english && s.engine == SettingsApply::Applied);
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(!last.english && !last.speakers);
+
+    // 空いたら、次の作り直しで戻す。
+    *factory.memory.lock().unwrap() = Some(8000);
+    handle.execute(Command::SetAsrSettings {
+        english: None,
+        normalize: Some(false),
+        speakers: None,
+        suggest_terms: None,
+    });
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::StatusChanged { status } if status.limited_by_memory.is_empty()),
+    );
+    wait_settings(&rx, |s| !s.normalize && s.engine == SettingsApply::Applied);
+    let last = created(&factory).last().cloned().unwrap();
+    assert!(last.english && last.speakers);
 }

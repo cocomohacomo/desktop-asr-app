@@ -324,6 +324,7 @@ impl Core {
             self.asr_settings_event(),
             self.dictionaries_event(),
             self.key_bindings_event(),
+            self.features_event(),
             self.app_db_event(),
             self.batch_event(),
         ]
@@ -340,6 +341,9 @@ impl Core {
         use crate::recognition::EngineAvailability;
         use contract::{AsrState, Issue, LiveEngineState, NoticeLevel, Progress};
         let mut status = StatusView::idle();
+        status
+            .limited_by_memory
+            .clone_from(&self.settings.limited_by_memory);
         let (running, queued, completed, total) = crate::batch::batch_counts(&self.batch);
         status.batch = contract::BatchStatus {
             running,

@@ -127,6 +127,68 @@ impl EngineFactory for LiveEngines {
         self.english.as_ref().err().cloned()
     }
 
+    fn features(&self) -> Vec<contract::FeatureEntry> {
+        use contract::{FeatureEntry, FeatureKey as K, FeatureState as S};
+        let unavailable = |reason: &str| S::Unavailable {
+            reason: reason.into(),
+        };
+        let diarization = if self.library.info().diarization_available {
+            S::Available
+        } else {
+            unavailable("このライブラリには話者分離が含まれていません。")
+        };
+        let voiceprint = if self.voiceprints {
+            S::Available
+        } else {
+            unavailable("声紋ストアを使えません。")
+        };
+        let english = match &self.english {
+            Ok(_) => S::ModelDependent,
+            Err(reason) => unavailable(reason),
+        };
+        vec![
+            FeatureEntry {
+                key: K::Normalization,
+                state: S::ModelDependent,
+            },
+            FeatureEntry {
+                key: K::ContextCorrection,
+                state: unavailable("認識ライブラリが補正候補をまだ公開していません。"),
+            },
+            FeatureEntry {
+                key: K::Diarization,
+                state: diarization,
+            },
+            FeatureEntry {
+                key: K::Voiceprint,
+                state: voiceprint,
+            },
+            FeatureEntry {
+                key: K::EnglishModel,
+                state: english,
+            },
+            FeatureEntry {
+                key: K::ArrayMode,
+                state: unavailable("多チャンネルの音声をまだ認識へ渡していません。"),
+            },
+            FeatureEntry {
+                key: K::HotwordsLive,
+                state: S::Available,
+            },
+            FeatureEntry {
+                key: K::DictionaryLive,
+                state: unavailable("辞書の変更は録音・認識が終わってから反映します。"),
+            },
+        ]
+    }
+
+    fn available_memory_mb(&self) -> Option<u64> {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        let available = system.available_memory();
+        (available > 0).then_some(available / (1024 * 1024))
+    }
+
     fn create(
         &self,
         config: &EngineConfig,

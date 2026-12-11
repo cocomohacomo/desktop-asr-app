@@ -24,6 +24,7 @@ contract.workspace = true
 domain.workspace = true
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
 
 [lints]
 workspace = true
