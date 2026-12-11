@@ -111,9 +111,15 @@ impl EventDto {
             EventKind::Unknown(raw) => (raw, true),
         };
         let mut event_flags = u8::from(kind_unknown);
-        if e.overlapped { event_flags |= 1 << 1; }
-        if e.backchannel { event_flags |= 1 << 2; }
-        if e.correction_applied { event_flags |= 1 << 3; }
+        if e.overlapped {
+            event_flags |= 1 << 1;
+        }
+        if e.backchannel {
+            event_flags |= 1 << 2;
+        }
+        if e.correction_applied {
+            event_flags |= 1 << 3;
+        }
         Self {
             kind_code,
             event_flags,
@@ -134,9 +140,6 @@ impl EventDto {
             char_times: e.char_times.iter().map(|value| value.to_bits()).collect(),
             turn_index: e.turn_index,
             speaker_count: e.speaker_count,
-            overlapped: e.overlapped,
-            backchannel: e.backchannel,
-            correction_applied: e.correction_applied,
             correction_prob: e.correction_prob.to_bits(),
             correction_options: e.correction_options.clone(),
             rtf: e.rtf.to_bits(),
