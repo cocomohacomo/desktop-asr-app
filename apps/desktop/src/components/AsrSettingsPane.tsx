@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { engineDetails } from "../app/engineDetails.ts";
+import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
 import { Button } from "./Button.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -42,6 +43,9 @@ export interface AsrSettingsPaneProps {
   voiceprints?: VoiceprintLibraryView | null;
   /** エンジンの状態（UX-14）。 */
   status?: StatusView | null;
+  /** Partial の文字送り（この PC の表示の好み, UX-15）。 */
+  partialRate?: number;
+  onPartialRate?: (rate: number) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
 }
@@ -112,6 +116,8 @@ export function AsrSettingsPane({
   features,
   voiceprints = null,
   status = null,
+  partialRate,
+  onPartialRate,
   onCommand,
   onCollapse,
 }: AsrSettingsPaneProps) {
@@ -235,6 +241,35 @@ export function AsrSettingsPane({
         >
           <EngineDetails rows={engineRows} />
         </Section>
+
+        {partialRate != null && onPartialRate && (
+          <Section title="表示" defaultOpen={false}>
+            <div className={styles.field}>
+              <div className={styles.fieldHead}>
+                <label className={styles.label} htmlFor="partial-rate">
+                  認識途中の文字送り
+                </label>
+                <span className={styles.scope}>この PC</span>
+              </div>
+              <select
+                id="partial-rate"
+                className={styles.select}
+                value={partialRate}
+                onChange={(e) => onPartialRate(Number(e.target.value))}
+              >
+                {PARTIAL_RATES.map((rate) => (
+                  <option key={rate} value={rate}>
+                    {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
+                    {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                  </option>
+                ))}
+              </select>
+              <span className={styles.scope}>
+                表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
+              </span>
+            </div>
+          </Section>
+        )}
 
         <Section title="基本設定" defaultOpen>
           <div className={styles.field}>

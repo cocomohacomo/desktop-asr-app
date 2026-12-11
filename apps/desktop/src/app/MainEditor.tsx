@@ -11,6 +11,7 @@ import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
+import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
@@ -88,6 +89,7 @@ export function MainEditor({
   );
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [partialRate, setPartialRate] = useState(loadPartialRate);
   const bindings = useMemo(
     () => resolveBindings(session.keyBindings),
     [session.keyBindings],
@@ -350,6 +352,7 @@ export function MainEditor({
           <Transcript
             document={session.document}
             partial={session.partial}
+            partialRate={partialRate}
             onCommand={session.run}
             readOnly={saving || readOnly}
             focusSegmentId={focusSegmentId}
@@ -416,6 +419,11 @@ export function MainEditor({
             features={session.features}
             voiceprints={session.voiceprints}
             status={session.status}
+            partialRate={partialRate}
+            onPartialRate={(rate) => {
+              setPartialRate(rate);
+              savePartialRate(rate);
+            }}
             onCommand={session.run}
             onCollapse={() => setRightCollapsed(true)}
           />

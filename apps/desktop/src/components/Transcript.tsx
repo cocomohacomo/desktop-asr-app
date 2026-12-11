@@ -41,6 +41,8 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { SpeakerManager } from "./SpeakerManager.tsx";
 import { Toggle } from "./Toggle.tsx";
+import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
+import { useTypewriter } from "../app/useTypewriter.ts";
 import styles from "./Transcript.module.css";
 
 const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
@@ -52,6 +54,8 @@ const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
 export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
+  /** Partial の文字送りの速さ（文字/秒、0 は送らない, UX-15）。 */
+  partialRate?: number;
   readOnly?: boolean;
   focusSegmentId?: string | null;
   /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
@@ -92,6 +96,7 @@ function excerpt(text: string, from: number, to: number): string {
 export function Transcript({
   document,
   partial,
+  partialRate = DEFAULT_PARTIAL_RATE,
   readOnly = false,
   focusSegmentId = null,
   followSegmentId = null,
@@ -325,7 +330,10 @@ export function Transcript({
     if (event.target instanceof HTMLInputElement) return;
     if (event.target instanceof HTMLSelectElement) return;
     const printable =
-      event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+      event.key.length === 1 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
     if (event.key !== "Backspace" && event.key !== "Delete" && !printable) {
       return;
     }
@@ -346,7 +354,10 @@ export function Transcript({
     const range = currentSelectionSpan();
     if (!range || !document) return;
     event.preventDefault();
-    event.clipboardData.setData("text/plain", spanText(document.segments, range));
+    event.clipboardData.setData(
+      "text/plain",
+      spanText(document.segments, range),
+    );
     void editSelection("");
   };
 
@@ -373,7 +384,8 @@ export function Transcript({
       caret === null ||
       caret <= 0 ||
       caret >= graphemeLength(segment.text)
-    ) return;
+    )
+      return;
     clearAutoReplaceHints();
     const result = await latest.current.onCommand({
       type: "SplitSegment",
@@ -404,7 +416,8 @@ export function Transcript({
       segment.locked ||
       readOnly ||
       draft !== segment.text
-    ) return;
+    )
+      return;
     clearAutoReplaceHints();
     await latest.current.onCommand({
       type: "AssignSpeaker",
@@ -440,12 +453,12 @@ export function Transcript({
   );
   const canEnrollSelectedVoiceprint = Boolean(
     selectedSegment &&
-      canEnrollVoiceprintFromSegment(
-        selectedSegment,
-        rate,
-        Boolean(document?.audio),
-        readOnly,
-      ),
+    canEnrollVoiceprintFromSegment(
+      selectedSegment,
+      rate,
+      Boolean(document?.audio),
+      readOnly,
+    ),
   );
   const auditionSelectedSegment = async () => {
     if (!selectedSegment || !canAuditionSelectedSegment) return;
@@ -477,215 +490,221 @@ export function Transcript({
   const segmentList = useMemo(
     () =>
       segments.map((segment) => {
-          const editing = editingId === segment.id;
-          const isSelected = selected.has(segment.id);
-          const showReplaced =
-            Boolean(segment.autoReplaced) &&
-            !hiddenAutoReplace.has(segment.id) &&
-            !editing;
-          const classes = [
-            styles.segment,
-            segment.locked ? styles.locked : "",
-            segment.editProtected ? styles.protected : "",
-            showReplaced ? styles.replaced : "",
-            isSelected ? styles.selected : "",
-            editing ? styles.editing : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-          const groups = groupSuggestions(
-            segment.suggestions.filter((s) => !silentGone.has(s.id)),
-          );
-          const speaker = primarySpeakerLabel(segment, names);
-          const textParts = speakerTextParts(segment, names);
-          return (
-            <article
-              id={`segment-${segment.id}`}
-              key={segment.id}
-              className={classes}
-            >
-              {(showSpeakers || showTimes) && (
-                <button
-                  type="button"
-                  className={styles.gutter}
-                  aria-pressed={isSelected}
-                  aria-label={`${speaker} ${formatClock(segment.start, rate)} を選択`}
-                  disabled={Boolean(editingId)}
-                  onClick={(e) => selectSegment(segment.id, e)}
-                >
-                  {showSpeakers && (
-                    <span className={styles.speaker}>
-                      <span className={styles.marker} aria-hidden />
-                      {speaker}
-                    </span>
-                  )}
-                  {showTimes && (
-                    <span className={styles.time}>
-                      {formatClock(segment.start, rate)}
-                    </span>
-                  )}
-                </button>
-              )}
-              <span className={styles.boundary} aria-hidden />
-              <div className={styles.content}>
-                {editing ? (
-                  <>
-                    <textarea
-                      ref={editorRef}
-                      className={styles.editor}
-                      value={draft}
-                      aria-label="発話を編集"
-                      onChange={(e) => {
-                        setDraft(e.target.value);
-                        updateCaretOffset(
-                          e.target.value,
-                          e.currentTarget.selectionStart,
-                          e.currentTarget.selectionEnd,
-                        );
-                      }}
-                      onSelect={(e) => {
-                        updateCaretOffset(
-                          e.currentTarget.value,
-                          e.currentTarget.selectionStart,
-                          e.currentTarget.selectionEnd,
-                        );
-                      }}
-                      onKeyDown={(e) => onEditorKeyDown(e, segment)}
-                      autoFocus
-                    />
-                    <div className={styles.actions}>
-                      <Button
-                        variant="primary"
-                        onClick={() => void commitEdit(segment)}
-                      >
-                        確定（Enter）
-                      </Button>
-                      <Button onClick={cancelEdit}>破棄（Esc）</Button>
-                      <Button
-                        disabled={draft !== segment.text}
-                        title={
-                          draft !== segment.text
-                            ? "先に確定してから分割してください"
-                            : "カーソルの位置で 2 つに分けます"
-                        }
-                        onClick={() => void splitAtCaret(segment)}
-                      >
-                        カーソル位置で分割
-                      </Button>
-                      <label className={styles.speakerSelect}>
-                        カーソル位置の話者
-                        <select
-                          aria-label="カーソル位置の話者を変更"
-                          value=""
-                          disabled={
-                            readOnly ||
-                            segment.locked ||
-                            draft !== segment.text ||
-                            !caretValid
-                          }
-                          title={
-                            draft !== segment.text
-                              ? "先に本文を確定してから話者を変更してください"
-                              : !caretValid
-                                ? "カーソルを文字の境界に移動してください"
-                                : "カーソル位置の話者spanだけを変更します"
-                          }
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            if (value === "") return;
-                            void assignSpeakerAtCaret(
-                              segment,
-                              value === "__none" ? null : value,
-                            );
-                          }}
-                        >
-                          <option value="">変更…</option>
-                          {speakers.map((speaker) => (
-                            <option key={speaker.id} value={speaker.id}>
-                              {speaker.name}
-                            </option>
-                          ))}
-                          <option value="__none">未割当</option>
-                        </select>
-                      </label>
-                      <span className={styles.draftHint}>
-                        別のセグメントに移る前に、確定または破棄
-                      </span>
-                    </div>
-                  </>
-                ) : (
-                  <p
-                    {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
-                    className={styles.text}
-                    tabIndex={readOnly || segment.locked ? -1 : 0}
-                    role="button"
-                    aria-label="発話を編集"
-                    onDoubleClick={() => beginEdit(segment)}
-                    onKeyDown={(event) => {
-                      if (readOnly || segment.locked) return;
-                      if (event.key === "Enter" || event.key === "F2") {
-                        event.preventDefault();
-                        beginEdit(segment);
-                      }
-                    }}
-                    title={
-                      segment.locked
-                        ? "再認識中のため編集できません"
-                        : "ダブルクリック・Enter・F2 で編集"
-                    }
-                  >
-                    {textParts.map((part, index) => (
-                      <span key={index}>
-                        {part.speaker &&
-                          segment.speakerSpans.length > 1 &&
-                          textParts[index - 1]?.speaker !== part.speaker && (
-                            <span
-                              className={styles.inlineSpeaker}
-                              {...{ [NON_TEXT_ATTR]: "" }}
-                            >
-                              {part.speaker}
-                            </span>
-                          )}
-                        {part.text}
-                      </span>
-                    ))}
-                  </p>
-                )}
-                {!editing && segment.locked && (
-                  <span className={styles.lockReason}>再認識でロック</span>
-                )}
-                {showReplaced && segment.autoReplaced && (
-                  <span className={styles.hint}>
-                    自動で
-                    {segment.autoReplaced.kind === "normalized"
-                      ? "正文化"
-                      : "補正"}
-                    しました（元に戻すで戻せます）
+        const editing = editingId === segment.id;
+        const isSelected = selected.has(segment.id);
+        const showReplaced =
+          Boolean(segment.autoReplaced) &&
+          !hiddenAutoReplace.has(segment.id) &&
+          !editing;
+        const classes = [
+          styles.segment,
+          segment.locked ? styles.locked : "",
+          segment.editProtected ? styles.protected : "",
+          showReplaced ? styles.replaced : "",
+          isSelected ? styles.selected : "",
+          editing ? styles.editing : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const groups = groupSuggestions(
+          segment.suggestions.filter((s) => !silentGone.has(s.id)),
+        );
+        const speaker = primarySpeakerLabel(segment, names);
+        const textParts = speakerTextParts(segment, names);
+        return (
+          <article
+            id={`segment-${segment.id}`}
+            key={segment.id}
+            className={classes}
+          >
+            {(showSpeakers || showTimes) && (
+              <button
+                type="button"
+                className={styles.gutter}
+                aria-pressed={isSelected}
+                aria-label={`${speaker} ${formatClock(segment.start, rate)} を選択`}
+                disabled={Boolean(editingId)}
+                onClick={(e) => selectSegment(segment.id, e)}
+              >
+                {showSpeakers && (
+                  <span className={styles.speaker}>
+                    <span className={styles.marker} aria-hidden />
+                    {speaker}
                   </span>
                 )}
-                {[...groups.entries()].map(([key, items]) => {
-                  const sample = items[0]!;
-                  return (
-                    <div key={key} className={styles.suggestions}>
-                      {items.map((suggestion) => (
-                        <span key={suggestion.id} className={styles.chip}>
-                          <span className={styles.chipKind}>
-                            {SUGGESTION_KIND[suggestion.kind]}
+                {showTimes && (
+                  <span className={styles.time}>
+                    {formatClock(segment.start, rate)}
+                  </span>
+                )}
+              </button>
+            )}
+            <span className={styles.boundary} aria-hidden />
+            <div className={styles.content}>
+              {editing ? (
+                <>
+                  <textarea
+                    ref={editorRef}
+                    className={styles.editor}
+                    value={draft}
+                    aria-label="発話を編集"
+                    onChange={(e) => {
+                      setDraft(e.target.value);
+                      updateCaretOffset(
+                        e.target.value,
+                        e.currentTarget.selectionStart,
+                        e.currentTarget.selectionEnd,
+                      );
+                    }}
+                    onSelect={(e) => {
+                      updateCaretOffset(
+                        e.currentTarget.value,
+                        e.currentTarget.selectionStart,
+                        e.currentTarget.selectionEnd,
+                      );
+                    }}
+                    onKeyDown={(e) => onEditorKeyDown(e, segment)}
+                    autoFocus
+                  />
+                  <div className={styles.actions}>
+                    <Button
+                      variant="primary"
+                      onClick={() => void commitEdit(segment)}
+                    >
+                      確定（Enter）
+                    </Button>
+                    <Button onClick={cancelEdit}>破棄（Esc）</Button>
+                    <Button
+                      disabled={draft !== segment.text}
+                      title={
+                        draft !== segment.text
+                          ? "先に確定してから分割してください"
+                          : "カーソルの位置で 2 つに分けます"
+                      }
+                      onClick={() => void splitAtCaret(segment)}
+                    >
+                      カーソル位置で分割
+                    </Button>
+                    <label className={styles.speakerSelect}>
+                      カーソル位置の話者
+                      <select
+                        aria-label="カーソル位置の話者を変更"
+                        value=""
+                        disabled={
+                          readOnly ||
+                          segment.locked ||
+                          draft !== segment.text ||
+                          !caretValid
+                        }
+                        title={
+                          draft !== segment.text
+                            ? "先に本文を確定してから話者を変更してください"
+                            : !caretValid
+                              ? "カーソルを文字の境界に移動してください"
+                              : "カーソル位置の話者spanだけを変更します"
+                        }
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          if (value === "") return;
+                          void assignSpeakerAtCaret(
+                            segment,
+                            value === "__none" ? null : value,
+                          );
+                        }}
+                      >
+                        <option value="">変更…</option>
+                        {speakers.map((speaker) => (
+                          <option key={speaker.id} value={speaker.id}>
+                            {speaker.name}
+                          </option>
+                        ))}
+                        <option value="__none">未割当</option>
+                      </select>
+                    </label>
+                    <span className={styles.draftHint}>
+                      別のセグメントに移る前に、確定または破棄
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <p
+                  {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
+                  className={styles.text}
+                  tabIndex={readOnly || segment.locked ? -1 : 0}
+                  role="button"
+                  aria-label="発話を編集"
+                  onDoubleClick={() => beginEdit(segment)}
+                  onKeyDown={(event) => {
+                    if (readOnly || segment.locked) return;
+                    if (event.key === "Enter" || event.key === "F2") {
+                      event.preventDefault();
+                      beginEdit(segment);
+                    }
+                  }}
+                  title={
+                    segment.locked
+                      ? "再認識中のため編集できません"
+                      : "ダブルクリック・Enter・F2 で編集"
+                  }
+                >
+                  {textParts.map((part, index) => (
+                    <span key={index}>
+                      {part.speaker &&
+                        segment.speakerSpans.length > 1 &&
+                        textParts[index - 1]?.speaker !== part.speaker && (
+                          <span
+                            className={styles.inlineSpeaker}
+                            {...{ [NON_TEXT_ATTR]: "" }}
+                          >
+                            {part.speaker}
                           </span>
-                          「{excerpt(segment.text, suggestion.from, suggestion.to)}」→「
-                          {suggestion.replacement}」
-                          <Button
-                            variant="primary"
-                            disabled={documentRevision === undefined || segment.locked}
-                            onClick={() => {
-                              if (documentRevision === undefined) return;
-                              clearAutoReplaceHints();
-                              void latest.current.onCommand({
+                        )}
+                      {part.text}
+                    </span>
+                  ))}
+                </p>
+              )}
+              {!editing && segment.locked && (
+                <span className={styles.lockReason}>再認識でロック</span>
+              )}
+              {showReplaced && segment.autoReplaced && (
+                <span className={styles.hint}>
+                  自動で
+                  {segment.autoReplaced.kind === "normalized"
+                    ? "正文化"
+                    : "補正"}
+                  しました（元に戻すで戻せます）
+                </span>
+              )}
+              {[...groups.entries()].map(([key, items]) => {
+                const sample = items[0]!;
+                return (
+                  <div key={key} className={styles.suggestions}>
+                    {items.map((suggestion) => (
+                      <span key={suggestion.id} className={styles.chip}>
+                        <span className={styles.chipKind}>
+                          {SUGGESTION_KIND[suggestion.kind]}
+                        </span>
+                        「
+                        {excerpt(segment.text, suggestion.from, suggestion.to)}
+                        」→「
+                        {suggestion.replacement}」
+                        <Button
+                          variant="primary"
+                          disabled={
+                            documentRevision === undefined || segment.locked
+                          }
+                          onClick={() => {
+                            if (documentRevision === undefined) return;
+                            clearAutoReplaceHints();
+                            void latest.current
+                              .onCommand({
                                 type: "ApplySuggestion",
                                 baseDocRevision: documentRevision,
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
-                              }).then((result) => {
+                              })
+                              .then((result) => {
                                 if (
                                   result.status === "rejected" &&
                                   result.code === "UnknownItem"
@@ -695,19 +714,21 @@ export function Transcript({
                                   );
                                 }
                               });
-                            }}
-                          >
-                            適用
-                          </Button>
-                          <Button
-                            disabled={!document || segment.locked}
-                            onClick={() => {
-                              clearAutoReplaceHints();
-                              void latest.current.onCommand({
+                          }}
+                        >
+                          適用
+                        </Button>
+                        <Button
+                          disabled={!document || segment.locked}
+                          onClick={() => {
+                            clearAutoReplaceHints();
+                            void latest.current
+                              .onCommand({
                                 type: "DismissSuggestion",
                                 segmentId: segment.id,
                                 suggestionId: suggestion.id,
-                              }).then((result) => {
+                              })
+                              .then((result) => {
                                 if (
                                   result.status === "rejected" &&
                                   result.code === "UnknownItem"
@@ -717,25 +738,25 @@ export function Transcript({
                                   );
                                 }
                               });
-                            }}
-                          >
-                            取り下げ
-                          </Button>
-                        </span>
-                      ))}
-                      {items.length > 1 && (
-                        <span className={styles.hint}>
-                          同じ箇所の候補 {items.length} 件（{sample.from}–
-                          {sample.to} 文字目）
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </article>
-          );
-        }),
+                          }}
+                        >
+                          取り下げ
+                        </Button>
+                      </span>
+                    ))}
+                    {items.length > 1 && (
+                      <span className={styles.hint}>
+                        同じ箇所の候補 {items.length} 件（{sample.from}–
+                        {sample.to} 文字目）
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </article>
+        );
+      }),
     [
       segments,
       documentRevision,
@@ -761,8 +782,14 @@ export function Transcript({
         {headerActions}
       </div>
       {selectedCount > 0 && (
-        <div className={styles.selectionBar} role="toolbar" aria-label="選択した発話の操作">
-          <span className={styles.selectionCount}>{selectedCount} 件を選択</span>
+        <div
+          className={styles.selectionBar}
+          role="toolbar"
+          aria-label="選択した発話の操作"
+        >
+          <span className={styles.selectionCount}>
+            {selectedCount} 件を選択
+          </span>
           <Button
             disabled={readOnly || selectedCount < 2}
             title="Ctrl・Shift を押しながら左の欄を押すと複数選べます"
@@ -813,7 +840,11 @@ export function Transcript({
             </select>
           </label>
           <span className={styles.spacer} />
-          <IconButton icon={X} label="選択を解除" onClick={() => setSelected(new Set())} />
+          <IconButton
+            icon={X}
+            label="選択を解除"
+            onClick={() => setSelected(new Set())}
+          />
         </div>
       )}
       <div
@@ -839,7 +870,7 @@ export function Transcript({
               </span>
             )}
             <span className={styles.boundary} aria-hidden />
-            <p className={styles.partialText}>{partial.text}</p>
+            <PartialText text={partial.text} rate={partialRate} />
           </article>
         )}
         {document && document.segments.length === 0 && !partial && (
@@ -862,11 +893,19 @@ export function Transcript({
         </Button>
         <span className={styles.option}>
           話者
-          <Toggle checked={showSpeakers} label="話者を表示" onChange={setShowSpeakers} />
+          <Toggle
+            checked={showSpeakers}
+            label="話者を表示"
+            onChange={setShowSpeakers}
+          />
         </span>
         <span className={styles.option}>
           時刻
-          <Toggle checked={showTimes} label="時刻を表示" onChange={setShowTimes} />
+          <Toggle
+            checked={showTimes}
+            label="時刻を表示"
+            onChange={setShowTimes}
+          />
         </span>
       </div>
 
@@ -928,53 +967,78 @@ export function Transcript({
             setConfirmMerge(false);
             if (!document) return;
             clearAutoReplaceHints();
-            void latest.current.onCommand({
-              type: "MergeSegments",
-              baseDocRevision: document.docRevision,
-              segmentIds: [...selected],
-            }).then(() => setSelected(new Set()));
+            void latest.current
+              .onCommand({
+                type: "MergeSegments",
+                baseDocRevision: document.docRevision,
+                segmentIds: [...selected],
+              })
+              .then(() => setSelected(new Set()));
           }}
         />
       )}
-      {pendingVoiceprint && selectedSegment?.id === pendingVoiceprint.segmentId && (
-        <ConfirmDialog
-          title="声紋を登録します"
-          body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
-          details={[
-            { label: "登録名", text: pendingVoiceprint.displayName },
-            {
-              label: "音声範囲",
-              text: formatClock(selectedSegment.start, rate) + " – " +
-                formatClock(selectedSegment.end, rate),
-            },
-            {
-              label: "長さ",
-              text: ((selectedSegment.end - selectedSegment.start) / rate).toFixed(2) + " 秒（無音除外後に3秒以上の発話が必要）",
-            },
-            {
-              label: "保存先",
-              text: "このPCのASRライブラリ暗号化声紋ストア",
-            },
-          ]}
-          cancelLabel="登録しない"
-          confirmLabel="この音声で登録"
-          onCancel={() => setPendingVoiceprint(null)}
-          onConfirm={() => {
-            if (!selectedSegment || selectedSegment.id !== pendingVoiceprint.segmentId) return;
-            void latest.current.onCommand({
-              type: "EnrollVoiceprint",
-              profileId: null,
-              displayName: pendingVoiceprint.displayName,
-              from: selectedSegment.start,
-              to: selectedSegment.end,
-            }).then((result) => {
-              if (result.status !== "rejected") {
-                setPendingVoiceprint(null);
-              }
-            });
-          }}
-        />
-      )}
+      {pendingVoiceprint &&
+        selectedSegment?.id === pendingVoiceprint.segmentId && (
+          <ConfirmDialog
+            title="声紋を登録します"
+            body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
+            details={[
+              { label: "登録名", text: pendingVoiceprint.displayName },
+              {
+                label: "音声範囲",
+                text:
+                  formatClock(selectedSegment.start, rate) +
+                  " – " +
+                  formatClock(selectedSegment.end, rate),
+              },
+              {
+                label: "長さ",
+                text:
+                  (
+                    (selectedSegment.end - selectedSegment.start) /
+                    rate
+                  ).toFixed(2) + " 秒（無音除外後に3秒以上の発話が必要）",
+              },
+              {
+                label: "保存先",
+                text: "このPCのASRライブラリ暗号化声紋ストア",
+              },
+            ]}
+            cancelLabel="登録しない"
+            confirmLabel="この音声で登録"
+            onCancel={() => setPendingVoiceprint(null)}
+            onConfirm={() => {
+              if (
+                !selectedSegment ||
+                selectedSegment.id !== pendingVoiceprint.segmentId
+              )
+                return;
+              void latest.current
+                .onCommand({
+                  type: "EnrollVoiceprint",
+                  profileId: null,
+                  displayName: pendingVoiceprint.displayName,
+                  from: selectedSegment.start,
+                  to: selectedSegment.end,
+                })
+                .then((result) => {
+                  if (result.status !== "rejected") {
+                    setPendingVoiceprint(null);
+                  }
+                });
+            }}
+          />
+        )}
     </section>
+  );
+}
+
+/** Partial の本文（文字送り。確定とは独立した表示の演出）。 */
+function PartialText({ text, rate }: { text: string; rate: number }) {
+  const shown = useTypewriter(text, rate);
+  return (
+    <p className={styles.partialText} aria-label={text}>
+      {shown}
+    </p>
   );
 }
