@@ -92,7 +92,7 @@ impl Preserved {
     ///
     /// Returns false for an already-applied sequence (including older replays), true
     /// when the in-memory project metadata was advanced. The caller must save this
-    /// metadata in the same ProjectSnapshot as the corresponding document mutation.
+    /// metadata in the same `ProjectSnapshot` as the corresponding document mutation.
     /// A gap is rejected so a later event cannot hide a missing Final.
     pub fn advance_applied_event_cursor(
         &mut self,
