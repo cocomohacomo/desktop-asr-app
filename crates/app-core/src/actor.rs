@@ -984,6 +984,8 @@ impl Actor {
             self.perform(vec![PlaybackAction::Stop]);
             events.push(self.core.playback_event());
         }
+        let stop = Arc::new(AtomicBool::new(false));
+        let journal_failed = Arc::new(AtomicBool::new(false));
         if self.services.engines.is_some() {
             if let Some(asr_dir) = self.maintenance.asr_dir() {
                 match engine::ActiveJournal::open(
@@ -992,6 +994,8 @@ impl Actor {
                     job.id,
                     job.generation.0,
                     self.engine.generation(),
+                    Arc::clone(&journal_failed),
+                    Arc::clone(&stop),
                 ) {
                     Ok(journal) => {
                         let mut active = self
@@ -1029,7 +1033,6 @@ impl Actor {
                 );
             }
         }
-        let stop = Arc::new(AtomicBool::new(false));
         let finalize_on_stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
             job: job.id,
@@ -1044,7 +1047,12 @@ impl Actor {
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
-                    feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop)
+                    let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
+                    if journal_failed.load(Ordering::Acquire) {
+                        Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
+                    } else {
+                        result
+                    }
                 });
                 if result.is_ok() {
                     let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
