@@ -71,7 +71,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Bind the production-facing cursor-open API to the journal's immutable instance ID using a checksummed cursor preamble; reject copied, legacy-unbound, and mismatched cursors without modifying their bytes.
 - [x] Add journal iteration after a supplied applied sequence.
 - [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
-- [ ] Sync the parent directory when the journal/cursor file is first created, using platform-appropriate semantics; `sync_data` alone does not guarantee the containing directory entry survives sudden power loss.
+- [x] Sync the parent directory when a journal/cursor file is first created on Unix-like platforms after syncing the file header. Windows currently keeps the cross-platform helper as a no-op because directory-entry durability is not yet established there; do not claim the same power-loss guarantee on Windows.
 - [ ] Add crash/fault injection and Linux/Windows validation.
 - [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
 
@@ -83,7 +83,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
 - Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
 - Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-contiguous, or checksum-invalid records fail closed.
-- File record contents are synchronized with `sync_data`; parent-directory entry durability on first creation is not yet implemented and remains a gate before recovery is wired into production.
+- File record contents are synchronized with `sync_data`; first-creation parent-directory sync is performed on Unix-like platforms. Windows directory-entry durability remains unproven and is a gate before production recovery is enabled there.
 - `next_record_after` fully validates records while skipping sequences already covered by the cursor, and fails closed if the cursor is ahead of the journal's validated last sequence.
 - **Crash boundary:** Core application and cursor advancement are not one transaction. If the process crashes after Core mutation but before cursor sync, the event may be replayed. The Core must deduplicate by durable event identity (or share a transaction with cursor persistence) before this cursor can support an exactly-once claim.
 
