@@ -135,8 +135,6 @@ impl AudioCache {
             .map_err(|error| format!("音声キャッシュのロックを開けません: {error}"))?;
         FileExt::lock(&file)
             .map_err(|error| format!("音声キャッシュをロックできません: {error}"))?;
-        // Current prune always preserves this coordination file.
-        let _ = file.set_modified(SystemTime::now());
         Ok(file)
     }
 
@@ -305,7 +303,9 @@ mod tests {
         let remaining_entries = std::fs::read_dir(dir.join("cache"))
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name() != std::ffi::OsStr::new(CACHE_LOCK_FILE))
+            .filter(|entry| {
+                entry.file_name().as_os_str() != std::ffi::OsStr::new(CACHE_LOCK_FILE)
+            })
             .count();
         assert_eq!(remaining_entries, 0, "failed copies must leave no cache payload");
 
