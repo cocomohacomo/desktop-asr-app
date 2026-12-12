@@ -424,7 +424,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     let list = entries(&target);
     assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
-    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.2");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.3");
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
