@@ -11,7 +11,7 @@
 use audio::AudioSource;
 use std::sync::Arc;
 
-use asr_adapter::{AsrEvent, Delivery, EventKind};
+use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats};
 use contract::{
     AudioInfo, CommandResult, CoreEvent, Id16, NoticeLevel, PartialView, RejectCode, SamplePos,
 };
@@ -64,6 +64,10 @@ pub trait Recognizer: Send + Sync {
     fn set_hotwords(&self, terms: &[String]) -> Result<Vec<String>, String> {
         let _ = terms;
         Err("この認識器はホットワードに対応していません。".into())
+    }
+    /// `EventPump` の配送待ち統計。Mock 等では未提供でもよい。
+    fn delivery_stats(&self) -> Option<FeedStats> {
+        None
     }
     /// まだ認識していない音声の長さ（秒）。バッチの優先制御が画面の処理の遅れを見る。
     fn backlog_sec(&self) -> Option<f64> {
@@ -187,6 +191,10 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn backlog_sec(&self) -> Option<f64> {
         let stats = self.stats();
         Some(stats.queued_sec() + stats.engine_pending_sec)
+    }
+
+    fn delivery_stats(&self) -> Option<FeedStats> {
+        Some(self.stats())
     }
 
     fn export_voiceprints(&self, path: &std::path::Path, passphrase: &str) -> Result<(), String> {
