@@ -277,6 +277,7 @@ impl AsrMailboxMetrics {
 
 struct QueuedAsr {
     generation: Option<u64>,
+    journal_receipt: Option<engine::JournalReceipt>,
     delivery: Option<Box<Delivery>>,
     id: u64,
     metrics: Arc<AsrMailboxMetrics>,
@@ -284,7 +285,12 @@ struct QueuedAsr {
 }
 
 impl QueuedAsr {
-    fn new(generation: Option<u64>, delivery: Delivery, metrics: Arc<AsrMailboxMetrics>) -> Self {
+    fn new(
+        generation: Option<u64>,
+        delivery: Delivery,
+        journal_receipt: Option<engine::JournalReceipt>,
+        metrics: Arc<AsrMailboxMetrics>,
+    ) -> Self {
         let bytes = delivery_payload_bytes(&delivery);
         let id = metrics.next_id.fetch_add(1, Ordering::AcqRel) + 1;
         let pending = metrics.pending.fetch_add(1, Ordering::AcqRel) + 1;
@@ -315,6 +321,7 @@ impl QueuedAsr {
             .insert(id, (Instant::now(), bytes));
         Self {
             generation,
+            journal_receipt,
             delivery: Some(Box::new(delivery)),
             id,
             metrics,
@@ -393,9 +400,15 @@ fn send_asr(
     sender: &Sender<Message>,
     generation: Option<u64>,
     delivery: Delivery,
+    journal_receipt: Option<engine::JournalReceipt>,
     metrics: Arc<AsrMailboxMetrics>,
 ) {
-    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(generation, delivery, metrics))) {
+    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(
+        generation,
+        delivery,
+        journal_receipt,
+        metrics,
+    ))) {
         if let Message::Asr(mut queued) = error.0 {
             queued.mark_send_failed();
         }
@@ -1432,7 +1445,7 @@ impl CoreHandle {
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
         move |delivery| {
-            send_asr(&sender, None, delivery, Arc::clone(&metrics));
+            send_asr(&sender, None, delivery, None, Arc::clone(&metrics));
         }
     }
 
@@ -1741,6 +1754,7 @@ mod asr_mailbox_metrics_tests {
                 samples: 16_000,
                 reason: "input overrun".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         let pending = metrics.snapshot();
@@ -1769,6 +1783,7 @@ mod asr_mailbox_metrics_tests {
                 samples: 1,
                 reason: "stale".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         queued.mark_applied(true);
@@ -1797,6 +1812,7 @@ mod asr_mailbox_send_failure_tests {
                 samples: 1,
                 reason: "send failure".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         let stats = metrics.snapshot();
@@ -1840,7 +1856,7 @@ mod asr_pipeline_slow_consumer_tests {
         let mut first_delivery = true;
         let pump = EventPump::new(
             move |delivery| {
-                send_asr(&actor_sender, None, delivery, Arc::clone(&handler_metrics));
+                send_asr(&actor_sender, None, delivery, None, Arc::clone(&handler_metrics));
                 // Hold only the first handoff. The Actor mailbox now owns one event
                 // while later Finals remain queued upstream.
                 if first_delivery {
