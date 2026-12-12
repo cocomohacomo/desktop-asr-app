@@ -65,7 +65,7 @@ pub trait Recognizer: Send + Sync {
         let _ = terms;
         Err("この認識器はホットワードに対応していません。".into())
     }
-    /// EventPump の配送待ち統計。Mock 等では未提供でもよい。
+    /// `EventPump` の配送待ち統計。Mock 等では未提供でもよい。
     fn delivery_stats(&self) -> Option<FeedStats> {
         None
     }
