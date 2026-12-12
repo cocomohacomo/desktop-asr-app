@@ -240,12 +240,14 @@ impl Core {
         }
 
         let edits_before = self.project.edits;
-        let events = self.apply_delivery(Delivery::Event(event));
+        let mut events = self.apply_delivery(Delivery::Event(event));
         self.project.preserved = next_preserved;
         // Even an intentionally ignored/invalid semantic event changes durable cursor metadata.
         if self.project.edits == edits_before {
             self.project.mark_changed();
         }
+        events.push(self.status_event());
+        events.push(self.project_event());
         Ok((true, events))
     }
 
