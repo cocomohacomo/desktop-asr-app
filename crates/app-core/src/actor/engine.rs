@@ -9,15 +9,17 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use asr_adapter::Delivery;
+use asr_adapter::{AsrError, Delivery, DurableEventJournal, JournalError, JournalOwner};
 use contract::{CoreEvent, NoticeLevel, SettingsApply};
 
 use super::{Actor, Message};
 use crate::recognition::{EngineAvailability, Recognizer};
 use crate::settings::EngineConfig;
+use domain::JobId;
 
 /// 認識器を作る部品（製品は ASR ライブラリの `LiveEngine`）。
 pub trait EngineFactory: Send + Sync {
@@ -43,6 +45,69 @@ pub trait EngineFactory: Send + Sync {
 /// 今の認識器（声紋のスレッドと共有する）。
 pub(super) type SharedRecognizer = Arc<Mutex<Option<Arc<dyn Recognizer>>>>;
 
+/// 認識イベントのジャーナル書き込み失敗を feeder と共有する停止シグナル。
+#[derive(Clone, Default)]
+pub(super) struct JournalFailureSignal {
+    pub failed: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
+    pub finalize_on_stop: Arc<AtomicBool>,
+}
+
+/// 認識 Job に結び付いた、イベント先行記録用のジャーナル。
+pub(super) struct ActiveJournal {
+    pub job: JobId,
+    pub engine_generation: u64,
+    pub generation: u64,
+    pub journal: DurableEventJournal,
+    signal: JournalFailureSignal,
+}
+
+impl ActiveJournal {
+    pub(super) fn open(
+        asr_dir: &Path,
+        project_id: &str,
+        job: JobId,
+        generation: u64,
+        engine_generation: u64,
+        signal: JournalFailureSignal,
+    ) -> Result<Self, JournalError> {
+        let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
+        let events_dir = asr_dir.join("events");
+        std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
+        let path = events_dir.join(format!("{project_id}-{job}-{generation:016x}.journal"));
+        let journal = DurableEventJournal::open_owned(path, &owner)?;
+        Ok(Self {
+            job,
+            engine_generation,
+            generation,
+            journal,
+            signal,
+        })
+    }
+
+    /// Semantic event を Actor mailbox へ送る前に永続化する。
+    /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
+    fn record_delivery(&mut self, delivery: Delivery) -> Option<Delivery> {
+        match delivery {
+            Delivery::Event(_) if self.signal.failed.load(Ordering::Acquire) => None,
+            Delivery::Event(event) => match self.journal.append(self.generation, &event) {
+                Ok(_) => Some(Delivery::Event(event)),
+                Err(error) => {
+                    self.signal.failed.store(true, Ordering::Release);
+                    self.signal.stop.store(true, Ordering::Release);
+                    self.signal.finalize_on_stop.store(true, Ordering::Release);
+                    Some(Delivery::Failed(AsrError::Load(format!(
+                        "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
+                    ))))
+                }
+            },
+            other => Some(other),
+        }
+    }
+}
+
+pub(super) type SharedEventJournal = Arc<Mutex<Option<ActiveJournal>>>;
+
 #[derive(Default)]
 pub(super) struct EngineSlot {
     /// 作った認識器の世代（報告の照合）。
@@ -58,6 +123,8 @@ pub(super) struct EngineSlot {
     /// 反映を頼んだホットワードの版。
     hotwords: Option<(u64, u64)>,
     pub(super) shared: SharedRecognizer,
+    /// `EventPump` callback と Actor が共有する、現在の認識 Job の durable event journal。
+    pub(super) journal: SharedEventJournal,
 }
 
 /// エンジン用の辞書のファイル名（中身から決める。同じ中身なら同じ名前）。
@@ -190,10 +257,32 @@ impl Actor {
     ) -> Vec<CoreEvent> {
         self.engine.generation += 1;
         let generation = self.engine.generation;
+        if let Ok(mut active) = self.engine.journal.lock() {
+            if let Some(session) = active.as_mut() {
+                session.engine_generation = generation;
+            }
+        }
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
+        let journal = Arc::clone(&self.engine.journal);
         let sink = Box::new(move |delivery| {
-            super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
+            let delivery = if matches!(&delivery, Delivery::Event(_)) {
+                let mut active = journal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match active
+                    .as_mut()
+                    .filter(|session| session.engine_generation == generation)
+                {
+                    Some(session) => session.record_delivery(delivery),
+                    None => Some(delivery),
+                }
+            } else {
+                Some(delivery)
+            };
+            if let Some(delivery) = delivery {
+                super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
+            }
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
         self.set_recognizer(None);
@@ -310,5 +399,118 @@ impl Actor {
 
     pub(super) fn hotwords_report(&mut self, version: u64, result: Result<Vec<String>, String>) {
         self.core.hotwords_applied(version, result);
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    use asr_adapter::{AsrEvent, EventKind};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn journal_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "app-core-asr-event-journal-{}-{}",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn remove_journal(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("owner"));
+    }
+
+    #[test]
+    fn semantic_event_is_synced_before_it_is_returned_for_actor_delivery() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000001").unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000001",
+            job,
+            7,
+            3,
+            JournalFailureSignal::default(),
+        )
+        .unwrap();
+        let path = session.journal.path().to_path_buf();
+        let owner = JournalOwner::new("project000000001", job.to_string(), 7).unwrap();
+        let event = AsrEvent::new(EventKind::Final, "durable final");
+
+        let delivery = session.record_delivery(Delivery::Event(event.clone()));
+        assert!(matches!(delivery, Some(Delivery::Event(_))));
+        drop(session);
+
+        let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+        let record = journal.next_record().unwrap().unwrap();
+        assert_eq!(record.sequence, 1);
+        assert_eq!(record.generation, 7);
+        assert_eq!(record.event.text, event.text);
+        assert!(journal.next_record().unwrap().is_none());
+        drop(journal);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn journal_write_failure_becomes_an_explicit_failed_delivery() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000002").unwrap();
+        let signal = JournalFailureSignal::default();
+        let mut session =
+            ActiveJournal::open(&root, "project000000002", job, 9, 4, signal.clone()).unwrap();
+
+        let delivery = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Partial,
+            "must not enter the durable journal",
+        )));
+        assert!(matches!(
+            delivery,
+            Some(Delivery::Failed(AsrError::Load(_)))
+        ));
+        assert!(signal.failed.load(Ordering::Acquire));
+        assert!(signal.stop.load(Ordering::Acquire));
+        assert!(signal.finalize_on_stop.load(Ordering::Acquire));
+        let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "must fail closed after a journal write failure",
+        )));
+        assert!(subsequent.is_none());
+        assert_eq!(session.journal.last_sequence(), 0);
+        drop(session);
+        let path = root
+            .join("events")
+            .join(format!("project000000002-{job}-{:016x}.journal", 9));
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn partial_delivery_is_not_written_to_the_durable_journal() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000003").unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000003",
+            job,
+            11,
+            5,
+            JournalFailureSignal::default(),
+        )
+        .unwrap();
+        let path = session.journal.path().to_path_buf();
+
+        let delivery = session.record_delivery(Delivery::Partial(AsrEvent::new(
+            EventKind::Partial,
+            "coalesced",
+        )));
+        assert!(matches!(delivery, Some(Delivery::Partial(_))));
+        assert_eq!(session.journal.last_sequence(), 0);
+        drop(session);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

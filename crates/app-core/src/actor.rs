@@ -724,6 +724,7 @@ impl Actor {
         {
             self.feeding = None;
         }
+        self.close_event_journal(job);
         let mut events = self.core.finish_job(job, error);
         let (more, actions) = self.core.playback_after_change();
         events.extend(more);
@@ -732,6 +733,49 @@ impl Actor {
             events.extend(self.start_catchup());
         }
         self.broadcast(&events);
+    }
+
+    fn open_event_journal(
+        &mut self,
+        job: JobId,
+        generation: u64,
+        signal: engine::JournalFailureSignal,
+    ) -> Result<(), String> {
+        let asr_dir = self.maintenance.asr_dir().ok_or_else(|| {
+            "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
+                .to_owned()
+        })?;
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.is_some() {
+            return Err("前の認識ジャーナルが閉じられていません。".into());
+        }
+        let project_id = self.core.project_state().project_id().to_string();
+        let journal = engine::ActiveJournal::open(
+            &asr_dir,
+            &project_id,
+            job,
+            generation,
+            self.engine.generation(),
+            signal,
+        )
+        .map_err(|error| format!("認識イベントの保全領域を開けません: {error}"))?;
+        *active = Some(journal);
+        Ok(())
+    }
+
+    fn close_event_journal(&mut self, job: JobId) {
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.as_ref().is_some_and(|session| session.job == job) {
+            active.take();
+        }
     }
 
     /// Reap completed recognition feeder workers without blocking the actor.
@@ -972,8 +1016,19 @@ impl Actor {
             self.perform(vec![PlaybackAction::Stop]);
             events.push(self.core.playback_event());
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let finalize_on_stop = Arc::new(AtomicBool::new(false));
+        let journal_signal = engine::JournalFailureSignal::default();
+        let stop = Arc::clone(&journal_signal.stop);
+        let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
+        if self.services.engines.is_some()
+            && let Err(reason) =
+                self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
+        {
+            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+            return (
+                CommandResult::rejected(RejectCode::FileAccess, reason),
+                events,
+            );
+        }
         self.feeding = Some(Feeding {
             job: job.id,
             stop: Arc::clone(&stop),
@@ -987,7 +1042,15 @@ impl Actor {
             .spawn(move || {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
-                    feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop)
+                    let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
+                    if journal_signal.failed.load(Ordering::Acquire) {
+                        // Also drain when feed itself returned an error while the callback
+                        // was failing, so JobFinished cannot overtake accepted pump events.
+                        let _ = recognizer.finish();
+                        Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
+                    } else {
+                        result
+                    }
                 });
                 if result.is_ok() {
                     let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
@@ -998,6 +1061,7 @@ impl Actor {
             Ok(worker) => self.feed_workers.push(worker),
             Err(error) => {
                 self.feeding = None;
+                self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(error.to_string())));
                 return (CommandResult::Accepted, events);
             }

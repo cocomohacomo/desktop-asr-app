@@ -233,6 +233,7 @@ fn エンジンが落ちたら作り直す() {
         Services {
             engines: Some(Arc::clone(&factory) as Arc<dyn EngineFactory>),
             loader: Some(Arc::new(Loader)),
+            data_dir: Some(dir.join("appdata")),
             ..Services::default()
         },
         EngineAvailability::Preparing,
