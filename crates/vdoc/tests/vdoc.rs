@@ -1033,15 +1033,15 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
 
 
 #[test]
-fn ASR適用カーソルは文書と同じvdoc保存単位で永続化される() {
+fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
     let dir = dir("asr-applied-cursor");
     let target = dir.join("project.vdoc");
     let journal_id = "0123456789abcdef0123456789abcdef";
 
-    let mut snapshot = snapshot(None);
-    assert!(snapshot.preserved.advance_applied_event_cursor(journal_id, 1).unwrap());
-    assert!(snapshot.preserved.advance_applied_event_cursor(journal_id, 2).unwrap());
-    save(&target, &snapshot).unwrap();
+    let mut first_snapshot = snapshot(None);
+    assert!(first_snapshot.preserved.advance_applied_event_cursor(journal_id, 1).unwrap());
+    assert!(first_snapshot.preserved.advance_applied_event_cursor(journal_id, 2).unwrap());
+    save(&target, &first_snapshot).unwrap();
 
     let opened = open(&target).unwrap();
     assert_eq!(opened.preserved.applied_event_sequence(journal_id).unwrap(), 2);
