@@ -727,6 +727,95 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod file_header_tests {
+    use super::*;
+
+    fn test_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "asr-journal-file-header-{}-{name}.bin",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn new_journal_identity_survives_reopen_and_rename() {
+        let original = test_path("identity");
+        let renamed = test_path("identity-renamed");
+        let _ = std::fs::remove_file(&original);
+        let _ = std::fs::remove_file(&renamed);
+        let journal_id = {
+            let journal = DurableEventJournal::open(&original).unwrap();
+            let id = journal.journal_id().unwrap().to_owned();
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+            id
+        };
+        std::fs::rename(&original, &renamed).unwrap();
+        let reopened = DurableEventJournal::open(&renamed).unwrap();
+        assert_eq!(reopened.journal_id(), Some(journal_id.as_str()));
+        drop(reopened);
+        let _ = std::fs::remove_file(renamed);
+    }
+
+    #[test]
+    fn independent_journals_receive_distinct_ids() {
+        let first = test_path("unique-first");
+        let second = test_path("unique-second");
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+        let first_id = DurableEventJournal::open(&first).unwrap().journal_id().unwrap().to_owned();
+        let second_id = DurableEventJournal::open(&second).unwrap().journal_id().unwrap().to_owned();
+        assert_ne!(first_id, second_id);
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
+    }
+
+    #[test]
+    fn legacy_v1_journal_remains_appendable_without_fabricated_identity() {
+        let modern = test_path("legacy-source");
+        let legacy = test_path("legacy-copy");
+        let _ = std::fs::remove_file(&modern);
+        let _ = std::fs::remove_file(&legacy);
+        {
+            let mut journal = DurableEventJournal::open(&modern).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "legacy first")).unwrap();
+        }
+        let mut bytes = std::fs::read(&modern).unwrap();
+        bytes.drain(..FILE_HEADER_LEN);
+        std::fs::write(&legacy, bytes).unwrap();
+        {
+            let mut journal = DurableEventJournal::open(&legacy).unwrap();
+            assert_eq!(journal.journal_id(), None);
+            assert_eq!(journal.append(1, &AsrEvent::new(EventKind::Final, "legacy second")).unwrap(), 2);
+        }
+        let mut journal = DurableEventJournal::open(&legacy).unwrap();
+        assert_eq!(journal.journal_id(), None);
+        assert_eq!(journal.next_record().unwrap().unwrap().event.text, "legacy first");
+        assert_eq!(journal.next_record().unwrap().unwrap().event.text, "legacy second");
+        let _ = std::fs::remove_file(modern);
+        let _ = std::fs::remove_file(legacy);
+    }
+
+    #[test]
+    fn malformed_new_file_header_fails_closed_without_truncation() {
+        let path = test_path("bad-header");
+        let _ = std::fs::remove_file(&path);
+        let mut bytes = [0_u8; FILE_HEADER_LEN];
+        bytes[..4].copy_from_slice(FILE_MAGIC);
+        bytes[4..6].copy_from_slice(&FILE_VERSION.to_le_bytes());
+        bytes[8..24].copy_from_slice(&[7_u8; 16]);
+        bytes[28..32].copy_from_slice(&0_u32.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(DurableEventJournal::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+
 const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
 const CURSOR_VERSION: u16 = 1;
 const CURSOR_RECORD_LEN: usize = 20;
