@@ -189,7 +189,9 @@ impl AudioCache {
         for entry in entries.flatten() {
             let path = entry.path();
             if path == keep
-                || path.file_name().is_some_and(|name| name == std::ffi::OsStr::new(CACHE_LOCK_FILE))
+                || path
+                    .file_name()
+                    .is_some_and(|name| name == std::ffi::OsStr::new(CACHE_LOCK_FILE))
             {
                 continue;
             }
@@ -303,11 +305,12 @@ mod tests {
         let remaining_entries = std::fs::read_dir(dir.join("cache"))
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| {
-                entry.file_name().as_os_str() != std::ffi::OsStr::new(CACHE_LOCK_FILE)
-            })
+            .filter(|entry| entry.file_name().as_os_str() != std::ffi::OsStr::new(CACHE_LOCK_FILE))
             .count();
-        assert_eq!(remaining_entries, 0, "failed copies must leave no cache payload");
+        assert_eq!(
+            remaining_entries, 0,
+            "failed copies must leave no cache payload"
+        );
 
         let local = cache.ensure(&inside, &sha(b"audio-bytes"), "wav").unwrap();
         assert_eq!(std::fs::read(&local.path).unwrap(), b"audio-bytes");
@@ -325,7 +328,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod cross_instance_lock_tests {
     use super::*;
@@ -333,10 +335,8 @@ mod cross_instance_lock_tests {
 
     #[test]
     fn independently_opened_caches_share_the_same_in_process_gate() {
-        let dir = std::env::temp_dir().join(format!(
-            "audio-cache-shared-gate-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-shared-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let first = AudioCache::open(&dir).unwrap();
         let second = AudioCache::open(&dir).unwrap();
@@ -346,10 +346,8 @@ mod cross_instance_lock_tests {
 
     #[test]
     fn cache_lock_file_survives_pruning_and_is_stable() {
-        let dir = std::env::temp_dir().join(format!(
-            "audio-cache-lock-file-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-lock-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cache = AudioCache::open(&dir).unwrap();
         let lock_path = dir.join(CACHE_LOCK_FILE);
@@ -401,10 +399,8 @@ mod cross_instance_lock_tests {
             return;
         }
 
-        let dir = std::env::temp_dir().join(format!(
-            "audio-cache-cross-process-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-cross-process-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cache = AudioCache::open(&dir).unwrap();
         let parent_lock = cache.lock_across_processes().unwrap();
@@ -422,11 +418,17 @@ mod cross_instance_lock_tests {
         while !started.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(started.exists(), "child process did not reach its lock attempt");
+        assert!(
+            started.exists(),
+            "child process did not reach its lock attempt"
+        );
         let acquired = dir.join("child-acquired");
         let lock_wait_deadline = std::time::Instant::now() + Duration::from_millis(150);
         while !acquired.exists() && std::time::Instant::now() < lock_wait_deadline {
-            assert!(child.try_wait().unwrap().is_none(), "child exited before acquiring the lock");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before acquiring the lock"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
