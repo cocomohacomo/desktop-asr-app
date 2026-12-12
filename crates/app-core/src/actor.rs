@@ -1056,6 +1056,9 @@ impl Actor {
                 let result = guarded(&sender, generation, || {
                     let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
                     if journal_failed.load(Ordering::Acquire) {
+                        // Also drain when feed itself returned an error while the callback
+                        // was failing, so JobFinished cannot overtake accepted pump events.
+                        let _ = recognizer.finish();
                         Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
                     } else {
                         result
