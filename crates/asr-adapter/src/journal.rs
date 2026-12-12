@@ -912,7 +912,11 @@ mod owner_tests {
         remove_pair(&second);
         drop(DurableEventJournal::open_owned(&first, &owner(1)).unwrap());
         drop(DurableEventJournal::open_owned(&second, &owner(1)).unwrap());
-        std::fs::copy(first.with_extension("owner"), second.with_extension("owner")).unwrap();
+        std::fs::copy(
+            first.with_extension("owner"),
+            second.with_extension("owner"),
+        )
+        .unwrap();
 
         let before = std::fs::read(&second).unwrap();
         assert!(matches!(
