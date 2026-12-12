@@ -258,10 +258,12 @@ impl DurableEventJournal {
         FileExt::lock(&file)?;
         let (journal_id, record_start) = initialize_or_read_file_header(&path, &mut file)?;
         let last_sequence = scan_and_repair(&mut file, record_start)?;
-        let next_sequence = last_sequence.checked_add(1).ok_or(JournalError::InvalidHeader {
-            offset: record_start,
-            reason: "journal sequence exhausted",
-        })?;
+        let next_sequence = last_sequence
+            .checked_add(1)
+            .ok_or(JournalError::InvalidHeader {
+                offset: record_start,
+                reason: "journal sequence exhausted",
+            })?;
         file.seek(SeekFrom::Start(record_start))?;
         Ok(Self {
             path,
@@ -733,7 +735,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod file_header_tests {
     use super::*;
@@ -844,7 +845,6 @@ mod file_header_tests {
         let _ = std::fs::remove_file(path);
     }
 }
-
 
 const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
 const CURSOR_VERSION: u16 = 1;
