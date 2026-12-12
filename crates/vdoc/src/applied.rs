@@ -256,7 +256,9 @@ mod tests {
 
         let second_id = "fedcba9876543210fedcba9876543210";
         let mut live = Preserved::default();
-        live.advance_applied_event_cursor(id(), 3).unwrap();
+        for sequence in 1..=3 {
+            live.advance_applied_event_cursor(id(), sequence).unwrap();
+        }
         live.advance_applied_event_cursor(second_id, 1).unwrap();
 
         snapshot.merge_applied_event_cursors_from(&live).unwrap();
