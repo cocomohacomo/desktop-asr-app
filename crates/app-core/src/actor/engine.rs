@@ -53,6 +53,29 @@ pub(super) struct ActiveJournal {
 }
 
 impl ActiveJournal {
+    pub(super) fn open(
+        asr_dir: &Path,
+        project_id: &str,
+        job: JobId,
+        generation: u64,
+        engine_generation: u64,
+    ) -> Result<Self, JournalError> {
+        let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
+        let events_dir = asr_dir.join("events");
+        std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
+        let path = events_dir.join(format!(
+            "{project_id}-{}-{generation:016x}.journal",
+            job
+        ));
+        let journal = DurableEventJournal::open_owned(path, &owner)?;
+        Ok(Self {
+            job,
+            engine_generation,
+            generation,
+            journal,
+        })
+    }
+
     /// Semantic event を Actor mailbox へ送る前に永続化する。
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
     fn record_delivery(&mut self, delivery: Delivery) -> Delivery {
