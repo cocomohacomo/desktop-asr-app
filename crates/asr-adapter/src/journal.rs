@@ -297,6 +297,16 @@ impl DurableEventJournal {
         self.path.with_extension("cursor")
     }
 
+    /// Open the cursor bound to this journal's immutable instance identity.
+    /// Legacy journals without an instance ID cannot enter identity-based replay.
+    pub fn open_applied_cursor(&self) -> Result<AppliedCursor, CursorError> {
+        let journal_id = self
+            .journal_id
+            .as_deref()
+            .ok_or(CursorError::JournalIdentityRequired)?;
+        AppliedCursor::open_for_journal(self.applied_cursor_path(), journal_id)
+    }
+
     /// Read records strictly after the durable applied sequence. Skipped records
     /// are still fully validated by `next_record`; this does not make application
     /// and cursor advancement transactional. The consumer must make application
@@ -849,6 +859,9 @@ mod file_header_tests {
 
 const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
 const CURSOR_VERSION: u16 = 1;
+const CURSOR_FILE_MAGIC: &[u8; 4] = b"ASCI";
+const CURSOR_FILE_VERSION: u16 = 1;
+const CURSOR_FILE_HEADER_LEN: usize = 32;
 const CURSOR_RECORD_LEN: usize = 20;
 
 /// Applied progress for a journal. This file is append-only so a crash cannot
@@ -864,6 +877,7 @@ pub struct AppliedCursor {
     file: File,
     last_applied: u64,
     poisoned: bool,
+    journal_id: Option<String>,
 }
 
 /// Cursor storage/recovery failure. Complete record corruption fails closed;
@@ -877,6 +891,10 @@ pub enum CursorError {
     SequenceRegression { current: u64, requested: u64 },
     SequenceGap { expected: u64, requested: u64 },
     SequenceExhausted,
+    JournalIdentityRequired,
+    InvalidJournalIdentity,
+    UnboundCursor,
+    JournalIdentityMismatch { expected: String, actual: String },
     Poisoned,
 }
 
@@ -908,6 +926,13 @@ impl std::fmt::Display for CursorError {
                 "ASR applied cursor must advance to {expected}, not {requested}"
             ),
             Self::SequenceExhausted => write!(f, "ASR applied cursor sequence exhausted"),
+            Self::JournalIdentityRequired => write!(f, "identity-based replay requires a journal instance ID"),
+            Self::InvalidJournalIdentity => write!(f, "invalid ASR journal instance ID"),
+            Self::UnboundCursor => write!(f, "legacy ASR applied cursor is not bound to a journal identity"),
+            Self::JournalIdentityMismatch { expected, actual } => write!(
+                f,
+                "ASR applied cursor belongs to journal {actual}, not {expected}"
+            ),
             Self::Poisoned => write!(
                 f,
                 "ASR applied cursor requires reopen after an append failure"
@@ -925,14 +950,26 @@ impl From<io::Error> for CursorError {
 }
 
 impl AppliedCursor {
-    /// Open/create and exclusively lock the cursor. A partial final record is
-    /// truncated and synced; a complete invalid record is never discarded.
+    /// Open/create a standalone legacy cursor. This API does not establish journal identity.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CursorError> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
+        Self::open_internal(path.as_ref(), None)
+    }
+
+    /// Open/create a cursor bound to a 128-bit journal instance ID.
+    /// Existing sequence-only cursors are rejected rather than silently adopted.
+    pub fn open_for_journal(
+        path: impl AsRef<Path>,
+        journal_id: &str,
+    ) -> Result<Self, CursorError> {
+        if !valid_journal_id(journal_id) {
+            return Err(CursorError::InvalidJournalIdentity);
+        }
+        Self::open_internal(path.as_ref(), Some(journal_id))
+    }
+
+    fn open_internal(path: &Path, journal_id: Option<&str>) -> Result<Self, CursorError> {
+        let path = path.to_path_buf();
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
@@ -942,13 +979,18 @@ impl AppliedCursor {
             .write(true)
             .open(&path)?;
         FileExt::lock(&file)?;
-        let last_applied = scan_cursor(&mut file)?;
+        let record_start = match journal_id {
+            Some(id) => initialize_or_validate_cursor_header(&path, &mut file, id)?,
+            None => 0,
+        };
+        let last_applied = scan_cursor(&mut file, record_start)?;
         file.seek(SeekFrom::End(0))?;
         Ok(Self {
             path,
             file,
             last_applied,
             poisoned: false,
+            journal_id: journal_id.map(str::to_owned),
         })
     }
 
@@ -1008,14 +1050,100 @@ impl AppliedCursor {
     }
 }
 
-fn scan_cursor(file: &mut File) -> Result<u64, CursorError> {
+fn valid_journal_id(value: &str) -> bool {
+    value.len() == 32
+        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn decode_journal_id(value: &str) -> Result<[u8; 16], CursorError> {
+    if !valid_journal_id(value) {
+        return Err(CursorError::InvalidJournalIdentity);
+    }
+    let mut id = [0_u8; 16];
+    for (index, byte) in id.iter_mut().enumerate() {
+        let start = index * 2;
+        *byte = u8::from_str_radix(&value[start..start + 2], 16)
+            .map_err(|_| CursorError::InvalidJournalIdentity)?;
+    }
+    Ok(id)
+}
+
+fn encode_journal_id(bytes: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(32);
+    for byte in bytes {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
+fn initialize_or_validate_cursor_header(
+    path: &Path,
+    file: &mut File,
+    expected_id: &str,
+) -> Result<u64, CursorError> {
+    let expected_bytes = decode_journal_id(expected_id)?;
     let length = file.metadata()?.len();
-    let complete_records = length / CURSOR_RECORD_LEN as u64;
-    let valid_length = complete_records * CURSOR_RECORD_LEN as u64;
+    if length == 0 {
+        let mut header = [0_u8; CURSOR_FILE_HEADER_LEN];
+        header[0..4].copy_from_slice(CURSOR_FILE_MAGIC);
+        header[4..6].copy_from_slice(&CURSOR_FILE_VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&0_u16.to_le_bytes());
+        header[8..24].copy_from_slice(&expected_bytes);
+        header[24..28].copy_from_slice(&0_u32.to_le_bytes());
+        let checksum = crc32c_parts(&header[..28], &[]);
+        header[28..32].copy_from_slice(&checksum.to_le_bytes());
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&header)?;
+        file.sync_all()?;
+        sync_parent_directory(path)?;
+        return Ok(CURSOR_FILE_HEADER_LEN as u64);
+    }
+    if length < CURSOR_FILE_HEADER_LEN as u64 {
+        return Err(CursorError::UnboundCursor);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut header = [0_u8; CURSOR_FILE_HEADER_LEN];
+    file.read_exact(&mut header)?;
+    if &header[0..4] != CURSOR_FILE_MAGIC {
+        return Err(CursorError::UnboundCursor);
+    }
+    let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed cursor file header"));
+    let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed cursor file header"));
+    if version != CURSOR_FILE_VERSION || flags != 0 || header[24..28] != [0; 4] {
+        return Err(CursorError::InvalidRecord {
+            offset: 0,
+            reason: "unsupported cursor file header version, flags, or reserved bytes",
+        });
+    }
+    let expected_crc = u32::from_le_bytes(header[28..32].try_into().expect("fixed cursor file header"));
+    if crc32c_parts(&header[..28], &[]) != expected_crc {
+        return Err(CursorError::ChecksumMismatch { offset: 0 });
+    }
+    let mut actual_bytes = [0_u8; 16];
+    actual_bytes.copy_from_slice(&header[8..24]);
+    if actual_bytes != expected_bytes {
+        return Err(CursorError::JournalIdentityMismatch {
+            expected: expected_id.to_owned(),
+            actual: encode_journal_id(&actual_bytes),
+        });
+    }
+    Ok(CURSOR_FILE_HEADER_LEN as u64)
+}
+
+fn scan_cursor(file: &mut File, record_start: u64) -> Result<u64, CursorError> {
+    let length = file.metadata()?.len();
+    if length < record_start {
+        return Err(CursorError::UnboundCursor);
+    }
+    let records_length = length - record_start;
+    let complete_records = records_length / CURSOR_RECORD_LEN as u64;
+    let valid_length = record_start + complete_records * CURSOR_RECORD_LEN as u64;
     let mut previous = 0_u64;
 
     for index in 0..complete_records {
-        let offset = index * CURSOR_RECORD_LEN as u64;
+        let offset = record_start + index * CURSOR_RECORD_LEN as u64;
         file.seek(SeekFrom::Start(offset))?;
         let mut record = [0_u8; CURSOR_RECORD_LEN];
         file.read_exact(&mut record)?;
