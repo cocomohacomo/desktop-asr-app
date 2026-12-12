@@ -163,7 +163,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.2");
+    assert_eq!(opened.manifest.format_version, "1.3");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -424,7 +424,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     let list = entries(&target);
     assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
-    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.2");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.3");
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
@@ -1029,4 +1029,52 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
             "{name}"
         );
     }
+}
+
+#[test]
+fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
+    let dir = dir("asr-applied-cursor");
+    let target = dir.join("project.vdoc");
+    let journal_id = "0123456789abcdef0123456789abcdef";
+
+    let mut first_snapshot = snapshot(None);
+    assert!(
+        first_snapshot
+            .preserved
+            .advance_applied_event_cursor(journal_id, 1)
+            .unwrap()
+    );
+    assert!(
+        first_snapshot
+            .preserved
+            .advance_applied_event_cursor(journal_id, 2)
+            .unwrap()
+    );
+    save(&target, &first_snapshot).unwrap();
+
+    let opened = open(&target).unwrap();
+    assert_eq!(
+        opened.preserved.applied_event_sequence(journal_id).unwrap(),
+        2
+    );
+
+    // Re-saving the opened project preserves the opaque project metadata as well.
+    let mut next = snapshot(None);
+    next.preserved = opened.preserved.clone();
+    next.expected = Some(opened.stamp);
+    next.revision = RevisionPlan {
+        note: None,
+        history: opened.history.clone(),
+        parent: opened.history.current,
+        new_id: revision_id(1),
+    };
+    save(&target, &next).unwrap();
+    let reopened = open(&target).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        2
+    );
 }
