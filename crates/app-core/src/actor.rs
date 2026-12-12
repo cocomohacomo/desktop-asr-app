@@ -744,36 +744,45 @@ impl Actor {
     fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
         let receipt = queued.journal_receipt.take();
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
-        if let (Some(receipt), Delivery::Event(event)) = (receipt, delivery) {
-            return match self.core.apply_journaled_event(
-                &receipt.journal_id,
-                receipt.generation,
-                receipt.sequence,
-                event,
-            ) {
-                Ok((_, events)) => {
-                    queued.mark_applied(false);
-                    events
+        match (receipt, delivery) {
+            (Some(receipt), Delivery::Event(event)) => {
+                match self.core.apply_journaled_event(
+                    &receipt.journal_id,
+                    receipt.generation,
+                    receipt.sequence,
+                    event,
+                ) {
+                    Ok((_, events)) => {
+                        queued.mark_applied(false);
+                        events
+                    }
+                    Err(error) => {
+                        self.fail_event_journal(receipt.job);
+                        self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
+                            format!("耐久ジャーナルのイベントをCoreへ適用できません: {error}"),
+                        )))
+                    }
                 }
-                Err(error) => {
-                    self.fail_event_journal(receipt.job);
-                    self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
-                        format!("耐久ジャーナルのイベントをCoreへ適用できません: {error}"),
-                    )))
-                }
-            };
+            }
+            (Some(receipt), _) => {
+                self.fail_event_journal(receipt.job);
+                self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
+                    "耐久ジャーナルの受領情報とイベント形式が一致しません。".into(),
+                )))
+            }
+            (None, delivery) => {
+                let stale = queued
+                    .generation
+                    .is_some_and(|generation| generation != self.engine.generation());
+                let events = if stale {
+                    Vec::new()
+                } else {
+                    self.engine_delivery(queued.generation, delivery)
+                };
+                queued.mark_applied(stale);
+                events
+            }
         }
-
-        let stale = queued
-            .generation
-            .is_some_and(|generation| generation != self.engine.generation());
-        let events = if stale {
-            Vec::new()
-        } else {
-            self.engine_delivery(queued.generation, delivery)
-        };
-        queued.mark_applied(stale);
-        events
     }
 
     fn fail_event_journal(&mut self, job: JobId) {
