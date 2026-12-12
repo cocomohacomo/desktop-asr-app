@@ -409,7 +409,7 @@ fn initialize_or_read_file_header(
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&header)?;
         file.sync_all()?;
-        sync_parent_directory(&path)?;
+        sync_parent_directory(path)?;
         return Ok((Some(hex_id(&id)), FILE_HEADER_LEN as u64));
     }
 
