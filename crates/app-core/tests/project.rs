@@ -963,3 +963,200 @@ fn rename_success_with_unconfirmed_directory_sync_updates_project_state_and_warn
     assert_eq!(notice(&save_now(&mut core, None)), Some("saved"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
+    let dir = dir("journaled-apply");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    let (applied, events) = core
+        .apply_journaled_event(journal_id, 1, final_event("永続化対象", (0.0, 1.0)))
+        .unwrap();
+    assert!(applied);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::FinalCommitted { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::ProjectChanged { project } if project.dirty
+    )));
+    assert_eq!(texts(&core), vec!["永続化対象"]);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+
+    // Replaying the same sequence is a no-op, even if a caller supplies different payload.
+    let (duplicate, duplicate_events) = core
+        .apply_journaled_event(journal_id, 1, final_event("二重適用禁止", (1.0, 2.0)))
+        .unwrap();
+    assert!(!duplicate);
+    assert_eq!(duplicate_events, Vec::<CoreEvent>::new());
+    assert_eq!(texts(&core), vec!["永続化対象"]);
+
+    // A sequence gap is rejected before the document can be changed.
+    assert!(
+        core.apply_journaled_event(journal_id, 3, final_event("欠番", (1.0, 2.0)))
+            .is_err()
+    );
+    assert_eq!(texts(&core), vec!["永続化対象"]);
+
+    let target = dir.join("journaled.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    assert_eq!(request.snapshot.document.segments().len(), 1);
+    assert_eq!(
+        request
+            .snapshot
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+
+    // The real .vdoc replacement persists the document and cursor together.
+    let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+    assert_eq!(outcome.project.document.segments().len(), 1);
+    assert_eq!(
+        outcome
+            .project
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+    let reopened = vdoc::open(&target).unwrap();
+    assert_eq!(reopened.document.segments().len(), 1);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn partial_event_cannot_advance_a_durable_journal_cursor() {
+    let dir = dir("journaled-partial");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, AsrEvent::new(EventKind::Partial, "途中"))
+            .is_err()
+    );
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(core.document().segments(), []);
+}
+
+#[test]
+fn journaled_event_requires_an_active_recognition_job() {
+    let dir = dir("journaled-no-job");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("まだ適用しない", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(core.document().segments(), []);
+}
+
+#[test]
+fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
+    let dir = dir("journaled-saving");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+
+    let target = dir.join("before-event.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("保存中は拒否", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(core.document().segments(), []);
+
+    let saved = vdoc::save(&request.target, &request.snapshot);
+    core.save_finished(saved);
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("保存後に適用", (0.0, 1.0)))
+            .unwrap()
+            .0
+    );
+    assert_eq!(texts(&core), vec!["保存後に適用"]);
+}
+
+#[test]
+fn journaled_event_is_not_applied_to_a_read_only_project() {
+    let dir = dir("journaled-read-only");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+    core.set_read_only(Some("test lock".into()));
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("読み取り専用", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(core.document().segments(), []);
+}
