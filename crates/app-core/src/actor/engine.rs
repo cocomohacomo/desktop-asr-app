@@ -460,15 +460,8 @@ mod journal_tests {
         let root = journal_path();
         let job = JobId::parse("job0000000000002").unwrap();
         let signal = JournalFailureSignal::default();
-        let mut session = ActiveJournal::open(
-            &root,
-            "project000000002",
-            job,
-            9,
-            4,
-            signal.clone(),
-        )
-        .unwrap();
+        let mut session =
+            ActiveJournal::open(&root, "project000000002", job, 9, 4, signal.clone()).unwrap();
 
         let delivery = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Partial,
