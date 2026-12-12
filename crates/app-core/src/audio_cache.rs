@@ -27,7 +27,7 @@ pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const CACHE_LOCK_FILE: &str = ".audio-cache.lock";
 
 /// In-process gates complement the OS lock: some platforms scope advisory file
-/// locks to a process, while separate AudioCache instances still need to serialize.
+/// locks to a process, while separate `AudioCache` instances still need to serialize.
 type CacheGate = Arc<Mutex<()>>;
 type CacheGateRegistry = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
 
@@ -356,9 +356,9 @@ mod cross_instance_lock_tests {
             cache.prune(&dir.join("keep.wav"));
             assert!(lock_path.exists());
         }
-        let _lock_again = cache.lock_across_processes().unwrap();
+        let lock_again = cache.lock_across_processes().unwrap();
         assert!(lock_path.exists());
-        drop(_lock_again);
+        drop(lock_again);
         let _ = std::fs::remove_dir_all(dir);
     }
 
