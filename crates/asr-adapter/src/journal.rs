@@ -44,7 +44,7 @@ impl std::fmt::Display for JournalError {
                 write!(f, "ASR journal checksum mismatch at {offset}")
             }
             Self::NonMonotonicSequence { offset } => {
-                write!(f, "ASR journal sequence is not increasing at {offset}")
+                write!(f, "ASR journal sequence is not contiguous at {offset}")
             }
             Self::CursorAheadOfJournal { applied, last_sequence } => write!(
                 f,
@@ -435,7 +435,11 @@ fn read_record(
     if length > MAX_PAYLOAD_LEN {
         return Err(JournalError::PayloadTooLarge { length });
     }
-    if sequence <= previous {
+    let expected_sequence = previous.checked_add(1).ok_or(JournalError::InvalidHeader {
+        offset,
+        reason: "journal sequence exhausted",
+    })?;
+    if sequence != expected_sequence {
         return Err(JournalError::NonMonotonicSequence { offset });
     }
     let mut payload = vec![0_u8; length];
@@ -831,6 +835,43 @@ mod cursor_tests {
         ))
     }
 
+
+
+    #[test]
+    fn journal_fails_closed_on_a_complete_record_sequence_gap() {
+        let path = cursor_path("journal-gap");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut journal = DurableEventJournal::open(&path).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "second")).unwrap();
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        let first_payload_len =
+            u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+        let second_offset = HEADER_LEN + first_payload_len;
+        let second_payload_len = u32::from_le_bytes(
+            bytes[second_offset + 32..second_offset + 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let second_end = second_offset + HEADER_LEN + second_payload_len;
+        bytes[second_offset + 8..second_offset + 16].copy_from_slice(&3_u64.to_le_bytes());
+        let crc = crc32c_parts(
+            &bytes[second_offset..second_offset + 36],
+            &bytes[second_offset + HEADER_LEN..second_end],
+        );
+        bytes[second_offset + 36..second_offset + 40].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        assert!(matches!(
+            DurableEventJournal::open(&path),
+            Err(JournalError::NonMonotonicSequence { offset })
+                if offset == second_offset as u64
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn journal_rejects_a_cursor_ahead_of_its_last_record() {
