@@ -14,6 +14,7 @@
 //!
 //! 書式の詳細は docs/adr/0003-vdoc-format.md。
 
+mod applied;
 mod backup;
 mod convert;
 mod error;
@@ -25,6 +26,7 @@ mod recovery;
 mod time;
 mod write;
 
+pub use applied::AppliedEventCursor;
 pub use backup::{BackupInfo, BackupOutcome, BackupStore, MAX_BACKUPS, RestoreOutcome};
 pub use error::{VdocError, VdocErrorKind, VdocResult};
 pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
