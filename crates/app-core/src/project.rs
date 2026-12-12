@@ -244,7 +244,7 @@ impl Core {
         self.project.preserved = next_preserved;
         // Even an intentionally ignored/invalid semantic event changes durable cursor metadata.
         if self.project.edits == edits_before {
-            self.project.mark_changed();
+            self.mark_changed();
         }
         events.push(self.status_event());
         events.push(self.project_event());
