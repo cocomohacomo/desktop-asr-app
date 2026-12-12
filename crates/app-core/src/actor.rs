@@ -752,6 +752,14 @@ impl Actor {
                 let Some(session) = active.as_mut() else {
                     return Ok(());
                 };
+                if !self
+                    .core
+                    .current_job()
+                    .is_some_and(|job| job.id == session.job && job.generation.0 == session.generation)
+                {
+                    session.fail();
+                    return Err("認識イベントジャーナルの Job / generation が Core の実行中 Job と一致しません。".into());
+                }
                 let applied = self
                     .core
                     .project_state()
@@ -792,6 +800,25 @@ impl Actor {
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
         match (receipt, delivery) {
             (Some(receipt), Delivery::Event(event)) => {
+                let receipt_matches_active_session = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|session| {
+                        session.job == receipt.job
+                            && session.generation == receipt.generation
+                            && session.journal_id == receipt.journal_id
+                    });
+                if !receipt_matches_active_session {
+                    self.fail_event_journal(receipt.job);
+                    return self.core.apply_delivery(Delivery::Failed(
+                        asr_adapter::AsrError::Load(
+                            "認識イベントの受領情報が現在の耐久ジャーナルと一致しません。".into(),
+                        ),
+                    ));
+                }
                 match self.core.apply_journaled_event(
                     &receipt.journal_id,
                     receipt.generation,
