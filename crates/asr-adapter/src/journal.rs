@@ -737,7 +737,7 @@ impl AppliedCursor {
     }
 
     /// Persist the next contiguous cursor sequence. Repeating the current value
-    /// is an idempotent no-op; gaps and regressions are rejected. Success follows sync_data.
+    /// is an idempotent no-op; gaps and regressions are rejected. Success follows `sync_data`.
     pub fn advance(&mut self, sequence: u64) -> Result<bool, CursorError> {
         if self.poisoned {
             return Err(CursorError::Poisoned);
