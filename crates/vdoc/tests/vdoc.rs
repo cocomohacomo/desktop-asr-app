@@ -1031,7 +1031,6 @@ fn プロジェクトのasr設定は保存して開くと戻り_不正なら拒�
     }
 }
 
-
 #[test]
 fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
     let dir = dir("asr-applied-cursor");
@@ -1039,8 +1038,18 @@ fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
     let journal_id = "0123456789abcdef0123456789abcdef";
 
     let mut first_snapshot = snapshot(None);
-    assert!(first_snapshot.preserved.advance_applied_event_cursor(journal_id, 1).unwrap());
-    assert!(first_snapshot.preserved.advance_applied_event_cursor(journal_id, 2).unwrap());
+    assert!(
+        first_snapshot
+            .preserved
+            .advance_applied_event_cursor(journal_id, 1)
+            .unwrap()
+    );
+    assert!(
+        first_snapshot
+            .preserved
+            .advance_applied_event_cursor(journal_id, 2)
+            .unwrap()
+    );
     save(&target, &first_snapshot).unwrap();
 
     let opened = open(&target).unwrap();
@@ -1058,5 +1067,11 @@ fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
     };
     save(&target, &next).unwrap();
     let reopened = open(&target).unwrap();
-    assert_eq!(reopened.preserved.applied_event_sequence(journal_id).unwrap(), 2);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        2
+    );
 }
