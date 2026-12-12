@@ -988,9 +988,24 @@ impl Actor {
         let journal_failed = Arc::new(AtomicBool::new(false));
         if self.services.engines.is_some() {
             if let Some(asr_dir) = self.maintenance.asr_dir() {
+                let has_active_journal = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if has_active_journal {
+                    let reason = "前の認識ジャーナルが閉じられていません。".to_owned();
+                    events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                    return (
+                        CommandResult::rejected(RejectCode::FileAccess, reason),
+                        events,
+                    );
+                }
+                let project_id = self.core.project_state().project_id().to_string();
                 match engine::ActiveJournal::open(
                     &asr_dir,
-                    self.core.project_state().project_id().as_str(),
+                    &project_id,
                     job.id,
                     job.generation.0,
                     self.engine.generation(),
@@ -998,20 +1013,11 @@ impl Actor {
                     Arc::clone(&stop),
                 ) {
                     Ok(journal) => {
-                        let mut active = self
+                        *self
                             .engine
                             .journal
                             .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        if active.is_some() {
-                            let reason = "前の認識ジャーナルが閉じられていません。".to_owned();
-                            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                            return (
-                                CommandResult::rejected(RejectCode::FileAccess, reason),
-                                events,
-                            );
-                        }
-                        *active = Some(journal);
+                            .unwrap_or_else(PoisonError::into_inner) = Some(journal);
                     }
                     Err(error) => {
                         let reason = format!("認識イベントの保全領域を開けません: {error}");
