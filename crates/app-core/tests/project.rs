@@ -1160,3 +1160,39 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
     );
     assert_eq!(core.document().segments(), []);
 }
+
+#[test]
+fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
+    let dir = dir("journaled-ignored-event");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    let (advanced, events) = core
+        .apply_journaled_event(journal_id, 1, AsrEvent::new(EventKind::Speaker, "speaker"))
+        .unwrap();
+    assert!(advanced);
+    assert_eq!(core.document().segments(), []);
+    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 1);
+    assert!(core.project_state().is_dirty());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::ProjectChanged { project } if project.dirty
+    )));
+
+    let target = dir.join("ignored-event.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    vdoc::save(&request.target, &request.snapshot).unwrap();
+    let reopened = vdoc::open(&target).unwrap();
+    assert_eq!(reopened.document.segments(), []);
+    assert_eq!(reopened.preserved.applied_event_sequence(journal_id).unwrap(), 1);
+}
