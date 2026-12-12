@@ -23,6 +23,7 @@ sha2 = "0.10"
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
+events.workspace = true
 domain = { workspace = true, features = ["test-support"] }
 store.workspace = true
 batch.workspace = true
