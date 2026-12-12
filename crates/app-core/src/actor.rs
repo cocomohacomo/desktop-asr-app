@@ -1169,7 +1169,8 @@ impl Actor {
         let journal_signal = engine::JournalFailureSignal::default();
         let stop = Arc::clone(&journal_signal.stop);
         let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
-        if self.services.engines.is_some()
+        if journal_events
+            && self.services.engines.is_some()
             && let Err(reason) =
                 self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
         {
