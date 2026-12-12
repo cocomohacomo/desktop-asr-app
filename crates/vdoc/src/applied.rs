@@ -108,7 +108,10 @@ impl Preserved {
         }
 
         let mut cursors = decode(&self.project_extra)?;
-        if let Some(cursor) = cursors.iter_mut().find(|cursor| cursor.journal_id == journal_id) {
+        if let Some(cursor) = cursors
+            .iter_mut()
+            .find(|cursor| cursor.journal_id == journal_id)
+        {
             if sequence <= cursor.sequence {
                 return Ok(false);
             }
