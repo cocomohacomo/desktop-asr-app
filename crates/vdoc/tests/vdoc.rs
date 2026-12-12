@@ -1053,13 +1053,7 @@ fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
     save(&target, &first_snapshot).unwrap();
 
     let opened = open(&target).unwrap();
-    assert_eq!(
-        opened
-            .preserved
-            .applied_event_sequence(journal_id)
-            .unwrap(),
-        2
-    );
+    assert_eq!(opened.preserved.applied_event_sequence(journal_id).unwrap(), 2);
 
     // Re-saving the opened project preserves the opaque project metadata as well.
     let mut next = snapshot(None);
