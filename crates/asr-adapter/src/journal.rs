@@ -651,6 +651,7 @@ pub enum CursorError {
     SequenceRegression { current: u64, requested: u64 },
     SequenceGap { expected: u64, requested: u64 },
     SequenceExhausted,
+    Poisoned,
 }
 
 impl std::fmt::Display for CursorError {
@@ -675,6 +676,7 @@ impl std::fmt::Display for CursorError {
                 "ASR applied cursor must advance to {expected}, not {requested}"
             ),
             Self::SequenceExhausted => write!(f, "ASR applied cursor sequence exhausted"),
+            Self::Poisoned => write!(f, "ASR applied cursor requires reopen after an append failure"),
         }
     }
 }
@@ -724,10 +726,7 @@ impl AppliedCursor {
     /// is an idempotent no-op; gaps and regressions are rejected. Success follows sync_data.
     pub fn advance(&mut self, sequence: u64) -> Result<bool, CursorError> {
         if self.poisoned {
-            return Err(CursorError::InvalidRecord {
-                offset: self.file.metadata()?.len(),
-                reason: "cursor requires reopen after a failed append",
-            });
+            return Err(CursorError::Poisoned);
         }
         if sequence < self.last_applied {
             return Err(CursorError::SequenceRegression {
