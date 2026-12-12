@@ -350,10 +350,10 @@ impl DurableEventJournal {
         };
 
         let (journal_id, record_start) = initialize_or_read_file_header(path, &mut file)?;
-        if let Some(expected_journal_id) = expected_journal_id.as_deref()
-            && Some(expected_journal_id) != journal_id.as_deref()
-        {
-            return Err(JournalError::OwnerMismatch);
+        if let Some(expected_journal_id) = expected_journal_id.as_deref() {
+            if Some(expected_journal_id) != journal_id.as_deref() {
+                return Err(JournalError::OwnerMismatch);
+            }
         }
 
         let last_sequence = scan_and_repair(&mut file, record_start)?;
