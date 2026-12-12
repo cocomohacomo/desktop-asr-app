@@ -571,11 +571,22 @@ impl Core {
             Ok(outcome) => {
                 let durability = outcome.durability;
                 let saved = outcome.project;
+                // The immutable snapshot may predate journaled events applied while its
+                // write was in flight. Keep the snapshot's other preserved metadata, but
+                // merge forward the live monotonic cursors so save completion cannot roll
+                // back the in-memory replay checkpoint.
+                let mut preserved = saved.preserved.clone();
+                if let Err(error) =
+                    preserved.merge_applied_event_cursors_from(&self.project.preserved)
+                {
+                    eprintln!("app-core: 保存完了時にASRカーソルを統合できません: {error}");
+                    preserved = self.project.preserved.clone();
+                }
                 self.project.failed = false;
                 self.project.saved_edits = job.edits;
                 self.project.path = Some(job.target);
                 self.project.stamp = Some(saved.stamp);
-                self.project.preserved = saved.preserved;
+                self.project.preserved = preserved;
                 self.project.base = saved.history.current;
                 self.project.history = saved.history;
                 self.project.last_saved_at = Some(vdoc::now_iso8601());
