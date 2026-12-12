@@ -605,7 +605,10 @@ const OWNER_MAGIC: &[u8; 4] = b"ASRO";
 const OWNER_VERSION: u16 = 1;
 const OWNER_RECORD_LEN: usize = 84;
 
-fn encode_owner(owner: &JournalOwner, journal_id: &str) -> Result<[u8; OWNER_RECORD_LEN], JournalError> {
+fn encode_owner(
+    owner: &JournalOwner,
+    journal_id: &str,
+) -> Result<[u8; OWNER_RECORD_LEN], JournalError> {
     if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
         return Err(JournalError::InvalidOwner);
     }
