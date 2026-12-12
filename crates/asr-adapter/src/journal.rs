@@ -674,7 +674,7 @@ fn write_owner_if_absent(
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return if read_owner(path)? == (*owner, journal_id.to_owned()) {
+            return if read_owner(path)? == (owner.clone(), journal_id.to_owned()) {
                 Ok(())
             } else {
                 Err(JournalError::OwnerMismatch)
