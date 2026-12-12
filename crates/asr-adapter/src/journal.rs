@@ -230,6 +230,7 @@ pub struct DurableEventJournal {
     path: PathBuf,
     file: File,
     next_sequence: u64,
+    last_sequence: u64,
     read_offset: u64,
     read_previous: u64,
     poisoned: bool,
@@ -254,6 +255,7 @@ impl DurableEventJournal {
             path,
             file,
             next_sequence,
+            last_sequence,
             read_offset: 0,
             read_previous: 0,
             poisoned: false,
@@ -266,7 +268,7 @@ impl DurableEventJournal {
     /// Highest journal sequence validated when this handle was opened, plus any
     /// records successfully appended through this handle.
     pub fn last_sequence(&self) -> u64 {
-        self.next_sequence.saturating_sub(1)
+        self.last_sequence
     }
 
     /// Cursor file paired with this journal. The cursor is independent from the
@@ -362,6 +364,7 @@ impl DurableEventJournal {
             return Err(JournalError::Io(error));
         }
         self.next_sequence += 1;
+        self.last_sequence = sequence;
         Ok(sequence)
     }
 }
@@ -640,7 +643,7 @@ pub enum CursorError {
     Io(io::Error),
     InvalidRecord { offset: u64, reason: &'static str },
     ChecksumMismatch { offset: u64 },
-    NonMonotonicSequence { offset: u64 },
+    NonContiguousSequence { offset: u64 },
     SequenceRegression { current: u64, requested: u64 },
     SequenceGap { expected: u64, requested: u64 },
     SequenceExhausted,
@@ -656,8 +659,8 @@ impl std::fmt::Display for CursorError {
             Self::ChecksumMismatch { offset } => {
                 write!(f, "ASR applied cursor checksum mismatch at {offset}")
             }
-            Self::NonMonotonicSequence { offset } => {
-                write!(f, "ASR applied cursor sequence is not increasing at {offset}")
+            Self::NonContiguousSequence { offset } => {
+                write!(f, "ASR applied cursor sequence is not contiguous at {offset}")
             }
             Self::SequenceRegression { current, requested } => write!(
                 f,
@@ -713,8 +716,8 @@ impl AppliedCursor {
         self.last_applied
     }
 
-    /// Persist a strictly monotonic cursor advance. Repeating the current value
-    /// is an idempotent no-op. The call succeeds only after sync_data completes.
+    /// Persist the next contiguous cursor sequence. Repeating the current value
+    /// is an idempotent no-op; gaps and regressions are rejected. Success follows sync_data.
     pub fn advance(&mut self, sequence: u64) -> Result<bool, CursorError> {
         if self.poisoned {
             return Err(CursorError::InvalidRecord {
@@ -805,7 +808,7 @@ fn scan_cursor(file: &mut File) -> Result<u64, CursorError> {
             .checked_add(1)
             .ok_or(CursorError::SequenceExhausted)?;
         if sequence != expected {
-            return Err(CursorError::NonMonotonicSequence { offset });
+            return Err(CursorError::NonContiguousSequence { offset });
         }
         previous = sequence;
     }
@@ -935,7 +938,7 @@ mod cursor_tests {
         std::fs::write(&path, &bytes).unwrap();
         assert!(matches!(
             AppliedCursor::open(&path),
-            Err(CursorError::NonMonotonicSequence { offset: 20 })
+            Err(CursorError::NonContiguousSequence { offset: 20 })
         ));
         assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64);
         let _ = std::fs::remove_file(path);
