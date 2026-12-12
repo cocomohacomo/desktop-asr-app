@@ -50,6 +50,7 @@ pub(super) struct ActiveJournal {
     pub engine_generation: u64,
     pub generation: u64,
     pub journal: DurableEventJournal,
+    failed: bool,
 }
 
 impl ActiveJournal {
@@ -73,6 +74,7 @@ impl ActiveJournal {
             engine_generation,
             generation,
             journal,
+            failed: false,
         })
     }
 
@@ -80,11 +82,18 @@ impl ActiveJournal {
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
     fn record_delivery(&mut self, delivery: Delivery) -> Delivery {
         match delivery {
+            Delivery::Event(_event) if self.failed => Delivery::Failed(AsrError::Load(
+                "認識イベントの耐久ジャーナルが失敗状態です。音声原本から再認識してください。"
+                    .into(),
+            )),
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
                 Ok(_) => Delivery::Event(event),
-                Err(error) => Delivery::Failed(AsrError::Load(format!(
-                    "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
-                ))),
+                Err(error) => {
+                    self.failed = true;
+                    Delivery::Failed(AsrError::Load(format!(
+                        "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
+                    )))
+                }
             },
             other => other,
         }
@@ -242,6 +251,11 @@ impl Actor {
     ) -> Vec<CoreEvent> {
         self.engine.generation += 1;
         let generation = self.engine.generation;
+        if let Ok(mut active) = self.engine.journal.lock() {
+            if let Some(session) = active.as_mut() {
+                session.engine_generation = generation;
+            }
+        }
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
         let journal = Arc::clone(&self.engine.journal);
