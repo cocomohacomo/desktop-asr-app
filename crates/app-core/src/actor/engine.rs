@@ -63,23 +63,19 @@ impl ActiveJournal {
         job: JobId,
         generation: u64,
         engine_generation: u64,
-        failed: Arc<AtomicBool>,
-        stop: Arc<AtomicBool>,
-        finalize_on_stop: Arc<AtomicBool>,
+        signal: JournalFailureSignal,
     ) -> Result<Self, JournalError> {
         let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
         let events_dir = asr_dir.join("events");
         std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
-        let path = events_dir.join(format!("{project_id}-{}-{generation:016x}.journal", job));
+        let path = events_dir.join(format!("{project_id}-{job}-{generation:016x}.journal"));
         let journal = DurableEventJournal::open_owned(path, &owner)?;
         Ok(Self {
             job,
             engine_generation,
             generation,
             journal,
-            failed,
-            stop,
-            finalize_on_stop,
+            signal,
         })
     }
 
@@ -87,13 +83,13 @@ impl ActiveJournal {
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
     fn record_delivery(&mut self, delivery: Delivery) -> Option<Delivery> {
         match delivery {
-            Delivery::Event(_) if self.failed.load(Ordering::Acquire) => None,
+            Delivery::Event(_) if self.signal.failed.load(Ordering::Acquire) => None,
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
                 Ok(_) => Some(Delivery::Event(event)),
                 Err(error) => {
-                    self.failed.store(true, Ordering::Release);
-                    self.stop.store(true, Ordering::Release);
-                    self.finalize_on_stop.store(true, Ordering::Release);
+                    self.signal.failed.store(true, Ordering::Release);
+                    self.signal.stop.store(true, Ordering::Release);
+                    self.signal.finalize_on_stop.store(true, Ordering::Release);
                     Some(Delivery::Failed(AsrError::Load(format!(
                         "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
                     ))))
@@ -121,7 +117,7 @@ pub(super) struct EngineSlot {
     /// 反映を頼んだホットワードの版。
     hotwords: Option<(u64, u64)>,
     pub(super) shared: SharedRecognizer,
-    /// EventPump callback と Actor が共有する、現在の認識 Job の durable event journal。
+    /// `EventPump` callback と Actor が共有する、現在の認識 Job の durable event journal。
     pub(super) journal: SharedEventJournal,
 }
 
@@ -431,9 +427,7 @@ mod journal_tests {
             job,
             7,
             3,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
+            JournalFailureSignal::default(),
         )
         .unwrap();
         let path = session.journal.path().to_path_buf();
@@ -459,17 +453,14 @@ mod journal_tests {
     fn journal_write_failure_becomes_an_explicit_failed_delivery() {
         let root = journal_path();
         let job = JobId::parse("job0000000000002").unwrap();
-        let failed = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
+        let signal = JournalFailureSignal::default();
         let mut session = ActiveJournal::open(
             &root,
             "project000000002",
             job,
             9,
             4,
-            Arc::clone(&failed),
-            Arc::clone(&stop),
-            Arc::new(AtomicBool::new(false)),
+            signal.clone(),
         )
         .unwrap();
 
@@ -481,8 +472,9 @@ mod journal_tests {
             delivery,
             Some(Delivery::Failed(AsrError::Load(_)))
         ));
-        assert!(failed.load(Ordering::Acquire));
-        assert!(stop.load(Ordering::Acquire));
+        assert!(signal.failed.load(Ordering::Acquire));
+        assert!(signal.stop.load(Ordering::Acquire));
+        assert!(signal.finalize_on_stop.load(Ordering::Acquire));
         let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Final,
             "must fail closed after a journal write failure",
@@ -507,9 +499,7 @@ mod journal_tests {
             job,
             11,
             5,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
+            JournalFailureSignal::default(),
         )
         .unwrap();
         let path = session.journal.path().to_path_buf();
