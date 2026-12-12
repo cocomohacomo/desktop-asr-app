@@ -44,7 +44,10 @@ impl JournalOwner {
 }
 
 fn valid_owner_id(value: &str) -> bool {
-    value.len() == 16 && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,9 +99,10 @@ impl std::fmt::Display for JournalError {
             Self::OwnerRequired => {
                 write!(f, "existing ASR journal has no valid durable owner binding")
             }
-            Self::OwnerMismatch => {
-                write!(f, "ASR journal owner or journal instance identity does not match")
-            }
+            Self::OwnerMismatch => write!(
+                f,
+                "ASR journal owner or journal instance identity does not match"
+            ),
         }
     }
 }
@@ -288,10 +292,7 @@ impl DurableEventJournal {
     /// A newly-created journal is bound before this method returns. An existing journal
     /// without an owner sidecar is rejected rather than silently adopted. This deliberately
     /// fails closed if a crash occurs between journal creation and owner-sidecar creation.
-    pub fn open_owned(
-        path: impl AsRef<Path>,
-        owner: &JournalOwner,
-    ) -> Result<Self, JournalError> {
+    pub fn open_owned(path: impl AsRef<Path>, owner: &JournalOwner) -> Result<Self, JournalError> {
         if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
             return Err(JournalError::InvalidOwner);
         }
@@ -307,10 +308,7 @@ impl DurableEventJournal {
         Self::open_internal(path.as_ref(), None)
     }
 
-    fn open_internal(
-        path: &Path,
-        owner: Option<&JournalOwner>,
-    ) -> Result<Self, JournalError> {
+    fn open_internal(path: &Path, owner: Option<&JournalOwner>) -> Result<Self, JournalError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -600,7 +598,6 @@ fn sync_parent_directory(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-
 const OWNER_MAGIC: &[u8; 4] = b"ASRO";
 const OWNER_VERSION: u16 = 1;
 const OWNER_RECORD_LEN: usize = 84;
@@ -654,8 +651,7 @@ fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
     let job_id = std::str::from_utf8(&bytes[24..40])
         .map_err(|_| JournalError::OwnerRequired)?
         .to_owned();
-    let generation =
-        u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
+    let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
     let journal_id = std::str::from_utf8(&bytes[48..80])
         .map_err(|_| JournalError::OwnerRequired)?
         .to_owned();
@@ -900,7 +896,10 @@ mod owner_tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         let reopened = DurableEventJournal::open_owned(&path, &owner(1)).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), before.len() as u64 - 9);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            before.len() as u64 - 9
+        );
         drop(reopened);
         remove_pair(&path);
     }
