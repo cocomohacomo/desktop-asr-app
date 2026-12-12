@@ -903,6 +903,26 @@ mod owner_tests {
     }
 
     #[test]
+    fn copied_owner_sidecar_cannot_bind_a_different_journal_instance() {
+        let first = owner_path("instance-first");
+        let second = owner_path("instance-second");
+        remove_pair(&first);
+        remove_pair(&second);
+        drop(DurableEventJournal::open_owned(&first, &owner(1)).unwrap());
+        drop(DurableEventJournal::open_owned(&second, &owner(1)).unwrap());
+        std::fs::copy(first.with_extension("owner"), second.with_extension("owner")).unwrap();
+
+        let before = std::fs::read(&second).unwrap();
+        assert!(matches!(
+            DurableEventJournal::open_owned(&second, &owner(1)),
+            Err(JournalError::OwnerMismatch)
+        ));
+        assert_eq!(std::fs::read(&second).unwrap(), before);
+        remove_pair(&first);
+        remove_pair(&second);
+    }
+
+    #[test]
     fn invalid_owner_ids_are_rejected_before_journal_creation() {
         let path = owner_path("invalid");
         remove_pair(&path);
