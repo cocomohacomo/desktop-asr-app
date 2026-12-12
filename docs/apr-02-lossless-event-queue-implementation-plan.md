@@ -67,7 +67,9 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Stream validation/recovery one bounded record at a time; truncate only incomplete final headers/payloads.
 - [x] Fail closed on complete-record checksum/header corruption; preserve unknown event-kind values.
 - [x] Exclude Partial from durable records.
-- [ ] Add applied cursor and replay idempotency semantics.
+- [x] Add an append-only, versioned, CRC32C-protected applied cursor with exclusive OS file locking, monotonic/idempotent advancement, durable sync, torn-tail repair, and fail-closed complete-record corruption handling.
+- [x] Add journal iteration after a supplied applied sequence.
+- [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
 - [ ] Add crash/fault injection and Linux/Windows validation.
 - [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
 
@@ -107,4 +109,4 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 
 ## Immediate next coding unit
 
-Complete APR-02-A with a deterministic slow-consumer integration test spanning EventPump and Actor. The current test branch exercises the actual EventPump and Actor mailbox envelope/accounting path; CI and code review must validate it before marking complete. Then implement the APR-02-B applied cursor and replay idempotency contract: cursor framing/version/checksum, monotonicity, atomic replace and durable sync, and the crash boundary between Core application and cursor commit. The journal remains standalone until replay and ownership semantics are verified. Before queue integration, review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown.
+APR-02-A is complete and merged in PR #39. The deterministic test exercises the actual EventPump and Actor mailbox envelope/accounting path. APR-02-B now has a durable monotonic cursor and journal filtering primitive; the remaining blocker is durable idempotent Core application and session/job ownership: cursor framing/version/checksum, monotonicity, atomic replace and durable sync, and the crash boundary between Core application and cursor commit. The journal and cursor remain standalone primitives until Core application is bound to durable event identity and owning session/job recovery semantics are verified. The cursor's append is durable, but it is not transactionally coupled to Core application. Before queue integration, review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown.
