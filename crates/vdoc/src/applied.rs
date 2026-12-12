@@ -24,12 +24,21 @@ pub struct AppliedEventCursor {
 impl AppliedEventCursor {
     fn validate(&self) -> VdocResult<()> {
         if self.journal_id.len() != JOURNAL_ID_LEN
-            || !self.journal_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !self
+                .journal_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            return Err(VdocError::new(VdocErrorKind::Schema, "ASR journal ID must be 32 lowercase hexadecimal characters."));
+            return Err(VdocError::new(
+                VdocErrorKind::Schema,
+                "ASR journal ID must be 32 lowercase hexadecimal characters.",
+            ));
         }
         if self.sequence == 0 {
-            return Err(VdocError::new(VdocErrorKind::Schema, "ASR applied cursor sequence must be greater than zero."));
+            return Err(VdocError::new(
+                VdocErrorKind::Schema,
+                "ASR applied cursor sequence must be greater than zero.",
+            ));
         }
         Ok(())
     }
@@ -39,17 +48,27 @@ fn decode(extra: &Map<String, Value>) -> VdocResult<Vec<AppliedEventCursor>> {
     let Some(value) = extra.get(APPLIED_CURSORS_KEY) else {
         return Ok(Vec::new());
     };
-    let cursors: Vec<AppliedEventCursor> = serde_json::from_value(value.clone()).map_err(|error| {
-        VdocError::new(VdocErrorKind::Schema, format!("ASR applied cursor metadata is invalid: {error}"))
-    })?;
+    let cursors: Vec<AppliedEventCursor> =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            VdocError::new(
+                VdocErrorKind::Schema,
+                format!("ASR applied cursor metadata is invalid: {error}"),
+            )
+        })?;
     if cursors.len() > MAX_JOURNALS {
-        return Err(VdocError::new(VdocErrorKind::Unsafe, "Too many ASR journal cursors in project metadata."));
+        return Err(VdocError::new(
+            VdocErrorKind::Unsafe,
+            "Too many ASR journal cursors in project metadata.",
+        ));
     }
     let mut ids = std::collections::HashSet::with_capacity(cursors.len());
     for cursor in &cursors {
         cursor.validate()?;
         if !ids.insert(cursor.journal_id.as_str()) {
-            return Err(VdocError::new(VdocErrorKind::Schema, "Duplicate ASR journal cursor ID."));
+            return Err(VdocError::new(
+                VdocErrorKind::Schema,
+                "Duplicate ASR journal cursor ID.",
+            ));
         }
     }
     Ok(cursors)
@@ -75,10 +94,17 @@ impl Preserved {
     /// when the in-memory project metadata was advanced. The caller must save this
     /// metadata in the same ProjectSnapshot as the corresponding document mutation.
     /// A gap is rejected so a later event cannot hide a missing Final.
-    pub fn advance_applied_event_cursor(&mut self, journal_id: &str, sequence: u64) -> VdocResult<bool> {
+    pub fn advance_applied_event_cursor(
+        &mut self,
+        journal_id: &str,
+        sequence: u64,
+    ) -> VdocResult<bool> {
         validate_journal_id(journal_id)?;
         if sequence == 0 {
-            return Err(VdocError::new(VdocErrorKind::Reference, "ASR event sequence zero is reserved."));
+            return Err(VdocError::new(
+                VdocErrorKind::Reference,
+                "ASR event sequence zero is reserved.",
+            ));
         }
 
         let mut cursors = decode(&self.project_extra)?;
@@ -104,16 +130,25 @@ impl Preserved {
                 ));
             }
             if cursors.len() >= MAX_JOURNALS {
-                return Err(VdocError::new(VdocErrorKind::Unsafe, "Too many ASR journal cursors in project metadata."));
+                return Err(VdocError::new(
+                    VdocErrorKind::Unsafe,
+                    "Too many ASR journal cursors in project metadata.",
+                ));
             }
-            cursors.push(AppliedEventCursor { journal_id: journal_id.to_owned(), sequence });
+            cursors.push(AppliedEventCursor {
+                journal_id: journal_id.to_owned(),
+                sequence,
+            });
             cursors.sort_by(|left, right| left.journal_id.cmp(&right.journal_id));
         }
 
         self.project_extra.insert(
             APPLIED_CURSORS_KEY.to_owned(),
             serde_json::to_value(cursors).map_err(|error| {
-                VdocError::new(VdocErrorKind::Schema, format!("Could not encode ASR applied cursor metadata: {error}"))
+                VdocError::new(
+                    VdocErrorKind::Schema,
+                    format!("Could not encode ASR applied cursor metadata: {error}"),
+                )
             })?,
         );
         Ok(true)
@@ -122,9 +157,14 @@ impl Preserved {
 
 fn validate_journal_id(journal_id: &str) -> VdocResult<()> {
     if journal_id.len() != JOURNAL_ID_LEN
-        || !journal_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !journal_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err(VdocError::new(VdocErrorKind::Reference, "ASR journal ID must be 32 lowercase hexadecimal characters."));
+        return Err(VdocError::new(
+            VdocErrorKind::Reference,
+            "ASR journal ID must be 32 lowercase hexadecimal characters.",
+        ));
     }
     Ok(())
 }
@@ -155,17 +195,23 @@ mod tests {
         preserved.advance_applied_event_cursor(id(), 1).unwrap();
         let encoded = serde_json::to_value(&preserved.project_extra).unwrap();
         let decoded: Map<String, Value> = serde_json::from_value(encoded).unwrap();
-        let reopened = Preserved { project_extra: decoded, ..Preserved::default() };
+        let reopened = Preserved {
+            project_extra: decoded,
+            ..Preserved::default()
+        };
         assert_eq!(reopened.applied_event_sequence(id()).unwrap(), 1);
     }
 
     #[test]
     fn invalid_or_duplicate_cursor_metadata_fails_closed() {
         let mut extra = Map::new();
-        extra.insert(APPLIED_CURSORS_KEY.to_owned(), serde_json::json!([
-            {"journalId": id(), "sequence": 1},
-            {"journalId": id(), "sequence": 2}
-        ]));
+        extra.insert(
+            APPLIED_CURSORS_KEY.to_owned(),
+            serde_json::json!([
+                {"journalId": id(), "sequence": 1},
+                {"journalId": id(), "sequence": 2}
+            ]),
+        );
         assert!(validate_project_extra(&extra).is_err());
     }
 
@@ -173,6 +219,10 @@ mod tests {
     fn journal_id_must_be_canonical_lowercase_hex() {
         let mut preserved = Preserved::default();
         assert!(preserved.advance_applied_event_cursor("not-an-id", 1).is_err());
-        assert!(preserved.advance_applied_event_cursor("0123456789ABCDEF0123456789ABCDEF", 1).is_err());
+        assert!(
+            preserved
+                .advance_applied_event_cursor("0123456789ABCDEF0123456789ABCDEF", 1)
+                .is_err()
+        );
     }
 }
