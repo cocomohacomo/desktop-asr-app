@@ -220,6 +220,24 @@ impl Core {
                 "A journaled ASR event requires the owning recognition job to be active.",
             ));
         }
+        if self.project.saving.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "A journaled ASR event cannot be applied while a project snapshot is saving.",
+            ));
+        }
+        if self.project.read_only.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "A journaled ASR event cannot be applied to a read-only project.",
+            ));
+        }
+        if self.recognition.rerecognition.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "Journaled events are not supported during staged re-recognition.",
+            ));
+        }
 
         let edits_before = self.project.edits;
         let events = self.apply_delivery(Delivery::Event(event));
