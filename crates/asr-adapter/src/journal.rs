@@ -255,6 +255,7 @@ impl DurableEventJournal {
             .read(true)
             .write(true)
             .open(&path)?;
+        FileExt::lock(&file)?;
         let (journal_id, record_start) = initialize_or_read_file_header(&path, &mut file)?;
         let last_sequence = scan_and_repair(&mut file, record_start)?;
         let next_sequence = last_sequence.checked_add(1).ok_or(JournalError::InvalidHeader {
@@ -463,9 +464,11 @@ fn hex_id(bytes: &[u8; 16]) -> String {
 
 #[cfg(unix)]
 fn sync_parent_directory(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        File::open(parent)?.sync_all()?;
-    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()?;
     Ok(())
 }
 
