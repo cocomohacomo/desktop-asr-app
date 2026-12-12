@@ -189,7 +189,7 @@ impl AudioCache {
         for entry in entries.flatten() {
             let path = entry.path();
             if path == keep
-                || path.file_name().is_some_and(|name| name == CACHE_LOCK_FILE)
+                || path.file_name().is_some_and(|name| name == std::ffi::OsStr::new(CACHE_LOCK_FILE))
             {
                 continue;
             }
@@ -381,4 +381,56 @@ mod cross_instance_lock_tests {
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+    #[test]
+    fn audio_cache_lock_serializes_across_processes() {
+        const CHILD_DIR_ENV: &str = "DESKTOP_ASR_CACHE_LOCK_CHILD_DIR";
+        if let Some(raw_dir) = std::env::var_os(CHILD_DIR_ENV) {
+            let dir = PathBuf::from(raw_dir);
+            std::fs::write(dir.join("child-started"), b"started").unwrap();
+            let cache = AudioCache::open(&dir).unwrap();
+            let _lock = cache.lock_across_processes().unwrap();
+            std::fs::write(dir.join("child-acquired"), b"acquired").unwrap();
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "audio-cache-cross-process-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir).unwrap();
+        let parent_lock = cache.lock_across_processes().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("audio_cache_lock_serializes_across_processes")
+            .arg("--nocapture")
+            .env(CHILD_DIR_ENV, &dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let started = dir.join("child-started");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !started.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.exists(), "child process did not reach its lock attempt");
+        assert!(
+            !dir.join("child-acquired").exists(),
+            "child acquired the cache lock while the parent still held it"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child should be blocked on the OS lock"
+        );
+
+        drop(parent_lock);
+        let status = child.wait().unwrap();
+        assert!(status.success(), "child lock worker failed: {status}");
+        assert!(dir.join("child-acquired").exists());
+        drop(cache);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+
 }
