@@ -97,7 +97,7 @@ impl MemorySampler {
     }
 
     fn refresh_due_at(&self, now: Instant) -> bool {
-        self.last_refresh.map_or(true, |last| {
+        self.last_refresh.is_none_or(|last| {
             now.saturating_duration_since(last) >= MEMORY_REFRESH_INTERVAL
         })
     }
