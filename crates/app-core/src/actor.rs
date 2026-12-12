@@ -1766,6 +1766,7 @@ mod asr_pipeline_slow_consumer_tests {
         let (release_handler_tx, release_handler_rx) = mpsc::channel();
 
         let handler_metrics = Arc::clone(&metrics);
+        let mut first_delivery = true;
         let pump = EventPump::new(
             move |delivery| {
                 send_asr(
@@ -1774,9 +1775,11 @@ mod asr_pipeline_slow_consumer_tests {
                     delivery,
                     Arc::clone(&handler_metrics),
                 );
-                // Hold the first handoff in the EventPump handler. The Actor mailbox
-                // now owns one event while later Finals remain queued upstream.
-                if handler_started_tx.send(()).is_ok() {
+                // Hold only the first handoff. The Actor mailbox now owns one event
+                // while later Finals remain queued upstream.
+                if first_delivery {
+                    first_delivery = false;
+                    let _ = handler_started_tx.send(());
                     let _ = release_handler_rx.recv();
                 }
             },
