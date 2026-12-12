@@ -756,11 +756,17 @@ impl Actor {
                     .core
                     .project_state()
                     .applied_event_sequence(&session.journal_id)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        session.fail();
+                        error.to_string()
+                    })?;
                 let record = session
                     .journal
                     .next_record_after(applied)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        session.fail();
+                        error.to_string()
+                    })?;
                 record.map(|record| (session.job, session.journal_id.clone(), record))
             };
             let Some((job, journal_id, record)) = next else {
@@ -1096,6 +1102,7 @@ impl Actor {
                     if let Some(recognizer) = &self.services.recognizer {
                         if let Err(error) = recognizer.cancel() {
                             eprintln!("app-core: 認識の取り消しに失敗: {error}");
+                            let _ = recognizer.finish();
                         }
                         recognizer.drain_events();
                     }
