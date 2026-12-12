@@ -673,7 +673,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod memory_sampler_tests {
     use super::*;
@@ -685,8 +684,9 @@ mod memory_sampler_tests {
         assert!(sampler.refresh_due_at(now));
         sampler.last_refresh = Some(now);
         sampler.available_mb = Some(4_096);
-        assert!(!sampler.refresh_due_at(now + MEMORY_REFRESH_INTERVAL - Duration::from_millis(1)));
+        let before_refresh = now + MEMORY_REFRESH_INTERVAL - Duration::from_millis(1);
+        assert!(!sampler.refresh_due_at(before_refresh));
+        assert_eq!(sampler.available_mb(before_refresh), Some(4_096));
         assert!(sampler.refresh_due_at(now + MEMORY_REFRESH_INTERVAL));
-        assert_eq!(sampler.available_mb, Some(4_096));
     }
 }
