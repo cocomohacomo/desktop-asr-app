@@ -752,11 +752,9 @@ impl Actor {
                 let Some(session) = active.as_mut() else {
                     return Ok(());
                 };
-                if !self
-                    .core
-                    .current_job()
-                    .is_some_and(|job| job.id == session.job && job.generation.0 == session.generation)
-                {
+                if !self.core.current_job().is_some_and(|job| {
+                    job.id == session.job && job.generation.0 == session.generation
+                }) {
                     session.fail();
                     return Err("認識イベントジャーナルの Job / generation が Core の実行中 Job と一致しません。".into());
                 }
@@ -831,17 +829,19 @@ impl Actor {
                     }
                     Err(error) => {
                         self.fail_event_journal(receipt.job);
-                        self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
-                            format!("耐久ジャーナルのイベントをCoreへ適用できません: {error}"),
-                        )))
+                        self.core
+                            .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(format!(
+                                "耐久ジャーナルのイベントをCoreへ適用できません: {error}"
+                            ))))
                     }
                 }
             }
             (Some(receipt), _) => {
                 self.fail_event_journal(receipt.job);
-                self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
-                    "耐久ジャーナルの受領情報とイベント形式が一致しません。".into(),
-                )))
+                self.core
+                    .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
+                        "耐久ジャーナルの受領情報とイベント形式が一致しません。".into(),
+                    )))
             }
             (None, delivery) => {
                 let stale = queued
@@ -1986,7 +1986,13 @@ mod asr_pipeline_slow_consumer_tests {
         let mut first_delivery = true;
         let pump = EventPump::new(
             move |delivery| {
-                send_asr(&actor_sender, None, delivery, None, Arc::clone(&handler_metrics));
+                send_asr(
+                    &actor_sender,
+                    None,
+                    delivery,
+                    None,
+                    Arc::clone(&handler_metrics),
+                );
                 // Hold only the first handoff. The Actor mailbox now owns one event
                 // while later Finals remain queued upstream.
                 if first_delivery {
