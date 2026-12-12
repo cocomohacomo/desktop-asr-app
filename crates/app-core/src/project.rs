@@ -214,6 +214,12 @@ impl Core {
         if !next_preserved.advance_applied_event_cursor(journal_id, sequence)? {
             return Ok((false, Vec::new()));
         }
+        if self.current_job().is_none() {
+            return Err(VdocError::new(
+                VdocErrorKind::Reference,
+                "A journaled ASR event requires the owning recognition job to be active.",
+            ));
+        }
 
         let edits_before = self.project.edits;
         let events = self.apply_delivery(Delivery::Event(event));
