@@ -1346,7 +1346,6 @@ mod cursor_identity_tests {
             let mut cursor = journal.open_applied_cursor().unwrap();
             cursor.advance(1).unwrap();
         }
-        use std::io::Write as _;
         let mut file = OpenOptions::new().append(true).open(&cursor_path).unwrap();
         file.write_all(&[1, 2, 3, 4, 5]).unwrap();
         file.sync_all().unwrap();
