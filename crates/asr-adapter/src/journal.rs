@@ -811,7 +811,7 @@ mod cursor_tests {
     }
 
     #[test]
-    fn cursor_is_monotonic_idempotent_and_durable_across_reopen() {
+    fn cursor_is_contiguous_idempotent_and_durable_across_reopen() {
         let path = cursor_path("monotonic");
         let _ = std::fs::remove_file(&path);
         {
@@ -842,7 +842,7 @@ mod cursor_tests {
         let _ = std::fs::remove_file(&path);
         {
             let mut cursor = AppliedCursor::open(&path).unwrap();
-            cursor.advance(2).unwrap();
+            cursor.advance(1).unwrap();
         }
         let valid_length = std::fs::metadata(&path).unwrap().len();
         OpenOptions::new()
@@ -852,7 +852,7 @@ mod cursor_tests {
             .write_all(b"ASR")
             .unwrap();
         let cursor = AppliedCursor::open(&path).unwrap();
-        assert_eq!(cursor.last_applied_sequence(), 2);
+        assert_eq!(cursor.last_applied_sequence(), 1);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), valid_length);
         drop(cursor);
         let _ = std::fs::remove_file(path);
@@ -864,7 +864,7 @@ mod cursor_tests {
         let _ = std::fs::remove_file(&path);
         {
             let mut cursor = AppliedCursor::open(&path).unwrap();
-            cursor.advance(5).unwrap();
+            cursor.advance(1).unwrap();
         }
         let mut bytes = std::fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
@@ -874,6 +874,31 @@ mod cursor_tests {
             Err(CursorError::ChecksumMismatch { offset: 0 })
         ));
         assert_eq!(std::fs::metadata(&path).unwrap().len(), CURSOR_RECORD_LEN as u64);
+        let _ = std::fs::remove_file(path);
+    }
+
+
+    #[test]
+    fn cursor_fails_closed_on_a_valid_but_non_contiguous_sequence() {
+        let path = cursor_path("gap");
+        let _ = std::fs::remove_file(&path);
+        let mut bytes = Vec::new();
+        for sequence in [1_u64, 3_u64] {
+            let mut record = [0_u8; CURSOR_RECORD_LEN];
+            record[0..4].copy_from_slice(CURSOR_MAGIC);
+            record[4..6].copy_from_slice(&CURSOR_VERSION.to_le_bytes());
+            record[6..8].copy_from_slice(&0_u16.to_le_bytes());
+            record[8..16].copy_from_slice(&sequence.to_le_bytes());
+            let crc = crc32c_parts(&record[..16], &[]);
+            record[16..20].copy_from_slice(&crc.to_le_bytes());
+            bytes.extend_from_slice(&record);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            AppliedCursor::open(&path),
+            Err(CursorError::NonMonotonicSequence { offset: 20 })
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64);
         let _ = std::fs::remove_file(path);
     }
 
