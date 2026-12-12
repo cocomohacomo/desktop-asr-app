@@ -68,10 +68,7 @@ impl ActiveJournal {
         let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
         let events_dir = asr_dir.join("events");
         std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
-        let path = events_dir.join(format!(
-            "{project_id}-{}-{generation:016x}.journal",
-            job
-        ));
+        let path = events_dir.join(format!("{project_id}-{}-{generation:016x}.journal", job));
         let journal = DurableEventJournal::open_owned(path, &owner)?;
         Ok(Self {
             job,
@@ -264,7 +261,9 @@ impl Actor {
         let journal = Arc::clone(&self.engine.journal);
         let sink = Box::new(move |delivery| {
             let delivery = if matches!(&delivery, Delivery::Event(_)) {
-                let mut active = journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut active = journal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match active
                     .as_mut()
                     .filter(|session| session.engine_generation == generation)
@@ -472,7 +471,10 @@ mod journal_tests {
             EventKind::Partial,
             "must not enter the durable journal",
         )));
-        assert!(matches!(delivery, Some(Delivery::Failed(AsrError::Load(_)))));
+        assert!(matches!(
+            delivery,
+            Some(Delivery::Failed(AsrError::Load(_)))
+        ));
         assert!(failed.load(Ordering::Acquire));
         assert!(stop.load(Ordering::Acquire));
         let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
@@ -482,10 +484,9 @@ mod journal_tests {
         assert!(subsequent.is_none());
         assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
-        let path = root.join("events").join(format!(
-            "project000000002-{job}-{:016x}.journal",
-            9
-        ));
+        let path = root
+            .join("events")
+            .join(format!("project000000002-{job}-{:016x}.journal", 9));
         remove_journal(&path);
         let _ = std::fs::remove_dir_all(root);
     }
