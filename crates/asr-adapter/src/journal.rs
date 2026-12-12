@@ -698,7 +698,10 @@ pub fn discover_owned_journals(
         let entry = entry.map_err(JournalError::Io)?;
         let file_type = entry.file_type().map_err(JournalError::Io)?;
         if !file_type.is_file()
-            || entry.path().extension().is_none_or(|extension| extension != "journal")
+            || entry
+                .path()
+                .extension()
+                .is_none_or(|extension| extension != "journal")
         {
             continue;
         }
@@ -981,10 +984,8 @@ mod owner_tests {
 
     #[test]
     fn discovery_lists_only_owned_journals_without_mutating_them() {
-        let directory = std::env::temp_dir().join(format!(
-            "asr-journal-discovery-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-discovery-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let first = directory.join("first.journal");
@@ -1010,7 +1011,11 @@ mod owner_tests {
         assert_eq!(candidates[0].owner, owner(7));
         assert_eq!(candidates[1].path, second);
         assert_eq!(candidates[1].owner, owner(8));
-        assert!(candidates.iter().all(|candidate| candidate.journal_id.len() == 32));
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.journal_id.len() == 32)
+        );
         assert_eq!(std::fs::read(&first).unwrap(), first_before);
         assert_eq!(std::fs::read(&second).unwrap(), second_before);
         let _ = std::fs::remove_dir_all(directory);
