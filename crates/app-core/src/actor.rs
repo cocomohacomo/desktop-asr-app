@@ -832,7 +832,7 @@ impl Actor {
     }
 
     fn fail_event_journal(&mut self, job: JobId) {
-        let mut active = self
+        let active = self
             .engine
             .journal
             .lock()
