@@ -28,9 +28,12 @@ const CACHE_LOCK_FILE: &str = ".audio-cache.lock";
 
 /// In-process gates complement the OS lock: some platforms scope advisory file
 /// locks to a process, while separate AudioCache instances still need to serialize.
-static CACHE_GATES: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+type CacheGate = Arc<Mutex<()>>;
+type CacheGateRegistry = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
 
-fn shared_gate(dir: &Path) -> Arc<Mutex<()>> {
+static CACHE_GATES: OnceLock<CacheGateRegistry> = OnceLock::new();
+
+fn shared_gate(dir: &Path) -> CacheGate {
     let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let gates = CACHE_GATES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut gates = gates
@@ -49,7 +52,7 @@ fn shared_gate(dir: &Path) -> Arc<Mutex<()>> {
 pub struct AudioCache {
     dir: PathBuf,
     /// Shared by all instances that resolve to the same cache directory in this process.
-    gate: Arc<Mutex<()>>,
+    gate: CacheGate,
 }
 
 impl AudioCache {
@@ -132,8 +135,7 @@ impl AudioCache {
             .map_err(|error| format!("音声キャッシュのロックを開けません: {error}"))?;
         FileExt::lock(&file)
             .map_err(|error| format!("音声キャッシュをロックできません: {error}"))?;
-        // Keep compatibility with older builds whose prune routine did not yet
-        // know to preserve this coordination file.
+        // Current prune always preserves this coordination file.
         let _ = file.set_modified(SystemTime::now());
         Ok(file)
     }
@@ -420,8 +422,14 @@ mod cross_instance_lock_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(started.exists(), "child process did not reach its lock attempt");
+        let acquired = dir.join("child-acquired");
+        let lock_wait_deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while !acquired.exists() && std::time::Instant::now() < lock_wait_deadline {
+            assert!(child.try_wait().unwrap().is_none(), "child exited before acquiring the lock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(
-            !dir.join("child-acquired").exists(),
+            !acquired.exists(),
             "child acquired the cache lock while the parent still held it"
         );
         assert!(
