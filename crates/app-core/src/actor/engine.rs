@@ -450,6 +450,15 @@ mod journal_tests {
             "must not enter the durable journal",
         )));
         assert!(matches!(delivery, Delivery::Failed(AsrError::Load(_))));
+        let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "must fail closed after a journal write failure",
+        )));
+        assert!(matches!(
+            subsequent,
+            Delivery::Failed(AsrError::Load(_))
+        ));
+        assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         let path = root.join("events").join(format!(
             "project000000002-{job}-{:016x}.journal",
