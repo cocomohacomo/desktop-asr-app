@@ -331,6 +331,7 @@ Cursor実機受入では次を確認する。
 - CoreのFinal適用とcursor更新は同一トランザクションではない。Core更新後、cursor同期前のクラッシュでFinalが再送される可能性がある。
 - 現行 `TextStage` のFinal対応表はプロセス内状態で、document resetで消える。Finalイベント自体の適用も同じイベントを再適用すると新しいChunk/Segmentを追加し得る。そのため、現状のCoreは再起動をまたぐ重複適用に対して冪等ではない。
 - Core側へ永続イベントIDの重複排除を実装し、project save/recoveryとcursorの永続化順序を決めるまで、Exactly-once・journal replay完了とは扱わない。
+- journal/cursorファイル初回作成時の親ディレクトリエントリ同期も未実装。ファイルrecordの`sync_data`だけで電源断時の新規ファイル名の永続性まで保証すると主張しない。Linux/Windows別のdirectory durability処理とfault試験を追加してからproduction recoveryへ接続する。
 - session/job ownership、journal location、cursor lifetime、クラッシュ復旧責任も未確定。APR-02-CのRAM queue有界化・spill接続は、この境界が解決するまで開始しない。
 
 ### リリースゲートとして残る項目
