@@ -81,7 +81,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
 - Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
 - Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-monotonic, or checksum-invalid records fail closed.
-- `next_record_after` fully validates records while skipping sequences already covered by the cursor.
+- `next_record_after` fully validates records while skipping sequences already covered by the cursor, and fails closed if the cursor is ahead of the journal's validated last sequence.
 - **Crash boundary:** Core application and cursor advancement are not one transaction. If the process crashes after Core mutation but before cursor sync, the event may be replayed. The Core must deduplicate by durable event identity (or share a transaction with cursor persistence) before this cursor can support an exactly-once claim.
 
 ### APR-02-C: Bounded in-memory queue with durable overflow
