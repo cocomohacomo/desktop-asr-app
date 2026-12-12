@@ -1087,7 +1087,7 @@ fn journaled_event_requires_an_active_recognition_job() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 1, final_event("まだ適用しない", (0.0, 1.0)))
+        core.apply_journaled_event(journal_id, 1, 1, final_event("まだ適用しない", (0.0, 1.0)))
             .is_err()
     );
     assert_eq!(
@@ -1097,6 +1097,36 @@ fn journaled_event_requires_an_active_recognition_job() {
         0
     );
     assert_eq!(core.document().segments(), []);
+}
+
+#[test]
+fn journaled_event_rejects_stale_recognition_generation_before_mutation() {
+    let dir = dir("journaled-stale-generation");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (job, _, _) = core.start_recognition().unwrap();
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    let stale_generation = job.generation.0.saturating_sub(1);
+    assert!(core
+        .apply_journaled_event(
+            journal_id,
+            stale_generation,
+            1,
+            final_event("古い世代の結果", (0.0, 1.0)),
+        )
+        .is_err());
+    assert_eq!(texts(&core), Vec::<String>::new());
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
