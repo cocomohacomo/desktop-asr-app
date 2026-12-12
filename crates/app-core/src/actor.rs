@@ -1003,7 +1003,7 @@ impl Actor {
                             let reason = "前の認識ジャーナルが閉じられていません。".to_owned();
                             events.extend(self.core.finish_job(job.id, Some(reason.clone())));
                             return (
-                                CommandResult::rejected(RejectCode::Conflict, reason),
+                                CommandResult::rejected(RejectCode::FileAccess, reason),
                                 events,
                             );
                         }
