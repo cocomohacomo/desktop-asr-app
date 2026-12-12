@@ -735,6 +735,41 @@ impl Actor {
         self.broadcast(&events);
     }
 
+    fn open_event_journal(
+        &mut self,
+        job: JobId,
+        generation: u64,
+        signal: engine::JournalFailureSignal,
+    ) -> Result<(), String> {
+        let asr_dir = self
+            .maintenance
+            .asr_dir()
+            .ok_or_else(|| {
+                "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
+                    .to_owned()
+            })?;
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.is_some() {
+            return Err("前の認識ジャーナルが閉じられていません。".into());
+        }
+        let project_id = self.core.project_state().project_id().to_string();
+        let journal = engine::ActiveJournal::open(
+            &asr_dir,
+            &project_id,
+            job,
+            generation,
+            self.engine.generation(),
+            signal,
+        )
+        .map_err(|error| format!("認識イベントの保全領域を開けません: {error}"))?;
+        *active = Some(journal);
+        Ok(())
+    }
+
     fn close_event_journal(&mut self, job: JobId) {
         let mut active = self
             .engine
@@ -984,62 +1019,21 @@ impl Actor {
             self.perform(vec![PlaybackAction::Stop]);
             events.push(self.core.playback_event());
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let finalize_on_stop = Arc::new(AtomicBool::new(false));
-        let journal_failed = Arc::new(AtomicBool::new(false));
-        if self.services.engines.is_some() {
-            if let Some(asr_dir) = self.maintenance.asr_dir() {
-                let has_active_journal = self
-                    .engine
-                    .journal
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some();
-                if has_active_journal {
-                    let reason = "前の認識ジャーナルが閉じられていません。".to_owned();
-                    events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                    return (
-                        CommandResult::rejected(RejectCode::FileAccess, reason),
-                        events,
-                    );
-                }
-                let project_id = self.core.project_state().project_id().to_string();
-                match engine::ActiveJournal::open(
-                    &asr_dir,
-                    &project_id,
-                    job.id,
-                    job.generation.0,
-                    self.engine.generation(),
-                    Arc::clone(&journal_failed),
-                    Arc::clone(&stop),
-                    Arc::clone(&finalize_on_stop),
-                ) {
-                    Ok(journal) => {
-                        *self
-                            .engine
-                            .journal
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = Some(journal);
-                    }
-                    Err(error) => {
-                        let reason = format!("認識イベントの保全領域を開けません: {error}");
-                        events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                        return (
-                            CommandResult::rejected(RejectCode::FileAccess, reason),
-                            events,
-                        );
-                    }
-                }
-            } else {
-                let reason =
-                    "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
-                        .to_owned();
-                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (
-                    CommandResult::rejected(RejectCode::FileAccess, reason),
-                    events,
-                );
-            }
+        let journal_signal = engine::JournalFailureSignal::default();
+        let stop = Arc::clone(&journal_signal.stop);
+        let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
+        if self.services.engines.is_some()
+            && let Err(reason) = self.open_event_journal(
+                job.id,
+                job.generation.0,
+                journal_signal.clone(),
+            )
+        {
+            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+            return (
+                CommandResult::rejected(RejectCode::FileAccess, reason),
+                events,
+            );
         }
         self.feeding = Some(Feeding {
             job: job.id,
@@ -1055,7 +1049,7 @@ impl Actor {
                 // エンジンが落ちても（panic）Job を終わらせる（認識中のまま止まらない, P9）。
                 let result = guarded(&sender, generation, || {
                     let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
-                    if journal_failed.load(Ordering::Acquire) {
+                    if journal_signal.failed.load(Ordering::Acquire) {
                         // Also drain when feed itself returned an error while the callback
                         // was failing, so JobFinished cannot overtake accepted pump events.
                         let _ = recognizer.finish();
