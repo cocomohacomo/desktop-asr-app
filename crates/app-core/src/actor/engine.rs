@@ -481,7 +481,13 @@ mod journal_tests {
         let event = AsrEvent::new(EventKind::Final, "durable final");
 
         let delivery = session.record_delivery(Delivery::Event(event.clone()));
-        assert!(matches!(delivery, Some(Delivery::Event(_))));
+        let Some((Delivery::Event(_), Some(receipt))) = delivery else {
+            panic!("durable semantic events must carry a journal receipt");
+        };
+        assert_eq!(receipt.journal_id, session.journal_id);
+        assert_eq!(receipt.job, job);
+        assert_eq!(receipt.generation, 7);
+        assert_eq!(receipt.sequence, 1);
         drop(session);
 
         let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
@@ -509,7 +515,7 @@ mod journal_tests {
         )));
         assert!(matches!(
             delivery,
-            Some(Delivery::Failed(AsrError::Load(_)))
+            Some((Delivery::Failed(AsrError::Load(_)), None))
         ));
         assert!(signal.failed.load(Ordering::Acquire));
         assert!(signal.stop.load(Ordering::Acquire));
@@ -547,7 +553,7 @@ mod journal_tests {
             EventKind::Partial,
             "coalesced",
         )));
-        assert!(matches!(delivery, Some(Delivery::Partial(_))));
+        assert!(matches!(delivery, Some((Delivery::Partial(_), None))));
         assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         remove_journal(&path);
