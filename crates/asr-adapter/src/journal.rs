@@ -84,6 +84,9 @@ impl std::fmt::Display for JournalError {
             Self::PayloadTooLarge { length } => {
                 write!(f, "ASR journal payload is too large: {length}")
             }
+            Self::InvalidOwner => write!(f, "invalid ASR journal owner identity"),
+            Self::OwnerRequired => write!(f, "existing ASR journal has no valid durable owner binding"),
+            Self::OwnerMismatch => write!(f, "ASR journal owner or journal instance identity does not match"),
         }
     }
 }
