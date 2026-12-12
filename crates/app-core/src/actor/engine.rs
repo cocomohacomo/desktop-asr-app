@@ -45,15 +45,21 @@ pub trait EngineFactory: Send + Sync {
 /// 今の認識器（声紋のスレッドと共有する）。
 pub(super) type SharedRecognizer = Arc<Mutex<Option<Arc<dyn Recognizer>>>>;
 
+/// 認識イベントのジャーナル書き込み失敗を feeder と共有する停止シグナル。
+#[derive(Clone, Default)]
+pub(super) struct JournalFailureSignal {
+    pub failed: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
+    pub finalize_on_stop: Arc<AtomicBool>,
+}
+
 /// 認識 Job に結び付いた、イベント先行記録用のジャーナル。
 pub(super) struct ActiveJournal {
     pub job: JobId,
     pub engine_generation: u64,
     pub generation: u64,
     pub journal: DurableEventJournal,
-    failed: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-    finalize_on_stop: Arc<AtomicBool>,
+    signal: JournalFailureSignal,
 }
 
 impl ActiveJournal {
