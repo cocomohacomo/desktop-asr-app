@@ -80,22 +80,19 @@ impl ActiveJournal {
 
     /// Semantic event を Actor mailbox へ送る前に永続化する。
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
-    fn record_delivery(&mut self, delivery: Delivery) -> Delivery {
+    fn record_delivery(&mut self, delivery: Delivery) -> Option<Delivery> {
         match delivery {
-            Delivery::Event(_event) if self.failed => Delivery::Failed(AsrError::Load(
-                "認識イベントの耐久ジャーナルが失敗状態です。音声原本から再認識してください。"
-                    .into(),
-            )),
+            Delivery::Event(_) if self.failed => None,
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
-                Ok(_) => Delivery::Event(event),
+                Ok(_) => Some(Delivery::Event(event)),
                 Err(error) => {
                     self.failed = true;
-                    Delivery::Failed(AsrError::Load(format!(
+                    Some(Delivery::Failed(AsrError::Load(format!(
                         "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
-                    )))
+                    ))))
                 }
             },
-            other => other,
+            other => Some(other),
         }
     }
 }
@@ -267,12 +264,14 @@ impl Actor {
                     .filter(|session| session.engine_generation == generation)
                 {
                     Some(session) => session.record_delivery(delivery),
-                    None => delivery,
+                    None => Some(delivery),
                 }
             } else {
-                delivery
+                Some(delivery)
             };
-            super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
+            if let Some(delivery) = delivery {
+                super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
+            }
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
         self.set_recognizer(None);
@@ -424,7 +423,7 @@ mod journal_tests {
         let event = AsrEvent::new(EventKind::Final, "durable final");
 
         let delivery = session.record_delivery(Delivery::Event(event.clone()));
-        assert!(matches!(delivery, Delivery::Event(_)));
+        assert!(matches!(delivery, Some(Delivery::Event(_))));
         drop(session);
 
         let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
@@ -449,15 +448,12 @@ mod journal_tests {
             EventKind::Partial,
             "must not enter the durable journal",
         )));
-        assert!(matches!(delivery, Delivery::Failed(AsrError::Load(_))));
+        assert!(matches!(delivery, Some(Delivery::Failed(AsrError::Load(_)))));
         let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Final,
             "must fail closed after a journal write failure",
         )));
-        assert!(matches!(
-            subsequent,
-            Delivery::Failed(AsrError::Load(_))
-        ));
+        assert!(subsequent.is_none());
         assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         let path = root.join("events").join(format!(
@@ -480,7 +476,7 @@ mod journal_tests {
             EventKind::Partial,
             "coalesced",
         )));
-        assert!(matches!(delivery, Delivery::Partial(_)));
+        assert!(matches!(delivery, Some(Delivery::Partial(_))));
         assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         remove_journal(&path);
