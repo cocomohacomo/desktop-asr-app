@@ -97,9 +97,8 @@ impl MemorySampler {
     }
 
     fn refresh_due_at(&self, now: Instant) -> bool {
-        self.last_refresh.is_none_or(|last| {
-            now.saturating_duration_since(last) >= MEMORY_REFRESH_INTERVAL
-        })
+        self.last_refresh
+            .is_none_or(|last| now.saturating_duration_since(last) >= MEMORY_REFRESH_INTERVAL)
     }
 
     fn available_mb(&mut self, now: Instant) -> Option<u64> {
