@@ -53,12 +53,21 @@ pub(super) struct JournalFailureSignal {
     pub finalize_on_stop: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct JournalReceipt {
+    pub journal_id: String,
+    pub job: JobId,
+    pub generation: u64,
+    pub sequence: u64,
+}
+
 /// 認識 Job に結び付いた、イベント先行記録用のジャーナル。
 pub(super) struct ActiveJournal {
     pub job: JobId,
     pub engine_generation: u64,
     pub generation: u64,
     pub journal: DurableEventJournal,
+    pub journal_id: String,
     signal: JournalFailureSignal,
 }
 
@@ -76,32 +85,51 @@ impl ActiveJournal {
         std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
         let path = events_dir.join(format!("{project_id}-{job}-{generation:016x}.journal"));
         let journal = DurableEventJournal::open_owned(path, &owner)?;
+        let journal_id = journal
+            .journal_id()
+            .ok_or(JournalError::OwnerRequired)?
+            .to_owned();
         Ok(Self {
             job,
             engine_generation,
             generation,
             journal,
+            journal_id,
             signal,
         })
     }
 
     /// Semantic event を Actor mailbox へ送る前に永続化する。
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
-    fn record_delivery(&mut self, delivery: Delivery) -> Option<Delivery> {
+    fn record_delivery(
+        &mut self,
+        delivery: Delivery,
+    ) -> Option<(Delivery, Option<JournalReceipt>)> {
         match delivery {
             Delivery::Event(_) if self.signal.failed.load(Ordering::Acquire) => None,
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
-                Ok(_) => Some(Delivery::Event(event)),
+                Ok(sequence) => Some((
+                    Delivery::Event(event),
+                    Some(JournalReceipt {
+                        journal_id: self.journal_id.clone(),
+                        job: self.job,
+                        generation: self.generation,
+                        sequence,
+                    }),
+                )),
                 Err(error) => {
                     self.signal.failed.store(true, Ordering::Release);
                     self.signal.stop.store(true, Ordering::Release);
                     self.signal.finalize_on_stop.store(true, Ordering::Release);
-                    Some(Delivery::Failed(AsrError::Load(format!(
-                        "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
-                    ))))
+                    Some((
+                        Delivery::Failed(AsrError::Load(format!(
+                            "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
+                        ))),
+                        None,
+                    ))
                 }
             },
-            other => Some(other),
+            other => Some((other, None)),
         }
     }
 }
@@ -275,13 +303,19 @@ impl Actor {
                     .filter(|session| session.engine_generation == generation)
                 {
                     Some(session) => session.record_delivery(delivery),
-                    None => Some(delivery),
+                    None => Some((delivery, None)),
                 }
             } else {
-                Some(delivery)
+                Some((delivery, None))
             };
-            if let Some(delivery) = delivery {
-                super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
+            if let Some((delivery, receipt)) = delivery {
+                super::send_asr(
+                    &sender,
+                    Some(generation),
+                    delivery,
+                    receipt,
+                    Arc::clone(&metrics),
+                );
             }
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
