@@ -624,6 +624,8 @@ pub enum CursorError {
     ChecksumMismatch { offset: u64 },
     NonMonotonicSequence { offset: u64 },
     SequenceRegression { current: u64, requested: u64 },
+    SequenceGap { expected: u64, requested: u64 },
+    SequenceExhausted,
 }
 
 impl std::fmt::Display for CursorError {
@@ -643,6 +645,11 @@ impl std::fmt::Display for CursorError {
                 f,
                 "ASR applied cursor cannot move backwards from {current} to {requested}"
             ),
+            Self::SequenceGap { expected, requested } => write!(
+                f,
+                "ASR applied cursor must advance to {expected}, not {requested}"
+            ),
+            Self::SequenceExhausted => write!(f, "ASR applied cursor sequence exhausted"),
         }
     }
 }
@@ -706,6 +713,16 @@ impl AppliedCursor {
         if sequence == self.last_applied {
             return Ok(false);
         }
+        let expected = self
+            .last_applied
+            .checked_add(1)
+            .ok_or(CursorError::SequenceExhausted)?;
+        if sequence != expected {
+            return Err(CursorError::SequenceGap {
+                expected,
+                requested: sequence,
+            });
+        }
 
         let mut record = [0_u8; CURSOR_RECORD_LEN];
         record[0..4].copy_from_slice(CURSOR_MAGIC);
@@ -766,7 +783,10 @@ fn scan_cursor(file: &mut File) -> Result<u64, CursorError> {
         if crc32c_parts(&record[..16], &[]) != expected_crc {
             return Err(CursorError::ChecksumMismatch { offset });
         }
-        if sequence <= previous {
+        let expected = previous
+            .checked_add(1)
+            .ok_or(CursorError::SequenceExhausted)?;
+        if sequence != expected {
             return Err(CursorError::NonMonotonicSequence { offset });
         }
         previous = sequence;
@@ -797,16 +817,21 @@ mod cursor_tests {
         {
             let mut cursor = AppliedCursor::open(&path).unwrap();
             assert_eq!(cursor.last_applied_sequence(), 0);
-            assert!(cursor.advance(4).unwrap());
-            assert!(!cursor.advance(4).unwrap());
+            assert!(cursor.advance(1).unwrap());
+            assert!(cursor.advance(2).unwrap());
+            assert!(!cursor.advance(2).unwrap());
             assert!(matches!(
-                cursor.advance(3),
-                Err(CursorError::SequenceRegression { current: 4, requested: 3 })
+                cursor.advance(1),
+                Err(CursorError::SequenceRegression { current: 2, requested: 1 })
             ));
-            assert!(cursor.advance(9).unwrap());
+            assert!(matches!(
+                cursor.advance(4),
+                Err(CursorError::SequenceGap { expected: 3, requested: 4 })
+            ));
+            assert!(cursor.advance(3).unwrap());
         }
         let cursor = AppliedCursor::open(&path).unwrap();
-        assert_eq!(cursor.last_applied_sequence(), 9);
+        assert_eq!(cursor.last_applied_sequence(), 3);
         drop(cursor);
         let _ = std::fs::remove_file(path);
     }
