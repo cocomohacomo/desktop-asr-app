@@ -1202,7 +1202,8 @@ mod cursor_identity_tests {
     fn bound_cursor_persists_and_reopens_for_matching_journal() {
         let journal_path = test_path("matching-journal");
         let _ = std::fs::remove_file(&journal_path);
-        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+        journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
         let mut cursor = journal.open_applied_cursor().unwrap();
         assert_eq!(cursor.last_applied_sequence(), 0);
         assert!(cursor.advance(1).unwrap());
@@ -1221,7 +1222,8 @@ mod cursor_identity_tests {
         let second_path = test_path("second-journal");
         let _ = std::fs::remove_file(&first_path);
         let _ = std::fs::remove_file(&second_path);
-        let first = DurableEventJournal::open(&first_path).unwrap();
+        let mut first = DurableEventJournal::open(&first_path).unwrap();
+        first.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
         let second = DurableEventJournal::open(&second_path).unwrap();
         let cursor_path = first.applied_cursor_path();
         {
@@ -1264,6 +1266,49 @@ mod cursor_identity_tests {
     }
 
     #[test]
+    fn corrupted_bound_cursor_header_fails_closed_without_truncation() {
+        let journal_path = test_path("corrupt-header-journal");
+        let _ = std::fs::remove_file(&journal_path);
+        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let cursor_path = journal.applied_cursor_path();
+        drop(journal.open_applied_cursor().unwrap());
+        let mut bytes = std::fs::read(&cursor_path).unwrap();
+        bytes[28] ^= 0x80;
+        std::fs::write(&cursor_path, &bytes).unwrap();
+        assert!(matches!(
+            DurableEventJournal::open(&journal_path)
+                .unwrap()
+                .open_applied_cursor(),
+            Err(CursorError::ChecksumMismatch { offset: 0 })
+        ));
+        assert_eq!(std::fs::read(&cursor_path).unwrap(), bytes);
+        let _ = std::fs::remove_file(cursor_path);
+        let _ = std::fs::remove_file(journal_path);
+    }
+
+    #[test]
+    fn legacy_journal_cannot_open_identity_bound_cursor() {
+        let modern_path = test_path("legacy-journal-source");
+        let legacy_path = test_path("legacy-journal-copy");
+        let _ = std::fs::remove_file(&modern_path);
+        let _ = std::fs::remove_file(&legacy_path);
+        {
+            let mut modern = DurableEventJournal::open(&modern_path).unwrap();
+            modern.append(1, &AsrEvent::new(EventKind::Final, "legacy")).unwrap();
+        }
+        let mut bytes = std::fs::read(&modern_path).unwrap();
+        bytes.drain(..FILE_HEADER_LEN);
+        std::fs::write(&legacy_path, bytes).unwrap();
+        let legacy = DurableEventJournal::open(&legacy_path).unwrap();
+        assert!(matches!(
+            legacy.open_applied_cursor(),
+            Err(CursorError::JournalIdentityRequired)
+        ));
+        let _ = std::fs::remove_file(legacy_path);
+        let _ = std::fs::remove_file(modern_path);
+    }
+
+    #[test]
     fn invalid_or_mismatched_identity_is_rejected() {
         let path = test_path("invalid-id");
         let _ = std::fs::remove_file(&path);
@@ -1278,7 +1323,8 @@ mod cursor_identity_tests {
     fn torn_bound_cursor_tail_is_repaired_after_header() {
         let journal_path = test_path("torn-tail-journal");
         let _ = std::fs::remove_file(&journal_path);
-        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+        journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
         let cursor_path = journal.applied_cursor_path();
         {
             let mut cursor = journal.open_applied_cursor().unwrap();
