@@ -53,6 +53,7 @@ pub(super) struct ActiveJournal {
     pub journal: DurableEventJournal,
     failed: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    finalize_on_stop: Arc<AtomicBool>,
 }
 
 impl ActiveJournal {
@@ -64,6 +65,7 @@ impl ActiveJournal {
         engine_generation: u64,
         failed: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
+        finalize_on_stop: Arc<AtomicBool>,
     ) -> Result<Self, JournalError> {
         let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
         let events_dir = asr_dir.join("events");
@@ -77,6 +79,7 @@ impl ActiveJournal {
             journal,
             failed,
             stop,
+            finalize_on_stop,
         })
     }
 
@@ -90,6 +93,7 @@ impl ActiveJournal {
                 Err(error) => {
                     self.failed.store(true, Ordering::Release);
                     self.stop.store(true, Ordering::Release);
+                    self.finalize_on_stop.store(true, Ordering::Release);
                     Some(Delivery::Failed(AsrError::Load(format!(
                         "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
                     ))))
@@ -429,6 +433,7 @@ mod journal_tests {
             3,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
         let path = session.journal.path().to_path_buf();
@@ -464,6 +469,7 @@ mod journal_tests {
             4,
             Arc::clone(&failed),
             Arc::clone(&stop),
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
 
