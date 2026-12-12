@@ -26,8 +26,16 @@ pub struct JournalOwner {
 }
 
 impl JournalOwner {
-    pub fn new(project_id: impl Into<String>, job_id: impl Into<String>, generation: u64) -> Result<Self, JournalError> {
-        let owner = Self { project_id: project_id.into(), job_id: job_id.into(), generation };
+    pub fn new(
+        project_id: impl Into<String>,
+        job_id: impl Into<String>,
+        generation: u64,
+    ) -> Result<Self, JournalError> {
+        let owner = Self {
+            project_id: project_id.into(),
+            job_id: job_id.into(),
+            generation,
+        };
         if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
             return Err(JournalError::InvalidOwner);
         }
@@ -276,7 +284,10 @@ impl DurableEventJournal {
     /// A newly-created journal is bound before this method returns. An existing journal
     /// without an owner sidecar is rejected rather than silently adopted. This deliberately
     /// fails closed if a crash occurs between journal creation and owner-sidecar creation.
-    pub fn open_owned(path: impl AsRef<Path>, owner: &JournalOwner) -> Result<Self, JournalError> {
+    pub fn open_owned(
+        path: impl AsRef<Path>,
+        owner: &JournalOwner,
+    ) -> Result<Self, JournalError> {
         if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
             return Err(JournalError::InvalidOwner);
         }
@@ -565,7 +576,9 @@ fn encode_owner(owner: &JournalOwner, journal_id: &str) -> Result<[u8; OWNER_REC
     if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
         return Err(JournalError::InvalidOwner);
     }
-    if !valid_journal_id(journal_id) { return Err(JournalError::OwnerRequired); }
+    if !valid_journal_id(journal_id) {
+        return Err(JournalError::OwnerRequired);
+    }
     let mut bytes = [0_u8; OWNER_RECORD_LEN];
     bytes[0..4].copy_from_slice(OWNER_MAGIC);
     bytes[4..6].copy_from_slice(&OWNER_VERSION.to_le_bytes());
@@ -590,19 +603,30 @@ fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
         || &bytes[..4] != OWNER_MAGIC
         || u16::from_le_bytes(bytes[4..6].try_into().expect("fixed owner header")) != OWNER_VERSION
         || bytes[6..8] != [0, 0]
-        || crc32c_parts(&bytes[..80], &[]) != u32::from_le_bytes(bytes[80..84].try_into().expect("fixed owner checksum"))
+        || crc32c_parts(&bytes[..80], &[])
+            != u32::from_le_bytes(bytes[80..84].try_into().expect("fixed owner checksum"))
     {
         return Err(JournalError::OwnerRequired);
     }
-    let project_id = std::str::from_utf8(&bytes[8..24]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
-    let job_id = std::str::from_utf8(&bytes[24..40]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let project_id = std::str::from_utf8(&bytes[8..24])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
+    let job_id = std::str::from_utf8(&bytes[24..40])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
     let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
-    let journal_id = std::str::from_utf8(&bytes[48..80]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let journal_id = std::str::from_utf8(&bytes[48..80])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
     if !valid_journal_id(&journal_id) { return Err(JournalError::OwnerRequired); }
     Ok((JournalOwner::new(project_id, job_id, generation)?, journal_id))
 }
 
-fn write_owner_if_absent(path: &Path, owner: &JournalOwner, journal_id: &str) -> Result<(), JournalError> {
+fn write_owner_if_absent(
+    path: &Path,
+    owner: &JournalOwner,
+    journal_id: &str,
+) -> Result<(), JournalError> {
     let bytes = encode_owner(owner, journal_id)?;
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
