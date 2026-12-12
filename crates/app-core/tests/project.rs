@@ -1183,7 +1183,7 @@ fn journaled_event_during_inflight_snapshot_is_checkpointed_by_the_next_save() {
     );
 
     // The older immutable snapshot cannot contain the event or its cursor.
-    assert!(request.snapshot.document.segments().is_empty());
+    assert_eq!(request.snapshot.document.segments(), []);
     assert_eq!(
         request
             .snapshot
