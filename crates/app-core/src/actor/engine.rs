@@ -9,6 +9,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -50,7 +51,8 @@ pub(super) struct ActiveJournal {
     pub engine_generation: u64,
     pub generation: u64,
     pub journal: DurableEventJournal,
-    failed: bool,
+    failed: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
 }
 
 impl ActiveJournal {
@@ -60,6 +62,8 @@ impl ActiveJournal {
         job: JobId,
         generation: u64,
         engine_generation: u64,
+        failed: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
     ) -> Result<Self, JournalError> {
         let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
         let events_dir = asr_dir.join("events");
@@ -74,7 +78,8 @@ impl ActiveJournal {
             engine_generation,
             generation,
             journal,
-            failed: false,
+            failed,
+            stop,
         })
     }
 
@@ -82,11 +87,12 @@ impl ActiveJournal {
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
     fn record_delivery(&mut self, delivery: Delivery) -> Option<Delivery> {
         match delivery {
-            Delivery::Event(_) if self.failed => None,
+            Delivery::Event(_) if self.failed.load(Ordering::Acquire) => None,
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
                 Ok(_) => Some(Delivery::Event(event)),
                 Err(error) => {
-                    self.failed = true;
+                    self.failed.store(true, Ordering::Release);
+                    self.stop.store(true, Ordering::Release);
                     Some(Delivery::Failed(AsrError::Load(format!(
                         "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
                     ))))
@@ -416,8 +422,16 @@ mod journal_tests {
     fn semantic_event_is_synced_before_it_is_returned_for_actor_delivery() {
         let root = journal_path();
         let job = JobId::parse("job0000000000001").unwrap();
-        let mut session =
-            ActiveJournal::open(&root, "project000000001", job, 7, 3).unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000001",
+            job,
+            7,
+            3,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
         let path = session.journal.path().to_path_buf();
         let owner = JournalOwner::new("project000000001", job.to_string(), 7).unwrap();
         let event = AsrEvent::new(EventKind::Final, "durable final");
@@ -441,14 +455,26 @@ mod journal_tests {
     fn journal_write_failure_becomes_an_explicit_failed_delivery() {
         let root = journal_path();
         let job = JobId::parse("job0000000000002").unwrap();
-        let mut session =
-            ActiveJournal::open(&root, "project000000002", job, 9, 4).unwrap();
+        let failed = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000002",
+            job,
+            9,
+            4,
+            Arc::clone(&failed),
+            Arc::clone(&stop),
+        )
+        .unwrap();
 
         let delivery = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Partial,
             "must not enter the durable journal",
         )));
         assert!(matches!(delivery, Some(Delivery::Failed(AsrError::Load(_)))));
+        assert!(failed.load(Ordering::Acquire));
+        assert!(stop.load(Ordering::Acquire));
         let subsequent = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Final,
             "must fail closed after a journal write failure",
@@ -468,8 +494,16 @@ mod journal_tests {
     fn partial_delivery_is_not_written_to_the_durable_journal() {
         let root = journal_path();
         let job = JobId::parse("job0000000000003").unwrap();
-        let mut session =
-            ActiveJournal::open(&root, "project000000003", job, 11, 5).unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000003",
+            job,
+            11,
+            5,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
         let path = session.journal.path().to_path_buf();
 
         let delivery = session.record_delivery(Delivery::Partial(AsrEvent::new(
