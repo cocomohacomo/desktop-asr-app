@@ -540,7 +540,7 @@ impl LiveEngine {
         // The worker queue is FIFO: this native drain runs after a previously queued
         // cancel/reset command and waits for callbacks already accepted by the SDK.
         // Only then can the EventPump barrier prove that every such callback was delivered.
-        let _ = self.call(|engine| engine.drain());
+        let _ = self.call(Engine::drain);
         if let Some(pump) = &self.pump {
             pump.drain();
         }
