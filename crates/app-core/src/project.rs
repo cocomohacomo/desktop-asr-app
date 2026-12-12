@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use audio::AudioSource;
 use asr_adapter::{AsrEvent, Delivery, EventKind};
+use audio::AudioSource;
 use contract::{
     Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
     RevisionView, SaveState, SaveStatus,
