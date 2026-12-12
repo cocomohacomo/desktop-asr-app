@@ -1065,3 +1065,55 @@ fn journaled_event_requires_an_active_recognition_job() {
     assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
     assert!(core.document().segments().is_empty());
 }
+
+#[test]
+fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
+    let dir = dir("journaled-saving");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+
+    let target = dir.join("before-event.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("保存中は拒否", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert!(core.document().segments().is_empty());
+
+    let saved = vdoc::save(&request.target, &request.snapshot);
+    core.save_finished(saved);
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("保存後に適用", (0.0, 1.0)))
+            .unwrap()
+            .0
+    );
+    assert_eq!(texts(&core), vec!["保存後に適用"]);
+}
+
+#[test]
+fn journaled_event_is_not_applied_to_a_read_only_project() {
+    let dir = dir("journaled-read-only");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+    let (_job, _, _) = core.start_recognition().unwrap();
+    core.set_read_only(Some("test lock".into()));
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("読み取り専用", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert!(core.document().segments().is_empty());
+}
