@@ -1178,7 +1178,12 @@ fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
         .unwrap();
     assert!(advanced);
     assert_eq!(core.document().segments(), []);
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 1);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
     assert!(core.project_state().is_dirty());
     assert!(events.iter().any(|event| matches!(
         event,
@@ -1194,5 +1199,11 @@ fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
     vdoc::save(&request.target, &request.snapshot).unwrap();
     let reopened = vdoc::open(&target).unwrap();
     assert_eq!(reopened.document.segments(), []);
-    assert_eq!(reopened.preserved.applied_event_sequence(journal_id).unwrap(), 1);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
 }
