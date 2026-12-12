@@ -509,6 +509,7 @@ mod journal_tests {
             5,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
         let path = session.journal.path().to_path_buf();
