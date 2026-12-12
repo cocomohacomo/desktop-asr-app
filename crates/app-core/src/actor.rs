@@ -1735,3 +1735,112 @@ mod asr_mailbox_send_failure_tests {
         assert_eq!(stats.control_accepted, 0);
     }
 }
+
+
+#[cfg(test)]
+mod asr_pipeline_slow_consumer_tests {
+    use super::*;
+    use asr_adapter::{AsrEvent, EventKind};
+    use events::EventPump;
+    use std::sync::mpsc;
+
+    fn feed_stats_from_pump(stats: events::EventPumpStats) -> FeedStats {
+        FeedStats {
+            events_pending: stats.pending,
+            events_pending_peak: stats.peak_pending,
+            events_oldest_pending_age: stats.oldest_pending_age,
+            events_accepted: stats.accepted,
+            events_completed: stats.completed,
+            events_handler_panics: stats.handler_panics,
+            events_pending_payload_bytes: stats.pending_payload_bytes,
+            events_peak_pending_payload_bytes: stats.peak_pending_payload_bytes,
+            ..FeedStats::default()
+        }
+    }
+
+    #[test]
+    fn slow_actor_consumer_exposes_backlog_in_both_layers_without_losing_finals() {
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let (actor_sender, actor_receiver) = mpsc::channel::<Message>();
+        let (handler_started_tx, handler_started_rx) = mpsc::channel();
+        let (release_handler_tx, release_handler_rx) = mpsc::channel();
+
+        let handler_metrics = Arc::clone(&metrics);
+        let pump = EventPump::new(
+            move |delivery| {
+                send_asr(
+                    &actor_sender,
+                    None,
+                    delivery,
+                    Arc::clone(&handler_metrics),
+                );
+                // Hold the first handoff in the EventPump handler. The Actor mailbox
+                // now owns one event while later Finals remain queued upstream.
+                if handler_started_tx.send(()).is_ok() {
+                    let _ = release_handler_rx.recv();
+                }
+            },
+            |_| {},
+        );
+
+        for seq in 1..=4 {
+            let mut event = AsrEvent::new(EventKind::Final, format!("final-{seq}"));
+            event.seq = seq;
+            assert!(pump.post(Delivery::Event(event)));
+        }
+
+        handler_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first event should reach the Actor mailbox");
+
+        let actor_while_blocked = metrics.snapshot();
+        let upstream_while_blocked = feed_stats_from_pump(pump.stats());
+        let combined_while_blocked =
+            combine_asr_pipeline_stats(actor_while_blocked, Some(upstream_while_blocked));
+
+        assert_eq!(actor_while_blocked.pending, 1);
+        assert_eq!(upstream_while_blocked.events_pending, 4);
+        assert_eq!(combined_while_blocked.pending_upper_bound, 5);
+        assert!(
+            combined_while_blocked.pending_upper_bound
+                >= actor_while_blocked.pending + upstream_while_blocked.events_pending
+        );
+
+        release_handler_tx.send(()).unwrap();
+        pump.drain();
+
+        let actor_after_upstream_drain = metrics.snapshot();
+        let upstream_after_drain = feed_stats_from_pump(pump.stats());
+        let combined_after_drain =
+            combine_asr_pipeline_stats(actor_after_upstream_drain, Some(upstream_after_drain));
+        assert_eq!(upstream_after_drain.events_pending, 0);
+        assert_eq!(actor_after_upstream_drain.pending, 4);
+        assert_eq!(combined_after_drain.pending_upper_bound, 4);
+
+        let mut received_sequences = Vec::new();
+        for message in actor_receiver.try_iter() {
+            if let Message::Asr(mut queued) = message {
+                let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
+                    panic!("every queued item must remain a Final event");
+                };
+                assert_eq!(event.kind, EventKind::Final);
+                received_sequences.push(event.seq);
+                queued.mark_applied(false);
+                drop(queued);
+            } else {
+                panic!("only ASR messages should be present in this test mailbox");
+            }
+        }
+
+        assert_eq!(received_sequences, vec![1, 2, 3, 4]);
+        let fully_drained = combine_asr_pipeline_stats(
+            metrics.snapshot(),
+            Some(feed_stats_from_pump(pump.stats())),
+        );
+        assert_eq!(fully_drained.pending_upper_bound, 0);
+        assert_eq!(fully_drained.actor.accepted, 4);
+        assert_eq!(fully_drained.actor.applied, 4);
+        assert_eq!(fully_drained.actor.pending, 0);
+        assert_eq!(fully_drained.upstream.unwrap().events_completed, 4);
+    }
+}
