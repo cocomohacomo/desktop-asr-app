@@ -228,12 +228,9 @@ impl Core {
                 "A journaled ASR event belongs to a stale recognition generation.",
             ));
         }
-        if self.project.saving.is_some() {
-            return Err(VdocError::new(
-                VdocErrorKind::Conflict,
-                "A journaled ASR event cannot be applied while a project snapshot is saving.",
-            ));
-        }
+        // A save already in flight owns an immutable older snapshot. Applying to the
+        // live Core remains safe: the journal is retained, and this newer cursor stays dirty
+        // for the next snapshot rather than being acknowledged by the older save.
         if self.project.read_only.is_some() {
             return Err(VdocError::new(
                 VdocErrorKind::Conflict,
