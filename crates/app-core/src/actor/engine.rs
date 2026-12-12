@@ -17,9 +17,9 @@ use asr_adapter::{AsrError, Delivery, DurableEventJournal, JournalError, Journal
 use contract::{CoreEvent, NoticeLevel, SettingsApply};
 
 use super::{Actor, Message};
-use domain::JobId;
 use crate::recognition::{EngineAvailability, Recognizer};
 use crate::settings::EngineConfig;
+use domain::JobId;
 
 /// 認識器を作る部品（製品は ASR ライブラリの `LiveEngine`）。
 pub trait EngineFactory: Send + Sync {
