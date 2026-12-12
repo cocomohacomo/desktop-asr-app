@@ -204,9 +204,9 @@ pub struct AsrMailboxStats {
     pub oldest_pending_age: Duration,
 }
 
-/// EventPump と Actor mailbox をまたぐ保守的な ASR 滞留スナップショット。
+/// `EventPump` と Actor mailbox をまたぐ保守的な ASR 滞留スナップショット。
 ///
-/// pending_upper_bound は両層の pending の和。単一配送スレッドから Actor への
+/// `pending_upper_bound` は両層の pending の和。単一配送スレッドから Actor への
 /// handoff 中は同じ1件が両層に計上されるため、最大1件だけ過大になる。
 /// payload bytes は各層の概算値の和であり、allocator 実使用量ではない。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1369,7 +1369,7 @@ impl CoreHandle {
         self.asr_metrics.snapshot()
     }
 
-    /// EventPump と Actor mailbox の両層を含む ASR 配送状況。
+    /// `EventPump` と Actor mailbox の両層を含む ASR 配送状況。
     ///
     /// スナップショット取得時だけ認識器の共有参照を短時間ロックし、統計値取得時には
     /// ロックを保持しない。Mock 等、統計を提供しない認識器では upstream は None。
