@@ -96,6 +96,7 @@ dependencies = [
  "events",
  "fs4",
  "libloading",
+ "rand",
  "serde",
  "serde_json",
 ]
