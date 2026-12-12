@@ -1,7 +1,7 @@
 //! Durable ASR journal application cursors stored inside project.json.
 //!
 //! The cursor metadata shares the atomic .vdoc replacement with the document snapshot.
-//! It is intentionally not connected to the live Actor delivery path yet.
+//! Live Actor cursors are merged forward when an older immutable save snapshot completes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
