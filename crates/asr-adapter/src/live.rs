@@ -534,7 +534,7 @@ impl LiveEngine {
         result.recv().map_err(|_| AsrError::Stopped)?
     }
 
-    /// Wait for all callbacks already accepted by EventPump without flushing or finalizing audio.
+    /// Wait for all callbacks already accepted by `EventPump` without flushing or finalizing audio.
     /// This is the cancellation/job-finish barrier for callbacks that were already posted.
     pub fn drain_events(&self) {
         // The worker queue is FIFO: this native drain runs after a previously queued
