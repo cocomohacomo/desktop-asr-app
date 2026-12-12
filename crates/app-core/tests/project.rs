@@ -1151,7 +1151,7 @@ fn journaled_event_rejects_stale_recognition_generation_before_mutation() {
 }
 
 #[test]
-fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
+fn journaled_event_during_inflight_snapshot_is_checkpointed_by_the_next_save() {
     let dir = dir("journaled-saving");
     let wav = dir.join("input.wav");
     write_wav(&wav, 3 * RATE);
@@ -1169,31 +1169,54 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
             journal_id,
             job.generation.0,
             1,
-            final_event("保存中は拒否", (0.0, 1.0)),
-        )
-        .is_err()
-    );
-    assert_eq!(
-        core.project_state()
-            .applied_event_sequence(journal_id)
-            .unwrap(),
-        0
-    );
-    assert_eq!(core.document().segments(), []);
-
-    let saved = vdoc::save(&request.target, &request.snapshot);
-    core.save_finished(saved);
-    assert!(
-        core.apply_journaled_event(
-            journal_id,
-            job.generation.0,
-            1,
-            final_event("保存後に適用", (0.0, 1.0)),
+            final_event("保存中に適用", (0.0, 1.0)),
         )
         .unwrap()
         .0
     );
-    assert_eq!(texts(&core), vec!["保存後に適用"]);
+    assert_eq!(texts(&core), vec!["保存中に適用"]);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+
+    // The older immutable snapshot cannot contain the event or its cursor.
+    assert!(request.snapshot.document.segments().is_empty());
+    assert_eq!(
+        request
+            .snapshot
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
+    let saved = vdoc::save(&request.target, &request.snapshot);
+    core.save_finished(saved);
+    assert!(core.project_state().is_dirty());
+
+    // The next snapshot checkpoints the live document and its matching cursor together.
+    let (next, _) = core.begin_save(target.to_str()).unwrap();
+    assert_eq!(next.snapshot.document.segments().len(), 1);
+    assert_eq!(
+        next.snapshot
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
+    let saved = vdoc::save(&next.target, &next.snapshot).unwrap();
+    core.save_finished(Ok(saved));
+    let reopened = vdoc::open(&target).unwrap();
+    assert_eq!(reopened.document.segments().len(), 1);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
 }
 
 #[test]
