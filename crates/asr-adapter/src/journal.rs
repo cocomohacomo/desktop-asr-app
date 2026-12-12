@@ -285,13 +285,14 @@ impl DurableEventJournal {
         };
         let journal = Self::open(path)?;
         let owner_path = journal.owner_path();
+        let journal_id = journal.journal_id().ok_or(JournalError::OwnerRequired)?;
         if existed {
-            let stored = read_owner(&owner_path)?;
-            if &stored != owner {
+            let (stored, stored_journal_id) = read_owner(&owner_path)?;
+            if &stored != owner || stored_journal_id != journal_id {
                 return Err(JournalError::OwnerMismatch);
             }
         } else {
-            write_owner_if_absent(&owner_path, owner)?;
+            write_owner_if_absent(&owner_path, owner, journal_id)?;
         }
         Ok(journal)
     }
@@ -555,12 +556,13 @@ fn sync_parent_directory(_path: &Path) -> io::Result<()> {
 
 const OWNER_MAGIC: &[u8; 4] = b"ASRO";
 const OWNER_VERSION: u16 = 1;
-const OWNER_RECORD_LEN: usize = 52;
+const OWNER_RECORD_LEN: usize = 84;
 
-fn encode_owner(owner: &JournalOwner) -> Result<[u8; OWNER_RECORD_LEN], JournalError> {
+fn encode_owner(owner: &JournalOwner, journal_id: &str) -> Result<[u8; OWNER_RECORD_LEN], JournalError> {
     if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
         return Err(JournalError::InvalidOwner);
     }
+    if !valid_journal_id(journal_id) { return Err(JournalError::OwnerRequired); }
     let mut bytes = [0_u8; OWNER_RECORD_LEN];
     bytes[0..4].copy_from_slice(OWNER_MAGIC);
     bytes[4..6].copy_from_slice(&OWNER_VERSION.to_le_bytes());
@@ -568,12 +570,13 @@ fn encode_owner(owner: &JournalOwner) -> Result<[u8; OWNER_RECORD_LEN], JournalE
     bytes[8..24].copy_from_slice(owner.project_id.as_bytes());
     bytes[24..40].copy_from_slice(owner.job_id.as_bytes());
     bytes[40..48].copy_from_slice(&owner.generation.to_le_bytes());
-    let checksum = crc32c_parts(&bytes[..48], &[]);
-    bytes[48..52].copy_from_slice(&checksum.to_le_bytes());
+    bytes[48..80].copy_from_slice(journal_id.as_bytes());
+    let checksum = crc32c_parts(&bytes[..80], &[]);
+    bytes[80..84].copy_from_slice(&checksum.to_le_bytes());
     Ok(bytes)
 }
 
-fn read_owner(path: &Path) -> Result<JournalOwner, JournalError> {
+fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
     let mut file = File::open(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound { JournalError::OwnerRequired } else { JournalError::Io(error) }
     })?;
@@ -584,22 +587,24 @@ fn read_owner(path: &Path) -> Result<JournalOwner, JournalError> {
         || &bytes[..4] != OWNER_MAGIC
         || u16::from_le_bytes(bytes[4..6].try_into().expect("fixed owner header")) != OWNER_VERSION
         || bytes[6..8] != [0, 0]
-        || crc32c_parts(&bytes[..48], &[]) != u32::from_le_bytes(bytes[48..52].try_into().expect("fixed owner checksum"))
+        || crc32c_parts(&bytes[..80], &[]) != u32::from_le_bytes(bytes[80..84].try_into().expect("fixed owner checksum"))
     {
         return Err(JournalError::OwnerRequired);
     }
     let project_id = std::str::from_utf8(&bytes[8..24]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
     let job_id = std::str::from_utf8(&bytes[24..40]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
     let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
-    JournalOwner::new(project_id, job_id, generation)
+    let journal_id = std::str::from_utf8(&bytes[48..80]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    if !valid_journal_id(&journal_id) { return Err(JournalError::OwnerRequired); }
+    Ok((JournalOwner::new(project_id, job_id, generation)?, journal_id))
 }
 
-fn write_owner_if_absent(path: &Path, owner: &JournalOwner) -> Result<(), JournalError> {
-    let bytes = encode_owner(owner)?;
+fn write_owner_if_absent(path: &Path, owner: &JournalOwner, journal_id: &str) -> Result<(), JournalError> {
+    let bytes = encode_owner(owner, journal_id)?;
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return if read_owner(path)? == *owner { Ok(()) } else { Err(JournalError::OwnerMismatch) };
+            return if read_owner(path)? == (*owner, journal_id.to_owned()) { Ok(()) } else { Err(JournalError::OwnerMismatch) };
         }
         Err(error) => return Err(JournalError::Io(error)),
     };
