@@ -255,7 +255,7 @@ impl DurableEventJournal {
             .read(true)
             .write(true)
             .open(&path)?;
-        let (journal_id, record_start) = initialize_or_read_file_header(&mut file)?;
+        let (journal_id, record_start) = initialize_or_read_file_header(&path, &mut file)?;
         let last_sequence = scan_and_repair(&mut file, record_start)?;
         let next_sequence = last_sequence.checked_add(1).ok_or(JournalError::InvalidHeader {
             offset: record_start,
@@ -388,7 +388,7 @@ impl DurableEventJournal {
 
 /// Validate an existing file preamble or initialize a new journal. A non-empty
 /// unrecognized/partial prefix is never treated as an empty journal.
-fn initialize_or_read_file_header(file: &mut File) -> Result<(Option<String>, u64), JournalError> {
+fn initialize_or_read_file_header(path: &Path, file: &mut File) -> Result<(Option<String>, u64), JournalError> {
     let length = file.metadata()?.len();
     if length == 0 {
         let id = rand::random::<[u8; 16]>();
