@@ -880,19 +880,19 @@ impl Actor {
             | Command::RequestWaveform { .. } => self.execute_maintenance(command),
             Command::BackupAppDb => self.start_app_db_backup(true),
             Command::RestoreAppDb { backup_id } => self.restore_app_db(backup_id),
-            Command::StartRecognition => self.start_recognition(Core::start_recognition),
+            Command::StartRecognition => self.start_recognition(Core::start_recognition, true),
             Command::RequestReRecognition { chunk_ids } => {
-                self.start_recognition(|core| core.request_rerecognition(chunk_ids))
+                self.start_recognition(|core| core.request_rerecognition(chunk_ids), false)
             }
             Command::MergeChunks { chunk_ids, .. }
                 if chunk_ids.len() >= 2
                     && self.services.recognizer.is_some()
                     && self.core.merge_rerecognizes() =>
             {
-                self.start_recognition(|core| core.merge_chunks_and_rerecognize(chunk_ids))
+                self.start_recognition(|core| core.merge_chunks_and_rerecognize(chunk_ids), false)
             }
             Command::ReRecognizeRange { from, to } => {
-                self.start_recognition(|core| core.rerecognize_range(*from, *to))
+                self.start_recognition(|core| core.rerecognize_range(*from, *to), false)
             }
             Command::ApplyRecovery {
                 recovery_id,
@@ -930,7 +930,7 @@ impl Actor {
                 }
             }
             Command::MoveChunkBoundary { chunk_id, to } => {
-                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to))
+                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to), false)
             }
             Command::StartRecording => {
                 let outcome = self.start_recording();
@@ -1004,6 +1004,7 @@ impl Actor {
     fn start_recognition(
         &mut self,
         start: impl FnOnce(&mut Core) -> Result<StartedJob, CommandResult>,
+        journal_events: bool,
     ) -> (CommandResult, Vec<CoreEvent>) {
         let Some(recognizer) = self.services.recognizer.clone() else {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
