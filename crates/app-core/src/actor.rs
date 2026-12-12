@@ -277,6 +277,7 @@ impl AsrMailboxMetrics {
 
 struct QueuedAsr {
     generation: Option<u64>,
+    journal_receipt: Option<engine::JournalReceipt>,
     delivery: Option<Box<Delivery>>,
     id: u64,
     metrics: Arc<AsrMailboxMetrics>,
@@ -284,7 +285,12 @@ struct QueuedAsr {
 }
 
 impl QueuedAsr {
-    fn new(generation: Option<u64>, delivery: Delivery, metrics: Arc<AsrMailboxMetrics>) -> Self {
+    fn new(
+        generation: Option<u64>,
+        delivery: Delivery,
+        journal_receipt: Option<engine::JournalReceipt>,
+        metrics: Arc<AsrMailboxMetrics>,
+    ) -> Self {
         let bytes = delivery_payload_bytes(&delivery);
         let id = metrics.next_id.fetch_add(1, Ordering::AcqRel) + 1;
         let pending = metrics.pending.fetch_add(1, Ordering::AcqRel) + 1;
@@ -315,6 +321,7 @@ impl QueuedAsr {
             .insert(id, (Instant::now(), bytes));
         Self {
             generation,
+            journal_receipt,
             delivery: Some(Box::new(delivery)),
             id,
             metrics,
@@ -393,9 +400,15 @@ fn send_asr(
     sender: &Sender<Message>,
     generation: Option<u64>,
     delivery: Delivery,
+    journal_receipt: Option<engine::JournalReceipt>,
     metrics: Arc<AsrMailboxMetrics>,
 ) {
-    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(generation, delivery, metrics))) {
+    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(
+        generation,
+        delivery,
+        journal_receipt,
+        metrics,
+    ))) {
         if let Message::Asr(mut queued) = error.0 {
             queued.mark_send_failed();
         }
@@ -656,15 +669,8 @@ impl Actor {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
-            Message::Asr(mut queued) => {
-                let stale = queued
-                    .generation
-                    .is_some_and(|generation| generation != self.engine.generation());
-                let events = self.engine_delivery(
-                    queued.generation,
-                    *queued.delivery.take().expect("ASR delivery is present"),
-                );
-                queued.mark_applied(stale);
+            Message::Asr(queued) => {
+                let events = self.apply_queued_asr(queued);
                 self.broadcast(&events);
             }
             Message::Hotwords(version, result) => self.hotwords_report(version, result),
@@ -733,6 +739,134 @@ impl Actor {
             events.extend(self.start_catchup());
         }
         self.broadcast(&events);
+    }
+
+    fn drain_active_event_journal(&mut self) -> Result<(), String> {
+        loop {
+            let next = {
+                let mut active = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let Some(session) = active.as_mut() else {
+                    return Ok(());
+                };
+                if !self.core.current_job().is_some_and(|job| {
+                    job.id == session.job && job.generation.0 == session.generation
+                }) {
+                    session.fail();
+                    return Err("認識イベントジャーナルの Job / generation が Core の実行中 Job と一致しません。".into());
+                }
+                let applied = self
+                    .core
+                    .project_state()
+                    .applied_event_sequence(&session.journal_id)
+                    .map_err(|error| {
+                        session.fail();
+                        error.to_string()
+                    })?;
+                let record = session
+                    .journal
+                    .next_record_after(applied)
+                    .map_err(|error| {
+                        session.fail();
+                        error.to_string()
+                    })?;
+                record.map(|record| (session.job, session.journal_id.clone(), record))
+            };
+            let Some((job, journal_id, record)) = next else {
+                break;
+            };
+            let applied = self.core.apply_journaled_event(
+                &journal_id,
+                record.generation,
+                record.sequence,
+                record.event,
+            );
+            let (_, events) = applied.map_err(|error| {
+                self.fail_event_journal(job);
+                error.to_string()
+            })?;
+            self.broadcast(&events);
+        }
+        Ok(())
+    }
+
+    fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
+        let receipt = queued.journal_receipt.take();
+        let delivery = *queued.delivery.take().expect("ASR delivery is present");
+        match (receipt, delivery) {
+            (Some(receipt), Delivery::Event(event)) => {
+                let receipt_matches_active_session = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|session| {
+                        session.job == receipt.job
+                            && session.generation == receipt.generation
+                            && session.journal_id == receipt.journal_id
+                    });
+                if !receipt_matches_active_session {
+                    self.fail_event_journal(receipt.job);
+                    return self.core.apply_delivery(Delivery::Failed(
+                        asr_adapter::AsrError::Load(
+                            "認識イベントの受領情報が現在の耐久ジャーナルと一致しません。".into(),
+                        ),
+                    ));
+                }
+                match self.core.apply_journaled_event(
+                    &receipt.journal_id,
+                    receipt.generation,
+                    receipt.sequence,
+                    event,
+                ) {
+                    Ok((_, events)) => {
+                        queued.mark_applied(false);
+                        events
+                    }
+                    Err(error) => {
+                        self.fail_event_journal(receipt.job);
+                        self.core
+                            .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(format!(
+                                "耐久ジャーナルのイベントをCoreへ適用できません: {error}"
+                            ))))
+                    }
+                }
+            }
+            (Some(receipt), _) => {
+                self.fail_event_journal(receipt.job);
+                self.core
+                    .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
+                        "耐久ジャーナルの受領情報とイベント形式が一致しません。".into(),
+                    )))
+            }
+            (None, delivery) => {
+                let stale = queued
+                    .generation
+                    .is_some_and(|generation| generation != self.engine.generation());
+                let events = if stale {
+                    Vec::new()
+                } else {
+                    self.engine_delivery(queued.generation, delivery)
+                };
+                queued.mark_applied(stale);
+                events
+            }
+        }
+    }
+
+    fn fail_event_journal(&mut self, job: JobId) {
+        let active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = active.as_ref().filter(|session| session.job == job) {
+            session.fail();
+        }
     }
 
     fn open_event_journal(
@@ -880,19 +1014,19 @@ impl Actor {
             | Command::RequestWaveform { .. } => self.execute_maintenance(command),
             Command::BackupAppDb => self.start_app_db_backup(true),
             Command::RestoreAppDb { backup_id } => self.restore_app_db(backup_id),
-            Command::StartRecognition => self.start_recognition(Core::start_recognition),
+            Command::StartRecognition => self.start_recognition(Core::start_recognition, true),
             Command::RequestReRecognition { chunk_ids } => {
-                self.start_recognition(|core| core.request_rerecognition(chunk_ids))
+                self.start_recognition(|core| core.request_rerecognition(chunk_ids), false)
             }
             Command::MergeChunks { chunk_ids, .. }
                 if chunk_ids.len() >= 2
                     && self.services.recognizer.is_some()
                     && self.core.merge_rerecognizes() =>
             {
-                self.start_recognition(|core| core.merge_chunks_and_rerecognize(chunk_ids))
+                self.start_recognition(|core| core.merge_chunks_and_rerecognize(chunk_ids), false)
             }
             Command::ReRecognizeRange { from, to } => {
-                self.start_recognition(|core| core.rerecognize_range(*from, *to))
+                self.start_recognition(|core| core.rerecognize_range(*from, *to), false)
             }
             Command::ApplyRecovery {
                 recovery_id,
@@ -930,7 +1064,7 @@ impl Actor {
                 }
             }
             Command::MoveChunkBoundary { chunk_id, to } => {
-                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to))
+                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to), false)
             }
             Command::StartRecording => {
                 let outcome = self.start_recording();
@@ -983,18 +1117,33 @@ impl Actor {
             | Command::RelocateBatchInput { .. }
             | Command::RemoveBatchJob { .. } => self.execute_batch(command),
             Command::CancelJob { job_id } => {
-                let outcome = self.core.cancel_job(job_id);
-                if matches!(outcome.0, CommandResult::Accepted) {
+                let mut events = Vec::new();
+                let owns_active_job = self
+                    .core
+                    .current_job()
+                    .is_some_and(|job| job.id.to_string() == job_id.0);
+                if owns_active_job {
                     if let Some(feeding) = &self.feeding {
                         feeding.stop.store(true, Ordering::Release);
                     }
-                    if let Some(recognizer) = &self.services.recognizer
-                        && let Err(e) = recognizer.cancel()
-                    {
-                        eprintln!("app-core: 認識の取り消しに失敗: {e}");
+                    if let Some(recognizer) = &self.services.recognizer {
+                        if let Err(error) = recognizer.cancel() {
+                            eprintln!("app-core: 認識の取り消しに失敗: {error}");
+                            let _ = recognizer.finish();
+                        }
+                        recognizer.drain_events();
+                    }
+                    if let Err(error) = self.drain_active_event_journal() {
+                        events.extend(self.core.apply_delivery(Delivery::Failed(
+                            asr_adapter::AsrError::Load(format!(
+                                "取り消し前の認識イベントを復元できません: {error}"
+                            )),
+                        )));
                     }
                 }
-                outcome
+                let (result, more) = self.core.cancel_job(job_id);
+                events.extend(more);
+                (result, events)
             }
             other => self.core.execute(other),
         }
@@ -1004,6 +1153,7 @@ impl Actor {
     fn start_recognition(
         &mut self,
         start: impl FnOnce(&mut Core) -> Result<StartedJob, CommandResult>,
+        journal_events: bool,
     ) -> (CommandResult, Vec<CoreEvent>) {
         let Some(recognizer) = self.services.recognizer.clone() else {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
@@ -1019,7 +1169,8 @@ impl Actor {
         let journal_signal = engine::JournalFailureSignal::default();
         let stop = Arc::clone(&journal_signal.stop);
         let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
-        if self.services.engines.is_some()
+        if journal_events
+            && self.services.engines.is_some()
             && let Err(reason) =
                 self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
         {
@@ -1052,6 +1203,13 @@ impl Actor {
                         result
                     }
                 });
+                // JobFinished is a barrier: no callback accepted before it may enqueue
+                // an ASR message after the actor has closed the active journal.
+                let drained = guarded(&sender, generation, || {
+                    recognizer.drain_events();
+                    Ok(())
+                });
+                let result = result.and(drained);
                 if result.is_ok() {
                     let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
                 }
@@ -1291,15 +1449,8 @@ impl CoreHandle {
                             let events = actor.recording_event(*event);
                             actor.broadcast(&events);
                         }
-                        Message::Asr(mut queued) => {
-                            let stale = queued
-                                .generation
-                                .is_some_and(|generation| generation != actor.engine.generation());
-                            let events = actor.engine_delivery(
-                                queued.generation,
-                                *queued.delivery.take().expect("ASR delivery is present"),
-                            );
-                            queued.mark_applied(stale);
+                        Message::Asr(queued) => {
+                            let events = actor.apply_queued_asr(queued);
                             actor.broadcast(&events);
                         }
                         Message::JobFinished(job, error) => actor.job_finished(job, error, false),
@@ -1424,7 +1575,7 @@ impl CoreHandle {
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
         move |delivery| {
-            send_asr(&sender, None, delivery, Arc::clone(&metrics));
+            send_asr(&sender, None, delivery, None, Arc::clone(&metrics));
         }
     }
 
@@ -1733,6 +1884,7 @@ mod asr_mailbox_metrics_tests {
                 samples: 16_000,
                 reason: "input overrun".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         let pending = metrics.snapshot();
@@ -1761,6 +1913,7 @@ mod asr_mailbox_metrics_tests {
                 samples: 1,
                 reason: "stale".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         queued.mark_applied(true);
@@ -1789,6 +1942,7 @@ mod asr_mailbox_send_failure_tests {
                 samples: 1,
                 reason: "send failure".into(),
             },
+            None,
             Arc::clone(&metrics),
         );
         let stats = metrics.snapshot();
@@ -1832,7 +1986,13 @@ mod asr_pipeline_slow_consumer_tests {
         let mut first_delivery = true;
         let pump = EventPump::new(
             move |delivery| {
-                send_asr(&actor_sender, None, delivery, Arc::clone(&handler_metrics));
+                send_asr(
+                    &actor_sender,
+                    None,
+                    delivery,
+                    None,
+                    Arc::clone(&handler_metrics),
+                );
                 // Hold only the first handoff. The Actor mailbox now owns one event
                 // while later Finals remain queued upstream.
                 if first_delivery {

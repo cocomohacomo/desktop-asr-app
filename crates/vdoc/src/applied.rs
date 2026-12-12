@@ -1,7 +1,7 @@
 //! Durable ASR journal application cursors stored inside project.json.
 //!
 //! The cursor metadata shares the atomic .vdoc replacement with the document snapshot.
-//! It is intentionally not connected to the live Actor delivery path yet.
+//! Live Actor cursors are merged forward when an older immutable save snapshot completes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -156,6 +156,47 @@ impl Preserved {
         );
         Ok(true)
     }
+
+    /// Merge monotonic ASR cursors from a newer live Core state into an older save snapshot.
+    ///
+    /// A snapshot may finish after more journaled events have been applied in memory. Its
+    /// document is still the correct older snapshot, but its cursor metadata must not roll
+    /// back the live cursor that will be checkpointed by the next save.
+    pub fn merge_applied_event_cursors_from(&mut self, newer: &Self) -> VdocResult<()> {
+        let incoming = decode(&newer.project_extra)?;
+        if incoming.is_empty() {
+            return Ok(());
+        }
+
+        let mut cursors = decode(&self.project_extra)?;
+        for incoming_cursor in incoming {
+            if let Some(cursor) = cursors
+                .iter_mut()
+                .find(|cursor| cursor.journal_id == incoming_cursor.journal_id)
+            {
+                cursor.sequence = cursor.sequence.max(incoming_cursor.sequence);
+            } else {
+                if cursors.len() >= MAX_JOURNALS {
+                    return Err(VdocError::new(
+                        VdocErrorKind::Unsafe,
+                        "Too many ASR journal cursors in project metadata.",
+                    ));
+                }
+                cursors.push(incoming_cursor);
+            }
+        }
+        cursors.sort_by(|left, right| left.journal_id.cmp(&right.journal_id));
+        self.project_extra.insert(
+            APPLIED_CURSORS_KEY.to_owned(),
+            serde_json::to_value(cursors).map_err(|error| {
+                VdocError::new(
+                    VdocErrorKind::Schema,
+                    format!("Could not encode merged ASR applied cursors: {error}"),
+                )
+            })?,
+        );
+        Ok(())
+    }
 }
 
 fn validate_journal_id(journal_id: &str) -> VdocResult<()> {
@@ -203,6 +244,35 @@ mod tests {
             ..Preserved::default()
         };
         assert_eq!(reopened.applied_event_sequence(id()).unwrap(), 1);
+    }
+
+    #[test]
+    fn merging_newer_live_cursors_never_rolls_back_or_drops_other_metadata() {
+        let mut snapshot = Preserved::default();
+        snapshot.advance_applied_event_cursor(id(), 1).unwrap();
+        snapshot
+            .project_extra
+            .insert("custom".into(), serde_json::json!({"keep": true}));
+
+        let second_id = "fedcba9876543210fedcba9876543210";
+        let mut live = Preserved::default();
+        for sequence in 1..=3 {
+            live.advance_applied_event_cursor(id(), sequence).unwrap();
+        }
+        live.advance_applied_event_cursor(second_id, 1).unwrap();
+
+        snapshot.merge_applied_event_cursors_from(&live).unwrap();
+
+        assert_eq!(snapshot.applied_event_sequence(id()).unwrap(), 3);
+        assert_eq!(snapshot.applied_event_sequence(second_id).unwrap(), 1);
+        assert_eq!(
+            snapshot.project_extra.get("custom"),
+            Some(&serde_json::json!({"keep": true}))
+        );
+
+        let older = Preserved::default();
+        snapshot.merge_applied_event_cursors_from(&older).unwrap();
+        assert_eq!(snapshot.applied_event_sequence(id()).unwrap(), 3);
     }
 
     #[test]
