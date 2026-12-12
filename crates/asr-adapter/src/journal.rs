@@ -925,9 +925,14 @@ impl std::fmt::Display for CursorError {
                 "ASR applied cursor must advance to {expected}, not {requested}"
             ),
             Self::SequenceExhausted => write!(f, "ASR applied cursor sequence exhausted"),
-            Self::JournalIdentityRequired => write!(f, "identity-based replay requires a journal instance ID"),
+            Self::JournalIdentityRequired => {
+                write!(f, "identity-based replay requires a journal instance ID")
+            }
             Self::InvalidJournalIdentity => write!(f, "invalid ASR journal instance ID"),
-            Self::UnboundCursor => write!(f, "legacy ASR applied cursor is not bound to a journal identity"),
+            Self::UnboundCursor => write!(
+                f,
+                "legacy ASR applied cursor is not bound to a journal identity"
+            ),
             Self::JournalIdentityMismatch { expected, actual } => write!(
                 f,
                 "ASR applied cursor belongs to journal {actual}, not {expected}"
@@ -956,10 +961,7 @@ impl AppliedCursor {
 
     /// Open/create a cursor bound to a 128-bit journal instance ID.
     /// Existing sequence-only cursors are rejected rather than silently adopted.
-    pub fn open_for_journal(
-        path: impl AsRef<Path>,
-        journal_id: &str,
-    ) -> Result<Self, CursorError> {
+    pub fn open_for_journal(path: impl AsRef<Path>, journal_id: &str) -> Result<Self, CursorError> {
         if !valid_journal_id(journal_id) {
             return Err(CursorError::InvalidJournalIdentity);
         }
@@ -968,7 +970,10 @@ impl AppliedCursor {
 
     fn open_internal(path: &Path, journal_id: Option<&str>) -> Result<Self, CursorError> {
         let path = path.to_path_buf();
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
@@ -1050,7 +1055,9 @@ impl AppliedCursor {
 
 fn valid_journal_id(value: &str) -> bool {
     value.len() == 32
-        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn decode_journal_id(value: &str) -> Result<[u8; 16], CursorError> {
@@ -1115,7 +1122,8 @@ fn initialize_or_validate_cursor_header(
             reason: "unsupported cursor file header version, flags, or reserved bytes",
         });
     }
-    let expected_crc = u32::from_le_bytes(header[28..32].try_into().expect("fixed cursor file header"));
+    let expected_crc =
+        u32::from_le_bytes(header[28..32].try_into().expect("fixed cursor file header"));
     if crc32c_parts(&header[..28], &[]) != expected_crc {
         return Err(CursorError::ChecksumMismatch { offset: 0 });
     }
@@ -1203,7 +1211,9 @@ mod cursor_identity_tests {
         let journal_path = test_path("matching-journal");
         let _ = std::fs::remove_file(&journal_path);
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
-        journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
+        journal
+            .append(1, &AsrEvent::new(EventKind::Final, "first"))
+            .unwrap();
         let mut cursor = journal.open_applied_cursor().unwrap();
         assert_eq!(cursor.last_applied_sequence(), 0);
         assert!(cursor.advance(1).unwrap());
@@ -1223,7 +1233,9 @@ mod cursor_identity_tests {
         let _ = std::fs::remove_file(&first_path);
         let _ = std::fs::remove_file(&second_path);
         let mut first = DurableEventJournal::open(&first_path).unwrap();
-        first.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
+        first
+            .append(1, &AsrEvent::new(EventKind::Final, "first"))
+            .unwrap();
         let second = DurableEventJournal::open(&second_path).unwrap();
         let cursor_path = first.applied_cursor_path();
         {
@@ -1294,7 +1306,9 @@ mod cursor_identity_tests {
         let _ = std::fs::remove_file(&legacy_path);
         {
             let mut modern = DurableEventJournal::open(&modern_path).unwrap();
-            modern.append(1, &AsrEvent::new(EventKind::Final, "legacy")).unwrap();
+            modern
+                .append(1, &AsrEvent::new(EventKind::Final, "legacy"))
+                .unwrap();
         }
         let mut bytes = std::fs::read(&modern_path).unwrap();
         bytes.drain(..FILE_HEADER_LEN);
@@ -1324,7 +1338,9 @@ mod cursor_identity_tests {
         let journal_path = test_path("torn-tail-journal");
         let _ = std::fs::remove_file(&journal_path);
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
-        journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
+        journal
+            .append(1, &AsrEvent::new(EventKind::Final, "first"))
+            .unwrap();
         let cursor_path = journal.applied_cursor_path();
         {
             let mut cursor = journal.open_applied_cursor().unwrap();
