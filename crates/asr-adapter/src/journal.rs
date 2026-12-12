@@ -848,8 +848,6 @@ mod cursor_tests {
         ))
     }
 
-
-
     #[test]
     fn journal_fails_closed_on_a_complete_record_sequence_gap() {
         let path = cursor_path("journal-gap");
@@ -1018,8 +1016,12 @@ mod cursor_tests {
         let _ = std::fs::remove_file(&journal_path);
         {
             let mut journal = DurableEventJournal::open(&journal_path).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "second")).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "second"))
+                .unwrap();
         }
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
         let record = journal.next_record_after(1).unwrap().unwrap();
