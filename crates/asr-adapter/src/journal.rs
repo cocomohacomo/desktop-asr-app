@@ -389,7 +389,10 @@ impl DurableEventJournal {
 
 /// Validate an existing file preamble or initialize a new journal. A non-empty
 /// unrecognized/partial prefix is never treated as an empty journal.
-fn initialize_or_read_file_header(path: &Path, file: &mut File) -> Result<(Option<String>, u64), JournalError> {
+fn initialize_or_read_file_header(
+    path: &Path,
+    file: &mut File,
+) -> Result<(Option<String>, u64), JournalError> {
     let length = file.metadata()?.len();
     if length == 0 {
         let id = rand::random::<[u8; 16]>();
@@ -752,7 +755,10 @@ mod file_header_tests {
             let journal = DurableEventJournal::open(&original).unwrap();
             let id = journal.journal_id().unwrap().to_owned();
             assert_eq!(id.len(), 32);
-            assert!(id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+            assert!(
+                id.bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
             id
         };
         std::fs::rename(&original, &renamed).unwrap();
@@ -768,8 +774,16 @@ mod file_header_tests {
         let second = test_path("unique-second");
         let _ = std::fs::remove_file(&first);
         let _ = std::fs::remove_file(&second);
-        let first_id = DurableEventJournal::open(&first).unwrap().journal_id().unwrap().to_owned();
-        let second_id = DurableEventJournal::open(&second).unwrap().journal_id().unwrap().to_owned();
+        let first_id = DurableEventJournal::open(&first)
+            .unwrap()
+            .journal_id()
+            .unwrap()
+            .to_owned();
+        let second_id = DurableEventJournal::open(&second)
+            .unwrap()
+            .journal_id()
+            .unwrap()
+            .to_owned();
         assert_ne!(first_id, second_id);
         let _ = std::fs::remove_file(first);
         let _ = std::fs::remove_file(second);
@@ -783,7 +797,9 @@ mod file_header_tests {
         let _ = std::fs::remove_file(&legacy);
         {
             let mut journal = DurableEventJournal::open(&modern).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "legacy first")).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "legacy first"))
+                .unwrap();
         }
         let mut bytes = std::fs::read(&modern).unwrap();
         bytes.drain(..FILE_HEADER_LEN);
@@ -791,12 +807,23 @@ mod file_header_tests {
         {
             let mut journal = DurableEventJournal::open(&legacy).unwrap();
             assert_eq!(journal.journal_id(), None);
-            assert_eq!(journal.append(1, &AsrEvent::new(EventKind::Final, "legacy second")).unwrap(), 2);
+            assert_eq!(
+                journal
+                    .append(1, &AsrEvent::new(EventKind::Final, "legacy second"))
+                    .unwrap(),
+                2
+            );
         }
         let mut journal = DurableEventJournal::open(&legacy).unwrap();
         assert_eq!(journal.journal_id(), None);
-        assert_eq!(journal.next_record().unwrap().unwrap().event.text, "legacy first");
-        assert_eq!(journal.next_record().unwrap().unwrap().event.text, "legacy second");
+        assert_eq!(
+            journal.next_record().unwrap().unwrap().event.text,
+            "legacy first"
+        );
+        assert_eq!(
+            journal.next_record().unwrap().unwrap().event.text,
+            "legacy second"
+        );
         let _ = std::fs::remove_file(modern);
         let _ = std::fs::remove_file(legacy);
     }
@@ -1058,7 +1085,11 @@ mod cursor_tests {
                 .unwrap();
         }
         let mut bytes = std::fs::read(&path).unwrap();
-        let first_payload_len = u32::from_le_bytes(bytes[FILE_HEADER_LEN + 32..FILE_HEADER_LEN + 36].try_into().unwrap()) as usize;
+        let first_payload_len = u32::from_le_bytes(
+            bytes[FILE_HEADER_LEN + 32..FILE_HEADER_LEN + 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
         let second_offset = FILE_HEADER_LEN + HEADER_LEN + first_payload_len;
         let second_payload_len = u32::from_le_bytes(
             bytes[second_offset + 32..second_offset + 36]
