@@ -741,6 +741,45 @@ impl Actor {
         self.broadcast(&events);
     }
 
+    fn drain_active_event_journal(&mut self) -> Result<(), String> {
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(session) = active.as_mut() else {
+            return Ok(());
+        };
+        loop {
+            let applied = self
+                .core
+                .project_state()
+                .applied_event_sequence(&session.journal_id)
+                .map_err(|error| error.to_string())?;
+            let Some(record) = session
+                .journal
+                .next_record_after(applied)
+                .map_err(|error| error.to_string())?
+            else {
+                break;
+            };
+            let (_, events) = self
+                .core
+                .apply_journaled_event(
+                    &session.journal_id,
+                    record.generation,
+                    record.sequence,
+                    record.event,
+                )
+                .map_err(|error| {
+                    session.fail();
+                    error.to_string()
+                })?;
+            self.broadcast(&events);
+        }
+        Ok(())
+    }
+
     fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
         let receipt = queued.journal_receipt.take();
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
@@ -1044,18 +1083,32 @@ impl Actor {
             | Command::RelocateBatchInput { .. }
             | Command::RemoveBatchJob { .. } => self.execute_batch(command),
             Command::CancelJob { job_id } => {
-                let outcome = self.core.cancel_job(job_id);
-                if matches!(outcome.0, CommandResult::Accepted) {
+                let mut events = Vec::new();
+                let owns_active_job = self
+                    .core
+                    .current_job()
+                    .is_some_and(|job| job.id.to_string() == job_id.0);
+                if owns_active_job {
                     if let Some(feeding) = &self.feeding {
                         feeding.stop.store(true, Ordering::Release);
                     }
-                    if let Some(recognizer) = &self.services.recognizer
-                        && let Err(e) = recognizer.cancel()
-                    {
-                        eprintln!("app-core: 認識の取り消しに失敗: {e}");
+                    if let Some(recognizer) = &self.services.recognizer {
+                        if let Err(error) = recognizer.cancel() {
+                            eprintln!("app-core: 認識の取り消しに失敗: {error}");
+                        }
+                        recognizer.drain_events();
+                    }
+                    if let Err(error) = self.drain_active_event_journal() {
+                        events.extend(self.core.apply_delivery(Delivery::Failed(
+                            asr_adapter::AsrError::Load(format!(
+                                "取り消し前の認識イベントを復元できません: {error}"
+                            )),
+                        )));
                     }
                 }
-                outcome
+                let (result, more) = self.core.cancel_job(job_id);
+                events.extend(more);
+                (result, events)
             }
             other => self.core.execute(other),
         }
