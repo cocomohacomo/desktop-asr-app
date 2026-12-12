@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use asr_adapter::Delivery;
+use asr_adapter::{AsrError, Delivery, DurableEventJournal, JournalError, JournalOwner};
 use contract::{CoreEvent, NoticeLevel, SettingsApply};
 
 use super::{Actor, Message};
+use domain::JobId;
 use crate::recognition::{EngineAvailability, Recognizer};
 use crate::settings::EngineConfig;
 
@@ -43,6 +44,32 @@ pub trait EngineFactory: Send + Sync {
 /// 今の認識器（声紋のスレッドと共有する）。
 pub(super) type SharedRecognizer = Arc<Mutex<Option<Arc<dyn Recognizer>>>>;
 
+/// 認識 Job に結び付いた、イベント先行記録用のジャーナル。
+pub(super) struct ActiveJournal {
+    pub job: JobId,
+    pub engine_generation: u64,
+    pub generation: u64,
+    pub journal: DurableEventJournal,
+}
+
+impl ActiveJournal {
+    /// Semantic event を Actor mailbox へ送る前に永続化する。
+    /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
+    fn record_delivery(&mut self, delivery: Delivery) -> Delivery {
+        match delivery {
+            Delivery::Event(event) => match self.journal.append(self.generation, &event) {
+                Ok(_) => Delivery::Event(event),
+                Err(error) => Delivery::Failed(AsrError::Load(format!(
+                    "認識イベントを耐久ジャーナルへ保存できません。音声原本から再認識してください: {error}"
+                ))),
+            },
+            other => other,
+        }
+    }
+}
+
+pub(super) type SharedEventJournal = Arc<Mutex<Option<ActiveJournal>>>;
+
 #[derive(Default)]
 pub(super) struct EngineSlot {
     /// 作った認識器の世代（報告の照合）。
@@ -58,6 +85,8 @@ pub(super) struct EngineSlot {
     /// 反映を頼んだホットワードの版。
     hotwords: Option<(u64, u64)>,
     pub(super) shared: SharedRecognizer,
+    /// EventPump callback と Actor が共有する、現在の認識 Job の durable event journal。
+    pub(super) journal: SharedEventJournal,
 }
 
 /// エンジン用の辞書のファイル名（中身から決める。同じ中身なら同じ名前）。
@@ -192,7 +221,20 @@ impl Actor {
         let generation = self.engine.generation;
         let sender = self.sender.clone();
         let metrics = Arc::clone(&self.asr_metrics);
+        let journal = Arc::clone(&self.engine.journal);
         let sink = Box::new(move |delivery| {
+            let delivery = if matches!(delivery, Delivery::Event(_)) {
+                let mut active = journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match active
+                    .as_mut()
+                    .filter(|session| session.engine_generation == generation)
+                {
+                    Some(session) => session.record_delivery(delivery),
+                    None => delivery,
+                }
+            } else {
+                delivery
+            };
             super::send_asr(&sender, Some(generation), delivery, Arc::clone(&metrics));
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
