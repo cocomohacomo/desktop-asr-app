@@ -29,6 +29,7 @@ pub enum JournalError {
     InvalidHeader { offset: u64, reason: &'static str },
     ChecksumMismatch { offset: u64 },
     NonMonotonicSequence { offset: u64 },
+    CursorAheadOfJournal { applied: u64, last_sequence: u64 },
     PayloadTooLarge { length: usize },
 }
 impl std::fmt::Display for JournalError {
@@ -45,6 +46,10 @@ impl std::fmt::Display for JournalError {
             Self::NonMonotonicSequence { offset } => {
                 write!(f, "ASR journal sequence is not increasing at {offset}")
             }
+            Self::CursorAheadOfJournal { applied, last_sequence } => write!(
+                f,
+                "ASR applied cursor {applied} is ahead of journal sequence {last_sequence}"
+            ),
             Self::PayloadTooLarge { length } => {
                 write!(f, "ASR journal payload is too large: {length}")
             }
@@ -258,6 +263,12 @@ impl DurableEventJournal {
         &self.path
     }
 
+    /// Highest journal sequence validated when this handle was opened, plus any
+    /// records successfully appended through this handle.
+    pub fn last_sequence(&self) -> u64 {
+        self.next_sequence.saturating_sub(1)
+    }
+
     /// Cursor file paired with this journal. The cursor is independent from the
     /// event log so a torn cursor tail can be repaired without touching events.
     pub fn applied_cursor_path(&self) -> PathBuf {
@@ -272,6 +283,13 @@ impl DurableEventJournal {
         &mut self,
         applied_sequence: u64,
     ) -> Result<Option<JournalRecord>, JournalError> {
+        let last_sequence = self.last_sequence();
+        if applied_sequence > last_sequence {
+            return Err(JournalError::CursorAheadOfJournal {
+                applied: applied_sequence,
+                last_sequence,
+            });
+        }
         loop {
             let Some(record) = self.next_record()? else {
                 return Ok(None);
@@ -808,6 +826,27 @@ mod cursor_tests {
             "asr-applied-cursor-{}-{name}.bin",
             std::process::id()
         ))
+    }
+
+
+    #[test]
+    fn journal_rejects_a_cursor_ahead_of_its_last_record() {
+        let path = cursor_path("cursor-ahead");
+        let journal_path = path.with_extension("journal");
+        let _ = std::fs::remove_file(&journal_path);
+        {
+            let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "only")).unwrap();
+        }
+        let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+        assert!(matches!(
+            journal.next_record_after(2),
+            Err(JournalError::CursorAheadOfJournal {
+                applied: 2,
+                last_sequence: 1
+            })
+        ));
+        let _ = std::fs::remove_file(journal_path);
     }
 
     #[test]
