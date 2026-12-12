@@ -5,6 +5,7 @@
 use crate::{AsrEvent, EventKind};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
+use fs4::FileExt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -255,6 +256,30 @@ impl DurableEventJournal {
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Cursor file paired with this journal. The cursor is independent from the
+    /// event log so a torn cursor tail can be repaired without touching events.
+    pub fn applied_cursor_path(&self) -> PathBuf {
+        self.path.with_extension("cursor")
+    }
+
+    /// Read records strictly after the durable applied sequence. Skipped records
+    /// are still fully validated by `next_record`; this does not make application
+    /// and cursor advancement transactional. The consumer must make application
+    /// idempotent across a crash between those two operations.
+    pub fn next_record_after(
+        &mut self,
+        applied_sequence: u64,
+    ) -> Result<Option<JournalRecord>, JournalError> {
+        loop {
+            let Some(record) = self.next_record()? else {
+                return Ok(None);
+            };
+            if record.sequence > applied_sequence {
+                return Ok(Some(record));
+            }
+        }
     }
 
     /// Read the next validated record without loading the complete journal into memory.
@@ -567,5 +592,281 @@ mod tests {
         );
         drop(j);
         let _ = std::fs::remove_file(p);
+    }
+}
+
+
+const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
+const CURSOR_VERSION: u16 = 1;
+const CURSOR_RECORD_LEN: usize = 20;
+
+/// Applied progress for a journal. This file is append-only so a crash cannot
+/// replace a valid prior cursor with an empty or partially-written new one.
+///
+/// The OS file lock is held for the lifetime of this value. A caller must apply
+/// an event durably before calling `advance`. A crash after application but
+/// before `advance` may replay that event; callers must therefore make Core
+/// application idempotent before claiming exactly-once replay.
+#[derive(Debug)]
+pub struct AppliedCursor {
+    path: PathBuf,
+    file: File,
+    last_applied: u64,
+    poisoned: bool,
+}
+
+/// Cursor storage/recovery failure. Complete record corruption fails closed;
+/// only an incomplete final record is truncated.
+#[derive(Debug)]
+pub enum CursorError {
+    Io(io::Error),
+    InvalidRecord { offset: u64, reason: &'static str },
+    ChecksumMismatch { offset: u64 },
+    NonMonotonicSequence { offset: u64 },
+    SequenceRegression { current: u64, requested: u64 },
+}
+
+impl std::fmt::Display for CursorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "ASR applied cursor I/O: {error}"),
+            Self::InvalidRecord { offset, reason } => {
+                write!(f, "invalid ASR applied cursor record at {offset}: {reason}")
+            }
+            Self::ChecksumMismatch { offset } => {
+                write!(f, "ASR applied cursor checksum mismatch at {offset}")
+            }
+            Self::NonMonotonicSequence { offset } => {
+                write!(f, "ASR applied cursor sequence is not increasing at {offset}")
+            }
+            Self::SequenceRegression { current, requested } => write!(
+                f,
+                "ASR applied cursor cannot move backwards from {current} to {requested}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CursorError {}
+
+impl From<io::Error> for CursorError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl AppliedCursor {
+    /// Open/create and exclusively lock the cursor. A partial final record is
+    /// truncated and synced; a complete invalid record is never discarded.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, CursorError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        FileExt::lock(&file)?;
+        let last_applied = scan_cursor(&mut file)?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(Self {
+            path,
+            file,
+            last_applied,
+            poisoned: false,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn last_applied_sequence(&self) -> u64 {
+        self.last_applied
+    }
+
+    /// Persist a strictly monotonic cursor advance. Repeating the current value
+    /// is an idempotent no-op. The call succeeds only after sync_data completes.
+    pub fn advance(&mut self, sequence: u64) -> Result<bool, CursorError> {
+        if self.poisoned {
+            return Err(CursorError::InvalidRecord {
+                offset: self.file.metadata()?.len(),
+                reason: "cursor requires reopen after a failed append",
+            });
+        }
+        if sequence < self.last_applied {
+            return Err(CursorError::SequenceRegression {
+                current: self.last_applied,
+                requested: sequence,
+            });
+        }
+        if sequence == self.last_applied {
+            return Ok(false);
+        }
+
+        let mut record = [0_u8; CURSOR_RECORD_LEN];
+        record[0..4].copy_from_slice(CURSOR_MAGIC);
+        record[4..6].copy_from_slice(&CURSOR_VERSION.to_le_bytes());
+        record[6..8].copy_from_slice(&0_u16.to_le_bytes());
+        record[8..16].copy_from_slice(&sequence.to_le_bytes());
+        let crc = crc32c_parts(&record[..16], &[]);
+        record[16..20].copy_from_slice(&crc.to_le_bytes());
+
+        let write_result = (|| -> io::Result<()> {
+            self.file.seek(SeekFrom::End(0))?;
+            self.file.write_all(&record)?;
+            self.file.sync_data()
+        })();
+        if let Err(error) = write_result {
+            self.poisoned = true;
+            return Err(CursorError::Io(error));
+        }
+        self.last_applied = sequence;
+        Ok(true)
+    }
+}
+
+fn scan_cursor(file: &mut File) -> Result<u64, CursorError> {
+    let length = file.metadata()?.len();
+    let complete_records = length / CURSOR_RECORD_LEN as u64;
+    let valid_length = complete_records * CURSOR_RECORD_LEN as u64;
+    let mut previous = 0_u64;
+
+    for index in 0..complete_records {
+        let offset = index * CURSOR_RECORD_LEN as u64;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut record = [0_u8; CURSOR_RECORD_LEN];
+        file.read_exact(&mut record)?;
+        if &record[0..4] != CURSOR_MAGIC {
+            return Err(CursorError::InvalidRecord {
+                offset,
+                reason: "bad magic",
+            });
+        }
+        let version = u16::from_le_bytes(record[4..6].try_into().expect("fixed cursor record"));
+        let flags = u16::from_le_bytes(record[6..8].try_into().expect("fixed cursor record"));
+        if version != CURSOR_VERSION {
+            return Err(CursorError::InvalidRecord {
+                offset,
+                reason: "unsupported version",
+            });
+        }
+        if flags != 0 {
+            return Err(CursorError::InvalidRecord {
+                offset,
+                reason: "unsupported flags",
+            });
+        }
+        let sequence = u64::from_le_bytes(record[8..16].try_into().expect("fixed cursor record"));
+        let expected_crc =
+            u32::from_le_bytes(record[16..20].try_into().expect("fixed cursor record"));
+        if crc32c_parts(&record[..16], &[]) != expected_crc {
+            return Err(CursorError::ChecksumMismatch { offset });
+        }
+        if sequence <= previous {
+            return Err(CursorError::NonMonotonicSequence { offset });
+        }
+        previous = sequence;
+    }
+
+    if length != valid_length {
+        file.set_len(valid_length)?;
+        file.sync_data()?;
+    }
+    Ok(previous)
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    fn cursor_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "asr-applied-cursor-{}-{name}.bin",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn cursor_is_monotonic_idempotent_and_durable_across_reopen() {
+        let path = cursor_path("monotonic");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut cursor = AppliedCursor::open(&path).unwrap();
+            assert_eq!(cursor.last_applied_sequence(), 0);
+            assert!(cursor.advance(4).unwrap());
+            assert!(!cursor.advance(4).unwrap());
+            assert!(matches!(
+                cursor.advance(3),
+                Err(CursorError::SequenceRegression { current: 4, requested: 3 })
+            ));
+            assert!(cursor.advance(9).unwrap());
+        }
+        let cursor = AppliedCursor::open(&path).unwrap();
+        assert_eq!(cursor.last_applied_sequence(), 9);
+        drop(cursor);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cursor_repairs_only_an_incomplete_final_record() {
+        let path = cursor_path("torn");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut cursor = AppliedCursor::open(&path).unwrap();
+            cursor.advance(2).unwrap();
+        }
+        let valid_length = std::fs::metadata(&path).unwrap().len();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"ASR")
+            .unwrap();
+        let cursor = AppliedCursor::open(&path).unwrap();
+        assert_eq!(cursor.last_applied_sequence(), 2);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), valid_length);
+        drop(cursor);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cursor_fails_closed_on_complete_checksum_corruption() {
+        let path = cursor_path("corrupt");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut cursor = AppliedCursor::open(&path).unwrap();
+            cursor.advance(5).unwrap();
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            AppliedCursor::open(&path),
+            Err(CursorError::ChecksumMismatch { offset: 0 })
+        ));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), CURSOR_RECORD_LEN as u64);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn journal_iteration_skips_records_already_covered_by_cursor() {
+        let path = cursor_path("replay-journal");
+        let journal_path = path.with_extension("journal");
+        let _ = std::fs::remove_file(&journal_path);
+        {
+            let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
+            journal.append(1, &AsrEvent::new(EventKind::Final, "second")).unwrap();
+        }
+        let mut journal = DurableEventJournal::open(&journal_path).unwrap();
+        let record = journal.next_record_after(1).unwrap().unwrap();
+        assert_eq!(record.sequence, 2);
+        assert_eq!(record.event.text, "second");
+        assert!(journal.next_record_after(1).unwrap().is_none());
+        let _ = std::fs::remove_file(journal_path);
     }
 }
