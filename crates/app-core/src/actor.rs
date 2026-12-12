@@ -1052,6 +1052,13 @@ impl Actor {
                         result
                     }
                 });
+                // JobFinished is a barrier: no callback accepted before it may enqueue
+                // an ASR message after the actor has closed the active journal.
+                let drained = guarded(&sender, generation, || {
+                    recognizer.drain_events();
+                    Ok(())
+                });
+                let result = result.and(drained);
                 if result.is_ok() {
                     let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
                 }
