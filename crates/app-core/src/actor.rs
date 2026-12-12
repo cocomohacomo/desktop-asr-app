@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use asr_adapter::{Delivery, FeedStats};
 use audio::{PlayRange, Player, PlayerReport, Recorder, RecorderEvent, Source};
-use contract::{Command, CommandResult, CoreEvent, PlaybackMode, RejectCode, StreamEvent};
+use contract::{Command, CommandResult, CoreEvent, NoticeLevel, PlaybackMode, RejectCode, StreamEvent};
 use domain::JobId;
 
 use crate::core::Core;
@@ -724,6 +724,7 @@ impl Actor {
         {
             self.feeding = None;
         }
+        self.close_event_journal(job);
         let mut events = self.core.finish_job(job, error);
         let (more, actions) = self.core.playback_after_change();
         events.extend(more);
@@ -732,6 +733,17 @@ impl Actor {
             events.extend(self.start_catchup());
         }
         self.broadcast(&events);
+    }
+
+    fn close_event_journal(&mut self, job: JobId) {
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.as_ref().is_some_and(|session| session.job == job) {
+            active.take();
+        }
     }
 
     /// Reap completed recognition feeder workers without blocking the actor.
@@ -972,6 +984,48 @@ impl Actor {
             self.perform(vec![PlaybackAction::Stop]);
             events.push(self.core.playback_event());
         }
+        if self.services.engines.is_some() {
+            if let Some(asr_dir) = self.maintenance.asr_dir() {
+                match engine::ActiveJournal::open(
+                    &asr_dir,
+                    self.core.project_state().project_id().as_str(),
+                    job.id,
+                    job.generation.0,
+                    self.engine.generation(),
+                ) {
+                    Ok(journal) => {
+                        let mut active = self
+                            .engine
+                            .journal
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if active.is_some() {
+                            let reason = "前の認識ジャーナルが閉じられていません。".to_owned();
+                            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                            return (
+                                CommandResult::rejected(RejectCode::Conflict, reason),
+                                events,
+                            );
+                        }
+                        *active = Some(journal);
+                    }
+                    Err(error) => {
+                        let reason = format!("認識イベントの保全領域を開けません: {error}");
+                        events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                        return (
+                            CommandResult::rejected(RejectCode::FileAccess, reason),
+                            events,
+                        );
+                    }
+                }
+            } else {
+                events.push(CoreEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    code: "asrEventJournalUnavailable".into(),
+                    message: "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。".into(),
+                });
+            }
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let finalize_on_stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
@@ -998,6 +1052,7 @@ impl Actor {
             Ok(worker) => self.feed_workers.push(worker),
             Err(error) => {
                 self.feeding = None;
+                self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(error.to_string())));
                 return (CommandResult::Accepted, events);
             }
