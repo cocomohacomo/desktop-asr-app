@@ -246,7 +246,7 @@ impl Actor {
         let metrics = Arc::clone(&self.asr_metrics);
         let journal = Arc::clone(&self.engine.journal);
         let sink = Box::new(move |delivery| {
-            let delivery = if matches!(delivery, Delivery::Event(_)) {
+            let delivery = if matches!(&delivery, Delivery::Event(_)) {
                 let mut active = journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 match active
                     .as_mut()
@@ -375,5 +375,92 @@ impl Actor {
 
     pub(super) fn hotwords_report(&mut self, version: u64, result: Result<Vec<String>, String>) {
         self.core.hotwords_applied(version, result);
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    use asr_adapter::{AsrEvent, EventKind};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn journal_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "app-core-asr-event-journal-{}-{}",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn remove_journal(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("owner"));
+    }
+
+    #[test]
+    fn semantic_event_is_synced_before_it_is_returned_for_actor_delivery() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000001").unwrap();
+        let mut session =
+            ActiveJournal::open(&root, "project000000001", job, 7, 3).unwrap();
+        let path = session.journal.path().to_path_buf();
+        let owner = JournalOwner::new("project000000001", job.to_string(), 7).unwrap();
+        let event = AsrEvent::new(EventKind::Final, "durable final");
+
+        let delivery = session.record_delivery(Delivery::Event(event.clone()));
+        assert!(matches!(delivery, Delivery::Event(_)));
+        drop(session);
+
+        let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+        let record = journal.next_record().unwrap().unwrap();
+        assert_eq!(record.sequence, 1);
+        assert_eq!(record.generation, 7);
+        assert_eq!(record.event.text, event.text);
+        assert!(journal.next_record().unwrap().is_none());
+        drop(journal);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn journal_write_failure_becomes_an_explicit_failed_delivery() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000002").unwrap();
+        let mut session =
+            ActiveJournal::open(&root, "project000000002", job, 9, 4).unwrap();
+
+        let delivery = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Partial,
+            "must not enter the durable journal",
+        )));
+        assert!(matches!(delivery, Delivery::Failed(AsrError::Load(_))));
+        drop(session);
+        let path = root.join("events").join(format!(
+            "project000000002-{job}-{:016x}.journal",
+            9
+        ));
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn partial_delivery_is_not_written_to_the_durable_journal() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000003").unwrap();
+        let mut session =
+            ActiveJournal::open(&root, "project000000003", job, 11, 5).unwrap();
+        let path = session.journal.path().to_path_buf();
+
+        let delivery = session.record_delivery(Delivery::Partial(AsrEvent::new(
+            EventKind::Partial,
+            "coalesced",
+        )));
+        assert!(matches!(delivery, Delivery::Partial(_)));
+        assert_eq!(session.journal.last_sequence(), 0);
+        drop(session);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
