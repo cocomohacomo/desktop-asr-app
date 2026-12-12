@@ -70,6 +70,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Add an append-only, versioned, CRC32C-protected applied cursor with exclusive OS file locking, contiguous/idempotent advancement, durable sync, torn-tail repair, and fail-closed complete-record corruption handling.
 - [x] Add journal iteration after a supplied applied sequence.
 - [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
+- [ ] Sync the parent directory when the journal/cursor file is first created, using platform-appropriate semantics; `sync_data` alone does not guarantee the containing directory entry survives sudden power loss.
 - [ ] Add crash/fault injection and Linux/Windows validation.
 - [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
 
@@ -80,7 +81,8 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - Each 20-byte record contains magic `ASRC`, version 1, zero flags, a little-endian applied journal sequence, and CRC32C over the first 16 bytes. The first sequence must be 1 and each later record must be exactly previous + 1.
 - Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
 - Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
-- Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-monotonic, or checksum-invalid records fail closed.
+- Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-contiguous, or checksum-invalid records fail closed.
+- File record contents are synchronized with `sync_data`; parent-directory entry durability on first creation is not yet implemented and remains a gate before recovery is wired into production.
 - `next_record_after` fully validates records while skipping sequences already covered by the cursor, and fails closed if the cursor is ahead of the journal's validated last sequence.
 - **Crash boundary:** Core application and cursor advancement are not one transaction. If the process crashes after Core mutation but before cursor sync, the event may be replayed. The Core must deduplicate by durable event identity (or share a transaction with cursor persistence) before this cursor can support an exactly-once claim.
 
