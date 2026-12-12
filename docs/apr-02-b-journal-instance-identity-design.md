@@ -83,3 +83,19 @@ Before the cursor is used for production replay, its persisted header/records mu
 - No change to recording/audio durability.
 
 The next unit after this identity foundation is cursor-to-journal binding, followed by a Core transaction design that commits document mutation and applied identity in the same vdoc snapshot. Only after those contracts and crash tests pass may journal replay be connected to Actor/EventPump.
+
+
+## 9. Cursor identity binding implementation status
+
+Implemented on branch `feat/apr02b-bind-applied-cursor-journal-id-20261212`:
+
+- New identity-bound cursor files use a 32-byte `ASCI` preamble containing version, 16-byte journal instance ID, reserved bytes, and CRC32C.
+- `DurableEventJournal::open_applied_cursor()` derives the companion cursor path and binds it to the journal's validated identity.
+- `AppliedCursor::open_for_journal(path, journal_id)` validates canonical lowercase 32-character hexadecimal IDs.
+- A cursor copied from another journal fails with an identity mismatch before any cursor record is changed.
+- Existing sequence-only cursor files are rejected by the identity-bound API; no identity is inferred or retroactively attached.
+- Legacy journals with no instance ID cannot open an identity-bound cursor.
+- Cursor record scanning begins after the validated preamble; only a torn final record is truncated. A malformed preamble or complete record corruption fails closed.
+- First creation synchronizes the cursor file and the parent directory where supported. Windows directory-entry durability remains explicitly unclaimed by the current shared platform helper.
+
+This is still a storage-identity primitive only. It does not make Core document mutation and cursor advancement atomic, and it does not authorize production replay or EventPump/Actor integration.

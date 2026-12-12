@@ -68,6 +68,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Fail closed on complete-record checksum/header corruption; preserve unknown event-kind values.
 - [x] Exclude Partial from durable records.
 - [x] Add an append-only, versioned, CRC32C-protected applied cursor with exclusive OS file locking, contiguous/idempotent advancement, durable sync, torn-tail repair, and fail-closed complete-record corruption handling.
+- [x] Bind the production-facing cursor-open API to the journal's immutable instance ID using a checksummed cursor preamble; reject copied, legacy-unbound, and mismatched cursors without modifying their bytes.
 - [x] Add journal iteration after a supplied applied sequence.
 - [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
 - [ ] Sync the parent directory when the journal/cursor file is first created, using platform-appropriate semantics; `sync_data` alone does not guarantee the containing directory entry survives sudden power loss.
@@ -123,3 +124,10 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 ## Immediate next coding unit
 
 APR-02-A is complete and merged in PR #39. The deterministic test exercises the actual EventPump and Actor mailbox envelope/accounting path. APR-02-B now has a durable monotonic cursor and journal filtering primitive. The remaining blockers are durable idempotent Core application, the crash boundary between Core application and cursor advancement, and session/job ownership. The journal and cursor remain standalone primitives until Core application is bound to durable event identity and owning session/job recovery semantics are verified. The cursor's append is durable, but it is not transactionally coupled to Core application. Cursor sequence advances are contiguous; a caller cannot intentionally skip a Final by jumping ahead. Before queue integration, review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown.
+
+
+### APR-02-B cursor identity binding status
+
+The identity-bound cursor primitive is implemented on `feat/apr02b-bind-applied-cursor-journal-id-20261212`. New bound cursor files persist the journal's 128-bit instance ID in a checksummed 32-byte preamble. The journal exposes `open_applied_cursor()`, which cannot be used for legacy journals without an ID. The standalone `AppliedCursor::open` remains for compatibility but is not suitable for production replay. Identity mismatch, legacy cursor adoption, malformed header, torn-tail recovery, and matching reopen behavior have dedicated tests.
+
+Still outstanding: transactional/idempotent Core application, session/job ownership and recovery semantics, fault injection, and Linux/Windows CI. Do not connect this primitive to EventPump/Actor or claim exactly-once application yet.
