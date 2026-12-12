@@ -741,13 +741,10 @@ impl Actor {
         generation: u64,
         signal: engine::JournalFailureSignal,
     ) -> Result<(), String> {
-        let asr_dir = self
-            .maintenance
-            .asr_dir()
-            .ok_or_else(|| {
-                "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
-                    .to_owned()
-            })?;
+        let asr_dir = self.maintenance.asr_dir().ok_or_else(|| {
+            "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
+                .to_owned()
+        })?;
         let mut active = self
             .engine
             .journal
@@ -1023,11 +1020,8 @@ impl Actor {
         let stop = Arc::clone(&journal_signal.stop);
         let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
         if self.services.engines.is_some()
-            && let Err(reason) = self.open_event_journal(
-                job.id,
-                job.generation.0,
-                journal_signal.clone(),
-            )
+            && let Err(reason) =
+                self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
         {
             events.extend(self.core.finish_job(job.id, Some(reason.clone())));
             return (
