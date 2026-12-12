@@ -25,6 +25,18 @@ pub struct JournalOwner {
     pub generation: u64,
 }
 
+/// A metadata-only candidate for explicit recovery review.
+///
+/// Discovery does not open, repair, or replay the journal. Callers must subsequently
+/// use `DurableEventJournal::open_owned` with this owner; that operation verifies the
+/// immutable journal instance ID against the journal header before any tail repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedJournalCandidate {
+    pub path: PathBuf,
+    pub owner: JournalOwner,
+    pub journal_id: String,
+}
+
 impl JournalOwner {
     pub fn new(
         project_id: impl Into<String>,
@@ -664,6 +676,45 @@ fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
     ))
 }
 
+/// Discover journal files with a valid durable owner sidecar.
+///
+/// This is an inventory operation only: it never opens the journal for writing,
+/// repairs torn tails, advances cursors, or applies events. Missing or corrupt owner
+/// metadata fails the scan closed. A returned candidate is not yet trusted for replay:
+/// callers must reopen it with `open_owned`, which verifies the journal's embedded
+/// immutable instance ID against the sidecar before any recovery mutation.
+pub fn discover_owned_journals(
+    directory: impl AsRef<Path>,
+) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
+    let directory = directory.as_ref();
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(JournalError::Io(error)),
+    };
+
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(JournalError::Io)?;
+        let file_type = entry.file_type().map_err(JournalError::Io)?;
+        if !file_type.is_file()
+            || entry.path().extension().is_none_or(|extension| extension != "journal")
+        {
+            continue;
+        }
+
+        let path = entry.path();
+        let (owner, journal_id) = read_owner(&path.with_extension("owner"))?;
+        candidates.push(OwnedJournalCandidate {
+            path,
+            owner,
+            journal_id,
+        });
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(candidates)
+}
+
 fn write_owner_if_absent(
     path: &Path,
     owner: &JournalOwner,
@@ -926,6 +977,61 @@ mod owner_tests {
         assert_eq!(std::fs::read(&second).unwrap(), before);
         remove_pair(&first);
         remove_pair(&second);
+    }
+
+    #[test]
+    fn discovery_lists_only_owned_journals_without_mutating_them() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-discovery-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("first.journal");
+        let second = directory.join("second.journal");
+        {
+            let mut journal = DurableEventJournal::open_owned(&first, &owner(7)).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "keep-first"))
+                .unwrap();
+        }
+        {
+            let mut journal = DurableEventJournal::open_owned(&second, &owner(8)).unwrap();
+            journal
+                .append(8, &AsrEvent::new(EventKind::Final, "keep-second"))
+                .unwrap();
+        }
+        let first_before = std::fs::read(&first).unwrap();
+        let second_before = std::fs::read(&second).unwrap();
+
+        let candidates = discover_owned_journals(&directory).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].path, first);
+        assert_eq!(candidates[0].owner, owner(7));
+        assert_eq!(candidates[1].path, second);
+        assert_eq!(candidates[1].owner, owner(8));
+        assert!(candidates.iter().all(|candidate| candidate.journal_id.len() == 32));
+        assert_eq!(std::fs::read(&first).unwrap(), first_before);
+        assert_eq!(std::fs::read(&second).unwrap(), second_before);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn discovery_fails_closed_when_a_journal_has_no_owner_sidecar() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-discovery-unowned-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("unowned.journal");
+        drop(DurableEventJournal::open(&path).unwrap());
+
+        assert!(matches!(
+            discover_owned_journals(&directory),
+            Err(JournalError::OwnerRequired)
+        ));
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
