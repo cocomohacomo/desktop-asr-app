@@ -1022,11 +1022,11 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
     // A sequence gap is rejected before the document can be changed.
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    job.generation.0,
-        core    3,
-        core    final_event("欠番", (1.0, 2.0)),
-        core)
+            journal_id,
+            job.generation.0,
+            3,
+            final_event("欠番", (1.0, 2.0)),
+        )
             .is_err()
     );
     assert_eq!(texts(&core), vec!["永続化対象"]);
@@ -1079,11 +1079,11 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    job.generation.0,
-        core    1,
-        core    AsrEvent::new(EventKind::Partial, "途中"),
-        core)
+            journal_id,
+            job.generation.0,
+            1,
+            AsrEvent::new(EventKind::Partial, "途中"),
+        )
             .is_err()
     );
     assert_eq!(
@@ -1108,11 +1108,11 @@ fn journaled_event_requires_an_active_recognition_job() {
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    1,
-        core    1,
-        core    final_event("まだ適用しない", (0.0, 1.0)),
-        core)
+            journal_id,
+            1,
+            1,
+            final_event("まだ適用しない", (0.0, 1.0)),
+        )
             .is_err()
     );
     assert_eq!(
@@ -1170,11 +1170,11 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    job.generation.0,
-        core    1,
-        core    final_event("保存中は拒否", (0.0, 1.0)),
-        core)
+            journal_id,
+            job.generation.0,
+            1,
+            final_event("保存中は拒否", (0.0, 1.0)),
+        )
             .is_err()
     );
     assert_eq!(
@@ -1189,11 +1189,11 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
     core.save_finished(saved);
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    job.generation.0,
-        core    1,
-        core    final_event("保存後に適用", (0.0, 1.0)),
-        core)
+            journal_id,
+            job.generation.0,
+            1,
+            final_event("保存後に適用", (0.0, 1.0)),
+        )
             .unwrap()
             .0
     );
@@ -1215,11 +1215,11 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
         core.apply_journaled_event(
-        core    journal_id,
-        core    job.generation.0,
-        core    1,
-        core    final_event("読み取り専用", (0.0, 1.0)),
-        core)
+            journal_id,
+            job.generation.0,
+            1,
+            final_event("読み取り専用", (0.0, 1.0)),
+        )
             .is_err()
     );
     assert_eq!(
