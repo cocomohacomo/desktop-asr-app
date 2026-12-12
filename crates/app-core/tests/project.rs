@@ -1046,3 +1046,22 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
     assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
     assert!(core.document().segments().is_empty());
 }
+
+#[test]
+fn journaled_event_requires_an_active_recognition_job() {
+    let dir = dir("journaled-no-job");
+    let wav = dir.join("input.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    let (result, _) = core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    assert_eq!(result, CommandResult::Accepted);
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    assert!(
+        core.apply_journaled_event(journal_id, 1, final_event("まだ適用しない", (0.0, 1.0)))
+            .is_err()
+    );
+    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert!(core.document().segments().is_empty());
+}
