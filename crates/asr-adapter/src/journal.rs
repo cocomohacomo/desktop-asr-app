@@ -478,6 +478,7 @@ fn sync_parent_directory(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // Keep the cross-platform fallible sync interface; Unix can fail here.
 fn sync_parent_directory(_path: &Path) -> io::Result<()> {
     // Windows directory-entry durability is not claimed by this implementation.
     // The file itself is fully synchronized before open() returns.
