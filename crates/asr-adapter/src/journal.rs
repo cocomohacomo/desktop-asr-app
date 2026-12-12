@@ -93,8 +93,12 @@ impl std::fmt::Display for JournalError {
                 write!(f, "ASR journal payload is too large: {length}")
             }
             Self::InvalidOwner => write!(f, "invalid ASR journal owner identity"),
-            Self::OwnerRequired => write!(f, "existing ASR journal has no valid durable owner binding"),
-            Self::OwnerMismatch => write!(f, "ASR journal owner or journal instance identity does not match"),
+            Self::OwnerRequired => {
+                write!(f, "existing ASR journal has no valid durable owner binding")
+            }
+            Self::OwnerMismatch => {
+                write!(f, "ASR journal owner or journal instance identity does not match")
+            }
         }
     }
 }
@@ -594,7 +598,11 @@ fn encode_owner(owner: &JournalOwner, journal_id: &str) -> Result<[u8; OWNER_REC
 
 fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
     let mut file = File::open(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound { JournalError::OwnerRequired } else { JournalError::Io(error) }
+        if error.kind() == io::ErrorKind::NotFound {
+            JournalError::OwnerRequired
+        } else {
+            JournalError::Io(error)
+        }
     })?;
     let mut bytes = [0_u8; OWNER_RECORD_LEN];
     file.read_exact(&mut bytes).map_err(JournalError::Io)?;
@@ -614,12 +622,18 @@ fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
     let job_id = std::str::from_utf8(&bytes[24..40])
         .map_err(|_| JournalError::OwnerRequired)?
         .to_owned();
-    let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
+    let generation =
+        u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
     let journal_id = std::str::from_utf8(&bytes[48..80])
         .map_err(|_| JournalError::OwnerRequired)?
         .to_owned();
-    if !valid_journal_id(&journal_id) { return Err(JournalError::OwnerRequired); }
-    Ok((JournalOwner::new(project_id, job_id, generation)?, journal_id))
+    if !valid_journal_id(&journal_id) {
+        return Err(JournalError::OwnerRequired);
+    }
+    Ok((
+        JournalOwner::new(project_id, job_id, generation)?,
+        journal_id,
+    ))
 }
 
 fn write_owner_if_absent(
@@ -631,7 +645,11 @@ fn write_owner_if_absent(
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return if read_owner(path)? == (*owner, journal_id.to_owned()) { Ok(()) } else { Err(JournalError::OwnerMismatch) };
+            return if read_owner(path)? == (*owner, journal_id.to_owned()) {
+                Ok(())
+            } else {
+                Err(JournalError::OwnerMismatch)
+            };
         }
         Err(error) => return Err(JournalError::Io(error)),
     };
@@ -770,7 +788,10 @@ mod owner_tests {
     use super::*;
 
     fn owner_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("asr-journal-owner-{}-{name}.journal", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "asr-journal-owner-{}-{name}.journal",
+            std::process::id()
+        ))
     }
 
     fn remove_pair(path: &Path) {
@@ -788,7 +809,10 @@ mod owner_tests {
         remove_pair(&path);
         drop(DurableEventJournal::open_owned(&path, &owner(7)).unwrap());
         drop(DurableEventJournal::open_owned(&path, &owner(7)).unwrap());
-        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(8)), Err(JournalError::OwnerMismatch)));
+        assert!(matches!(
+            DurableEventJournal::open_owned(&path, &owner(8)),
+            Err(JournalError::OwnerMismatch)
+        ));
         remove_pair(&path);
     }
 
@@ -797,7 +821,10 @@ mod owner_tests {
         let path = owner_path("unbound");
         remove_pair(&path);
         drop(DurableEventJournal::open(&path).unwrap());
-        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(1)), Err(JournalError::OwnerRequired)));
+        assert!(matches!(
+            DurableEventJournal::open_owned(&path, &owner(1)),
+            Err(JournalError::OwnerRequired)
+        ));
         assert!(!path.with_extension("owner").exists());
         remove_pair(&path);
     }
@@ -811,7 +838,10 @@ mod owner_tests {
         let mut bytes = std::fs::read(&owner_file).unwrap();
         bytes[24] ^= 1;
         std::fs::write(&owner_file, &bytes).unwrap();
-        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(1)), Err(JournalError::OwnerRequired)));
+        assert!(matches!(
+            DurableEventJournal::open_owned(&path, &owner(1)),
+            Err(JournalError::OwnerRequired)
+        ));
         remove_pair(&path);
     }
 
@@ -819,7 +849,10 @@ mod owner_tests {
     fn invalid_owner_ids_are_rejected_before_journal_creation() {
         let path = owner_path("invalid");
         remove_pair(&path);
-        assert!(matches!(JournalOwner::new("../unsafe", "job0000000000001", 1), Err(JournalError::InvalidOwner)));
+        assert!(matches!(
+            JournalOwner::new("../unsafe", "job0000000000001", 1),
+            Err(JournalError::InvalidOwner)
+        ));
         assert!(!path.exists());
         remove_pair(&path);
     }
