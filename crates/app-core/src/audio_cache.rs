@@ -8,10 +8,12 @@
 //! - 書きかけは一時名で書いてから名前を変える（途中で落ちても壊れた写しを残さない）。
 //! - 使うたびに更新日時を進め、[`KEEP_DAYS`] 日使っていない写しは消す（今使うものは消さない）。
 
-use std::fs::File;
+use fs4::FileExt;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use audio::AudioSource;
@@ -22,11 +24,35 @@ pub const KEEP_DAYS: u64 = 14;
 /// Hard ceiling for cached audio; source files remain usable when the cache is full.
 pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+const CACHE_LOCK_FILE_SUFFIX: &str = ".audio-cache.lock";
+
+/// In-process gates complement the OS lock: some platforms scope advisory file
+/// locks to a process, while separate `AudioCache` instances still need to serialize.
+type CacheGate = Arc<Mutex<()>>;
+type CacheGateRegistry = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
+
+static CACHE_GATES: OnceLock<CacheGateRegistry> = OnceLock::new();
+
+fn shared_gate(dir: &Path) -> CacheGate {
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let gates = CACHE_GATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut gates = gates
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+        return gate;
+    }
+    let gate = Arc::new(Mutex::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioCache {
     dir: PathBuf,
-    /// Serialize capacity checks and writes across concurrent cache requests in this process.
-    gate: Arc<Mutex<()>>,
+    /// Shared by all instances that resolve to the same cache directory in this process.
+    gate: CacheGate,
 }
 
 impl AudioCache {
@@ -35,7 +61,7 @@ impl AudioCache {
             .map_err(|e| format!("音声の写しの置き場を作れません（{}）: {e}", dir.display()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
-            gate: Arc::new(Mutex::new(())),
+            gate: shared_gate(dir),
         })
     }
 
@@ -46,10 +72,11 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
-        let _guard = self
+        let _process_guard = self
             .gate
             .lock()
             .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
+        let _file_guard = self.lock_across_processes()?;
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),
@@ -92,6 +119,36 @@ impl AudioCache {
             slice: None,
             extension: Some(extension.to_owned()),
         })
+    }
+
+    /// Hold a stable lock-file inode while checking quota, pruning, and copying.
+    /// The file is never removed by prune, so all cooperating processes lock the
+    /// same inode for the same canonical cache directory.
+    fn lock_file_path(&self) -> Result<PathBuf, String> {
+        let cache_dir = std::fs::canonicalize(&self.dir)
+            .map_err(|error| format!("音声キャッシュの場所を確認できません: {error}"))?;
+        let parent = cache_dir.parent().unwrap_or(&cache_dir);
+        let directory_name = cache_dir
+            .file_name()
+            .unwrap_or(std::ffi::OsStr::new("cache"))
+            .to_string_lossy();
+        Ok(parent.join(format!(".{directory_name}{CACHE_LOCK_FILE_SUFFIX}")))
+    }
+
+    fn lock_across_processes(&self) -> Result<File, String> {
+        // Keep the coordination file beside, not inside, the payload directory.
+        // Existing callers enumerate the audio directory as audio files only.
+        let path = self.lock_file_path()?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("音声キャッシュのロックを開けません: {error}"))?;
+        FileExt::lock(&file)
+            .map_err(|error| format!("音声キャッシュをロックできません: {error}"))?;
+        Ok(file)
     }
 
     fn copy(&self, source: &AudioSource, sha256: &str, target: &Path) -> Result<(), String> {
@@ -254,7 +311,14 @@ mod tests {
 
         // 記録と違う内容は写さない（書きかけも残さない）。
         assert!(cache.ensure(&inside, &sha(b"other"), "wav").is_err());
-        assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 0);
+        let remaining_entries = std::fs::read_dir(dir.join("cache"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .count();
+        assert_eq!(
+            remaining_entries, 0,
+            "failed copies must leave no cache payload"
+        );
 
         let local = cache.ensure(&inside, &sha(b"audio-bytes"), "wav").unwrap();
         assert_eq!(std::fs::read(&local.path).unwrap(), b"audio-bytes");
@@ -269,5 +333,126 @@ mod tests {
             local.path
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cross_instance_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn independently_opened_caches_share_the_same_in_process_gate() {
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-shared-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = AudioCache::open(&dir).unwrap();
+        let second = AudioCache::open(&dir).unwrap();
+        assert!(Arc::ptr_eq(&first.gate, &second.gate));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_lock_file_survives_pruning_and_is_stable() {
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-lock-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir).unwrap();
+        let lock_path = cache.lock_file_path().unwrap();
+        {
+            let _lock = cache.lock_across_processes().unwrap();
+            cache.prune(&dir.join("keep.wav"));
+            assert!(lock_path.exists());
+        }
+        let lock_again = cache.lock_across_processes().unwrap();
+        assert!(lock_path.exists());
+        drop(lock_again);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn separate_cache_instances_serialize_threads_before_quota_checks() {
+        let dir = std::env::temp_dir().join(format!(
+            "audio-cache-instance-serialization-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = AudioCache::open(&dir).unwrap();
+        let second = AudioCache::open(&dir).unwrap();
+        let held = first.gate.lock().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _gate = second.gate.lock().unwrap();
+            finished_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(finished_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(held);
+        finished_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn audio_cache_lock_serializes_across_processes() {
+        const CHILD_DIR_ENV: &str = "DESKTOP_ASR_CACHE_LOCK_CHILD_DIR";
+        if let Some(raw_dir) = std::env::var_os(CHILD_DIR_ENV) {
+            let dir = PathBuf::from(raw_dir);
+            std::fs::write(dir.join("child-started"), b"started").unwrap();
+            let cache = AudioCache::open(&dir).unwrap();
+            let _lock = cache.lock_across_processes().unwrap();
+            std::fs::write(dir.join("child-acquired"), b"acquired").unwrap();
+            return;
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("audio-cache-cross-process-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir).unwrap();
+        let parent_lock = cache.lock_across_processes().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("audio_cache_lock_serializes_across_processes")
+            .arg("--nocapture")
+            .env(CHILD_DIR_ENV, &dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let started = dir.join("child-started");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !started.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            started.exists(),
+            "child process did not reach its lock attempt"
+        );
+        let acquired = dir.join("child-acquired");
+        let lock_wait_deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while !acquired.exists() && std::time::Instant::now() < lock_wait_deadline {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before acquiring the lock"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !acquired.exists(),
+            "child acquired the cache lock while the parent still held it"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child should be blocked on the OS lock"
+        );
+
+        drop(parent_lock);
+        let status = child.wait().unwrap();
+        assert!(status.success(), "child lock worker failed: {status}");
+        assert!(dir.join("child-acquired").exists());
+        drop(cache);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

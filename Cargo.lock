@@ -94,6 +94,7 @@ name = "asr-adapter"
 version = "0.1.0"
 dependencies = [
  "events",
+ "fs4",
  "libloading",
  "serde",
  "serde_json",

@@ -283,3 +283,81 @@ Cursor実機受入では次を確認する。
 - **リリース判定**: APR-01修正、APR-02のメモリ上限方針確定、実機受入結果を確認するまで「リリース可」とは判定しない。
 
 この文書の指摘は、対象コミットのコードパスから確認したものと、負荷・実機での再現を要するリスクを分けて記載している。実行時に必ず発生すると断言できない項目は、修正前に再現・計測テストを追加してから対応する。
+
+
+## 12. 2026-12-12 実装フォローアップ（PR #40候補）
+
+- 基準main: `cb94e291fd0d949ecae4a73d18a979d8f86bed82`
+- 変更ブランチ: `feat/apr-02-b-applied-cursor-20261212`
+- 検証方式: GitHub上の差分レビュー。CI投入前の段階で、ローカルビルド/テストは未実施。
+
+### APR-05: メモリ監視の再利用・間隔制御
+
+**実装修正**
+- `LiveEngines` のインスタンス内で `sysinfo::System` を1回生成し、繰り返し再利用する。
+- 最終更新時刻と空きメモリ値をキャッシュし、OSメモリrefreshを3秒間隔に制限する。
+- Actorからの呼び出しはMutexで保護し、同時呼び出しでもSystemを並行refreshしない。
+- 間隔境界の単体テストを追加。
+
+**残る検証**
+- Windows/LinuxのCIでコンパイルとテストを確認する。
+- 実機でEngine maintenanceのメッセージ頻度、Actor message処理時間p95、メモリ測定p95を計測する。
+- 起動直後は初回呼び出しでrefreshし、その後は最大3秒の古さを許容する設計である。メモリ不足判定に即時再測定が必要な経路が別途ある場合は、専用force-refresh APIを追加する。
+
+### APR-07: AudioCacheの共有容量競合
+
+**実装修正**
+- 同一プロセス内のAudioCacheインスタンスは、canonicalized cache directory単位の共有Mutexを利用する。
+- 各ensure処理はキャッシュpayloadディレクトリの親に置く安定した `.<directory>.audio-cache.lock` を開き、OS排他ロックを保持したまま容量確認、prune、コピー、touchまで実行する。ロックファイルは音声ファイル一覧と容量計測の対象に含めない。
+- ロックファイルはprune対象から除外し、ロック中に削除されて別inodeになる競合を防ぐ。
+- 別インスタンスの共有ゲート、ロックファイルの維持、スレッド間直列化、別プロセス間ロックを検証するテストを追加。
+- コピー失敗時の既存テストはロック用ファイルをキャッシュpayloadとして数えないよう修正。
+
+**残る検証**
+- Linux/Windows CIでOSロック試験を通す。
+- 複数プロセスが同時に異なる音声をensureする負荷試験で、実ファイル総量が2GiBを超えないことを確認する。
+- この保証は同じロックファイル/OSロック方式に従う現行バージョン同士の協調動作を前提とする。ロックを無視する旧バージョンや、ロック意味論を保証しない特殊ファイルシステムとの混在は保証対象外。
+
+### APR-02-B: 適用済みカーソルの基礎実装
+
+**実装修正**
+- versioned fixed-record（20 bytes）append-only cursor、CRC32C、排他OS lock、sync_dataを追加。
+- torn final recordのみ切り詰め、完全な破損はfail-closedとする。
+- カーソルの連続シーケンス進行を強制し、回帰・飛び越しを拒否する。
+- journal最終sequenceよりcursorが先行する場合にエラーとする。
+- 既適用sequenceより後ろのjournal recordを順次読むAPIを追加。
+
+**未解決の安全境界**
+- CoreのFinal適用とcursor更新は同一トランザクションではない。Core更新後、cursor同期前のクラッシュでFinalが再送される可能性がある。
+- 現行 `TextStage` のFinal対応表はプロセス内状態で、document resetで消える。Finalイベント自体の適用も同じイベントを再適用すると新しいChunk/Segmentを追加し得る。そのため、現状のCoreは再起動をまたぐ重複適用に対して冪等ではない。
+- Core側へ永続イベントIDの重複排除を実装し、project save/recoveryとcursorの永続化順序を決めるまで、Exactly-once・journal replay完了とは扱わない。
+- journal/cursorファイル初回作成時の親ディレクトリエントリ同期も未実装。ファイルrecordの`sync_data`だけで電源断時の新規ファイル名の永続性まで保証すると主張しない。Linux/Windows別のdirectory durability処理とfault試験を追加してからproduction recoveryへ接続する。
+- session/job ownership、journal location、cursor lifetime、クラッシュ復旧責任も未確定。APR-02-CのRAM queue有界化・spill接続は、この境界が解決するまで開始しない。
+
+### リリースゲートとして残る項目
+
+| 項目 | 状態 | 完了条件 |
+|---|---|---|
+| APR-02-B Core冪等適用 | 未完了 | durable event identity、再起動後dedupe、Core state/journalとcursorの順序保証 |
+| APR-02-B owner/session回復 | 未完了 | journal/cursorの所有単位と復旧/削除ポリシー |
+| APR-02-C RAM queue + durable spill | 未着手 | 非損失の順序保証、disk-full時のdegraded state、RAM実測 |
+| APR-02-D Actor integration/barriers | 未着手 | 全sender経路でFinal-before-JobFinished/Shutdownを保証 |
+| APR-02-E fault/stress/recovery | 未着手 | append/fsync/cursor/kill/disk-full/long-session試験 |
+| ED-01〜05 | 実機/統合試験待ち | `docs/ed-01-05-device-acceptance-plan.md` の全受入項目に証跡を付ける |
+
+CI成功だけで、ED実機試験や長時間ストレス試験を代替しない。
+
+
+### 既存APR指摘のmain統合状況（PR #40候補ブランチ時点）
+
+| ID | 対応状況 | 統合先 |
+|---|---|---|
+| APR-01 | 修正済み。PCM退避をマルチチャンネルframe境界に合わせ、異常入力を拒否する回帰テストを追加 | PR #34、main |
+| APR-03 | 修正済み。TextStage投影のSegment検索を一括lookupへ変更 | PR #34、main |
+| APR-04 | 修正済み。キュー時間をinterleaved sample数ではなくframe数から算出 | PR #34、main |
+| APR-05 | 本ブランチでSystem再利用・3秒間隔refreshを実装。CI/実機計測待ち | PR #40候補 |
+| APR-06 | 修正済み。範囲選択テキスト抽出の二次探索を線形化 | PR #34、main |
+| APR-07 | 本ブランチで共有MutexとOSロックを実装。複数プロセスCI/負荷試験待ち | PR #40候補 |
+| APR-02 | A計測・低速consumer試験済み。Bカーソル基礎実装中。C/D/Eは未完了 | PR #37〜#39 + PR #40候補 |
+
+APR-01/03/04/06は過去レビュー当時の指摘であり、未修正残課題として扱わない。APR-05/07は本ブランチでコード変更を追加した段階であり、PRマージとCI合格までは完了扱いにしない。

@@ -6,11 +6,11 @@ Branch: `test/apr-02-a-slow-consumer-integration-20261212`
 
 ## Status
 
-APR-02-A cross-layer accounting is merged in PR #38 (`fd37a037e90a246d7cb0099be070e55c9db517a1`). `AsrPipelineStats` combines EventPump and Actor mailbox state without adding synchronization to ASR producer callbacks. The combined pending count is deliberately a conservative upper bound: while the single EventPump handler hands one delivery to Actor, that same item can briefly appear in both layer snapshots, so the count can overstate by at most one. Payload bytes remain a sum of layer estimates, not allocator-exact memory. Queue semantics remain unchanged; both queues are still unbounded and lossless.
+APR-02-A cross-layer accounting and the deterministic slow-consumer integration test are merged in PRs #38 and #39 (`cb94e291fd0d949ecae4a73d18a979d8f86bed82`). `AsrPipelineStats` combines EventPump and Actor mailbox state without adding synchronization to ASR producer callbacks. The combined pending count is deliberately a conservative upper bound: while the single EventPump handler hands one delivery to Actor, that same item can briefly appear in both layer snapshots, so the count can overstate by at most one. Payload bytes remain a sum of layer estimates, not allocator-exact memory. Queue semantics remain unchanged; both queues are still unbounded and lossless.
 
-APR-02-B journal format is merged in PR #37. It uses an explicit versioned DTO, stable event-kind codes (including lossless unknown-kind preservation), journal-global sequence, engine generation, stream identity, payload length, CRC32C, and fixed record framing. Append calls `sync_data` before acknowledging; an I/O failure poisons the writer until reopen. Startup validation streams one bounded record at a time, truncates only an incomplete final header/payload, and fails closed on complete-record corruption. Partial remains in the in-memory coalescing slot. The journal is not yet connected to EventPump or Actor; applied cursor and replay semantics remain outstanding.
+APR-02-B journal format is merged in PR #37. It uses an explicit versioned DTO, stable event-kind codes (including lossless unknown-kind preservation), contiguous journal-global sequence beginning at 1, engine generation, stream identity, payload length, CRC32C, and fixed record framing. The current branch additionally rejects complete records whose journal sequence has a gap. Append calls `sync_data` before acknowledging; an I/O failure poisons the writer until reopen. Startup validation streams one bounded record at a time, truncates only an incomplete final header/payload, and fails closed on complete-record corruption. Partial remains in the in-memory coalescing slot. The journal is not yet connected to EventPump or Actor. APR-02-B now includes an append-only applied cursor and journal filtering primitive; durable Core deduplication and owner/session recovery remain outstanding.
 
-Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics remain separate layer snapshots. The public AsrPipelineStats combines them conservatively; a deterministic slow-consumer integration test across both layers remains outstanding.
+Current Actor metrics expose accepted, applied, stale-generation rejection, send failures, pending/peak pending, approximate queued payload bytes/peak, oldest pending age, and Partial/semantic/control counts. Payload-byte accounting covers the principal heap-backed fields of `AsrEvent` and is an estimate, not allocator-exact RSS. Failed sends are excluded from accepted and release their pending accounting. Deterministic unit tests cover normal completion, stale rejection, and send failure. EventPump and Actor metrics remain separate layer snapshots. The public AsrPipelineStats combines them conservatively. PR #39 adds a deterministic slow-consumer integration test across both layers, including Final ordering and zero pending counters after drain.
 
 ## Confirmed current topology
 
@@ -56,7 +56,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Track these metrics at Actor ASR ingress and EventPump ingress; snapshots remain layer-specific.
 - Distinguish ASR Final/semantic events from coalescible Partial and non-ASR control messages.
 - [x] Actor pending and byte counters release on normal handling, stale-generation rejection, shutdown drain, and send failure; panic/unwind releases pending via envelope Drop and leaves accepted/applied divergence visible.
-- [ ] Add and validate a deterministic slow-consumer integration test proving both queue layers contribute to the combined snapshot during sustained backlog, with ordered Final delivery and zero residual pending after drain.
+- [x] Add and validate a deterministic slow-consumer integration test proving both queue layers contribute to the combined snapshot during sustained backlog, with ordered Final delivery and zero residual pending after drain (PR #39, Linux/Windows CI passed).
 - Do not change delivery or dropping behavior in this phase.
 
 ### APR-02-B: Durable event journal format
@@ -67,9 +67,24 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Stream validation/recovery one bounded record at a time; truncate only incomplete final headers/payloads.
 - [x] Fail closed on complete-record checksum/header corruption; preserve unknown event-kind values.
 - [x] Exclude Partial from durable records.
-- [ ] Add applied cursor and replay idempotency semantics.
+- [x] Add an append-only, versioned, CRC32C-protected applied cursor with exclusive OS file locking, contiguous/idempotent advancement, durable sync, torn-tail repair, and fail-closed complete-record corruption handling.
+- [x] Add journal iteration after a supplied applied sequence.
+- [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
+- [ ] Sync the parent directory when the journal/cursor file is first created, using platform-appropriate semantics; `sync_data` alone does not guarantee the containing directory entry survives sudden power loss.
 - [ ] Add crash/fault injection and Linux/Windows validation.
 - [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
+
+
+### Applied cursor record contract (APR-02-B)
+
+- The cursor is a companion file derived from the journal path with the `.cursor` extension.
+- Each 20-byte record contains magic `ASRC`, version 1, zero flags, a little-endian applied journal sequence, and CRC32C over the first 16 bytes. The first sequence must be 1 and each later record must be exactly previous + 1.
+- Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
+- Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
+- Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-contiguous, or checksum-invalid records fail closed.
+- File record contents are synchronized with `sync_data`; parent-directory entry durability on first creation is not yet implemented and remains a gate before recovery is wired into production.
+- `next_record_after` fully validates records while skipping sequences already covered by the cursor, and fails closed if the cursor is ahead of the journal's validated last sequence.
+- **Crash boundary:** Core application and cursor advancement are not one transaction. If the process crashes after Core mutation but before cursor sync, the event may be replayed. The Core must deduplicate by durable event identity (or share a transaction with cursor persistence) before this cursor can support an exactly-once claim.
 
 ### APR-02-C: Bounded in-memory queue with durable overflow
 
@@ -107,4 +122,4 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 
 ## Immediate next coding unit
 
-Complete APR-02-A with a deterministic slow-consumer integration test spanning EventPump and Actor. The current test branch exercises the actual EventPump and Actor mailbox envelope/accounting path; CI and code review must validate it before marking complete. Then implement the APR-02-B applied cursor and replay idempotency contract: cursor framing/version/checksum, monotonicity, atomic replace and durable sync, and the crash boundary between Core application and cursor commit. The journal remains standalone until replay and ownership semantics are verified. Before queue integration, review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown.
+APR-02-A is complete and merged in PR #39. The deterministic test exercises the actual EventPump and Actor mailbox envelope/accounting path. APR-02-B now has a durable monotonic cursor and journal filtering primitive. The remaining blockers are durable idempotent Core application, the crash boundary between Core application and cursor advancement, and session/job ownership. The journal and cursor remain standalone primitives until Core application is bound to durable event identity and owning session/job recovery semantics are verified. The cursor's append is durable, but it is not transactionally coupled to Core application. Cursor sequence advances are contiguous; a caller cannot intentionally skip a Final by jumping ahead. Before queue integration, review all sender paths in `actor.rs`, `actor/engine.rs`, `recording.rs`, batch workers, playback, and shutdown.
