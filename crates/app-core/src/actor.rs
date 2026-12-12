@@ -1736,7 +1736,6 @@ mod asr_mailbox_send_failure_tests {
     }
 }
 
-
 #[cfg(test)]
 mod asr_pipeline_slow_consumer_tests {
     use super::*;
@@ -1769,12 +1768,7 @@ mod asr_pipeline_slow_consumer_tests {
         let mut first_delivery = true;
         let pump = EventPump::new(
             move |delivery| {
-                send_asr(
-                    &actor_sender,
-                    None,
-                    delivery,
-                    Arc::clone(&handler_metrics),
-                );
+                send_asr(&actor_sender, None, delivery, Arc::clone(&handler_metrics));
                 // Hold only the first handoff. The Actor mailbox now owns one event
                 // while later Finals remain queued upstream.
                 if first_delivery {
