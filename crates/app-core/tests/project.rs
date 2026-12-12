@@ -977,7 +977,12 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     let (applied, events) = core
-        .apply_journaled_event(journal_id, job.generation.0, 1, final_event("永続化対象", (0.0, 1.0)))
+        .apply_journaled_event(
+            journal_id,
+            job.generation.0,
+            1,
+            final_event("永続化対象", (0.0, 1.0)),
+        )
         .unwrap();
     assert!(applied);
     assert!(
@@ -1003,7 +1008,12 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
 
     // Replaying the same sequence is a no-op, even if a caller supplies different payload.
     let (duplicate, duplicate_events) = core
-        .apply_journaled_event(journal_id, job.generation.0, 1, final_event("二重適用禁止", (1.0, 2.0)))
+        .apply_journaled_event(
+            journal_id,
+            job.generation.0,
+            1,
+            final_event("二重適用禁止", (1.0, 2.0)),
+        )
         .unwrap();
     assert!(!duplicate);
     assert_eq!(duplicate_events, Vec::<CoreEvent>::new());
@@ -1011,7 +1021,12 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
 
     // A sequence gap is rejected before the document can be changed.
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 3, final_event("欠番", (1.0, 2.0)))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    job.generation.0,
+        core    3,
+        core    final_event("欠番", (1.0, 2.0)),
+        core)
             .is_err()
     );
     assert_eq!(texts(&core), vec!["永続化対象"]);
@@ -1063,7 +1078,12 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 1, AsrEvent::new(EventKind::Partial, "途中"))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    job.generation.0,
+        core    1,
+        core    AsrEvent::new(EventKind::Partial, "途中"),
+        core)
             .is_err()
     );
     assert_eq!(
@@ -1087,7 +1107,12 @@ fn journaled_event_requires_an_active_recognition_job() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(journal_id, 1, 1, final_event("まだ適用しない", (0.0, 1.0)))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    1,
+        core    1,
+        core    final_event("まだ適用しない", (0.0, 1.0)),
+        core)
             .is_err()
     );
     assert_eq!(
@@ -1144,7 +1169,12 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
     let (request, _) = core.begin_save(target.to_str()).unwrap();
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 1, final_event("保存中は拒否", (0.0, 1.0)))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    job.generation.0,
+        core    1,
+        core    final_event("保存中は拒否", (0.0, 1.0)),
+        core)
             .is_err()
     );
     assert_eq!(
@@ -1158,7 +1188,12 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
     let saved = vdoc::save(&request.target, &request.snapshot);
     core.save_finished(saved);
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 1, final_event("保存後に適用", (0.0, 1.0)))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    job.generation.0,
+        core    1,
+        core    final_event("保存後に適用", (0.0, 1.0)),
+        core)
             .unwrap()
             .0
     );
@@ -1179,7 +1214,12 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(journal_id, job.generation.0, 1, final_event("読み取り専用", (0.0, 1.0)))
+        core.apply_journaled_event(
+        core    journal_id,
+        core    job.generation.0,
+        core    1,
+        core    final_event("読み取り専用", (0.0, 1.0)),
+        core)
             .is_err()
     );
     assert_eq!(
@@ -1204,7 +1244,12 @@ fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     let (advanced, events) = core
-        .apply_journaled_event(journal_id, job.generation.0, 1, AsrEvent::new(EventKind::Speaker, "speaker"))
+        .apply_journaled_event(
+            journal_id,
+            job.generation.0,
+            1,
+            AsrEvent::new(EventKind::Speaker, "speaker"),
+        )
         .unwrap();
     assert!(advanced);
     assert_eq!(core.document().segments(), []);
