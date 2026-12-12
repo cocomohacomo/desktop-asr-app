@@ -742,39 +742,40 @@ impl Actor {
     }
 
     fn drain_active_event_journal(&mut self) -> Result<(), String> {
-        let mut active = self
-            .engine
-            .journal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(session) = active.as_mut() else {
-            return Ok(());
-        };
         loop {
-            let applied = self
-                .core
-                .project_state()
-                .applied_event_sequence(&session.journal_id)
-                .map_err(|error| error.to_string())?;
-            let Some(record) = session
-                .journal
-                .next_record_after(applied)
-                .map_err(|error| error.to_string())?
-            else {
+            let next = {
+                let mut active = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let Some(session) = active.as_mut() else {
+                    return Ok(());
+                };
+                let applied = self
+                    .core
+                    .project_state()
+                    .applied_event_sequence(&session.journal_id)
+                    .map_err(|error| error.to_string())?;
+                let record = session
+                    .journal
+                    .next_record_after(applied)
+                    .map_err(|error| error.to_string())?;
+                record.map(|record| (session.job, session.journal_id.clone(), record))
+            };
+            let Some((job, journal_id, record)) = next else {
                 break;
             };
-            let (_, events) = self
-                .core
-                .apply_journaled_event(
-                    &session.journal_id,
-                    record.generation,
-                    record.sequence,
-                    record.event,
-                )
-                .map_err(|error| {
-                    session.fail();
-                    error.to_string()
-                })?;
+            let applied = self.core.apply_journaled_event(
+                &journal_id,
+                record.generation,
+                record.sequence,
+                record.event,
+            );
+            let (_, events) = applied.map_err(|error| {
+                self.fail_event_journal(job);
+                error.to_string()
+            })?;
             self.broadcast(&events);
         }
         Ok(())
