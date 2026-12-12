@@ -985,6 +985,7 @@ impl Actor {
             events.push(self.core.playback_event());
         }
         let stop = Arc::new(AtomicBool::new(false));
+        let finalize_on_stop = Arc::new(AtomicBool::new(false));
         let journal_failed = Arc::new(AtomicBool::new(false));
         if self.services.engines.is_some() {
             if let Some(asr_dir) = self.maintenance.asr_dir() {
@@ -1011,6 +1012,7 @@ impl Actor {
                     self.engine.generation(),
                     Arc::clone(&journal_failed),
                     Arc::clone(&stop),
+                    Arc::clone(&finalize_on_stop),
                 ) {
                     Ok(journal) => {
                         *self
@@ -1039,7 +1041,6 @@ impl Actor {
                 );
             }
         }
-        let finalize_on_stop = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Feeding {
             job: job.id,
             stop: Arc::clone(&stop),
