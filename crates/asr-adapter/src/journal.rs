@@ -3,9 +3,9 @@
 //! This module establishes the durable record contract before queue integration.
 
 use crate::{AsrEvent, EventKind};
+use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use fs4::FileExt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
