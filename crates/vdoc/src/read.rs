@@ -419,6 +419,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
 
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
+    crate::applied::validate_project_extra(&project.extra)?;
     check_expanded_totals(
         container
             .entries
