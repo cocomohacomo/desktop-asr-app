@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"ASRJ";
 const VERSION: u16 = 1;
+const FILE_MAGIC: &[u8; 4] = b"ASJF";
+const FILE_VERSION: u16 = 2;
+const FILE_HEADER_LEN: usize = 32;
 const HEADER_LEN: usize = 40;
 const MAX_PAYLOAD_LEN: usize = 64 * 1024 * 1024;
 
@@ -237,6 +240,7 @@ pub struct DurableEventJournal {
     read_offset: u64,
     read_previous: u64,
     poisoned: bool,
+    journal_id: Option<String>,
 }
 impl DurableEventJournal {
     /// Open or create the journal. Only an incomplete final record is truncated.
@@ -251,21 +255,34 @@ impl DurableEventJournal {
             .read(true)
             .write(true)
             .open(&path)?;
-        let last_sequence = scan_and_repair(&mut file)?;
-        let next_sequence = last_sequence.saturating_add(1);
-        file.seek(SeekFrom::Start(0))?;
+        FileExt::lock(&file)?;
+        let (journal_id, record_start) = initialize_or_read_file_header(&path, &mut file)?;
+        let last_sequence = scan_and_repair(&mut file, record_start)?;
+        let next_sequence = last_sequence
+            .checked_add(1)
+            .ok_or(JournalError::InvalidHeader {
+                offset: record_start,
+                reason: "journal sequence exhausted",
+            })?;
+        file.seek(SeekFrom::Start(record_start))?;
         Ok(Self {
             path,
             file,
             next_sequence,
             last_sequence,
-            read_offset: 0,
+            read_offset: record_start,
             read_previous: 0,
             poisoned: false,
+            journal_id,
         })
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Stable 128-bit identity for new-format journals. Legacy v1 journals have no identity.
+    pub fn journal_id(&self) -> Option<&str> {
+        self.journal_id.as_deref()
     }
 
     /// Highest journal sequence validated when this handle was opened, plus any
@@ -372,8 +389,104 @@ impl DurableEventJournal {
     }
 }
 
-fn scan_and_repair(file: &mut File) -> Result<u64, JournalError> {
-    let mut offset = 0_u64;
+/// Validate an existing file preamble or initialize a new journal. A non-empty
+/// unrecognized/partial prefix is never treated as an empty journal.
+fn initialize_or_read_file_header(
+    path: &Path,
+    file: &mut File,
+) -> Result<(Option<String>, u64), JournalError> {
+    let length = file.metadata()?.len();
+    if length == 0 {
+        let id = rand::random::<[u8; 16]>();
+        let mut header = [0_u8; FILE_HEADER_LEN];
+        header[0..4].copy_from_slice(FILE_MAGIC);
+        header[4..6].copy_from_slice(&FILE_VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&0_u16.to_le_bytes());
+        header[8..24].copy_from_slice(&id);
+        header[24..28].copy_from_slice(&0_u32.to_le_bytes());
+        let checksum = crc32c_parts(&header[..28], &[]);
+        header[28..32].copy_from_slice(&checksum.to_le_bytes());
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&header)?;
+        file.sync_all()?;
+        sync_parent_directory(path)?;
+        return Ok((Some(hex_id(&id)), FILE_HEADER_LEN as u64));
+    }
+
+    if length < 4 {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "truncated file prefix",
+        });
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut magic = [0_u8; 4];
+    file.read_exact(&mut magic)?;
+    if &magic == MAGIC {
+        return Ok((None, 0));
+    }
+    if &magic != FILE_MAGIC {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "unknown journal file magic",
+        });
+    }
+    if length < FILE_HEADER_LEN as u64 {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "truncated journal file header",
+        });
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut header = [0_u8; FILE_HEADER_LEN];
+    file.read_exact(&mut header)?;
+    let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed file header"));
+    let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed file header"));
+    if version != FILE_VERSION || flags != 0 || header[24..28] != [0; 4] {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "unsupported file header version, flags, or reserved bytes",
+        });
+    }
+    let expected = u32::from_le_bytes(header[28..32].try_into().expect("fixed file header"));
+    if crc32c_parts(&header[..28], &[]) != expected {
+        return Err(JournalError::ChecksumMismatch { offset: 0 });
+    }
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&header[8..24]);
+    Ok((Some(hex_id(&id)), FILE_HEADER_LEN as u64))
+}
+
+fn hex_id(bytes: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(32);
+    for byte in bytes {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // Keep the cross-platform fallible sync interface; Unix can fail here.
+fn sync_parent_directory(_path: &Path) -> io::Result<()> {
+    // Windows directory-entry durability is not claimed by this implementation.
+    // The file itself is fully synchronized before open() returns.
+    Ok(())
+}
+
+fn scan_and_repair(file: &mut File, record_start: u64) -> Result<u64, JournalError> {
+    let mut offset = record_start;
     let mut previous = 0_u64;
     while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
         previous = record.sequence;
@@ -623,6 +736,117 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod file_header_tests {
+    use super::*;
+
+    fn test_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "asr-journal-file-header-{}-{name}.bin",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn new_journal_identity_survives_reopen_and_rename() {
+        let original = test_path("identity");
+        let renamed = test_path("identity-renamed");
+        let _ = std::fs::remove_file(&original);
+        let _ = std::fs::remove_file(&renamed);
+        let journal_id = {
+            let journal = DurableEventJournal::open(&original).unwrap();
+            let id = journal.journal_id().unwrap().to_owned();
+            assert_eq!(id.len(), 32);
+            assert!(
+                id.bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+            id
+        };
+        std::fs::rename(&original, &renamed).unwrap();
+        let reopened = DurableEventJournal::open(&renamed).unwrap();
+        assert_eq!(reopened.journal_id(), Some(journal_id.as_str()));
+        drop(reopened);
+        let _ = std::fs::remove_file(renamed);
+    }
+
+    #[test]
+    fn independent_journals_receive_distinct_ids() {
+        let first = test_path("unique-first");
+        let second = test_path("unique-second");
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+        let first_id = DurableEventJournal::open(&first)
+            .unwrap()
+            .journal_id()
+            .unwrap()
+            .to_owned();
+        let second_id = DurableEventJournal::open(&second)
+            .unwrap()
+            .journal_id()
+            .unwrap()
+            .to_owned();
+        assert_ne!(first_id, second_id);
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
+    }
+
+    #[test]
+    fn legacy_v1_journal_remains_appendable_without_fabricated_identity() {
+        let modern = test_path("legacy-source");
+        let legacy = test_path("legacy-copy");
+        let _ = std::fs::remove_file(&modern);
+        let _ = std::fs::remove_file(&legacy);
+        {
+            let mut journal = DurableEventJournal::open(&modern).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "legacy first"))
+                .unwrap();
+        }
+        let mut bytes = std::fs::read(&modern).unwrap();
+        bytes.drain(..FILE_HEADER_LEN);
+        std::fs::write(&legacy, bytes).unwrap();
+        {
+            let mut journal = DurableEventJournal::open(&legacy).unwrap();
+            assert_eq!(journal.journal_id(), None);
+            assert_eq!(
+                journal
+                    .append(1, &AsrEvent::new(EventKind::Final, "legacy second"))
+                    .unwrap(),
+                2
+            );
+        }
+        let mut journal = DurableEventJournal::open(&legacy).unwrap();
+        assert_eq!(journal.journal_id(), None);
+        assert_eq!(
+            journal.next_record().unwrap().unwrap().event.text,
+            "legacy first"
+        );
+        assert_eq!(
+            journal.next_record().unwrap().unwrap().event.text,
+            "legacy second"
+        );
+        let _ = std::fs::remove_file(modern);
+        let _ = std::fs::remove_file(legacy);
+    }
+
+    #[test]
+    fn malformed_new_file_header_fails_closed_without_truncation() {
+        let path = test_path("bad-header");
+        let _ = std::fs::remove_file(&path);
+        let mut bytes = [0_u8; FILE_HEADER_LEN];
+        bytes[..4].copy_from_slice(FILE_MAGIC);
+        bytes[4..6].copy_from_slice(&FILE_VERSION.to_le_bytes());
+        bytes[8..24].copy_from_slice(&[7_u8; 16]);
+        bytes[28..32].copy_from_slice(&0_u32.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(DurableEventJournal::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
 const CURSOR_VERSION: u16 = 1;
 const CURSOR_RECORD_LEN: usize = 20;
@@ -862,8 +1086,12 @@ mod cursor_tests {
                 .unwrap();
         }
         let mut bytes = std::fs::read(&path).unwrap();
-        let first_payload_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
-        let second_offset = HEADER_LEN + first_payload_len;
+        let first_payload_len = u32::from_le_bytes(
+            bytes[FILE_HEADER_LEN + 32..FILE_HEADER_LEN + 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let second_offset = FILE_HEADER_LEN + HEADER_LEN + first_payload_len;
         let second_payload_len = u32::from_le_bytes(
             bytes[second_offset + 32..second_offset + 36]
                 .try_into()
