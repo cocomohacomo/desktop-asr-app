@@ -52,6 +52,10 @@ pub trait Recognizer: Send + Sync {
     fn feed_live(&self, samples: Vec<f32>) -> Result<(), String> {
         self.feed(samples)
     }
+    /// Wait until callbacks already accepted by the adapter have completed delivery.
+    /// Does not flush audio or create new Finals. Mock recognizers may keep the default no-op.
+    fn drain_events(&self) {}
+
     /// 溜まった発話を確定させ、Final が出し切られるまで待つ。
     fn finish(&self) -> Result<(), String>;
     /// 取り消す。以後、今の発話のイベントは届かない。待たない。
@@ -168,6 +172,10 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.try_feed_interleaved(interleaved, channels)
             .map_err(|e| e.to_string())
+    }
+
+    fn drain_events(&self) {
+        asr_adapter::LiveEngine::drain_events(self);
     }
 
     fn finish(&self) -> Result<(), String> {
