@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use audio::AudioSource;
+use asr_adapter::{AsrEvent, Delivery, EventKind};
 use contract::{
     Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
     RevisionView, SaveState, SaveStatus,
@@ -135,6 +136,11 @@ impl ProjectState {
     pub fn base_revision(&self) -> Option<Id16> {
         self.base
     }
+
+    /// Highest contiguous ASR event sequence persisted for this journal in the project metadata.
+    pub fn applied_event_sequence(&self, journal_id: &str) -> vdoc::VdocResult<u64> {
+        self.preserved.applied_event_sequence(journal_id)
+    }
 }
 
 fn revision_part(name: &str) -> Option<RevisionPart> {
@@ -181,6 +187,42 @@ fn original_extension(source: &AudioSource) -> String {
 impl Core {
     pub fn project_state(&self) -> &ProjectState {
         &self.project
+    }
+
+    /// Apply one durable ASR event and advance its journal cursor as one in-memory Core mutation.
+    ///
+    /// The returned state is not crash-durable until a `ProjectSnapshot` containing both the
+    /// document and `preserved` metadata has been successfully committed with `vdoc::save`.
+    /// The caller must validate that the journal belongs to the active recognition session.
+    /// Partial events are rejected because they are deliberately not durable journal records.
+    pub fn apply_journaled_event(
+        &mut self,
+        journal_id: &str,
+        sequence: u64,
+        event: AsrEvent,
+    ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+        if event.kind == EventKind::Partial {
+            return Err(VdocError::new(
+                VdocErrorKind::Reference,
+                "Partial ASR events cannot advance a durable journal cursor.",
+            ));
+        }
+
+        // Validate the identity and contiguous sequence on a copy before mutating the document.
+        // This makes all expected cursor errors fail before the event can change Core state.
+        let mut next_preserved = self.project.preserved.clone();
+        if !next_preserved.advance_applied_event_cursor(journal_id, sequence)? {
+            return Ok((false, Vec::new()));
+        }
+
+        let edits_before = self.project.edits;
+        let events = self.apply_delivery(Delivery::Event(event));
+        self.project.preserved = next_preserved;
+        // Even an intentionally ignored/invalid semantic event changes durable cursor metadata.
+        if self.project.edits == edits_before {
+            self.project.mark_changed();
+        }
+        Ok((true, events))
     }
 
     /// 内容が変わった（未保存にする）。
