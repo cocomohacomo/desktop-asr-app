@@ -534,6 +534,14 @@ impl LiveEngine {
         result.recv().map_err(|_| AsrError::Stopped)?
     }
 
+    /// Wait for all callbacks already accepted by EventPump without flushing or finalizing audio.
+    /// This is the cancellation/job-finish barrier for callbacks that were already posted.
+    pub fn drain_events(&self) {
+        if let Some(pump) = &self.pump {
+            pump.drain();
+        }
+    }
+
     /// 溜まった発話を確定させ、キュー済みの Final が出るまで待つ（録音の停止時）。
     pub fn finish(&self) -> Result<()> {
         self.call(|engine| {
