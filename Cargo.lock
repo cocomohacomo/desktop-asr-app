@@ -79,6 +79,7 @@ dependencies = [
  "contract",
  "domain",
  "editing",
+ "events",
  "fs4",
  "rand",
  "serde",
