@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use asr_adapter::{Delivery, FeedStats};
 use audio::{PlayRange, Player, PlayerReport, Recorder, RecorderEvent, Source};
-use contract::{Command, CommandResult, CoreEvent, NoticeLevel, PlaybackMode, RejectCode, StreamEvent};
+use contract::{Command, CommandResult, CoreEvent, PlaybackMode, RejectCode, StreamEvent};
 use domain::JobId;
 
 use crate::core::Core;
@@ -1019,11 +1019,14 @@ impl Actor {
                     }
                 }
             } else {
-                events.push(CoreEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    code: "asrEventJournalUnavailable".into(),
-                    message: "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。".into(),
-                });
+                let reason =
+                    "認識イベントの耐久ジャーナルを利用できません。アプリ管理領域を確認してください。"
+                        .to_owned();
+                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                return (
+                    CommandResult::rejected(RejectCode::FileAccess, reason),
+                    events,
+                );
             }
         }
         let stop = Arc::new(AtomicBool::new(false));
