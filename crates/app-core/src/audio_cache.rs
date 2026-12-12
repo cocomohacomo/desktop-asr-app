@@ -24,7 +24,7 @@ pub const KEEP_DAYS: u64 = 14;
 /// Hard ceiling for cached audio; source files remain usable when the cache is full.
 pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-const CACHE_LOCK_FILE: &str = ".audio-cache.lock";
+const CACHE_LOCK_FILE_SUFFIX: &str = ".audio-cache.lock";
 
 /// In-process gates complement the OS lock: some platforms scope advisory file
 /// locks to a process, while separate `AudioCache` instances still need to serialize.
@@ -124,8 +124,21 @@ impl AudioCache {
     /// Hold a stable lock-file inode while checking quota, pruning, and copying.
     /// The file is never removed by prune, so all cooperating processes lock the
     /// same inode for the same canonical cache directory.
+    fn lock_file_path(&self) -> Result<PathBuf, String> {
+        let cache_dir = std::fs::canonicalize(&self.dir)
+            .map_err(|error| format!("音声キャッシュの場所を確認できません: {error}"))?;
+        let parent = cache_dir.parent().unwrap_or(&cache_dir);
+        let directory_name = cache_dir
+            .file_name()
+            .unwrap_or(std::ffi::OsStr::new("cache"))
+            .to_string_lossy();
+        Ok(parent.join(format!(".{directory_name}{CACHE_LOCK_FILE_SUFFIX}")))
+    }
+
     fn lock_across_processes(&self) -> Result<File, String> {
-        let path = self.dir.join(CACHE_LOCK_FILE);
+        // Keep the coordination file beside, not inside, the payload directory.
+        // Existing callers enumerate the audio directory as audio files only.
+        let path = self.lock_file_path()?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -188,11 +201,7 @@ impl AudioCache {
         let now = SystemTime::now();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path == keep
-                || path
-                    .file_name()
-                    .is_some_and(|name| name == std::ffi::OsStr::new(CACHE_LOCK_FILE))
-            {
+            if path == keep {
                 continue;
             }
             let old = entry
@@ -305,7 +314,6 @@ mod tests {
         let remaining_entries = std::fs::read_dir(dir.join("cache"))
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().as_os_str() != std::ffi::OsStr::new(CACHE_LOCK_FILE))
             .count();
         assert_eq!(
             remaining_entries, 0,
@@ -350,7 +358,7 @@ mod cross_instance_lock_tests {
             std::env::temp_dir().join(format!("audio-cache-lock-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cache = AudioCache::open(&dir).unwrap();
-        let lock_path = dir.join(CACHE_LOCK_FILE);
+        let lock_path = cache.lock_file_path().unwrap();
         {
             let _lock = cache.lock_across_processes().unwrap();
             cache.prune(&dir.join("keep.wav"));
