@@ -46,7 +46,10 @@ impl std::fmt::Display for JournalError {
             Self::NonMonotonicSequence { offset } => {
                 write!(f, "ASR journal sequence is not contiguous at {offset}")
             }
-            Self::CursorAheadOfJournal { applied, last_sequence } => write!(
+            Self::CursorAheadOfJournal {
+                applied,
+                last_sequence,
+            } => write!(
                 f,
                 "ASR applied cursor {applied} is ahead of journal sequence {last_sequence}"
             ),
@@ -620,7 +623,6 @@ mod tests {
     }
 }
 
-
 const CURSOR_MAGIC: &[u8; 4] = b"ASRC";
 const CURSOR_VERSION: u16 = 1;
 const CURSOR_RECORD_LEN: usize = 20;
@@ -665,18 +667,27 @@ impl std::fmt::Display for CursorError {
                 write!(f, "ASR applied cursor checksum mismatch at {offset}")
             }
             Self::NonContiguousSequence { offset } => {
-                write!(f, "ASR applied cursor sequence is not contiguous at {offset}")
+                write!(
+                    f,
+                    "ASR applied cursor sequence is not contiguous at {offset}"
+                )
             }
             Self::SequenceRegression { current, requested } => write!(
                 f,
                 "ASR applied cursor cannot move backwards from {current} to {requested}"
             ),
-            Self::SequenceGap { expected, requested } => write!(
+            Self::SequenceGap {
+                expected,
+                requested,
+            } => write!(
                 f,
                 "ASR applied cursor must advance to {expected}, not {requested}"
             ),
             Self::SequenceExhausted => write!(f, "ASR applied cursor sequence exhausted"),
-            Self::Poisoned => write!(f, "ASR applied cursor requires reopen after an append failure"),
+            Self::Poisoned => write!(
+                f,
+                "ASR applied cursor requires reopen after an append failure"
+            ),
         }
     }
 }
@@ -694,7 +705,10 @@ impl AppliedCursor {
     /// truncated and synced; a complete invalid record is never discarded.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CursorError> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
@@ -842,12 +856,15 @@ mod cursor_tests {
         let _ = std::fs::remove_file(&path);
         {
             let mut journal = DurableEventJournal::open(&path).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "first")).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "second")).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "second"))
+                .unwrap();
         }
         let mut bytes = std::fs::read(&path).unwrap();
-        let first_payload_len =
-            u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+        let first_payload_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
         let second_offset = HEADER_LEN + first_payload_len;
         let second_payload_len = u32::from_le_bytes(
             bytes[second_offset + 32..second_offset + 36]
@@ -879,7 +896,9 @@ mod cursor_tests {
         let _ = std::fs::remove_file(&journal_path);
         {
             let mut journal = DurableEventJournal::open(&journal_path).unwrap();
-            journal.append(1, &AsrEvent::new(EventKind::Final, "only")).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "only"))
+                .unwrap();
         }
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
         assert!(matches!(
@@ -904,11 +923,17 @@ mod cursor_tests {
             assert!(!cursor.advance(2).unwrap());
             assert!(matches!(
                 cursor.advance(1),
-                Err(CursorError::SequenceRegression { current: 2, requested: 1 })
+                Err(CursorError::SequenceRegression {
+                    current: 2,
+                    requested: 1
+                })
             ));
             assert!(matches!(
                 cursor.advance(4),
-                Err(CursorError::SequenceGap { expected: 3, requested: 4 })
+                Err(CursorError::SequenceGap {
+                    expected: 3,
+                    requested: 4
+                })
             ));
             assert!(cursor.advance(3).unwrap());
         }
@@ -955,7 +980,10 @@ mod cursor_tests {
             AppliedCursor::open(&path),
             Err(CursorError::ChecksumMismatch { offset: 0 })
         ));
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), CURSOR_RECORD_LEN as u64);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            CURSOR_RECORD_LEN as u64
+        );
         let _ = std::fs::remove_file(path);
     }
 
