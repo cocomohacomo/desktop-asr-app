@@ -131,3 +131,16 @@ APR-02-A is complete and merged in PR #39. The deterministic test exercises the 
 The identity-bound cursor primitive is implemented on `feat/apr02b-bind-applied-cursor-journal-id-20261212`. New bound cursor files persist the journal's 128-bit instance ID in a checksummed 32-byte preamble. The journal exposes `open_applied_cursor()`, which cannot be used for legacy journals without an ID. The standalone `AppliedCursor::open` remains for compatibility but is not suitable for production replay. Identity mismatch, legacy cursor adoption, malformed header, torn-tail recovery, and matching reopen behavior have dedicated tests.
 
 Still outstanding: transactional/idempotent Core application, session/job ownership and recovery semantics, fault injection, and Linux/Windows CI. Do not connect this primitive to EventPump/Actor or claim exactly-once application yet.
+
+### APR-02-C Core application and snapshot cursor status
+
+Implemented on `feat/apr02c-core-journaled-apply-20261212`:
+- `Core::apply_journaled_event(journal_id, sequence, event)` validates the journal identity and contiguous sequence on a cloned `Preserved` value before mutating Core state.
+- Replaying an already-covered sequence is a no-op. A gap or invalid identity fails before document mutation.
+- Partial events are rejected because they are not durable journal records. A new event also requires an active recognition job and is rejected during an in-flight project save, read-only mode, or staged re-recognition; the caller remains responsible for proving that the journal belongs to that job/session.
+- Document changes and the `Preserved` cursor are updated in the same single-writer Core operation. If the event is an intentional no-op, cursor metadata still marks the project dirty.
+- `Core::begin_save` copies both the document and `Preserved` into one `ProjectSnapshot`. `vdoc::save` validates the staged container and atomically replaces the `.vdoc`, so the document and cursor round-trip together. Integration coverage verifies duplicate suppression, gap rejection, Partial rejection, active-job requirement, read-only and in-flight-save rejection, and a real `.vdoc` save/reopen.
+
+Safety boundary: this is a Core/snapshot primitive, not production replay integration. The caller must not acknowledge or release a journal record merely because the in-memory method returned. Durable progress exists only after the snapshot containing both state components has been successfully committed. The companion `.cursor` file and the `.vdoc` `asrAppliedCursors` metadata must not be independently advanced as competing authorities; the durable project snapshot cursor is the candidate canonical checkpoint for replay.
+
+Still outstanding: persist checkpoints on a controlled cadence without rewriting large embedded audio for every event; bind journal identity to the owning job/session; define stale-generation handling; recover from the last verified snapshot; add crash injection around snapshot replacement and acknowledgement. EventPump/Actor replay and bounded queue integration remain disabled.
