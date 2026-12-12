@@ -17,6 +17,28 @@ const FILE_HEADER_LEN: usize = 32;
 const HEADER_LEN: usize = 40;
 const MAX_PAYLOAD_LEN: usize = 64 * 1024 * 1024;
 
+/// Durable owner binding for one recognition journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalOwner {
+    pub project_id: String,
+    pub job_id: String,
+    pub generation: u64,
+}
+
+impl JournalOwner {
+    pub fn new(project_id: impl Into<String>, job_id: impl Into<String>, generation: u64) -> Result<Self, JournalError> {
+        let owner = Self { project_id: project_id.into(), job_id: job_id.into(), generation };
+        if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
+            return Err(JournalError::InvalidOwner);
+        }
+        Ok(owner)
+    }
+}
+
+fn valid_owner_id(value: &str) -> bool {
+    value.len() == 16 && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalRecord {
     pub sequence: u64,
@@ -34,6 +56,9 @@ pub enum JournalError {
     NonMonotonicSequence { offset: u64 },
     CursorAheadOfJournal { applied: u64, last_sequence: u64 },
     PayloadTooLarge { length: usize },
+    InvalidOwner,
+    OwnerRequired,
+    OwnerMismatch,
 }
 impl std::fmt::Display for JournalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -243,6 +268,38 @@ pub struct DurableEventJournal {
     journal_id: Option<String>,
 }
 impl DurableEventJournal {
+    /// Open a journal only when its durable project/job/generation owner matches.
+    ///
+    /// A newly-created journal is bound before this method returns. An existing journal
+    /// without an owner sidecar is rejected rather than silently adopted. This deliberately
+    /// fails closed if a crash occurs between journal creation and owner-sidecar creation.
+    pub fn open_owned(path: impl AsRef<Path>, owner: &JournalOwner) -> Result<Self, JournalError> {
+        if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
+            return Err(JournalError::InvalidOwner);
+        }
+        let path = path.as_ref();
+        let existed = match std::fs::metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(JournalError::Io(error)),
+        };
+        let journal = Self::open(path)?;
+        let owner_path = journal.owner_path();
+        if existed {
+            let stored = read_owner(&owner_path)?;
+            if &stored != owner {
+                return Err(JournalError::OwnerMismatch);
+            }
+        } else {
+            write_owner_if_absent(&owner_path, owner)?;
+        }
+        Ok(journal)
+    }
+
+    pub fn owner_path(&self) -> PathBuf {
+        self.path.with_extension("owner")
+    }
+
     /// Open or create the journal. Only an incomplete final record is truncated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
         let path = path.as_ref().to_path_buf();
@@ -495,6 +552,63 @@ fn sync_parent_directory(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+
+const OWNER_MAGIC: &[u8; 4] = b"ASRO";
+const OWNER_VERSION: u16 = 1;
+const OWNER_RECORD_LEN: usize = 52;
+
+fn encode_owner(owner: &JournalOwner) -> Result<[u8; OWNER_RECORD_LEN], JournalError> {
+    if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
+        return Err(JournalError::InvalidOwner);
+    }
+    let mut bytes = [0_u8; OWNER_RECORD_LEN];
+    bytes[0..4].copy_from_slice(OWNER_MAGIC);
+    bytes[4..6].copy_from_slice(&OWNER_VERSION.to_le_bytes());
+    bytes[6..8].copy_from_slice(&0_u16.to_le_bytes());
+    bytes[8..24].copy_from_slice(owner.project_id.as_bytes());
+    bytes[24..40].copy_from_slice(owner.job_id.as_bytes());
+    bytes[40..48].copy_from_slice(&owner.generation.to_le_bytes());
+    let checksum = crc32c_parts(&bytes[..48], &[]);
+    bytes[48..52].copy_from_slice(&checksum.to_le_bytes());
+    Ok(bytes)
+}
+
+fn read_owner(path: &Path) -> Result<JournalOwner, JournalError> {
+    let mut file = File::open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound { JournalError::OwnerRequired } else { JournalError::Io(error) }
+    })?;
+    let mut bytes = [0_u8; OWNER_RECORD_LEN];
+    file.read_exact(&mut bytes).map_err(JournalError::Io)?;
+    let mut trailing = [0_u8; 1];
+    if file.read(&mut trailing)? != 0
+        || &bytes[..4] != OWNER_MAGIC
+        || u16::from_le_bytes(bytes[4..6].try_into().expect("fixed owner header")) != OWNER_VERSION
+        || bytes[6..8] != [0, 0]
+        || crc32c_parts(&bytes[..48], &[]) != u32::from_le_bytes(bytes[48..52].try_into().expect("fixed owner checksum"))
+    {
+        return Err(JournalError::OwnerRequired);
+    }
+    let project_id = std::str::from_utf8(&bytes[8..24]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let job_id = std::str::from_utf8(&bytes[24..40]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
+    JournalOwner::new(project_id, job_id, generation)
+}
+
+fn write_owner_if_absent(path: &Path, owner: &JournalOwner) -> Result<(), JournalError> {
+    let bytes = encode_owner(owner)?;
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return if read_owner(path)? == *owner { Ok(()) } else { Err(JournalError::OwnerMismatch) };
+        }
+        Err(error) => return Err(JournalError::Io(error)),
+    };
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    sync_parent_directory(path)?;
+    Ok(())
+}
+
 fn scan_and_repair(file: &mut File, record_start: u64) -> Result<u64, JournalError> {
     let mut offset = record_start;
     let mut previous = 0_u64;
@@ -617,6 +731,66 @@ fn crc32c_parts(header: &[u8], payload: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    fn owner_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("asr-journal-owner-{}-{name}.journal", std::process::id()))
+    }
+
+    fn remove_pair(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("owner"));
+    }
+
+    fn owner(generation: u64) -> JournalOwner {
+        JournalOwner::new("project000000001", "job0000000000001", generation).unwrap()
+    }
+
+    #[test]
+    fn owned_journal_binds_and_reopens_only_for_the_same_owner() {
+        let path = owner_path("match");
+        remove_pair(&path);
+        drop(DurableEventJournal::open_owned(&path, &owner(7)).unwrap());
+        drop(DurableEventJournal::open_owned(&path, &owner(7)).unwrap());
+        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(8)), Err(JournalError::OwnerMismatch)));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn existing_unbound_journal_is_never_silently_adopted() {
+        let path = owner_path("unbound");
+        remove_pair(&path);
+        drop(DurableEventJournal::open(&path).unwrap());
+        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(1)), Err(JournalError::OwnerRequired)));
+        assert!(!path.with_extension("owner").exists());
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn owner_record_corruption_fails_closed() {
+        let path = owner_path("corrupt");
+        remove_pair(&path);
+        drop(DurableEventJournal::open_owned(&path, &owner(1)).unwrap());
+        let owner_file = path.with_extension("owner");
+        let mut bytes = std::fs::read(&owner_file).unwrap();
+        bytes[24] ^= 1;
+        std::fs::write(&owner_file, &bytes).unwrap();
+        assert!(matches!(DurableEventJournal::open_owned(&path, &owner(1)), Err(JournalError::OwnerRequired)));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn invalid_owner_ids_are_rejected_before_journal_creation() {
+        let path = owner_path("invalid");
+        remove_pair(&path);
+        assert!(matches!(JournalOwner::new("../unsafe", "job0000000000001", 1), Err(JournalError::InvalidOwner)));
+        assert!(!path.exists());
+        remove_pair(&path);
+    }
 }
 
 #[cfg(test)]
