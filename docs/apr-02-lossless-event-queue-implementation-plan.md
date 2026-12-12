@@ -77,7 +77,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 ### Applied cursor record contract (APR-02-B)
 
 - The cursor is a companion file derived from the journal path with the `.cursor` extension.
-- Each 20-byte record contains magic `ASRC`, version 1, zero flags, a little-endian applied journal sequence, and CRC32C over the first 16 bytes.
+- Each 20-byte record contains magic `ASRC`, version 1, zero flags, a little-endian applied journal sequence, and CRC32C over the first 16 bytes. The first sequence must be 1 and each later record must be exactly previous + 1.
 - Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
 - Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
 - Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-monotonic, or checksum-invalid records fail closed.
