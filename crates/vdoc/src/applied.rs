@@ -221,7 +221,11 @@ mod tests {
     #[test]
     fn journal_id_must_be_canonical_lowercase_hex() {
         let mut preserved = Preserved::default();
-        assert!(preserved.advance_applied_event_cursor("not-an-id", 1).is_err());
+        assert!(
+            preserved
+                .advance_applied_event_cursor("not-an-id", 1)
+                .is_err()
+        );
         assert!(
             preserved
                 .advance_applied_event_cursor("0123456789ABCDEF0123456789ABCDEF", 1)
