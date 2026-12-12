@@ -1027,7 +1027,7 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
             3,
             final_event("欠番", (1.0, 2.0)),
         )
-            .is_err()
+        .is_err()
     );
     assert_eq!(texts(&core), vec!["永続化対象"]);
 
@@ -1084,7 +1084,7 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
             1,
             AsrEvent::new(EventKind::Partial, "途中"),
         )
-            .is_err()
+        .is_err()
     );
     assert_eq!(
         core.project_state()
@@ -1113,7 +1113,7 @@ fn journaled_event_requires_an_active_recognition_job() {
             1,
             final_event("まだ適用しない", (0.0, 1.0)),
         )
-            .is_err()
+        .is_err()
     );
     assert_eq!(
         core.project_state()
@@ -1175,7 +1175,7 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
             1,
             final_event("保存中は拒否", (0.0, 1.0)),
         )
-            .is_err()
+        .is_err()
     );
     assert_eq!(
         core.project_state()
@@ -1194,8 +1194,8 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
             1,
             final_event("保存後に適用", (0.0, 1.0)),
         )
-            .unwrap()
-            .0
+        .unwrap()
+        .0
     );
     assert_eq!(texts(&core), vec!["保存後に適用"]);
 }
@@ -1220,7 +1220,7 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
             1,
             final_event("読み取り専用", (0.0, 1.0)),
         )
-            .is_err()
+        .is_err()
     );
     assert_eq!(
         core.project_state()
