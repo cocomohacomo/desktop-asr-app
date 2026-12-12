@@ -101,6 +101,12 @@ impl ActiveJournal {
 
     /// Semantic event を Actor mailbox へ送る前に永続化する。
     /// 書き込みに失敗した場合はイベントを成功扱いせず、Engine failure に置き換える。
+    pub(super) fn fail(&self) {
+        self.signal.failed.store(true, Ordering::Release);
+        self.signal.stop.store(true, Ordering::Release);
+        self.signal.finalize_on_stop.store(true, Ordering::Release);
+    }
+
     fn record_delivery(
         &mut self,
         delivery: Delivery,
