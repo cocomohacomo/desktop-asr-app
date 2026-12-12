@@ -964,7 +964,6 @@ fn rename_success_with_unconfirmed_directory_sync_updates_project_state_and_warn
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
     let dir = dir("journaled-apply");
@@ -981,9 +980,18 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
         .apply_journaled_event(journal_id, 1, final_event("永続化対象", (0.0, 1.0)))
         .unwrap();
     assert!(applied);
-    assert!(events.iter().any(|event| matches!(event, CoreEvent::FinalCommitted { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::FinalCommitted { .. }))
+    );
     assert_eq!(texts(&core), vec!["永続化対象"]);
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 1);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        1
+    );
 
     // Replaying the same sequence is a no-op, even if a caller supplies different payload.
     let (duplicate, duplicate_events) = core
@@ -1004,7 +1012,11 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
     let (request, _) = core.begin_save(target.to_str()).unwrap();
     assert_eq!(request.snapshot.document.segments().len(), 1);
     assert_eq!(
-        request.snapshot.preserved.applied_event_sequence(journal_id).unwrap(),
+        request
+            .snapshot
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
         1
     );
 
@@ -1012,13 +1024,20 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
     let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
     assert_eq!(outcome.project.document.segments().len(), 1);
     assert_eq!(
-        outcome.project.preserved.applied_event_sequence(journal_id).unwrap(),
+        outcome
+            .project
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
         1
     );
     let reopened = vdoc::open(&target).unwrap();
     assert_eq!(reopened.document.segments().len(), 1);
     assert_eq!(
-        reopened.preserved.applied_event_sequence(journal_id).unwrap(),
+        reopened
+            .preserved
+            .applied_event_sequence(journal_id)
+            .unwrap(),
         1
     );
 }
@@ -1036,14 +1055,15 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
 
     let journal_id = "0123456789abcdef0123456789abcdef";
     assert!(
-        core.apply_journaled_event(
-            journal_id,
-            1,
-            AsrEvent::new(EventKind::Partial, "途中"),
-        )
-        .is_err()
+        core.apply_journaled_event(journal_id, 1, AsrEvent::new(EventKind::Partial, "途中"))
+            .is_err()
     );
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
     assert!(core.document().segments().is_empty());
 }
 
