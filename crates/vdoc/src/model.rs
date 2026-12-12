@@ -12,7 +12,8 @@ pub const FORMAT_MAJOR: u32 = 1;
 /// 後方互換のある追加で上げる。新しい Minor は読める（知らない項目は残す）。
 /// 1.1: 保存履歴（`history/revisions.json`・`history/blobs/`）を追加。
 /// 1.2: プロジェクトの ASR 設定（`project.json` の `asrSettings`）を追加。
-pub const FORMAT_MINOR: u32 = 2;
+/// 1.3: ASR 適用カーソル（`project.json` の `asrAppliedCursors`）を追加。
+pub const FORMAT_MINOR: u32 = 3;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";
