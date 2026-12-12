@@ -388,6 +388,7 @@ mod cross_instance_lock_tests {
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
     #[test]
     fn audio_cache_lock_serializes_across_processes() {
         const CHILD_DIR_ENV: &str = "DESKTOP_ASR_CACHE_LOCK_CHILD_DIR";
@@ -444,6 +445,4 @@ mod cross_instance_lock_tests {
         drop(cache);
         let _ = std::fs::remove_dir_all(dir);
     }
-
-
 }
