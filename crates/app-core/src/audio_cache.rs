@@ -300,7 +300,12 @@ mod tests {
 
         // 記録と違う内容は写さない（書きかけも残さない）。
         assert!(cache.ensure(&inside, &sha(b"other"), "wav").is_err());
-        assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 0);
+        let remaining_entries = std::fs::read_dir(dir.join("cache"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() != std::ffi::OsStr::new(CACHE_LOCK_FILE))
+            .count();
+        assert_eq!(remaining_entries, 0, "failed copies must leave no cache payload");
 
         let local = cache.ensure(&inside, &sha(b"audio-bytes"), "wav").unwrap();
         assert_eq!(std::fs::read(&local.path).unwrap(), b"audio-bytes");
