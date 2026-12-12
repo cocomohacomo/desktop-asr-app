@@ -1284,6 +1284,8 @@ mod cursor_identity_tests {
         let journal = DurableEventJournal::open(&journal_path).unwrap();
         let cursor_path = journal.applied_cursor_path();
         drop(journal.open_applied_cursor().unwrap());
+        // The journal handle owns an exclusive OS lock; release it before reopening the same path.
+        drop(journal);
         let mut bytes = std::fs::read(&cursor_path).unwrap();
         bytes[28] ^= 0x80;
         std::fs::write(&cursor_path, &bytes).unwrap();
