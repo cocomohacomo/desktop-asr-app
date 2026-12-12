@@ -877,7 +877,6 @@ pub struct AppliedCursor {
     file: File,
     last_applied: u64,
     poisoned: bool,
-    journal_id: Option<String>,
 }
 
 /// Cursor storage/recovery failure. Complete record corruption fails closed;
@@ -990,7 +989,6 @@ impl AppliedCursor {
             file,
             last_applied,
             poisoned: false,
-            journal_id: journal_id.map(str::to_owned),
         })
     }
 
@@ -1187,6 +1185,121 @@ fn scan_cursor(file: &mut File, record_start: u64) -> Result<u64, CursorError> {
         file.sync_data()?;
     }
     Ok(previous)
+}
+
+#[cfg(test)]
+mod cursor_identity_tests {
+    use super::*;
+
+    fn test_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "asr-cursor-identity-{}-{name}.bin",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn bound_cursor_persists_and_reopens_for_matching_journal() {
+        let journal_path = test_path("matching-journal");
+        let _ = std::fs::remove_file(&journal_path);
+        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let mut cursor = journal.open_applied_cursor().unwrap();
+        assert_eq!(cursor.last_applied_sequence(), 0);
+        assert!(cursor.advance(1).unwrap());
+        drop(cursor);
+        let reopened = journal.open_applied_cursor().unwrap();
+        assert_eq!(reopened.last_applied_sequence(), 1);
+        drop(reopened);
+        drop(journal);
+        let _ = std::fs::remove_file(journal_path.with_extension("cursor"));
+        let _ = std::fs::remove_file(journal_path);
+    }
+
+    #[test]
+    fn cursor_from_another_journal_fails_closed_without_modification() {
+        let first_path = test_path("first-journal");
+        let second_path = test_path("second-journal");
+        let _ = std::fs::remove_file(&first_path);
+        let _ = std::fs::remove_file(&second_path);
+        let first = DurableEventJournal::open(&first_path).unwrap();
+        let second = DurableEventJournal::open(&second_path).unwrap();
+        let cursor_path = first.applied_cursor_path();
+        {
+            let mut cursor = first.open_applied_cursor().unwrap();
+            cursor.advance(1).unwrap();
+        }
+        let before = std::fs::read(&cursor_path).unwrap();
+        let second_id = second.journal_id().unwrap();
+        assert!(matches!(
+            AppliedCursor::open_for_journal(&cursor_path, second_id),
+            Err(CursorError::JournalIdentityMismatch { .. })
+        ));
+        assert_eq!(std::fs::read(&cursor_path).unwrap(), before);
+        drop(first);
+        drop(second);
+        let _ = std::fs::remove_file(cursor_path);
+        let _ = std::fs::remove_file(first_path);
+        let _ = std::fs::remove_file(second_path);
+    }
+
+    #[test]
+    fn legacy_sequence_only_cursor_is_not_adopted_for_identity_replay() {
+        let journal_path = test_path("legacy-cursor-journal");
+        let _ = std::fs::remove_file(&journal_path);
+        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let cursor_path = journal.applied_cursor_path();
+        {
+            let mut legacy = AppliedCursor::open(&cursor_path).unwrap();
+            legacy.advance(1).unwrap();
+        }
+        let before = std::fs::read(&cursor_path).unwrap();
+        assert!(matches!(
+            journal.open_applied_cursor(),
+            Err(CursorError::UnboundCursor)
+        ));
+        assert_eq!(std::fs::read(&cursor_path).unwrap(), before);
+        drop(journal);
+        let _ = std::fs::remove_file(cursor_path);
+        let _ = std::fs::remove_file(journal_path);
+    }
+
+    #[test]
+    fn invalid_or_mismatched_identity_is_rejected() {
+        let path = test_path("invalid-id");
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(
+            AppliedCursor::open_for_journal(&path, "ABCDEF"),
+            Err(CursorError::InvalidJournalIdentity)
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn torn_bound_cursor_tail_is_repaired_after_header() {
+        let journal_path = test_path("torn-tail-journal");
+        let _ = std::fs::remove_file(&journal_path);
+        let journal = DurableEventJournal::open(&journal_path).unwrap();
+        let cursor_path = journal.applied_cursor_path();
+        {
+            let mut cursor = journal.open_applied_cursor().unwrap();
+            cursor.advance(1).unwrap();
+        }
+        use std::io::Write as _;
+        let mut file = OpenOptions::new().append(true).open(&cursor_path).unwrap();
+        file.write_all(&[1, 2, 3, 4, 5]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let reopened = journal.open_applied_cursor().unwrap();
+        assert_eq!(reopened.last_applied_sequence(), 1);
+        assert_eq!(
+            std::fs::metadata(&cursor_path).unwrap().len(),
+            (CURSOR_FILE_HEADER_LEN + CURSOR_RECORD_LEN) as u64
+        );
+        drop(reopened);
+        drop(journal);
+        let _ = std::fs::remove_file(cursor_path);
+        let _ = std::fs::remove_file(journal_path);
+    }
 }
 
 #[cfg(test)]
