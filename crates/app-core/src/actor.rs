@@ -669,15 +669,8 @@ impl Actor {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
-            Message::Asr(mut queued) => {
-                let stale = queued
-                    .generation
-                    .is_some_and(|generation| generation != self.engine.generation());
-                let events = self.engine_delivery(
-                    queued.generation,
-                    *queued.delivery.take().expect("ASR delivery is present"),
-                );
-                queued.mark_applied(stale);
+            Message::Asr(queued) => {
+                let events = self.apply_queued_asr(queued);
                 self.broadcast(&events);
             }
             Message::Hotwords(version, result) => self.hotwords_report(version, result),
@@ -746,6 +739,52 @@ impl Actor {
             events.extend(self.start_catchup());
         }
         self.broadcast(&events);
+    }
+
+    fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
+        let receipt = queued.journal_receipt.take();
+        let delivery = *queued.delivery.take().expect("ASR delivery is present");
+        if let (Some(receipt), Delivery::Event(event)) = (receipt, delivery) {
+            return match self.core.apply_journaled_event(
+                &receipt.journal_id,
+                receipt.generation,
+                receipt.sequence,
+                event,
+            ) {
+                Ok((_, events)) => {
+                    queued.mark_applied(false);
+                    events
+                }
+                Err(error) => {
+                    self.fail_event_journal(receipt.job);
+                    self.core.apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
+                        format!("耐久ジャーナルのイベントをCoreへ適用できません: {error}"),
+                    )))
+                }
+            };
+        }
+
+        let stale = queued
+            .generation
+            .is_some_and(|generation| generation != self.engine.generation());
+        let events = if stale {
+            Vec::new()
+        } else {
+            self.engine_delivery(queued.generation, delivery)
+        };
+        queued.mark_applied(stale);
+        events
+    }
+
+    fn fail_event_journal(&mut self, job: JobId) {
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = active.as_ref().filter(|session| session.job == job) {
+            session.fail();
+        }
     }
 
     fn open_event_journal(
@@ -1312,15 +1351,8 @@ impl CoreHandle {
                             let events = actor.recording_event(*event);
                             actor.broadcast(&events);
                         }
-                        Message::Asr(mut queued) => {
-                            let stale = queued
-                                .generation
-                                .is_some_and(|generation| generation != actor.engine.generation());
-                            let events = actor.engine_delivery(
-                                queued.generation,
-                                *queued.delivery.take().expect("ASR delivery is present"),
-                            );
-                            queued.mark_applied(stale);
+                        Message::Asr(queued) => {
+                            let events = actor.apply_queued_asr(queued);
                             actor.broadcast(&events);
                         }
                         Message::JobFinished(job, error) => actor.job_finished(job, error, false),
