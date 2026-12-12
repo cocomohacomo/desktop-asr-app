@@ -350,10 +350,10 @@ impl DurableEventJournal {
         };
 
         let (journal_id, record_start) = initialize_or_read_file_header(path, &mut file)?;
-        if expected_journal_id.as_deref() != journal_id.as_deref() {
-            if expected_journal_id.is_some() || owner.is_some() && existed {
-                return Err(JournalError::OwnerMismatch);
-            }
+        if let Some(expected_journal_id) = expected_journal_id.as_deref()
+            && Some(expected_journal_id) != journal_id.as_deref()
+        {
+            return Err(JournalError::OwnerMismatch);
         }
 
         let last_sequence = scan_and_repair(&mut file, record_start)?;
@@ -871,6 +871,34 @@ mod owner_tests {
             DurableEventJournal::open_owned(&path, &owner(1)),
             Err(JournalError::OwnerRequired)
         ));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn owner_mismatch_does_not_repair_or_truncate_journal_bytes() {
+        let path = owner_path("mismatch-no-mutation");
+        remove_pair(&path);
+        {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner(1)).unwrap();
+            journal
+                .append(1, &AsrEvent::new(EventKind::Final, "preserve"))
+                .unwrap();
+        }
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"torn-tail").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let before = std::fs::read(&path).unwrap();
+
+        assert!(matches!(
+            DurableEventJournal::open_owned(&path, &owner(2)),
+            Err(JournalError::OwnerMismatch)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let reopened = DurableEventJournal::open_owned(&path, &owner(1)).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), before.len() as u64 - 9);
+        drop(reopened);
         remove_pair(&path);
     }
 
