@@ -3,7 +3,8 @@
 mod applog;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use app_core::{
     Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Microphone,
@@ -75,6 +76,42 @@ const ROOT_ENV: &str = "SHERPA_EMBED_ASR_ROOT";
 
 /// ASR の入力サンプルレート（Hz）。
 const RATE_HZ: u32 = 16_000;
+
+/// Engine maintenance runs after every Actor message, but memory snapshots are
+/// expensive enough that the OS query is refreshed only at this cadence.
+const MEMORY_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
+
+struct MemorySampler {
+    system: sysinfo::System,
+    last_refresh: Option<Instant>,
+    available_mb: Option<u64>,
+}
+
+impl MemorySampler {
+    fn new() -> Self {
+        Self {
+            system: sysinfo::System::new(),
+            last_refresh: None,
+            available_mb: None,
+        }
+    }
+
+    fn refresh_due_at(&self, now: Instant) -> bool {
+        self.last_refresh.map_or(true, |last| {
+            now.saturating_duration_since(last) >= MEMORY_REFRESH_INTERVAL
+        })
+    }
+
+    fn available_mb(&mut self, now: Instant) -> Option<u64> {
+        if self.refresh_due_at(now) {
+            self.system.refresh_memory();
+            let available = self.system.available_memory();
+            self.available_mb = (available > 0).then_some(available / (1024 * 1024));
+            self.last_refresh = Some(now);
+        }
+        self.available_mb
+    }
+}
 const _: () = assert!(RATE_HZ as usize == SAMPLE_RATE);
 
 /// 英語モデルのフォルダ（`SHERPA_EMBED_ASR_EN_MODEL` で変えられる。既定はバンドルの中, 16.37.5）。
@@ -88,6 +125,8 @@ struct LiveEngines {
     english: Result<PathBuf, String>,
     /// 声紋ストアが使える（話者識別で登録した人も識別する）。
     voiceprints: bool,
+    /// Reuse one sysinfo instance and throttle refreshes across Actor messages.
+    memory_sampler: Mutex<MemorySampler>,
 }
 
 impl LiveEngines {
@@ -109,6 +148,7 @@ impl LiveEngines {
             options,
             english,
             voiceprints,
+            memory_sampler: Mutex::new(MemorySampler::new()),
         }
     }
 }
@@ -183,10 +223,10 @@ impl EngineFactory for LiveEngines {
     }
 
     fn available_memory_mb(&self) -> Option<u64> {
-        let mut system = sysinfo::System::new();
-        system.refresh_memory();
-        let available = system.available_memory();
-        (available > 0).then_some(available / (1024 * 1024))
+        self.memory_sampler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .available_mb(Instant::now())
     }
 
     fn create(
@@ -630,5 +670,23 @@ mod tests {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         assert_eq!(portable_data_in(&dir), Some(dir.join("data")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod memory_sampler_tests {
+    use super::*;
+
+    #[test]
+    fn memory_sampler_throttles_os_refreshes_without_recreating_system() {
+        let now = Instant::now();
+        let mut sampler = MemorySampler::new();
+        assert!(sampler.refresh_due_at(now));
+        sampler.last_refresh = Some(now);
+        sampler.available_mb = Some(4_096);
+        assert!(!sampler.refresh_due_at(now + MEMORY_REFRESH_INTERVAL - Duration::from_millis(1)));
+        assert!(sampler.refresh_due_at(now + MEMORY_REFRESH_INTERVAL));
+        assert_eq!(sampler.available_mb, Some(4_096));
     }
 }
