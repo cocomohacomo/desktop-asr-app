@@ -1082,7 +1082,12 @@ fn journaled_event_requires_an_active_recognition_job() {
         core.apply_journaled_event(journal_id, 1, final_event("まだ適用しない", (0.0, 1.0)))
             .is_err()
     );
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
     assert!(core.document().segments().is_empty());
 }
 
@@ -1104,7 +1109,12 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
         core.apply_journaled_event(journal_id, 1, final_event("保存中は拒否", (0.0, 1.0)))
             .is_err()
     );
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
     assert!(core.document().segments().is_empty());
 
     let saved = vdoc::save(&request.target, &request.snapshot);
@@ -1134,6 +1144,11 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
         core.apply_journaled_event(journal_id, 1, final_event("読み取り専用", (0.0, 1.0)))
             .is_err()
     );
-    assert_eq!(core.project_state().applied_event_sequence(journal_id).unwrap(), 0);
+    assert_eq!(
+        core.project_state()
+            .applied_event_sequence(journal_id)
+            .unwrap(),
+        0
+    );
     assert!(core.document().segments().is_empty());
 }
