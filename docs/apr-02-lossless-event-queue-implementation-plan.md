@@ -71,7 +71,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - [x] Bind the production-facing cursor-open API to the journal's immutable instance ID using a checksummed cursor preamble; reject copied, legacy-unbound, and mismatched cursors without modifying their bytes.
 - [x] Add journal iteration after a supplied applied sequence.
 - [ ] Couple Core application and cursor advancement or make Core application idempotent by durable event identity. A crash after Core application but before cursor sync can replay the event; exactly-once mutation is not yet guaranteed.
-- [ ] Sync the parent directory when the journal/cursor file is first created, using platform-appropriate semantics; `sync_data` alone does not guarantee the containing directory entry survives sudden power loss.
+- [x] Sync the parent directory when a journal/cursor file is first created on Unix-like platforms after syncing the file header. Windows currently keeps the cross-platform helper as a no-op because directory-entry durability is not yet established there; do not claim the same power-loss guarantee on Windows.
 - [ ] Add crash/fault injection and Linux/Windows validation.
 - [ ] Bind journal lifetime/location to owning session/job and define recovery ownership.
 
@@ -83,7 +83,7 @@ A bounded `sync_channel` at EventPump or Actor ingress would either block the pr
 - Cursor writers hold an exclusive OS file lock for the cursor object's lifetime, preventing cooperating processes from advancing the same cursor concurrently.
 - Advances must be exactly contiguous from the last applied sequence. Repeating the current sequence is an idempotent no-op; regression and gaps are rejected, preventing a caller bug from skipping unhandled Final events. A successful advance is acknowledged only after `sync_data`.
 - Recovery truncates only an incomplete final record and syncs the truncation. Complete malformed, non-contiguous, or checksum-invalid records fail closed.
-- File record contents are synchronized with `sync_data`; parent-directory entry durability on first creation is not yet implemented and remains a gate before recovery is wired into production.
+- File record contents are synchronized with `sync_data`; first-creation parent-directory sync is performed on Unix-like platforms. Windows directory-entry durability remains unproven and is a gate before production recovery is enabled there.
 - `next_record_after` fully validates records while skipping sequences already covered by the cursor, and fails closed if the cursor is ahead of the journal's validated last sequence.
 - **Crash boundary:** Core application and cursor advancement are not one transaction. If the process crashes after Core mutation but before cursor sync, the event may be replayed. The Core must deduplicate by durable event identity (or share a transaction with cursor persistence) before this cursor can support an exactly-once claim.
 
@@ -137,10 +137,10 @@ Still outstanding: transactional/idempotent Core application, session/job owners
 Implemented on `feat/apr02c-core-journaled-apply-20261212`:
 - `Core::apply_journaled_event(journal_id, sequence, event)` validates the journal identity and contiguous sequence on a cloned `Preserved` value before mutating Core state.
 - Replaying an already-covered sequence is a no-op. A gap or invalid identity fails before document mutation.
-- Partial events are rejected because they are not durable journal records. A new event also requires an active recognition job and is rejected during an in-flight project save, read-only mode, or staged re-recognition; the caller remains responsible for proving that the journal belongs to that job/session.
+- Partial events are rejected because they are not durable journal records. A new event also requires an active recognition job whose generation matches the journal record, and is rejected during an in-flight project save, read-only mode, or staged re-recognition. The caller still remains responsible for proving that the journal identity belongs to that job/session.
 - Document changes and the `Preserved` cursor are updated in the same single-writer Core operation. If the event is an intentional no-op, cursor metadata still marks the project dirty.
 - `Core::begin_save` copies both the document and `Preserved` into one `ProjectSnapshot`. `vdoc::save` validates the staged container and atomically replaces the `.vdoc`, so the document and cursor round-trip together. Integration coverage verifies duplicate suppression, gap rejection, Partial rejection, active-job requirement, read-only and in-flight-save rejection, dirty-state publication for intentionally ignored durable events, and real `.vdoc` save/reopen.
 
 Safety boundary: this is a Core/snapshot primitive, not production replay integration. The caller must not acknowledge or release a journal record merely because the in-memory method returned. Durable progress exists only after the snapshot containing both state components has been successfully committed. The companion `.cursor` file and the `.vdoc` `asrAppliedCursors` metadata must not be independently advanced as competing authorities; the durable project snapshot cursor is the candidate canonical checkpoint for replay.
 
-Still outstanding: persist checkpoints on a controlled cadence without rewriting large embedded audio for every event; bind journal identity to the owning job/session; define stale-generation handling; recover from the last verified snapshot; add crash injection around snapshot replacement and acknowledgement. EventPump/Actor replay and bounded queue integration remain disabled.
+Still outstanding: persist checkpoints on a controlled cadence without rewriting large embedded audio for every event; bind journal identity to the owning job/session; recover from the last verified snapshot; add crash injection around snapshot replacement and acknowledgement. EventPump/Actor replay and bounded queue integration remain disabled.

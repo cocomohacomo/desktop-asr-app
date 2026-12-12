@@ -194,10 +194,12 @@ impl Core {
     /// The returned state is not crash-durable until a `ProjectSnapshot` containing both the
     /// document and `preserved` metadata has been successfully committed with `vdoc::save`.
     /// The caller must validate that the journal belongs to the active recognition session.
+    /// The record generation is checked against the active job to reject stale replay.
     /// Partial events are rejected because they are deliberately not durable journal records.
     pub fn apply_journaled_event(
         &mut self,
         journal_id: &str,
+        generation: u64,
         sequence: u64,
         event: AsrEvent,
     ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
@@ -214,10 +216,16 @@ impl Core {
         if !next_preserved.advance_applied_event_cursor(journal_id, sequence)? {
             return Ok((false, Vec::new()));
         }
-        if self.current_job().is_none() {
+        let Some(job) = self.current_job() else {
             return Err(VdocError::new(
                 VdocErrorKind::Reference,
                 "A journaled ASR event requires the owning recognition job to be active.",
+            ));
+        };
+        if job.generation.0 != generation {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "A journaled ASR event belongs to a stale recognition generation.",
             ));
         }
         if self.project.saving.is_some() {
