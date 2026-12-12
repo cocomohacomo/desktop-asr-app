@@ -1006,7 +1006,7 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
         .apply_journaled_event(journal_id, 1, final_event("二重適用禁止", (1.0, 2.0)))
         .unwrap();
     assert!(!duplicate);
-    assert!(duplicate_events.is_empty());
+    assert_eq!(duplicate_events, Vec::<CoreEvent>::new());
     assert_eq!(texts(&core), vec!["永続化対象"]);
 
     // A sequence gap is rejected before the document can be changed.
@@ -1072,7 +1072,7 @@ fn partial_event_cannot_advance_a_durable_journal_cursor() {
             .unwrap(),
         0
     );
-    assert!(core.document().segments().is_empty());
+    assert_eq!(core.document().segments(), []);
 }
 
 #[test]
@@ -1096,7 +1096,7 @@ fn journaled_event_requires_an_active_recognition_job() {
             .unwrap(),
         0
     );
-    assert!(core.document().segments().is_empty());
+    assert_eq!(core.document().segments(), []);
 }
 
 #[test]
@@ -1123,7 +1123,7 @@ fn journaled_event_is_not_applied_against_an_older_inflight_snapshot() {
             .unwrap(),
         0
     );
-    assert!(core.document().segments().is_empty());
+    assert_eq!(core.document().segments(), []);
 
     let saved = vdoc::save(&request.target, &request.snapshot);
     core.save_finished(saved);
@@ -1158,5 +1158,5 @@ fn journaled_event_is_not_applied_to_a_read_only_project() {
             .unwrap(),
         0
     );
-    assert!(core.document().segments().is_empty());
+    assert_eq!(core.document().segments(), []);
 }
