@@ -960,7 +960,6 @@ mod cursor_tests {
         let _ = std::fs::remove_file(path);
     }
 
-
     #[test]
     fn cursor_fails_closed_on_a_valid_but_non_contiguous_sequence() {
         let path = cursor_path("gap");
