@@ -984,7 +984,8 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
         events
             .iter()
             .any(|event| matches!(event, CoreEvent::FinalCommitted { .. }))
-    );    assert!(events.iter().any(|event| matches!(
+    );
+    assert!(events.iter().any(|event| matches!(
         event,
         CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty
     )));
