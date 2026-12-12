@@ -403,7 +403,7 @@ fn initialize_or_read_file_header(file: &mut File) -> Result<(Option<String>, u6
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&header)?;
         file.sync_all()?;
-        sync_parent_directory(file)?;
+        sync_parent_directory(&path)?;
         return Ok((Some(hex_id(&id)), FILE_HEADER_LEN as u64));
     }
 
@@ -462,16 +462,15 @@ fn hex_id(bytes: &[u8; 16]) -> String {
 }
 
 #[cfg(unix)]
-fn sync_parent_directory(file: &File) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let path = file.metadata()?;
-    let _ = path;
-    // The caller's parent is synced by the path-aware wrapper below.
+fn sync_parent_directory(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 
 #[cfg(windows)]
-fn sync_parent_directory(_file: &File) -> io::Result<()> {
+fn sync_parent_directory(_path: &Path) -> io::Result<()> {
     // Windows directory-entry durability is not claimed by this implementation.
     // The file itself is fully synchronized before open() returns.
     Ok(())
@@ -967,8 +966,8 @@ mod cursor_tests {
                 .unwrap();
         }
         let mut bytes = std::fs::read(&path).unwrap();
-        let first_payload_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
-        let second_offset = HEADER_LEN + first_payload_len;
+        let first_payload_len = u32::from_le_bytes(bytes[FILE_HEADER_LEN + 32..FILE_HEADER_LEN + 36].try_into().unwrap()) as usize;
+        let second_offset = FILE_HEADER_LEN + HEADER_LEN + first_payload_len;
         let second_payload_len = u32::from_le_bytes(
             bytes[second_offset + 32..second_offset + 36]
                 .try_into()
