@@ -8,10 +8,12 @@
 //! - 書きかけは一時名で書いてから名前を変える（途中で落ちても壊れた写しを残さない）。
 //! - 使うたびに更新日時を進め、[`KEEP_DAYS`] 日使っていない写しは消す（今使うものは消さない）。
 
-use std::fs::File;
+use fs4::FileExt;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use audio::AudioSource;
@@ -22,10 +24,31 @@ pub const KEEP_DAYS: u64 = 14;
 /// Hard ceiling for cached audio; source files remain usable when the cache is full.
 pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+const CACHE_LOCK_FILE: &str = ".audio-cache.lock";
+
+/// In-process gates complement the OS lock: some platforms scope advisory file
+/// locks to a process, while separate AudioCache instances still need to serialize.
+static CACHE_GATES: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+
+fn shared_gate(dir: &Path) -> Arc<Mutex<()>> {
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let gates = CACHE_GATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut gates = gates
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+        return gate;
+    }
+    let gate = Arc::new(Mutex::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioCache {
     dir: PathBuf,
-    /// Serialize capacity checks and writes across concurrent cache requests in this process.
+    /// Shared by all instances that resolve to the same cache directory in this process.
     gate: Arc<Mutex<()>>,
 }
 
@@ -35,7 +58,7 @@ impl AudioCache {
             .map_err(|e| format!("音声の写しの置き場を作れません（{}）: {e}", dir.display()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
-            gate: Arc::new(Mutex::new(())),
+            gate: shared_gate(dir),
         })
     }
 
@@ -46,10 +69,11 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
-        let _guard = self
+        let _process_guard = self
             .gate
             .lock()
             .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
+        let _file_guard = self.lock_across_processes()?;
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),
@@ -92,6 +116,26 @@ impl AudioCache {
             slice: None,
             extension: Some(extension.to_owned()),
         })
+    }
+
+    /// Hold a stable lock-file inode while checking quota, pruning, and copying.
+    /// The file is never removed by prune, so all cooperating processes lock the
+    /// same inode for the same canonical cache directory.
+    fn lock_across_processes(&self) -> Result<File, String> {
+        let path = self.dir.join(CACHE_LOCK_FILE);
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("音声キャッシュのロックを開けません: {error}"))?;
+        FileExt::lock(&file)
+            .map_err(|error| format!("音声キャッシュをロックできません: {error}"))?;
+        // Keep compatibility with older builds whose prune routine did not yet
+        // know to preserve this coordination file.
+        let _ = file.set_modified(SystemTime::now());
+        Ok(file)
     }
 
     fn copy(&self, source: &AudioSource, sha256: &str, target: &Path) -> Result<(), String> {
@@ -144,7 +188,9 @@ impl AudioCache {
         let now = SystemTime::now();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path == keep {
+            if path == keep
+                || path.file_name().is_some_and(|name| name == CACHE_LOCK_FILE)
+            {
                 continue;
             }
             let old = entry
@@ -269,5 +315,70 @@ mod tests {
             local.path
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+#[cfg(test)]
+mod cross_instance_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn independently_opened_caches_share_the_same_in_process_gate() {
+        let dir = std::env::temp_dir().join(format!(
+            "audio-cache-shared-gate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = AudioCache::open(&dir).unwrap();
+        let second = AudioCache::open(&dir).unwrap();
+        assert!(Arc::ptr_eq(&first.gate, &second.gate));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_lock_file_survives_pruning_and_is_stable() {
+        let dir = std::env::temp_dir().join(format!(
+            "audio-cache-lock-file-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::open(&dir).unwrap();
+        let lock_path = dir.join(CACHE_LOCK_FILE);
+        {
+            let _lock = cache.lock_across_processes().unwrap();
+            cache.prune(&dir.join("keep.wav"));
+            assert!(lock_path.exists());
+        }
+        let _lock_again = cache.lock_across_processes().unwrap();
+        assert!(lock_path.exists());
+        drop(_lock_again);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn separate_cache_instances_serialize_threads_before_quota_checks() {
+        let dir = std::env::temp_dir().join(format!(
+            "audio-cache-instance-serialization-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = AudioCache::open(&dir).unwrap();
+        let second = AudioCache::open(&dir).unwrap();
+        let held = first.gate.lock().unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _gate = second.gate.lock().unwrap();
+            finished_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(finished_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(held);
+        finished_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
