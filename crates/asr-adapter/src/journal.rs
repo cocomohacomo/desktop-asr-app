@@ -295,24 +295,7 @@ impl DurableEventJournal {
         if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
             return Err(JournalError::InvalidOwner);
         }
-        let path = path.as_ref();
-        let existed = match std::fs::metadata(path) {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(JournalError::Io(error)),
-        };
-        let journal = Self::open(path)?;
-        let owner_path = journal.owner_path();
-        let journal_id = journal.journal_id().ok_or(JournalError::OwnerRequired)?;
-        if existed {
-            let (stored, stored_journal_id) = read_owner(&owner_path)?;
-            if &stored != owner || stored_journal_id != journal_id {
-                return Err(JournalError::OwnerMismatch);
-            }
-        } else {
-            write_owner_if_absent(&owner_path, owner, journal_id)?;
-        }
-        Ok(journal)
+        Self::open_internal(path.as_ref(), Some(owner))
     }
 
     pub fn owner_path(&self) -> PathBuf {
@@ -321,18 +304,58 @@ impl DurableEventJournal {
 
     /// Open or create the journal. Only an incomplete final record is truncated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let path = path.as_ref().to_path_buf();
+        Self::open_internal(path.as_ref(), None)
+    }
+
+    fn open_internal(
+        path: &Path,
+        owner: Option<&JournalOwner>,
+    ) -> Result<Self, JournalError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)?;
+        let mut existed = match std::fs::metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(JournalError::Io(error)),
+        };
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let mut file = if existed {
+            options.open(path)?
+        } else {
+            match options.create_new(true).open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    existed = true;
+                    OpenOptions::new().read(true).write(true).open(path)?
+                }
+                Err(error) => return Err(JournalError::Io(error)),
+            }
+        };
         FileExt::lock(&file)?;
-        let (journal_id, record_start) = initialize_or_read_file_header(&path, &mut file)?;
+
+        // Verify an existing owner's sidecar before initialize/recovery can mutate a torn tail.
+        let expected_journal_id = if let Some(expected_owner) = owner.filter(|_| existed) {
+            let (stored_owner, stored_journal_id) = read_owner(&path.with_extension("owner"))?;
+            if &stored_owner != expected_owner {
+                return Err(JournalError::OwnerMismatch);
+            }
+            if file.metadata()?.len() == 0 {
+                return Err(JournalError::OwnerRequired);
+            }
+            Some(stored_journal_id)
+        } else {
+            None
+        };
+
+        let (journal_id, record_start) = initialize_or_read_file_header(path, &mut file)?;
+        if expected_journal_id.as_deref() != journal_id.as_deref() {
+            if expected_journal_id.is_some() || owner.is_some() && existed {
+                return Err(JournalError::OwnerMismatch);
+            }
+        }
+
         let last_sequence = scan_and_repair(&mut file, record_start)?;
         let next_sequence = last_sequence
             .checked_add(1)
@@ -341,8 +364,8 @@ impl DurableEventJournal {
                 reason: "journal sequence exhausted",
             })?;
         file.seek(SeekFrom::Start(record_start))?;
-        Ok(Self {
-            path,
+        let journal = Self {
+            path: path.to_path_buf(),
             file,
             next_sequence,
             last_sequence,
@@ -350,8 +373,14 @@ impl DurableEventJournal {
             read_previous: 0,
             poisoned: false,
             journal_id,
-        })
+        };
+        if let Some(owner) = owner.filter(|_| !existed) {
+            let journal_id = journal.journal_id().ok_or(JournalError::OwnerRequired)?;
+            write_owner_if_absent(&journal.owner_path(), owner, journal_id)?;
+        }
+        Ok(journal)
     }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
