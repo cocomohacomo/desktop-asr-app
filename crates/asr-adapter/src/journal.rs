@@ -760,6 +760,32 @@ pub fn discover_owned_journals_for_project(
         .collect())
 }
 
+/// Inspect every owned journal belonging to one project against its snapshot cursors.
+///
+/// This is a read-only catalog operation: it validates each journal and reports unapplied
+/// sequence ranges, but never repairs, replays, acknowledges, or deletes records. Cursor
+/// values must come from the opened project's durable snapshot, not the companion cursor files.
+pub fn inspect_owned_journals_for_project<S: std::hash::BuildHasher>(
+    directory: impl AsRef<Path>,
+    project_id: &str,
+    snapshot_applied_cursors: &std::collections::HashMap<String, u64, S>,
+) -> Result<Vec<JournalRecoveryInspection>, JournalError> {
+    if !valid_owner_id(project_id) {
+        return Err(JournalError::InvalidOwner);
+    }
+
+    discover_owned_journals_for_project(directory, project_id)?
+        .into_iter()
+        .map(|candidate| {
+            let applied_sequence = snapshot_applied_cursors
+                .get(&candidate.journal_id)
+                .copied()
+                .unwrap_or(0);
+            inspect_owned_journal(candidate.path, &candidate.owner, applied_sequence)
+        })
+        .collect()
+}
+
 pub fn discover_owned_journals(
     directory: impl AsRef<Path>,
 ) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
@@ -2345,5 +2371,68 @@ mod recovery_inspection_tests {
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod project_recovery_catalog_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn project_catalog_uses_snapshot_cursors_and_excludes_other_projects() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-project-recovery-catalog-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let first_owner = JournalOwner::new("project000000001", "job0000000000001", 7).unwrap();
+        let other_owner = JournalOwner::new("project000000002", "job0000000000002", 8).unwrap();
+        let first_path = directory.join("project000000001-first.journal");
+        let other_path = directory.join("project000000002-other.journal");
+
+        let first_id = {
+            let mut journal = DurableEventJournal::open_owned(&first_path, &first_owner).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Speaker, "second"))
+                .unwrap();
+            journal.journal_id().unwrap().to_owned()
+        };
+        {
+            let mut journal = DurableEventJournal::open_owned(&other_path, &other_owner).unwrap();
+            journal
+                .append(8, &AsrEvent::new(EventKind::Final, "other project"))
+                .unwrap();
+        }
+
+        let cursors = HashMap::from([(first_id, 1_u64)]);
+        let inspections =
+            inspect_owned_journals_for_project(&directory, "project000000001", &cursors).unwrap();
+
+        assert_eq!(inspections.len(), 1);
+        assert_eq!(inspections[0].owner, first_owner);
+        assert_eq!(inspections[0].last_sequence, 2);
+        assert_eq!(inspections[0].snapshot_applied_sequence, 1);
+        assert_eq!(inspections[0].unapplied_sequence_range, Some((2, 2)));
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn project_catalog_returns_empty_for_missing_directory() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-project-recovery-catalog-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        let inspections =
+            inspect_owned_journals_for_project(&directory, "project000000001", &HashMap::new())
+                .unwrap();
+        assert_eq!(inspections.len(), 0);
     }
 }
