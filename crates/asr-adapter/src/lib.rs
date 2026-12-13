@@ -24,7 +24,7 @@ pub use error::{AsrError, Result};
 pub use event::{AsrEvent, EventKind};
 pub use journal::{
     AppliedCursor, CursorError, DurableEventJournal, JournalError, JournalOwner, JournalRecord,
-    OwnedJournalCandidate, discover_owned_journals,
+    OwnedJournalCandidate, discover_owned_journals, discover_owned_journals_for_project,
 };
 pub use library::{DecodedAudio, Library, LibraryInfo, NativeSamples};
 pub use live::{Delivery, FeedPolicy, FeedStats, LiveConfig, LiveEngine, SAMPLE_RATE};
