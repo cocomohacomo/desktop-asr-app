@@ -2212,10 +2212,8 @@ mod readonly_reader_tests {
 
     #[test]
     fn reader_streams_only_records_after_snapshot_cursor_without_mutation() {
-        let directory = std::env::temp_dir().join(format!(
-            "asr-journal-reader-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-reader-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("owned.journal");
