@@ -52,6 +52,7 @@ pub struct JournalRecoveryInspection {
 /// The complete journal is validated before the reader is returned. A shared file lock
 /// remains held while records are consumed so a cooperating writer cannot append or repair
 /// the journal between validation and replay.
+#[derive(Debug)]
 pub struct OwnedJournalReader {
     file: File,
     owner: JournalOwner,
@@ -940,13 +941,25 @@ pub fn inspect_owned_journal(
     expected_owner: &JournalOwner,
     snapshot_applied_sequence: u64,
 ) -> Result<JournalRecoveryInspection, JournalError> {
-    if !valid_owner_id(&expected_owner.project_id) || !valid_owner_id(&expected_owner.job_id) {
-        return Err(JournalError::InvalidOwner);
-    }
-
     let path = path.as_ref();
     let mut file = OpenOptions::new().read(true).open(path)?;
     FileExt::lock_shared(&file)?;
+    inspect_owned_journal_file(path, &mut file, expected_owner, snapshot_applied_sequence)
+}
+
+/// Validate the already-open, already-locked journal handle.
+///
+/// Keeping validation on the same handle used by the reader prevents a path replacement
+/// between validation and streaming from binding the lock to different file contents.
+fn inspect_owned_journal_file(
+    path: &Path,
+    file: &mut File,
+    expected_owner: &JournalOwner,
+    snapshot_applied_sequence: u64,
+) -> Result<JournalRecoveryInspection, JournalError> {
+    if !valid_owner_id(&expected_owner.project_id) || !valid_owner_id(&expected_owner.job_id) {
+        return Err(JournalError::InvalidOwner);
+    }
 
     let (stored_owner, stored_journal_id) = read_owner(&path.with_extension("owner"))?;
     if &stored_owner != expected_owner {
@@ -987,7 +1000,7 @@ pub fn inspect_owned_journal(
 
     let mut offset = FILE_HEADER_LEN as u64;
     let mut last_sequence = 0_u64;
-    while let Some((record, next_offset)) = read_record(&mut file, offset, last_sequence, false)? {
+    while let Some((record, next_offset)) = read_record(file, offset, last_sequence, false)? {
         if record.generation != expected_owner.generation {
             return Err(JournalError::InvalidHeader {
                 offset,
@@ -1026,7 +1039,12 @@ pub fn open_owned_journal_reader(
     let path = path.as_ref();
     let file = OpenOptions::new().read(true).open(path)?;
     FileExt::lock_shared(&file)?;
-    let inspection = inspect_owned_journal(path, expected_owner, snapshot_applied_sequence)?;
+    let inspection = inspect_owned_journal_file(
+        path,
+        &mut file,
+        expected_owner,
+        snapshot_applied_sequence,
+    )?;
     Ok(OwnedJournalReader {
         file,
         owner: inspection.owner,
