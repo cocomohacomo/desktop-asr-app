@@ -532,9 +532,9 @@ fn save_with_stage_hook(
     let (file, manifest, history) = write_container(file, snapshot).map_err(cleanup)?;
     file.sync_all()
         .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
+    drop(file);
     stage_hook(SaveStage::TempSynced)
         .map_err(|e| cleanup(VdocError::io("一時ファイル同期後の検証障害", &e)))?;
-    drop(file);
 
     let mut project = open_with_limits(&temp, &Limits::default()).map_err(|e| {
         cleanup(VdocError::new(
