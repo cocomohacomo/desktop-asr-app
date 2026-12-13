@@ -1042,10 +1042,8 @@ mod owner_tests {
 
     #[test]
     fn project_scoped_discovery_excludes_other_projects_without_mutation() {
-        let directory = std::env::temp_dir().join(format!(
-            "asr-journal-project-scope-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-project-scope-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let first = directory.join("project-a.journal");
