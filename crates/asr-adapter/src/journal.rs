@@ -47,6 +47,53 @@ pub struct JournalRecoveryInspection {
     pub unapplied_sequence_range: Option<(u64, u64)>,
 }
 
+/// Read-only, lock-holding stream over a validated owned journal.
+///
+/// The complete journal is validated before the reader is returned. A shared file lock
+/// remains held while records are consumed so a cooperating writer cannot append or repair
+/// the journal between validation and replay.
+pub struct OwnedJournalReader {
+    file: File,
+    owner: JournalOwner,
+    next_offset: u64,
+    previous_sequence: u64,
+    last_sequence: u64,
+    snapshot_applied_sequence: u64,
+}
+
+impl OwnedJournalReader {
+    /// Return the next validated record after the supplied snapshot cursor.
+    ///
+    /// Records at or below the cursor are consumed and skipped. At most one decoded record
+    /// is retained by this reader at a time.
+    pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        while self.previous_sequence < self.last_sequence {
+            let (record, next_offset) = read_record(
+                &mut self.file,
+                self.next_offset,
+                self.previous_sequence,
+                false,
+            )?
+            .ok_or(JournalError::InvalidHeader {
+                offset: self.next_offset,
+                reason: "journal changed after read-only validation",
+            })?;
+            if record.generation != self.owner.generation {
+                return Err(JournalError::InvalidHeader {
+                    offset: self.next_offset,
+                    reason: "record generation does not match durable journal owner",
+                });
+            }
+            self.previous_sequence = record.sequence;
+            self.next_offset = next_offset;
+            if record.sequence > self.snapshot_applied_sequence {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl JournalOwner {
     pub fn new(
         project_id: impl Into<String>,
@@ -964,6 +1011,29 @@ pub fn inspect_owned_journal(
         snapshot_applied_sequence,
         unapplied_sequence_range: (snapshot_applied_sequence < last_sequence)
             .then_some((snapshot_applied_sequence + 1, last_sequence)),
+    })
+}
+
+/// Open a validated owned journal for bounded, read-only record streaming.
+///
+/// Validation is completed before the reader is returned. The reader holds a shared lock
+/// until dropped, preventing cooperating journal writers from changing the validated bytes.
+pub fn open_owned_journal_reader(
+    path: impl AsRef<Path>,
+    expected_owner: &JournalOwner,
+    snapshot_applied_sequence: u64,
+) -> Result<OwnedJournalReader, JournalError> {
+    let path = path.as_ref();
+    let file = OpenOptions::new().read(true).open(path)?;
+    FileExt::lock_shared(&file)?;
+    let inspection = inspect_owned_journal(path, expected_owner, snapshot_applied_sequence)?;
+    Ok(OwnedJournalReader {
+        file,
+        owner: inspection.owner,
+        next_offset: FILE_HEADER_LEN as u64,
+        previous_sequence: 0,
+        last_sequence: inspection.last_sequence,
+        snapshot_applied_sequence,
     })
 }
 
@@ -2133,6 +2203,47 @@ mod cursor_tests {
         assert_eq!(record.event.text, "second");
         assert!(journal.next_record_after(1).unwrap().is_none());
         let _ = std::fs::remove_file(journal_path);
+    }
+}
+
+#[cfg(test)]
+mod readonly_reader_tests {
+    use super::*;
+
+    #[test]
+    fn reader_streams_only_records_after_snapshot_cursor_without_mutation() {
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-reader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Speaker, "second"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Polished, "third"))
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        let mut reader = open_owned_journal_reader(&path, &owner, 1).unwrap();
+        let second = reader.next_record().unwrap().unwrap();
+        assert_eq!(second.sequence, 2);
+        assert_eq!(second.event.text, "second");
+        let third = reader.next_record().unwrap().unwrap();
+        assert_eq!(third.sequence, 3);
+        assert_eq!(third.event.text, "third");
+        assert!(reader.next_record().unwrap().is_none());
+        drop(reader);
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
 
