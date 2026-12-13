@@ -591,12 +591,12 @@ mod crash_boundary_tests {
     use super::*;
     use crate::{AppStamp, History, Preserved, ProjectMeta, ProjectSettings, RevisionPlan};
     use domain::Id16;
-    use domain::testing::{aligned, rate};
+    use domain::testing::{aligned, chunk, rate};
 
     fn snapshot(title: &str, expected: Option<FileStamp>) -> ProjectSnapshot {
         let document = domain::TranscriptDocument::new(
             rate(),
-            Vec::new(),
+            vec![chunk(1, 0, 16_000)],
             vec![aligned(1, 0, 16_000, title, None)],
             Vec::new(),
         )
