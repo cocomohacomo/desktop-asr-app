@@ -2374,7 +2374,6 @@ mod recovery_inspection_tests {
     }
 }
 
-
 #[cfg(test)]
 mod project_recovery_catalog_tests {
     use super::*;
@@ -2389,10 +2388,8 @@ mod project_recovery_catalog_tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
 
-        let first_owner =
-            JournalOwner::new("project000000001", "job0000000000001", 7).unwrap();
-        let other_owner =
-            JournalOwner::new("project000000002", "job0000000000002", 8).unwrap();
+        let first_owner = JournalOwner::new("project000000001", "job0000000000001", 7).unwrap();
+        let other_owner = JournalOwner::new("project000000002", "job0000000000002", 8).unwrap();
         let first_path = directory.join("project000000001-first.journal");
         let other_path = directory.join("project000000002-other.journal");
 
@@ -2415,8 +2412,7 @@ mod project_recovery_catalog_tests {
 
         let cursors = HashMap::from([(first_id, 1_u64)]);
         let inspections =
-            inspect_owned_journals_for_project(&directory, "project000000001", &cursors)
-                .unwrap();
+            inspect_owned_journals_for_project(&directory, "project000000001", &cursors).unwrap();
 
         assert_eq!(inspections.len(), 1);
         assert_eq!(inspections[0].owner, first_owner);
@@ -2434,12 +2430,9 @@ mod project_recovery_catalog_tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&directory);
-        let inspections = inspect_owned_journals_for_project(
-            &directory,
-            "project000000001",
-            &HashMap::new(),
-        )
-        .unwrap();
+        let inspections =
+            inspect_owned_journals_for_project(&directory, "project000000001", &HashMap::new())
+                .unwrap();
         assert!(inspections.is_empty());
     }
 }
