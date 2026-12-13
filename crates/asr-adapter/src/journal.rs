@@ -760,6 +760,32 @@ pub fn discover_owned_journals_for_project(
         .collect())
 }
 
+/// Inspect every owned journal belonging to one project against its snapshot cursors.
+///
+/// This is a read-only catalog operation: it validates each journal and reports unapplied
+/// sequence ranges, but never repairs, replays, acknowledges, or deletes records. Cursor
+/// values must come from the opened project's durable snapshot, not the companion cursor files.
+pub fn inspect_owned_journals_for_project(
+    directory: impl AsRef<Path>,
+    project_id: &str,
+    snapshot_applied_cursors: &std::collections::HashMap<String, u64>,
+) -> Result<Vec<JournalRecoveryInspection>, JournalError> {
+    if !valid_owner_id(project_id) {
+        return Err(JournalError::InvalidOwner);
+    }
+
+    discover_owned_journals_for_project(directory, project_id)?
+        .into_iter()
+        .map(|candidate| {
+            let applied_sequence = snapshot_applied_cursors
+                .get(&candidate.journal_id)
+                .copied()
+                .unwrap_or(0);
+            inspect_owned_journal(candidate.path, &candidate.owner, applied_sequence)
+        })
+        .collect()
+}
+
 pub fn discover_owned_journals(
     directory: impl AsRef<Path>,
 ) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
