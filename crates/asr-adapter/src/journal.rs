@@ -2206,6 +2206,50 @@ mod cursor_tests {
     }
 }
 
+
+#[cfg(test)]
+mod readonly_reader_tests {
+    use super::*;
+
+    #[test]
+    fn reader_streams_only_records_after_snapshot_cursor_without_mutation() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-reader-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "first"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Speaker, "second"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Polished, "third"))
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        let mut reader = open_owned_journal_reader(&path, &owner, 1).unwrap();
+        let second = reader.next_record().unwrap().unwrap();
+        assert_eq!(second.sequence, 2);
+        assert_eq!(second.event.text, "second");
+        let third = reader.next_record().unwrap().unwrap();
+        assert_eq!(third.sequence, 3);
+        assert_eq!(third.event.text, "third");
+        assert!(reader.next_record().unwrap().is_none());
+        drop(reader);
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
 #[cfg(test)]
 mod recovery_inspection_tests {
     use super::*;
