@@ -883,7 +883,6 @@ fn read_record(
     )))
 }
 
-
 /// Inspect an owned journal against the authoritative cursor in a ProjectSnapshot.
 ///
 /// This function is deliberately read-only: it validates the immutable owner binding,
@@ -963,10 +962,8 @@ pub fn inspect_owned_journal(
         journal_id,
         last_sequence,
         snapshot_applied_sequence,
-        unapplied_sequence_range: (snapshot_applied_sequence < last_sequence).then_some((
-            snapshot_applied_sequence + 1,
-            last_sequence,
-        )),
+        unapplied_sequence_range: (snapshot_applied_sequence < last_sequence)
+            .then_some((snapshot_applied_sequence + 1, last_sequence)),
     })
 }
 
@@ -2145,18 +2142,20 @@ mod recovery_inspection_tests {
 
     #[test]
     fn inspection_reconciles_snapshot_cursor_without_mutating_journal() {
-        let directory = std::env::temp_dir().join(format!(
-            "asr-journal-inspection-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-inspection-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("owned.journal");
         let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
         {
             let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
-            journal.append(7, &AsrEvent::new(EventKind::Final, "preserve")).unwrap();
-            journal.append(7, &AsrEvent::new(EventKind::Speaker, "speaker")).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "preserve"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Speaker, "speaker"))
+                .unwrap();
         }
         let before = std::fs::read(&path).unwrap();
 
@@ -2188,8 +2187,7 @@ mod recovery_inspection_tests {
             inspect_owned_journal(&path, &owner, 1),
             Err(JournalError::CursorAheadOfJournal { .. })
         ));
-        let wrong_owner =
-            JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 8).unwrap();
+        let wrong_owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 8).unwrap();
         assert!(matches!(
             inspect_owned_journal(&path, &wrong_owner, 0),
             Err(JournalError::OwnerMismatch)
