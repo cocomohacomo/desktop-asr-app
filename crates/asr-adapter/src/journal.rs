@@ -2433,6 +2433,6 @@ mod project_recovery_catalog_tests {
         let inspections =
             inspect_owned_journals_for_project(&directory, "project000000001", &HashMap::new())
                 .unwrap();
-        assert!(inspections.is_empty());
+        assert_eq!(inspections.len(), 0);
     }
 }
