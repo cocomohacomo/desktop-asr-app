@@ -1039,12 +1039,8 @@ pub fn open_owned_journal_reader(
     let path = path.as_ref();
     let mut file = OpenOptions::new().read(true).open(path)?;
     FileExt::lock_shared(&file)?;
-    let inspection = inspect_owned_journal_file(
-        path,
-        &mut file,
-        expected_owner,
-        snapshot_applied_sequence,
-    )?;
+    let inspection =
+        inspect_owned_journal_file(path, &mut file, expected_owner, snapshot_applied_sequence)?;
     Ok(OwnedJournalReader {
         file,
         owner: inspection.owner,
