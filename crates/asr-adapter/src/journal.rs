@@ -2206,7 +2206,6 @@ mod cursor_tests {
     }
 }
 
-
 #[cfg(test)]
 mod readonly_reader_tests {
     use super::*;
