@@ -683,6 +683,25 @@ fn read_owner(path: &Path) -> Result<(JournalOwner, String), JournalError> {
 /// metadata fails the scan closed. A returned candidate is not yet trusted for replay:
 /// callers must reopen it with `open_owned`, which verifies the journal's embedded
 /// immutable instance ID against the sidecar before any recovery mutation.
+/// Discover only journals durably owned by the requested project.
+///
+/// The scan remains metadata-only and does not open or repair journal files. Candidates
+/// owned by other projects are intentionally excluded so callers cannot accidentally
+/// replay them into the currently open document. The returned owner/job/generation and
+/// journal identity must still be revalidated with `open_owned` before replay.
+pub fn discover_owned_journals_for_project(
+    directory: impl AsRef<Path>,
+    project_id: &str,
+) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
+    if !valid_owner_id(project_id) {
+        return Err(JournalError::InvalidOwner);
+    }
+    Ok(discover_owned_journals(directory)?
+        .into_iter()
+        .filter(|candidate| candidate.owner.project_id == project_id)
+        .collect())
+}
+
 pub fn discover_owned_journals(
     directory: impl AsRef<Path>,
 ) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
@@ -1018,6 +1037,34 @@ mod owner_tests {
         );
         assert_eq!(std::fs::read(&first).unwrap(), first_before);
         assert_eq!(std::fs::read(&second).unwrap(), second_before);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn project_scoped_discovery_excludes_other_projects_without_mutation() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-project-scope-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("project-a.journal");
+        let second = directory.join("project-b.journal");
+        let owner_a = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        let owner_b = JournalOwner::new("bbbbbbbbbbbbbbbb", "2222222222222222", 8).unwrap();
+        drop(DurableEventJournal::open_owned(&first, &owner_a).unwrap());
+        drop(DurableEventJournal::open_owned(&second, &owner_b).unwrap());
+        let first_before = std::fs::read(&first).unwrap();
+        let second_before = std::fs::read(&second).unwrap();
+
+        let candidates =
+            discover_owned_journals_for_project(&directory, "aaaaaaaaaaaaaaaa").unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, first);
+        assert_eq!(candidates[0].owner, owner_a);
+        assert_eq!(std::fs::read(&first).unwrap(), first_before);
+        assert_eq!(std::fs::read(&second).unwrap(), second_before);
+        assert!(discover_owned_journals_for_project(&directory, "invalid").is_err());
         let _ = std::fs::remove_dir_all(directory);
     }
 
