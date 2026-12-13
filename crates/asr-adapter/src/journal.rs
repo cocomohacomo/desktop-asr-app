@@ -37,6 +37,16 @@ pub struct OwnedJournalCandidate {
     pub journal_id: String,
 }
 
+/// Read-only reconciliation result for an owned journal and a `ProjectSnapshot` cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalRecoveryInspection {
+    pub owner: JournalOwner,
+    pub journal_id: String,
+    pub last_sequence: u64,
+    pub snapshot_applied_sequence: u64,
+    pub unapplied_sequence_range: Option<(u64, u64)>,
+}
+
 impl JournalOwner {
     pub fn new(
         project_id: impl Into<String>,
@@ -871,6 +881,90 @@ fn read_record(
         },
         next_offset,
     )))
+}
+
+/// Inspect an owned journal against the authoritative cursor in a `ProjectSnapshot`.
+///
+/// This function is deliberately read-only: it validates the immutable owner binding,
+/// journal header, contiguous record sequence, checksums, and record generations without
+/// repairing a torn tail or advancing either cursor. A torn or corrupt journal fails closed.
+pub fn inspect_owned_journal(
+    path: impl AsRef<Path>,
+    expected_owner: &JournalOwner,
+    snapshot_applied_sequence: u64,
+) -> Result<JournalRecoveryInspection, JournalError> {
+    if !valid_owner_id(&expected_owner.project_id) || !valid_owner_id(&expected_owner.job_id) {
+        return Err(JournalError::InvalidOwner);
+    }
+
+    let path = path.as_ref();
+    let mut file = OpenOptions::new().read(true).open(path)?;
+    FileExt::lock_shared(&file)?;
+
+    let (stored_owner, stored_journal_id) = read_owner(&path.with_extension("owner"))?;
+    if &stored_owner != expected_owner {
+        return Err(JournalError::OwnerMismatch);
+    }
+
+    if file.metadata()?.len() < FILE_HEADER_LEN as u64 {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "truncated journal file header",
+        });
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut header = [0_u8; FILE_HEADER_LEN];
+    file.read_exact(&mut header)?;
+    let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed file header"));
+    let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed file header"));
+    if &header[..4] != FILE_MAGIC
+        || version != FILE_VERSION
+        || flags != 0
+        || header[24..28] != [0; 4]
+    {
+        return Err(JournalError::InvalidHeader {
+            offset: 0,
+            reason: "unsupported or invalid journal file header",
+        });
+    }
+    let expected_crc = u32::from_le_bytes(header[28..32].try_into().expect("fixed file checksum"));
+    if crc32c_parts(&header[..28], &[]) != expected_crc {
+        return Err(JournalError::ChecksumMismatch { offset: 0 });
+    }
+    let mut raw_id = [0_u8; 16];
+    raw_id.copy_from_slice(&header[8..24]);
+    let journal_id = hex_id(&raw_id);
+    if journal_id != stored_journal_id {
+        return Err(JournalError::OwnerMismatch);
+    }
+
+    let mut offset = FILE_HEADER_LEN as u64;
+    let mut last_sequence = 0_u64;
+    while let Some((record, next_offset)) = read_record(&mut file, offset, last_sequence, false)? {
+        if record.generation != expected_owner.generation {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "record generation does not match durable journal owner",
+            });
+        }
+        last_sequence = record.sequence;
+        offset = next_offset;
+    }
+    if snapshot_applied_sequence > last_sequence {
+        return Err(JournalError::CursorAheadOfJournal {
+            applied: snapshot_applied_sequence,
+            last_sequence,
+        });
+    }
+
+    Ok(JournalRecoveryInspection {
+        owner: stored_owner,
+        journal_id,
+        last_sequence,
+        snapshot_applied_sequence,
+        unapplied_sequence_range: (snapshot_applied_sequence < last_sequence)
+            .then_some((snapshot_applied_sequence + 1, last_sequence)),
+    })
 }
 
 fn crc32c_parts(header: &[u8], payload: &[u8]) -> u32 {
@@ -2039,5 +2133,92 @@ mod cursor_tests {
         assert_eq!(record.event.text, "second");
         assert!(journal.next_record_after(1).unwrap().is_none());
         let _ = std::fs::remove_file(journal_path);
+    }
+}
+
+#[cfg(test)]
+mod recovery_inspection_tests {
+    use super::*;
+
+    #[test]
+    fn inspection_reconciles_snapshot_cursor_without_mutating_journal() {
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-inspection-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "preserve"))
+                .unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Speaker, "speaker"))
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        let pending = inspect_owned_journal(&path, &owner, 1).unwrap();
+        assert_eq!(pending.last_sequence, 2);
+        assert_eq!(pending.snapshot_applied_sequence, 1);
+        assert_eq!(pending.unapplied_sequence_range, Some((2, 2)));
+
+        let complete = inspect_owned_journal(&path, &owner, 2).unwrap();
+        assert_eq!(complete.unapplied_sequence_range, None);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn inspection_rejects_cursor_ahead_and_owner_mismatch_without_repair() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-inspection-reject-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        drop(DurableEventJournal::open_owned(&path, &owner).unwrap());
+        let before = std::fs::read(&path).unwrap();
+
+        assert!(matches!(
+            inspect_owned_journal(&path, &owner, 1),
+            Err(JournalError::CursorAheadOfJournal { .. })
+        ));
+        let wrong_owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 8).unwrap();
+        assert!(matches!(
+            inspect_owned_journal(&path, &wrong_owner, 0),
+            Err(JournalError::OwnerMismatch)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn inspection_rejects_torn_tail_without_truncating_it() {
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-inspection-torn-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new("aaaaaaaaaaaaaaaa", "1111111111111111", 7).unwrap();
+        drop(DurableEventJournal::open_owned(&path, &owner).unwrap());
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(b"torn-tail").unwrap();
+            file.sync_all().unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        assert!(matches!(
+            inspect_owned_journal(&path, &owner, 0),
+            Err(JournalError::InvalidHeader { .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
