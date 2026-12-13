@@ -502,9 +502,21 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
     }
 }
 
-/// 保存する（一時ファイル → 検証 → 置き換え）。
-/// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
-pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
+/// 保存の原子的置き換え境界。テストでは各境界に障害を注入する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveStage {
+    TempSynced,
+    TempValidated,
+    BeforeReplace,
+    AfterReplace,
+}
+
+/// 本番では常に成功する no-op hook を使い、テストでは保存境界の障害を再現する。
+fn save_with_stage_hook(
+    target: &Path,
+    snapshot: &ProjectSnapshot,
+    mut stage_hook: impl FnMut(SaveStage) -> io::Result<()>,
+) -> VdocResult<SaveOutcome> {
     check_unchanged(target, snapshot.expected)?;
     let temp = temp_path(target);
     let file = OpenOptions::new()
@@ -520,6 +532,8 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
     let (file, manifest, history) = write_container(file, snapshot).map_err(cleanup)?;
     file.sync_all()
         .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
+    stage_hook(SaveStage::TempSynced)
+        .map_err(|e| cleanup(VdocError::io("一時ファイル同期後の検証障害", &e)))?;
     drop(file);
 
     let mut project = open_with_limits(&temp, &Limits::default()).map_err(|e| {
@@ -540,8 +554,12 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
         )));
     }
 
+    stage_hook(SaveStage::TempValidated)
+        .map_err(|e| cleanup(VdocError::io("一時ファイル検証後の障害", &e)))?;
     // 置き換えの直前にもう一度確かめる（書いている間の外部更新）。
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
+    stage_hook(SaveStage::BeforeReplace)
+        .map_err(|e| cleanup(VdocError::io("保存先置き換え前の障害", &e)))?;
     std::fs::rename(&temp, target)
         .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
     // rename が成功した時点で保存先は新しい内容になっている。ここから先の失敗を
@@ -549,7 +567,9 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
     // 検証済み temp の stamp は rename で保持されるため、それをそのまま採用する。
     project.path = target.to_path_buf();
     project.preserved.source = Some(target.to_path_buf());
-    let durability = match sync_dir(target) {
+    // rename 後は新しい保存先が既に見えている。ここで失敗しても Err に戻さず、
+    // 新しい stamp と Unconfirmed を返して呼び出し側の状態を一致させる。
+    let durability = match stage_hook(SaveStage::AfterReplace).and_then(|()| sync_dir(target)) {
         Ok(()) => SaveDurability::Confirmed,
         Err(error) => SaveDurability::Unconfirmed(error.to_string()),
     };
@@ -557,4 +577,117 @@ pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome
         project,
         durability,
     })
+}
+
+
+/// 保存する（一時ファイル → 検証 → 置き換え）。
+/// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
+pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
+    save_with_stage_hook(target, snapshot, |_| Ok(()))
+}
+
+#[cfg(test)]
+mod crash_boundary_tests {
+    use super::*;
+    use crate::{AppStamp, History, Preserved, ProjectMeta, ProjectSettings, RevisionPlan};
+    use domain::Id16;
+    use domain::testing::{aligned, rate};
+
+    fn snapshot(title: &str, expected: Option<FileStamp>) -> ProjectSnapshot {
+        let document = domain::TranscriptDocument::new(
+            rate(),
+            Vec::new(),
+            vec![aligned(1, 0, 16_000, title, None)],
+            Vec::new(),
+        )
+        .unwrap();
+        let app = AppStamp {
+            app: "desktop-asr-app".into(),
+            version: "test".into(),
+        };
+        ProjectSnapshot {
+            meta: ProjectMeta {
+                project_id: Id16::parse("p00000000000000a").unwrap(),
+                title: Some(title.into()),
+                created_at: "2026-12-14T00:00:00Z".into(),
+                created_by: app.clone(),
+            },
+            document,
+            speakers: Vec::new(),
+            audio: None,
+            settings: ProjectSettings::default(),
+            preserved: Preserved::default(),
+            app,
+            expected,
+            revision: RevisionPlan {
+                note: None,
+                history: History::default(),
+                parent: None,
+                new_id: Id16::parse("r000000000000001").unwrap(),
+            },
+        }
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "vdoc-save-boundary-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn failure_before_replace_preserves_old_snapshot_and_cleans_temp_file() {
+        let directory = test_dir("before");
+        let target = directory.join("project.vdoc");
+        save(&target, &snapshot("before", None)).unwrap();
+        let old_bytes = std::fs::read(&target).unwrap();
+        let opened = open_with_limits(&target, &Limits::default()).unwrap();
+        let next = snapshot("after", Some(opened.stamp));
+
+        let result = save_with_stage_hook(&target, &next, |stage| {
+            if stage == SaveStage::BeforeReplace {
+                Err(io::Error::other("injected pre-replace crash"))
+            } else {
+                Ok(())
+            }
+        });
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), old_bytes);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn failure_after_replace_reports_uncertain_durability_and_keeps_new_snapshot() {
+        let directory = test_dir("after");
+        let target = directory.join("project.vdoc");
+        save(&target, &snapshot("before", None)).unwrap();
+        let opened = open_with_limits(&target, &Limits::default()).unwrap();
+        let next = snapshot("after", Some(opened.stamp));
+
+        let outcome = save_with_stage_hook(&target, &next, |stage| {
+            if stage == SaveStage::AfterReplace {
+                Err(io::Error::other("injected post-replace crash"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+
+        assert!(matches!(outcome.durability, SaveDurability::Unconfirmed(_)));
+        assert_eq!(
+            open_with_limits(&target, &Limits::default())
+                .unwrap()
+                .meta
+                .title
+                .as_deref(),
+            Some("after")
+        );
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
