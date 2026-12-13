@@ -1037,7 +1037,7 @@ pub fn open_owned_journal_reader(
     snapshot_applied_sequence: u64,
 ) -> Result<OwnedJournalReader, JournalError> {
     let path = path.as_ref();
-    let file = OpenOptions::new().read(true).open(path)?;
+    let mut file = OpenOptions::new().read(true).open(path)?;
     FileExt::lock_shared(&file)?;
     let inspection = inspect_owned_journal_file(
         path,
