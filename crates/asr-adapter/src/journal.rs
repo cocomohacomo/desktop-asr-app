@@ -447,7 +447,8 @@ impl DurableEventJournal {
                 last_sequence,
             });
         }
-        loop {            let Some(record) = self.next_record()? else {
+        loop {
+            let Some(record) = self.next_record()? else {
                 return Ok(None);
             };
             if record.sequence > applied_sequence {
@@ -896,7 +897,8 @@ pub fn inspect_owned_journal(
         return Err(JournalError::InvalidOwner);
     }
 
-    let path = path.as_ref();    let mut file = OpenOptions::new().read(true).open(path)?;
+    let path = path.as_ref();
+    let mut file = OpenOptions::new().read(true).open(path)?;
     FileExt::lock_shared(&file)?;
 
     let (stored_owner, stored_journal_id) = read_owner(&path.with_extension("owner"))?;
@@ -1395,7 +1397,8 @@ mod file_header_tests {
                     .unwrap(),
                 2
             );
-        }        let mut journal = DurableEventJournal::open(&legacy).unwrap();
+        }
+        let mut journal = DurableEventJournal::open(&legacy).unwrap();
         assert_eq!(journal.journal_id(), None);
         assert_eq!(
             journal.next_record().unwrap().unwrap().event.text,
@@ -1894,7 +1897,8 @@ mod cursor_identity_tests {
     }
 
     #[test]
-    fn invalid_or_mismatched_identity_is_rejected() {        let path = test_path("invalid-id");
+    fn invalid_or_mismatched_identity_is_rejected() {
+        let path = test_path("invalid-id");
         let _ = std::fs::remove_file(&path);
         assert!(matches!(
             AppliedCursor::open_for_journal(&path, "ABCDEF"),
