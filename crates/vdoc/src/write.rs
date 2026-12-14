@@ -579,7 +579,6 @@ fn save_with_stage_hook(
     })
 }
 
-
 /// 保存する（一時ファイル → 検証 → 置き換え）。
 /// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
 pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
@@ -629,10 +628,7 @@ mod crash_boundary_tests {
     }
 
     fn test_dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "vdoc-save-boundary-{}-{name}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("vdoc-save-boundary-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
