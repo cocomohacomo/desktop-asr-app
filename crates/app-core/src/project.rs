@@ -196,6 +196,26 @@ impl Core {
         &self.project
     }
 
+    /// Update a journal's recovery binding in the same preserved metadata that is written
+    /// with the project snapshot. The caller must persist a snapshot before treating this
+    /// in-memory update as crash-durable.
+    pub fn upsert_journal_recovery_binding(
+        &mut self,
+        binding: vdoc::JournalRecoveryBinding,
+    ) -> vdoc::VdocResult<()> {
+        if binding.project_id != self.project.project_id().to_string() {
+            return Err(VdocError::new(
+                VdocErrorKind::Reference,
+                "ASR recovery binding belongs to a different project.",
+            ));
+        }
+        let mut preserved = self.project.preserved.clone();
+        preserved.upsert_journal_recovery_binding(binding)?;
+        self.project.preserved = preserved;
+        self.mark_changed();
+        Ok(())
+    }
+
     /// Apply one durable ASR event and advance its journal cursor as one in-memory Core mutation.
     ///
     /// The returned state is not crash-durable until a `ProjectSnapshot` containing both the
