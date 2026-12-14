@@ -481,6 +481,7 @@ fn 新しい設定のエンジンが失敗したら前の設定に戻す() {
 }
 
 /// 16 kHz mono 16 bit の無音の WAV。
+#[cfg(unix)]
 fn write_wav(path: &std::path::Path, frames: u32) {
     let data_len = frames * 2;
     let mut bytes = Vec::new();
