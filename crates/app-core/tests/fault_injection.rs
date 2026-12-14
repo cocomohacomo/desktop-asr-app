@@ -7,12 +7,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app_core::{AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Recognizer, Services};
+use app_core::{
+    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Recognizer, Services,
+};
 #[cfg(unix)]
 use app_core::{EngineConfig, EngineFactory};
-use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
 #[cfg(unix)]
 use asr_adapter::EngineInfo;
+use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
 use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
