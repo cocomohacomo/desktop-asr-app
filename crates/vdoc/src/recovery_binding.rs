@@ -128,6 +128,22 @@ pub(crate) fn validate_project_extra(extra: &Map<String, Value>) -> VdocResult<(
     Ok(())
 }
 
+/// Reject a binding that claims ownership by a different project than the containing snapshot.
+pub(crate) fn validate_project_identity(
+    extra: &Map<String, Value>,
+    project_id: &str,
+) -> VdocResult<()> {
+    for binding in decode(extra)? {
+        if binding.project_id != project_id {
+            return Err(VdocError::new(
+                VdocErrorKind::Reference,
+                "ASR recovery binding belongs to a different project.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn raw_bindings(extra: &Map<String, Value>) -> VdocResult<Vec<Value>> {
     match extra.get(KEY) {
         None => Ok(Vec::new()),
