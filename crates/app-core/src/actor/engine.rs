@@ -54,6 +54,7 @@ pub(super) struct JournalFailureSignal {
     pub failed: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
     pub finalize_on_stop: Arc<AtomicBool>,
+    pub accept_events: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +72,7 @@ pub(super) struct ActiveJournal {
     pub generation: u64,
     pub journal: DurableEventJournal,
     pub journal_id: String,
+    pub session_id: String,
     signal: JournalFailureSignal,
 }
 
@@ -92,12 +94,17 @@ impl ActiveJournal {
             .journal_id()
             .ok_or(JournalError::OwnerRequired)?
             .to_owned();
+        let session_id = journal
+            .session_id()
+            .ok_or(JournalError::SessionIdentityRequired)?
+            .to_owned();
         Ok(Self {
             job,
             engine_generation,
             generation,
             journal,
             journal_id,
+            session_id,
             signal,
         })
     }
@@ -115,7 +122,12 @@ impl ActiveJournal {
         delivery: Delivery,
     ) -> Option<(Delivery, Option<JournalReceipt>)> {
         match delivery {
-            Delivery::Event(_) if self.signal.failed.load(Ordering::Acquire) => None,
+            Delivery::Event(_)
+                if self.signal.failed.load(Ordering::Acquire)
+                    || !self.signal.accept_events.load(Ordering::Acquire) =>
+            {
+                None
+            }
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
                 Ok(sequence) => Some((
                     Delivery::Event(event),
@@ -257,8 +269,10 @@ impl Actor {
     /// 求める設定と今のエンジンが違えば、録音・認識の無いときに作り直す。
     pub(super) fn maintain_engine(&mut self) {
         let mut events = Vec::new();
-        if let Some(factory) = self.services.engines.clone() {
-            // 録音・認識中はメモリを測り直さない（実行中の条件を変えない）。
+        if self.pending_start.is_none()
+            && let Some(factory) = self.services.engines.clone()
+        {
+            // 録音・認識・開始バリア中はメモリやエンジン設定を差し替えない。
             if self.feeding.is_none() && self.recorder.is_none() {
                 events.extend(
                     self.core
@@ -543,6 +557,26 @@ mod journal_tests {
     }
 
     #[test]
+    fn semantic_events_are_rejected_until_the_start_barrier_is_released() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000003").unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000003",
+            job,
+            10,
+            5,
+            JournalFailureSignal::default(),
+        )
+        .unwrap();
+        let event = AsrEvent::new(EventKind::Final, "must remain gated");
+        assert!(session.record_delivery(Delivery::Event(event)).is_none());
+        assert_eq!(session.journal.last_sequence(), 0);
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn semantic_event_is_synced_before_it_is_returned_for_actor_delivery() {
         let root = journal_path();
         let job = JobId::parse("job0000000000001").unwrap();
@@ -556,6 +590,7 @@ mod journal_tests {
         )
         .unwrap();
         let path = session.journal.path().to_path_buf();
+        session.signal.accept_events.store(true, Ordering::Release);
         let owner = JournalOwner::new("project000000001", job.to_string(), 7).unwrap();
         let event = AsrEvent::new(EventKind::Final, "durable final");
 
@@ -588,6 +623,7 @@ mod journal_tests {
         let mut session =
             ActiveJournal::open(&root, "project000000002", job, 9, 4, signal.clone()).unwrap();
 
+        signal.accept_events.store(true, Ordering::Release);
         let delivery = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Partial,
             "must not enter the durable journal",
