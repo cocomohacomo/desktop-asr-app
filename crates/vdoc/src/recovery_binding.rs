@@ -263,7 +263,10 @@ impl Preserved {
                 ));
             }
             raw.push(serde_json::to_value(binding).map_err(|error| {
-                VdocError::new(VdocErrorKind::Schema, format!("Could not encode ASR recovery binding: {error}"))
+                VdocError::new(
+                    VdocErrorKind::Schema,
+                    format!("Could not encode ASR recovery binding: {error}"),
+                )
             })?);
         }
         self.project_extra.insert(KEY.to_owned(), Value::Array(raw));
@@ -319,7 +322,9 @@ mod tests {
     #[test]
     fn active_binding_can_close_once_but_terminal_binding_cannot_change() {
         let mut preserved = Preserved::default();
-        preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None)).unwrap();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
+            .unwrap();
         let completed = binding(RecoveryLifecycle::Completed, Some(7));
         preserved
             .upsert_journal_recovery_binding(completed.clone())
