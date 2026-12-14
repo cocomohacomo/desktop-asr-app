@@ -88,7 +88,9 @@ impl JournalRecoveryBinding {
             return Err(invalid("unsupported schema version"));
         }
         if !is_hex_id(&self.journal_id) || !is_hex_id(&self.session_id) {
-            return Err(invalid("journal and session IDs must be 32 lowercase hexadecimal characters"));
+            return Err(invalid(
+                "journal and session IDs must be 32 lowercase hexadecimal characters",
+            ));
         }
         for (name, value) in [
             ("project ID", self.project_id.as_str()),
@@ -97,7 +99,9 @@ impl JournalRecoveryBinding {
         ] {
             if value.is_empty()
                 || value.len() > 64
-                || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             {
                 return Err(invalid(name));
             }
@@ -119,7 +123,9 @@ impl JournalRecoveryBinding {
 
 fn is_hex_id(value: &str) -> bool {
     value.len() == ID_LEN
-        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Validate known schema versions while leaving future versions opaque and untouched.
@@ -207,7 +213,10 @@ impl Preserved {
         binding.validate()?;
         let mut raw = raw_bindings(&self.project_extra)?;
         let known = decode(&self.project_extra)?;
-        if let Some(existing) = known.iter().find(|item| item.journal_id == binding.journal_id) {
+        if let Some(existing) = known
+            .iter()
+            .find(|item| item.journal_id == binding.journal_id)
+        {
             let same_owner = existing.project_id == binding.project_id
                 && existing.job_id == binding.job_id
                 && existing.generation == binding.generation
@@ -229,12 +238,22 @@ impl Preserved {
                     "Invalid ASR recovery lifecycle transition.",
                 ));
             }
-            let index = raw.iter().position(|value| {
-                value.get("journalId").and_then(Value::as_str) == Some(binding.journal_id.as_str())
-                    && value.get("schemaVersion").and_then(Value::as_u64) == Some(u64::from(VERSION))
-            }).ok_or_else(|| VdocError::new(VdocErrorKind::Schema, "ASR recovery binding disappeared."))?;
+            let index = raw
+                .iter()
+                .position(|value| {
+                    value.get("journalId").and_then(Value::as_str)
+                        == Some(binding.journal_id.as_str())
+                        && value.get("schemaVersion").and_then(Value::as_u64)
+                            == Some(u64::from(VERSION))
+                })
+                .ok_or_else(|| {
+                    VdocError::new(VdocErrorKind::Schema, "ASR recovery binding disappeared.")
+                })?;
             raw[index] = serde_json::to_value(binding).map_err(|error| {
-                VdocError::new(VdocErrorKind::Schema, format!("Could not encode ASR recovery binding: {error}"))
+                VdocError::new(
+                    VdocErrorKind::Schema,
+                    format!("Could not encode ASR recovery binding: {error}"),
+                )
             })?;
         } else {
             if raw.len() >= MAX_BINDINGS {
@@ -256,7 +275,10 @@ impl Preserved {
 mod tests {
     use super::*;
 
-    fn binding(lifecycle: RecoveryLifecycle, terminal_sequence: Option<u64>) -> JournalRecoveryBinding {
+    fn binding(
+        lifecycle: RecoveryLifecycle,
+        terminal_sequence: Option<u64>,
+    ) -> JournalRecoveryBinding {
         JournalRecoveryBinding::new(
             "0123456789abcdef0123456789abcdef".into(),
             "p00000000000000a".into(),
@@ -267,17 +289,31 @@ mod tests {
             lifecycle,
             RecoveryReplayPolicy::AppendOnly,
             terminal_sequence,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     #[test]
     fn binding_round_trips_and_preserves_unknown_project_metadata() {
         let mut preserved = Preserved::default();
-        preserved.project_extra.insert("custom".into(), serde_json::json!({"keep": true}));
-        preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None)).unwrap();
-        let reopened = Preserved { project_extra: preserved.project_extra.clone(), ..Preserved::default() };
-        assert_eq!(reopened.journal_recovery_bindings().unwrap(), vec![binding(RecoveryLifecycle::Active, None)]);
-        assert_eq!(reopened.project_extra.get("custom"), Some(&serde_json::json!({"keep": true})));
+        preserved
+            .project_extra
+            .insert("custom".into(), serde_json::json!({"keep": true}));
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
+            .unwrap();
+        let reopened = Preserved {
+            project_extra: preserved.project_extra.clone(),
+            ..Preserved::default()
+        };
+        assert_eq!(
+            reopened.journal_recovery_bindings().unwrap(),
+            vec![binding(RecoveryLifecycle::Active, None)]
+        );
+        assert_eq!(
+            reopened.project_extra.get("custom"),
+            Some(&serde_json::json!({"keep": true}))
+        );
     }
 
     #[test]
@@ -285,9 +321,18 @@ mod tests {
         let mut preserved = Preserved::default();
         preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None)).unwrap();
         let completed = binding(RecoveryLifecycle::Completed, Some(7));
-        preserved.upsert_journal_recovery_binding(completed.clone()).unwrap();
-        assert!(preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Interrupted, Some(7))).is_err());
-        assert_eq!(preserved.journal_recovery_bindings().unwrap(), vec![completed]);
+        preserved
+            .upsert_journal_recovery_binding(completed.clone())
+            .unwrap();
+        assert!(
+            preserved
+                .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Interrupted, Some(7)))
+                .is_err()
+        );
+        assert_eq!(
+            preserved.journal_recovery_bindings().unwrap(),
+            vec![completed]
+        );
     }
 
     #[test]
@@ -297,26 +342,55 @@ mod tests {
         preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
         let mut duplicate = active.clone();
         duplicate.job_id = "j00000000000000c".into();
-        assert!(preserved.upsert_journal_recovery_binding(duplicate).is_err());
-        assert!(JournalRecoveryBinding::new(
-            active.journal_id.clone(), active.project_id.clone(), active.job_id.clone(), 0,
-            active.session_id.clone(), active.document_revision.clone(),
-            RecoveryLifecycle::Active, RecoveryReplayPolicy::AppendOnly, None,
-        ).is_err());
-        assert!(JournalRecoveryBinding::new(
-            active.journal_id, active.project_id, active.job_id, 1,
-            active.session_id, active.document_revision,
-            RecoveryLifecycle::Completed, RecoveryReplayPolicy::AppendOnly, None,
-        ).is_err());
+        assert!(
+            preserved
+                .upsert_journal_recovery_binding(duplicate)
+                .is_err()
+        );
+        assert!(
+            JournalRecoveryBinding::new(
+                active.journal_id.clone(),
+                active.project_id.clone(),
+                active.job_id.clone(),
+                0,
+                active.session_id.clone(),
+                active.document_revision.clone(),
+                RecoveryLifecycle::Active,
+                RecoveryReplayPolicy::AppendOnly,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            JournalRecoveryBinding::new(
+                active.journal_id,
+                active.project_id,
+                active.job_id,
+                1,
+                active.session_id,
+                active.document_revision,
+                RecoveryLifecycle::Completed,
+                RecoveryReplayPolicy::AppendOnly,
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn unknown_future_schema_version_is_preserved_but_not_actionable() {
         let mut preserved = Preserved::default();
         let future = serde_json::json!({"schemaVersion": 2, "journalId": "future"});
-        preserved.project_extra.insert(KEY.into(), Value::Array(vec![future.clone()]));
+        preserved
+            .project_extra
+            .insert(KEY.into(), Value::Array(vec![future.clone()]));
         assert!(preserved.journal_recovery_bindings().unwrap().is_empty());
         preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None)).unwrap();
-        assert!(preserved.project_extra[KEY].as_array().unwrap().contains(&future));
+        assert!(
+            preserved.project_extra[KEY]
+                .as_array()
+                .unwrap()
+                .contains(&future)
+        );
     }
 }
