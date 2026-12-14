@@ -524,7 +524,8 @@ fn 取り消しと一時停止() {
 }
 
 /// AT-021: 画面の認識の間は縮退し、画面のエンジンが遅れたら待つ。終われば元の速さに戻る。
-#[cfg(unix)] // DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
+#[cfg(unix)]
+// DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
 #[test]
 fn リアルタイムの処理中は縮退し_遅れたら待機する() {
     let root = dir("throttle");
