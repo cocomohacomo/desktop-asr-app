@@ -405,10 +405,10 @@ fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
 
 fn receipt_targets_current_job(
     receipt: &engine::JournalReceipt,
-    current_job: Option<(&JobId, u64)>,
+    current_job: Option<(JobId, u64)>,
 ) -> bool {
     current_job.is_some_and(|(job_id, generation)| {
-        *job_id == receipt.job && generation == receipt.generation
+        job_id == receipt.job && generation == receipt.generation
     })
 }
 
@@ -431,7 +431,7 @@ mod journal_receipt_target_tests {
         let current_job = JobId::parse("job0000000000002").unwrap();
         assert!(!receipt_targets_current_job(
             &receipt(old_job, 7),
-            Some((&current_job, 8)),
+            Some((current_job, 8)),
         ));
         assert!(!receipt_targets_current_job(&receipt(old_job, 7), None));
     }
@@ -441,11 +441,11 @@ mod journal_receipt_target_tests {
         let job = JobId::parse("job0000000000003").unwrap();
         assert!(receipt_targets_current_job(
             &receipt(job, 9),
-            Some((&job, 9)),
+            Some((job, 9)),
         ));
         assert!(!receipt_targets_current_job(
             &receipt(job, 9),
-            Some((&job, 10)),
+            Some((job, 10)),
         ));
     }
 }
@@ -908,7 +908,7 @@ impl Actor {
                     &receipt,
                     self.core
                         .current_job()
-                        .map(|job| (&job.id, job.generation.0)),
+                        .map(|job| (job.id, job.generation.0)),
                 );
                 if !is_current_receipt {
                     queued.mark_applied(true);
