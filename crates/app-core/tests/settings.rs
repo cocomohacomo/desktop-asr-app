@@ -500,6 +500,7 @@ fn write_wav(path: &std::path::Path, frames: u32) {
     std::fs::write(path, bytes).unwrap();
 }
 
+#[cfg(unix)] // Windows でディレクトリ同期が未確認の場合は耐久開始バリアが fail-closed になる。
 #[test]
 fn 認識中の変更は終わってから反映する() {
     let dir = dir("idle");
@@ -519,9 +520,16 @@ fn 認識中の変更は終わってから反映する() {
         CommandResult::Accepted
     );
     assert_eq!(
-        handle.execute(Command::StartRecognition),
+        handle.execute(Command::SaveAs {
+            path: dir.join("recognition.vdoc").to_str().unwrap().into()
+        }),
         CommandResult::Accepted
     );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を開始できません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
     assert_eq!(
         handle.execute(Command::SetAsrSettings {
             english: None,
