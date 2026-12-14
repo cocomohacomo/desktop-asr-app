@@ -45,7 +45,6 @@ export interface HomeScreenProps {
   onImportAudio: () => void;
   onRecoverLeftover: (leftoverId: string) => void;
   onApplyRecovery: (recoveryId: string) => void;
-  onOpenEditor: () => void;
   nav: WorkspaceNavHandlers;
 }
 
@@ -76,12 +75,9 @@ export function HomeScreen({
   onImportAudio,
   onRecoverLeftover,
   onApplyRecovery,
-  onOpenEditor,
   nav,
 }: HomeScreenProps) {
   const [filter, setFilter] = useState("");
-  const hasProject =
-    Boolean(project?.path) || Boolean(project && project.name !== "無題");
   const query = filter.trim();
   const rows = recentProjects.filter(
     (r) => !query || r.name.includes(query) || r.folder.includes(query),
@@ -93,7 +89,6 @@ export function HomeScreen({
       nav={nav}
       title="ホーム"
       description="プロジェクトを作成するか、既存の .vdoc を開きます。"
-      onBack={hasProject ? onOpenEditor : undefined}
     >
           <div className={styles.notices}>
             <RecoveryBanner
