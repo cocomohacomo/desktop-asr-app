@@ -510,7 +510,7 @@ fn directory_sync_unavailable(error: &io::Error) -> bool {
         matches!(
             error.kind(),
             io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-        ) || matches!(error.raw_os_error(), Some(1) | Some(5))
+        ) || matches!(error.raw_os_error(), Some(1 | 5))
     }
     #[cfg(not(windows))]
     {
