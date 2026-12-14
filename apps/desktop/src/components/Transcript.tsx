@@ -22,6 +22,7 @@ import {
   type ReactNode,
 } from "react";
 import { formatClock } from "../app/format.ts";
+import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
@@ -504,6 +505,80 @@ export function Transcript({
     bodyRef.current?.focus({ preventScroll: true });
   };
 
+  const splitAtCaret = () => {
+    if (!document || readOnly) return;
+    const selection = window.getSelection();
+    if (!selection?.isCollapsed || !selection.focusNode) return;
+    const point = pointFromDom(selection.focusNode, selection.focusOffset);
+    if (!point) return;
+    const segment = document.segments.find((item) => item.id === point.segmentId);
+    if (!segment || segment.locked) return;
+    const offset = graphemeOffsetFromCodeUnit(segment.text, point.codeUnit);
+    if (
+      offset === null ||
+      offset <= 0 ||
+      offset >= graphemeLength(segment.text)
+    ) {
+      return;
+    }
+    void latest.current.onCommand({
+      type: "SplitSegment",
+      baseDocRevision: document.docRevision,
+      at: { segmentId: segment.id, offset },
+    });
+  };
+
+  const mergeSelection = () => {
+    if (!document || readOnly) return;
+    const span = currentSelectionSpan();
+    if (!span) return;
+    const segmentIds = segmentsInSpan(document.segments, span);
+    if (segmentIds.length < 2) return;
+    const chosen = document.segments.filter((item) =>
+      segmentIds.includes(item.id),
+    );
+    const chunkIds = document.chunks
+      .filter((chunk) =>
+        chosen.some((segment) => segment.chunkIds.includes(chunk.id)),
+      )
+      .sort((a, b) => a.start - b.start)
+      .map((chunk) => chunk.id);
+    void (async () => {
+      const merged = await latest.current.onCommand({
+        type: "MergeSegments",
+        baseDocRevision: document.docRevision,
+        segmentIds,
+      });
+      if (merged.status === "rejected" || chunkIds.length < 2) return;
+      await latest.current.onCommand({
+        type: "MergeChunks",
+        baseDocRevision: document.docRevision + 1,
+        chunkIds,
+      });
+    })();
+  };
+
+  const onStructureKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (readOnly || event.nativeEvent.isComposing) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || !event.shiftKey) {
+      return;
+    }
+    if (event.key === "Enter") {
+      const selection = window.getSelection();
+      if (!selection?.isCollapsed) return;
+      event.preventDefault();
+      event.stopPropagation();
+      splitAtCaret();
+      return;
+    }
+    if (!extendStep(event.key) || !document) return;
+    const span = currentSelectionSpan();
+    if (!span || segmentsInSpan(document.segments, span).length < 2) return;
+    event.preventDefault();
+    event.stopPropagation();
+    mergeSelection();
+  };
+
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (readOnly || inSegmentText(event.target)) return;
     if (event.target instanceof HTMLTextAreaElement) return;
@@ -850,6 +925,7 @@ export function Transcript({
           if (next instanceof Node && event.currentTarget.contains(next)) return;
           setCurrentSegmentId(null);
         }}
+        onKeyDownCapture={onStructureKeyDown}
         onKeyDown={onBodyKeyDown}
         onPaste={onBodyPaste}
         onCut={onBodyCut}
