@@ -155,6 +155,23 @@ impl ActiveJournal {
     }
 }
 
+/// A semantic callback from an obsolete engine generation must never bypass
+/// the active journal and reach the current Actor job without a receipt.
+fn route_semantic_delivery(
+    active: Option<&mut ActiveJournal>,
+    engine_generation: u64,
+    delivery: Delivery,
+) -> Option<(Delivery, Option<JournalReceipt>)> {
+    match active {
+        Some(session) if session.engine_generation == engine_generation => {
+            session.record_delivery(delivery)
+        }
+        Some(_) => None,
+        // No journal means this is a non-journal path (for example rerecognition).
+        None => Some((delivery, None)),
+    }
+}
+
 pub(super) type SharedEventJournal = Arc<Mutex<Option<ActiveJournal>>>;
 
 #[derive(Default)]
@@ -326,13 +343,7 @@ impl Actor {
                 let mut active = journal
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match active
-                    .as_mut()
-                    .filter(|session| session.engine_generation == generation)
-                {
-                    Some(session) => session.record_delivery(delivery),
-                    None => Some((delivery, None)),
-                }
+                route_semantic_delivery(active.as_mut(), generation, delivery)
             } else {
                 Some((delivery, None))
             };
@@ -574,6 +585,34 @@ mod journal_tests {
         assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_engine_generation_cannot_bypass_an_active_journal() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000004").unwrap();
+        let mut session = ActiveJournal::open(
+            &root,
+            "project000000004",
+            job,
+            12,
+            6,
+            JournalFailureSignal::default(),
+        )
+        .unwrap();
+        session.signal.accept_events.store(true, Ordering::Release);
+        let event = Delivery::Event(AsrEvent::new(EventKind::Final, "stale generation"));
+        assert!(route_semantic_delivery(Some(&mut session), 5, event).is_none());
+        assert_eq!(session.journal.last_sequence(), 0);
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_event_without_active_journal_remains_available_for_non_journal_paths() {
+        let event = Delivery::Event(AsrEvent::new(EventKind::Final, "rerecognition"));
+        let routed = route_semantic_delivery(None, 5, event);
+        assert!(matches!(routed, Some((Delivery::Event(_), None))));
     }
 
     #[test]
