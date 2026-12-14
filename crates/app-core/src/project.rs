@@ -143,9 +143,7 @@ impl ProjectState {
     }
 
     /// Return the durable recovery bindings attached to this project's snapshot metadata.
-    pub fn journal_recovery_bindings(
-        &self,
-    ) -> vdoc::VdocResult<Vec<vdoc::JournalRecoveryBinding>> {
+    pub fn journal_recovery_bindings(&self) -> vdoc::VdocResult<Vec<vdoc::JournalRecoveryBinding>> {
         self.preserved.journal_recovery_bindings()
     }
 }
