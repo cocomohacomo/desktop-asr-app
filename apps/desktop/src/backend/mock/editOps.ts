@@ -1,5 +1,6 @@
 // Segment 分割・結合・話者割当の Mock（APP-04）。
 import type {
+  ChunkView,
   Command,
   CommandResult,
   CoreEvent,
@@ -152,6 +153,30 @@ function crossSegmentEdit(
   return { status: "accepted" };
 }
 
+function splitChunkAt(
+  chunks: ChunkView[],
+  at: number,
+): { chunks: ChunkView[] } | null {
+  const index = chunks.findIndex((chunk) => chunk.start < at && at < chunk.end);
+  if (index < 0) return null;
+  const chunk = chunks[index]!;
+  const used = new Set(chunks.map((item) => item.id));
+  let serial = chunks.length + 1;
+  let rightId = id("c", serial);
+  while (used.has(rightId)) {
+    serial += 1;
+    rightId = id("c", serial);
+  }
+  const next = [...chunks];
+  next.splice(
+    index,
+    1,
+    { ...chunk, end: at },
+    { ...chunk, id: rightId, start: at },
+  );
+  return { chunks: next };
+}
+
 export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
@@ -197,15 +222,23 @@ export function handleEditCommand(
     const leftText = joinGraphemes(parts.slice(0, command.at.offset));
     const rightText = joinGraphemes(parts.slice(command.at.offset));
     const mid = Math.floor((segment.start + segment.end) / 2);
+    const inheritedSpeaker = segment.speakerSpans[0]?.speakerId ?? null;
+    const chunkSplit = splitChunkAt(document.chunks, mid);
+    const chunks = chunkSplit?.chunks ?? document.chunks;
+    const chunkIdsFor = (start: number, end: number) =>
+      chunks
+        .filter((chunk) => chunk.start < end && start < chunk.end)
+        .map((chunk) => chunk.id);
     const left: SegmentView = {
       ...segment,
       text: leftText,
       end: mid,
+      chunkIds: chunkIdsFor(segment.start, mid),
       speakerSpans: [
         {
           from: 0,
           to: graphemes(leftText).length,
-          speakerId: segment.speakerSpans[0]?.speakerId ?? null,
+          speakerId: inheritedSpeaker,
         },
       ],
       suggestions: [],
@@ -219,11 +252,12 @@ export function handleEditCommand(
       id: rightId,
       text: rightText,
       start: mid,
+      chunkIds: chunkIdsFor(mid, segment.end),
       speakerSpans: [
         {
           from: 0,
           to: graphemes(rightText).length,
-          speakerId: segment.speakerSpans[0]?.speakerId ?? null,
+          speakerId: inheritedSpeaker,
         },
       ],
       suggestions: [],
@@ -237,6 +271,7 @@ export function handleEditCommand(
     mutators.pushHistory("発話分割");
     mutators.setDocument({
       ...document,
+      chunks,
       segments,
       docRevision: baseRevision + 1,
     });
@@ -247,6 +282,7 @@ export function handleEditCommand(
         patch: {
           baseRevision,
           docRevision: baseRevision + 1,
+          chunks,
           segmentBlocks: [
             {
               afterId,
@@ -297,6 +333,8 @@ export function handleEditCommand(
       }
     }
     const targets = ordered.map((i) => document.segments[i]!);
+    const earliest = [...targets].sort((a, b) => a.start - b.start)[0]!;
+    const inheritedSpeaker = earliest.speakerSpans[0]?.speakerId ?? null;
     if (targets.some((s) => s.locked)) {
       return {
         status: "rejected",
@@ -315,7 +353,7 @@ export function handleEditCommand(
         {
           from: 0,
           to: graphemes(text).length,
-          speakerId: first.speakerSpans[0]?.speakerId ?? null,
+          speakerId: inheritedSpeaker,
         },
       ],
       suggestions: [],
