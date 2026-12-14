@@ -12,10 +12,9 @@ use app_core::{
 };
 use asr_adapter::{AsrError, AsrEvent, Delivery, EngineInfo, EventKind};
 use batch::{JobDb, JobState};
-use contract::{
-    BatchJobState, BatchThrottle, BatchView, Command, CommandResult, CoreEvent, NoticeLevel,
-    RejectCode,
-};
+use contract::{BatchJobState, BatchView, Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
+#[cfg(unix)]
+use contract::BatchThrottle;
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
