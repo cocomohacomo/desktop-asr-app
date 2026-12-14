@@ -500,7 +500,8 @@ fn write_wav(path: &std::path::Path, frames: u32) {
     std::fs::write(path, bytes).unwrap();
 }
 
-#[cfg(unix)] // Windows でディレクトリ同期が未確認の場合は耐久開始バリアが fail-closed になる。
+#[cfg(unix)]
+// Windows でディレクトリ同期が未確認の場合は耐久開始バリアが fail-closed になる。
 #[test]
 fn 認識中の変更は終わってから反映する() {
     let dir = dir("idle");
