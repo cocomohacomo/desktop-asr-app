@@ -178,7 +178,10 @@ impl std::fmt::Display for JournalError {
                 f,
                 "ASR journal owner or journal instance identity does not match"
             ),
-            Self::SessionIdentityRequired => write!(f, "ASR journal owner sidecar has no durable session identity; legacy journal cannot be bound for recovery"),
+            Self::SessionIdentityRequired => write!(
+                f,
+                "ASR journal owner sidecar has no durable session identity; legacy journal cannot be bound for recovery"
+            ),
         }
     }
 }
@@ -706,10 +709,7 @@ fn encode_owner(
     if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
         return Err(JournalError::InvalidOwner);
     }
-    if !valid_journal_id(journal_id)
-        || !valid_journal_id(session_id)
-        || journal_id == session_id
-    {
+    if !valid_journal_id(journal_id) || !valid_journal_id(session_id) || journal_id == session_id {
         return Err(JournalError::OwnerRequired);
     }
     let mut bytes = [0_u8; OWNER_RECORD_LEN];
