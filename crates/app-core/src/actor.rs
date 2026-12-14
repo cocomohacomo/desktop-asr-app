@@ -1225,46 +1225,10 @@ impl Actor {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
         };
         let durable_start = journal_events && self.services.engines.is_some();
-        let (project_path, document_revision) = if durable_start {
-            let project = self.core.project_state();
-            let Some(path) = project.path().map(Path::to_path_buf) else {
-                return (
-                    CommandResult::rejected(
-                        RejectCode::SaveLocationRequired,
-                        "認識を開始する前にプロジェクトを .vdoc として保存してください。",
-                    ),
-                    Vec::new(),
-                );
-            };
-            if let Some(reason) = self.core.read_only() {
-                return (
-                    CommandResult::rejected(
-                        RejectCode::Locked,
-                        format!("読み取り専用プロジェクトでは耐久認識を開始できません: {reason}"),
-                    ),
-                    Vec::new(),
-                );
-            }
-            if project.is_saving() {
-                return (
-                    CommandResult::rejected(RejectCode::Saving, "保存中は認識を開始できません。"),
-                    Vec::new(),
-                );
-            }
-            let Some(revision) = project.base_revision() else {
-                return (
-                    CommandResult::rejected(
-                        RejectCode::SaveLocationRequired,
-                        "保存済みの文書 Revision がありません。先に .vdoc を保存してください。",
-                    ),
-                    Vec::new(),
-                );
-            };
-            (Some(path), Some(revision.as_str().to_owned()))
-        } else {
-            (None, None)
+        let (project_path, document_revision) = match self.recognition_start_target(durable_start) {
+            Ok(target) => target,
+            Err(rejected) => return (rejected, Vec::new()),
         };
-
         let (job, input, mut events) = match start(&mut self.core) {
             Ok(started) => started,
             Err(rejected) => return (rejected, Vec::new()),
@@ -1274,99 +1238,140 @@ impl Actor {
             events.push(self.core.playback_event());
         }
         let journal_signal = engine::JournalFailureSignal::default();
-
         if durable_start {
-            if let Err(reason) =
-                self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
-            {
-                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (
-                    CommandResult::rejected(RejectCode::FileAccess, reason),
-                    events,
-                );
-            }
-            let (journal_id, session_id) = {
-                let active = self
-                    .engine
-                    .journal
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let Some(active) = active.as_ref().filter(|active| active.job == job.id) else {
-                    let reason = "認識ジャーナルの開始情報を確認できません。".to_owned();
-                    drop(active);
-                    self.close_event_journal(job.id);
-                    events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                    return (
-                        CommandResult::rejected(RejectCode::FileAccess, reason),
-                        events,
-                    );
-                };
-                (active.journal_id.clone(), active.session_id.clone())
-            };
-            let project_id = self.core.project_state().project_id().to_string();
-            let document_revision = document_revision.expect("durable start captured revision");
-            let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
-                journal_id: journal_id.clone(),
-                project_id: project_id.clone(),
-                job_id: job.id.to_string(),
-                generation: job.generation.0,
-                session_id: session_id.clone(),
-                document_revision: document_revision.clone(),
-                lifecycle: vdoc::RecoveryLifecycle::Active,
-                replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
-                terminal_sequence: None,
-            });
-            let binding = match binding {
-                Ok(binding) => binding,
-                Err(error) => {
-                    let reason = format!("認識の復旧情報を構築できません: {error}");
-                    self.close_event_journal(job.id);
-                    events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                    return (
-                        CommandResult::rejected(RejectCode::FileAccess, reason),
-                        events,
-                    );
-                }
-            };
-            if let Err(error) = self.core.upsert_journal_recovery_binding(binding) {
-                let reason = format!("認識の復旧情報を登録できません: {error}");
-                self.close_event_journal(job.id);
-                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (
-                    CommandResult::rejected(RejectCode::FileAccess, reason),
-                    events,
-                );
-            }
-            let token = self.next_start_token;
-            self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
-            self.pending_start = Some(PendingRecognitionStart {
-                token,
-                job: job.id,
-                generation: job.generation.0,
-                engine_generation: self.engine.generation(),
-                project_id,
-                project_path: project_path.expect("durable start captured project path"),
-                core_revision: self.core.revision(),
-                document_revision,
-                journal_id,
-                session_id,
+            return self.begin_durable_recognition_start(
+                job,
                 input,
                 recognizer,
-                signal: journal_signal,
-            });
-            let (result, save_events) = self.save_for_recognition_start(token);
-            events.extend(save_events);
-            if !matches!(result, CommandResult::Accepted) {
-                events.extend(self.abort_pending_recognition_start(
-                    token,
-                    "認識開始前の保存を開始できませんでした。",
-                ));
-                return (result, events);
-            }
-            return (CommandResult::Accepted, events);
+                journal_signal,
+                events,
+                project_path.expect("durable start captured project path"),
+                document_revision.expect("durable start captured document revision"),
+            );
         }
+        self.spawn_recognition_feeder(job, input, recognizer, &journal_signal, events)
+    }
 
-        self.spawn_recognition_feeder(job, input, recognizer, journal_signal, events)
+    fn recognition_start_target(
+        &self,
+        durable_start: bool,
+    ) -> Result<(Option<PathBuf>, Option<String>), CommandResult> {
+        if !durable_start {
+            return Ok((None, None));
+        }
+        let project = self.core.project_state();
+        let Some(path) = project.path().map(Path::to_path_buf) else {
+            return Err(CommandResult::rejected(
+                RejectCode::SaveLocationRequired,
+                "認識を開始する前にプロジェクトを .vdoc として保存してください。",
+            ));
+        };
+        if let Some(reason) = self.core.read_only() {
+            return Err(CommandResult::rejected(
+                RejectCode::Locked,
+                format!("読み取り専用プロジェクトでは耐久認識を開始できません: {reason}"),
+            ));
+        }
+        if project.is_saving() {
+            return Err(CommandResult::rejected(
+                RejectCode::Saving,
+                "保存中は認識を開始できません。",
+            ));
+        }
+        let Some(revision) = project.base_revision() else {
+            return Err(CommandResult::rejected(
+                RejectCode::SaveLocationRequired,
+                "保存済みの文書 Revision がありません。先に .vdoc を保存してください。",
+            ));
+        };
+        Ok((Some(path), Some(revision.as_str().to_owned())))
+    }
+
+    fn begin_durable_recognition_start(
+        &mut self,
+        job: crate::recognition::ActiveJob,
+        input: RecognitionInput,
+        recognizer: Arc<dyn Recognizer>,
+        journal_signal: engine::JournalFailureSignal,
+        mut events: Vec<CoreEvent>,
+        project_path: PathBuf,
+        document_revision: String,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        if let Err(reason) =
+            self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
+        {
+            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+            return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+        }
+        let (journal_id, session_id) = {
+            let active = self
+                .engine
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(active) = active.as_ref().filter(|active| active.job == job.id) else {
+                let reason = "認識ジャーナルの開始情報を確認できません。".to_owned();
+                drop(active);
+                self.close_event_journal(job.id);
+                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+            };
+            (active.journal_id.clone(), active.session_id.clone())
+        };
+        let project_id = self.core.project_state().project_id().to_string();
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id: project_id.clone(),
+            job_id: job.id.to_string(),
+            generation: job.generation.0,
+            session_id: session_id.clone(),
+            document_revision: document_revision.clone(),
+            lifecycle: vdoc::RecoveryLifecycle::Active,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: None,
+        });
+        let binding = match binding {
+            Ok(binding) => binding,
+            Err(error) => {
+                let reason = format!("認識の復旧情報を構築できません: {error}");
+                self.close_event_journal(job.id);
+                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+            }
+        };
+        if let Err(error) = self.core.upsert_journal_recovery_binding(binding) {
+            let reason = format!("認識の復旧情報を登録できません: {error}");
+            self.close_event_journal(job.id);
+            events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+            return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+        }
+        let token = self.next_start_token;
+        self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
+        self.pending_start = Some(PendingRecognitionStart {
+            token,
+            job: job.id,
+            generation: job.generation.0,
+            engine_generation: self.engine.generation(),
+            project_id,
+            project_path,
+            core_revision: self.core.revision(),
+            document_revision,
+            journal_id,
+            session_id,
+            input,
+            recognizer,
+            signal: journal_signal,
+        });
+        let (result, save_events) = self.save_for_recognition_start(token);
+        events.extend(save_events);
+        if !matches!(result, CommandResult::Accepted) {
+            events.extend(self.abort_pending_recognition_start(
+                token,
+                "認識開始前の保存を開始できませんでした。",
+            ));
+            return (result, events);
+        }
+        (CommandResult::Accepted, events)
     }
 
     fn save_for_recognition_start(&mut self, token: u64) -> (CommandResult, Vec<CoreEvent>) {
@@ -1451,14 +1456,14 @@ impl Actor {
             if !durability_confirmed {
                 self.core.mark_changed();
             }
-            let reason = if !durability_confirmed {
-                "認識開始前の .vdoc 保存の永続化を確認できませんでした。認識は開始していません。"
-            } else {
+            let reason = if durability_confirmed {
                 "保存完了時に認識開始対象が変わっていたため、認識は開始していません。"
+            } else {
+                "認識開始前の .vdoc 保存の永続化を確認できませんでした。認識は開始していません。"
             };
             return self.core.finish_job(pending.job, Some(reason.into()));
         }
-        let _captured_revision = pending.document_revision;
+        let signal = pending.signal.clone();
         self.spawn_recognition_feeder(
             crate::recognition::ActiveJob {
                 id: pending.job,
@@ -1467,7 +1472,7 @@ impl Actor {
             },
             pending.input,
             pending.recognizer,
-            pending.signal,
+            &signal,
             Vec::new(),
         )
         .1
@@ -1478,7 +1483,7 @@ impl Actor {
         job: crate::recognition::ActiveJob,
         input: RecognitionInput,
         recognizer: Arc<dyn Recognizer>,
-        journal_signal: engine::JournalFailureSignal,
+        journal_signal: &engine::JournalFailureSignal,
         mut events: Vec<CoreEvent>,
     ) -> (CommandResult, Vec<CoreEvent>) {
         let stop = Arc::clone(&journal_signal.stop);
@@ -1491,7 +1496,7 @@ impl Actor {
         let sender = self.sender.clone();
         let generation = self.engine.generation();
         let recognizer_on_spawn_failure = Arc::clone(&recognizer);
-        let signal_for_worker = journal_signal.clone();
+        let signal_for_worker = (*journal_signal).clone();
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
