@@ -1301,7 +1301,10 @@ impl Actor {
             self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
         {
             events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-            return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+return (
+                CommandResult::rejected(RejectCode::FileAccess, reason),
+                events,
+            );
         }
         let (journal_id, session_id) = {
             let active = self
@@ -1314,7 +1317,10 @@ impl Actor {
                 drop(active);
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+return (
+                    CommandResult::rejected(RejectCode::FileAccess, reason),
+                    events,
+                );
             };
             (active.journal_id.clone(), active.session_id.clone())
         };
@@ -1336,14 +1342,20 @@ impl Actor {
                 let reason = format!("認識の復旧情報を構築できません: {error}");
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+return (
+                    CommandResult::rejected(RejectCode::FileAccess, reason),
+                    events,
+                );
             }
         };
         if let Err(error) = self.core.upsert_journal_recovery_binding(binding) {
             let reason = format!("認識の復旧情報を登録できません: {error}");
             self.close_event_journal(job.id);
             events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-            return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+return (
+                CommandResult::rejected(RejectCode::FileAccess, reason),
+                events,
+            );
         }
         let token = self.next_start_token;
         self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
