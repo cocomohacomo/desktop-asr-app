@@ -1379,8 +1379,13 @@ mod owner_tests {
 
     #[test]
     fn legacy_v1_owner_is_discoverable_but_cannot_be_used_for_recovery_binding() {
-        let path = owner_path("legacy-owner-v1");
-        remove_pair(&path);
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-owner-legacy-v1-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("legacy.journal");
         let journal_id = {
             let journal = DurableEventJournal::open(&path).unwrap();
             journal.journal_id().unwrap().to_owned()
@@ -1408,7 +1413,7 @@ mod owner_tests {
         let candidate = candidates.iter().find(|item| item.path == path).unwrap();
         assert_eq!(candidate.session_id, None);
         assert_eq!(std::fs::read(&owner_path).unwrap(), before);
-        remove_pair(&path);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
