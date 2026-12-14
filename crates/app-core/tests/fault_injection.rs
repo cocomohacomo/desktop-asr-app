@@ -197,11 +197,13 @@ fn 認識の途中でエンジンが落ちても確定済みの本文を残し�
 }
 
 /// 作るたびに落ちる認識器を返すエンジン生成（作った回数を数える）。
+#[cfg(unix)]
 #[derive(Default)]
 struct PanickyFactory {
     created: AtomicUsize,
 }
 
+#[cfg(unix)]
 impl EngineFactory for PanickyFactory {
     fn english_unavailable(&self) -> Option<String> {
         None
