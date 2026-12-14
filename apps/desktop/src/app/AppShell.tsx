@@ -57,7 +57,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [asrSettingsRequest, setAsrSettingsRequest] = useState(0);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");
-  const [openSearch, setOpenSearch] = useState(false);
   const [returnScreen, setReturnScreen] = useState<Screen>("home");
   const [unsavedResolver, setUnsavedResolver] = useState<
     ((decision: UnsavedDecision) => void) | null
@@ -239,24 +238,16 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (screen === "home" || screen === "editor") setReturnScreen(screen);
       setScreen("batch");
     },
-    onSearch: () => {
-      setOpenSearch(true);
-      setScreen("editor");
-    },
     onLibrary: (tab) => {
       setLibraryTab(tab);
       if (screen === "home" || screen === "editor") setReturnScreen(screen);
       setScreen("libraries");
     },
-    searchDisabled: !hasProject && returnScreen !== "editor",
   };
 
   const returnToEditor =
     hasProject || returnScreen === "editor"
-      ? () => {
-          setOpenSearch(false);
-          setScreen("editor");
-        }
+      ? () => setScreen("editor")
       : undefined;
 
   const versionNote =
@@ -323,11 +314,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onOpen={openProject}
           onSave={() => void onSave()}
           onSaveAs={onSaveAs}
-          onGoHome={() => {
-            setOpenSearch(false);
-            setScreen("home");
-          }}
-          initialLeftMode={openSearch ? "search" : "chunks"}
+          onGoHome={() => setScreen("home")}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
