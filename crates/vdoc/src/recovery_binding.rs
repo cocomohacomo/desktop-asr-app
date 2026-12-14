@@ -49,29 +49,33 @@ pub struct JournalRecoveryBinding {
     pub terminal_sequence: Option<u64>,
 }
 
+/// Inputs used to construct a validated journal recovery binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalRecoveryBindingInput {
+    pub journal_id: String,
+    pub project_id: String,
+    pub job_id: String,
+    pub generation: u64,
+    pub session_id: String,
+    pub document_revision: String,
+    pub lifecycle: RecoveryLifecycle,
+    pub replay_policy: RecoveryReplayPolicy,
+    pub terminal_sequence: Option<u64>,
+}
+
 impl JournalRecoveryBinding {
-    pub fn new(
-        journal_id: String,
-        project_id: String,
-        job_id: String,
-        generation: u64,
-        session_id: String,
-        document_revision: String,
-        lifecycle: RecoveryLifecycle,
-        replay_policy: RecoveryReplayPolicy,
-        terminal_sequence: Option<u64>,
-    ) -> VdocResult<Self> {
+    pub fn new(input: JournalRecoveryBindingInput) -> VdocResult<Self> {
         let binding = Self {
             schema_version: VERSION,
-            journal_id,
-            project_id,
-            job_id,
-            generation,
-            session_id,
-            document_revision,
-            lifecycle,
-            replay_policy,
-            terminal_sequence,
+            journal_id: input.journal_id,
+            project_id: input.project_id,
+            job_id: input.job_id,
+            generation: input.generation,
+            session_id: input.session_id,
+            document_revision: input.document_revision,
+            lifecycle: input.lifecycle,
+            replay_policy: input.replay_policy,
+            terminal_sequence: input.terminal_sequence,
         };
         binding.validate()?;
         Ok(binding)
@@ -110,11 +114,10 @@ impl JournalRecoveryBinding {
             return Err(invalid("generation must be greater than zero"));
         }
         match (self.lifecycle, self.terminal_sequence) {
-            (RecoveryLifecycle::Active, None) => {}
             (RecoveryLifecycle::Active, Some(_)) => {
                 return Err(invalid("active binding cannot have a terminal sequence"));
             }
-            (_, Some(_)) => {}
+            (RecoveryLifecycle::Active, None) | (_, Some(_)) => {}
             (_, None) => return Err(invalid("terminal lifecycle requires a terminal sequence")),
         }
         Ok(())
@@ -282,17 +285,17 @@ mod tests {
         lifecycle: RecoveryLifecycle,
         terminal_sequence: Option<u64>,
     ) -> JournalRecoveryBinding {
-        JournalRecoveryBinding::new(
-            "0123456789abcdef0123456789abcdef".into(),
-            "p00000000000000a".into(),
-            "j00000000000000b".into(),
-            1,
-            "fedcba9876543210fedcba9876543210".into(),
-            "r000000000000001".into(),
+        JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            project_id: "p00000000000000a".into(),
+            job_id: "j00000000000000b".into(),
+            generation: 1,
+            session_id: "fedcba9876543210fedcba9876543210".into(),
+            document_revision: "r000000000000001".into(),
             lifecycle,
-            RecoveryReplayPolicy::AppendOnly,
+            replay_policy: RecoveryReplayPolicy::AppendOnly,
             terminal_sequence,
-        )
+        })
         .unwrap()
     }
 
@@ -355,31 +358,31 @@ mod tests {
                 .is_err()
         );
         assert!(
-            JournalRecoveryBinding::new(
-                active.journal_id.clone(),
-                active.project_id.clone(),
-                active.job_id.clone(),
-                0,
-                active.session_id.clone(),
-                active.document_revision.clone(),
-                RecoveryLifecycle::Active,
-                RecoveryReplayPolicy::AppendOnly,
-                None,
-            )
+            JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+                journal_id: active.journal_id.clone(),
+                project_id: active.project_id.clone(),
+                job_id: active.job_id.clone(),
+                generation: 0,
+                session_id: active.session_id.clone(),
+                document_revision: active.document_revision.clone(),
+                lifecycle: RecoveryLifecycle::Active,
+                replay_policy: RecoveryReplayPolicy::AppendOnly,
+                terminal_sequence: None,
+            })
             .is_err()
         );
         assert!(
-            JournalRecoveryBinding::new(
-                active.journal_id,
-                active.project_id,
-                active.job_id,
-                1,
-                active.session_id,
-                active.document_revision,
-                RecoveryLifecycle::Completed,
-                RecoveryReplayPolicy::AppendOnly,
-                None,
-            )
+            JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+                journal_id: active.journal_id,
+                project_id: active.project_id,
+                job_id: active.job_id,
+                generation: 1,
+                session_id: active.session_id,
+                document_revision: active.document_revision,
+                lifecycle: RecoveryLifecycle::Completed,
+                replay_policy: RecoveryReplayPolicy::AppendOnly,
+                terminal_sequence: None,
+            })
             .is_err()
         );
     }
