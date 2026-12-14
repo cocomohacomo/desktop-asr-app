@@ -59,7 +59,7 @@ export interface MainEditorProps {
   session: DocumentSession;
   versionNote?: string;
   onOpen: () => void;
-  /** 開いたときの左ペイン（ホームの「検索・履歴」から来たら search）。 */
+  /** 開いたときの左ペイン。 */
   initialLeftMode?: "chunks" | "search";
   onSave: () => void;
   onSaveAs: () => void;

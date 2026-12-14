@@ -4,7 +4,6 @@ import {
   FileAudio,
   House,
   Layers,
-  Search,
   Settings,
   Users,
   type LucideIcon,
@@ -25,10 +24,7 @@ export interface WorkspaceNavHandlers {
   onHome: () => void;
   onImportAudio: () => void;
   onBatch: () => void;
-  onSearch: () => void;
   onLibrary: (tab: "voiceprints" | "dictionaries" | "settings") => void;
-  /** プロジェクトが開かれていないときは検索・履歴を無効にする。 */
-  searchDisabled: boolean;
 }
 
 function NavItem({
@@ -121,16 +117,6 @@ export function WorkspaceShell({
             label="バッチ処理"
             active={active === "batch"}
             onClick={nav.onBatch}
-          />
-          <NavItem
-            icon={Search}
-            label="検索・履歴"
-            active={false}
-            disabled={nav.searchDisabled}
-            title={
-              nav.searchDisabled ? "プロジェクトを開くと使えます" : undefined
-            }
-            onClick={nav.onSearch}
           />
           <NavItem
             icon={Users}
