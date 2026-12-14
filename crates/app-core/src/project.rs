@@ -203,6 +203,18 @@ impl Core {
         &mut self,
         binding: vdoc::JournalRecoveryBinding,
     ) -> vdoc::VdocResult<()> {
+        if self.project.read_only.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "ASR recovery metadata cannot be changed in a read-only project.",
+            ));
+        }
+        if self.project.saving.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "ASR recovery metadata cannot change while a project snapshot is being saved.",
+            ));
+        }
         if binding.project_id != self.project.project_id().to_string() {
             return Err(VdocError::new(
                 VdocErrorKind::Reference,
