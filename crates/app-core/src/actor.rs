@@ -1495,7 +1495,9 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
-                signal_for_worker.accept_events.store(true, Ordering::Release);
+                signal_for_worker
+                    .accept_events
+                    .store(true, Ordering::Release);
                 let result = guarded(&sender, generation, || {
                     let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
                     if signal_for_worker.failed.load(Ordering::Acquire) {
