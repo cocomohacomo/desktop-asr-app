@@ -493,7 +493,11 @@ impl Actor {
         }
     }
 
-    pub(super) fn hotwords_report(&mut self, version: u64, mut result: Result<Vec<String>, String>) {
+    pub(super) fn hotwords_report(
+        &mut self,
+        version: u64,
+        mut result: Result<Vec<String>, String>,
+    ) {
         // 辞書から足した語の不採用は、ホットワード欄の警告に混ぜない。
         if let Ok(rejected) = &mut result {
             let user = self.core.hotwords().1;
