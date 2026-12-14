@@ -29,13 +29,13 @@ This document records failure modes observed in the repository CI and the checks
 
 ### 4. Fixture drift caused by an over-broad source scanner
 - Symptom: `notice_ipc_fixture_matches_the_core_serialization` fails on both Windows and Ubuntu.
-- Observed cause: a lexical scanner treated a generic `code:` field on a non-Notice domain struct (`Issue`) as a serialized `CoreEvent::Notice` code. A fixture edit alone did not fix the source of the false positive.
+- Observed causes: (a) a lexical scanner treated a generic `code:` field on a non-Notice domain struct (`Issue`) as a serialized `CoreEvent::Notice` code; (b) a follow-up heuristic used the last closing brace and a literal `level: NoticeLevel::` check, so it rejected valid Notice fields when the level expression contained nested blocks or used shorthand.
 - Prevention:
-  - Keep scanner scope tied to the exact serialized construct (`CoreEvent::Notice { ... }`), not a generic field name or a nearby `NoticeLevel`.
-  - Add regression cases for unrelated structs both before and after a valid Notice block, including an `Issue { level: NoticeLevel, code: ... }`.
+  - Scope code-field extraction to an open `CoreEvent::Notice { ... }` literal and track balanced brace depth; do not use the last closing brace as a proxy for the current struct boundary.
+  - Add regression cases for unrelated structs before and after a valid Notice block, plus nested level expressions and shorthand fields.
   - Verify both directions: all discovered Notice codes have UI labels, and the committed IPC fixture exactly matches generated serialization.
-  - When a fixture test fails, inspect the generated/expected set and scanner input before editing fixture JSON. Do not remove a fixture entry merely to make the test pass.
-  - If the lexical scanner cannot reliably distinguish Rust syntax, replace it with a syntax-aware approach rather than adding increasingly fragile string heuristics.
+  - When a fixture test fails, inspect the generated/expected set and scanner input before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch.
+  - A lexical scanner remains a constrained compromise. If Rust syntax patterns outgrow the tested subset, move to a syntax-aware parser rather than layering more substring heuristics.
 
 ### 5. Cross-platform test parity
 - Symptom: a Rust workspace test fails on both Ubuntu and Windows while formatting and Clippy pass.
