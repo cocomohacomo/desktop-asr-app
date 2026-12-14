@@ -446,6 +446,11 @@ struct Feeding {
     finalize_on_stop: Arc<AtomicBool>,
 }
 
+struct RecognitionStartTarget {
+    project_path: PathBuf,
+    document_revision: String,
+}
+
 struct PendingRecognitionStart {
     token: u64,
     job: JobId,
@@ -1225,7 +1230,7 @@ impl Actor {
             return unavailable("音声認識を使えません（ASRライブラリ未設定）。");
         };
         let durable_start = journal_events && self.services.engines.is_some();
-        let (project_path, document_revision) = match self.recognition_start_target(durable_start) {
+        let target = match self.recognition_start_target(durable_start) {
             Ok(target) => target,
             Err(rejected) => return (rejected, Vec::new()),
         };
@@ -1245,8 +1250,7 @@ impl Actor {
                 recognizer,
                 journal_signal,
                 events,
-                project_path.expect("durable start captured project path"),
-                document_revision.expect("durable start captured document revision"),
+                target.expect("durable start captured project target"),
             );
         }
         self.spawn_recognition_feeder(job, input, recognizer, &journal_signal, events)
@@ -1255,9 +1259,9 @@ impl Actor {
     fn recognition_start_target(
         &self,
         durable_start: bool,
-    ) -> Result<(Option<PathBuf>, Option<String>), CommandResult> {
+    ) -> Result<Option<RecognitionStartTarget>, CommandResult> {
         if !durable_start {
-            return Ok((None, None));
+            return Ok(None);
         }
         let project = self.core.project_state();
         let Some(path) = project.path().map(Path::to_path_buf) else {
@@ -1284,7 +1288,10 @@ impl Actor {
                 "保存済みの文書 Revision がありません。先に .vdoc を保存してください。",
             ));
         };
-        Ok((Some(path), Some(revision.as_str().to_owned())))
+        Ok(Some(RecognitionStartTarget {
+            project_path: path,
+            document_revision: revision.as_str().to_owned(),
+        }))
     }
 
     fn begin_durable_recognition_start(
@@ -1294,8 +1301,7 @@ impl Actor {
         recognizer: Arc<dyn Recognizer>,
         journal_signal: engine::JournalFailureSignal,
         mut events: Vec<CoreEvent>,
-        project_path: PathBuf,
-        document_revision: String,
+        target: RecognitionStartTarget,
     ) -> (CommandResult, Vec<CoreEvent>) {
         if let Err(reason) =
             self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
@@ -1331,7 +1337,7 @@ impl Actor {
             job_id: job.id.to_string(),
             generation: job.generation.0,
             session_id: session_id.clone(),
-            document_revision: document_revision.clone(),
+            document_revision: target.document_revision.clone(),
             lifecycle: vdoc::RecoveryLifecycle::Active,
             replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
             terminal_sequence: None,
@@ -1365,9 +1371,9 @@ impl Actor {
             generation: job.generation.0,
             engine_generation: self.engine.generation(),
             project_id,
-            project_path,
+            project_path: target.project_path,
             core_revision: self.core.revision(),
-            document_revision,
+            document_revision: target.document_revision,
             journal_id,
             session_id,
             input,
