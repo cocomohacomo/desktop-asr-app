@@ -107,10 +107,6 @@
   text-align: left;
 }
 
-.table th:last-child {
-  text-align: right;
-}
-
 .table td {
   height: 48px;
   padding: 0 10px;
@@ -161,9 +157,13 @@
 .rowActions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 4px;
   width: 100%;
+}
+
+.rowActions > :last-child {
+  margin-left: auto;
 }
 
 .note {
