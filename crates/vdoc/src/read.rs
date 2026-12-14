@@ -420,6 +420,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
     crate::applied::validate_project_extra(&project.extra)?;
+    crate::recovery_binding::validate_project_extra(&project.extra)?;
     check_expanded_totals(
         container
             .entries
@@ -431,6 +432,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let Some(project_id) = Id16::parse(&project.project_id) else {
         return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
     };
+    crate::recovery_binding::validate_project_identity(&project.extra, &project_id.to_string())?;
     check_settings(&project.asr_settings)?;
 
     let audio = match &project.audio {

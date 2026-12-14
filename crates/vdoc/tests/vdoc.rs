@@ -163,7 +163,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.3");
+    assert_eq!(opened.manifest.format_version, "1.4");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -424,7 +424,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     let list = entries(&target);
     assert_eq!(json(&list, "project.json")["futureField"]["a"], 1);
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
-    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.3");
+    assert_eq!(json(&list, "manifest.json")["formatVersion"], "1.4");
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
 }
