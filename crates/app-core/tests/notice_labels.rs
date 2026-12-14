@@ -63,6 +63,11 @@ mod scanner_tests {
     fn only_notice_struct_code_fields_are_collected() {
         let source = r#"
             struct Other { code: "ordinaryCode" }
+            struct Issue { level: NoticeLevel, code: String }
+            let issue = Issue {
+                level: NoticeLevel::Warning,
+                code: "statusIssueOnly".into(),
+            };
             let event = CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "actualNotice".into(),
