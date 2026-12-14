@@ -229,6 +229,12 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const hasProject =
     Boolean(session.project?.path) ||
     Boolean(session.project && session.project.name !== "無題");
+  const editingFile =
+    hasProject ||
+    Boolean(
+      session.document &&
+        (session.document.audio || session.document.segments.length > 0),
+    );
 
   /** APP-08〜14 共通の左ナビ。補助画面どうしは同じ戻り先を引き継ぐ。 */
   const workspaceNav: WorkspaceNavHandlers = {
@@ -243,6 +249,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (screen === "home" || screen === "editor") setReturnScreen(screen);
       setScreen("libraries");
     },
+    onBack: editingFile ? () => setScreen("editor") : undefined,
   };
 
   const returnToEditor =
@@ -301,7 +308,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
               },
             );
           }}
-          onOpenEditor={() => setScreen("editor")}
           nav={workspaceNav}
         />
       )}
