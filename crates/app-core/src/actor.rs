@@ -732,6 +732,9 @@ impl Actor {
                     pending.signal.accept_events.store(false, Ordering::Release);
                     pending.signal.failed.store(true, Ordering::Release);
                     pending.signal.stop.store(true, Ordering::Release);
+                    if let Some(recognizer) = &self.services.recognizer {
+                        recognizer.drain_events();
+                    }
                     self.close_event_journal(pending.job);
                     let events = self.core.finish_job(
                         pending.job,
@@ -1228,7 +1231,7 @@ impl Actor {
                     Vec::new(),
                 );
             };
-            if let Some(reason) = project.read_only() {
+            if let Some(reason) = self.core.read_only() {
                 return (
                     CommandResult::rejected(
                         RejectCode::Locked,
