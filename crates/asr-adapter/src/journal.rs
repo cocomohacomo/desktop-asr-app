@@ -1309,6 +1309,60 @@ mod owner_tests {
     }
 
     #[test]
+    fn session_identity_is_distinct_and_stable_across_reopen() {
+        let path = owner_path("session-identity");
+        remove_pair(&path);
+        let (journal_id, session_id) = {
+            let journal = DurableEventJournal::open_owned(&path, &owner(4)).unwrap();
+            (journal.journal_id().unwrap().to_owned(), journal.session_id().unwrap().to_owned())
+        };
+        assert_ne!(journal_id, session_id);
+        assert_eq!(session_id.len(), 32);
+        assert!(session_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        let reopened = DurableEventJournal::open_owned(&path, &owner(4)).unwrap();
+        assert_eq!(reopened.session_id(), Some(session_id.as_str()));
+        drop(reopened);
+        let candidates = discover_owned_journals(path.parent().unwrap()).unwrap();
+        let candidate = candidates.iter().find(|item| item.path == path).unwrap();
+        assert_eq!(candidate.session_id.as_deref(), Some(session_id.as_str()));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn legacy_v1_owner_is_discoverable_but_cannot_be_used_for_recovery_binding() {
+        let path = owner_path("legacy-owner-v1");
+        remove_pair(&path);
+        let journal_id = {
+            let journal = DurableEventJournal::open(&path).unwrap();
+            journal.journal_id().unwrap().to_owned()
+        };
+        let legacy_owner = owner(5);
+        let mut bytes = [0_u8; OWNER_LEGACY_RECORD_LEN];
+        bytes[0..4].copy_from_slice(OWNER_MAGIC);
+        bytes[4..6].copy_from_slice(&OWNER_LEGACY_VERSION.to_le_bytes());
+        bytes[8..24].copy_from_slice(legacy_owner.project_id.as_bytes());
+        bytes[24..40].copy_from_slice(legacy_owner.job_id.as_bytes());
+        bytes[40..48].copy_from_slice(&legacy_owner.generation.to_le_bytes());
+        bytes[48..80].copy_from_slice(journal_id.as_bytes());
+        let checksum = crc32c_parts(&bytes[..80], &[]);
+        bytes[80..84].copy_from_slice(&checksum.to_le_bytes());
+        let owner_path = path.with_extension("owner");
+        std::fs::write(&owner_path, bytes).unwrap();
+        let before = std::fs::read(&owner_path).unwrap();
+
+        assert!(matches!(
+            DurableEventJournal::open_owned(&path, &legacy_owner),
+            Err(JournalError::SessionIdentityRequired)
+        ));
+        assert_eq!(std::fs::read(&owner_path).unwrap(), before);
+        let candidates = discover_owned_journals(path.parent().unwrap()).unwrap();
+        let candidate = candidates.iter().find(|item| item.path == path).unwrap();
+        assert_eq!(candidate.session_id, None);
+        assert_eq!(std::fs::read(&owner_path).unwrap(), before);
+        remove_pair(&path);
+    }
+
+    #[test]
     fn invalid_owner_ids_are_rejected_before_journal_creation() {
         let path = owner_path("invalid");
         remove_pair(&path);
