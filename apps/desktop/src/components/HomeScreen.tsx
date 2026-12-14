@@ -118,7 +118,11 @@ export function HomeScreen({
               <p className={styles.cardText}>
                 空の .vdoc を作成して、録音や編集を始めます。
               </p>
-              <Button variant="primary" onClick={onNewProject}>
+              <Button
+                className={styles.cardAction}
+                variant="primary"
+                onClick={onNewProject}
+              >
                 新規作成
               </Button>
             </section>
@@ -130,7 +134,9 @@ export function HomeScreen({
               <p className={styles.cardText}>
                 ローカルまたは共有フォルダから選択します。
               </p>
-              <Button onClick={onOpenProject}>ファイルを開く</Button>
+              <Button className={styles.cardAction} onClick={onOpenProject}>
+                ファイルを開く
+              </Button>
             </section>
             <section className={styles.card}>
               <h2 className={styles.cardTitle}>
@@ -140,7 +146,9 @@ export function HomeScreen({
               <p className={styles.cardText}>
                 原本を保持したまま、新規プロジェクトへ取り込みます。
               </p>
-              <Button onClick={onImportAudio}>音声を選ぶ</Button>
+              <Button className={styles.cardAction} onClick={onImportAudio}>
+                音声を選ぶ
+              </Button>
             </section>
           </div>
 
