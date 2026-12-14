@@ -899,21 +899,22 @@ impl Actor {
     fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
         let receipt = queued.journal_receipt.take();
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
+
+        // A delayed callback can outlive its Job. Validate its identity once, before
+        // branching on the payload, so every receipt-bearing path uses the same gate.
+        if let Some(receipt) = receipt.as_ref() {
+            let current_job = self
+                .core
+                .current_job()
+                .map(|job| (job.id, job.generation.0));
+            if !receipt_targets_current_job(receipt, current_job) {
+                queued.mark_applied(true);
+                return Vec::new();
+            }
+        }
+
         match (receipt, delivery) {
             (Some(receipt), Delivery::Event(event)) => {
-                // A delayed callback may arrive after its job has already finished and a
-                // different job has become current. Never let that stale receipt fail the
-                // unrelated current job.
-                let is_current_receipt = receipt_targets_current_job(
-                    &receipt,
-                    self.core
-                        .current_job()
-                        .map(|job| (job.id, job.generation.0)),
-                );
-                if !is_current_receipt {
-                    queued.mark_applied(true);
-                    return Vec::new();
-                }
                 let receipt_matches_active_session = self
                     .engine
                     .journal
@@ -953,16 +954,6 @@ impl Actor {
                 }
             }
             (Some(receipt), _) => {
-                let is_current_receipt = receipt_targets_current_job(
-                    &receipt,
-                    self.core
-                        .current_job()
-                        .map(|job| (&job.id, job.generation.0)),
-                );
-                if !is_current_receipt {
-                    queued.mark_applied(true);
-                    return Vec::new();
-                }
                 self.fail_event_journal(receipt.job);
                 self.core
                     .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
