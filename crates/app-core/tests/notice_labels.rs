@@ -32,7 +32,16 @@ fn codes_in(source: &str) -> Vec<String> {
                 .rsplit(|c: char| c.is_whitespace() || c == '(')
                 .next()
                 .is_some_and(|word| word.starts_with("NoticeLevel::"));
-        let code_field = before.ends_with("code:");
+        // A plain `code:` field is not necessarily a Notice code (other IPC and
+        // domain structs also carry a `code`). Only accept it when it belongs to
+        // the currently open Notice struct and that struct declares a NoticeLevel.
+        let notice_start = before.rfind("Notice {");
+        let last_struct_end = before.rfind('}');
+        let code_field = before.ends_with("code:")
+            && notice_start.is_some_and(|start| {
+                last_struct_end.is_none_or(|end| end < start)
+                    && before[start..].contains("level: NoticeLevel::")
+            });
         let camel = literal
             .chars()
             .next()
@@ -44,6 +53,28 @@ fn codes_in(source: &str) -> Vec<String> {
         rest = &tail[end + 1..];
     }
     codes
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::codes_in;
+
+    #[test]
+    fn only_notice_struct_code_fields_are_collected() {
+        let source = r#"
+            struct Other { code: "ordinaryCode" }
+            let event = CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "actualNotice".into(),
+                message: "message".into(),
+            };
+            let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+        "#;
+        assert_eq!(
+            codes_in(source),
+            ["actualNotice", "positionalNotice"]
+        );
+    }
 }
 
 /// コアが出す全ての Notice コード（重複なし・並べ替え済み）。
