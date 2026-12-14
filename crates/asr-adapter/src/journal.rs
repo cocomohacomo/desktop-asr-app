@@ -411,21 +411,23 @@ impl DurableEventJournal {
         FileExt::lock(&file)?;
 
         // Verify an existing owner's sidecar before initialize/recovery can mutate a torn tail.
-        let (expected_journal_id, existing_session_id) = if let Some(expected_owner) = owner.filter(|_| existed) {
-            let (stored_owner, stored_journal_id, stored_session_id) = read_owner(&path.with_extension("owner"))?;
-            if &stored_owner != expected_owner {
-                return Err(JournalError::OwnerMismatch);
-            }
-            if file.metadata()?.len() == 0 {
-                return Err(JournalError::OwnerRequired);
-            }
-            if stored_session_id.is_none() {
-                return Err(JournalError::SessionIdentityRequired);
-            }
-            (Some(stored_journal_id), stored_session_id)
-        } else {
-            (None, None)
-        };
+        let (expected_journal_id, existing_session_id) =
+            if let Some(expected_owner) = owner.filter(|_| existed) {
+                let (stored_owner, stored_journal_id, stored_session_id) =
+                    read_owner(&path.with_extension("owner"))?;
+                if &stored_owner != expected_owner {
+                    return Err(JournalError::OwnerMismatch);
+                }
+                if file.metadata()?.len() == 0 {
+                    return Err(JournalError::OwnerRequired);
+                }
+                if stored_session_id.is_none() {
+                    return Err(JournalError::SessionIdentityRequired);
+                }
+                (Some(stored_journal_id), stored_session_id)
+            } else {
+                (None, None)
+            };
 
         let (journal_id, record_start) = initialize_or_read_file_header(path, &mut file)?;
         if let Some(expected_journal_id) = expected_journal_id.as_deref() {
@@ -456,7 +458,11 @@ impl DurableEventJournal {
         let mut journal = journal;
         if let Some(owner) = owner.filter(|_| !existed) {
             let journal_id = journal.journal_id().ok_or(JournalError::OwnerRequired)?;
-            journal.session_id = Some(write_owner_if_absent(&journal.owner_path(), owner, journal_id)?);
+            journal.session_id = Some(write_owner_if_absent(
+                &journal.owner_path(),
+                owner,
+                journal_id,
+            )?);
         }
         Ok(journal)
     }
@@ -700,7 +706,10 @@ fn encode_owner(
     if !valid_owner_id(&owner.project_id) || !valid_owner_id(&owner.job_id) {
         return Err(JournalError::InvalidOwner);
     }
-    if !valid_journal_id(journal_id) || !valid_journal_id(session_id) || journal_id == session_id {
+    if !valid_journal_id(journal_id)
+        || !valid_journal_id(session_id)
+        || journal_id == session_id
+    {
         return Err(JournalError::OwnerRequired);
     }
     let mut bytes = [0_u8; OWNER_RECORD_LEN];
@@ -719,33 +728,64 @@ fn encode_owner(
 
 fn read_owner(path: &Path) -> Result<(JournalOwner, String, Option<String>), JournalError> {
     let mut file = File::open(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound { JournalError::OwnerRequired } else { JournalError::Io(error) }
+        if error.kind() == io::ErrorKind::NotFound {
+            JournalError::OwnerRequired
+        } else {
+            JournalError::Io(error)
+        }
     })?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    if bytes.len() < OWNER_LEGACY_RECORD_LEN || &bytes[..4] != OWNER_MAGIC || bytes[6..8] != [0, 0] {
+    let length = file.metadata()?.len();
+    if length != OWNER_LEGACY_RECORD_LEN as u64 && length != OWNER_RECORD_LEN as u64 {
         return Err(JournalError::OwnerRequired);
     }
+    let mut bytes = vec![0_u8; length as usize];
+    file.read_exact(&mut bytes)?;
+    if &bytes[..4] != OWNER_MAGIC || bytes[6..8] != [0, 0] {
+        return Err(JournalError::OwnerRequired);
+    }
+
     let version = u16::from_le_bytes(bytes[4..6].try_into().expect("fixed owner version"));
-    let (journal_end, checksum_start, session_id) = match version {
-        OWNER_LEGACY_VERSION if bytes.len() == OWNER_LEGACY_RECORD_LEN => (80, 80, None),
+    let (checksum_start, session_id) = match version {
+        OWNER_LEGACY_VERSION if bytes.len() == OWNER_LEGACY_RECORD_LEN => (80, None),
         OWNER_VERSION if bytes.len() == OWNER_RECORD_LEN => {
-            let session = std::str::from_utf8(&bytes[80..112]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
-            if !valid_journal_id(&session) { return Err(JournalError::OwnerRequired); }
-            (80, 112, Some(session))
+            let session = std::str::from_utf8(&bytes[80..112])
+                .map_err(|_| JournalError::OwnerRequired)?
+                .to_owned();
+            if !valid_journal_id(&session) {
+                return Err(JournalError::OwnerRequired);
+            }
+            (112, Some(session))
         }
         _ => return Err(JournalError::OwnerRequired),
     };
-    let expected_crc = u32::from_le_bytes(bytes[checksum_start..checksum_start + 4].try_into().expect("fixed owner checksum"));
-    if crc32c_parts(&bytes[..checksum_start], &[]) != expected_crc { return Err(JournalError::OwnerRequired); }
-    let project_id = std::str::from_utf8(&bytes[8..24]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
-    let job_id = std::str::from_utf8(&bytes[24..40]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let expected_crc = u32::from_le_bytes(
+        bytes[checksum_start..checksum_start + 4]
+            .try_into()
+            .expect("fixed owner checksum"),
+    );
+    if crc32c_parts(&bytes[..checksum_start], &[]) != expected_crc {
+        return Err(JournalError::OwnerRequired);
+    }
+
+    let project_id = std::str::from_utf8(&bytes[8..24])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
+    let job_id = std::str::from_utf8(&bytes[24..40])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
     let generation = u64::from_le_bytes(bytes[40..48].try_into().expect("fixed owner generation"));
-    let journal_id = std::str::from_utf8(&bytes[48..48 + journal_end - 48]).map_err(|_| JournalError::OwnerRequired)?.to_owned();
+    let journal_id = std::str::from_utf8(&bytes[48..80])
+        .map_err(|_| JournalError::OwnerRequired)?
+        .to_owned();
     if !valid_journal_id(&journal_id) || session_id.as_deref() == Some(journal_id.as_str()) {
         return Err(JournalError::OwnerRequired);
     }
-    Ok((JournalOwner::new(project_id, job_id, generation)?, journal_id, session_id))
+
+    Ok((
+        JournalOwner::new(project_id, job_id, generation)?,
+        journal_id,
+        session_id,
+    ))
 }
 
 /// Discover journal files with a valid durable owner sidecar.
@@ -843,7 +883,9 @@ fn write_owner_if_absent(
 ) -> Result<String, JournalError> {
     let session_id = loop {
         let candidate = hex_id(&rand::random::<[u8; 16]>());
-        if candidate != journal_id { break candidate; }
+        if candidate != journal_id {
+            break candidate;
+        }
     };
     let bytes = encode_owner(owner, journal_id, &session_id)?;
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -1314,11 +1356,18 @@ mod owner_tests {
         remove_pair(&path);
         let (journal_id, session_id) = {
             let journal = DurableEventJournal::open_owned(&path, &owner(4)).unwrap();
-            (journal.journal_id().unwrap().to_owned(), journal.session_id().unwrap().to_owned())
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+            )
         };
         assert_ne!(journal_id, session_id);
         assert_eq!(session_id.len(), 32);
-        assert!(session_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        assert!(
+            session_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
         let reopened = DurableEventJournal::open_owned(&path, &owner(4)).unwrap();
         assert_eq!(reopened.session_id(), Some(session_id.as_str()));
         drop(reopened);
