@@ -3,6 +3,7 @@
 //! Bindings live in project.json so they are committed atomically with the document
 //! and applied-event cursors. Unknown schema versions are retained as opaque JSON.
 
+use domain::Id16;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -101,12 +102,7 @@ impl JournalRecoveryBinding {
             ("job ID", self.job_id.as_str()),
             ("document revision", self.document_revision.as_str()),
         ] {
-            if value.is_empty()
-                || value.len() > 64
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
+            if Id16::parse(value).is_none() {
                 return Err(invalid(name));
             }
         }
@@ -394,7 +390,7 @@ mod tests {
         preserved
             .project_extra
             .insert(KEY.into(), Value::Array(vec![future.clone()]));
-        assert!(preserved.journal_recovery_bindings().unwrap().is_empty());
+        assert_eq!(preserved.journal_recovery_bindings().unwrap(), Vec::new());
         preserved
             .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
             .unwrap();
