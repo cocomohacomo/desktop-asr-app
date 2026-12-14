@@ -432,6 +432,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let Some(project_id) = Id16::parse(&project.project_id) else {
         return fail(VdocErrorKind::Reference, "プロジェクトIDが不正です。");
     };
+    crate::recovery_binding::validate_project_identity(&project.extra, &project_id.to_string())?;
     check_settings(&project.asr_settings)?;
 
     let audio = match &project.audio {
