@@ -36,11 +36,17 @@ fn codes_in(source: &str) -> Vec<String> {
         // domain structs also carry a `code`). Only accept it when it belongs to
         // the currently open Notice struct and that struct declares a NoticeLevel.
         let notice_start = before.rfind("CoreEvent::Notice {");
-        let last_struct_end = before.rfind('}');
+        // Count braces from the Notice literal, rather than looking for the last
+        // closing brace. Notice fields may contain nested blocks (for example a
+        // conditional expression for the level) before the code field.
         let code_field = before.ends_with("code:")
             && notice_start.is_some_and(|start| {
-                last_struct_end.is_none_or(|end| end < start)
-                    && before[start..].contains("level: NoticeLevel::")
+                let depth = before[start..].chars().fold(0_i32, |depth, ch| match ch {
+                    '{' => depth + 1,
+                    '}' => depth - 1,
+                    _ => depth,
+                });
+                depth > 0
             });
         let camel = literal
             .chars()
@@ -74,13 +80,25 @@ mod scanner_tests {
                 message: "message".into(),
             };
             let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+            let nested_level = CoreEvent::Notice {
+                level: if enabled {
+                    NoticeLevel::Info
+                } else {
+                    NoticeLevel::Warning
+                },
+                code: "nestedLevelNotice".into(),
+                message: "message".into(),
+            };
             // A later Issue must not inherit the earlier CoreEvent::Notice context.
             let later_issue = Issue {
                 level: NoticeLevel::Warning,
                 code: "laterStatusIssueOnly".into(),
             };
         "#;
-        assert_eq!(codes_in(source), ["actualNotice", "positionalNotice"]);
+        assert_eq!(
+            codes_in(source),
+            ["actualNotice", "nestedLevelNotice", "positionalNotice"]
+        );
     }
 }
 
