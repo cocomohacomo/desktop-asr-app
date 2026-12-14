@@ -904,13 +904,13 @@ impl Actor {
                 // A delayed callback may arrive after its job has already finished and a
                 // different job has become current. Never let that stale receipt fail the
                 // unrelated current job.
-                let receipt_targets_current_job = receipt_targets_current_job(
+                let is_current_receipt = receipt_targets_current_job(
                     &receipt,
                     self.core
                         .current_job()
                         .map(|job| (&job.id, job.generation.0)),
                 );
-                if !receipt_targets_current_job {
+                if !is_current_receipt {
                     queued.mark_applied(true);
                     return Vec::new();
                 }
@@ -953,10 +953,13 @@ impl Actor {
                 }
             }
             (Some(receipt), _) => {
-                let receipt_targets_current_job = self.core.current_job().is_some_and(|job| {
-                    job.id == receipt.job && job.generation.0 == receipt.generation
-                });
-                if !receipt_targets_current_job {
+                let is_current_receipt = receipt_targets_current_job(
+                    &receipt,
+                    self.core
+                        .current_job()
+                        .map(|job| (&job.id, job.generation.0)),
+                );
+                if !is_current_receipt {
                     queued.mark_applied(true);
                     return Vec::new();
                 }
