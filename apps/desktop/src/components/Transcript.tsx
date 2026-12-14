@@ -564,19 +564,16 @@ export function Transcript({
       return;
     }
     if (event.key === "Enter") {
-      const selection = window.getSelection();
-      if (!selection?.isCollapsed) return;
       event.preventDefault();
       event.stopPropagation();
+      const selection = window.getSelection();
+      if (!selection?.isCollapsed) {
+        mergeSelection();
+        return;
+      }
       splitAtCaret();
       return;
     }
-    if (!extendStep(event.key) || !document) return;
-    const span = currentSelectionSpan();
-    if (!span || segmentsInSpan(document.segments, span).length < 2) return;
-    event.preventDefault();
-    event.stopPropagation();
-    mergeSelection();
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
