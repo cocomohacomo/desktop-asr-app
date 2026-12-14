@@ -11,7 +11,7 @@ Create the session identity once for a new owned journal, persist it in the owne
 - Add a fixed-width 32-character lowercase hexadecimal `session_id` field.
 - Generate it independently from the journal header's `journal_id`.
 - Include it in the sidecar checksum.
-- `JournalOwner` exposes it as immutable validated data.
+- `DurableEventJournal::session_id()` exposes it only after the owner sidecar and journal identity have been validated.
 - Creation order remains: initialize and sync journal header, then create and sync owner sidecar with project, job, generation, journal ID, and session ID.
 - If a crash occurs between these operations, the orphan journal is not auto-adopted.
 - Reopen validates project/job/generation and embedded journal ID, then returns the stored session ID.
