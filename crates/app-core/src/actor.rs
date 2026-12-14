@@ -1298,7 +1298,7 @@ impl Actor {
                     drop(active);
                     self.close_event_journal(job.id);
                     events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-return (
+                    return (
                         CommandResult::rejected(RejectCode::FileAccess, reason),
                         events,
                     );
@@ -1324,7 +1324,7 @@ return (
                     let reason = format!("認識の復旧情報を構築できません: {error}");
                     self.close_event_journal(job.id);
                     events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-return (
+                    return (
                         CommandResult::rejected(RejectCode::FileAccess, reason),
                         events,
                     );
@@ -1334,7 +1334,7 @@ return (
                 let reason = format!("認識の復旧情報を登録できません: {error}");
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-return (
+                return (
                     CommandResult::rejected(RejectCode::FileAccess, reason),
                     events,
                 );
