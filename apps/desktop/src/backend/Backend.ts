@@ -13,6 +13,7 @@ export type Unsubscribe = () => void;
 export type PathKind =
   | "openProject"
   | "importAudio"
+  | "importVideo"
   | "relocateAudio"
   | "batchAudio"
   | "batchOutput"
@@ -53,5 +54,9 @@ export interface Backend {
   onFileDrop?(handler: (paths: string[]) => void): Unsubscribe;
   /** パスにファイルが既にあるか（上書きの事前確認用）。無いときは確認しない。 */
   pathExists?(path: string): Promise<boolean>;
+  /** フォルダにファイルを作れるか。無いときは UI が書けるものとして扱う。 */
+  directoryWritable?(path: string): Promise<boolean>;
+  /** 権限不足のときの一時フォルダ。 */
+  tempDir?(): Promise<string>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }

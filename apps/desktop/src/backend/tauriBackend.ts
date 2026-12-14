@@ -28,6 +28,9 @@ export function createTauriBackend(): Backend {
       }
     },
     pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+    directoryWritable: (path: string) =>
+      invoke<boolean>("directory_writable", { path }),
+    tempDir: () => invoke<string>("import_temp_dir"),
     onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;

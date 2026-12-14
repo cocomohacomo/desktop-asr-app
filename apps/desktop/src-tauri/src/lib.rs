@@ -358,7 +358,8 @@ fn bundled_asr_dirs(resource_dir: Option<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// 取り込める音声の拡張子（ダイアログの絞り込み）。
-const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "mp4", "aac", "flac", "ogg"];
+const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "wma"];
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "m4v", "webm", "avi", "wmv"];
 
 /// ファイルを選ぶ（OS の標準のダイアログ）。`kind` は選ぶものの種類、`multiple` は複数選ぶか。
 /// 選ばなければ `None`。`DESKTOP_ASR_PATH_PROMPT` があればダイアログを出さず `Err("prompt")`
@@ -368,6 +369,31 @@ const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "mp4", "aac", "flac", "
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn path_exists(path: String) -> bool {
     std::path::Path::new(&path).exists()
+}
+
+/// フォルダに新しいファイルを作れるか。
+#[tauri::command]
+fn directory_writable(path: String) -> bool {
+    let dir = std::path::Path::new(&path);
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".desktop-asr-write-probe-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 取り込み先に書けないときの一時フォルダ。
+#[tauri::command]
+fn import_temp_dir() -> String {
+    let dir = std::env::temp_dir().join("desktop-asr");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.display().to_string()
 }
 
 #[tauri::command]
@@ -394,14 +420,20 @@ async fn choose_paths(
             .set_title("プロジェクトを開く")
             .add_filter("プロジェクト（.vdoc）", &["vdoc"])
             .blocking_pick_file()),
-        "importAudio" | "relocateAudio" => one(dialog
-            .set_title(if kind == "importAudio" {
-                "音声を取り込む"
-            } else {
-                "入力ファイルの場所"
-            })
+        "relocateAudio" => one(dialog
+            .set_title("入力ファイルの場所")
             .add_filter("音声", AUDIO_EXTENSIONS)
             .blocking_pick_file()),
+        "importAudio" => dialog
+            .set_title("音声ファイルを選ぶ")
+            .add_filter("音声", AUDIO_EXTENSIONS)
+            .blocking_pick_files()
+            .map(to_strings),
+        "importVideo" => dialog
+            .set_title("動画ファイルを選ぶ")
+            .add_filter("動画", VIDEO_EXTENSIONS)
+            .blocking_pick_files()
+            .map(to_strings),
         "batchAudio" => dialog
             .set_title("バッチで文字起こしする音声")
             .add_filter("音声", AUDIO_EXTENSIONS)
@@ -666,7 +698,9 @@ pub fn run() {
             subscribe_stream,
             unsubscribe_stream,
             choose_paths,
-            path_exists
+            path_exists,
+            directory_writable,
+            import_temp_dir
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

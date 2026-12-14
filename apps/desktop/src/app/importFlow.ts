@@ -23,6 +23,34 @@ export function suggestedProjectName(fileName: string): string {
   return `${stem || "無題"}.vdoc`;
 }
 
+/** ファイルの親フォルダ。区切りが無いときはパスそのもの。 */
+export function sourceFolder(filePath: string): string {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (slash <= 0) return filePath;
+  return filePath.slice(0, slash);
+}
+
+/** フォルダとファイル名を、元のパスの区切りでつなぐ。 */
+export function joinPath(folder: string, name: string): string {
+  const sep = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  if (folder.endsWith("/") || folder.endsWith("\\")) return `${folder}${name}`;
+  return `${folder}${sep}${name}`;
+}
+
+/**
+ * 取り込みの保存先。既定は音声・動画ファイルのフォルダ。
+ * そこに書けないときは一時フォルダ。
+ */
+export function resolveImportFolder(
+  sourcePath: string,
+  canWrite: boolean,
+  tempDir: string,
+): { folder: string; fallback: boolean } {
+  const folder = sourceFolder(sourcePath);
+  if (canWrite) return { folder, fallback: false };
+  return { folder: tempDir, fallback: true };
+}
+
 /** バイト数を `25.3 MB` のように出す。 */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
