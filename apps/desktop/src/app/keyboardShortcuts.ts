@@ -89,7 +89,7 @@ export const FIXED_SHORTCUTS: readonly {
     category: "編集",
   },
   { keys: "Shift+Enter（本文・範囲なし）", label: "チャンクと発話を分割", category: "編集" },
-  { keys: "Shift+方向キー（範囲選択）", label: "選択範囲のチャンクと発話を結合", category: "編集" },
+  { keys: "Shift+Enter（範囲選択）", label: "選択範囲のチャンクと発話を結合", category: "編集" },
   { keys: "Shift+↑↓（本文）", label: "文字範囲選択（標準）", category: "編集" },
   { keys: "Shift+↑↓（波形）", label: "仮境界を微調整", category: "再生・認識" },
   {
