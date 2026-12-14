@@ -61,23 +61,17 @@ function featureStateLabel(entry: FeatureEntry | undefined): string {
   }
 }
 
-const PAGE: Record<
-  LibraryTab,
-  { scope: string; title: string; description: string }
-> = {
+const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   voiceprints: {
-    scope: "アプリ共通ライブラリ",
     title: "話者ライブラリ",
     description:
       "話者割当はプロジェクト、声紋本体は ASR ライブラリの暗号化声紋ストア（この PC）で管理します。",
   },
   dictionaries: {
-    scope: "アプリ共通ライブラリ",
     title: "辞書ライブラリ",
     description: "共通辞書と追加辞書の語句を管理します。",
   },
   settings: {
-    scope: "アプリ共通設定",
     title: "設定",
     description:
       "この PC のアプリ共通設定を管理します。プロジェクト単位の認識条件は、編集画面の ASR 設定で変更します。",
@@ -150,7 +144,6 @@ export function LibrariesScreen({
     <WorkspaceShell
       active={tab}
       nav={nav}
-      scope={PAGE[tab].scope}
       title={PAGE[tab].title}
       description={PAGE[tab].description}
     >

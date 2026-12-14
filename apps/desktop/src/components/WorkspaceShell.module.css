@@ -145,18 +145,6 @@
   color: var(--text-secondary);
 }
 
-
-.scope {
-  display: inline-block;
-  margin-bottom: 8px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  font-size: var(--type-meta-size);
-}
-
 .headActions {
   display: flex;
   flex-wrap: wrap;

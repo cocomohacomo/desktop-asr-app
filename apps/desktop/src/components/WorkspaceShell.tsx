@@ -62,8 +62,6 @@ function NavItem({
 export interface WorkspaceShellProps {
   active: WorkspacePage;
   nav: WorkspaceNavHandlers;
-  /** ページ見出し上の範囲表示（例: アプリ共通ライブラリ）。 */
-  scope?: string;
   title: string;
   description: string;
   actions?: ReactNode;
@@ -74,7 +72,6 @@ export interface WorkspaceShellProps {
 export function WorkspaceShell({
   active,
   nav,
-  scope,
   title,
   description,
   actions,
@@ -140,7 +137,6 @@ export function WorkspaceShell({
         <main className={styles.page}>
           <div className={styles.pageHead}>
             <div>
-              {scope && <span className={styles.scope}>{scope}</span>}
               <h1 className={styles.title}>{title}</h1>
               <p className={styles.lead}>{description}</p>
             </div>
