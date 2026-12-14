@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   BookText,
   FileAudio,
   House,
@@ -68,6 +69,8 @@ export interface WorkspaceShellProps {
   title: string;
   description: string;
   actions?: ReactNode;
+  /** 編集画面へ戻る。文書名は出さず、ナビ見出しの上に中央揃えで置く。 */
+  onBack?: () => void;
   children: ReactNode;
 }
 
@@ -79,6 +82,7 @@ export function WorkspaceShell({
   title,
   description,
   actions,
+  onBack,
   children,
 }: WorkspaceShellProps) {
   return (
@@ -89,6 +93,16 @@ export function WorkspaceShell({
       </header>
       <div className={styles.body}>
         <nav className={styles.nav} aria-label="ワークスペース">
+          {onBack && (
+            <button
+              type="button"
+              className={styles.back}
+              onClick={onBack}
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              編集ファイルに戻る
+            </button>
+          )}
           <p className={styles.navHeading}>ワークスペース</p>
           <NavItem
             icon={House}

@@ -16,7 +16,6 @@ import {
   Lock,
   RotateCw,
   Search,
-  SquarePen,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -94,14 +93,7 @@ export function HomeScreen({
       nav={nav}
       title="ホーム"
       description="プロジェクトを作成するか、既存の .vdoc を開きます。"
-      actions={
-        hasProject && (
-          <Button onClick={onOpenEditor}>
-            <SquarePen size={14} aria-hidden="true" />
-            {project?.name ?? "編集中"} に戻る
-          </Button>
-        )
-      }
+      onBack={hasProject ? onOpenEditor : undefined}
     >
           <div className={styles.notices}>
             <RecoveryBanner
