@@ -69,7 +69,7 @@ export interface WorkspaceShellProps {
   title: string;
   description: string;
   actions?: ReactNode;
-  /** 編集画面へ戻る。文書名は出さず、ナビ見出しの上に置く。 */
+  /** 編集画面へ戻る。文書名は出さず、ナビ見出しの上に中央揃えで置く。 */
   onBack?: () => void;
   children: ReactNode;
 }
@@ -100,7 +100,7 @@ export function WorkspaceShell({
               onClick={onBack}
             >
               <ArrowLeft size={16} aria-hidden="true" />
-              戻る
+              編集ファイルに戻る
             </button>
           )}
           <p className={styles.navHeading}>ワークスペース</p>
