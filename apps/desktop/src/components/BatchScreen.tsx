@@ -15,8 +15,6 @@ export interface BatchScreenProps {
   batch: BatchView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   nav: WorkspaceNavHandlers;
-  /** プロジェクトが開いているとき、編集画面へ戻る。 */
-  onReturnToEditor?: () => void;
   askEnqueue: () => Promise<{ paths: string[]; outputDir: string } | null>;
   askRelocate: () => Promise<string | null>;
 }
@@ -91,7 +89,6 @@ export function BatchScreen({
   batch,
   onCommand,
   nav,
-  onReturnToEditor,
   askEnqueue,
   askRelocate,
 }: BatchScreenProps) {
@@ -137,9 +134,6 @@ export function BatchScreen({
         <Button onClick={() => void onCommand({ type: "RetryFailedBatch" })}>
           失敗のみ再試行
         </Button>
-        {onReturnToEditor && (
-          <Button onClick={onReturnToEditor}>編集画面に戻る</Button>
-        )}
       </div>
       {batch?.unavailable && (
         <p className={styles.warn}>{batch.unavailable}</p>

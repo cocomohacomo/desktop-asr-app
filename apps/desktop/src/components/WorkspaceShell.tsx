@@ -95,7 +95,7 @@ export function WorkspaceShell({
               onClick={nav.onBack}
             >
               <ArrowLeft size={16} aria-hidden="true" />
-              編集ファイルに戻る
+              編集画面に戻る
             </button>
           )}
           <p className={styles.navHeading}>ワークスペース</p>
