@@ -29,6 +29,7 @@ import {
   anchoredScrollTop,
   clampWaveformZoom,
   isCurrentWaveformPeakResponse,
+  segmentHighlights,
   waveformLaneHeight,
 } from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -53,6 +54,8 @@ export interface WaveformProps {
   embedded?: boolean;
   selectedChunkIds?: ReadonlySet<string>;
   onSelectChunk?: (chunkId: string, event: MouseEvent) => void;
+  /** 本文でキャレットがある発話。無ければ再生位置の発話を濃くする。 */
+  activeSegmentId?: string | null;
 }
 
 function formatSample(samples: number, rate: number): string {
@@ -89,6 +92,7 @@ export function Waveform({
   embedded = false,
   selectedChunkIds,
   onSelectChunk,
+  activeSegmentId = null,
 }: WaveformProps) {
   const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
   const total = document?.audio?.totalSamples ?? 1;
@@ -362,6 +366,12 @@ export function Waveform({
   };
 
   const playTop = (playbackPosition / total) * 100;
+  const segmentBands = segmentHighlights(
+    document?.segments ?? [],
+    total,
+    playbackPosition,
+    activeSegmentId,
+  );
   const persistTop = (persistedUntil / total) * 100;
   const captureTop = (capturedUntil / total) * 100;
   const buckets = peaks[0]?.max.length ?? 0;
@@ -427,7 +437,7 @@ export function Waveform({
       aria-label="縦型波形"
     >
       <div className={styles.header}>
-        <h2 className={styles.title}>波形</h2>
+        {!embedded && <h2 className={styles.title}>波形</h2>}
         {canShowChannelView && (
           <button
             type="button"
@@ -514,6 +524,20 @@ export function Waveform({
           className={styles.lane}
           style={{ height: `${laneHeight}px` }}
         >
+          {segmentBands.map((band) => (
+            <div
+              key={band.id}
+              className={
+                band.active
+                  ? `${styles.segmentBand} ${styles.segmentBandOn}`
+                  : styles.segmentBand
+              }
+              style={{ top: `${band.top}%`, height: `${band.height}%` }}
+              data-segment-band={band.id}
+              data-active={band.active ? "true" : "false"}
+              title={band.active ? "この発話の区間" : undefined}
+            />
+          ))}
           {document?.audio &&
             ticks.map((t) => (
               <span

@@ -31,7 +31,7 @@ export interface ChunkListProps {
   onCollapse?: () => void;
   /** 録音中（最後のチャンクが録音中のチャンク）。 */
   recording?: boolean;
-  /** 渡すと一覧の代わりに波形を出す。同期と倍率は波形側の操作。 */
+  /** 渡すと、このペインの中身を波形にする。同期と倍率は波形側の操作。 */
   waveform?: (selection: {
     selected: ReadonlySet<string>;
     selectChunk: (chunkId: string, event: MouseEvent) => void;
@@ -258,7 +258,7 @@ export function ChunkList({
       onKeyDown={onListKeyDown}
     >
       <div className={styles.header}>
-        <h2 className={styles.title}>チャンク</h2>
+        <h2 className={styles.title}>{waveform ? "波形" : "チャンク"}</h2>
         {onCollapse && (
           <IconButton
             icon={PanelLeftClose}

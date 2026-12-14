@@ -39,6 +39,52 @@ export function anchoredScrollTop(
   return Math.max(0, currentScrollTop + delta);
 }
 
+export interface SegmentSpan {
+  id: string;
+  start: number;
+  end: number;
+}
+
+export interface SegmentHighlight {
+  id: string;
+  top: number;
+  height: number;
+  active: boolean;
+}
+
+/**
+ * 各発話のサンプル区間を波形上の帯にする。
+ * 本文で選ばれている発話を優先し、無ければ再生位置を含む発話を濃くする。
+ */
+export function segmentHighlights(
+  segments: readonly SegmentSpan[],
+  totalSamples: number,
+  position: number,
+  activeId: string | null,
+): SegmentHighlight[] {
+  if (!(totalSamples > 0)) return [];
+  const chosen = segments.some((segment) => segment.id === activeId)
+    ? activeId
+    : (segments.find(
+        (segment) => position >= segment.start && position < segment.end,
+      )?.id ??
+      segments.find(
+        (segment) => position >= segment.start && position <= segment.end,
+      )?.id ??
+      null);
+  const bands: SegmentHighlight[] = [];
+  for (const segment of segments) {
+    if (!(segment.end > segment.start)) continue;
+    bands.push({
+      id: segment.id,
+      top: (segment.start / totalSamples) * 100,
+      height: ((segment.end - segment.start) / totalSamples) * 100,
+      active: segment.id === chosen,
+    });
+  }
+  return bands;
+}
+
 export function isCurrentWaveformPeakResponse(
   responseRequestId: number | null,
   expectedRequestId: number,

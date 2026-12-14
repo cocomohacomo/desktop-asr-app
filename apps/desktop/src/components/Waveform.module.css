@@ -115,6 +115,22 @@
   background: var(--border-subtle);
 }
 
+.segmentBand {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--state-selected) 9%, transparent);
+  border-top: 1px dashed color-mix(in srgb, var(--state-selected) 70%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.segmentBandOn {
+  background: color-mix(in srgb, var(--state-selected) 24%, transparent);
+  border-top-style: solid;
+  box-shadow: inset 3px 0 0 var(--state-selected);
+}
+
 .chunkLabel {
   position: absolute;
   right: 4px;
@@ -349,6 +365,7 @@
   display: grid;
   pointer-events: none;
   opacity: 0.75;
+  z-index: 1;
 }
 
 .peakChannel {

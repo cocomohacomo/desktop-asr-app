@@ -89,4 +89,44 @@ describe("MockBackend APP-02/03 Stream", () => {
 
     await backend.invoke({ type: "SetPlaybackMode", mode: "stop" });
   });
+
+  it("セグメントループは終端でその発話の先頭へ戻る", async () => {
+    vi.useFakeTimers();
+    const backend = createMockBackend("editing");
+    const stream: StreamEvent[] = [];
+    backend.subscribeStream((event) => stream.push(event));
+    await backend.invoke({ type: "SetPlaybackMode", mode: "segmentLoop" });
+
+    const end = 20 * 16_000;
+    const step = 1_600;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const positions = stream.flatMap((event) =>
+      event.type === "PlaybackPosition" ? [event.position] : [],
+    );
+    expect(positions.length).toBe(200);
+    expect(Math.max(...positions)).toBe(end - step);
+    expect(positions.at(-1)).toBe(0);
+    expect(positions.every((position) => position >= 0 && position < end)).toBe(
+      true,
+    );
+
+    stream.length = 0;
+    await backend.invoke({
+      type: "SetLoopSegment",
+      segmentId: "s000000000000002",
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = stream.flatMap((event) =>
+      event.type === "PlaybackPosition" ? [event.position] : [],
+    );
+    const secondStart = 20 * 16_000;
+    expect(second.at(-1)).toBe(secondStart);
+    expect(
+      second.every(
+        (position) => position >= secondStart && position < secondStart * 2,
+      ),
+    ).toBe(true);
+
+    await backend.invoke({ type: "SetPlaybackMode", mode: "stop" });
+  });
 });

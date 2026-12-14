@@ -368,7 +368,14 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       setInterval(() => {
         const step = Math.floor((RATE / 10) * playback.rate);
         playbackPosition += step;
-        if (playbackPosition >= total) {
+        const loop = document.segments.find((s) => s.id === playback.segmentId);
+        if (loop && loop.end > loop.start) {
+          const span = loop.end - loop.start;
+          if (playbackPosition >= loop.end || playbackPosition < loop.start) {
+            const into = playbackPosition - loop.start;
+            playbackPosition = loop.start + ((into % span) + span) % span;
+          }
+        } else if (playbackPosition >= total) {
           playbackPosition = 0;
         }
         emitStream({

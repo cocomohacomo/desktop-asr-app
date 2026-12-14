@@ -681,7 +681,10 @@ export function Transcript({
                 caretGoal={caretGoal}
                 onCommit={(current, text) => commitText(current, text)}
                 onDirty={noteDirty}
-                onActivate={setCurrentSegmentId}
+                onActivate={(segmentId) => {
+                  setCurrentSegmentId(segmentId);
+                  latest.current.onActiveSegment?.(segmentId);
+                }}
               />
               {segment.locked && (
                 <span className={styles.lockReason}>再認識でロック</span>

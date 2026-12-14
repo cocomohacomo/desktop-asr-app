@@ -3,6 +3,7 @@ import {
   anchoredScrollTop,
   clampWaveformZoom,
   isCurrentWaveformPeakResponse,
+  segmentHighlights,
   waveformLaneHeight,
 } from "./waveformView.ts";
 
@@ -31,6 +32,24 @@ describe("waveform view geometry", () => {
     expect(isCurrentWaveformPeakResponse(7, 7, lanes, 2)).toBe(true);
     expect(isCurrentWaveformPeakResponse(7, 7, lanes, 3)).toBe(false);
     expect(isCurrentWaveformPeakResponse(7, 7, [], 2)).toBe(false);
+  });
+
+  it("paints a band for each segment span and emphasizes the active one", () => {
+    const segments = [
+      { id: "a", start: 0, end: 20 },
+      { id: "b", start: 20, end: 40 },
+      { id: "c", start: 40, end: 60 },
+    ];
+    const byPosition = segmentHighlights(segments, 60, 15, null);
+    expect(byPosition.map((band) => [band.id, band.top, band.height, band.active])).toEqual([
+      ["a", 0, (20 / 60) * 100, true],
+      ["b", (20 / 60) * 100, (20 / 60) * 100, false],
+      ["c", (40 / 60) * 100, (20 / 60) * 100, false],
+    ]);
+    const bySelection = segmentHighlights(segments, 60, 15, "c");
+    expect(bySelection.find((band) => band.active)?.id).toBe("c");
+    expect(segmentHighlights(segments, 0, 0, "a")).toEqual([]);
+    expect(segmentHighlights([{ id: "empty", start: 4, end: 4 }], 60, 4, null)).toEqual([]);
   });
 
   it("preserves the sample under the pointer during zoom", () => {

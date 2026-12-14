@@ -104,47 +104,43 @@ export function BatchScreen({
       scope="アプリ共通キュー"
       title="バッチ処理"
       description="複数の音声を独立したジョブとして処理します。"
-      actions={
-        <>
-          <Button
-            variant="primary"
-            disabled={Boolean(batch?.unavailable)}
-            onClick={() => {
-              void askEnqueue().then((payload) => {
-                if (!payload) return;
-                void onCommand({
-                  type: "EnqueueBatch",
-                  paths: payload.paths,
-                  outputDir: payload.outputDir,
-                });
-              });
-            }}
-          >
-            ファイルを追加
-          </Button>
-          {batch?.paused ? (
-            <Button onClick={() => void onCommand({ type: "ResumeBatch" })}>
-              再開
-            </Button>
-          ) : (
-            <Button onClick={() => void onCommand({ type: "PauseBatch" })}>
-              一時停止
-            </Button>
-          )}
-          <Button onClick={() => void onCommand({ type: "CancelBatch" })}>
-            すべて取消
-          </Button>
-          <Button
-            onClick={() => void onCommand({ type: "RetryFailedBatch" })}
-          >
-            失敗のみ再試行
-          </Button>
-          {onReturnToEditor && (
-            <Button onClick={onReturnToEditor}>編集画面に戻る</Button>
-          )}
-        </>
-      }
     >
+      <div className={styles.toolbar} role="toolbar" aria-label="バッチの操作">
+        <Button
+          variant="primary"
+          disabled={Boolean(batch?.unavailable)}
+          onClick={() => {
+            void askEnqueue().then((payload) => {
+              if (!payload) return;
+              void onCommand({
+                type: "EnqueueBatch",
+                paths: payload.paths,
+                outputDir: payload.outputDir,
+              });
+            });
+          }}
+        >
+          ファイルを追加
+        </Button>
+        {batch?.paused ? (
+          <Button onClick={() => void onCommand({ type: "ResumeBatch" })}>
+            再開
+          </Button>
+        ) : (
+          <Button onClick={() => void onCommand({ type: "PauseBatch" })}>
+            一時停止
+          </Button>
+        )}
+        <Button onClick={() => void onCommand({ type: "CancelBatch" })}>
+          すべて取消
+        </Button>
+        <Button onClick={() => void onCommand({ type: "RetryFailedBatch" })}>
+          失敗のみ再試行
+        </Button>
+        {onReturnToEditor && (
+          <Button onClick={onReturnToEditor}>編集画面に戻る</Button>
+        )}
+      </div>
       {batch?.unavailable && (
         <p className={styles.warn}>{batch.unavailable}</p>
       )}

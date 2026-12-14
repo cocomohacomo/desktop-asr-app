@@ -4,7 +4,6 @@ import type {
   RecoveryView,
 } from "@desktop-asr/contract";
 import {
-  AudioWaveform,
   Mic,
   PanelLeftOpen,
   PanelRightOpen,
@@ -103,11 +102,11 @@ export function MainEditor({
     else if (action === "openAsrSettings") setRightCollapsed(false);
     else onOpenLibraries("settings");
   };
-  const [waveformCollapsed, setWaveformCollapsed] = useState(false);
   const [leftMode, setLeftMode] = useState<"chunks" | "search">(
     initialLeftMode,
   );
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [segmentGap, setSegmentGap] = useState(loadSegmentGap);
@@ -156,11 +155,9 @@ export function MainEditor({
 
   useEffect(() => {
     const onResize = () => {
-      if (window.innerWidth <= 1100) {
-        setLeftCollapsed(true);
-        setRightCollapsed(true);
-        setWaveformCollapsed(true);
-      }
+      // 波形は左ペインの中にある。狭い幅でも左は残し、設定ペインだけ畳む。
+      if (window.innerWidth <= 1100) setRightCollapsed(true);
+      if (window.innerWidth <= 940) setLeftCollapsed(true);
     };
     onResize();
     window.addEventListener("resize", onResize);
@@ -197,8 +194,9 @@ export function MainEditor({
         }
         void session.run({ type: "StartRecognition" });
       }
-      if (action === "toggleLeft") setLeftCollapsed((v) => !v);
-      if (action === "toggleWaveform") setWaveformCollapsed((v) => !v);
+      if (action === "toggleLeft" || action === "toggleWaveform") {
+        setLeftCollapsed((v) => !v);
+      }
       if (action === "toggleRight") setRightCollapsed((v) => !v);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -266,13 +264,6 @@ export function MainEditor({
         文字起こし
       </Button>
       <PlaybackControls playback={session.playback} onCommand={session.run} />
-      {waveformCollapsed && (
-        <IconButton
-          icon={AudioWaveform}
-          label={`波形を表示（${keysLabel(bindings, "toggleWaveform")}）`}
-          onClick={() => setWaveformCollapsed(false)}
-        />
-      )}
     </>
   );
 
@@ -367,35 +358,32 @@ export function MainEditor({
               readOnly={readOnly}
               onCommand={session.run}
               onCollapse={() => setLeftCollapsed(true)}
-              waveform={
-                waveformCollapsed
-                  ? undefined
-                  : ({ selected, selectChunk }) => (
-                      <StreamWaveform
-                        store={stream}
-                        document={session.document}
-                        waveform={session.waveform}
-                        recording={recording}
-                        syncMode={syncMode}
-                        embedded
-                        selectedChunkIds={selected}
-                        onSelectChunk={selectChunk}
-                        onUserScroll={() =>
-                          setSyncMode((m) =>
-                            nextWaveformSync(m, {
-                              type: "userScrolledWaveform",
-                            }),
-                          )
-                        }
-                        onResync={() =>
-                          setSyncMode((m) =>
-                            nextWaveformSync(m, { type: "requestResync" }),
-                          )
-                        }
-                        onCommand={session.run}
-                      />
+              waveform={({ selected, selectChunk }) => (
+                <StreamWaveform
+                  store={stream}
+                  document={session.document}
+                  waveform={session.waveform}
+                  recording={recording}
+                  syncMode={syncMode}
+                  embedded
+                  selectedChunkIds={selected}
+                  onSelectChunk={selectChunk}
+                  onUserScroll={() =>
+                    setSyncMode((m) =>
+                      nextWaveformSync(m, {
+                        type: "userScrolledWaveform",
+                      }),
                     )
-              }
+                  }
+                  onResync={() =>
+                    setSyncMode((m) =>
+                      nextWaveformSync(m, { type: "requestResync" }),
+                    )
+                  }
+                  onCommand={session.run}
+                  activeSegmentId={activeSegmentId}
+                />
+              )}
             />
           ) : (
             <SearchHistoryPanel
@@ -432,6 +420,7 @@ export function MainEditor({
                 )
               }
               onActiveSegment={(segmentId) => {
+                setActiveSegmentId(segmentId);
                 if (
                   session.playback?.mode === "segmentLoop" &&
                   segmentId &&
