@@ -1413,6 +1413,7 @@ impl Actor {
             && self.core.project_state().path() == Some(pending.project_path.as_path())
             && self.core.revision() == pending.core_revision
             && self.engine.generation() == pending.engine_generation
+            && self.core.engine_usable()
             && job_matches
             && journal_matches
             && binding_matches;
@@ -1456,7 +1457,6 @@ impl Actor {
     ) -> (CommandResult, Vec<CoreEvent>) {
         let stop = Arc::clone(&journal_signal.stop);
         let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
-        journal_signal.accept_events.store(true, Ordering::Release);
         self.feeding = Some(Feeding {
             job: job.id,
             stop: Arc::clone(&stop),
@@ -1468,6 +1468,7 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
+                journal_signal.accept_events.store(true, Ordering::Release);
                 let result = guarded(&sender, generation, || {
                     let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
                     if journal_signal.failed.load(Ordering::Acquire) {
