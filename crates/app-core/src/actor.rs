@@ -1274,8 +1274,6 @@ impl Actor {
             events.push(self.core.playback_event());
         }
         let journal_signal = engine::JournalFailureSignal::default();
-        let stop = Arc::clone(&journal_signal.stop);
-        let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
 
         if durable_start {
             if let Err(reason) =
@@ -1493,13 +1491,14 @@ impl Actor {
         let sender = self.sender.clone();
         let generation = self.engine.generation();
         let recognizer_on_spawn_failure = Arc::clone(&recognizer);
+        let signal_for_worker = journal_signal.clone();
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
-                journal_signal.accept_events.store(true, Ordering::Release);
+                signal_for_worker.accept_events.store(true, Ordering::Release);
                 let result = guarded(&sender, generation, || {
                     let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
-                    if journal_signal.failed.load(Ordering::Acquire) {
+                    if signal_for_worker.failed.load(Ordering::Acquire) {
                         let _ = recognizer.finish();
                         Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
                     } else {
