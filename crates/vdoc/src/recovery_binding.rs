@@ -164,7 +164,7 @@ fn decode(extra: &Map<String, Value>) -> VdocResult<Vec<JournalRecoveryBinding>>
             )
         })?;
         binding.validate()?;
-        if !ids.insert(binding.journal_id.as_str()) {
+        if !ids.insert(binding.journal_id.clone()) {
             return Err(VdocError::new(
                 VdocErrorKind::Schema,
                 "Duplicate ASR journal recovery binding ID.",
@@ -190,7 +190,7 @@ impl Preserved {
     ) -> VdocResult<()> {
         binding.validate()?;
         let mut raw = raw_bindings(&self.project_extra)?;
-        let mut known = decode(&self.project_extra)?;
+        let known = decode(&self.project_extra)?;
         if let Some(existing) = known.iter().find(|item| item.journal_id == binding.journal_id) {
             let same_owner = existing.project_id == binding.project_id
                 && existing.job_id == binding.job_id
