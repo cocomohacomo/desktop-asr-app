@@ -223,6 +223,7 @@ impl EngineFactory for PanickyFactory {
 }
 
 /// エンジンが落ちたら、中の状態を信用せず同じ設定で作り直してから次の認識に使う。
+#[cfg(unix)] // DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
 #[test]
 fn エンジンが落ちたら作り直す() {
     let dir = dir("rebuild");
@@ -242,7 +243,13 @@ fn エンジンが落ちたら作り直す() {
         handle.execute(Command::ImportAudio { path: wav(&dir) }),
         CommandResult::Accepted
     );
-    // 準備が終わるまでは認識を断られる。
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: dir.join("recognition.vdoc").to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    // 保存とエンジン準備が終わるまでは認識を断られる。
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
         assert!(std::time::Instant::now() < deadline, "認識を始められません");
