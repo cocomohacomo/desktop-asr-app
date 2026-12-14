@@ -267,7 +267,7 @@ impl Actor {
             }
             let (dictionary, written) = self.engine_dictionary();
             events.extend(written);
-            self.note_dictionary_delta(&dictionary);
+            self.note_dictionary_delta(dictionary.as_ref());
             let wanted = self.core.wanted_engine_config(dictionary);
             if self.engine.failed.as_ref() == Some(&wanted) {
                 // 失敗した設定は、設定が変わるまで試さない（状態は失敗のまま）。
@@ -420,13 +420,13 @@ impl Actor {
     }
 
     /// 録音中に辞書へ足した語を、次のエンジンまでホットワードで効かせる。
-    fn note_dictionary_delta(&mut self, new_path: &Option<PathBuf>) {
+    fn note_dictionary_delta(&mut self, new_path: Option<&PathBuf>) {
         let running = self
             .engine
             .current
             .as_ref()
             .and_then(|config| config.dictionary.clone());
-        if running.is_none() || running == *new_path {
+        if running.is_none() || running.as_ref() == new_path {
             if !self.engine.pending_terms.is_empty() {
                 self.engine.pending_terms.clear();
                 self.engine.pending_from = None;
@@ -434,7 +434,7 @@ impl Actor {
             }
             return;
         }
-        if self.engine.pending_from == *new_path {
+        if self.engine.pending_from.as_ref() == new_path {
             return;
         }
         let Some(path) = new_path else {
@@ -451,7 +451,7 @@ impl Actor {
             .filter(|term| !old.contains(term))
             .take(room)
             .collect();
-        self.engine.pending_from.clone_from(new_path);
+        self.engine.pending_from = new_path.cloned();
         self.engine.hotwords = None;
     }
 
@@ -493,7 +493,11 @@ impl Actor {
         }
     }
 
-    pub(super) fn hotwords_report(&mut self, version: u64, mut result: Result<Vec<String>, String>) {
+    pub(super) fn hotwords_report(
+        &mut self,
+        version: u64,
+        mut result: Result<Vec<String>, String>,
+    ) {
         // 辞書から足した語の不採用は、ホットワード欄の警告に混ぜない。
         if let Ok(rejected) = &mut result {
             let user = self.core.hotwords().1;
