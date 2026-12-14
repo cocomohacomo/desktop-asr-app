@@ -98,7 +98,6 @@ export function BatchScreen({
     <WorkspaceShell
       active="batch"
       nav={nav}
-      scope="アプリ共通キュー"
       title="バッチ処理"
       description="複数の音声を独立したジョブとして処理します。"
     >
