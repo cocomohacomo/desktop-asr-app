@@ -628,7 +628,8 @@ mod crash_boundary_tests {
     }
 
     fn test_dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("vdoc-save-boundary-{}-{name}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("vdoc-save-boundary-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
