@@ -141,6 +141,13 @@ impl ProjectState {
     pub fn applied_event_sequence(&self, journal_id: &str) -> vdoc::VdocResult<u64> {
         self.preserved.applied_event_sequence(journal_id)
     }
+
+    /// Return the durable recovery bindings attached to this project's snapshot metadata.
+    pub fn journal_recovery_bindings(
+        &self,
+    ) -> vdoc::VdocResult<Vec<vdoc::JournalRecoveryBinding>> {
+        self.preserved.journal_recovery_bindings()
+    }
 }
 
 fn revision_part(name: &str) -> Option<RevisionPart> {
