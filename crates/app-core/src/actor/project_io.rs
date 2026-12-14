@@ -6,7 +6,7 @@ use std::thread::{self};
 
 use contract::{Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
 
-use super::{Actor, Message, SaveDone, audio_cache_failed, unavailable};
+use super::{Actor, Message, SaveDone, SavePurpose, audio_cache_failed, unavailable};
 use crate::playback::PlaybackAction;
 use crate::recognition::AudioTrack;
 
@@ -305,6 +305,14 @@ impl Actor {
 
     /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
     pub(super) fn save(&mut self, target: Option<&str>) -> (CommandResult, Vec<CoreEvent>) {
+        self.save_with_purpose(target, SavePurpose::Ordinary)
+    }
+
+    pub(super) fn save_with_purpose(
+        &mut self,
+        target: Option<&str>,
+        purpose: SavePurpose,
+    ) -> (CommandResult, Vec<CoreEvent>) {
         if target.is_none()
             && let Some(rejected) = self.core.read_only_rejection(&Command::Save)
         {
@@ -372,17 +380,27 @@ impl Actor {
                     }),
                     _ => None,
                 };
-                let _ = sender.send(Message::Saved(Box::new(SaveDone { result, cached })));
+                let _ = sender.send(Message::Saved(Box::new(SaveDone {
+                    result,
+                    cached,
+                    purpose,
+                })));
             });
         if let Err(e) = spawned {
-            self.maintenance.save_ended();
-            events.extend(self.core.save_finished_with(
-                Err(vdoc::VdocError::new(
-                    vdoc::VdocErrorKind::Io,
-                    format!("保存を始められません: {e}"),
-                )),
-                None,
-            ));
+            let error = vdoc::VdocError::new(
+                vdoc::VdocErrorKind::Io,
+                format!("保存を始められません: {e}"),
+            );
+            if purpose == SavePurpose::Ordinary {
+                self.maintenance.save_ended();
+                events.extend(self.core.save_finished_with(Err(error), None));
+            } else {
+                let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
+                    result: Err(error),
+                    cached: None,
+                    purpose,
+                })));
+            }
         }
         (CommandResult::Accepted, events)
     }
