@@ -153,11 +153,6 @@ export function LibrariesScreen({
       scope={PAGE[tab].scope}
       title={PAGE[tab].title}
       description={PAGE[tab].description}
-      actions={
-        onReturnToEditor && (
-          <Button onClick={onReturnToEditor}>編集画面に戻る</Button>
-        )
-      }
     >
       {tab === "voiceprints" && (
         <section className={styles.panel} aria-label="話者ライブラリ">

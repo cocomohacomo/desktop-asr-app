@@ -380,7 +380,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           batch={session.batch}
           onCommand={session.run}
           nav={workspaceNav}
-          onReturnToEditor={returnToEditor}
           askEnqueue={async () => {
             const pathsRaw = await askPath("batchPaths");
             if (!pathsRaw) return null;
