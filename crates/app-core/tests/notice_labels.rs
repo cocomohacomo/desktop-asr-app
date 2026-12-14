@@ -1,4 +1,4 @@
-//! R29-4: コアが出す全ての Notice コードに、画面の見出し（\`noticeLabels.ts\`）がある。
+//! R29-4: コアが出す全ての Notice コードに、画面の見出し（`noticeLabels.ts`）がある。
 //! 見出しの無いコードは「お知らせ」になり、重要な失敗が埋もれるため。
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// \`NoticeLevel::X, "code"\` と \`code: "code"\` の形で書かれたコード（試験のコードは除く）。
+/// `NoticeLevel::X, "code"` と `code: "code"` の形で書かれたコード（試験のコードは除く）。
 fn codes_in(source: &str) -> Vec<String> {
     let source = source.split("#[cfg(test)]").next().unwrap_or_default();
     let mut codes = Vec::new();
@@ -32,8 +32,8 @@ fn codes_in(source: &str) -> Vec<String> {
                 .rsplit(|c: char| c.is_whitespace() || c == '(')
                 .next()
                 .is_some_and(|word| word.starts_with("NoticeLevel::"));
-        // A plain \`code:\` field is not necessarily a Notice code (other IPC and
-        // domain structs also carry a \`code\`). Only accept it when it belongs to
+        // A plain `code:` field is not necessarily a Notice code (other IPC and
+        // domain structs also carry a `code`). Only accept it when it belongs to
         // the currently open Notice struct and that struct declares a NoticeLevel.
         let notice_start = before.rfind("Notice {");
         let last_struct_end = before.rfind('}');
@@ -106,13 +106,13 @@ fn every_notice_code_has_a_ui_title() {
     );
 }
 
-/// 画面の試験（\`noticeIpc.test.tsx\`）が読む IPC の実データ。
+/// 画面の試験（`noticeIpc.test.tsx`）が読む IPC の実データ。
 const FIXTURE: &str = "apps/desktop/src/app/fixtures/noticeIpc.json";
 
 /// CODE-17: コアの Notice を IPC（Tauri の Channel は serde の JSON をそのまま渡す）で
 /// 送る形に直した実データを、画面の試験の入力として固定する。全てのコードと、境界の例
 /// （未知のコード・空の本文・HTML を含む本文・同じ知らせの重複・順序）を含む。
-/// コードが増える・形が変わると一致しなくなる（\`UPDATE_IPC_FIXTURES=1\` で書き直す）。
+/// コードが増える・形が変わると一致しなくなる（`UPDATE_IPC_FIXTURES=1` で書き直す）。
 #[test]
 fn notice_ipc_fixture_matches_the_core_serialization() {
     use contract::{CoreEvent, NoticeLevel};
