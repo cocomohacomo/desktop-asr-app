@@ -35,7 +35,7 @@ fn codes_in(source: &str) -> Vec<String> {
         // A plain `code:` field is not necessarily a Notice code (other IPC and
         // domain structs also carry a `code`). Only accept it when it belongs to
         // the currently open Notice struct and that struct declares a NoticeLevel.
-        let notice_start = before.rfind("Notice {");
+        let notice_start = before.rfind("CoreEvent::Notice {");
         let last_struct_end = before.rfind('}');
         let code_field = before.ends_with("code:")
             && notice_start.is_some_and(|start| {
@@ -74,6 +74,11 @@ mod scanner_tests {
                 message: "message".into(),
             };
             let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+            // A later Issue must not inherit the earlier CoreEvent::Notice context.
+            let later_issue = Issue {
+                level: NoticeLevel::Warning,
+                code: "laterStatusIssueOnly".into(),
+            };
         "#;
         assert_eq!(codes_in(source), ["actualNotice", "positionalNotice"]);
     }
