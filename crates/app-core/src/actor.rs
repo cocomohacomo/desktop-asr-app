@@ -1170,11 +1170,12 @@ impl Actor {
                     .current_job()
                     .is_some_and(|job| job.id.to_string() == job_id.0);
                 if owns_active_job {
+                    let mut pending_journal_job = None;
                     if self.pending_start.as_ref().is_some_and(|pending| pending.job.to_string() == job_id.0) {
                         if let Some(pending) = self.pending_start.take() {
                             pending.signal.accept_events.store(false, Ordering::Release);
                             pending.signal.failed.store(true, Ordering::Release);
-                            self.close_event_journal(pending.job);
+                            pending_journal_job = Some(pending.job);
                         }
                     }
                     if let Some(feeding) = &self.feeding {
@@ -1193,6 +1194,9 @@ impl Actor {
                                 "取り消し前の認識イベントを復元できません: {error}"
                             )),
                         )));
+                    }
+                    if let Some(job) = pending_journal_job {
+                        self.close_event_journal(job);
                     }
                 }
                 let (result, more) = self.core.cancel_job(job_id);
@@ -1359,6 +1363,7 @@ impl Actor {
         }
         pending.signal.accept_events.store(false, Ordering::Release);
         pending.signal.failed.store(true, Ordering::Release);
+        pending.recognizer.drain_events();
         self.close_event_journal(pending.job);
         self.core.finish_job(pending.job, Some(reason.to_owned()))
     }
@@ -1388,17 +1393,35 @@ impl Actor {
                     && active.journal_id == pending.journal_id
                     && active.session_id == pending.session_id
             });
+        let binding_matches = self.core.project_state().journal_recovery_bindings()
+            .is_ok_and(|bindings| {
+                bindings.iter().any(|binding| {
+                    binding.journal_id == pending.journal_id
+                        && binding.project_id == pending.project_id
+                        && binding.job_id == pending.job.to_string()
+                        && binding.generation == pending.generation
+                        && binding.session_id == pending.session_id
+                        && binding.document_revision == pending.document_revision
+                        && binding.lifecycle == vdoc::RecoveryLifecycle::Active
+                        && binding.terminal_sequence.is_none()
+                })
+            });
         let identity_matches = self.core.project_state().project_id().to_string() == pending.project_id
             && self.core.project_state().path() == Some(pending.project_path.as_path())
             && self.core.revision() == pending.core_revision
             && self.engine.generation() == pending.engine_generation
             && job_matches
-            && journal_matches;
+            && journal_matches
+            && binding_matches;
         if !durability_confirmed || !identity_matches {
             pending.signal.accept_events.store(false, Ordering::Release);
             pending.signal.failed.store(true, Ordering::Release);
             pending.signal.stop.store(true, Ordering::Release);
+            pending.recognizer.drain_events();
             self.close_event_journal(pending.job);
+            if !durability_confirmed {
+                self.core.mark_changed();
+            }
             let reason = if !durability_confirmed {
                 "認識開始前の .vdoc 保存の永続化を確認できませんでした。認識は開始していません。"
             } else {
@@ -1438,6 +1461,7 @@ impl Actor {
         });
         let sender = self.sender.clone();
         let generation = self.engine.generation();
+        let recognizer_on_spawn_failure = Arc::clone(&recognizer);
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
@@ -1466,6 +1490,7 @@ impl Actor {
                 journal_signal.accept_events.store(false, Ordering::Release);
                 journal_signal.failed.store(true, Ordering::Release);
                 self.feeding = None;
+                recognizer_on_spawn_failure.drain_events();
                 self.close_event_journal(job.id);
                 events.extend(self.core.finish_job(job.id, Some(error.to_string())));
                 return (CommandResult::Accepted, events);
