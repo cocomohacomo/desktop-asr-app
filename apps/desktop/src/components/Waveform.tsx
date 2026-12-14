@@ -3,6 +3,7 @@ import type {
   Command,
   CommandResult,
   DocumentView,
+  RecognitionLock,
   WaveformLane,
   WaveformView,
 } from "@desktop-asr/contract";
@@ -29,8 +30,12 @@ import {
   anchoredScrollTop,
   clampWaveformZoom,
   isCurrentWaveformPeakResponse,
+  nudgeWaveformRange,
+  recognitionWindowPreview,
   segmentHighlights,
+  selectionStepSamples,
   waveformLaneHeight,
+  type RecognitionPreview,
 } from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint } from "../app/shortcutHints.tsx";
@@ -56,6 +61,8 @@ export interface WaveformProps {
   onSelectChunk?: (chunkId: string, event: MouseEvent) => void;
   /** 本文でキャレットがある発話。無ければ再生位置の発話を濃くする。 */
   activeSegmentId?: string | null;
+  /** 再認識中の前・指定・後。範囲の下書きが無いとき波形に出す。 */
+  recognitionLocks?: RecognitionLock[];
 }
 
 function formatSample(samples: number, rate: number): string {
@@ -93,6 +100,7 @@ export function Waveform({
   selectedChunkIds,
   onSelectChunk,
   activeSegmentId = null,
+  recognitionLocks = [],
 }: WaveformProps) {
   const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
   const total = document?.audio?.totalSamples ?? 1;
@@ -274,6 +282,7 @@ export function Waveform({
     } else {
       const from = Math.min(draft.from, draft.to);
       const to = Math.max(draft.from, draft.to);
+      if (to <= from) return;
       const result = await onCommand({
         type: "ReRecognizeRange",
         from,
@@ -293,15 +302,45 @@ export function Waveform({
     dragKind.current = "none";
   };
 
+  const extendRange = (direction: "up" | "down") => {
+    if (!document?.audio) return;
+    const step = selectionStepSamples(rate, zoom);
+    const next = nudgeWaveformRange(
+      draft?.kind === "range"
+        ? { anchor: draft.from, focus: draft.to }
+        : null,
+      playbackPosition,
+      direction,
+      step,
+      document.audio.totalSamples,
+    );
+    if (!next) return;
+    setBoundaryError(null);
+    setDraft({ kind: "range", from: next.anchor, to: next.focus });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!draft) return;
-    if (event.key === "Enter") {
+    const shiftArrow =
+      event.shiftKey &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown");
+    if (shiftArrow && draft?.kind !== "boundary") {
       event.preventDefault();
-      void commitDraft();
+      event.stopPropagation();
+      extendRange(event.key === "ArrowDown" ? "down" : "up");
+      return;
     }
+    if (!draft) return;
     if (event.key === "Escape") {
       event.preventDefault();
       cancelDraft();
+      return;
+    }
+    const confirmRange = draft.kind === "range" && event.key === "Enter";
+    if (event.key === "Enter" && (draft.kind === "boundary" || confirmRange)) {
+      event.preventDefault();
+      event.stopPropagation();
+      void commitDraft();
+      return;
     }
     if (draft.kind === "boundary" && event.key === "ArrowUp") {
       event.preventDefault();
@@ -393,6 +432,15 @@ export function Waveform({
   const draftHeight =
     draft?.kind === "range"
       ? (Math.abs(draft.to - draft.from) / total) * 100
+      : null;
+  const rangePreview =
+    draft?.kind === "range" && document?.audio
+      ? recognitionWindowPreview(
+          draft.from,
+          draft.to,
+          document.audio.totalSamples,
+          document.chunks.flatMap((chunk) => [chunk.start, chunk.end]),
+        )
       : null;
 
   const peakPaths = useMemo(() => {
@@ -517,7 +565,7 @@ export function Waveform({
           setZoomAt(zoom + (event.deltaY < 0 ? 0.25 : -0.25), event.clientY);
         }}
         role="application"
-        aria-label="波形。クリックで再生位置を移動。境界をドラッグ、または Shift+ドラッグで範囲を再認識"
+        aria-label="波形。クリックで再生位置を移動。Shift+↑↓で範囲、Shift+Enterで再認識。境界はドラッグ"
       >
         <div
           ref={laneRef}
@@ -616,7 +664,11 @@ export function Waveform({
               />
             );
           })}
-          {draft?.kind === "range" &&
+          {rangePreview && (
+            <ContextWindow preview={rangePreview} total={total} />
+          )}
+          {!rangePreview &&
+            draft?.kind === "range" &&
             draftTop != null &&
             draftHeight != null && (
               <div
@@ -624,6 +676,12 @@ export function Waveform({
                 style={{ top: `${draftTop}%`, height: `${draftHeight}%` }}
               />
             )}
+          {!draft && recognitionLocks?.[0] && (
+            <ContextWindow
+              preview={recognitionLocks[0].window}
+              total={total}
+            />
+          )}
           {draft?.kind === "boundary" && draftTop != null && (
             <div
               className={styles.boundaryDraft}
@@ -666,15 +724,20 @@ export function Waveform({
         </div>
         {(boundaryError ||
           draft ||
+          recognitionLocks.length > 0 ||
           channelPeaksIncomplete ||
           waveform?.state === "preparing" ||
           waveform?.state === "failed") && (
           <div className={styles.note}>
             {boundaryError
               ? boundaryError
-              : draft
-                ? "Enter で確定 / Esc で取消"
-                : channelPeaksIncomplete
+              : draft?.kind === "range"
+                ? "Shift+Enter で再認識 / Esc で取消"
+                : draft
+                  ? "Enter で確定 / Esc で取消"
+                  : recognitionLocks.length > 0
+                    ? "再認識中（前・指定・後）"
+                    : channelPeaksIncomplete
                   ? "一部のチャンネルの波形を取得できません"
                   : waveform?.state === "preparing"
                     ? "波形を準備中…"
@@ -695,5 +758,72 @@ export function Waveform({
         )}
       </div>
     </aside>
+  );
+}
+
+/** 再認識の前・指定・後。音声が無い側は Null と表示する。 */
+function ContextWindow({
+  preview,
+  total,
+}: {
+  preview: RecognitionPreview;
+  total: number;
+}) {
+  if (total <= 0) return null;
+  const top = (preview.target.start / total) * 100;
+  const height =
+    ((preview.target.end - preview.target.start) / total) * 100;
+  return (
+    <>
+      {preview.before.kind === "audio" && (
+        <div
+          className={styles.contextBand}
+          data-context="before"
+          style={{
+            top: `${(preview.before.start / total) * 100}%`,
+            height: `${((preview.before.end - preview.before.start) / total) * 100}%`,
+          }}
+        >
+          <span className={styles.contextTag}>前</span>
+        </div>
+      )}
+      {preview.before.kind === "null" && (
+        <span
+          className={styles.nullTag}
+          data-context="before-null"
+          style={{ top: `${top}%` }}
+        >
+          Null
+        </span>
+      )}
+      <div
+        className={styles.rangeDraft}
+        data-context="target"
+        style={{ top: `${top}%`, height: `${height}%` }}
+      >
+        <span className={styles.rangeTag}>指定</span>
+      </div>
+      {preview.after.kind === "audio" && (
+        <div
+          className={styles.contextBand}
+          data-context="after"
+          style={{
+            top: `${(preview.after.start / total) * 100}%`,
+            height: `${((preview.after.end - preview.after.start) / total) * 100}%`,
+          }}
+        >
+          <span className={styles.contextTag}>後</span>
+        </div>
+      )}
+      {preview.after.kind === "null" && (
+        <span
+          className={`${styles.nullTag} ${styles.nullTagEnd}`}
+          data-context="after-null"
+          style={{ top: `${top + height}%` }}
+        >
+          Null
+        </span>
+      )}
+    </>
   );
 }

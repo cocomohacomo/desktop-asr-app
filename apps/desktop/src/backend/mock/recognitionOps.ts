@@ -7,6 +7,7 @@ import type {
   RecognitionLock,
   StatusView,
 } from "@desktop-asr/contract";
+import { recognitionWindowPreview } from "../../app/waveformView.ts";
 import { id } from "./scenarios.ts";
 
 export interface RecognitionBundle {
@@ -182,8 +183,28 @@ export function handleRecognitionCommand(
       };
     }
     const document = mutators.getDocument();
+    const total = document.audio?.totalSamples ?? 0;
+    const preview = recognitionWindowPreview(
+      command.from,
+      command.to,
+      total,
+      document.chunks.flatMap((chunk) => [chunk.start, chunk.end]),
+    );
+    if (!preview) {
+      return {
+        status: "rejected",
+        code: "InvariantViolation",
+        message: "範囲が不正です。",
+      };
+    }
+    const outerStart =
+      preview.before.kind === "audio"
+        ? preview.before.start
+        : preview.target.start;
+    const outerEnd =
+      preview.after.kind === "audio" ? preview.after.end : preview.target.end;
     const lockedSegmentIds = document.segments
-      .filter((s) => s.start < command.to && command.from < s.end)
+      .filter((s) => s.start < outerEnd && outerStart < s.end)
       .map((s) => s.id);
     if (lockedSegmentIds.length === 0) {
       return {
@@ -200,9 +221,9 @@ export function handleRecognitionCommand(
       lockedSegmentIds,
       lockedRange: { start: command.from, end: command.to },
       window: {
-        before: { kind: "null" },
-        target: { start: command.from, end: command.to },
-        after: { kind: "null" },
+        before: preview.before,
+        target: preview.target,
+        after: preview.after,
       },
       progress: { kind: "indeterminate" },
     };

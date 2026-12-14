@@ -3,7 +3,10 @@ import {
   anchoredScrollTop,
   clampWaveformZoom,
   isCurrentWaveformPeakResponse,
+  nudgeWaveformRange,
+  recognitionWindowPreview,
   segmentHighlights,
+  selectionStepSamples,
   waveformLaneHeight,
 } from "./waveformView.ts";
 
@@ -69,5 +72,40 @@ describe("waveform view geometry", () => {
       newLaneTopBeforeScroll - (nextScrollTop - currentScrollTop) +
       sampleRatio * newLaneHeight;
     expect(actualViewportY).toBe(pointerViewportY);
+  });
+
+  it("grows a range from the playhead by a zoom-sized step", () => {
+    expect(selectionStepSamples(16_000, 1)).toBe(16_000);
+    expect(selectionStepSamples(16_000, 0.5)).toBe(32_000);
+    expect(selectionStepSamples(16_000, 4)).toBe(4_000);
+
+    expect(nudgeWaveformRange(null, 0, "up", 100, 1_000)).toBeNull();
+    expect(nudgeWaveformRange(null, 200, "down", 100, 1_000)).toEqual({
+      anchor: 200,
+      focus: 300,
+    });
+    expect(
+      nudgeWaveformRange({ anchor: 200, focus: 300 }, 0, "up", 100, 1_000),
+    ).toEqual({ anchor: 200, focus: 200 });
+  });
+
+  it("pads the recognition window with null at the file edges", () => {
+    const edges = [0, 30, 60];
+    expect(recognitionWindowPreview(10, 20, 60, edges)).toEqual({
+      before: { kind: "audio", start: 0, end: 10 },
+      target: { start: 10, end: 20 },
+      after: { kind: "audio", start: 20, end: 30 },
+    });
+    expect(recognitionWindowPreview(0, 12, 60, edges)).toEqual({
+      before: { kind: "null" },
+      target: { start: 0, end: 12 },
+      after: { kind: "audio", start: 12, end: 30 },
+    });
+    expect(recognitionWindowPreview(40, 60, 60, edges)).toEqual({
+      before: { kind: "audio", start: 30, end: 40 },
+      target: { start: 40, end: 60 },
+      after: { kind: "null" },
+    });
+    expect(recognitionWindowPreview(4, 4, 60, edges)).toBeNull();
   });
 });

@@ -382,6 +382,7 @@ export function MainEditor({
                   }
                   onCommand={session.run}
                   activeSegmentId={activeSegmentId}
+                  recognitionLocks={session.recognitionLocks}
                 />
               )}
             />

@@ -281,6 +281,48 @@
   pointer-events: none;
 }
 
+.contextBand {
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  border-left: 2px solid var(--text-muted);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.contextTag,
+.rangeTag,
+.nullTag {
+  position: absolute;
+  top: 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.contextTag {
+  right: 4px;
+  color: var(--text-secondary);
+}
+
+.rangeTag {
+  left: 4px;
+  font-weight: 600;
+  color: var(--state-selected);
+}
+
+.nullTag {
+  right: 8%;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.nullTagEnd {
+  transform: translateY(-100%);
+}
+
 .latestLabel {
   position: absolute;
   right: 4%;
