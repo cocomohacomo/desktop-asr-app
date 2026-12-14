@@ -1,4 +1,5 @@
 import type { AudioInspectionView } from "@desktop-asr/contract";
+import { FileAudio, Film, Mic } from "lucide-react";
 import { useState } from "react";
 import { formatDuration } from "../app/format.ts";
 import {
@@ -16,21 +17,22 @@ import {
 
 export interface ImportScreenProps {
   nav: WorkspaceNavHandlers;
-  /** 選んだ音声のパス（未選択なら null）。 */
+  /** 選んだファイル。1件なら検査、複数ならまとめて取り込む。 */
+  paths: string[];
+  /** 1件のときのパス（未選択・複数のときは null）。 */
   path: string | null;
-  /** 選んだ音声の検査結果（届くまで null）。 */
   inspection: AudioInspectionView | null;
-  /** 保存先（未選択なら null。取り込み後の保存で選ぶ）。 */
+  /** 保存先。1件のときは .vdoc、複数のときはフォルダ。 */
   savePath: string | null;
+  /** 元のフォルダに書けず、一時フォルダを使っている。 */
+  saveFallback: boolean;
   busy: boolean;
-  onChooseFile: () => void;
+  onStartRecording: () => void;
+  onChooseAudio: () => void;
+  onChooseVideo: () => void;
   onChooseSave: () => void;
-  onClearSave: () => void;
   onImport: () => void;
-  onOpenBatch: () => void;
-  /** 本番はウィンドウへのドロップを Tauri が知らせる（DOM のドロップは使わない）。 */
   nativeDrop?: boolean;
-  /** DOM のドロップで拾ったファイル（Mock ではファイル名をパスとして扱う）。 */
   onDropPaths?: (paths: string[]) => void;
 }
 
@@ -46,15 +48,17 @@ function Fact({ label, value }: { label: string; value: string }) {
 /** APP-09 Import Audio: 1. 音声を検査 → 2. 出力先を確認 → 取り込む。 */
 export function ImportScreen({
   nav,
+  paths,
   path,
   inspection,
   savePath,
+  saveFallback,
   busy,
-  onChooseFile,
+  onStartRecording,
+  onChooseAudio,
+  onChooseVideo,
   onChooseSave,
-  onClearSave,
   onImport,
-  onOpenBatch,
   nativeDrop = false,
   onDropPaths,
 }: ImportScreenProps) {
@@ -72,12 +76,51 @@ export function ImportScreen({
     <WorkspaceShell
       active="import"
       nav={nav}
-      title="新規プロジェクト"
-      description="音声を検証し、新しい .vdoc の保存先を確認します。"
+      title="音声を取り込む"
+      description="録音するか、音声または動画を選んで新しいプロジェクトを作ります。"
     >
+      <div className={styles.cards}>
+        <section className={styles.card}>
+          <h2 className={styles.cardTitle}>
+            <Mic size={18} aria-hidden="true" />
+            録音を開始する
+          </h2>
+          <p className={styles.cardText}>
+            空のプロジェクトを作り、すぐに録音を始めます。
+          </p>
+          <Button className={styles.cardAction} variant="primary" onClick={onStartRecording}>
+            録音を開始
+          </Button>
+        </section>
+        <section className={styles.card}>
+          <h2 className={styles.cardTitle}>
+            <FileAudio size={18} aria-hidden="true" />
+            音声ファイルを選ぶ
+          </h2>
+          <p className={styles.cardText}>
+            複数の音声を選べます。保存先はそのファイルのフォルダです。
+          </p>
+          <Button className={styles.cardAction} onClick={onChooseAudio}>
+            音声を選ぶ
+          </Button>
+        </section>
+        <section className={styles.card}>
+          <h2 className={styles.cardTitle}>
+            <Film size={18} aria-hidden="true" />
+            動画ファイルを選ぶ
+          </h2>
+          <p className={styles.cardText}>
+            複数の動画を選べます。音声を取り出して取り込みます。
+          </p>
+          <Button className={styles.cardAction} onClick={onChooseVideo}>
+            動画を選ぶ
+          </Button>
+        </section>
+      </div>
+
       <section
         className={`${styles.panel} ${dragging ? styles.dropActive : ""}`}
-        aria-label="1. 音声ファイル"
+        aria-label="選んだファイル"
         onDragOver={(event) => {
           event.preventDefault();
           setDragging(true);
@@ -91,16 +134,19 @@ export function ImportScreen({
           if (names.length > 0) onDropPaths?.(names);
         }}
       >
-        <h2 className={styles.panelTitle}>1. 音声ファイル</h2>
-        <div className={styles.row}>
-          <Button variant={path ? "default" : "primary"} onClick={onChooseFile}>
-            {path ? "別の音声を選ぶ" : "音声ファイルを選ぶ"}
-          </Button>
-          <span className={styles.hint}>
-            ここへ音声ファイルをドロップしても選べます。複数ファイルはバッチ処理へ送れます。
-          </span>
-          <Button onClick={onOpenBatch}>複数音声をまとめて取り込む</Button>
-        </div>
+        <h2 className={styles.panelTitle}>選んだファイル</h2>
+        {paths.length === 0 && (
+          <p className={styles.hint}>
+            カードから選ぶか、ここへファイルをドロップできます。
+          </p>
+        )}
+        {paths.length > 1 && (
+          <ul className={styles.fileList}>
+            {paths.map((item) => (
+              <li key={item}>{item.split(/[/\\]/).pop() || item}</li>
+            ))}
+          </ul>
+        )}
         {path && (
           <div className={styles.file}>
             <div className={styles.fileHead}>
@@ -157,37 +203,51 @@ export function ImportScreen({
         </p>
       </section>
 
-      <section className={styles.panel} aria-label="2. 出力先を確認">
-        <h2 className={styles.panelTitle}>2. 出力先を確認</h2>
+      <section className={styles.panel} aria-label="出力先">
+        <h2 className={styles.panelTitle}>出力先</h2>
         <dl className={`${styles.facts} ${styles.factsWide}`}>
           <Fact
             label="作成するファイル"
-            value={inspection ? suggestedProjectName(inspection.fileName) : "—"}
+            value={
+              paths.length > 1
+                ? `${paths.length} 件`
+                : inspection
+                  ? suggestedProjectName(inspection.fileName)
+                  : "—"
+            }
           />
           <Fact
             label="保存先"
-            value={savePath ?? "未選択（取り込んだ後、保存するときに選びます）"}
+            value={
+              savePath ??
+              "ファイルを選ぶと、そのフォルダが保存先になります"
+            }
           />
         </dl>
         <div className={styles.row}>
-          <Button onClick={onChooseSave} disabled={!ready}>
-            保存先を選ぶ
+          <Button onClick={onChooseSave} disabled={paths.length === 0}>
+            別の保存先を選ぶ
           </Button>
-          {savePath && <Button onClick={onClearSave}>保存先を後で選ぶ</Button>}
           {savePath && (
             <span className={`${styles.badge} ${styles.badgeOk}`}>
-              保存先を確認済み
+              {saveFallback ? "一時フォルダ" : "ファイルと同じフォルダ"}
             </span>
           )}
         </div>
         <p className={styles.note}>
-          既存ファイルと同名のときは、上書きする前に確認します。
+          {saveFallback
+            ? "元のフォルダに書き込めないため、一時フォルダに保存します。"
+            : "保存先は選んだファイルのフォルダです。書けないときは一時フォルダを使います。既存ファイルと同名のときは、上書きする前に確認します。"}
         </p>
       </section>
 
       <div className={styles.actions}>
-        <Button variant="primary" disabled={!ready || busy} onClick={onImport}>
-          {savePath ? "取り込んで保存" : "取り込む"}
+        <Button
+          variant="primary"
+          disabled={paths.length === 0 || (paths.length === 1 && !ready) || busy}
+          onClick={onImport}
+        >
+          {paths.length > 1 ? "まとめて取り込む" : "取り込む"}
         </Button>
       </div>
     </WorkspaceShell>

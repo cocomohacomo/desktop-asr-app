@@ -12,7 +12,7 @@ import {
 import { NoticeStack } from "../components/NoticeStack.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
 import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
-import { suggestedProjectName } from "./importFlow.ts";
+import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
@@ -26,6 +26,7 @@ export interface AppShellProps {
 type PromptKind =
   | { type: "open" }
   | { type: "import" }
+  | { type: "importVideo" }
   | { type: "saveAs" }
   | { type: "exportSettings" }
   | { type: "importSettings" }
@@ -41,6 +42,7 @@ type Screen = "home" | "editor" | "libraries" | "batch" | "import";
 const PATH_KINDS = {
   open: "openProject",
   import: "importAudio",
+  importVideo: "importVideo",
   saveAs: "saveProject",
   exportSettings: "exportSettings",
   importSettings: "importSettings",
@@ -150,8 +152,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   };
 
   // APP-09: 音声を検査 → 出力先を確認 → 取り込む（UX-08）。
+  const [importPaths, setImportPaths] = useState<string[]>([]);
   const [importPath, setImportPath] = useState<string | null>(null);
   const [importSavePath, setImportSavePath] = useState<string | null>(null);
+  const [importSaveFallback, setImportSaveFallback] = useState(false);
   const [importing, setImporting] = useState(false);
   const importInspection =
     importPath && session.audioInspection?.path === importPath
@@ -159,30 +163,78 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       : null;
 
   const importAudio = () => {
+    setImportPaths([]);
     setImportPath(null);
     setImportSavePath(null);
+    setImportSaveFallback(false);
     setScreen("import");
   };
 
-  const inspectImport = (path: string) => {
-    setImportPath(path);
-    setImportSavePath(null);
-    void session.run({ type: "InspectAudio", path });
+  const fileNameOf = (path: string) => path.split(/[/\\]/).pop() || "無題";
+
+  const placeFor = async (path: string) => {
+    const folder = resolveImportFolder(path, true, "").folder;
+    const canWrite = backend.directoryWritable
+      ? await backend.directoryWritable(folder)
+      : !folder.toLowerCase().includes("nowrite");
+    const temp = backend.tempDir
+      ? await backend.tempDir()
+      : "C:/Users/mock/AppData/Local/Temp/desktop-asr";
+    return resolveImportFolder(path, canWrite, temp);
   };
 
-  const chooseImportFile = () => {
-    void askPath("import").then((path) => {
-      if (path) inspectImport(path);
+  const acceptMedia = async (paths: string[]) => {
+    const first = paths[0];
+    if (!first) return;
+    const place = await placeFor(first);
+    setImportSaveFallback(place.fallback);
+    setImportPaths(paths);
+    if (paths.length === 1) {
+      setImportPath(first);
+      setImportSavePath(
+        joinPath(place.folder, suggestedProjectName(fileNameOf(first))),
+      );
+      void session.run({ type: "InspectAudio", path: first });
+      return;
+    }
+    setImportPath(null);
+    setImportSavePath(place.folder);
+  };
+
+  const chooseMedia = (kind: "audio" | "video") => {
+    const prompt = kind === "audio" ? "import" : "importVideo";
+    void (async () => {
+      const picked = await backend.choosePaths?.(PATH_KINDS[prompt]);
+      const raw =
+        picked === undefined
+          ? await askPrompt({ type: prompt })
+          : picked
+            ? picked.join("\n")
+            : null;
+      if (!raw) return;
+      const paths = raw
+        .split(/[\n,;]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      await acceptMedia(paths);
+    })();
+  };
+
+  const startRecording = () => {
+    void runGuarded({ type: "NewProject" }).then(async (result) => {
+      if (result.status !== "accepted") return;
+      await session.run({ type: "StartRecording" });
+      setScreen("editor");
     });
   };
 
   // 取り込み画面にファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
-  const inspectImportRef = useRef(inspectImport);
-  inspectImportRef.current = inspectImport;
+  const acceptMediaRef = useRef(acceptMedia);
+  acceptMediaRef.current = acceptMedia;
   useEffect(() => {
     if (screen !== "import" || !backend.onFileDrop) return undefined;
     return backend.onFileDrop((paths) => {
-      if (paths[0]) inspectImportRef.current(paths[0]);
+      if (paths.length > 0) void acceptMediaRef.current(paths);
     });
   }, [backend, screen]);
 
@@ -203,10 +255,31 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       setOverwritePath(path);
       return;
     }
+    setImportSaveFallback(false);
     setImportSavePath(path);
   };
 
   const runImport = async () => {
+    if (importPaths.length > 1) {
+      if (!importSavePath) return;
+      setImporting(true);
+      try {
+        const result = await session.run({
+          type: "EnqueueBatch",
+          paths: importPaths,
+          outputDir: importSavePath,
+        });
+        if (result.status !== "accepted") return;
+        setImportPaths([]);
+        setImportPath(null);
+        setImportSavePath(null);
+        setImportSaveFallback(false);
+        setScreen("batch");
+      } finally {
+        setImporting(false);
+      }
+      return;
+    }
     if (!importPath) return;
     setImporting(true);
     try {
@@ -359,19 +432,21 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       {screen === "import" && (
         <ImportScreen
           nav={workspaceNav}
+          paths={importPaths}
           path={importPath}
           inspection={importInspection}
           savePath={importSavePath}
+          saveFallback={importSaveFallback}
           busy={importing}
-          onChooseFile={chooseImportFile}
+          onStartRecording={startRecording}
+          onChooseAudio={() => chooseMedia("audio")}
+          onChooseVideo={() => chooseMedia("video")}
           nativeDrop={Boolean(backend.onFileDrop)}
           onDropPaths={(paths) => {
-            if (paths[0]) inspectImport(paths[0]);
+            if (paths.length > 0) void acceptMedia(paths);
           }}
           onChooseSave={() => void chooseImportSave()}
-          onClearSave={() => setImportSavePath(null)}
           onImport={() => void runImport()}
-          onOpenBatch={workspaceNav.onBatch}
         />
       )}
 
@@ -468,6 +543,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                 ? "プロジェクトを開く"
                 : prompt.type === "import"
                   ? "音声ファイルを取り込む"
+                  : prompt.type === "importVideo"
+                    ? "動画ファイルを取り込む"
                   : prompt.type === "exportSettings"
                     ? "設定の書き出し先"
                     : prompt.type === "importSettings"
@@ -483,7 +560,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           body={
             prompt.type === "passphrase"
               ? "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
-              : prompt.type === "batchPaths"
+              : prompt.type === "batchPaths" ||
+                  prompt.type === "import" ||
+                  prompt.type === "importVideo"
                 ? "パスをカンマまたは改行で複数指定できます（Mock）。"
                 : "パスを入力してください（Mock）。"
           }
@@ -496,6 +575,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                 ? "C:/Users/mock/Documents/サンプル会議.vdoc"
                 : prompt.type === "import"
                   ? "C:/Users/mock/Music/meeting.wav"
+                  : prompt.type === "importVideo"
+                    ? "C:/Users/mock/Videos/a.mp4,C:/Users/mock/Videos/b.mp4"
                   : prompt.type === "exportSettings"
                     ? "C:/Users/mock/Documents/asr-settings.json"
                     : prompt.type === "importSettings"
