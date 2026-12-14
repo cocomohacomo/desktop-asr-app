@@ -656,7 +656,8 @@ impl Actor {
                     );
                 }
                 if let SavePurpose::RecognitionStart(token) = purpose {
-                    events.extend(self.finish_pending_recognition_start(token, durability_confirmed));
+                    events
+                        .extend(self.finish_pending_recognition_start(token, durability_confirmed));
                 }
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
@@ -1174,7 +1175,11 @@ impl Actor {
                     .is_some_and(|job| job.id.to_string() == job_id.0);
                 if owns_active_job {
                     let mut pending_journal_job = None;
-                    if self.pending_start.as_ref().is_some_and(|pending| pending.job.to_string() == job_id.0) {
+                    if self
+                        .pending_start
+                        .as_ref()
+                        .is_some_and(|pending| pending.job.to_string() == job_id.0)
+                    {
                         if let Some(pending) = self.pending_start.take() {
                             pending.signal.accept_events.store(false, Ordering::Release);
                             pending.signal.failed.store(true, Ordering::Release);
@@ -1273,12 +1278,21 @@ impl Actor {
         let finalize_on_stop = Arc::clone(&journal_signal.finalize_on_stop);
 
         if durable_start {
-            if let Err(reason) = self.open_event_journal(job.id, job.generation.0, journal_signal.clone()) {
+            if let Err(reason) =
+                self.open_event_journal(job.id, job.generation.0, journal_signal.clone())
+            {
                 events.extend(self.core.finish_job(job.id, Some(reason.clone())));
-                return (CommandResult::rejected(RejectCode::FileAccess, reason), events);
+                return (
+                    CommandResult::rejected(RejectCode::FileAccess, reason),
+                    events,
+                );
             }
             let (journal_id, session_id) = {
-                let active = self.engine.journal.lock().unwrap_or_else(PoisonError::into_inner);
+                let active = self
+                    .engine
+                    .journal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 let Some(active) = active.as_ref().filter(|active| active.job == job.id) else {
                     let reason = "認識ジャーナルの開始情報を確認できません。".to_owned();
                     drop(active);
@@ -1336,7 +1350,10 @@ impl Actor {
             let (result, save_events) = self.save_for_recognition_start(token);
             events.extend(save_events);
             if !matches!(result, CommandResult::Accepted) {
-                events.extend(self.abort_pending_recognition_start(token, "認識開始前の保存を開始できませんでした。"));
+                events.extend(self.abort_pending_recognition_start(
+                    token,
+                    "認識開始前の保存を開始できませんでした。",
+                ));
                 return (result, events);
             }
             return (CommandResult::Accepted, events);
@@ -1345,18 +1362,11 @@ impl Actor {
         self.spawn_recognition_feeder(job, input, recognizer, journal_signal, events)
     }
 
-    fn save_for_recognition_start(
-        &mut self,
-        token: u64,
-    ) -> (CommandResult, Vec<CoreEvent>) {
+    fn save_for_recognition_start(&mut self, token: u64) -> (CommandResult, Vec<CoreEvent>) {
         self.save_with_purpose(None, SavePurpose::RecognitionStart(token))
     }
 
-    fn abort_pending_recognition_start(
-        &mut self,
-        token: u64,
-        reason: &str,
-    ) -> Vec<CoreEvent> {
+    fn abort_pending_recognition_start(&mut self, token: u64, reason: &str) -> Vec<CoreEvent> {
         let Some(pending) = self.pending_start.take() else {
             return Vec::new();
         };
@@ -1383,10 +1393,14 @@ impl Actor {
             self.pending_start = Some(pending);
             return Vec::new();
         }
-        let job_matches = self.core.current_job().is_some_and(|job| {
-            job.id == pending.job && job.generation.0 == pending.generation
-        });
-        let journal_matches = self.engine.journal.lock()
+        let job_matches = self
+            .core
+            .current_job()
+            .is_some_and(|job| job.id == pending.job && job.generation.0 == pending.generation);
+        let journal_matches = self
+            .engine
+            .journal
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|active| {
@@ -1396,7 +1410,10 @@ impl Actor {
                     && active.journal_id == pending.journal_id
                     && active.session_id == pending.session_id
             });
-        let binding_matches = self.core.project_state().journal_recovery_bindings()
+        let binding_matches = self
+            .core
+            .project_state()
+            .journal_recovery_bindings()
             .is_ok_and(|bindings| {
                 bindings.iter().any(|binding| {
                     binding.journal_id == pending.journal_id
@@ -1409,7 +1426,8 @@ impl Actor {
                         && binding.terminal_sequence.is_none()
                 })
             });
-        let identity_matches = self.core.project_state().project_id().to_string() == pending.project_id
+        let identity_matches = self.core.project_state().project_id().to_string()
+            == pending.project_id
             && self.core.project_state().path() == Some(pending.project_path.as_path())
             && self.core.revision() == pending.core_revision
             && self.engine.generation() == pending.engine_generation
@@ -1444,7 +1462,8 @@ impl Actor {
             pending.recognizer,
             pending.signal,
             Vec::new(),
-        ).1
+        )
+        .1
     }
 
     fn spawn_recognition_feeder(
