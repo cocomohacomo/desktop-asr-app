@@ -70,10 +70,7 @@ mod scanner_tests {
             };
             let positional = make_notice(NoticeLevel::Info, "positionalNotice");
         "#;
-        assert_eq!(
-            codes_in(source),
-            ["actualNotice", "positionalNotice"]
-        );
+        assert_eq!(codes_in(source), ["actualNotice", "positionalNotice"]);
     }
 }
 
@@ -155,7 +152,7 @@ fn notice_ipc_fixture_matches_the_core_serialization() {
     }
     let body = serde_json::to_string_pretty(&serde_json::json!({ "known": known, "edge": edge }))
         .unwrap()
-        + "\n";
+        + "\\n";
     let path = root.join(FIXTURE);
     if std::env::var_os("UPDATE_IPC_FIXTURES").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -163,7 +160,7 @@ fn notice_ipc_fixture_matches_the_core_serialization() {
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
-        committed.replace("\r\n", "\n") == body,
+        committed.replace("\\r\\n", "\\n") == body,
         "{FIXTURE} がコアの Notice と合いません。UPDATE_IPC_FIXTURES=1 で書き直してください"
     );
 }
