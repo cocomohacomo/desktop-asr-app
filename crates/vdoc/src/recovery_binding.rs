@@ -344,7 +344,9 @@ mod tests {
     fn rejects_duplicate_ids_invalid_generation_and_invalid_terminal_state() {
         let mut preserved = Preserved::default();
         let active = binding(RecoveryLifecycle::Active, None);
-        preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
+        preserved
+            .upsert_journal_recovery_binding(active.clone())
+            .unwrap();
         let mut duplicate = active.clone();
         duplicate.job_id = "j00000000000000c".into();
         assert!(
@@ -390,7 +392,9 @@ mod tests {
             .project_extra
             .insert(KEY.into(), Value::Array(vec![future.clone()]));
         assert!(preserved.journal_recovery_bindings().unwrap().is_empty());
-        preserved.upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None)).unwrap();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
+            .unwrap();
         assert!(
             preserved.project_extra[KEY]
                 .as_array()
