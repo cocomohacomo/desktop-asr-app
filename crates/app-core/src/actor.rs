@@ -854,6 +854,16 @@ impl Actor {
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
         match (receipt, delivery) {
             (Some(receipt), Delivery::Event(event)) => {
+                // A delayed callback may arrive after its job has already finished and a
+                // different job has become current. Never let that stale receipt fail the
+                // unrelated current job.
+                let receipt_targets_current_job = self.core.current_job().is_some_and(|job| {
+                    job.id == receipt.job && job.generation.0 == receipt.generation
+                });
+                if !receipt_targets_current_job {
+                    queued.mark_applied(true);
+                    return Vec::new();
+                }
                 let receipt_matches_active_session = self
                     .engine
                     .journal
@@ -893,6 +903,13 @@ impl Actor {
                 }
             }
             (Some(receipt), _) => {
+                let receipt_targets_current_job = self.core.current_job().is_some_and(|job| {
+                    job.id == receipt.job && job.generation.0 == receipt.generation
+                });
+                if !receipt_targets_current_job {
+                    queued.mark_applied(true);
+                    return Vec::new();
+                }
                 self.fail_event_journal(receipt.job);
                 self.core
                     .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(
