@@ -12,9 +12,10 @@ use app_core::{
 };
 use asr_adapter::{AsrError, AsrEvent, Delivery, EngineInfo, EventKind};
 use batch::{JobDb, JobState};
+#[cfg(unix)]
+use contract::BatchThrottle;
 use contract::{
-    BatchJobState, BatchThrottle, BatchView, Command, CommandResult, CoreEvent, NoticeLevel,
-    RejectCode,
+    BatchJobState, BatchView, Command, CommandResult, CoreEvent, NoticeLevel, RejectCode,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -524,6 +525,8 @@ fn 取り消しと一時停止() {
 }
 
 /// AT-021: 画面の認識の間は縮退し、画面のエンジンが遅れたら待つ。終われば元の速さに戻る。
+#[cfg(unix)]
+// DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
 #[test]
 fn リアルタイムの処理中は縮退し_遅れたら待機する() {
     let root = dir("throttle");
@@ -547,9 +550,16 @@ fn リアルタイムの処理中は縮退し_遅れたら待機する() {
         CommandResult::Accepted
     );
     assert_eq!(
-        app.handle.execute(Command::StartRecognition),
+        app.handle.execute(Command::SaveAs {
+            path: path_text(&root.join("live.vdoc"))
+        }),
         CommandResult::Accepted
     );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(Instant::now() < deadline, "画面の認識を開始できません");
+        let _ = app.events.recv_timeout(Duration::from_millis(20));
+    }
     assert_eq!(enqueue(&app, &[&long], &out), CommandResult::Accepted);
     wait_batch(&app.events, |v| {
         v.throttle == BatchThrottle::Reduced

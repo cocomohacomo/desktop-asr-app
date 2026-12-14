@@ -8,10 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory,
-    Recognizer, Services,
+    AudioLoader, AudioTrack, Core, CoreHandle, EngineAvailability, Recognizer, Services,
 };
-use asr_adapter::{AsrError, AsrEvent, Delivery, EngineInfo, EventKind};
+#[cfg(unix)]
+use app_core::{EngineConfig, EngineFactory};
+#[cfg(unix)]
+use asr_adapter::EngineInfo;
+use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
 use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -197,11 +200,13 @@ fn 認識の途中でエンジンが落ちても確定済みの本文を残し�
 }
 
 /// 作るたびに落ちる認識器を返すエンジン生成（作った回数を数える）。
+#[cfg(unix)]
 #[derive(Default)]
 struct PanickyFactory {
     created: AtomicUsize,
 }
 
+#[cfg(unix)]
 impl EngineFactory for PanickyFactory {
     fn english_unavailable(&self) -> Option<String> {
         None
@@ -223,6 +228,8 @@ impl EngineFactory for PanickyFactory {
 }
 
 /// エンジンが落ちたら、中の状態を信用せず同じ設定で作り直してから次の認識に使う。
+#[cfg(unix)]
+// DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
 #[test]
 fn エンジンが落ちたら作り直す() {
     let dir = dir("rebuild");
@@ -242,7 +249,13 @@ fn エンジンが落ちたら作り直す() {
         handle.execute(Command::ImportAudio { path: wav(&dir) }),
         CommandResult::Accepted
     );
-    // 準備が終わるまでは認識を断られる。
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: dir.join("recognition.vdoc").to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    // 保存とエンジン準備が終わるまでは認識を断られる。
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
         assert!(std::time::Instant::now() < deadline, "認識を始められません");

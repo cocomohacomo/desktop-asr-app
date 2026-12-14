@@ -373,6 +373,7 @@ fn path_exists(path: String) -> bool {
 
 /// フォルダに新しいファイルを作れるか。
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn directory_writable(path: String) -> bool {
     let dir = std::path::Path::new(&path);
     if !dir.is_dir() {
