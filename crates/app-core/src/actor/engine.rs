@@ -54,6 +54,7 @@ pub(super) struct JournalFailureSignal {
     pub failed: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
     pub finalize_on_stop: Arc<AtomicBool>,
+    pub accept_events: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +72,7 @@ pub(super) struct ActiveJournal {
     pub generation: u64,
     pub journal: DurableEventJournal,
     pub journal_id: String,
+    pub session_id: String,
     signal: JournalFailureSignal,
 }
 
@@ -92,12 +94,17 @@ impl ActiveJournal {
             .journal_id()
             .ok_or(JournalError::OwnerRequired)?
             .to_owned();
+        let session_id = journal
+            .session_id()
+            .ok_or(JournalError::SessionIdentityRequired)?
+            .to_owned();
         Ok(Self {
             job,
             engine_generation,
             generation,
             journal,
             journal_id,
+            session_id,
             signal,
         })
     }
@@ -115,7 +122,12 @@ impl ActiveJournal {
         delivery: Delivery,
     ) -> Option<(Delivery, Option<JournalReceipt>)> {
         match delivery {
-            Delivery::Event(_) if self.signal.failed.load(Ordering::Acquire) => None,
+            Delivery::Event(_)
+                if self.signal.failed.load(Ordering::Acquire)
+                    || !self.signal.accept_events.load(Ordering::Acquire) =>
+            {
+                None
+            }
             Delivery::Event(event) => match self.journal.append(self.generation, &event) {
                 Ok(sequence) => Some((
                     Delivery::Event(event),
