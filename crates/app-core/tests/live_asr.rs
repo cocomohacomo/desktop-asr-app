@@ -338,9 +338,19 @@ fn settings_reach_the_real_engine() {
         CommandResult::Accepted
     );
     assert_eq!(
-        handle.execute(Command::StartRecognition),
+        handle.execute(Command::SaveAs {
+            path: std::env::temp_dir()
+                .join(format!("live-settings-{}.vdoc", std::process::id()))
+                .display()
+                .to_string()
+        }),
         CommandResult::Accepted
     );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を開始できません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
     let mut finals = 0;
     loop {
         match rx.recv_timeout(Duration::from_secs(60)).expect("イベント") {
