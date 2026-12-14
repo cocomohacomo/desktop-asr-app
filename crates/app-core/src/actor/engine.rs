@@ -571,7 +571,7 @@ mod journal_tests {
         .unwrap();
         let event = AsrEvent::new(EventKind::Final, "must remain gated");
         assert!(session.record_delivery(Delivery::Event(event)).is_none());
-        assert_eq!(session.journal.last_sequence().unwrap_or(0), 0);
+        assert_eq!(session.journal.last_sequence(), 0);
         drop(session);
         let _ = std::fs::remove_dir_all(root);
     }
