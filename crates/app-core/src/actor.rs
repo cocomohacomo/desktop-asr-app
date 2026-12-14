@@ -620,7 +620,7 @@ impl Actor {
                 let saved_ok = result.is_ok();
                 let durability_confirmed = matches!(
                     &result,
-                    Ok(outcome) if matches!(outcome.durability, vdoc::SaveDurability::Confirmed)
+                    Ok(outcome) if matches!(&outcome.durability, vdoc::SaveDurability::Confirmed)
                 );
                 let mut events = Vec::new();
                 let cached = match cached {
