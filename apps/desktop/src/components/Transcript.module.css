@@ -1,5 +1,8 @@
-/* Editor / Transcript（APP-01）: 見出し 48px、左の欄 116px（話者・時刻）、本文 17px・行間 1.7、下の帯 40px。 */
+/* Editor / Transcript（APP-01）: 見出し 48px、左の欄は話者名、本文、下の帯 40px。 */
 .pane {
+  --gutter: 76px;
+  --gutter-gap: 6px;
+  --segment-gap: 0px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -43,21 +46,6 @@
   font-weight: 600;
 }
 
-.speakerSelect {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-secondary);
-}
-
-.speakerSelect select {
-  height: 28px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  font: inherit;
-}
-
 .spacer {
   flex: 1 1 auto;
 }
@@ -67,9 +55,9 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 26px 0 var(--space-8);
+  padding: 0;
   background:
-    linear-gradient(var(--border-subtle), var(--border-subtle)) 116px 0 / 1px 100% no-repeat,
+    linear-gradient(var(--border-subtle), var(--border-subtle)) var(--gutter) 0 / 1px 100% no-repeat,
     var(--bg-panel);
   background-attachment: local;
   font-family: var(--type-body);
@@ -85,9 +73,10 @@
 .segment {
   position: relative;
   display: grid;
-  grid-template-columns: 116px minmax(0, 512px);
-  column-gap: 17px;
-  margin: 0 0 22px;
+  width: 100%;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+  column-gap: var(--gutter-gap);
+  margin: 0 0 var(--segment-gap);
   /* 画面外の発話は描画を省く（長い文書でもスクロール・入力を軽く保つ）。DOM は残すので
      検索・選択・IME・scrollIntoView はそのまま使える。 */
   content-visibility: auto;
@@ -95,20 +84,23 @@
 }
 
 .noGutter .segment {
-  grid-template-columns: minmax(0, 512px);
-  padding-left: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  padding-left: 6px;
 }
 
 .gutter {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
   align-self: start;
-  padding: 0 4px 0 18px;
+  box-sizing: border-box;
+  height: 1em;
+  padding: 0 1px 0 6px;
+  overflow: hidden;
   border: none;
   background: transparent;
   text-align: left;
   font: inherit;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -117,35 +109,22 @@
 }
 
 .speaker {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
   font-family: var(--type-ui);
   font-size: var(--type-meta-size);
   font-weight: 600;
-  line-height: 20px;
+  line-height: 1;
   color: var(--text-primary);
-}
-
-.marker {
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--state-selected);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-}
-
-.time {
-  font-family: var(--type-mono);
-  font-size: var(--type-mono-size);
-  line-height: 16px;
-  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .boundary {
   position: absolute;
   top: 9px;
-  left: 114px;
+  left: calc(var(--gutter) - 2px);
   width: 4px;
   height: 12px;
   background: var(--border-strong);
@@ -157,53 +136,43 @@
 
 .content {
   min-width: 0;
+  max-width: 100%;
 }
 
-.selected .time,
-.editing .time {
-  color: var(--state-selected);
+.selected,
+.current {
+  background: var(--bg-selected);
+  border-radius: 4px;
 }
 
 .selected .boundary,
+.current .boundary,
 .editing .boundary {
   height: 20px;
   background: var(--focus-ring);
 }
 
-.selected .content {
-  border-radius: var(--radius-md);
-  box-shadow: 0 0 0 6px var(--bg-selected);
-  background: var(--bg-selected);
-}
-
 .text {
+  display: block;
+  width: 100%;
+  max-width: 100%;
   margin: 0;
+  min-height: 1em;
+  line-height: 1;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: text;
+  caret-color: var(--text-primary);
+  user-select: text;
 }
 
+.text:focus,
 .text:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.editor {
-  display: block;
-  width: 100%;
-  min-height: 3.4em;
-  padding: 0 var(--space-1);
-  border: none;
-  border-left: 2px solid var(--focus-ring);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font: inherit;
-  line-height: var(--type-body-line);
-  resize: vertical;
-}
-
-.editor:focus-visible {
   outline: none;
+}
+
+.editing .text {
+  box-shadow: inset 2px 0 0 var(--focus-ring);
 }
 
 .locked .content {
@@ -214,57 +183,82 @@
   background: var(--state-warning);
 }
 
-.protected .text {
-  text-decoration: underline dotted var(--border-strong);
-}
-
-.hint {
-  display: block;
-  margin-top: var(--space-1);
-  font-family: var(--type-ui);
-  font-size: var(--type-meta-size);
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
 .replaced .text {
-  box-shadow: inset 0 -2px 0 var(--state-success);
+  text-decoration-line: underline;
+  text-decoration-color: var(--state-success);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 1px;
 }
 
-.suggestions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  font-family: var(--type-ui);
-  font-size: var(--type-ui-size);
-  line-height: 1.5;
+.suggestionMark {
+  position: relative;
+  background: color-mix(in srgb, var(--state-warning) 32%, transparent);
+  border-radius: 2px;
+  box-decoration-break: clone;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
+.suggestionPopover {
+  display: grid;
+  gap: 2px;
+  position: fixed;
+  z-index: 40;
+  width: max-content;
+  max-width: 240px;
+  padding: 4px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 12%);
+  font-family: var(--type-ui);
+  font-size: var(--type-meta-size);
+  line-height: 1.4;
+  color: var(--text-primary);
 }
 
-.chipKind {
+.suggestionRow {
+  display: flex;
+  align-items: center;
+}
+
+.suggestionChoice,
+.suggestionDismiss {
+  border: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.suggestionChoice {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.suggestionChoice:hover:not(:disabled),
+.suggestionDismiss:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.suggestionChoice:disabled,
+.suggestionDismiss:disabled {
+  color: var(--state-disabled);
+  cursor: default;
+}
+
+.suggestionKind {
   color: var(--state-selected);
-  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 
-.actions {
-  flex-wrap: wrap;
-  display: flex;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  font-family: var(--type-ui);
-  font-size: var(--type-ui-size);
-  line-height: 1.5;
+.suggestionDismiss {
+  padding: 4px 6px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
 }
 
 .partialText {
@@ -273,7 +267,7 @@
 }
 
 .empty {
-  margin: var(--space-6) 0 0 133px;
+  margin: var(--space-6) 0 0 calc(var(--gutter) + var(--gutter-gap));
   font-family: var(--type-ui);
   font-size: var(--type-ui-size);
   color: var(--text-secondary);
@@ -295,12 +289,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.draftHint {
-  flex-basis: 100%;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 .banner {

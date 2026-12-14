@@ -1,4 +1,8 @@
-import type { LeftoverView, RecoveryView } from "@desktop-asr/contract";
+import type {
+  LeftoverView,
+  RecordingState,
+  RecoveryView,
+} from "@desktop-asr/contract";
 import {
   AudioWaveform,
   Mic,
@@ -11,6 +15,8 @@ import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
+import { nextRecordingNote } from "./recordingStatus.ts";
+import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { ChunkList } from "../components/ChunkList.tsx";
 import { Button } from "../components/Button.tsx";
@@ -104,6 +110,16 @@ export function MainEditor({
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
+  const [segmentGap, setSegmentGap] = useState(loadSegmentGap);
+  const [recordingNote, setRecordingNote] = useState<string | null>(null);
+  const recordingState = session.status?.recording.state ?? null;
+  const previousRecording = useRef<RecordingState | null>(null);
+  useEffect(() => {
+    setRecordingNote((current) =>
+      nextRecordingNote(previousRecording.current, recordingState, current),
+    );
+    previousRecording.current = recordingState;
+  }, [recordingState]);
   const bindings = useMemo(
     () => resolveBindings(session.keyBindings),
     [session.keyBindings],
@@ -207,12 +223,7 @@ export function MainEditor({
     .filter(Boolean)
     .join(" ");
 
-  const centerClass = [
-    styles.center,
-    waveformCollapsed ? styles.waveformCollapsed : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const centerClass = styles.center;
 
   const playing = session.playback?.mode === "segmentLoop";
   const recognitionDisabledReason = readOnly
@@ -318,6 +329,7 @@ export function MainEditor({
           store={stream}
           status={session.status}
           lastResult={session.lastResult}
+          recordingNote={recordingNote}
           onAction={runNoticeAction}
         />
         {session.project?.readOnly && (
@@ -355,6 +367,35 @@ export function MainEditor({
               readOnly={readOnly}
               onCommand={session.run}
               onCollapse={() => setLeftCollapsed(true)}
+              waveform={
+                waveformCollapsed
+                  ? undefined
+                  : ({ selected, selectChunk }) => (
+                      <StreamWaveform
+                        store={stream}
+                        document={session.document}
+                        waveform={session.waveform}
+                        recording={recording}
+                        syncMode={syncMode}
+                        embedded
+                        selectedChunkIds={selected}
+                        onSelectChunk={selectChunk}
+                        onUserScroll={() =>
+                          setSyncMode((m) =>
+                            nextWaveformSync(m, {
+                              type: "userScrolledWaveform",
+                            }),
+                          )
+                        }
+                        onResync={() =>
+                          setSyncMode((m) =>
+                            nextWaveformSync(m, { type: "requestResync" }),
+                          )
+                        }
+                        onCommand={session.run}
+                      />
+                    )
+              }
             />
           ) : (
             <SearchHistoryPanel
@@ -372,6 +413,7 @@ export function MainEditor({
               document={session.document}
               partial={session.partial}
               partialRate={partialRate}
+              segmentGap={segmentGap}
               onCommand={session.run}
               readOnly={saving || readOnly}
               focusSegmentId={focusSegmentId}
@@ -402,27 +444,6 @@ export function MainEditor({
                 }
               }}
             />
-            {!waveformCollapsed && (
-              <StreamWaveform
-                store={stream}
-                document={session.document}
-                waveform={session.waveform}
-                recording={recording}
-                syncMode={syncMode}
-                onUserScroll={() =>
-                  setSyncMode((m) =>
-                    nextWaveformSync(m, { type: "userScrolledWaveform" }),
-                  )
-                }
-                onResync={() =>
-                  setSyncMode((m) =>
-                    nextWaveformSync(m, { type: "requestResync" }),
-                  )
-                }
-                onCollapse={() => setWaveformCollapsed(true)}
-                onCommand={session.run}
-              />
-            )}
           </div>
           {rightCollapsed ? (
             <div className={styles.rail}>
@@ -442,6 +463,11 @@ export function MainEditor({
               onPartialRate={(rate) => {
                 setPartialRate(rate);
                 savePartialRate(rate);
+              }}
+              segmentGap={segmentGap}
+              onSegmentGap={(gap) => {
+                setSegmentGap(gap);
+                saveSegmentGap(gap);
               }}
               onCommand={session.run}
               onCollapse={() => setRightCollapsed(true)}

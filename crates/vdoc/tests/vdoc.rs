@@ -12,8 +12,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vdoc::{
     AppStamp, AudioPayload, BackupOutcome, BackupStore, History, Limits, MAX_BACKUPS,
-    MAX_REVISIONS, OpenedProject, ProjectMeta, ProjectSnapshot, RevisionPlan, Speaker,
-    VdocErrorKind, load_revision, open, open_with_limits, save,
+    MAX_REVISIONS, OpenedProject, ProjectMeta, ProjectSnapshot, RevisionPlan, SaveDurability,
+    Speaker, VdocErrorKind, load_revision, open, open_with_limits, save,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -217,6 +217,11 @@ fn 開いているvdocの音声から保存し直せて古いハンドルは古�
     snap.preserved = opened.preserved.clone();
     snap.expected = Some(opened.stamp);
     let outcome = save(&target, &snap).unwrap();
+    assert!(
+        !matches!(outcome.durability, SaveDurability::Unconfirmed(_)),
+        "ファイル本体の同期と置き換えのあと、通常の権限でフォルダを同期できないこと自体は保存失敗にしない: {:?}",
+        outcome.durability
+    );
     assert_eq!(outcome.project.meta.title.as_deref(), Some("会議（改）"));
     assert_eq!(outcome.project.audio.as_ref().unwrap().sha256, audio.sha256);
 

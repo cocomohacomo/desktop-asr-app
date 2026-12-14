@@ -6,7 +6,10 @@
 //! - 新しい設定のエンジンが準備に失敗したら、前に動いた設定で作り直す（認識を失わない）。
 //!   失敗した設定は、設定が変わるまで再び試さない。
 //! - ホットワードは別スレッドで反映する（エンジンの準備が終わるまで待つことがある）。
+//! - 録音中に増えた辞書の語は、エンジンを作り直すまでホットワードとして先に効かせる
+//!   （ライブラリは辞書ファイルを起動時に読む。作り直しは録音が止んでから）。
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,8 +157,12 @@ pub(super) struct EngineSlot {
     failed: Option<EngineConfig>,
     /// エンジン用の辞書のファイル（辞書の版ごと）。
     dictionary: Option<(u64, Option<PathBuf>)>,
-    /// 反映を頼んだホットワードの版。
-    hotwords: Option<(u64, u64)>,
+    /// 走っているエンジンの辞書にまだ無く、ホットワードで先に効かせる語。
+    pending_terms: Vec<String>,
+    /// `pending_terms` の元になった辞書ファイル。
+    pending_from: Option<PathBuf>,
+    /// 反映を頼んだホットワード（世代・版・先に効かせる辞書）。
+    hotwords: Option<(u64, u64, Option<PathBuf>)>,
     pub(super) shared: SharedRecognizer,
     /// `EventPump` callback と Actor が共有する、現在の認識 Job の durable event journal。
     pub(super) journal: SharedEventJournal,
@@ -260,6 +267,7 @@ impl Actor {
             }
             let (dictionary, written) = self.engine_dictionary();
             events.extend(written);
+            self.note_dictionary_delta(&dictionary);
             let wanted = self.core.wanted_engine_config(dictionary);
             if self.engine.failed.as_ref() == Some(&wanted) {
                 // 失敗した設定は、設定が変わるまで試さない（状態は失敗のまま）。
@@ -411,11 +419,59 @@ impl Actor {
         self.engine.failed.is_some() && self.engine.failed != self.engine.current
     }
 
+    /// 録音中に辞書へ足した語を、次のエンジンまでホットワードで効かせる。
+    fn note_dictionary_delta(&mut self, new_path: &Option<PathBuf>) {
+        let running = self
+            .engine
+            .current
+            .as_ref()
+            .and_then(|config| config.dictionary.clone());
+        if running.is_none() || running == *new_path {
+            if !self.engine.pending_terms.is_empty() {
+                self.engine.pending_terms.clear();
+                self.engine.pending_from = None;
+                self.engine.hotwords = None;
+            }
+            return;
+        }
+        if self.engine.pending_from == *new_path {
+            return;
+        }
+        let Some(path) = new_path else {
+            self.engine.pending_terms.clear();
+            self.engine.pending_from = None;
+            self.engine.hotwords = None;
+            return;
+        };
+        let old = running.as_deref().map(surface_terms).unwrap_or_default();
+        let old: HashSet<String> = old.into_iter().collect();
+        let room = crate::settings::MAX_HOTWORDS.saturating_sub(self.core.hotwords().1.len());
+        self.engine.pending_terms = surface_terms(path)
+            .into_iter()
+            .filter(|term| !old.contains(term))
+            .take(room)
+            .collect();
+        self.engine.pending_from.clone_from(new_path);
+        self.engine.hotwords = None;
+    }
+
     /// ホットワードを今の認識器へ反映する（版か認識器が替わったときだけ）。
     fn apply_hotwords(&mut self) {
-        let (version, terms) = self.core.hotwords();
-        let key = (self.engine.generation, version);
-        if self.engine.hotwords == Some(key) {
+        let (version, mut terms) = self.core.hotwords();
+        for term in &self.engine.pending_terms {
+            if terms.len() >= crate::settings::MAX_HOTWORDS {
+                break;
+            }
+            if !terms.iter().any(|have| have == term) {
+                terms.push(term.clone());
+            }
+        }
+        let key = (
+            self.engine.generation,
+            version,
+            self.engine.pending_from.clone(),
+        );
+        if self.engine.hotwords == Some(key.clone()) {
             return;
         }
         self.engine.hotwords = Some(key);
@@ -437,9 +493,28 @@ impl Actor {
         }
     }
 
-    pub(super) fn hotwords_report(&mut self, version: u64, result: Result<Vec<String>, String>) {
+    pub(super) fn hotwords_report(&mut self, version: u64, mut result: Result<Vec<String>, String>) {
+        // 辞書から足した語の不採用は、ホットワード欄の警告に混ぜない。
+        if let Ok(rejected) = &mut result {
+            let user = self.core.hotwords().1;
+            rejected.retain(|term| user.iter().any(|have| have == term));
+        }
         self.core.hotwords_applied(version, result);
     }
+}
+
+/// 辞書 JSON の見出し語。読めなければ空。
+fn surface_terms(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|entry| entry.get("term")?.as_str().map(str::to_owned))
+        .collect()
 }
 
 #[cfg(test)]

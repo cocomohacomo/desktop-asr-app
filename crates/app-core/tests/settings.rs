@@ -122,11 +122,16 @@ fn 既定値と入力の規則() {
         terms: vec![term("占星学"), term("占星学")],
     });
     assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
-    let (result, _) = core.execute(&Command::SetDictionaryTerms {
+    let (result, events) = core.execute(&Command::SetDictionaryTerms {
         dictionary_id: id.clone(),
         terms: vec![term("占星学")],
     });
     assert_eq!(result, CommandResult::Accepted);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::DictionaryTerms { dictionary_id, terms }
+            if dictionary_id == &id && terms == &vec![term("占星学")]
+    )));
     let (_, events) = core.execute(&Command::RequestDictionaryTerms {
         dictionary_id: id.clone(),
     });

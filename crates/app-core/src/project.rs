@@ -611,26 +611,31 @@ impl Core {
                     }
                 }
                 let dirty = self.project.is_dirty();
+                let synced = !matches!(durability, SaveDurability::Unconfirmed(_));
                 vec![
                     self.status_event(),
                     self.project_event(),
                     CoreEvent::Notice {
-                        level: if matches!(durability, SaveDurability::Unconfirmed(_)) {
-                            NoticeLevel::Warning
-                        } else {
+                        level: if synced {
                             NoticeLevel::Info
+                        } else {
+                            NoticeLevel::Warning
                         },
                         // Keep the stable saved event code for existing clients; the
                         // warning level and message carry the durability distinction.
                         code: "saved".into(),
-                        message: match durability {
-                            SaveDurability::Confirmed if dirty => {
+                        message: match (synced, dirty) {
+                            (true, true) => {
                                 "保存しました（保存中に届いた認識結果は、次の保存で保存します）。"
                                     .into()
                             }
-                            SaveDurability::Confirmed => "保存しました。".into(),
-                            SaveDurability::Unconfirmed(reason) => format!(
-                                "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {reason}"
+                            (true, false) => "保存しました。".into(),
+                            (false, _) => format!(
+                                "ファイルの置き換えは完了しましたが、保存先フォルダへの永続化を確認できませんでした。現在のファイル状態は更新済みです。再起動・電源断時の保持は保証できません: {}",
+                                match durability {
+                                    SaveDurability::Unconfirmed(reason) => reason,
+                                    _ => String::new(),
+                                }
                             ),
                         },
                     },

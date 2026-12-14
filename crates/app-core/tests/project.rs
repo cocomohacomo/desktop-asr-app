@@ -959,6 +959,19 @@ fn rename_success_with_unconfirmed_directory_sync_updates_project_state_and_warn
             message,
         } if code == "saved" && message.contains("永続化を確認できませんでした")
     )));
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    let mut outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+    outcome.durability =
+        vdoc::SaveDurability::DirectorySyncUnavailable("Access is denied. (os error 5)".into());
+    let events = core.save_finished_with(Ok(outcome), None);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::Notice {
+            level: contract::NoticeLevel::Info,
+            code,
+            message,
+        } if code == "saved" && message == "保存しました。"
+    )));
     core.execute(&insert(&core, "次"));
     assert_eq!(notice(&save_now(&mut core, None)), Some("saved"));
     let _ = std::fs::remove_dir_all(&dir);

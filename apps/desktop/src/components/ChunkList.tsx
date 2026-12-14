@@ -12,10 +12,9 @@ import {
   CircleDashed,
   LoaderCircle,
   PanelLeftClose,
-  Search,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { formatClock, formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -32,6 +31,11 @@ export interface ChunkListProps {
   onCollapse?: () => void;
   /** 録音中（最後のチャンクが録音中のチャンク）。 */
   recording?: boolean;
+  /** 渡すと一覧の代わりに波形を出す。同期と倍率は波形側の操作。 */
+  waveform?: (selection: {
+    selected: ReadonlySet<string>;
+    selectChunk: (chunkId: string, event: MouseEvent) => void;
+  }) => ReactNode;
 }
 
 /**
@@ -124,6 +128,7 @@ export function ChunkList({
   onCommand,
   onCollapse,
   recording = false,
+  waveform,
 }: ChunkListProps) {
   const closeHint = useShortcutHint("左ペインを閉じる", "toggleLeft");
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -138,25 +143,14 @@ export function ChunkList({
   const [focusIndex, setFocusIndex] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const visible = useMemo(() => {
-    const normalizedQuery = query.trim();
-    return chunks
-      .map((chunk, index) => ({ chunk, index }))
-      .filter(({ chunk, index }) => {
-        if (filter !== "all" && chunk.state !== filter) return false;
-        if (!normalizedQuery) return true;
-        const haystack = [
-          chunkName(index),
-          String(index + 1),
-          formatShort(chunk.start, rate),
-          speakerLabel(chunk.representativeSpeaker, names),
-        ].join(" ");
-        return haystack.includes(normalizedQuery);
-      });
-  }, [chunks, filter, query, rate, names]);
-
+  const visible = useMemo(
+    () =>
+      chunks
+        .map((chunk, index) => ({ chunk, index }))
+        .filter(({ chunk }) => filter === "all" || chunk.state === filter),
+    [chunks, filter],
+  );
   const toggle = (chunkId: string) => {
     setSelected((current) => {
       const next = new Set(current);
@@ -170,6 +164,19 @@ export function ChunkList({
     () => new Map(chunks.map((chunk, index) => [chunk.id, index] as const)),
     [chunks],
   );
+  const selectChunk = (chunkId: string, event: MouseEvent) => {
+    const index = indexOf.get(chunkId) ?? 0;
+    setFocusIndex(index);
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      toggle(chunkId);
+      return;
+    }
+    setSelected((current) =>
+      current.size === 1 && current.has(chunkId)
+        ? new Set()
+        : new Set([chunkId]),
+    );
+  };
   const canMerge = useMemo(
     () => areAdjacent(indexOf, selected),
     [indexOf, selected],
@@ -260,18 +267,8 @@ export function ChunkList({
           />
         )}
       </div>
-      {!compact && (
+      {!compact && !waveform && (
         <div className={styles.tools}>
-          <label className={styles.search}>
-            <Search size={14} aria-hidden="true" />
-            <input
-              type="search"
-              placeholder="チャンクを検索"
-              aria-label="チャンクを検索"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
           <div className={styles.summary}>
             <span>全 {chunks.length} チャンク</span>
             <select
@@ -338,6 +335,11 @@ export function ChunkList({
           ))}
         </div>
       )}
+      {waveform ? (
+        <div className={styles.waveHost}>
+          {waveform({ selected, selectChunk })}
+        </div>
+      ) : (
       <ol className={styles.list} role="listbox" aria-multiselectable="true">
         {chunks.length === 0 && (
           <li className={styles.empty}>
@@ -402,6 +404,8 @@ export function ChunkList({
           );
         })}
       </ol>
+      )}
+      {!waveform && (
       <div className={styles.footer}>
         <span>音声全体</span>
         <span className={styles.total}>
@@ -410,6 +414,7 @@ export function ChunkList({
             : "—"}
         </span>
       </div>
+      )}
 
       {confirmOpen && (
         <ConfirmDialog

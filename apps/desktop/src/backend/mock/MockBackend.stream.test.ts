@@ -44,7 +44,8 @@ describe("MockBackend APP-02/03 Stream", () => {
     ).resolves.toEqual({ status: "accepted" });
     await nextTick();
     expect(events.some((e) => e.type === "PartialCleared")).toBe(true);
-    expect(events.some((e) => e.type === "FinalCommitted")).toBe(true);
+    expect(events.some((e) => e.type === "FinalCommitted")).toBe(false);
+    expect(events.some((e) => e.type === "DocumentPatch")).toBe(false);
   });
 
   it("再生と RequestWaveform で PlaybackPosition / Peaks を返す", async () => {

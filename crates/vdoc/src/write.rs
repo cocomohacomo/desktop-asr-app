@@ -4,10 +4,12 @@
 //! 2. 同じフォルダに一時ファイルを新規作成し、音声（無圧縮）・JSON（Deflate）・Manifest を書く。
 //! 3. ディスクへ書き出し（fsync）、一時ファイルを読み直して読み込みと同じ検査をすべて行い、
 //!    書いた文書と読み直した文書が一致することを確かめる。
-//! 4. 一時ファイルを保存先の名前へ置き換える（rename。Unix はフォルダも fsync）。
+//! 4. 一時ファイルを保存先の名前へ置き換える（rename。フォルダも fsync）。
 //!
 //! rename 前の失敗では保存先を変えない。rename 後にフォルダ同期が失敗した場合は、
 //! 保存内容とアプリ状態を一致させたうえで永続化の不確実性を警告する。
+//! Windows で権限のないプロセスがフォルダを同期できないときは、ファイル本体の
+//! fsync と rename までを成功とし、毎回の警告にはしない。
 //! 失敗した一時ファイルは消す（中身はメモリ上の文書と
 //! 元のファイルから作ったもので、それらは残っている）。元の .vdoc・録音ジャーナル・
 //! 取り込んだ音声は消さない。
@@ -80,6 +82,9 @@ pub struct ProjectSnapshot {
 pub enum SaveDurability {
     /// The containing directory was successfully synchronized.
     Confirmed,
+    /// ファイル本体は同期し、名前の置き換えも終わった。フォルダの同期だけが、
+    /// この OS では通常の権限でできない（Windows の `FlushFileBuffers` が拒否される）。
+    DirectorySyncUnavailable(String),
     /// The replacement happened, but directory-entry durability could not be confirmed.
     Unconfirmed(String),
 }
@@ -466,21 +471,52 @@ fn temp_path(target: &Path) -> PathBuf {
     dir.join(format!("{TEMP_PREFIX}{tag:016x}.tmp"))
 }
 
-#[cfg(unix)]
-fn sync_dir(target: &Path) -> std::io::Result<()> {
-    let dir = target
+fn parent_dir(target: &Path) -> &Path {
+    target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    File::open(dir)?.sync_all()
+        .unwrap_or_else(|| Path::new("."))
 }
 
-#[cfg(not(unix))]
+#[cfg(unix)]
+fn sync_dir(target: &Path) -> std::io::Result<()> {
+    File::open(parent_dir(target))?.sync_all()
+}
+
+/// フォルダを開いて `FlushFileBuffers` する。バックアップ特権が無いと拒否される。
+#[cfg(windows)]
+fn sync_dir(target: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(parent_dir(target))?
+        .sync_all()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn sync_dir(_target: &Path) -> std::io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "この OS ではディレクトリエントリの同期を確認できません",
     ))
+}
+
+/// 通常権限ではフォルダを同期できない OS の拒否か。ファイル本体の失敗とは分ける。
+fn directory_sync_unavailable(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(
+            error.kind(),
+            io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+        ) || matches!(error.raw_os_error(), Some(1) | Some(5))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
 }
 
 /// 保存先が開いたときのままか（16.34.14）。
@@ -571,6 +607,9 @@ fn save_with_stage_hook(
     // 新しい stamp と Unconfirmed を返して呼び出し側の状態を一致させる。
     let durability = match stage_hook(SaveStage::AfterReplace).and_then(|()| sync_dir(target)) {
         Ok(()) => SaveDurability::Confirmed,
+        Err(error) if directory_sync_unavailable(&error) => {
+            SaveDurability::DirectorySyncUnavailable(error.to_string())
+        }
         Err(error) => SaveDurability::Unconfirmed(error.to_string()),
     };
     Ok(SaveOutcome {

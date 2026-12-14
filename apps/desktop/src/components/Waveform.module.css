@@ -10,6 +10,12 @@
   border-left: 1px solid var(--border-subtle);
 }
 
+.embedded {
+  width: 100%;
+  min-width: 0;
+  border-left: 0;
+}
+
 .header {
   display: flex;
   flex: 0 0 auto;
@@ -113,10 +119,19 @@
   position: absolute;
   right: 4px;
   margin-top: -14px;
+  border: 0;
+  padding: 0;
+  background: transparent;
   font-family: var(--type-mono);
   font-size: 10px;
+  line-height: 14px;
   color: var(--text-secondary);
-  pointer-events: none;
+  cursor: pointer;
+}
+
+.chunkLabelOn {
+  color: var(--state-selected);
+  font-weight: 700;
 }
 
 .footer {

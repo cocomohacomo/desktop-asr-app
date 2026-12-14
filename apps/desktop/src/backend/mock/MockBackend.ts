@@ -379,70 +379,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     );
   };
 
-  const appendFinalSegment = (text: string): string => {
-    const last = document.segments.at(-1);
-    const start = last?.end ?? capturedUntil;
-    const end = Math.max(start + RATE, capturedUntil);
-    const chunkId = document.chunks[0]?.id ?? id("c", 1);
-    const speakerId = document.speakers[0]?.id ?? null;
-    const segmentId = id("s", nextSegmentSerial);
-    nextSegmentSerial += 1;
-    const segment: SegmentView = {
-      id: segmentId,
-      text,
-      start,
-      end,
-      timePrecision: "segment",
-      chunkIds: [chunkId],
-      speakerSpans: speakerSpansForText(text, speakerId),
-      language: "ja",
-      editProtected: false,
-      locked: false,
-      suggestions: [],
-    };
-    const baseRevision = document.docRevision;
-    const afterId = last?.id ?? null;
-    document = {
-      ...document,
-      docRevision: baseRevision + 1,
-      segments: [...document.segments, segment],
-      audio: document.audio
-        ? {
-            ...document.audio,
-            totalSamples: Math.max(document.audio.totalSamples, end),
-          }
-        : {
-            sampleRate: RATE,
-            channels: 1,
-            totalSamples: end,
-          },
-    };
-    markDirty();
-    emitAll([
-      {
-        type: "DocumentPatch",
-        patch: {
-          baseRevision,
-          docRevision: document.docRevision,
-          segmentBlocks: [
-            {
-              afterId,
-              removeIds: [],
-              insert: [segment],
-            },
-          ],
-        },
-      },
-      {
-        type: "FinalCommitted",
-        docRevision: document.docRevision,
-        segmentIds: [segmentId],
-      },
-      undoEvent(),
-    ]);
-    return segmentId;
-  };
-
   // 録音シナリオで開いたときは Stream を開始する
   if (status.recording.state === "recording") {
     startRecordingStreams();
@@ -538,7 +474,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         clearStreamTimers();
         const jobId = recordingJobId;
         emitAll([{ type: "PartialCleared", jobId }]);
-        appendFinalSegment("録音を停止しました。");
         status = {
           ...idleStatus(),
           save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },

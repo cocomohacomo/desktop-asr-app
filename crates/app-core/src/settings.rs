@@ -1003,7 +1003,8 @@ impl Core {
         match self.with_store(|s| s.set_terms(id, &terms)) {
             Ok(()) => {
                 self.refresh_dictionaries(true);
-                (CommandResult::Accepted, Vec::new())
+                // 件数だけでなく語の行も返す。返さないと画面は離れて戻るまで古いままになる。
+                (CommandResult::Accepted, self.dictionary_terms_event(id))
             }
             Err(rejection) => rejection,
         }
@@ -1110,12 +1111,26 @@ impl Core {
         });
         match result {
             Ok(changed) => {
-                if changed {
+                let events = if changed {
                     self.refresh_dictionaries(true);
-                }
-                (CommandResult::Accepted, Vec::new())
+                    self.dictionary_terms_event(id)
+                } else {
+                    Vec::new()
+                };
+                (CommandResult::Accepted, events)
             }
             Err(rejection) => rejection,
+        }
+    }
+
+    /// 今の語の一覧。読めなければ空（保存自体は成功している）。
+    fn dictionary_terms_event(&mut self, id: &str) -> Vec<CoreEvent> {
+        match self.with_store(|s| s.terms(id)) {
+            Ok(terms) => vec![CoreEvent::DictionaryTerms {
+                dictionary_id: id.to_owned(),
+                terms: terms.into_iter().map(to_view).collect(),
+            }],
+            Err(_) => Vec::new(),
         }
     }
 

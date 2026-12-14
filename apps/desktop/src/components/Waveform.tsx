@@ -49,6 +49,10 @@ export interface WaveformProps {
   onResync: () => void;
   onCollapse?: () => void;
   onCommand: (command: Command) => Promise<CommandResult>;
+  /** 左のチャンクペインに収める（幅は親に合わせる）。 */
+  embedded?: boolean;
+  selectedChunkIds?: ReadonlySet<string>;
+  onSelectChunk?: (chunkId: string, event: MouseEvent) => void;
 }
 
 function formatSample(samples: number, rate: number): string {
@@ -82,6 +86,9 @@ export function Waveform({
   onResync,
   onCollapse,
   onCommand,
+  embedded = false,
+  selectedChunkIds,
+  onSelectChunk,
 }: WaveformProps) {
   const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
   const total = document?.audio?.totalSamples ?? 1;
@@ -415,7 +422,10 @@ export function Waveform({
   const toSample = Math.max(fromSample, toRatio * total);
 
   return (
-    <aside className={styles.pane} aria-label="縦型波形">
+    <aside
+      className={[styles.pane, embedded ? styles.embedded : ""].join(" ")}
+      aria-label="縦型波形"
+    >
       <div className={styles.header}>
         <h2 className={styles.title}>波形</h2>
         {canShowChannelView && (
@@ -540,14 +550,27 @@ export function Waveform({
               ))}
             </div>
           )}
-          {chunks.map((chunk, index) => (
-            <span
+          {chunks.map((chunk) => (
+            <button
               key={chunk.id}
-              className={styles.chunkLabel}
+              type="button"
+              className={[
+                styles.chunkLabel,
+                selectedChunkIds?.has(chunk.id) ? styles.chunkLabelOn : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               style={{ top: `${(chunk.end / total) * 100}%` }}
+              aria-pressed={selectedChunkIds?.has(chunk.id) ?? false}
+              aria-label={`チャンク区切り ${formatShort(chunk.end, rate)}`}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectChunk?.(chunk.id, event);
+              }}
             >
-              C{String(index + 1).padStart(2, "0")}
-            </span>
+              {formatShort(chunk.end, rate)}
+            </button>
           ))}
           {chunks.slice(0, -1).map((chunk) => {
             const provisional =

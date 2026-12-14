@@ -91,9 +91,17 @@
   color: var(--state-selected);
 }
 
-.feature {
+.feature,
+.featureQuiet {
   font-size: var(--type-meta-size);
+}
+
+.feature {
   color: var(--state-warning);
+}
+
+.featureQuiet {
+  color: var(--text-secondary);
 }
 
 .toggleRow {
@@ -133,8 +141,28 @@
   font-size: var(--type-ui-size);
 }
 
+.select,
+.valueBox {
+  width: 100%;
+  max-width: 100%;
+}
+
 .select {
   padding: 0 8px;
+}
+
+.valueBox {
+  overflow-wrap: anywhere;
+}
+
+.gapRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gapRow .input {
+  width: 88px;
 }
 
 .inline {

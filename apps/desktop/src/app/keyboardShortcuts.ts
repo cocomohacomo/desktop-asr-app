@@ -81,8 +81,8 @@ export const FIXED_SHORTCUTS: readonly {
   label: string;
   category: ShortcutCategory;
 }[] = [
-  { keys: "Enter / F2（発話）", label: "編集開始", category: "編集" },
-  { keys: "Enter（編集中）", label: "発話確定", category: "編集" },
+  { keys: "クリック（本文）", label: "キャレットを置く", category: "編集" },
+  { keys: "Enter（本文）", label: "発話確定", category: "編集" },
   {
     keys: "Esc（編集中・仮操作）",
     label: "破棄 / 仮境界取消",
@@ -120,10 +120,9 @@ const RESERVED: Record<string, string> = {
   "ctrl+q": "終了",
   "alt+f4": "ウィンドウを閉じる",
   "alt+tab": "ウィンドウの切り替え",
-  enter: "確定・編集開始",
+  enter: "発話確定",
   escape: "取り消し",
   tab: "フォーカス移動",
-  f2: "編集開始",
   "shift+tab": "フォーカス移動",
 };
 

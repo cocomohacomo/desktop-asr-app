@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::thread::{self};
 
-use contract::{Command, CommandResult, CoreEvent, RejectCode};
+use contract::{Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
 
 use super::{Actor, Message, SaveDone, audio_cache_failed, unavailable};
 use crate::playback::PlaybackAction;
@@ -325,14 +325,15 @@ impl Actor {
             match crate::lock::acquire(&t, &self.lock_owner) {
                 crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
                 crate::lock::Acquired::Unwritable(reason) => {
+                    let message =
+                        format!("保存先に書き込めません（{reason}）。保存先を選び直してください。");
                     return (
-                        CommandResult::rejected(
-                            RejectCode::FileAccess,
-                            format!(
-                                "保存先に書き込めません（{reason}）。保存先を選び直してください。"
-                            ),
-                        ),
-                        Vec::new(),
+                        CommandResult::rejected(RejectCode::FileAccess, message.clone()),
+                        vec![CoreEvent::Notice {
+                            level: NoticeLevel::Error,
+                            code: "saveFailed".into(),
+                            message,
+                        }],
                     );
                 }
                 crate::lock::Acquired::ReadOnly(reason) => {

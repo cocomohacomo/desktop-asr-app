@@ -242,6 +242,9 @@ export function LibrariesScreen({
             ))}
           </ul>
           <h2 className={styles.subheading}>バックアップ</h2>
+          {(voiceprints?.backups ?? []).length === 0 && (
+            <p className={styles.meta}>バックアップはまだありません。</p>
+          )}
           <ul className={styles.list}>
             {(voiceprints?.backups ?? []).map((backup) => (
               <li key={backup.id} className={styles.row}>
@@ -345,12 +348,12 @@ export function LibrariesScreen({
               プロジェクトで使う
             </Button>
           </div>
-          <div className={styles.toolbar}>
+          <div className={styles.bulk}>
             <textarea
-              className={styles.input}
+              className={styles.bulkInput}
               rows={3}
               value={bulkDraft}
-              placeholder={"一括置換（1行1語。reading は tab 区切り）"}
+              placeholder="1行に1語。読みがあればタブで続ける"
               onChange={(e) => setBulkDraft(e.target.value)}
             />
             <Button

@@ -17,6 +17,11 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { engineDetails } from "../app/engineDetails.ts";
+import {
+  MAX_SEGMENT_GAP,
+  MIN_SEGMENT_GAP,
+  clampSegmentGap,
+} from "../app/segmentGap.ts";
 import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
 import { Button } from "./Button.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
@@ -48,6 +53,9 @@ export interface AsrSettingsPaneProps {
   /** Partial の文字送り（この PC の表示の好み, UX-15）。 */
   partialRate?: number;
   onPartialRate?: (rate: number) => void;
+  /** 発話と発話のあいだ（px、この PC の表示の好み）。 */
+  segmentGap?: number;
+  onSegmentGap?: (gap: number) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
 }
@@ -62,12 +70,17 @@ function featureNote(features: FeatureEntry[], key: FeatureKey): string | null {
     case "experimental":
       return "試験的";
     case "modelDependent":
-      return "モデルによる";
+      return "モデル依存";
     case "unverified":
       return "未検証";
     case "unavailable":
       return `使えません: ${entry.state.reason}`;
   }
+}
+
+/** 使えないときだけ警告色にする。試験的・モデル依存は説明。 */
+function featureWarns(features: FeatureEntry[], key: FeatureKey): boolean {
+  return features.find((f) => f.key === key)?.state.kind === "unavailable";
 }
 
 function applyLabel(apply: AsrSettingsView["engine"]): string {
@@ -120,6 +133,8 @@ export function AsrSettingsPane({
   status = null,
   partialRate,
   onPartialRate,
+  segmentGap,
+  onSegmentGap,
   onCommand,
   onCollapse,
 }: AsrSettingsPaneProps) {
@@ -181,6 +196,7 @@ export function AsrSettingsPane({
     const note = disabledReason
       ? "未導入（任意）"
       : featureNote(features, feature);
+    const warned = Boolean(disabledReason) || featureWarns(features, feature);
     return (
       <div className={styles.toggleRow}>
         <div className={styles.toggleText}>
@@ -203,7 +219,7 @@ export function AsrSettingsPane({
           </span>
           {note && (
             <span
-              className={styles.feature}
+              className={warned ? styles.feature : styles.featureQuiet}
               title={disabledReason ?? undefined}
             >
               {note}
@@ -245,32 +261,60 @@ export function AsrSettingsPane({
           <EngineDetails rows={engineRows} />
         </Section>
 
-        {partialRate != null && onPartialRate && (
+        {(onPartialRate || onSegmentGap) && (
           <Section title="表示" defaultOpen={false}>
-            <div className={styles.field}>
-              <div className={styles.fieldHead}>
-                <label className={styles.label} htmlFor="partial-rate">
-                  認識途中の文字送り
-                </label>
-                <span className={styles.scope}>この PC</span>
+            {segmentGap != null && onSegmentGap && (
+              <div className={styles.field}>
+                <div className={styles.fieldHead}>
+                  <label className={styles.label} htmlFor="segment-gap">
+                    セグメントの間隔
+                  </label>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <span className={styles.gapRow}>
+                  <input
+                    id="segment-gap"
+                    className={styles.input}
+                    type="number"
+                    min={MIN_SEGMENT_GAP}
+                    max={MAX_SEGMENT_GAP}
+                    step={1}
+                    value={segmentGap}
+                    onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
+                      onSegmentGap(clampSegmentGap(Number(e.target.value)));
+                    }}
+                  />
+                  <span className={styles.scope}>px（既定 0）</span>
+                </span>
               </div>
-              <select
-                id="partial-rate"
-                className={styles.select}
-                value={partialRate}
-                onChange={(e) => onPartialRate(Number(e.target.value))}
-              >
-                {PARTIAL_RATES.map((rate) => (
-                  <option key={rate} value={rate}>
-                    {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
-                    {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
-                  </option>
-                ))}
-              </select>
-              <span className={styles.scope}>
-                表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
-              </span>
-            </div>
+            )}
+            {partialRate != null && onPartialRate && (
+              <div className={styles.field}>
+                <div className={styles.fieldHead}>
+                  <label className={styles.label} htmlFor="partial-rate">
+                    認識途中の文字送り
+                  </label>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <select
+                  id="partial-rate"
+                  className={styles.select}
+                  value={partialRate}
+                  onChange={(e) => onPartialRate(Number(e.target.value))}
+                >
+                  {PARTIAL_RATES.map((rate) => (
+                    <option key={rate} value={rate}>
+                      {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
+                      {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                    </option>
+                  ))}
+                </select>
+                <span className={styles.scope}>
+                  表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
+                </span>
+              </div>
+            )}
           </Section>
         )}
 
@@ -304,7 +348,7 @@ export function AsrSettingsPane({
               {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
             </span>
             {settings.recognitionModeNote && (
-              <span className={styles.feature}>
+              <span className={styles.scope}>
                 {settings.recognitionModeNote}
               </span>
             )}
@@ -390,15 +434,7 @@ export function AsrSettingsPane({
                 })
               }
             >
-              <option value="">
-                アプリ共通に従う（
-                {
-                  RECOGNITION_MODES.find(
-                    ([m]) => m === settings.recognitionMode,
-                  )?.[1]
-                }
-                ）
-              </option>
+              <option value="">アプリ共通に従う</option>
               {RECOGNITION_MODES.map(([mode, label]) => (
                 <option key={mode} value={mode}>
                   {label}
@@ -449,7 +485,13 @@ export function AsrSettingsPane({
                     .join("、")}
             </div>
             {featureNote(features, "dictionaryLive") && (
-              <span className={styles.feature}>
+              <span
+                className={
+                  featureWarns(features, "dictionaryLive")
+                    ? styles.feature
+                    : styles.featureQuiet
+                }
+              >
                 {featureNote(features, "dictionaryLive")}
               </span>
             )}
@@ -574,7 +616,13 @@ export function AsrSettingsPane({
               <span className={styles.label}>用語の候補を出す</span>
               <span className={styles.scope}>共通既定</span>
               {featureNote(features, "contextCorrection") && (
-                <span className={styles.feature}>
+                <span
+                  className={
+                    featureWarns(features, "contextCorrection")
+                      ? styles.feature
+                      : styles.featureQuiet
+                  }
+                >
                   {featureNote(features, "contextCorrection")}
                 </span>
               )}

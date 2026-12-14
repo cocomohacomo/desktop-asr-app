@@ -35,12 +35,14 @@ function NavItem({
   label,
   active,
   disabled = false,
+  title,
   onClick,
 }: {
   icon: LucideIcon;
   label: string;
   active: boolean;
   disabled?: boolean;
+  title?: string;
   onClick: () => void;
 }) {
   return (
@@ -49,6 +51,7 @@ function NavItem({
       className={[styles.navItem, active ? styles.navActive : ""].join(" ")}
       aria-current={active ? "page" : undefined}
       disabled={disabled}
+      title={title}
       onClick={active ? undefined : onClick}
     >
       <Icon size={16} aria-hidden="true" />
@@ -110,6 +113,9 @@ export function WorkspaceShell({
             label="検索・履歴"
             active={false}
             disabled={nav.searchDisabled}
+            title={
+              nav.searchDisabled ? "プロジェクトを開くと使えます" : undefined
+            }
             onClick={nav.onSearch}
           />
           <NavItem

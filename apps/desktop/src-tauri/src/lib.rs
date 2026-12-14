@@ -121,6 +121,7 @@ const EN_MODEL_DIR: &str = "models/sherpa-onnx-zipformer-en-2023-06-26";
 struct LiveEngines {
     library: Library,
     options: EngineOptions,
+    root: PathBuf,
     english: Result<PathBuf, String>,
     /// 声紋ストアが使える（話者識別で登録した人も識別する）。
     voiceprints: bool,
@@ -145,11 +146,18 @@ impl LiveEngines {
         Self {
             library,
             options,
+            root: root.to_path_buf(),
             english,
             voiceprints,
             memory_sampler: Mutex::new(MemorySampler::new()),
         }
     }
+}
+
+/// 文脈補正に要る軽量モデル（かな漢字表か n-gram）があるか。
+fn correction_ready(root: &Path) -> bool {
+    root.join("models/seibunka/kana_kanji.tsv").is_file()
+        || root.join("configs/seibunka_ngram.bin").is_file()
 }
 
 /// 認識モード → ライブラリの `input_mode`。
@@ -185,6 +193,11 @@ impl EngineFactory for LiveEngines {
             Ok(_) => S::ModelDependent,
             Err(reason) => unavailable(reason),
         };
+        let correction = if correction_ready(&self.root) {
+            S::Available
+        } else {
+            unavailable("文脈補正のモデルがありません。")
+        };
         vec![
             FeatureEntry {
                 key: K::Normalization,
@@ -192,7 +205,7 @@ impl EngineFactory for LiveEngines {
             },
             FeatureEntry {
                 key: K::ContextCorrection,
-                state: unavailable("認識ライブラリが補正候補をまだ公開していません。"),
+                state: correction,
             },
             FeatureEntry {
                 key: K::Diarization,
@@ -216,7 +229,7 @@ impl EngineFactory for LiveEngines {
             },
             FeatureEntry {
                 key: K::DictionaryLive,
-                state: unavailable("辞書の変更は録音・認識が終わってから反映します。"),
+                state: S::Available,
             },
         ]
     }
@@ -235,6 +248,8 @@ impl EngineFactory for LiveEngines {
     ) -> Result<Arc<dyn Recognizer>, String> {
         let mut options = self.options.clone();
         options.seibunka = Some(config.normalize);
+        // ライブラリの既定も有効。モデルがあるときだけ明示し、足りないときは警告を出さない。
+        options.correction_suggest = Some(correction_ready(&self.root));
         options.dictionary.clone_from(&config.dictionary);
         // 話者識別: 話者分離。声紋ストアが使えれば登録した人の識別も行う（native）。
         options.diarization = config.speakers && self.library.info().diarization_available;

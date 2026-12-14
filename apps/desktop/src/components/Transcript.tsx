@@ -8,29 +8,26 @@ import type {
   TextSpan,
 } from "@desktop-asr/contract";
 import { X } from "lucide-react";
+import { createPortal } from "react-dom";
 import {
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
 import { formatClock } from "../app/format.ts";
-import { primarySpeakerLabel, speakerTextParts } from "../app/speakerText.ts";
+import { markedTextRuns } from "../app/suggestionMarks.ts";
+import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
   VOICEPRINT_CONDITIONS,
   voiceprintEnrollBlocker,
 } from "../app/voiceprintEligibility.ts";
-import {
-  graphemeCaretOffset,
-  graphemeLength,
-  graphemeOffsetFromCodeUnit,
-  graphemeSlice,
-} from "../app/textOffsets.ts";
 import {
   NON_TEXT_ATTR,
   SEGMENT_TEXT_ATTR,
@@ -39,7 +36,6 @@ import {
   selectionSpan,
   spanEditOp,
   spanText,
-  domPointIn,
   extendStep,
   startsComposition,
 } from "../app/documentSelection.ts";
@@ -49,7 +45,12 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { SpeakerManager } from "./SpeakerManager.tsx";
 import { Toggle } from "./Toggle.tsx";
+import { DEFAULT_SEGMENT_GAP } from "../app/segmentGap.ts";
 import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
+import {
+  moveCaretVertically,
+  type CaretGoal,
+} from "../app/verticalCaret.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
 import styles from "./Transcript.module.css";
 
@@ -59,11 +60,251 @@ const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
   homophone: "同音異義",
 };
 
+interface SuggestionUi {
+  show: (segmentId: string, element: HTMLElement) => void;
+  hide: () => void;
+}
+
+/** 本文要素から、話者名など本文でない文字を除いた文字列。 */
+function editablePlainText(host: HTMLElement): string {
+  const walker = host.ownerDocument.createTreeWalker(
+    host,
+    NodeFilter.SHOW_TEXT,
+  );
+  let text = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest(`[${NON_TEXT_ATTR}]`)) continue;
+    text += node.textContent ?? "";
+  }
+  return text.replaceAll(/\r?\n/g, "");
+}
+
+function paintTextRuns(
+  host: HTMLElement,
+  segment: SegmentView,
+  runs: ReturnType<typeof markedTextRuns>,
+  suggestions: SuggestionUi,
+) {
+  const doc = host.ownerDocument;
+  host.replaceChildren();
+  runs.forEach((run, index) => {
+    const wrap = doc.createElement("span");
+    if (
+      run.speaker &&
+      segment.speakerSpans.length > 1 &&
+      runs[index - 1]?.speaker !== run.speaker
+    ) {
+      const label = doc.createElement("span");
+      label.className = styles.inlineSpeaker ?? "";
+      label.setAttribute(NON_TEXT_ATTR, "");
+      label.contentEditable = "false";
+      label.textContent = run.speaker;
+      wrap.append(label);
+    }
+    if (run.suggestions.length > 0) {
+      const mark = doc.createElement("span");
+      mark.className = styles.suggestionMark ?? "";
+      mark.textContent = run.text;
+      mark.addEventListener("mouseenter", () =>
+        suggestions.show(segment.id, mark),
+      );
+      mark.addEventListener("mouseleave", () => suggestions.hide());
+      wrap.append(mark);
+    } else {
+      wrap.append(run.text);
+    }
+    host.append(wrap);
+  });
+}
+
+function placeCaret(host: HTMLElement, at: "start" | "end") {
+  const selection = host.ownerDocument.defaultView?.getSelection();
+  if (!selection) return;
+  const range = host.ownerDocument.createRange();
+  range.selectNodeContents(host);
+  range.collapse(at === "start");
+  selection.removeAllRanges();
+  selection.addRange(range);
+  host.focus();
+}
+
+/**
+ * 発話本文。クリックでその位置にキャレットを置き、ドラッグで範囲を選ぶ。
+ * Enter で確定、Esc で編集開始時の本文へ戻す。操作ボタンは出さない。
+ */
+function SegmentText({
+  segment,
+  runs,
+  editable,
+  suggestions,
+  caretGoal,
+  onCommit,
+  onDirty,
+  onActivate,
+}: {
+  segment: SegmentView;
+  runs: ReturnType<typeof markedTextRuns>;
+  editable: boolean;
+  suggestions: SuggestionUi;
+  caretGoal: CaretGoal;
+  onCommit: (segment: SegmentView, text: string) => Promise<boolean>;
+  onDirty: (segmentId: string, dirty: boolean) => void;
+  onActivate: (segmentId: string) => void;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const dirty = useRef(false);
+  const pending = useRef<string | null>(null);
+  const runsRef = useRef(runs);
+  const suggestionsRef = useRef(suggestions);
+  const onCommitRef = useRef(onCommit);
+  const onDirtyRef = useRef(onDirty);
+  runsRef.current = runs;
+  suggestionsRef.current = suggestions;
+  onCommitRef.current = onCommit;
+  onDirtyRef.current = onDirty;
+
+  const restore = () => {
+    const host = ref.current;
+    if (!host) return;
+    pending.current = null;
+    dirty.current = false;
+    onDirtyRef.current(segment.id, false);
+    paintTextRuns(host, segment, runsRef.current, suggestionsRef.current);
+  };
+
+  useLayoutEffect(() => {
+    const host = ref.current;
+    if (!host) return;
+    if (pending.current !== null) {
+      if (segment.text !== pending.current) return;
+      pending.current = null;
+      dirty.current = false;
+      onDirtyRef.current(segment.id, false);
+    } else if (dirty.current) {
+      return;
+    } else if (
+      host === host.ownerDocument.activeElement ||
+      host.contains(host.ownerDocument.activeElement)
+    ) {
+      return;
+    }
+    paintTextRuns(host, segment, runs, suggestionsRef.current);
+  }, [segment, runs]);
+
+  const moveCaret = (step: -1 | 1) => {
+    const host = ref.current;
+    if (!host) return false;
+    const root = host.closest("section");
+    const nodes = [
+      ...(root?.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`) ?? []),
+    ].filter((node) => node.isContentEditable);
+    const index = nodes.indexOf(host);
+    const next = nodes[index + step];
+    if (!next) return false;
+    placeCaret(next, step < 0 ? "end" : "start");
+    return true;
+  };
+
+  return (
+    <p
+      ref={ref}
+      {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
+      className={styles.text}
+      contentEditable={editable}
+      suppressContentEditableWarning
+      spellCheck={false}
+      title={segment.locked ? "再認識中のため編集できません" : undefined}
+      onMouseDown={() => {
+        caretGoal.x = null;
+      }}
+      onFocus={() => onActivate(segment.id)}
+      onInput={(event) => {
+        const next = editablePlainText(event.currentTarget);
+        const changed = next !== segment.text;
+        dirty.current = changed;
+        onDirtyRef.current(segment.id, changed);
+      }}
+      onPaste={(event) => {
+        if (!editable) return;
+        event.preventDefault();
+        const text = event.clipboardData
+          .getData("text/plain")
+          .replaceAll(/\r?\n/g, "");
+        event.currentTarget.ownerDocument.execCommand(
+          "insertText",
+          false,
+          text,
+        );
+      }}
+      onKeyDown={(event) => {
+        if (!editable || event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const host = event.currentTarget;
+          const next = editablePlainText(host);
+          if (next === segment.text) {
+            dirty.current = false;
+            onDirtyRef.current(segment.id, false);
+            return;
+          }
+          pending.current = next;
+          void onCommitRef.current(segment, next).then((ok) => {
+            if (!ok) pending.current = null;
+          });
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          restore();
+          return;
+        }
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          if (event.altKey || event.ctrlKey || event.metaKey) return;
+          event.preventDefault();
+          moveCaretVertically(
+            event.currentTarget,
+            event.key === "ArrowUp" ? -1 : 1,
+            event.shiftKey,
+            caretGoal,
+          );
+          return;
+        }
+        caretGoal.x = null;
+        if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+          return;
+        }
+        const host = event.currentTarget;
+        const selection = host.ownerDocument.defaultView?.getSelection();
+        if (!selection || !selection.isCollapsed) return;
+        const point =
+          selection.focusNode === null
+            ? null
+            : pointFromDom(selection.focusNode, selection.focusOffset);
+        if (!point || point.segmentId !== segment.id) return;
+        const length = editablePlainText(host).length;
+        if (
+          event.key === "ArrowLeft" &&
+          point.codeUnit === 0
+        ) {
+          if (moveCaret(-1)) event.preventDefault();
+        } else if (
+          event.key === "ArrowRight" &&
+          point.codeUnit === length
+        ) {
+          if (moveCaret(1)) event.preventDefault();
+        }
+      }}
+    />
+  );
+}
+
 export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
   /** Partial の文字送りの速さ（文字/秒、0 は送らない, UX-15）。 */
   partialRate?: number;
+  /** 発話と発話のあいだ（px）。右の表示設定。 */
+  segmentGap?: number;
   readOnly?: boolean;
   focusSegmentId?: string | null;
   /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
@@ -83,28 +324,12 @@ export interface TranscriptProps {
   onEditingChange?: (editing: boolean) => void;
 }
 
-function groupSuggestions(
-  suggestions: SuggestionView[],
-): Map<string, SuggestionView[]> {
-  const groups = new Map<string, SuggestionView[]>();
-  for (const suggestion of suggestions) {
-    const key = `${suggestion.from}:${suggestion.to}`;
-    const list = groups.get(key) ?? [];
-    list.push(suggestion);
-    groups.set(key, list);
-  }
-  return groups;
-}
-
-function excerpt(text: string, from: number, to: number): string {
-  return graphemeSlice(text, from, to);
-}
-
 /** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
 export function Transcript({
   document,
   partial,
   partialRate = DEFAULT_PARTIAL_RATE,
+  segmentGap = DEFAULT_SEGMENT_GAP,
   readOnly = false,
   focusSegmentId = null,
   followSegmentId = null,
@@ -123,64 +348,73 @@ export function Transcript({
       new Map((document?.speakers ?? []).map((s) => [s.id, s.name] as const)),
     [document?.speakers],
   );
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  /** 編集を始めた時点の本文と文書 revision。差分と古い revision の判定の基点。 */
-  const [editBase, setEditBase] = useState<{
-    text: string;
-    docRevision: number;
-  } | null>(null);
-  /** 編集を始めた直後に置くキャレット（隣の Segment へ移ったとき）。 */
-  const initialCaretRef = useRef<"start" | "end">("start");
-  const caretOffsetRef = useRef<number | null>(0);
-  const [caretValid, setCaretValid] = useState(true);
-  /** 下書きを残したまま移ろうとした先（確定・破棄・編集に戻るを選ぶまで移らない）。 */
-  const [pendingLeave, setPendingLeave] = useState<SegmentView | null>(null);
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
     () => new Set(),
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [currentSegmentId, setCurrentSegmentId] = useState<string | null>(
+    null,
+  );
+  const caretGoal = useRef<CaretGoal>({ x: null }).current;
   const [confirmMerge, setConfirmMerge] = useState(false);
   const [pendingVoiceprint, setPendingVoiceprint] = useState<{
     segmentId: string;
     displayName: string;
   } | null>(null);
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
+  const [openSuggestion, setOpenSuggestion] = useState<{
+    segmentId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const suggestionHideTimer = useRef<number | null>(null);
+  const suggestionUi = useRef({
+    show: (_segmentId: string, _element: HTMLElement) => {},
+    hide: () => {},
+    cancelHide: () => {},
+  });
+  suggestionUi.current.show = (segmentId, element) => {
+    if (suggestionHideTimer.current !== null) {
+      window.clearTimeout(suggestionHideTimer.current);
+      suggestionHideTimer.current = null;
+    }
+    const rect = element.getBoundingClientRect();
+    const width = 220;
+    const left = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - width - 8),
+    );
+    const estimated = 80;
+    const below = rect.bottom + 4;
+    const top =
+      below + estimated > window.innerHeight && rect.top > estimated
+        ? Math.max(8, rect.top - estimated)
+        : below;
+    setOpenSuggestion({ segmentId, top, left });
+  };
+  suggestionUi.current.hide = () => {
+    if (suggestionHideTimer.current !== null) {
+      window.clearTimeout(suggestionHideTimer.current);
+    }
+    suggestionHideTimer.current = window.setTimeout(() => {
+      setOpenSuggestion(null);
+    }, 160);
+  };
+  suggestionUi.current.cancelHide = () => {
+    if (suggestionHideTimer.current !== null) {
+      window.clearTimeout(suggestionHideTimer.current);
+      suggestionHideTimer.current = null;
+    }
+  };
   const [showSpeakers, setShowSpeakers] = useState(true);
-  const [showTimes, setShowTimes] = useState(true);
   const [managingSpeakers, setManagingSpeakers] = useState(false);
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const dirtyIds = useRef(new Set<string>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
   latest.current = { onCommand, onActiveSegment };
-  const editingSegment = editingId
-    ? (document?.segments.find((s) => s.id === editingId) ?? null)
-    : null;
-  const dirty =
-    editingSegment !== null && editBase !== null && draft !== editBase.text;
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
-  useEffect(() => {
-    onEditingChangeRef.current?.(dirty);
-  }, [dirty]);
-
-  useEffect(() => {
-    if (!editingId || !document) return;
-    const stillThere = document.segments.some((s) => s.id === editingId);
-    if (!stillThere) {
-      setEditingId(null);
-      setDraft("");
-      setEditBase(null);
-    }
-  }, [document, editingId]);
-
-  useEffect(() => {
-    const textarea = editorRef.current;
-    if (!editingId || !textarea) return;
-    const at = initialCaretRef.current === "end" ? textarea.value.length : 0;
-    textarea.setSelectionRange(at, at);
-  }, [editingId]);
 
   useEffect(() => {
     if (!focusSegmentId) return;
@@ -198,162 +432,29 @@ export function Transcript({
     setHiddenAutoReplace(new Set());
   };
 
-  const startEditing = (
-    segment: SegmentView,
-    caret: "start" | "end" = "start",
-  ) => {
-    clearAutoReplaceHints();
-    initialCaretRef.current = caret;
-    setEditingId(segment.id);
-    setDraft(segment.text);
-    setEditBase({
-      text: segment.text,
-      docRevision: document?.docRevision ?? 0,
-    });
-    caretOffsetRef.current = caret === "end" ? graphemeLength(segment.text) : 0;
-    setCaretValid(true);
+  const noteDirty = (segmentId: string, isDirty: boolean) => {
+    const ids = dirtyIds.current;
+    if (isDirty) ids.add(segmentId);
+    else ids.delete(segmentId);
+    onEditingChangeRef.current?.(ids.size > 0);
+    const editingClass = styles.editing;
+    if (!editingClass) return;
+    window.document
+      .getElementById(`segment-${segmentId}`)
+      ?.classList.toggle(editingClass, isDirty);
   };
 
-  const beginEdit = (
-    segment: SegmentView,
-    caret: "start" | "end" = "start",
-  ) => {
-    if (readOnly || segment.locked) return;
-    if (dirty && editingId !== segment.id) {
-      // 下書きを黙って捨てない（pen.dev APP-16: 確定・破棄・編集に戻るを選ばせる）。
-      setPendingLeave(segment);
-      return;
-    }
-    startEditing(segment, caret);
-  };
-
-  const cancelEdit = () => {
-    setEditingId(null);
-    setDraft("");
-    setEditBase(null);
-    caretOffsetRef.current = null;
-    setCaretValid(true);
-  };
-
-  const commitEdit = async (segment: SegmentView) => {
-    const base = editBase ?? {
-      text: segment.text,
-      docRevision: document?.docRevision ?? 0,
-    };
-    // 全文置換は文字ごとの時刻・話者を失うので、編集開始時点の本文との差分だけを送る。
-    // 編集中に届いた Final などはコアが編集開始の revision から合成する。
-    const ops = minimalSegmentOps(segment.id, base.text, draft);
-    if (!document || ops.length === 0) {
-      cancelEdit();
-      return true;
-    }
+  const commitText = async (segment: SegmentView, text: string) => {
+    // 全文置換は文字ごとの時刻・話者を失うので、いまの本文との差分だけを送る。
+    const ops = minimalSegmentOps(segment.id, segment.text, text);
+    if (!document || ops.length === 0) return true;
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
-      baseDocRevision: base.docRevision,
+      baseDocRevision: document.docRevision,
       ops,
     });
     if (result.status === "rejected") return false;
-    cancelEdit();
     clearAutoReplaceHints();
-    return true;
-  };
-
-  /** 前後の編集できる Segment（ロック中は飛ばす）。 */
-  const neighbourSegment = (segmentId: string, step: -1 | 1) => {
-    const list = document?.segments ?? [];
-    let i = list.findIndex((s) => s.id === segmentId) + step;
-    while (i >= 0 && i < list.length) {
-      if (!list[i]!.locked) return list[i]!;
-      i += step;
-    }
-    return null;
-  };
-
-  const onEditorKeyDown = (
-    event: KeyboardEvent<HTMLTextAreaElement>,
-    segment: SegmentView,
-  ) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void commitEdit(segment);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      cancelEdit();
-    } else if (
-      !dirty &&
-      event.shiftKey &&
-      extendStep(event.key) &&
-      selectAcross(event.currentTarget, segment, event.key)
-    ) {
-      // 本文の端で Shift+矢印: 編集をやめ、隣の Segment へ続く選択にする（UX-04）。
-      event.preventDefault();
-    } else if (
-      !dirty &&
-      !event.shiftKey &&
-      (event.key === "ArrowUp" ||
-        event.key === "ArrowLeft" ||
-        event.key === "ArrowDown" ||
-        event.key === "ArrowRight")
-    ) {
-      // 未確定の変更が無ければ、本文の端から隣の Segment へキャレットを続けて移す。
-      const textarea = event.currentTarget;
-      const back = event.key === "ArrowUp" || event.key === "ArrowLeft";
-      const atEdge = back
-        ? textarea.selectionStart === 0 && textarea.selectionEnd === 0
-        : textarea.selectionStart === textarea.value.length &&
-          textarea.selectionEnd === textarea.value.length;
-      if (!atEdge) return;
-      const next = neighbourSegment(segment.id, back ? -1 : 1);
-      if (!next) return;
-      event.preventDefault();
-      startEditing(next, back ? "end" : "start");
-    }
-  };
-
-  /** 編集の後に作る表示中の本文の選択（編集欄が本文に戻ってから DOM に置く）。 */
-  const pendingSelectionRef = useRef<{
-    anchor: { segmentId: string; codeUnit: number };
-    focus: { segmentId: string; codeUnit: number };
-  } | null>(null);
-  useLayoutEffect(() => {
-    const pending = pendingSelectionRef.current;
-    if (editingId || !pending) return;
-    pendingSelectionRef.current = null;
-    const host = (id: string) =>
-      bodyRef.current?.querySelector(
-        `[${SEGMENT_TEXT_ATTR}="${CSS.escape(id)}"]`,
-      );
-    const anchorHost = host(pending.anchor.segmentId);
-    const focusHost = host(pending.focus.segmentId);
-    if (!anchorHost || !focusHost) return;
-    const a = domPointIn(anchorHost, pending.anchor.codeUnit);
-    const f = domPointIn(focusHost, pending.focus.codeUnit);
-    const selection = window.getSelection();
-    selection?.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
-    (focusHost as HTMLElement).focus({ preventScroll: true });
-  }, [editingId]);
-
-  /** 編集欄の端から隣の Segment へ選択を伸ばす。端でなければ false（編集欄の中で選ぶ）。 */
-  const selectAcross = (
-    textarea: HTMLTextAreaElement,
-    segment: SegmentView,
-    key: string,
-  ) => {
-    const back = key === "ArrowUp" || key === "ArrowLeft";
-    const caret =
-      textarea.selectionDirection === "backward"
-        ? textarea.selectionStart
-        : textarea.selectionEnd;
-    if (back ? caret !== 0 : caret !== textarea.value.length) return false;
-    const next = neighbourSegment(segment.id, back ? -1 : 1);
-    if (!next) return false;
-    const anchor = back ? textarea.selectionEnd : textarea.selectionStart;
-    pendingSelectionRef.current = {
-      anchor: { segmentId: segment.id, codeUnit: anchor },
-      focus: { segmentId: next.id, codeUnit: back ? next.text.length : 0 },
-    };
-    cancelEdit();
     return true;
   };
 
@@ -371,8 +472,12 @@ export function Transcript({
     return selectionSpan(document.segments, anchor, focus);
   };
 
+  const inSegmentText = (target: EventTarget | null) =>
+    target instanceof HTMLElement &&
+    Boolean(target.closest(`[${SEGMENT_TEXT_ATTR}]`));
+
   const editSelection = async (text: string, span?: TextSpan | null) => {
-    if (!document || readOnly || editingId) return false;
+    if (!document || readOnly) return false;
     const range = span ?? currentSelectionSpan();
     if (!range) return false;
     const ids = new Set(segmentsInSpan(document.segments, range));
@@ -400,7 +505,7 @@ export function Transcript({
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (editingId || readOnly) return;
+    if (readOnly || inSegmentText(event.target)) return;
     if (event.target instanceof HTMLTextAreaElement) return;
     if (event.target instanceof HTMLInputElement) return;
     if (event.target instanceof HTMLSelectElement) return;
@@ -441,14 +546,14 @@ export function Transcript({
   };
 
   const onBodyPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (editingId || readOnly) return;
+    if (readOnly || inSegmentText(event.target)) return;
     if (!currentSelectionSpan()) return;
     event.preventDefault();
     void editSelection(event.clipboardData.getData("text/plain"));
   };
 
   const onBodyCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (editingId || readOnly) return;
+    if (readOnly || inSegmentText(event.target)) return;
     const range = currentSelectionSpan();
     if (!range || !document) return;
     event.preventDefault();
@@ -461,71 +566,13 @@ export function Transcript({
 
   /** 左の欄（話者・時刻）を押して選ぶ。Ctrl・Shift で複数。 */
   const selectSegment = (segmentId: string, event: MouseEvent) => {
-    if (editingId) return;
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
     const next = new Set(multi ? selected : []);
     if (multi && next.has(segmentId)) next.delete(segmentId);
     else next.add(segmentId);
     setSelected(next);
+    setCurrentSegmentId(segmentId);
     latest.current.onActiveSegment?.([...next].at(-1) ?? null);
-  };
-
-  /** 編集中のカーソルの位置で分割する（編集中の文字は先に確定しない）。 */
-  const splitAtCaret = async (segment: SegmentView) => {
-    if (!document) return;
-    const textarea = editorRef.current;
-    const caret = textarea
-      ? graphemeOffsetFromCodeUnit(draft, textarea.selectionStart)
-      : 0;
-    if (
-      draft !== segment.text ||
-      caret === null ||
-      caret <= 0 ||
-      caret >= graphemeLength(segment.text)
-    )
-      return;
-    clearAutoReplaceHints();
-    const result = await latest.current.onCommand({
-      type: "SplitSegment",
-      baseDocRevision: document.docRevision,
-      at: { segmentId: segment.id, offset: caret },
-    });
-    if (result.status !== "rejected") cancelEdit();
-  };
-
-  const updateCaretOffset = (
-    text: string,
-    selectionStart: number,
-    selectionEnd: number,
-  ) => {
-    const offset = graphemeCaretOffset(text, selectionStart, selectionEnd);
-    caretOffsetRef.current = offset;
-    setCaretValid(offset !== null);
-  };
-
-  const assignSpeakerAtCaret = async (
-    segment: SegmentView,
-    speakerId: string | null,
-  ) => {
-    const caretOffset = caretOffsetRef.current;
-    if (
-      !document ||
-      caretOffset === null ||
-      segment.locked ||
-      readOnly ||
-      draft !== segment.text
-    )
-      return;
-    clearAutoReplaceHints();
-    await latest.current.onCommand({
-      type: "AssignSpeaker",
-      baseDocRevision: document.docRevision,
-      target: {
-        kind: "spanAt",
-        at: { segmentId: segment.id, offset: caretOffset },
-      },
-      speakerId,
-    });
   };
 
   const assignSpeaker = async (speakerId: string | null) => {
@@ -588,269 +635,57 @@ export function Transcript({
   const segmentList = useMemo(
     () =>
       segments.map((segment) => {
-        const editing = editingId === segment.id;
         const isSelected = selected.has(segment.id);
+        const isCurrent = segment.id === currentSegmentId;
         const showReplaced =
-          Boolean(segment.autoReplaced) &&
-          !hiddenAutoReplace.has(segment.id) &&
-          !editing;
+          Boolean(segment.autoReplaced) && !hiddenAutoReplace.has(segment.id);
         const classes = [
           styles.segment,
           segment.locked ? styles.locked : "",
           segment.editProtected ? styles.protected : "",
           showReplaced ? styles.replaced : "",
           isSelected ? styles.selected : "",
-          editing ? styles.editing : "",
+          isCurrent ? styles.current : "",
         ]
           .filter(Boolean)
           .join(" ");
-        const groups = groupSuggestions(
-          segment.suggestions.filter((s) => !silentGone.has(s.id)),
+        const suggestions = segment.suggestions.filter(
+          (item) => !silentGone.has(item.id),
         );
+        const textRuns = markedTextRuns(segment, names, suggestions);
         const speaker = primarySpeakerLabel(segment, names);
-        const textParts = speakerTextParts(segment, names);
         return (
           <article
             id={`segment-${segment.id}`}
             key={segment.id}
             className={classes}
           >
-            {(showSpeakers || showTimes) && (
+            {showSpeakers && (
               <button
                 type="button"
                 className={styles.gutter}
                 aria-pressed={isSelected}
-                aria-label={`${speaker} ${formatClock(segment.start, rate)} を選択`}
-                disabled={Boolean(editingId)}
+                aria-label={`${speaker} を選択`}
                 onClick={(e) => selectSegment(segment.id, e)}
               >
-                {showSpeakers && (
-                  <span className={styles.speaker}>
-                    <span className={styles.marker} aria-hidden />
-                    {speaker}
-                  </span>
-                )}
-                {showTimes && (
-                  <span className={styles.time}>
-                    {formatClock(segment.start, rate)}
-                  </span>
-                )}
+                <span className={styles.speaker}>{speaker}</span>
               </button>
             )}
             <span className={styles.boundary} aria-hidden />
             <div className={styles.content}>
-              {editing ? (
-                <>
-                  <textarea
-                    ref={editorRef}
-                    className={styles.editor}
-                    value={draft}
-                    aria-label="発話を編集"
-                    onChange={(e) => {
-                      setDraft(e.target.value);
-                      updateCaretOffset(
-                        e.target.value,
-                        e.currentTarget.selectionStart,
-                        e.currentTarget.selectionEnd,
-                      );
-                    }}
-                    onSelect={(e) => {
-                      updateCaretOffset(
-                        e.currentTarget.value,
-                        e.currentTarget.selectionStart,
-                        e.currentTarget.selectionEnd,
-                      );
-                    }}
-                    onKeyDown={(e) => onEditorKeyDown(e, segment)}
-                    autoFocus
-                  />
-                  <div className={styles.actions}>
-                    <Button
-                      variant="primary"
-                      onClick={() => void commitEdit(segment)}
-                    >
-                      確定（Enter）
-                    </Button>
-                    <Button onClick={cancelEdit}>破棄（Esc）</Button>
-                    <Button
-                      disabled={draft !== segment.text}
-                      title={
-                        draft !== segment.text
-                          ? "先に確定してから分割してください"
-                          : "カーソルの位置で 2 つに分けます"
-                      }
-                      onClick={() => void splitAtCaret(segment)}
-                    >
-                      カーソル位置で分割
-                    </Button>
-                    <label className={styles.speakerSelect}>
-                      カーソル位置の話者
-                      <select
-                        aria-label="カーソル位置の話者を変更"
-                        value=""
-                        disabled={
-                          readOnly ||
-                          segment.locked ||
-                          draft !== segment.text ||
-                          !caretValid
-                        }
-                        title={
-                          draft !== segment.text
-                            ? "先に本文を確定してから話者を変更してください"
-                            : !caretValid
-                              ? "カーソルを文字の境界に移動してください"
-                              : "カーソル位置の話者spanだけを変更します"
-                        }
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          if (value === "") return;
-                          void assignSpeakerAtCaret(
-                            segment,
-                            value === "__none" ? null : value,
-                          );
-                        }}
-                      >
-                        <option value="">変更…</option>
-                        {speakers.map((speaker) => (
-                          <option key={speaker.id} value={speaker.id}>
-                            {speaker.name}
-                          </option>
-                        ))}
-                        <option value="__none">未割当</option>
-                      </select>
-                    </label>
-                    <span className={styles.draftHint}>
-                      別のセグメントに移る前に、確定または破棄
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <p
-                  {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
-                  className={styles.text}
-                  tabIndex={readOnly || segment.locked ? -1 : 0}
-                  role="button"
-                  aria-label="発話を編集"
-                  onDoubleClick={() => beginEdit(segment)}
-                  onKeyDown={(event) => {
-                    if (readOnly || segment.locked) return;
-                    if (event.key === "Enter" || event.key === "F2") {
-                      event.preventDefault();
-                      beginEdit(segment);
-                    }
-                  }}
-                  title={
-                    segment.locked
-                      ? "再認識中のため編集できません"
-                      : "ダブルクリック・Enter・F2 で編集"
-                  }
-                >
-                  {textParts.map((part, index) => (
-                    <span key={index}>
-                      {part.speaker &&
-                        segment.speakerSpans.length > 1 &&
-                        textParts[index - 1]?.speaker !== part.speaker && (
-                          <span
-                            className={styles.inlineSpeaker}
-                            {...{ [NON_TEXT_ATTR]: "" }}
-                          >
-                            {part.speaker}
-                          </span>
-                        )}
-                      {part.text}
-                    </span>
-                  ))}
-                </p>
-              )}
-              {!editing && segment.locked && (
+              <SegmentText
+                segment={segment}
+                runs={textRuns}
+                editable={!readOnly && !segment.locked}
+                suggestions={suggestionUi.current}
+                caretGoal={caretGoal}
+                onCommit={(current, text) => commitText(current, text)}
+                onDirty={noteDirty}
+                onActivate={setCurrentSegmentId}
+              />
+              {segment.locked && (
                 <span className={styles.lockReason}>再認識でロック</span>
               )}
-              {showReplaced && segment.autoReplaced && (
-                <span className={styles.hint}>
-                  自動で
-                  {segment.autoReplaced.kind === "normalized"
-                    ? "正文化"
-                    : "補正"}
-                  しました（元に戻すで戻せます）
-                </span>
-              )}
-              {[...groups.entries()].map(([key, items]) => {
-                const sample = items[0]!;
-                return (
-                  <div key={key} className={styles.suggestions}>
-                    {items.map((suggestion) => (
-                      <span key={suggestion.id} className={styles.chip}>
-                        <span className={styles.chipKind}>
-                          {SUGGESTION_KIND[suggestion.kind]}
-                        </span>
-                        「
-                        {excerpt(segment.text, suggestion.from, suggestion.to)}
-                        」→「
-                        {suggestion.replacement}」
-                        <Button
-                          variant="primary"
-                          disabled={
-                            documentRevision === undefined || segment.locked
-                          }
-                          onClick={() => {
-                            if (documentRevision === undefined) return;
-                            clearAutoReplaceHints();
-                            void latest.current
-                              .onCommand({
-                                type: "ApplySuggestion",
-                                baseDocRevision: documentRevision,
-                                segmentId: segment.id,
-                                suggestionId: suggestion.id,
-                              })
-                              .then((result) => {
-                                if (
-                                  result.status === "rejected" &&
-                                  result.code === "UnknownItem"
-                                ) {
-                                  setSilentGone((current) =>
-                                    new Set(current).add(suggestion.id),
-                                  );
-                                }
-                              });
-                          }}
-                        >
-                          適用
-                        </Button>
-                        <Button
-                          disabled={!document || segment.locked}
-                          onClick={() => {
-                            clearAutoReplaceHints();
-                            void latest.current
-                              .onCommand({
-                                type: "DismissSuggestion",
-                                segmentId: segment.id,
-                                suggestionId: suggestion.id,
-                              })
-                              .then((result) => {
-                                if (
-                                  result.status === "rejected" &&
-                                  result.code === "UnknownItem"
-                                ) {
-                                  setSilentGone((current) =>
-                                    new Set(current).add(suggestion.id),
-                                  );
-                                }
-                              });
-                          }}
-                        >
-                          取り下げ
-                        </Button>
-                      </span>
-                    ))}
-                    {items.length > 1 && (
-                      <span className={styles.hint}>
-                        同じ箇所の候補 {items.length} 件（{sample.from}–
-                        {sample.to} 文字目）
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
             </div>
           </article>
         );
@@ -858,20 +693,67 @@ export function Transcript({
     [
       segments,
       documentRevision,
-      editingId,
-      draft,
       selected,
+      currentSegmentId,
+      caretGoal,
       hiddenAutoReplace,
       silentGone,
       showSpeakers,
-      showTimes,
       names,
       speakers,
-      caretValid,
       readOnly,
       rate,
     ],
   );
+
+  const applySuggestion = (segmentId: string, suggestionId: string) => {
+    if (documentRevision === undefined) return;
+    clearAutoReplaceHints();
+    setOpenSuggestion(null);
+    void latest.current
+      .onCommand({
+        type: "ApplySuggestion",
+        baseDocRevision: documentRevision,
+        segmentId,
+        suggestionId,
+      })
+      .then((result) => {
+        if (result.status === "rejected" && result.code === "UnknownItem") {
+          setSilentGone((current) => new Set(current).add(suggestionId));
+        }
+      });
+  };
+  const dismissSuggestion = (segmentId: string, suggestionId: string) => {
+    clearAutoReplaceHints();
+    setOpenSuggestion(null);
+    void latest.current
+      .onCommand({
+        type: "DismissSuggestion",
+        segmentId,
+        suggestionId,
+      })
+      .then((result) => {
+        if (result.status === "rejected" && result.code === "UnknownItem") {
+          setSilentGone((current) => new Set(current).add(suggestionId));
+        }
+      });
+  };
+  const openSegment = openSuggestion
+    ? (segments.find((segment) => segment.id === openSuggestion.segmentId) ??
+      null)
+    : null;
+  const openSuggestions =
+    openSegment?.suggestions.filter((item) => !silentGone.has(item.id)) ?? [];
+  useEffect(() => {
+    if (!openSuggestion) return;
+    const close = () => setOpenSuggestion(null);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [openSuggestion]);
 
   return (
     <section className={styles.pane} aria-label="文字起こし">
@@ -952,11 +834,19 @@ export function Transcript({
       <div
         className={[
           styles.body,
-          showSpeakers || showTimes ? "" : styles.noGutter,
+          showSpeakers ? "" : styles.noGutter,
         ].join(" ")}
+        style={
+          { "--segment-gap": `${segmentGap}px` } as CSSProperties
+        }
         ref={bodyRef}
         tabIndex={-1}
         onScroll={() => onUserScrollTranscript?.()}
+        onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && event.currentTarget.contains(next)) return;
+          setCurrentSegmentId(null);
+        }}
         onKeyDown={onBodyKeyDown}
         onPaste={onBodyPaste}
         onCut={onBodyCut}
@@ -984,7 +874,7 @@ export function Transcript({
             className={`${styles.segment} ${styles.partial}`}
             aria-live="polite"
           >
-            {(showSpeakers || showTimes) && (
+            {showSpeakers && (
               <span className={styles.gutter}>
                 <span className={styles.speaker}>認識途中</span>
               </span>
@@ -1019,14 +909,6 @@ export function Transcript({
             onChange={setShowSpeakers}
           />
         </span>
-        <span className={styles.option}>
-          時刻
-          <Toggle
-            checked={showTimes}
-            label="時刻を表示"
-            onChange={setShowTimes}
-          />
-        </span>
       </div>
 
       {managingSpeakers && document && (
@@ -1036,43 +918,6 @@ export function Transcript({
           onCommand={(command) => latest.current.onCommand(command)}
           onClose={() => setManagingSpeakers(false)}
           selectedSegmentIds={[...selected]}
-        />
-      )}
-      {pendingLeave && editingSegment && (
-        <ConfirmDialog
-          title="未確定の本文編集があります"
-          body="現在の発話を離れる操作はまだ実行していません。"
-          details={[
-            {
-              label: "対象",
-              text: `${formatClock(editingSegment.start, rate)} · 編集中の発話`,
-            },
-            {
-              label: "変更",
-              text: "確定で今回の編集を適用。破棄では今回の未確定入力だけを破棄し、元の確定本文は保持します。",
-            },
-            {
-              label: "取り消し",
-              text: "確定後はセッション内で元に戻せます。「編集に戻る」では入力を保持します。",
-            },
-          ]}
-          cancelLabel="編集に戻る"
-          secondaryLabel="破棄して移動"
-          confirmLabel="確定して移動"
-          onCancel={() => setPendingLeave(null)}
-          onSecondary={() => {
-            const target = pendingLeave;
-            setPendingLeave(null);
-            startEditing(target);
-          }}
-          onConfirm={() => {
-            const target = pendingLeave;
-            setPendingLeave(null);
-            void commitEdit(editingSegment).then((ok) => {
-              if (!ok) return;
-              startEditing(target);
-            });
-          }}
         />
       )}
       {confirmMerge && (
@@ -1155,6 +1000,51 @@ export function Transcript({
                 });
             }}
           />
+        )}
+      {openSuggestion &&
+        openSegment &&
+        openSuggestions.length > 0 &&
+        createPortal(
+          <div
+            className={styles.suggestionPopover}
+            role="group"
+            aria-label="候補"
+            style={{ top: openSuggestion.top, left: openSuggestion.left }}
+            onMouseEnter={() => suggestionUi.current.cancelHide()}
+            onMouseLeave={() => suggestionUi.current.hide()}
+          >
+            {openSuggestions.map((suggestion) => (
+              <span key={suggestion.id} className={styles.suggestionRow}>
+                <button
+                  type="button"
+                  className={styles.suggestionChoice}
+                  disabled={
+                    documentRevision === undefined || openSegment.locked
+                  }
+                  onClick={() =>
+                    applySuggestion(openSegment.id, suggestion.id)
+                  }
+                >
+                  <span className={styles.suggestionKind}>
+                    {SUGGESTION_KIND[suggestion.kind]}
+                  </span>
+                  {suggestion.replacement}
+                </button>
+                <button
+                  type="button"
+                  className={styles.suggestionDismiss}
+                  disabled={!document || openSegment.locked}
+                  aria-label={`${SUGGESTION_KIND[suggestion.kind]}を取り下げ`}
+                  onClick={() =>
+                    dismissSuggestion(openSegment.id, suggestion.id)
+                  }
+                >
+                  取り下げ
+                </button>
+              </span>
+            ))}
+          </div>,
+          window.document.body,
         )}
     </section>
   );

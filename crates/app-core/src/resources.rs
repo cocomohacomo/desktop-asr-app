@@ -11,7 +11,9 @@ use contract::{CoreEvent, FeatureEntry, FeatureKey};
 use crate::core::Core;
 
 /// これより空きが少なければ英語モデルを止める（MB, 仮）。
-pub const LOW_MEMORY_ENGLISH_MB: u64 = 2048;
+/// 8 GB 機では編集しながら空きが 2 GB を切ることがあり、約 70 MB の英語モデルまで
+/// 止めていた。話者識別と同じ 1 GB 未満だけ止める。
+pub const LOW_MEMORY_ENGLISH_MB: u64 = 1024;
 /// これより空きが少なければ話者識別も止める（MB, 仮。ライブラリの低メモリ構成と同じく話者分離を外す）。
 pub const LOW_MEMORY_DIARIZATION_MB: u64 = 1024;
 
@@ -81,10 +83,7 @@ mod tests {
     fn 空きメモリから止める機能を決める() {
         assert_eq!(limited_by_memory(None), Vec::new());
         assert_eq!(limited_by_memory(Some(8000)), Vec::new());
-        assert_eq!(
-            limited_by_memory(Some(1500)),
-            vec![FeatureKey::EnglishModel]
-        );
+        assert_eq!(limited_by_memory(Some(1500)), Vec::new());
         assert_eq!(
             limited_by_memory(Some(500)),
             vec![FeatureKey::EnglishModel, FeatureKey::Diarization]

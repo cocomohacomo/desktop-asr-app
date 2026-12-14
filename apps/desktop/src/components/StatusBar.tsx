@@ -18,6 +18,8 @@ export interface StatusBarProps {
   inputLevel?: number;
   /** 拒否の説明の「次の操作」を実行する（C1）。 */
   onAction?: (action: NoticeAction) => void;
+  /** 録音を止めた直後の案内。文字起こしには出さない。 */
+  recordingNote?: string | null;
 }
 
 function recordingLabel(status: StatusView): string {
@@ -102,6 +104,7 @@ export function StatusBar({
   lastResult,
   inputLevel = 0,
   onAction,
+  recordingNote = null,
 }: StatusBarProps) {
   const rejectAction =
     lastResult?.status === "rejected"
@@ -133,7 +136,7 @@ export function StatusBar({
         ) : (
           <MicOff size={16} aria-hidden />
         )}
-        {recordingLabel(status)}
+        {recordingNote ?? recordingLabel(status)}
       </span>
       {recording && (
         <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>

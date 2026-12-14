@@ -1,12 +1,26 @@
 ﻿# Windows 配布用に ASR 一式を apps\desktop\src-tauri\asr\ へ集める（Windows の上で）。
-#   tools\package\stage-asr.ps1 -Dist <sherpa-embed-asr の配布フォルダ> [-Out <出力先>]
+#   tools\package\stage-asr.ps1 -Dist <sherpa-embed-asr の配布フォルダ> [-Repo <ソース>] [-Out <出力先>]
 # 配布フォルダは sherpa-embed-asr の scripts\windows\pack_distro.ps1 が作る dist\sherpa-embed-asr
-# （bin\ と models\ を持つ）。最後に bin\asr_bundle_check.exe で揃っていることを確かめる。
+# （bin\ と models\ を持つ）。既定の配布物は CC BY-SA の句読点・正文化を入れないので、
+# -Repo にソースを渡すと configs の bin/tsv と models\seibunka と NOTICE を足す。
+# 最後に bin\asr_bundle_check.exe で揃っていることを確かめる。
 param(
   [Parameter(Mandatory = $true)][string]$Dist,
+  [string]$Repo = "",
   [string]$Out = (Join-Path $PSScriptRoot '..\..\apps\desktop\src-tauri\asr')
 )
 $ErrorActionPreference = 'Stop'
+
+function Copy-TextAssets([string]$FromDir, [string]$ToDir) {
+  if (-not (Test-Path $FromDir)) { return }
+  New-Item -ItemType Directory -Force -Path $ToDir | Out-Null
+  Get-ChildItem -Path $FromDir -File | Where-Object {
+    $_.Extension -in '.bin', '.tsv'
+  } | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $ToDir $_.Name) -Force
+  }
+}
+
 $Dist = (Resolve-Path $Dist).Path
 $lib = Join-Path $Dist 'bin\sherpa_embed_asr.dll'
 if (-not (Test-Path $lib)) { throw "$lib がありません" }
@@ -31,13 +45,30 @@ foreach ($line in Get-Content -Encoding UTF8 (Join-Path $PSScriptRoot 'asr-files
   }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Out 'configs') | Out-Null
-Copy-Item (Join-Path $Dist 'configs\*') (Join-Path $Out 'configs') -Include *.bin, *.tsv
+Copy-TextAssets (Join-Path $Dist 'configs') (Join-Path $Out 'configs')
 $licenses = Join-Path $Dist 'licenses'
 if (Test-Path $licenses) { Copy-Item -Recurse $licenses (Join-Path $Out 'licenses') }
 $license = Join-Path $Dist 'LICENSE'
 if (Test-Path $license) {
   New-Item -ItemType Directory -Force -Path (Join-Path $Out 'licenses') | Out-Null
   Copy-Item $license (Join-Path $Out 'licenses\sherpa-embed-asr.LICENSE.txt')
+}
+if ($Repo -ne "") {
+  $Repo = (Resolve-Path $Repo).Path
+  Copy-TextAssets (Join-Path $Repo 'configs') (Join-Path $Out 'configs')
+  $seibunka = Join-Path $Repo 'models\seibunka'
+  if (Test-Path $seibunka) {
+    $dst = Join-Path $Out 'models\seibunka'
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    Copy-Item (Join-Path $seibunka '*') $dst -Force
+  }
+  foreach ($notice in @('punct_ja_conv.NOTICE.txt', 'punct_ja_cv.NOTICE.txt', 'seibunka_ngram.NOTICE.txt')) {
+    $src = Join-Path $Repo "licenses\$notice"
+    if (Test-Path $src) {
+      New-Item -ItemType Directory -Force -Path (Join-Path $Out 'licenses') | Out-Null
+      Copy-Item $src (Join-Path $Out 'licenses') -Force
+    }
+  }
 }
 
 $check = Join-Path $Dist 'bin\asr_bundle_check.exe'

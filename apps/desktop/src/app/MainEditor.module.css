@@ -17,12 +17,17 @@
 }
 
 .center {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--layout-waveform-width);
+  display: flex;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-panel);
+}
+
+.center > * {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
 }
 
 .rail {
@@ -76,10 +81,6 @@
 
 .leftCollapsed.rightCollapsed {
   grid-template-columns: 40px minmax(0, 1fr) 40px;
-}
-
-.waveformCollapsed {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 .bannerSpacer {

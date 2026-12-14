@@ -1,7 +1,7 @@
 ﻿# インストール不要の Windows 版（ZIP）を作る（Windows の上で）。Linux からは pack-portable-windows.sh。
 #   pnpm --filter desktop build
 #   cargo build --release -p desktop-asr --features tauri/custom-protocol
-#   tools\package\stage-asr.ps1 -Dist <sherpa-embed-asr の配布フォルダ>
+#   tools\package\stage-asr.ps1 -Dist <sherpa-embed-asr の配布フォルダ> -Repo <ソース>
 #   tools\package\pack-portable.ps1
 param(
   [string]$Bin = "$PSScriptRoot\..\..\target\release",
@@ -10,11 +10,12 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
-$version = (Get-Content "$root\apps\desktop\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).version
+# ReadAllText は BOM を外す（Windows PowerShell 5.1 の ConvertFrom-Json は BOM 付きだと失敗する）。
+$version = ([System.IO.File]::ReadAllText("$root\apps\desktop\src-tauri\tauri.conf.json") | ConvertFrom-Json).version
 $name = "desktop-asr-$version-windows-x64-portable"
 
-foreach ($f in "desktop-asr.exe", "WebView2Loader.dll") {
-  if (-not (Test-Path "$Bin\$f")) { throw "$Bin\$f がありません（先にアプリを作ってください）" }
+if (-not (Test-Path "$Bin\desktop-asr.exe")) {
+  throw "$Bin\desktop-asr.exe がありません（先にアプリを作ってください）"
 }
 if (-not (Test-Path "$Asr\sherpa_embed_asr.dll")) { throw "$Asr\sherpa_embed_asr.dll がありません（stage-asr.ps1 で集めてください）" }
 
