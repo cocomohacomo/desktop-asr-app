@@ -223,7 +223,8 @@ impl EngineFactory for PanickyFactory {
 }
 
 /// エンジンが落ちたら、中の状態を信用せず同じ設定で作り直してから次の認識に使う。
-#[cfg(unix)] // DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
+#[cfg(unix)]
+// DirectorySyncUnavailable の環境では耐久開始バリアが意図的に認識を拒否する。
 #[test]
 fn エンジンが落ちたら作り直す() {
     let dir = dir("rebuild");
