@@ -972,7 +972,12 @@ impl Actor {
 
         // Keep the exact Active binding identity available for the later transition.
         debug_assert_eq!(active_binding.session_id, identity.2);
-        Ok(Some((identity.0, identity.1, identity.2, terminal_sequence)))
+        Ok(Some((
+            identity.0,
+            identity.1,
+            identity.2,
+            terminal_sequence,
+        )))
     }
 
     fn start_pending_recognition_terminal_save(&mut self, token: u64) -> Vec<CoreEvent> {
