@@ -2910,10 +2910,8 @@ mod cancellation_mailbox_order_tests {
         }
 
         fn drain_events(&self) {
-            let mut event = asr_adapter::AsrEvent::new(
-                asr_adapter::EventKind::Final,
-                "drained-final",
-            );
+            let mut event =
+                asr_adapter::AsrEvent::new(asr_adapter::EventKind::Final, "drained-final");
             event.seq = 41;
             send_asr(
                 &self.sender,
