@@ -170,6 +170,8 @@ enum Message {
     Saved(Box<SaveDone>),
     /// 別スレッドで読み込んだ .vdoc（応答はここで返す）。
     Opened(Box<project_io::OpenDone>),
+    /// Read-only startup inspection of project-owned ASR journals.
+    AsrRecoveryInspection(String, u64, Vec<CoreEvent>),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
     /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
@@ -609,6 +611,13 @@ impl Actor {
                 let reply = done.reply.clone();
                 let (result, events) = self.finish_open_project(*done);
                 self.complete_command(result, events, &reply);
+            }
+            Message::AsrRecoveryInspection(project_id, revision, events) => {
+                if self.core.project_state().project_id().to_string() == project_id
+                    && self.core.revision() == revision
+                {
+                    self.broadcast(&events);
+                }
             }
             Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
