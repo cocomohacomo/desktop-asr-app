@@ -941,8 +941,6 @@ impl Actor {
                     && binding.job_id == job.to_string()
                     && binding.generation == identity.1
                     && binding.session_id == identity.2
-                    && binding.generation == pending.generation
-                    && binding.session_id == pending.session_id
                     && binding.lifecycle == vdoc::RecoveryLifecycle::Active
                     && binding.terminal_sequence.is_none()
             })
@@ -990,6 +988,8 @@ impl Actor {
             Ok(bindings) => bindings.into_iter().find(|binding| {
                 binding.journal_id == pending.journal_id
                     && binding.job_id == pending.job.to_string()
+                    && binding.generation == pending.generation
+                    && binding.session_id == pending.session_id
                     && binding.lifecycle == vdoc::RecoveryLifecycle::Active
                     && binding.terminal_sequence.is_none()
             }),
