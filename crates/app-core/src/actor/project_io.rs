@@ -205,7 +205,7 @@ impl Actor {
         let bindings = match project.journal_recovery_bindings() {
             Ok(bindings) => bindings,
             Err(error) => {
-                let _ = self.sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
+                let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
                     level: NoticeLevel::Warning,
                     code: "asrRecoveryInspectionFailed".into(),
                     message: format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
@@ -214,7 +214,7 @@ impl Actor {
             }
         };
         let mut cursors = std::collections::HashMap::new();
-        let mut cursor_errors = 0_usize;
+        let mut cursor_errors = std::collections::HashSet::new();
         for binding in bindings.iter().filter(|binding| {
             binding.lifecycle == vdoc::RecoveryLifecycle::Active
         }) {
@@ -222,18 +222,19 @@ impl Actor {
                 Ok(sequence) => {
                     cursors.insert(binding.journal_id.clone(), sequence);
                 }
-                Err(_) => cursor_errors += 1,
+                Err(_) => { cursor_errors.insert(binding.journal_id.clone()); }
             }
         }
         let sender = self.sender.clone();
         let task = move || {
             let mut pending = 0_usize;
             let mut unresolved = 0_usize;
-            let mut invalid = cursor_errors;
+            let mut invalid = 0_usize;
+            let mut seen = std::collections::HashSet::new();
             let candidates = match discover_owned_journals_for_project(&directory, &project_id) {
                 Ok(candidates) => candidates,
                 Err(error) => {
-                    let _ = sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
+                    let _ = sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrRecoveryInspectionFailed".into(),
                         message: format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"),
@@ -243,6 +244,7 @@ impl Actor {
             };
 
             for candidate in candidates {
+                seen.insert(candidate.journal_id.clone());
                 let Some(binding) = bindings.iter().find(|binding| {
                     binding.journal_id == candidate.journal_id
                 }) else {
@@ -263,6 +265,10 @@ impl Actor {
                     unresolved += 1;
                     continue;
                 }
+                if cursor_errors.contains(&binding.journal_id) {
+                    invalid += 1;
+                    continue;
+                }
                 let Some(applied) = cursors.get(&binding.journal_id).copied() else {
                     invalid += 1;
                     continue;
@@ -279,6 +285,13 @@ impl Actor {
                         }
                     }
                     Ok(_) | Err(_) => invalid += 1,
+                }
+            }
+            for binding in bindings.iter().filter(|binding| {
+                binding.lifecycle == vdoc::RecoveryLifecycle::Active
+            }) {
+                if !seen.contains(&binding.journal_id) {
+                    unresolved += 1;
                 }
             }
 
@@ -303,7 +316,7 @@ impl Actor {
                     details.join("、")
                 ),
             };
-            let _ = sender.send(Message::AsrRecoveryInspection(vec![event]));
+            let _ = sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![event]));
         };
         if let Err(error) = thread::Builder::new()
             .name("asr-recovery-inspection".into())
