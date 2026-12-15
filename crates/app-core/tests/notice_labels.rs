@@ -1,8 +1,6 @@
 //! R29-4: コアが出す全ての Notice コードに、画面の見出し（`noticeLabels.ts`）がある。
 //! 見出しの無いコードは「お知らせ」になり、重要な失敗が埋もれるため。
 
-
-
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
@@ -65,7 +63,6 @@ fn string_literal(expr: &Expr) -> Option<String> {
 struct NoticeCodeVisitor {
     codes: Vec<String>,
 }
-
 
 fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
@@ -161,7 +158,8 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
 
 /// Collect literal Notice codes from Rust syntax, ignoring test-only items.
 fn codes_in(source: &str) -> Vec<String> {
-    let file = syn::parse_file(source).expect("Rust source used for Notice scanning must parse");
+    let file = syn::parse_file(source)
+        .expect("Rust source used for Notice scanning must parse");
     let mut visitor = NoticeCodeVisitor::default();
     visitor.visit_file(&file);
     visitor.codes
