@@ -2133,7 +2133,7 @@ fn cancel_recognizer_and_stop_feeder(
     recognizer: Option<&dyn Recognizer>,
     feeding: Option<&Feeding>,
 ) -> Result<(), String> {
-    let result = recognizer.map_or(Ok(()), |recognizer| recognizer.cancel());
+    let result = recognizer.map_or(Ok(()), Recognizer::cancel);
     if result.is_err()
         && let Some(feeding) = feeding
     {
