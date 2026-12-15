@@ -36,10 +36,10 @@ fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
     let mut segments = path.segments.iter().rev();
     segments
         .next()
-        .is_some_and(|segment| segment.ident.to_string() == name)
+        .is_some_and(|segment| segment.ident == name)
         && segments
             .next()
-            .is_some_and(|segment| segment.ident.to_string() == parent)
+            .is_some_and(|segment| segment.ident == parent)
 }
 
 #[derive(Default)]
@@ -103,7 +103,6 @@ fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Type(item) => &item.attrs,
         Item::Union(item) => &item.attrs,
         Item::Use(item) => &item.attrs,
-        Item::Verbatim(_) => &[],
         _ => &[],
     }
 }
@@ -114,7 +113,6 @@ fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
         ImplItem::Fn(item) => &item.attrs,
         ImplItem::Type(item) => &item.attrs,
         ImplItem::Macro(item) => &item.attrs,
-        ImplItem::Verbatim(_) => &[],
         _ => &[],
     }
 }
@@ -125,7 +123,6 @@ fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
         TraitItem::Fn(item) => &item.attrs,
         TraitItem::Type(item) => &item.attrs,
         TraitItem::Macro(item) => &item.attrs,
-        TraitItem::Verbatim(_) => &[],
         _ => &[],
     }
 }
