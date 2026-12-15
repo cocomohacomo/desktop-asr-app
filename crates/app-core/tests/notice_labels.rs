@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprStruct, ImplItemFn, ItemFn, ItemMod, Member, Meta,
-    Path as SynPath,
+    Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, Member, Meta, Path as SynPath,
+    TraitItem,
 };
 
 fn is_test_only(attrs: &[Attribute]) -> bool {
@@ -66,27 +66,69 @@ struct NoticeCodeVisitor {
     codes: Vec<String>,
 }
 
+
+fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        Item::Verbatim(_) => &[],
+    }
+}
+
+fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+    match item {
+        ImplItem::Const(item) => &item.attrs,
+        ImplItem::Fn(item) => &item.attrs,
+        ImplItem::Type(item) => &item.attrs,
+        ImplItem::Macro(item) => &item.attrs,
+        ImplItem::Verbatim(_) => &[],
+    }
+}
+
+fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+    match item {
+        TraitItem::Const(item) => &item.attrs,
+        TraitItem::Fn(item) => &item.attrs,
+        TraitItem::Type(item) => &item.attrs,
+        TraitItem::Macro(item) => &item.attrs,
+        TraitItem::Verbatim(_) => &[],
+    }
+}
+
 impl<'ast> Visit<'ast> for NoticeCodeVisitor {
-    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
-        // Skip the test module itself, not the rest of the source file.
-        if is_test_only(&item.attrs) {
+    fn visit_item(&mut self, item: &'ast Item) {
+        // Skip only the cfg(test) item; keep scanning the remainder of the file.
+        if is_test_only(item_attrs(item)) {
             return;
         }
-        visit::visit_item_mod(self, item);
+        visit::visit_item(self, item);
     }
 
-    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
-        if is_test_only(&item.attrs) {
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if is_test_only(impl_item_attrs(item)) {
             return;
         }
-        visit::visit_item_fn(self, item);
+        visit::visit_impl_item(self, item);
     }
 
-    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
-        if is_test_only(&item.attrs) {
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if is_test_only(trait_item_attrs(item)) {
             return;
         }
-        visit::visit_impl_item_fn(self, item);
+        visit::visit_trait_item(self, item);
     }
 
     fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
