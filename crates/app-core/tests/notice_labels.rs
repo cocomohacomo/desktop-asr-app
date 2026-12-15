@@ -8,6 +8,20 @@ use syn::{
     Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
 };
 
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
 fn is_test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attribute| {
         attribute.path().is_ident("test")
@@ -90,6 +104,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Union(item) => &item.attrs,
         Item::Use(item) => &item.attrs,
         Item::Verbatim(_) => &[],
+        _ => &[],
     }
 }
 
@@ -100,6 +115,7 @@ fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
         ImplItem::Type(item) => &item.attrs,
         ImplItem::Macro(item) => &item.attrs,
         ImplItem::Verbatim(_) => &[],
+        _ => &[],
     }
 }
 
@@ -110,6 +126,7 @@ fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
         TraitItem::Type(item) => &item.attrs,
         TraitItem::Macro(item) => &item.attrs,
         TraitItem::Verbatim(_) => &[],
+        _ => &[],
     }
 }
 
