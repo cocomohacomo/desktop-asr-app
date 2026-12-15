@@ -29,6 +29,7 @@ store.workspace = true
 batch.workspace = true
 vdoc.workspace = true
 serde_json.workspace = true
+syn = { version = "2", features = ["full", "visit"] }
 
 [lints]
 workspace = true
