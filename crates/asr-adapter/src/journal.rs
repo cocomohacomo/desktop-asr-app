@@ -1268,10 +1268,8 @@ mod owner_tests {
         // Keep discovery tests isolated: they scan every journal in the directory,
         // so sharing the process temp root lets parallel tests observe each other's
         // intentionally unowned journals and fail nondeterministically.
-        let directory = std::env::temp_dir().join(format!(
-            "asr-journal-owner-{}-{name}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("asr-journal-owner-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         directory.join("journal.journal")
