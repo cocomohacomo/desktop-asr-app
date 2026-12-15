@@ -127,6 +127,21 @@ fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> Core
     }
 }
 
+fn wait_for_named(
+    rx: &Receiver<CoreEvent>,
+    phase: &str,
+    pred: impl Fn(&CoreEvent) -> bool,
+) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("イベント待機フェーズ '{phase}' が失敗しました: {error}"));
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
 fn reject_code(result: &CommandResult) -> Option<RejectCode> {
     match result {
         CommandResult::Rejected { code, .. } => Some(*code),
@@ -473,8 +488,9 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
         }),
         CommandResult::Accepted
     );
-    wait_for(
+    wait_for_named(
         &rx,
+        "initial project save",
         |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
     );
 
@@ -487,8 +503,9 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
         let _ = rx.recv_timeout(Duration::from_millis(20));
     }
 
-    let job_id = match wait_for(
+    let job_id = match wait_for_named(
         &rx,
+        "recognition lock acquisition",
         |event| matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty()),
     ) {
         CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id.clone(),
@@ -517,11 +534,12 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     *released.lock().unwrap() = true;
     wake.notify_all();
 
-    wait_for(&rx, |event| {
+    wait_for_named(&rx, "drained FinalCommitted", |event| {
         matches!(event, CoreEvent::FinalCommitted { .. })
     });
-    wait_for(
+    wait_for_named(
         &rx,
+        "terminal snapshot save",
         |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
     );
 
