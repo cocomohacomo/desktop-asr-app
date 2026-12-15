@@ -785,7 +785,6 @@ mod journal_tests {
     }
 }
 
-
 #[cfg(test)]
 mod terminal_append_failure_tests {
     use super::*;
