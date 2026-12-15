@@ -117,6 +117,18 @@ impl ActiveJournal {
         self.signal.finalize_on_stop.store(true, Ordering::Release);
     }
 
+    /// Close callback acceptance and durably append the unique terminal boundary.
+    pub(super) fn append_terminal(&mut self) -> Result<u64, JournalError> {
+        if self.signal.failed.load(Ordering::Acquire) {
+            return Err(JournalError::InvalidHeader {
+                offset: self.journal.last_sequence(),
+                reason: "failed journal cannot be marked terminal",
+            });
+        }
+        self.signal.accept_events.store(false, Ordering::Release);
+        self.journal.append_terminal(self.generation)
+    }
+
     fn record_delivery(
         &mut self,
         delivery: Delivery,
