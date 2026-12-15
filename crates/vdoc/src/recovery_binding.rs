@@ -407,6 +407,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_cancelled_terminal_save_can_restore_exact_binding_to_active() {
+        let mut preserved = Preserved::default();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
+            .unwrap();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Cancelled, Some(7)))
+            .unwrap();
+        assert!(
+            preserved
+                .restore_active_journal_recovery_binding("0123456789abcdef0123456789abcdef", 7)
+                .unwrap()
+        );
+        assert_eq!(
+            preserved.journal_recovery_bindings().unwrap(),
+            vec![binding(RecoveryLifecycle::Active, None)]
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_ids_invalid_generation_and_invalid_terminal_state() {
         let mut preserved = Preserved::default();
         let active = binding(RecoveryLifecycle::Active, None);
