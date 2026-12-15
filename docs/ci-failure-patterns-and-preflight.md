@@ -34,7 +34,7 @@ This document records failure modes observed in the repository CI and the checks
   - Scope code-field extraction to an open `CoreEvent::Notice { ... }` literal and track balanced brace depth; do not use the last closing brace as a proxy for the current struct boundary.
   - Add regression cases for unrelated structs before and after a valid Notice block, plus nested level expressions and shorthand fields.
   - Verify both directions: all discovered Notice codes have UI labels, and the committed IPC fixture exactly matches generated serialization.
-  - When a fixture test fails, inspect the generated/expected set and scanner input before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch. A code can be a legitimate Notice emitted through a positional constructor even when its struct-literal occurrence was filtered; preserve it unless source inspection proves it is not a Notice.
+  - When a fixture test fails, inspect the generated/expected set and scanner input before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch. Do not infer that a removed fixture code is valid merely because positional constructors exist elsewhere. Confirm the exact code is emitted by a Notice constructor or found by the Notice-code scanner before restoring it. In this incident, `asrUnavailable` was not in the generated Notice-code set and had to remain absent.
   - A lexical scanner remains a constrained compromise. If Rust syntax patterns outgrow the tested subset, move to a syntax-aware parser rather than layering more substring heuristics.
 
 ### 5. Cross-platform test parity
