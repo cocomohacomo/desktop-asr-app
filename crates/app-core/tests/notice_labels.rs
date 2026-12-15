@@ -28,19 +28,28 @@ fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
             .is_some_and(|segment| segment.ident.to_string() == parent)
 }
 
-fn is_notice_level(expr: &Expr) -> bool {
-    match expr {
-        Expr::Path(path) => path
-            .path
-            .segments
+#[derive(Default)]
+struct NoticeLevelPathVisitor(bool);
+
+impl<'ast> Visit<'ast> for NoticeLevelPathVisitor {
+    fn visit_expr_path(&mut self, expression: &'ast syn::ExprPath) {
+        let segments = &expression.path.segments;
+        if segments
             .iter()
             .rev()
             .nth(1)
-            .is_some_and(|segment| segment.ident == "NoticeLevel"),
-        Expr::Paren(paren) => is_notice_level(&paren.expr),
-        Expr::Group(group) => is_notice_level(&group.expr),
-        _ => false,
+            .is_some_and(|segment| segment.ident == "NoticeLevel")
+        {
+            self.0 = true;
+        }
+        visit::visit_expr_path(self, expression);
     }
+}
+
+fn is_notice_level(expr: &Expr) -> bool {
+    let mut visitor = NoticeLevelPathVisitor::default();
+    visitor.visit_expr(expr);
+    visitor.0
 }
 
 fn string_literal(expr: &Expr) -> Option<String> {
@@ -184,6 +193,14 @@ mod scanner_tests {
                     message: "message".into(),
                 };
                 let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+                let conditional_positional = make_notice(
+                    if enabled {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    },
+                    "conditionalPositionalNotice",
+                );
                 let nested_level = CoreEvent::Notice {
                     level: if enabled {
                         NoticeLevel::Info
@@ -222,6 +239,7 @@ mod scanner_tests {
             [
                 "actualNotice",
                 "positionalNotice",
+                "conditionalPositionalNotice",
                 "nestedLevelNotice",
                 "afterTestModule"
             ]
