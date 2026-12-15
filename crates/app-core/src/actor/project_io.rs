@@ -184,7 +184,7 @@ impl Actor {
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
-            outcome.1.extend(self.inspect_startup_asr_recovery());
+            self.inspect_startup_asr_recovery();
             outcome.1.extend(self.take_lock(Path::new(path), acquired));
             outcome.1.extend(self.remember_recent(Path::new(path)));
         } else if let crate::lock::Acquired::Owned(lock) = acquired
@@ -195,107 +195,126 @@ impl Actor {
         self.stop_after(outcome)
     }
 
-    /// Open-time ASR journal inventory. This is deliberately read-only: it never
-    /// changes lifecycle metadata, repairs a journal, advances a cursor, or replays events.
-    fn inspect_startup_asr_recovery(&self) -> Vec<CoreEvent> {
+    /// Schedule a read-only startup journal inspection away from the actor thread.
+    fn inspect_startup_asr_recovery(&self) {
         let Some(directory) = self.maintenance.asr_dir() else {
-            return Vec::new();
+            return;
         };
         let project = self.core.project_state();
         let project_id = project.project_id().to_string();
         let bindings = match project.journal_recovery_bindings() {
             Ok(bindings) => bindings,
             Err(error) => {
-                return vec![CoreEvent::Notice {
+                let _ = self.sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
                     level: NoticeLevel::Warning,
                     code: "asrRecoveryInspectionFailed".into(),
                     message: format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
-                }];
+                }]));
+                return;
             }
         };
-        let candidates = match discover_owned_journals_for_project(&directory, &project_id) {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                return vec![CoreEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    code: "asrRecoveryInspectionFailed".into(),
-                    message: format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"),
-                }];
+        let mut cursors = std::collections::HashMap::new();
+        let mut cursor_errors = 0_usize;
+        for binding in bindings.iter().filter(|binding| {
+            binding.lifecycle == vdoc::RecoveryLifecycle::Active
+        }) {
+            match project.applied_event_sequence(&binding.journal_id) {
+                Ok(sequence) => {
+                    cursors.insert(binding.journal_id.clone(), sequence);
+                }
+                Err(_) => cursor_errors += 1,
             }
-        };
-
-        let current_revision = project.base_revision().map(|revision| revision.to_string());
-        let mut pending = 0_usize;
-        let mut unresolved = 0_usize;
-        let mut invalid = 0_usize;
-
-        for candidate in candidates {
-            let Some(binding) = bindings.iter().find(|binding| {
-                binding.journal_id == candidate.journal_id
-            }) else {
-                // Old snapshots without a binding are visible as unresolved, never adopted.
-                unresolved += 1;
-                continue;
+        }
+        let sender = self.sender.clone();
+        let task = move || {
+            let mut pending = 0_usize;
+            let mut unresolved = 0_usize;
+            let mut invalid = cursor_errors;
+            let candidates = match discover_owned_journals_for_project(&directory, &project_id) {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    let _ = sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "asrRecoveryInspectionFailed".into(),
+                        message: format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"),
+                    }]));
+                    return;
+                }
             };
 
-            // Completed/cancelled journals are not restart candidates in J2-5.
-            if binding.lifecycle != vdoc::RecoveryLifecycle::Active {
-                continue;
-            }
-            if binding.terminal_sequence.is_some()
-                || binding.project_id != project_id
-                || binding.job_id != candidate.owner.job_id
-                || binding.generation != candidate.owner.generation
-                || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
-                || current_revision.as_deref() != Some(binding.document_revision.as_str())
-            {
-                unresolved += 1;
-                continue;
-            }
-
-            let applied = match project.applied_event_sequence(&binding.journal_id) {
-                Ok(sequence) => sequence,
-                Err(_) => {
-                    invalid += 1;
+            for candidate in candidates {
+                let Some(binding) = bindings.iter().find(|binding| {
+                    binding.journal_id == candidate.journal_id
+                }) else {
+                    // Old snapshots without a binding are visible as unresolved, never adopted.
+                    unresolved += 1;
+                    continue;
+                };
+                // Completed/cancelled journals are not restart candidates in J2-5.
+                if binding.lifecycle != vdoc::RecoveryLifecycle::Active {
                     continue;
                 }
-            };
-            match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
-                Ok(inspection)
-                    if inspection.owner == candidate.owner
-                        && inspection.journal_id == binding.journal_id
-                        && inspection.session_id.as_deref() == Some(binding.session_id.as_str())
-                        && inspection.terminal_sequence.is_none() =>
+                if binding.terminal_sequence.is_some()
+                    || binding.project_id != project_id
+                    || binding.job_id != candidate.owner.job_id
+                    || binding.generation != candidate.owner.generation
+                    || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
                 {
-                    if inspection.unapplied_sequence_range.is_some() {
-                        pending += 1;
-                    }
+                    unresolved += 1;
+                    continue;
                 }
-                Ok(_) | Err(_) => invalid += 1,
+                let Some(applied) = cursors.get(&binding.journal_id).copied() else {
+                    invalid += 1;
+                    continue;
+                };
+                match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
+                    Ok(inspection)
+                        if inspection.owner == candidate.owner
+                            && inspection.journal_id == binding.journal_id
+                            && inspection.session_id.as_deref() == Some(binding.session_id.as_str())
+                            && inspection.terminal_sequence.is_none() =>
+                    {
+                        if inspection.unapplied_sequence_range.is_some() {
+                            pending += 1;
+                        }
+                    }
+                    Ok(_) | Err(_) => invalid += 1,
+                }
             }
-        }
 
-        if pending == 0 && unresolved == 0 && invalid == 0 {
-            return Vec::new();
+            if pending == 0 && unresolved == 0 && invalid == 0 {
+                return;
+            }
+            let mut details = Vec::new();
+            if pending > 0 {
+                details.push(format!("未反映の記録がある候補: {pending} 件"));
+            }
+            if unresolved > 0 {
+                details.push(format!("所有関係を確定できない候補: {unresolved} 件"));
+            }
+            if invalid > 0 {
+                details.push(format!("整合性を確認できない候補: {invalid} 件"));
+            }
+            let event = CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "asrRecoveryReviewRequired".into(),
+                message: format!(
+                    "前回の文字起こしに関する保全データを検出しました（{}）。この検査では再生・修復・削除・保存を行っていません。",
+                    details.join("、")
+                ),
+            };
+            let _ = sender.send(Message::AsrRecoveryInspection(vec![event]));
+        };
+        if let Err(error) = thread::Builder::new()
+            .name("asr-recovery-inspection".into())
+            .spawn(task)
+        {
+            let _ = self.sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "asrRecoveryInspectionFailed".into(),
+                message: format!("ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"),
+            }]));
         }
-        let mut details = Vec::new();
-        if pending > 0 {
-            details.push(format!("未反映の記録がある候補: {pending} 件"));
-        }
-        if unresolved > 0 {
-            details.push(format!("所有関係を確定できない候補: {unresolved} 件"));
-        }
-        if invalid > 0 {
-            details.push(format!("整合性を確認できない候補: {invalid} 件"));
-        }
-        vec![CoreEvent::Notice {
-            level: NoticeLevel::Warning,
-            code: "asrRecoveryReviewRequired".into(),
-            message: format!(
-                "前回の文字起こしに関する保全データを検出しました（{}）。この検査では再生・修復・削除・保存を行っていません。",
-                details.join("、")
-            ),
-        }]
     }
 
     /// 開いた .vdoc の編集ロックの結果を反映する（前のロックは手放す）。
