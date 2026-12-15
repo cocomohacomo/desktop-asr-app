@@ -129,7 +129,10 @@ pub struct JournalRecord {
     pub sequence: u64,
     pub generation: u64,
     pub stream: u64,
-    pub event: AsrEvent,
+    /// Semantic event payload. Terminal records deliberately have no ASR payload.
+    pub event: Option<AsrEvent>,
+    /// A durable job boundary, not a transcript event.
+    pub terminal: bool,
 }
 
 #[derive(Debug)]
@@ -360,6 +363,7 @@ pub struct DurableEventJournal {
     file: File,
     next_sequence: u64,
     last_sequence: u64,
+    terminal_sequence: Option<u64>,
     read_offset: u64,
     read_previous: u64,
     poisoned: bool,
@@ -439,7 +443,7 @@ impl DurableEventJournal {
             }
         }
 
-        let last_sequence = scan_and_repair(&mut file, record_start)?;
+        let (last_sequence, terminal_sequence) = scan_and_repair(&mut file, record_start)?;
         let next_sequence = last_sequence
             .checked_add(1)
             .ok_or(JournalError::InvalidHeader {
@@ -452,6 +456,7 @@ impl DurableEventJournal {
             file,
             next_sequence,
             last_sequence,
+            terminal_sequence,
             read_offset: record_start,
             read_previous: 0,
             poisoned: false,
@@ -559,6 +564,12 @@ impl DurableEventJournal {
                 reason: "Partial events are coalesced in memory",
             });
         }
+        if self.terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal is already terminal",
+            });
+        }
         if self.next_sequence == u64::MAX {
             return Err(JournalError::InvalidHeader {
                 offset,
@@ -595,6 +606,52 @@ impl DurableEventJournal {
         }
         self.next_sequence += 1;
         self.last_sequence = sequence;
+        Ok(sequence)
+    }
+
+    /// Append the single terminal boundary after all recognizer callbacks have been drained.
+    /// The zero-payload record is checksummed and synced before its sequence is returned.
+    pub fn append_terminal(&mut self, generation: u64) -> Result<u64, JournalError> {
+        let offset = self.file.seek(SeekFrom::End(0))?;
+        if self.poisoned {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal requires reopen after a failed append",
+            });
+        }
+        if self.terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal already has a terminal record",
+            });
+        }
+        if self.next_sequence == u64::MAX {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal sequence exhausted",
+            });
+        }
+        let sequence = self.next_sequence;
+        let mut header = [0_u8; HEADER_LEN];
+        header[0..4].copy_from_slice(MAGIC);
+        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&1_u16.to_le_bytes());
+        header[8..16].copy_from_slice(&sequence.to_le_bytes());
+        header[16..24].copy_from_slice(&generation.to_le_bytes());
+        header[24..32].copy_from_slice(&0_u64.to_le_bytes());
+        header[32..36].copy_from_slice(&0_u32.to_le_bytes());
+        let crc = crc32c_parts(&header[..36], &[]);
+        header[36..40].copy_from_slice(&crc.to_le_bytes());
+        if let Err(error) = (|| -> io::Result<()> {
+            self.file.write_all(&header)?;
+            self.file.sync_data()
+        })() {
+            self.poisoned = true;
+            return Err(JournalError::Io(error));
+        }
+        self.next_sequence += 1;
+        self.last_sequence = sequence;
+        self.terminal_sequence = Some(sequence);
         Ok(sequence)
     }
 }
@@ -905,15 +962,28 @@ fn write_owner_if_absent(
     Ok(session_id)
 }
 
-fn scan_and_repair(file: &mut File, record_start: u64) -> Result<u64, JournalError> {
+fn scan_and_repair(
+    file: &mut File,
+    record_start: u64,
+) -> Result<(u64, Option<u64>), JournalError> {
     let mut offset = record_start;
     let mut previous = 0_u64;
+    let mut terminal_sequence = None;
     while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
+        if terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "record appears after terminal boundary",
+            });
+        }
         previous = record.sequence;
+        if record.terminal {
+            terminal_sequence = Some(record.sequence);
+        }
         offset = next_offset;
     }
     file.seek(SeekFrom::End(0))?;
-    Ok(previous)
+    Ok((previous, terminal_sequence))
 }
 
 fn read_record(
@@ -957,7 +1027,7 @@ fn read_record(
             reason: "unsupported version",
         });
     }
-    if flags != 0 {
+    if flags > 1 {
         return Err(JournalError::InvalidHeader {
             offset,
             reason: "unsupported flags",
@@ -977,6 +1047,12 @@ fn read_record(
     })?;
     if sequence != expected_sequence {
         return Err(JournalError::NonMonotonicSequence { offset });
+    }
+    if flags == 1 && (length != 0 || stream != 0) {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "terminal record must have an empty payload and zero stream",
+        });
     }
     let mut payload = vec![0_u8; length];
     let mut payload_read = 0;
@@ -998,14 +1074,20 @@ fn read_record(
     if crc32c_parts(&header[..36], &payload) != expected_crc {
         return Err(JournalError::ChecksumMismatch { offset });
     }
-    let dto: EventDto = serde_json::from_slice(&payload)?;
-    let event = dto.into_event(stream, offset)?;
-    if event.kind == EventKind::Partial {
-        return Err(JournalError::InvalidHeader {
-            offset,
-            reason: "journal contains Partial",
-        });
-    }
+    let terminal = flags == 1;
+    let event = if terminal {
+        None
+    } else {
+        let dto: EventDto = serde_json::from_slice(&payload)?;
+        let event = dto.into_event(stream, offset)?;
+        if event.kind == EventKind::Partial {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal contains Partial",
+            });
+        }
+        Some(event)
+    };
     let next_offset = offset + HEADER_LEN as u64 + length as u64;
     Ok(Some((
         JournalRecord {
@@ -1013,6 +1095,7 @@ fn read_record(
             generation,
             stream,
             event,
+            terminal,
         },
         next_offset,
     )))
