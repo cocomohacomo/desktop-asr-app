@@ -967,10 +967,7 @@ fn write_owner_if_absent(
     Ok(session_id)
 }
 
-fn scan_and_repair(
-    file: &mut File,
-    record_start: u64,
-) -> Result<(u64, Option<u64>), JournalError> {
+fn scan_and_repair(file: &mut File, record_start: u64) -> Result<(u64, Option<u64>), JournalError> {
     let mut offset = record_start;
     let mut previous = 0_u64;
     let mut terminal_sequence = None;
