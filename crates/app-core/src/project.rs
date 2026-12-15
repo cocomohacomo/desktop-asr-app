@@ -239,8 +239,8 @@ impl Core {
             ));
         }
         let mut preserved = self.project.preserved.clone();
-        let restored = preserved
-            .restore_active_journal_recovery_binding(journal_id, terminal_sequence)?;
+        let restored =
+            preserved.restore_active_journal_recovery_binding(journal_id, terminal_sequence)?;
         if restored {
             self.project.preserved = preserved;
             self.mark_changed();
