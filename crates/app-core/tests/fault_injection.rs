@@ -352,12 +352,13 @@ fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding()
 }
 
 
-/// Holds the feeder while cancel() emits its final accepted callback.
+/// Holds the feeder while an already-accepted callback waits for the final drain.
 #[cfg(unix)]
 struct CancelBarrierRecognizer {
     sink: Mutex<Sink>,
     gate: Arc<(Mutex<bool>, Condvar)>,
     entered: Arc<(Mutex<bool>, Condvar)>,
+    pending: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(unix)]
@@ -367,6 +368,8 @@ impl Recognizer for CancelBarrierRecognizer {
     }
 
     fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        // Model an adapter-accepted callback whose delivery is completed by drain_events().
+        self.pending.store(true, Ordering::Release);
         let (entered, wake) = &*self.entered;
         *entered.lock().map_err(|error| error.to_string())? = true;
         wake.notify_all();
@@ -385,13 +388,19 @@ impl Recognizer for CancelBarrierRecognizer {
         Ok(())
     }
 
+    fn drain_events(&self) {
+        if self.pending.swap(false, Ordering::AcqRel) {
+            if let Ok(mut sink) = self.sink.lock() {
+                sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
+            }
+        }
+    }
+
     fn finish(&self) -> Result<(), String> {
         Ok(())
     }
 
     fn cancel(&self) -> Result<(), String> {
-        let mut sink = self.sink.lock().map_err(|error| error.to_string())?;
-        sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
         Ok(())
     }
 }
@@ -422,6 +431,7 @@ impl EngineFactory for CancelBarrierFactory {
             sink: Mutex::new(sink),
             gate: Arc::clone(&self.gate),
             entered: Arc::clone(&self.entered),
+            pending: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }
@@ -477,7 +487,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
         _ => unreachable!(),
     };
 
-    // Wait until feed is active so cancel() runs while the feeder is held.
+    // Wait until the adapter has accepted the callback and feed is held in flight.
     let (started, wake) = &*entered;
     let mut started = started.lock().unwrap();
     while !*started {
@@ -487,7 +497,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     }
     drop(started);
 
-    // cancel() enqueues the final callback before the Actor signals the feeder to stop.
+    // The feeder's final drain delivers the accepted callback before JobFinished.
     assert_eq!(
         handle.execute(Command::CancelJob { job_id }),
         CommandResult::Accepted
@@ -508,7 +518,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     let saved = vdoc::open(&target).unwrap();
     assert!(
         saved.document.segments().iter().any(|segment| segment.text() == "cancel-drained"),
-        "callback accepted by cancel() must be applied before the cancellation terminal boundary"
+        "accepted callback must be applied before the cancellation terminal boundary"
     );
     let bindings = saved.preserved.journal_recovery_bindings().unwrap();
     assert_eq!(bindings.len(), 1);
