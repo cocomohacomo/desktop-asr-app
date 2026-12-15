@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bindingProblem,
   comboFromEvent,
+  FIXED_SHORTCUTS,
   isTypingTarget,
   overridesFrom,
   resolveBindings,
@@ -117,6 +118,21 @@ describe("keyboardShortcuts", () => {
       { action: "save", keys: ["Ctrl+K"] },
     ]);
     expect(overridesFrom(resolveBindings())).toEqual([]);
+  });
+
+  it("本文の Shift+Enter の説明が分割と結合に一致する", () => {
+    expect(FIXED_SHORTCUTS).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          keys: "Shift+Enter（本文・範囲なし）",
+          label: "チャンクと発話を分割",
+        }),
+        expect.objectContaining({
+          keys: "Shift+Enter（範囲選択）",
+          label: "選択範囲のチャンクと発話を結合",
+        }),
+      ]),
+    );
   });
 
   it("OS 標準・文字入力・競合を拒否する", () => {

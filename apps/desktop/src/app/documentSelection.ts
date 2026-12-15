@@ -168,3 +168,31 @@ export function startsComposition(event: {
 }): boolean {
   return event.key === "Process" || event.keyCode === 229;
 }
+
+/**
+ * 変換中は発話の分割・結合をしない。
+ * 変換の始まり（Process / 229）も同じ。
+ */
+export function suppressesStructureEdit(input: {
+  composing: boolean;
+  key: string;
+  keyCode?: number;
+}): boolean {
+  return input.composing || startsComposition(input);
+}
+
+/**
+ * 折りたたまれたキャレットが本文の端にあるとき、隣の発話へ動く向き。
+ * 範囲があるときは動かさない（選択を伸ばすのはブラウザ側）。
+ */
+export function edgeCrossingStep(
+  key: string,
+  collapsed: boolean,
+  atStart: boolean,
+  atEnd: boolean,
+): -1 | 1 | null {
+  if (!collapsed) return null;
+  if (key === "ArrowLeft" && atStart) return -1;
+  if (key === "ArrowRight" && atEnd) return 1;
+  return null;
+}

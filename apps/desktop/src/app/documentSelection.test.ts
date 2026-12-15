@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  edgeCrossingStep,
   extendStep,
   segmentsInSpan,
   selectionSpan,
   spanEditOp,
   spanText,
   startsComposition,
+  suppressesStructureEdit,
 } from "./documentSelection.ts";
 
 const segments = [
@@ -79,6 +81,41 @@ describe("spanText", () => {
         end: { segmentId: "c", offset: 1 },
       }),
     ).toBe("ちは\n👨‍👩‍👧です\nお");
+  });
+});
+
+describe("端の左右と変換中", () => {
+  it("折りたたまれたキャレットが端なら隣の発話へ動く", () => {
+    expect(edgeCrossingStep("ArrowLeft", true, true, false)).toBe(-1);
+    expect(edgeCrossingStep("ArrowRight", true, false, true)).toBe(1);
+    expect(edgeCrossingStep("ArrowLeft", true, false, true)).toBeNull();
+    expect(edgeCrossingStep("ArrowRight", false, false, true)).toBeNull();
+    expect(edgeCrossingStep("ArrowUp", true, true, false)).toBeNull();
+  });
+
+  it("発話をまたぐ選択は範囲のまま", () => {
+    const range = selectionSpan(
+      segments,
+      { segmentId: "a", codeUnit: 1 },
+      { segmentId: "c", codeUnit: 1 },
+    );
+    expect(range).not.toBeNull();
+    expect(segmentsInSpan(segments, range!)).toEqual(["a", "b", "c"]);
+  });
+
+  it("変換中は分割も結合もしない", () => {
+    expect(
+      suppressesStructureEdit({ composing: true, key: "Enter" }),
+    ).toBe(true);
+    expect(
+      suppressesStructureEdit({ composing: false, key: "Process" }),
+    ).toBe(true);
+    expect(
+      suppressesStructureEdit({ composing: false, key: "Enter", keyCode: 229 }),
+    ).toBe(true);
+    expect(
+      suppressesStructureEdit({ composing: false, key: "Enter", keyCode: 13 }),
+    ).toBe(false);
   });
 });
 

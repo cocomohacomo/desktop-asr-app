@@ -40,6 +40,7 @@ import type { NoticeAction } from "./noticeGuide.ts";
 import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
+import { decideEditKey } from "./editKeyPolicy.ts";
 import {
   keysLabel,
   resolveBindings,
@@ -166,10 +167,25 @@ export function MainEditor({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const action = shortcutActionFromEvent(event, bindings);
-      if (action === "none") return;
-      const typing = isTypingTarget(event.target);
-      if (typing && action !== "save") return;
+      const decision = decideEditKey({
+        surface: "window",
+        key: event.key,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        composing: event.isComposing,
+        hasRange: false,
+        inSegmentText: false,
+        inField: false,
+        typing: isTypingTarget(event.target),
+        readOnly: false,
+        shortcut: shortcutActionFromEvent(event, bindings),
+        atStart: false,
+        atEnd: false,
+      });
+      if (decision.type !== "shortcut") return;
+      const action = decision.action;
       event.preventDefault();
       if (action === "save") onSave();
       if (action === "undo") void session.run({ type: "Undo" });
