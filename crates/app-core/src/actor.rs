@@ -903,10 +903,7 @@ impl Actor {
 
     /// Drain every durable semantic record, then append the terminal boundary.
     /// The binding transition is staged separately so an older in-flight save can finish first.
-    fn append_terminal_record(
-        &mut self,
-        job: JobId,
-    ) -> Result<Option<(String, u64)>, String> {
+    fn append_terminal_record(&mut self, job: JobId) -> Result<Option<(String, u64)>, String> {
         let identity = {
             let active = self
                 .engine
@@ -994,19 +991,17 @@ impl Actor {
                 "終了対象のActive Recovery Bindingがありません。".into(),
             );
         };
-        let completed = match vdoc::JournalRecoveryBinding::new(
-            vdoc::JournalRecoveryBindingInput {
-                journal_id: binding.journal_id,
-                project_id: binding.project_id,
-                job_id: binding.job_id,
-                generation: binding.generation,
-                session_id: binding.session_id,
-                document_revision: binding.document_revision,
-                lifecycle: vdoc::RecoveryLifecycle::Completed,
-                replay_policy: binding.replay_policy,
-                terminal_sequence: Some(pending.terminal_sequence),
-            },
-        ) {
+        let completed = match vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: binding.journal_id,
+            project_id: binding.project_id,
+            job_id: binding.job_id,
+            generation: binding.generation,
+            session_id: binding.session_id,
+            document_revision: binding.document_revision,
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: binding.replay_policy,
+            terminal_sequence: Some(pending.terminal_sequence),
+        }) {
             Ok(binding) => binding,
             Err(error) => {
                 return self.rollback_pending_recognition_terminal_with_error(
