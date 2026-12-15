@@ -215,14 +215,17 @@ impl Actor {
         };
         let mut cursors = std::collections::HashMap::new();
         let mut cursor_errors = std::collections::HashSet::new();
-        for binding in bindings.iter().filter(|binding| {
-            binding.lifecycle == vdoc::RecoveryLifecycle::Active
-        }) {
+        for binding in bindings
+            .iter()
+            .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
+        {
             match project.applied_event_sequence(&binding.journal_id) {
                 Ok(sequence) => {
                     cursors.insert(binding.journal_id.clone(), sequence);
                 }
-                Err(_) => { cursor_errors.insert(binding.journal_id.clone()); }
+                Err(_) => {
+                    cursor_errors.insert(binding.journal_id.clone());
+                }
             }
         }
         let sender = self.sender.clone();
@@ -232,7 +235,8 @@ impl Actor {
             let mut unresolved = 0_usize;
             let mut invalid = 0_usize;
             let mut seen = std::collections::HashSet::new();
-            let candidates = match discover_owned_journals_for_project(&directory, &task_project_id) {
+            let candidates = match discover_owned_journals_for_project(&directory, &task_project_id)
+            {
                 Ok(candidates) => candidates,
                 Err(error) => {
                     let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![CoreEvent::Notice {
@@ -246,9 +250,10 @@ impl Actor {
 
             for candidate in candidates {
                 seen.insert(candidate.journal_id.clone());
-                let Some(binding) = bindings.iter().find(|binding| {
-                    binding.journal_id == candidate.journal_id
-                }) else {
+                let Some(binding) = bindings
+                    .iter()
+                    .find(|binding| binding.journal_id == candidate.journal_id)
+                else {
                     // Old snapshots without a binding are visible as unresolved, never adopted.
                     unresolved += 1;
                     continue;
@@ -278,7 +283,8 @@ impl Actor {
                     Ok(inspection)
                         if inspection.owner == candidate.owner
                             && inspection.journal_id == binding.journal_id
-                            && inspection.session_id.as_deref() == Some(binding.session_id.as_str())
+                            && inspection.session_id.as_deref()
+                                == Some(binding.session_id.as_str())
                             && inspection.terminal_sequence.is_none() =>
                     {
                         if inspection.unapplied_sequence_range.is_some() {
@@ -288,9 +294,10 @@ impl Actor {
                     Ok(_) | Err(_) => invalid += 1,
                 }
             }
-            for binding in bindings.iter().filter(|binding| {
-                binding.lifecycle == vdoc::RecoveryLifecycle::Active
-            }) {
+            for binding in bindings
+                .iter()
+                .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
+            {
                 if !seen.contains(&binding.journal_id) {
                     unresolved += 1;
                 }
@@ -317,7 +324,10 @@ impl Actor {
                     details.join("、")
                 ),
             };
-            let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![event]));
+            let _ = sender.send(Message::AsrRecoveryInspection(
+                task_project_id.clone(),
+                vec![event],
+            ));
         };
         if let Err(error) = thread::Builder::new()
             .name("asr-recovery-inspection".into())
