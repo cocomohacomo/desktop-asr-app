@@ -1008,7 +1008,7 @@ impl Actor {
         let Some(binding) = binding else {
             return self.rollback_pending_recognition_terminal_with_error(
                 token,
-                "終了対象のActive Recovery Bindingがありません。".into(),
+                "終了対象のActive Recovery Bindingがありません。",
             );
         };
         let completed = match vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
