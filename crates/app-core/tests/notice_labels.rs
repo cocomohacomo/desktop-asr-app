@@ -7,7 +7,8 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprStruct, ExprTuple, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
+    Attribute, Expr, ExprCall, ExprStruct, ExprTuple, ImplItem, Item, Member, Meta,
+    Path as SynPath, TraitItem,
 };
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
