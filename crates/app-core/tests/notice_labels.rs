@@ -157,8 +157,7 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
 
 /// Collect literal Notice codes from Rust syntax, ignoring test-only items.
 fn codes_in(source: &str) -> Vec<String> {
-    let file = syn::parse_file(source)
-        .expect("Rust source used for Notice scanning must parse");
+    let file = syn::parse_file(source).expect("Rust source used for Notice scanning must parse");
     let mut visitor = NoticeCodeVisitor::default();
     visitor.visit_file(&file);
     visitor.codes
