@@ -2948,7 +2948,7 @@ mod cancellation_mailbox_order_tests {
                 assert_eq!(event.seq, 41);
                 queued.mark_applied(false);
             }
-            other => panic!("expected drained ASR callback first, got {other:?}"),
+            _ => panic!("expected drained ASR callback first"),
         }
         assert!(matches!(
             messages.next(),
