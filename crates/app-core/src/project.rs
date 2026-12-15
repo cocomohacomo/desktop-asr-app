@@ -314,9 +314,7 @@ impl Core {
             .recognition
             .job
             .is_some_and(|active| active.id == job.id && active.cancelling);
-        if was_cancelling
-            && let Some(active) = self.recognition.job.as_mut()
-        {
+        if was_cancelling && let Some(active) = self.recognition.job.as_mut() {
             active.cancelling = false;
         }
         let mut events = self.apply_delivery(Delivery::Event(event));
