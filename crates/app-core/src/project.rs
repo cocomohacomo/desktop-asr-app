@@ -275,7 +275,10 @@ impl Core {
         if !next_preserved.advance_applied_event_cursor(journal_id, sequence)? {
             return Ok((false, Vec::new()));
         }
-        let Some(job) = self.current_job() else {
+        // A journaled callback may be delivered by the feeder's final drain after
+        // CancelJob has marked the owning job as cancelling. It remains valid until
+        // JobFinished, unlike a late non-journal callback.
+        let Some(job) = self.current_job_for_journal() else {
             return Err(VdocError::new(
                 VdocErrorKind::Reference,
                 "A journaled ASR event requires the owning recognition job to be active.",
@@ -304,7 +307,25 @@ impl Core {
         }
 
         let edits_before = self.project.edits;
+        // apply_final intentionally ignores ordinary callbacks once cancellation starts.
+        // This path is narrower: the durable receipt proves the callback was accepted
+        // before cancellation, so temporarily expose the still-owned job while applying it.
+        let was_cancelling = self
+            .recognition
+            .job
+            .is_some_and(|active| active.id == job.id && active.cancelling);
+        if was_cancelling
+            && let Some(active) = self.recognition.job.as_mut()
+        {
+            active.cancelling = false;
+        }
         let mut events = self.apply_delivery(Delivery::Event(event));
+        if was_cancelling
+            && let Some(active) = self.recognition.job.as_mut()
+            && active.id == job.id
+        {
+            active.cancelling = true;
+        }
         self.project.preserved = next_preserved;
         // Even an intentionally ignored/invalid semantic event changes durable cursor metadata.
         if self.project.edits == edits_before {
