@@ -524,7 +524,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     let bindings = active.preserved.journal_recovery_bindings().unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
-    let job_id = domain::JobId::parse(&bindings[0].job_id)
+    let job_id = domain::Id16::parse(&bindings[0].job_id)
         .expect("durable active binding must contain a valid JobId");
 
     // The feeder's final drain delivers the accepted callback before JobFinished.
