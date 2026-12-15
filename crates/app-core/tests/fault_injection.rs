@@ -227,7 +227,10 @@ impl Recognizer for BarrierRecognizer {
     fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
         if !self.emitted.swap(true, Ordering::AcqRel) {
             let mut sink = self.sink.lock().map_err(|error| error.to_string())?;
-            sink(Delivery::Event(final_event("barrier-committed", (0.0, 1.0))));
+            sink(Delivery::Event(final_event(
+                "barrier-committed",
+                (0.0, 1.0),
+            )));
         }
         Ok(())
     }
@@ -329,7 +332,11 @@ fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding()
 
     let saved = vdoc::open(&target).unwrap();
     assert!(
-        saved.document.segments().iter().any(|segment| segment.text() == "barrier-committed"),
+        saved
+            .document
+            .segments()
+            .iter()
+            .any(|segment| segment.text() == "barrier-committed"),
         "the callback must be applied only after the Active binding is durable"
     );
     let bindings = saved.preserved.journal_recovery_bindings().unwrap();
