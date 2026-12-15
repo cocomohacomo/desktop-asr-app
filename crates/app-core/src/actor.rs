@@ -866,7 +866,7 @@ impl Actor {
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
         let cancelled = self
             .core
-            .current_job()
+            .current_job_for_journal()
             .is_some_and(|active| active.id == job && active.cancelling);
         if self
             .feeding
@@ -1195,7 +1195,7 @@ impl Actor {
                 let Some(session) = active.as_mut() else {
                     return Ok(());
                 };
-                if !self.core.current_job().is_some_and(|job| {
+                if !self.core.current_job_for_journal().is_some_and(|job| {
                     job.id == session.job && job.generation.0 == session.generation
                 }) {
                     session.fail();
