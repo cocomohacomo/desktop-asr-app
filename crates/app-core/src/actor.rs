@@ -2115,7 +2115,6 @@ fn guarded<T>(
     })
 }
 
-
 /// Drain callbacks before publishing the terminal feeder message.
 ///
 /// This preserves FIFO ordering in the Actor mailbox: every callback accepted by
@@ -2884,7 +2883,6 @@ mod feeder_stop_tests {
     }
 }
 
-
 #[cfg(test)]
 mod cancellation_mailbox_order_tests {
     use super::*;
@@ -2895,10 +2893,21 @@ mod cancellation_mailbox_order_tests {
     }
 
     impl Recognizer for DrainEmitsFinal {
-        fn new_session(&self) -> Result<(), String> { Ok(()) }
-        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> { Ok(()) }
-        fn finish(&self) -> Result<(), String> { Ok(()) }
-        fn cancel(&self) -> Result<(), String> { Ok(()) }
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
 
         fn drain_events(&self) {
             let mut event = asr_adapter::AsrEvent::new(
@@ -2930,13 +2939,7 @@ mod cancellation_mailbox_order_tests {
         };
         let job = JobId::parse("job0000000000001").unwrap();
 
-        drain_recognizer_before_job_finished(
-            &recognizer,
-            &sender,
-            3,
-            job,
-            Ok(()),
-        );
+        drain_recognizer_before_job_finished(&recognizer, &sender, 3, job, Ok(()));
 
         let mut messages = receiver.try_iter();
         match messages.next().expect("drained callback must be first") {
