@@ -1609,6 +1609,56 @@ mod tests {
         let _ = std::fs::remove_file(p);
     }
     #[test]
+    fn legacy_v1_event_records_remain_readable_after_terminal_format_upgrade() {
+        let p = path("v1-record-compat");
+        let _ = std::fs::remove_file(&p);
+        {
+            let mut journal = DurableEventJournal::open(&p).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "legacy v1"))
+                .unwrap();
+        }
+
+        let mut bytes = std::fs::read(&p).unwrap();
+        let record_start = FILE_HEADER_LEN;
+        bytes[record_start + 4..record_start + 6]
+            .copy_from_slice(&1_u16.to_le_bytes());
+        let payload_len = u32::from_le_bytes(
+            bytes[record_start + 32..record_start + 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let payload_start = record_start + HEADER_LEN;
+        let checksum = crc32c_parts(
+            &bytes[record_start..record_start + 36],
+            &bytes[payload_start..payload_start + payload_len],
+        );
+        bytes[record_start + 36..record_start + HEADER_LEN]
+            .copy_from_slice(&checksum.to_le_bytes());
+        std::fs::write(&p, bytes).unwrap();
+
+        {
+            let mut journal = DurableEventJournal::open(&p).unwrap();
+            assert_eq!(
+                journal
+                    .append(7, &AsrEvent::new(EventKind::Final, "new v2"))
+                    .unwrap(),
+                2
+            );
+        }
+        let mut reopened = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(
+            reopened.next_record().unwrap().unwrap().event.unwrap().text,
+            "legacy v1"
+        );
+        assert_eq!(
+            reopened.next_record().unwrap().unwrap().event.unwrap().text,
+            "new v2"
+        );
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
     fn terminal_record_is_durable_unique_and_prevents_later_appends() {
         let p = path("terminal");
         let _ = std::fs::remove_file(&p);
