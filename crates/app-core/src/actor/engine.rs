@@ -647,7 +647,8 @@ mod journal_tests {
         let record = journal.next_record().unwrap().unwrap();
         assert_eq!(record.sequence, 1);
         assert_eq!(record.generation, 7);
-        assert_eq!(record.event.text, event.text);
+        assert_eq!(record.event.as_ref().unwrap().text, event.text);
+        assert!(!record.terminal);
         assert!(journal.next_record().unwrap().is_none());
         drop(journal);
         remove_journal(&path);
