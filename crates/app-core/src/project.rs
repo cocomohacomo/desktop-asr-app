@@ -855,10 +855,7 @@ mod cancelled_terminal_snapshot_tests {
             )
             .is_err()
         );
-        core.save_finished(Err(VdocError::new(
-            VdocErrorKind::Io,
-            "finish test save",
-        )));
+        core.save_finished(Err(VdocError::new(VdocErrorKind::Io, "finish test save")));
         let _ = std::fs::remove_file(path);
     }
 }
