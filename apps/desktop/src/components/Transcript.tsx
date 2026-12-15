@@ -29,9 +29,11 @@ import {
   VOICEPRINT_CONDITIONS,
   voiceprintEnrollBlocker,
 } from "../app/voiceprintEligibility.ts";
+import { decideEditKey } from "../app/editKeyPolicy.ts";
 import {
   NON_TEXT_ATTR,
   SEGMENT_TEXT_ATTR,
+  domPointIn,
   pointFromDom,
   segmentsInSpan,
   selectionSpan,
@@ -119,14 +121,57 @@ function paintTextRuns(
 }
 
 function placeCaret(host: HTMLElement, at: "start" | "end") {
-  const selection = host.ownerDocument.defaultView?.getSelection();
+  const codeUnit = at === "start" ? 0 : editablePlainText(host).length;
+  placeCaretAt(host, codeUnit);
+}
+
+/** 本文の UTF-16 位置に、折りたたんだキャレットを置く。 */
+function placeCaretAt(host: HTMLElement, codeUnit: number) {
+  const doc = host.ownerDocument;
+  const selection = doc.defaultView?.getSelection();
   if (!selection) return;
-  const range = host.ownerDocument.createRange();
-  range.selectNodeContents(host);
-  range.collapse(at === "start");
+  const point = domPointIn(host, codeUnit);
+  const range = doc.createRange();
+  range.setStart(point.node, point.offset);
+  range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
-  host.focus();
+  host.focus({ preventScroll: true });
+}
+
+function isFormField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement
+  );
+}
+
+/** 本文以外にあるフォーカスを、方向の側の本文へ移す。 */
+function moveFocusToText(
+  root: HTMLElement,
+  target: EventTarget | null,
+  direction: -1 | 1,
+) {
+  const nodes = [
+    ...root.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`),
+  ].filter((node) => node.isContentEditable);
+  const first = nodes[0];
+  if (!first) return;
+  const article =
+    target instanceof Element ? target.closest("article") : null;
+  const own = article?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
+  const index = own ? nodes.indexOf(own) : -1;
+  if (index < 0) {
+    placeCaret(first, "start");
+    return;
+  }
+  if (direction < 0) {
+    const previous = nodes[index - 1];
+    placeCaret(previous ?? own ?? first, previous ? "end" : "start");
+    return;
+  }
+  placeCaret(own ?? first, "start");
 }
 
 /**
@@ -184,8 +229,9 @@ function SegmentText({
     } else if (dirty.current) {
       return;
     } else if (
-      host === host.ownerDocument.activeElement ||
-      host.contains(host.ownerDocument.activeElement)
+      (host === host.ownerDocument.activeElement ||
+        host.contains(host.ownerDocument.activeElement)) &&
+      editablePlainText(host) === segment.text
     ) {
       return;
     }
@@ -238,10 +284,36 @@ function SegmentText({
         );
       }}
       onKeyDown={(event) => {
-        if (!editable || event.nativeEvent.isComposing) return;
-        if (event.key === "Enter") {
+        const host = event.currentTarget;
+        const selection = host.ownerDocument.defaultView?.getSelection();
+        const collapsed = Boolean(selection?.isCollapsed);
+        const point =
+          selection?.focusNode == null
+            ? null
+            : pointFromDom(selection.focusNode, selection.focusOffset);
+        const inThis =
+          point?.segmentId === segment.id && collapsed;
+        const length = editablePlainText(host).length;
+        const action = decideEditKey({
+          surface: "segment",
+          key: event.key,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          composing: event.nativeEvent.isComposing,
+          hasRange: !collapsed,
+          inSegmentText: true,
+          inField: false,
+          typing: true,
+          readOnly: !editable,
+          shortcut: "none",
+          atStart: Boolean(inThis && point?.codeUnit === 0),
+          atEnd: Boolean(inThis && point?.codeUnit === length),
+          keyCode: event.keyCode,
+        });
+        if (action.type === "commit") {
           event.preventDefault();
-          const host = event.currentTarget;
           const next = editablePlainText(host);
           if (next === segment.text) {
             dirty.current = false;
@@ -254,45 +326,24 @@ function SegmentText({
           });
           return;
         }
-        if (event.key === "Escape") {
+        if (action.type === "restore") {
           event.preventDefault();
           restore();
           return;
         }
-        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-          if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (action.type === "vertical") {
           event.preventDefault();
           moveCaretVertically(
-            event.currentTarget,
-            event.key === "ArrowUp" ? -1 : 1,
-            event.shiftKey,
+            host,
+            action.direction,
+            action.extend,
             caretGoal,
           );
           return;
         }
         caretGoal.x = null;
-        if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
-          return;
-        }
-        const host = event.currentTarget;
-        const selection = host.ownerDocument.defaultView?.getSelection();
-        if (!selection || !selection.isCollapsed) return;
-        const point =
-          selection.focusNode === null
-            ? null
-            : pointFromDom(selection.focusNode, selection.focusOffset);
-        if (!point || point.segmentId !== segment.id) return;
-        const length = editablePlainText(host).length;
-        if (
-          event.key === "ArrowLeft" &&
-          point.codeUnit === 0
-        ) {
-          if (moveCaret(-1)) event.preventDefault();
-        } else if (
-          event.key === "ArrowRight" &&
-          point.codeUnit === length
-        ) {
-          if (moveCaret(1)) event.preventDefault();
+        if (action.type === "cross-segment") {
+          if (moveCaret(action.step)) event.preventDefault();
         }
       }}
     />
@@ -410,6 +461,14 @@ export function Transcript({
   const [showSpeakers, setShowSpeakers] = useState(true);
   const [managingSpeakers, setManagingSpeakers] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const pendingCaret = useRef<{
+    token: object;
+    kind: "after" | "offset";
+    segmentId: string;
+    codeUnit: number;
+    nextIdBefore: string | null;
+    textLengthBefore: number;
+  } | null>(null);
   const dirtyIds = useRef(new Set<string>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
@@ -428,6 +487,36 @@ export function Transcript({
     const el = window.document.getElementById(`segment-${followSegmentId}`);
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
+
+  useLayoutEffect(() => {
+    const pending = pendingCaret.current;
+    const root = bodyRef.current;
+    if (!pending || !document || !root) return;
+    let hostId: string | undefined;
+    if (pending.kind === "after") {
+      const index = document.segments.findIndex(
+        (item) => item.id === pending.segmentId,
+      );
+      const next = index >= 0 ? document.segments[index + 1] : undefined;
+      if (!next || next.id === pending.nextIdBefore) return;
+      hostId = next.id;
+    } else {
+      const segment = document.segments.find(
+        (item) => item.id === pending.segmentId,
+      );
+      if (!segment || segment.text.length === pending.textLengthBefore) {
+        return;
+      }
+      hostId = segment.id;
+    }
+    const host = root.querySelector<HTMLElement>(
+      `[${SEGMENT_TEXT_ATTR}="${CSS.escape(hostId)}"]`,
+    );
+    if (!host) return;
+    pendingCaret.current = null;
+    if (pending.kind === "after") placeCaret(host, "start");
+    else placeCaretAt(host, pending.codeUnit);
+  }, [document]);
 
   const clearAutoReplaceHints = () => {
     setHiddenAutoReplace(new Set());
@@ -521,11 +610,26 @@ export function Transcript({
     ) {
       return;
     }
-    void latest.current.onCommand({
-      type: "SplitSegment",
-      baseDocRevision: document.docRevision,
-      at: { segmentId: segment.id, offset },
-    });
+    const index = document.segments.findIndex((item) => item.id === segment.id);
+    const token = {};
+    pendingCaret.current = {
+      token,
+      kind: "after",
+      segmentId: segment.id,
+      codeUnit: 0,
+      nextIdBefore: document.segments[index + 1]?.id ?? null,
+      textLengthBefore: segment.text.length,
+    };
+    void latest.current
+      .onCommand({
+        type: "SplitSegment",
+        baseDocRevision: document.docRevision,
+        at: { segmentId: segment.id, offset },
+      })
+      .then((result) => {
+        if (pendingCaret.current?.token !== token) return;
+        if (result.status === "rejected") pendingCaret.current = null;
+      });
   };
 
   const mergeSelection = () => {
@@ -537,6 +641,17 @@ export function Transcript({
     const chosen = document.segments.filter((item) =>
       segmentIds.includes(item.id),
     );
+    const first = chosen[0];
+    if (!first) return;
+    const token = {};
+    pendingCaret.current = {
+      token,
+      kind: "offset",
+      segmentId: first.id,
+      codeUnit: first.text.length,
+      nextIdBefore: null,
+      textLengthBefore: first.text.length,
+    };
     const chunkIds = document.chunks
       .filter((chunk) =>
         chosen.some((segment) => segment.chunkIds.includes(chunk.id)),
@@ -549,6 +664,9 @@ export function Transcript({
         baseDocRevision: document.docRevision,
         segmentIds,
       });
+      if (pendingCaret.current?.token === token && merged.status === "rejected") {
+        pendingCaret.current = null;
+      }
       if (merged.status === "rejected" || chunkIds.length < 2) return;
       await latest.current.onCommand({
         type: "MergeChunks",
@@ -559,38 +677,54 @@ export function Transcript({
   };
 
   const onStructureKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (readOnly || event.nativeEvent.isComposing) return;
-    if (event.altKey || event.ctrlKey || event.metaKey || !event.shiftKey) {
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      const selection = window.getSelection();
-      if (!selection?.isCollapsed) {
-        mergeSelection();
-        return;
-      }
-      splitAtCaret();
-      return;
-    }
+    const selection = window.getSelection();
+    const action = decideEditKey({
+      surface: "transcript-capture",
+      key: event.key,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      composing: event.nativeEvent.isComposing,
+      hasRange: Boolean(selection && !selection.isCollapsed),
+      inSegmentText: inSegmentText(event.target),
+      inField: isFormField(event.target),
+      typing: inSegmentText(event.target),
+      readOnly,
+      shortcut: "none",
+      atStart: false,
+      atEnd: false,
+      keyCode: event.keyCode,
+    });
+    if (action.type !== "split" && action.type !== "merge") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action.type === "merge") mergeSelection();
+    else splitAtCaret();
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.currentTarget === event.target &&
-      (event.key === "ArrowRight" ||
-        event.key === "ArrowLeft" ||
-        event.key === "ArrowDown" ||
-        event.key === "ArrowUp")
-    ) {
-      const first = event.currentTarget.querySelector<HTMLElement>(
-        `[${SEGMENT_TEXT_ATTR}]`,
-      );
-      if (first) {
-        event.preventDefault();
-        placeCaret(first, "start");
-      }
+    const action = decideEditKey({
+      surface: "transcript-body",
+      key: event.key,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      composing: event.nativeEvent.isComposing,
+      hasRange: false,
+      inSegmentText: inSegmentText(event.target),
+      inField: isFormField(event.target),
+      typing: inSegmentText(event.target),
+      readOnly,
+      shortcut: "none",
+      atStart: false,
+      atEnd: false,
+      keyCode: event.keyCode,
+    });
+    if (action.type === "focus-text") {
+      event.preventDefault();
+      moveFocusToText(event.currentTarget, event.target, action.direction);
       return;
     }
     if (readOnly || inSegmentText(event.target)) return;
@@ -756,32 +890,6 @@ export function Transcript({
                 aria-pressed={isSelected}
                 aria-label={`${speaker} を選択`}
                 onClick={(e) => selectSegment(segment.id, e)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key !== "ArrowRight" &&
-                    event.key !== "ArrowLeft" &&
-                    event.key !== "ArrowDown" &&
-                    event.key !== "ArrowUp"
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  const article = event.currentTarget.closest("article");
-                  const root = article?.closest("section");
-                  const nodes = [
-                    ...(root?.querySelectorAll<HTMLElement>(
-                      `[${SEGMENT_TEXT_ATTR}]`,
-                    ) ?? []),
-                  ];
-                  const own = article?.querySelector<HTMLElement>(
-                    `[${SEGMENT_TEXT_ATTR}]`,
-                  );
-                  const index = own ? nodes.indexOf(own) : -1;
-                  const backward =
-                    event.key === "ArrowLeft" || event.key === "ArrowUp";
-                  const target = backward ? nodes[index - 1] : own;
-                  if (target) placeCaret(target, backward ? "end" : "start");
-                }}
               >
                 <span className={styles.speaker}>{speaker}</span>
               </button>
