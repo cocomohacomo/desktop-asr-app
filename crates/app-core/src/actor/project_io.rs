@@ -10,6 +10,21 @@ use super::{Actor, Message, SaveDone, SavePurpose, audio_cache_failed, unavailab
 use crate::playback::PlaybackAction;
 use crate::recognition::AudioTrack;
 
+/// Match a discovered journal to the exact durable Active binding from the opened snapshot.
+/// This is deliberately metadata-only: it never opens, repairs, or replays the journal.
+fn matches_active_recovery_binding(
+    candidate: &asr_adapter::OwnedJournalCandidate,
+    binding: &vdoc::JournalRecoveryBinding,
+) -> bool {
+    binding.lifecycle == vdoc::RecoveryLifecycle::Active
+        && binding.terminal_sequence.is_none()
+        && binding.project_id == candidate.owner.project_id
+        && binding.job_id == candidate.owner.job_id
+        && binding.generation == candidate.owner.generation
+        && binding.journal_id == candidate.journal_id
+        && candidate.session_id.as_deref() == Some(binding.session_id.as_str())
+}
+
 /// 読み込んだ .vdoc・音声・知らせ。
 type Prepared = (vdoc::OpenedProject, Option<AudioTrack>, Vec<CoreEvent>);
 
@@ -592,5 +607,67 @@ mod open_tests {
         assert_eq!(open(&good), CommandResult::Accepted);
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod recovery_binding_match_tests {
+    use super::*;
+
+    fn candidate() -> asr_adapter::OwnedJournalCandidate {
+        asr_adapter::OwnedJournalCandidate {
+            path: PathBuf::from("ignored.journal"),
+            owner: asr_adapter::JournalOwner::new(
+                "aaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbb",
+                7,
+            )
+            .unwrap(),
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            session_id: Some("fedcba9876543210fedcba9876543210".into()),
+        }
+    }
+
+    fn binding() -> vdoc::JournalRecoveryBinding {
+        vdoc::JournalRecoveryBinding {
+            schema_version: 1,
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            project_id: "aaaaaaaaaaaaaaaa".into(),
+            job_id: "bbbbbbbbbbbbbbbb".into(),
+            generation: 7,
+            session_id: "fedcba9876543210fedcba9876543210".into(),
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Active,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: None,
+        }
+    }
+
+    #[test]
+    fn active_candidate_requires_exact_owner_journal_and_session_identity() {
+        let candidate = candidate();
+        let binding = binding();
+        assert!(matches_active_recovery_binding(&candidate, &binding));
+
+        let mut wrong = binding.clone();
+        wrong.generation += 1;
+        assert!(!matches_active_recovery_binding(&candidate, &wrong));
+        let mut wrong = binding.clone();
+        wrong.job_id = "dddddddddddddddd".into();
+        assert!(!matches_active_recovery_binding(&candidate, &wrong));
+        let mut wrong = binding.clone();
+        wrong.session_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into();
+        assert!(!matches_active_recovery_binding(&candidate, &wrong));
+        let mut wrong = binding.clone();
+        wrong.lifecycle = vdoc::RecoveryLifecycle::Cancelled;
+        wrong.terminal_sequence = Some(1);
+        assert!(!matches_active_recovery_binding(&candidate, &wrong));
+    }
+
+    #[test]
+    fn legacy_candidate_without_session_identity_is_unresolved() {
+        let mut candidate = candidate();
+        candidate.session_id = None;
+        assert!(!matches_active_recovery_binding(&candidate, &binding()));
     }
 }
