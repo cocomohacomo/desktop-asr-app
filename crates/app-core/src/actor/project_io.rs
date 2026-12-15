@@ -205,7 +205,7 @@ impl Actor {
         let bindings = match project.journal_recovery_bindings() {
             Ok(bindings) => bindings,
             Err(error) => {
-                let _ = self.sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![CoreEvent::Notice {
+                let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
                     level: NoticeLevel::Warning,
                     code: "asrRecoveryInspectionFailed".into(),
                     message: format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
