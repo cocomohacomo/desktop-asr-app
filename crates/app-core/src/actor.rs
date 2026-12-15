@@ -946,6 +946,28 @@ impl Actor {
             })
             .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
 
+        // The callback shares this mutex. Closing acceptance under the same lock
+        // waits for any in-flight append and prevents a new append between drain and
+        // terminal marker, so every accepted durable event is applied before completion.
+        {
+            let mut active = self
+                .engine
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(session) = active.as_mut() else {
+                return Err("終了境界を書き込む認識ジャーナルがありません。".into());
+            };
+            if session.job != job
+                || session.journal_id != identity.0
+                || session.generation != identity.1
+                || session.session_id != identity.2
+            {
+                return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
+            }
+            session.stop_accepting_events();
+        }
+
         self.drain_active_event_journal()?;
 
         let terminal_sequence = {
