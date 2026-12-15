@@ -807,14 +807,8 @@ mod terminal_append_failure_tests {
         let root = root();
         let job = JobId::parse("job0000000000006").unwrap();
         let signal = JournalFailureSignal::default();
-        let mut session = ActiveJournal::open(
-            &root,
-            "project000000006",
-            job,
-            17,
-            9,
-            signal.clone(),
-        ).unwrap();
+        let mut session =
+            ActiveJournal::open(&root, "project000000006", job, 17, 9, signal.clone()).unwrap();
         signal.accept_events.store(true, Ordering::Release);
         let accepted = session.record_delivery(Delivery::Event(AsrEvent::new(
             asr_adapter::EventKind::Final,
