@@ -781,7 +781,6 @@ mod open_tests {
     }
 }
 
-
 #[cfg(test)]
 mod startup_recovery_inspection_tests {
     use std::collections::{HashMap, HashSet};
@@ -804,7 +803,6 @@ mod startup_recovery_inspection_tests {
     struct Fixture {
         directory: std::path::PathBuf,
         journal_path: std::path::PathBuf,
-        owner: JournalOwner,
         journal_id: String,
         session_id: String,
     }
@@ -834,7 +832,6 @@ mod startup_recovery_inspection_tests {
             Self {
                 directory,
                 journal_path,
-                owner,
                 journal_id,
                 session_id,
             }
@@ -917,6 +914,19 @@ mod startup_recovery_inspection_tests {
         )
         .unwrap()
         .expect("owner mismatch notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+
+        let mut wrong_session = fixture.binding();
+        wrong_session.session_id = "f".repeat(32);
+        let event = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            &[wrong_session],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap()
+        .expect("session mismatch notice");
         assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
     }
 
