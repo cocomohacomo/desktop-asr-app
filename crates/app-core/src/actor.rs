@@ -2835,9 +2835,7 @@ mod feeder_stop_tests {
             feeds: AtomicUsize::new(0),
             finishes: AtomicUsize::new(0),
         };
-        let input = RecognitionInput::Samples(
-            vec![0.0; asr_adapter::SAMPLE_RATE * 2].into(),
-        );
+        let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2].into());
         let finalize = AtomicBool::new(finalize_on_stop);
 
         feed(&recognizer, &input, &stop, &finalize).unwrap();
