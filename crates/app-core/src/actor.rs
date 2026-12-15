@@ -2118,7 +2118,7 @@ fn guarded<T>(
 /// Drain callbacks before publishing the terminal feeder message.
 ///
 /// This preserves FIFO ordering in the Actor mailbox: every callback accepted by
-/// the recognizer's drain is enqueued before JobFinished can be observed.
+/// the recognizer's drain is enqueued before `JobFinished` can be observed.
 fn drain_recognizer_before_job_finished(
     recognizer: &dyn Recognizer,
     sender: &Sender<Message>,
