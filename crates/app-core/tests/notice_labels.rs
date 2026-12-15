@@ -97,7 +97,7 @@ mod scanner_tests {
         "#;
         assert_eq!(
             codes_in(source),
-            ["actualNotice", "nestedLevelNotice", "positionalNotice"]
+            ["actualNotice", "positionalNotice", "nestedLevelNotice"]
         );
     }
 }
