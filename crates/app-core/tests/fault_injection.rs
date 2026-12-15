@@ -199,6 +199,158 @@ fn 認識の途中でエンジンが落ちても確定済みの本文を残し�
     run_broken(true);
 }
 
+/// The first feeder call verifies that the Active binding was committed before audio is consumed.
+#[cfg(unix)]
+struct BarrierRecognizer {
+    target: PathBuf,
+    sink: Mutex<Sink>,
+    emitted: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl Recognizer for BarrierRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        let project = vdoc::open(&self.target).map_err(|error| error.to_string())?;
+        let bindings = project
+            .preserved
+            .journal_recovery_bindings()
+            .map_err(|error| error.to_string())?;
+        if !bindings.iter().any(|binding| {
+            binding.lifecycle == vdoc::RecoveryLifecycle::Active
+                && binding.terminal_sequence.is_none()
+        }) {
+            return Err("recognition feeder started before Active binding became durable".into());
+        }
+        Ok(())
+    }
+
+    fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        if !self.emitted.swap(true, Ordering::AcqRel) {
+            let mut sink = self.sink.lock().map_err(|error| error.to_string())?;
+            sink(Delivery::Event(final_event(
+                "barrier-committed",
+                (0.0, 1.0),
+            )));
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct BarrierFactory {
+    target: PathBuf,
+}
+
+#[cfg(unix)]
+impl EngineFactory for BarrierFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn create(
+        &self,
+        _config: &EngineConfig,
+        mut sink: Sink,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        Ok(Arc::new(BarrierRecognizer {
+            target: self.target.clone(),
+            sink: Mutex::new(sink),
+            emitted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding() {
+    let dir = dir("durable-start-terminal");
+    let target = dir.join("project.vdoc");
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let factory = Arc::new(BarrierFactory {
+        target: target.clone(),
+    });
+    handle.attach(
+        Services {
+            engines: Some(factory as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            data_dir: Some(dir.join("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if handle.execute(Command::StartRecognition) == CommandResult::Accepted {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "engine did not become ready for durable recognition"
+        );
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+
+    wait_for(&rx, |event| {
+        matches!(event, CoreEvent::FinalCommitted { .. })
+    });
+    // This second save is the terminal binding snapshot. It must follow the durable
+    // journal terminal record and the already-applied semantic callback.
+    wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let saved = vdoc::open(&target).unwrap();
+    assert!(
+        saved
+            .document
+            .segments()
+            .iter()
+            .any(|segment| segment.text() == "barrier-committed"),
+        "the callback must be applied only after the Active binding is durable"
+    );
+    let bindings = saved.preserved.journal_recovery_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Completed);
+    assert!(
+        bindings[0].terminal_sequence.is_some(),
+        "Completed must expose the durable terminal sequence"
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 作るたびに落ちる認識器を返すエンジン生成（作った回数を数える）。
 #[cfg(unix)]
 #[derive(Default)]
