@@ -1929,15 +1929,13 @@ impl Actor {
                         result
                     }
                 });
-                let drained = guarded(&sender, generation, || {
-                    recognizer.drain_events();
-                    Ok(())
-                });
-                let result = result.and(drained);
-                if result.is_ok() {
-                    let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
-                }
-                let _ = sender.send(Message::JobFinished(job.id, result.err()));
+                drain_recognizer_before_job_finished(
+                    recognizer.as_ref(),
+                    &sender,
+                    generation,
+                    job.id,
+                    result,
+                );
             });
         match spawned {
             Ok(worker) => self.feed_workers.push(worker),
@@ -2115,6 +2113,29 @@ fn guarded<T>(
         let _ = sender.send(Message::EnginePanicked(generation));
         Err("音声認識エンジンが異常終了しました。".into())
     })
+}
+
+
+/// Drain callbacks before publishing the terminal feeder message.
+///
+/// This preserves FIFO ordering in the Actor mailbox: every callback accepted by
+/// the recognizer's drain is enqueued before JobFinished can be observed.
+fn drain_recognizer_before_job_finished(
+    recognizer: &dyn Recognizer,
+    sender: &Sender<Message>,
+    generation: u64,
+    job: JobId,
+    result: Result<(), String>,
+) {
+    let drained = guarded(sender, generation, || {
+        recognizer.drain_events();
+        Ok(())
+    });
+    let result = result.and(drained);
+    if result.is_ok() {
+        let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+    }
+    let _ = sender.send(Message::JobFinished(job, result.err()));
 }
 
 fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
@@ -2860,5 +2881,84 @@ mod feeder_stop_tests {
             finishes, 1,
             "fallback must finalize accepted audio exactly once"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod cancellation_mailbox_order_tests {
+    use super::*;
+
+    struct DrainEmitsFinal {
+        sender: Sender<Message>,
+        metrics: Arc<AsrMailboxMetrics>,
+    }
+
+    impl Recognizer for DrainEmitsFinal {
+        fn new_session(&self) -> Result<(), String> { Ok(()) }
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> { Ok(()) }
+        fn finish(&self) -> Result<(), String> { Ok(()) }
+        fn cancel(&self) -> Result<(), String> { Ok(()) }
+
+        fn drain_events(&self) {
+            let mut event = asr_adapter::AsrEvent::new(
+                asr_adapter::EventKind::Final,
+                "drained-final",
+            );
+            event.seq = 41;
+            send_asr(
+                &self.sender,
+                None,
+                Delivery::Event(event),
+                None,
+                Arc::clone(&self.metrics),
+            );
+        }
+
+        fn input_mode_used(&self) -> Option<String> {
+            Some("mock".into())
+        }
+    }
+
+    #[test]
+    fn drained_final_is_enqueued_before_input_mode_and_job_finished() {
+        let (sender, receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let recognizer = DrainEmitsFinal {
+            sender: sender.clone(),
+            metrics: Arc::clone(&metrics),
+        };
+        let job = JobId::parse("job0000000000001").unwrap();
+
+        drain_recognizer_before_job_finished(
+            &recognizer,
+            &sender,
+            3,
+            job,
+            Ok(()),
+        );
+
+        let mut messages = receiver.try_iter();
+        match messages.next().expect("drained callback must be first") {
+            Message::Asr(mut queued) => {
+                let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
+                    panic!("drain must enqueue the Final callback");
+                };
+                assert_eq!(event.kind, asr_adapter::EventKind::Final);
+                assert_eq!(event.seq, 41);
+                queued.mark_applied(false);
+            }
+            other => panic!("expected drained ASR callback first, got {other:?}"),
+        }
+        assert!(matches!(
+            messages.next(),
+            Some(Message::InputModeUsed(Some(mode))) if mode == "mock"
+        ));
+        assert!(matches!(
+            messages.next(),
+            Some(Message::JobFinished(finished, None)) if finished == job
+        ));
+        assert!(messages.next().is_none());
+        assert_eq!(metrics.snapshot().pending, 0);
     }
 }
