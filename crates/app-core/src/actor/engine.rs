@@ -693,15 +693,19 @@ mod journal_tests {
             Some((Delivery::Event(_), Some(JournalReceipt { sequence: 1, .. })))
         ));
 
-        let terminal_sequence = session.append_terminal().unwrap();
-        assert_eq!(terminal_sequence, 2);
+        // This is the barrier used before Actor drains the journal. A callback racing
+        // with the drain must be rejected before the terminal record is appended.
+        session.stop_accepting_events();
         assert!(!signal.accept_events.load(Ordering::Acquire));
-
         let late = session.record_delivery(Delivery::Event(AsrEvent::new(
             EventKind::Final,
             "late callback must be dropped",
         )));
         assert!(late.is_none());
+        assert_eq!(session.journal.last_sequence(), 1);
+
+        let terminal_sequence = session.append_terminal().unwrap();
+        assert_eq!(terminal_sequence, 2);
         assert_eq!(session.journal.last_sequence(), terminal_sequence);
         assert_eq!(session.journal.terminal_sequence(), Some(terminal_sequence));
 
