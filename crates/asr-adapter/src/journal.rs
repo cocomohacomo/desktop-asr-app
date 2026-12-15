@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"ASRJ";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const FILE_MAGIC: &[u8; 4] = b"ASJF";
 const FILE_VERSION: u16 = 2;
 const FILE_HEADER_LEN: usize = 32;
@@ -47,6 +47,8 @@ pub struct JournalRecoveryInspection {
     /// Legacy v1 owner sidecars remain inspectable but cannot create a recovery binding.
     pub session_id: Option<String>,
     pub last_sequence: u64,
+    /// Terminal marker sequence is a lifecycle boundary, not an unapplied ASR event.
+    pub terminal_sequence: Option<u64>,
     pub snapshot_applied_sequence: u64,
     pub unapplied_sequence_range: Option<(u64, u64)>,
 }
@@ -129,7 +131,10 @@ pub struct JournalRecord {
     pub sequence: u64,
     pub generation: u64,
     pub stream: u64,
-    pub event: AsrEvent,
+    /// Semantic event payload. Terminal records deliberately have no ASR payload.
+    pub event: Option<AsrEvent>,
+    /// A durable job boundary, not a transcript event.
+    pub terminal: bool,
 }
 
 #[derive(Debug)]
@@ -360,6 +365,7 @@ pub struct DurableEventJournal {
     file: File,
     next_sequence: u64,
     last_sequence: u64,
+    terminal_sequence: Option<u64>,
     read_offset: u64,
     read_previous: u64,
     poisoned: bool,
@@ -439,7 +445,7 @@ impl DurableEventJournal {
             }
         }
 
-        let last_sequence = scan_and_repair(&mut file, record_start)?;
+        let (last_sequence, terminal_sequence) = scan_and_repair(&mut file, record_start)?;
         let next_sequence = last_sequence
             .checked_add(1)
             .ok_or(JournalError::InvalidHeader {
@@ -452,6 +458,7 @@ impl DurableEventJournal {
             file,
             next_sequence,
             last_sequence,
+            terminal_sequence,
             read_offset: record_start,
             read_previous: 0,
             poisoned: false,
@@ -489,6 +496,11 @@ impl DurableEventJournal {
     /// records successfully appended through this handle.
     pub fn last_sequence(&self) -> u64 {
         self.last_sequence
+    }
+
+    /// Sequence of the durable terminal boundary, if this journal has been closed.
+    pub fn terminal_sequence(&self) -> Option<u64> {
+        self.terminal_sequence
     }
 
     /// Cursor file paired with this journal. The cursor is independent from the
@@ -559,6 +571,12 @@ impl DurableEventJournal {
                 reason: "Partial events are coalesced in memory",
             });
         }
+        if self.terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal is already terminal",
+            });
+        }
         if self.next_sequence == u64::MAX {
             return Err(JournalError::InvalidHeader {
                 offset,
@@ -595,6 +613,52 @@ impl DurableEventJournal {
         }
         self.next_sequence += 1;
         self.last_sequence = sequence;
+        Ok(sequence)
+    }
+
+    /// Append the single terminal boundary after all recognizer callbacks have been drained.
+    /// The zero-payload record is checksummed and synced before its sequence is returned.
+    pub fn append_terminal(&mut self, generation: u64) -> Result<u64, JournalError> {
+        let offset = self.file.seek(SeekFrom::End(0))?;
+        if self.poisoned {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal requires reopen after a failed append",
+            });
+        }
+        if self.terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal already has a terminal record",
+            });
+        }
+        if self.next_sequence == u64::MAX {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "journal sequence exhausted",
+            });
+        }
+        let sequence = self.next_sequence;
+        let mut header = [0_u8; HEADER_LEN];
+        header[0..4].copy_from_slice(MAGIC);
+        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+        header[6..8].copy_from_slice(&1_u16.to_le_bytes());
+        header[8..16].copy_from_slice(&sequence.to_le_bytes());
+        header[16..24].copy_from_slice(&generation.to_le_bytes());
+        header[24..32].copy_from_slice(&0_u64.to_le_bytes());
+        header[32..36].copy_from_slice(&0_u32.to_le_bytes());
+        let crc = crc32c_parts(&header[..36], &[]);
+        header[36..40].copy_from_slice(&crc.to_le_bytes());
+        if let Err(error) = (|| -> io::Result<()> {
+            self.file.write_all(&header)?;
+            self.file.sync_data()
+        })() {
+            self.poisoned = true;
+            return Err(JournalError::Io(error));
+        }
+        self.next_sequence += 1;
+        self.last_sequence = sequence;
+        self.terminal_sequence = Some(sequence);
         Ok(sequence)
     }
 }
@@ -905,15 +969,28 @@ fn write_owner_if_absent(
     Ok(session_id)
 }
 
-fn scan_and_repair(file: &mut File, record_start: u64) -> Result<u64, JournalError> {
+fn scan_and_repair(file: &mut File, record_start: u64) -> Result<(u64, Option<u64>), JournalError> {
     let mut offset = record_start;
     let mut previous = 0_u64;
-    while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
+    let mut terminal_sequence = None;
+    loop {
+        if terminal_sequence.is_some() && file.metadata()?.len() > offset {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "bytes appear after terminal boundary",
+            });
+        }
+        let Some((record, next_offset)) = read_record(file, offset, previous, true)? else {
+            break;
+        };
         previous = record.sequence;
+        if record.terminal {
+            terminal_sequence = Some(record.sequence);
+        }
         offset = next_offset;
     }
     file.seek(SeekFrom::End(0))?;
-    Ok(previous)
+    Ok((previous, terminal_sequence))
 }
 
 fn read_record(
@@ -951,13 +1028,13 @@ fn read_record(
     }
     let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed header"));
     let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed header"));
-    if version != VERSION {
+    if version != 1 && version != VERSION {
         return Err(JournalError::InvalidHeader {
             offset,
             reason: "unsupported version",
         });
     }
-    if flags != 0 {
+    if flags > 1 || (version == 1 && flags != 0) {
         return Err(JournalError::InvalidHeader {
             offset,
             reason: "unsupported flags",
@@ -977,6 +1054,12 @@ fn read_record(
     })?;
     if sequence != expected_sequence {
         return Err(JournalError::NonMonotonicSequence { offset });
+    }
+    if flags == 1 && (length != 0 || stream != 0) {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "terminal record must have an empty payload and zero stream",
+        });
     }
     let mut payload = vec![0_u8; length];
     let mut payload_read = 0;
@@ -998,14 +1081,7 @@ fn read_record(
     if crc32c_parts(&header[..36], &payload) != expected_crc {
         return Err(JournalError::ChecksumMismatch { offset });
     }
-    let dto: EventDto = serde_json::from_slice(&payload)?;
-    let event = dto.into_event(stream, offset)?;
-    if event.kind == EventKind::Partial {
-        return Err(JournalError::InvalidHeader {
-            offset,
-            reason: "journal contains Partial",
-        });
-    }
+    let (event, terminal) = decode_record_payload(flags, &payload, stream, offset)?;
     let next_offset = offset + HEADER_LEN as u64 + length as u64;
     Ok(Some((
         JournalRecord {
@@ -1013,9 +1089,31 @@ fn read_record(
             generation,
             stream,
             event,
+            terminal,
         },
         next_offset,
     )))
+}
+
+fn decode_record_payload(
+    flags: u16,
+    payload: &[u8],
+    stream: u64,
+    offset: u64,
+) -> Result<(Option<AsrEvent>, bool), JournalError> {
+    let terminal = flags == 1;
+    if terminal {
+        return Ok((None, true));
+    }
+    let dto: EventDto = serde_json::from_slice(payload)?;
+    let event = dto.into_event(stream, offset)?;
+    if event.kind == EventKind::Partial {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "journal contains Partial",
+        });
+    }
+    Ok((Some(event), false))
 }
 
 /// Inspect an owned journal against the authoritative cursor in a `ProjectSnapshot`.
@@ -1087,7 +1185,14 @@ fn inspect_owned_journal_file(
 
     let mut offset = FILE_HEADER_LEN as u64;
     let mut last_sequence = 0_u64;
+    let mut terminal_sequence = None;
     while let Some((record, next_offset)) = read_record(file, offset, last_sequence, false)? {
+        if terminal_sequence.is_some() {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "record appears after terminal boundary",
+            });
+        }
         if record.generation != expected_owner.generation {
             return Err(JournalError::InvalidHeader {
                 offset,
@@ -1095,12 +1200,16 @@ fn inspect_owned_journal_file(
             });
         }
         last_sequence = record.sequence;
+        if record.terminal {
+            terminal_sequence = Some(record.sequence);
+        }
         offset = next_offset;
     }
-    if snapshot_applied_sequence > last_sequence {
+    let last_event_sequence = terminal_sequence.map_or(last_sequence, |sequence| sequence - 1);
+    if snapshot_applied_sequence > last_event_sequence {
         return Err(JournalError::CursorAheadOfJournal {
             applied: snapshot_applied_sequence,
-            last_sequence,
+            last_sequence: last_event_sequence,
         });
     }
 
@@ -1109,9 +1218,10 @@ fn inspect_owned_journal_file(
         journal_id,
         session_id,
         last_sequence,
+        terminal_sequence,
         snapshot_applied_sequence,
-        unapplied_sequence_range: (snapshot_applied_sequence < last_sequence)
-            .then_some((snapshot_applied_sequence + 1, last_sequence)),
+        unapplied_sequence_range: (snapshot_applied_sequence < last_event_sequence)
+            .then_some((snapshot_applied_sequence + 1, last_event_sequence)),
     })
 }
 
@@ -1179,6 +1289,31 @@ mod owner_tests {
         assert!(matches!(
             DurableEventJournal::open_owned(&path, &owner(8)),
             Err(JournalError::OwnerMismatch)
+        ));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn inspection_excludes_terminal_marker_from_unapplied_event_range() {
+        let path = owner_path("terminal-inspection");
+        remove_pair(&path);
+        let mut journal = DurableEventJournal::open_owned(&path, &owner(7)).unwrap();
+        journal
+            .append(7, &AsrEvent::new(EventKind::Final, "final"))
+            .unwrap();
+        assert_eq!(journal.append_terminal(7).unwrap(), 2);
+        drop(journal);
+
+        let inspection = inspect_owned_journal(&path, &owner(7), 1).unwrap();
+        assert_eq!(inspection.last_sequence, 2);
+        assert_eq!(inspection.terminal_sequence, Some(2));
+        assert_eq!(inspection.unapplied_sequence_range, None);
+        assert!(matches!(
+            inspect_owned_journal(&path, &owner(7), 2),
+            Err(JournalError::CursorAheadOfJournal {
+                applied: 2,
+                last_sequence: 1
+            })
         ));
         remove_pair(&path);
     }
@@ -1460,17 +1595,117 @@ mod tests {
         assert_eq!(record.sequence, 1);
         assert_eq!(record.generation, 12);
         assert_eq!(record.stream, 8);
-        assert_eq!(record.event.seq, 44);
-        assert_eq!(record.event.text, "確定本文");
-        assert!(record.event.t1.is_nan());
-        assert_eq!(record.event.speech_t0, f64::INFINITY);
-        assert!(record.event.overlapped);
-        assert!(record.event.backchannel);
-        assert!(record.event.correction_applied);
-        assert_eq!(record.event.char_times[1].to_bits(), (-0.0_f64).to_bits());
+        let event = record.event.as_ref().expect("event record has payload");
+        assert!(!record.terminal);
+        assert_eq!(event.seq, 44);
+        assert_eq!(event.text, "確定本文");
+        assert!(event.t1.is_nan());
+        assert_eq!(event.speech_t0, f64::INFINITY);
+        assert!(event.overlapped);
+        assert!(event.backchannel);
+        assert!(event.correction_applied);
+        assert_eq!(event.char_times[1].to_bits(), (-0.0_f64).to_bits());
         assert!(j.next_record().unwrap().is_none());
         let _ = std::fs::remove_file(p);
     }
+    #[test]
+    fn legacy_v1_event_records_remain_readable_after_terminal_format_upgrade() {
+        let p = path("v1-record-compat");
+        let _ = std::fs::remove_file(&p);
+        {
+            let mut journal = DurableEventJournal::open(&p).unwrap();
+            journal
+                .append(7, &AsrEvent::new(EventKind::Final, "legacy v1"))
+                .unwrap();
+        }
+
+        let mut bytes = std::fs::read(&p).unwrap();
+        let record_start = FILE_HEADER_LEN;
+        bytes[record_start + 4..record_start + 6].copy_from_slice(&1_u16.to_le_bytes());
+        let payload_len = u32::from_le_bytes(
+            bytes[record_start + 32..record_start + 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let payload_start = record_start + HEADER_LEN;
+        let checksum = crc32c_parts(
+            &bytes[record_start..record_start + 36],
+            &bytes[payload_start..payload_start + payload_len],
+        );
+        bytes[record_start + 36..record_start + HEADER_LEN]
+            .copy_from_slice(&checksum.to_le_bytes());
+        std::fs::write(&p, bytes).unwrap();
+
+        {
+            let mut journal = DurableEventJournal::open(&p).unwrap();
+            assert_eq!(
+                journal
+                    .append(7, &AsrEvent::new(EventKind::Final, "new v2"))
+                    .unwrap(),
+                2
+            );
+        }
+        let mut reopened = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(
+            reopened.next_record().unwrap().unwrap().event.unwrap().text,
+            "legacy v1"
+        );
+        assert_eq!(
+            reopened.next_record().unwrap().unwrap().event.unwrap().text,
+            "new v2"
+        );
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn terminal_record_is_durable_unique_and_prevents_later_appends() {
+        let p = path("terminal");
+        let _ = std::fs::remove_file(&p);
+        let mut journal = DurableEventJournal::open(&p).unwrap();
+        let event = AsrEvent::new(EventKind::Final, "final");
+        assert_eq!(journal.append(7, &event).unwrap(), 1);
+        assert_eq!(journal.append_terminal(7).unwrap(), 2);
+        assert_eq!(journal.terminal_sequence(), Some(2));
+        assert!(journal.append(7, &event).is_err());
+        assert!(journal.append_terminal(7).is_err());
+        drop(journal);
+
+        let mut reopened = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(reopened.last_sequence(), 2);
+        assert_eq!(reopened.terminal_sequence(), Some(2));
+        let first = reopened.next_record().unwrap().unwrap();
+        assert!(!first.terminal);
+        assert_eq!(first.event.unwrap().text, "final");
+        let terminal = reopened.next_record().unwrap().unwrap();
+        assert!(terminal.terminal);
+        assert!(terminal.event.is_none());
+        assert_eq!(terminal.sequence, 2);
+        assert!(reopened.next_record().unwrap().is_none());
+        assert!(reopened.append(7, &event).is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn reopen_rejects_even_a_torn_tail_after_terminal_boundary() {
+        let p = path("terminal-tail");
+        let _ = std::fs::remove_file(&p);
+        let mut journal = DurableEventJournal::open(&p).unwrap();
+        journal.append_terminal(7).unwrap();
+        drop(journal);
+
+        let original_len = std::fs::metadata(&p).unwrap().len();
+        let mut file = OpenOptions::new().append(true).open(&p).unwrap();
+        file.write_all(&[0x41, 0x53, 0x52]).unwrap();
+        file.sync_all().unwrap();
+        assert!(DurableEventJournal::open(&p).is_err());
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().len(),
+            original_len + 3,
+            "terminal corruption must not be silently truncated"
+        );
+        let _ = std::fs::remove_file(p);
+    }
+
     #[test]
     fn unknown_event_kind_is_roundtripped_without_code_collision() {
         let p = path("unknown");
@@ -1481,7 +1716,7 @@ mod tests {
         drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
         assert_eq!(
-            j.next_record().unwrap().unwrap().event.kind,
+            j.next_record().unwrap().unwrap().event.unwrap().kind,
             EventKind::Unknown(0)
         );
         let _ = std::fs::remove_file(p);
@@ -1514,7 +1749,10 @@ mod tests {
             f.write_all(&tail).unwrap();
             drop(f);
             let mut j = DurableEventJournal::open(&p).unwrap();
-            assert_eq!(j.next_record().unwrap().unwrap().event.text, "first");
+            assert_eq!(
+                j.next_record().unwrap().unwrap().event.unwrap().text,
+                "first"
+            );
             assert!(j.next_record().unwrap().is_none());
             let _ = std::fs::remove_file(p);
         }
@@ -1639,11 +1877,11 @@ mod file_header_tests {
         let mut journal = DurableEventJournal::open(&legacy).unwrap();
         assert_eq!(journal.journal_id(), None);
         assert_eq!(
-            journal.next_record().unwrap().unwrap().event.text,
+            journal.next_record().unwrap().unwrap().event.unwrap().text,
             "legacy first"
         );
         assert_eq!(
-            journal.next_record().unwrap().unwrap().event.text,
+            journal.next_record().unwrap().unwrap().event.unwrap().text,
             "legacy second"
         );
         let _ = std::fs::remove_file(modern);
@@ -2368,7 +2606,7 @@ mod cursor_tests {
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
         let record = journal.next_record_after(1).unwrap().unwrap();
         assert_eq!(record.sequence, 2);
-        assert_eq!(record.event.text, "second");
+        assert_eq!(record.event.as_ref().unwrap().text, "second");
         assert!(journal.next_record_after(1).unwrap().is_none());
         let _ = std::fs::remove_file(journal_path);
     }
@@ -2403,10 +2641,10 @@ mod readonly_reader_tests {
         let mut reader = open_owned_journal_reader(&path, &owner, 1).unwrap();
         let second = reader.next_record().unwrap().unwrap();
         assert_eq!(second.sequence, 2);
-        assert_eq!(second.event.text, "second");
+        assert_eq!(second.event.unwrap().text, "second");
         let third = reader.next_record().unwrap().unwrap();
         assert_eq!(third.sequence, 3);
-        assert_eq!(third.event.text, "third");
+        assert_eq!(third.event.unwrap().text, "third");
         assert!(reader.next_record().unwrap().is_none());
         drop(reader);
 

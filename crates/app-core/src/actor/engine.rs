@@ -117,6 +117,24 @@ impl ActiveJournal {
         self.signal.finalize_on_stop.store(true, Ordering::Release);
     }
 
+    /// Stop accepting semantic callbacks while holding the shared journal mutex.
+    /// Call before draining so no durable event can arrive between the drain and terminal append.
+    pub(super) fn stop_accepting_events(&self) {
+        self.signal.accept_events.store(false, Ordering::Release);
+    }
+
+    /// Close callback acceptance and durably append the unique terminal boundary.
+    pub(super) fn append_terminal(&mut self) -> Result<u64, JournalError> {
+        if self.signal.failed.load(Ordering::Acquire) {
+            return Err(JournalError::InvalidHeader {
+                offset: self.journal.last_sequence(),
+                reason: "failed journal cannot be marked terminal",
+            });
+        }
+        self.stop_accepting_events();
+        self.journal.append_terminal(self.generation)
+    }
+
     fn record_delivery(
         &mut self,
         delivery: Delivery,
@@ -647,9 +665,61 @@ mod journal_tests {
         let record = journal.next_record().unwrap().unwrap();
         assert_eq!(record.sequence, 1);
         assert_eq!(record.generation, 7);
-        assert_eq!(record.event.text, event.text);
+        assert_eq!(record.event.as_ref().unwrap().text, event.text);
+        assert!(!record.terminal);
         assert!(journal.next_record().unwrap().is_none());
         drop(journal);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_callbacks_are_rejected_after_durable_terminal_boundary() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000005").unwrap();
+        let signal = JournalFailureSignal::default();
+        let mut session =
+            ActiveJournal::open(&root, "project000000005", job, 13, 7, signal.clone()).unwrap();
+        let path = session.journal.path().to_path_buf();
+        let owner = JournalOwner::new("project000000005", job.to_string(), 13).unwrap();
+
+        signal.accept_events.store(true, Ordering::Release);
+        let first = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "before terminal",
+        )));
+        assert!(matches!(
+            first,
+            Some((Delivery::Event(_), Some(JournalReceipt { sequence: 1, .. })))
+        ));
+
+        // This is the barrier used before Actor drains the journal. A callback racing
+        // with the drain must be rejected before the terminal record is appended.
+        session.stop_accepting_events();
+        assert!(!signal.accept_events.load(Ordering::Acquire));
+        let late = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "late callback must be dropped",
+        )));
+        assert!(late.is_none());
+        assert_eq!(session.journal.last_sequence(), 1);
+
+        let terminal_sequence = session.append_terminal().unwrap();
+        assert_eq!(terminal_sequence, 2);
+        assert_eq!(session.journal.last_sequence(), terminal_sequence);
+        assert_eq!(session.journal.terminal_sequence(), Some(terminal_sequence));
+
+        drop(session);
+        let mut reopened = DurableEventJournal::open_owned(&path, &owner).unwrap();
+        let event = reopened.next_record().unwrap().unwrap();
+        assert_eq!(event.sequence, 1);
+        assert_eq!(event.event.unwrap().text, "before terminal");
+        let terminal = reopened.next_record().unwrap().unwrap();
+        assert!(terminal.terminal);
+        assert_eq!(terminal.sequence, terminal_sequence);
+        assert!(reopened.next_record().unwrap().is_none());
+
+        drop(reopened);
         remove_journal(&path);
         let _ = std::fs::remove_dir_all(root);
     }

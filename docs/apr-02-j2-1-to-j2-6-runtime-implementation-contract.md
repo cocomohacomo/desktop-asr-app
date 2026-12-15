@@ -45,8 +45,10 @@ Required tests:
 ## J2-3: Normal completion
 
 - Drain recognizer callbacks and accepted journal records before closing the job.
-- Append and durably sync the terminal journal record first.
+- Append and durably sync the terminal journal record first. The terminal record uses record format v2, the journal's monotonic sequence space, an empty payload and a dedicated record flag, and is the final record. Existing v1 semantic records remain readable; newly appended records use v2. Reopen/inspection must reject any bytes after it.
+- The terminal sequence is lifecycle metadata, not a semantic ASR event. Snapshot applied-event cursors and unapplied semantic ranges must exclude the terminal marker; expose it separately as `terminal_sequence`.
 - Only after a valid terminal sequence exists, transition the binding Active -> Completed and persist it through the normal atomic .vdoc transaction.
+- If an immutable project save is already in flight when the job ends, append the terminal record but defer the binding transition until that save completes. Then persist the terminal binding in a second snapshot; never mutate the older save's snapshot in place.
 - If metadata persistence fails or is unconfirmed, retain the Active binding and journal. Do not claim Completed.
 
 ## J2-4: Cancellation

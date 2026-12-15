@@ -131,6 +131,7 @@ pub(super) type LostRanges = Arc<Mutex<Vec<(u64, u64)>>>;
 pub(super) enum SavePurpose {
     Ordinary,
     RecognitionStart(u64),
+    RecognitionTerminal(u64),
 }
 
 struct SaveDone {
@@ -514,6 +515,18 @@ struct PendingRecognitionStart {
     signal: engine::JournalFailureSignal,
 }
 
+#[derive(Clone)]
+struct PendingRecognitionTerminal {
+    token: u64,
+    job: JobId,
+    journal_id: String,
+    generation: u64,
+    session_id: String,
+    terminal_sequence: u64,
+    binding_staged: bool,
+    resume_catchup: bool,
+}
+
 struct Actor {
     core: Core,
     /// 共有 .vdoc の編集ロックの所有者（この実行）と、持っているロック（.vdoc とロックファイル）。
@@ -538,6 +551,7 @@ struct Actor {
     streams: Vec<(u64, StreamSink)>,
     feeding: Option<Feeding>,
     pending_start: Option<PendingRecognitionStart>,
+    pending_terminal: Option<PendingRecognitionTerminal>,
     next_start_token: u64,
     recorder: Option<Recorder>,
     /// 録音前の入力レベルの確認（A4）。
@@ -711,6 +725,20 @@ impl Actor {
                     events
                         .extend(self.finish_pending_recognition_start(token, durability_confirmed));
                 }
+                if let SavePurpose::RecognitionTerminal(token) = purpose {
+                    events.extend(
+                        self.finish_pending_recognition_terminal(token, durability_confirmed),
+                    );
+                } else if let Some(token) = self
+                    .pending_terminal
+                    .as_ref()
+                    .filter(|pending| !pending.binding_staged)
+                    .map(|pending| pending.token)
+                {
+                    // A user save may already have been in flight when recognition ended.
+                    // Stage the terminal binding only after that immutable snapshot completes.
+                    events.extend(self.start_pending_recognition_terminal_save(token));
+                }
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
             }
@@ -833,15 +861,305 @@ impl Actor {
         {
             self.feeding = None;
         }
-        self.close_event_journal(job);
-        let mut events = self.core.finish_job(job, error);
+
+        let mut completion_error = error;
+        let terminal = if completion_error.is_none() {
+            match self.append_terminal_record(job) {
+                Ok(terminal) => terminal,
+                Err(reason) => {
+                    completion_error = Some(reason);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut events = self.core.finish_job(job, completion_error);
         let (more, actions) = self.core.playback_after_change();
         events.extend(more);
         events.extend(self.perform(actions));
-        if resume_catchup {
-            events.extend(self.start_catchup());
+
+        if let Some((journal_id, generation, session_id, terminal_sequence)) = terminal {
+            let token = self.next_start_token;
+            self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
+            self.pending_terminal = Some(PendingRecognitionTerminal {
+                token,
+                job,
+                journal_id,
+                generation,
+                session_id,
+                terminal_sequence,
+                binding_staged: false,
+                resume_catchup,
+            });
+            if !self.core.project_state().is_saving() {
+                events.extend(self.start_pending_recognition_terminal_save(token));
+            }
+        } else {
+            self.close_event_journal(job);
+            if resume_catchup {
+                events.extend(self.start_catchup());
+            }
         }
         self.broadcast(&events);
+    }
+
+    /// Drain every durable semantic record, then append the terminal boundary.
+    /// The binding transition is staged separately so an older in-flight save can finish first.
+    fn append_terminal_record(
+        &mut self,
+        job: JobId,
+    ) -> Result<Option<(String, u64, String, u64)>, String> {
+        let identity = {
+            let active = self
+                .engine
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(session) = active.as_ref() else {
+                return Ok(None);
+            };
+            if session.job != job {
+                return Err("終了対象の認識 Job と耐久ジャーナルが一致しません。".into());
+            }
+            (
+                session.journal_id.clone(),
+                session.generation,
+                session.session_id.clone(),
+            )
+        };
+
+        let active_binding = self
+            .core
+            .project_state()
+            .journal_recovery_bindings()
+            .map_err(|error| format!("認識の復旧情報を読み取れません: {error}"))?
+            .into_iter()
+            .find(|binding| {
+                binding.journal_id == identity.0
+                    && binding.job_id == job.to_string()
+                    && binding.generation == identity.1
+                    && binding.session_id == identity.2
+                    && binding.lifecycle == vdoc::RecoveryLifecycle::Active
+                    && binding.terminal_sequence.is_none()
+            })
+            .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
+
+        // The callback shares this mutex. Closing acceptance under the same lock
+        // waits for any in-flight append and prevents a new append between drain and
+        // terminal marker, so every accepted durable event is applied before completion.
+        {
+            let mut active = self
+                .engine
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(session) = active.as_mut() else {
+                return Err("終了境界を書き込む認識ジャーナルがありません。".into());
+            };
+            if session.job != job
+                || session.journal_id != identity.0
+                || session.generation != identity.1
+                || session.session_id != identity.2
+            {
+                return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
+            }
+            session.stop_accepting_events();
+        }
+
+        self.drain_active_event_journal()?;
+
+        let terminal_sequence = {
+            let mut active = self
+                .engine
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(session) = active.as_mut() else {
+                return Err("終了境界を書き込む認識ジャーナルがありません。".into());
+            };
+            if session.job != job
+                || session.journal_id != identity.0
+                || session.generation != identity.1
+                || session.session_id != identity.2
+            {
+                return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
+            }
+            session.append_terminal().map_err(|error| {
+                session.fail();
+                format!("認識ジャーナルの終了境界を永続化できません: {error}")
+            })?
+        };
+
+        // Keep the exact Active binding identity available for the later transition.
+        debug_assert_eq!(active_binding.session_id, identity.2);
+        Ok(Some((
+            identity.0,
+            identity.1,
+            identity.2,
+            terminal_sequence,
+        )))
+    }
+
+    fn start_pending_recognition_terminal_save(&mut self, token: u64) -> Vec<CoreEvent> {
+        let Some(pending) = self.pending_terminal.as_ref() else {
+            return Vec::new();
+        };
+        if pending.token != token || pending.binding_staged || self.core.project_state().is_saving()
+        {
+            return Vec::new();
+        }
+        let pending = pending.clone();
+        let binding = match self.core.project_state().journal_recovery_bindings() {
+            Ok(bindings) => bindings.into_iter().find(|binding| {
+                binding.journal_id == pending.journal_id
+                    && binding.job_id == pending.job.to_string()
+                    && binding.generation == pending.generation
+                    && binding.session_id == pending.session_id
+                    && binding.lifecycle == vdoc::RecoveryLifecycle::Active
+                    && binding.terminal_sequence.is_none()
+            }),
+            Err(error) => {
+                return self.rollback_pending_recognition_terminal_with_error(
+                    token,
+                    format!("認識の復旧情報を読み取れません: {error}"),
+                );
+            }
+        };
+        let Some(binding) = binding else {
+            return self.rollback_pending_recognition_terminal_with_error(
+                token,
+                "終了対象のActive Recovery Bindingがありません。",
+            );
+        };
+        let completed = match vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: binding.journal_id,
+            project_id: binding.project_id,
+            job_id: binding.job_id,
+            generation: binding.generation,
+            session_id: binding.session_id,
+            document_revision: binding.document_revision,
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: binding.replay_policy,
+            terminal_sequence: Some(pending.terminal_sequence),
+        }) {
+            Ok(binding) => binding,
+            Err(error) => {
+                return self.rollback_pending_recognition_terminal_with_error(
+                    token,
+                    format!("終了時の復旧情報を構築できません: {error}"),
+                );
+            }
+        };
+        if let Err(error) = self.core.upsert_journal_recovery_binding(completed) {
+            return self.rollback_pending_recognition_terminal_with_error(
+                token,
+                format!("終了時の復旧情報を更新できません: {error}"),
+            );
+        }
+        if let Some(pending) = self.pending_terminal.as_mut() {
+            if pending.token != token {
+                return Vec::new();
+            }
+            pending.binding_staged = true;
+        }
+        let (result, events) =
+            self.save_with_purpose(None, SavePurpose::RecognitionTerminal(token));
+        if !matches!(result, CommandResult::Accepted) {
+            let mut rollback = self.rollback_pending_recognition_terminal(token);
+            rollback.extend(events);
+            return rollback;
+        }
+        events
+    }
+
+    fn rollback_pending_recognition_terminal_with_error(
+        &mut self,
+        token: u64,
+        reason: impl Into<String>,
+    ) -> Vec<CoreEvent> {
+        let reason = reason.into();
+        let mut events = self.rollback_pending_recognition_terminal(token);
+        events.push(CoreEvent::Notice {
+            level: contract::NoticeLevel::Error,
+            code: "asrFailed".into(),
+            message: format!("{reason}。Active の復旧情報とジャーナルを保持しています。"),
+        });
+        events
+    }
+
+    fn finish_pending_recognition_terminal(
+        &mut self,
+        token: u64,
+        durability_confirmed: bool,
+    ) -> Vec<CoreEvent> {
+        let Some(pending) = self.pending_terminal.take() else {
+            return Vec::new();
+        };
+        if pending.token != token {
+            self.pending_terminal = Some(pending);
+            return Vec::new();
+        }
+        let mut events = if durability_confirmed {
+            Vec::new()
+        } else {
+            self.rollback_pending_recognition_terminal_state(&pending)
+        };
+        self.close_event_journal(pending.job);
+        if pending.resume_catchup {
+            events.extend(self.start_catchup());
+        }
+        events
+    }
+
+    fn rollback_pending_recognition_terminal(&mut self, token: u64) -> Vec<CoreEvent> {
+        let Some(pending) = self.pending_terminal.take() else {
+            return Vec::new();
+        };
+        if pending.token != token {
+            self.pending_terminal = Some(pending);
+            return Vec::new();
+        }
+        let mut events = self.rollback_pending_recognition_terminal_state(&pending);
+        self.close_event_journal(pending.job);
+        if pending.resume_catchup {
+            events.extend(self.start_catchup());
+        }
+        events
+    }
+
+    fn rollback_pending_recognition_terminal_state(
+        &mut self,
+        pending: &PendingRecognitionTerminal,
+    ) -> Vec<CoreEvent> {
+        if !pending.binding_staged {
+            return vec![CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "asrFailed".into(),
+                message: "終了境界はジャーナルへ記録しましたが、終了状態はまだ .vdoc に反映していません。Active の復旧情報とジャーナルを保持しています。".into(),
+            }];
+        }
+        match self.core.rollback_journal_recovery_binding(
+            &pending.journal_id,
+            pending.terminal_sequence,
+        ) {
+            Ok(true) => vec![CoreEvent::Notice {
+                level: contract::NoticeLevel::Warning,
+                code: "asrFailed".into(),
+                message: "認識の終了境界は保存しましたが、終了状態を .vdoc に永続化できませんでした。復旧情報を Active に戻し、ジャーナルを保持しています。".into(),
+            }],
+            Ok(false) => vec![CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "asrFailed".into(),
+                message: "認識終了状態の永続化を確認できず、Active 状態へ戻せませんでした。ジャーナルを保持して手動確認が必要です。".into(),
+            }],
+            Err(error) => vec![CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "asrFailed".into(),
+                message: format!("認識終了状態を Active に戻せません。ジャーナルを保持しています: {error}"),
+            }],
+        }
     }
 
     fn drain_active_event_journal(&mut self) -> Result<(), String> {
@@ -881,11 +1199,15 @@ impl Actor {
             let Some((job, journal_id, record)) = next else {
                 break;
             };
+            let Some(event) = record.event else {
+                self.fail_event_journal(job);
+                return Err("認識ジョブの終了境界がイベント適用前に現れました。".into());
+            };
             let applied = self.core.apply_journaled_event(
                 &journal_id,
                 record.generation,
                 record.sequence,
-                record.event,
+                event,
             );
             let (_, events) = applied.map_err(|error| {
                 self.fail_event_journal(job);
@@ -1797,6 +2119,7 @@ impl CoreHandle {
             streams: Vec::new(),
             feeding: None,
             pending_start: None,
+            pending_terminal: None,
             next_start_token: 1,
             recorder: None,
             level_test: None,

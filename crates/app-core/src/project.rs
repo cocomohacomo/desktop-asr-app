@@ -226,6 +226,28 @@ impl Core {
         Ok(())
     }
 
+    /// Restore Active after a terminal-binding snapshot could not be durably confirmed.
+    pub fn rollback_journal_recovery_binding(
+        &mut self,
+        journal_id: &str,
+        terminal_sequence: u64,
+    ) -> vdoc::VdocResult<bool> {
+        if self.project.saving.is_some() {
+            return Err(VdocError::new(
+                VdocErrorKind::Conflict,
+                "ASR recovery metadata cannot roll back while a project snapshot is being saved.",
+            ));
+        }
+        let mut preserved = self.project.preserved.clone();
+        let restored =
+            preserved.restore_active_journal_recovery_binding(journal_id, terminal_sequence)?;
+        if restored {
+            self.project.preserved = preserved;
+            self.mark_changed();
+        }
+        Ok(restored)
+    }
+
     /// Apply one durable ASR event and advance its journal cursor as one in-memory Core mutation.
     ///
     /// The returned state is not crash-durable until a `ProjectSnapshot` containing both the
