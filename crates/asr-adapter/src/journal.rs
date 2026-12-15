@@ -47,6 +47,8 @@ pub struct JournalRecoveryInspection {
     /// Legacy v1 owner sidecars remain inspectable but cannot create a recovery binding.
     pub session_id: Option<String>,
     pub last_sequence: u64,
+    /// Terminal marker sequence is a lifecycle boundary, not an unapplied ASR event.
+    pub terminal_sequence: Option<u64>,
     pub snapshot_applied_sequence: u64,
     pub unapplied_sequence_range: Option<(u64, u64)>,
 }
@@ -1177,9 +1179,9 @@ fn inspect_owned_journal_file(
 
     let mut offset = FILE_HEADER_LEN as u64;
     let mut last_sequence = 0_u64;
-    let mut terminal_seen = false;
+    let mut terminal_sequence = None;
     while let Some((record, next_offset)) = read_record(file, offset, last_sequence, false)? {
-        if terminal_seen {
+        if terminal_sequence.is_some() {
             return Err(JournalError::InvalidHeader {
                 offset,
                 reason: "record appears after terminal boundary",
@@ -1192,13 +1194,16 @@ fn inspect_owned_journal_file(
             });
         }
         last_sequence = record.sequence;
-        terminal_seen = record.terminal;
+        if record.terminal {
+            terminal_sequence = Some(record.sequence);
+        }
         offset = next_offset;
     }
-    if snapshot_applied_sequence > last_sequence {
+    let last_event_sequence = terminal_sequence.map_or(last_sequence, |sequence| sequence - 1);
+    if snapshot_applied_sequence > last_event_sequence {
         return Err(JournalError::CursorAheadOfJournal {
             applied: snapshot_applied_sequence,
-            last_sequence,
+            last_sequence: last_event_sequence,
         });
     }
 
@@ -1207,9 +1212,10 @@ fn inspect_owned_journal_file(
         journal_id,
         session_id,
         last_sequence,
+        terminal_sequence,
         snapshot_applied_sequence,
-        unapplied_sequence_range: (snapshot_applied_sequence < last_sequence)
-            .then_some((snapshot_applied_sequence + 1, last_sequence)),
+        unapplied_sequence_range: (snapshot_applied_sequence < last_event_sequence)
+            .then_some((snapshot_applied_sequence + 1, last_event_sequence)),
     })
 }
 
@@ -1277,6 +1283,31 @@ mod owner_tests {
         assert!(matches!(
             DurableEventJournal::open_owned(&path, &owner(8)),
             Err(JournalError::OwnerMismatch)
+        ));
+        remove_pair(&path);
+    }
+
+    #[test]
+    fn inspection_excludes_terminal_marker_from_unapplied_event_range() {
+        let path = owner_path("terminal-inspection");
+        remove_pair(&path);
+        let mut journal = DurableEventJournal::open_owned(&path, &owner(7)).unwrap();
+        journal
+            .append(7, &AsrEvent::new(EventKind::Final, "final"))
+            .unwrap();
+        assert_eq!(journal.append_terminal(7).unwrap(), 2);
+        drop(journal);
+
+        let inspection = inspect_owned_journal(&path, &owner(7), 1).unwrap();
+        assert_eq!(inspection.last_sequence, 2);
+        assert_eq!(inspection.terminal_sequence, Some(2));
+        assert_eq!(inspection.unapplied_sequence_range, None);
+        assert!(matches!(
+            inspect_owned_journal(&path, &owner(7), 2),
+            Err(JournalError::CursorAheadOfJournal {
+                applied: 2,
+                last_sequence: 1
+            })
         ));
         remove_pair(&path);
     }
