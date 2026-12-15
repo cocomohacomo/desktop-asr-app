@@ -974,13 +974,18 @@ fn scan_and_repair(
     let mut offset = record_start;
     let mut previous = 0_u64;
     let mut terminal_sequence = None;
-    while let Some((record, next_offset)) = read_record(file, offset, previous, true)? {
-        if terminal_sequence.is_some() {
+    loop {
+        if terminal_sequence.is_some() && file.metadata()?.len() > offset {
             return Err(JournalError::InvalidHeader {
                 offset,
-                reason: "record appears after terminal boundary",
+                reason: "bytes appear after terminal boundary",
             });
         }
+        let Some((record, next_offset)) =
+            read_record(file, offset, previous, true)?
+        else {
+            break;
+        };
         previous = record.sequence;
         if record.terminal {
             terminal_sequence = Some(record.sequence);
@@ -1594,6 +1599,27 @@ mod tests {
         assert_eq!(terminal.sequence, 2);
         assert!(reopened.next_record().unwrap().is_none());
         assert!(reopened.append(7, &event).is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn reopen_rejects_even_a_torn_tail_after_terminal_boundary() {
+        let p = path("terminal-tail");
+        let _ = std::fs::remove_file(&p);
+        let mut journal = DurableEventJournal::open(&p).unwrap();
+        journal.append_terminal(7).unwrap();
+        drop(journal);
+
+        let original_len = std::fs::metadata(&p).unwrap().len();
+        let mut file = OpenOptions::new().append(true).open(&p).unwrap();
+        file.write_all(&[0x41, 0x53, 0x52]).unwrap();
+        file.sync_all().unwrap();
+        assert!(DurableEventJournal::open(&p).is_err());
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().len(),
+            original_len + 3,
+            "terminal corruption must not be silently truncated"
+        );
         let _ = std::fs::remove_file(p);
     }
 
