@@ -12,6 +12,9 @@ use crate::recognition::AudioTrack;
 
 /// Match a discovered journal to the exact durable Active binding from the opened snapshot.
 /// This is deliberately metadata-only: it never opens, repairs, or replays the journal.
+/// The startup discovery integration is a separate implementation step, so keep this
+/// predicate test-only until it has a production call site.
+#[cfg(test)]
 fn matches_active_recovery_binding(
     candidate: &asr_adapter::OwnedJournalCandidate,
     binding: &vdoc::JournalRecoveryBinding,
