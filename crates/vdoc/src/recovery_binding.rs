@@ -284,8 +284,10 @@ impl Preserved {
         let Some(existing) = known.iter().find(|item| item.journal_id == journal_id) else {
             return Ok(false);
         };
-        if existing.lifecycle != RecoveryLifecycle::Completed
-            || existing.terminal_sequence != Some(terminal_sequence)
+        if !matches!(
+            existing.lifecycle,
+            RecoveryLifecycle::Completed | RecoveryLifecycle::Cancelled
+        ) || existing.terminal_sequence != Some(terminal_sequence)
         {
             return Ok(false);
         }
