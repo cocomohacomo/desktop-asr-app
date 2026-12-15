@@ -54,7 +54,7 @@ Required tests:
 ## J2-4: Cancellation
 
 - Preserve the existing cancel/drain ordering and make the terminal boundary explicit.
-- The Actor marks the job as cancelling and signals the feeder/recognizer, but does not drain callbacks itself while the feeder may still be active.
+- The Actor calls the non-blocking recognizer `cancel()` first, then signals the feeder to stop. On cancel failure it sets `finalize_on_stop` before the stop signal so the feeder finishes accepted samples without a flag race. The Actor does not drain callbacks itself while the feeder may still be active.
 - The feeder owns the final recognizer callback drain and sends JobFinished only after feed/cancel has settled. FIFO mailbox ordering ensures callback receipts sent during that drain precede JobFinished.
 - At JobFinished, the Actor drains all accepted durable records, appends and syncs the terminal journal record, then persists the binding as Cancelled.
 - Do not transition to Cancelled until all accepted callbacks are drained and the terminal record is durably appended.
