@@ -2,11 +2,11 @@
 //! どの場合も、確定済みの本文・音声・既存のファイルを失わず、状態が止まったままにならないこと。
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
-use std::sync::Condvar;
 use std::time::Duration;
 
 use app_core::{
@@ -391,9 +391,7 @@ impl Recognizer for CancelBarrierRecognizer {
     }
 
     fn drain_events(&self) {
-        if self.cancelled.load(Ordering::Acquire)
-            && self.pending.swap(false, Ordering::AcqRel)
-        {
+        if self.cancelled.load(Ordering::Acquire) && self.pending.swap(false, Ordering::AcqRel) {
             if let Ok(mut sink) = self.sink.lock() {
                 sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
             }
@@ -482,13 +480,17 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
-        assert!(std::time::Instant::now() < deadline, "recognition did not become ready");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "recognition did not become ready"
+        );
         let _ = rx.recv_timeout(Duration::from_millis(20));
     }
 
-    let job_id = match wait_for(&rx, |event| {
-        matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty())
-    }) {
+    let job_id = match wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty()),
+    ) {
         CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id.clone(),
         _ => unreachable!(),
     };
@@ -499,7 +501,10 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     while !*started {
         let (next, timeout) = wake.wait_timeout(started, Duration::from_secs(10)).unwrap();
         started = next;
-        assert!(!timeout.timed_out() || *started, "recognition feeder did not enter feed()");
+        assert!(
+            !timeout.timed_out() || *started,
+            "recognition feeder did not enter feed()"
+        );
     }
     drop(started);
 
@@ -512,10 +517,9 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     *released.lock().unwrap() = true;
     wake.notify_all();
 
-    wait_for(
-        &rx,
-        |event| matches!(event, CoreEvent::FinalCommitted { .. }),
-    );
+    wait_for(&rx, |event| {
+        matches!(event, CoreEvent::FinalCommitted { .. })
+    });
     wait_for(
         &rx,
         |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
@@ -523,7 +527,11 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
 
     let saved = vdoc::open(&target).unwrap();
     assert!(
-        saved.document.segments().iter().any(|segment| segment.text() == "cancel-drained"),
+        saved
+            .document
+            .segments()
+            .iter()
+            .any(|segment| segment.text() == "cancel-drained"),
         "accepted callback must be applied before the cancellation terminal boundary"
     );
     let bindings = saved.preserved.journal_recovery_bindings().unwrap();
