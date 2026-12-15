@@ -780,3 +780,171 @@ mod open_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+
+#[cfg(test)]
+mod startup_recovery_inspection_tests {
+    use std::collections::{HashMap, HashSet};
+    use std::fs;
+    use std::io::Write;
+
+    use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+    use vdoc::{
+        JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle,
+        RecoveryReplayPolicy,
+    };
+
+    use super::inspect_asr_recovery_candidates;
+
+    const PROJECT_ID: &str = "project000000001";
+    const JOB_ID: &str = "job0000000000001";
+    const DOCUMENT_REVISION: &str = "0000000000000001";
+    const GENERATION: u64 = 7;
+
+    struct Fixture {
+        directory: std::path::PathBuf,
+        journal_path: std::path::PathBuf,
+        owner: JournalOwner,
+        journal_id: String,
+        session_id: String,
+    }
+
+    impl Fixture {
+        fn new(label: &str, append_event: bool) -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "j2-6-startup-inspection-{label}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir_all(&directory).unwrap();
+            let owner = JournalOwner::new(PROJECT_ID, JOB_ID, GENERATION).unwrap();
+            let journal_path = directory.join("owned.journal");
+            let (journal_id, session_id) = {
+                let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
+                if append_event {
+                    journal
+                        .append(GENERATION, &AsrEvent::new(EventKind::Final, "preserve"))
+                        .unwrap();
+                }
+                (
+                    journal.journal_id().unwrap().to_owned(),
+                    journal.session_id().unwrap().to_owned(),
+                )
+            };
+            Self {
+                directory,
+                journal_path,
+                owner,
+                journal_id,
+                session_id,
+            }
+        }
+
+        fn binding(&self) -> JournalRecoveryBinding {
+            JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+                journal_id: self.journal_id.clone(),
+                project_id: PROJECT_ID.into(),
+                job_id: JOB_ID.into(),
+                generation: GENERATION,
+                session_id: self.session_id.clone(),
+                document_revision: DOCUMENT_REVISION.into(),
+                lifecycle: RecoveryLifecycle::Active,
+                replay_policy: RecoveryReplayPolicy::AppendOnly,
+                terminal_sequence: None,
+            })
+            .unwrap()
+        }
+
+        fn inspect(&self, applied: u64) -> Result<Option<contract::CoreEvent>, String> {
+            inspect_asr_recovery_candidates(
+                &self.directory,
+                PROJECT_ID,
+                &[self.binding()],
+                &HashMap::from([(self.journal_id.clone(), applied)]),
+                &HashSet::new(),
+            )
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn notice_code(event: contract::CoreEvent) -> String {
+        match event {
+            contract::CoreEvent::Notice { code, .. } => code,
+            other => panic!("expected recovery notice, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn active_binding_reports_only_records_after_snapshot_cursor() {
+        let fixture = Fixture::new("pending", true);
+
+        let event = fixture.inspect(0).unwrap().expect("pending record notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+
+        assert!(
+            fixture.inspect(1).unwrap().is_none(),
+            "a snapshot cursor covering the journal must not report recovery work"
+        );
+    }
+
+    #[test]
+    fn active_binding_with_missing_journal_is_unresolved_not_adopted() {
+        let fixture = Fixture::new("missing", false);
+        fs::remove_file(&fixture.journal_path).unwrap();
+        fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
+
+        let event = fixture.inspect(0).unwrap().expect("missing journal notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+    }
+
+    #[test]
+    fn owner_binding_mismatch_is_unresolved_and_never_replayed() {
+        let fixture = Fixture::new("owner-mismatch", true);
+        let mut binding = fixture.binding();
+        binding.job_id = "job0000000000002".into();
+
+        let event = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap()
+        .expect("owner mismatch notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+    }
+
+    #[test]
+    fn torn_tail_is_reported_without_truncating_source_journal() {
+        let fixture = Fixture::new("torn-tail", true);
+        {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&fixture.journal_path)
+                .unwrap();
+            file.write_all(b"torn-tail").unwrap();
+            file.sync_all().unwrap();
+        }
+        let before = fs::read(&fixture.journal_path).unwrap();
+
+        let event = fixture.inspect(0).unwrap().expect("corrupt journal notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
+    }
+
+    #[test]
+    fn cursor_ahead_is_reported_without_mutating_journal() {
+        let fixture = Fixture::new("cursor-ahead", true);
+        let before = fs::read(&fixture.journal_path).unwrap();
+
+        let event = fixture.inspect(2).unwrap().expect("cursor-ahead notice");
+        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
+    }
+}
