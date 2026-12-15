@@ -128,6 +128,7 @@
   width: 4px;
   height: 12px;
   background: var(--border-strong);
+  pointer-events: none;
 }
 
 .noGutter .boundary {
@@ -181,13 +182,6 @@
 
 .locked .boundary {
   background: var(--state-warning);
-}
-
-.replaced .text {
-  text-decoration-line: underline;
-  text-decoration-color: var(--state-success);
-  text-decoration-thickness: 2px;
-  text-underline-offset: 1px;
 }
 
 .suggestionMark {
