@@ -271,6 +271,46 @@ impl Preserved {
         self.project_extra.insert(KEY.to_owned(), Value::Array(raw));
         Ok(())
     }
+
+    /// Roll back an uncommitted terminal transition after its snapshot save failed.
+    /// This is intentionally narrower than a general lifecycle transition API.
+    pub fn restore_active_journal_recovery_binding(
+        &mut self,
+        journal_id: &str,
+        terminal_sequence: u64,
+    ) -> VdocResult<bool> {
+        let mut raw = raw_bindings(&self.project_extra)?;
+        let known = decode(&self.project_extra)?;
+        let Some(existing) = known.iter().find(|item| item.journal_id == journal_id) else {
+            return Ok(false);
+        };
+        if existing.lifecycle == RecoveryLifecycle::Active
+            || existing.terminal_sequence != Some(terminal_sequence)
+        {
+            return Ok(false);
+        }
+        let index = raw
+            .iter()
+            .position(|value| {
+                value.get("journalId").and_then(Value::as_str) == Some(journal_id)
+                    && value.get("schemaVersion").and_then(Value::as_u64)
+                        == Some(u64::from(VERSION))
+            })
+            .ok_or_else(|| {
+                VdocError::new(VdocErrorKind::Schema, "ASR recovery binding disappeared.")
+            })?;
+        let mut restored = existing.clone();
+        restored.lifecycle = RecoveryLifecycle::Active;
+        restored.terminal_sequence = None;
+        raw[index] = serde_json::to_value(restored).map_err(|error| {
+            VdocError::new(
+                VdocErrorKind::Schema,
+                format!("Could not restore active ASR recovery binding: {error}"),
+            )
+        })?;
+        self.project_extra.insert(KEY.to_owned(), Value::Array(raw));
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +377,33 @@ mod tests {
             preserved.journal_recovery_bindings().unwrap(),
             vec![completed]
         );
+    }
+
+    #[test]
+    fn failed_terminal_save_can_restore_exact_binding_to_active() {
+        let mut preserved = Preserved::default();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Active, None))
+            .unwrap();
+        preserved
+            .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Completed, Some(7)))
+            .unwrap();
+        assert!(preserved
+            .restore_active_journal_recovery_binding(
+                "0123456789abcdef0123456789abcdef",
+                7
+            )
+            .unwrap());
+        assert_eq!(
+            preserved.journal_recovery_bindings().unwrap(),
+            vec![binding(RecoveryLifecycle::Active, None)]
+        );
+        assert!(!preserved
+            .restore_active_journal_recovery_binding(
+                "0123456789abcdef0123456789abcdef",
+                7
+            )
+            .unwrap());
     }
 
     #[test]
