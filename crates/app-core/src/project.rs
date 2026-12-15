@@ -770,3 +770,88 @@ impl Core {
         (CommandResult::Accepted, events)
     }
 }
+
+
+#[cfg(test)]
+mod cancelled_terminal_snapshot_tests {
+    use super::*;
+    use domain::{SampleRate, TranscriptDocument, testing::SequentialIdSource};
+
+    fn core() -> Core {
+        Core::new(
+            TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        )
+    }
+
+    fn terminal_binding(core: &Core) -> vdoc::JournalRecoveryBinding {
+        vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            project_id: core.project_state().project_id().to_string(),
+            job_id: "job0000000000001".into(),
+            generation: 7,
+            session_id: "fedcba9876543210fedcba9876543210".into(),
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Cancelled,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(9),
+        }).unwrap()
+    }
+
+    fn install_active_then_cancelled(core: &mut Core) {
+        let mut terminal = terminal_binding(core);
+        let mut active = terminal.clone();
+        active.lifecycle = vdoc::RecoveryLifecycle::Active;
+        active.terminal_sequence = None;
+        core.upsert_journal_recovery_binding(active).unwrap();
+        core.upsert_journal_recovery_binding(terminal).unwrap();
+    }
+
+    #[test]
+    fn failed_terminal_snapshot_can_roll_back_exact_cancelled_binding() {
+        let mut core = core();
+        install_active_then_cancelled(&mut core);
+        let path = std::env::temp_dir().join(format!(
+            "app-core-cancelled-save-failure-{}.vdoc",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let _request = core.begin_save(path.to_str()).unwrap().0;
+        core.save_finished(Err(VdocError::new(
+            VdocErrorKind::Io,
+            "injected terminal snapshot failure",
+        )));
+
+        assert!(core.rollback_journal_recovery_binding(
+            "0123456789abcdef0123456789abcdef",
+            9,
+        ).unwrap());
+        let bindings = core.project_state().journal_recovery_bindings().unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
+        assert_eq!(bindings[0].terminal_sequence, None);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn terminal_binding_cannot_be_rolled_back_while_snapshot_is_in_flight() {
+        let mut core = core();
+        install_active_then_cancelled(&mut core);
+        let path = std::env::temp_dir().join(format!(
+            "app-core-cancelled-save-in-flight-{}.vdoc",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let _request = core.begin_save(path.to_str()).unwrap().0;
+        assert!(core.rollback_journal_recovery_binding(
+            "0123456789abcdef0123456789abcdef",
+            9,
+        ).is_err());
+        core.save_finished(Err(VdocError::new(
+            VdocErrorKind::Io,
+            "finish test save",
+        )));
+        let _ = std::fs::remove_file(path);
+    }
+}
