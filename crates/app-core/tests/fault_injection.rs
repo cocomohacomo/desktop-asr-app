@@ -127,6 +127,7 @@ fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> Core
     }
 }
 
+#[cfg(unix)]
 fn wait_for_named(
     rx: &Receiver<CoreEvent>,
     phase: &str,
@@ -505,16 +506,8 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
         let _ = rx.recv_timeout(Duration::from_millis(20));
     }
 
-    let job_id = match wait_for_named(
-        &rx,
-        "recognition lock acquisition",
-        |event| matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty()),
-    ) {
-        CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id.clone(),
-        _ => unreachable!(),
-    };
-
-    // Wait until the adapter has accepted the callback and feed is held in flight.
+    // Wait for the feeder itself rather than a UI lock projection. The active
+    // recovery binding was durably saved before the feeder can enter feed().
     let (started, wake) = &*entered;
     let mut started = started.lock().unwrap();
     while !*started {
@@ -526,6 +519,13 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
         );
     }
     drop(started);
+
+    let active = vdoc::open(&target).unwrap();
+    let bindings = active.preserved.journal_recovery_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
+    let job_id = domain::JobId::parse(&bindings[0].job_id)
+        .expect("durable active binding must contain a valid JobId");
 
     // The feeder's final drain delivers the accepted callback before JobFinished.
     assert_eq!(
