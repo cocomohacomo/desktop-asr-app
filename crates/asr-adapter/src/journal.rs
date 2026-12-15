@@ -1700,7 +1700,10 @@ mod tests {
             f.write_all(&tail).unwrap();
             drop(f);
             let mut j = DurableEventJournal::open(&p).unwrap();
-            assert_eq!(j.next_record().unwrap().unwrap().event.unwrap().text, "first");
+            assert_eq!(
+                j.next_record().unwrap().unwrap().event.unwrap().text,
+                "first"
+            );
             assert!(j.next_record().unwrap().is_none());
             let _ = std::fs::remove_file(p);
         }
