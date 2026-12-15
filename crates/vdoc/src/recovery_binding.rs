@@ -388,22 +388,20 @@ mod tests {
         preserved
             .upsert_journal_recovery_binding(binding(RecoveryLifecycle::Completed, Some(7)))
             .unwrap();
-        assert!(preserved
-            .restore_active_journal_recovery_binding(
-                "0123456789abcdef0123456789abcdef",
-                7
-            )
-            .unwrap());
+        assert!(
+            preserved
+                .restore_active_journal_recovery_binding("0123456789abcdef0123456789abcdef", 7)
+                .unwrap()
+        );
         assert_eq!(
             preserved.journal_recovery_bindings().unwrap(),
             vec![binding(RecoveryLifecycle::Active, None)]
         );
-        assert!(!preserved
-            .restore_active_journal_recovery_binding(
-                "0123456789abcdef0123456789abcdef",
-                7
-            )
-            .unwrap());
+        assert!(
+            !preserved
+                .restore_active_journal_recovery_binding("0123456789abcdef0123456789abcdef", 7)
+                .unwrap()
+        );
     }
 
     #[test]
