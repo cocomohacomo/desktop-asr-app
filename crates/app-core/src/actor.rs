@@ -2134,7 +2134,7 @@ fn cancel_recognizer_and_stop_feeder(
     recognizer: Option<&dyn Recognizer>,
     feeding: Option<&Feeding>,
 ) -> Result<(), String> {
-    let result = recognizer.map_or(Ok(()), Recognizer::cancel);
+    let result = recognizer.map_or(Ok(()), |recognizer| recognizer.cancel());
     if result.is_err()
         && let Some(feeding) = feeding
     {
@@ -2994,7 +2994,7 @@ mod cancellation_stop_order_tests {
         }
     }
 
-    fn feeding(order: Arc<Mutex<Vec<&'static str>>>) -> Feeding {
+    fn feeding() -> Feeding {
         Feeding {
             job: JobId::parse("job0000000000001").unwrap(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -3006,7 +3006,7 @@ mod cancellation_stop_order_tests {
     fn successful_cancel_happens_before_feeder_stop_without_finalization() {
         let order = Arc::new(Mutex::new(Vec::new()));
         let recognizer = OrderedCancel { order: Arc::clone(&order), fail: false };
-        let feeding = feeding(Arc::clone(&order));
+        let feeding = feeding();
         assert!(cancel_recognizer_and_stop_feeder(Some(&recognizer), Some(&feeding)).is_ok());
         assert_eq!(*order.lock().unwrap(), vec!["cancel"]);
         assert!(feeding.stop.load(Ordering::Acquire));
