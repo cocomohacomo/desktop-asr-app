@@ -1,64 +1,118 @@
 //! R29-4: コアが出す全ての Notice コードに、画面の見出し（`noticeLabels.ts`）がある。
 //! 見出しの無いコードは「お知らせ」になり、重要な失敗が埋もれるため。
 
+
 use std::path::{Path, PathBuf};
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
+use syn::visit::{self, Visit};
+use syn::{Attribute, Expr, ExprCall, ExprStruct, ImplItemFn, ItemFn, ItemMod, Member, Meta, Path as SynPath};
+
+fn is_test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attribute| {
+        attribute.path().is_ident("test")
+            || matches!(
+                &attribute.meta,
+                Meta::List(meta) if meta.path.is_ident("cfg") && meta.tokens.to_string() == "test"
+            )
+    })
+}
+
+fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
+    let mut segments = path.segments.iter().rev();
+    segments
+        .next()
+        .is_some_and(|segment| segment.ident.to_string() == name)
+        && segments
+            .next()
+            .is_some_and(|segment| segment.ident.to_string() == parent)
+}
+
+fn is_notice_level(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(path) => path_ends_with(&path.path, "NoticeLevel", "Info")
+            || path_ends_with(&path.path, "NoticeLevel", "Warning")
+            || path_ends_with(&path.path, "NoticeLevel", "Error"),
+        Expr::Paren(paren) => is_notice_level(&paren.expr),
+        Expr::Group(group) => is_notice_level(&group.expr),
+        _ => false,
     }
 }
 
-/// `NoticeLevel::X, "code"` と `code: "code"` の形で書かれたコード（試験のコードは除く）。
-fn codes_in(source: &str) -> Vec<String> {
-    let source = source.split("#[cfg(test)]").next().unwrap_or_default();
-    let mut codes = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find('"') {
-        let before = rest[..at].trim_end();
-        let tail = &rest[at + 1..];
-        let Some(end) = tail.find('"') else { break };
-        let literal = &tail[..end];
-        let level_arg = before.ends_with(',')
-            && before[..before.len() - 1]
-                .rsplit(|c: char| c.is_whitespace() || c == '(')
-                .next()
-                .is_some_and(|word| word.starts_with("NoticeLevel::"));
-        // A plain `code:` field is not necessarily a Notice code (other IPC and
-        // domain structs also carry a `code`). Only accept it when it belongs to
-        // the currently open Notice struct and that struct declares a NoticeLevel.
-        let notice_start = before.rfind("CoreEvent::Notice {");
-        // Count braces from the Notice literal, rather than looking for the last
-        // closing brace. Notice fields may contain nested blocks (for example a
-        // conditional expression for the level) before the code field.
-        let code_field = before.ends_with("code:")
-            && notice_start.is_some_and(|start| {
-                let depth = before[start..].chars().fold(0_i32, |depth, ch| match ch {
-                    '{' => depth + 1,
-                    '}' => depth - 1,
-                    _ => depth,
-                });
-                depth > 0
-            });
-        let camel = literal
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase())
-            && literal.chars().all(|c| c.is_ascii_alphanumeric());
-        if (level_arg || code_field) && camel {
-            codes.push(literal.to_owned());
+fn string_literal(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            syn::Lit::Str(value) => Some(value.value()),
+            _ => None,
+        },
+        Expr::MethodCall(method) => string_literal(&method.receiver),
+        Expr::Reference(reference) => string_literal(&reference.expr),
+        Expr::Paren(paren) => string_literal(&paren.expr),
+        Expr::Group(group) => string_literal(&group.expr),
+        Expr::Call(call) if call.args.len() == 1 => {
+            call.args.first().and_then(string_literal)
         }
-        rest = &tail[end + 1..];
+        _ => None,
     }
-    codes
+}
+
+#[derive(Default)]
+struct NoticeCodeVisitor {
+    codes: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for NoticeCodeVisitor {
+    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
+        // Skip the test module itself, not the rest of the source file.
+        if is_test_only(&item.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, item);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        if is_test_only(&item.attrs) {
+            return;
+        }
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        if is_test_only(&item.attrs) {
+            return;
+        }
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
+        if path_ends_with(&expression.path, "CoreEvent", "Notice") {
+            for field in &expression.fields {
+                if matches!(&field.member, Member::Named(name) if name == "code") {
+                    if let Some(code) = string_literal(&field.expr) {
+                        self.codes.push(code);
+                    }
+                }
+            }
+        }
+        visit::visit_expr_struct(self, expression);
+    }
+
+    fn visit_expr_call(&mut self, expression: &'ast ExprCall) {
+        if expression.args.len() >= 2
+            && is_notice_level(&expression.args[0])
+            && let Some(code) = string_literal(&expression.args[1])
+        {
+            self.codes.push(code);
+        }
+        visit::visit_expr_call(self, expression);
+    }
+}
+
+/// Collect literal Notice codes from Rust syntax, ignoring test-only items.
+fn codes_in(source: &str) -> Vec<String> {
+    let file = syn::parse_file(source).expect("Rust source used for Notice scanning must parse");
+    let mut visitor = NoticeCodeVisitor::default();
+    visitor.visit_file(&file);
+    visitor.codes
 }
 
 #[cfg(test)]
@@ -66,9 +120,9 @@ mod scanner_tests {
     use super::codes_in;
 
     #[test]
-    fn only_notice_struct_code_fields_are_collected() {
+    fn scans_production_items_after_test_modules_without_false_positives() {
         let source = r#"
-            struct Other { code: "ordinaryCode" }
+            struct Other { code: String }
             struct Issue { level: NoticeLevel, code: String }
             let issue = Issue {
                 level: NoticeLevel::Warning,
@@ -89,15 +143,37 @@ mod scanner_tests {
                 code: "nestedLevelNotice".into(),
                 message: "message".into(),
             };
-            // A later Issue must not inherit the earlier CoreEvent::Notice context.
-            let later_issue = Issue {
-                level: NoticeLevel::Warning,
-                code: "laterStatusIssueOnly".into(),
-            };
+            // CoreEvent::Notice { code: "commentOnly" }
+            let text = "CoreEvent::Notice { code: \"stringOnly\" }";
+
+            #[cfg(test)]
+            mod tests {
+                fn test_only_notice() {
+                    let _event = CoreEvent::Notice {
+                        level: NoticeLevel::Info,
+                        code: "testOnlyNotice".into(),
+                        message: "test".into(),
+                    };
+                }
+            }
+
+            // Production code after cfg(test) must still be scanned.
+            fn production_after_tests() {
+                let _event = CoreEvent::Notice {
+                    level: NoticeLevel::Error,
+                    code: "afterTestModule".into(),
+                    message: "message".into(),
+                };
+            }
         "#;
         assert_eq!(
             codes_in(source),
-            ["actualNotice", "positionalNotice", "nestedLevelNotice"]
+            [
+                "actualNotice",
+                "positionalNotice",
+                "nestedLevelNotice",
+                "afterTestModule"
+            ]
         );
     }
 }
