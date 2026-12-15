@@ -353,7 +353,6 @@ fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 /// Holds the feeder while an already-accepted callback waits for the final drain.
 #[cfg(unix)]
 struct CancelBarrierRecognizer {
@@ -361,6 +360,7 @@ struct CancelBarrierRecognizer {
     gate: Arc<(Mutex<bool>, Condvar)>,
     entered: Arc<(Mutex<bool>, Condvar)>,
     pending: std::sync::atomic::AtomicBool,
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(unix)]
@@ -391,7 +391,9 @@ impl Recognizer for CancelBarrierRecognizer {
     }
 
     fn drain_events(&self) {
-        if self.pending.swap(false, Ordering::AcqRel) {
+        if self.cancelled.load(Ordering::Acquire)
+            && self.pending.swap(false, Ordering::AcqRel)
+        {
             if let Ok(mut sink) = self.sink.lock() {
                 sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
             }
@@ -403,6 +405,7 @@ impl Recognizer for CancelBarrierRecognizer {
     }
 
     fn cancel(&self) -> Result<(), String> {
+        self.cancelled.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -434,6 +437,7 @@ impl EngineFactory for CancelBarrierFactory {
             gate: Arc::clone(&self.gate),
             entered: Arc::clone(&self.entered),
             pending: std::sync::atomic::AtomicBool::new(false),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }
