@@ -17,7 +17,7 @@ use app_core::{EngineConfig, EngineFactory};
 #[cfg(unix)]
 use asr_adapter::EngineInfo;
 use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
-use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
+use contract::{AsrState, Command, CommandResult, CoreEvent, Id16, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
@@ -524,8 +524,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     let bindings = active.preserved.journal_recovery_bindings().unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
-    let job_id = domain::Id16::parse(&bindings[0].job_id)
-        .expect("durable active binding must contain a valid JobId");
+    let job_id = Id16::from(bindings[0].job_id.as_str());
 
     // The feeder's final drain delivers the accepted callback before JobFinished.
     assert_eq!(
