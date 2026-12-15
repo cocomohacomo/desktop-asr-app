@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
+    Attribute, Expr, ExprCall, ExprStruct, ExprTuple, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
 };
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -181,6 +181,16 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
         }
         visit::visit_expr_call(self, expression);
     }
+
+    fn visit_expr_tuple(&mut self, expression: &'ast ExprTuple) {
+        if expression.elems.len() >= 2
+            && is_notice_level(&expression.elems[0])
+            && let Some(code) = string_literal(&expression.elems[1])
+        {
+            self.codes.push(code);
+        }
+        visit::visit_expr_tuple(self, expression);
+    }
 }
 
 /// Collect literal Notice codes from Rust syntax, ignoring test-only items.
@@ -232,6 +242,11 @@ mod scanner_tests {
                     code: "nestedLevelNotice".into(),
                     message: "message".into(),
                 };
+                let tuple_notice = Some((
+                    NoticeLevel::Error,
+                    "tupleNotice",
+                    "message",
+                ));
                 // CoreEvent::Notice { code: "commentOnly" }
                 let text = "CoreEvent::Notice { code: \"stringOnly\" }";
             }
@@ -264,6 +279,7 @@ mod scanner_tests {
                 "conditionalPositionalNotice",
                 "noticeWithDynamicLevel",
                 "nestedLevelNotice",
+                "tupleNotice",
                 "afterTestModule"
             ]
         );
