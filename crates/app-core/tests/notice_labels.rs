@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, Member, Meta, Path as SynPath,
-    TraitItem,
+    Attribute, Expr, ExprCall, ExprStruct, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
 };
 
 fn is_test_only(attrs: &[Attribute]) -> bool {
