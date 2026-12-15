@@ -515,11 +515,13 @@ struct PendingRecognitionStart {
     signal: engine::JournalFailureSignal,
 }
 
+#[derive(Clone)]
 struct PendingRecognitionTerminal {
     token: u64,
     job: JobId,
     journal_id: String,
     terminal_sequence: u64,
+    binding_staged: bool,
     resume_catchup: bool,
 }
 
@@ -725,6 +727,15 @@ impl Actor {
                     events.extend(
                         self.finish_pending_recognition_terminal(token, durability_confirmed),
                     );
+                } else if let Some(token) = self
+                    .pending_terminal
+                    .as_ref()
+                    .filter(|pending| !pending.binding_staged)
+                    .map(|pending| pending.token)
+                {
+                    // A user save may already have been in flight when recognition ended.
+                    // Stage the terminal binding only after that immutable snapshot completes.
+                    events.extend(self.start_pending_recognition_terminal_save(token));
                 }
                 events.extend(self.refresh_backups());
                 self.broadcast(&events);
@@ -851,7 +862,7 @@ impl Actor {
 
         let mut completion_error = error;
         let terminal = if completion_error.is_none() {
-            match self.append_terminal_binding(job) {
+            match self.append_terminal_record(job) {
                 Ok(terminal) => terminal,
                 Err(reason) => {
                     completion_error = Some(reason);
@@ -875,13 +886,11 @@ impl Actor {
                 job,
                 journal_id,
                 terminal_sequence,
+                binding_staged: false,
                 resume_catchup,
             });
-            let (result, save_events) =
-                self.save_with_purpose(None, SavePurpose::RecognitionTerminal(token));
-            events.extend(save_events);
-            if !matches!(result, CommandResult::Accepted) {
-                events.extend(self.rollback_pending_recognition_terminal(token));
+            if !self.core.project_state().is_saving() {
+                events.extend(self.start_pending_recognition_terminal_save(token));
             }
         } else {
             self.close_event_journal(job);
@@ -892,9 +901,12 @@ impl Actor {
         self.broadcast(&events);
     }
 
-    /// Drain every durable semantic record, then append the terminal boundary and stage
-    /// the Active -> Completed binding. The caller persists that binding asynchronously.
-    fn append_terminal_binding(&mut self, job: JobId) -> Result<Option<(String, u64)>, String> {
+    /// Drain every durable semantic record, then append the terminal boundary.
+    /// The binding transition is staged separately so an older in-flight save can finish first.
+    fn append_terminal_record(
+        &mut self,
+        job: JobId,
+    ) -> Result<Option<(String, u64)>, String> {
         let identity = {
             let active = self
                 .engine
@@ -909,6 +921,21 @@ impl Actor {
             }
             (session.journal_id.clone(), session.generation)
         };
+
+        let active_binding = self
+            .core
+            .project_state()
+            .journal_recovery_bindings()
+            .map_err(|error| format!("認識の復旧情報を読み取れません: {error}"))?
+            .into_iter()
+            .find(|binding| {
+                binding.journal_id == identity.0
+                    && binding.job_id == job.to_string()
+                    && binding.generation == identity.1
+                    && binding.lifecycle == vdoc::RecoveryLifecycle::Active
+                    && binding.terminal_sequence.is_none()
+            })
+            .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
 
         self.drain_active_event_journal()?;
 
@@ -933,38 +960,95 @@ impl Actor {
             })?
         };
 
-        let binding = self
-            .core
-            .project_state()
-            .journal_recovery_bindings()
-            .map_err(|error| format!("認識の復旧情報を読み取れません: {error}"))?
-            .into_iter()
-            .find(|binding| {
-                binding.journal_id == identity.0
-                    && binding.job_id == job.to_string()
-                    && binding.generation == identity.1
+        // Keep the exact Active binding identity available for the later transition.
+        debug_assert_eq!(active_binding.journal_id, identity.0);
+        Ok(Some((identity.0, terminal_sequence)))
+    }
+
+    fn start_pending_recognition_terminal_save(&mut self, token: u64) -> Vec<CoreEvent> {
+        let Some(pending) = self.pending_terminal.as_ref() else {
+            return Vec::new();
+        };
+        if pending.token != token || pending.binding_staged || self.core.project_state().is_saving()
+        {
+            return Vec::new();
+        }
+        let pending = pending.clone();
+        let binding = match self.core.project_state().journal_recovery_bindings() {
+            Ok(bindings) => bindings.into_iter().find(|binding| {
+                binding.journal_id == pending.journal_id
+                    && binding.job_id == pending.job.to_string()
                     && binding.lifecycle == vdoc::RecoveryLifecycle::Active
                     && binding.terminal_sequence.is_none()
-            })
-            .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
+            }),
+            Err(error) => {
+                return self.rollback_pending_recognition_terminal_with_error(
+                    token,
+                    format!("認識の復旧情報を読み取れません: {error}"),
+                );
+            }
+        };
+        let Some(binding) = binding else {
+            return self.rollback_pending_recognition_terminal_with_error(
+                token,
+                "終了対象のActive Recovery Bindingがありません。".into(),
+            );
+        };
+        let completed = match vdoc::JournalRecoveryBinding::new(
+            vdoc::JournalRecoveryBindingInput {
+                journal_id: binding.journal_id,
+                project_id: binding.project_id,
+                job_id: binding.job_id,
+                generation: binding.generation,
+                session_id: binding.session_id,
+                document_revision: binding.document_revision,
+                lifecycle: vdoc::RecoveryLifecycle::Completed,
+                replay_policy: binding.replay_policy,
+                terminal_sequence: Some(pending.terminal_sequence),
+            },
+        ) {
+            Ok(binding) => binding,
+            Err(error) => {
+                return self.rollback_pending_recognition_terminal_with_error(
+                    token,
+                    format!("終了時の復旧情報を構築できません: {error}"),
+                );
+            }
+        };
+        if let Err(error) = self.core.upsert_journal_recovery_binding(completed) {
+            return self.rollback_pending_recognition_terminal_with_error(
+                token,
+                format!("終了時の復旧情報を更新できません: {error}"),
+            );
+        }
+        if let Some(pending) = self.pending_terminal.as_mut() {
+            if pending.token != token {
+                return Vec::new();
+            }
+            pending.binding_staged = true;
+        }
+        let (result, events) =
+            self.save_with_purpose(None, SavePurpose::RecognitionTerminal(token));
+        if !matches!(result, CommandResult::Accepted) {
+            let mut rollback = self.rollback_pending_recognition_terminal(token);
+            rollback.extend(events);
+            return rollback;
+        }
+        events
+    }
 
-        let completed = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
-            journal_id: binding.journal_id,
-            project_id: binding.project_id,
-            job_id: binding.job_id,
-            generation: binding.generation,
-            session_id: binding.session_id,
-            document_revision: binding.document_revision,
-            lifecycle: vdoc::RecoveryLifecycle::Completed,
-            replay_policy: binding.replay_policy,
-            terminal_sequence: Some(terminal_sequence),
-        })
-        .map_err(|error| format!("終了時の復旧情報を構築できません: {error}"))?;
-        self.core
-            .upsert_journal_recovery_binding(completed)
-            .map_err(|error| format!("終了時の復旧情報を更新できません: {error}"))?;
-
-        Ok(Some((identity.0, terminal_sequence)))
+    fn rollback_pending_recognition_terminal_with_error(
+        &mut self,
+        token: u64,
+        reason: String,
+    ) -> Vec<CoreEvent> {
+        let mut events = self.rollback_pending_recognition_terminal(token);
+        events.push(CoreEvent::Notice {
+            level: contract::NoticeLevel::Error,
+            code: "asrFailed".into(),
+            message: format!("{reason}。Active の復旧情報とジャーナルを保持しています。"),
+        });
+        events
     }
 
     fn finish_pending_recognition_terminal(
@@ -1011,6 +1095,13 @@ impl Actor {
         &mut self,
         pending: &PendingRecognitionTerminal,
     ) -> Vec<CoreEvent> {
+        if !pending.binding_staged {
+            return vec![CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "asrFailed".into(),
+                message: "終了境界はジャーナルへ記録しましたが、終了状態はまだ .vdoc に反映していません。Active の復旧情報とジャーナルを保持しています。".into(),
+            }];
+        }
         match self.core.rollback_journal_recovery_binding(
             &pending.journal_id,
             pending.terminal_sequence,
