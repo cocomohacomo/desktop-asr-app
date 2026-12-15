@@ -135,7 +135,9 @@ fn wait_for_named(
     loop {
         let event = rx
             .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|error| panic!("イベント待機フェーズ '{phase}' が失敗しました: {error}"));
+            .unwrap_or_else(|error| {
+                panic!("イベント待機フェーズ '{phase}' が失敗しました: {error}")
+            });
         if pred(&event) {
             return event;
         }
