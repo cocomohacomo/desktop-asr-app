@@ -2796,7 +2796,6 @@ mod asr_pipeline_slow_consumer_tests {
     }
 }
 
-
 #[cfg(test)]
 mod feeder_stop_tests {
     use super::*;
@@ -2857,6 +2856,9 @@ mod feeder_stop_tests {
     fn failed_cancel_fallback_finishes_already_accepted_audio() {
         let (feeds, finishes) = run_stopped_feeder(true);
         assert_eq!(feeds, 1, "the feeder must stop after the in-flight chunk");
-        assert_eq!(finishes, 1, "fallback must finalize accepted audio exactly once");
+        assert_eq!(
+            finishes, 1,
+            "fallback must finalize accepted audio exactly once"
+        );
     }
 }
