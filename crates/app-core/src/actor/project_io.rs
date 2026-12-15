@@ -184,7 +184,10 @@ impl Actor {
         let mut outcome = self.core.open_project(opened, track, discard_unsaved);
         if matches!(outcome.0, CommandResult::Accepted) {
             outcome.1.extend(notices);
-            self.inspect_startup_asr_recovery();
+            // Do not inspect while another process may still own the project and its journal.
+            if matches!(&acquired, crate::lock::Acquired::Owned(_)) {
+                self.inspect_startup_asr_recovery();
+            }
             outcome.1.extend(self.take_lock(Path::new(path), acquired));
             outcome.1.extend(self.remember_recent(Path::new(path)));
         } else if let crate::lock::Acquired::Owned(lock) = acquired
