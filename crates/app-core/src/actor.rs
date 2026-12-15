@@ -403,6 +403,53 @@ fn delivery_payload_bytes(delivery: &Delivery) -> u64 {
     }
 }
 
+fn receipt_targets_current_job(
+    receipt: &engine::JournalReceipt,
+    current_job: Option<(JobId, u64)>,
+) -> bool {
+    current_job.is_some_and(|(job_id, generation)| {
+        job_id == receipt.job && generation == receipt.generation
+    })
+}
+
+#[cfg(test)]
+mod journal_receipt_target_tests {
+    use super::*;
+
+    fn receipt(job: JobId, generation: u64) -> engine::JournalReceipt {
+        engine::JournalReceipt {
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            job,
+            generation,
+            sequence: 1,
+        }
+    }
+
+    #[test]
+    fn journal_receipt_is_rejected_after_its_job_finishes() {
+        let old_job = JobId::parse("job0000000000001").unwrap();
+        let current_job = JobId::parse("job0000000000002").unwrap();
+        assert!(!receipt_targets_current_job(
+            &receipt(old_job, 7),
+            Some((current_job, 8)),
+        ));
+        assert!(!receipt_targets_current_job(&receipt(old_job, 7), None));
+    }
+
+    #[test]
+    fn journal_receipt_requires_exact_job_and_generation() {
+        let job = JobId::parse("job0000000000003").unwrap();
+        assert!(receipt_targets_current_job(
+            &receipt(job, 9),
+            Some((job, 9)),
+        ));
+        assert!(!receipt_targets_current_job(
+            &receipt(job, 9),
+            Some((job, 10)),
+        ));
+    }
+}
+
 fn send_asr(
     sender: &Sender<Message>,
     generation: Option<u64>,
@@ -852,6 +899,20 @@ impl Actor {
     fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
         let receipt = queued.journal_receipt.take();
         let delivery = *queued.delivery.take().expect("ASR delivery is present");
+
+        // A delayed callback can outlive its Job. Validate its identity once, before
+        // branching on the payload, so every receipt-bearing path uses the same gate.
+        if let Some(receipt) = receipt.as_ref() {
+            let current_job = self
+                .core
+                .current_job()
+                .map(|job| (job.id, job.generation.0));
+            if !receipt_targets_current_job(receipt, current_job) {
+                queued.mark_applied(true);
+                return Vec::new();
+            }
+        }
+
         match (receipt, delivery) {
             (Some(receipt), Delivery::Event(event)) => {
                 let receipt_matches_active_session = self

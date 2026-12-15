@@ -3,6 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{
+    Attribute, Expr, ExprCall, ExprStruct, ExprTuple, ImplItem, Item, Member, Meta,
+    Path as SynPath, TraitItem,
+};
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -11,39 +19,298 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
             out.push(path);
         }
     }
 }
 
-/// `NoticeLevel::X, "code"` と `code: "code"` の形で書かれたコード（試験のコードは除く）。
-fn codes_in(source: &str) -> Vec<String> {
-    let source = source.split("#[cfg(test)]").next().unwrap_or_default();
-    let mut codes = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find('"') {
-        let before = rest[..at].trim_end();
-        let tail = &rest[at + 1..];
-        let Some(end) = tail.find('"') else { break };
-        let literal = &tail[..end];
-        let level_arg = before.ends_with(',')
-            && before[..before.len() - 1]
-                .rsplit(|c: char| c.is_whitespace() || c == '(')
-                .next()
-                .is_some_and(|word| word.starts_with("NoticeLevel::"));
-        let code_field = before.ends_with("code:");
-        let camel = literal
-            .chars()
+fn is_test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attribute| {
+        attribute.path().is_ident("test")
+            || matches!(
+                &attribute.meta,
+                Meta::List(meta) if meta.path.is_ident("cfg") && meta.tokens.to_string() == "test"
+            )
+    })
+}
+
+fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
+    let mut segments = path.segments.iter().rev();
+    segments.next().is_some_and(|segment| segment.ident == name)
+        && segments
             .next()
-            .is_some_and(|c| c.is_ascii_lowercase())
-            && literal.chars().all(|c| c.is_ascii_alphanumeric());
-        if (level_arg || code_field) && camel {
-            codes.push(literal.to_owned());
+            .is_some_and(|segment| segment.ident == parent)
+}
+
+#[derive(Default)]
+struct NoticeLevelPathVisitor(bool);
+
+impl<'ast> Visit<'ast> for NoticeLevelPathVisitor {
+    fn visit_expr_path(&mut self, expression: &'ast syn::ExprPath) {
+        let segments = &expression.path.segments;
+        if segments
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|segment| segment.ident == "NoticeLevel")
+        {
+            self.0 = true;
         }
-        rest = &tail[end + 1..];
+        visit::visit_expr_path(self, expression);
     }
-    codes
+}
+
+fn is_notice_level(expr: &Expr) -> bool {
+    let mut visitor = NoticeLevelPathVisitor::default();
+    visitor.visit_expr(expr);
+    visitor.0
+}
+
+fn string_literal(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            syn::Lit::Str(value) => Some(value.value()),
+            _ => None,
+        },
+        Expr::MethodCall(method) => string_literal(&method.receiver),
+        Expr::Reference(reference) => string_literal(&reference.expr),
+        Expr::Paren(paren) => string_literal(&paren.expr),
+        Expr::Group(group) => string_literal(&group.expr),
+        Expr::Call(call) => call.args.first().and_then(string_literal),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct NoticeCodeVisitor {
+    codes: Vec<String>,
+}
+
+fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+    match item {
+        ImplItem::Const(item) => &item.attrs,
+        ImplItem::Fn(item) => &item.attrs,
+        ImplItem::Type(item) => &item.attrs,
+        ImplItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+    match item {
+        TraitItem::Const(item) => &item.attrs,
+        TraitItem::Fn(item) => &item.attrs,
+        TraitItem::Type(item) => &item.attrs,
+        TraitItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+impl<'ast> Visit<'ast> for NoticeCodeVisitor {
+    fn visit_item(&mut self, item: &'ast Item) {
+        // Skip only the cfg(test) item; keep scanning the remainder of the file.
+        if is_test_only(item_attrs(item)) {
+            return;
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if is_test_only(impl_item_attrs(item)) {
+            return;
+        }
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if is_test_only(trait_item_attrs(item)) {
+            return;
+        }
+        visit::visit_trait_item(self, item);
+    }
+
+    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
+        if path_ends_with(&expression.path, "CoreEvent", "Notice") {
+            for field in &expression.fields {
+                match &field.member {
+                    Member::Named(name) if name == "code" => {
+                        if let Some(code) = string_literal(&field.expr) {
+                            self.codes.push(code);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        visit::visit_expr_struct(self, expression);
+    }
+
+    fn visit_expr_call(&mut self, expression: &'ast ExprCall) {
+        let named_notice_constructor = match expression.func.as_ref() {
+            Expr::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "notice"),
+            _ => false,
+        };
+        let explicit_notice_level = expression.args.first().is_some_and(is_notice_level);
+        if (named_notice_constructor || explicit_notice_level)
+            && let Some(code) = expression.args.get(1).and_then(string_literal)
+        {
+            self.codes.push(code);
+        }
+        visit::visit_expr_call(self, expression);
+    }
+
+    fn visit_expr_tuple(&mut self, expression: &'ast ExprTuple) {
+        if expression.elems.len() >= 2
+            && is_notice_level(&expression.elems[0])
+            && let Some(code) = string_literal(&expression.elems[1])
+        {
+            self.codes.push(code);
+        }
+        visit::visit_expr_tuple(self, expression);
+    }
+
+    fn visit_expr_macro(&mut self, expression: &'ast syn::ExprMacro) {
+        if expression.mac.path.is_ident("vec") {
+            let parser = Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(items) = parser.parse2(expression.mac.tokens.clone()) {
+                let mut nested = NoticeCodeVisitor::default();
+                for item in &items {
+                    nested.visit_expr(item);
+                }
+                self.codes.extend(nested.codes);
+            }
+        }
+        visit::visit_expr_macro(self, expression);
+    }
+}
+
+/// Collect literal Notice codes from Rust syntax, ignoring test-only items.
+fn codes_in(source: &str) -> Vec<String> {
+    let file = syn::parse_file(source).expect("Rust source used for Notice scanning must parse");
+    let mut visitor = NoticeCodeVisitor::default();
+    visitor.visit_file(&file);
+    visitor.codes
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::codes_in;
+
+    #[test]
+    fn scans_production_items_after_test_modules_without_false_positives() {
+        let source = r#"
+            struct Other { code: String }
+            struct Issue { level: NoticeLevel, code: String }
+
+            fn before_tests() {
+                let issue = Issue {
+                    level: NoticeLevel::Warning,
+                    code: "statusIssueOnly".into(),
+                };
+                let event = CoreEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    code: "actualNotice".into(),
+                    message: "message".into(),
+                };
+                let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+                let conditional_positional = make_notice(
+                    if enabled {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    },
+                    "conditionalPositionalNotice",
+                );
+                fn wrapped_notice(level: NoticeLevel) {
+                    notice(level, "noticeWithDynamicLevel", "message");
+                }
+                let nested_level = CoreEvent::Notice {
+                    level: if enabled {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    },
+                    code: "nestedLevelNotice".into(),
+                    message: "message".into(),
+                };
+                let tuple_notice = Some((
+                    NoticeLevel::Error,
+                    "tupleNotice",
+                    "message",
+                ));
+                let vector_notices = vec![
+                    CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "noticeInsideVecMacro".into(),
+                        message: "message".into(),
+                    },
+                    notice(NoticeLevel::Info, "helperInsideVecMacro", "message"),
+                ];
+                // CoreEvent::Notice { code: "commentOnly" }
+                let text = "CoreEvent::Notice { code: \"stringOnly\" }";
+            }
+
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn test_only_notice() {
+                    let _event = CoreEvent::Notice {
+                        level: NoticeLevel::Info,
+                        code: "testOnlyNotice".into(),
+                        message: "test".into(),
+                    };
+                }
+            }
+
+            fn production_after_tests() {
+                let _event = CoreEvent::Notice {
+                    level: NoticeLevel::Error,
+                    code: "afterTestModule".into(),
+                    message: "message".into(),
+                };
+            }
+        "#;
+        assert_eq!(
+            codes_in(source),
+            [
+                "actualNotice",
+                "positionalNotice",
+                "conditionalPositionalNotice",
+                "noticeWithDynamicLevel",
+                "nestedLevelNotice",
+                "tupleNotice",
+                "noticeInsideVecMacro",
+                "helperInsideVecMacro",
+                "afterTestModule"
+            ]
+        );
+    }
 }
 
 /// コアが出す全ての Notice コード（重複なし・並べ替え済み）。
@@ -131,8 +398,10 @@ fn notice_ipc_fixture_matches_the_core_serialization() {
         std::fs::write(&path, &body).unwrap();
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed.replace("\r\n", "\n") == body,
-        "{FIXTURE} がコアの Notice と合いません。UPDATE_IPC_FIXTURES=1 で書き直してください"
+    assert_eq!(
+        committed.replace("\r\n", "\n"),
+        body,
+        "{FIXTURE} がコアの Notice と合いません。生成コード一覧: {:?}。UPDATE_IPC_FIXTURES=1 で書き直す前に差分を確認してください",
+        all_codes(&root),
     );
 }
