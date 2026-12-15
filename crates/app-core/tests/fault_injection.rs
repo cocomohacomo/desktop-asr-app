@@ -368,12 +368,20 @@ impl Recognizer for CancelBarrierRecognizer {
 
     fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
         if !self.emitted.swap(true, Ordering::AcqRel) {
-            let mut sink = self.sink.lock().map_err(|error| error.to_string())?;
-            sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
+            {
+                let mut sink = self.sink.lock().map_err(|error| error.to_string())?;
+                sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
+            }
             let (released, wake) = &*self.gate;
             let mut released = released.lock().map_err(|error| error.to_string())?;
             while !*released {
-                released = wake.wait(released).map_err(|error| error.to_string())?;
+                let (next, timeout) = wake
+                    .wait_timeout(released, Duration::from_secs(10))
+                    .map_err(|error| error.to_string())?;
+                released = next;
+                if timeout.timed_out() && !*released {
+                    return Err("test cancellation gate timed out".into());
+                }
             }
         }
         Ok(())
