@@ -99,44 +99,50 @@
       "type": "Notice"
     },
     {
-      "code": "asrCatchUp",
+      "code": "appDbRestored",
       "level": "error",
+      "message": "appDbRestored の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "asrCatchUp",
+      "level": "info",
       "message": "asrCatchUp の詳細",
       "type": "Notice"
     },
     {
       "code": "asrFailed",
-      "level": "info",
+      "level": "warning",
       "message": "asrFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "asrFinalNoTime",
-      "level": "warning",
+      "level": "error",
       "message": "asrFinalNoTime の詳細",
       "type": "Notice"
     },
     {
       "code": "asrFinalRejected",
-      "level": "error",
+      "level": "info",
       "message": "asrFinalRejected の詳細",
       "type": "Notice"
     },
     {
       "code": "asrInitWarnings",
-      "level": "info",
+      "level": "warning",
       "message": "asrInitWarnings の詳細",
       "type": "Notice"
     },
     {
       "code": "asrInputLost",
-      "level": "warning",
+      "level": "error",
       "message": "asrInputLost の詳細",
       "type": "Notice"
     },
     {
       "code": "asrLostHead",
-      "level": "error",
+      "level": "info",
       "message": "asrLostHead の詳細",
       "type": "Notice"
     },
@@ -183,21 +189,39 @@
       "type": "Notice"
     },
     {
-      "code": "batchJobFailed",
+      "code": "batchEnqueued",
       "level": "error",
+      "message": "batchEnqueued の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "batchFinished",
+      "level": "info",
+      "message": "batchFinished の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "batchJobFailed",
+      "level": "warning",
       "message": "batchJobFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "batchJobNeedsInput",
-      "level": "info",
+      "level": "error",
       "message": "batchJobNeedsInput の詳細",
       "type": "Notice"
     },
     {
       "code": "batchRecoveryFailed",
-      "level": "warning",
+      "level": "info",
       "message": "batchRecoveryFailed の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "batchRestored",
+      "level": "warning",
+      "message": "batchRestored の詳細",
       "type": "Notice"
     },
     {
