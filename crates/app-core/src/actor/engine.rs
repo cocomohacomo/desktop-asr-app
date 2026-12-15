@@ -784,3 +784,49 @@ mod journal_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod terminal_append_failure_tests {
+    use super::*;
+    use asr_adapter::AsrEvent;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn root() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "app-core-terminal-failure-{}-{}",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn failed_journal_cannot_be_promoted_to_a_terminal_boundary() {
+        let root = root();
+        let job = JobId::parse("job0000000000006").unwrap();
+        let signal = JournalFailureSignal::default();
+        let mut session =
+            ActiveJournal::open(&root, "project000000006", job, 17, 9, signal.clone()).unwrap();
+        signal.accept_events.store(true, Ordering::Release);
+        let accepted = session.record_delivery(Delivery::Event(AsrEvent::new(
+            asr_adapter::EventKind::Final,
+            "durable-before-failure",
+        )));
+        assert!(matches!(
+            accepted,
+            Some((Delivery::Event(_), Some(JournalReceipt { sequence: 1, .. })))
+        ));
+
+        // A prior durable-write failure must fail closed. In particular, the Actor
+        // must not write a Cancelled/Completed binding for an unconfirmed journal.
+        signal.failed.store(true, Ordering::Release);
+        let before = session.journal.last_sequence();
+        assert!(session.append_terminal().is_err());
+        assert_eq!(session.journal.last_sequence(), before);
+        assert_eq!(session.journal.terminal_sequence(), None);
+
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

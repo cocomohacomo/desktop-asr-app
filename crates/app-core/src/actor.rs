@@ -1591,21 +1591,11 @@ impl Actor {
                     // contract guarantees cancel() is non-blocking and suppresses later
                     // callbacks; stopping the feeder first could let its final drain race
                     // ahead of cancel(), then enqueue JobFinished before cancel callbacks.
-                    let cancel_result = self
-                        .services
-                        .recognizer
-                        .as_ref()
-                        .map(|recognizer| recognizer.cancel());
-                    if let Some(Err(error)) = cancel_result {
-                        // Cancellation failed: preserve accepted samples by asking the feeder
-                        // to finish them. Set this before stop so the worker cannot miss it.
-                        if let Some(feeding) = &self.feeding {
-                            feeding.finalize_on_stop.store(true, Ordering::Release);
-                        }
+                    if let Err(error) = cancel_recognizer_and_stop_feeder(
+                        self.services.recognizer.as_deref(),
+                        self.feeding.as_ref(),
+                    ) {
                         eprintln!("app-core: 認識の取り消しに失敗: {error}");
-                    }
-                    if let Some(feeding) = &self.feeding {
-                        feeding.stop.store(true, Ordering::Release);
                     }
                     if let Some(job) = pending_journal_job {
                         self.close_event_journal(job);
@@ -2135,6 +2125,24 @@ fn drain_recognizer_before_job_finished(
         let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
     }
     let _ = sender.send(Message::JobFinished(job, result.err()));
+}
+
+/// Cancel the recognizer before releasing the feeder. If cancellation fails, request
+/// finalization before publishing stop so accepted samples are not silently discarded.
+fn cancel_recognizer_and_stop_feeder(
+    recognizer: Option<&dyn Recognizer>,
+    feeding: Option<&Feeding>,
+) -> Result<(), String> {
+    let result = recognizer.map_or(Ok(()), Recognizer::cancel);
+    if result.is_err()
+        && let Some(feeding) = feeding
+    {
+        feeding.finalize_on_stop.store(true, Ordering::Release);
+    }
+    if let Some(feeding) = feeding {
+        feeding.stop.store(true, Ordering::Release);
+    }
+    result
 }
 
 fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
@@ -2961,5 +2969,78 @@ mod cancellation_mailbox_order_tests {
         ));
         assert!(messages.next().is_none());
         assert_eq!(metrics.snapshot().pending, 0);
+    }
+}
+
+#[cfg(test)]
+mod cancellation_stop_order_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct OrderedCancel {
+        order: Arc<Mutex<Vec<&'static str>>>,
+        fail: bool,
+    }
+
+    impl Recognizer for OrderedCancel {
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn cancel(&self) -> Result<(), String> {
+            self.order.lock().unwrap().push("cancel");
+            if self.fail {
+                Err("cancel failed".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn feeding() -> Feeding {
+        Feeding {
+            job: JobId::parse("job0000000000001").unwrap(),
+            stop: Arc::new(AtomicBool::new(false)),
+            finalize_on_stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn successful_cancel_happens_before_feeder_stop_without_finalization() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let recognizer = OrderedCancel {
+            order: Arc::clone(&order),
+            fail: false,
+        };
+        let feeding = feeding();
+        assert!(cancel_recognizer_and_stop_feeder(Some(&recognizer), Some(&feeding)).is_ok());
+        assert_eq!(*order.lock().unwrap(), vec!["cancel"]);
+        assert!(feeding.stop.load(Ordering::Acquire));
+        assert!(!feeding.finalize_on_stop.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn failed_cancel_enables_finalization_before_stopping_feeder() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let recognizer = OrderedCancel {
+            order: Arc::clone(&order),
+            fail: true,
+        };
+        let feeding = feeding();
+        assert_eq!(
+            cancel_recognizer_and_stop_feeder(Some(&recognizer), Some(&feeding)),
+            Err("cancel failed".into())
+        );
+        assert_eq!(*order.lock().unwrap(), vec!["cancel"]);
+        assert!(feeding.finalize_on_stop.load(Ordering::Acquire));
+        assert!(feeding.stop.load(Ordering::Acquire));
     }
 }
