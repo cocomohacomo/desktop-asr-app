@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"ASRJ";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const FILE_MAGIC: &[u8; 4] = b"ASJF";
 const FILE_VERSION: u16 = 2;
 const FILE_HEADER_LEN: usize = 32;
@@ -1028,13 +1028,13 @@ fn read_record(
     }
     let version = u16::from_le_bytes(header[4..6].try_into().expect("fixed header"));
     let flags = u16::from_le_bytes(header[6..8].try_into().expect("fixed header"));
-    if version != VERSION {
+    if version != 1 && version != VERSION {
         return Err(JournalError::InvalidHeader {
             offset,
             reason: "unsupported version",
         });
     }
-    if flags > 1 {
+    if flags > 1 || (version == 1 && flags != 0) {
         return Err(JournalError::InvalidHeader {
             offset,
             reason: "unsupported flags",
