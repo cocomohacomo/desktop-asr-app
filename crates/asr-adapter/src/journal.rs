@@ -1700,7 +1700,7 @@ mod tests {
             f.write_all(&tail).unwrap();
             drop(f);
             let mut j = DurableEventJournal::open(&p).unwrap();
-            assert_eq!(j.next_record().unwrap().unwrap().event.text, "first");
+            assert_eq!(j.next_record().unwrap().unwrap().event.unwrap().text, "first");
             assert!(j.next_record().unwrap().is_none());
             let _ = std::fs::remove_file(p);
         }
@@ -1825,11 +1825,11 @@ mod file_header_tests {
         let mut journal = DurableEventJournal::open(&legacy).unwrap();
         assert_eq!(journal.journal_id(), None);
         assert_eq!(
-            journal.next_record().unwrap().unwrap().event.text,
+            journal.next_record().unwrap().unwrap().event.unwrap().text,
             "legacy first"
         );
         assert_eq!(
-            journal.next_record().unwrap().unwrap().event.text,
+            journal.next_record().unwrap().unwrap().event.unwrap().text,
             "legacy second"
         );
         let _ = std::fs::remove_file(modern);
@@ -2589,10 +2589,10 @@ mod readonly_reader_tests {
         let mut reader = open_owned_journal_reader(&path, &owner, 1).unwrap();
         let second = reader.next_record().unwrap().unwrap();
         assert_eq!(second.sequence, 2);
-        assert_eq!(second.event.text, "second");
+        assert_eq!(second.event.unwrap().text, "second");
         let third = reader.next_record().unwrap().unwrap();
         assert_eq!(third.sequence, 3);
-        assert_eq!(third.event.text, "third");
+        assert_eq!(third.event.unwrap().text, "third");
         assert!(reader.next_record().unwrap().is_none());
         drop(reader);
 
