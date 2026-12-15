@@ -170,12 +170,19 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
     }
 
     fn visit_expr_call(&mut self, expression: &'ast ExprCall) {
-        match (
-            expression.args.first(),
-            expression.args.get(1).and_then(string_literal),
-        ) {
-            (Some(level), Some(code)) if is_notice_level(level) => self.codes.push(code),
-            _ => {}
+        let named_notice_constructor = match expression.func.as_ref() {
+            Expr::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "notice"),
+            _ => false,
+        };
+        let explicit_notice_level = expression.args.first().is_some_and(is_notice_level);
+        if (named_notice_constructor || explicit_notice_level)
+            && let Some(code) = expression.args.get(1).and_then(string_literal)
+        {
+            self.codes.push(code);
         }
         visit::visit_expr_call(self, expression);
     }
@@ -218,6 +225,9 @@ mod scanner_tests {
                     },
                     "conditionalPositionalNotice",
                 );
+                fn wrapped_notice(level: NoticeLevel) {
+                    notice(level, "noticeWithDynamicLevel", "message");
+                }
                 let nested_level = CoreEvent::Notice {
                     level: if enabled {
                         NoticeLevel::Info
@@ -257,6 +267,7 @@ mod scanner_tests {
                 "actualNotice",
                 "positionalNotice",
                 "conditionalPositionalNotice",
+                "noticeWithDynamicLevel",
                 "nestedLevelNotice",
                 "afterTestModule"
             ]
