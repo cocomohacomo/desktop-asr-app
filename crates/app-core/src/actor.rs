@@ -1055,8 +1055,9 @@ impl Actor {
     fn rollback_pending_recognition_terminal_with_error(
         &mut self,
         token: u64,
-        reason: String,
+        reason: impl Into<String>,
     ) -> Vec<CoreEvent> {
+        let reason = reason.into();
         let mut events = self.rollback_pending_recognition_terminal(token);
         events.push(CoreEvent::Notice {
             level: contract::NoticeLevel::Error,
