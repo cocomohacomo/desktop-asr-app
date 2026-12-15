@@ -496,6 +496,11 @@ impl DurableEventJournal {
         self.last_sequence
     }
 
+    /// Sequence of the durable terminal boundary, if this journal has been closed.
+    pub fn terminal_sequence(&self) -> Option<u64> {
+        self.terminal_sequence
+    }
+
     /// Cursor file paired with this journal. The cursor is independent from the
     /// event log so a torn cursor tail can be repaired without touching events.
     pub fn applied_cursor_path(&self) -> PathBuf {
@@ -1170,7 +1175,14 @@ fn inspect_owned_journal_file(
 
     let mut offset = FILE_HEADER_LEN as u64;
     let mut last_sequence = 0_u64;
+    let mut terminal_seen = false;
     while let Some((record, next_offset)) = read_record(file, offset, last_sequence, false)? {
+        if terminal_seen {
+            return Err(JournalError::InvalidHeader {
+                offset,
+                reason: "record appears after terminal boundary",
+            });
+        }
         if record.generation != expected_owner.generation {
             return Err(JournalError::InvalidHeader {
                 offset,
@@ -1178,6 +1190,7 @@ fn inspect_owned_journal_file(
             });
         }
         last_sequence = record.sequence;
+        terminal_seen = record.terminal;
         offset = next_offset;
     }
     if snapshot_applied_sequence > last_sequence {
@@ -1543,17 +1556,47 @@ mod tests {
         assert_eq!(record.sequence, 1);
         assert_eq!(record.generation, 12);
         assert_eq!(record.stream, 8);
-        assert_eq!(record.event.seq, 44);
-        assert_eq!(record.event.text, "確定本文");
-        assert!(record.event.t1.is_nan());
-        assert_eq!(record.event.speech_t0, f64::INFINITY);
-        assert!(record.event.overlapped);
-        assert!(record.event.backchannel);
-        assert!(record.event.correction_applied);
-        assert_eq!(record.event.char_times[1].to_bits(), (-0.0_f64).to_bits());
+        let event = record.event.as_ref().expect("event record has payload");
+        assert!(!record.terminal);
+        assert_eq!(event.seq, 44);
+        assert_eq!(event.text, "確定本文");
+        assert!(event.t1.is_nan());
+        assert_eq!(event.speech_t0, f64::INFINITY);
+        assert!(event.overlapped);
+        assert!(event.backchannel);
+        assert!(event.correction_applied);
+        assert_eq!(event.char_times[1].to_bits(), (-0.0_f64).to_bits());
         assert!(j.next_record().unwrap().is_none());
         let _ = std::fs::remove_file(p);
     }
+    #[test]
+    fn terminal_record_is_durable_unique_and_prevents_later_appends() {
+        let p = path("terminal");
+        let _ = std::fs::remove_file(&p);
+        let mut journal = DurableEventJournal::open(&p).unwrap();
+        let event = AsrEvent::new(EventKind::Final, "final");
+        assert_eq!(journal.append(7, &event).unwrap(), 1);
+        assert_eq!(journal.append_terminal(7).unwrap(), 2);
+        assert_eq!(journal.terminal_sequence(), Some(2));
+        assert!(journal.append(7, &event).is_err());
+        assert!(journal.append_terminal(7).is_err());
+        drop(journal);
+
+        let mut reopened = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(reopened.last_sequence(), 2);
+        assert_eq!(reopened.terminal_sequence(), Some(2));
+        let first = reopened.next_record().unwrap().unwrap();
+        assert!(!first.terminal);
+        assert_eq!(first.event.unwrap().text, "final");
+        let terminal = reopened.next_record().unwrap().unwrap();
+        assert!(terminal.terminal);
+        assert!(terminal.event.is_none());
+        assert_eq!(terminal.sequence, 2);
+        assert!(reopened.next_record().unwrap().is_none());
+        assert!(reopened.append(7, &event).is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
     #[test]
     fn unknown_event_kind_is_roundtripped_without_code_collision() {
         let p = path("unknown");
@@ -1564,7 +1607,7 @@ mod tests {
         drop(j);
         let mut j = DurableEventJournal::open(&p).unwrap();
         assert_eq!(
-            j.next_record().unwrap().unwrap().event.kind,
+            j.next_record().unwrap().unwrap().event.unwrap().kind,
             EventKind::Unknown(0)
         );
         let _ = std::fs::remove_file(p);
@@ -2451,7 +2494,7 @@ mod cursor_tests {
         let mut journal = DurableEventJournal::open(&journal_path).unwrap();
         let record = journal.next_record_after(1).unwrap().unwrap();
         assert_eq!(record.sequence, 2);
-        assert_eq!(record.event.text, "second");
+        assert_eq!(record.event.as_ref().unwrap().text, "second");
         assert!(journal.next_record_after(1).unwrap().is_none());
         let _ = std::fs::remove_file(journal_path);
     }
