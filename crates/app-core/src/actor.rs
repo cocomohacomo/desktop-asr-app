@@ -520,6 +520,8 @@ struct PendingRecognitionTerminal {
     token: u64,
     job: JobId,
     journal_id: String,
+    generation: u64,
+    session_id: String,
     terminal_sequence: u64,
     binding_staged: bool,
     resume_catchup: bool,
@@ -878,13 +880,15 @@ impl Actor {
         events.extend(more);
         events.extend(self.perform(actions));
 
-        if let Some((journal_id, terminal_sequence)) = terminal {
+        if let Some((journal_id, generation, session_id, terminal_sequence)) = terminal {
             let token = self.next_start_token;
             self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
             self.pending_terminal = Some(PendingRecognitionTerminal {
                 token,
                 job,
                 journal_id,
+                generation,
+                session_id,
                 terminal_sequence,
                 binding_staged: false,
                 resume_catchup,
@@ -903,7 +907,10 @@ impl Actor {
 
     /// Drain every durable semantic record, then append the terminal boundary.
     /// The binding transition is staged separately so an older in-flight save can finish first.
-    fn append_terminal_record(&mut self, job: JobId) -> Result<Option<(String, u64)>, String> {
+    fn append_terminal_record(
+        &mut self,
+        job: JobId,
+    ) -> Result<Option<(String, u64, String, u64)>, String> {
         let identity = {
             let active = self
                 .engine
@@ -916,7 +923,11 @@ impl Actor {
             if session.job != job {
                 return Err("終了対象の認識 Job と耐久ジャーナルが一致しません。".into());
             }
-            (session.journal_id.clone(), session.generation)
+            (
+                session.journal_id.clone(),
+                session.generation,
+                session.session_id.clone(),
+            )
         };
 
         let active_binding = self
@@ -929,6 +940,9 @@ impl Actor {
                 binding.journal_id == identity.0
                     && binding.job_id == job.to_string()
                     && binding.generation == identity.1
+                    && binding.session_id == identity.2
+                    && binding.generation == pending.generation
+                    && binding.session_id == pending.session_id
                     && binding.lifecycle == vdoc::RecoveryLifecycle::Active
                     && binding.terminal_sequence.is_none()
             })
@@ -948,6 +962,7 @@ impl Actor {
             if session.job != job
                 || session.journal_id != identity.0
                 || session.generation != identity.1
+                || session.session_id != identity.2
             {
                 return Err("認識ジャーナルが終了処理中に置き換わりました。".into());
             }
@@ -958,8 +973,8 @@ impl Actor {
         };
 
         // Keep the exact Active binding identity available for the later transition.
-        debug_assert_eq!(active_binding.journal_id, identity.0);
-        Ok(Some((identity.0, terminal_sequence)))
+        debug_assert_eq!(active_binding.session_id, identity.2);
+        Ok(Some((identity.0, identity.1, identity.2, terminal_sequence)))
     }
 
     fn start_pending_recognition_terminal_save(&mut self, token: u64) -> Vec<CoreEvent> {
