@@ -205,7 +205,7 @@ impl Actor {
         let bindings = match project.journal_recovery_bindings() {
             Ok(bindings) => bindings,
             Err(error) => {
-                let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
+                let _ = self.sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![CoreEvent::Notice {
                     level: NoticeLevel::Warning,
                     code: "asrRecoveryInspectionFailed".into(),
                     message: format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
@@ -226,15 +226,16 @@ impl Actor {
             }
         }
         let sender = self.sender.clone();
+        let task_project_id = project_id.clone();
         let task = move || {
             let mut pending = 0_usize;
             let mut unresolved = 0_usize;
             let mut invalid = 0_usize;
             let mut seen = std::collections::HashSet::new();
-            let candidates = match discover_owned_journals_for_project(&directory, &project_id) {
+            let candidates = match discover_owned_journals_for_project(&directory, &task_project_id) {
                 Ok(candidates) => candidates,
                 Err(error) => {
-                    let _ = sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
+                    let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrRecoveryInspectionFailed".into(),
                         message: format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"),
@@ -257,7 +258,7 @@ impl Actor {
                     continue;
                 }
                 if binding.terminal_sequence.is_some()
-                    || binding.project_id != project_id
+                    || binding.project_id != task_project_id
                     || binding.job_id != candidate.owner.job_id
                     || binding.generation != candidate.owner.generation
                     || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
@@ -316,13 +317,13 @@ impl Actor {
                     details.join("、")
                 ),
             };
-            let _ = sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![event]));
+            let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![event]));
         };
         if let Err(error) = thread::Builder::new()
             .name("asr-recovery-inspection".into())
             .spawn(task)
         {
-            let _ = self.sender.send(Message::AsrRecoveryInspection(vec![CoreEvent::Notice {
+            let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "asrRecoveryInspectionFailed".into(),
                 message: format!("ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"),
