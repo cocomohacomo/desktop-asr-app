@@ -1587,18 +1587,25 @@ impl Actor {
                             pending_journal_job = Some(pending.job);
                         }
                     }
-                    if let Some(feeding) = &self.feeding {
-                        feeding.stop.store(true, Ordering::Release);
-                    }
-                    if let Some(recognizer) = &self.services.recognizer
-                        && let Err(error) = recognizer.cancel()
-                    {
-                        // Ask the feeder to finish accepted samples if the adapter could not
-                        // cancel. Its final result determines whether a terminal is safe.
+                    // Cancel the recognizer before releasing the feeder. The Recognizer
+                    // contract guarantees cancel() is non-blocking and suppresses later
+                    // callbacks; stopping the feeder first could let its final drain race
+                    // ahead of cancel(), then enqueue JobFinished before cancel callbacks.
+                    let cancel_result = self
+                        .services
+                        .recognizer
+                        .as_ref()
+                        .map(|recognizer| recognizer.cancel());
+                    if let Some(Err(error)) = cancel_result {
+                        // Cancellation failed: preserve accepted samples by asking the feeder
+                        // to finish them. Set this before stop so the worker cannot miss it.
                         if let Some(feeding) = &self.feeding {
                             feeding.finalize_on_stop.store(true, Ordering::Release);
                         }
                         eprintln!("app-core: 認識の取り消しに失敗: {error}");
+                    }
+                    if let Some(feeding) = &self.feeding {
+                        feeding.stop.store(true, Ordering::Release);
                     }
                     if let Some(job) = pending_journal_job {
                         self.close_event_journal(job);
