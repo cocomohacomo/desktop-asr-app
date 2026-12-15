@@ -17,9 +17,9 @@ use app_core::{EngineConfig, EngineFactory};
 #[cfg(unix)]
 use asr_adapter::EngineInfo;
 use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
-use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 #[cfg(unix)]
 use contract::Id16;
+use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
