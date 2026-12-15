@@ -27,15 +27,21 @@ This document records failure modes observed in the repository CI and the checks
   - Check function signatures and enum payload ownership before changing call sites.
   - Run Clippy and the full workspace tests, not only the touched crate.
 
-### 4. Fixture drift caused by an over-broad source scanner
-- Symptom: `notice_ipc_fixture_matches_the_core_serialization` fails on both Windows and Ubuntu.
-- Observed causes: (a) a lexical scanner treated a generic `code:` field on a non-Notice domain struct (`Issue`) as a serialized `CoreEvent::Notice` code; (b) a follow-up heuristic used the last closing brace and a literal `level: NoticeLevel::` check, so it rejected valid Notice fields when the level expression contained nested blocks or used shorthand.
+### 4. Notice fixture drift caused by source-scanner false negatives
+
+- Symptom: `notice_ipc_fixture_matches_the_core_serialization` fails on both Ubuntu and Windows even though the fixture and UI labels already contain the missing Notice code.
+- Observed causes:
+  - The earlier lexical scanner used `source.split("#[cfg(test)]").next()`. This did not skip only test code; it discarded the entire remainder of the Rust file after the first test-only item.
+  - In this incident, `actor.rs` contains a test-only module before the production `audio_cache_failed()` helper. The helper emits `CoreEvent::Notice { code: "audioCacheFailed", ... }`, but the scanner never reached it.
+  - The missing code also changed the index used to generate deterministic Notice levels, so the assertion displayed a large downstream fixture mismatch. That larger diff was a consequence of one scanner false negative, not dozens of fixture edits.
+  - Earlier substring heuristics also misclassified unrelated `Issue.code` fields and mishandled nested expressions. Adding more substring/brace heuristics does not provide a reliable Rust parser.
 - Prevention:
-  - Scope code-field extraction to an open `CoreEvent::Notice { ... }` literal and track balanced brace depth; do not use the last closing brace as a proxy for the current struct boundary.
-  - Add regression cases for unrelated structs before and after a valid Notice block, plus nested level expressions and shorthand fields.
-  - Verify both directions: all discovered Notice codes have UI labels, and the committed IPC fixture exactly matches generated serialization.
-  - When a fixture test fails, inspect the generated/expected set and scanner input before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch. Do not infer that a removed fixture code is valid merely because positional constructors exist elsewhere. Confirm the exact code is emitted by a Notice constructor or found by the Notice-code scanner before restoring it. In this incident, `asrUnavailable` was not in the generated Notice-code set and had to remain absent.
-  - A lexical scanner remains a constrained compromise. If Rust syntax patterns outgrow the tested subset, move to a syntax-aware parser rather than layering more substring heuristics.
+  - Parse each Rust source file with the syntax-aware `syn` parser and visit Rust AST items/expressions.
+  - Skip only nodes marked `#[cfg(test)]` or `#[test]`; never truncate the rest of a source file when a test-only item is encountered.
+  - Identify `CoreEvent::Notice` struct fields structurally, and positional Notice constructors by their `NoticeLevel` argument rather than by nearby source text.
+  - Keep regression cases for non-Notice `Issue.code`, nested level expressions, comments/string literals that resemble Rust code, positional constructors, and production Notice items located after a `#[cfg(test)]` module.
+  - When a fixture test fails, inspect the generated/expected set and the scanner before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch. Confirm the exact code is emitted by a production Notice constructor. In the earlier `asrUnavailable` incident, that code was not in the generated Notice set and had to remain absent.
+  - Compare the generated fixture with the committed fixture byte-for-byte, normalizing only documented line endings. Do not accept a partial match or infer fixture correctness from UI labels alone.
 
 ### 5. Cross-platform test parity
 - Symptom: a Rust workspace test fails on both Ubuntu and Windows while formatting and Clippy pass.
