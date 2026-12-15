@@ -34,9 +34,7 @@ fn is_test_only(attrs: &[Attribute]) -> bool {
 
 fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
     let mut segments = path.segments.iter().rev();
-    segments
-        .next()
-        .is_some_and(|segment| segment.ident == name)
+    segments.next().is_some_and(|segment| segment.ident == name)
         && segments
             .next()
             .is_some_and(|segment| segment.ident == parent)
