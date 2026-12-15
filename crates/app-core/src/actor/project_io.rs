@@ -203,12 +203,13 @@ impl Actor {
         let Some(directory) = self.maintenance.asr_dir() else {
             return;
         };
+        let core_revision = self.core.revision();
         let project = self.core.project_state();
         let project_id = project.project_id().to_string();
         let bindings = match project.journal_recovery_bindings() {
             Ok(bindings) => bindings,
             Err(error) => {
-                let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
+                let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), core_revision, vec![CoreEvent::Notice {
                     level: NoticeLevel::Warning,
                     code: "asrRecoveryInspectionFailed".into(),
                     message: format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
@@ -233,6 +234,7 @@ impl Actor {
         }
         let sender = self.sender.clone();
         let task_project_id = project_id.clone();
+        let task_core_revision = core_revision;
         let task = move || {
             let mut pending = 0_usize;
             let mut unresolved = 0_usize;
@@ -242,7 +244,7 @@ impl Actor {
             {
                 Ok(candidates) => candidates,
                 Err(error) => {
-                    let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), vec![CoreEvent::Notice {
+                    let _ = sender.send(Message::AsrRecoveryInspection(task_project_id.clone(), task_core_revision, vec![CoreEvent::Notice {
                         level: NoticeLevel::Warning,
                         code: "asrRecoveryInspectionFailed".into(),
                         message: format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"),
@@ -329,6 +331,7 @@ impl Actor {
             };
             let _ = sender.send(Message::AsrRecoveryInspection(
                 task_project_id.clone(),
+                task_core_revision,
                 vec![event],
             ));
         };
@@ -336,7 +339,7 @@ impl Actor {
             .name("asr-recovery-inspection".into())
             .spawn(task)
         {
-            let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), vec![CoreEvent::Notice {
+            let _ = self.sender.send(Message::AsrRecoveryInspection(project_id.clone(), core_revision, vec![CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "asrRecoveryInspectionFailed".into(),
                 message: format!("ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"),
