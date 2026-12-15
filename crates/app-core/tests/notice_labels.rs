@@ -199,9 +199,11 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
         if expression.mac.path.is_ident("vec") {
             let parser = Punctuated::<Expr, syn::Token![,]>::parse_terminated;
             if let Ok(items) = parser.parse2(expression.mac.tokens.clone()) {
+                let mut nested = NoticeCodeVisitor::default();
                 for item in &items {
-                    self.visit_expr(item);
+                    nested.visit_expr(item);
                 }
+                self.codes.extend(nested.codes);
             }
         }
         visit::visit_expr_macro(self, expression);
