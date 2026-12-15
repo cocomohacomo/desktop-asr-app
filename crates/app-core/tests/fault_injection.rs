@@ -2,6 +2,8 @@
 //! どの場合も、確定済みの本文・音声・既存のファイルを失わず、状態が止まったままにならないこと。
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -15,6 +17,8 @@ use app_core::{EngineConfig, EngineFactory};
 #[cfg(unix)]
 use asr_adapter::EngineInfo;
 use asr_adapter::{AsrError, AsrEvent, Delivery, EventKind};
+#[cfg(unix)]
+use contract::Id16;
 use contract::{AsrState, Command, CommandResult, CoreEvent, RejectCode};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -119,6 +123,24 @@ fn wait_for(rx: &Receiver<CoreEvent>, pred: impl Fn(&CoreEvent) -> bool) -> Core
         let event = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("イベントが届きません");
+        if pred(&event) {
+            return event;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_named(
+    rx: &Receiver<CoreEvent>,
+    phase: &str,
+    pred: impl Fn(&CoreEvent) -> bool,
+) -> CoreEvent {
+    loop {
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| {
+                panic!("イベント待機フェーズ '{phase}' が失敗しました: {error}")
+            });
         if pred(&event) {
             return event;
         }
@@ -345,6 +367,200 @@ fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding()
     assert!(
         bindings[0].terminal_sequence.is_some(),
         "Completed must expose the durable terminal sequence"
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Holds the feeder while an already-accepted callback waits for the final drain.
+#[cfg(unix)]
+struct CancelBarrierRecognizer {
+    sink: Mutex<Sink>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    entered: Arc<(Mutex<bool>, Condvar)>,
+    pending: std::sync::atomic::AtomicBool,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl Recognizer for CancelBarrierRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        // Model an adapter-accepted callback whose delivery is completed by drain_events().
+        self.pending.store(true, Ordering::Release);
+        let (entered, wake) = &*self.entered;
+        *entered.lock().map_err(|error| error.to_string())? = true;
+        wake.notify_all();
+
+        let (released, wake) = &*self.gate;
+        let mut released = released.lock().map_err(|error| error.to_string())?;
+        while !*released {
+            let (next, timeout) = wake
+                .wait_timeout(released, Duration::from_secs(10))
+                .map_err(|error| error.to_string())?;
+            released = next;
+            if timeout.timed_out() && !*released {
+                return Err("test cancellation gate timed out".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn drain_events(&self) {
+        if self.cancelled.load(Ordering::Acquire) && self.pending.swap(false, Ordering::AcqRel) {
+            if let Ok(mut sink) = self.sink.lock() {
+                sink(Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
+            }
+        }
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        self.cancelled.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct CancelBarrierFactory {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    entered: Arc<(Mutex<bool>, Condvar)>,
+}
+
+#[cfg(unix)]
+impl EngineFactory for CancelBarrierFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn create(
+        &self,
+        _config: &EngineConfig,
+        mut sink: Sink,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        Ok(Arc::new(CancelBarrierRecognizer {
+            sink: Mutex::new(sink),
+            gate: Arc::clone(&self.gate),
+            entered: Arc::clone(&self.entered),
+            pending: std::sync::atomic::AtomicBool::new(false),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
+    let dir = dir("durable-cancel-terminal");
+    let target = dir.join("project.vdoc");
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let factory = Arc::new(CancelBarrierFactory {
+        gate: Arc::clone(&gate),
+        entered: Arc::clone(&entered),
+    });
+    handle.attach(
+        Services {
+            engines: Some(factory as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            data_dir: Some(dir.join("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for_named(
+        &rx,
+        "initial project save",
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "recognition did not become ready"
+        );
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+
+    // Wait for the feeder itself rather than a UI lock projection. The active
+    // recovery binding was durably saved before the feeder can enter feed().
+    let (started, wake) = &*entered;
+    let mut started = started.lock().unwrap();
+    while !*started {
+        let (next, timeout) = wake.wait_timeout(started, Duration::from_secs(10)).unwrap();
+        started = next;
+        assert!(
+            !timeout.timed_out() || *started,
+            "recognition feeder did not enter feed()"
+        );
+    }
+    drop(started);
+
+    let active = vdoc::open(&target).unwrap();
+    let bindings = active.preserved.journal_recovery_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
+    let job_id = Id16::from(bindings[0].job_id.as_str());
+
+    // The feeder's final drain delivers the accepted callback before JobFinished.
+    assert_eq!(
+        handle.execute(Command::CancelJob { job_id }),
+        CommandResult::Accepted
+    );
+    let (released, wake) = &*gate;
+    *released.lock().unwrap() = true;
+    wake.notify_all();
+
+    wait_for_named(&rx, "drained FinalCommitted", |event| {
+        matches!(event, CoreEvent::FinalCommitted { .. })
+    });
+    wait_for_named(
+        &rx,
+        "terminal snapshot save",
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let saved = vdoc::open(&target).unwrap();
+    assert!(
+        saved
+            .document
+            .segments()
+            .iter()
+            .any(|segment| segment.text() == "cancel-drained"),
+        "accepted callback must be applied before the cancellation terminal boundary"
+    );
+    let bindings = saved.preserved.journal_recovery_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Cancelled);
+    assert!(
+        bindings[0].terminal_sequence.is_some(),
+        "Cancelled must expose the durable terminal sequence"
     );
 
     drop(handle);

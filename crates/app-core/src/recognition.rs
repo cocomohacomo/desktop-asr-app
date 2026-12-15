@@ -639,6 +639,12 @@ impl Core {
         self.recognition.job.filter(|j| !j.cancelling)
     }
 
+    /// Durable callbacks accepted before cancellation remain applicable until the feeder's
+    /// final drain completes. Unlike UI/current-job queries, this preserves the cancelling job.
+    pub(crate) fn current_job_for_journal(&self) -> Option<ActiveJob> {
+        self.recognition.job
+    }
+
     fn apply_partial(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
         let Some(job) = self.current_job() else {
             return Vec::new();

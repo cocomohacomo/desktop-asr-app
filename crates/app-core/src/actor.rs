@@ -866,7 +866,7 @@ impl Actor {
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
         let cancelled = self
             .core
-            .current_job()
+            .current_job_for_journal()
             .is_some_and(|active| active.id == job && active.cancelling);
         if self
             .feeding
@@ -1195,7 +1195,7 @@ impl Actor {
                 let Some(session) = active.as_mut() else {
                     return Ok(());
                 };
-                if !self.core.current_job().is_some_and(|job| {
+                if !self.core.current_job_for_journal().is_some_and(|job| {
                     job.id == session.job && job.generation.0 == session.generation
                 }) {
                     session.fail();
@@ -1247,9 +1247,12 @@ impl Actor {
         // A delayed callback can outlive its Job. Validate its identity once, before
         // branching on the payload, so every receipt-bearing path uses the same gate.
         if let Some(receipt) = receipt.as_ref() {
+            // A cancellation marks the job as cancelling before the feeder's final
+            // drain. Journal receipts already accepted by the adapter still belong to that
+            // job and must be applied before JobFinished closes the durable boundary.
             let current_job = self
                 .core
-                .current_job()
+                .current_job_for_journal()
                 .map(|job| (job.id, job.generation.0));
             if !receipt_targets_current_job(receipt, current_job) {
                 queued.mark_applied(true);
