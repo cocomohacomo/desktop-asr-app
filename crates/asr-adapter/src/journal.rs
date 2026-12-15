@@ -1081,20 +1081,7 @@ fn read_record(
     if crc32c_parts(&header[..36], &payload) != expected_crc {
         return Err(JournalError::ChecksumMismatch { offset });
     }
-    let terminal = flags == 1;
-    let event = if terminal {
-        None
-    } else {
-        let dto: EventDto = serde_json::from_slice(&payload)?;
-        let event = dto.into_event(stream, offset)?;
-        if event.kind == EventKind::Partial {
-            return Err(JournalError::InvalidHeader {
-                offset,
-                reason: "journal contains Partial",
-            });
-        }
-        Some(event)
-    };
+    let (event, terminal) = decode_record_payload(flags, &payload, stream, offset)?;
     let next_offset = offset + HEADER_LEN as u64 + length as u64;
     Ok(Some((
         JournalRecord {
@@ -1106,6 +1093,27 @@ fn read_record(
         },
         next_offset,
     )))
+}
+
+fn decode_record_payload(
+    flags: u16,
+    payload: &[u8],
+    stream: u64,
+    offset: u64,
+) -> Result<(Option<AsrEvent>, bool), JournalError> {
+    let terminal = flags == 1;
+    if terminal {
+        return Ok((None, true));
+    }
+    let dto: EventDto = serde_json::from_slice(payload)?;
+    let event = dto.into_event(stream, offset)?;
+    if event.kind == EventKind::Partial {
+        return Err(JournalError::InvalidHeader {
+            offset,
+            reason: "journal contains Partial",
+        });
+    }
+    Ok((Some(event), false))
 }
 
 /// Inspect an owned journal against the authoritative cursor in a `ProjectSnapshot`.
