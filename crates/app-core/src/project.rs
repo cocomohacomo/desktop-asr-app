@@ -775,7 +775,7 @@ impl Core {
 #[cfg(test)]
 mod cancelled_terminal_snapshot_tests {
     use super::*;
-    use domain::{SampleRate, TranscriptDocument, testing::SequentialIdSource};
+    use domain::{TranscriptDocument, testing::SequentialIdSource};
 
     fn core() -> Core {
         Core::new(
@@ -800,7 +800,7 @@ mod cancelled_terminal_snapshot_tests {
     }
 
     fn install_active_then_cancelled(core: &mut Core) {
-        let mut terminal = terminal_binding(core);
+        let terminal = terminal_binding(core);
         let mut active = terminal.clone();
         active.lifecycle = vdoc::RecoveryLifecycle::Active;
         active.terminal_sequence = None;
