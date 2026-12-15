@@ -577,6 +577,22 @@ export function Transcript({
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.currentTarget === event.target &&
+      (event.key === "ArrowRight" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowUp")
+    ) {
+      const first = event.currentTarget.querySelector<HTMLElement>(
+        `[${SEGMENT_TEXT_ATTR}]`,
+      );
+      if (first) {
+        event.preventDefault();
+        placeCaret(first, "start");
+      }
+      return;
+    }
     if (readOnly || inSegmentText(event.target)) return;
     if (event.target instanceof HTMLTextAreaElement) return;
     if (event.target instanceof HTMLInputElement) return;
@@ -736,9 +752,36 @@ export function Transcript({
               <button
                 type="button"
                 className={styles.gutter}
+                tabIndex={-1}
                 aria-pressed={isSelected}
                 aria-label={`${speaker} を選択`}
                 onClick={(e) => selectSegment(segment.id, e)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "ArrowRight" &&
+                    event.key !== "ArrowLeft" &&
+                    event.key !== "ArrowDown" &&
+                    event.key !== "ArrowUp"
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  const article = event.currentTarget.closest("article");
+                  const root = article?.closest("section");
+                  const nodes = [
+                    ...(root?.querySelectorAll<HTMLElement>(
+                      `[${SEGMENT_TEXT_ATTR}]`,
+                    ) ?? []),
+                  ];
+                  const own = article?.querySelector<HTMLElement>(
+                    `[${SEGMENT_TEXT_ATTR}]`,
+                  );
+                  const index = own ? nodes.indexOf(own) : -1;
+                  const backward =
+                    event.key === "ArrowLeft" || event.key === "ArrowUp";
+                  const target = backward ? nodes[index - 1] : own;
+                  if (target) placeCaret(target, backward ? "end" : "start");
+                }}
               >
                 <span className={styles.speaker}>{speaker}</span>
               </button>
