@@ -187,8 +187,10 @@ fn notice_ipc_fixture_matches_the_core_serialization() {
         std::fs::write(&path, &body).unwrap();
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed.replace("\r\n", "\n") == body,
-        "{FIXTURE} がコアの Notice と合いません。UPDATE_IPC_FIXTURES=1 で書き直してください"
+    assert_eq!(
+        committed.replace("\r\n", "\n"),
+        body,
+        "{FIXTURE} がコアの Notice と合いません。生成コード一覧: {:?}。UPDATE_IPC_FIXTURES=1 で書き直す前に差分を確認してください",
+        all_codes(&root),
     );
 }
