@@ -868,8 +868,9 @@ impl Actor {
         }
 
         // Cancellation is finalized only here, after the feeder has stopped and
-        // its recognizer callback drain has completed.
-        let mut completion_error = if cancelled { None } else { error };
+        // its recognizer callback drain has completed. Preserve feeder errors: a failed
+        // cancellation must not manufacture a durable Cancelled terminal state.
+        let mut completion_error = error;
         let terminal = if completion_error.is_none() {
             match self.append_terminal_record(job) {
                 Ok(terminal) => terminal,
@@ -1592,8 +1593,11 @@ impl Actor {
                     if let Some(recognizer) = &self.services.recognizer
                         && let Err(error) = recognizer.cancel()
                     {
-                        // The feeder owns the final drain. It sends JobFinished only after
-                        // feed/cancel has settled and recognizer callbacks have been drained.
+                        // Ask the feeder to finish accepted samples if the adapter could not
+                        // cancel. Its final result determines whether a terminal is safe.
+                        if let Some(feeding) = &self.feeding {
+                            feeding.finalize_on_stop.store(true, Ordering::Release);
+                        }
                         eprintln!("app-core: 認識の取り消しに失敗: {error}");
                     }
                     if let Some(job) = pending_journal_job {
