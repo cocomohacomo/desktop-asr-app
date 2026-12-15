@@ -698,6 +698,53 @@ mod crash_boundary_tests {
     }
 
     #[test]
+    fn failures_after_temp_sync_and_validation_preserve_the_previous_generation() {
+        for stage in [SaveStage::TempSynced, SaveStage::TempValidated] {
+            let label = match stage {
+                SaveStage::TempSynced => "temp-synced",
+                SaveStage::TempValidated => "temp-validated",
+                SaveStage::BeforeReplace | SaveStage::AfterReplace => unreachable!(),
+            };
+            let directory = test_dir(label);
+            let target = directory.join("project.vdoc");
+            save(&target, &snapshot("previous", None)).unwrap();
+            let previous_bytes = std::fs::read(&target).unwrap();
+            let opened = open_with_limits(&target, &Limits::default()).unwrap();
+            let next = snapshot("candidate", Some(opened.stamp));
+
+            let result = save_with_stage_hook(&target, &next, |current| {
+                if current == stage {
+                    Err(io::Error::other(format!("injected failure at {stage:?}")))
+                } else {
+                    Ok(())
+                }
+            });
+
+            assert!(result.is_err(), "{stage:?} must fail before publication");
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                previous_bytes,
+                "{stage:?} must preserve the previous complete snapshot"
+            );
+            assert_eq!(
+                std::fs::read_dir(&directory).unwrap().count(),
+                1,
+                "{stage:?} must clean its unpublished temporary file"
+            );
+            assert_eq!(
+                open_with_limits(&target, &Limits::default())
+                    .unwrap()
+                    .meta
+                    .title
+                    .as_deref(),
+                Some("previous"),
+                "{stage:?} must leave the previous generation readable"
+            );
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+
+    #[test]
     fn failure_after_replace_reports_uncertain_durability_and_keeps_new_snapshot() {
         let directory = test_dir("after");
         let target = directory.join("project.vdoc");
