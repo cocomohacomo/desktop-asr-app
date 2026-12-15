@@ -1265,15 +1265,24 @@ mod owner_tests {
     use super::*;
 
     fn owner_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "asr-journal-owner-{}-{name}.journal",
+        // Keep discovery tests isolated: they scan every journal in the directory,
+        // so sharing the process temp root lets parallel tests observe each other's
+        // intentionally unowned journals and fail nondeterministically.
+        let directory = std::env::temp_dir().join(format!(
+            "asr-journal-owner-{}-{name}",
             std::process::id()
-        ))
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory.join("journal.journal")
     }
 
     fn remove_pair(path: &Path) {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path.with_extension("owner"));
+        if let Some(directory) = path.parent() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 
     fn owner(generation: u64) -> JournalOwner {
