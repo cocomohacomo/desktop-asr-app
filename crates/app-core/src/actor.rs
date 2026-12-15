@@ -525,6 +525,7 @@ struct PendingRecognitionTerminal {
     terminal_sequence: u64,
     binding_staged: bool,
     resume_catchup: bool,
+    lifecycle: vdoc::RecoveryLifecycle,
 }
 
 struct Actor {
@@ -854,6 +855,10 @@ impl Actor {
     }
 
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        let cancelled = self
+            .core
+            .current_job()
+            .is_some_and(|active| active.id == job && active.cancelling);
         if self
             .feeding
             .as_ref()
@@ -862,6 +867,9 @@ impl Actor {
             self.feeding = None;
         }
 
+        // Cancellation is finalized only here, after the feeder has stopped and
+        // its recognizer callback drain has completed. Preserve feeder errors: a failed
+        // cancellation must not manufacture a durable Cancelled terminal state.
         let mut completion_error = error;
         let terminal = if completion_error.is_none() {
             match self.append_terminal_record(job) {
@@ -892,6 +900,11 @@ impl Actor {
                 terminal_sequence,
                 binding_staged: false,
                 resume_catchup,
+                lifecycle: if cancelled {
+                    vdoc::RecoveryLifecycle::Cancelled
+                } else {
+                    vdoc::RecoveryLifecycle::Completed
+                },
             });
             if !self.core.project_state().is_saving() {
                 events.extend(self.start_pending_recognition_terminal_save(token));
@@ -1040,7 +1053,7 @@ impl Actor {
             generation: binding.generation,
             session_id: binding.session_id,
             document_revision: binding.document_revision,
-            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            lifecycle: pending.lifecycle,
             replay_policy: binding.replay_policy,
             terminal_sequence: Some(pending.terminal_sequence),
         }) {
@@ -1574,22 +1587,25 @@ impl Actor {
                             pending_journal_job = Some(pending.job);
                         }
                     }
+                    // Cancel the recognizer before releasing the feeder. The Recognizer
+                    // contract guarantees cancel() is non-blocking and suppresses later
+                    // callbacks; stopping the feeder first could let its final drain race
+                    // ahead of cancel(), then enqueue JobFinished before cancel callbacks.
+                    let cancel_result = self
+                        .services
+                        .recognizer
+                        .as_ref()
+                        .map(|recognizer| recognizer.cancel());
+                    if let Some(Err(error)) = cancel_result {
+                        // Cancellation failed: preserve accepted samples by asking the feeder
+                        // to finish them. Set this before stop so the worker cannot miss it.
+                        if let Some(feeding) = &self.feeding {
+                            feeding.finalize_on_stop.store(true, Ordering::Release);
+                        }
+                        eprintln!("app-core: 認識の取り消しに失敗: {error}");
+                    }
                     if let Some(feeding) = &self.feeding {
                         feeding.stop.store(true, Ordering::Release);
-                    }
-                    if let Some(recognizer) = &self.services.recognizer {
-                        if let Err(error) = recognizer.cancel() {
-                            eprintln!("app-core: 認識の取り消しに失敗: {error}");
-                            let _ = recognizer.finish();
-                        }
-                        recognizer.drain_events();
-                    }
-                    if let Err(error) = self.drain_active_event_journal() {
-                        events.extend(self.core.apply_delivery(Delivery::Failed(
-                            asr_adapter::AsrError::Load(format!(
-                                "取り消し前の認識イベントを復元できません: {error}"
-                            )),
-                        )));
                     }
                     if let Some(job) = pending_journal_job {
                         self.close_event_journal(job);
@@ -1913,15 +1929,13 @@ impl Actor {
                         result
                     }
                 });
-                let drained = guarded(&sender, generation, || {
-                    recognizer.drain_events();
-                    Ok(())
-                });
-                let result = result.and(drained);
-                if result.is_ok() {
-                    let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
-                }
-                let _ = sender.send(Message::JobFinished(job.id, result.err()));
+                drain_recognizer_before_job_finished(
+                    recognizer.as_ref(),
+                    &sender,
+                    generation,
+                    job.id,
+                    result,
+                );
             });
         match spawned {
             Ok(worker) => self.feed_workers.push(worker),
@@ -2099,6 +2113,28 @@ fn guarded<T>(
         let _ = sender.send(Message::EnginePanicked(generation));
         Err("音声認識エンジンが異常終了しました。".into())
     })
+}
+
+/// Drain callbacks before publishing the terminal feeder message.
+///
+/// This preserves FIFO ordering in the Actor mailbox: every callback accepted by
+/// the recognizer's drain is enqueued before `JobFinished` can be observed.
+fn drain_recognizer_before_job_finished(
+    recognizer: &dyn Recognizer,
+    sender: &Sender<Message>,
+    generation: u64,
+    job: JobId,
+    result: Result<(), String>,
+) {
+    let drained = guarded(sender, generation, || {
+        recognizer.drain_events();
+        Ok(())
+    });
+    let result = result.and(drained);
+    if result.is_ok() {
+        let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+    }
+    let _ = sender.send(Message::JobFinished(job, result.err()));
 }
 
 fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
@@ -2777,5 +2813,153 @@ mod asr_pipeline_slow_consumer_tests {
         assert_eq!(fully_drained.actor.applied, 4);
         assert_eq!(fully_drained.actor.pending, 0);
         assert_eq!(fully_drained.upstream.unwrap().events_completed, 4);
+    }
+}
+
+#[cfg(test)]
+mod feeder_stop_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct StopAfterFirstFeed {
+        stop: Arc<AtomicBool>,
+        feeds: AtomicUsize,
+        finishes: AtomicUsize,
+    }
+
+    impl Recognizer for StopAfterFirstFeed {
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            self.feeds.fetch_add(1, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            self.finishes.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn run_stopped_feeder(finalize_on_stop: bool) -> (usize, usize) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let recognizer = StopAfterFirstFeed {
+            stop: Arc::clone(&stop),
+            feeds: AtomicUsize::new(0),
+            finishes: AtomicUsize::new(0),
+        };
+        let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2].into());
+        let finalize = AtomicBool::new(finalize_on_stop);
+
+        feed(&recognizer, &input, &stop, &finalize).unwrap();
+        (
+            recognizer.feeds.load(Ordering::Relaxed),
+            recognizer.finishes.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn explicit_cancellation_stops_without_flushing_a_final() {
+        let (feeds, finishes) = run_stopped_feeder(false);
+        assert_eq!(feeds, 1, "the feeder must stop after the in-flight chunk");
+        assert_eq!(finishes, 0, "explicit cancellation must not finalize audio");
+    }
+
+    #[test]
+    fn failed_cancel_fallback_finishes_already_accepted_audio() {
+        let (feeds, finishes) = run_stopped_feeder(true);
+        assert_eq!(feeds, 1, "the feeder must stop after the in-flight chunk");
+        assert_eq!(
+            finishes, 1,
+            "fallback must finalize accepted audio exactly once"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancellation_mailbox_order_tests {
+    use super::*;
+
+    struct DrainEmitsFinal {
+        sender: Sender<Message>,
+        metrics: Arc<AsrMailboxMetrics>,
+    }
+
+    impl Recognizer for DrainEmitsFinal {
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn drain_events(&self) {
+            let mut event =
+                asr_adapter::AsrEvent::new(asr_adapter::EventKind::Final, "drained-final");
+            event.seq = 41;
+            send_asr(
+                &self.sender,
+                None,
+                Delivery::Event(event),
+                None,
+                Arc::clone(&self.metrics),
+            );
+        }
+
+        fn input_mode_used(&self) -> Option<String> {
+            Some("mock".into())
+        }
+    }
+
+    #[test]
+    fn drained_final_is_enqueued_before_input_mode_and_job_finished() {
+        let (sender, receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let recognizer = DrainEmitsFinal {
+            sender: sender.clone(),
+            metrics: Arc::clone(&metrics),
+        };
+        let job = JobId::parse("job0000000000001").unwrap();
+
+        drain_recognizer_before_job_finished(&recognizer, &sender, 3, job, Ok(()));
+
+        let mut messages = receiver.try_iter();
+        match messages.next().expect("drained callback must be first") {
+            Message::Asr(mut queued) => {
+                let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
+                    panic!("drain must enqueue the Final callback");
+                };
+                assert_eq!(event.kind, asr_adapter::EventKind::Final);
+                assert_eq!(event.seq, 41);
+                queued.mark_applied(false);
+            }
+            _ => panic!("expected drained ASR callback first"),
+        }
+        assert!(matches!(
+            messages.next(),
+            Some(Message::InputModeUsed(Some(mode))) if mode == "mock"
+        ));
+        assert!(matches!(
+            messages.next(),
+            Some(Message::JobFinished(finished, None)) if finished == job
+        ));
+        assert!(messages.next().is_none());
+        assert_eq!(metrics.snapshot().pending, 0);
     }
 }
