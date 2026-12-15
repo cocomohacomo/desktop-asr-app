@@ -42,6 +42,7 @@ This document records failure modes observed in the repository CI and the checks
   - Keep regression cases for non-Notice `Issue.code`, nested level expressions, comments/string literals that resemble Rust code, positional constructors, and production Notice items located after a `#[cfg(test)]` module.
   - When a fixture test fails, inspect the generated/expected set and the scanner before editing fixture JSON. Never delete a fixture entry solely to silence a mismatch. Confirm the exact code is emitted by a production Notice constructor. In the earlier `asrUnavailable` incident, that code was not in the generated Notice set and had to remain absent.
   - Compare the generated fixture with the committed fixture byte-for-byte, normalizing only documented line endings. Do not accept a partial match or infer fixture correctness from UI labels alone.
+  - When replacing the scanner implementation, preserve the source-file discovery traversal and account for `syn` AST enums being non-exhaustive: retain a wildcard fallback for `Item`, `ImplItem`, and `TraitItem`. CI Clippy catches both missing helper restoration and non-exhaustive matches; inspect the complete refactor diff, not only the new visitor.
 
 ### 5. Cross-platform test parity
 - Symptom: a Rust workspace test fails on both Ubuntu and Windows while formatting and Clippy pass.
