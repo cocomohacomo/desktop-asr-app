@@ -796,7 +796,8 @@ mod cancelled_terminal_snapshot_tests {
             lifecycle: vdoc::RecoveryLifecycle::Cancelled,
             replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
             terminal_sequence: Some(9),
-        }).unwrap()
+        })
+        .unwrap()
     }
 
     fn install_active_then_cancelled(core: &mut Core) {
@@ -823,10 +824,13 @@ mod cancelled_terminal_snapshot_tests {
             "injected terminal snapshot failure",
         )));
 
-        assert!(core.rollback_journal_recovery_binding(
-            "0123456789abcdef0123456789abcdef",
-            9,
-        ).unwrap());
+        assert!(
+            core.rollback_journal_recovery_binding(
+                "0123456789abcdef0123456789abcdef",
+                9,
+            )
+            .unwrap()
+        );
         let bindings = core.project_state().journal_recovery_bindings().unwrap();
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Active);
@@ -844,10 +848,13 @@ mod cancelled_terminal_snapshot_tests {
         ));
         let _ = std::fs::remove_file(&path);
         let _request = core.begin_save(path.to_str()).unwrap().0;
-        assert!(core.rollback_journal_recovery_binding(
-            "0123456789abcdef0123456789abcdef",
-            9,
-        ).is_err());
+        assert!(
+            core.rollback_journal_recovery_binding(
+                "0123456789abcdef0123456789abcdef",
+                9,
+            )
+            .is_err()
+        );
         core.save_finished(Err(VdocError::new(
             VdocErrorKind::Io,
             "finish test save",
