@@ -894,10 +894,7 @@ impl Actor {
 
     /// Drain every durable semantic record, then append the terminal boundary and stage
     /// the Active -> Completed binding. The caller persists that binding asynchronously.
-    fn append_terminal_binding(
-        &mut self,
-        job: JobId,
-    ) -> Result<Option<(String, u64)>, String> {
+    fn append_terminal_binding(&mut self, job: JobId) -> Result<Option<(String, u64)>, String> {
         let identity = {
             let active = self
                 .engine
@@ -951,19 +948,17 @@ impl Actor {
             })
             .ok_or_else(|| "終了対象のActive Recovery Bindingがありません。".to_owned())?;
 
-        let completed = vdoc::JournalRecoveryBinding::new(
-            vdoc::JournalRecoveryBindingInput {
-                journal_id: binding.journal_id,
-                project_id: binding.project_id,
-                job_id: binding.job_id,
-                generation: binding.generation,
-                session_id: binding.session_id,
-                document_revision: binding.document_revision,
-                lifecycle: vdoc::RecoveryLifecycle::Completed,
-                replay_policy: binding.replay_policy,
-                terminal_sequence: Some(terminal_sequence),
-            },
-        )
+        let completed = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: binding.journal_id,
+            project_id: binding.project_id,
+            job_id: binding.job_id,
+            generation: binding.generation,
+            session_id: binding.session_id,
+            document_revision: binding.document_revision,
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: binding.replay_policy,
+            terminal_sequence: Some(terminal_sequence),
+        })
         .map_err(|error| format!("終了時の復旧情報を構築できません: {error}"))?;
         self.core
             .upsert_journal_recovery_binding(completed)
