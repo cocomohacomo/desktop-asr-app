@@ -1247,9 +1247,12 @@ impl Actor {
         // A delayed callback can outlive its Job. Validate its identity once, before
         // branching on the payload, so every receipt-bearing path uses the same gate.
         if let Some(receipt) = receipt.as_ref() {
+            // A cancellation marks the job as cancelling before the feeder's final
+            // drain. Journal receipts already accepted by the adapter still belong to that
+            // job and must be applied before JobFinished closes the durable boundary.
             let current_job = self
                 .core
-                .current_job()
+                .current_job_for_journal()
                 .map(|job| (job.id, job.generation.0));
             if !receipt_targets_current_job(receipt, current_job) {
                 queued.mark_applied(true);
