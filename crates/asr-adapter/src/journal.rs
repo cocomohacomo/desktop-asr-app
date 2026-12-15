@@ -980,9 +980,7 @@ fn scan_and_repair(file: &mut File, record_start: u64) -> Result<(u64, Option<u6
                 reason: "bytes appear after terminal boundary",
             });
         }
-        let Some((record, next_offset)) =
-            read_record(file, offset, previous, true)?
-        else {
+        let Some((record, next_offset)) = read_record(file, offset, previous, true)? else {
             break;
         };
         previous = record.sequence;
