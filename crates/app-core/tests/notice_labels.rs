@@ -2,10 +2,14 @@
 //! 見出しの無いコードは「お知らせ」になり、重要な失敗が埋もれるため。
 
 
+
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprCall, ExprStruct, ImplItemFn, ItemFn, ItemMod, Member, Meta, Path as SynPath};
+use syn::{
+    Attribute, Expr, ExprCall, ExprStruct, ImplItemFn, ItemFn, ItemMod, Member, Meta,
+    Path as SynPath,
+};
 
 fn is_test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attribute| {
@@ -29,9 +33,13 @@ fn path_ends_with(path: &SynPath, parent: &str, name: &str) -> bool {
 
 fn is_notice_level(expr: &Expr) -> bool {
     match expr {
-        Expr::Path(path) => path_ends_with(&path.path, "NoticeLevel", "Info")
-            || path_ends_with(&path.path, "NoticeLevel", "Warning")
-            || path_ends_with(&path.path, "NoticeLevel", "Error"),
+        Expr::Path(path) => path
+            .path
+            .segments
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|segment| segment.ident == "NoticeLevel"),
         Expr::Paren(paren) => is_notice_level(&paren.expr),
         Expr::Group(group) => is_notice_level(&group.expr),
         _ => false,
@@ -48,9 +56,7 @@ fn string_literal(expr: &Expr) -> Option<String> {
         Expr::Reference(reference) => string_literal(&reference.expr),
         Expr::Paren(paren) => string_literal(&paren.expr),
         Expr::Group(group) => string_literal(&group.expr),
-        Expr::Call(call) if call.args.len() == 1 => {
-            call.args.first().and_then(string_literal)
-        }
+        Expr::Call(call) => call.args.first().and_then(string_literal),
         _ => None,
     }
 }
@@ -86,10 +92,13 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
     fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
         if path_ends_with(&expression.path, "CoreEvent", "Notice") {
             for field in &expression.fields {
-                if matches!(&field.member, Member::Named(name) if name == "code") {
-                    if let Some(code) = string_literal(&field.expr) {
-                        self.codes.push(code);
+                match &field.member {
+                    Member::Named(name) if name == "code" => {
+                        if let Some(code) = string_literal(&field.expr) {
+                            self.codes.push(code);
+                        }
                     }
+                    _ => {}
                 }
             }
         }
@@ -97,11 +106,12 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
     }
 
     fn visit_expr_call(&mut self, expression: &'ast ExprCall) {
-        if expression.args.len() >= 2
-            && is_notice_level(&expression.args[0])
-            && let Some(code) = string_literal(&expression.args[1])
-        {
-            self.codes.push(code);
+        match (
+            expression.args.first(),
+            expression.args.get(1).and_then(string_literal),
+        ) {
+            (Some(level), Some(code)) if is_notice_level(level) => self.codes.push(code),
+            _ => {}
         }
         visit::visit_expr_call(self, expression);
     }
@@ -124,30 +134,34 @@ mod scanner_tests {
         let source = r#"
             struct Other { code: String }
             struct Issue { level: NoticeLevel, code: String }
-            let issue = Issue {
-                level: NoticeLevel::Warning,
-                code: "statusIssueOnly".into(),
-            };
-            let event = CoreEvent::Notice {
-                level: NoticeLevel::Warning,
-                code: "actualNotice".into(),
-                message: "message".into(),
-            };
-            let positional = make_notice(NoticeLevel::Info, "positionalNotice");
-            let nested_level = CoreEvent::Notice {
-                level: if enabled {
-                    NoticeLevel::Info
-                } else {
-                    NoticeLevel::Warning
-                },
-                code: "nestedLevelNotice".into(),
-                message: "message".into(),
-            };
-            // CoreEvent::Notice { code: "commentOnly" }
-            let text = "CoreEvent::Notice { code: \"stringOnly\" }";
+
+            fn before_tests() {
+                let issue = Issue {
+                    level: NoticeLevel::Warning,
+                    code: "statusIssueOnly".into(),
+                };
+                let event = CoreEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    code: "actualNotice".into(),
+                    message: "message".into(),
+                };
+                let positional = make_notice(NoticeLevel::Info, "positionalNotice");
+                let nested_level = CoreEvent::Notice {
+                    level: if enabled {
+                        NoticeLevel::Info
+                    } else {
+                        NoticeLevel::Warning
+                    },
+                    code: "nestedLevelNotice".into(),
+                    message: "message".into(),
+                };
+                // CoreEvent::Notice { code: "commentOnly" }
+                let text = "CoreEvent::Notice { code: \"stringOnly\" }";
+            }
 
             #[cfg(test)]
             mod tests {
+                #[test]
                 fn test_only_notice() {
                     let _event = CoreEvent::Notice {
                         level: NoticeLevel::Info,
@@ -157,7 +171,6 @@ mod scanner_tests {
                 }
             }
 
-            // Production code after cfg(test) must still be scanned.
             fn production_after_tests() {
                 let _event = CoreEvent::Notice {
                     level: NoticeLevel::Error,
