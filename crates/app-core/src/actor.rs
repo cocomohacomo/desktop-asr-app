@@ -525,6 +525,7 @@ struct PendingRecognitionTerminal {
     terminal_sequence: u64,
     binding_staged: bool,
     resume_catchup: bool,
+    lifecycle: vdoc::RecoveryLifecycle,
 }
 
 struct Actor {
@@ -854,6 +855,10 @@ impl Actor {
     }
 
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        let cancelled = self
+            .core
+            .current_job()
+            .is_some_and(|active| active.id == job && active.cancelling);
         if self
             .feeding
             .as_ref()
@@ -862,7 +867,9 @@ impl Actor {
             self.feeding = None;
         }
 
-        let mut completion_error = error;
+        // Cancellation is finalized only here, after the feeder has stopped and
+        // its recognizer callback drain has completed.
+        let mut completion_error = if cancelled { None } else { error };
         let terminal = if completion_error.is_none() {
             match self.append_terminal_record(job) {
                 Ok(terminal) => terminal,
@@ -892,6 +899,11 @@ impl Actor {
                 terminal_sequence,
                 binding_staged: false,
                 resume_catchup,
+                lifecycle: if cancelled {
+                    vdoc::RecoveryLifecycle::Cancelled
+                } else {
+                    vdoc::RecoveryLifecycle::Completed
+                },
             });
             if !self.core.project_state().is_saving() {
                 events.extend(self.start_pending_recognition_terminal_save(token));
@@ -1040,7 +1052,7 @@ impl Actor {
             generation: binding.generation,
             session_id: binding.session_id,
             document_revision: binding.document_revision,
-            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            lifecycle: pending.lifecycle,
             replay_policy: binding.replay_policy,
             terminal_sequence: Some(pending.terminal_sequence),
         }) {
@@ -1577,19 +1589,12 @@ impl Actor {
                     if let Some(feeding) = &self.feeding {
                         feeding.stop.store(true, Ordering::Release);
                     }
-                    if let Some(recognizer) = &self.services.recognizer {
-                        if let Err(error) = recognizer.cancel() {
-                            eprintln!("app-core: 認識の取り消しに失敗: {error}");
-                            let _ = recognizer.finish();
-                        }
-                        recognizer.drain_events();
-                    }
-                    if let Err(error) = self.drain_active_event_journal() {
-                        events.extend(self.core.apply_delivery(Delivery::Failed(
-                            asr_adapter::AsrError::Load(format!(
-                                "取り消し前の認識イベントを復元できません: {error}"
-                            )),
-                        )));
+                    if let Some(recognizer) = &self.services.recognizer
+                        && let Err(error) = recognizer.cancel()
+                    {
+                        // The feeder owns the final drain. It sends JobFinished only after
+                        // feed/cancel has settled and recognizer callbacks have been drained.
+                        eprintln!("app-core: 認識の取り消しに失敗: {error}");
                     }
                     if let Some(job) = pending_journal_job {
                         self.close_event_journal(job);
