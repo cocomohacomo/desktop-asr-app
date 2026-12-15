@@ -668,6 +668,53 @@ mod journal_tests {
     }
 
     #[test]
+    fn semantic_callbacks_are_rejected_after_durable_terminal_boundary() {
+        let root = journal_path();
+        let job = JobId::parse("job0000000000005").unwrap();
+        let signal = JournalFailureSignal::default();
+        let mut session =
+            ActiveJournal::open(&root, "project000000005", job, 13, 7, signal.clone()).unwrap();
+        let path = session.journal.path().to_path_buf();
+        let owner = JournalOwner::new("project000000005", job.to_string(), 13).unwrap();
+
+        signal.accept_events.store(true, Ordering::Release);
+        let first = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "before terminal",
+        )));
+        assert!(matches!(
+            first,
+            Some((Delivery::Event(_), Some(JournalReceipt { sequence: 1, .. })))
+        ));
+
+        let terminal_sequence = session.append_terminal().unwrap();
+        assert_eq!(terminal_sequence, 2);
+        assert!(!signal.accept_events.load(Ordering::Acquire));
+
+        let late = session.record_delivery(Delivery::Event(AsrEvent::new(
+            EventKind::Final,
+            "late callback must be dropped",
+        )));
+        assert!(late.is_none());
+        assert_eq!(session.journal.last_sequence(), terminal_sequence);
+        assert_eq!(session.journal.terminal_sequence(), Some(terminal_sequence));
+
+        drop(session);
+        let mut reopened = DurableEventJournal::open_owned(&path, &owner).unwrap();
+        let event = reopened.next_record().unwrap().unwrap();
+        assert_eq!(event.sequence, 1);
+        assert_eq!(event.event.unwrap().text, "before terminal");
+        let terminal = reopened.next_record().unwrap().unwrap();
+        assert!(terminal.terminal);
+        assert_eq!(terminal.sequence, terminal_sequence);
+        assert!(reopened.next_record().unwrap().is_none());
+
+        drop(reopened);
+        remove_journal(&path);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn journal_write_failure_becomes_an_explicit_failed_delivery() {
         let root = journal_path();
         let job = JobId::parse("job0000000000002").unwrap();
