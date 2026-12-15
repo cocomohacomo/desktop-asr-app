@@ -141,12 +141,6 @@
       "type": "Notice"
     },
     {
-      "code": "asrUnavailable",
-      "level": "info",
-      "message": "asrUnavailable の詳細",
-      "type": "Notice"
-    },
-    {
       "code": "audioCacheFailed",
       "level": "warning",
       "message": "audioCacheFailed の詳細",
