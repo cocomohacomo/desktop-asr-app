@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use app_core::{
@@ -345,6 +345,158 @@ fn durable_recognition_waits_for_active_snapshot_and_persists_terminal_binding()
     assert!(
         bindings[0].terminal_sequence.is_some(),
         "Completed must expose the durable terminal sequence"
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// Holds the first feed call so cancellation races with an accepted callback.
+#[cfg(unix)]
+struct CancelBarrierRecognizer {
+    sink: Mutex<Sink>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    emitted: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+impl Recognizer for CancelBarrierRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        if !self.emitted.swap(true, Ordering::AcqRel) {
+            self.sink
+                .lock()
+                .map_err(|error| error.to_string())?
+                (Delivery::Event(final_event("cancel-drained", (0.0, 1.0))));
+            let (released, wake) = &*self.gate;
+            let mut released = released.lock().map_err(|error| error.to_string())?;
+            while !*released {
+                released = wake.wait(released).map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct CancelBarrierFactory {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+#[cfg(unix)]
+impl EngineFactory for CancelBarrierFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn create(
+        &self,
+        _config: &EngineConfig,
+        mut sink: Sink,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        Ok(Arc::new(CancelBarrierRecognizer {
+            sink: Mutex::new(sink),
+            gate: Arc::clone(&self.gate),
+            emitted: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
+    let dir = dir("durable-cancel-terminal");
+    let target = dir.join("project.vdoc");
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let factory = Arc::new(CancelBarrierFactory {
+        gate: Arc::clone(&gate),
+    });
+    handle.attach(
+        Services {
+            engines: Some(factory as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            data_dir: Some(dir.join("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+
+    assert_eq!(
+        handle.execute(Command::ImportAudio { path: wav(&dir) }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "recognition did not become ready");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+
+    let job_id = match wait_for(&rx, |event| {
+        matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty())
+    }) {
+        CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id,
+        _ => unreachable!(),
+    };
+
+    // The feeder has emitted a durable callback and is held inside feed().
+    assert_eq!(
+        handle.execute(Command::CancelJob { job_id }),
+        CommandResult::Accepted
+    );
+    let (released, wake) = &*gate;
+    *released.lock().unwrap() = true;
+    wake.notify_all();
+
+    wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::FinalCommitted { .. }),
+    );
+    wait_for(
+        &rx,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+
+    let saved = vdoc::open(&target).unwrap();
+    assert!(
+        saved.document.segments().iter().any(|segment| segment.text() == "cancel-drained"),
+        "accepted callback must be applied before the cancellation terminal boundary"
+    );
+    let bindings = saved.preserved.journal_recovery_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].lifecycle, vdoc::RecoveryLifecycle::Cancelled);
+    assert!(
+        bindings[0].terminal_sequence.is_some(),
+        "Cancelled must expose the durable terminal sequence"
     );
 
     drop(handle);
