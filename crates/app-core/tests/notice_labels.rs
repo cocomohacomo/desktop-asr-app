@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Expr, ExprCall, ExprStruct, ExprTuple, ImplItem, Item, Member, Meta, Path as SynPath, TraitItem,
@@ -191,6 +193,18 @@ impl<'ast> Visit<'ast> for NoticeCodeVisitor {
         }
         visit::visit_expr_tuple(self, expression);
     }
+
+    fn visit_expr_macro(&mut self, expression: &'ast syn::ExprMacro) {
+        if expression.mac.path.is_ident("vec") {
+            let parser = Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(items) = parser.parse2(expression.mac.tokens.clone()) {
+                for item in &items {
+                    self.visit_expr(item);
+                }
+            }
+        }
+        visit::visit_expr_macro(self, expression);
+    }
 }
 
 /// Collect literal Notice codes from Rust syntax, ignoring test-only items.
@@ -247,6 +261,14 @@ mod scanner_tests {
                     "tupleNotice",
                     "message",
                 ));
+                let vector_notices = vec![
+                    CoreEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        code: "noticeInsideVecMacro".into(),
+                        message: "message".into(),
+                    },
+                    notice(NoticeLevel::Info, "helperInsideVecMacro", "message"),
+                ];
                 // CoreEvent::Notice { code: "commentOnly" }
                 let text = "CoreEvent::Notice { code: \"stringOnly\" }";
             }
@@ -280,6 +302,8 @@ mod scanner_tests {
                 "noticeWithDynamicLevel",
                 "nestedLevelNotice",
                 "tupleNotice",
+                "noticeInsideVecMacro",
+                "helperInsideVecMacro",
                 "afterTestModule"
             ]
         );
