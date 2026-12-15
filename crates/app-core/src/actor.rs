@@ -2985,12 +2985,25 @@ mod cancellation_stop_order_tests {
     }
 
     impl Recognizer for OrderedCancel {
-        fn new_session(&self) -> Result<(), String> { Ok(()) }
-        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> { Ok(()) }
-        fn finish(&self) -> Result<(), String> { Ok(()) }
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            Ok(())
+        }
+
         fn cancel(&self) -> Result<(), String> {
             self.order.lock().unwrap().push("cancel");
-            if self.fail { Err("cancel failed".into()) } else { Ok(()) }
+            if self.fail {
+                Err("cancel failed".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -3005,7 +3018,10 @@ mod cancellation_stop_order_tests {
     #[test]
     fn successful_cancel_happens_before_feeder_stop_without_finalization() {
         let order = Arc::new(Mutex::new(Vec::new()));
-        let recognizer = OrderedCancel { order: Arc::clone(&order), fail: false };
+        let recognizer = OrderedCancel {
+            order: Arc::clone(&order),
+            fail: false,
+        };
         let feeding = feeding();
         assert!(cancel_recognizer_and_stop_feeder(Some(&recognizer), Some(&feeding)).is_ok());
         assert_eq!(*order.lock().unwrap(), vec!["cancel"]);
@@ -3016,8 +3032,11 @@ mod cancellation_stop_order_tests {
     #[test]
     fn failed_cancel_enables_finalization_before_stopping_feeder() {
         let order = Arc::new(Mutex::new(Vec::new()));
-        let recognizer = OrderedCancel { order: Arc::clone(&order), fail: true };
-        let feeding = feeding(Arc::clone(&order));
+        let recognizer = OrderedCancel {
+            order: Arc::clone(&order),
+            fail: true,
+        };
+        let feeding = feeding();
         assert_eq!(
             cancel_recognizer_and_stop_feeder(Some(&recognizer), Some(&feeding)),
             Err("cancel failed".into())
