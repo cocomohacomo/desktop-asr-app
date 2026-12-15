@@ -211,7 +211,9 @@ impl Actor {
             Err(error) => {
                 let event = asr_recovery_notice(
                     "asrRecoveryInspectionFailed",
-                    format!("ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"),
+                    format!(
+                        "ASR の復旧情報を検査できませんでした: {error}。ファイルは変更していません。"
+                    ),
                 );
                 let _ = self.sender.send(Message::AsrRecoveryInspection(
                     project_id,
@@ -265,7 +267,9 @@ impl Actor {
         {
             let event = asr_recovery_notice(
                 "asrRecoveryInspectionFailed",
-                format!("ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"),
+                format!(
+                    "ASR ジャーナルの検査を開始できませんでした: {error}。ファイルは変更していません。"
+                ),
             );
             let _ = self.sender.send(Message::AsrRecoveryInspection(
                 project_id,
