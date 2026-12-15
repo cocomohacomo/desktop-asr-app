@@ -1621,8 +1621,7 @@ mod tests {
 
         let mut bytes = std::fs::read(&p).unwrap();
         let record_start = FILE_HEADER_LEN;
-        bytes[record_start + 4..record_start + 6]
-            .copy_from_slice(&1_u16.to_le_bytes());
+        bytes[record_start + 4..record_start + 6].copy_from_slice(&1_u16.to_le_bytes());
         let payload_len = u32::from_le_bytes(
             bytes[record_start + 32..record_start + 36]
                 .try_into()
