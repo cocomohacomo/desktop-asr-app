@@ -462,7 +462,7 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     let job_id = match wait_for(&rx, |event| {
         matches!(event, CoreEvent::RecognitionLockChanged { locks } if !locks.is_empty())
     }) {
-        CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id,
+        CoreEvent::RecognitionLockChanged { locks } => locks[0].job_id.clone(),
         _ => unreachable!(),
     };
 
