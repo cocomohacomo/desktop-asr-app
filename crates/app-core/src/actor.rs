@@ -2795,3 +2795,68 @@ mod asr_pipeline_slow_consumer_tests {
         assert_eq!(fully_drained.upstream.unwrap().events_completed, 4);
     }
 }
+
+
+#[cfg(test)]
+mod feeder_stop_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct StopAfterFirstFeed {
+        stop: Arc<AtomicBool>,
+        feeds: AtomicUsize,
+        finishes: AtomicUsize,
+    }
+
+    impl Recognizer for StopAfterFirstFeed {
+        fn new_session(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+            self.feeds.fetch_add(1, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn finish(&self) -> Result<(), String> {
+            self.finishes.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn run_stopped_feeder(finalize_on_stop: bool) -> (usize, usize) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let recognizer = StopAfterFirstFeed {
+            stop: Arc::clone(&stop),
+            feeds: AtomicUsize::new(0),
+            finishes: AtomicUsize::new(0),
+        };
+        let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2]);
+        let finalize = AtomicBool::new(finalize_on_stop);
+
+        feed(&recognizer, &input, &stop, &finalize).unwrap();
+        (
+            recognizer.feeds.load(Ordering::Relaxed),
+            recognizer.finishes.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn explicit_cancellation_stops_without_flushing_a_final() {
+        let (feeds, finishes) = run_stopped_feeder(false);
+        assert_eq!(feeds, 1, "the feeder must stop after the in-flight chunk");
+        assert_eq!(finishes, 0, "explicit cancellation must not finalize audio");
+    }
+
+    #[test]
+    fn failed_cancel_fallback_finishes_already_accepted_audio() {
+        let (feeds, finishes) = run_stopped_feeder(true);
+        assert_eq!(feeds, 1, "the feeder must stop after the in-flight chunk");
+        assert_eq!(finishes, 1, "fallback must finalize accepted audio exactly once");
+    }
+}
