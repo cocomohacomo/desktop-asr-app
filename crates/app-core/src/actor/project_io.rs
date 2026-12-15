@@ -617,12 +617,8 @@ mod recovery_binding_match_tests {
     fn candidate() -> asr_adapter::OwnedJournalCandidate {
         asr_adapter::OwnedJournalCandidate {
             path: PathBuf::from("ignored.journal"),
-            owner: asr_adapter::JournalOwner::new(
-                "aaaaaaaaaaaaaaaa",
-                "bbbbbbbbbbbbbbbb",
-                7,
-            )
-            .unwrap(),
+            owner: asr_adapter::JournalOwner::new("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", 7)
+                .unwrap(),
             journal_id: "0123456789abcdef0123456789abcdef".into(),
             session_id: Some("fedcba9876543210fedcba9876543210".into()),
         }
