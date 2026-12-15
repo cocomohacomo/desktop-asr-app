@@ -881,11 +881,15 @@ impl Actor {
             let Some((job, journal_id, record)) = next else {
                 break;
             };
+            let Some(event) = record.event else {
+                self.fail_event_journal(job);
+                return Err("認識ジョブの終了境界がイベント適用前に現れました。".into());
+            };
             let applied = self.core.apply_journaled_event(
                 &journal_id,
                 record.generation,
                 record.sequence,
-                record.event,
+                event,
             );
             let (_, events) = applied.map_err(|error| {
                 self.fail_event_journal(job);
