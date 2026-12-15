@@ -2127,7 +2127,6 @@ fn drain_recognizer_before_job_finished(
     let _ = sender.send(Message::JobFinished(job, result.err()));
 }
 
-
 /// Cancel the recognizer before releasing the feeder. If cancellation fails, request
 /// finalization before publishing stop so accepted samples are not silently discarded.
 fn cancel_recognizer_and_stop_feeder(
@@ -2972,7 +2971,6 @@ mod cancellation_mailbox_order_tests {
         assert_eq!(metrics.snapshot().pending, 0);
     }
 }
-
 
 #[cfg(test)]
 mod cancellation_stop_order_tests {
