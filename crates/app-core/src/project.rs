@@ -15,7 +15,7 @@ use contract::{
     Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
     RevisionView, SaveState, SaveStatus,
 };
-use domain::{Id16, SampleRate};
+use domain::{Id16, SampleRate, TranscriptDocument};
 use vdoc::{
     AppStamp, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision, RevisionPlan,
     SaveDurability, SaveOutcome, VdocError, VdocErrorKind,
@@ -88,6 +88,17 @@ impl JournalRecoveryPlan {
     pub fn next_record(&mut self) -> vdoc::VdocResult<Option<asr_adapter::JournalRecord>> {
         self.reader.next_record().map_err(recovery_journal_error)
     }
+}
+
+fn documents_match(
+    left: &TranscriptDocument,
+    right: &TranscriptDocument,
+) -> vdoc::VdocResult<bool> {
+    let left = serde_json::to_value(left)
+        .map_err(|error| VdocError::new(VdocErrorKind::Schema, error.to_string()))?;
+    let right = serde_json::to_value(right)
+        .map_err(|error| VdocError::new(VdocErrorKind::Schema, error.to_string()))?;
+    Ok(left == right)
 }
 
 fn recovery_journal_error(error: asr_adapter::JournalError) -> VdocError {
@@ -576,7 +587,7 @@ impl Core {
         }
         let saved = &outcome.project;
         if saved.meta.project_id.to_string() != binding.project_id
-            || saved.document != self.document
+            || !documents_match(&saved.document, self.document())?
             || !saved
                 .preserved
                 .journal_recovery_bindings()?
@@ -793,11 +804,11 @@ impl Core {
             cancelling: false,
         });
         let edits_before = self.project.edits;
-        let document_before = self.document().clone();
+        let document_revision_before = self.document_revision();
         let speakers_before = self.speakers.clone();
         let mut events = self.apply_delivery(Delivery::Event(event));
         self.recognition.job = None;
-        if final_has_text && self.document() == &document_before {
+        if final_has_text && self.document_revision() == document_revision_before {
             // A malformed/unapplicable Final must not advance its durable cursor or
             // leave a speculative speaker entry behind.
             self.speakers = speakers_before;
@@ -881,18 +892,19 @@ impl Core {
     }
 
     fn new_content_epoch(&mut self) -> Id16 {
-        let mut used = std::collections::HashSet::new();
+        let mut used = std::collections::HashSet::<Id16>::new();
         if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
-            used.insert(epoch.to_string());
+            used.insert(epoch);
         }
         if let Ok(bindings) = self.project.preserved.journal_recovery_bindings() {
             used.extend(
                 bindings
                     .into_iter()
-                    .filter_map(|binding| binding.content_epoch),
+                    .filter_map(|binding| binding.content_epoch)
+                    .filter_map(|value| Id16::parse(&value)),
             );
         }
-        self.ids.new_id(&|candidate| used.contains(candidate))
+        self.ids.new_id(&|candidate| used.contains(&candidate))
     }
 
     /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
