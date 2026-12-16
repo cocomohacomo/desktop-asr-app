@@ -1822,6 +1822,10 @@ impl Actor {
             } => self.open_project(path, discard_unsaved.unwrap_or(false)),
             Command::ForgetRecentProject { path } => self.forget_recent(path),
             Command::RefreshRecentProjects => (CommandResult::Accepted, vec![self.recent_event()]),
+            Command::RefreshAsrRecoveryCandidates => {
+                self.inspect_startup_asr_recovery();
+                (CommandResult::Accepted, Vec::new())
+            }
             Command::RecoverAsrJournal { journal_id } => self.recover_asr_journal(journal_id),
             Command::Save => self.save(None),
             Command::SaveAs { path } => self.save(Some(path)),
