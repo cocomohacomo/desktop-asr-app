@@ -198,6 +198,8 @@ enum Message {
     Opened(Box<project_io::OpenDone>),
     /// Read-only startup inspection of project-owned ASR journals.
     AsrRecoveryInspection(String, u64, Vec<CoreEvent>),
+    /// Continue a bounded restart-recovery replay batch on the actor thread.
+    ContinueRecovery(u64),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
     /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
@@ -616,6 +618,19 @@ impl Actor {
         self.reap_feed_workers();
         match message {
             Message::Execute(command, reply) => {
+                if self.pending_recovery.is_some()
+                    && !matches!(&command, Command::GetDocumentSnapshot)
+                {
+                    self.complete_command(
+                        CommandResult::rejected(
+                            RejectCode::Locked,
+                            "ASR復旧処理中は他のコマンドを実行できません。".into(),
+                        ),
+                        Vec::new(),
+                        &reply,
+                    );
+                    return true;
+                }
                 let rejected = self.core.read_only_rejection(&command);
                 if rejected.is_none()
                     && let Command::OpenProject {
@@ -648,6 +663,10 @@ impl Actor {
                 {
                     self.broadcast(&events);
                 }
+            }
+            Message::ContinueRecovery(token) => {
+                let events = self.replay_pending_journal(token);
+                self.broadcast(&events);
             }
             Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
@@ -1676,6 +1695,8 @@ impl Actor {
             )];
         }
         let mut events = Vec::new();
+        let mut processed = 0_usize;
+        const MAX_RECORDS_PER_TURN: usize = 128;
         loop {
             let next = match self.pending_recovery.as_mut() {
                 Some(pending) => pending.plan.next_record(),
@@ -1698,7 +1719,20 @@ impl Actor {
                             .apply_recovered_journal_record(&pending.plan, record)
                     };
                     match result {
-                        Ok((_, mut applied_events)) => events.append(&mut applied_events),
+                        Ok((_, mut applied_events)) => {
+                            events.append(&mut applied_events);
+                            processed += 1;
+                            if processed >= MAX_RECORDS_PER_TURN {
+                                if self.sender.send(Message::ContinueRecovery(token)).is_err() {
+                                    self.pending_recovery = None;
+                                    events.push(restart_recovery_notice(
+                                        "asrRecoveryFailed",
+                                        "復旧処理を継続できませんでした。元ジャーナルは保持しています。".into(),
+                                    ));
+                                }
+                                return events;
+                            }
+                        },
                         Err(error) => {
                             self.pending_recovery = None;
                             events.push(restart_recovery_notice(
