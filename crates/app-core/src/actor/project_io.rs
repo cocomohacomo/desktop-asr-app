@@ -199,7 +199,7 @@ impl Actor {
     }
 
     /// Schedule a read-only startup journal inspection away from the actor thread.
-    fn inspect_startup_asr_recovery(&self) {
+    pub(super) fn inspect_startup_asr_recovery(&self) {
         let Some(directory) = self.maintenance.asr_dir() else {
             return;
         };
@@ -259,7 +259,7 @@ impl Actor {
         let task_project_id = project_id.clone();
         let task_core_revision = core_revision;
         let task = move || {
-            let event = match inspect_asr_recovery_candidates(
+            let events = match inspect_asr_recovery_candidates(
                 &directory,
                 &task_project_id,
                 content_epoch.as_deref(),
@@ -267,14 +267,13 @@ impl Actor {
                 &cursors,
                 &cursor_errors,
             ) {
-                Ok(Some(event)) => event,
-                Ok(None) => return,
-                Err(error) => asr_recovery_notice("asrRecoveryInspectionFailed", error),
+                Ok(events) => events,
+                Err(error) => vec![asr_recovery_notice("asrRecoveryInspectionFailed", error)],
             };
             let _ = sender.send(Message::AsrRecoveryInspection(
                 task_project_id,
                 task_core_revision,
-                vec![event],
+                events,
             ));
         };
         if let Err(error) = thread::Builder::new()
@@ -682,31 +681,54 @@ fn inspect_asr_recovery_candidates(
     bindings: &[vdoc::JournalRecoveryBinding],
     cursors: &std::collections::HashMap<String, u64>,
     cursor_errors: &std::collections::HashSet<String>,
-) -> Result<Option<CoreEvent>, String> {
+) -> Result<Vec<CoreEvent>, String> {
     let candidates = discover_owned_journals_for_project(directory, project_id)
         .map_err(|error| format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"))?;
     let mut outcomes = std::collections::BTreeMap::<RecoveryCandidateOutcome, usize>::new();
     let mut seen = std::collections::HashSet::new();
-
-    let mut record = |outcome| {
-        *outcomes.entry(outcome).or_default() += 1;
-    };
+    let mut replayable = Vec::new();
 
     for candidate in candidates {
         seen.insert(candidate.journal_id.clone());
-        record(classify_recovery_candidate(
+        let outcome = classify_recovery_candidate(
             &candidate,
             project_id,
             content_epoch,
             bindings,
             cursors,
             cursor_errors,
-        ));
+        );
+        *outcomes.entry(outcome).or_default() += 1;
+        if matches!(
+            outcome,
+            RecoveryCandidateOutcome::Replayable
+                | RecoveryCandidateOutcome::InterruptedCandidate
+        ) {
+            if let Some(binding) = bindings
+                .iter()
+                .find(|binding| binding.journal_id == candidate.journal_id)
+            {
+                let lifecycle = match binding.lifecycle {
+                    vdoc::RecoveryLifecycle::Active => "active",
+                    vdoc::RecoveryLifecycle::Interrupted => "interrupted",
+                    vdoc::RecoveryLifecycle::Completed => "completed",
+                    vdoc::RecoveryLifecycle::Cancelled => "cancelled",
+                };
+                replayable.push(contract::AsrRecoveryCandidateView {
+                    journal_id: candidate.journal_id,
+                    job_id: binding.job_id.clone(),
+                    generation: binding.generation,
+                    lifecycle: lifecycle.into(),
+                });
+            }
+        }
     }
 
     for binding in bindings {
         if !seen.contains(&binding.journal_id) {
-            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
+            *outcomes
+                .entry(RecoveryCandidateOutcome::UnknownLegacyOwnership)
+                .or_default() += 1;
         }
     }
 
@@ -715,8 +737,11 @@ fn inspect_asr_recovery_candidates(
         .filter(|(outcome, _)| **outcome != RecoveryCandidateOutcome::AlreadyApplied)
         .map(|(outcome, count)| (*outcome, *count))
         .collect::<Vec<_>>();
+    let mut events = vec![CoreEvent::AsrRecoveryCandidatesChanged {
+        candidates: replayable,
+    }];
     if actionable.is_empty() {
-        return Ok(None);
+        return Ok(events);
     }
 
     let label = |outcome| match outcome {
@@ -738,14 +763,14 @@ fn inspect_asr_recovery_candidates(
         .into_iter()
         .map(|(outcome, count)| format!("{}: {count} 件", label(outcome)))
         .collect::<Vec<_>>();
-
-    Ok(Some(asr_recovery_notice(
+    events.push(asr_recovery_notice(
         "asrRecoveryReviewRequired",
         format!(
             "前回の文字起こしに関する保全データを検出しました（{}）。この検査では再生・修復・削除・保存を行っていません。",
             details.join("、")
         ),
-    )))
+    ));
+    Ok(events)
 }
 
 #[cfg(test)]
