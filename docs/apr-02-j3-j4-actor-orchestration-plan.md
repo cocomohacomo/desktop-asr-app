@@ -94,3 +94,26 @@ The first backend orchestration slice is now implemented on `feat/j5-restart-rec
 - Add Actor-level integration tests for command acceptance/rejection, duplicate requests, save-failure injection, and stale project/save completions.
 - Run rustfmt, Clippy, Linux and Windows Rust tests, and Frontend CI before merge.
 - The source PR #93 and this branch still need reconciliation with the latest `main`; preserve all Cursor-owned UI changes during that integration.
+
+
+### Three-pass deep review record (pre-CI)
+
+1. **State machine / persistence invariants**
+   - Found and fixed a phase bug where the Active-to-Interrupted boundary flag was not advanced before final-save verification.
+   - Added a current-save-ID guard before recovery verification so stale/duplicate save completions cannot mutate the transaction.
+   - Added an audio-tail precondition before staging the Interrupted binding.
+   - Revalidated project ID, exact binding, owner/session/generation, semantic epoch, and snapshot cursor at command start and save completion.
+   - Added a post-success candidate refresh so the UI does not retain a stale actionable candidate.
+
+2. **Concurrency / shutdown / mailbox behavior**
+   - Bounded replay to 128 records per actor turn and gated mutating commands while recovery is pending.
+   - Invalidated project-open workers that began before recovery, preventing a delayed open result from replacing the active recovery project.
+   - Added shutdown-drain handling for queued recovery continuation messages.
+   - Remaining limitation: initial full-journal reader validation is still synchronous on the actor thread. Profile large journals before production release; move this validation to a worker if it causes meaningful mailbox latency.
+
+3. **Contract / compatibility / failure semantics**
+   - Added exact candidate metadata events and refresh/replay commands; paths remain private.
+   - Bumped contract version and updated generated TypeScript contract artifacts.
+   - Added Rust contract serialization tests for the new command/event payloads and a Core save-identity regression assertion.
+   - Cursor still needs to update the MockBackend behavior and UI confirmation/progress/error handling. No UI source files were edited.
+   - Actor-level fault-injection tests for each save/reopen boundary remain a required pre-merge item.
