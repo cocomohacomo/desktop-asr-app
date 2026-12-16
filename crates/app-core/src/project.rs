@@ -800,14 +800,21 @@ impl Core {
                 .iter()
                 .any(|(known, _)| known == label)
         {
-            if let Some(existing) = self.speakers.iter().find(|speaker| speaker.name == name) {
-                self.recognition
+            let mut matching_speakers = self
+                .speakers
+                .iter()
+                .filter(|speaker| speaker.name == name);
+            match (matching_speakers.next(), matching_speakers.next()) {
+                (Some(existing), None) => self
+                    .recognition
                     .speakers
-                    .push((label.to_owned(), existing.id));
-            } else if !self.speakers.is_empty() {
-                return Err(reject(
-                    "Restart recovery cannot safely map a speaker label to the persisted speaker list.",
-                ));
+                    .push((label.to_owned(), existing.id)),
+                _ if !self.speakers.is_empty() => {
+                    return Err(reject(
+                        "Restart recovery cannot safely map a speaker label to a unique persisted speaker.",
+                    ));
+                }
+                _ => {}
             }
         } else if event.kind == EventKind::Final
             && event.speaker.is_some()
