@@ -244,10 +244,7 @@ impl Actor {
 
         let mut cursors = std::collections::HashMap::new();
         let mut cursor_errors = std::collections::HashSet::new();
-        for binding in bindings
-            .iter()
-            .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
-        {
+        for binding in &bindings {
             match project.applied_event_sequence(&binding.journal_id) {
                 Ok(sequence) => {
                     cursors.insert(binding.journal_id.clone(), sequence);
@@ -629,8 +626,10 @@ fn inspect_asr_recovery_candidates(
         }
         // Active jobs have not durably published a terminal boundary. ReplaceExisting
         // journals are never eligible for the append-only restart path.
-        if binding.lifecycle == vdoc::RecoveryLifecycle::Active
-            || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
             || binding.terminal_sequence.is_none()
         {
             record(RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy);
