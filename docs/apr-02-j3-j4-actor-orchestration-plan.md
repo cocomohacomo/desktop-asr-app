@@ -90,10 +90,11 @@ The first backend orchestration slice is now implemented on `feat/j5-restart-rec
 
 ### Review notes / remaining validation
 
-- This implementation currently performs journal revalidation and sequential replay on the actor thread. Before production merge, profile large journals and consider bounded replay batches with an actor-level command gate if mailbox latency is material.
-- Add Actor-level integration tests for command acceptance/rejection, duplicate requests, save-failure injection, and stale project/save completions.
-- Run rustfmt, Clippy, Linux and Windows Rust tests, and Frontend CI before merge.
-- The source PR #93 and this branch still need reconciliation with the latest `main`; preserve all Cursor-owned UI changes during that integration.
+- Sequential replay is bounded to 128 records per actor turn and mutating commands are gated while recovery is pending.
+- Initial full-journal validation remains synchronous on the actor thread. Profile large journals before production merge; move validation to a worker only if measured mailbox latency is material.
+- Actor integration coverage now includes success, dirty-project rejection, replay semantic failure, boundary-save failure, final-save failure, duplicate recovery invocation, and stale project-open completion.
+- Latest `main` is reconciled into the branch; the J3/J4/J5 series is now one PR against `main`, preserving Cursor-owned UI files.
+- Require final rustfmt, Clippy, Linux/Windows Rust tests, and Frontend CI on the current reconciled head.
 
 
 ### Three-pass deep review record (pre-CI)
@@ -116,7 +117,7 @@ The first backend orchestration slice is now implemented on `feat/j5-restart-rec
    - Bumped contract version and updated generated TypeScript contract artifacts.
    - Added Rust contract serialization tests for the new command/event payloads and a Core save-identity regression assertion.
    - Cursor still needs to update the MockBackend behavior and UI confirmation/progress/error handling. No UI source files were edited.
-   - Actor-level fault-injection tests for each save/reopen boundary remain a required pre-merge item.
+   - Added Actor-thread fault injection for boundary-save and final-save failures; both verify that the last durable snapshot, journal, and owner sidecar remain intact.
 
 ### Actor integration coverage added during merge preparation
 
@@ -125,6 +126,10 @@ The merge-preparation pass added `crates/app-core/tests/asr_restart_recovery.rs`
 1. Active journal success path: open the persisted project, inspect the candidate, request recovery, wait for the completion notice, reopen the .vdoc, and assert the Interrupted binding, applied cursor, source journal, and owner sidecar.
 2. Dirty-project rejection: make an unsaved speaker change, request recovery, assert the Locked rejection, and verify the journal and owner sidecar remain.
 3. Replay semantic failure: provide a Normalized record without its persisted Final target, assert `asrRecoveryFailed`, reopen the boundary snapshot, and verify the cursor remains at zero while the journal and owner sidecar remain.
+4. Boundary-save failure: inject an actor-thread save failure and verify the last durable snapshot remains Active with cursor zero.
+5. Final-save failure: inject an actor-thread save failure and verify the Interrupted boundary remains durable with cursor zero.
+6. Duplicate invocation: invoke recovery twice before the boundary save completion is consumed and verify the second request is Locked.
+7. Stale open completion: hold an older project-open worker, start recovery, release the worker, and verify its result is rejected as StaleRevision.
 
 ### Merge preparation reconciliation
 
