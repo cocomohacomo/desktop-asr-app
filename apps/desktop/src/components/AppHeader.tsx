@@ -1,6 +1,6 @@
 import type { ReactNode, WheelEvent } from "react";
 import {
-  ArrowLeft,
+  House,
   FilePen,
   Keyboard,
   Redo2,
@@ -91,7 +91,7 @@ export function AppHeader({
   );
   return (
     <header className={styles.header}>
-      <IconButton icon={ArrowLeft} label={homeHint} onClick={onGoHome} />
+      <IconButton icon={House} label={homeHint} onClick={onGoHome} />
       <span className={styles.divider} aria-hidden="true" />
       {/* 案件名・保存状態・録音と再生の操作。入りきらないときは横にスクロールする（ホイールでも動く）。 */}
       <div className={styles.scroller} onWheel={scrollSideways}>
