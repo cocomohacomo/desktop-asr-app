@@ -91,7 +91,7 @@ export function caretOnLine<T extends GlyphBox>(
   return { item: last, offset: last.offset + 1 };
 }
 
-interface CaretPoint {
+export interface CaretPoint {
   node: Node;
   offset: number;
 }
@@ -102,7 +102,7 @@ interface Glyph extends GlyphBox {
 
 /**
  * 上下キーを、行の同じ横位置へ動かす。
- * その発話に上（下）の行がなければ、隣の発話の端の行へ続ける。
+ * 段落の中では発話が同じ行に並ぶので、発話ではなく見た目の行で動かす。
  * 文書の端では動かさない（行頭・行末へ飛ばさない）。
  */
 export function moveCaretVertically(
@@ -118,12 +118,47 @@ export function moveCaretVertically(
     extend && selection.anchorNode
       ? { node: selection.anchorNode, offset: selection.anchorOffset }
       : null;
+  const line = targetLine(host, selection.focusNode, selection.focusOffset, direction, goal);
+  if (!line) return;
+  if (line.host !== host) line.host.scrollIntoView({ block: "nearest" });
+  placeOnGlyphs(line.host, line.glyphs, goal.x ?? 0, anchor);
+}
+
+/**
+ * 上下キーの行き先（文字境界）。キャレットを動かさずに求める。
+ * 発話をまたぐ選択（本文側の選択）を上下に伸ばすときに使う。
+ */
+export function verticalTarget(
+  host: HTMLElement,
+  focusNode: Node,
+  focusOffset: number,
+  direction: -1 | 1,
+  goal: CaretGoal,
+): CaretPoint | null {
+  const line = targetLine(host, focusNode, focusOffset, direction, goal);
+  if (!line) return null;
+  const hit = caretOnLine(line.glyphs, goal.x ?? 0);
+  if (!hit) return null;
+  const max = hit.item.node.length;
+  return {
+    node: hit.item.node,
+    offset: Math.max(0, Math.min(hit.offset, max)),
+  };
+}
+
+function targetLine(
+  host: HTMLElement,
+  focusNode: Node,
+  focusOffset: number,
+  direction: -1 | 1,
+  goal: CaretGoal,
+): { host: HTMLElement; glyphs: Glyph[] } | null {
   const groups = lineGroups(host);
-  const located = locateCaret(groups, selection.focusNode, selection.focusOffset);
+  const located = locateCaret(groups, focusNode, focusOffset);
   if (goal.x == null) goal.x = located?.x ?? host.getBoundingClientRect().left;
   const hosts = segmentHosts(host);
   const own = hosts.indexOf(host);
-  if (own < 0) return;
+  if (own < 0) return null;
   // 段落の中では発話が同じ行に並ぶので、発話ではなく見た目の行で動かす。
   const current = located ? groups[located.index] : undefined;
   const currentTop = current
@@ -159,7 +194,7 @@ export function moveCaretVertically(
       }
     }
   }
-  if (!target) return;
+  if (!target) return null;
   const onLine = (glyph: Glyph) =>
     Math.abs(glyph.top - target.top) < target.height * 0.6;
   const glyphs: Glyph[] = [];
@@ -175,9 +210,7 @@ export function moveCaretVertically(
   for (let index = target.index - 1; collect(index); index -= 1);
   for (let index = target.index + 1; collect(index); index += 1);
   glyphs.sort((a, b) => a.left - b.left);
-  const neighbor = hostOf(glyphs[0]) ?? hosts[target.index]!;
-  if (neighbor !== host) neighbor.scrollIntoView({ block: "nearest" });
-  placeOnGlyphs(neighbor, glyphs, goal.x, anchor);
+  return { host: hostOf(glyphs[0]) ?? hosts[target.index]!, glyphs };
 }
 
 function hostOf(glyph: Glyph | undefined): HTMLElement | null {
@@ -189,8 +222,9 @@ function hostOf(glyph: Glyph | undefined): HTMLElement | null {
 
 function segmentHosts(host: HTMLElement): HTMLElement[] {
   const root = host.closest("section") ?? host.ownerDocument.body;
+  // 発話をまたぐ選択の間は一時的に編集不可（data-was-editable）になっている。
   return [...root.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`)].filter(
-    (node) => node.isContentEditable,
+    (node) => node.isContentEditable || node.hasAttribute("data-was-editable"),
   );
 }
 

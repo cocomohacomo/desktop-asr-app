@@ -23,6 +23,7 @@ import {
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { buildParagraphs } from "../app/paragraphs.ts";
+import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
 import {
   NON_TEXT_ATTR,
@@ -77,6 +78,20 @@ function paintTextRuns(
   runs: ReturnType<typeof markedTextRuns>,
   suggestions: SuggestionUi,
 ) {
+  // 同じ内容なら描き直さない（テキストノードを作り直すと選択・キャレットが外れる）。
+  const key = JSON.stringify([
+    segment.id,
+    segment.speakerSpans.length > 1,
+    runs.map((run) => [
+      run.text,
+      run.speaker,
+      run.suggestions.map((item) => item.id),
+    ]),
+  ]);
+  if (host.dataset.painted === key && editablePlainText(host) === segment.text) {
+    return;
+  }
+  host.dataset.painted = key;
   const doc = host.ownerDocument;
   host.replaceChildren();
   runs.forEach((run, index) => {
@@ -164,6 +179,72 @@ function moveFocusToText(
 }
 
 /**
+ * Shift+←→ で発話の端を越えるとき、選択を隣の発話の 1 文字目（前なら最後の文字）まで伸ばす。
+ * 選択が発話をまたぐと、本文側の選択（useCrossSelection）に切り替わる。
+ */
+function extendAcrossEdge(
+  event: KeyboardEvent<HTMLElement>,
+  host: HTMLElement,
+  select: CrossSelect,
+): boolean {
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+    return false;
+  }
+  const forward = event.key === "ArrowRight";
+  if (!forward && event.key !== "ArrowLeft") return false;
+  if (event.nativeEvent.isComposing) return false;
+  const selection = host.ownerDocument.getSelection();
+  if (!selection?.focusNode || !selection.anchorNode) return false;
+  const point = pointFromDom(selection.focusNode, selection.focusOffset);
+  const own = host.getAttribute(SEGMENT_TEXT_ATTR);
+  if (!point || point.segmentId !== own) return false;
+  const length = editablePlainText(host).length;
+  if (forward ? point.codeUnit !== length : point.codeUnit !== 0) return false;
+  const root = host.closest("section");
+  const nodes = [
+    ...(root?.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`) ?? []),
+  ];
+  const next = nodes[nodes.indexOf(host) + (forward ? 1 : -1)];
+  if (!next) return false;
+  const walker = host.ownerDocument.createTreeWalker(next, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.parentElement?.closest(`[${NON_TEXT_ATTR}]`) && (n as Text).length) {
+      texts.push(n as Text);
+    }
+  }
+  const target = forward ? texts[0] : texts.at(-1);
+  if (!target) return false;
+  event.preventDefault();
+  // 本文側（onBodyKeyDown）でもう 1 文字伸ばさないよう、ここで止める。
+  event.stopPropagation();
+  select(
+    { node: selection.anchorNode, offset: selection.anchorOffset },
+    { node: target, offset: forward ? 1 : target.length - 1 },
+  );
+  return true;
+}
+
+type CrossSelect = ReturnType<typeof useCrossSelection>["select"];
+
+/** 上下キーで伸ばした選択が別の発話に届いたら、本文側の選択に切り替える。 */
+function adoptCrossSelection(host: HTMLElement, select: CrossSelect) {
+  const selection = host.ownerDocument.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode) return;
+  const a = selection.anchorNode;
+  const f = selection.focusNode;
+  const hostOf = (n: Node) =>
+    (n instanceof Element ? n : n.parentElement)?.closest(
+      `[${SEGMENT_TEXT_ATTR}]`,
+    );
+  if (hostOf(a) === hostOf(f)) return;
+  select(
+    { node: a, offset: selection.anchorOffset },
+    { node: f, offset: selection.focusOffset },
+  );
+}
+
+/**
  * 発話本文。クリックでその位置にキャレットを置き、ドラッグで範囲を選ぶ。
  * Enter で確定、Esc で編集開始時の本文へ戻す。操作ボタンは出さない。
  */
@@ -176,7 +257,9 @@ function SegmentText({
   onCommit,
   onDirty,
   onActivate,
+  crossSelect,
 }: {
+  crossSelect: CrossSelect;
   segment: SegmentView;
   runs: ReturnType<typeof markedTextRuns>;
   editable: boolean;
@@ -274,6 +357,7 @@ function SegmentText({
       }}
       onKeyDown={(event) => {
         const host = event.currentTarget;
+        if (extendAcrossEdge(event, host, crossSelect)) return;
         const selection = host.ownerDocument.defaultView?.getSelection();
         const collapsed = Boolean(selection?.isCollapsed);
         const point =
@@ -328,6 +412,10 @@ function SegmentText({
             action.extend,
             caretGoal,
           );
+          if (action.extend) {
+            adoptCrossSelection(host, crossSelect);
+            event.stopPropagation();
+          }
           return;
         }
         caretGoal.x = null;
@@ -454,6 +542,7 @@ export function Transcript({
     }
   };
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const crossSelection = useCrossSelection(bodyRef);
   const pendingCaret = useRef<{
     token: object;
     kind: "after" | "offset";
@@ -697,6 +786,8 @@ export function Transcript({
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (crossSelection.collapseOnKey(event)) return;
+    if (crossSelection.extendOnKey(event)) return;
     const action = decideEditKey({
       surface: "transcript-body",
       key: event.key,
@@ -860,6 +951,7 @@ export function Transcript({
                       editable={!readOnly && !segment.locked}
                       suggestions={suggestionUi.current}
                       caretGoal={caretGoal}
+                      crossSelect={crossSelection.select}
                       onCommit={(current, text) => commitText(current, text)}
                       onDirty={noteDirty}
                       onActivate={(segmentId) => {
@@ -971,6 +1063,7 @@ export function Transcript({
           setCurrentSegmentId(null);
         }}
         onKeyDownCapture={onStructureKeyDown}
+        onMouseDownCapture={crossSelection.onMouseDownCapture}
         onKeyDown={onBodyKeyDown}
         onPaste={onBodyPaste}
         onCut={onBodyCut}
