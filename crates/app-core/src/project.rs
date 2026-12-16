@@ -899,4 +899,51 @@ mod cancelled_terminal_snapshot_tests {
         core.save_finished(Err(VdocError::new(VdocErrorKind::Io, "finish test save")));
         let _ = std::fs::remove_file(path);
     }
+
+    #[test]
+    fn stale_save_completion_cannot_finish_a_newer_save() {
+        let mut core = core();
+        let path = std::env::temp_dir().join(format!(
+            "app-core-stale-save-completion-{}.vdoc",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let first = core.begin_save(path.to_str()).unwrap().0;
+        assert!(
+            core.save_finished_with_id(
+                first.save_id,
+                Err(VdocError::new(VdocErrorKind::Io, "finish first save")),
+                None,
+            )
+            .is_some()
+        );
+
+        let second = core.begin_save(path.to_str()).unwrap().0;
+        assert_ne!(first.save_id, second.save_id);
+        assert!(
+            core.save_finished_with_id(
+                first.save_id,
+                Err(VdocError::new(VdocErrorKind::Io, "delayed first completion")),
+                None,
+            )
+            .is_none(),
+            "a stale completion must be ignored"
+        );
+        assert!(
+            core.project_state().is_saving(),
+            "the newer save must remain in flight"
+        );
+
+        assert!(
+            core.save_finished_with_id(
+                second.save_id,
+                Err(VdocError::new(VdocErrorKind::Io, "finish second save")),
+                None,
+            )
+            .is_some()
+        );
+        assert!(!core.project_state().is_saving());
+        let _ = std::fs::remove_file(path);
+    }
 }
