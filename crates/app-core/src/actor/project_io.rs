@@ -1558,9 +1558,10 @@ mod restart_recovery_save_failure_tests {
         release.send(()).unwrap();
 
         let done = loop {
-            match receiver.recv_timeout(Duration::from_secs(15)).unwrap() {
-                Message::Opened(done) => break done,
-                _ => {}
+            if let Message::Opened(done) =
+                receiver.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                break done;
             }
         };
         let (result, _) = actor.finish_open_project(*done);
