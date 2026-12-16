@@ -817,10 +817,7 @@ impl Core {
                 .iter()
                 .any(|(known, _)| known == label)
         {
-            let mut matching_speakers = self
-                .speakers
-                .iter()
-                .filter(|speaker| speaker.name == name);
+            let mut matching_speakers = self.speakers.iter().filter(|speaker| speaker.name == name);
             match (matching_speakers.next(), matching_speakers.next()) {
                 (Some(existing), None) => self
                     .recognition
