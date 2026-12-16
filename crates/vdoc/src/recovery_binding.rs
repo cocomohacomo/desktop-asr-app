@@ -506,6 +506,23 @@ mod tests {
     }
 
     #[test]
+    fn terminal_transition_preserves_the_captured_content_epoch() {
+        let epoch = Id16::parse("aaaaaaaaaaaaaaaa").unwrap();
+        let active = binding(RecoveryLifecycle::Active, None).with_content_epoch(epoch);
+        let mut preserved = Preserved::default();
+        preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
+
+        let mut terminal = active;
+        terminal.lifecycle = RecoveryLifecycle::Completed;
+        terminal.terminal_sequence = Some(12);
+        preserved.upsert_journal_recovery_binding(terminal).unwrap();
+
+        let stored = preserved.journal_recovery_bindings().unwrap();
+        assert_eq!(stored[0].content_epoch.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+        assert_eq!(stored[0].terminal_sequence, Some(12));
+    }
+
+    #[test]
     fn unknown_future_schema_version_is_preserved_but_not_actionable() {
         let mut preserved = Preserved::default();
         let future = serde_json::json!({"schemaVersion": 2, "journalId": "future"});
