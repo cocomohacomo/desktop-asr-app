@@ -117,3 +117,27 @@ The first backend orchestration slice is now implemented on `feat/j5-restart-rec
    - Added Rust contract serialization tests for the new command/event payloads and a Core save-identity regression assertion.
    - Cursor still needs to update the MockBackend behavior and UI confirmation/progress/error handling. No UI source files were edited.
    - Actor-level fault-injection tests for each save/reopen boundary remain a required pre-merge item.
+
+### Actor integration coverage added during merge preparation
+
+The merge-preparation pass added `crates/app-core/tests/asr_restart_recovery.rs` with three end-to-end CoreHandle/Actor tests:
+
+1. Active journal success path: open the persisted project, inspect the candidate, request recovery, wait for the completion notice, reopen the .vdoc, and assert the Interrupted binding, applied cursor, source journal, and owner sidecar.
+2. Dirty-project rejection: make an unsaved speaker change, request recovery, assert the Locked rejection, and verify the journal and owner sidecar remain.
+3. Replay semantic failure: provide a Normalized record without its persisted Final target, assert `asrRecoveryFailed`, reopen the boundary snapshot, and verify the cursor remains at zero while the journal and owner sidecar remain.
+
+### Merge preparation reconciliation
+
+- Compared the 119 files changed on latest `main` since the common base with the 26 backend/contract files changed by J3/J4/J5.
+- The changed-path intersection was empty. A merge commit was therefore constructed with latest `main` as first parent and the J5 branch head as second parent, overlaying only the 26 non-overlapping feature blobs onto the main tree.
+- PR #94 was retargeted to `main`, so its diff now includes the complete J3/J4/J5 backend series and preserves the Cursor-owned UI changes from main.
+- The merge commit is a reconciliation commit, not a merge of the pull request into main. Required post-reconciliation CI is still pending.
+
+### Remaining explicit pre-merge gates
+
+- Add deterministic Actor-level injected save/reopen failure tests for both the Active boundary save and final snapshot save.
+- Add deterministic duplicate-recovery invocation and stale project-open completion tests while a recovery transaction is pending.
+- Profile synchronous full-journal validation with large journals and move it off the actor thread if mailbox latency is material.
+- Cursor-owned UI work remains external: MockBackend command/event behavior, confirmation, progress, and retained-failure UX. No UI files were edited in this backend PR.
+- Run the final three-pass review and require green formatting, no-network guard, Linux Rust, Windows Rust, and Frontend CI on the reconciled head.
+
