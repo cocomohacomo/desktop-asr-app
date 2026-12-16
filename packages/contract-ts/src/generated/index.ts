@@ -1,6 +1,7 @@
 // 自動生成（cargo run -p contract --bin export-ts）。手で編集しない。
 export type { AppDbBackupView } from "./AppDbBackupView";
 export type { AppDbBackupsView } from "./AppDbBackupsView";
+export type { AsrRecoveryCandidateView } from "./AsrRecoveryCandidateView";
 export type { AsrSettingsView } from "./AsrSettingsView";
 export type { AsrState } from "./AsrState";
 export type { AsrStatus } from "./AsrStatus";
@@ -93,4 +94,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.29.0";
+export const CONTRACT_VERSION = "0.30.0";
