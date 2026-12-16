@@ -230,7 +230,6 @@ impl Core {
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
         self.advance_content_epoch();
-        self.mark_changed();
         self.speakers.push(speaker);
     }
 
@@ -242,7 +241,6 @@ impl Core {
     ) -> Vec<CoreEvent> {
         self.revision += 1;
         self.advance_content_epoch();
-        self.mark_changed();
         self.document = document;
         self.speakers = speakers;
         self.history = UndoHistory::default();
