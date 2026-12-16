@@ -29,27 +29,6 @@
   color: var(--text-primary);
 }
 
-.selectionBar {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--space-2);
-  height: 40px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-selected);
-  font-size: var(--type-ui-size);
-}
-
-.selectionCount {
-  color: var(--state-selected);
-  font-weight: 600;
-}
-
-.spacer {
-  flex: 1 1 auto;
-}
-
 .body {
   position: relative;
   flex: 1 1 auto;
@@ -277,12 +256,6 @@
   border-top: 1px solid var(--border-subtle);
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
-}
-
-.option {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .banner {

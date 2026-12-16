@@ -18,11 +18,15 @@ import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
+import { nextChunkSelection } from "../components/ChunkList.tsx";
 import {
-  ChunkList,
-  newChunkPaneMemory,
-  nextChunkSelection,
-} from "../components/ChunkList.tsx";
+  EditAssistPane,
+  newEditAssistMemory,
+} from "../components/EditAssistPane.tsx";
+import { loadPref, savePref } from "./localPref.ts";
+import { acceptTermSuggestion } from "./termSuggestion.ts";
+
+const SHOW_SPEAKERS_KEY = "desktop-asr.showSpeakers";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { PaneResizer } from "../components/PaneResizer.tsx";
 import { usePaneLayout } from "./usePaneLayout.ts";
@@ -118,7 +122,22 @@ export function MainEditor({
     () => new Set(),
   );
   /** 左ペインの開け閉め・絞り込み・スクロール（閉じて開き直したときに戻す, G6）。 */
-  const chunkPaneMemory = useRef(newChunkPaneMemory());
+  const assistMemory = useRef(newEditAssistMemory());
+  /** 本文で選んだ発話（本文の左の欄・左ペインの話者別と共有。操作は左ペイン）。 */
+  const [selectedSegments, setSelectedSegmentsState] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const setSelectedSegments = (next: Set<string>) => {
+    setSelectedSegmentsState(next);
+    // 操作は左ペインにあるので、選んだら左ペインを出す。
+    if (next.size > 0) {
+      if (panes.leftCollapsed) panes.setCollapsed("left", false);
+      setLeftMode("chunks");
+    }
+  };
+  const [showSpeakers, setShowSpeakers] = useState(
+    () => loadPref(SHOW_SPEAKERS_KEY) !== "0",
+  );
   const [leftMode, setLeftMode] = useState<"chunks" | "search">(
     initialLeftMode,
   );
@@ -392,26 +411,45 @@ export function MainEditor({
             <div className={styles.rail}>
               <IconButton
                 icon={PanelLeftOpen}
-                label={`チャンク・発話を開く（${keysLabel(bindings, "toggleLeft")}）`}
+                label={`編集支援を開く（${keysLabel(bindings, "toggleLeft")}）`}
                 onClick={() => panes.setCollapsed("left", false)}
               />
             </div>
           ) : leftMode === "chunks" ? (
-            <ChunkList
+            <EditAssistPane
               document={session.document}
+              partial={session.partial}
               recognitionLocks={session.recognitionLocks}
-              memory={chunkPaneMemory.current}
-              onOpenSearch={() => setLeftMode("search")}
               recording={recording}
               asrRunning={asrRunning}
-              partial={session.partial}
               readOnly={readOnly}
               onCommand={session.run}
               onCollapse={() => panes.setCollapsed("left", true)}
-              selected={selectedChunks}
-              onSelectedChange={setSelectedChunks}
+              onOpenSearch={() => setLeftMode("search")}
+              selectedSegments={selectedSegments}
+              onSelectedSegmentsChange={setSelectedSegments}
+              selectedChunks={selectedChunks}
+              onSelectedChunksChange={setSelectedChunks}
               activeSegmentId={activeSegmentId}
               onJumpToSegment={setFocusSegmentId}
+              showSpeakers={showSpeakers}
+              onShowSpeakersChange={(value) => {
+                setShowSpeakers(value);
+                savePref(SHOW_SPEAKERS_KEY, value ? "1" : "0");
+              }}
+              termSuggestions={session.notices.filter(
+                (n) => n.code === "termSuggested" && n.term,
+              )}
+              onAcceptTerm={(notice) =>
+                acceptTermSuggestion(
+                  notice,
+                  session.dictionaries,
+                  session.run,
+                  session.dismissNotice,
+                )
+              }
+              onDismissTerm={session.dismissNotice}
+              memory={assistMemory.current}
             />
           ) : (
             <SearchHistoryPanel
@@ -440,6 +478,9 @@ export function MainEditor({
               footerStart={footerStart}
               title={transcriptTitle(saving)}
               onEditingChange={setEditingDraft}
+              selectedSegments={selectedSegments}
+              onSelectedSegmentsChange={setSelectedSegments}
+              showSpeakers={showSpeakers}
               banner={
                 saveBanner && (
                   <SaveBannerView

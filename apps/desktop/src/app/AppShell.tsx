@@ -10,6 +10,7 @@ import {
   type LibraryTab,
 } from "../components/LibrariesScreen.tsx";
 import { NoticeStack } from "../components/NoticeStack.tsx";
+import { acceptTermSuggestion } from "./termSuggestion.ts";
 import { PromptDialog } from "../components/PromptDialog.tsx";
 import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
@@ -483,23 +484,14 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
             setAsrSettingsRequest((n) => n + 1);
           }
         }}
-        onAcceptTerm={(notice) => {
-          const dictionaryId =
-            session.dictionaries.find((d) => !d.common)?.id ??
-            session.dictionaries[0]?.id;
-          if (!dictionaryId || !notice.term) {
-            session.dismissNotice(notice.id);
-            return;
-          }
-          void session
-            .run({
-              type: "AddDictionaryTerm",
-              dictionaryId,
-              term: notice.term,
-              alias: notice.wrong ?? null,
-            })
-            .then(() => session.dismissNotice(notice.id));
-        }}
+        onAcceptTerm={(notice) =>
+          acceptTermSuggestion(
+            notice,
+            session.dictionaries,
+            session.run,
+            session.dismissNotice,
+          )
+        }
       />
 
       {overwritePath && (

@@ -6,7 +6,6 @@ import type {
   PartialView,
   RecognitionLock,
 } from "@desktop-asr/contract";
-import { PanelLeftClose, Search } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -17,7 +16,6 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  chunkProgress,
   liveChunkId,
   partialTail,
   segmentsByChunk,
@@ -28,13 +26,9 @@ import {
   groupWindow,
   VIRTUALIZE_CHUNKS_OVER,
 } from "../app/chunkWindow.ts";
-import { formatClock } from "../app/format.ts";
-import { useShortcutHint } from "../app/shortcutHints.tsx";
 import { Button } from "./Button.tsx";
-import { ChunkLiveSummary } from "./ChunkLiveSummary.tsx";
 import { ChunkRow, chunkRowId } from "./ChunkRow.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
-import { IconButton } from "./IconButton.tsx";
 import styles from "./ChunkList.module.css";
 
 type Filter = "all" | ChunkState;
@@ -52,11 +46,8 @@ export interface ChunkListProps {
   recognitionLocks: RecognitionLock[];
   readOnly?: boolean;
   onCommand: (command: Command) => Promise<CommandResult>;
-  onCollapse?: () => void;
   /** 録音中（最後のチャンクが録音中のチャンク）。 */
   recording?: boolean;
-  /** 認識が動いている。 */
-  asrRunning?: boolean;
   /** 認識途中の本文（流れてくる Partial）。 */
   partial?: PartialView | null;
   /** 選んだチャンク（右の波形と共有する）。 */
@@ -68,8 +59,6 @@ export interface ChunkListProps {
   onJumpToSegment?: (segmentId: string) => void;
   /** 開け閉め・絞り込み・スクロールの覚え（ペインを閉じても残す, G6）。 */
   memory?: ChunkPaneMemory;
-  /** 検索・履歴に切り替える（ヘッダーの検索と同じ, D-4）。 */
-  onOpenSearch?: () => void;
 }
 
 /** 左ペインを閉じて開き直したときに戻す状態（MainEditor が持つ）。 */
@@ -142,8 +131,8 @@ export function areAdjacent(
 
 
 /**
- * Left / チャンク・発話のリアルタイムフィードバック（APP-01 / APP-05）。
- * 上に今の認識（ChunkLiveSummary）、下にチャンクのツリー（ChunkRow）。
+ * 左ペインのチャンク別表示（APP-01 / APP-05）: チャンクのツリー（ChunkRow）と、
+ * チャンクの選択・結合・再認識。今の認識は EditAssistPane の上に出す。
  * チャンクを開くと、その中の発話が流れて見える。発話を押すと本文のその発話へ移る。
  * チャンクが多いときは見える行だけ描く（R3）。
  */
@@ -152,18 +141,14 @@ export function ChunkList({
   recognitionLocks,
   readOnly = false,
   onCommand,
-  onCollapse,
   recording = false,
-  asrRunning = false,
   partial = null,
   selected,
   onSelectedChange,
   activeSegmentId = null,
   onJumpToSegment,
   memory,
-  onOpenSearch,
 }: ChunkListProps) {
-  const closeHint = useShortcutHint("左ペインを閉じる", "toggleLeft");
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
   const segments = document?.segments ?? [];
@@ -174,13 +159,11 @@ export function ChunkList({
     [speakers],
   );
   const byChunk = useMemo(() => segmentsByChunk(segments), [segments]);
-  const progress = useMemo(() => chunkProgress(chunks), [chunks]);
   const live = liveChunkId(chunks, recording);
   const activeChunkIds = useMemo(() => {
     const seg = segments.find((s) => s.id === activeSegmentId);
     return new Set(seg?.chunkIds ?? []);
   }, [segments, activeSegmentId]);
-  const lastSegment = segments.at(-1) ?? null;
   const partialText = partial?.text.trim() ? partialTail(partial.text) : null;
 
   const [focusIndex, setFocusIndexState] = useState(
@@ -395,39 +378,9 @@ export function ChunkList({
   };
 
   const focusedChunk = chunks[focusIndex];
-  const liveState = recording ? "recording" : asrRunning ? "running" : "idle";
 
   return (
-    <aside className={styles.pane} aria-label="チャンク・発話">
-      <div className={styles.header}>
-        <h2 className={styles.title}>チャンク・発話</h2>
-        <span className={styles.headerActions}>
-          {onOpenSearch && (
-            <IconButton
-              icon={Search}
-              label="検索・履歴"
-              onClick={onOpenSearch}
-            />
-          )}
-          {onCollapse && (
-            <IconButton
-              icon={PanelLeftClose}
-              label={closeHint}
-              onClick={onCollapse}
-            />
-          )}
-        </span>
-      </div>
-      <ChunkLiveSummary
-        state={liveState}
-        progress={progress}
-        partialText={partialText}
-        lastSegment={lastSegment}
-        sampleRate={rate}
-        onShowErrors={() => setFilter("error")}
-        onJumpToSegment={onJumpToSegment}
-      />
-
+    <div className={styles.section}>
       <div className={styles.tools}>
         <div className={styles.summary}>
           <span>全 {chunks.length} チャンク</span>
@@ -535,15 +488,6 @@ export function ChunkList({
           />
         )}
       </ol>
-      <div className={styles.footer}>
-        <span>音声全体</span>
-        <span className={styles.total}>
-          {document?.audio
-            ? formatClock(document.audio.totalSamples, rate)
-            : "—"}
-        </span>
-      </div>
-
       {confirmOpen && (
         <ConfirmDialog
           title="選択したチャンクを再認識します"
@@ -564,7 +508,7 @@ export function ChunkList({
           }}
         />
       )}
-    </aside>
+    </div>
   );
 }
 

@@ -7,7 +7,6 @@ import type {
   SuggestionView,
   TextSpan,
 } from "@desktop-asr/contract";
-import { X } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
   useEffect,
@@ -21,14 +20,9 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { formatClock } from "../app/format.ts";
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
-import {
-  VOICEPRINT_CONDITIONS,
-  voiceprintEnrollBlocker,
-} from "../app/voiceprintEligibility.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
 import {
   NON_TEXT_ATTR,
@@ -43,11 +37,6 @@ import {
   startsComposition,
 } from "../app/documentSelection.ts";
 import { minimalSegmentOps } from "../app/textDiff.ts";
-import { Button } from "./Button.tsx";
-import { ConfirmDialog } from "./ConfirmDialog.tsx";
-import { IconButton } from "./IconButton.tsx";
-import { SpeakerManager } from "./SpeakerManager.tsx";
-import { Toggle } from "./Toggle.tsx";
 import { DEFAULT_SEGMENT_GAP } from "../app/segmentGap.ts";
 import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
 import {
@@ -374,7 +363,14 @@ export interface TranscriptProps {
   banner?: ReactNode;
   /** 確定していない下書きの有無が変わった。 */
   onEditingChange?: (editing: boolean) => void;
+  /** 左の欄で選んだ発話（操作は左ペインの「選択した発話」, 親が持つ）。 */
+  selectedSegments?: ReadonlySet<string>;
+  onSelectedSegmentsChange?: (next: Set<string>) => void;
+  /** 本文の左の欄に話者を出す（左ペインの話者別表示で切り替える）。 */
+  showSpeakers?: boolean;
 }
+
+const NO_SELECTION: ReadonlySet<string> = new Set();
 
 /** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
 export function Transcript({
@@ -393,6 +389,9 @@ export function Transcript({
   title,
   banner,
   onEditingChange,
+  selectedSegments = NO_SELECTION,
+  onSelectedSegmentsChange,
+  showSpeakers = true,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
   const names = useMemo(
@@ -403,16 +402,12 @@ export function Transcript({
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
     () => new Set(),
   );
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const selected = selectedSegments;
+  const setSelected = (next: Set<string>) => onSelectedSegmentsChange?.(next);
   const [currentSegmentId, setCurrentSegmentId] = useState<string | null>(
     null,
   );
   const caretGoal = useRef<CaretGoal>({ x: null }).current;
-  const [confirmMerge, setConfirmMerge] = useState(false);
-  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
-    segmentId: string;
-    displayName: string;
-  } | null>(null);
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
   const [openSuggestion, setOpenSuggestion] = useState<{
     segmentId: string;
@@ -458,8 +453,6 @@ export function Transcript({
       suggestionHideTimer.current = null;
     }
   };
-  const [showSpeakers, setShowSpeakers] = useState(true);
-  const [managingSpeakers, setManagingSpeakers] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const pendingCaret = useRef<{
     token: object;
@@ -797,60 +790,7 @@ export function Transcript({
     latest.current.onActiveSegment?.([...next].at(-1) ?? null);
   };
 
-  const assignSpeaker = async (speakerId: string | null) => {
-    if (!document || selected.size === 0) return;
-    clearAutoReplaceHints();
-    await latest.current.onCommand({
-      type: "AssignSpeaker",
-      baseDocRevision: document.docRevision,
-      target: { kind: "segments", segmentIds: [...selected] },
-      speakerId,
-    });
-  };
-
   const segments = document?.segments ?? [];
-  const selectedCount = selected.size;
-  const speakers = document?.speakers ?? [];
-  const selectedSegment =
-    selectedCount === 1
-      ? (segments.find((segment) => selected.has(segment.id)) ?? null)
-      : null;
-  const canAuditionSelectedSegment = Boolean(
-    selectedSegment && document?.audio && !selectedSegment.locked,
-  );
-  const voiceprintBlocker = selectedSegment
-    ? voiceprintEnrollBlocker(
-        selectedSegment,
-        rate,
-        Boolean(document?.audio),
-        readOnly,
-      )
-    : "発話を選んでください";
-  const canEnrollSelectedVoiceprint = voiceprintBlocker === null;
-  const auditionSelectedSegment = async () => {
-    if (!selectedSegment || !canAuditionSelectedSegment) return;
-    const selectedResult = await latest.current.onCommand({
-      type: "SetLoopSegment",
-      segmentId: selectedSegment.id,
-    });
-    if (selectedResult.status === "rejected") return;
-    await latest.current.onCommand({
-      type: "SetPlaybackMode",
-      mode: "segmentLoop",
-    });
-  };
-  const requestVoiceprintEnrollment = () => {
-    if (!selectedSegment || !canEnrollSelectedVoiceprint) return;
-    const currentName = primarySpeakerLabel(selectedSegment, names);
-    const suggestedName = currentName === "未割当" ? "新規話者" : currentName;
-    const displayName = window.prompt("声紋の表示名", suggestedName);
-    if (!displayName?.trim()) return;
-    setPendingVoiceprint({
-      segmentId: selectedSegment.id,
-      displayName: displayName.trim(),
-    });
-  };
-
   // Keep the expensive segment element tree stable when only unrelated document metadata changes.
   // Event handlers read the current revision and callbacks through scalar dependencies/refs.
   const documentRevision = document?.docRevision;
@@ -926,7 +866,6 @@ export function Transcript({
       silentGone,
       showSpeakers,
       names,
-      speakers,
       readOnly,
       rate,
     ],
@@ -987,76 +926,6 @@ export function Transcript({
         <h2 className={styles.title}>{title ?? "文字起こし"}</h2>
         {headerActions}
       </div>
-      {selectedCount > 0 && (
-        <div
-          className={styles.selectionBar}
-          role="toolbar"
-          aria-label="選択した発話の操作"
-        >
-          <span className={styles.selectionCount}>
-            {selectedCount} 件を選択
-          </span>
-          <Button
-            disabled={readOnly || selectedCount < 2}
-            title="Ctrl・Shift を押しながら左の欄を押すと複数選べます"
-            onClick={() => setConfirmMerge(true)}
-          >
-            結合
-          </Button>
-          {selectedSegment && (
-            <>
-              <Button
-                disabled={!canAuditionSelectedSegment}
-                title={
-                  canAuditionSelectedSegment
-                    ? "選択した発話をループ再生して試聴"
-                    : "音声があり、再認識ロック中でない発話を選択してください"
-                }
-                onClick={() => void auditionSelectedSegment()}
-              >
-                試聴
-              </Button>
-              <Button
-                disabled={!canEnrollSelectedVoiceprint}
-                title={
-                  voiceprintBlocker === null
-                    ? "選択した発話を暗号化声紋ストアへ登録"
-                    : `声紋登録できません: ${voiceprintBlocker}`
-                }
-                onClick={requestVoiceprintEnrollment}
-              >
-                声紋登録
-              </Button>
-            </>
-          )}
-          <label className={styles.speakerSelect}>
-            話者
-            <select
-              value=""
-              disabled={readOnly}
-              onChange={(e) => {
-                const value = e.target.value;
-                if (value === "") return;
-                void assignSpeaker(value === "__none" ? null : value);
-              }}
-            >
-              <option value="">変更…</option>
-              {speakers.map((speaker) => (
-                <option key={speaker.id} value={speaker.id}>
-                  {speaker.name}
-                </option>
-              ))}
-              <option value="__none">未割当</option>
-            </select>
-          </label>
-          <span className={styles.spacer} />
-          <IconButton
-            icon={X}
-            label="選択を解除"
-            onClick={() => setSelected(new Set())}
-          />
-        </div>
-      )}
       <div
         className={[
           styles.body,
@@ -1120,114 +989,8 @@ export function Transcript({
       </div>
       <div className={styles.footer}>
         {footerStart}
-        <span className={styles.spacer} />
-        <Button
-          disabled={!document}
-          title="話者の作成・改名・統合・削除・役割"
-          onClick={() => setManagingSpeakers(true)}
-        >
-          話者を管理
-        </Button>
-        <span className={styles.option}>
-          話者
-          <Toggle
-            checked={showSpeakers}
-            label="話者を表示"
-            onChange={setShowSpeakers}
-          />
-        </span>
       </div>
 
-      {managingSpeakers && document && (
-        <SpeakerManager
-          document={document}
-          readOnly={readOnly}
-          onCommand={(command) => latest.current.onCommand(command)}
-          onClose={() => setManagingSpeakers(false)}
-          selectedSegmentIds={[...selected]}
-        />
-      )}
-      {confirmMerge && (
-        <ConfirmDialog
-          title="選択した発話を結合します"
-          body={
-            `${selectedCount} 件を 1 つの発話に結合します。\n` +
-            "元に戻すで戻せます。再認識中の発話は結合できません。"
-          }
-          confirmLabel="結合する"
-          onCancel={() => setConfirmMerge(false)}
-          onConfirm={() => {
-            setConfirmMerge(false);
-            if (!document) return;
-            clearAutoReplaceHints();
-            void latest.current
-              .onCommand({
-                type: "MergeSegments",
-                baseDocRevision: document.docRevision,
-                segmentIds: [...selected],
-              })
-              .then(() => setSelected(new Set()));
-          }}
-        />
-      )}
-      {pendingVoiceprint &&
-        selectedSegment?.id === pendingVoiceprint.segmentId && (
-          <ConfirmDialog
-            title="声紋を登録します"
-            body="この発話の音声から声紋を作成し、このPCの暗号化声紋ストアへ保存します。声紋は他のプロジェクトでも識別に利用できます。"
-            details={[
-              { label: "登録名", text: pendingVoiceprint.displayName },
-              {
-                label: "音声範囲",
-                text:
-                  formatClock(selectedSegment.start, rate) +
-                  " – " +
-                  formatClock(selectedSegment.end, rate),
-              },
-              {
-                label: "長さ",
-                text:
-                  (
-                    (selectedSegment.end - selectedSegment.start) /
-                    rate
-                  ).toFixed(2) + " 秒",
-              },
-              {
-                label: "条件",
-                text:
-                  VOICEPRINT_CONDITIONS +
-                  "。満たさないときは登録せず、理由をお知らせします。",
-              },
-              {
-                label: "保存先",
-                text: "このPCのASRライブラリ暗号化声紋ストア",
-              },
-            ]}
-            cancelLabel="登録しない"
-            confirmLabel="この音声で登録"
-            onCancel={() => setPendingVoiceprint(null)}
-            onConfirm={() => {
-              if (
-                !selectedSegment ||
-                selectedSegment.id !== pendingVoiceprint.segmentId
-              )
-                return;
-              void latest.current
-                .onCommand({
-                  type: "EnrollVoiceprint",
-                  profileId: null,
-                  displayName: pendingVoiceprint.displayName,
-                  from: selectedSegment.start,
-                  to: selectedSegment.end,
-                })
-                .then((result) => {
-                  if (result.status !== "rejected") {
-                    setPendingVoiceprint(null);
-                  }
-                });
-            }}
-          />
-        )}
       {openSuggestion &&
         openSegment &&
         openSuggestions.length > 0 &&

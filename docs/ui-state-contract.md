@@ -149,7 +149,7 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 |---|---|---|
 | `Header / AppHeader` | プロジェクト名、読み取り専用・共有状態、`save.state`、canUndo/canRedo（`UndoStateChanged`） | `Save`, `Undo`, `Redo`, `OpenProject` |
 | `Header / StatusBar` | `StatusView` の各項目（§3.3）。優先度: 音声保全の障害 > 保存失敗 > エラー > 録音 > ASR > 保存状態 > その他 | — |
-| `Left / ChunkList` | 今の認識（録音・認識の状態、認識済み Chunk の進み、`PartialView` の末尾または直近の確定の 1 行抜粋）と、`ChunkView[]` のツリー: 番号、時間範囲、`state`、`representativeSpeaker`（uniform / 複数 / 不明の3表示）、開くとその Chunk の `SegmentView`（時刻・話者・抜粋） | 選択 → 波形の該当範囲（UI内）、Segment → 本文のその発話へ移動（UI内） |
+| `Left / EditAssist` | 今の認識（録音・認識の状態、認識済み Chunk の進み、`PartialView` の末尾または直近の確定の 1 行抜粋）、確認（`SegmentView.suggestions`・`autoReplaced`・話者なしの `speakerSpans`・`locked` の件数、`TermSuggested` の候補）、選んだ発話の操作、話者別（`SpeakerView` ごとの発話・長さ）⇔ チャンク別（`ChunkView[]` のツリー: 番号、時間範囲、`state`、`representativeSpeaker`、開くとその Chunk の `SegmentView`） | 「次へ」・発話 → 本文のその発話へ移動（UI内）、`MergeSegments`、`SetLoopSegment`＋`SetPlaybackMode`（試聴）、`EnrollVoiceprint`、`AssignSpeaker`、`AddDictionaryTerm`、話者の管理（`SpeakerManager` のコマンド）、Chunk の `MergeChunks`・`RequestReRecognition` |
 | `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
 | `Right / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
 | `Overlay / SettingsPanel` | §APP-15（右上の歯車から開く） | §APP-15 |

@@ -66,9 +66,8 @@ describe("ChunkList", () => {
     expect(html).toContain(`全 ${many.length} チャンク`);
   });
 
-  it("録音中は状態を示し、検索の入口を出せる", () => {
-    const html = render(doc, { recording: true, onOpenSearch: () => {} });
+  it("録音中は最後のチャンクに「録音中」を出す", () => {
+    const html = render(doc, { recording: true });
     expect(html).toContain("録音中");
-    expect(html).toContain('aria-label="検索・履歴"');
   });
 });

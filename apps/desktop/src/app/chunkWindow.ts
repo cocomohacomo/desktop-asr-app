@@ -3,7 +3,7 @@
  * 行ごとの高さの累積から見える範囲を選ぶ。高さは CSS の固定値と合わせる。
  */
 export const CHUNK_ROW_HEIGHT = 44;
-export const SEGMENT_ROW_HEIGHT = 44;
+export const SEGMENT_ROW_HEIGHT = 32;
 /** 開いたチャンクの発話の欄の上下の余白と下線。 */
 export const SEGMENTS_PADDING = 9;
 /** これより多いチャンクで仮想化する（少なければ全部描く）。 */

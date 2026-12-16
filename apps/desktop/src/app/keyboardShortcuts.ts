@@ -57,7 +57,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "toggleLeft",
-    label: "左ペイン（チャンク・発話）の開閉",
+    label: "左ペイン（編集支援）の開閉",
     category: "表示",
     defaults: ["Ctrl+1"],
   },

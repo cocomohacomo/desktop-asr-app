@@ -12,7 +12,7 @@ export interface SearchHistoryPanelProps {
   project: ProjectView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   onJumpToSegment: (segmentId: string) => void;
-  /** チャンク・発話の表示に戻る（左ペインの見出し, D-4）。 */
+  /** 編集支援に戻る（左ペインの見出し, D-4）。 */
   onBack?: () => void;
 }
 
@@ -52,7 +52,7 @@ export function SearchHistoryPanel({
           <span className={styles.titleAction}>
             <IconButton
               icon={ListTree}
-              label="チャンク・発話に戻る"
+              label="編集支援に戻る"
               onClick={onBack}
             />
           </span>

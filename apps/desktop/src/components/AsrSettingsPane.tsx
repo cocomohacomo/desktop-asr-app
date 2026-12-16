@@ -776,7 +776,7 @@ export function AsrSettingsPane({
               {(["left", "right"] as const).map((side) => (
                 <div key={side} className={styles.presetRow}>
                   <span className={styles.presetLabel}>
-                    {side === "left" ? "左（チャンク・発話）" : "右（波形）"}
+                    {side === "left" ? "左（編集支援）" : "右（波形）"}
                   </span>
                   <span
                     className={styles.segmented}

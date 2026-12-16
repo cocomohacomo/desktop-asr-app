@@ -1,0 +1,458 @@
+/* Left / 編集支援（v2.10）。見出し 48px・ブロック・表示の切替・一覧・下の帯 40px。 */
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--type-heading-size);
+  font-weight: 600;
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.top {
+  flex: 0 1 auto;
+  max-height: 55%;
+  overflow: auto;
+}
+
+/* 共通のブロック（確認・選んだ発話）。今の認識（ChunkList.module.css の .live）と揃える。 */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.blockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.blockTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.blockMeta {
+  margin-left: 4px;
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.quiet {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.reviewList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reviewRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  font-size: var(--type-ui-size);
+}
+
+.reviewMark {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.mark_suggestion {
+  background: var(--state-selected);
+}
+
+.mark_autoReplaced {
+  background: var(--state-warning);
+}
+
+.mark_unassigned {
+  background: var(--text-muted);
+}
+
+.mark_locked {
+  background: var(--state-recording);
+}
+
+.mark_term {
+  background: var(--state-success);
+}
+
+.reviewLabel {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrong {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.reviewCount {
+  min-width: 24px;
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.actionGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.actionGrid > button {
+  justify-content: center;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+
+.inlineField {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.inlineField select,
+.viewBar select {
+  flex: 1 1 auto;
+  max-width: 60%;
+  height: 28px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}
+
+/* 話者別 ⇔ チャンク別（1 段目）と、話者別のときの表示・管理（2 段目）。 */
+.viewBar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 8px;
+}
+
+.viewBar > .segmented {
+  display: flex;
+}
+
+.viewBar > .segmented button {
+  flex: 1 1 0;
+}
+
+.viewTools button {
+  white-space: nowrap;
+}
+
+.viewTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.segmented button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: var(--bg-surface);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.segmented button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-4) 14px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+/* 話者別の一覧 */
+.groupList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.groupHead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  padding: 0 8px 0 6px;
+}
+
+.groupToggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.groupToggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.speakerDot {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--state-selected);
+}
+
+.speakerDotNone {
+  background: transparent;
+  border: 1px dashed var(--text-muted);
+}
+
+.groupName {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.role {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.groupMeta {
+  margin-left: auto;
+  padding-left: 6px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.share {
+  height: 3px;
+  margin: 0 14px 6px 32px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.share > span {
+  display: block;
+  height: 100%;
+  background: var(--state-selected);
+  opacity: 0.6;
+}
+
+.items {
+  margin: 0;
+  padding: 0 0 6px;
+  list-style: none;
+  background: var(--bg-surface);
+}
+
+.item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 14px 0 32px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  line-height: 32px;
+}
+
+.item:hover {
+  background: var(--bg-hover);
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.itemActive {
+  border-left-color: var(--state-selected);
+  background: var(--bg-selected);
+}
+
+.itemSelected {
+  background: var(--bg-selected);
+  font-weight: 600;
+}
+
+.itemMeta {
+  flex: 0 0 auto;
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  color: var(--text-secondary);
+}
+
+.itemText {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.itemEmpty {
+  padding: 6px 14px 0 32px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.more {
+  width: 100%;
+  height: 28px;
+  padding: 0 14px 0 32px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--type-meta-size);
+  text-align: left;
+  color: var(--state-selected);
+  cursor: pointer;
+}
+
+.footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.total {
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  color: var(--text-primary);
+}
