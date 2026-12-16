@@ -403,8 +403,13 @@ impl Core {
         binding: &vdoc::JournalRecoveryBinding,
     ) -> vdoc::VdocResult<JournalRecoveryPlan> {
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-        if self.project.path.is_none() || self.project.read_only.is_some() {
-            return Err(fail("Restart recovery requires an opened writable .vdoc project."));
+        if self.project.path.is_none()
+            || self.project.read_only.is_some()
+            || self.project.is_dirty()
+        {
+            return Err(fail(
+                "Restart recovery requires a clean, durably opened writable .vdoc project.",
+            ));
         }
         let bindings = self.project.preserved.journal_recovery_bindings()?;
         if !bindings.iter().any(|stored| stored == binding) {
