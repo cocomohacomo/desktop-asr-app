@@ -1,0 +1,47 @@
+/* 本文内の検索バー（v3.0 §5.6）。本文の右上に重ねる。 */
+.bar {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  font-family: var(--type-ui);
+  font-size: var(--type-meta-size);
+}
+
+.input {
+  width: 200px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.input:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.count {
+  min-width: 56px;
+  color: var(--text-muted);
+  font-family: var(--type-mono);
+  text-align: center;
+}
+
+::highlight(find-all) {
+  background-color: rgb(250 204 21 / 35%);
+}
+
+::highlight(find-current) {
+  background-color: rgb(249 115 22 / 55%);
+}

@@ -26,7 +26,9 @@ const MAX_KEYS = 4;
 const CATEGORIES: ShortcutCategory[] = [
   "ファイル",
   "編集",
+  "話者",
   "再生・認識",
+  "検索",
   "表示",
 ];
 

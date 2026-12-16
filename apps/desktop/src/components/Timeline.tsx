@@ -62,6 +62,12 @@ export interface TimelineProps {
   onMoveBoundary: (chunkId: string, to: number) => Promise<string | null>;
   /** 境界から本文へ戻る（Esc）。 */
   onExitBoundary: () => void;
+  apiRef?: RefObject<TimelineApi | null>;
+}
+
+/** 外から呼ぶ操作（ショートカットの Alt+B）。 */
+export interface TimelineApi {
+  focusNearestBoundary: () => void;
 }
 
 interface BoundaryDraft {
@@ -92,6 +98,7 @@ export function Timeline({
   recognitionLocks,
   onMoveBoundary,
   onExitBoundary,
+  apiRef,
 }: TimelineProps) {
   const ownScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = outerScrollRef ?? ownScrollRef;
@@ -346,26 +353,19 @@ export function Timeline({
     window.addEventListener("mouseup", up);
   };
 
-  // Alt+B: 今の発話（無ければ再生位置）にいちばん近い境界へ。
-  const altB = useRef<() => void>(() => {});
-  altB.current = () => {
-    const active = segments.find((s) => s.id === activeSegmentId);
-    const id = nearestBoundary(
-      chunks,
-      active ? active.end : store.get().playbackPosition,
-    );
-    if (id) focusBoundary(id);
-  };
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.code !== "KeyB") return;
-      event.preventDefault();
-      altB.current();
+  // Alt+B（ショートカットから呼ぶ）: 今の発話（無ければ再生位置）にいちばん近い境界へ。
+  if (apiRef) {
+    apiRef.current = {
+      focusNearestBoundary: () => {
+        const active = segments.find((s) => s.id === activeSegmentId);
+        const id = nearestBoundary(
+          chunks,
+          active ? active.end : store.get().playbackPosition,
+        );
+        if (id) focusBoundary(id);
+      },
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }
 
   const fromSample = Math.max(0, ((view.top - OVERSCAN - PAD) / pps) * rate);
   const toSample = ((view.top + view.height + OVERSCAN - PAD) / pps) * rate;

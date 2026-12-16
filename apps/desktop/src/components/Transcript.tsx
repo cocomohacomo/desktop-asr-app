@@ -622,6 +622,48 @@ export function Transcript({
     else placeCaretAt(host, pending.codeUnit);
   }, [document]);
 
+  // 話者の変更などで発話が別の段落へ移ると、その要素は作り直されてフォーカスが外れる。
+  // 直前のキャレット（発話と位置）を覚えておき、作り直された発話へ戻す。
+  const lastCaret = useRef<{ segmentId: string; codeUnit: number } | null>(null);
+  const lostHost = useRef<Element | null>(null);
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const onSelection = () => {
+      const selection = window.getSelection();
+      if (!selection?.focusNode || !selection.isCollapsed) return;
+      if (!root.contains(selection.focusNode)) return;
+      const point = pointFromDom(selection.focusNode, selection.focusOffset);
+      if (point) lastCaret.current = point;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget) return;
+      const target = event.target;
+      if (target instanceof Element && target.hasAttribute(SEGMENT_TEXT_ATTR)) {
+        lostHost.current = target;
+      }
+    };
+    window.document.addEventListener("selectionchange", onSelection);
+    root.addEventListener("focusout", onFocusOut);
+    return () => {
+      window.document.removeEventListener("selectionchange", onSelection);
+      root.removeEventListener("focusout", onFocusOut);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const lost = lostHost.current;
+    if (!lost) return;
+    lostHost.current = null;
+    const point = lastCaret.current;
+    const active = window.document.activeElement;
+    if (lost.isConnected || !point) return;
+    if (active && active !== window.document.body) return;
+    const host = bodyRef.current?.querySelector<HTMLElement>(
+      `[${SEGMENT_TEXT_ATTR}="${CSS.escape(point.segmentId)}"]`,
+    );
+    if (host) placeCaretAt(host, point.codeUnit);
+  });
+
   const clearAutoReplaceHints = () => {
     setHiddenAutoReplace(new Set());
   };

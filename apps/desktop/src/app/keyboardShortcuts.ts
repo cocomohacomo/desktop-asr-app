@@ -14,9 +14,31 @@ export type ShortcutAction =
   | "redo"
   | "home"
   | "togglePlayback"
-  | "startRecognition";
+  | "cyclePlaybackMode"
+  | "seekBack"
+  | "seekForward"
+  | "prevSegmentPlay"
+  | "nextSegmentPlay"
+  | "startRecognition"
+  | "speakerMenu"
+  | "quickActions"
+  | "nextReview"
+  | "prevReview"
+  | "focusBoundary"
+  | "findInText"
+  | "findNext"
+  | "findPrev"
+  | "searchHistory"
+  | "openSettings"
+  | "shortcutList";
 
-export type ShortcutCategory = "ファイル" | "編集" | "再生・認識" | "表示";
+export type ShortcutCategory =
+  | "ファイル"
+  | "編集"
+  | "話者"
+  | "再生・認識"
+  | "検索"
+  | "表示";
 
 export interface ShortcutDefinition {
   action: ShortcutAction;
@@ -41,16 +63,107 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Ctrl+Y", "Ctrl+Shift+Z"],
   },
   {
+    action: "quickActions",
+    label: "その場の操作（提案・試聴・声紋登録・結合・再認識）",
+    category: "編集",
+    defaults: ["Alt+Enter"],
+  },
+  {
+    action: "nextReview",
+    label: "次の要確認箇所",
+    category: "編集",
+    defaults: ["F8"],
+  },
+  {
+    action: "prevReview",
+    label: "前の要確認箇所",
+    category: "編集",
+    defaults: ["Shift+F8"],
+  },
+  {
+    action: "speakerMenu",
+    label: "話者メニュー（割り当て・新規・管理・表示）",
+    category: "話者",
+    defaults: ["Alt+S"],
+  },
+  {
     action: "togglePlayback",
-    label: "再生 / 停止（入力中以外）",
+    label: "キャレット位置から再生 / 停止（Space は入力中以外）",
     category: "再生・認識",
-    defaults: ["Space"],
+    defaults: ["Ctrl+Space", "Space"],
+  },
+  {
+    action: "cyclePlaybackMode",
+    label: "再生モードを切り替え",
+    category: "再生・認識",
+    defaults: ["Alt+L"],
+  },
+  {
+    action: "seekBack",
+    label: "3 秒戻る",
+    category: "再生・認識",
+    defaults: ["Ctrl+["],
+  },
+  {
+    action: "seekForward",
+    label: "3 秒進む",
+    category: "再生・認識",
+    defaults: ["Ctrl+]"],
+  },
+  {
+    action: "prevSegmentPlay",
+    label: "前の発話へ移って再生",
+    category: "再生・認識",
+    defaults: ["Alt+↑"],
+  },
+  {
+    action: "nextSegmentPlay",
+    label: "次の発話へ移って再生",
+    category: "再生・認識",
+    defaults: ["Alt+↓"],
+  },
+  {
+    action: "focusBoundary",
+    label: "近くのチャンク境界へ",
+    category: "再生・認識",
+    defaults: ["Alt+B"],
   },
   {
     action: "startRecognition",
     label: "文字起こし開始",
     category: "再生・認識",
     defaults: ["Ctrl+Shift+R"],
+  },
+  {
+    action: "findInText",
+    label: "本文内を検索",
+    category: "検索",
+    defaults: ["Ctrl+F"],
+  },
+  { action: "findNext", label: "次を検索", category: "検索", defaults: ["F3"] },
+  {
+    action: "findPrev",
+    label: "前を検索",
+    category: "検索",
+    defaults: ["Shift+F3"],
+  },
+  {
+    action: "searchHistory",
+    label: "検索・履歴（全体）",
+    category: "検索",
+    defaults: ["Ctrl+Shift+F"],
+  },
+  {
+    action: "openSettings",
+    label: "設定",
+    category: "表示",
+    defaults: ["Ctrl+,"],
+  },
+  {
+    action: "shortcutList",
+    label: "ショートカット一覧",
+    category: "表示",
+    defaults: ["Ctrl+/"],
   },
 ];
 
@@ -83,7 +196,11 @@ export const FIXED_SHORTCUTS: readonly {
     label: "隣の発話と結合（話者は前側）",
     category: "編集",
   },
-  { keys: "Alt+B", label: "近くのチャンク境界へ", category: "再生・認識" },
+  {
+    keys: "Alt+1〜Alt+9 / Alt+0",
+    label: "凡例の n 番目の話者を割り当て / 未割当にする",
+    category: "話者",
+  },
   {
     keys: "↑↓ / ドラッグ（境界）",
     label: "境界を動かす",
@@ -113,7 +230,6 @@ const RESERVED: Record<string, string> = {
   "ctrl+v": "貼り付け",
   "ctrl+x": "切り取り",
   "ctrl+a": "すべて選択",
-  "ctrl+f": "検索",
   "ctrl+p": "印刷",
   "ctrl+w": "ウィンドウを閉じる",
   "ctrl+q": "終了",
@@ -130,7 +246,7 @@ export type Bindings = Record<ShortcutAction, string[]>;
 type KeyEventLike = Pick<
   KeyboardEvent,
   "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey"
->;
+> & { code?: string };
 
 const KEY_NAMES: Record<string, string> = {
   " ": "Space",
@@ -166,8 +282,17 @@ export function comboFromEvent(event: KeyEventLike): string | null {
   ) {
     return null;
   }
+  // Alt+文字は配列や OS で別の文字になる（Mac の Option など）ので、物理キーで読む。
+  const physical =
+    event.altKey && event.code
+      ? /^Key([A-Z])$/.exec(event.code)?.[1] ??
+        /^Digit([0-9])$/.exec(event.code)?.[1]
+      : undefined;
   const lower = raw.toLowerCase();
-  const name = KEY_NAMES[lower] ?? (raw.length === 1 ? raw.toUpperCase() : raw);
+  const name =
+    physical ??
+    KEY_NAMES[lower] ??
+    (raw.length === 1 ? raw.toUpperCase() : raw);
   const parts: string[] = [];
   if (event.ctrlKey || event.metaKey) parts.push("Ctrl");
   if (event.altKey) parts.push("Alt");
@@ -276,4 +401,24 @@ export function isCleanSegmentTarget(target: EventTarget | null): boolean {
   if (!el || typeof el.closest !== "function") return false;
   const segment = el.closest("[data-segment]");
   return Boolean(segment && !segment.hasAttribute("data-dirty"));
+}
+
+/** 入力中でも効かせてよい組み合わせ（Ctrl・Alt 付き、またはファンクションキー）。 */
+export function isCommandCombo(event: KeyEventLike): boolean {
+  return (
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    /^F([1-9]|1[0-9]|2[0-4])$/.test(event.key)
+  );
+}
+
+/** Alt+0〜9（話者の割り当て）。数字（0 は未割当）か null。 */
+export function speakerDigitFromEvent(event: KeyEventLike): number | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return null;
+  }
+  const fromCode = event.code ? /^(?:Digit|Numpad)([0-9])$/.exec(event.code)?.[1] : undefined;
+  const digit = fromCode ?? (/^[0-9]$/.test(event.key) ? event.key : undefined);
+  return digit === undefined ? null : Number(digit);
 }

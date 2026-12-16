@@ -142,7 +142,7 @@ describe("decideEditKey", () => {
     ).toEqual({ type: "ignore" });
   });
 
-  it("本文にいるあいだ保存以外のウィンドウショートカットは奪わない", () => {
+  it("本文にいるあいだは Ctrl・Alt 付きとファンクションキーだけ効かせ、取り消しは未確定が無いときだけ", () => {
     expect(
       decideEditKey(
         input({
@@ -161,6 +161,7 @@ describe("decideEditKey", () => {
           key: "s",
           ctrlKey: true,
           typing: true,
+          commandCombo: true,
           shortcut: "save",
         }),
       ),
@@ -185,6 +186,31 @@ describe("decideEditKey", () => {
           typing: true,
           cleanSegment: true,
           shortcut: "togglePlayback",
+        }),
+      ),
+    ).toEqual({ type: "ignore" });
+    expect(
+      decideEditKey(
+        input({
+          surface: "window",
+          key: " ",
+          ctrlKey: true,
+          typing: true,
+          commandCombo: true,
+          shortcut: "togglePlayback",
+        }),
+      ),
+    ).toEqual({ type: "shortcut", action: "togglePlayback" });
+    expect(
+      decideEditKey(
+        input({
+          surface: "window",
+          key: "s",
+          altKey: true,
+          typing: true,
+          commandCombo: true,
+          composing: true,
+          shortcut: "speakerMenu",
         }),
       ),
     ).toEqual({ type: "ignore" });

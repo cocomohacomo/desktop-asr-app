@@ -3,7 +3,9 @@ import {
   bindingProblem,
   comboFromEvent,
   FIXED_SHORTCUTS,
+  isCommandCombo,
   isTypingTarget,
+  speakerDigitFromEvent,
   overridesFrom,
   resolveBindings,
   shortcutActionFromEvent,
@@ -143,5 +145,39 @@ describe("keyboardShortcuts", () => {
     expect(bindingProblem(bindings, "save", "Ctrl+S")).toBeNull();
     expect(bindingProblem(bindings, "save", "Ctrl+K")).toBeNull();
     expect(bindingProblem(bindings, "save", "F5")).toBeNull();
+  });
+});
+
+describe("段階 7 のキー", () => {
+  it("Alt+文字・数字は物理キーで読む（Mac の Option で別の文字になっても）", () => {
+    expect(
+      comboFromEvent({ key: "ß", code: "KeyS", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
+    ).toBe("Alt+S");
+    expect(
+      speakerDigitFromEvent({ key: "¡", code: "Digit1", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
+    ).toBe(1);
+    expect(
+      speakerDigitFromEvent({ key: "0", code: "Digit0", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
+    ).toBe(0);
+    expect(
+      speakerDigitFromEvent({ key: "1", code: "Digit1", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false }),
+    ).toBeNull();
+  });
+  it("既定のキーで操作が引ける", () => {
+    const ev = (key: string, mods: Partial<Record<"ctrlKey" | "altKey" | "shiftKey", boolean>> = {}, code?: string) => ({
+      key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
+    });
+    expect(shortcutActionFromEvent(ev(" ", { ctrlKey: true }))).toBe("togglePlayback");
+    expect(shortcutActionFromEvent(ev("l", { altKey: true }, "KeyL"))).toBe("cyclePlaybackMode");
+    expect(shortcutActionFromEvent(ev("[", { ctrlKey: true }))).toBe("seekBack");
+    expect(shortcutActionFromEvent(ev("ArrowDown", { altKey: true }))).toBe("nextSegmentPlay");
+    expect(shortcutActionFromEvent(ev("Enter", { altKey: true }))).toBe("quickActions");
+    expect(shortcutActionFromEvent(ev("F8", { shiftKey: true }))).toBe("prevReview");
+    expect(shortcutActionFromEvent(ev("f", { ctrlKey: true }))).toBe("findInText");
+    expect(shortcutActionFromEvent(ev("F", { ctrlKey: true, shiftKey: true }))).toBe("searchHistory");
+    expect(shortcutActionFromEvent(ev(",", { ctrlKey: true }))).toBe("openSettings");
+    expect(shortcutActionFromEvent(ev("/", { ctrlKey: true }))).toBe("shortcutList");
+    expect(isCommandCombo(ev("F3"))).toBe(true);
+    expect(isCommandCombo(ev(" "))).toBe(false);
   });
 });

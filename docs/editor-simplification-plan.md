@@ -223,6 +223,21 @@
    - あわせて、発話の先頭の Backspace・末尾の Delete で隣と結合（話者は前側、チャンクが分かれていれば `MergeChunks` も続けて送る）。
      同じ段落の中の発話の区切りに細い縦線を出し、分割・結合が見えるようにした。結合と話者そろえは別の履歴になる（§8-3 で一括化を依頼）。
 7. **ショートカット**: 再生・話者・Backspace / Delete 結合・F8・Alt+Enter・Alt+B・Ctrl+F。
+   - 済（2026-12-16）。§5 のキーを `SHORTCUT_ACTIONS` に足し（Alt+数字は固定）、ショートカット設定で変えられる。カテゴリに「話者」「検索」を追加。
+     本文の入力中でも、Ctrl・Alt 付きとファンクションキーは効く（Space 単独は入力中は効かない）。変換中は効かない。
+     Alt+文字・Alt+数字は物理キー（`event.code`）で読む（Mac の Option で別の文字になっても）。
+     - 再生: Ctrl+Space（キャレットの発話からループ ⇔ 停止）、Alt+L（モード切替）、Ctrl+[ / Ctrl+]（±3 秒）、Alt+↑↓（前後の発話へ移って再生）。
+     - 話者: Alt+1〜9 / Alt+0（範囲選択中はその範囲、段落名で選んだ発話、キャレットの発話の順に対象）。
+       Alt+S はキャレットの位置にメニュー（`components/SpeakerMenu.tsx`）: 打って絞り込み、↑↓・Enter で割り当て、一覧に無い名前は
+       `CreateSpeaker` → `AssignSpeaker`。話者の管理（`SpeakerManager` を重ねて出す）、「本文に話者を表示」の切り替え。
+     - Alt+Enter（`components/QuickActions.tsx`）: 提案の適用・却下、試聴・声紋登録・結合・話者変更（`SegmentActions` を流用）、再認識。
+     - F8 / Shift+F8: 要確認の次・前。Alt+B: 近くの境界（`TimelineApi`）。
+     - Ctrl+F: 本文の右上に検索バー（`components/FindBar.tsx`・`app/findInText.ts`）。全角・半角、大文字・小文字を区別しない。
+       一致は CSS Custom Highlight で塗る（DOM を変えない）。Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じていまの一致を選ぶ。
+     - Ctrl+Shift+F: 検索・履歴。Ctrl+,: 設定。Ctrl+/: ショートカット一覧。
+     - 話者の変更で発話が別の段落へ移っても、キャレットを作り直された発話へ戻す（Transcript）。
+     - 境界のキーは段階 6 のとおり Shift なしの ↑↓・Enter（Shift 付きも効く）。
+     - 未対応: 用語を辞書に追加（Alt+Enter）、要確認箇所の本文中の印（提案・自動置換・ロックは既存の表示のみ）。
 8. **名前欄での話者変更**と一括置換の確認。
 9. **後始末**: 旧部品・旧保存キーの削除、ショートカット一覧と設定の置き場所の更新、プレビュー更新。
 

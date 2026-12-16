@@ -1,0 +1,131 @@
+/* キャレット位置のメニュー（Alt+S・Alt+Enter）。 */
+.menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 280px;
+  max-height: min(70vh, 520px);
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+  font-family: var(--type-ui);
+  font-size: var(--type-ui-size, 13px);
+  color: var(--text-primary);
+}
+
+.title {
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sectionTitle {
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.filter {
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.filter:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item:hover,
+.item[data-active="true"] {
+  background: var(--bg-selected);
+}
+
+.item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.key {
+  flex: 0 0 auto;
+  min-width: 14px;
+  font-family: var(--type-mono);
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.swatch {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current {
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+
+.suggestion {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.suggestionText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}

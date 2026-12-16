@@ -29,6 +29,8 @@ export interface EditKeyInput {
   typing: boolean;
   /** キャレットが本文にあり、その発話に未確定の入力が無い（Undo/Redo をコアに渡せる）。 */
   cleanSegment?: boolean;
+  /** Ctrl・Alt 付きかファンクションキー（入力中でも効かせてよい）。 */
+  commandCombo?: boolean;
   readOnly: boolean;
   shortcut: ShortcutAction | "none";
   /** 折りたたまれたキャレットが本文の先頭。 */
@@ -64,12 +66,13 @@ function arrowDirection(key: string): -1 | 1 | null {
 /** キーと範囲の有無から、分割・結合・移動・ショートカットのどれかを返す。 */
 export function decideEditKey(input: EditKeyInput): EditKeyAction {
   if (input.surface === "window") {
-    if (input.shortcut === "none") return { type: "ignore" };
-    const docHistory =
-      input.cleanSegment &&
-      (input.shortcut === "undo" || input.shortcut === "redo");
-    if (input.typing && input.shortcut !== "save" && !docHistory) {
-      return { type: "ignore" };
+    if (input.shortcut === "none" || input.composing) return { type: "ignore" };
+    if (input.typing) {
+      const history = input.shortcut === "undo" || input.shortcut === "redo";
+      // 取り消しは、未確定の入力が無い発話の上だけ文書の履歴へ（それ以外はブラウザ標準）。
+      if (history ? !input.cleanSegment : !input.commandCombo) {
+        return { type: "ignore" };
+      }
     }
     return { type: "shortcut", action: input.shortcut };
   }
