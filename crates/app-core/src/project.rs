@@ -1006,6 +1006,148 @@ mod cancelled_terminal_snapshot_tests {
         assert_ne!(next, initial);
     }
 
+    #[test]
+    fn restart_apply_requires_exact_epoch_and_advances_cursor_idempotently() {
+        use asr_adapter::{
+            AsrEvent, DurableEventJournal, EventKind, JournalOwner, open_owned_journal_reader,
+        };
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-restart-apply-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "recovered"))
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+
+        let mut reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
+        let record = reader.next_record().unwrap().unwrap();
+        assert!(core
+            .apply_recovered_journal_record(&binding, &reader, record.clone())
+            .unwrap()
+            .0);
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            1
+        );
+        assert!(
+            !core
+                .apply_recovered_journal_record(&binding, &reader, record)
+                .unwrap()
+                .0,
+            "duplicate recovery records must be idempotent"
+        );
+        let terminal = reader.next_record().unwrap().unwrap();
+        assert!(
+            !core
+                .apply_recovered_journal_record(&binding, &reader, terminal)
+                .unwrap()
+                .0
+        );
+        drop(reader);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn restart_apply_rejects_a_stale_content_epoch_before_cursor_mutation() {
+        use asr_adapter::{
+            AsrEvent, DurableEventJournal, EventKind, JournalOwner, open_owned_journal_reader,
+        };
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-restart-stale-epoch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "stale"))
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        core.advance_content_epoch();
+
+        let reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
+        let record = {
+            let mut reader = reader;
+            reader.next_record().unwrap().unwrap()
+        };
+        assert!(
+            core.apply_recovered_journal_record(&binding, &reader, record)
+                .is_err()
+        );
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            0
+        );
+        drop(reader);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     fn terminal_binding(core: &Core) -> vdoc::JournalRecoveryBinding {
         vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
             journal_id: "0123456789abcdef0123456789abcdef".into(),
