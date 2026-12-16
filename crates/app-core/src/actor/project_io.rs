@@ -224,6 +224,24 @@ impl Actor {
             }
         };
 
+        let content_epoch = match project.content_epoch() {
+            Ok(epoch) => epoch.map(|value| value.to_string()),
+            Err(error) => {
+                let event = asr_recovery_notice(
+                    "asrRecoveryInspectionFailed",
+                    format!(
+                        "ASR の内容世代を検査できませんでした: {error}。ファイルは変更していません。"
+                    ),
+                );
+                let _ = self.sender.send(Message::AsrRecoveryInspection(
+                    project_id,
+                    core_revision,
+                    vec![event],
+                ));
+                return;
+            }
+        };
+
         let mut cursors = std::collections::HashMap::new();
         let mut cursor_errors = std::collections::HashSet::new();
         for binding in bindings
@@ -247,6 +265,7 @@ impl Actor {
             let event = match inspect_asr_recovery_candidates(
                 &directory,
                 &task_project_id,
+                content_epoch.as_deref(),
                 &bindings,
                 &cursors,
                 &cursor_errors,
@@ -532,6 +551,7 @@ fn asr_recovery_notice(code: &str, message: String) -> CoreEvent {
 fn inspect_asr_recovery_candidates(
     directory: &Path,
     project_id: &str,
+    content_epoch: Option<&str>,
     bindings: &[vdoc::JournalRecoveryBinding],
     cursors: &std::collections::HashMap<String, u64>,
     cursor_errors: &std::collections::HashSet<String>,
@@ -557,7 +577,9 @@ fn inspect_asr_recovery_candidates(
         if binding.lifecycle != vdoc::RecoveryLifecycle::Active {
             continue;
         }
-        if binding.terminal_sequence.is_some()
+        if binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch.as_deref() != content_epoch
+            || binding.terminal_sequence.is_some()
             || binding.project_id != project_id
             || binding.job_id != candidate.owner.job_id
             || binding.generation != candidate.owner.generation
