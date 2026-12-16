@@ -261,3 +261,14 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     Boolean(el.isContentEditable)
   );
 }
+
+/**
+ * 本文（発話）の上で、未確定の入力が無い。
+ * このときの Ctrl+Z / Ctrl+Y はブラウザ標準の取り消しではなく文書の履歴に渡す。
+ */
+export function isCleanSegmentTarget(target: EventTarget | null): boolean {
+  const el = target as { closest?: (s: string) => Element | null } | null;
+  if (!el || typeof el.closest !== "function") return false;
+  const segment = el.closest("[data-segment]");
+  return Boolean(segment && !segment.hasAttribute("data-dirty"));
+}

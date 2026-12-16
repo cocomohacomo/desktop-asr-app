@@ -43,6 +43,7 @@ import { decideEditKey } from "./editKeyPolicy.ts";
 import {
   keysLabel,
   resolveBindings,
+  isCleanSegmentTarget,
   isTypingTarget,
   shortcutActionFromEvent,
 } from "./keyboardShortcuts.ts";
@@ -178,6 +179,7 @@ export function MainEditor({
         inSegmentText: false,
         inField: false,
         typing: isTypingTarget(event.target),
+        cleanSegment: isCleanSegmentTarget(event.target),
         readOnly: false,
         shortcut: shortcutActionFromEvent(event, bindings),
         atStart: false,

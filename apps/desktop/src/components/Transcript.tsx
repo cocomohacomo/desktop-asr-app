@@ -616,6 +616,11 @@ export function Transcript({
     if (isDirty) ids.add(segmentId);
     else ids.delete(segmentId);
     onEditingChangeRef.current?.(ids.size > 0);
+    const el = window.document.getElementById(`segment-${segmentId}`);
+    if (el) {
+      if (isDirty) el.dataset.dirty = "";
+      else delete el.dataset.dirty;
+    }
     const editingClass = styles.editing;
     if (!editingClass) return;
     window.document

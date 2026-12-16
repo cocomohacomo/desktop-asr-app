@@ -169,6 +169,29 @@ describe("decideEditKey", () => {
       decideEditKey(
         input({
           surface: "window",
+          key: "z",
+          ctrlKey: true,
+          typing: true,
+          cleanSegment: true,
+          shortcut: "undo",
+        }),
+      ),
+    ).toEqual({ type: "shortcut", action: "undo" });
+    expect(
+      decideEditKey(
+        input({
+          surface: "window",
+          key: " ",
+          typing: true,
+          cleanSegment: true,
+          shortcut: "togglePlayback",
+        }),
+      ),
+    ).toEqual({ type: "ignore" });
+    expect(
+      decideEditKey(
+        input({
+          surface: "window",
           key: "o",
           ctrlKey: true,
           typing: false,

@@ -27,6 +27,8 @@ export interface EditKeyInput {
   inSegmentText: boolean;
   inField: boolean;
   typing: boolean;
+  /** キャレットが本文にあり、その発話に未確定の入力が無い（Undo/Redo をコアに渡せる）。 */
+  cleanSegment?: boolean;
   readOnly: boolean;
   shortcut: ShortcutAction | "none";
   /** 折りたたまれたキャレットが本文の先頭。 */
@@ -61,7 +63,12 @@ function arrowDirection(key: string): -1 | 1 | null {
 export function decideEditKey(input: EditKeyInput): EditKeyAction {
   if (input.surface === "window") {
     if (input.shortcut === "none") return { type: "ignore" };
-    if (input.typing && input.shortcut !== "save") return { type: "ignore" };
+    const docHistory =
+      input.cleanSegment &&
+      (input.shortcut === "undo" || input.shortcut === "redo");
+    if (input.typing && input.shortcut !== "save" && !docHistory) {
+      return { type: "ignore" };
+    }
     return { type: "shortcut", action: input.shortcut };
   }
 
