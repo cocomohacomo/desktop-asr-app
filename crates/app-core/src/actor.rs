@@ -710,7 +710,8 @@ impl Actor {
                     }
                     None => None,
                 };
-                let Some(save_events) = self.core.save_finished_with_id(save_id, result, cached) else {
+                let Some(save_events) = self.core.save_finished_with_id(save_id, result, cached)
+                else {
                     // A delayed or duplicate completion must not consume a newer save,
                     // switch its project lock, or run post-save maintenance.
                     return true;
