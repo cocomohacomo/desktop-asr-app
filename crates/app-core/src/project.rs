@@ -687,6 +687,32 @@ impl Core {
         }
         let job_id = domain::JobId::parse(&binding.job_id)
             .ok_or_else(|| reject("Restart recovery job ID is invalid."))?;
+        let speaker_map_before = self.recognition.speakers.clone();
+        if event.kind == EventKind::Final
+            && let (Some(label), Some(name)) =
+                (event.speaker.as_deref(), event.speaker_name.as_deref())
+            && !self.recognition.speakers.iter().any(|(known, _)| known == label)
+        {
+            if let Some(existing) = self.speakers.iter().find(|speaker| speaker.name == name) {
+                self.recognition.speakers.push((label.to_owned(), existing.id));
+            } else if !self.speakers.is_empty() {
+                return Err(reject(
+                    "Restart recovery cannot safely map a speaker label to the persisted speaker list.",
+                ));
+            }
+        } else if event.kind == EventKind::Final
+            && event.speaker.is_some()
+            && !self.speakers.is_empty()
+            && !self
+                .recognition
+                .speakers
+                .iter()
+                .any(|(known, _)| Some(known.as_str()) == event.speaker.as_deref())
+        {
+            return Err(reject(
+                "Restart recovery cannot safely reconstruct the previous speaker mapping.",
+            ));
+        }
         self.recognition.job = Some(crate::recognition::ActiveJob {
             id: job_id,
             generation: domain::Generation(binding.generation),
@@ -695,7 +721,6 @@ impl Core {
         let edits_before = self.project.edits;
         let document_before = self.document().clone();
         let speakers_before = self.speakers.clone();
-        let speaker_map_before = self.recognition.speakers.clone();
         let mut events = self.apply_delivery(Delivery::Event(event));
         self.recognition.job = None;
         if final_has_text && self.document() == &document_before {
