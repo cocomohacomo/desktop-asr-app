@@ -1497,9 +1497,7 @@ impl Actor {
     /// Start a user-confirmed restart recovery for one exact journal ID from the
     /// current project's read-only inspection catalog. The actor remains the sole writer.
     fn recover_asr_journal(&mut self, journal_id: &str) -> (CommandResult, Vec<CoreEvent>) {
-        let reject = |code, message: String| {
-            (CommandResult::rejected(code, message), Vec::new())
-        };
+        let reject = |code, message: String| (CommandResult::rejected(code, message), Vec::new());
         if self.pending_recovery.is_some() {
             return reject(RejectCode::Locked, "別のASR復旧処理が進行中です。".into());
         }
@@ -1649,7 +1647,10 @@ impl Actor {
             }
         } else {
             drop(reader);
-            match self.core.open_journal_recovery_plan(&candidate.path, &binding) {
+            match self
+                .core
+                .open_journal_recovery_plan(&candidate.path, &binding)
+            {
                 Ok(plan) => plan,
                 Err(error) => {
                     return reject(
@@ -1705,7 +1706,8 @@ impl Actor {
                 None => {
                     events.push(restart_recovery_notice(
                         "asrRecoveryFailed",
-                        "復旧計画が失われたため処理を中止しました。元ジャーナルは保持しています。".into(),
+                        "復旧計画が失われたため処理を中止しました。元ジャーナルは保持しています。"
+                            .into(),
                     ));
                     return events;
                 }
@@ -1734,7 +1736,7 @@ impl Actor {
                                 }
                                 return events;
                             }
-                        },
+                        }
                         Err(error) => {
                             self.pending_recovery = None;
                             events.push(restart_recovery_notice(
@@ -1826,7 +1828,9 @@ impl Actor {
                 self.pending_recovery = None;
                 vec![restart_recovery_notice(
                     "asrRecoveryFailed",
-                    format!("復旧スナップショットの検証に失敗しました: {reason}。元ジャーナルは保持しています。"),
+                    format!(
+                        "復旧スナップショットの検証に失敗しました: {reason}。元ジャーナルは保持しています。"
+                    ),
                 )]
             }
         }
