@@ -68,6 +68,7 @@ pub struct JournalRecoveryPlan {
     binding: vdoc::JournalRecoveryBinding,
     reader: asr_adapter::OwnedJournalReader,
     starting_cursor: u64,
+    terminal_record: bool,
 }
 
 impl JournalRecoveryPlan {
@@ -81,6 +82,10 @@ impl JournalRecoveryPlan {
 
     pub fn starting_cursor(&self) -> u64 {
         self.starting_cursor
+    }
+
+    pub fn has_terminal_record(&self) -> bool {
+        self.terminal_record
     }
 
     pub fn next_record(
@@ -437,8 +442,10 @@ impl Core {
                     && reader.last_sequence() == terminal_sequence
             }
             vdoc::RecoveryLifecycle::Interrupted => {
-                reader.terminal_sequence().is_none()
-                    && reader.last_sequence() == terminal_sequence
+                reader.last_sequence() == terminal_sequence
+                    && reader
+                        .terminal_sequence()
+                        .is_none_or(|sequence| sequence == terminal_sequence)
             }
             vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
         };
@@ -452,6 +459,7 @@ impl Core {
             binding: binding.clone(),
             reader,
             starting_cursor: cursor,
+            terminal_record: reader.terminal_sequence().is_some(),
         })
     }
 
@@ -481,7 +489,9 @@ impl Core {
             || reader.owner().job_id != binding.job_id
             || reader.owner().generation != binding.generation
             || reader.session_id() != Some(binding.session_id.as_str())
-            || reader.terminal_sequence().is_some()
+            || reader
+                .terminal_sequence()
+                .is_some_and(|sequence| sequence != reader.last_sequence())
             || reader.last_sequence() == 0
         {
             return Err(fail("Active journal cannot be safely frozen as an interrupted recovery."));
@@ -510,6 +520,7 @@ impl Core {
             binding: interrupted,
             reader,
             starting_cursor,
+            terminal_record: reader.terminal_sequence().is_some(),
         })
     }
 
@@ -599,7 +610,7 @@ impl Core {
             return Err(reject("Restart recovery record belongs to a stale generation."));
         }
         if record.terminal {
-            if binding.lifecycle != vdoc::RecoveryLifecycle::Completed
+            if !plan.has_terminal_record()
                 || record.sequence != terminal_sequence
                 || record.event.is_some()
             {
@@ -616,10 +627,10 @@ impl Core {
             }
             return Ok((false, Vec::new()));
         }
-        let outside_boundary = match binding.lifecycle {
-            vdoc::RecoveryLifecycle::Completed => record.sequence >= terminal_sequence,
-            vdoc::RecoveryLifecycle::Interrupted => record.sequence > terminal_sequence,
-            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => true,
+        let outside_boundary = if plan.has_terminal_record() {
+            record.sequence >= terminal_sequence
+        } else {
+            record.sequence > terminal_sequence
         };
         if outside_boundary {
             return Err(reject("Restart recovery record is outside the terminal boundary."));
@@ -694,12 +705,12 @@ impl Core {
         let terminal_sequence = binding
             .terminal_sequence
             .ok_or_else(|| fail("Recovery binding has no terminal sequence."))?;
-        let expected_cursor = match binding.lifecycle {
-            vdoc::RecoveryLifecycle::Completed => terminal_sequence - 1,
-            vdoc::RecoveryLifecycle::Interrupted => terminal_sequence,
-            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => {
-                return Err(fail("Recovery lifecycle is not eligible for durable replay."));
-            }
+        let expected_cursor = if plan.has_terminal_record() {
+            terminal_sequence - 1
+        } else if binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted {
+            terminal_sequence
+        } else {
+            return Err(fail("Recovery lifecycle is not eligible for durable replay."));
         };
         if saved
             .preserved
