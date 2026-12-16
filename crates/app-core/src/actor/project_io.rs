@@ -569,9 +569,7 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
         JournalError::CursorAheadOfJournal { .. } => {
             RecoveryCandidateOutcome::CursorUnavailableOrAhead
         }
-        JournalError::ChangedAfterValidation { .. } => {
-            RecoveryCandidateOutcome::JournalChanged
-        }
+        JournalError::ChangedAfterValidation { .. } => RecoveryCandidateOutcome::JournalChanged,
         JournalError::OwnerRequired | JournalError::SessionIdentityRequired => {
             RecoveryCandidateOutcome::UnknownLegacyOwnership
         }
@@ -651,14 +649,13 @@ fn classify_recovery_candidate(
                 let boundary_matches = match binding.lifecycle {
                     vdoc::RecoveryLifecycle::Completed => {
                         inspection.terminal_sequence == binding.terminal_sequence
-                            && inspection.last_sequence
-                                == binding.terminal_sequence.unwrap_or(0)
+                            && inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
                     }
                     vdoc::RecoveryLifecycle::Interrupted => {
                         inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
-                            && inspection.terminal_sequence.is_none_or(|sequence| {
-                                Some(sequence) == binding.terminal_sequence
-                            })
+                            && inspection
+                                .terminal_sequence
+                                .is_none_or(|sequence| Some(sequence) == binding.terminal_sequence)
                     }
                     vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
                 };
