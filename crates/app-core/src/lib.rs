@@ -59,7 +59,7 @@ pub use db_backup::{
     DB_BACKUP_GENERATIONS, DB_BACKUP_INTERVAL, DbBackupInfo, DbBackups, Sealer, losses,
 };
 pub use playback::{PlaybackAction, PlaybackState, RATE_RANGE};
-pub use project::{ProjectState, SaveRequest, app_stamp};
+pub use project::{JournalRecoveryPlan, ProjectState, SaveRequest, app_stamp};
 pub use recognition::{
     ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
 };
