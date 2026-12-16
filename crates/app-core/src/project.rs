@@ -1503,7 +1503,7 @@ mod cancelled_terminal_snapshot_tests {
         let boundary_outcome =
             vdoc::save(&boundary_request.target, &boundary_request.snapshot).unwrap();
         if boundary_outcome.durability == SaveDurability::Confirmed {
-            core.verify_interrupted_recovery_save(&boundary_outcome, &plan)
+            core.verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
                 .unwrap();
         } else {
             assert!(core
