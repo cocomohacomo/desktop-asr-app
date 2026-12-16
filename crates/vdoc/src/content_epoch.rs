@@ -66,10 +66,9 @@ mod tests {
     #[test]
     fn unrelated_project_metadata_is_preserved() {
         let mut preserved = Preserved::default();
-        preserved.project_extra.insert(
-            "custom".into(),
-            serde_json::json!({"keep": true}),
-        );
+        preserved
+            .project_extra
+            .insert("custom".into(), serde_json::json!({"keep": true}));
         preserved.set_content_epoch(Id16::parse("0123456789abcdef").unwrap());
         assert_eq!(
             preserved.project_extra.get("custom"),
