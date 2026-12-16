@@ -446,10 +446,11 @@ impl Core {
     /// the subsequent atomic snapshot save and reopen verification.
     pub fn apply_recovered_journal_record(
         &mut self,
-        binding: &vdoc::JournalRecoveryBinding,
-        reader: &asr_adapter::OwnedJournalReader,
+        plan: &JournalRecoveryPlan,
         record: asr_adapter::JournalRecord,
     ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+        let binding = plan.binding();
+        let reader = plan.reader();
         let reject = |message: &str| {
             VdocError::new(VdocErrorKind::Conflict, message)
         };
@@ -548,13 +549,14 @@ impl Core {
 
     /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
     ///
-    /// The caller must keep the validated journal reader alive until this check succeeds.
+    /// The plan owns the validated journal reader until this check succeeds.
     /// A replacement with unavailable directory durability is not an acknowledgement.
     pub fn verify_recovered_journal_save(
         &self,
         outcome: &SaveOutcome,
-        binding: &vdoc::JournalRecoveryBinding,
+        plan: &JournalRecoveryPlan,
     ) -> vdoc::VdocResult<()> {
+        let binding = plan.binding();
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         if outcome.durability != SaveDurability::Confirmed {
             return Err(fail("Restart recovery snapshot durability is not confirmed."));
