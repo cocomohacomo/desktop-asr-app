@@ -109,9 +109,8 @@ impl OwnedJournalReader {
                 self.previous_sequence,
                 false,
             )?
-            .ok_or(JournalError::InvalidHeader {
+            .ok_or(JournalError::ChangedAfterValidation {
                 offset: self.next_offset,
-                reason: "journal changed after read-only validation",
             })?;
             if record.generation != self.owner.generation {
                 return Err(JournalError::InvalidHeader {
@@ -170,6 +169,7 @@ pub enum JournalError {
     Io(io::Error),
     Encode(serde_json::Error),
     InvalidHeader { offset: u64, reason: &'static str },
+    ChangedAfterValidation { offset: u64 },
     ChecksumMismatch { offset: u64 },
     NonMonotonicSequence { offset: u64 },
     CursorAheadOfJournal { applied: u64, last_sequence: u64 },
@@ -186,6 +186,9 @@ impl std::fmt::Display for JournalError {
             Self::Encode(e) => write!(f, "ASR event journal encoding: {e}"),
             Self::InvalidHeader { offset, reason } => {
                 write!(f, "invalid ASR journal record at {offset}: {reason}")
+            }
+            Self::ChangedAfterValidation { offset } => {
+                write!(f, "ASR journal changed after read-only validation at {offset}")
             }
             Self::ChecksumMismatch { offset } => {
                 write!(f, "ASR journal checksum mismatch at {offset}")
