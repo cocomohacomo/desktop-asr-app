@@ -2,8 +2,8 @@
 .pane {
   display: flex;
   flex-direction: column;
-  width: var(--layout-waveform-width);
-  min-width: 160px;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   background: var(--bg-surface);
@@ -19,13 +19,25 @@
 .header {
   display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.headRow {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.toolRow {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  min-height: 48px;
-  height: auto;
-  padding: 4px 8px 4px 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 6px 10px;
 }
 
 .title {

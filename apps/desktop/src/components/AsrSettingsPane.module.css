@@ -253,3 +253,16 @@
   align-items: center;
   gap: 4px;
 }
+
+.labelRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

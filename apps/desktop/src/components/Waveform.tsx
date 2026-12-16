@@ -306,9 +306,7 @@ export function Waveform({
     if (!document?.audio) return;
     const step = selectionStepSamples(rate, zoom);
     const next = nudgeWaveformRange(
-      draft?.kind === "range"
-        ? { anchor: draft.from, focus: draft.to }
-        : null,
+      draft?.kind === "range" ? { anchor: draft.from, focus: draft.to } : null,
       playbackPosition,
       direction,
       step,
@@ -321,8 +319,7 @@ export function Waveform({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const shiftArrow =
-      event.shiftKey &&
-      (event.key === "ArrowUp" || event.key === "ArrowDown");
+      event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown");
     if (shiftArrow && draft?.kind !== "boundary") {
       event.preventDefault();
       event.stopPropagation();
@@ -485,69 +482,75 @@ export function Waveform({
       aria-label="縦型波形"
     >
       <div className={styles.header}>
-        {!embedded && <h2 className={styles.title}>波形</h2>}
-        {canShowChannelView && (
-          <button
-            type="button"
-            className={styles.channelToggle}
-            aria-pressed={effectivePerChannel}
-            onClick={() => setPerChannel((value) => !value)}
-          >
-            {effectivePerChannel ? "統合" : "チャンネル別"}
-          </button>
+        {(!embedded || onCollapse) && (
+          <div className={styles.headRow}>
+            {!embedded && <h2 className={styles.title}>波形</h2>}
+            <span className={styles.spacer} />
+            {onCollapse && (
+              <IconButton
+                icon={PanelRightClose}
+                label={hideHint}
+                onClick={onCollapse}
+              />
+            )}
+          </div>
         )}
-        <div className={styles.zoomControls} aria-label="波形の拡大縮小">
-          <button
-            type="button"
-            className={styles.zoomButton}
-            aria-label="波形を縮小"
-            title="波形を縮小（Ctrl+ホイール下）"
-            disabled={zoom <= 0.5}
-            onClick={() => setZoomAt(zoom - 0.25)}
-          >
-            <Minus size={13} aria-hidden="true" />
-          </button>
-          <span className={styles.zoomValue}>{Math.round(zoom * 100)}%</span>
-          <button
-            type="button"
-            className={styles.zoomButton}
-            aria-label="波形を拡大"
-            title="波形を拡大（Ctrl+ホイール上）"
-            disabled={zoom >= 4}
-            onClick={() => setZoomAt(zoom + 0.25)}
-          >
-            <Plus size={13} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={styles.zoomButton}
-            aria-label="波形の倍率をリセット"
-            title="波形の倍率を100%に戻す"
-            disabled={zoom === 1}
-            onClick={() => setZoomAt(1)}
-          >
-            <RotateCcw size={12} aria-hidden="true" />
-          </button>
+        <div className={styles.toolRow}>
+          {canShowChannelView && (
+            <button
+              type="button"
+              className={styles.channelToggle}
+              aria-pressed={effectivePerChannel}
+              onClick={() => setPerChannel((value) => !value)}
+            >
+              {effectivePerChannel ? "統合" : "チャンネル別"}
+            </button>
+          )}
+          <div className={styles.zoomControls} aria-label="波形の拡大縮小">
+            <button
+              type="button"
+              className={styles.zoomButton}
+              aria-label="波形を縮小"
+              title="波形を縮小（Ctrl+ホイール下）"
+              disabled={zoom <= 0.5}
+              onClick={() => setZoomAt(zoom - 0.25)}
+            >
+              <Minus size={13} aria-hidden="true" />
+            </button>
+            <span className={styles.zoomValue}>{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              className={styles.zoomButton}
+              aria-label="波形を拡大"
+              title="波形を拡大（Ctrl+ホイール上）"
+              disabled={zoom >= 4}
+              onClick={() => setZoomAt(zoom + 0.25)}
+            >
+              <Plus size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={styles.zoomButton}
+              aria-label="波形の倍率をリセット"
+              title="波形の倍率を100%に戻す"
+              disabled={zoom === 1}
+              onClick={() => setZoomAt(1)}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+            </button>
+          </div>
+          {syncMode === "synced" ? (
+            <span className={styles.sync}>
+              <Link2 size={14} aria-hidden="true" />
+              {recording ? "録音に追従" : "同期中"}
+            </span>
+          ) : (
+            <button type="button" className={styles.resync} onClick={onResync}>
+              <Link2Off size={14} aria-hidden="true" />
+              同期に戻す
+            </button>
+          )}
         </div>
-        {syncMode === "synced" ? (
-          <span className={styles.sync}>
-            <Link2 size={14} aria-hidden="true" />
-            {recording ? "録音に追従" : "同期中"}
-          </span>
-        ) : (
-          <button type="button" className={styles.resync} onClick={onResync}>
-            <Link2Off size={14} aria-hidden="true" />
-            同期に戻す
-          </button>
-        )}
-        <span className={styles.spacer} />
-        {onCollapse && (
-          <IconButton
-            icon={PanelRightClose}
-            label={hideHint}
-            onClick={onCollapse}
-          />
-        )}
       </div>
       <div
         ref={scrollRef}
@@ -677,10 +680,7 @@ export function Waveform({
               />
             )}
           {!draft && recognitionLocks?.[0] && (
-            <ContextWindow
-              preview={recognitionLocks[0].window}
-              total={total}
-            />
+            <ContextWindow preview={recognitionLocks[0].window} total={total} />
           )}
           {draft?.kind === "boundary" && draftTop != null && (
             <div
@@ -738,10 +738,10 @@ export function Waveform({
                   : recognitionLocks.length > 0
                     ? "再認識中（前・指定・後）"
                     : channelPeaksIncomplete
-                  ? "一部のチャンネルの波形を取得できません"
-                  : waveform?.state === "preparing"
-                    ? "波形を準備中…"
-                    : (waveform?.reason ?? "波形の取得に失敗")}
+                      ? "一部のチャンネルの波形を取得できません"
+                      : waveform?.state === "preparing"
+                        ? "波形を準備中…"
+                        : (waveform?.reason ?? "波形の取得に失敗")}
           </div>
         )}
       </div>
@@ -771,8 +771,7 @@ function ContextWindow({
 }) {
   if (total <= 0) return null;
   const top = (preview.target.start / total) * 100;
-  const height =
-    ((preview.target.end - preview.target.start) / total) * 100;
+  const height = ((preview.target.end - preview.target.start) / total) * 100;
   return (
     <>
       {preview.before.kind === "audio" && (

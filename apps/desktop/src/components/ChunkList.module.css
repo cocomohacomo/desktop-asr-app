@@ -129,9 +129,9 @@
 .item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
   height: 43px;
-  padding: 0 14px 0 14px;
+  padding: 0 14px 0 6px;
   border-bottom: 1px solid var(--border-subtle);
   border-left: 3px solid transparent;
   cursor: pointer;
@@ -153,6 +153,7 @@
 
 .meta {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 1px;
   min-width: 0;
@@ -228,4 +229,243 @@
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+/* チャンク・発話のリアルタイムフィードバック */
+.live {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.liveHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--type-ui-size);
+}
+
+.liveState {
+  font-weight: 600;
+}
+
+.liveCount {
+  margin-left: auto;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state-disabled);
+  flex: none;
+}
+
+.dot_recording {
+  background: var(--state-recording);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.dot_running {
+  background: var(--state-playing);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot_recording,
+  .dot_running {
+    animation: none;
+  }
+}
+
+.bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  background: var(--state-success);
+  transition: width 0.3s ease;
+}
+
+.liveChips {
+  display: flex;
+  gap: 6px;
+  font-size: var(--type-meta-size);
+}
+
+.chipRunning,
+.chipError {
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid currentColor;
+  background: transparent;
+  font: inherit;
+}
+
+.chipRunning {
+  color: var(--state-playing);
+}
+
+.chipError {
+  color: var(--state-error);
+  cursor: pointer;
+}
+
+.partial,
+.lastFinal,
+.partialEmpty {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: 1.5;
+  text-align: left;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.partial {
+  color: var(--state-partial);
+}
+
+.lastFinal {
+  cursor: pointer;
+}
+
+.lastFinal:hover {
+  color: var(--state-selected);
+}
+
+.partialEmpty {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.partialLabel {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.group {
+  list-style: none;
+}
+
+.expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: none;
+}
+
+.expand:hover {
+  background: var(--bg-pressed);
+}
+
+.segCount {
+  margin-left: 6px;
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.liveItem {
+  border-left-color: var(--state-playing);
+}
+
+.segments {
+  margin: 0;
+  padding: 2px 0 6px;
+  list-style: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.segment,
+.segmentPartial,
+.segmentEmpty {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 14px 5px 32px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.segment {
+  cursor: pointer;
+}
+
+.segment:hover {
+  background: var(--bg-hover);
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.segmentActive {
+  border-left-color: var(--state-selected);
+  background: var(--bg-selected);
+}
+
+.segmentLocked {
+  color: var(--text-secondary);
+}
+
+.segmentPartial {
+  color: var(--state-partial);
+}
+
+.segmentEmpty {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.segmentMeta {
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  color: var(--text-secondary);
+}
+
+.segmentText {
+  font-size: var(--type-ui-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }

@@ -57,7 +57,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "toggleLeft",
-    label: "左ペインの開閉",
+    label: "左ペイン（チャンク・発話）の開閉",
     category: "表示",
     defaults: ["Ctrl+1"],
   },
@@ -69,7 +69,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "toggleRight",
-    label: "右ペインの開閉",
+    label: "右ペイン（波形）の開閉",
     category: "表示",
     defaults: ["Ctrl+3"],
   },
@@ -88,8 +88,16 @@ export const FIXED_SHORTCUTS: readonly {
     label: "破棄 / 仮境界取消",
     category: "編集",
   },
-  { keys: "Shift+Enter（本文・範囲なし）", label: "チャンクと発話を分割", category: "編集" },
-  { keys: "Shift+Enter（範囲選択）", label: "選択範囲のチャンクと発話を結合", category: "編集" },
+  {
+    keys: "Shift+Enter（本文・範囲なし）",
+    label: "チャンクと発話を分割",
+    category: "編集",
+  },
+  {
+    keys: "Shift+Enter（範囲選択）",
+    label: "選択範囲のチャンクと発話を結合",
+    category: "編集",
+  },
   { keys: "Shift+↑↓（本文）", label: "文字範囲選択（標準）", category: "編集" },
   { keys: "Shift+↑↓（波形）", label: "仮境界を微調整", category: "再生・認識" },
   {

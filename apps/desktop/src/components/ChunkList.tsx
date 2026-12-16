@@ -3,18 +3,35 @@ import type {
   ChunkState,
   Command,
   DocumentView,
+  PartialView,
   RecognitionLock,
   RepresentativeSpeakerView,
+  SegmentView,
 } from "@desktop-asr/contract";
 import {
   CircleAlert,
   CircleCheck,
   CircleDashed,
+  ChevronDown,
+  ChevronRight,
   LoaderCircle,
   PanelLeftClose,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import {
+  chunkProgress,
+  excerpt,
+  liveChunkId,
+  partialTail,
+  segmentsByChunk,
+} from "../app/chunkFeedback.ts";
 import { formatClock, formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -31,11 +48,34 @@ export interface ChunkListProps {
   onCollapse?: () => void;
   /** 録音中（最後のチャンクが録音中のチャンク）。 */
   recording?: boolean;
-  /** 渡すと、このペインの中身を波形にする。同期と倍率は波形側の操作。 */
-  waveform?: (selection: {
-    selected: ReadonlySet<string>;
-    selectChunk: (chunkId: string, event: MouseEvent) => void;
-  }) => ReactNode;
+  /** 認識が動いている。 */
+  asrRunning?: boolean;
+  /** 認識途中の本文（流れてくる Partial）。 */
+  partial?: PartialView | null;
+  /** 選んだチャンク（右の波形と共有する）。 */
+  selected: ReadonlySet<string>;
+  onSelectedChange: (next: Set<string>) => void;
+  /** 本文で今いる発話（その発話のチャンクを開いて強調する）。 */
+  activeSegmentId?: string | null;
+  /** 発話を押したとき（本文のその発話へ移る）。 */
+  onJumpToSegment?: (segmentId: string) => void;
+}
+
+/** クリックでのチャンクの選び方（Ctrl・⌘・Shift で足す・外す。同じ 1 件をもう一度押すと外す）。 */
+export function nextChunkSelection(
+  current: ReadonlySet<string>,
+  chunkId: string,
+  event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+): Set<string> {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) {
+    const next = new Set(current);
+    if (next.has(chunkId)) next.delete(chunkId);
+    else next.add(chunkId);
+    return next;
+  }
+  return current.size === 1 && current.has(chunkId)
+    ? new Set()
+    : new Set([chunkId]);
 }
 
 /**
@@ -119,7 +159,21 @@ export function areAdjacent(
   return true;
 }
 
-/** Left / ChunkList（APP-01 / APP-05 再認識・MergeChunks）。 */
+function segmentSpeaker(
+  segment: SegmentView,
+  names: Map<string, string>,
+): string {
+  const ids = [...new Set(segment.speakerSpans.map((s) => s.speakerId))];
+  if (ids.length === 0 || ids[0] == null) return "話者なし";
+  if (ids.length > 1) return `複数（${ids.length}）`;
+  return names.get(ids[0]) ?? "話者";
+}
+
+/**
+ * Left / チャンク・発話のリアルタイムフィードバック（APP-01 / APP-05）。
+ * 上に今の状態（録音・認識・進み・認識途中の本文・直近の確定）、下にチャンクの一覧。
+ * チャンクを開くと、その中の発話が流れて見える。発話を押すと本文のその発話へ移る。
+ */
 export function ChunkList({
   document,
   recognitionLocks,
@@ -128,22 +182,42 @@ export function ChunkList({
   onCommand,
   onCollapse,
   recording = false,
-  waveform,
+  asrRunning = false,
+  partial = null,
+  selected,
+  onSelectedChange,
+  activeSegmentId = null,
+  onJumpToSegment,
 }: ChunkListProps) {
   const closeHint = useShortcutHint("左ペインを閉じる", "toggleLeft");
   const rate = document?.audio?.sampleRate ?? 16_000;
   const chunks = document?.chunks ?? [];
+  const segments = document?.segments ?? [];
   const speakers = document?.speakers ?? [];
   const names = useMemo(
     () =>
       new Map(speakers.map((speaker) => [speaker.id, speaker.name] as const)),
     [speakers],
   );
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const byChunk = useMemo(() => segmentsByChunk(segments), [segments]);
+  const progress = useMemo(() => chunkProgress(chunks), [chunks]);
+  const live = liveChunkId(chunks, recording);
+  const activeChunkIds = useMemo(() => {
+    const seg = segments.find((s) => s.id === activeSegmentId);
+    return new Set(seg?.chunkIds ?? []);
+  }, [segments, activeSegmentId]);
+  const lastSegment = segments.at(-1) ?? null;
+
   const [focusIndex, setFocusIndex] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  /** 手で開け閉めしたチャンク（true 開く / false 閉じる）。無ければ自動（今のチャンク・今いる発話）。 */
+  const [manual, setManual] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
+  const isOpen = (chunkId: string) =>
+    manual.get(chunkId) ?? (chunkId === live || activeChunkIds.has(chunkId));
   const visible = useMemo(
     () =>
       chunks
@@ -151,36 +225,36 @@ export function ChunkList({
         .filter(({ chunk }) => filter === "all" || chunk.state === filter),
     [chunks, filter],
   );
-  const toggle = (chunkId: string) => {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(chunkId)) next.delete(chunkId);
-      else next.add(chunkId);
-      return next;
-    });
-  };
+  const setSelected = (
+    next: Set<string> | ((current: ReadonlySet<string>) => Set<string>),
+  ) => onSelectedChange(typeof next === "function" ? next(selected) : next);
+  const toggle = (chunkId: string) =>
+    setSelected((current) =>
+      nextChunkSelection(current, chunkId, {
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+      }),
+    );
 
   const indexOf = useMemo(
     () => new Map(chunks.map((chunk, index) => [chunk.id, index] as const)),
     [chunks],
   );
-  const selectChunk = (chunkId: string, event: MouseEvent) => {
-    const index = indexOf.get(chunkId) ?? 0;
-    setFocusIndex(index);
-    if (event.ctrlKey || event.metaKey || event.shiftKey) {
-      toggle(chunkId);
-      return;
-    }
-    setSelected((current) =>
-      current.size === 1 && current.has(chunkId)
-        ? new Set()
-        : new Set([chunkId]),
-    );
-  };
   const canMerge = useMemo(
     () => areAdjacent(indexOf, selected),
     [indexOf, selected],
   );
+
+  // 今のチャンクが増えたら（録音・認識が進んだら）見えるところへ送る。
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (!live) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-chunk-id="${live}"]`,
+    );
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [live]);
 
   const mergeSelected = async () => {
     if (!document || !canMerge) {
@@ -231,6 +305,14 @@ export function ChunkList({
         next.add(neighbor.id);
         return next;
       });
+      return;
+    }
+    // 左右（Shift なし）でチャンクの発話を開け閉めする。
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      const current = chunks[focusIndex];
+      if (!current) return;
+      event.preventDefault();
+      setManual((m) => new Map(m).set(current.id, event.key === "ArrowRight"));
     }
     if (event.key === " " || event.key === "Enter") {
       const current = chunks[focusIndex];
@@ -250,15 +332,23 @@ export function ChunkList({
     }
   };
 
+  const liveState = recording ? "recording" : asrRunning ? "running" : "idle";
+  const liveLabel = {
+    recording: "録音中",
+    running: "認識中",
+    idle: "待機中",
+  }[liveState];
+  const partialText = partial?.text.trim() ? partialTail(partial.text) : null;
+
   return (
     <aside
       className={compact ? `${styles.pane} ${styles.compact}` : styles.pane}
-      aria-label="チャンク一覧"
+      aria-label="チャンク・発話"
       tabIndex={0}
       onKeyDown={onListKeyDown}
     >
       <div className={styles.header}>
-        <h2 className={styles.title}>{waveform ? "波形" : "チャンク"}</h2>
+        <h2 className={styles.title}>チャンク・発話</h2>
         {onCollapse && (
           <IconButton
             icon={PanelLeftClose}
@@ -267,7 +357,73 @@ export function ChunkList({
           />
         )}
       </div>
-      {!compact && !waveform && (
+
+      {!compact && (
+        <section
+          className={styles.live}
+          aria-label="今の認識"
+          aria-live="polite"
+        >
+          <div className={styles.liveHead}>
+            <span className={`${styles.dot} ${styles[`dot_${liveState}`]}`} />
+            <span className={styles.liveState}>{liveLabel}</span>
+            <span className={styles.liveCount}>
+              認識済み {progress.recognized} / {progress.total}
+            </span>
+          </div>
+          <div
+            className={styles.bar}
+            role="progressbar"
+            aria-label="認識済みのチャンク"
+            aria-valuemin={0}
+            aria-valuemax={progress.total}
+            aria-valuenow={progress.recognized}
+          >
+            <span style={{ width: `${Math.round(progress.ratio * 100)}%` }} />
+          </div>
+          {(progress.recognizing > 0 || progress.error > 0) && (
+            <div className={styles.liveChips}>
+              {progress.recognizing > 0 && (
+                <span className={styles.chipRunning}>
+                  認識中 {progress.recognizing}
+                </span>
+              )}
+              {progress.error > 0 && (
+                <button
+                  type="button"
+                  className={styles.chipError}
+                  onClick={() => setFilter("error")}
+                >
+                  エラー {progress.error}
+                </button>
+              )}
+            </div>
+          )}
+          {partialText ? (
+            <p className={styles.partial}>
+              <span className={styles.partialLabel}>認識途中</span>
+              {partialText}
+            </p>
+          ) : lastSegment ? (
+            <button
+              type="button"
+              className={styles.lastFinal}
+              onClick={() => onJumpToSegment?.(lastSegment.id)}
+            >
+              <span className={styles.partialLabel}>
+                直近の確定 · {formatShort(lastSegment.start, rate)}
+              </span>
+              {excerpt(lastSegment.text, 48) || "（本文なし）"}
+            </button>
+          ) : (
+            <p className={styles.partialEmpty}>
+              録音か文字起こしを始めると、ここに認識の様子が流れます。
+            </p>
+          )}
+        </section>
+      )}
+
+      {!compact && (
         <div className={styles.tools}>
           <div className={styles.summary}>
             <span>全 {chunks.length} チャンク</span>
@@ -335,12 +491,13 @@ export function ChunkList({
           ))}
         </div>
       )}
-      {waveform ? (
-        <div className={styles.waveHost}>
-          {waveform({ selected, selectChunk })}
-        </div>
-      ) : (
-      <ol className={styles.list} role="listbox" aria-multiselectable="true">
+      <ol
+        ref={listRef}
+        className={styles.list}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label="チャンク"
+      >
         {chunks.length === 0 && (
           <li className={styles.empty}>
             録音または音声の取り込みでチャンクができます。
@@ -351,61 +508,131 @@ export function ChunkList({
           const focused = index === focusIndex;
           const info = STATE_INFO[chunk.state];
           const Icon = info.icon;
+          const open = !compact && isOpen(chunk.id);
+          const chunkSegments = byChunk.get(chunk.id) ?? [];
+          const isLive = chunk.id === live;
+          const Chevron = open ? ChevronDown : ChevronRight;
           return (
             <li
               key={chunk.id}
-              className={[
-                styles.item,
-                focused ? styles.focused : "",
-                checked ? styles.selected : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              role="option"
-              aria-selected={checked}
-              title={speakerLabel(chunk.representativeSpeaker, names)}
-              onClick={(event) => {
-                setFocusIndex(index);
-                if (compact) return;
-                if (event.ctrlKey || event.metaKey || event.shiftKey) {
-                  toggle(chunk.id);
-                } else {
-                  setSelected((cur) =>
-                    cur.size === 1 && cur.has(chunk.id)
-                      ? new Set()
-                      : new Set([chunk.id]),
-                  );
-                }
-              }}
+              data-chunk-id={chunk.id}
+              className={styles.group}
+              role="presentation"
             >
-              <div className={styles.meta}>
-                <span className={styles.name}>{chunkName(index)}</span>
-                <span className={styles.time}>
-                  {formatShort(chunk.start, rate)} –{" "}
-                  {formatShort(chunk.end, rate)}
-                </span>
+              <div
+                className={[
+                  styles.item,
+                  focused ? styles.focused : "",
+                  checked ? styles.selected : "",
+                  isLive ? styles.liveItem : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                role="option"
+                aria-selected={checked}
+                aria-expanded={compact ? undefined : open}
+                title={speakerLabel(chunk.representativeSpeaker, names)}
+                onClick={(event) => {
+                  setFocusIndex(index);
+                  if (compact) return;
+                  setSelected((cur) =>
+                    nextChunkSelection(cur, chunk.id, event),
+                  );
+                }}
+              >
+                {!compact && (
+                  <button
+                    type="button"
+                    className={styles.expand}
+                    aria-label={open ? "発話を閉じる" : "発話を開く"}
+                    tabIndex={-1}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setManual((m) => new Map(m).set(chunk.id, !open));
+                    }}
+                  >
+                    <Chevron size={14} aria-hidden="true" />
+                  </button>
+                )}
+                <div className={styles.meta}>
+                  <span className={styles.name}>
+                    {chunkName(index)}
+                    {chunkSegments.length > 0 && (
+                      <span className={styles.segCount}>
+                        {chunkSegments.length} 発話
+                      </span>
+                    )}
+                  </span>
+                  <span className={styles.time}>
+                    {formatShort(chunk.start, rate)} –{" "}
+                    {formatShort(chunk.end, rate)}
+                  </span>
+                </div>
+                {checked ? (
+                  <span className={styles.selectedLabel}>選択中</span>
+                ) : recording && index === chunks.length - 1 ? (
+                  <span className={styles.liveLabel}>録音中</span>
+                ) : chunkLockLabel(chunk, recognitionLocks) ? (
+                  <span className={styles.lockLabel}>
+                    {chunkLockLabel(chunk, recognitionLocks)}
+                  </span>
+                ) : (
+                  <Icon
+                    size={16}
+                    className={`${styles.state} ${styles[STATE_CLASS[chunk.state]] ?? ""}`}
+                    aria-label={info.label}
+                  />
+                )}
               </div>
-              {checked ? (
-                <span className={styles.selectedLabel}>選択中</span>
-              ) : recording && index === chunks.length - 1 ? (
-                <span className={styles.liveLabel}>録音中</span>
-              ) : chunkLockLabel(chunk, recognitionLocks) ? (
-                <span className={styles.lockLabel}>
-                  {chunkLockLabel(chunk, recognitionLocks)}
-                </span>
-              ) : (
-                <Icon
-                  size={16}
-                  className={`${styles.state} ${styles[STATE_CLASS[chunk.state]] ?? ""}`}
-                  aria-label={info.label}
-                />
+              {open && (
+                <ul
+                  className={styles.segments}
+                  aria-label={`${chunkName(index)}の発話`}
+                >
+                  {chunkSegments.map((segment) => (
+                    <li key={segment.id}>
+                      <button
+                        type="button"
+                        className={[
+                          styles.segment,
+                          segment.id === activeSegmentId
+                            ? styles.segmentActive
+                            : "",
+                          segment.locked ? styles.segmentLocked : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        onClick={() => onJumpToSegment?.(segment.id)}
+                      >
+                        <span className={styles.segmentMeta}>
+                          {formatShort(segment.start, rate)} ·{" "}
+                          {segmentSpeaker(segment, names)}
+                        </span>
+                        <span className={styles.segmentText}>
+                          {excerpt(segment.text) || "（本文なし）"}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  {isLive && partialText && (
+                    <li className={styles.segmentPartial}>
+                      <span className={styles.segmentMeta}>認識途中</span>
+                      <span className={styles.segmentText}>{partialText}</span>
+                    </li>
+                  )}
+                  {chunkSegments.length === 0 && !(isLive && partialText) && (
+                    <li className={styles.segmentEmpty}>
+                      {chunk.state === "recognized"
+                        ? "発話はありません（無音）"
+                        : "まだ発話はありません"}
+                    </li>
+                  )}
+                </ul>
               )}
             </li>
           );
         })}
       </ol>
-      )}
-      {!waveform && (
       <div className={styles.footer}>
         <span>音声全体</span>
         <span className={styles.total}>
@@ -414,7 +641,6 @@ export function ChunkList({
             : "—"}
         </span>
       </div>
-      )}
 
       {confirmOpen && (
         <ConfirmDialog

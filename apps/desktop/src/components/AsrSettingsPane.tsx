@@ -8,13 +8,7 @@ import type {
   RecognitionMode,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
-import {
-  ChevronDown,
-  ChevronRight,
-  Info,
-  PanelRightClose,
-  SlidersHorizontal,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, X, SlidersHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
@@ -24,11 +18,11 @@ import {
 } from "../app/segmentGap.ts";
 import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
 import { Button } from "./Button.tsx";
+import { InfoTip } from "./InfoTip.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
-import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -58,6 +52,8 @@ export interface AsrSettingsPaneProps {
   onSegmentGap?: (gap: number) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
+  /** 「すべての設定を開く」（入力デバイス・ショートカット・バックアップなどの設定の画面へ）。 */
+  onOpenAllSettings?: () => void;
 }
 
 /** 機能の状態。使えるときは何も出さない。 */
@@ -137,19 +133,22 @@ export function AsrSettingsPane({
   onSegmentGap,
   onCommand,
   onCollapse,
+  onOpenAllSettings,
 }: AsrSettingsPaneProps) {
-  const closeHint = useShortcutHint("右ペインを閉じる", "toggleRight");
+  const closeHint = "設定を閉じる（Esc）";
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
 
   const header = (
     <div className={styles.header}>
-      <h2 className={styles.title}>認識設定</h2>
+      <h2 className={styles.title}>
+        設定
+        <InfoTip label="設定の保存と反映">
+          <span>設定を変えると自動で保存します。</span>
+          <span>原則として、次に認識を始めたときから効きます。</span>
+        </InfoTip>
+      </h2>
       {onCollapse && (
-        <IconButton
-          icon={PanelRightClose}
-          label={closeHint}
-          onClick={onCollapse}
-        />
+        <IconButton icon={X} label={closeHint} onClick={onCollapse} />
       )}
     </div>
   );
@@ -200,7 +199,14 @@ export function AsrSettingsPane({
     return (
       <div className={styles.toggleRow}>
         <div className={styles.toggleText}>
-          <span className={styles.label}>{label}</span>
+          <span className={styles.labelRow}>
+            <span className={styles.label}>{label}</span>
+            {note && (
+              <InfoTip label={`${label}の状態`} tone={warned ? "warn" : "info"}>
+                {note}
+              </InfoTip>
+            )}
+          </span>
           <span className={styles.scope}>
             {project == null ? "共通既定" : "プロジェクト"}・
             {effective ? "オン" : "オフ"}
@@ -217,14 +223,6 @@ export function AsrSettingsPane({
               </>
             )}
           </span>
-          {note && (
-            <span
-              className={warned ? styles.feature : styles.featureQuiet}
-              title={disabledReason ?? undefined}
-            >
-              {note}
-            </span>
-          )}
         </div>
         <Toggle
           checked={effective}
@@ -292,9 +290,14 @@ export function AsrSettingsPane({
             {partialRate != null && onPartialRate && (
               <div className={styles.field}>
                 <div className={styles.fieldHead}>
-                  <label className={styles.label} htmlFor="partial-rate">
-                    認識途中の文字送り
-                  </label>
+                  <span className={styles.labelRow}>
+                    <label className={styles.label} htmlFor="partial-rate">
+                      認識途中の文字送り
+                    </label>
+                    <InfoTip label="文字送りの説明">
+                      表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
+                    </InfoTip>
+                  </span>
                   <span className={styles.scope}>この PC</span>
                 </div>
                 <select
@@ -310,9 +313,6 @@ export function AsrSettingsPane({
                     </option>
                   ))}
                 </select>
-                <span className={styles.scope}>
-                  表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
-                </span>
               </div>
             )}
           </Section>
@@ -321,9 +321,19 @@ export function AsrSettingsPane({
         <Section title="アプリ共通（すべてのプロジェクト）" defaultOpen>
           <div className={styles.field}>
             <div className={styles.fieldHead}>
-              <label className={styles.label} htmlFor="recognition-mode">
-                認識モード
-              </label>
+              <span className={styles.labelRow}>
+                <label className={styles.label} htmlFor="recognition-mode">
+                  認識モード
+                </label>
+                <InfoTip label="認識モードの説明">
+                  <span>
+                    {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
+                  </span>
+                  {settings.recognitionModeNote && (
+                    <span>{settings.recognitionModeNote}</span>
+                  )}
+                </InfoTip>
+              </span>
               <span className={styles.scope}>共通既定</span>
             </div>
             <select
@@ -344,14 +354,6 @@ export function AsrSettingsPane({
                 </option>
               ))}
             </select>
-            <span className={styles.scope}>
-              {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
-            </span>
-            {settings.recognitionModeNote && (
-              <span className={styles.scope}>
-                {settings.recognitionModeNote}
-              </span>
-            )}
             {inputModeUsedText(settings.inputModeUsed) && (
               <span className={styles.scope} data-testid="input-mode-used">
                 {inputModeUsedText(settings.inputModeUsed)}
@@ -361,9 +363,28 @@ export function AsrSettingsPane({
 
           <div className={styles.field}>
             <div className={styles.fieldHead}>
-              <label className={styles.label} htmlFor="primary-language">
-                主言語
-              </label>
+              <span className={styles.labelRow}>
+                <label className={styles.label} htmlFor="primary-language">
+                  主言語
+                </label>
+                <InfoTip
+                  label="主言語の説明"
+                  tone={
+                    settings.languages.some((l) => l.unavailable)
+                      ? "warn"
+                      : "info"
+                  }
+                >
+                  <span>言語の判定が不確かな発話はこの言語で認識します。</span>
+                  {settings.languages
+                    .filter((l) => l.unavailable)
+                    .map((l) => (
+                      <span key={l.code}>
+                        {l.label}: {l.unavailable}
+                      </span>
+                    ))}
+                </InfoTip>
+              </span>
               <span className={styles.scope}>共通既定</span>
             </div>
             <select
@@ -388,28 +409,24 @@ export function AsrSettingsPane({
                 </option>
               ))}
             </select>
-            <span className={styles.scope}>
-              言語の判定が不確かな発話はこの言語で認識します。
-            </span>
-            {settings.languages
-              .filter((l) => l.unavailable)
-              .map((l) => (
-                <span key={l.code} className={styles.feature}>
-                  {l.label}: {l.unavailable}
-                </span>
-              ))}
           </div>
         </Section>
 
         <Section title="このプロジェクト" defaultOpen>
           <div className={styles.field}>
             <div className={styles.fieldHead}>
-              <label
-                className={styles.label}
-                htmlFor="project-recognition-mode"
-              >
-                認識モード
-              </label>
+              <span className={styles.labelRow}>
+                <label
+                  className={styles.label}
+                  htmlFor="project-recognition-mode"
+                >
+                  認識モード
+                </label>
+                <InfoTip label="このプロジェクトの認識モードの説明">
+                  このプロジェクトのライブ・ファイル認識で使います（.vdoc
+                  に保存）。
+                </InfoTip>
+              </span>
               <span
                 className={
                   settings.projectRecognitionMode
@@ -441,9 +458,6 @@ export function AsrSettingsPane({
                 </option>
               ))}
             </select>
-            <span className={styles.scope}>
-              このプロジェクトのライブ・ファイル認識で使います（.vdoc に保存）。
-            </span>
           </div>
 
           {projectToggle(
@@ -471,7 +485,19 @@ export function AsrSettingsPane({
 
           <div className={styles.field}>
             <div className={styles.fieldHead}>
-              <span className={styles.label}>追加辞書</span>
+              <span className={styles.labelRow}>
+                <span className={styles.label}>追加辞書</span>
+                {featureNote(features, "dictionaryLive") && (
+                  <InfoTip
+                    label="追加辞書の反映"
+                    tone={
+                      featureWarns(features, "dictionaryLive") ? "warn" : "info"
+                    }
+                  >
+                    {featureNote(features, "dictionaryLive")}
+                  </InfoTip>
+                )}
+              </span>
               <span className={styles.scopeStrong}>プロジェクト</span>
             </div>
             <div className={styles.valueBox}>
@@ -484,17 +510,6 @@ export function AsrSettingsPane({
                     )
                     .join("、")}
             </div>
-            {featureNote(features, "dictionaryLive") && (
-              <span
-                className={
-                  featureWarns(features, "dictionaryLive")
-                    ? styles.feature
-                    : styles.featureQuiet
-                }
-              >
-                {featureNote(features, "dictionaryLive")}
-              </span>
-            )}
           </div>
 
           <div className={styles.field}>
@@ -573,9 +588,20 @@ export function AsrSettingsPane({
 
         <Section title="詳細設定（アプリ共通）" defaultOpen={false}>
           <div className={styles.field}>
-            <label className={styles.label} htmlFor="hotwords">
-              ホットワード
-            </label>
+            <span className={styles.labelRow}>
+              <label className={styles.label} htmlFor="hotwords">
+                ホットワード
+              </label>
+              <InfoTip
+                label="ホットワードの反映"
+                tone={featureWarns(features, "hotwordsLive") ? "warn" : "info"}
+              >
+                <span>{applyLabel(settings.hotwordsApply)}</span>
+                {featureNote(features, "hotwordsLive") && (
+                  <span>{featureNote(features, "hotwordsLive")}</span>
+                )}
+              </InfoTip>
+            </span>
             <div className={styles.inline}>
               <input
                 id="hotwords"
@@ -598,12 +624,6 @@ export function AsrSettingsPane({
                 適用
               </Button>
             </div>
-            <span className={styles.scope}>
-              {applyLabel(settings.hotwordsApply)}
-              {featureNote(features, "hotwordsLive")
-                ? `・${featureNote(features, "hotwordsLive")}`
-                : ""}
-            </span>
             {settings.rejectedHotwords.length > 0 && (
               <span className={styles.warn}>
                 使えなかった語: {settings.rejectedHotwords.join("、")}
@@ -613,19 +633,22 @@ export function AsrSettingsPane({
 
           <div className={styles.toggleRow}>
             <div className={styles.toggleText}>
-              <span className={styles.label}>用語の候補を出す</span>
+              <span className={styles.labelRow}>
+                <span className={styles.label}>用語の候補を出す</span>
+                {featureNote(features, "contextCorrection") && (
+                  <InfoTip
+                    label="用語の候補の状態"
+                    tone={
+                      featureWarns(features, "contextCorrection")
+                        ? "warn"
+                        : "info"
+                    }
+                  >
+                    {featureNote(features, "contextCorrection")}
+                  </InfoTip>
+                )}
+              </span>
               <span className={styles.scope}>共通既定</span>
-              {featureNote(features, "contextCorrection") && (
-                <span
-                  className={
-                    featureWarns(features, "contextCorrection")
-                      ? styles.feature
-                      : styles.featureQuiet
-                  }
-                >
-                  {featureNote(features, "contextCorrection")}
-                </span>
-              )}
             </div>
             <Toggle
               checked={settings.suggestTerms}
@@ -662,13 +685,17 @@ export function AsrSettingsPane({
           </p>
         </Section>
       </div>
-      <div className={styles.footer}>
-        <span className={styles.footerLine}>
-          <Info size={12} aria-hidden="true" />
-          設定変更は自動保存
-        </span>
-        <span>原則、次の認識開始時に適用</span>
-      </div>
+      {onOpenAllSettings && (
+        <div className={styles.footer}>
+          <button
+            type="button"
+            className={styles.link}
+            onClick={onOpenAllSettings}
+          >
+            すべての設定を開く
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

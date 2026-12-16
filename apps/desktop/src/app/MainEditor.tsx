@@ -3,12 +3,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import {
-  Mic,
-  PanelLeftOpen,
-  PanelRightOpen,
-  Square,
-} from "lucide-react";
+import { Mic, PanelLeftOpen, PanelRightOpen, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
@@ -17,7 +12,8 @@ import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
-import { ChunkList } from "../components/ChunkList.tsx";
+import { ChunkList, nextChunkSelection } from "../components/ChunkList.tsx";
+import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
@@ -95,14 +91,21 @@ export function MainEditor({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 右の認識設定ペインを開く。
+  // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
   useEffect(() => {
-    if (asrSettingsRequest) setRightCollapsed(false);
+    if (asrSettingsRequest) setSettingsOpen(true);
   }, [asrSettingsRequest]);
   const runNoticeAction = (action: NoticeAction) => {
     if (action === "saveAs") onSaveAs();
-    else if (action === "openAsrSettings") setRightCollapsed(false);
+    else if (action === "openAsrSettings") setSettingsOpen(true);
     else onOpenLibraries("settings");
   };
+  /** 選んだチャンク（左の一覧と右の波形で共有）。 */
+  const [selectedChunks, setSelectedChunks] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [leftMode, setLeftMode] = useState<"chunks" | "search">(
     initialLeftMode,
   );
@@ -156,7 +159,7 @@ export function MainEditor({
 
   useEffect(() => {
     const onResize = () => {
-      // 波形は左ペインの中にある。狭い幅でも左は残し、設定ペインだけ畳む。
+      // 狭い幅では、先に右の波形を、さらに狭ければ左のチャンク・発話を畳む。
       if (window.innerWidth <= 1100) setRightCollapsed(true);
       if (window.innerWidth <= 940) setLeftCollapsed(true);
     };
@@ -210,10 +213,10 @@ export function MainEditor({
         }
         void session.run({ type: "StartRecognition" });
       }
-      if (action === "toggleLeft" || action === "toggleWaveform") {
-        setLeftCollapsed((v) => !v);
+      if (action === "toggleLeft") setLeftCollapsed((v) => !v);
+      if (action === "toggleRight" || action === "toggleWaveform") {
+        setRightCollapsed((v) => !v);
       }
-      if (action === "toggleRight") setRightCollapsed((v) => !v);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -329,7 +332,8 @@ export function MainEditor({
               setLeftMode((m) => (m === "chunks" ? "search" : "chunks"));
             }
           }}
-          onOpenSettings={() => onOpenLibraries("settings")}
+          settingsOpen={settingsOpen}
+          onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
         />
         <StreamStatusBar
@@ -361,7 +365,7 @@ export function MainEditor({
             <div className={styles.rail}>
               <IconButton
                 icon={PanelLeftOpen}
-                label={`左ペインを開く（${keysLabel(bindings, "toggleLeft")}）`}
+                label={`チャンク・発話を開く（${keysLabel(bindings, "toggleLeft")}）`}
                 onClick={() => setLeftCollapsed(false)}
               />
             </div>
@@ -371,36 +375,15 @@ export function MainEditor({
               recognitionLocks={session.recognitionLocks}
               compact={false}
               recording={recording}
+              asrRunning={asrRunning}
+              partial={session.partial}
               readOnly={readOnly}
               onCommand={session.run}
               onCollapse={() => setLeftCollapsed(true)}
-              waveform={({ selected, selectChunk }) => (
-                <StreamWaveform
-                  store={stream}
-                  document={session.document}
-                  waveform={session.waveform}
-                  recording={recording}
-                  syncMode={syncMode}
-                  embedded
-                  selectedChunkIds={selected}
-                  onSelectChunk={selectChunk}
-                  onUserScroll={() =>
-                    setSyncMode((m) =>
-                      nextWaveformSync(m, {
-                        type: "userScrolledWaveform",
-                      }),
-                    )
-                  }
-                  onResync={() =>
-                    setSyncMode((m) =>
-                      nextWaveformSync(m, { type: "requestResync" }),
-                    )
-                  }
-                  onCommand={session.run}
-                  activeSegmentId={activeSegmentId}
-                  recognitionLocks={session.recognitionLocks}
-                />
-              )}
+              selected={selectedChunks}
+              onSelectedChange={setSelectedChunks}
+              activeSegmentId={activeSegmentId}
+              onJumpToSegment={setFocusSegmentId}
             />
           ) : (
             <SearchHistoryPanel
@@ -455,11 +438,42 @@ export function MainEditor({
             <div className={styles.rail}>
               <IconButton
                 icon={PanelRightOpen}
-                label={`右ペインを開く（${keysLabel(bindings, "toggleRight")}）`}
+                label={`波形を開く（${keysLabel(bindings, "toggleRight")}）`}
                 onClick={() => setRightCollapsed(false)}
               />
             </div>
           ) : (
+            <StreamWaveform
+              store={stream}
+              document={session.document}
+              waveform={session.waveform}
+              recording={recording}
+              syncMode={syncMode}
+              selectedChunkIds={selectedChunks}
+              onSelectChunk={(chunkId, event) =>
+                setSelectedChunks((current) =>
+                  nextChunkSelection(current, chunkId, event),
+                )
+              }
+              onUserScroll={() =>
+                setSyncMode((m) =>
+                  nextWaveformSync(m, { type: "userScrolledWaveform" }),
+                )
+              }
+              onResync={() =>
+                setSyncMode((m) =>
+                  nextWaveformSync(m, { type: "requestResync" }),
+                )
+              }
+              onCommand={session.run}
+              activeSegmentId={activeSegmentId}
+              recognitionLocks={session.recognitionLocks}
+              onCollapse={() => setRightCollapsed(true)}
+            />
+          )}
+        </div>
+        {settingsOpen && (
+          <SettingsPanel onClose={() => setSettingsOpen(false)}>
             <AsrSettingsPane
               settings={session.asrSettings}
               features={session.features}
@@ -476,10 +490,14 @@ export function MainEditor({
                 saveSegmentGap(gap);
               }}
               onCommand={session.run}
-              onCollapse={() => setRightCollapsed(true)}
+              onCollapse={() => setSettingsOpen(false)}
+              onOpenAllSettings={() => {
+                setSettingsOpen(false);
+                onOpenLibraries("settings");
+              }}
             />
-          )}
-        </div>
+          </SettingsPanel>
+        )}
       </div>
     </ShortcutBindingsContext.Provider>
   );

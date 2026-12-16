@@ -28,6 +28,8 @@ export interface AppHeaderProps {
   onRedo: () => void;
   onGoHome: () => void;
   onToggleSearch: () => void;
+  /** 設定のパネルが開いている。 */
+  settingsOpen?: boolean;
   onOpenSettings: () => void;
   onToggleShortcuts: () => void;
 }
@@ -49,6 +51,7 @@ export function AppHeader({
   onRedo,
   onGoHome,
   onToggleSearch,
+  settingsOpen = false,
   onOpenSettings,
   onToggleShortcuts,
 }: AppHeaderProps) {
@@ -97,7 +100,13 @@ export function AppHeader({
           pressed={searchOpen}
           onClick={onToggleSearch}
         />
-        <IconButton icon={Settings} label="設定" onClick={onOpenSettings} />
+        <IconButton
+          icon={Settings}
+          label="設定（認識設定・エンジンの状態・表示）"
+          pressed={settingsOpen}
+          aria-expanded={settingsOpen}
+          onClick={onOpenSettings}
+        />
         <IconButton
           icon={Keyboard}
           label="キーボードショートカット"
