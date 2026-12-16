@@ -624,7 +624,7 @@ impl Actor {
                     self.complete_command(
                         CommandResult::rejected(
                             RejectCode::Locked,
-                            "ASR復旧処理中は他のコマンドを実行できません。".into(),
+                            "ASR復旧処理中は他のコマンドを実行できません。",
                         ),
                         Vec::new(),
                         &reply,
@@ -1515,7 +1515,7 @@ impl Actor {
                 "プロジェクトの編集ロックを保持していないため復旧できません。".into(),
             );
         }
-        if project.read_only().is_some()
+        if self.core.read_only_rejection(&Command::Save).is_some()
             || project.is_dirty()
             || project.is_saving()
             || self.core.recording.is_some()
