@@ -802,13 +802,28 @@ impl Core {
         Ok(())
     }
 
+    fn new_content_epoch(&mut self) -> Id16 {
+        let mut used = std::collections::HashSet::new();
+        if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
+            used.insert(epoch.to_string());
+        }
+        if let Ok(bindings) = self.project.preserved.journal_recovery_bindings() {
+            used.extend(
+                bindings
+                    .into_iter()
+                    .filter_map(|binding| binding.content_epoch),
+            );
+        }
+        self.ids.new_id(&|candidate| used.contains(candidate))
+    }
+
     /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
     /// The epoch is saved atomically with that binding by the recognition-start barrier.
     pub(crate) fn ensure_content_epoch(&mut self) -> vdoc::VdocResult<Id16> {
         if let Some(epoch) = self.project.preserved.content_epoch()? {
             return Ok(epoch);
         }
-        let epoch = self.ids.new_id(&|_| false);
+        let epoch = self.new_content_epoch();
         self.project.preserved.set_content_epoch(epoch);
         Ok(epoch)
     }
@@ -816,10 +831,7 @@ impl Core {
     /// Rotate the semantic content epoch after a user-originated document mutation.
     /// Checkpoint saves and owning-journal ASR appends must not call this method.
     pub(crate) fn advance_content_epoch(&mut self) -> Id16 {
-        let previous = self.project.preserved.content_epoch().ok().flatten();
-        let epoch = self
-            .ids
-            .new_id(&|candidate| previous.is_some_and(|old| old.as_str() == candidate));
+        let epoch = self.new_content_epoch();
         self.project.preserved.set_content_epoch(epoch);
         self.mark_changed();
         epoch
