@@ -104,7 +104,7 @@ Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory 
 
 - The Core/J3/J4/J5 backend primitives are present, but the actor does not yet expose a user-invoked recovery command that wires candidate selection, Active-to-Interrupted staging, boundary save, replay loop, and final save together. The UI trigger is intentionally left to the Cursor UI workstream.
 - No cleanup or journal deletion is implemented.
-- No local `cargo fmt` or `cargo test` execution is available in this environment. The draft PR is opened to run the repository's `cargo fmt --all --check`, Linux/Windows Rust, and Frontend CI against the reviewed backend slice. Actor/contract integration remains a separate required slice before merge.
+- The first PR check found rustfmt-only diffs; those formatting changes have been applied. Re-run `cargo fmt --all --check`, Linux/Windows Rust, and Frontend CI against the corrected backend slice. Actor/contract integration remains a separate required slice before merge.
 - Do not merge until all required CI jobs are green.
 
 
