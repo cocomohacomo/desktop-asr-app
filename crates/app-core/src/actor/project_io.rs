@@ -483,7 +483,11 @@ impl Actor {
                 );
                 if purpose == SavePurpose::Ordinary {
                     self.maintenance.save_ended();
-                    events.extend(self.core.save_finished_with(Err(error), None));
+                    events.extend(
+                        self.core
+                            .save_finished_with_id(save_id, Err(error), None)
+                            .unwrap_or_default(),
+                    );
                 } else {
                     let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
                         save_id,
