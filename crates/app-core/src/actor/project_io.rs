@@ -1479,9 +1479,10 @@ mod restart_recovery_save_failure_tests {
             }),
             CommandResult::Accepted
         );
-        wait_for(&events, |event| {
-            matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
-        });
+        wait_for(
+            &events,
+            |event| matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed"),
+        );
 
         // Boundary is durable, but the replay cursor was not committed with a final snapshot.
         assert_disk_binding(&fixture, RecoveryLifecycle::Interrupted, 0);
@@ -1568,5 +1569,4 @@ mod restart_recovery_save_failure_tests {
         drop(receiver);
         std::fs::remove_dir_all(fixture.data_dir).unwrap();
     }
-
 }
