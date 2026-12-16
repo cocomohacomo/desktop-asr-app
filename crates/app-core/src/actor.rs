@@ -1635,6 +1635,8 @@ impl Actor {
                 "検査後にジャーナルの識別情報またはカーソルが変化しました。".into(),
             );
         }
+        // Invalidate any project-open worker that started before this transaction.
+        self.open_generation = self.open_generation.wrapping_add(1);
         let plan = if binding.lifecycle == vdoc::RecoveryLifecycle::Active {
             match self.core.stage_interrupted_journal_plan(&binding, reader) {
                 Ok(plan) => plan,
