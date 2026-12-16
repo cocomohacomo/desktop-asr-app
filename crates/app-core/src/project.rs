@@ -1507,8 +1507,17 @@ mod cancelled_terminal_snapshot_tests {
                 .unwrap();
         } else {
             assert!(core
-                .verify_interrupted_recovery_save(&boundary_outcome, &plan)
+                .verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
                 .is_err());
+            core.save_finished_with_id(
+                boundary_request.save_id,
+                Ok(boundary_outcome),
+                None,
+            )
+            .unwrap();
+            drop(plan);
+            let _ = std::fs::remove_dir_all(directory);
+            return;
         }
         core.save_finished_with_id(
             boundary_request.save_id,
