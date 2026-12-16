@@ -22,7 +22,7 @@ import {
 } from "react";
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
-import { buildParagraphs } from "../app/paragraphs.ts";
+import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
@@ -258,9 +258,12 @@ function SegmentText({
   onCommit,
   onDirty,
   onActivate,
+  onJoin,
   crossSelect,
 }: {
   crossSelect: CrossSelect;
+  /** 先頭の Backspace・末尾の Delete で隣と結合する。未確定の入力があれば text に渡す。 */
+  onJoin: (segment: SegmentView, direction: -1 | 1, text: string | null) => void;
   segment: SegmentView;
   runs: ReturnType<typeof markedTextRuns>;
   editable: boolean;
@@ -277,6 +280,8 @@ function SegmentText({
   const suggestionsRef = useRef(suggestions);
   const onCommitRef = useRef(onCommit);
   const onDirtyRef = useRef(onDirty);
+  const onJoinRef = useRef(onJoin);
+  onJoinRef.current = onJoin;
   runsRef.current = runs;
   suggestionsRef.current = suggestions;
   onCommitRef.current = onCommit;
@@ -420,6 +425,16 @@ function SegmentText({
           return;
         }
         caretGoal.x = null;
+        if (action.type === "join") {
+          event.preventDefault();
+          const text = editablePlainText(host);
+          onJoinRef.current(
+            segment,
+            action.direction,
+            text === segment.text ? null : text,
+          );
+          return;
+        }
         if (action.type === "cross-segment") {
           if (moveCaret(action.step)) event.preventDefault();
         }
@@ -726,6 +741,79 @@ export function Transcript({
       });
   };
 
+  /** 発話が掛かるチャンク（2 つ以上なら発話の結合に続けてチャンクも結合する）。 */
+  const chunkIdsOf = (chosen: readonly SegmentView[]) =>
+    (document?.chunks ?? [])
+      .filter((chunk) =>
+        chosen.some((segment) => segment.chunkIds.includes(chunk.id)),
+      )
+      .sort((a, b) => a.start - b.start)
+      .map((chunk) => chunk.id);
+
+  /**
+   * 先頭の Backspace（-1）・末尾の Delete（1）で隣の発話と結合する（v3.0 §3.3）。
+   * 話者は前側の発話のものを採用し、確認は出さない（元に戻すで戻せる）。
+   * 未確定の入力があれば先に確定する。
+   */
+  const joinSegment = async (
+    segment: SegmentView,
+    direction: -1 | 1,
+    text: string | null,
+  ) => {
+    if (!document || readOnly) return;
+    const index = document.segments.findIndex((item) => item.id === segment.id);
+    const other = document.segments[index + direction];
+    if (index < 0 || !other || other.locked || segment.locked) return;
+    const [front, back] = direction < 0 ? [other, segment] : [segment, other];
+    let revision = document.docRevision;
+    if (text !== null) {
+      if (!(await commitText(segment, text))) return;
+      revision += 1;
+    }
+    const frontLength =
+      direction < 0 ? front.text.length : (text ?? front.text).length;
+    const token = {};
+    pendingCaret.current = {
+      token,
+      kind: "offset",
+      segmentId: front.id,
+      codeUnit: frontLength,
+      nextIdBefore: null,
+      textLengthBefore: frontLength,
+    };
+    const run = latest.current.onCommand;
+    const merged = await run({
+      type: "MergeSegments",
+      baseDocRevision: revision,
+      segmentIds: [front.id, back.id],
+    });
+    if (merged.status === "rejected") {
+      if (pendingCaret.current?.token === token) pendingCaret.current = null;
+      return;
+    }
+    revision += 1;
+    const chunkIds = chunkIdsOf([front, back]);
+    if (chunkIds.length >= 2) {
+      const chunks = await run({
+        type: "MergeChunks",
+        baseDocRevision: revision,
+        chunkIds,
+      });
+      if (chunks.status !== "rejected") revision += 1;
+    }
+    const speaker = segmentSpeakerKey(front);
+    if (speaker !== "mixed" && segmentSpeakerKey(back) !== speaker) {
+      await run({
+        type: "AssignSpeaker",
+        baseDocRevision: revision,
+        target: { kind: "segments", segmentIds: [front.id] },
+        speakerId: speaker,
+      });
+    }
+  };
+  const joinRef = useRef(joinSegment);
+  joinRef.current = joinSegment;
+
   const mergeSelection = () => {
     if (!document || readOnly) return;
     const span = currentSelectionSpan();
@@ -746,12 +834,7 @@ export function Transcript({
       nextIdBefore: null,
       textLengthBefore: first.text.length,
     };
-    const chunkIds = document.chunks
-      .filter((chunk) =>
-        chosen.some((segment) => segment.chunkIds.includes(chunk.id)),
-      )
-      .sort((a, b) => a.start - b.start)
-      .map((chunk) => chunk.id);
+    const chunkIds = chunkIdsOf(chosen);
     void (async () => {
       const merged = await latest.current.onCommand({
         type: "MergeSegments",
@@ -983,6 +1066,9 @@ export function Transcript({
                       crossSelect={crossSelection.select}
                       onCommit={(current, text) => commitText(current, text)}
                       onDirty={noteDirty}
+                      onJoin={(current, direction, text) =>
+                        void joinRef.current(current, direction, text)
+                      }
                       onActivate={(segmentId) => {
                         setCurrentSegmentId(segmentId);
                         latest.current.onActiveSegment?.(segmentId);

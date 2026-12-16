@@ -46,6 +46,8 @@ export type EditKeyAction =
   | { type: "restore" }
   | { type: "vertical"; direction: -1 | 1; extend: boolean }
   | { type: "cross-segment"; step: -1 | 1 }
+  /** 発話の先頭で Backspace（-1）・末尾で Delete（1）: 隣の発話と結合する。 */
+  | { type: "join"; direction: -1 | 1 }
   | { type: "focus-text"; direction: -1 | 1 }
   | { type: "shortcut"; action: ShortcutAction };
 
@@ -121,6 +123,12 @@ export function decideEditKey(input: EditKeyInput): EditKeyAction {
     };
   }
   if (input.shiftKey || commandModifier(input)) return { type: "ignore" };
+  if (!input.hasRange && input.key === "Backspace" && input.atStart) {
+    return { type: "join", direction: -1 };
+  }
+  if (!input.hasRange && input.key === "Delete" && input.atEnd) {
+    return { type: "join", direction: 1 };
+  }
   const step = edgeCrossingStep(
     input.key,
     !input.hasRange,

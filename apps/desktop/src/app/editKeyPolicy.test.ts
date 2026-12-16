@@ -201,3 +201,36 @@ describe("decideEditKey", () => {
     ).toEqual({ type: "shortcut", action: "home" });
   });
 });
+
+describe("先頭の Backspace・末尾の Delete", () => {
+  const base = {
+    surface: "segment" as const,
+    key: "Backspace",
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    composing: false,
+    hasRange: false,
+    inSegmentText: true,
+    inField: false,
+    typing: true,
+    readOnly: false,
+    shortcut: "none" as const,
+    atStart: true,
+    atEnd: false,
+  };
+  it("隣の発話と結合する", () => {
+    expect(decideEditKey(base)).toEqual({ type: "join", direction: -1 });
+    expect(
+      decideEditKey({ ...base, key: "Delete", atStart: false, atEnd: true }),
+    ).toEqual({ type: "join", direction: 1 });
+  });
+  it("途中・範囲あり・変換中・読み取り専用では結合しない", () => {
+    expect(decideEditKey({ ...base, atStart: false })).toEqual({ type: "ignore" });
+    expect(decideEditKey({ ...base, hasRange: true })).toEqual({ type: "ignore" });
+    expect(decideEditKey({ ...base, composing: true })).toEqual({ type: "ignore" });
+    expect(decideEditKey({ ...base, readOnly: true })).toEqual({ type: "ignore" });
+    expect(decideEditKey({ ...base, ctrlKey: true })).toEqual({ type: "ignore" });
+  });
+});
