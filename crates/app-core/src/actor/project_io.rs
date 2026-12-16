@@ -673,15 +673,18 @@ fn inspect_asr_recovery_candidates(
                     let boundary_matches = match binding.lifecycle {
                         vdoc::RecoveryLifecycle::Completed => {
                             inspection.terminal_sequence == binding.terminal_sequence
-                                && inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                                && inspection.last_sequence
+                                    == binding.terminal_sequence.unwrap_or(0)
                         }
                         vdoc::RecoveryLifecycle::Interrupted => {
                             inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
-                                && inspection
-                                    .terminal_sequence
-                                    .is_none_or(|sequence| Some(sequence) == binding.terminal_sequence)
+                                && inspection.terminal_sequence.is_none_or(|sequence| {
+                                    Some(sequence) == binding.terminal_sequence
+                                })
                         }
-                        vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+                        vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => {
+                            false
+                        },
                     };
                     if !boundary_matches {
                         record(RecoveryCandidateOutcome::JournalChanged);
