@@ -67,6 +67,7 @@ pub struct SaveRequest {
 pub struct JournalRecoveryPlan {
     binding: vdoc::JournalRecoveryBinding,
     reader: asr_adapter::OwnedJournalReader,
+    starting_cursor: u64,
 }
 
 impl JournalRecoveryPlan {
@@ -76,6 +77,10 @@ impl JournalRecoveryPlan {
 
     pub fn reader(&self) -> &asr_adapter::OwnedJournalReader {
         &self.reader
+    }
+
+    pub fn starting_cursor(&self) -> u64 {
+        self.starting_cursor
     }
 
     pub fn next_record(
@@ -426,17 +431,119 @@ impl Core {
             .applied_event_sequence(&binding.journal_id)?;
         let reader = asr_adapter::open_owned_journal_reader(path, &owner, cursor)
             .map_err(recovery_journal_error)?;
+        let boundary_matches = match binding.lifecycle {
+            vdoc::RecoveryLifecycle::Completed => {
+                reader.terminal_sequence() == Some(terminal_sequence)
+                    && reader.last_sequence() == terminal_sequence
+            }
+            vdoc::RecoveryLifecycle::Interrupted => {
+                reader.terminal_sequence().is_none()
+                    && reader.last_sequence() == terminal_sequence
+            }
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+        };
         if reader.journal_id() != binding.journal_id
             || reader.session_id() != Some(binding.session_id.as_str())
-            || reader.terminal_sequence() != Some(terminal_sequence)
-            || reader.last_sequence() != terminal_sequence
+            || !boundary_matches
         {
             return Err(fail("Restart recovery journal identity or terminal boundary changed."));
         }
         Ok(JournalRecoveryPlan {
             binding: binding.clone(),
             reader,
+            starting_cursor: cursor,
         })
+    }
+
+    /// Freeze a crash-interrupted Active binding at the validated end of its journal.
+    /// The returned plan retains the shared lock; its boundary snapshot must be saved and
+    /// verified before any record is applied.
+    pub fn stage_interrupted_journal_plan(
+        &mut self,
+        binding: &vdoc::JournalRecoveryBinding,
+        reader: asr_adapter::OwnedJournalReader,
+    ) -> vdoc::VdocResult<JournalRecoveryPlan> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding)
+            || binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch
+                != self.project.preserved.content_epoch()?.map(|value| value.to_string())
+        {
+            return Err(fail("Interrupted recovery binding or content epoch is stale."));
+        }
+        if binding.lifecycle != vdoc::RecoveryLifecycle::Active
+            || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+            || binding.terminal_sequence.is_some()
+            || reader.journal_id() != binding.journal_id
+            || reader.owner().project_id != binding.project_id
+            || reader.owner().job_id != binding.job_id
+            || reader.owner().generation != binding.generation
+            || reader.session_id() != Some(binding.session_id.as_str())
+            || reader.terminal_sequence().is_some()
+            || reader.last_sequence() == 0
+        {
+            return Err(fail("Active journal cannot be safely frozen as an interrupted recovery."));
+        }
+        if self.project.read_only.is_some()
+            || self.project.saving.is_some()
+            || self.recording.is_some()
+            || self.recognition.job.is_some()
+            || self.recognition.rerecognition.is_some()
+        {
+            return Err(fail("Project state is not available to stage interrupted recovery."));
+        }
+
+        let starting_cursor = self
+            .project
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?;
+        if starting_cursor > reader.last_sequence() {
+            return Err(fail("Interrupted recovery cursor is ahead of the validated journal."));
+        }
+        let mut interrupted = binding.clone();
+        interrupted.lifecycle = vdoc::RecoveryLifecycle::Interrupted;
+        interrupted.terminal_sequence = Some(reader.last_sequence());
+        self.upsert_journal_recovery_binding(interrupted.clone())?;
+        Ok(JournalRecoveryPlan {
+            binding: interrupted,
+            reader,
+            starting_cursor,
+        })
+    }
+
+    /// Verify the durable Interrupted boundary before replay starts.
+    pub fn verify_interrupted_recovery_save(
+        &self,
+        outcome: &SaveOutcome,
+        plan: &JournalRecoveryPlan,
+    ) -> vdoc::VdocResult<()> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let binding = plan.binding();
+        if binding.lifecycle != vdoc::RecoveryLifecycle::Interrupted
+            || outcome.durability != SaveDurability::Confirmed
+        {
+            return Err(fail("Interrupted recovery boundary is not durably confirmed."));
+        }
+        let saved = &outcome.project;
+        if saved.meta.project_id.to_string() != binding.project_id
+            || saved.document != self.document
+            || !saved
+                .preserved
+                .journal_recovery_bindings()?
+                .iter()
+                .any(|stored| stored == binding)
+            || saved.preserved.content_epoch()?.map(|value| value.to_string())
+                != binding.content_epoch
+            || saved
+                .preserved
+                .applied_event_sequence(&binding.journal_id)?
+                != plan.starting_cursor
+        {
+            return Err(fail("Reopened snapshot does not contain the exact Interrupted boundary."));
+        }
+        Ok(())
     }
 
     /// Apply one record from a validated, lock-holding restart reader.
