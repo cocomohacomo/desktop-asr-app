@@ -901,6 +901,7 @@ mod startup_recovery_inspection_tests {
         journal_path: std::path::PathBuf,
         journal_id: String,
         session_id: String,
+        terminal_sequence: u64,
     }
 
     impl Fixture {
@@ -913,16 +914,18 @@ mod startup_recovery_inspection_tests {
             fs::create_dir_all(&directory).unwrap();
             let owner = JournalOwner::new(PROJECT_ID, JOB_ID, GENERATION).unwrap();
             let journal_path = directory.join("owned.journal");
-            let (journal_id, session_id) = {
+            let (journal_id, session_id, terminal_sequence) = {
                 let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
                 if append_event {
                     journal
                         .append(GENERATION, &AsrEvent::new(EventKind::Final, "preserve"))
                         .unwrap();
                 }
+                let terminal_sequence = journal.append_terminal(GENERATION).unwrap();
                 (
                     journal.journal_id().unwrap().to_owned(),
                     journal.session_id().unwrap().to_owned(),
+                    terminal_sequence,
                 )
             };
             Self {
@@ -930,6 +933,7 @@ mod startup_recovery_inspection_tests {
                 journal_path,
                 journal_id,
                 session_id,
+                terminal_sequence,
             }
         }
 
@@ -941,9 +945,9 @@ mod startup_recovery_inspection_tests {
                 generation: GENERATION,
                 session_id: self.session_id.clone(),
                 document_revision: DOCUMENT_REVISION.into(),
-                lifecycle: RecoveryLifecycle::Active,
+                lifecycle: RecoveryLifecycle::Completed,
                 replay_policy: RecoveryReplayPolicy::AppendOnly,
-                terminal_sequence: None,
+                terminal_sequence: Some(self.terminal_sequence),
             })
             .unwrap()
             .with_content_epoch(domain::Id16::parse(CONTENT_EPOCH).unwrap())
@@ -975,7 +979,7 @@ mod startup_recovery_inspection_tests {
     }
 
     #[test]
-    fn active_binding_reports_only_records_after_snapshot_cursor() {
+    fn completed_binding_reports_only_records_after_snapshot_cursor() {
         let fixture = Fixture::new("pending", true);
 
         let event = fixture.inspect(0).unwrap().expect("pending record notice");
