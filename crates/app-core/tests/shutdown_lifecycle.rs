@@ -274,6 +274,37 @@ fn finals(events: &[CoreEvent]) -> usize {
         .filter(|e| matches!(e, CoreEvent::FinalCommitted { .. }))
         .count()
 }
+/// `SaveAs` の直後に Actor を破棄しても、保存ワーカーの完了を待ち、
+/// Saved 通知を適用してから終了する（保存先を不完全なまま残さない）。
+#[test]
+fn shutdown_joins_inflight_project_save_and_applies_completion() {
+    let Setup {
+        handle, rx, dir, ..
+    } = setup("save-shutdown", Mode::Silent);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("shutdown-save.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_string_lossy().into_owned(),
+        }),
+        CommandResult::Accepted
+    );
+
+    let events = shut_down(handle, &rx);
+    let saved = events.iter().any(|event| {
+        matches!(
+            event,
+            CoreEvent::Notice { code, .. } if code == "saved"
+        )
+    });
+    assert!(
+        saved,
+        "shutdown drain must apply the queued Saved completion"
+    );
+    let reopened = vdoc::open(&target).expect("shutdown must wait for a valid .vdoc");
+    assert_eq!(reopened.document.segments(), []);
+    let _ = std::fs::remove_dir_all(dir);
+}
 
 /// 停止を受け付けた直後（停止スレッドの join の前）に終了しても、音声と Final を失わない。
 #[test]

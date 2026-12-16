@@ -563,6 +563,8 @@ struct Actor {
     recording_stops: Vec<JoinHandle<()>>,
     /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
     feed_workers: Vec<JoinHandle<()>>,
+    /// In-flight .vdoc writers. Shutdown joins them before releasing the project lock.
+    save_workers: Vec<JoinHandle<()>>,
     /// 声紋ストアの専用スレッドへの送り口。
     voiceprints: Option<Sender<VoiceprintOp>>,
     maintenance: maintenance::Maintenance,
@@ -1381,6 +1383,11 @@ impl Actor {
         reap_finished_workers(&mut self.feed_workers, "音声認識供給スレッド");
     }
 
+    /// 保存ワーカーの完了を回収する。Saved 通知は mailbox に残して Actor が処理する。
+    fn reap_save_workers(&mut self) {
+        reap_finished_workers(&mut self.save_workers, "プロジェクト保存スレッド");
+    }
+
     /// 完了済み録音停止スレッドを回収する。未完了スレッドには join しない。
     /// 録音開始・停止のたびと通常メッセージ処理時に呼び、JoinHandle を蓄積させない。
     fn reap_recording_stops(&mut self) {
@@ -2164,6 +2171,47 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
     )
 }
 
+/// Join save workers and apply all completion messages before releasing project ownership.
+/// `JobFinished` can enqueue a terminal save, so repeat until the mailbox and worker set are stable.
+fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message>) {
+    loop {
+        for worker in actor.save_workers.drain(..) {
+            if worker.join().is_err() {
+                eprintln!("app-core: プロジェクト保存スレッドが異常終了しました");
+            }
+        }
+
+        let mut processed = false;
+        for message in receiver.try_iter() {
+            processed = true;
+            match message {
+                Message::Recording(event) => {
+                    let events = actor.recording_event(*event);
+                    actor.broadcast(&events);
+                }
+                Message::Asr(queued) => {
+                    let events = actor.apply_queued_asr(queued);
+                    actor.broadcast(&events);
+                }
+                Message::JobFinished(job, error) => {
+                    actor.job_finished(job, error, false);
+                }
+                Message::EnginePanicked(generation) => {
+                    actor.engine_panicked(generation);
+                }
+                Message::Saved(done) => {
+                    actor.handle(Message::Saved(done));
+                }
+                _ => {}
+            }
+        }
+
+        if !processed && actor.save_workers.is_empty() {
+            break;
+        }
+    }
+}
+
 impl CoreHandle {
     pub fn spawn(core: Core) -> Self {
         let (sender, receiver) = mpsc::channel::<Message>();
@@ -2181,6 +2229,7 @@ impl CoreHandle {
             level_test: None,
             recording_stops: Vec::new(),
             feed_workers: Vec::new(),
+            save_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
             held_lock: None,
             recording_tail: None,
@@ -2211,23 +2260,10 @@ impl CoreHandle {
                     actor.maintain_waveform();
                     actor.maintain_engine();
                     actor.maintain_batch();
+                    actor.reap_save_workers();
                 }
                 // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
-                for message in receiver.try_iter() {
-                    match message {
-                        Message::Recording(event) => {
-                            let events = actor.recording_event(*event);
-                            actor.broadcast(&events);
-                        }
-                        Message::Asr(queued) => {
-                            let events = actor.apply_queued_asr(queued);
-                            actor.broadcast(&events);
-                        }
-                        Message::JobFinished(job, error) => actor.job_finished(job, error, false),
-                        Message::EnginePanicked(generation) => actor.engine_panicked(generation),
-                        _ => {}
-                    }
-                }
+                drain_shutdown_save_work(&mut actor, &receiver);
                 // Stop playback before final persistence; recording tails are retried below.
                 drop(actor.services.player.take());
                 if let Some(tail) = actor.recording_tail.take() {
