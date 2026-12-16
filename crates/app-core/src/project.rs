@@ -1119,6 +1119,19 @@ mod cancelled_terminal_snapshot_tests {
                 .unwrap()
                 .0
         );
+
+        let snapshot_path = directory.join("recovered.vdoc");
+        let (request, _) = core.begin_save(snapshot_path.to_str()).unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        if outcome.durability == SaveDurability::Confirmed {
+            core.verify_recovered_journal_save(&outcome, &binding).unwrap();
+        } else {
+            assert!(core.verify_recovered_journal_save(&outcome, &binding).is_err());
+        }
+        assert!(
+            core.save_finished_with_id(request.save_id, Ok(outcome), None)
+                .is_some()
+        );
         drop(reader);
         let _ = std::fs::remove_dir_all(directory);
     }
