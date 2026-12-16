@@ -93,7 +93,7 @@ fn active_journal_fixture_with_event(label: &str, event: &AsrEvent) -> ActiveJou
     let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
     let (journal_id, session_id, owner_path) = {
         let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
-        journal.append(generation, &event).unwrap();
+        journal.append(generation, event).unwrap();
         (
             journal.journal_id().unwrap().to_owned(),
             journal.session_id().unwrap().to_owned(),
