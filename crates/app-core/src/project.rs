@@ -86,7 +86,9 @@ impl JournalRecoveryPlan {
     }
 
     pub fn next_record(&mut self) -> vdoc::VdocResult<Option<asr_adapter::JournalRecord>> {
-        self.reader.next_record().map_err(|error| recovery_journal_error(&error))
+        self.reader
+            .next_record()
+            .map_err(|error| recovery_journal_error(&error))
     }
 }
 
@@ -612,10 +614,7 @@ impl Core {
     /// The reader reference is required so callers cannot accidentally separate record
     /// validation from the shared-lock lifetime. The caller must retain the reader through
     /// the subsequent atomic snapshot save and reopen verification.
-    fn validate_recovery_binding(
-        &self,
-        plan: &JournalRecoveryPlan,
-    ) -> vdoc::VdocResult<u64> {
+    fn validate_recovery_binding(&self, plan: &JournalRecoveryPlan) -> vdoc::VdocResult<u64> {
         let binding = plan.binding();
         let reader = plan.reader();
         let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
