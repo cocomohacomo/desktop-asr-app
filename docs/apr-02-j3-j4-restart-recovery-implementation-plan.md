@@ -77,3 +77,28 @@ Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory 
 3. Maintainability review: API boundaries, error taxonomy, test completeness, and CI/lint risks.
 
 CI must not be submitted until all three reviews have been recorded and every finding fixed. Do not merge until all required CI jobs are green.
+
+
+## Three-pass plan review
+
+### Review 1: design invariants
+
+Finding: a single monotonically increasing project epoch is not sufficient unless mutation origin is explicit. Ordinary transcript edits must invalidate the epoch, while append-only events from the owning recognition job must not. Metadata-only saves and checkpoint saves must preserve it. Re-recognition/replacement must invalidate it even if the resulting text happens to be byte-identical.
+
+Resolution: the epoch must be advanced by semantic mutation entry points, not by generic save/revision creation. The live and recovery ASR append paths must carry an explicit owning journal identity and be the only paths allowed to preserve the active epoch. This is a prerequisite API audit across all document-mutating Core methods.
+
+### Review 2: concurrency and crash windows
+
+Finding: returning a plain planner enum and dropping the reader after inspection reopens a TOCTOU window. A cooperating writer could append after inspection and before replay. The shared-lock reader must remain alive through record streaming and the apply/save verification boundary. The reader's changed-after-validation error must abort the whole recovery attempt without acknowledging or deleting anything.
+
+Resolution: represent a replayable plan as an owning, non-cloneable object that retains the validated reader/lock and the exact binding/cursor/epoch snapshot. Do not separate inspect and reopen into independent operations. Any reader error invalidates the plan; partial in-memory work is discarded or remains dirty but is never acknowledged until atomic save and reopen verification succeed.
+
+### Review 3: lifecycle, compatibility, and maintainability
+
+Finding: the planner needs an explicit policy matrix, not a generic "terminal lifecycle" allowance. Active bindings are not restart-replayable by default; Completed/Cancelled/Interrupted must be individually specified. ReplaceExisting must never enter append-only replay. Terminal records define an upper bound and are not transcript events. Legacy bindings without a valid content epoch must remain unresolved. Error categories must distinguish malformed/corrupt bytes from owner/session mismatch and from post-validation mutation without parsing human-readable error strings.
+
+Resolution: define a closed lifecycle × replay-policy matrix and typed journal error mapping before implementation. Keep the live `apply_journaled_event` path and its active-job guard unchanged. Add compile-time ownership of the reader lock to the plan type and tests that prove the lock remains held until the recovery transaction exits.
+
+### Review exit decision
+
+All three review passes agree that the implementation must not proceed by comparing only Revision IDs or by releasing the journal lock between inspection and replay. The current code does not yet expose a durable content epoch or a Core mutation-origin contract, so coding J4 now would be unsafe. The next implementation slice is the content-epoch and mutation-origin foundation, followed by typed J3 planning, then J4 apply and J5 verified persistence. No CI was submitted for this documentation/design-only change.
