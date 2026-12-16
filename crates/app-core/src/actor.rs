@@ -616,6 +616,46 @@ struct Actor {
 }
 
 impl Actor {
+    #[cfg(test)]
+    pub(super) fn new_for_test(core: Core, sender: Sender<Message>) -> Self {
+        let asr_metrics = Arc::new(AsrMailboxMetrics::default());
+        Self {
+            core,
+            lock_owner: crate::lock::Owner::current(),
+            held_lock: None,
+            recording_tail: None,
+            tail_retrying: false,
+            lost_input: None,
+            active_markers: Vec::new(),
+            catchup: std::collections::VecDeque::new(),
+            pending_lock: None,
+            journal: edit_journal::JournalState::default(),
+            services: Services::default(),
+            sinks: Vec::new(),
+            streams: Vec::new(),
+            feeding: None,
+            pending_start: None,
+            pending_terminal: None,
+            pending_recovery: None,
+            next_start_token: 1,
+            next_recovery_token: 1,
+            recorder: None,
+            level_test: None,
+            recording_stops: Vec::new(),
+            feed_workers: Vec::new(),
+            save_workers: Vec::new(),
+            voiceprints: None,
+            maintenance: maintenance::Maintenance::default(),
+            app_db: app_db::AppDb::default(),
+            waveform_cancel: None,
+            engine: engine::EngineSlot::default(),
+            batch: batch::BatchRun::default(),
+            open_generation: 0,
+            sender,
+            asr_metrics,
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // 知らせの種類ごとの振り分け（処理は各モジュール）
     fn handle(&mut self, message: Message) -> bool {
         self.reap_recording_stops();
