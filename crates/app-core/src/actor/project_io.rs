@@ -472,20 +472,23 @@ impl Actor {
                     purpose,
                 })));
             });
-        if let Err(e) = spawned {
-            let error = vdoc::VdocError::new(
-                vdoc::VdocErrorKind::Io,
-                format!("保存を始められません: {e}"),
-            );
-            if purpose == SavePurpose::Ordinary {
-                self.maintenance.save_ended();
-                events.extend(self.core.save_finished_with(Err(error), None));
-            } else {
-                let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
-                    result: Err(error),
-                    cached: None,
-                    purpose,
-                })));
+        match spawned {
+            Ok(worker) => self.save_workers.push(worker),
+            Err(e) => {
+                let error = vdoc::VdocError::new(
+                    vdoc::VdocErrorKind::Io,
+                    format!("保存を始められません: {e}"),
+                );
+                if purpose == SavePurpose::Ordinary {
+                    self.maintenance.save_ended();
+                    events.extend(self.core.save_finished_with(Err(error), None));
+                } else {
+                    let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
+                        result: Err(error),
+                        cached: None,
+                        purpose,
+                    })));
+                }
             }
         }
         (CommandResult::Accepted, events)
