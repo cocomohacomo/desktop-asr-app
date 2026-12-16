@@ -108,7 +108,7 @@ Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory 
 - Do not merge until all required CI jobs are green.
 
 
-## Three-pass plan review
+## Three-pass plan review (pre-implementation design gate)
 
 ### Review 1: design invariants
 
@@ -130,4 +130,4 @@ Resolution: define a closed lifecycle × replay-policy matrix and typed journal 
 
 ### Review exit decision
 
-All three review passes agree that the implementation must not proceed by comparing only Revision IDs or by releasing the journal lock between inspection and replay. The current code does not yet expose a durable content epoch or a Core mutation-origin contract, so coding J4 now would be unsafe. The next implementation slice is the content-epoch and mutation-origin foundation, followed by typed J3 planning, then J4 apply and J5 verified persistence. No CI was submitted for this documentation/design-only change.
+The pre-implementation gate blocked J4 until a durable content epoch and mutation-origin contract existed. That blocker was addressed in the implementation summarized below. The subsequent implementation-code reviews are recorded separately in the three-pass section near the end of this document.
