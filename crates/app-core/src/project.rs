@@ -153,6 +153,11 @@ impl ProjectState {
     pub fn journal_recovery_bindings(&self) -> vdoc::VdocResult<Vec<vdoc::JournalRecoveryBinding>> {
         self.preserved.journal_recovery_bindings()
     }
+
+    /// Semantic content epoch, independent of save Revision history.
+    pub fn content_epoch(&self) -> vdoc::VdocResult<Option<Id16>> {
+        self.preserved.content_epoch()
+    }
 }
 
 fn revision_part(name: &str) -> Option<RevisionPart> {
@@ -339,6 +344,26 @@ impl Core {
         events.push(self.status_event());
         events.push(self.project_event());
         Ok((true, events))
+    }
+
+    /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
+    /// The epoch is saved atomically with that binding by the recognition-start barrier.
+    pub(crate) fn ensure_content_epoch(&mut self) -> Id16 {
+        if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
+            return epoch;
+        }
+        let epoch = self.ids.new_id(&|_| false);
+        self.project.preserved.set_content_epoch(epoch);
+        epoch
+    }
+
+    /// Rotate the semantic content epoch after a user-originated document mutation.
+    /// Checkpoint saves and owning-journal ASR appends must not call this method.
+    pub(crate) fn advance_content_epoch(&mut self) -> Id16 {
+        let epoch = self.ids.new_id(&|_| false);
+        self.project.preserved.set_content_epoch(epoch);
+        self.mark_changed();
+        epoch
     }
 
     /// 内容が変わった（未保存にする）。
