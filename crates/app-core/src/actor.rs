@@ -1065,25 +1065,11 @@ impl Actor {
                 "終了対象のActive Recovery Bindingがありません。",
             );
         };
-        let completed = match vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
-            journal_id: binding.journal_id,
-            project_id: binding.project_id,
-            job_id: binding.job_id,
-            generation: binding.generation,
-            session_id: binding.session_id,
-            document_revision: binding.document_revision,
-            lifecycle: pending.lifecycle,
-            replay_policy: binding.replay_policy,
-            terminal_sequence: Some(pending.terminal_sequence),
-        }) {
-            Ok(binding) => binding,
-            Err(error) => {
-                return self.rollback_pending_recognition_terminal_with_error(
-                    token,
-                    format!("終了時の復旧情報を構築できません: {error}"),
-                );
-            }
-        };
+        // Clone the validated Active binding so immutable ownership metadata,
+        // including the semantic content epoch, survives the terminal transition.
+        let mut completed = binding;
+        completed.lifecycle = pending.lifecycle;
+        completed.terminal_sequence = Some(pending.terminal_sequence);
         if let Err(error) = self.core.upsert_journal_recovery_binding(completed) {
             return self.rollback_pending_recognition_terminal_with_error(
                 token,
