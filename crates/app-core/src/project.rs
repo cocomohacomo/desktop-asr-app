@@ -845,7 +845,7 @@ impl Core {
         }
         let saved = &outcome.project;
         if saved.meta.project_id.to_string() != binding.project_id
-            || saved.document != self.document
+            || !documents_match(&saved.document, self.document())?
         {
             return Err(fail(
                 "Reopened recovery snapshot does not match the applied project state.",
