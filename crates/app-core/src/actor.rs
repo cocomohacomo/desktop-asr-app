@@ -723,6 +723,10 @@ impl Actor {
                     cached,
                     purpose,
                 } = *done;
+                if !self.core.is_current_save(save_id) {
+                    // Reject stale/duplicate completions before they can mutate the recovery plan.
+                    return true;
+                }
                 let saved_ok = result.is_ok();
                 let recovery_verification = match purpose {
                     SavePurpose::RecoveryBoundary(token) => Some((
@@ -1501,6 +1505,7 @@ impl Actor {
             || self.core.recognition.rerecognition.is_some()
             || self.pending_terminal.is_some()
             || self.pending_start.is_some()
+            || self.core.audio_tail_rejection().is_some()
         {
             return reject(
                 RejectCode::Locked,
@@ -1765,7 +1770,14 @@ impl Actor {
         verified: Result<(), String>,
     ) -> Vec<CoreEvent> {
         match verified {
-            Ok(()) if boundary => self.replay_pending_journal(token),
+            Ok(()) if boundary => {
+                if let Some(pending) = self.pending_recovery.as_mut()
+                    && pending.token == token
+                {
+                    pending.boundary_save = false;
+                }
+                self.replay_pending_journal(token)
+            }
             Ok(()) => {
                 self.pending_recovery = None;
                 vec![restart_recovery_completed(
