@@ -44,6 +44,8 @@ fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
 /// 実行中の保存。
 #[derive(Debug, Clone)]
 struct SaveJob {
+    /// Unique identity for this save operation, including across project switches.
+    id: u64,
     /// 写しを作った時点の変更回数。
     edits: u64,
     target: PathBuf,
@@ -56,6 +58,8 @@ struct SaveJob {
 pub struct SaveRequest {
     pub target: PathBuf,
     pub snapshot: ProjectSnapshot,
+    /// Monotonic within this Core, so delayed/duplicate completions cannot finish a newer save.
+    pub save_id: u64,
 }
 
 /// 開いているプロジェクトの状態。
@@ -72,6 +76,8 @@ pub struct ProjectState {
     pub(crate) edits: u64,
     saved_edits: u64,
     saving: Option<SaveJob>,
+    /// Never reset when the active project changes.
+    next_save_id: u64,
     failed: bool,
     last_saved_at: Option<String>,
     /// 開いた・保存した .vdoc の保存履歴。
@@ -102,6 +108,7 @@ impl ProjectState {
             edits: 0,
             saved_edits: 0,
             saving: None,
+            next_save_id: 1,
             failed: false,
             last_saved_at: None,
             history: History::default(),
@@ -466,7 +473,9 @@ impl Core {
     /// 新しいプロジェクトの状態にする（文書は呼び出し側が作り直す）。
     pub(crate) fn start_new_project(&mut self, original_name: Option<String>) {
         let id = self.ids.new_id(&|_| false);
+        let next_save_id = self.project.next_save_id;
         self.project = ProjectState::new(id);
+        self.project.next_save_id = next_save_id;
         self.project.original_name = original_name;
         self.project_settings_changed();
     }
@@ -518,6 +527,7 @@ impl Core {
         self.recognition.clear_speaker_map();
         self.reset_playback();
         let mut events = self.reset(opened.document, speakers);
+        let next_save_id = self.project.next_save_id;
         self.project = ProjectState {
             path: Some(opened.path),
             original_name: opened.audio.and_then(|a| a.meta.original_name),
@@ -527,6 +537,7 @@ impl Core {
             edits: 0,
             saved_edits: 0,
             saving: None,
+            next_save_id,
             failed: false,
             last_saved_at: None,
             base: opened.history.current,
@@ -623,12 +634,15 @@ impl Core {
                 new_id: self.ids.new_id(&|_| false),
             },
         };
+        let save_id = self.project.next_save_id;
+        self.project.next_save_id = self.project.next_save_id.wrapping_add(1).max(1);
         self.project.saving = Some(SaveJob {
+            id: save_id,
             edits: self.project.edits,
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
         });
-        Ok((SaveRequest { target, snapshot }, vec![self.status_event()]))
+        Ok((SaveRequest { target, snapshot, save_id }, vec![self.status_event()]))
     }
 
     /// 保存が終わった。
@@ -642,10 +656,25 @@ impl Core {
         result: Result<SaveOutcome, VdocError>,
         cached: Option<AudioSource>,
     ) -> Vec<CoreEvent> {
-        let Some(job) = self.project.saving.take() else {
+        let Some(save_id) = self.project.saving.as_ref().map(|job| job.id) else {
             return Vec::new();
         };
-        match result {
+        self.save_finished_with_id(save_id, result, cached).unwrap_or_default()
+    }
+
+    /// Apply a completion only to the exact save operation that produced it.
+    /// `None` means stale or duplicate; in that case the current save remains untouched.
+    pub fn save_finished_with_id(
+        &mut self,
+        save_id: u64,
+        result: Result<SaveOutcome, VdocError>,
+        cached: Option<AudioSource>,
+    ) -> Option<Vec<CoreEvent>> {
+        if !self.project.saving.as_ref().is_some_and(|job| job.id == save_id) {
+            return None;
+        }
+        let job = self.project.saving.take().expect("save identity was checked");
+        Some(match result {
             Ok(outcome) => {
                 let durability = outcome.durability;
                 let saved = outcome.project;
@@ -739,7 +768,7 @@ impl Core {
                     },
                 ]
             }
-        }
+        })
     }
 
     /// 戻す Revision を確かめる（読み込みはアクターが行う）。読み出し元の .vdoc を返す。
