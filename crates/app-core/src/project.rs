@@ -1372,6 +1372,100 @@ mod cancelled_terminal_snapshot_tests {
     }
 
     #[test]
+    fn interrupted_journal_is_frozen_saved_replayed_and_verified_without_terminal_record() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-interrupted-replay-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, last_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "interrupted"))
+                .unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                journal.last_sequence(),
+            )
+        };
+        let active = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Active,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: None,
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(active.clone()).unwrap();
+
+        let reader = asr_adapter::open_owned_journal_reader(&path, &owner, 0).unwrap();
+        let mut plan = core.stage_interrupted_journal_plan(&active, reader).unwrap();
+        let boundary_path = directory.join("interrupted-boundary.vdoc");
+        let (boundary_request, _) = core.begin_save(boundary_path.to_str()).unwrap();
+        let boundary_outcome =
+            vdoc::save(&boundary_request.target, &boundary_request.snapshot).unwrap();
+        if boundary_outcome.durability == SaveDurability::Confirmed {
+            core.verify_interrupted_recovery_save(&boundary_outcome, &plan)
+                .unwrap();
+        } else {
+            assert!(core
+                .verify_interrupted_recovery_save(&boundary_outcome, &plan)
+                .is_err());
+        }
+        core.save_finished_with_id(
+            boundary_request.save_id,
+            Ok(boundary_outcome),
+            None,
+        )
+        .unwrap();
+
+        let record = plan.next_record().unwrap().unwrap();
+        assert!(core
+            .apply_recovered_journal_record(&plan, record)
+            .unwrap()
+            .0);
+        assert!(plan.next_record().unwrap().is_none());
+
+        let final_path = directory.join("interrupted-replayed.vdoc");
+        let (final_request, _) = core.begin_save(final_path.to_str()).unwrap();
+        let final_outcome = vdoc::save(&final_request.target, &final_request.snapshot).unwrap();
+        if final_outcome.durability == SaveDurability::Confirmed {
+            core.verify_recovered_journal_save(&final_outcome, &plan)
+                .unwrap();
+        } else {
+            assert!(core
+                .verify_recovered_journal_save(&final_outcome, &plan)
+                .is_err());
+        }
+        core.save_finished_with_id(final_request.save_id, Ok(final_outcome), None)
+            .unwrap();
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            last_sequence
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn restart_apply_rejects_a_stale_content_epoch_before_cursor_mutation() {
         use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
 
