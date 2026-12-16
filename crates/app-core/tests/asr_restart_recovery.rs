@@ -173,6 +173,10 @@ fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_ver
         CoreEvent::Notice { message, .. }
             if message.contains("最終スナップショット") && message.contains("保持")
     ));
+    // The completion path refreshes the catalog asynchronously; wait before deleting the fixture.
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
 
     let reopened = vdoc::open(&fixture.project_path).unwrap();
     let bindings = reopened.preserved.journal_recovery_bindings().unwrap();
