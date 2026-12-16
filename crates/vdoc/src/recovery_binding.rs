@@ -119,7 +119,11 @@ impl JournalRecoveryBinding {
                 return Err(invalid(name));
             }
         }
-        if self.content_epoch.as_deref().is_some_and(|value| Id16::parse(value).is_none()) {
+        if self
+            .content_epoch
+            .as_deref()
+            .is_some_and(|value| Id16::parse(value).is_none())
+        {
             return Err(invalid("content epoch"));
         }
         if self.generation == 0 {
@@ -499,11 +503,17 @@ mod tests {
         assert_eq!(active.content_epoch.as_deref(), Some("aaaaaaaaaaaaaaaa"));
 
         let mut preserved = Preserved::default();
-        preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
+        preserved
+            .upsert_journal_recovery_binding(active.clone())
+            .unwrap();
 
         let mut changed_epoch = active.clone();
         changed_epoch.content_epoch = Some("bbbbbbbbbbbbbbbb".into());
-        assert!(preserved.upsert_journal_recovery_binding(changed_epoch).is_err());
+        assert!(
+            preserved
+                .upsert_journal_recovery_binding(changed_epoch)
+                .is_err()
+        );
 
         active.content_epoch = Some("invalid".into());
         assert!(active.validate().is_err());
