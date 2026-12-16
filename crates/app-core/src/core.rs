@@ -229,6 +229,7 @@ impl Core {
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
+        // ASR-discovered speakers are part of the owning recognition append, not a user edit.
         self.mark_changed();
         self.speakers.push(speaker);
     }
@@ -240,7 +241,7 @@ impl Core {
         speakers: Vec<SpeakerEntry>,
     ) -> Vec<CoreEvent> {
         self.revision += 1;
-        self.mark_changed();
+        self.advance_content_epoch();
         self.document = document;
         self.speakers = speakers;
         self.history = UndoHistory::default();
@@ -286,6 +287,7 @@ impl Core {
         document: TranscriptDocument,
     ) -> Vec<CoreEvent> {
         self.record(label, change);
+        // ASR-owned normalized/correction appends are part of the journal's semantic epoch.
         self.commit(document)
     }
 
@@ -298,6 +300,10 @@ impl Core {
 
     pub fn document(&self) -> &TranscriptDocument {
         &self.document
+    }
+
+    pub(crate) fn document_revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn revision(&self) -> u64 {
@@ -484,6 +490,7 @@ impl Core {
             ),
             Command::Undo => match self.history.undo(&self.document) {
                 Ok(document) => {
+                    self.advance_content_epoch();
                     let ops = self.history.peek_redo().map(|e| e.extra.clone());
                     self.revert_speaker_ops(&ops.unwrap_or_default());
                     (CommandResult::Accepted, self.commit(document))
@@ -492,6 +499,7 @@ impl Core {
             },
             Command::Redo => match self.history.redo(&self.document) {
                 Ok(document) => {
+                    self.advance_content_epoch();
                     let ops = self.history.peek_undo().map(|e| e.extra.clone());
                     self.apply_speaker_ops(&ops.unwrap_or_default());
                     (CommandResult::Accepted, self.commit(document))
@@ -611,6 +619,8 @@ impl Core {
                     self.apply_speaker_ops(&ops);
                     self.history.record_with(label, change, ops);
                 }
+                // User-originated semantic edits invalidate any in-flight restart-recovery binding.
+                self.advance_content_epoch();
                 (CommandResult::Accepted, self.commit(document))
             }
             Err(e) => reject_error(&e),

@@ -68,6 +68,11 @@ impl Maintenance {
         self.asr_dir.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_asr_dir_for_test(&mut self, path: PathBuf) {
+        self.asr_dir = Some(path);
+    }
+
     /// 保存を始める: 保存先を目印に書く（書けなくても保存は続ける）。
     pub fn save_started(&mut self, target: &Path) {
         let Some(dir) = &self.pending_dir else {

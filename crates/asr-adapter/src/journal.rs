@@ -62,13 +62,41 @@ pub struct JournalRecoveryInspection {
 pub struct OwnedJournalReader {
     file: File,
     owner: JournalOwner,
+    journal_id: String,
+    session_id: Option<String>,
     next_offset: u64,
     previous_sequence: u64,
     last_sequence: u64,
+    terminal_sequence: Option<u64>,
     snapshot_applied_sequence: u64,
 }
 
 impl OwnedJournalReader {
+    /// Exact identity validated while acquiring the shared journal lock.
+    pub fn owner(&self) -> &JournalOwner {
+        &self.owner
+    }
+
+    pub fn journal_id(&self) -> &str {
+        &self.journal_id
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn last_sequence(&self) -> u64 {
+        self.last_sequence
+    }
+
+    pub fn terminal_sequence(&self) -> Option<u64> {
+        self.terminal_sequence
+    }
+
+    pub fn snapshot_applied_sequence(&self) -> u64 {
+        self.snapshot_applied_sequence
+    }
+
     /// Return the next validated record after the supplied snapshot cursor.
     ///
     /// Records at or below the cursor are consumed and skipped. At most one decoded record
@@ -81,9 +109,8 @@ impl OwnedJournalReader {
                 self.previous_sequence,
                 false,
             )?
-            .ok_or(JournalError::InvalidHeader {
+            .ok_or(JournalError::ChangedAfterValidation {
                 offset: self.next_offset,
-                reason: "journal changed after read-only validation",
             })?;
             if record.generation != self.owner.generation {
                 return Err(JournalError::InvalidHeader {
@@ -142,6 +169,7 @@ pub enum JournalError {
     Io(io::Error),
     Encode(serde_json::Error),
     InvalidHeader { offset: u64, reason: &'static str },
+    ChangedAfterValidation { offset: u64 },
     ChecksumMismatch { offset: u64 },
     NonMonotonicSequence { offset: u64 },
     CursorAheadOfJournal { applied: u64, last_sequence: u64 },
@@ -158,6 +186,12 @@ impl std::fmt::Display for JournalError {
             Self::Encode(e) => write!(f, "ASR event journal encoding: {e}"),
             Self::InvalidHeader { offset, reason } => {
                 write!(f, "invalid ASR journal record at {offset}: {reason}")
+            }
+            Self::ChangedAfterValidation { offset } => {
+                write!(
+                    f,
+                    "ASR journal changed after read-only validation at {offset}"
+                )
             }
             Self::ChecksumMismatch { offset } => {
                 write!(f, "ASR journal checksum mismatch at {offset}")
@@ -1242,9 +1276,12 @@ pub fn open_owned_journal_reader(
     Ok(OwnedJournalReader {
         file,
         owner: inspection.owner,
+        journal_id: inspection.journal_id,
+        session_id: inspection.session_id,
         next_offset: FILE_HEADER_LEN as u64,
         previous_sequence: 0,
         last_sequence: inspection.last_sequence,
+        terminal_sequence: inspection.terminal_sequence,
         snapshot_applied_sequence,
     })
 }

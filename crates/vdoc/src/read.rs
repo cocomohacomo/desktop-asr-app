@@ -53,6 +53,8 @@ impl AudioEntry {
 pub struct Preserved {
     /// 知らないエントリの読み出し元（最後に開いた・保存した .vdoc）。
     pub source: Option<PathBuf>,
+    /// 元ファイルの Minor 版。新しい Minor を開いて保存するときに版を後退させない。
+    pub source_format_minor: Option<u32>,
     /// Manifest に載っている、このアプリが知らないエントリ（そのまま複製する）。
     pub unknown_entries: Vec<ManifestEntry>,
     pub manifest_extra: Map<String, Value>,
@@ -497,6 +499,8 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         settings: project.asr_settings,
         preserved: Preserved {
             source: Some(path.to_path_buf()),
+            source_format_minor: crate::read::parse_version(&manifest.format_version)
+                .map(|(_, minor)| minor),
             unknown_entries,
             manifest_extra: manifest.extra.clone(),
             project_extra: project.extra,
