@@ -58,3 +58,39 @@ Every nonterminal state may transition to `FailedRetained`. `FailedRetained` kee
 - No UI implementation in this branch.
 - No change to the live ASR apply path.
 - No automatic replay during project open; startup inspection remains read-only.
+
+
+## J5 implementation handoff (backend)
+
+The first backend orchestration slice is now implemented on `feat/j5-restart-recovery-actor-orchestration`.
+
+### Contract surface
+
+- `RefreshAsrRecoveryCandidates`: refreshes the read-only catalog for the currently open project.
+- `AsrRecoveryCandidatesChanged`: returns only replayable candidates, with `journalId`, `jobId`, `generation`, and `lifecycle`. It never exposes filesystem paths.
+- `RecoverAsrJournal { journalId }`: requests replay of one exact candidate after explicit user confirmation.
+- Contract version is now `0.30.0`.
+
+### Actor behavior
+
+- Requires the currently opened project to be writable, clean, not saving, not recording/recognizing, and to have this process's matching edit lock.
+- Re-discovers the journal under the project's ASR directory, then revalidates the exact owner, session, generation, content epoch, binding and persisted cursor.
+- Active journals are frozen as Interrupted and the boundary snapshot is durably saved and verified before replay.
+- Interrupted/Completed journals are reopened through the Core recovery-plan API.
+- Records are replayed sequentially through `Core::apply_recovered_journal_record`; final save verification is required before success is announced.
+- Failure notices explicitly retain the source journal and owner sidecar. No cleanup/deletion is attempted.
+
+### Cursor UI integration required
+
+- On project open and when the recovery panel is shown, send `RefreshAsrRecoveryCandidates`.
+- Render `AsrRecoveryCandidatesChanged.candidates`; do not parse the aggregate Notice text to discover IDs.
+- Require explicit confirmation before sending `RecoverAsrJournal { journalId }`.
+- Treat `asrRecoveryCompleted` as success only after the final durable verification; treat `asrRecoveryFailed` as retained/unresolved data.
+- Regenerate TypeScript contract bindings from the Rust contract source. UI files remain Cursor-owned and were not edited in this backend branch.
+
+### Review notes / remaining validation
+
+- This implementation currently performs journal revalidation and sequential replay on the actor thread. Before production merge, profile large journals and consider bounded replay batches with an actor-level command gate if mailbox latency is material.
+- Add Actor-level integration tests for command acceptance/rejection, duplicate requests, save-failure injection, and stale project/save completions.
+- Run rustfmt, Clippy, Linux and Windows Rust tests, and Frontend CI before merge.
+- The source PR #93 and this branch still need reconciliation with the latest `main`; preserve all Cursor-owned UI changes during that integration.
