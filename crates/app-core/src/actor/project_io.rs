@@ -1254,3 +1254,231 @@ mod startup_recovery_inspection_tests {
         assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
     }
 }
+
+#[cfg(test)]
+mod restart_recovery_save_failure_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+    use contract::{Command, CommandResult, CoreEvent};
+    use domain::{SampleRate, TranscriptDocument, testing::SequentialIdSource};
+    use vdoc::{
+        JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle,
+        RecoveryReplayPolicy,
+    };
+
+    use super::super::{CoreHandle, Message};
+    use crate::{Core, EngineAvailability, Services};
+
+    struct Fixture {
+        data_dir: PathBuf,
+        project_path: PathBuf,
+        journal_path: PathBuf,
+        owner_path: PathBuf,
+        journal_id: String,
+    }
+
+    fn empty_core() -> Core {
+        Core::new(
+            TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        )
+    }
+
+    fn fixture(label: &str) -> Fixture {
+        let data_dir = std::env::temp_dir().join(format!(
+            "app-core-recovery-save-fault-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let asr_dir = data_dir.join("asr");
+        std::fs::create_dir_all(&asr_dir).unwrap();
+        let project_path = data_dir.join("project.vdoc");
+        let journal_path = asr_dir.join("owned.journal");
+
+        let mut core = empty_core();
+        assert_eq!(
+            core.execute(&Command::CreateSpeaker {
+                name: "Speaker 1".into(),
+            })
+            .0,
+            CommandResult::Accepted
+        );
+        let epoch = core
+            .project_state()
+            .content_epoch()
+            .unwrap()
+            .expect("semantic content epoch must exist");
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, owner_path) = {
+            let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, ""))
+                .unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                journal.owner_path(),
+            )
+        };
+        let binding = JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: RecoveryLifecycle::Active,
+            replay_policy: RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: None,
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding).unwrap();
+        let (request, _) = core.begin_save(project_path.to_str()).unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        core.save_finished_with_id(request.save_id, Ok(outcome), None)
+            .unwrap();
+
+        Fixture {
+            data_dir,
+            project_path,
+            journal_path,
+            owner_path,
+            journal_id,
+        }
+    }
+
+    fn start(fixture: &Fixture) -> (CoreHandle, Receiver<CoreEvent>) {
+        let handle = CoreHandle::spawn(empty_core());
+        let (sender, receiver) = mpsc::channel();
+        handle.subscribe(Box::new(move |event| sender.send(event.clone()).is_ok()));
+        handle.attach(
+            Services {
+                data_dir: Some(fixture.data_dir.clone()),
+                ..Services::default()
+            },
+            EngineAvailability::Unavailable("recovery save fault test".into()),
+        );
+        assert_eq!(
+            handle.execute(Command::OpenProject {
+                path: fixture.project_path.to_string_lossy().into_owned(),
+                discard_unsaved: Some(true),
+            }),
+            CommandResult::Accepted
+        );
+        (handle, receiver)
+    }
+
+    fn wait_for(receiver: &Receiver<CoreEvent>, predicate: impl Fn(&CoreEvent) -> bool) {
+        loop {
+            let event = receiver
+                .recv_timeout(Duration::from_secs(15))
+                .expect("expected actor event was not delivered");
+            if predicate(&event) {
+                return;
+            }
+        }
+    }
+
+    fn arm_actor_fault(handle: &CoreHandle, point: &'static str) {
+        let (reply, result) = mpsc::channel();
+        handle
+            .sender
+            .send(Message::TestArmFault(point, 1, reply))
+            .expect("actor must accept test fault setup");
+        result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("actor did not arm test fault");
+    }
+
+    fn assert_source_retained(fixture: &Fixture) {
+        assert!(fixture.journal_path.exists(), "source journal is retained");
+        assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+    }
+
+    fn assert_disk_binding(
+        fixture: &Fixture,
+        lifecycle: RecoveryLifecycle,
+        cursor: u64,
+    ) {
+        let opened = vdoc::open(&fixture.project_path).unwrap();
+        let binding = opened
+            .preserved
+            .journal_recovery_bindings()
+            .unwrap()
+            .into_iter()
+            .find(|binding| binding.journal_id == fixture.journal_id)
+            .expect("recovery binding must remain persisted");
+        assert_eq!(binding.lifecycle, lifecycle);
+        assert_eq!(
+            opened
+                .preserved
+                .applied_event_sequence(&fixture.journal_id)
+                .unwrap(),
+            cursor
+        );
+    }
+
+    #[test]
+    fn boundary_save_failure_keeps_active_disk_snapshot_and_source_journal() {
+        let fixture = fixture("boundary");
+        let (handle, events) = start(&fixture);
+        wait_for(&events, |event| {
+            matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+        });
+        arm_actor_fault(&handle, "actor.recovery.boundary_save");
+
+        assert_eq!(
+            handle.execute(Command::RecoverAsrJournal {
+                journal_id: fixture.journal_id.clone(),
+            }),
+            CommandResult::Accepted
+        );
+        wait_for(&events, |event| {
+            matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
+        });
+
+        // The Interrupted transition was not durable, so the last on-disk snapshot stays Active.
+        assert_disk_binding(&fixture, RecoveryLifecycle::Active, 0);
+        assert_source_retained(&fixture);
+        drop(handle);
+        std::fs::remove_dir_all(fixture.data_dir).unwrap();
+    }
+
+    #[test]
+    fn final_save_failure_keeps_verified_boundary_and_unapplied_source_journal() {
+        let fixture = fixture("final");
+        let (handle, events) = start(&fixture);
+        wait_for(&events, |event| {
+            matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+        });
+        arm_actor_fault(&handle, "actor.recovery.final_save");
+
+        assert_eq!(
+            handle.execute(Command::RecoverAsrJournal {
+                journal_id: fixture.journal_id.clone(),
+            }),
+            CommandResult::Accepted
+        );
+        wait_for(&events, |event| {
+            matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
+        });
+
+        // Boundary is durable, but the replay cursor was not committed with a final snapshot.
+        assert_disk_binding(&fixture, RecoveryLifecycle::Interrupted, 0);
+        assert_source_retained(&fixture);
+        drop(handle);
+        std::fs::remove_dir_all(fixture.data_dir).unwrap();
+    }
+
+    #[allow(dead_code)]
+    fn _path_is_used_for_portable_fixture_paths(_: &Path) {}
+}
+
