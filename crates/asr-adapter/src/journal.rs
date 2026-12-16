@@ -188,7 +188,10 @@ impl std::fmt::Display for JournalError {
                 write!(f, "invalid ASR journal record at {offset}: {reason}")
             }
             Self::ChangedAfterValidation { offset } => {
-                write!(f, "ASR journal changed after read-only validation at {offset}")
+                write!(
+                    f,
+                    "ASR journal changed after read-only validation at {offset}"
+                )
             }
             Self::ChecksumMismatch { offset } => {
                 write!(f, "ASR journal checksum mismatch at {offset}")
