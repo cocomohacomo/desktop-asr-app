@@ -548,7 +548,7 @@ impl Core {
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         let binding = plan.binding();
         if binding.lifecycle != vdoc::RecoveryLifecycle::Interrupted
-            || outcome.durability != SaveDurability::Confirmed
+            || matches!(outcome.durability, SaveDurability::Unconfirmed(_))
         {
             return Err(fail("Interrupted recovery boundary is not durably confirmed."));
         }
@@ -764,7 +764,9 @@ impl Core {
     ) -> vdoc::VdocResult<()> {
         let binding = plan.binding();
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-        if !plan.boundary_verified || outcome.durability != SaveDurability::Confirmed {
+        if !plan.boundary_verified
+            || matches!(outcome.durability, SaveDurability::Unconfirmed(_))
+        {
             return Err(fail("Restart recovery snapshot durability is not confirmed."));
         }
         let saved = &outcome.project;
@@ -1514,7 +1516,7 @@ mod cancelled_terminal_snapshot_tests {
         let (boundary_request, _) = core.begin_save(boundary_path.to_str()).unwrap();
         let boundary_outcome =
             vdoc::save(&boundary_request.target, &boundary_request.snapshot).unwrap();
-        if boundary_outcome.durability == SaveDurability::Confirmed {
+        if !matches!(boundary_outcome.durability, SaveDurability::Unconfirmed(_)) {
             core.verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
                 .unwrap();
         } else {
@@ -1548,7 +1550,7 @@ mod cancelled_terminal_snapshot_tests {
         let final_path = directory.join("interrupted-replayed.vdoc");
         let (final_request, _) = core.begin_save(final_path.to_str()).unwrap();
         let final_outcome = vdoc::save(&final_request.target, &final_request.snapshot).unwrap();
-        if final_outcome.durability == SaveDurability::Confirmed {
+        if !matches!(final_outcome.durability, SaveDurability::Unconfirmed(_)) {
             core.verify_recovered_journal_save(&final_outcome, &plan)
                 .unwrap();
         } else {
