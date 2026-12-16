@@ -610,6 +610,10 @@ fn inspect_asr_recovery_candidates(
             continue;
         };
 
+        if candidate.session_id.is_none() {
+            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
+            continue;
+        }
         if binding.project_id != project_id
             || binding.job_id != candidate.owner.job_id
             || binding.generation != candidate.owner.generation
