@@ -89,6 +89,16 @@ pub enum SaveDurability {
     Unconfirmed(String),
 }
 
+impl SaveDurability {
+    /// Whether the file contents and replacement are safe to acknowledge for restart recovery.
+    ///
+    /// Some platforms (notably Windows without backup privileges) cannot flush directory
+    /// entries. That known platform limitation is distinct from an uncertain replacement.
+    pub fn is_recovery_safe(&self) -> bool {
+        !matches!(self, Self::Unconfirmed(_))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SaveOutcome {
     pub project: OpenedProject,
