@@ -451,6 +451,7 @@ impl Core {
         };
         if reader.journal_id() != binding.journal_id
             || reader.session_id() != Some(binding.session_id.as_str())
+            || reader.snapshot_applied_sequence() != cursor
             || !boundary_matches
         {
             return Err(fail("Restart recovery journal identity or terminal boundary changed."));
@@ -510,8 +511,10 @@ impl Core {
             .project
             .preserved
             .applied_event_sequence(&binding.journal_id)?;
-        if starting_cursor > reader.last_sequence() {
-            return Err(fail("Interrupted recovery cursor is ahead of the validated journal."));
+        if starting_cursor > reader.last_sequence()
+            || reader.snapshot_applied_sequence() != starting_cursor
+        {
+            return Err(fail("Interrupted recovery cursor does not match the validated reader."));
         }
         let mut interrupted = binding.clone();
         interrupted.lifecycle = vdoc::RecoveryLifecycle::Interrupted;
