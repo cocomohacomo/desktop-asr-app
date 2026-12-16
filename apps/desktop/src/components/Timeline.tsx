@@ -33,6 +33,8 @@ import {
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
+  minorTickStepSeconds,
+  formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD as PAD,
   TIMELINE_ZOOM_PX_PER_SEC,
@@ -209,6 +211,7 @@ export function Timeline({
   const chunks = document?.chunks ?? [];
   const [draft, setDraft] = useState<BoundaryDraft | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
+  const narrow = useNarrowWindow();
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const handleRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocus = useRef<string | null>(null);
@@ -371,18 +374,24 @@ export function Timeline({
   const fromSample = Math.max(0, ((view.top - OVERSCAN - PAD) / pps) * rate);
   const toSample = ((view.top + view.height + OVERSCAN - PAD) / pps) * rate;
   const [first, last] = visibleRange(segments, fromSample, toSample);
+  // 目盛り: 数字つきの主目盛りと、拡大に応じて細かくなる目盛り（整数の刻みで数えて誤差をためない）。
   const step = tickStepSeconds(pps);
-  const ticks: number[] = [];
-  for (
-    let t = Math.max(0, Math.floor(fromSample / rate / step) * step);
-    t * rate <= Math.min(toSample, totalSamples);
-    t += step
-  ) {
-    ticks.push(t);
+  const minor = minorTickStepSeconds(pps);
+  const fine = minor ?? step;
+  const ticks: { t: number; major: boolean }[] = [];
+  const endSec = Math.min(toSample, totalSamples) / rate;
+  const perMajor = Math.round(step / fine);
+  for (let i = Math.max(0, Math.floor(fromSample / rate / fine)); i * fine <= endSec; i += 1) {
+    ticks.push({ t: i * fine, major: i % perMajor === 0 });
   }
+  // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
+  const compact = narrow && focused === null && draft === null;
 
   return (
-    <aside className={styles.timeline} aria-label="タイムライン">
+    <aside
+      className={[styles.timeline, compact ? styles.compact : ""].filter(Boolean).join(" ")}
+      aria-label="タイムライン"
+    >
       <div className={styles.head}>
         <ol className={styles.legend} aria-label="話者（番号は Alt+数字）">
           {speakers.map((speaker) => (
@@ -436,18 +445,17 @@ export function Timeline({
             onSeek(Math.max(0, Math.min(totalSamples, (y / pps) * rate)));
           }}
         >
-          {ticks.map((t) => (
-            <div
-              key={t}
-              className={styles.tick}
-              style={{ top: toY(t * rate) }}
-              aria-hidden="true"
-            >
-              <span className={styles.tickLabel}>
-                {formatShort(t * rate, rate)}
-              </span>
-            </div>
-          ))}
+          {!compact &&
+            ticks.map(({ t, major }) => (
+              <div
+                key={t}
+                className={major ? styles.tick : styles.minorTick}
+                style={{ top: toY(t * rate) }}
+                aria-hidden="true"
+              >
+                {major && <span className={styles.tickLabel}>{formatTick(t, step)}</span>}
+              </div>
+            ))}
           <Bands
             segments={segments}
             first={first}
@@ -623,4 +631,24 @@ function Playhead({
   return (
     <div className={styles.playhead} style={{ top: y }} aria-hidden="true" />
   );
+}
+
+/** タイムラインを帯の幅だけにするウィンドウ幅（これより狭いとき）。 */
+export const TIMELINE_COMPACT_BELOW_PX = 960;
+
+/** ウィンドウが狭いか（幅を変えると追従する）。 */
+function useNarrowWindow(): boolean {
+  const query = `(max-width: ${TIMELINE_COMPACT_BELOW_PX - 1}px)`;
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia?.(query).matches === true,
+  );
+  useEffect(() => {
+    const media = window.matchMedia?.(query);
+    if (!media) return;
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return narrow;
 }

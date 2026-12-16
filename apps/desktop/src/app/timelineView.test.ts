@@ -8,6 +8,8 @@ import {
   saveTimelineZoom,
   speakerColorIndex,
   tickStepSeconds,
+  minorTickStepSeconds,
+  formatTick,
   TIMELINE_DEFAULT_ZOOM,
   TIMELINE_PAD,
   leaderPath,
@@ -173,5 +175,19 @@ describe("チャンク境界のキー操作（§16.20.2）", () => {
     expect(adjacentBoundary(chunks, "b", 0, "next")).toBe("b");
     expect(adjacentBoundary(chunks, "a", 0, "prev")).toBe("a");
     expect(adjacentBoundary([chunks[0]!], null, 0, "next")).toBeNull();
+  });
+});
+
+describe("目盛りの細分化", () => {
+  it("拡大するほど数字と細かい目盛りが細かくなる", () => {
+    expect(tickStepSeconds(128)).toBe(0.5);
+    expect(minorTickStepSeconds(128)).toBe(0.1);
+    expect(minorTickStepSeconds(4)).toBe(5);
+    expect(minorTickStepSeconds(1)).toBe(10);
+  });
+  it("1 秒より細かい間隔は小数で出す", () => {
+    expect(formatTick(12.5, 0.5)).toBe("00:12.5");
+    expect(formatTick(75, 15)).toBe("01:15");
+    expect(formatTick(3661, 60)).toBe("1:01:01");
   });
 });

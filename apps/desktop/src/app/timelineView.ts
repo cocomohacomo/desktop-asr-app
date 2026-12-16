@@ -40,11 +40,39 @@ export function pxPerSecond(zoom: number): number {
   return TIMELINE_ZOOM_PX_PER_SEC[clampZoom(zoom)]!;
 }
 
-const TICK_STEPS_SEC = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+const TICK_STEPS_SEC = [
+  0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600,
+];
 
 /** 目盛りの間隔（秒）。目盛りどうしが minGap px 以上あくもののうち最小。 */
 export function tickStepSeconds(pps: number, minGap = 48): number {
   return TICK_STEPS_SEC.find((step) => step * pps >= minGap) ?? 3600;
+}
+
+/**
+ * 細かい目盛り（数字なし）の間隔（秒）。主目盛りを割り切れて、minGap px 以上あくもののうち最小。
+ * 拡大するほど細かくなる（例: 128px/秒なら 0.5 秒ごとの数字に 0.1 秒の目盛り）。無ければ null。
+ */
+export function minorTickStepSeconds(pps: number, minGap = 8): number | null {
+  const major = tickStepSeconds(pps);
+  const divides = (step: number) => {
+    const n = major / step;
+    return Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) > 1;
+  };
+  return TICK_STEPS_SEC.find((step) => step < major && step * pps >= minGap && divides(step)) ?? null;
+}
+
+/** 目盛りの数字。1 秒より細かい間隔では小数 1 桁まで出す（`00:12.5`）。 */
+export function formatTick(seconds: number, step: number): string {
+  const whole = Math.floor(seconds + 1e-6);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const base = h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+  if (step >= 1) return base;
+  const tenth = Math.round((seconds - whole) * 10) % 10;
+  return `${base}.${tenth}`;
 }
 
 /** 話者の色番号（1〜9。凡例の番号と Alt+数字に対応）。10 人目からは 9 色を繰り返す。 */

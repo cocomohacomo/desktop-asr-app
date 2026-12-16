@@ -241,3 +241,49 @@
 .statusError {
   color: var(--state-error, var(--state-warning));
 }
+
+/* 細かい目盛り（数字なし）。拡大すると細かくなる。帯の左に短く引く。 */
+.minorTick {
+  position: absolute;
+  left: 62px;
+  width: 18px;
+  height: 0;
+  border-top: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
+/* コンパクト表示（狭いウィンドウ）: 帯の幅だけにして、セグメントと話者の色だけを出す。 */
+.compact {
+  width: 24px;
+}
+
+.compact .head,
+.compact .status {
+  display: none;
+}
+
+.compact .scroll {
+  scrollbar-width: none;
+}
+
+.compact .scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.compact .band {
+  left: 6px;
+}
+
+.compact .active {
+  left: 3px;
+}
+
+.compact .playhead {
+  left: 0;
+}
+
+/* 境界は見せないが、Alt+B でフォーカスできるよう残す（フォーカスすると通常の幅に戻る）。 */
+.compact .boundary {
+  opacity: 0;
+  pointer-events: none;
+}
