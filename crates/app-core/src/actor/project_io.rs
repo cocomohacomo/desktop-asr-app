@@ -938,7 +938,7 @@ mod startup_recovery_inspection_tests {
     }
 
     impl Fixture {
-        fn new(label: &str, append_event: bool) -> Self {
+        fn new(label: &str, append_event: bool, append_terminal: bool) -> Self {
             let directory = std::env::temp_dir().join(format!(
                 "j2-6-startup-inspection-{label}-{}",
                 std::process::id()
@@ -954,7 +954,11 @@ mod startup_recovery_inspection_tests {
                         .append(GENERATION, &AsrEvent::new(EventKind::Final, "preserve"))
                         .unwrap();
                 }
-                let terminal_sequence = journal.append_terminal(GENERATION).unwrap();
+                let terminal_sequence = if append_terminal {
+                    journal.append_terminal(GENERATION).unwrap()
+                } else {
+                    journal.last_sequence()
+                };
                 (
                     journal.journal_id().unwrap().to_owned(),
                     journal.session_id().unwrap().to_owned(),
@@ -1013,7 +1017,7 @@ mod startup_recovery_inspection_tests {
 
     #[test]
     fn completed_binding_reports_only_records_after_snapshot_cursor() {
-        let fixture = Fixture::new("pending", true);
+        let fixture = Fixture::new("pending", true, true);
 
         let event = fixture.inspect(0).unwrap().expect("pending record notice");
         assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
@@ -1026,7 +1030,7 @@ mod startup_recovery_inspection_tests {
 
     #[test]
     fn stale_content_epoch_is_classified_without_replay() {
-        let fixture = Fixture::new("stale-epoch", true);
+        let fixture = Fixture::new("stale-epoch", true, true);
         let event = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
@@ -1044,8 +1048,8 @@ mod startup_recovery_inspection_tests {
     }
 
     #[test]
-    fn active_lifecycle_is_not_restart_replayable() {
-        let fixture = Fixture::new("active-lifecycle", true);
+    fn active_binding_with_existing_terminal_marker_is_not_replayed() {
+        let fixture = Fixture::new("active-lifecycle", true, true);
         let mut binding = fixture.binding();
         binding.lifecycle = RecoveryLifecycle::Active;
         binding.terminal_sequence = None;
@@ -1062,12 +1066,34 @@ mod startup_recovery_inspection_tests {
         let contract::CoreEvent::Notice { message, .. } = event else {
             panic!("expected notice");
         };
-        assert!(message.contains("未対応のLifecycle/ReplayPolicy候補"));
+        assert!(message.contains("検査後に変化したジャーナル"));
+    }
+
+    #[test]
+    fn active_binding_without_terminal_marker_is_an_interrupted_candidate() {
+        let fixture = Fixture::new("active-candidate", true, false);
+        let mut binding = fixture.binding();
+        binding.lifecycle = RecoveryLifecycle::Active;
+        binding.terminal_sequence = None;
+        let event = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some(CONTENT_EPOCH),
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap()
+        .expect("interrupted candidate notice");
+        let contract::CoreEvent::Notice { message, .. } = event else {
+            panic!("expected notice");
+        };
+        assert!(message.contains("中断した認識の復旧候補"));
     }
 
     #[test]
     fn active_binding_with_missing_journal_is_unresolved_not_adopted() {
-        let fixture = Fixture::new("missing", false);
+        let fixture = Fixture::new("missing", false, true);
         fs::remove_file(&fixture.journal_path).unwrap();
         fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
 
@@ -1077,7 +1103,7 @@ mod startup_recovery_inspection_tests {
 
     #[test]
     fn owner_binding_mismatch_is_unresolved_and_never_replayed() {
-        let fixture = Fixture::new("owner-mismatch", true);
+        let fixture = Fixture::new("owner-mismatch", true, true);
         let mut binding = fixture.binding();
         binding.job_id = "job0000000000002".into();
 
@@ -1110,7 +1136,7 @@ mod startup_recovery_inspection_tests {
 
     #[test]
     fn torn_tail_is_reported_without_truncating_source_journal() {
-        let fixture = Fixture::new("torn-tail", true);
+        let fixture = Fixture::new("torn-tail", true, true);
         {
             let mut file = fs::OpenOptions::new()
                 .append(true)
@@ -1128,7 +1154,7 @@ mod startup_recovery_inspection_tests {
 
     #[test]
     fn cursor_ahead_is_reported_without_mutating_journal() {
-        let fixture = Fixture::new("cursor-ahead", true);
+        let fixture = Fixture::new("cursor-ahead", true, true);
         let before = fs::read(&fixture.journal_path).unwrap();
 
         let event = fixture.inspect(2).unwrap().expect("cursor-ahead notice");
