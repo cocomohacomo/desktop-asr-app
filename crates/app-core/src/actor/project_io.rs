@@ -545,7 +545,7 @@ fn asr_recovery_notice(code: &str, message: String) -> CoreEvent {
 }
 
 /// Typed outcomes for the read-only J3 reconciliation pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RecoveryCandidateOutcome {
     Replayable,
     AlreadyApplied,
@@ -593,7 +593,7 @@ fn inspect_asr_recovery_candidates(
 ) -> Result<Option<CoreEvent>, String> {
     let candidates = discover_owned_journals_for_project(directory, project_id)
         .map_err(|error| format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"))?;
-    let mut outcomes = std::collections::HashMap::<RecoveryCandidateOutcome, usize>::new();
+    let mut outcomes = std::collections::BTreeMap::<RecoveryCandidateOutcome, usize>::new();
     let mut seen = std::collections::HashSet::new();
 
     let mut record = |outcome| {
