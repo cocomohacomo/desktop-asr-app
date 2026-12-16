@@ -1403,11 +1403,7 @@ mod restart_recovery_save_failure_tests {
         assert!(fixture.owner_path.exists(), "owner sidecar is retained");
     }
 
-    fn assert_disk_binding(
-        fixture: &Fixture,
-        lifecycle: RecoveryLifecycle,
-        cursor: u64,
-    ) {
+    fn assert_disk_binding(fixture: &Fixture, lifecycle: RecoveryLifecycle, cursor: u64) {
         let opened = vdoc::open(&fixture.project_path).unwrap();
         let binding = opened
             .preserved
@@ -1477,6 +1473,5 @@ mod restart_recovery_save_failure_tests {
         drop(handle);
         std::fs::remove_dir_all(fixture.data_dir).unwrap();
     }
-
 }
 
