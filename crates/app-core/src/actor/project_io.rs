@@ -1365,10 +1365,7 @@ mod restart_recovery_save_failure_tests {
             }),
             EngineAvailability::Unavailable("recovery actor unit test".into()),
         ));
-        let (result, _) = actor.open_project(
-            &fixture.project_path.to_string_lossy(),
-            true,
-        );
+        let (result, _) = actor.open_project(&fixture.project_path.to_string_lossy(), true);
         assert_eq!(result, CommandResult::Accepted);
         (actor, receiver)
     }
@@ -1455,9 +1452,10 @@ mod restart_recovery_save_failure_tests {
             }),
             CommandResult::Accepted
         );
-        wait_for(&events, |event| {
-            matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
-        });
+        wait_for(
+            &events,
+            |event| matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed"),
+        );
 
         // The Interrupted transition was not durable, so the last on-disk snapshot stays Active.
         assert_disk_binding(&fixture, RecoveryLifecycle::Active, 0);
@@ -1531,9 +1529,7 @@ mod restart_recovery_save_failure_tests {
         let (release, at_gate) = super::open_tests::hold(&slow);
         let (reply, _reply_rx) = mpsc::channel();
         assert!(
-            actor
-                .begin_open_project(&slow, true, reply)
-                .is_none(),
+            actor.begin_open_project(&slow, true, reply).is_none(),
             "the slow project open should be queued"
         );
         at_gate
@@ -1574,4 +1570,3 @@ mod restart_recovery_save_failure_tests {
     }
 
 }
-
