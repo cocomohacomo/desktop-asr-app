@@ -69,7 +69,7 @@ describe("keyboardShortcuts", () => {
         shiftKey: false,
         altKey: false,
       }),
-    ).toBe("toggleLeft");
+    ).toBe("none");
     expect(
       shortcutActionFromEvent({
         key: "r",

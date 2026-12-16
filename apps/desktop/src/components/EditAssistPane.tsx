@@ -13,7 +13,6 @@ import {
 } from "../app/chunkFeedback.ts";
 import { formatClock } from "../app/format.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
-import { useShortcutHint } from "../app/shortcutHints.tsx";
 import type { NoticeItem } from "../app/useDocumentSession.ts";
 import { Button } from "./Button.tsx";
 import {
@@ -91,7 +90,7 @@ export function EditAssistPane(props: EditAssistPaneProps) {
     onCommand,
     memory,
   } = props;
-  const closeHint = useShortcutHint("左ペインを閉じる", "toggleLeft");
+  const closeHint = "左ペインを閉じる";
   const [view, setViewState] = useState<AssistView>(loadAssistView);
   const setView = (next: AssistView) => {
     setViewState(next);

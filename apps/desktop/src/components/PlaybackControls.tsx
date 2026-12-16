@@ -3,6 +3,13 @@ import type {
   CommandResult,
   PlaybackView,
 } from "@desktop-asr/contract";
+import { Repeat, Repeat1, Square } from "lucide-react";
+import {
+  nextPlaybackMode,
+  PLAYBACK_MODE_LABEL,
+  playbackUiMode,
+  SUPPORTED_PLAYBACK_MODES,
+} from "../app/playbackMode.ts";
 import { Button } from "./Button.tsx";
 import styles from "./PlaybackControls.module.css";
 
@@ -16,27 +23,41 @@ export interface PlaybackControlsProps {
   onCommand: (command: Command) => Promise<CommandResult>;
 }
 
-/** 文字起こしの見出しの再生操作（APP-03）: ループ再生・速度・音量。 */
+const MODE_ICON = { segmentLoop: Repeat1, chunkLoop: Repeat, stop: Square };
+
+/**
+ * ヘッダーの再生操作（v3.0）: モード切替式の再生ボタン・速度・音量。
+ * ボタンはいまのモードを示し、押すと次のモードへ（セグメントループ → チャンクループ → 停止）。
+ */
 export function PlaybackControls({
   playback,
   onCommand,
 }: PlaybackControlsProps) {
-  const playing = playback?.mode === "segmentLoop";
+  const mode = playbackUiMode(playback?.mode);
+  const next = nextPlaybackMode(mode);
+  const Icon = MODE_ICON[mode];
+  const chunkNote = SUPPORTED_PLAYBACK_MODES.has("chunkLoop")
+    ? ""
+    : "（チャンクループは準備中）";
   const rate = playback?.rate ?? 1;
   const volume = playback?.volume ?? 1;
   return (
     <>
       <Button
-        variant={playing ? "primary" : "default"}
-        aria-pressed={playing}
+        variant={mode === "stop" ? "default" : "primary"}
+        className={styles.mode}
+        aria-label={`再生モード: ${PLAYBACK_MODE_LABEL[mode]}`}
+        title={`押すと「${PLAYBACK_MODE_LABEL[next]}」に切り替え${chunkNote}`}
         onClick={() =>
           void onCommand({
             type: "SetPlaybackMode",
-            mode: playing ? "stop" : "segmentLoop",
+            // 契約にあるモードだけを送る（next は使えるモードに限る）。
+            mode: next === "segmentLoop" ? "segmentLoop" : "stop",
           })
         }
       >
-        ループ再生
+        <Icon size={14} aria-hidden="true" />
+        <span className={styles.modeLabel}>{PLAYBACK_MODE_LABEL[mode]}</span>
       </Button>
       <select
         className={styles.select}

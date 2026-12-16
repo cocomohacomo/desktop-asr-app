@@ -2,7 +2,7 @@ import type { CommandResult, Command, DocumentView, ProjectView } from "@desktop
 import { useMemo, useState } from "react";
 import { formatClock, formatDateTime } from "../app/format.ts";
 import { Button } from "./Button.tsx";
-import { ListTree } from "lucide-react";
+import { X } from "lucide-react";
 import { IconButton } from "./IconButton.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import styles from "./SearchHistoryPanel.module.css";
@@ -12,7 +12,7 @@ export interface SearchHistoryPanelProps {
   project: ProjectView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   onJumpToSegment: (segmentId: string) => void;
-  /** 編集支援に戻る（左ペインの見出し, D-4）。 */
+  /** 閉じる（重ねて出したパネルの見出し）。 */
   onBack?: () => void;
 }
 
@@ -51,8 +51,8 @@ export function SearchHistoryPanel({
         {onBack && (
           <span className={styles.titleAction}>
             <IconButton
-              icon={ListTree}
-              label="編集支援に戻る"
+              icon={X}
+              label="閉じる"
               onClick={onBack}
             />
           </span>

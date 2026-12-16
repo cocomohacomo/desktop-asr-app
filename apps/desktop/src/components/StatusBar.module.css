@@ -6,10 +6,10 @@
   height: var(--layout-status-height);
   padding: 0 var(--space-3);
   overflow: hidden;
-  border-bottom: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   color: var(--text-secondary);
-  font-size: var(--type-ui-size);
+  font-size: var(--type-meta-size);
   white-space: pre;
 }
 

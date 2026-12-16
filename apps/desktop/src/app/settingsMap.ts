@@ -106,20 +106,6 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
     target: { kind: "asrPane" },
   },
   {
-    name: "波形の拡大率・チャンネル別表示",
-    scope: "この PC",
-    where: "編集画面 › 右ペイン（波形）の見出し",
-    storedIn: "この PC のブラウザ領域",
-    target: { kind: "editor" },
-  },
-  {
-    name: "ペインの幅・開け閉め",
-    scope: "この PC",
-    where: "編集画面 › ペインの境界・設定（歯車） › 表示",
-    storedIn: "この PC のブラウザ領域",
-    target: { kind: "asrPane" },
-  },
-  {
     name: "自動保存・バックアップ間隔",
     scope: "アプリ共通",
     where: "ホーム › プロジェクトのバックアップ",

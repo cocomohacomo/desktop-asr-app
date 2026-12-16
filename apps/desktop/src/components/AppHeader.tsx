@@ -1,6 +1,7 @@
+import type { ReactNode } from "react";
 import {
+  ArrowLeft,
   FilePen,
-  House,
   Keyboard,
   Redo2,
   Search,
@@ -12,8 +13,18 @@ import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
 
+export type HeaderSaveState = "saved" | "dirty" | "saving" | "failed";
+
+const SAVE_LABEL: Record<HeaderSaveState, string> = {
+  saved: "保存済み",
+  dirty: "未保存",
+  saving: "保存中",
+  failed: "保存に失敗",
+};
+
 export interface AppHeaderProps {
   projectName: string;
+  saveState: HeaderSaveState;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
@@ -21,11 +32,13 @@ export interface AppHeaderProps {
   saving?: boolean;
   readOnly?: boolean;
   searchOpen?: boolean;
-  onOpen: () => void;
+  /** 録音・文字起こし・再生（ヘッダーの中央）。 */
+  controls?: ReactNode;
   onSave: () => void;
   onSaveAs?: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  /** ワークスペース（ホーム・取り込み・ライブラリ）へ。 */
   onGoHome: () => void;
   onToggleSearch: () => void;
   /** 設定のパネルが開いている。 */
@@ -34,9 +47,13 @@ export interface AppHeaderProps {
   onToggleShortcuts: () => void;
 }
 
-/** Header / App and project（APP-01）: アプリ名・プロジェクト名と、開く・保存・元に戻す・検索・設定。 */
+/**
+ * 編集画面のヘッダー（APP-01 v3.0, 1 行）:
+ * ワークスペース │ 案件名・保存状態 │ 録音・文字起こし・再生 │ 元に戻す・やり直し │ 保存・検索・設定。
+ */
 export function AppHeader({
   projectName,
+  saveState,
   canUndo,
   canRedo,
   undoLabel,
@@ -44,7 +61,7 @@ export function AppHeader({
   saving = false,
   readOnly = false,
   searchOpen = false,
-  onOpen,
+  controls,
   onSave,
   onSaveAs,
   onUndo,
@@ -56,17 +73,54 @@ export function AppHeader({
   onToggleShortcuts,
 }: AppHeaderProps) {
   const saveHint = useShortcutHint("保存", "save");
+  const homeHint = useShortcutHint("ワークスペース", "home");
+  const undoHint = useShortcutHint(
+    undoLabel ? `元に戻す: ${undoLabel}` : "元に戻す",
+    "undo",
+  );
+  const redoHint = useShortcutHint(
+    redoLabel ? `やり直し: ${redoLabel}` : "やり直し",
+    "redo",
+  );
   return (
     <header className={styles.header}>
-      <span className={styles.app}>Desktop ASR</span>
-      <h1 className={styles.project} title={projectName}>
-        {projectName}
-      </h1>
+      <Button
+        className={styles.workspace}
+        title={homeHint}
+        aria-label="ワークスペース"
+        onClick={onGoHome}
+      >
+        <ArrowLeft size={14} aria-hidden="true" />
+        <span className={styles.workspaceLabel}>ワークスペース</span>
+      </Button>
+      <span className={styles.divider} aria-hidden="true" />
+      <div className={styles.title}>
+        <h1 className={styles.project} title={projectName}>
+          {projectName}
+        </h1>
+        <span
+          className={`${styles.save} ${styles[saveState] ?? ""}`}
+          role="status"
+        >
+          <span className={styles.dot} aria-hidden="true" />
+          {SAVE_LABEL[saveState]}
+        </span>
+      </div>
+      {controls && <div className={styles.controls}>{controls}</div>}
       <div className={styles.actions}>
-        <IconButton icon={House} label="ホーム" onClick={onGoHome} />
-        <Button disabled={saving} onClick={onOpen}>
-          開く
-        </Button>
+        <IconButton
+          icon={Undo2}
+          label={undoHint}
+          disabled={!canUndo || saving || readOnly}
+          onClick={onUndo}
+        />
+        <IconButton
+          icon={Redo2}
+          label={redoHint}
+          disabled={!canRedo || saving || readOnly}
+          onClick={onRedo}
+        />
+        <span className={styles.divider} aria-hidden="true" />
         <Button
           disabled={saving || readOnly}
           title={readOnly ? "読み取り専用のため上書き保存できません" : saveHint}
@@ -83,22 +137,16 @@ export function AppHeader({
           />
         )}
         <IconButton
-          icon={Undo2}
-          label={undoLabel ? `元に戻す: ${undoLabel}` : "元に戻す"}
-          disabled={!canUndo || saving || readOnly}
-          onClick={onUndo}
-        />
-        <IconButton
-          icon={Redo2}
-          label={redoLabel ? `やり直し: ${redoLabel}` : "やり直し"}
-          disabled={!canRedo || saving || readOnly}
-          onClick={onRedo}
-        />
-        <IconButton
           icon={Search}
-          label="プロジェクト内検索・履歴"
+          label="検索・履歴"
           pressed={searchOpen}
+          aria-expanded={searchOpen}
           onClick={onToggleSearch}
+        />
+        <IconButton
+          icon={Keyboard}
+          label="キーボードショートカット"
+          onClick={onToggleShortcuts}
         />
         <IconButton
           icon={Settings}
@@ -106,11 +154,6 @@ export function AppHeader({
           pressed={settingsOpen}
           aria-expanded={settingsOpen}
           onClick={onOpenSettings}
-        />
-        <IconButton
-          icon={Keyboard}
-          label="キーボードショートカット"
-          onClick={onToggleShortcuts}
         />
       </div>
     </header>

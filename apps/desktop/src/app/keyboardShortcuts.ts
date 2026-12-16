@@ -14,10 +14,7 @@ export type ShortcutAction =
   | "redo"
   | "home"
   | "togglePlayback"
-  | "startRecognition"
-  | "toggleLeft"
-  | "toggleWaveform"
-  | "toggleRight";
+  | "startRecognition";
 
 export type ShortcutCategory = "ファイル" | "編集" | "再生・認識" | "表示";
 
@@ -32,7 +29,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "save", label: "保存", category: "ファイル", defaults: ["Ctrl+S"] },
   {
     action: "home",
-    label: "ホーム（プロジェクト）",
+    label: "ワークスペース",
     category: "ファイル",
     defaults: ["Ctrl+O"],
   },
@@ -54,24 +51,6 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "文字起こし開始",
     category: "再生・認識",
     defaults: ["Ctrl+Shift+R"],
-  },
-  {
-    action: "toggleLeft",
-    label: "左ペイン（編集支援）の開閉",
-    category: "表示",
-    defaults: ["Ctrl+1"],
-  },
-  {
-    action: "toggleWaveform",
-    label: "波形の開閉",
-    category: "表示",
-    defaults: ["Ctrl+2"],
-  },
-  {
-    action: "toggleRight",
-    label: "右ペイン（波形）の開閉",
-    category: "表示",
-    defaults: ["Ctrl+3"],
   },
 ];
 

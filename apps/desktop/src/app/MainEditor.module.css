@@ -8,38 +8,43 @@
   background: var(--bg-canvas);
 }
 
-.workspace {
-  --pane-left: var(--pane-left-width, var(--layout-left-width));
-  --pane-right: var(--pane-right-width, var(--layout-right-width));
-  position: relative;
-  display: grid;
-  grid-template-columns: var(--pane-left) minmax(0, 1fr) var(--pane-right);
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-}
 
-.center {
+
+
+
+/* 本文（v3.0）: サイドペインはなく、ヘッダーとステータスバーのあいだを本文が占める。 */
+.editor {
   display: flex;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-panel);
 }
 
-.center > * {
+.editor > * {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
 }
 
-.rail {
-  display: flex;
-  justify-content: center;
-  padding-top: 10px;
-  background: var(--bg-surface);
-  border-left: 1px solid var(--border-subtle);
-  border-right: 1px solid var(--border-subtle);
+.review {
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--state-warning);
+  font: inherit;
+  cursor: pointer;
+}
+
+.review:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.review:disabled {
+  color: var(--text-muted);
+  cursor: default;
 }
 
 .position {
@@ -74,17 +79,8 @@
   background: var(--bg-surface);
 }
 
-.leftCollapsed {
-  grid-template-columns: 40px minmax(0, 1fr) var(--pane-right);
-}
 
-.rightCollapsed {
-  grid-template-columns: var(--pane-left) minmax(0, 1fr) 40px;
-}
 
-.leftCollapsed.rightCollapsed {
-  grid-template-columns: 40px minmax(0, 1fr) 40px;
-}
 
 .bannerSpacer {
   flex: 1;

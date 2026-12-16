@@ -41,7 +41,6 @@ import {
   type RecognitionPreview,
 } from "../app/waveformView.ts";
 import { IconButton } from "./IconButton.tsx";
-import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./Waveform.module.css";
 
 export interface WaveformProps {
@@ -105,7 +104,7 @@ export function Waveform({
   recognitionLocks = [],
   readOnly = false,
 }: WaveformProps) {
-  const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
+  const hideHint = "波形を隠す";
   const total = document?.audio?.totalSamples ?? 1;
   const rate = document?.audio?.sampleRate ?? 16_000;
   const scrollRef = useRef<HTMLDivElement>(null);

@@ -948,10 +948,12 @@ export function Transcript({
 
   return (
     <section className={styles.pane} aria-label="文字起こし">
-      <div className={styles.toolbar}>
-        <h2 className={styles.title}>{title ?? "文字起こし"}</h2>
-        {headerActions}
-      </div>
+      {(title || headerActions) && (
+        <div className={styles.toolbar}>
+          <h2 className={styles.title}>{title ?? "文字起こし"}</h2>
+          {headerActions}
+        </div>
+      )}
       <div
         className={[
           styles.body,
@@ -1017,9 +1019,7 @@ export function Transcript({
           </p>
         )}
       </div>
-      <div className={styles.footer}>
-        {footerStart}
-      </div>
+      {footerStart && <div className={styles.footer}>{footerStart}</div>}
 
       {openSuggestion &&
         openSegment &&

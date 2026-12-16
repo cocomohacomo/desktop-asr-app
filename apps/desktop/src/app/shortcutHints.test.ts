@@ -8,14 +8,14 @@ describe("withShortcut", () => {
       "保存（Ctrl+S）",
     );
     const changed = resolveBindings([
-      { action: "toggleRight", keys: ["Alt+3", "F9"] },
+      { action: "save", keys: ["Alt+3", "F9"] },
     ]);
-    expect(withShortcut("右ペインを閉じる", changed, "toggleRight")).toBe(
-      "右ペインを閉じる（Alt+3 / F9）",
+    expect(withShortcut("保存", changed, "save")).toBe(
+      "保存（Alt+3 / F9）",
     );
-    const none = resolveBindings([{ action: "toggleLeft", keys: [] }]);
-    expect(withShortcut("左ペインを閉じる", none, "toggleLeft")).toBe(
-      "左ペインを閉じる",
+    const none = resolveBindings([{ action: "home", keys: [] }]);
+    expect(withShortcut("ワークスペース", none, "home")).toBe(
+      "ワークスペース",
     );
   });
 });

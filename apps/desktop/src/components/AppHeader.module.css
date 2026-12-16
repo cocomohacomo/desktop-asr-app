@@ -1,36 +1,94 @@
+/* 編集画面のヘッダー（APP-01 v3.0）: 1 行に必要な操作だけを並べる。 */
 .header {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   height: var(--layout-header-height);
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
+  white-space: nowrap;
 }
 
-.app {
+.workspace {
+  display: inline-flex;
   flex: 0 0 auto;
-  font-size: var(--type-heading-size);
-  font-weight: 600;
-  color: var(--text-primary);
+  align-items: center;
+  gap: 6px;
+}
+
+.divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-1);
+  background: var(--border-subtle);
+}
+
+.title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 80px;
+  overflow: hidden;
 }
 
 .project {
-  flex: 1 1 auto;
   min-width: 0;
   margin: 0;
   overflow: hidden;
   font-size: var(--type-ui-size);
-  font-weight: normal;
-  color: var(--text-secondary);
-  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-primary);
   text-overflow: ellipsis;
 }
 
+.save {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--state-success);
+}
+
+.dirty .dot,
+.saving .dot {
+  background: var(--state-warning);
+}
+
+.failed {
+  color: var(--state-error);
+}
+
+.failed .dot {
+  background: var(--state-error);
+}
+
+.controls,
 .actions {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
+}
+
+.controls {
+  padding: 0 var(--space-2);
+}
+
+/* 狭い幅では文字を隠してアイコンだけにする（名前はツールチップと読み上げで出す）。 */
+@media (max-width: 1100px) {
+  .workspaceLabel {
+    display: none;
+  }
 }

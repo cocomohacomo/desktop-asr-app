@@ -3,33 +3,20 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Mic, PanelLeftOpen, PanelRightOpen, Square } from "lucide-react";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { Mic, Square } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
-import { AppHeader } from "../components/AppHeader.tsx";
+import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
-import { nextChunkSelection } from "../components/ChunkList.tsx";
-import {
-  EditAssistPane,
-  newEditAssistMemory,
-} from "../components/EditAssistPane.tsx";
-import { loadPref, savePref } from "./localPref.ts";
-import { acceptTermSuggestion } from "./termSuggestion.ts";
+import { loadPref } from "./localPref.ts";
+import { nextInOrder, reviewQueues } from "./editAssist.ts";
 
 const SHOW_SPEAKERS_KEY = "desktop-asr.showSpeakers";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
-import { PaneResizer } from "../components/PaneResizer.tsx";
-import { usePaneLayout } from "./usePaneLayout.ts";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
@@ -38,14 +25,12 @@ import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { Transcript } from "../components/Transcript.tsx";
-import { Waveform, type WaveformProps } from "../components/Waveform.tsx";
 import {
   editorStateLabel,
   nextSaveBanner,
   SAVE_BANNER_TEXT,
   type SaveBanner,
   type SaveSnapshot,
-  transcriptTitle,
 } from "./editorState.ts";
 import { formatClock } from "./format.ts";
 import type { NoticeAction } from "./noticeGuide.ts";
@@ -65,14 +50,14 @@ import {
   useStreamStore,
   useStreamValue,
 } from "./useStreamVisuals.ts";
-import { nextWaveformSync, type WaveformSyncMode } from "./waveformSync.ts";
 
 export interface MainEditorProps {
   backend: Backend;
   session: DocumentSession;
   versionNote?: string;
-  onOpen: () => void;
-  /** 開いたときの左ペイン。 */
+  /** 旧ヘッダーの「開く」。v3.0 ではワークスペースから開く（未使用）。 */
+  onOpen?: () => void;
+  /** 開いたときに検索・履歴を出す（"search"）。 */
   initialLeftMode?: "chunks" | "search";
   onSave: () => void;
   onSaveAs: () => void;
@@ -91,7 +76,6 @@ export function MainEditor({
   backend,
   session,
   versionNote = "",
-  onOpen,
   initialLeftMode = "chunks",
   onSave,
   onSaveAs,
@@ -103,9 +87,6 @@ export function MainEditor({
 }: MainEditorProps) {
   // 再生位置・入力レベル・波形は使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
-  const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
-  const panes = usePaneLayout();
-  const { leftCollapsed, rightCollapsed } = panes;
   // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
@@ -117,30 +98,16 @@ export function MainEditor({
     else if (action === "openAsrSettings") setSettingsOpen(true);
     else onOpenLibraries("settings");
   };
-  /** 選んだチャンク（左の一覧と右の波形で共有）。 */
-  const [selectedChunks, setSelectedChunks] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  /** 左ペインの開け閉め・絞り込み・スクロール（閉じて開き直したときに戻す, G6）。 */
-  const assistMemory = useRef(newEditAssistMemory());
-  /** 本文で選んだ発話（本文の左の欄・左ペインの話者別と共有。操作は左ペイン）。 */
-  const [selectedSegments, setSelectedSegmentsState] = useState<
+  /** 本文で選んだ発話（段落頭の名前で選ぶ。操作は段階 7 でショートカットへ）。 */
+  const [selectedSegments, setSelectedSegments] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  const setSelectedSegments = (next: Set<string>) => {
-    setSelectedSegmentsState(next);
-    // 操作は左ペインにあるので、選んだら左ペインを出す。
-    if (next.size > 0) {
-      if (panes.leftCollapsed) panes.setCollapsed("left", false);
-      setLeftMode("chunks");
-    }
-  };
-  const [showSpeakers, setShowSpeakers] = useState(
+  // 「本文に話者を表示」は段階 7 で Alt+S のメニューへ移す。いまは保存値を読むだけ。
+  const [showSpeakers] = useState(
     () => loadPref(SHOW_SPEAKERS_KEY) !== "0",
   );
-  const [leftMode, setLeftMode] = useState<"chunks" | "search">(
-    initialLeftMode,
-  );
+  /** 検索・履歴（重ねて出すパネル）。 */
+  const [searchOpen, setSearchOpen] = useState(initialLeftMode === "search");
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -234,10 +201,6 @@ export function MainEditor({
         }
         void session.run({ type: "StartRecognition" });
       }
-      if (action === "toggleLeft") panes.toggle("left");
-      if (action === "toggleRight" || action === "toggleWaveform") {
-        panes.toggle("right");
-      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -251,18 +214,8 @@ export function MainEditor({
     engineUnavailable,
     saving,
     recording,
-    panes.toggle,
   ]);
 
-  const workspaceClass = [
-    styles.workspace,
-    leftCollapsed ? styles.leftCollapsed : "",
-    rightCollapsed ? styles.rightCollapsed : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  const centerClass = styles.center;
 
   const playing = session.playback?.mode === "segmentLoop";
   const recognitionDisabledReason = readOnly
@@ -308,8 +261,45 @@ export function MainEditor({
     </>
   );
 
-  const footerStart = (
+  const saveStateView: HeaderSaveState =
+    session.status?.save.state === "saving"
+      ? "saving"
+      : session.status?.save.state === "failed"
+        ? "failed"
+        : session.status?.save.state === "dirty"
+          ? "dirty"
+          : "saved";
+  const segments = session.document?.segments ?? [];
+  const reviewIds = useMemo(() => {
+    const queues = reviewQueues(segments);
+    const ids = new Set(Object.values(queues).flat());
+    return segments.filter((s) => ids.has(s.id)).map((s) => s.id);
+  }, [segments]);
+  const goNextReview = () => {
+    const next = nextInOrder(
+      segments.map((s) => s.id),
+      reviewIds,
+      activeSegmentId,
+    );
+    if (next) {
+      setFocusSegmentId(null);
+      // 同じ発話へ続けて移るときも scrollIntoView させる。
+      queueMicrotask(() => setFocusSegmentId(next));
+      setActiveSegmentId(next);
+    }
+  };
+
+  const statusTrailing = (
     <>
+      <button
+        type="button"
+        className={styles.review}
+        disabled={reviewIds.length === 0}
+        title="次の要確認箇所へ（提案・自動置換・未割当・ロック）"
+        onClick={goNextReview}
+      >
+        要確認 {reviewIds.length}
+      </button>
       <span className={styles.position}>
         <PlaybackClock
           store={stream}
@@ -333,37 +323,24 @@ export function MainEditor({
       <div className={styles.shell}>
         <AppHeader
           projectName={projectName}
+          saveState={saveStateView}
           canUndo={session.canUndo}
           canRedo={session.canRedo}
           undoLabel={session.undoLabel}
           redoLabel={session.redoLabel}
           saving={saving}
           readOnly={readOnly}
-          searchOpen={!leftCollapsed && leftMode === "search"}
-          onOpen={onOpen}
+          searchOpen={searchOpen}
+          controls={headerActions}
           onSave={onSave}
           onSaveAs={onSaveAs}
           onUndo={() => void session.run({ type: "Undo" })}
           onRedo={() => void session.run({ type: "Redo" })}
           onGoHome={onGoHome}
-          onToggleSearch={() => {
-            if (leftCollapsed) {
-              panes.setCollapsed("left", false);
-              setLeftMode("search");
-            } else {
-              setLeftMode((m) => (m === "chunks" ? "search" : "chunks"));
-            }
-          }}
+          onToggleSearch={() => setSearchOpen((v) => !v)}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
-        />
-        <StreamStatusBar
-          store={stream}
-          status={session.status}
-          lastResult={session.lastResult}
-          recordingNote={recordingNote}
-          onAction={runNoticeAction}
         />
         {session.project?.readOnly && (
           <ReadOnlyBanner
@@ -382,88 +359,7 @@ export function MainEditor({
             onCommand={session.run}
           />
         )}
-        <div
-          className={workspaceClass}
-          style={
-            {
-              "--pane-left-width": `${panes.leftWidth}px`,
-              "--pane-right-width": `${panes.rightWidth}px`,
-            } as CSSProperties
-          }
-        >
-          {!leftCollapsed && (
-            <PaneResizer
-              side="left"
-              width={panes.leftWidth}
-              onResize={(w) => panes.resize("left", w)}
-              onCommit={(w) => panes.commit("left", w)}
-            />
-          )}
-          {!rightCollapsed && (
-            <PaneResizer
-              side="right"
-              width={panes.rightWidth}
-              onResize={(w) => panes.resize("right", w)}
-              onCommit={(w) => panes.commit("right", w)}
-            />
-          )}
-          {leftCollapsed ? (
-            <div className={styles.rail}>
-              <IconButton
-                icon={PanelLeftOpen}
-                label={`編集支援を開く（${keysLabel(bindings, "toggleLeft")}）`}
-                onClick={() => panes.setCollapsed("left", false)}
-              />
-            </div>
-          ) : leftMode === "chunks" ? (
-            <EditAssistPane
-              document={session.document}
-              partial={session.partial}
-              recognitionLocks={session.recognitionLocks}
-              recording={recording}
-              asrRunning={asrRunning}
-              readOnly={readOnly}
-              onCommand={session.run}
-              onCollapse={() => panes.setCollapsed("left", true)}
-              onOpenSearch={() => setLeftMode("search")}
-              selectedSegments={selectedSegments}
-              onSelectedSegmentsChange={setSelectedSegments}
-              selectedChunks={selectedChunks}
-              onSelectedChunksChange={setSelectedChunks}
-              activeSegmentId={activeSegmentId}
-              onJumpToSegment={setFocusSegmentId}
-              showSpeakers={showSpeakers}
-              onShowSpeakersChange={(value) => {
-                setShowSpeakers(value);
-                savePref(SHOW_SPEAKERS_KEY, value ? "1" : "0");
-              }}
-              termSuggestions={session.notices.filter(
-                (n) => n.code === "termSuggested" && n.term,
-              )}
-              onAcceptTerm={(notice) =>
-                acceptTermSuggestion(
-                  notice,
-                  session.dictionaries,
-                  session.run,
-                  session.dismissNotice,
-                )
-              }
-              onDismissTerm={session.dismissNotice}
-              memory={assistMemory.current}
-            />
-          ) : (
-            <SearchHistoryPanel
-              document={session.document}
-              project={session.project}
-              onCommand={session.run}
-              onJumpToSegment={(id) => {
-                setFocusSegmentId(id);
-                setLeftMode("chunks");
-              }}
-              onBack={() => setLeftMode("chunks")}
-            />
-          )}
-          <div className={centerClass}>
+        <div className={styles.editor}>
             <Transcript
               document={session.document}
               partial={session.partial}
@@ -474,9 +370,6 @@ export function MainEditor({
               focusSegmentId={focusSegmentId}
               followSegmentId={session.followSegmentId}
               onUserScrollTranscript={session.clearFollowSegment}
-              headerActions={headerActions}
-              footerStart={footerStart}
-              title={transcriptTitle(saving)}
               onEditingChange={setEditingDraft}
               selectedSegments={selectedSegments}
               onSelectedSegmentsChange={setSelectedSegments}
@@ -503,46 +396,33 @@ export function MainEditor({
                 }
               }}
             />
-          </div>
-          {rightCollapsed ? (
-            <div className={styles.rail}>
-              <IconButton
-                icon={PanelRightOpen}
-                label={`波形を開く（${keysLabel(bindings, "toggleRight")}）`}
-                onClick={() => panes.setCollapsed("right", false)}
-              />
-            </div>
-          ) : (
-            <StreamWaveform
-              store={stream}
-              document={session.document}
-              waveform={session.waveform}
-              recording={recording}
-              syncMode={syncMode}
-              selectedChunkIds={selectedChunks}
-              onSelectChunk={(chunkId, event) =>
-                setSelectedChunks((current) =>
-                  nextChunkSelection(current, chunkId, event),
-                )
-              }
-              onUserScroll={() =>
-                setSyncMode((m) =>
-                  nextWaveformSync(m, { type: "userScrolledWaveform" }),
-                )
-              }
-              onResync={() =>
-                setSyncMode((m) =>
-                  nextWaveformSync(m, { type: "requestResync" }),
-                )
-              }
-              onCommand={session.run}
-              activeSegmentId={activeSegmentId}
-              recognitionLocks={session.recognitionLocks}
-              readOnly={readOnly || saving}
-              onCollapse={() => panes.setCollapsed("right", true)}
-            />
-          )}
         </div>
+        <StreamStatusBar
+          store={stream}
+          status={session.status}
+          lastResult={session.lastResult}
+          recordingNote={recordingNote}
+          onAction={runNoticeAction}
+        >
+          {statusTrailing}
+        </StreamStatusBar>
+        {searchOpen && (
+          <SettingsPanel
+            label="検索・履歴"
+            onClose={() => setSearchOpen(false)}
+          >
+            <SearchHistoryPanel
+              document={session.document}
+              project={session.project}
+              onCommand={session.run}
+              onJumpToSegment={(id) => {
+                setFocusSegmentId(id);
+                setSearchOpen(false);
+              }}
+              onBack={() => setSearchOpen(false)}
+            />
+          </SettingsPanel>
+        )}
         {settingsOpen && (
           <SettingsPanel onClose={() => setSettingsOpen(false)}>
             <AsrSettingsPane
@@ -569,11 +449,6 @@ export function MainEditor({
               onOpenLibrary={(tab) => {
                 setSettingsOpen(false);
                 onOpenLibraries(tab);
-              }}
-              paneWidths={{
-                left: panes.leftWidth,
-                right: panes.rightWidth,
-                onPreset: panes.applyPreset,
               }}
             />
           </SettingsPanel>
@@ -602,33 +477,6 @@ function StreamStatusBar({
   return <StatusBar {...props} inputLevel={inputLevel} />;
 }
 
-type StreamFields =
-  | "peaks"
-  | "peaksRequestId"
-  | "playbackPosition"
-  | "capturedUntil"
-  | "persistedUntil";
-
-function StreamWaveform({
-  store,
-  ...props
-}: Omit<WaveformProps, StreamFields> & { store: StreamStore }) {
-  const peaks = useStreamValue(store, (v) => v.peaks);
-  const peaksRequestId = useStreamValue(store, (v) => v.peaksRequestId);
-  const playbackPosition = useStreamValue(store, (v) => v.playbackPosition);
-  const capturedUntil = useStreamValue(store, (v) => v.capturedUntil);
-  const persistedUntil = useStreamValue(store, (v) => v.persistedUntil);
-  return (
-    <Waveform
-      {...props}
-      peaks={peaks}
-      peaksRequestId={peaksRequestId}
-      playbackPosition={playbackPosition}
-      capturedUntil={capturedUntil}
-      persistedUntil={persistedUntil}
-    />
-  );
-}
 
 /** 保存中の編集の一時停止と保存範囲・保存の結果（pen.dev APP-06）。 */
 function SaveBannerView({

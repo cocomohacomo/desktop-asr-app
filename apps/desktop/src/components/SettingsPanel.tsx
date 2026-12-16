@@ -12,9 +12,12 @@ const FOCUSABLE =
  */
 export function SettingsPanel({
   onClose,
+  label = "設定",
   children,
 }: {
   onClose: () => void;
+  /** ダイアログの名前（検索・履歴にも使う）。 */
+  label?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -58,7 +61,7 @@ export function SettingsPanel({
         className={styles.panel}
         role="dialog"
         aria-modal="true"
-        aria-label="設定"
+        aria-label={label}
         tabIndex={-1}
       >
         {children}

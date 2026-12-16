@@ -4,6 +4,7 @@ import type {
   StatusView,
 } from "@desktop-asr/contract";
 import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
+import type { ReactNode } from "react";
 import styles from "./StatusBar.module.css";
 import {
   NOTICE_ACTION_LABELS,
@@ -20,6 +21,8 @@ export interface StatusBarProps {
   onAction?: (action: NoticeAction) => void;
   /** 録音を止めた直後の案内。文字起こしには出さない。 */
   recordingNote?: string | null;
+  /** 右端に出す編集の状態（要確認・再生位置など, v3.0 の下の帯）。 */
+  children?: ReactNode;
 }
 
 function recordingLabel(status: StatusView): string {
@@ -41,19 +44,6 @@ function asrLabel(status: StatusView): string {
   if (status.asr.state === "running") return status.asr.stage ?? "認識中";
   if (status.asr.state === "cancelling") return "認識を中止しています";
   return "認識停止";
-}
-
-function saveLabel(status: StatusView): string {
-  switch (status.save.state) {
-    case "saving":
-      return "保存中";
-    case "dirty":
-      return "未保存の変更あり";
-    case "failed":
-      return "保存に失敗";
-    default:
-      return "保存済み";
-  }
 }
 
 function offlineEngineLabel(status: StatusView): string | null {
@@ -98,19 +88,26 @@ function rejectTitle(code: RejectCode): string {
   return [guide.impact, guide.preserved].filter(Boolean).join("\n");
 }
 
-/** Header / StatusBar（APP-01）: 録音・入力・認識・保存の状態を 1 行で。本文は載せない（R4）。 */
+/** StatusBar（APP-01 v3.0, 画面の下）: 録音・入力・認識の状態と編集の状態を 1 行で。本文は載せない（R4）。保存の状態はヘッダー。 */
 export function StatusBar({
   status,
   lastResult,
   inputLevel = 0,
   onAction,
   recordingNote = null,
+  children,
 }: StatusBarProps) {
   const rejectAction =
     lastResult?.status === "rejected"
       ? rejectGuide(lastResult.code).action
       : undefined;
-  if (!status) return <div className={styles.bar} role="status" />;
+  if (!status)
+    return (
+      <div className={styles.bar} role="status">
+        <span className={styles.spacer} />
+        {children}
+      </div>
+    );
   const recording = status.recording.state === "recording";
   const device = status.recording.device
     ? `マイク：${status.recording.device}${status.recording.channels ? ` · ${status.recording.channels} ch` : ""}`
@@ -147,14 +144,7 @@ export function StatusBar({
         </span>
       )}
       {device && <span className={styles.item}>{device}</span>}
-      <span className={styles.item}>
-        <span>{`${asrLabel(status)} · `}</span>
-        <span
-          className={status.save.state === "failed" ? styles.errorText : ""}
-        >
-          {saveLabel(status)}
-        </span>
-      </span>
+      <span className={styles.item}>{asrLabel(status)}</span>
       {batch && <span className={styles.item}>{batch}</span>}
       {offlineEngine && <span className={styles.item}>{offlineEngine}</span>}
       <span className={styles.spacer} />
@@ -211,6 +201,7 @@ export function StatusBar({
           {status.limitedByMemory.map(memoryLimitedFeatureLabel).join("、")}
         </span>
       )}
+      {children}
     </div>
   );
 }
