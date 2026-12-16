@@ -42,7 +42,7 @@ fn コマンドはtypeタグとキャメルケースの項目で表す() {
 }
 
 #[test]
-fn ASR再起動復旧コマンドと候補イベントの形() {
+fn asr_restart_recovery_command_and_candidate_event_shape() {
     let command = Command::RecoverAsrJournal {
         journal_id: "0123456789abcdef0123456789abcdef".into(),
     };
