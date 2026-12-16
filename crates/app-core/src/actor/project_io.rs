@@ -1032,7 +1032,7 @@ mod startup_recovery_inspection_tests {
             .with_content_epoch(domain::Id16::parse(CONTENT_EPOCH).unwrap())
         }
 
-        fn inspect(&self, applied: u64) -> Result<Option<contract::CoreEvent>, String> {
+        fn inspect(&self, applied: u64) -> Result<Vec<contract::CoreEvent>, String> {
             inspect_asr_recovery_candidates(
                 &self.directory,
                 PROJECT_ID,
@@ -1050,30 +1050,51 @@ mod startup_recovery_inspection_tests {
         }
     }
 
-    fn notice_code(event: contract::CoreEvent) -> String {
-        match event {
-            contract::CoreEvent::Notice { code, .. } => code,
-            other => panic!("expected recovery notice, got {other:?}"),
-        }
+    fn notice_code(events: &[contract::CoreEvent]) -> Option<String> {
+        events.iter().find_map(|event| match event {
+            contract::CoreEvent::Notice { code, .. } => Some(code.clone()),
+            _ => None,
+        })
+    }
+
+    fn notice_message(events: &[contract::CoreEvent]) -> Option<&str> {
+        events.iter().find_map(|event| match event {
+            contract::CoreEvent::Notice { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
     }
 
     #[test]
     fn completed_binding_reports_only_records_after_snapshot_cursor() {
         let fixture = Fixture::new("pending", true, true);
 
-        let event = fixture.inspect(0).unwrap().expect("pending record notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            contract::CoreEvent::AsrRecoveryCandidatesChanged { candidates }
+                if candidates.len() == 1
+        )));
 
+        let events = fixture.inspect(1).unwrap();
         assert!(
-            fixture.inspect(1).unwrap().is_none(),
+            notice_code(&events).is_none(),
             "a snapshot cursor covering the journal must not report recovery work"
         );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            contract::CoreEvent::AsrRecoveryCandidatesChanged { candidates }
+                if candidates.is_empty()
+        )));
     }
 
     #[test]
     fn stale_content_epoch_is_classified_without_replay() {
         let fixture = Fixture::new("stale-epoch", true, true);
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
             Some("bbbbbbbbbbbbbbbb"),
@@ -1081,12 +1102,8 @@ mod startup_recovery_inspection_tests {
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("stale epoch notice");
-        let contract::CoreEvent::Notice { message, .. } = event else {
-            panic!("expected notice");
-        };
-        assert!(message.contains("文書世代が古い候補"));
+        .unwrap();
+        assert!(notice_message(&events).is_some_and(|message| message.contains("文書世代が古い候補")));
     }
 
     #[test]
@@ -1095,7 +1112,7 @@ mod startup_recovery_inspection_tests {
         let mut binding = fixture.binding();
         binding.lifecycle = RecoveryLifecycle::Active;
         binding.terminal_sequence = None;
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
             Some(CONTENT_EPOCH),
@@ -1103,12 +1120,8 @@ mod startup_recovery_inspection_tests {
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("unsupported lifecycle notice");
-        let contract::CoreEvent::Notice { message, .. } = event else {
-            panic!("expected notice");
-        };
-        assert!(message.contains("中断した認識の復旧候補"));
+        .unwrap();
+        assert!(notice_message(&events).is_some_and(|message| message.contains("中断した認識の復旧候補")));
     }
 
     #[test]
@@ -1117,7 +1130,7 @@ mod startup_recovery_inspection_tests {
         let mut binding = fixture.binding();
         binding.lifecycle = RecoveryLifecycle::Active;
         binding.terminal_sequence = None;
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
             Some(CONTENT_EPOCH),
@@ -1125,12 +1138,8 @@ mod startup_recovery_inspection_tests {
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("interrupted candidate notice");
-        let contract::CoreEvent::Notice { message, .. } = event else {
-            panic!("expected notice");
-        };
-        assert!(message.contains("中断した認識の復旧候補"));
+        .unwrap();
+        assert!(notice_message(&events).is_some_and(|message| message.contains("中断した認識の復旧候補")));
     }
 
     #[test]
@@ -1139,8 +1148,11 @@ mod startup_recovery_inspection_tests {
         fs::remove_file(&fixture.journal_path).unwrap();
         fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
 
-        let event = fixture.inspect(0).unwrap().expect("missing journal notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
     }
 
     #[test]
@@ -1149,7 +1161,7 @@ mod startup_recovery_inspection_tests {
         let mut binding = fixture.binding();
         binding.job_id = "job0000000000002".into();
 
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
             Some(CONTENT_EPOCH),
@@ -1157,13 +1169,15 @@ mod startup_recovery_inspection_tests {
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("owner mismatch notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        .unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
 
         let mut wrong_session = fixture.binding();
         wrong_session.session_id = "f".repeat(32);
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
             Some(CONTENT_EPOCH),
@@ -1171,9 +1185,11 @@ mod startup_recovery_inspection_tests {
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("session mismatch notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        .unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
     }
 
     #[test]
@@ -1189,8 +1205,11 @@ mod startup_recovery_inspection_tests {
         }
         let before = fs::read(&fixture.journal_path).unwrap();
 
-        let event = fixture.inspect(0).unwrap().expect("corrupt journal notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
         assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
     }
 
@@ -1199,8 +1218,11 @@ mod startup_recovery_inspection_tests {
         let fixture = Fixture::new("cursor-ahead", true, true);
         let before = fs::read(&fixture.journal_path).unwrap();
 
-        let event = fixture.inspect(2).unwrap().expect("cursor-ahead notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(2).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
         assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
     }
 }
