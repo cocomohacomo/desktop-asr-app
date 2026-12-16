@@ -1270,6 +1270,13 @@ mod cancelled_terminal_snapshot_tests {
         )
     }
 
+    fn save_initial_project(core: &mut Core, path: &std::path::Path) {
+        let (request, _) = core.begin_save(path.to_str()).unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        core.save_finished_with_id(request.save_id, Ok(outcome), None)
+            .unwrap();
+    }
+
     #[test]
     fn content_epoch_is_stable_for_external_checkpoint_work_and_rotates_for_user_edits() {
         let mut core = core();
@@ -1303,6 +1310,7 @@ mod cancelled_terminal_snapshot_tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
         let path = directory.join("owned.journal");
         let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
         let (journal_id, session_id, terminal_sequence) = {
