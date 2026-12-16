@@ -66,10 +66,7 @@ fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
     active_journal_fixture_with_event(label, AsrEvent::new(EventKind::Final, ""))
 }
 
-fn active_journal_fixture_with_event(
-    label: &str,
-    event: AsrEvent,
-) -> ActiveJournalFixture {
+fn active_journal_fixture_with_event(label: &str, event: AsrEvent) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
     let asr_dir = data_dir.join("asr");
     std::fs::create_dir_all(&asr_dir).unwrap();
@@ -201,8 +198,7 @@ fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_ver
 #[test]
 fn actor_rejects_recovery_when_project_has_uncommitted_changes() {
     let fixture = active_journal_fixture("dirty-reject");
-    let (handle, events) =
-        open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
     wait_for(&events, |event| {
         matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
     });
@@ -230,7 +226,6 @@ fn actor_rejects_recovery_when_project_has_uncommitted_changes() {
     std::fs::remove_dir_all(fixture.data_dir).unwrap();
 }
 
-
 #[test]
 fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
     let fixture = active_journal_fixture_with_event(
@@ -248,9 +243,10 @@ fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
         }),
         CommandResult::Accepted
     );
-    let failed = wait_for(&events, |event| {
-        matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
-    });
+    let failed = wait_for(
+        &events,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed"),
+    );
     assert!(matches!(
         failed,
         CoreEvent::Notice { message, .. }
