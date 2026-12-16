@@ -79,10 +79,6 @@ export interface MainEditorProps {
   backend: Backend;
   session: DocumentSession;
   versionNote?: string;
-  /** 旧ヘッダーの「開く」。v3.0 ではワークスペースから開く（未使用）。 */
-  onOpen?: () => void;
-  /** 開いたときに検索・履歴を出す（"search"）。 */
-  initialLeftMode?: "chunks" | "search";
   onSave: () => void;
   onSaveAs: () => void;
   onGoHome: () => void;
@@ -94,13 +90,12 @@ export interface MainEditorProps {
 }
 
 /**
- * APP-01〜07 Main Editor（録音・再生・波形・編集・保存・検索・狭い幅）。
+ * APP-01〜07 Main Editor（v3.0: ヘッダー・縦タイムライン・引出線・段落の本文・ステータスバー）。
  */
 export function MainEditor({
   backend,
   session,
   versionNote = "",
-  initialLeftMode = "chunks",
   onSave,
   onSaveAs,
   onGoHome,
@@ -109,7 +104,7 @@ export function MainEditor({
   recoveries,
   asrSettingsRequest = 0,
 }: MainEditorProps) {
-  // 再生位置・入力レベル・波形は使う部品だけが購読する（毎フレームの全体再描画を避ける）。
+  // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
   // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -163,7 +158,7 @@ export function MainEditor({
     queueMicrotask(() => setFocusSegmentId(segmentId));
   };
   /** 検索・履歴（重ねて出すパネル）。 */
-  const [searchOpen, setSearchOpen] = useState(initialLeftMode === "search");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);

@@ -35,6 +35,13 @@
 
 ## 採用する部品名と状態
 
+> **v3.0 改訂（2026-12-16, 実装 main）**: 編集画面はテキストエディタ風に簡素化した（`docs/editor-simplification-plan.md`）。
+> 左右のペインと波形ビューを廃止し、`PaneResizer`・`ChunkLiveSummary`・`EditAssistPane`・`Waveform`・`ChunkList` などは削除した。
+> 代わりの部品: `Timeline`（縦タイムライン、話者色の帯・凡例・拡大・チャンク境界のつまみ）、`LeaderLines`（帯から本文への引出線）、
+> 段落表示の `Transcript`（段落頭の `名前 : `、`SpeakerNameEditor` で名前欄の話者変更）、`CaretMenu`（キャレット位置のメニュー）と
+> その中身の `SpeakerMenu`（Alt+S）・`QuickActions`（Alt+Enter, `SegmentActions` を含む）、`FindBar`（Ctrl+F）。
+> 以下の「ヘッダー・ペイン」「本文・波形」の記述のうち、ペインと波形に関するものは v2.x の記録として残す。
+
 以下は pen.dev の部品名。括弧内は代表的な使い分け。
 
 - **ヘッダー・ペイン**：`AppHeader`、`StatusBar`、`PaneHeader`、

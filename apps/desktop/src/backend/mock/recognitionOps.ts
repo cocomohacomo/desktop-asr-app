@@ -7,7 +7,7 @@ import type {
   RecognitionLock,
   StatusView,
 } from "@desktop-asr/contract";
-import { recognitionWindowPreview } from "../../app/waveformView.ts";
+import { recognitionWindowPreview } from "../../app/recognitionWindow.ts";
 import { id } from "./scenarios.ts";
 
 export interface RecognitionBundle {

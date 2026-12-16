@@ -194,7 +194,7 @@ export function LibrariesScreen({
                 声紋の登録
               </h2>
               <p className={ws.cardText}>
-                編集画面の左ペイン（編集支援）で発話を選択し、試聴・確認してから登録します。
+                編集画面で発話にキャレットを置き、Alt+Enter の「声紋登録」から試聴・確認して登録します。
               </p>
               {onReturnToEditor && (
                 <Button className={ws.cardAction} onClick={onReturnToEditor}>

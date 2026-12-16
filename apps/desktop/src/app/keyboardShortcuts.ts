@@ -183,13 +183,13 @@ export const FIXED_SHORTCUTS: readonly {
   { keys: "クリック（本文）", label: "キャレットを置く", category: "編集" },
   { keys: "Enter（本文）", label: "発話確定", category: "編集" },
   {
-    keys: "Esc（編集中・仮操作）",
-    label: "破棄 / 仮境界取消",
+    keys: "Esc（編集中）",
+    label: "確定前の入力を破棄 / メニュー・検索バーを閉じる",
     category: "編集",
   },
   {
     keys: "Shift+Enter（本文・範囲なし）",
-    label: "チャンクと発話を分割",
+    label: "キャレット位置で発話を分割",
     category: "編集",
   },
   {
@@ -202,6 +202,11 @@ export const FIXED_SHORTCUTS: readonly {
     keys: "Backspace（発話の先頭）/ Delete（末尾）",
     label: "隣の発話と結合（話者は前側）",
     category: "編集",
+  },
+  {
+    keys: "↑↓ / Enter / Tab / Esc（名前欄）",
+    label: "候補を選ぶ / 確定 / 候補で補って確定 / 取消",
+    category: "話者",
   },
   {
     keys: "Alt+1〜Alt+9 / Alt+0",

@@ -94,7 +94,7 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
   {
     name: "キーボードショートカット",
     scope: "アプリ共通",
-    where: "編集画面 › ヘッダーのキーボードボタン",
+    where: "編集画面 › ヘッダーのキーボードボタン（Ctrl+/）",
     storedIn: "アプリ管理 DB",
     target: { kind: "editor" },
   },
@@ -104,6 +104,13 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
     where: "編集画面 › 設定（歯車） › 表示",
     storedIn: "この PC のブラウザ領域",
     target: { kind: "asrPane" },
+  },
+  {
+    name: "本文に話者を表示",
+    scope: "この PC",
+    where: "編集画面 › 話者メニュー（Alt+S）",
+    storedIn: "この PC のブラウザ領域",
+    target: { kind: "editor" },
   },
   {
     name: "タイムラインの拡大率",

@@ -14,7 +14,7 @@ import {
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IconButton } from "./IconButton.tsx";
-import styles from "./EditAssistPane.module.css";
+import styles from "./SegmentActions.module.css";
 
 export interface SegmentActionsProps {
   document: DocumentView;
@@ -26,7 +26,7 @@ export interface SegmentActionsProps {
 
 /**
  * 本文で選んだ発話の操作（結合・試聴・声紋登録・話者の変更）。
- * 以前は本文の上の帯に出していたものを左ペインへ移した。
+ * v3.0 では Alt+Enter（その場の操作）のメニューの中に出す。
  */
 export function SegmentActions({
   document,

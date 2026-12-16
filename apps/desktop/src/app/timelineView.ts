@@ -206,3 +206,51 @@ export function formatDelta(samples: number, rate: number): string {
   const seconds = samples / rate;
   return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
 }
+
+/**
+ * 仮境界の次の位置。隣のチャンクの中に収める（両端から `margin` 以上離す）。
+ * 動かせる境界（最後のチャンク以外の終わり）でなければ `null`。
+ */
+export function nudgeBoundary(
+  chunks: readonly { id: string; start: number; end: number }[],
+  chunkId: string,
+  current: number,
+  delta: number,
+  margin: number,
+): number | null {
+  const index = chunks.findIndex((c) => c.id === chunkId);
+  const chunk = chunks[index];
+  const next = chunks[index + 1];
+  if (!chunk || !next) return null;
+  const min = chunk.start + margin;
+  const max = next.end - margin;
+  if (max <= min) return current;
+  return Math.min(max, Math.max(min, Math.round(current + delta)));
+}
+
+/**
+ * Shift+←→ で移る境界（チャンク単位, §16.20.2）。境界は最後以外のチャンクの終わり。
+ * 今の境界が無ければ、`position`（再生位置）より後（→）・前（←）の最も近い境界。
+ */
+export function adjacentBoundary(
+  chunks: readonly { id: string; end: number }[],
+  currentChunkId: string | null,
+  position: number,
+  direction: "prev" | "next",
+): string | null {
+  const boundaries = chunks.slice(0, -1);
+  if (boundaries.length === 0) return null;
+  const at =
+    currentChunkId == null
+      ? -1
+      : boundaries.findIndex((c) => c.id === currentChunkId);
+  if (at >= 0) {
+    const to = at + (direction === "next" ? 1 : -1);
+    return boundaries[Math.max(0, Math.min(boundaries.length - 1, to))]!.id;
+  }
+  if (direction === "next") {
+    return (boundaries.find((c) => c.end > position) ?? boundaries.at(-1))!.id;
+  }
+  return ([...boundaries].reverse().find((c) => c.end < position) ??
+    boundaries[0])!.id;
+}

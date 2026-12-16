@@ -391,7 +391,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           backend={backend}
           session={session}
           versionNote={versionNote}
-          onOpen={openProject}
           onSave={() => void onSave()}
           onSaveAs={onSaveAs}
           onGoHome={() => setScreen("home")}

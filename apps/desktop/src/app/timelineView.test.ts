@@ -20,6 +20,8 @@ import {
   boundaryLockedBy,
   formatPrecise,
   formatDelta,
+  adjacentBoundary,
+  nudgeBoundary,
   visibleRange,
 } from "./timelineView.ts";
 
@@ -143,5 +145,33 @@ describe("境界の修正", () => {
     expect(formatPrecise(16_000 * 61.5, 16_000)).toBe("01:01.500");
     expect(formatDelta(-1_920, 16_000)).toBe("−0.120秒");
     expect(formatDelta(800, 16_000)).toBe("+0.050秒");
+  });
+});
+
+describe("チャンク境界のキー操作（§16.20.2）", () => {
+  const chunks = [
+    { id: "a", start: 0, end: 30 * 16_000 },
+    { id: "b", start: 30 * 16_000, end: 60 * 16_000 },
+    { id: "c", start: 60 * 16_000, end: 90 * 16_000 },
+  ];
+
+  it("仮境界は隣のチャンクの中に収める", () => {
+    expect(nudgeBoundary(chunks, "a", 30 * 16_000, 16_000, 16_000)).toBe(
+      31 * 16_000,
+    );
+    expect(nudgeBoundary(chunks, "a", 30 * 16_000, -1e9, 16_000)).toBe(16_000);
+    expect(nudgeBoundary(chunks, "a", 30 * 16_000, 1e9, 16_000)).toBe(
+      59 * 16_000,
+    );
+    expect(nudgeBoundary(chunks, "c", 0, 1, 1)).toBeNull();
+  });
+
+  it("Shift+←→ で前後の境界へ（無ければ再生位置の前後）", () => {
+    expect(adjacentBoundary(chunks, null, 40 * 16_000, "next")).toBe("b");
+    expect(adjacentBoundary(chunks, null, 40 * 16_000, "prev")).toBe("a");
+    expect(adjacentBoundary(chunks, "a", 0, "next")).toBe("b");
+    expect(adjacentBoundary(chunks, "b", 0, "next")).toBe("b");
+    expect(adjacentBoundary(chunks, "a", 0, "prev")).toBe("a");
+    expect(adjacentBoundary([chunks[0]!], null, 0, "next")).toBeNull();
   });
 });

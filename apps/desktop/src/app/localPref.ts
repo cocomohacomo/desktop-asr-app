@@ -29,3 +29,23 @@ function safeStorage(): Storage | null {
     return null;
   }
 }
+
+/** v3.0 で使わなくなった表示の好み（ペインの幅・波形の表示・左ペインの表示）。 */
+export const RETIRED_PREF_KEYS = [
+  "desktop-asr.layout",
+  "desktop-asr.waveformView",
+  "desktop-asr.leftView",
+] as const;
+
+/** 使わなくなった好みを消す（起動時に一度）。 */
+export function removeRetiredPrefs(
+  storage: Pick<Storage, "removeItem"> | null = safeStorage(),
+) {
+  for (const key of RETIRED_PREF_KEYS) {
+    try {
+      storage?.removeItem(key);
+    } catch {
+      // 消せなくても動きには関わらない。
+    }
+  }
+}

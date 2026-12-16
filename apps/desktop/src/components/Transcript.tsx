@@ -468,7 +468,7 @@ export interface TranscriptProps {
   banner?: ReactNode;
   /** 確定していない下書きの有無が変わった。 */
   onEditingChange?: (editing: boolean) => void;
-  /** 左の欄で選んだ発話（操作は左ペインの「選択した発話」, 親が持つ）。 */
+  /** 段落頭の名前（Ctrl・Shift＋クリック）で選んだ発話（ショートカットの対象, 親が持つ）。 */
   selectedSegments?: ReadonlySet<string>;
   onSelectedSegmentsChange?: (next: Set<string>) => void;
   /** 段落頭の名前欄で話者名を確定した（v3.0 §3.2）。 */
@@ -479,7 +479,7 @@ export interface TranscriptProps {
   ) => void;
   /** その発話の段落の名前欄を開く（F2）。nonce が変わるたびに開く。 */
   nameEditRequest?: { segmentId: string; nonce: number } | null;
-  /** 本文の左の欄に話者を出す（左ペインの話者別表示で切り替える）。 */
+  /** 段落頭に話者を出す（Alt+S のメニューで切り替える）。 */
   showSpeakers?: boolean;
 }
 

@@ -18,7 +18,6 @@ const render = () =>
         onCommand={async () => ({ status: "accepted" })}
         partialRate={12}
         onPartialRate={() => {}}
-        paneWidths={{ left: 259, right: 400, onPreset: () => {} }}
         onOpenLibrary={() => {}}
       />
     </SettingsPanel>,

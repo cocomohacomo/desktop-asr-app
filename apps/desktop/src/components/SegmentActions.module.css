@@ -1,0 +1,66 @@
+/* 選んだ発話の操作（Alt+Enter のメニューの中, v3.0 §5.3）。 */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.blockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.blockTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.blockMeta {
+  margin-left: 4px;
+  font-family: var(--type-mono);
+  font-size: var(--type-mono-size);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.actionGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.actionGrid > button {
+  justify-content: center;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+
+.inlineField {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.inlineField select {
+  flex: 1 1 auto;
+  max-width: 60%;
+  height: 28px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}

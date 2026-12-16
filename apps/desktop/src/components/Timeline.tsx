@@ -18,7 +18,9 @@ import type React from "react";
 import { formatShort } from "../app/format.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
+  adjacentBoundary,
   anchoredScroll,
+  nudgeBoundary,
   bandColor,
   boundaryLockedBy,
   formatDelta,
@@ -37,7 +39,6 @@ import {
   timelineY,
   visibleRange,
 } from "../app/timelineView.ts";
-import { adjacentBoundary, nudgeBoundary } from "../app/waveformView.ts";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Timeline.module.css";

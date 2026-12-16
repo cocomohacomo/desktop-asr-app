@@ -246,6 +246,14 @@
      元が未割当・複数話者の段落、空欄（未割当）は「この段落だけ」。確認のあとは段落の先頭へキャレットを戻す。
      確認ダイアログ（`ConfirmDialog`）は開いたら確定ボタンへフォーカスし、Esc で取消するようにした（全体）。
 9. **後始末**: 旧部品・旧保存キーの削除、ショートカット一覧と設定の置き場所の更新、プレビュー更新。
+   - 済（2026-12-16）。削除: `EditAssistPane`・`Waveform`・`ChunkList`・`ChunkRow`・`ChunkLiveSummary`・`ReviewQueue`・`SpeakerView`・`PaneResizer`
+     と、それだけが使っていた `waveformView`・`waveformPrefs`・`waveformSync`・`layoutPrefs`・`usePaneLayout`・`chunkFeedback`・`chunkWindow`・
+     `draftGuard`（各テストも）。設定パネルの「ペインの幅」も削除。
+     移した: `nudgeBoundary`・`adjacentBoundary` → `app/timelineView.ts`、`recognitionWindowPreview` → `app/recognitionWindow.ts`（モックの再認識が使う）、
+     `SegmentActions` の見た目 → `SegmentActions.module.css`。
+     旧保存キー `desktop-asr.layout`・`desktop-asr.waveformView`・`desktop-asr.leftView` は起動時に消す（`removeRetiredPrefs`）。
+     ショートカット一覧の固定キーの説明を v3.0 の動きに合わせ（Shift+Enter は発話の分割、Esc、名前欄のキー）、設定の置き場所に「本文に話者を表示」を追加。
+     `MainEditor` の未使用の props（`onOpen`・`initialLeftMode`）と古いコメントを整理。`design/component-handoff.md` に v3.0 の部品を追記。
 
 ## 8. コア（GPT 担当）への依頼
 

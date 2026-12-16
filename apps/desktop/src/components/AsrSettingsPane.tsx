@@ -24,12 +24,6 @@ import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
 import {
-  presetOf,
-  PRESET_LABEL,
-  type PanePreset,
-  type PaneSide,
-} from "../app/layoutPrefs.ts";
-import {
   loadSettingsDetail,
   saveSettingsDetail,
 } from "../app/settingsDetail.ts";
@@ -66,12 +60,6 @@ export interface AsrSettingsPaneProps {
   onOpenAllSettings?: () => void;
   /** 話者・辞書のライブラリを開く。 */
   onOpenLibrary?: (tab: "voiceprints" | "dictionaries") => void;
-  /** ペインの幅（表示 › ペインの幅のプリセット）。 */
-  paneWidths?: {
-    left: number;
-    right: number;
-    onPreset: (side: PaneSide, preset: PanePreset) => void;
-  };
 }
 
 /** 機能の状態。使えるときは何も出さない。 */
@@ -156,7 +144,6 @@ export function AsrSettingsPane({
   onCollapse,
   onOpenAllSettings,
   onOpenLibrary,
-  paneWidths,
 }: AsrSettingsPaneProps) {
   const closeHint = "設定を閉じる（Esc）";
   const [detail, setDetailState] = useState(loadSettingsDetail);
@@ -762,46 +749,6 @@ export function AsrSettingsPane({
                 </select>
               </div>
             )}
-          {paneWidths && (
-            <div className={styles.field}>
-              <div className={styles.fieldHead}>
-                <span className={styles.labelRow}>
-                  <span className={styles.label}>ペインの幅</span>
-                  <InfoTip label="ペインの幅の説明">
-                    境界のドラッグでも変えられます。境界をダブルクリックすると標準の幅に戻ります。
-                  </InfoTip>
-                </span>
-                <span className={styles.scope}>この PC</span>
-              </div>
-              {(["left", "right"] as const).map((side) => (
-                <div key={side} className={styles.presetRow}>
-                  <span className={styles.presetLabel}>
-                    {side === "left" ? "左（編集支援）" : "右（波形）"}
-                  </span>
-                  <span
-                    className={styles.segmented}
-                    role="group"
-                    aria-label={
-                      side === "left" ? "左ペインの幅" : "右ペインの幅"
-                    }
-                  >
-                    {(["narrow", "standard", "wide"] as const).map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        aria-pressed={
-                          presetOf(side, paneWidths[side]) === preset
-                        }
-                        onClick={() => paneWidths.onPreset(side, preset)}
-                      >
-                        {PRESET_LABEL[preset]}
-                      </button>
-                    ))}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
         </Section>
       </div>
       {onOpenAllSettings && (

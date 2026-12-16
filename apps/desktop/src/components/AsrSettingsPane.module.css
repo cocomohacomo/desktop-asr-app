@@ -311,14 +311,4 @@
   gap: 12px;
 }
 
-.presetRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 
-.presetLabel {
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-}
