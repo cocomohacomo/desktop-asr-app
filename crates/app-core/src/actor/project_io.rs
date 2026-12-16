@@ -1144,7 +1144,10 @@ mod startup_recovery_inspection_tests {
             &HashSet::new(),
         )
         .unwrap();
-        assert!(notice_message(&events).is_some_and(|message| message.contains("中断した認識の復旧候補")));
+        assert!(
+            notice_message(&events)
+                .is_some_and(|message| message.contains("中断した認識の復旧候補"))
+        );
     }
 
     #[test]
