@@ -267,6 +267,45 @@
   background: var(--border-strong);
 }
 
+.boundary:focus-visible {
+  outline: none;
+}
+
+.boundaryFocused::after,
+.boundary:focus-visible::after {
+  top: 3px;
+  height: 3px;
+  background: var(--state-selected);
+}
+
+.boundaryFocused::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 7px solid var(--state-selected);
+}
+
+.boundaryTime {
+  position: absolute;
+  left: 8%;
+  margin-top: -18px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--state-selected);
+  color: var(--bg-panel);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
 .boundaryDraft {
   position: absolute;
   left: 6%;

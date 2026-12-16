@@ -538,6 +538,7 @@ export function MainEditor({
               onCommand={session.run}
               activeSegmentId={activeSegmentId}
               recognitionLocks={session.recognitionLocks}
+              readOnly={readOnly || saving}
               onCollapse={() => panes.setCollapsed("right", true)}
             />
           )}

@@ -27,8 +27,11 @@ import {
 import { formatShort } from "../app/format.ts";
 import type { WaveformSyncMode } from "../app/waveformSync.ts";
 import {
+  adjacentBoundary,
   anchoredScrollTop,
+  boundaryStepSamples,
   clampWaveformZoom,
+  nudgeBoundary,
   isCurrentWaveformPeakResponse,
   nudgeWaveformRange,
   recognitionWindowPreview,
@@ -59,6 +62,8 @@ export interface WaveformProps {
   onSelectChunk?: (chunkId: string, event: MouseEvent) => void;
   /** 本文でキャレットがある発話。無ければ再生位置の発話を濃くする。 */
   activeSegmentId?: string | null;
+  /** 読み取り専用（境界を動かさない）。 */
+  readOnly?: boolean;
   /** 再認識中の前・指定・後。範囲の下書きが無いとき波形に出す。 */
   recognitionLocks?: RecognitionLock[];
 }
@@ -98,6 +103,7 @@ export function Waveform({
   onSelectChunk,
   activeSegmentId = null,
   recognitionLocks = [],
+  readOnly = false,
 }: WaveformProps) {
   const hideHint = useShortcutHint("波形を隠す", "toggleWaveform");
   const total = document?.audio?.totalSamples ?? 1;
@@ -114,6 +120,11 @@ export function Waveform({
   const [draft, setDraft] = useState<DraftMode>(null);
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const dragKind = useRef<"none" | "boundary" | "range">("none");
+  /** キーボードで選んでいるチャンク境界（そのチャンクの終わり, §16.20.2）。 */
+  const [focusedBoundary, setFocusedBoundary] = useState<string | null>(null);
+  const boundaryRefs = useRef(new Map<string, HTMLButtonElement>());
+  /** Shift+↑↓ を押し続けた回数（段階的な加速）。 */
+  const boundaryRepeats = useRef(0);
   const [view, setView] = useState({ top: 0, height: 0 });
   // 拡大率とチャンネル別は、開き直しても残す（この PC に保存。UX-09）。
   const [initialPrefs] = useState(loadWaveformPrefs);
@@ -314,7 +325,91 @@ export function Waveform({
     setDraft({ kind: "range", from: next.anchor, to: next.focus });
   };
 
+  const chunkList = document?.chunks ?? [];
+  /** 境界の前後のチャンクが再認識でロックされている（境界を動かせない, §16.23.5）。 */
+  const boundaryLocked = (chunkId: string) => {
+    const index = chunkList.findIndex((c) => c.id === chunkId);
+    const chunk = chunkList[index];
+    const next = chunkList[index + 1];
+    if (!chunk || !next) return true;
+    return recognitionLocks.some((lock) => {
+      const { before, target, after } = lock.window;
+      const spans = [target, before, after].filter(
+        (w): w is { kind: "audio"; start: number; end: number } =>
+          "start" in w,
+      );
+      return spans.some((w) => w.start < next.end && w.end > chunk.start);
+    });
+  };
+  const focusBoundary = (chunkId: string) => {
+    setFocusedBoundary(chunkId);
+    const el = boundaryRefs.current.get(chunkId);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView?.({ block: "nearest" });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const onBoundary =
+      (event.target as HTMLElement).dataset.boundaryId ?? null;
+    // Shift+←→: 前後のチャンク境界へ（チャンク単位の移動）。
+    if (
+      event.shiftKey &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const id = adjacentBoundary(
+        chunkList,
+        onBoundary,
+        playbackPosition,
+        event.key === "ArrowRight" ? "next" : "prev",
+      );
+      if (!id) return;
+      if (draft?.kind === "boundary" && draft.chunkId !== id) cancelDraft();
+      focusBoundary(id);
+      return;
+    }
+    // 境界にフォーカスがあるとき、Shift+↑↓ で仮境界を動かす（表示倍率の粒度・押し続けで加速）。
+    if (
+      onBoundary &&
+      event.shiftKey &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (readOnly || boundaryLocked(onBoundary)) {
+        setBoundaryError(
+          readOnly
+            ? "読み取り専用です"
+            : "再認識中の区間に接する境界は動かせません",
+        );
+        return;
+      }
+      boundaryRepeats.current = event.repeat ? boundaryRepeats.current + 1 : 0;
+      const step = boundaryStepSamples(rate, zoom, boundaryRepeats.current);
+      const chunk = chunkList.find((c) => c.id === onBoundary);
+      if (!chunk) return;
+      const base =
+        draft?.kind === "boundary" && draft.chunkId === onBoundary
+          ? draft
+          : {
+              kind: "boundary" as const,
+              chunkId: onBoundary,
+              to: chunk.end,
+              original: chunk.end,
+            };
+      const next = nudgeBoundary(
+        chunkList,
+        onBoundary,
+        base.to,
+        event.key === "ArrowDown" ? step : -step,
+        rate,
+      );
+      if (next == null) return;
+      setBoundaryError(null);
+      setDraft({ ...base, to: next });
+      return;
+    }
     const shiftArrow =
       event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown");
     if (shiftArrow && draft?.kind !== "boundary") {
@@ -326,29 +421,15 @@ export function Waveform({
     if (!draft) return;
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       cancelDraft();
       return;
     }
-    const confirmRange = draft.kind === "range" && event.key === "Enter";
-    if (event.key === "Enter" && (draft.kind === "boundary" || confirmRange)) {
+    // Shift+Enter（Enter も可）で確定。境界の確定は前後のチャンクの再認識を始める。
+    if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
       void commitDraft();
-      return;
-    }
-    if (draft.kind === "boundary" && event.key === "ArrowUp") {
-      event.preventDefault();
-      setDraft({
-        ...draft,
-        to: Math.max(0, draft.to - rate / 10),
-      });
-    }
-    if (draft.kind === "boundary" && event.key === "ArrowDown") {
-      event.preventDefault();
-      setDraft({
-        ...draft,
-        to: Math.min(total, draft.to + rate / 10),
-      });
     }
   };
 
@@ -563,7 +644,7 @@ export function Waveform({
           setZoomAt(zoom + (event.deltaY < 0 ? 0.25 : -0.25), event.clientY);
         }}
         role="application"
-        aria-label="波形。クリックで再生位置を移動。Shift+↑↓で範囲、Shift+Enterで再認識。境界はドラッグ"
+        aria-label="波形。クリックで再生位置を移動。Shift+↑↓で範囲、Shift+Enterで再認識。Shift+←→でチャンク境界へ移り、Shift+↑↓で境界を移動。境界はドラッグでも動かせる"
       >
         <div
           ref={laneRef}
@@ -650,15 +731,33 @@ export function Waveform({
             return (
               <button
                 key={chunk.id}
+                ref={(el) => {
+                  if (el) boundaryRefs.current.set(chunk.id, el);
+                  else boundaryRefs.current.delete(chunk.id);
+                }}
                 type="button"
                 data-boundary="1"
-                className={styles.boundary}
+                data-boundary-id={chunk.id}
+                className={[
+                  styles.boundary,
+                  focusedBoundary === chunk.id ? styles.boundaryFocused : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
                 style={{ top: `${(provisional / total) * 100}%` }}
+                tabIndex={focusedBoundary === chunk.id ? 0 : -1}
                 title={`境界 ${formatSample(provisional, rate)}`}
-                aria-label={`チャンク境界 ${formatSample(chunk.end, rate)}`}
-                onMouseDown={(e) =>
-                  onBoundaryPointerDown(e, chunk.id, chunk.end)
-                }
+                aria-label={`チャンク境界 ${formatSample(provisional, rate)}`}
+                aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+Enter Escape Shift+ArrowLeft Shift+ArrowRight"
+                onFocus={() => setFocusedBoundary(chunk.id)}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as HTMLElement | null;
+                  if (!next?.dataset.boundaryId) setFocusedBoundary(null);
+                }}
+                onMouseDown={(e) => {
+                  setFocusedBoundary(chunk.id);
+                  onBoundaryPointerDown(e, chunk.id, chunk.end);
+                }}
               />
             );
           })}
@@ -678,10 +777,21 @@ export function Waveform({
             <ContextWindow preview={recognitionLocks[0].window} total={total} />
           )}
           {draft?.kind === "boundary" && draftTop != null && (
-            <div
-              className={styles.boundaryDraft}
-              style={{ top: `${draftTop}%` }}
-            />
+            <>
+              <div
+                className={styles.boundaryDraft}
+                style={{ top: `${draftTop}%` }}
+              />
+              <span
+                className={styles.boundaryTime}
+                style={{ top: `${draftTop}%` }}
+                aria-live="polite"
+              >
+                {formatSample(draft.to, rate)}（
+                {draft.to >= draft.original ? "+" : "−"}
+                {(Math.abs(draft.to - draft.original) / rate).toFixed(2)}秒）
+              </span>
+            </>
           )}
           {recording && (
             <>
@@ -719,6 +829,7 @@ export function Waveform({
         </div>
         {(boundaryError ||
           draft ||
+          focusedBoundary ||
           recognitionLocks.length > 0 ||
           channelPeaksIncomplete ||
           waveform?.state === "preparing" ||
@@ -729,8 +840,10 @@ export function Waveform({
               : draft?.kind === "range"
                 ? "Shift+Enter で再認識 / Esc で取消"
                 : draft
-                  ? "Enter で確定 / Esc で取消"
-                  : recognitionLocks.length > 0
+                  ? "Shift+Enter で境界を確定して再認識 / Esc で取消"
+                  : focusedBoundary
+                    ? "Shift+↑↓ で境界を移動 / Shift+←→ で隣の境界へ"
+                    : recognitionLocks.length > 0
                     ? "再認識中（前・指定・後）"
                     : channelPeaksIncomplete
                       ? "一部のチャンネルの波形を取得できません"

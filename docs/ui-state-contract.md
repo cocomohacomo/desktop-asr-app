@@ -205,7 +205,7 @@ Mock: `editing`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。確定（Enter）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。キー操作: 波形で Shift+←→ で前後のチャンク境界にフォーカス、境界で Shift+↑↓ で仮境界を動かす（表示倍率の粒度、押し続けで段階的に加速、隣のチャンクの中に収める）。再認識でロック中の区間に接する境界は動かせない。確定（Shift+Enter、Enter も可）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
 | `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
 | `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
 | 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
