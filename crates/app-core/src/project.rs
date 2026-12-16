@@ -646,7 +646,14 @@ impl Core {
             target: target.clone(),
             audio: self.recognition.audio.as_ref().map(|a| a.source.clone()),
         });
-        Ok((SaveRequest { target, snapshot, save_id }, vec![self.status_event()]))
+        Ok((
+            SaveRequest {
+                target,
+                snapshot,
+                save_id,
+            },
+            vec![self.status_event()],
+        ))
     }
 
     /// 保存が終わった。
@@ -663,7 +670,8 @@ impl Core {
         let Some(save_id) = self.project.saving.as_ref().map(|job| job.id) else {
             return Vec::new();
         };
-        self.save_finished_with_id(save_id, result, cached).unwrap_or_default()
+        self.save_finished_with_id(save_id, result, cached)
+            .unwrap_or_default()
     }
 
     /// Apply a completion only to the exact save operation that produced it.
@@ -674,10 +682,19 @@ impl Core {
         result: Result<SaveOutcome, VdocError>,
         cached: Option<AudioSource>,
     ) -> Option<Vec<CoreEvent>> {
-        if !self.project.saving.as_ref().is_some_and(|job| job.id == save_id) {
+        if !self
+            .project
+            .saving
+            .as_ref()
+            .is_some_and(|job| job.id == save_id)
+        {
             return None;
         }
-        let job = self.project.saving.take().expect("save identity was checked");
+        let job = self
+            .project
+            .saving
+            .take()
+            .expect("save identity was checked");
         Some(match result {
             Ok(outcome) => {
                 let durability = outcome.durability;
@@ -929,7 +946,10 @@ mod cancelled_terminal_snapshot_tests {
         assert!(
             core.save_finished_with_id(
                 first.save_id,
-                Err(VdocError::new(VdocErrorKind::Io, "delayed first completion")),
+                Err(VdocError::new(
+                    VdocErrorKind::Io,
+                    "delayed first completion"
+                )),
                 None,
             )
             .is_none(),
