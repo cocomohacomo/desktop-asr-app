@@ -157,3 +157,87 @@
   border-top: 2px solid var(--state-playing);
   pointer-events: none;
 }
+
+/* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
+.boundary {
+  position: absolute;
+  left: 74px;
+  width: 36px;
+  height: 9px;
+  margin-top: -5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: ns-resize;
+  z-index: 2;
+}
+
+.boundary::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--text-muted);
+  opacity: 0.55;
+}
+
+.boundary:hover::after {
+  height: 2px;
+  opacity: 1;
+}
+
+.boundary:focus-visible {
+  outline: none;
+}
+
+.boundaryFocused::after,
+.boundary:focus-visible::after {
+  top: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--focus-ring);
+  opacity: 1;
+}
+
+.boundaryDraft::after {
+  top: 3px;
+  height: 3px;
+  background: var(--state-warning);
+  opacity: 1;
+}
+
+.boundaryLocked {
+  cursor: not-allowed;
+}
+
+.draftTime {
+  position: absolute;
+  left: 2px;
+  margin-top: -14px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--state-warning);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-primary);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.status {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.statusError {
+  color: var(--state-error, var(--state-warning));
+}

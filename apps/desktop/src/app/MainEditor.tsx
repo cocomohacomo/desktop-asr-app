@@ -383,6 +383,21 @@ export function MainEditor({
             }
             onJumpToSegment={jumpToSegment}
             scrollRef={timelineScrollRef}
+            readOnly={saving || readOnly}
+            recognitionLocks={session.recognitionLocks}
+            onMoveBoundary={async (chunkId, to) => {
+              const result = await session.run({
+                type: "MoveChunkBoundary",
+                chunkId,
+                to: Math.round(to),
+              });
+              return result.status === "rejected"
+                ? result.message || "境界を動かせません"
+                : null;
+            }}
+            onExitBoundary={() => {
+              if (activeSegmentId) jumpToSegment(activeSegmentId);
+            }}
           />
           <LeaderLines
             document={session.document}

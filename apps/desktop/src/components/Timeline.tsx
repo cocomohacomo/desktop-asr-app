@@ -1,4 +1,8 @@
-import type { DocumentView, PlaybackView } from "@desktop-asr/contract";
+import type {
+  DocumentView,
+  PlaybackView,
+  RecognitionLock,
+} from "@desktop-asr/contract";
 import { Minus, Plus } from "lucide-react";
 import {
   memo,
@@ -10,11 +14,18 @@ import {
   type CSSProperties,
   type RefObject,
 } from "react";
+import type React from "react";
 import { formatShort } from "../app/format.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
   anchoredScroll,
   bandColor,
+  boundaryLockedBy,
+  formatDelta,
+  formatPrecise,
+  nearestBoundary,
+  samplesAtY,
+  timelineBoundaryStep,
   clampZoom,
   pxPerSecond,
   saveTimelineZoom,
@@ -26,6 +37,7 @@ import {
   timelineY,
   visibleRange,
 } from "../app/timelineView.ts";
+import { adjacentBoundary, nudgeBoundary } from "../app/waveformView.ts";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Timeline.module.css";
@@ -44,6 +56,18 @@ export interface TimelineProps {
   onJumpToSegment: (segmentId: string) => void;
   /** スクロールする要素（本文との連動・引出線が使う）。 */
   scrollRef?: RefObject<HTMLDivElement | null>;
+  readOnly: boolean;
+  recognitionLocks: readonly RecognitionLock[];
+  /** チャンク境界を動かして前後を再認識する。拒否されたら理由を返す。 */
+  onMoveBoundary: (chunkId: string, to: number) => Promise<string | null>;
+  /** 境界から本文へ戻る（Esc）。 */
+  onExitBoundary: () => void;
+}
+
+interface BoundaryDraft {
+  chunkId: string;
+  to: number;
+  original: number;
 }
 /** 表示範囲の外にも描いておく高さ（px）。 */
 const OVERSCAN = 400;
@@ -64,6 +88,10 @@ export function Timeline({
   onSeek,
   onJumpToSegment,
   scrollRef: outerScrollRef,
+  readOnly,
+  recognitionLocks,
+  onMoveBoundary,
+  onExitBoundary,
 }: TimelineProps) {
   const ownScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = outerScrollRef ?? ownScrollRef;
@@ -169,6 +197,176 @@ export function Timeline({
     [],
   );
 
+  // ---- 境界の修正（段階 6、Waveform から移した）----
+  const chunks = document?.chunks ?? [];
+  const [draft, setDraft] = useState<BoundaryDraft | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const [boundaryError, setBoundaryError] = useState<string | null>(null);
+  const handleRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocus = useRef<string | null>(null);
+  const repeats = useRef(0);
+  const margin = Math.round(rate * 0.1);
+
+  const lockReason = (chunkId: string) =>
+    readOnly
+      ? "読み取り専用です"
+      : boundaryLockedBy(chunks, chunkId, recognitionLocks)
+        ? "再認識中の区間に接する境界は動かせません"
+        : null;
+
+  const focusBoundary = (chunkId: string) => {
+    const chunk = chunks.find((c) => c.id === chunkId);
+    const el = scrollRef.current;
+    if (!chunk) return;
+    setFocused(chunkId);
+    pendingFocus.current = chunkId;
+    if (el) {
+      const y = toY(chunk.end);
+      if (y < el.scrollTop + 16 || y > el.scrollTop + el.clientHeight - 16) {
+        el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+      }
+    }
+    handleRefs.current.get(chunkId)?.focus({ preventScroll: true });
+  };
+  // 表示範囲の外の境界は、スクロールして描かれてからフォーカスする。
+  useEffect(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    const el = handleRefs.current.get(id);
+    if (!el) return;
+    pendingFocus.current = null;
+    if (window.document.activeElement !== el) el.focus({ preventScroll: true });
+  });
+
+  const cancelDraft = () => {
+    setDraft(null);
+    setBoundaryError(null);
+  };
+
+  const commitDraft = async () => {
+    if (!draft) return;
+    if (draft.to === draft.original) {
+      cancelDraft();
+      return;
+    }
+    setBoundaryError(null);
+    const problem = await onMoveBoundary(draft.chunkId, draft.to);
+    if (problem) setBoundaryError(problem);
+    else setDraft(null);
+  };
+
+  const startDraft = (chunkId: string): BoundaryDraft | null => {
+    const reason = lockReason(chunkId);
+    if (reason) {
+      setBoundaryError(reason);
+      return null;
+    }
+    if (draft?.chunkId === chunkId) return draft;
+    const chunk = chunks.find((c) => c.id === chunkId);
+    if (!chunk) return null;
+    return { chunkId, to: chunk.end, original: chunk.end };
+  };
+
+  const onBoundaryKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    chunkId: string,
+  ) => {
+    const key = event.key;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.shiftKey && (key === "ArrowLeft" || key === "ArrowRight")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const id = adjacentBoundary(
+        chunks,
+        chunkId,
+        0,
+        key === "ArrowRight" ? "next" : "prev",
+      );
+      if (!id || id === chunkId) return;
+      if (draft && draft.chunkId !== id) cancelDraft();
+      focusBoundary(id);
+      return;
+    }
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      const base = startDraft(chunkId);
+      if (!base) return;
+      repeats.current = event.repeat ? repeats.current + 1 : 0;
+      const step = timelineBoundaryStep(rate, pps, repeats.current);
+      const next = nudgeBoundary(
+        chunks,
+        chunkId,
+        base.to,
+        key === "ArrowDown" ? step : -step,
+        margin,
+      );
+      if (next == null) return;
+      setBoundaryError(null);
+      setDraft({ ...base, to: next });
+      return;
+    }
+    if (key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      void commitDraft();
+      return;
+    }
+    if (key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (draft || boundaryError) cancelDraft();
+      else onExitBoundary();
+    }
+  };
+
+  const onBoundaryMouseDown = (
+    event: React.MouseEvent<HTMLButtonElement>,
+    chunkId: string,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    focusBoundary(chunkId);
+    const base = startDraft(chunkId);
+    const el = scrollRef.current;
+    if (!base || !el) return;
+    setBoundaryError(null);
+    setDraft(base);
+    const move = (e: globalThis.MouseEvent) => {
+      const rect = el.getBoundingClientRect();
+      const at = samplesAtY(e.clientY - rect.top + el.scrollTop, rate, pps);
+      const next = nudgeBoundary(chunks, chunkId, at, 0, margin);
+      if (next != null) setDraft({ ...base, to: next });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  // Alt+B: 今の発話（無ければ再生位置）にいちばん近い境界へ。
+  const altB = useRef<() => void>(() => {});
+  altB.current = () => {
+    const active = segments.find((s) => s.id === activeSegmentId);
+    const id = nearestBoundary(
+      chunks,
+      active ? active.end : store.get().playbackPosition,
+    );
+    if (id) focusBoundary(id);
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.code !== "KeyB") return;
+      event.preventDefault();
+      altB.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const fromSample = Math.max(0, ((view.top - OVERSCAN - PAD) / pps) * rate);
   const toSample = ((view.top + view.height + OVERSCAN - PAD) / pps) * rate;
   const [first, last] = visibleRange(segments, fromSample, toSample);
@@ -261,6 +459,60 @@ export function Timeline({
             selectedSegments={selectedSegments}
             onJump={onJump}
           />
+          {chunks.slice(0, -1).map((chunk) => {
+            const isDraft = draft?.chunkId === chunk.id;
+            const at = isDraft ? draft.to : chunk.end;
+            if (!isDraft && focused !== chunk.id && (at < fromSample || at > toSample)) {
+              return null;
+            }
+            const reason = lockReason(chunk.id);
+            return (
+              <button
+                key={chunk.id}
+                ref={(el) => {
+                  if (el) handleRefs.current.set(chunk.id, el);
+                  else handleRefs.current.delete(chunk.id);
+                }}
+                type="button"
+                data-boundary-id={chunk.id}
+                className={[
+                  styles.boundary,
+                  focused === chunk.id ? styles.boundaryFocused : "",
+                  isDraft ? styles.boundaryDraft : "",
+                  reason ? styles.boundaryLocked : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                style={{ top: toY(at) }}
+                tabIndex={focused === chunk.id ? 0 : -1}
+                title={
+                  reason ??
+                  `チャンク境界 ${formatPrecise(at, rate)}（ドラッグ・↑↓ で動かし Enter で確定、Esc で取消）`
+                }
+                aria-label={`チャンク境界 ${formatPrecise(at, rate)}`}
+                aria-keyshortcuts="ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Enter Escape"
+                onFocus={() => setFocused(chunk.id)}
+                onBlur={(event) => {
+                  const next = event.relatedTarget as HTMLElement | null;
+                  if (!next?.dataset.boundaryId) setFocused(null);
+                }}
+                onMouseDown={(event) => onBoundaryMouseDown(event, chunk.id)}
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => onBoundaryKeyDown(event, chunk.id)}
+              />
+            );
+          })}
+          {draft && (
+            <span
+              className={styles.draftTime}
+              style={{ top: toY(draft.to) }}
+              aria-live="polite"
+            >
+              {formatPrecise(draft.to, rate)}
+              <br />
+              {formatDelta(draft.to - draft.original, rate)}
+            </span>
+          )}
           <Playhead
             store={store}
             toY={toY}
@@ -269,6 +521,19 @@ export function Timeline({
           />
         </div>
       </div>
+      {(boundaryError || focused) && (
+        <p
+          className={[styles.status, boundaryError ? styles.statusError : ""]
+            .filter(Boolean)
+            .join(" ")}
+          role="status"
+        >
+          {boundaryError ??
+            (draft
+              ? "Enter で確定して前後を再認識 / Esc で取消"
+              : "↑↓ かドラッグで境界を動かす / Shift+←→ で隣の境界 / Esc で本文へ")}
+        </p>
+      )}
     </aside>
   );
 }

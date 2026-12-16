@@ -1,4 +1,8 @@
-import type { SegmentView, SpeakerView } from "@desktop-asr/contract";
+import type {
+  RecognitionLock,
+  SegmentView,
+  SpeakerView,
+} from "@desktop-asr/contract";
 import { loadPref, savePref } from "./localPref.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
 
@@ -143,4 +147,62 @@ export function timelineScrollFor(
 export function leaderPath(y1: number, y2: number, width: number): string {
   const mid = width / 2;
   return `M0 ${y1.toFixed(1)}C${mid} ${y1.toFixed(1)} ${mid} ${y2.toFixed(1)} ${width} ${y2.toFixed(1)}`;
+}
+
+/**
+ * 境界を Shift+↑↓ で動かす量（サンプル）。拡大率の 2px 分（10ms 以上）、押し続けると加速する。
+ */
+export function timelineBoundaryStep(
+  rate: number,
+  pps: number,
+  repeats: number,
+): number {
+  const base = Math.max(Math.round(rate * 0.01), Math.round((rate / pps) * 2));
+  const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
+  return base * factor;
+}
+
+/** その位置にいちばん近い境界（最後以外のチャンクの終わり）。Alt+B で移る先。 */
+export function nearestBoundary(
+  chunks: readonly { id: string; end: number }[],
+  position: number,
+): string | null {
+  let best: { id: string; distance: number } | null = null;
+  for (const chunk of chunks.slice(0, -1)) {
+    const distance = Math.abs(chunk.end - position);
+    if (!best || distance < best.distance) best = { id: chunk.id, distance };
+  }
+  return best?.id ?? null;
+}
+
+/** 境界の前後のチャンクに再認識中の区間が掛かる（境界を動かせない, §16.23.5）。 */
+export function boundaryLockedBy(
+  chunks: readonly { id: string; start: number; end: number }[],
+  chunkId: string,
+  locks: readonly RecognitionLock[],
+): boolean {
+  const index = chunks.findIndex((c) => c.id === chunkId);
+  const chunk = chunks[index];
+  const next = chunks[index + 1];
+  if (!chunk || !next) return true;
+  return locks.some((lock) => {
+    const { before, target, after } = lock.window;
+    return [target, before, after].some(
+      (w) => "start" in w && w.start < next.end && w.end > chunk.start,
+    );
+  });
+}
+
+/** 時刻の表示（mm:ss.mmm）。 */
+export function formatPrecise(samples: number, rate: number): string {
+  const ms = Math.max(0, Math.round((samples / rate) * 1000));
+  const m = Math.floor(ms / 60_000);
+  const s = Math.floor((ms % 60_000) / 1000);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
+}
+
+/** 動かした量の表示（+0.120 秒）。 */
+export function formatDelta(samples: number, rate: number): string {
+  const seconds = samples / rate;
+  return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
 }

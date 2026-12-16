@@ -15,6 +15,11 @@ import {
   segmentAtTime,
   timelineScrollFor,
   timelineY,
+  timelineBoundaryStep,
+  nearestBoundary,
+  boundaryLockedBy,
+  formatPrecise,
+  formatDelta,
   visibleRange,
 } from "./timelineView.ts";
 
@@ -101,5 +106,42 @@ describe("タイムラインと本文の対応", () => {
   });
   it("引出線は両端で水平", () => {
     expect(leaderPath(10, 30, 32)).toBe("M0 10.0C16 10.0 16 30.0 32 30.0");
+  });
+});
+
+describe("境界の修正", () => {
+  const chunks = [
+    { id: "a", start: 0, end: 100 },
+    { id: "b", start: 100, end: 300 },
+    { id: "c", start: 300, end: 400 },
+  ];
+  it("動かす量は拡大率の 2px 分（10ms 以上）で、押し続けると加速する", () => {
+    expect(timelineBoundaryStep(16_000, 4, 0)).toBe(8_000);
+    expect(timelineBoundaryStep(16_000, 128, 0)).toBe(250);
+    expect(timelineBoundaryStep(16_000, 128, 10)).toBe(500);
+    expect(timelineBoundaryStep(16_000, 128, 40)).toBe(2_000);
+  });
+  it("いちばん近い境界（最後のチャンクの終わりは境界ではない）", () => {
+    expect(nearestBoundary(chunks, 120)).toBe("a");
+    expect(nearestBoundary(chunks, 390)).toBe("b");
+    expect(nearestBoundary(chunks.slice(0, 1), 0)).toBeNull();
+  });
+  it("再認識中の区間に接する境界はロック", () => {
+    const lock = (start: number, end: number) =>
+      ({
+        window: {
+          before: { kind: "none" },
+          target: { kind: "audio", start, end },
+          after: { kind: "none" },
+        },
+      }) as never;
+    expect(boundaryLockedBy(chunks, "a", [lock(350, 400)])).toBe(false);
+    expect(boundaryLockedBy(chunks, "b", [lock(350, 400)])).toBe(true);
+    expect(boundaryLockedBy(chunks, "c", [])).toBe(true);
+  });
+  it("時刻と差の表示", () => {
+    expect(formatPrecise(16_000 * 61.5, 16_000)).toBe("01:01.500");
+    expect(formatDelta(-1_920, 16_000)).toBe("−0.120秒");
+    expect(formatDelta(800, 16_000)).toBe("+0.050秒");
   });
 });
