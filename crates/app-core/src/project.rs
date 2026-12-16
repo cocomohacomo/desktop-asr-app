@@ -599,7 +599,10 @@ impl Core {
             return Err(reject("Restart recovery record belongs to a stale generation."));
         }
         if record.terminal {
-            if record.sequence != terminal_sequence || record.event.is_some() {
+            if binding.lifecycle != vdoc::RecoveryLifecycle::Completed
+                || record.sequence != terminal_sequence
+                || record.event.is_some()
+            {
                 return Err(reject("Restart recovery terminal record does not match its boundary."));
             }
             let expected_cursor = terminal_sequence - 1;
@@ -613,7 +616,12 @@ impl Core {
             }
             return Ok((false, Vec::new()));
         }
-        if record.sequence >= terminal_sequence {
+        let outside_boundary = match binding.lifecycle {
+            vdoc::RecoveryLifecycle::Completed => record.sequence >= terminal_sequence,
+            vdoc::RecoveryLifecycle::Interrupted => record.sequence > terminal_sequence,
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => true,
+        };
+        if outside_boundary {
             return Err(reject("Restart recovery record is outside the terminal boundary."));
         }
         let event = record
@@ -686,10 +694,17 @@ impl Core {
         let terminal_sequence = binding
             .terminal_sequence
             .ok_or_else(|| fail("Recovery binding has no terminal sequence."))?;
+        let expected_cursor = match binding.lifecycle {
+            vdoc::RecoveryLifecycle::Completed => terminal_sequence - 1,
+            vdoc::RecoveryLifecycle::Interrupted => terminal_sequence,
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => {
+                return Err(fail("Recovery lifecycle is not eligible for durable replay."));
+            }
+        };
         if saved
             .preserved
             .applied_event_sequence(&binding.journal_id)?
-            != terminal_sequence - 1
+            != expected_cursor
         {
             return Err(fail("Reopened recovery snapshot does not cover the journal terminal boundary."));
         }
