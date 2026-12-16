@@ -474,6 +474,26 @@ impl Actor {
         let sender = self.sender.clone();
         let cache = self.maintenance.audio_cache.clone();
         let save_id = request.save_id;
+        #[cfg(test)]
+        {
+            let recovery_fault = match purpose {
+                SavePurpose::RecoveryBoundary(_) => Some("actor.recovery.boundary_save"),
+                SavePurpose::RecoveryFinal(_) => Some("actor.recovery.final_save"),
+                _ => None,
+            };
+            if let Some(point) = recovery_fault
+                && let Err(message) = crate::fault::point(point)
+            {
+                let error = vdoc::VdocError::new(vdoc::VdocErrorKind::Io, message);
+                let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
+                    save_id,
+                    result: Err(error),
+                    cached: None,
+                    purpose,
+                })));
+                return (CommandResult::Accepted, events);
+            }
+        }
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
             .spawn(move || {
