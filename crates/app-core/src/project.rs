@@ -1304,6 +1304,14 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// Check a completion's identity before any dependent transaction state is mutated.
+    pub(crate) fn is_current_save(&self, save_id: u64) -> bool {
+        self.project
+            .saving
+            .as_ref()
+            .is_some_and(|job| job.id == save_id)
+    }
+
     /// Apply a completion only to the exact save operation that produced it.
     /// `None` means stale or duplicate; in that case the current save remains untouched.
     pub fn save_finished_with_id(
