@@ -830,6 +830,7 @@ mod startup_recovery_inspection_tests {
     const PROJECT_ID: &str = "project000000001";
     const JOB_ID: &str = "job0000000000001";
     const DOCUMENT_REVISION: &str = "0000000000000001";
+    const CONTENT_EPOCH: &str = "aaaaaaaaaaaaaaaa";
     const GENERATION: u64 = 7;
 
     struct Fixture {
@@ -882,12 +883,14 @@ mod startup_recovery_inspection_tests {
                 terminal_sequence: None,
             })
             .unwrap()
+            .with_content_epoch(domain::Id16::parse(CONTENT_EPOCH).unwrap())
         }
 
         fn inspect(&self, applied: u64) -> Result<Option<contract::CoreEvent>, String> {
             inspect_asr_recovery_candidates(
                 &self.directory,
                 PROJECT_ID,
+                Some(CONTENT_EPOCH),
                 &[self.binding()],
                 &HashMap::from([(self.journal_id.clone(), applied)]),
                 &HashSet::new(),
@@ -940,6 +943,7 @@ mod startup_recovery_inspection_tests {
         let event = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
+            Some(CONTENT_EPOCH),
             &[binding],
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
@@ -953,6 +957,7 @@ mod startup_recovery_inspection_tests {
         let event = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
+            Some(CONTENT_EPOCH),
             &[wrong_session],
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
