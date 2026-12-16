@@ -789,3 +789,19 @@ mod crash_boundary_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 }
+
+#[cfg(test)]
+mod save_durability_tests {
+    use super::SaveDurability;
+
+    #[test]
+    fn recovery_accepts_known_directory_sync_limits_but_rejects_uncertain_replacements() {
+        assert!(SaveDurability::Confirmed.is_recovery_safe());
+        assert!(
+            SaveDurability::DirectorySyncUnavailable("platform limitation".into())
+                .is_recovery_safe()
+        );
+        assert!(!SaveDurability::Unconfirmed("injected failure".into()).is_recovery_safe());
+    }
+}
+
