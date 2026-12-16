@@ -90,15 +90,11 @@ impl JournalRecoveryPlan {
     }
 }
 
-fn documents_match(
-    left: &TranscriptDocument,
-    right: &TranscriptDocument,
-) -> vdoc::VdocResult<bool> {
-    let left = serde_json::to_value(left)
-        .map_err(|error| VdocError::new(VdocErrorKind::Schema, error.to_string()))?;
-    let right = serde_json::to_value(right)
-        .map_err(|error| VdocError::new(VdocErrorKind::Schema, error.to_string()))?;
-    Ok(left == right)
+fn documents_match(left: &TranscriptDocument, right: &TranscriptDocument) -> bool {
+    left.sample_rate() == right.sample_rate()
+        && left.chunks() == right.chunks()
+        && left.segments() == right.segments()
+        && left.lineage() == right.lineage()
 }
 
 fn recovery_journal_error(error: asr_adapter::JournalError) -> VdocError {
@@ -587,7 +583,7 @@ impl Core {
         }
         let saved = &outcome.project;
         if saved.meta.project_id.to_string() != binding.project_id
-            || !documents_match(&saved.document, self.document())?
+            || !documents_match(&saved.document, self.document())
             || !saved
                 .preserved
                 .journal_recovery_bindings()?
