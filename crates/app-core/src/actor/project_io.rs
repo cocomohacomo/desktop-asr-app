@@ -547,7 +547,45 @@ fn asr_recovery_notice(code: &str, message: String) -> CoreEvent {
     }
 }
 
-/// Reconcile a project's owned journals against the exact snapshot bindings and cursors.
+/// Typed outcomes for the read-only J3 reconciliation pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RecoveryCandidateOutcome {
+    Replayable,
+    AlreadyApplied,
+    StaleRevision,
+    UnknownLegacyOwnership,
+    OwnerMismatch,
+    JournalCorruption,
+    JournalChanged,
+    UnsupportedLifecycleOrReplayPolicy,
+    CursorUnavailableOrAhead,
+}
+
+fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidateOutcome {
+    use asr_adapter::JournalError;
+    match error {
+        JournalError::OwnerMismatch => RecoveryCandidateOutcome::OwnerMismatch,
+        JournalError::CursorAheadOfJournal { .. } => {
+            RecoveryCandidateOutcome::CursorUnavailableOrAhead
+        }
+        JournalError::InvalidHeader {
+            reason: "journal changed after read-only validation",
+            ..
+        } => RecoveryCandidateOutcome::JournalChanged,
+        JournalError::InvalidHeader { .. }
+        | JournalError::ChecksumMismatch { .. }
+        | JournalError::NonMonotonicSequence { .. }
+        | JournalError::PayloadTooLarge { .. }
+        | JournalError::InvalidOwner
+        | JournalError::OwnerRequired
+        | JournalError::SessionIdentityRequired
+        | JournalError::Io(_)
+        | JournalError::Encode(_) => RecoveryCandidateOutcome::JournalCorruption,
+    }
+}
+
+/// Reconcile a project's owned journals against the exact snapshot bindings, content epoch,
+/// and cursors. This pass is read-only and never acknowledges or removes source data.
 fn inspect_asr_recovery_candidates(
     directory: &Path,
     project_id: &str,
@@ -558,10 +596,12 @@ fn inspect_asr_recovery_candidates(
 ) -> Result<Option<CoreEvent>, String> {
     let candidates = discover_owned_journals_for_project(directory, project_id)
         .map_err(|error| format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"))?;
-    let mut pending = 0_usize;
-    let mut unresolved = 0_usize;
-    let mut invalid = 0_usize;
+    let mut outcomes = std::collections::HashMap::<RecoveryCandidateOutcome, usize>::new();
     let mut seen = std::collections::HashSet::new();
+
+    let mut record = |outcome| {
+        *outcomes.entry(outcome).or_default() += 1;
+    };
 
     for candidate in candidates {
         seen.insert(candidate.journal_id.clone());
@@ -569,70 +609,94 @@ fn inspect_asr_recovery_candidates(
             .iter()
             .find(|binding| binding.journal_id == candidate.journal_id)
         else {
-            // Old snapshots without a binding are visible as unresolved, never adopted.
-            unresolved += 1;
+            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
             continue;
         };
-        // Completed/cancelled journals are not restart candidates in J2-5.
-        if binding.lifecycle != vdoc::RecoveryLifecycle::Active {
-            continue;
-        }
-        if binding.content_epoch.as_deref().is_none()
-            || binding.content_epoch.as_deref() != content_epoch
-            || binding.terminal_sequence.is_some()
-            || binding.project_id != project_id
+
+        if binding.project_id != project_id
             || binding.job_id != candidate.owner.job_id
             || binding.generation != candidate.owner.generation
             || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
         {
-            unresolved += 1;
+            record(RecoveryCandidateOutcome::OwnerMismatch);
+            continue;
+        }
+        if binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch.as_deref() != content_epoch
+        {
+            record(RecoveryCandidateOutcome::StaleRevision);
+            continue;
+        }
+        // Active jobs have not durably published a terminal boundary. ReplaceExisting
+        // journals are never eligible for the append-only restart path.
+        if binding.lifecycle == vdoc::RecoveryLifecycle::Active
+            || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+            || binding.terminal_sequence.is_none()
+        {
+            record(RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy);
             continue;
         }
         if cursor_errors.contains(&binding.journal_id) {
-            invalid += 1;
+            record(RecoveryCandidateOutcome::CursorUnavailableOrAhead);
             continue;
         }
         let Some(applied) = cursors.get(&binding.journal_id).copied() else {
-            invalid += 1;
+            record(RecoveryCandidateOutcome::CursorUnavailableOrAhead);
             continue;
         };
+
         match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
             Ok(inspection)
                 if inspection.owner == candidate.owner
                     && inspection.journal_id == binding.journal_id
-                    && inspection.session_id.as_deref() == Some(binding.session_id.as_str())
-                    && inspection.terminal_sequence.is_none() =>
+                    && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
             {
-                if inspection.unapplied_sequence_range.is_some() {
-                    pending += 1;
+                if inspection.terminal_sequence != binding.terminal_sequence {
+                    record(RecoveryCandidateOutcome::JournalChanged);
+                } else if inspection.unapplied_sequence_range.is_some() {
+                    record(RecoveryCandidateOutcome::Replayable);
+                } else {
+                    record(RecoveryCandidateOutcome::AlreadyApplied);
                 }
             }
-            Ok(_) | Err(_) => invalid += 1,
+            Ok(_) => record(RecoveryCandidateOutcome::OwnerMismatch),
+            Err(error) => record(classify_journal_error(&error)),
         }
     }
 
-    for binding in bindings
-        .iter()
-        .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
-    {
+    for binding in bindings {
         if !seen.contains(&binding.journal_id) {
-            unresolved += 1;
+            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
         }
     }
-    if pending == 0 && unresolved == 0 && invalid == 0 {
+
+    let actionable = outcomes
+        .iter()
+        .filter(|(outcome, _)| **outcome != RecoveryCandidateOutcome::AlreadyApplied)
+        .map(|(outcome, count)| (*outcome, *count))
+        .collect::<Vec<_>>();
+    if actionable.is_empty() {
         return Ok(None);
     }
 
-    let mut details = Vec::new();
-    if pending > 0 {
-        details.push(format!("未反映の記録がある候補: {pending} 件"));
-    }
-    if unresolved > 0 {
-        details.push(format!("所有関係を確定できない候補: {unresolved} 件"));
-    }
-    if invalid > 0 {
-        details.push(format!("整合性を確認できない候補: {invalid} 件"));
-    }
+    let label = |outcome| match outcome {
+        RecoveryCandidateOutcome::Replayable => "再確認が必要な未反映候補",
+        RecoveryCandidateOutcome::AlreadyApplied => "適用済み候補",
+        RecoveryCandidateOutcome::StaleRevision => "文書世代が古い候補",
+        RecoveryCandidateOutcome::UnknownLegacyOwnership => "所有情報がない候補",
+        RecoveryCandidateOutcome::OwnerMismatch => "所有者が一致しない候補",
+        RecoveryCandidateOutcome::JournalCorruption => "破損したジャーナル",
+        RecoveryCandidateOutcome::JournalChanged => "検査後に変化したジャーナル",
+        RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy => {
+            "未対応のLifecycle/ReplayPolicy候補"
+        }
+        RecoveryCandidateOutcome::CursorUnavailableOrAhead => "カーソル不整合候補",
+    };
+    let details = actionable
+        .into_iter()
+        .map(|(outcome, count)| format!("{}: {count} 件", label(outcome)))
+        .collect::<Vec<_>>();
+
     Ok(Some(asr_recovery_notice(
         "asrRecoveryReviewRequired",
         format!(
