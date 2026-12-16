@@ -568,10 +568,9 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
         JournalError::CursorAheadOfJournal { .. } => {
             RecoveryCandidateOutcome::CursorUnavailableOrAhead
         }
-        JournalError::InvalidHeader {
-            reason: "journal changed after read-only validation",
-            ..
-        } => RecoveryCandidateOutcome::JournalChanged,
+        JournalError::ChangedAfterValidation { .. } => {
+            RecoveryCandidateOutcome::JournalChanged
+        }
         JournalError::OwnerRequired | JournalError::SessionIdentityRequired => {
             RecoveryCandidateOutcome::UnknownLegacyOwnership
         }
