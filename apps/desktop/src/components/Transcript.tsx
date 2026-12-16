@@ -23,6 +23,7 @@ import {
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { buildParagraphs } from "../app/paragraphs.ts";
+import { speakerColorIndex } from "../app/timelineView.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
 import {
@@ -562,6 +563,12 @@ export function Transcript({
     if (!focusSegmentId) return;
     const el = window.document.getElementById(`segment-${focusSegmentId}`);
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    // 移った発話の先頭にキャレットを置き、そのまま打てるようにする。
+    const host = el?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
+    if (host?.isContentEditable) {
+      crossSelection.exit();
+      placeCaret(host, "start");
+    }
   }, [focusSegmentId]);
 
   useEffect(() => {
@@ -886,12 +893,17 @@ export function Transcript({
   };
 
   const segments = document?.segments ?? [];
+  const speakerColors = useMemo(
+    () => speakerColorIndex(document?.speakers ?? []),
+    [document?.speakers],
+  );
   // Keep the expensive segment element tree stable when only unrelated document metadata changes.
   // Event handlers read the current revision and callbacks through scalar dependencies/refs.
   const documentRevision = document?.docRevision;
   const segmentList = useMemo(
     () =>
       buildParagraphs(segments, names).map((paragraph) => {
+        const colors = speakerColors;
         const ids = paragraph.segments.map((segment) => segment.id);
         const paragraphSelected = ids.every((id) => selected.has(id));
         return (
@@ -910,7 +922,19 @@ export function Transcript({
                 {...{ [NON_TEXT_ATTR]: "" }}
                 onClick={(e) => selectParagraph(ids, e)}
               >
-                <span className={styles.speaker}>{paragraph.label}</span>
+                <span
+                  className={styles.speaker}
+                  style={
+                    typeof paragraph.speakerId === "string" &&
+                    colors.has(paragraph.speakerId)
+                      ? {
+                          color: `var(--speaker-${colors.get(paragraph.speakerId)})`,
+                        }
+                      : undefined
+                  }
+                >
+                  {paragraph.label}
+                </span>
                 <span className={styles.speakerSep} aria-hidden>
                   {" : "}
                 </span>
@@ -984,6 +1008,7 @@ export function Transcript({
       silentGone,
       showSpeakers,
       names,
+      speakerColors,
       readOnly,
       rate,
     ],

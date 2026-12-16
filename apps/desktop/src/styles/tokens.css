@@ -49,6 +49,17 @@
   --layout-left-width: 259px;
   --layout-center-min-width: 640px;
   --layout-right-width: 288px;
+  /* 話者の色（タイムラインと凡例, v3.0）。凡例の番号 1〜9 に対応。 */
+  --speaker-1: #2F6DB5;
+  --speaker-2: #C8641E;
+  --speaker-3: #2E8556;
+  --speaker-4: #B03A7A;
+  --speaker-5: #7456C2;
+  --speaker-6: #9A7612;
+  --speaker-7: #1F8494;
+  --speaker-8: #BE3A2E;
+  --speaker-9: #56687A;
+  --speaker-none: #B8C0C8;
 }
 
 :root[data-theme="dark"] {
@@ -74,6 +85,16 @@
   --state-success: #86D0A8;
   --state-disabled: #6B7280;
   --focus-ring: #8EBFEE;
+  --speaker-1: #6FA3E8;
+  --speaker-2: #F0975A;
+  --speaker-3: #5DC08A;
+  --speaker-4: #E276B2;
+  --speaker-5: #A88DF0;
+  --speaker-6: #D9B44A;
+  --speaker-7: #55BFCF;
+  --speaker-8: #F07A6E;
+  --speaker-9: #9AABBD;
+  --speaker-none: #5A626C;
 }
 
 *,

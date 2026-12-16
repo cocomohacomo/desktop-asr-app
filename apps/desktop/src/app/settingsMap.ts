@@ -106,6 +106,13 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
     target: { kind: "asrPane" },
   },
   {
+    name: "タイムラインの拡大率",
+    scope: "この PC",
+    where: "編集画面 › タイムライン（Ctrl+ホイール・Ctrl+= / Ctrl+-）",
+    storedIn: "この PC のブラウザ領域",
+    target: { kind: "editor" },
+  },
+  {
     name: "自動保存・バックアップ間隔",
     scope: "アプリ共通",
     where: "ホーム › プロジェクトのバックアップ",

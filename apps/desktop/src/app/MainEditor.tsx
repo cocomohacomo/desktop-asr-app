@@ -24,7 +24,9 @@ import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
+import { Timeline } from "../components/Timeline.tsx";
 import { Transcript } from "../components/Transcript.tsx";
+import { loadTimelineZoom } from "./timelineView.ts";
 import {
   editorStateLabel,
   nextSaveBanner,
@@ -106,6 +108,12 @@ export function MainEditor({
   const [showSpeakers] = useState(
     () => loadPref(SHOW_SPEAKERS_KEY) !== "0",
   );
+  const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
+  /** 本文のその発話へ移る（同じ発話へ続けて移るときも scrollIntoView させる）。 */
+  const jumpToSegment = (segmentId: string) => {
+    setFocusSegmentId(null);
+    queueMicrotask(() => setFocusSegmentId(segmentId));
+  };
   /** 検索・履歴（重ねて出すパネル）。 */
   const [searchOpen, setSearchOpen] = useState(initialLeftMode === "search");
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
@@ -282,9 +290,7 @@ export function MainEditor({
       activeSegmentId,
     );
     if (next) {
-      setFocusSegmentId(null);
-      // 同じ発話へ続けて移るときも scrollIntoView させる。
-      queueMicrotask(() => setFocusSegmentId(next));
+      jumpToSegment(next);
       setActiveSegmentId(next);
     }
   };
@@ -360,6 +366,19 @@ export function MainEditor({
           />
         )}
         <div className={styles.editor}>
+          <Timeline
+            document={session.document}
+            playback={session.playback}
+            store={stream}
+            zoom={timelineZoom}
+            onZoomChange={setTimelineZoom}
+            activeSegmentId={activeSegmentId}
+            selectedSegments={selectedSegments}
+            onSeek={(position) =>
+              void session.run({ type: "Seek", position: Math.round(position) })
+            }
+            onJumpToSegment={jumpToSegment}
+          />
             <Transcript
               document={session.document}
               partial={session.partial}

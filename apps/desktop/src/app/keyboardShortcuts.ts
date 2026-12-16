@@ -95,6 +95,11 @@ export const FIXED_SHORTCUTS: readonly {
     category: "再生・認識",
   },
   { keys: "Tab", label: "フォーカス移動", category: "表示" },
+  {
+    keys: "Ctrl+ホイール / Ctrl+= / Ctrl+- / Ctrl+0",
+    label: "タイムラインの拡大 / 縮小 / 元に戻す",
+    category: "表示",
+  },
 ];
 
 /** OS・ブラウザの標準操作として残すキー。 */

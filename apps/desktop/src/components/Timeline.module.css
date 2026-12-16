@@ -1,0 +1,159 @@
+/* 縦タイムライン（APP-01 v3.0）: 上に凡例と拡大、下に時間を縦にとった帯。 */
+.timeline {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 112px;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-family: var(--type-ui);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.head {
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow: auto;
+  padding: 8px 6px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.legend {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.legendItem {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.swatch {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.legendNo {
+  flex: 0 0 auto;
+  font-family: var(--type-mono);
+  color: var(--text-muted);
+}
+
+.legendName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legendEmpty {
+  color: var(--text-muted);
+}
+
+.zoom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.zoomValue {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-family: var(--type-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.track {
+  position: relative;
+  cursor: pointer;
+}
+
+.tick {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  border-top: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
+.tickLabel {
+  position: absolute;
+  top: -7px;
+  left: 4px;
+  padding: 0 2px;
+  background: var(--bg-surface);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-muted);
+}
+
+/* セグメントの帯（話者の色）。 */
+.band {
+  position: absolute;
+  left: 52px;
+  width: 12px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: var(--band-color);
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.band:hover {
+  opacity: 1;
+}
+
+.active {
+  left: 49px;
+  width: 18px;
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);
+}
+
+.selected {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--state-selected);
+}
+
+.locked {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--band-color) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+.playhead {
+  position: absolute;
+  right: 0;
+  left: 40px;
+  height: 0;
+  border-top: 2px solid var(--state-playing);
+  pointer-events: none;
+}
