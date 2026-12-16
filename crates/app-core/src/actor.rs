@@ -170,6 +170,8 @@ fn restart_recovery_completed(code: &str, message: String) -> CoreEvent {
 
 enum Message {
     Execute(Command, Sender<CommandResult>),
+    #[cfg(test)]
+    TestArmFault(&'static str, usize, Sender<()>),
     Subscribe(u64, EventSink, Sender<bool>),
     Unsubscribe(u64, Sender<()>),
     SubscribeStream(u64, StreamSink, Sender<bool>),
@@ -619,6 +621,11 @@ impl Actor {
         self.reap_recording_stops();
         self.reap_feed_workers();
         match message {
+            #[cfg(test)]
+            Message::TestArmFault(point, nth, reply) => {
+                crate::fault::arm(point, nth);
+                let _ = reply.send(());
+            }
             Message::Execute(command, reply) => {
                 if self.pending_recovery.is_some()
                     && !matches!(&command, Command::GetDocumentSnapshot)
