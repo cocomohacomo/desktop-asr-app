@@ -1747,6 +1747,18 @@ impl Actor {
             (active.journal_id.clone(), active.session_id.clone())
         };
         let project_id = self.core.project_state().project_id().to_string();
+        let content_epoch = match self.core.ensure_content_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                let reason = format!("認識の内容世代を確認できません: {error}");
+                self.close_event_journal(job.id);
+                events.extend(self.core.finish_job(job.id, Some(reason.clone())));
+                return (
+                    CommandResult::rejected(RejectCode::FileAccess, reason),
+                    events,
+                );
+            }
+        };
         let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
             journal_id: journal_id.clone(),
             project_id: project_id.clone(),
@@ -1757,7 +1769,8 @@ impl Actor {
             lifecycle: vdoc::RecoveryLifecycle::Active,
             replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
             terminal_sequence: None,
-        });
+        })
+        .map(|binding| binding.with_content_epoch(content_epoch));
         let binding = match binding {
             Ok(binding) => binding,
             Err(error) => {
