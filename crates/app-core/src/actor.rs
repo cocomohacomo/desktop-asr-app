@@ -1816,6 +1816,7 @@ impl Actor {
             }
             Ok(()) => {
                 self.pending_recovery = None;
+                self.inspect_startup_asr_recovery();
                 vec![restart_recovery_completed(
                     "asrRecoveryCompleted",
                     "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".into(),
