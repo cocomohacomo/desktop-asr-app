@@ -554,6 +554,7 @@ enum RecoveryCandidateOutcome {
     UnknownLegacyOwnership,
     OwnerMismatch,
     JournalCorruption,
+    JournalReadFailure,
     JournalChanged,
     UnsupportedLifecycleOrReplayPolicy,
     CursorUnavailableOrAhead,
@@ -577,11 +578,11 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
         JournalError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
             RecoveryCandidateOutcome::JournalChanged
         }
+        JournalError::Io(_) => RecoveryCandidateOutcome::JournalReadFailure,
         JournalError::InvalidHeader { .. }
         | JournalError::ChecksumMismatch { .. }
         | JournalError::NonMonotonicSequence { .. }
         | JournalError::PayloadTooLarge { .. }
-        | JournalError::Io(_)
         | JournalError::Encode(_) => RecoveryCandidateOutcome::JournalCorruption,
     }
 }
@@ -729,6 +730,7 @@ fn inspect_asr_recovery_candidates(
         RecoveryCandidateOutcome::UnknownLegacyOwnership => "所有情報がない候補",
         RecoveryCandidateOutcome::OwnerMismatch => "所有者が一致しない候補",
         RecoveryCandidateOutcome::JournalCorruption => "破損したジャーナル",
+        RecoveryCandidateOutcome::JournalReadFailure => "ジャーナル読み取り失敗",
         RecoveryCandidateOutcome::JournalChanged => "検査後に変化したジャーナル",
         RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy => {
             "未対応のLifecycle/ReplayPolicy候補"
