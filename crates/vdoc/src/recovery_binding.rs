@@ -90,6 +90,7 @@ impl JournalRecoveryBinding {
     }
 
     /// Attach the exact durable content epoch captured by Core at recognition start.
+    #[must_use]
     pub fn with_content_epoch(mut self, epoch: Id16) -> Self {
         self.content_epoch = Some(epoch.to_string());
         self
