@@ -453,6 +453,47 @@ impl Core {
         Ok((true, events))
     }
 
+    /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
+    ///
+    /// The caller must keep the validated journal reader alive until this check succeeds.
+    /// A replacement with unavailable directory durability is not an acknowledgement.
+    pub fn verify_recovered_journal_save(
+        &self,
+        outcome: &SaveOutcome,
+        binding: &vdoc::JournalRecoveryBinding,
+    ) -> vdoc::VdocResult<()> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if outcome.durability != SaveDurability::Confirmed {
+            return Err(fail("Restart recovery snapshot durability is not confirmed."));
+        }
+        let saved = &outcome.project;
+        if saved.meta.project_id.to_string() != binding.project_id
+            || saved.document != self.document
+        {
+            return Err(fail("Reopened recovery snapshot does not match the applied project state."));
+        }
+        let saved_bindings = saved.preserved.journal_recovery_bindings()?;
+        if !saved_bindings.iter().any(|stored| stored == binding) {
+            return Err(fail("Reopened recovery snapshot does not contain the exact journal binding."));
+        }
+        if saved.preserved.content_epoch()?.map(|value| value.to_string())
+            != binding.content_epoch
+        {
+            return Err(fail("Reopened recovery snapshot content epoch does not match."));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| fail("Recovery binding has no terminal sequence."))?;
+        if saved
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?
+            != terminal_sequence - 1
+        {
+            return Err(fail("Reopened recovery snapshot does not cover the journal terminal boundary."));
+        }
+        Ok(())
+    }
+
     /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
     /// The epoch is saved atomically with that binding by the recognition-start barrier.
     pub(crate) fn ensure_content_epoch(&mut self) -> vdoc::VdocResult<Id16> {
