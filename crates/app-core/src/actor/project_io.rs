@@ -660,9 +660,7 @@ fn inspect_asr_recovery_candidates(
                     && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
             {
                 if active_candidate {
-                    if inspection.terminal_sequence.is_some() {
-                        record(RecoveryCandidateOutcome::JournalChanged);
-                    } else if inspection.unapplied_sequence_range.is_some() {
+                    if inspection.unapplied_sequence_range.is_some() {
                         record(RecoveryCandidateOutcome::InterruptedCandidate);
                     } else {
                         record(RecoveryCandidateOutcome::AlreadyApplied);
@@ -1048,7 +1046,7 @@ mod startup_recovery_inspection_tests {
     }
 
     #[test]
-    fn active_binding_with_existing_terminal_marker_is_not_replayed() {
+    fn active_binding_with_existing_terminal_marker_is_an_interrupted_candidate() {
         let fixture = Fixture::new("active-lifecycle", true, true);
         let mut binding = fixture.binding();
         binding.lifecycle = RecoveryLifecycle::Active;
@@ -1066,7 +1064,7 @@ mod startup_recovery_inspection_tests {
         let contract::CoreEvent::Notice { message, .. } = event else {
             panic!("expected notice");
         };
-        assert!(message.contains("検査後に変化したジャーナル"));
+        assert!(message.contains("中断した認識の復旧候補"));
     }
 
     #[test]
