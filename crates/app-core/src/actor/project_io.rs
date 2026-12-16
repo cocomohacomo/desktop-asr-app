@@ -684,7 +684,7 @@ fn inspect_asr_recovery_candidates(
                         }
                         vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => {
                             false
-                        },
+                        }
                     };
                     if !boundary_matches {
                         record(RecoveryCandidateOutcome::JournalChanged);
