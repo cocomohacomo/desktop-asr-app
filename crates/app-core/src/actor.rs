@@ -135,6 +135,7 @@ pub(super) enum SavePurpose {
 }
 
 struct SaveDone {
+    save_id: u64,
     result: Result<vdoc::SaveOutcome, vdoc::VdocError>,
     cached: Option<Result<audio::AudioSource, String>>,
     purpose: SavePurpose,
@@ -689,8 +690,8 @@ impl Actor {
                 self.broadcast(&events);
             }
             Message::Saved(done) => {
-                self.maintenance.save_ended();
                 let SaveDone {
+                    save_id,
                     result,
                     cached,
                     purpose,
@@ -709,7 +710,14 @@ impl Actor {
                     }
                     None => None,
                 };
-                events.extend(self.core.save_finished_with(result, cached));
+                let Some(save_events) = self.core.save_finished_with_id(save_id, result, cached)
+                else {
+                    // A delayed or duplicate completion must not consume a newer save,
+                    // switch its project lock, or run post-save maintenance.
+                    return true;
+                };
+                self.maintenance.save_ended();
+                events.extend(save_events);
                 if saved_ok {
                     if let Some((vdoc, lock)) = self.pending_lock.take() {
                         self.release_lock();
