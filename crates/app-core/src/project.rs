@@ -783,9 +783,7 @@ impl Core {
             ));
         }
 
-
         Ok((Some(event), final_has_text, record.sequence))
-
     }
 
     pub fn apply_recovered_journal_record(
