@@ -892,10 +892,11 @@ mod cancelled_terminal_snapshot_tests {
         core.commit_external(document);
         assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
 
-        // A user-originated semantic mutation rotates the lineage.
-        let next = core.advance_content_epoch();
+        // The normal user-edit commit path rotates the lineage.
+        let document = core.document().clone();
+        core.commit_recorded("user edit", editing::DocumentChange::default(), document);
+        let next = core.project_state().content_epoch().unwrap().unwrap();
         assert_ne!(next, initial);
-        assert_eq!(core.project_state().content_epoch().unwrap(), Some(next));
     }
 
     fn terminal_binding(core: &Core) -> vdoc::JournalRecoveryBinding {
