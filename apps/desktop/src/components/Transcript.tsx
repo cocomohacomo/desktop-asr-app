@@ -480,7 +480,7 @@ export interface TranscriptProps {
   ) => void;
   /** その発話の段落の名前欄を開く（F2）。nonce が変わるたびに開く。 */
   nameEditRequest?: { segmentId: string; nonce: number } | null;
-  /** 段落頭に話者を出す（Alt+S のメニューで切り替える）。 */
+  /** 段落頭に話者を出す（Ctrl+Space のメニューで切り替える）。 */
   showSpeakers?: boolean;
 }
 

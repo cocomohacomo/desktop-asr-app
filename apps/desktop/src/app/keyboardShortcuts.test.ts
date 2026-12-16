@@ -167,11 +167,11 @@ describe("段階 7 のキー", () => {
     const ev = (key: string, mods: Partial<Record<"ctrlKey" | "altKey" | "shiftKey", boolean>> = {}, code?: string) => ({
       key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
     });
-    expect(shortcutActionFromEvent(ev(" ", { ctrlKey: true }))).toBe("togglePlayback");
+    expect(shortcutActionFromEvent(ev(" ", { ctrlKey: true }))).toBe("commandMenu");
+    expect(shortcutActionFromEvent(ev("p", { altKey: true }, "KeyP"))).toBe("togglePlayback");
     expect(shortcutActionFromEvent(ev("l", { altKey: true }, "KeyL"))).toBe("cyclePlaybackMode");
     expect(shortcutActionFromEvent(ev("[", { ctrlKey: true }))).toBe("seekBack");
     expect(shortcutActionFromEvent(ev("ArrowDown", { altKey: true }))).toBe("nextSegmentPlay");
-    expect(shortcutActionFromEvent(ev("Enter", { altKey: true }))).toBe("quickActions");
     expect(shortcutActionFromEvent(ev("F8", { shiftKey: true }))).toBe("prevReview");
     expect(shortcutActionFromEvent(ev("f", { ctrlKey: true }))).toBe("findInText");
     expect(shortcutActionFromEvent(ev("F", { ctrlKey: true, shiftKey: true }))).toBe("searchHistory");

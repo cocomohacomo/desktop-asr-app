@@ -108,7 +108,7 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
   {
     name: "本文に話者を表示",
     scope: "この PC",
-    where: "編集画面 › 話者メニュー（Alt+S）",
+    where: "編集画面 › コマンドメニュー（Ctrl+Space）",
     storedIn: "この PC のブラウザ領域",
     target: { kind: "editor" },
   },

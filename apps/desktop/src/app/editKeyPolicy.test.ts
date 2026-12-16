@@ -193,8 +193,8 @@ describe("decideEditKey", () => {
       decideEditKey(
         input({
           surface: "window",
-          key: " ",
-          ctrlKey: true,
+          key: "p",
+          altKey: true,
           typing: true,
           commandCombo: true,
           shortcut: "togglePlayback",
@@ -205,12 +205,12 @@ describe("decideEditKey", () => {
       decideEditKey(
         input({
           surface: "window",
-          key: "s",
-          altKey: true,
+          key: " ",
+          ctrlKey: true,
           typing: true,
           commandCombo: true,
           composing: true,
-          shortcut: "speakerMenu",
+          shortcut: "commandMenu",
         }),
       ),
     ).toEqual({ type: "ignore" });

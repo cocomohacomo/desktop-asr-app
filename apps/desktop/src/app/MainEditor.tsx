@@ -28,9 +28,11 @@ import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
 import { CaretMenu } from "../components/CaretMenu.tsx";
 import { FindBar, matchRange } from "../components/FindBar.tsx";
-import { QuickActions } from "../components/QuickActions.tsx";
+import { CommandMenu } from "../components/CommandMenu.tsx";
 import { SpeakerManager } from "../components/SpeakerManager.tsx";
-import { SpeakerMenu } from "../components/SpeakerMenu.tsx";
+import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
+import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
+import { primarySpeakerLabel } from "./speakerText.ts";
 import { findMatches, stepMatch } from "./findInText.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
 import {
@@ -121,15 +123,14 @@ export function MainEditor({
   const [selectedSegments, setSelectedSegments] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  // 「本文に話者を表示」は Alt+S のメニューで切り替える。
+  // 「本文に話者を表示」は Ctrl+Space のメニューで切り替える。
   const [showSpeakers, setShowSpeakers] = useState(
     () => loadPref(SHOW_SPEAKERS_KEY) !== "0",
   );
   const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
   const timelineApi = useRef<TimelineApi | null>(null);
-  /** キャレット位置のメニュー（Alt+S・Alt+Enter）。 */
+  /** キャレット位置のコマンドメニュー（Ctrl+Space）。 */
   const [caretMenu, setCaretMenu] = useState<{
-    kind: "speaker" | "actions";
     x: number;
     y: number;
     segmentIds: string[];
@@ -137,6 +138,12 @@ export function MainEditor({
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<Range | null>(null);
   const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
+  /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
+  const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
+  const [pendingVoiceprint, setPendingVoiceprint] = useState<{
+    segmentId: string;
+    displayName: string;
+  } | null>(null);
   /** 名前欄を開く依頼（F2）と、一括で変えるかの確認。 */
   const [nameEditRequest, setNameEditRequest] = useState<{
     segmentId: string;
@@ -393,7 +400,7 @@ export function MainEditor({
     await session.run({ type: "SetPlaybackMode", mode: "segmentLoop" });
   };
 
-  const openCaretMenu = (kind: "speaker" | "actions") => {
+  const openCaretMenu = () => {
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
@@ -406,7 +413,6 @@ export function MainEditor({
       rect = host?.getBoundingClientRect() ?? new DOMRect(240, 120, 0, 0);
     }
     setCaretMenu({
-      kind,
       x: rect.left,
       y: rect.bottom,
       segmentIds: targetSegmentIds(),
@@ -570,11 +576,9 @@ export function MainEditor({
         if (id) setNameEditRequest({ segmentId: id, nonce: Date.now() });
         return;
       }
-      case "speakerMenu":
-        openCaretMenu("speaker");
-        return;
-      case "quickActions":
-        openCaretMenu("actions");
+      case "commandMenu":
+        if (caretMenu) closeCaretMenu();
+        else openCaretMenu();
         return;
       case "nextReview":
         goNextReview();
@@ -814,52 +818,163 @@ export function MainEditor({
         >
           {statusTrailing}
         </StreamStatusBar>
-        {caretMenu && session.document && (
-          <CaretMenu
-            x={caretMenu.x}
-            y={caretMenu.y}
-            label={
-              caretMenu.kind === "speaker"
-                ? "話者（Alt+S）"
-                : "その場の操作（Alt+Enter）"
-            }
-            onClose={closeCaretMenu}
-          >
-            {caretMenu.kind === "speaker" ? (
-              <SpeakerMenu
-                speakers={session.document.speakers}
-                current={currentSpeakerOf(caretMenu.segmentIds)}
-                targetCount={caretMenu.segmentIds.length}
+        {caretMenu && session.document && (() => {
+          const document = session.document;
+          const ids = caretMenu.segmentIds;
+          const targets = document.segments.filter((s) => ids.includes(s.id));
+          const single = targets.length === 1 ? targets[0]! : null;
+          const rate = document.audio?.sampleRate ?? 16_000;
+          const names = new Map(document.speakers.map((s) => [s.id, s.name] as const));
+          const current = currentSpeakerOf(ids);
+          const currentName =
+            current === "mixed"
+              ? "複数の話者"
+              : current === null
+                ? "未割当"
+                : (names.get(current) ?? "未割当");
+          /** メニューを閉じて、本文に戻らずに別の画面へ進む。 */
+          const leave = () => setCaretMenu(null);
+          return (
+            <CaretMenu
+              x={caretMenu.x}
+              y={caretMenu.y}
+              label={
+                targets.length === 0
+                  ? "コマンド"
+                  : `${targets.length > 1 ? `発話 ${targets.length} 件` : "この発話"} · ${currentName}`
+              }
+              onClose={closeCaretMenu}
+            >
+              <CommandMenu
+                document={document}
+                segmentIds={ids}
+                currentSpeaker={current}
                 readOnly={readOnly || saving}
+                playing={session.playback?.mode === "segmentLoop"}
                 showSpeakers={showSpeakers}
+                voiceprintBlocker={
+                  single
+                    ? voiceprintEnrollBlocker(single, rate, hasAudio, readOnly || saving)
+                    : "発話を 1 件だけ選んでください"
+                }
+                keys={{
+                  playback: bindings.togglePlayback[0] ?? "",
+                  rename: bindings.renameSpeaker[0] ?? "",
+                }}
                 onAssign={(speakerId) => {
-                  assignSpeaker(caretMenu.segmentIds, speakerId);
+                  assignSpeaker(ids, speakerId);
                   closeCaretMenu();
                 }}
                 onCreate={(name) => {
-                  void createAndAssign(caretMenu.segmentIds, name);
+                  void createAndAssign(ids, name);
                   closeCaretMenu();
                 }}
-                onManage={() => {
-                  setCaretMenu(null);
+                onRename={() => {
+                  leave();
+                  const id = ids[0] ?? activeSegmentId;
+                  if (id) setNameEditRequest({ segmentId: id, nonce: Date.now() });
+                }}
+                onManageSpeakers={() => {
+                  leave();
                   setSpeakerManagerOpen(true);
                 }}
-                onToggleShowSpeakers={(show) => {
-                  setShowSpeakers(show);
-                  savePref(SHOW_SPEAKERS_KEY, show ? "1" : "0");
+                onToggleShowSpeakers={() => {
+                  setShowSpeakers(!showSpeakers);
+                  savePref(SHOW_SPEAKERS_KEY, showSpeakers ? "0" : "1");
+                  closeCaretMenu();
+                }}
+                onTogglePlayback={() => {
+                  closeCaretMenu();
+                  if (session.playback?.mode === "segmentLoop") {
+                    void session.run({ type: "SetPlaybackMode", mode: "stop" });
+                  } else void startLoopAt(ids[0] ?? activeSegmentId);
+                }}
+                onVoiceprint={() => {
+                  if (!single) return;
+                  const name = primarySpeakerLabel(single, names);
+                  const displayName = window.prompt(
+                    "声紋の表示名",
+                    name === "未割当" ? "新規話者" : name,
+                  );
+                  leave();
+                  if (displayName?.trim()) {
+                    setPendingVoiceprint({ segmentId: single.id, displayName: displayName.trim() });
+                  }
+                }}
+                onMerge={() => {
+                  leave();
+                  setConfirmMerge([...ids]);
+                }}
+                onReRecognize={() => {
+                  const first = targets[0];
+                  const last = targets.at(-1);
+                  closeCaretMenu();
+                  if (!first || !last) return;
+                  void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
+                }}
+                onApplySuggestion={(segmentId, suggestionId) => {
+                  closeCaretMenu();
+                  void session.run({
+                    type: "ApplySuggestion",
+                    baseDocRevision: latestDocument.current?.docRevision ?? document.docRevision,
+                    segmentId,
+                    suggestionId,
+                  });
+                }}
+                onDismissSuggestion={(segmentId, suggestionId) => {
+                  void session.run({ type: "DismissSuggestion", segmentId, suggestionId });
                 }}
               />
-            ) : (
-              <QuickActions
-                document={session.document}
-                segmentIds={caretMenu.segmentIds}
-                readOnly={readOnly || saving}
-                onCommand={session.run}
-                onClose={closeCaretMenu}
-              />
-            )}
-          </CaretMenu>
+            </CaretMenu>
+          );
+        })()}
+        {confirmMerge && (
+          <ConfirmDialog
+            title="選択した発話を結合します"
+            body={
+              `${confirmMerge.length} 件を 1 つの発話に結合します。\n` +
+              "元に戻すで戻せます。再認識中の発話は結合できません。"
+            }
+            confirmLabel="結合する"
+            onCancel={() => setConfirmMerge(null)}
+            onConfirm={() => {
+              const ids = confirmMerge;
+              setConfirmMerge(null);
+              void session.run({
+                type: "MergeSegments",
+                baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                segmentIds: ids,
+              });
+            }}
+          />
         )}
+        {pendingVoiceprint && session.document && (() => {
+          const segment = session.document.segments.find(
+            (s) => s.id === pendingVoiceprint.segmentId,
+          );
+          if (!segment) return null;
+          return (
+            <VoiceprintDialog
+              segment={segment}
+              displayName={pendingVoiceprint.displayName}
+              sampleRate={session.document.audio?.sampleRate ?? 16_000}
+              onCancel={() => setPendingVoiceprint(null)}
+              onConfirm={() => {
+                void session
+                  .run({
+                    type: "EnrollVoiceprint",
+                    profileId: null,
+                    displayName: pendingVoiceprint.displayName,
+                    from: segment.start,
+                    to: segment.end,
+                  })
+                  .then((result) => {
+                    if (result.status !== "rejected") setPendingVoiceprint(null);
+                  });
+              }}
+            />
+          );
+        })()}
         {pendingRename && (
           <ConfirmDialog
             title="話者を変更します"

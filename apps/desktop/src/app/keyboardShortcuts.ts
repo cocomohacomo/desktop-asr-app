@@ -20,9 +20,8 @@ export type ShortcutAction =
   | "prevSegmentPlay"
   | "nextSegmentPlay"
   | "startRecognition"
-  | "speakerMenu"
   | "renameSpeaker"
-  | "quickActions"
+  | "commandMenu"
   | "nextReview"
   | "prevReview"
   | "focusBoundary"
@@ -64,10 +63,10 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Ctrl+Y", "Ctrl+Shift+Z"],
   },
   {
-    action: "quickActions",
-    label: "その場の操作（提案・試聴・声紋登録・結合・再認識）",
+    action: "commandMenu",
+    label: "コマンドメニュー（提案・話者・発話の操作・再生）",
     category: "編集",
-    defaults: ["Alt+Enter"],
+    defaults: ["Ctrl+Space"],
   },
   {
     action: "nextReview",
@@ -82,12 +81,6 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Shift+F8"],
   },
   {
-    action: "speakerMenu",
-    label: "話者メニュー（割り当て・新規・管理・表示）",
-    category: "話者",
-    defaults: ["Alt+S"],
-  },
-  {
     action: "renameSpeaker",
     label: "段落の話者名を直す（名前欄）",
     category: "話者",
@@ -97,7 +90,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "togglePlayback",
     label: "キャレット位置から再生 / 停止（Space は入力中以外）",
     category: "再生・認識",
-    defaults: ["Ctrl+Space", "Space"],
+    defaults: ["Alt+P", "Space"],
   },
   {
     action: "cyclePlaybackMode",

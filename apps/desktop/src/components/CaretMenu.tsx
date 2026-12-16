@@ -11,7 +11,7 @@ export interface CaretMenuProps {
 }
 
 /**
- * キャレットの位置に出す小さなメニュー（Alt+S・Alt+Enter, v3.0 §5）。
+ * キャレットの位置に出す小さなメニュー（Ctrl+Space のコマンドメニュー, v3.0 §5）。
  * Esc・外側のクリックで閉じる。画面からはみ出す分は内側へ寄せる。
  */
 export function CaretMenu({ x, y, label, onClose, children }: CaretMenuProps) {

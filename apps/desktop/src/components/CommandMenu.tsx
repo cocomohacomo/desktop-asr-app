@@ -1,0 +1,280 @@
+import type { DocumentView } from "@desktop-asr/contract";
+import { useMemo, useState, type ReactNode } from "react";
+import { graphemeSlice } from "../app/textOffsets.ts";
+import { speakerColorIndex } from "../app/timelineView.ts";
+import styles from "./CaretMenu.module.css";
+
+export interface CommandMenuProps {
+  document: DocumentView;
+  /** 対象の発話（キャレットの発話、範囲選択中はその範囲）。 */
+  segmentIds: readonly string[];
+  /** 対象の発話のいまの話者（そろっていなければ "mixed"、未割当は null）。 */
+  currentSpeaker: string | null | "mixed";
+  readOnly: boolean;
+  playing: boolean;
+  showSpeakers: boolean;
+  /** 声紋登録できない理由（できるなら null）。 */
+  voiceprintBlocker: string | null;
+  /** 操作に割り当てたキーの表示（無ければ空）。 */
+  keys: {
+    playback: string;
+    rename: string;
+  };
+  onAssign: (speakerId: string | null) => void;
+  onCreate: (name: string) => void;
+  onRename: () => void;
+  onManageSpeakers: () => void;
+  onToggleShowSpeakers: () => void;
+  onTogglePlayback: () => void;
+  onVoiceprint: () => void;
+  onMerge: () => void;
+  onReRecognize: () => void;
+  onApplySuggestion: (segmentId: string, suggestionId: string) => void;
+  onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
+}
+
+interface Item {
+  key: string;
+  section: string;
+  label: ReactNode;
+  /** 絞り込みに使う文字。 */
+  text: string;
+  hint?: string;
+  swatch?: number;
+  current?: boolean;
+  disabled?: string | false;
+  run: () => void;
+  /** Delete で却下できる提案。 */
+  dismiss?: () => void;
+}
+
+/** 一度に出す提案の数。 */
+const MAX_SUGGESTIONS = 6;
+
+/**
+ * コマンドメニュー（Ctrl+Space, v3.0 §5）。キャレットの位置に出す。
+ * 提案・話者・発話の操作・再生を 1 つの一覧にまとめ、打って絞り込み、↑↓ と Enter で実行する。
+ * 一覧に無い名前を打つと、新しい話者にして割り当てる。
+ */
+export function CommandMenu(props: CommandMenuProps) {
+  const { document, segmentIds, readOnly } = props;
+  const [filter, setFilter] = useState("");
+  const [active, setActive] = useState(0);
+  const query = filter.trim().toLowerCase();
+  const colors = useMemo(() => speakerColorIndex(document.speakers), [document.speakers]);
+
+  const ids = new Set(segmentIds);
+  const targets = document.segments.filter((s) => ids.has(s.id));
+  const count = targets.length;
+  const locked = targets.some((s) => s.locked);
+  const noTarget = count === 0 ? "本文にキャレットを置いてください" : false;
+  const editBlock = readOnly ? "読み取り専用です" : noTarget;
+
+  const items: Item[] = [];
+  // 提案
+  targets
+    .flatMap((segment) => segment.suggestions.map((suggestion) => ({ segment, suggestion })))
+    .slice(0, MAX_SUGGESTIONS)
+    .forEach(({ segment, suggestion }) => {
+      const from = graphemeSlice(segment.text, suggestion.from, suggestion.to);
+      items.push({
+        key: `sg-${segment.id}-${suggestion.id}`,
+        section: "提案",
+        label: (
+          <>
+            「{from}」→「<b>{suggestion.replacement}</b>」
+          </>
+        ),
+        text: `${from} ${suggestion.replacement} 提案`,
+        hint: "Enter 適用 · Del 却下",
+        disabled: readOnly ? "読み取り専用です" : segment.locked ? "再認識中です" : false,
+        run: () => props.onApplySuggestion(segment.id, suggestion.id),
+        dismiss: readOnly ? undefined : () => props.onDismissSuggestion(segment.id, suggestion.id),
+      });
+    });
+  // 話者
+  for (const speaker of document.speakers) {
+    const no = colors.get(speaker.id) ?? 0;
+    items.push({
+      key: `sp-${speaker.id}`,
+      section: "話者を割り当て",
+      label: speaker.name,
+      text: `${speaker.name} 話者`,
+      hint: no >= 1 && no <= 9 ? `Alt+${no}` : undefined,
+      swatch: no,
+      current: props.currentSpeaker === speaker.id,
+      disabled: editBlock,
+      run: () => props.onAssign(speaker.id),
+    });
+  }
+  items.push({
+    key: "sp-none",
+    section: "話者を割り当て",
+    label: "未割当",
+    text: "未割当 話者",
+    hint: "Alt+0",
+    current: props.currentSpeaker === null,
+    disabled: editBlock,
+    run: () => props.onAssign(null),
+  });
+  const typed = filter.trim();
+  if (typed !== "" && !document.speakers.some((s) => s.name.trim().toLowerCase() === query)) {
+    items.push({
+      key: "sp-create",
+      section: "話者を割り当て",
+      label: <>「{typed}」を新しい話者にして割り当て</>,
+      text: query,
+      disabled: editBlock,
+      run: () => props.onCreate(typed),
+    });
+  }
+  items.push(
+    {
+      key: "rename",
+      section: "話者",
+      label: "段落の話者名を直す…",
+      text: "話者名を直す 改名 名前",
+      hint: props.keys.rename,
+      disabled: editBlock,
+      run: props.onRename,
+    },
+    {
+      key: "manage",
+      section: "話者",
+      label: "話者の管理（結合・改名・削除）…",
+      text: "話者の管理 結合 改名 削除",
+      run: props.onManageSpeakers,
+    },
+    {
+      key: "show",
+      section: "話者",
+      label: props.showSpeakers ? "本文の話者名を隠す" : "本文に話者名を出す",
+      text: "本文に話者を表示 隠す 出す",
+      run: props.onToggleShowSpeakers,
+    },
+  );
+  // 発話
+  const noAudio = document.audio ? false : "音声がありません";
+  items.push(
+    {
+      key: "play",
+      section: "発話",
+      label: props.playing ? "再生を止める" : "ここから再生（発話ループ）",
+      text: "再生 停止 ループ",
+      hint: props.keys.playback,
+      disabled: noAudio || noTarget,
+      run: props.onTogglePlayback,
+    },
+    {
+      key: "voiceprint",
+      section: "発話",
+      label: "この発話で声紋を登録…",
+      text: "声紋登録",
+      disabled: props.voiceprintBlocker ?? false,
+      run: props.onVoiceprint,
+    },
+    {
+      key: "rerecognize",
+      section: "発話",
+      label: count > 1 ? `選んだ ${count} 件を再認識` : "この発話を再認識",
+      text: "再認識",
+      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
+      run: props.onReRecognize,
+    },
+  );
+
+  // 結合は範囲を選んだときだけ出す（1 件なら先頭・末尾の Backspace / Delete）。
+  if (count >= 2) {
+    items.splice(items.findIndex((item) => item.key === "rerecognize"), 0, {
+      key: "merge",
+      section: "発話",
+      label: `選んだ ${count} 件を 1 つの発話に結合…`,
+      text: "結合",
+      disabled: editBlock,
+      run: props.onMerge,
+    });
+  }
+  const shown = items.filter(
+    (item) => query === "" || item.text.toLowerCase().includes(query) || item.key === "sp-create",
+  );
+  const selectable = shown.filter((item) => !item.disabled);
+  const activeItem = selectable[Math.min(active, Math.max(0, selectable.length - 1))];
+
+  const step = (delta: number) => {
+    if (selectable.length === 0) return;
+    const at = activeItem ? selectable.indexOf(activeItem) : 0;
+    setActive((at + delta + selectable.length) % selectable.length);
+  };
+
+  let lastSection = "";
+  return (
+    <>
+      <input
+        className={styles.filter}
+        data-autofocus
+        value={filter}
+        placeholder="操作・話者を検索、新しい話者名"
+        aria-label="操作・話者を検索、新しい話者名"
+        onChange={(event) => {
+          setFilter(event.target.value);
+          setActive(0);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            step(event.key === "ArrowDown" ? 1 : -1);
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            activeItem?.run();
+          } else if (event.key === "Delete" && filter === "" && activeItem?.dismiss) {
+            event.preventDefault();
+            activeItem.dismiss();
+          }
+        }}
+      />
+      <div className={styles.list} role="listbox" aria-label="操作">
+        {shown.map((item) => {
+          const head = item.section !== lastSection ? item.section : null;
+          lastSection = item.section;
+          const isActive = item === activeItem;
+          return (
+            <div key={item.key} role="presentation">
+              {head && <div className={styles.sectionTitle}>{head}</div>}
+              <button
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                aria-disabled={Boolean(item.disabled)}
+                data-active={isActive}
+                className={styles.item}
+                disabled={Boolean(item.disabled)}
+                title={item.disabled || undefined}
+                onMouseEnter={() => {
+                  const at = selectable.indexOf(item);
+                  if (at >= 0) setActive(at);
+                }}
+                onClick={item.run}
+              >
+                {item.swatch !== undefined ? (
+                  <span
+                    className={styles.swatch}
+                    style={{ background: `var(--speaker-${item.swatch})` }}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span className={styles.swatchSpace} aria-hidden="true" />
+                )}
+                <span className={styles.name}>{item.label}</span>
+                {item.current && <span className={styles.current}>いま</span>}
+                {item.hint && <kbd className={styles.hint}>{item.hint}</kbd>}
+              </button>
+            </div>
+          );
+        })}
+        {shown.length === 0 && <p className={styles.note}>当てはまる操作がありません</p>}
+      </div>
+      <p className={styles.footer}>↑↓ 選ぶ · Enter 実行 · Esc 閉じる</p>
+    </>
+  );
+}

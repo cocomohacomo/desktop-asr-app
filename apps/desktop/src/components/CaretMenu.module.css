@@ -1,13 +1,12 @@
-/* キャレット位置のメニュー（Alt+S・Alt+Enter）。 */
+/* キャレット位置のメニュー（Ctrl+Space のコマンドメニュー）。 */
 .menu {
   position: fixed;
   z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 280px;
-  max-height: min(70vh, 520px);
-  overflow: auto;
+  width: 340px;
+  max-height: min(72vh, 560px);
   padding: 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -24,17 +23,23 @@
   color: var(--text-secondary);
 }
 
-.section {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
+.list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
 }
 
 .sectionTitle {
+  padding: 8px 6px 2px;
   font-size: var(--type-meta-size);
+  font-weight: 600;
   color: var(--text-muted);
+}
+
+.list > div:first-child .sectionTitle {
+  padding-top: 2px;
 }
 
 .filter {
@@ -77,10 +82,27 @@
   cursor: default;
 }
 
-.key {
+.item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.hint {
   flex: 0 0 auto;
-  min-width: 14px;
   font-family: var(--type-mono);
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.swatchSpace {
+  flex: 0 0 auto;
+  width: 10px;
+}
+
+.footer {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
   font-size: var(--type-meta-size);
   color: var(--text-muted);
 }
@@ -103,25 +125,6 @@
 .current {
   font-size: var(--type-meta-size);
   color: var(--text-muted);
-}
-
-.check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-}
-
-.suggestion {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.suggestionText {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .note {

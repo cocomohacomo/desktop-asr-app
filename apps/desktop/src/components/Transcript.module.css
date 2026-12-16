@@ -119,16 +119,6 @@
   margin-inline-start: 0.3em;
 }
 
-/* 同じ段落の中の発話の区切り（分割・結合が見えるように）。文字としては選べない。 */
-.segment + .segment::before {
-  content: "";
-  display: inline-block;
-  width: 1px;
-  height: 0.9em;
-  margin: 0 0.25em;
-  background: var(--border-strong);
-  vertical-align: -0.1em;
-}
 
 .selected,
 .current {
