@@ -281,6 +281,7 @@ fn finals(events: &[CoreEvent]) -> usize {
 #[test]
 fn shutdown_joins_inflight_project_save_and_applies_completion() {
     let Setup { handle, rx, dir, .. } = setup("save-shutdown", Mode::Silent);
+    std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join("shutdown-save.vdoc");
     assert_eq!(
         handle.execute(Command::SaveAs {
