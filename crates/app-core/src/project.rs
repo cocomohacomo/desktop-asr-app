@@ -62,6 +62,43 @@ pub struct SaveRequest {
     pub save_id: u64,
 }
 
+/// A restart-recovery transaction that owns the validated shared journal lock.
+#[derive(Debug)]
+pub struct JournalRecoveryPlan {
+    binding: vdoc::JournalRecoveryBinding,
+    reader: asr_adapter::OwnedJournalReader,
+}
+
+impl JournalRecoveryPlan {
+    pub fn binding(&self) -> &vdoc::JournalRecoveryBinding {
+        &self.binding
+    }
+
+    pub fn reader(&self) -> &asr_adapter::OwnedJournalReader {
+        &self.reader
+    }
+
+    pub fn next_record(
+        &mut self,
+    ) -> vdoc::VdocResult<Option<asr_adapter::JournalRecord>> {
+        self.reader.next_record().map_err(recovery_journal_error)
+    }
+}
+
+fn recovery_journal_error(error: asr_adapter::JournalError) -> VdocError {
+    use asr_adapter::JournalError;
+    match error {
+        JournalError::OwnerMismatch | JournalError::InvalidOwner => {
+            VdocError::new(VdocErrorKind::Reference, error.to_string())
+        }
+        JournalError::CursorAheadOfJournal { .. } => {
+            VdocError::new(VdocErrorKind::Conflict, error.to_string())
+        }
+        JournalError::Io(error) => VdocError::io("ASR journal recovery could not read the journal", &error),
+        _ => VdocError::new(VdocErrorKind::Corrupt, error.to_string()),
+    }
+}
+
 /// 開いているプロジェクトの状態。
 #[derive(Debug, Clone)]
 pub struct ProjectState {
@@ -344,6 +381,60 @@ impl Core {
         events.push(self.status_event());
         events.push(self.project_event());
         Ok((true, events))
+    }
+
+    /// Open a restart plan only for the exact persisted binding and semantic content epoch.
+    /// The returned plan owns the shared lock through record streaming and snapshot verification.
+    pub fn open_journal_recovery_plan(
+        &self,
+        path: &Path,
+        binding: &vdoc::JournalRecoveryBinding,
+    ) -> vdoc::VdocResult<JournalRecoveryPlan> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding) {
+            return Err(fail("Restart recovery binding no longer matches the project snapshot."));
+        }
+        if binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch
+                != self.project.preserved.content_epoch()?.map(|value| value.to_string())
+        {
+            return Err(fail("Restart recovery content epoch is stale."));
+        }
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        {
+            return Err(fail("Restart recovery lifecycle or replay policy is unsupported."));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| fail("Restart recovery has no durable terminal boundary."))?;
+        let owner = asr_adapter::JournalOwner::new(
+            binding.project_id.clone(),
+            binding.job_id.clone(),
+            binding.generation,
+        )
+        .map_err(recovery_journal_error)?;
+        let cursor = self
+            .project
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?;
+        let reader = asr_adapter::open_owned_journal_reader(path, &owner, cursor)
+            .map_err(recovery_journal_error)?;
+        if reader.journal_id() != binding.journal_id
+            || reader.session_id() != Some(binding.session_id.as_str())
+            || reader.terminal_sequence() != Some(terminal_sequence)
+            || reader.last_sequence() != terminal_sequence
+        {
+            return Err(fail("Restart recovery journal identity or terminal boundary changed."));
+        }
+        Ok(JournalRecoveryPlan {
+            binding: binding.clone(),
+            reader,
+        })
     }
 
     /// Apply one record from a validated, lock-holding restart reader.
