@@ -50,6 +50,8 @@ pub struct JournalRecoveryBinding {
     pub content_epoch: Option<String>,
     pub lifecycle: RecoveryLifecycle,
     pub replay_policy: RecoveryReplayPolicy,
+    /// Completed/Cancelled: terminal marker sequence. Interrupted: frozen last record
+    /// sequence, which may be either a terminal marker or the final event after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_sequence: Option<u64>,
 }
