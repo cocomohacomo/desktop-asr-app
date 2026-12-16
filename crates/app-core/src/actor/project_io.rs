@@ -201,6 +201,13 @@ impl Actor {
     /// Schedule a read-only startup journal inspection away from the actor thread.
     pub(super) fn inspect_startup_asr_recovery(&self) {
         let Some(directory) = self.maintenance.asr_dir() else {
+            let _ = self.sender.send(Message::AsrRecoveryInspection(
+                self.core.project_state().project_id().to_string(),
+                self.core.revision(),
+                vec![CoreEvent::AsrRecoveryCandidatesChanged {
+                    candidates: Vec::new(),
+                }],
+            ));
             return;
         };
         let core_revision = self.core.revision();
