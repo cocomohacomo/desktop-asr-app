@@ -735,6 +735,14 @@ impl Core {
                 "Partial ASR events cannot be applied during restart recovery.",
             ));
         }
+        if !matches!(
+            event.kind,
+            EventKind::Final | EventKind::Normalized | EventKind::Correction
+        ) {
+            return Err(reject(
+                "Unsupported ASR event kinds cannot be acknowledged during restart recovery.",
+            ));
+        }
         if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
             && !self.text_stage.has_final(&event)
         {
