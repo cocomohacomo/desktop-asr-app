@@ -67,6 +67,7 @@ pub struct OwnedJournalReader {
     next_offset: u64,
     previous_sequence: u64,
     last_sequence: u64,
+    terminal_sequence: Option<u64>,
     snapshot_applied_sequence: u64,
 }
 
@@ -82,6 +83,14 @@ impl OwnedJournalReader {
 
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    pub fn last_sequence(&self) -> u64 {
+        self.last_sequence
+    }
+
+    pub fn terminal_sequence(&self) -> Option<u64> {
+        self.terminal_sequence
     }
 
     /// Return the next validated record after the supplied snapshot cursor.
@@ -1262,6 +1271,7 @@ pub fn open_owned_journal_reader(
         next_offset: FILE_HEADER_LEN as u64,
         previous_sequence: 0,
         last_sequence: inspection.last_sequence,
+        terminal_sequence: inspection.terminal_sequence,
         snapshot_applied_sequence,
     })
 }
