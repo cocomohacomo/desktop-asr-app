@@ -527,7 +527,9 @@ mod tests {
         let epoch = Id16::parse("aaaaaaaaaaaaaaaa").unwrap();
         let active = binding(RecoveryLifecycle::Active, None).with_content_epoch(epoch);
         let mut preserved = Preserved::default();
-        preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
+        preserved
+            .upsert_journal_recovery_binding(active.clone())
+            .unwrap();
 
         let mut terminal = active;
         terminal.lifecycle = RecoveryLifecycle::Completed;
