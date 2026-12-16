@@ -577,7 +577,7 @@ impl Core {
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         let binding = plan.binding();
         if binding.lifecycle != vdoc::RecoveryLifecycle::Interrupted
-            || outcome.durability != SaveDurability::Confirmed
+            || !outcome.durability.is_recovery_safe()
         {
             return Err(fail(
                 "Interrupted recovery boundary is not durably confirmed.",
@@ -873,7 +873,8 @@ impl Core {
     /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
     ///
     /// The plan owns the validated journal reader until this check succeeds.
-    /// A replacement with unavailable directory durability is not an acknowledgement.
+    /// A known platform limitation on directory flushing is accepted only after the file
+    /// contents are synced and the replacement is complete; uncertain replacement is rejected.
     pub fn verify_recovered_journal_save(
         &self,
         outcome: &SaveOutcome,
@@ -881,7 +882,7 @@ impl Core {
     ) -> vdoc::VdocResult<()> {
         let binding = plan.binding();
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-        if !plan.boundary_verified || outcome.durability != SaveDurability::Confirmed {
+        if !plan.boundary_verified || !outcome.durability.is_recovery_safe() {
             return Err(fail(
                 "Restart recovery snapshot durability is not confirmed.",
             ));
@@ -1594,7 +1595,7 @@ mod cancelled_terminal_snapshot_tests {
         let snapshot_path = directory.join("recovered.vdoc");
         let (request, _) = core.begin_save(snapshot_path.to_str()).unwrap();
         let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
-        if outcome.durability == SaveDurability::Confirmed {
+        if outcome.durability.is_recovery_safe() {
             core.verify_recovered_journal_save(&outcome, &plan).unwrap();
         } else {
             assert!(core.verify_recovered_journal_save(&outcome, &plan).is_err());
@@ -1661,7 +1662,7 @@ mod cancelled_terminal_snapshot_tests {
         let (boundary_request, _) = core.begin_save(boundary_path.to_str()).unwrap();
         let boundary_outcome =
             vdoc::save(&boundary_request.target, &boundary_request.snapshot).unwrap();
-        if boundary_outcome.durability == SaveDurability::Confirmed {
+        if boundary_outcome.durability.is_recovery_safe() {
             core.verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
                 .unwrap();
         } else {
@@ -1689,7 +1690,7 @@ mod cancelled_terminal_snapshot_tests {
         let final_path = directory.join("interrupted-replayed.vdoc");
         let (final_request, _) = core.begin_save(final_path.to_str()).unwrap();
         let final_outcome = vdoc::save(&final_request.target, &final_request.snapshot).unwrap();
-        if final_outcome.durability == SaveDurability::Confirmed {
+        if final_outcome.durability.is_recovery_safe() {
             core.verify_recovered_journal_save(&final_outcome, &plan)
                 .unwrap();
         } else {
