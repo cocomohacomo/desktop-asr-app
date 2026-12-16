@@ -44,6 +44,10 @@ pub struct JournalRecoveryBinding {
     pub generation: u64,
     pub session_id: String,
     pub document_revision: String,
+    /// Semantic content epoch captured when this recognition job was durably started.
+    /// Missing values are legacy and are never eligible for restart replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_epoch: Option<String>,
     pub lifecycle: RecoveryLifecycle,
     pub replay_policy: RecoveryReplayPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,12 +78,19 @@ impl JournalRecoveryBinding {
             generation: input.generation,
             session_id: input.session_id,
             document_revision: input.document_revision,
+            content_epoch: None,
             lifecycle: input.lifecycle,
             replay_policy: input.replay_policy,
             terminal_sequence: input.terminal_sequence,
         };
         binding.validate()?;
         Ok(binding)
+    }
+
+    /// Attach the exact durable content epoch captured by Core at recognition start.
+    pub fn with_content_epoch(mut self, epoch: Id16) -> Self {
+        self.content_epoch = Some(epoch.to_string());
+        self
     }
 
     fn validate(&self) -> VdocResult<()> {
@@ -105,6 +116,9 @@ impl JournalRecoveryBinding {
             if Id16::parse(value).is_none() {
                 return Err(invalid(name));
             }
+        }
+        if self.content_epoch.as_deref().is_some_and(|value| Id16::parse(value).is_none()) {
+            return Err(invalid("content epoch"));
         }
         if self.generation == 0 {
             return Err(invalid("generation must be greater than zero"));
@@ -221,6 +235,7 @@ impl Preserved {
                 && existing.generation == binding.generation
                 && existing.session_id == binding.session_id
                 && existing.document_revision == binding.document_revision
+                && existing.content_epoch == binding.content_epoch
                 && existing.replay_policy == binding.replay_policy;
             if !same_owner {
                 return Err(VdocError::new(
