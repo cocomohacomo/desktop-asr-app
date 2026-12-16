@@ -587,6 +587,95 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
     }
 }
 
+fn classify_recovery_candidate(
+    candidate: &asr_adapter::OwnedJournalCandidate,
+    project_id: &str,
+    content_epoch: Option<&str>,
+    bindings: &[vdoc::JournalRecoveryBinding],
+    cursors: &std::collections::HashMap<String, u64>,
+    cursor_errors: &std::collections::HashSet<String>,
+) -> RecoveryCandidateOutcome {
+    let Some(binding) = bindings
+        .iter()
+        .find(|binding| binding.journal_id == candidate.journal_id)
+    else {
+        return RecoveryCandidateOutcome::UnknownLegacyOwnership;
+    };
+    if candidate.session_id.is_none() {
+        return RecoveryCandidateOutcome::UnknownLegacyOwnership;
+    }
+    if binding.project_id != project_id
+        || binding.job_id != candidate.owner.job_id
+        || binding.generation != candidate.owner.generation
+        || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
+    {
+        return RecoveryCandidateOutcome::OwnerMismatch;
+    }
+    if binding.content_epoch.as_deref().is_none()
+        || binding.content_epoch.as_deref() != content_epoch
+    {
+        return RecoveryCandidateOutcome::StaleRevision;
+    }
+    let active_candidate = binding.lifecycle == vdoc::RecoveryLifecycle::Active;
+    if binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        || (active_candidate && binding.terminal_sequence.is_some())
+        || (!active_candidate
+            && !matches!(
+                binding.lifecycle,
+                vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+            ))
+        || (!active_candidate && binding.terminal_sequence.is_none())
+    {
+        return RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy;
+    }
+    if cursor_errors.contains(&binding.journal_id) {
+        return RecoveryCandidateOutcome::CursorUnavailableOrAhead;
+    }
+    let Some(applied) = cursors.get(&binding.journal_id).copied() else {
+        return RecoveryCandidateOutcome::CursorUnavailableOrAhead;
+    };
+
+    match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
+        Ok(inspection)
+            if inspection.owner == candidate.owner
+                && inspection.journal_id == binding.journal_id
+                && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
+        {
+            if active_candidate {
+                if inspection.unapplied_sequence_range.is_some() {
+                    RecoveryCandidateOutcome::InterruptedCandidate
+                } else {
+                    RecoveryCandidateOutcome::AlreadyApplied
+                }
+            } else {
+                let boundary_matches = match binding.lifecycle {
+                    vdoc::RecoveryLifecycle::Completed => {
+                        inspection.terminal_sequence == binding.terminal_sequence
+                            && inspection.last_sequence
+                                == binding.terminal_sequence.unwrap_or(0)
+                    }
+                    vdoc::RecoveryLifecycle::Interrupted => {
+                        inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                            && inspection.terminal_sequence.is_none_or(|sequence| {
+                                Some(sequence) == binding.terminal_sequence
+                            })
+                    }
+                    vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+                };
+                if !boundary_matches {
+                    RecoveryCandidateOutcome::JournalChanged
+                } else if inspection.unapplied_sequence_range.is_some() {
+                    RecoveryCandidateOutcome::Replayable
+                } else {
+                    RecoveryCandidateOutcome::AlreadyApplied
+                }
+            }
+        }
+        Ok(_) => RecoveryCandidateOutcome::OwnerMismatch,
+        Err(error) => classify_journal_error(&error),
+    }
+}
+
 /// Reconcile a project's owned journals against the exact snapshot bindings, content epoch,
 /// and cursors. This pass is read-only and never acknowledges or removes source data.
 fn inspect_asr_recovery_candidates(
@@ -608,97 +697,14 @@ fn inspect_asr_recovery_candidates(
 
     for candidate in candidates {
         seen.insert(candidate.journal_id.clone());
-        let Some(binding) = bindings
-            .iter()
-            .find(|binding| binding.journal_id == candidate.journal_id)
-        else {
-            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
-            continue;
-        };
-
-        if candidate.session_id.is_none() {
-            record(RecoveryCandidateOutcome::UnknownLegacyOwnership);
-            continue;
-        }
-        if binding.project_id != project_id
-            || binding.job_id != candidate.owner.job_id
-            || binding.generation != candidate.owner.generation
-            || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
-        {
-            record(RecoveryCandidateOutcome::OwnerMismatch);
-            continue;
-        }
-        if binding.content_epoch.as_deref().is_none()
-            || binding.content_epoch.as_deref() != content_epoch
-        {
-            record(RecoveryCandidateOutcome::StaleRevision);
-            continue;
-        }
-        // Active bindings may be frozen as Interrupted only after full journal validation.
-        // ReplaceExisting is never append-replayed.
-        let active_candidate = binding.lifecycle == vdoc::RecoveryLifecycle::Active;
-        if binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
-            || (active_candidate && binding.terminal_sequence.is_some())
-            || (!active_candidate
-                && !matches!(
-                    binding.lifecycle,
-                    vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
-                ))
-            || (!active_candidate && binding.terminal_sequence.is_none())
-        {
-            record(RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy);
-            continue;
-        }
-        if cursor_errors.contains(&binding.journal_id) {
-            record(RecoveryCandidateOutcome::CursorUnavailableOrAhead);
-            continue;
-        }
-        let Some(applied) = cursors.get(&binding.journal_id).copied() else {
-            record(RecoveryCandidateOutcome::CursorUnavailableOrAhead);
-            continue;
-        };
-
-        match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
-            Ok(inspection)
-                if inspection.owner == candidate.owner
-                    && inspection.journal_id == binding.journal_id
-                    && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
-            {
-                if active_candidate {
-                    if inspection.unapplied_sequence_range.is_some() {
-                        record(RecoveryCandidateOutcome::InterruptedCandidate);
-                    } else {
-                        record(RecoveryCandidateOutcome::AlreadyApplied);
-                    }
-                } else {
-                    let boundary_matches = match binding.lifecycle {
-                        vdoc::RecoveryLifecycle::Completed => {
-                            inspection.terminal_sequence == binding.terminal_sequence
-                                && inspection.last_sequence
-                                    == binding.terminal_sequence.unwrap_or(0)
-                        }
-                        vdoc::RecoveryLifecycle::Interrupted => {
-                            inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
-                                && inspection.terminal_sequence.is_none_or(|sequence| {
-                                    Some(sequence) == binding.terminal_sequence
-                                })
-                        }
-                        vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => {
-                            false
-                        }
-                    };
-                    if !boundary_matches {
-                        record(RecoveryCandidateOutcome::JournalChanged);
-                    } else if inspection.unapplied_sequence_range.is_some() {
-                        record(RecoveryCandidateOutcome::Replayable);
-                    } else {
-                        record(RecoveryCandidateOutcome::AlreadyApplied);
-                    }
-                }
-            }
-            Ok(_) => record(RecoveryCandidateOutcome::OwnerMismatch),
-            Err(error) => record(classify_journal_error(&error)),
-        }
+        record(classify_recovery_candidate(
+            &candidate,
+            project_id,
+            content_epoch,
+            bindings,
+            cursors,
+            cursor_errors,
+        ));
     }
 
     for binding in bindings {
