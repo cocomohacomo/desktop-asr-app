@@ -654,6 +654,24 @@ impl Core {
         if event.kind == EventKind::Partial {
             return Err(reject("Partial ASR events cannot be applied during restart recovery."));
         }
+        if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
+            && !self.text_stage.has_final(&event)
+        {
+            return Err(reject(
+                "Restart recovery cannot apply a normalized/correction event without its persisted Final target.",
+            ));
+        }
+        let final_has_text = event.kind == EventKind::Final
+            && !event
+                .text
+                .chars()
+                .filter(|character| !domain::text::is_line_break(*character))
+                .collect::<String>()
+                .trim()
+                .is_empty();
+        if final_has_text && self.recognition.audio.is_none() {
+            return Err(reject("Restart recovery has no audio timeline for a non-empty Final event."));
+        }
         if self.project.read_only.is_some()
             || self.project.saving.is_some()
             || self.recording.is_some()
@@ -675,8 +693,19 @@ impl Core {
             cancelling: false,
         });
         let edits_before = self.project.edits;
+        let document_before = self.document().clone();
+        let speakers_before = self.speakers.clone();
+        let speaker_map_before = self.recognition.speakers.clone();
         let mut events = self.apply_delivery(Delivery::Event(event));
         self.recognition.job = None;
+        if final_has_text && self.document() == &document_before {
+            // A malformed/unapplicable Final must not advance its durable cursor or
+            // leave a speculative speaker entry behind.
+            self.speakers = speakers_before;
+            self.recognition.speakers = speaker_map_before;
+            self.project.edits = edits_before;
+            return Err(reject("Restart recovery could not apply a non-empty Final event."));
+        }
         self.project.preserved = next_preserved;
         if self.project.edits == edits_before {
             self.mark_changed();
