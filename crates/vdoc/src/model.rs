@@ -1,4 +1,4 @@
-//! .vdoc 内の JSON の形（版 1.3）。名前は camelCase。
+//! .vdoc 内の JSON の形（版 1.5）。名前は camelCase。
 //!
 //! 各ファイルの最上位と Manifest は、知らない項目を `extra` に残し、保存し直しても消さない
 //! （16.34.4）。Segment など要素の中の知らない項目は編集で作り直すため保持しない。
@@ -14,7 +14,8 @@ pub const FORMAT_MAJOR: u32 = 1;
 /// 1.2: プロジェクトの ASR 設定（`project.json` の `asrSettings`）を追加。
 /// 1.3: ASR 適用カーソル（`project.json` の `asrAppliedCursors`）を追加。
 /// 1.4: ASR ジャーナル復旧バインディング（`project.json` の `asrJournalRecoveryBindings`）を追加。
-pub const FORMAT_MINOR: u32 = 4;
+/// 1.5: ASR 再起動復旧の意味的な内容世代（`project.json` の `asrContentEpoch`）を追加。
+pub const FORMAT_MINOR: u32 = 5;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";

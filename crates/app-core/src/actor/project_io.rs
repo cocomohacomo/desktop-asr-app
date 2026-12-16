@@ -199,8 +199,15 @@ impl Actor {
     }
 
     /// Schedule a read-only startup journal inspection away from the actor thread.
-    fn inspect_startup_asr_recovery(&self) {
+    pub(super) fn inspect_startup_asr_recovery(&self) {
         let Some(directory) = self.maintenance.asr_dir() else {
+            let _ = self.sender.send(Message::AsrRecoveryInspection(
+                self.core.project_state().project_id().to_string(),
+                self.core.revision(),
+                vec![CoreEvent::AsrRecoveryCandidatesChanged {
+                    candidates: Vec::new(),
+                }],
+            ));
             return;
         };
         let core_revision = self.core.revision();
@@ -224,12 +231,27 @@ impl Actor {
             }
         };
 
+        let content_epoch = match project.content_epoch() {
+            Ok(epoch) => epoch.map(|value| value.to_string()),
+            Err(error) => {
+                let event = asr_recovery_notice(
+                    "asrRecoveryInspectionFailed",
+                    format!(
+                        "ASR の内容世代を検査できませんでした: {error}。ファイルは変更していません。"
+                    ),
+                );
+                let _ = self.sender.send(Message::AsrRecoveryInspection(
+                    project_id,
+                    core_revision,
+                    vec![event],
+                ));
+                return;
+            }
+        };
+
         let mut cursors = std::collections::HashMap::new();
         let mut cursor_errors = std::collections::HashSet::new();
-        for binding in bindings
-            .iter()
-            .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
-        {
+        for binding in &bindings {
             match project.applied_event_sequence(&binding.journal_id) {
                 Ok(sequence) => {
                     cursors.insert(binding.journal_id.clone(), sequence);
@@ -244,21 +266,21 @@ impl Actor {
         let task_project_id = project_id.clone();
         let task_core_revision = core_revision;
         let task = move || {
-            let event = match inspect_asr_recovery_candidates(
+            let events = match inspect_asr_recovery_candidates(
                 &directory,
                 &task_project_id,
+                content_epoch.as_deref(),
                 &bindings,
                 &cursors,
                 &cursor_errors,
             ) {
-                Ok(Some(event)) => event,
-                Ok(None) => return,
-                Err(error) => asr_recovery_notice("asrRecoveryInspectionFailed", error),
+                Ok(events) => events,
+                Err(error) => vec![asr_recovery_notice("asrRecoveryInspectionFailed", error)],
             };
             let _ = sender.send(Message::AsrRecoveryInspection(
                 task_project_id,
                 task_core_revision,
-                vec![event],
+                events,
             ));
         };
         if let Err(error) = thread::Builder::new()
@@ -528,96 +550,234 @@ fn asr_recovery_notice(code: &str, message: String) -> CoreEvent {
     }
 }
 
-/// Reconcile a project's owned journals against the exact snapshot bindings and cursors.
-fn inspect_asr_recovery_candidates(
-    directory: &Path,
+/// Typed outcomes for the read-only J3 reconciliation pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RecoveryCandidateOutcome {
+    Replayable,
+    InterruptedCandidate,
+    AlreadyApplied,
+    StaleRevision,
+    UnknownLegacyOwnership,
+    OwnerMismatch,
+    JournalCorruption,
+    JournalReadFailure,
+    JournalChanged,
+    UnsupportedLifecycleOrReplayPolicy,
+    CursorUnavailableOrAhead,
+}
+
+fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidateOutcome {
+    use asr_adapter::JournalError;
+    match error {
+        JournalError::OwnerMismatch | JournalError::InvalidOwner => {
+            RecoveryCandidateOutcome::OwnerMismatch
+        }
+        JournalError::CursorAheadOfJournal { .. } => {
+            RecoveryCandidateOutcome::CursorUnavailableOrAhead
+        }
+        JournalError::ChangedAfterValidation { .. } => RecoveryCandidateOutcome::JournalChanged,
+        JournalError::OwnerRequired | JournalError::SessionIdentityRequired => {
+            RecoveryCandidateOutcome::UnknownLegacyOwnership
+        }
+        JournalError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            RecoveryCandidateOutcome::JournalChanged
+        }
+        JournalError::Io(_) => RecoveryCandidateOutcome::JournalReadFailure,
+        JournalError::InvalidHeader { .. }
+        | JournalError::ChecksumMismatch { .. }
+        | JournalError::NonMonotonicSequence { .. }
+        | JournalError::PayloadTooLarge { .. }
+        | JournalError::Encode(_) => RecoveryCandidateOutcome::JournalCorruption,
+    }
+}
+
+fn classify_recovery_candidate(
+    candidate: &asr_adapter::OwnedJournalCandidate,
     project_id: &str,
+    content_epoch: Option<&str>,
     bindings: &[vdoc::JournalRecoveryBinding],
     cursors: &std::collections::HashMap<String, u64>,
     cursor_errors: &std::collections::HashSet<String>,
-) -> Result<Option<CoreEvent>, String> {
+) -> RecoveryCandidateOutcome {
+    let Some(binding) = bindings
+        .iter()
+        .find(|binding| binding.journal_id == candidate.journal_id)
+    else {
+        return RecoveryCandidateOutcome::UnknownLegacyOwnership;
+    };
+    if candidate.session_id.is_none() {
+        return RecoveryCandidateOutcome::UnknownLegacyOwnership;
+    }
+    if binding.project_id != project_id
+        || binding.job_id != candidate.owner.job_id
+        || binding.generation != candidate.owner.generation
+        || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
+    {
+        return RecoveryCandidateOutcome::OwnerMismatch;
+    }
+    if binding.content_epoch.as_deref().is_none()
+        || binding.content_epoch.as_deref() != content_epoch
+    {
+        return RecoveryCandidateOutcome::StaleRevision;
+    }
+    let active_candidate = binding.lifecycle == vdoc::RecoveryLifecycle::Active;
+    if binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        || (active_candidate && binding.terminal_sequence.is_some())
+        || (!active_candidate
+            && !matches!(
+                binding.lifecycle,
+                vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+            ))
+        || (!active_candidate && binding.terminal_sequence.is_none())
+    {
+        return RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy;
+    }
+    if cursor_errors.contains(&binding.journal_id) {
+        return RecoveryCandidateOutcome::CursorUnavailableOrAhead;
+    }
+    let Some(applied) = cursors.get(&binding.journal_id).copied() else {
+        return RecoveryCandidateOutcome::CursorUnavailableOrAhead;
+    };
+
+    match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
+        Ok(inspection)
+            if inspection.owner == candidate.owner
+                && inspection.journal_id == binding.journal_id
+                && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
+        {
+            if active_candidate {
+                if inspection.unapplied_sequence_range.is_some() {
+                    RecoveryCandidateOutcome::InterruptedCandidate
+                } else {
+                    RecoveryCandidateOutcome::AlreadyApplied
+                }
+            } else {
+                let boundary_matches = match binding.lifecycle {
+                    vdoc::RecoveryLifecycle::Completed => {
+                        inspection.terminal_sequence == binding.terminal_sequence
+                            && inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                    }
+                    vdoc::RecoveryLifecycle::Interrupted => {
+                        inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                            && inspection
+                                .terminal_sequence
+                                .is_none_or(|sequence| Some(sequence) == binding.terminal_sequence)
+                    }
+                    vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+                };
+                if !boundary_matches {
+                    RecoveryCandidateOutcome::JournalChanged
+                } else if inspection.unapplied_sequence_range.is_some() {
+                    RecoveryCandidateOutcome::Replayable
+                } else {
+                    RecoveryCandidateOutcome::AlreadyApplied
+                }
+            }
+        }
+        Ok(_) => RecoveryCandidateOutcome::OwnerMismatch,
+        Err(error) => classify_journal_error(&error),
+    }
+}
+
+/// Reconcile a project's owned journals against the exact snapshot bindings, content epoch,
+/// and cursors. This pass is read-only and never acknowledges or removes source data.
+#[allow(clippy::too_many_lines)] // Candidate classification and summary must share one consistent snapshot.
+fn inspect_asr_recovery_candidates(
+    directory: &Path,
+    project_id: &str,
+    content_epoch: Option<&str>,
+    bindings: &[vdoc::JournalRecoveryBinding],
+    cursors: &std::collections::HashMap<String, u64>,
+    cursor_errors: &std::collections::HashSet<String>,
+) -> Result<Vec<CoreEvent>, String> {
     let candidates = discover_owned_journals_for_project(directory, project_id)
         .map_err(|error| format!("ASR ジャーナルの一覧を安全に検査できませんでした: {error}。ファイルは変更していません。"))?;
-    let mut pending = 0_usize;
-    let mut unresolved = 0_usize;
-    let mut invalid = 0_usize;
+    let mut outcomes = std::collections::BTreeMap::<RecoveryCandidateOutcome, usize>::new();
     let mut seen = std::collections::HashSet::new();
+    let mut replayable = Vec::new();
 
     for candidate in candidates {
         seen.insert(candidate.journal_id.clone());
-        let Some(binding) = bindings
-            .iter()
-            .find(|binding| binding.journal_id == candidate.journal_id)
-        else {
-            // Old snapshots without a binding are visible as unresolved, never adopted.
-            unresolved += 1;
-            continue;
-        };
-        // Completed/cancelled journals are not restart candidates in J2-5.
-        if binding.lifecycle != vdoc::RecoveryLifecycle::Active {
-            continue;
-        }
-        if binding.terminal_sequence.is_some()
-            || binding.project_id != project_id
-            || binding.job_id != candidate.owner.job_id
-            || binding.generation != candidate.owner.generation
-            || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
-        {
-            unresolved += 1;
-            continue;
-        }
-        if cursor_errors.contains(&binding.journal_id) {
-            invalid += 1;
-            continue;
-        }
-        let Some(applied) = cursors.get(&binding.journal_id).copied() else {
-            invalid += 1;
-            continue;
-        };
-        match inspect_owned_journal(&candidate.path, &candidate.owner, applied) {
-            Ok(inspection)
-                if inspection.owner == candidate.owner
-                    && inspection.journal_id == binding.journal_id
-                    && inspection.session_id.as_deref() == Some(binding.session_id.as_str())
-                    && inspection.terminal_sequence.is_none() =>
+        let outcome = classify_recovery_candidate(
+            &candidate,
+            project_id,
+            content_epoch,
+            bindings,
+            cursors,
+            cursor_errors,
+        );
+        *outcomes.entry(outcome).or_default() += 1;
+        if matches!(
+            outcome,
+            RecoveryCandidateOutcome::Replayable | RecoveryCandidateOutcome::InterruptedCandidate
+        ) {
+            if let Some(binding) = bindings
+                .iter()
+                .find(|binding| binding.journal_id == candidate.journal_id)
             {
-                if inspection.unapplied_sequence_range.is_some() {
-                    pending += 1;
-                }
+                let lifecycle = match binding.lifecycle {
+                    vdoc::RecoveryLifecycle::Active => "active",
+                    vdoc::RecoveryLifecycle::Interrupted => "interrupted",
+                    vdoc::RecoveryLifecycle::Completed => "completed",
+                    vdoc::RecoveryLifecycle::Cancelled => "cancelled",
+                };
+                replayable.push(contract::AsrRecoveryCandidateView {
+                    journal_id: candidate.journal_id,
+                    job_id: binding.job_id.clone(),
+                    generation: binding.generation,
+                    lifecycle: lifecycle.into(),
+                });
             }
-            Ok(_) | Err(_) => invalid += 1,
         }
     }
 
-    for binding in bindings
-        .iter()
-        .filter(|binding| binding.lifecycle == vdoc::RecoveryLifecycle::Active)
-    {
+    for binding in bindings {
         if !seen.contains(&binding.journal_id) {
-            unresolved += 1;
+            *outcomes
+                .entry(RecoveryCandidateOutcome::UnknownLegacyOwnership)
+                .or_default() += 1;
         }
     }
-    if pending == 0 && unresolved == 0 && invalid == 0 {
-        return Ok(None);
+
+    let actionable = outcomes
+        .iter()
+        .filter(|(outcome, _)| **outcome != RecoveryCandidateOutcome::AlreadyApplied)
+        .map(|(outcome, count)| (*outcome, *count))
+        .collect::<Vec<_>>();
+    let mut events = vec![CoreEvent::AsrRecoveryCandidatesChanged {
+        candidates: replayable,
+    }];
+    if actionable.is_empty() {
+        return Ok(events);
     }
 
-    let mut details = Vec::new();
-    if pending > 0 {
-        details.push(format!("未反映の記録がある候補: {pending} 件"));
-    }
-    if unresolved > 0 {
-        details.push(format!("所有関係を確定できない候補: {unresolved} 件"));
-    }
-    if invalid > 0 {
-        details.push(format!("整合性を確認できない候補: {invalid} 件"));
-    }
-    Ok(Some(asr_recovery_notice(
+    let label = |outcome| match outcome {
+        RecoveryCandidateOutcome::Replayable => "再確認が必要な未反映候補",
+        RecoveryCandidateOutcome::InterruptedCandidate => "中断した認識の復旧候補",
+        RecoveryCandidateOutcome::AlreadyApplied => "適用済み候補",
+        RecoveryCandidateOutcome::StaleRevision => "文書世代が古い候補",
+        RecoveryCandidateOutcome::UnknownLegacyOwnership => "所有情報がない候補",
+        RecoveryCandidateOutcome::OwnerMismatch => "所有者が一致しない候補",
+        RecoveryCandidateOutcome::JournalCorruption => "破損したジャーナル",
+        RecoveryCandidateOutcome::JournalReadFailure => "ジャーナル読み取り失敗",
+        RecoveryCandidateOutcome::JournalChanged => "検査後に変化したジャーナル",
+        RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy => {
+            "未対応のLifecycle/ReplayPolicy候補"
+        }
+        RecoveryCandidateOutcome::CursorUnavailableOrAhead => "カーソル不整合候補",
+    };
+    let details = actionable
+        .into_iter()
+        .map(|(outcome, count)| format!("{}: {count} 件", label(outcome)))
+        .collect::<Vec<_>>();
+    events.push(asr_recovery_notice(
         "asrRecoveryReviewRequired",
         format!(
             "前回の文字起こしに関する保全データを検出しました（{}）。この検査では再生・修復・削除・保存を行っていません。",
             details.join("、")
         ),
-    )))
+    ));
+    Ok(events)
 }
 
 #[cfg(test)]
@@ -808,6 +968,7 @@ mod startup_recovery_inspection_tests {
     const PROJECT_ID: &str = "project000000001";
     const JOB_ID: &str = "job0000000000001";
     const DOCUMENT_REVISION: &str = "0000000000000001";
+    const CONTENT_EPOCH: &str = "aaaaaaaaaaaaaaaa";
     const GENERATION: u64 = 7;
 
     struct Fixture {
@@ -815,10 +976,11 @@ mod startup_recovery_inspection_tests {
         journal_path: std::path::PathBuf,
         journal_id: String,
         session_id: String,
+        terminal_sequence: u64,
     }
 
     impl Fixture {
-        fn new(label: &str, append_event: bool) -> Self {
+        fn new(label: &str, append_event: bool, append_terminal: bool) -> Self {
             let directory = std::env::temp_dir().join(format!(
                 "j2-6-startup-inspection-{label}-{}",
                 std::process::id()
@@ -827,16 +989,22 @@ mod startup_recovery_inspection_tests {
             fs::create_dir_all(&directory).unwrap();
             let owner = JournalOwner::new(PROJECT_ID, JOB_ID, GENERATION).unwrap();
             let journal_path = directory.join("owned.journal");
-            let (journal_id, session_id) = {
+            let (journal_id, session_id, terminal_sequence) = {
                 let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
                 if append_event {
                     journal
                         .append(GENERATION, &AsrEvent::new(EventKind::Final, "preserve"))
                         .unwrap();
                 }
+                let terminal_sequence = if append_terminal {
+                    journal.append_terminal(GENERATION).unwrap()
+                } else {
+                    journal.last_sequence()
+                };
                 (
                     journal.journal_id().unwrap().to_owned(),
                     journal.session_id().unwrap().to_owned(),
+                    terminal_sequence,
                 )
             };
             Self {
@@ -844,6 +1012,7 @@ mod startup_recovery_inspection_tests {
                 journal_path,
                 journal_id,
                 session_id,
+                terminal_sequence,
             }
         }
 
@@ -855,17 +1024,19 @@ mod startup_recovery_inspection_tests {
                 generation: GENERATION,
                 session_id: self.session_id.clone(),
                 document_revision: DOCUMENT_REVISION.into(),
-                lifecycle: RecoveryLifecycle::Active,
+                lifecycle: RecoveryLifecycle::Completed,
                 replay_policy: RecoveryReplayPolicy::AppendOnly,
-                terminal_sequence: None,
+                terminal_sequence: Some(self.terminal_sequence),
             })
             .unwrap()
+            .with_content_epoch(domain::Id16::parse(CONTENT_EPOCH).unwrap())
         }
 
-        fn inspect(&self, applied: u64) -> Result<Option<contract::CoreEvent>, String> {
+        fn inspect(&self, applied: u64) -> Result<Vec<contract::CoreEvent>, String> {
             inspect_asr_recovery_candidates(
                 &self.directory,
                 PROJECT_ID,
+                Some(CONTENT_EPOCH),
                 &[self.binding()],
                 &HashMap::from([(self.journal_id.clone(), applied)]),
                 &HashSet::new(),
@@ -879,70 +1050,159 @@ mod startup_recovery_inspection_tests {
         }
     }
 
-    fn notice_code(event: contract::CoreEvent) -> String {
-        match event {
-            contract::CoreEvent::Notice { code, .. } => code,
-            other => panic!("expected recovery notice, got {other:?}"),
-        }
+    fn notice_code(events: &[contract::CoreEvent]) -> Option<String> {
+        events.iter().find_map(|event| match event {
+            contract::CoreEvent::Notice { code, .. } => Some(code.clone()),
+            _ => None,
+        })
+    }
+
+    fn notice_message(events: &[contract::CoreEvent]) -> Option<&str> {
+        events.iter().find_map(|event| match event {
+            contract::CoreEvent::Notice { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
     }
 
     #[test]
-    fn active_binding_reports_only_records_after_snapshot_cursor() {
-        let fixture = Fixture::new("pending", true);
+    fn completed_binding_reports_only_records_after_snapshot_cursor() {
+        let fixture = Fixture::new("pending", true, true);
 
-        let event = fixture.inspect(0).unwrap().expect("pending record notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            contract::CoreEvent::AsrRecoveryCandidatesChanged { candidates }
+                if candidates.len() == 1
+        )));
 
+        let events = fixture.inspect(1).unwrap();
         assert!(
-            fixture.inspect(1).unwrap().is_none(),
+            notice_code(&events).is_none(),
             "a snapshot cursor covering the journal must not report recovery work"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            contract::CoreEvent::AsrRecoveryCandidatesChanged { candidates }
+                if candidates.is_empty()
+        )));
+    }
+
+    #[test]
+    fn stale_content_epoch_is_classified_without_replay() {
+        let fixture = Fixture::new("stale-epoch", true, true);
+        let events = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some("bbbbbbbbbbbbbbbb"),
+            &[fixture.binding()],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(
+            notice_message(&events).is_some_and(|message| message.contains("文書世代が古い候補"))
+        );
+    }
+
+    #[test]
+    fn active_binding_with_existing_terminal_marker_is_an_interrupted_candidate() {
+        let fixture = Fixture::new("active-lifecycle", true, true);
+        let mut binding = fixture.binding();
+        binding.lifecycle = RecoveryLifecycle::Active;
+        binding.terminal_sequence = None;
+        let events = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some(CONTENT_EPOCH),
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(
+            notice_message(&events)
+                .is_some_and(|message| message.contains("中断した認識の復旧候補"))
+        );
+    }
+
+    #[test]
+    fn active_binding_without_terminal_marker_is_an_interrupted_candidate() {
+        let fixture = Fixture::new("active-candidate", true, false);
+        let mut binding = fixture.binding();
+        binding.lifecycle = RecoveryLifecycle::Active;
+        binding.terminal_sequence = None;
+        let events = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some(CONTENT_EPOCH),
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(
+            notice_message(&events)
+                .is_some_and(|message| message.contains("中断した認識の復旧候補"))
         );
     }
 
     #[test]
     fn active_binding_with_missing_journal_is_unresolved_not_adopted() {
-        let fixture = Fixture::new("missing", false);
+        let fixture = Fixture::new("missing", false, true);
         fs::remove_file(&fixture.journal_path).unwrap();
         fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
 
-        let event = fixture.inspect(0).unwrap().expect("missing journal notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
     }
 
     #[test]
     fn owner_binding_mismatch_is_unresolved_and_never_replayed() {
-        let fixture = Fixture::new("owner-mismatch", true);
+        let fixture = Fixture::new("owner-mismatch", true, true);
         let mut binding = fixture.binding();
         binding.job_id = "job0000000000002".into();
 
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
+            Some(CONTENT_EPOCH),
             &[binding],
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("owner mismatch notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        .unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
 
         let mut wrong_session = fixture.binding();
         wrong_session.session_id = "f".repeat(32);
-        let event = inspect_asr_recovery_candidates(
+        let events = inspect_asr_recovery_candidates(
             &fixture.directory,
             PROJECT_ID,
+            Some(CONTENT_EPOCH),
             &[wrong_session],
             &HashMap::from([(fixture.journal_id.clone(), 0)]),
             &HashSet::new(),
         )
-        .unwrap()
-        .expect("session mismatch notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        .unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
     }
 
     #[test]
     fn torn_tail_is_reported_without_truncating_source_journal() {
-        let fixture = Fixture::new("torn-tail", true);
+        let fixture = Fixture::new("torn-tail", true, true);
         {
             let mut file = fs::OpenOptions::new()
                 .append(true)
@@ -953,18 +1213,24 @@ mod startup_recovery_inspection_tests {
         }
         let before = fs::read(&fixture.journal_path).unwrap();
 
-        let event = fixture.inspect(0).unwrap().expect("corrupt journal notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(0).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
         assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
     }
 
     #[test]
     fn cursor_ahead_is_reported_without_mutating_journal() {
-        let fixture = Fixture::new("cursor-ahead", true);
+        let fixture = Fixture::new("cursor-ahead", true, true);
         let before = fs::read(&fixture.journal_path).unwrap();
 
-        let event = fixture.inspect(2).unwrap().expect("cursor-ahead notice");
-        assert_eq!(notice_code(event), "asrRecoveryReviewRequired");
+        let events = fixture.inspect(2).unwrap();
+        assert_eq!(
+            notice_code(&events).as_deref(),
+            Some("asrRecoveryReviewRequired")
+        );
         assert_eq!(fs::read(&fixture.journal_path).unwrap(), before);
     }
 }

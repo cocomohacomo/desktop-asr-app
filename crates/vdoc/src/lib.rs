@@ -16,6 +16,7 @@
 
 mod applied;
 mod backup;
+mod content_epoch;
 mod convert;
 mod error;
 mod history;

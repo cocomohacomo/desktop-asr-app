@@ -228,6 +228,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_unsaved: Option<bool>,
     },
+    /// Open and replay one exact, previously inspected project-owned ASR journal.
+    /// The source journal and owner sidecar are retained; recovery is acknowledged only
+    /// after a durable final snapshot has been reopened and verified.
+    #[serde(rename_all = "camelCase")]
+    RecoverAsrJournal {
+        journal_id: String,
+    },
+    /// Refresh the read-only catalog of restart-recovery candidates for the open project.
+    RefreshAsrRecoveryCandidates,
     /// 今回は一覧から外す（ファイルは消さない。次の起動でまた出る）。
     #[serde(rename_all = "camelCase")]
     DiscardRecoveryLater {

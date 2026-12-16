@@ -68,6 +68,11 @@ impl TextStage {
         self.segments.clear();
     }
 
+    /// Whether this normalized/correction event still has a corresponding Final target.
+    pub(crate) fn has_final(&self, event: &AsrEvent) -> bool {
+        self.finals.contains_key(&key(event))
+    }
+
     /// 確定を Segment にした。
     pub(crate) fn record_final(&mut self, event: &AsrEvent, segment: SegmentId, body: &str) {
         self.finals.insert(key(event), segment);

@@ -8,6 +8,18 @@ use crate::common::{Id16, Progress, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
 use crate::status::StatusView;
 
+/// Safe, user-reviewable metadata for one project-owned ASR restart-recovery candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrRecoveryCandidateView {
+    pub journal_id: String,
+    pub job_id: String,
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// "active", "interrupted", or "completed".
+    pub lifecycle: String,
+}
+
 /// 文書・状態イベント。配送順は保証される。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
@@ -58,6 +70,11 @@ pub enum CoreEvent {
     },
     FeatureStates {
         features: Vec<FeatureEntry>,
+    },
+    /// Exact, validated restart-recovery candidates. Empty means no replayable candidates.
+    #[serde(rename_all = "camelCase")]
+    AsrRecoveryCandidatesChanged {
+        candidates: Vec<AsrRecoveryCandidateView>,
     },
     Notice {
         level: NoticeLevel,

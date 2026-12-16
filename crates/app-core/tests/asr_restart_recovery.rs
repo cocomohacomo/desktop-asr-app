@@ -1,0 +1,278 @@
+//! End-to-end actor orchestration tests for durable ASR restart recovery.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use app_core::{Core, CoreHandle, EngineAvailability, Services};
+use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+use contract::{Command, CommandResult, CoreEvent};
+use domain::{SampleRate, TranscriptDocument, testing::SequentialIdSource};
+use vdoc::{
+    JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle, RecoveryReplayPolicy,
+};
+
+fn temp_dir(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "app-core-asr-restart-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn empty_core() -> Core {
+    Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    )
+}
+
+fn save_core(core: &mut Core, path: &Path) {
+    let (request, _) = core.begin_save(path.to_str()).unwrap();
+    let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+    core.save_finished_with_id(request.save_id, Ok(outcome), None)
+        .unwrap();
+}
+
+fn subscribe(handle: &CoreHandle) -> Receiver<CoreEvent> {
+    let (sender, receiver) = mpsc::channel();
+    handle.subscribe(Box::new(move |event| sender.send(event.clone()).is_ok()));
+    receiver
+}
+
+fn wait_for(receiver: &Receiver<CoreEvent>, predicate: impl Fn(&CoreEvent) -> bool) -> CoreEvent {
+    loop {
+        let event = receiver
+            .recv_timeout(Duration::from_secs(15))
+            .expect("expected actor event was not delivered");
+        if predicate(&event) {
+            return event;
+        }
+    }
+}
+
+struct ActiveJournalFixture {
+    data_dir: PathBuf,
+    project_path: PathBuf,
+    journal_path: PathBuf,
+    owner_path: PathBuf,
+    journal_id: String,
+}
+
+fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
+    active_journal_fixture_with_event(label, AsrEvent::new(EventKind::Final, ""))
+}
+
+fn active_journal_fixture_with_event(label: &str, event: AsrEvent) -> ActiveJournalFixture {
+    let data_dir = temp_dir(label);
+    let asr_dir = data_dir.join("asr");
+    std::fs::create_dir_all(&asr_dir).unwrap();
+    let project_path = data_dir.join("project.vdoc");
+    let journal_path = asr_dir.join("owned.journal");
+
+    let mut core = empty_core();
+    // A user-originated mutation establishes the semantic content epoch.
+    assert_eq!(
+        core.execute(&Command::CreateSpeaker {
+            name: "Speaker 1".into(),
+        })
+        .0,
+        CommandResult::Accepted
+    );
+    let epoch = core
+        .project_state()
+        .content_epoch()
+        .unwrap()
+        .expect("new project must have a semantic content epoch");
+    let project_id = core.project_state().project_id().to_string();
+    let job_id = "job0000000000001";
+    let generation = 7;
+    let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+    let (journal_id, session_id, owner_path) = {
+        let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
+        journal.append(generation, &event).unwrap();
+        (
+            journal.journal_id().unwrap().to_owned(),
+            journal.session_id().unwrap().to_owned(),
+            journal.owner_path(),
+        )
+    };
+    let binding = JournalRecoveryBinding::new(JournalRecoveryBindingInput {
+        journal_id: journal_id.clone(),
+        project_id,
+        job_id: job_id.into(),
+        generation,
+        session_id,
+        document_revision: "cccccccccccccccc".into(),
+        lifecycle: RecoveryLifecycle::Active,
+        replay_policy: RecoveryReplayPolicy::AppendOnly,
+        terminal_sequence: None,
+    })
+    .unwrap()
+    .with_content_epoch(epoch);
+    core.upsert_journal_recovery_binding(binding).unwrap();
+    save_core(&mut core, &project_path);
+
+    ActiveJournalFixture {
+        data_dir,
+        project_path,
+        journal_path,
+        owner_path,
+        journal_id,
+    }
+}
+
+fn open_project_with_data_dir(
+    project_path: &Path,
+    data_dir: &Path,
+) -> (CoreHandle, Receiver<CoreEvent>) {
+    let handle = CoreHandle::spawn(empty_core());
+    let events = subscribe(&handle);
+    handle.attach(
+        Services {
+            data_dir: Some(data_dir.to_path_buf()),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("restart recovery test".into()),
+    );
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: project_path.to_string_lossy().into_owned(),
+            discard_unsaved: Some(true),
+        }),
+        CommandResult::Accepted
+    );
+    (handle, events)
+}
+
+#[test]
+fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_verified() {
+    let fixture = active_journal_fixture("active-success");
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+    assert_eq!(
+        handle.execute(Command::RecoverAsrJournal {
+            journal_id: fixture.journal_id.clone(),
+        }),
+        CommandResult::Accepted
+    );
+    let completed = wait_for(&events, |event| {
+        matches!(
+            event,
+            CoreEvent::Notice { code, .. } if code == "asrRecoveryCompleted"
+        )
+    });
+    assert!(matches!(
+        completed,
+        CoreEvent::Notice { message, .. }
+            if message.contains("最終スナップショット") && message.contains("保持")
+    ));
+
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    let bindings = reopened.preserved.journal_recovery_bindings().unwrap();
+    let binding = bindings
+        .iter()
+        .find(|binding| binding.journal_id == fixture.journal_id)
+        .expect("recovered binding must remain durable");
+    assert_eq!(binding.lifecycle, RecoveryLifecycle::Interrupted);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        binding.terminal_sequence.unwrap()
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
+#[test]
+fn actor_rejects_recovery_when_project_has_uncommitted_changes() {
+    let fixture = active_journal_fixture("dirty-reject");
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    assert_eq!(
+        handle.execute(Command::CreateSpeaker {
+            name: "Unsaved speaker".into(),
+        }),
+        CommandResult::Accepted
+    );
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(matches!(
+        result,
+        CommandResult::Rejected {
+            code: contract::RejectCode::Locked,
+            ..
+        }
+    ));
+    assert!(fixture.journal_path.exists());
+    assert!(fixture.owner_path.exists());
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
+#[test]
+fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
+    let fixture = active_journal_fixture_with_event(
+        "unmatched-normalization",
+        AsrEvent::new(EventKind::Normalized, "normalized without a Final"),
+    );
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+    assert_eq!(
+        handle.execute(Command::RecoverAsrJournal {
+            journal_id: fixture.journal_id.clone(),
+        }),
+        CommandResult::Accepted
+    );
+    let failed = wait_for(
+        &events,
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed"),
+    );
+    assert!(matches!(
+        failed,
+        CoreEvent::Notice { message, .. }
+            if message.contains("再適用") && message.contains("保持")
+    ));
+
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    let binding = reopened
+        .preserved
+        .journal_recovery_bindings()
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.journal_id == fixture.journal_id)
+        .expect("boundary binding remains persisted after replay failure");
+    assert_eq!(binding.lifecycle, RecoveryLifecycle::Interrupted);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "a rejected normalization record must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
