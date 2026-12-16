@@ -730,17 +730,26 @@ impl Core {
                 "Restart recovery stream identity does not match its event payload.",
             ));
         }
-        if event.kind == EventKind::Partial {
-            return Err(reject(
-                "Partial ASR events cannot be applied during restart recovery.",
-            ));
-        }
+        // These event kinds are intentionally no-ops in the live Core event path.
+        // Consume them to preserve journal sequence continuity, but never materialize them
+        // as transcript content during restart recovery.
         if !matches!(
             event.kind,
-            EventKind::Final | EventKind::Normalized | EventKind::Correction
+            EventKind::Partial
+                | EventKind::Final
+                | EventKind::Speaker
+                | EventKind::Polished
+                | EventKind::Metrics
+                | EventKind::Error
+                | EventKind::Turn
+                | EventKind::Overlap
+                | EventKind::Relabel
+                | EventKind::LlmContext
+                | EventKind::Correction
+                | EventKind::Normalized
         ) {
             return Err(reject(
-                "Unsupported ASR event kinds cannot be acknowledged during restart recovery.",
+                "Unknown ASR event kinds cannot be acknowledged during restart recovery.",
             ));
         }
         if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
