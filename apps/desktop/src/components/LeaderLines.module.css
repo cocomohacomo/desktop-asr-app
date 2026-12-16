@@ -1,0 +1,33 @@
+/* タイムラインと本文のあいだの引出線（APP-01 v3.0 段階 5）。 */
+.gutter {
+  position: relative;
+  flex: 0 0 28px;
+  width: 28px;
+  min-height: 0;
+  overflow: visible;
+  background: var(--bg-panel);
+  pointer-events: none;
+}
+
+.svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+}
+
+.line {
+  fill: none;
+  stroke-width: 1;
+  opacity: 0.35;
+}
+
+.strong {
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.outside {
+  stroke-dasharray: 2 3;
+  opacity: 0.2;
+}

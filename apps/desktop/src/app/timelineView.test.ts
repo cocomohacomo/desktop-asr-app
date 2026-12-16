@@ -9,6 +9,12 @@ import {
   speakerColorIndex,
   tickStepSeconds,
   TIMELINE_DEFAULT_ZOOM,
+  TIMELINE_PAD,
+  leaderPath,
+  samplesAtY,
+  segmentAtTime,
+  timelineScrollFor,
+  timelineY,
   visibleRange,
 } from "./timelineView.ts";
 
@@ -66,5 +72,34 @@ describe("timelineView", () => {
     // 4px/s でスクロール 400、基準 100px → 125 秒。8px/s では 1000-100=900。
     expect(anchoredScroll(400, 100, 4, 8)).toBe(900);
     expect(anchoredScroll(0, 0, 4, 1)).toBe(0);
+  });
+});
+
+describe("タイムラインと本文の対応", () => {
+  const segs = [
+    { start: 0, end: 10 },
+    { start: 20, end: 30 },
+    { start: 30, end: 50 },
+  ];
+  it("時刻からセグメントと位置を引く（すき間は次、末尾より後は最後）", () => {
+    expect(segmentAtTime(segs, 5)).toEqual({ index: 0, fraction: 0.5 });
+    expect(segmentAtTime(segs, 15)).toEqual({ index: 1, fraction: 0 });
+    expect(segmentAtTime(segs, 40)).toEqual({ index: 2, fraction: 0.5 });
+    expect(segmentAtTime(segs, 99)).toEqual({ index: 2, fraction: 1 });
+    expect(segmentAtTime([], 5)).toBeNull();
+  });
+  it("y と時刻を行き来できる", () => {
+    const y = timelineY(32_000, 16_000, 4);
+    expect(y).toBe(TIMELINE_PAD + 8);
+    expect(samplesAtY(y, 16_000, 4)).toBe(32_000);
+    expect(samplesAtY(0, 16_000, 4)).toBe(0);
+  });
+  it("本文の基準の時刻がタイムラインの同じ高さに来る", () => {
+    // 1 秒目（16000）が上端から 100px に来る: y=12+4=16 → scrollTop 0 に丸める
+    expect(timelineScrollFor({ start: 0, end: 32_000 }, 0.5, 100, 16_000, 4)).toBe(0);
+    expect(timelineScrollFor({ start: 160_000, end: 160_000 }, 0, 10, 16_000, 4)).toBe(42);
+  });
+  it("引出線は両端で水平", () => {
+    expect(leaderPath(10, 30, 32)).toBe("M0 10.0C16 10.0 16 30.0 32 30.0");
   });
 });

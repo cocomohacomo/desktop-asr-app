@@ -1085,6 +1085,7 @@ export function Transcript({
           { "--segment-gap": `${segmentGap}px` } as CSSProperties
         }
         ref={bodyRef}
+        data-transcript-body=""
         tabIndex={-1}
         onScroll={() => onUserScrollTranscript?.()}
         onBlur={(event) => {

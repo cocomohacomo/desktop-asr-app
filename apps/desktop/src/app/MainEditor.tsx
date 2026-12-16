@@ -24,6 +24,7 @@ import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
+import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline } from "../components/Timeline.tsx";
 import { Transcript } from "../components/Transcript.tsx";
 import { loadTimelineZoom } from "./timelineView.ts";
@@ -110,6 +111,7 @@ export function MainEditor({
     () => loadPref(SHOW_SPEAKERS_KEY) !== "0",
   );
   const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
+  const timelineScrollRef = useRef<HTMLDivElement>(null);
   /** 本文のその発話へ移る（同じ発話へ続けて移るときも scrollIntoView させる）。 */
   const jumpToSegment = (segmentId: string) => {
     setFocusSegmentId(null);
@@ -380,6 +382,14 @@ export function MainEditor({
               void session.run({ type: "Seek", position: Math.round(position) })
             }
             onJumpToSegment={jumpToSegment}
+            scrollRef={timelineScrollRef}
+          />
+          <LeaderLines
+            document={session.document}
+            zoom={timelineZoom}
+            timelineRef={timelineScrollRef}
+            activeSegmentId={activeSegmentId}
+            selectedSegments={selectedSegments}
           />
             <Transcript
               document={session.document}

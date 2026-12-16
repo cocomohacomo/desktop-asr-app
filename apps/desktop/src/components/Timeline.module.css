@@ -115,7 +115,7 @@
 /* セグメントの帯（話者の色）。 */
 .band {
   position: absolute;
-  left: 52px;
+  left: 86px;
   width: 12px;
   padding: 0;
   border: none;
@@ -130,7 +130,7 @@
 }
 
 .active {
-  left: 49px;
+  left: 83px;
   width: 18px;
   opacity: 1;
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);

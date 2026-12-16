@@ -95,3 +95,52 @@ export function anchoredScroll(
   const seconds = (scrollTop + anchorY) / fromPps;
   return Math.max(0, seconds * toPps - anchorY);
 }
+
+/** タイムラインの上下の余白（px）。先頭・末尾の帯が端に貼りつかないように。 */
+export const TIMELINE_PAD = 12;
+
+/** その時刻（サンプル）のタイムライン上の y（px、トラックの上端から）。 */
+export function timelineY(samples: number, rate: number, pps: number): number {
+  return TIMELINE_PAD + (samples / rate) * pps;
+}
+
+/** タイムライン上の y（px）の時刻（サンプル、0 以上）。 */
+export function samplesAtY(y: number, rate: number, pps: number): number {
+  return Math.max(0, ((y - TIMELINE_PAD) / pps) * rate);
+}
+
+/**
+ * その時刻を含むセグメント、無ければ次に始まるセグメントの添字と、その中での位置（0〜1）。
+ * 最後のセグメントより後なら最後のセグメントの末尾。セグメントが無ければ null。
+ */
+export function segmentAtTime(
+  segments: readonly Pick<SegmentView, "start" | "end">[],
+  samples: number,
+): { index: number; fraction: number } | null {
+  if (segments.length === 0) return null;
+  const [index] = visibleRange(segments, samples, samples);
+  if (index >= segments.length) return { index: segments.length - 1, fraction: 1 };
+  const segment = segments[index]!;
+  const span = segment.end - segment.start;
+  const fraction =
+    span > 0 ? Math.min(1, Math.max(0, (samples - segment.start) / span)) : 0;
+  return { index, fraction };
+}
+
+/** 本文のスクロールに合わせるタイムラインの scrollTop。基準の高さ（ビューポート上端から）に時刻を置く。 */
+export function timelineScrollFor(
+  segment: Pick<SegmentView, "start" | "end">,
+  fraction: number,
+  anchorOffset: number,
+  rate: number,
+  pps: number,
+): number {
+  const samples = segment.start + (segment.end - segment.start) * fraction;
+  return Math.max(0, timelineY(samples, rate, pps) - anchorOffset);
+}
+
+/** 引出線の形（ガターの左端の y1 から右端の y2 へ、なめらかに）。 */
+export function leaderPath(y1: number, y2: number, width: number): string {
+  const mid = width / 2;
+  return `M0 ${y1.toFixed(1)}C${mid} ${y1.toFixed(1)} ${mid} ${y2.toFixed(1)} ${width} ${y2.toFixed(1)}`;
+}

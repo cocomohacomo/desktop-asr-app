@@ -21,7 +21,9 @@ import {
   speakerColorIndex,
   tickStepSeconds,
   TIMELINE_DEFAULT_ZOOM,
+  TIMELINE_PAD as PAD,
   TIMELINE_ZOOM_PX_PER_SEC,
+  timelineY,
   visibleRange,
 } from "../app/timelineView.ts";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
@@ -40,10 +42,9 @@ export interface TimelineProps {
   onSeek: (position: number) => void;
   /** 帯を押した: 本文のそのセグメントへ移る。 */
   onJumpToSegment: (segmentId: string) => void;
+  /** スクロールする要素（本文との連動・引出線が使う）。 */
+  scrollRef?: RefObject<HTMLDivElement | null>;
 }
-
-/** 上下の余白（px）。先頭・末尾の帯が端に貼りつかないように。 */
-const PAD = 12;
 /** 表示範囲の外にも描いておく高さ（px）。 */
 const OVERSCAN = 400;
 
@@ -62,8 +63,10 @@ export function Timeline({
   selectedSegments,
   onSeek,
   onJumpToSegment,
+  scrollRef: outerScrollRef,
 }: TimelineProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const ownScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = outerScrollRef ?? ownScrollRef;
   const [view, setView] = useState({ top: 0, height: 600 });
   const rate = document?.audio?.sampleRate ?? 16_000;
   const pps = pxPerSecond(zoom);
@@ -78,7 +81,7 @@ export function Timeline({
     document?.audio?.totalSamples ?? 0,
     segments.at(-1)?.end ?? 0,
   );
-  const toY = (samples: number) => PAD + (samples / rate) * pps;
+  const toY = (samples: number) => timelineY(samples, rate, pps);
   const height = toY(totalSamples) + PAD;
 
   // 拡大・縮小: 基準の位置（ポインタ、キーなら上から 1/3）の時刻を保つ。
@@ -296,7 +299,7 @@ const Bands = memo(function Bands({
   return (
     <>
       {segments.slice(first, last).map((segment) => {
-        const top = PAD + (segment.start / rate) * pps;
+        const top = timelineY(segment.start, rate, pps);
         const bandHeight = Math.max(2, ((segment.end - segment.start) / rate) * pps - 1);
         const classes = [
           styles.band,
