@@ -360,7 +360,10 @@ impl Core {
     /// Rotate the semantic content epoch after a user-originated document mutation.
     /// Checkpoint saves and owning-journal ASR appends must not call this method.
     pub(crate) fn advance_content_epoch(&mut self) -> Id16 {
-        let epoch = self.ids.new_id(&|_| false);
+        let previous = self.project.preserved.content_epoch().ok().flatten();
+        let epoch = self
+            .ids
+            .new_id(&|candidate| previous.is_some_and(|old| old.as_str() == candidate));
         self.project.preserved.set_content_epoch(epoch);
         self.mark_changed();
         epoch
