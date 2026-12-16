@@ -1398,6 +1398,7 @@ mod cancelled_terminal_snapshot_tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
         let path = directory.join("owned.journal");
         let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
         let (journal_id, session_id, last_sequence) = {
@@ -1492,6 +1493,7 @@ mod cancelled_terminal_snapshot_tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
         let path = directory.join("owned.journal");
         let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
         let (journal_id, session_id, terminal_sequence) = {
