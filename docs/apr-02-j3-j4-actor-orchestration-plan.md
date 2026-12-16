@@ -1,0 +1,60 @@
+# J5 restart recovery actor orchestration plan
+
+Status: implementation branch opened from the CI-green J3/J4 primitives. Actor/Contract orchestration is the next backend slice. UI remains owned by Cursor and must not be edited here.
+
+## Baseline and merge gate
+
+- Source PR: #93, head `2730a686676a9f0f4eba327363c5214bd2ef0735`.
+- CI run #886 passed Frontend, Windows Rust, and Ubuntu Rust, including formatting, Clippy, and workspace tests.
+- Do not merge the source PR yet: it explicitly lacks the actor command that invokes the Core recovery primitives.
+- The source branch is 119 commits ahead and 23 commits behind current main. Reconcile that divergence before proposing a merge; preserve all main/UI changes.
+
+## Remaining work, in dependency order
+
+1. **Actor/Contract command**
+   - Add a narrowly scoped command to request recovery for an exact journal identity, not a filesystem path supplied by the UI.
+   - Validate that the current project is open, writable, clean, not saving/recording/recognizing/re-recognizing, and owns the edit lock.
+   - Resolve the candidate only from the project's owned-journal discovery result and exact persisted binding. Never adopt unbound or legacy journals.
+   - Return deterministic rejection codes/messages for stale candidate, owner mismatch, unsupported lifecycle/policy, lock conflict, and I/O failure.
+   - Regenerate/verify contract TypeScript bindings from Rust; do not hand-edit generated UI files.
+
+2. **Actor-owned recovery transaction**
+   - Retain an explicit transaction state keyed by a monotonic token and exact project identity/revision/binding.
+   - Reopen and revalidate the journal under the lock-owning reader before mutating Core.
+   - For Active bindings, stage Active -> Interrupted at the validated journal end, then persist and reopen-verify that boundary snapshot before replay.
+   - For already Interrupted/Completed bindings, open the existing durable boundary plan and verify its exact boundary before replay.
+   - Replay records sequentially through the separate Core restart-replay API. Never route through the live recognition callback path.
+   - Stop immediately on sequence gaps, changed-after-validation, invalid generation/stream/payload, unresolved speaker mapping, or unavailable normalization target.
+   - Keep the reader lock and source journal/owner sidecar until the final save is confirmed and reopened verification succeeds.
+   - Persist the final snapshot and verify project ID, document, content epoch, exact binding, terminal sequence, and applied cursor.
+   - On any failure, do not delete or acknowledge source data. Restore/retain a safe dirty or unresolved state and emit a typed notice; never report success based only on in-memory mutation.
+
+3. **Actor tests**
+   - End-to-end command tests for Active and Interrupted candidates.
+   - Rejection tests for dirty/read-only/saving/recording/recognizing projects, wrong project/job/session/generation, stale epoch, missing journal, owner sidecar mismatch, unsupported policy, and lock contention.
+   - Fault injection at boundary save, boundary reopen verification, each replay record, final save, and final reopen verification.
+   - Assert no source journal or owner sidecar is removed in any failure path.
+   - Assert duplicate invocation cannot start a second transaction and stale completions cannot mutate a switched project.
+
+4. **Contract/UI handoff**
+   - Document the new command and notice/rejection contract for Cursor.
+   - Cursor owns the UI trigger, confirmation UX, progress display, and generated frontend integration. Do not modify UI source files in this branch.
+
+5. **Integration and release gates**
+   - Reconcile this branch with the latest main without overwriting Cursor changes.
+   - Run three independent deep-review passes: state machine/invariants; concurrency and crash windows; API compatibility/error taxonomy.
+   - Fix all findings, inspect the complete diff, and only then submit CI.
+   - Require green formatting, no-network guard, Linux Rust, Windows Rust, and Frontend checks before merge.
+
+## State machine to implement
+
+`Idle -> Validating -> BoundarySaving (Active only) -> BoundaryVerified -> Replaying -> FinalSaving -> FinalVerified -> Completed`
+
+Every nonterminal state may transition to `FailedRetained`. `FailedRetained` keeps source journal data and emits a reasoned notice. A transaction token, project ID, snapshot revision, binding equality, content epoch, and journal identity must be rechecked at every asynchronous completion boundary.
+
+## Non-goals for this slice
+
+- No journal or sidecar cleanup/deletion.
+- No UI implementation in this branch.
+- No change to the live ASR apply path.
+- No automatic replay during project open; startup inspection remains read-only.
