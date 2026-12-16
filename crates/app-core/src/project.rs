@@ -682,11 +682,11 @@ impl Core {
         result: Result<SaveOutcome, VdocError>,
         cached: Option<AudioSource>,
     ) -> Option<Vec<CoreEvent>> {
-        if !self
+        if self
             .project
             .saving
             .as_ref()
-            .is_some_and(|job| job.id == save_id)
+            .is_none_or(|job| job.id != save_id)
         {
             return None;
         }
