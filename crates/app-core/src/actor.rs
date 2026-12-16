@@ -2618,6 +2618,10 @@ fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message
                 Message::Saved(done) => {
                     actor.handle(Message::Saved(done));
                 }
+                Message::ContinueRecovery(token) => {
+                    let events = actor.replay_pending_journal(token);
+                    actor.broadcast(&events);
+                }
                 _ => {}
             }
         }
