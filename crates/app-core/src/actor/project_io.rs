@@ -633,8 +633,8 @@ fn inspect_asr_recovery_candidates(
             record(RecoveryCandidateOutcome::StaleRevision);
             continue;
         }
-        // Active bindings may be frozen as Interrupted only when the journal itself
-        // validates and has no terminal marker. ReplaceExisting is never append-replayed.
+        // Active bindings may be frozen as Interrupted only after full journal validation.
+        // ReplaceExisting is never append-replayed.
         let active_candidate = binding.lifecycle == vdoc::RecoveryLifecycle::Active;
         if binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
             || (active_candidate && binding.terminal_sequence.is_some())
