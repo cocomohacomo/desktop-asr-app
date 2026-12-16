@@ -304,7 +304,9 @@ impl Preserved {
         };
         if !matches!(
             existing.lifecycle,
-            RecoveryLifecycle::Completed | RecoveryLifecycle::Cancelled
+            RecoveryLifecycle::Completed
+                | RecoveryLifecycle::Cancelled
+                | RecoveryLifecycle::Interrupted
         ) || existing.terminal_sequence != Some(terminal_sequence)
         {
             return Ok(false);
