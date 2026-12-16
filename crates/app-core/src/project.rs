@@ -1700,7 +1700,8 @@ mod cancelled_terminal_snapshot_tests {
         })
         .unwrap()
         .with_content_epoch(epoch);
-        core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        core.upsert_journal_recovery_binding(binding.clone())
+            .unwrap();
         save_initial_project(&mut core, &directory.join("bound.vdoc"));
 
         let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
@@ -1762,7 +1763,8 @@ mod cancelled_terminal_snapshot_tests {
         })
         .unwrap()
         .with_content_epoch(epoch);
-        core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        core.upsert_journal_recovery_binding(binding.clone())
+            .unwrap();
         save_initial_project(&mut core, &directory.join("bound.vdoc"));
         let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
         let record = plan.next_record().unwrap().unwrap();
