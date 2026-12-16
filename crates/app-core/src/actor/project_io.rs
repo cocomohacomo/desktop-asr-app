@@ -1372,15 +1372,14 @@ mod restart_recovery_save_failure_tests {
     fn direct_actor(fixture: &Fixture) -> (Actor, Receiver<Message>) {
         let (sender, receiver) = mpsc::channel();
         let mut actor = Actor::new_for_test(empty_core(), sender);
-        actor.handle(Message::Attach(
-            Box::new(Services {
-                data_dir: Some(fixture.data_dir.clone()),
-                ..Services::default()
-            }),
-            EngineAvailability::Unavailable("recovery actor unit test".into()),
-        ));
-        let (result, _) = actor.open_project(&fixture.project_path.to_string_lossy(), true);
+        actor
+            .maintenance
+            .set_asr_dir_for_test(fixture.data_dir.join("asr"));
+        let acquired = crate::lock::acquire(&fixture.project_path, &actor.lock_owner);
+        let opened = vdoc::open(&fixture.project_path).unwrap();
+        let (result, _) = actor.core.open_project(opened, None, true);
         assert_eq!(result, CommandResult::Accepted);
+        actor.take_lock(&fixture.project_path, acquired);
         (actor, receiver)
     }
 
