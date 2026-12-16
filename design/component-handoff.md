@@ -24,10 +24,13 @@
   `radius.sm` / `md` / `lg` は 2 / 4 / 8 px。
 - **画面寸法**：`layout.header.height` 44 px はタイトル行のみ。
   `layout.status.height` 32 px を合わせた固定領域は 76 px。
-  `layout.left.width` 259、`layout.right.width` 288、
-  `layout.waveform.width` 223 px は1440 px幅の見本の値。
-  可変幅では初期比率18% / 62% / 20%、波形は中央の約25%を目安とし、
-  `layout.center.minWidth` 640 px は中央ワークスペースの下限とする。
+  `layout.left.width` 259（チャンク・発話）、`layout.right.width` 288
+  （波形）は1440 px幅の標準。左右とも「狭い・標準・広い」
+  （左 220 / 259 / 340、右 240 / 288 / 400）と境界のドラッグで変えられ、
+  この PC に保存する。`layout.waveform.width` は廃止（v2.9 で波形は
+  右ペインへ移った）。
+  `layout.center.minWidth` 640 px は中央ワークスペースの下限で、割るときは
+  右、次に左を自動で畳む（保存しない）。
   実際の折りたたみ閾値や DPI での表示は実装後に検証する。
 
 ## 採用する部品名と状態
@@ -41,7 +44,11 @@
   `persistence` 失敗、`limitedByMemory` をラベルで区別する。
   優先度は音声保全障害 > 保存失敗 > エラー > 録音 > ASR > 保存 >
   その他。録音・認識・保存を単一の排他状態に統合しない。
-  `PaneResizer` は `default` / `hover` / `focused`。
+  `PaneResizer` は `default` / `hover` / `focused`
+  （実装: `components/PaneResizer.tsx`。←/→ 16 px、Home・ダブルクリックで標準幅）。
+  `SettingsPanel`（歯車のオーバーレイ、基本・詳細の切替）、
+  `InfoTip`（i アイコンで説明の吹き出し。注意は warn 色）、
+  `ChunkLiveSummary`（左ペイン上部の今の認識）を v2.9 で追加。
 - **操作・入力**：`Button`（指示書の `LabeledButton`）、
   `IconButton`、`SplitButton`、`Toggle`、`SegmentedControl`、
   `Dropdown`、`SearchField`。`Button` と `IconButton` は `default` /

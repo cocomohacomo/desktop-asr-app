@@ -14,13 +14,12 @@ describe("settingsMap", () => {
     }
   });
 
-  it("認識設定ペインの行は節の見出しで範囲を示す（C2）", () => {
+  it("設定のパネルの行はパネルを開く（R5）", () => {
     for (const s of SETTINGS_MAP) {
-      if (!s.where.startsWith("編集画面 › 認識設定 › ")) continue;
+      if (!s.where.startsWith("編集画面 › 設定（歯車） › ")) continue;
       expect(s.target).toEqual({ kind: "asrPane" });
-      if (s.scope === "プロジェクト")
-        expect(s.where).toMatch("このプロジェクト");
     }
+    expect(SETTINGS_MAP.some((s) => s.where.includes("認識設定"))).toBe(false);
     expect(SETTINGS_MAP.find((s) => s.name === "辞書と用語")?.target).toEqual({
       kind: "library",
       tab: "dictionaries",

@@ -9,8 +9,11 @@
 }
 
 .workspace {
+  --pane-left: var(--pane-left-width, var(--layout-left-width));
+  --pane-right: var(--pane-right-width, var(--layout-right-width));
+  position: relative;
   display: grid;
-  grid-template-columns: var(--layout-left-width) minmax(0, 1fr) var(--layout-right-width);
+  grid-template-columns: var(--pane-left) minmax(0, 1fr) var(--pane-right);
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
@@ -72,11 +75,11 @@
 }
 
 .leftCollapsed {
-  grid-template-columns: 40px minmax(0, 1fr) var(--layout-right-width);
+  grid-template-columns: 40px minmax(0, 1fr) var(--pane-right);
 }
 
 .rightCollapsed {
-  grid-template-columns: var(--layout-left-width) minmax(0, 1fr) 40px;
+  grid-template-columns: var(--pane-left) minmax(0, 1fr) 40px;
 }
 
 .leftCollapsed.rightCollapsed {

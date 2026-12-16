@@ -11,11 +11,17 @@
 }
 
 .title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 0;
   font-size: var(--type-heading-size);
 }
 
 .subtitle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: var(--space-3) 0 0;
   font-size: var(--type-meta-size);
   color: var(--text-primary);
@@ -83,4 +89,8 @@
   color: var(--text-secondary);
   font-family: var(--type-mono);
   font-size: var(--type-meta-size);
+}
+
+.titleAction {
+  margin-left: auto;
 }

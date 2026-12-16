@@ -1,5 +1,6 @@
 import { Button } from "./Button.tsx";
 import { SETTINGS_MAP, type SettingTarget } from "../app/settingsMap.ts";
+import { InfoTip } from "./InfoTip.tsx";
 import styles from "./SettingsMap.module.css";
 
 /** 設定の置き場所（UX-17）: どの設定がどの範囲で、どこで変えるか。 */
@@ -25,11 +26,13 @@ export function SettingsMap({
     target.kind === "asrPane" || target.kind === "editor";
   return (
     <section className={styles.panel} aria-label="設定の置き場所">
-      <h2 className={styles.heading}>設定の置き場所</h2>
-      <p className={styles.note}>
-        「アプリ共通」はすべてのプロジェクト、「プロジェクト」は開いているプロジェクトだけ、「この
+      <h2 className={styles.heading}>
+        設定の置き場所
+        <InfoTip label="範囲の説明">
+          「アプリ共通」はすべてのプロジェクト、「プロジェクト」は開いているプロジェクトだけ、「この
         PC」はこの PC だけに効きます。
-      </p>
+        </InfoTip>
+      </h2>
       <table className={styles.table}>
         <thead>
           <tr>

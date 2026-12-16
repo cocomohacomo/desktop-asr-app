@@ -102,7 +102,7 @@ export function AppHeader({
         />
         <IconButton
           icon={Settings}
-          label="設定（認識設定・エンジンの状態・表示）"
+          label="設定（認識・話者と辞書・エンジン・表示）"
           pressed={settingsOpen}
           aria-expanded={settingsOpen}
           onClick={onOpenSettings}

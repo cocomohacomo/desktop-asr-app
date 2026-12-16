@@ -55,8 +55,6 @@ export interface WaveformProps {
   onResync: () => void;
   onCollapse?: () => void;
   onCommand: (command: Command) => Promise<CommandResult>;
-  /** 左のチャンクペインに収める（幅は親に合わせる）。 */
-  embedded?: boolean;
   selectedChunkIds?: ReadonlySet<string>;
   onSelectChunk?: (chunkId: string, event: MouseEvent) => void;
   /** 本文でキャレットがある発話。無ければ再生位置の発話を濃くする。 */
@@ -96,7 +94,6 @@ export function Waveform({
   onResync,
   onCollapse,
   onCommand,
-  embedded = false,
   selectedChunkIds,
   onSelectChunk,
   activeSegmentId = null,
@@ -478,23 +475,21 @@ export function Waveform({
 
   return (
     <aside
-      className={[styles.pane, embedded ? styles.embedded : ""].join(" ")}
+      className={styles.pane}
       aria-label="縦型波形"
     >
       <div className={styles.header}>
-        {(!embedded || onCollapse) && (
-          <div className={styles.headRow}>
-            {!embedded && <h2 className={styles.title}>波形</h2>}
-            <span className={styles.spacer} />
-            {onCollapse && (
-              <IconButton
-                icon={PanelRightClose}
-                label={hideHint}
-                onClick={onCollapse}
-              />
-            )}
-          </div>
-        )}
+        <div className={styles.headRow}>
+          <h2 className={styles.title}>波形</h2>
+          <span className={styles.spacer} />
+          {onCollapse && (
+            <IconButton
+              icon={PanelRightClose}
+              label={hideHint}
+              onClick={onCollapse}
+            />
+          )}
+        </div>
         <div className={styles.toolRow}>
           {canShowChannelView && (
             <button

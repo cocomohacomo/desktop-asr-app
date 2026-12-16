@@ -9,6 +9,9 @@
 }
 
 .heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 0;
   font-size: var(--type-body-size, 14px);
   font-weight: 600;

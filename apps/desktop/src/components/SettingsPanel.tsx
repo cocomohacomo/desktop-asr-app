@@ -1,9 +1,14 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { nextTrapIndex } from "../app/focusTrap.ts";
 import styles from "./SettingsPanel.module.css";
 
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
- * 右上の歯車から開く設定のパネル（認識設定・エンジンの状態・表示）。
- * 本文の上に重ねて出し、外を押す・Esc で閉じる。
+ * 右上の歯車から開く設定のパネル（認識・話者と辞書・エンジン・表示）。
+ * 本文の上に重ねて出し、外を押す・Esc で閉じる。開いている間は Tab をパネルの中で回し、
+ * 閉じたら開く前にフォーカスがあったところ（歯車）へ戻す（R7）。
  */
 export function SettingsPanel({
   onClose,
@@ -13,14 +18,38 @@ export function SettingsPanel({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // 親の再描画のたびに作り直される onClose で、フォーカスを奪い直さない。
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        closeRef.current();
+      }
+      if (event.key !== "Tab" || !ref.current) return;
+      const items = [
+        ...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ].filter((el) => el.offsetParent !== null);
+      const next = nextTrapIndex(
+        items.indexOf(document.activeElement as HTMLElement),
+        items.length,
+        event.shiftKey,
+      );
+      if (next == null) return;
+      event.preventDefault();
+      items[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
     ref.current?.focus();
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      opener?.focus?.();
+    };
+  }, []);
   return (
     <>
       <div className={styles.backdrop} onClick={onClose} aria-hidden="true" />
@@ -28,6 +57,7 @@ export function SettingsPanel({
         ref={ref}
         className={styles.panel}
         role="dialog"
+        aria-modal="true"
         aria-label="設定"
         tabIndex={-1}
       >

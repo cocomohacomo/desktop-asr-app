@@ -49,7 +49,6 @@
   --layout-left-width: 259px;
   --layout-center-min-width: 640px;
   --layout-right-width: 288px;
-  --layout-waveform-width: 223px;
 }
 
 :root[data-theme="dark"] {

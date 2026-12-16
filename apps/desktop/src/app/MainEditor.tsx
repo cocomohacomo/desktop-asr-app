@@ -4,7 +4,13 @@ import type {
   RecoveryView,
 } from "@desktop-asr/contract";
 import { Mic, PanelLeftOpen, PanelRightOpen, Square } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
@@ -12,8 +18,14 @@ import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
-import { ChunkList, nextChunkSelection } from "../components/ChunkList.tsx";
+import {
+  ChunkList,
+  newChunkPaneMemory,
+  nextChunkSelection,
+} from "../components/ChunkList.tsx";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
+import { PaneResizer } from "../components/PaneResizer.tsx";
+import { usePaneLayout } from "./usePaneLayout.ts";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
@@ -64,7 +76,7 @@ export interface MainEditorProps {
   onOpenLibraries: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
-  /** 増えるたびに認識設定ペインを開く（知らせの「認識設定を開く」, C1）。 */
+  /** 増えるたびに設定のパネルを開く（知らせの「認識設定を開く」, C1）。 */
   asrSettingsRequest?: number;
 }
 
@@ -88,9 +100,8 @@ export function MainEditor({
   // 再生位置・入力レベル・波形は使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
   const [syncMode, setSyncMode] = useState<WaveformSyncMode>("synced");
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
-  // 知らせの「認識設定を開く」（C1）: 右の認識設定ペインを開く。
+  const panes = usePaneLayout();
+  const { leftCollapsed, rightCollapsed } = panes;
   // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
@@ -106,6 +117,8 @@ export function MainEditor({
   const [selectedChunks, setSelectedChunks] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  /** 左ペインの開け閉め・絞り込み・スクロール（閉じて開き直したときに戻す, G6）。 */
+  const chunkPaneMemory = useRef(newChunkPaneMemory());
   const [leftMode, setLeftMode] = useState<"chunks" | "search">(
     initialLeftMode,
   );
@@ -158,17 +171,6 @@ export function MainEditor({
   const hasAudio = Boolean(session.document?.audio);
 
   useEffect(() => {
-    const onResize = () => {
-      // 狭い幅では、先に右の波形を、さらに狭ければ左のチャンク・発話を畳む。
-      if (window.innerWidth <= 1100) setRightCollapsed(true);
-      if (window.innerWidth <= 940) setLeftCollapsed(true);
-    };
-    onResize();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const decision = decideEditKey({
         surface: "window",
@@ -213,9 +215,9 @@ export function MainEditor({
         }
         void session.run({ type: "StartRecognition" });
       }
-      if (action === "toggleLeft") setLeftCollapsed((v) => !v);
+      if (action === "toggleLeft") panes.toggle("left");
       if (action === "toggleRight" || action === "toggleWaveform") {
-        setRightCollapsed((v) => !v);
+        panes.toggle("right");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -230,6 +232,7 @@ export function MainEditor({
     engineUnavailable,
     saving,
     recording,
+    panes.toggle,
   ]);
 
   const workspaceClass = [
@@ -326,7 +329,7 @@ export function MainEditor({
           onGoHome={onGoHome}
           onToggleSearch={() => {
             if (leftCollapsed) {
-              setLeftCollapsed(false);
+              panes.setCollapsed("left", false);
               setLeftMode("search");
             } else {
               setLeftMode((m) => (m === "chunks" ? "search" : "chunks"));
@@ -360,26 +363,51 @@ export function MainEditor({
             onCommand={session.run}
           />
         )}
-        <div className={workspaceClass}>
+        <div
+          className={workspaceClass}
+          style={
+            {
+              "--pane-left-width": `${panes.leftWidth}px`,
+              "--pane-right-width": `${panes.rightWidth}px`,
+            } as CSSProperties
+          }
+        >
+          {!leftCollapsed && (
+            <PaneResizer
+              side="left"
+              width={panes.leftWidth}
+              onResize={(w) => panes.resize("left", w)}
+              onCommit={(w) => panes.commit("left", w)}
+            />
+          )}
+          {!rightCollapsed && (
+            <PaneResizer
+              side="right"
+              width={panes.rightWidth}
+              onResize={(w) => panes.resize("right", w)}
+              onCommit={(w) => panes.commit("right", w)}
+            />
+          )}
           {leftCollapsed ? (
             <div className={styles.rail}>
               <IconButton
                 icon={PanelLeftOpen}
                 label={`チャンク・発話を開く（${keysLabel(bindings, "toggleLeft")}）`}
-                onClick={() => setLeftCollapsed(false)}
+                onClick={() => panes.setCollapsed("left", false)}
               />
             </div>
           ) : leftMode === "chunks" ? (
             <ChunkList
               document={session.document}
               recognitionLocks={session.recognitionLocks}
-              compact={false}
+              memory={chunkPaneMemory.current}
+              onOpenSearch={() => setLeftMode("search")}
               recording={recording}
               asrRunning={asrRunning}
               partial={session.partial}
               readOnly={readOnly}
               onCommand={session.run}
-              onCollapse={() => setLeftCollapsed(true)}
+              onCollapse={() => panes.setCollapsed("left", true)}
               selected={selectedChunks}
               onSelectedChange={setSelectedChunks}
               activeSegmentId={activeSegmentId}
@@ -394,6 +422,7 @@ export function MainEditor({
                 setFocusSegmentId(id);
                 setLeftMode("chunks");
               }}
+              onBack={() => setLeftMode("chunks")}
             />
           )}
           <div className={centerClass}>
@@ -439,7 +468,7 @@ export function MainEditor({
               <IconButton
                 icon={PanelRightOpen}
                 label={`波形を開く（${keysLabel(bindings, "toggleRight")}）`}
-                onClick={() => setRightCollapsed(false)}
+                onClick={() => panes.setCollapsed("right", false)}
               />
             </div>
           ) : (
@@ -468,7 +497,7 @@ export function MainEditor({
               onCommand={session.run}
               activeSegmentId={activeSegmentId}
               recognitionLocks={session.recognitionLocks}
-              onCollapse={() => setRightCollapsed(true)}
+              onCollapse={() => panes.setCollapsed("right", true)}
             />
           )}
         </div>
@@ -494,6 +523,15 @@ export function MainEditor({
               onOpenAllSettings={() => {
                 setSettingsOpen(false);
                 onOpenLibraries("settings");
+              }}
+              onOpenLibrary={(tab) => {
+                setSettingsOpen(false);
+                onOpenLibraries(tab);
+              }}
+              paneWidths={{
+                left: panes.leftWidth,
+                right: panes.rightWidth,
+                onPreset: panes.applyPreset,
               }}
             />
           </SettingsPanel>

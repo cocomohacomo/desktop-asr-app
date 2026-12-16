@@ -1,5 +1,7 @@
 # UI 仕様書ギャップとリファクタ項目（2026-12-16）
 
+> **状況（2026-12-16 追記）**: D-1〜D-4 は推奨どおりに決定。R1〜R8 を実装し、第 4 節の仕様書の改訂も済ませた（G12 の pen.dev のフレームだけ未更新）。対応の要約は末尾の「6. 対応結果」。
+
 対象変更: main `39a47b0`（編集画面レイアウト刷新）
 - 左ペイン = チャンク・セグメントのリアルタイムフィードバック
 - 右ペイン = 波形
@@ -120,3 +122,22 @@
 3. R1 → R2（状態の持ち上げ）→ R8 の順に実装し、プレビューで確認する。
 4. R5 → R6 → R7 → R3。
 5. 決定に合わせて第 4 節の仕様書をまとめて改訂する。
+
+---
+
+## 6. 対応結果（2026-12-16）
+
+| 項目 | 対応 |
+|---|---|
+| D-1〜D-4 | 推奨どおりに決定 |
+| R1 | `app/layoutPrefs.ts`・`app/usePaneLayout.ts`・`components/PaneResizer.tsx`。ドラッグ・←/→・Home・ダブルクリックで幅を変える。プリセットは 設定 › 表示 › ペインの幅。幅と開け閉めはこの PC に保存する。中央が 640 px を割るときは右、次に左を自動で畳む（保存しない） |
+| R2 | `ChunkList` を `ChunkLiveSummary`・`ChunkRow`・`ChunkLockBar` に分割し、`compact` の経路を削除。開け閉め・絞り込み・フォーカス・スクロールは `ChunkPaneMemory` に保ち、閉じて開き直すと戻る（G6） |
+| R3 | `app/chunkWindow.ts`。150 チャンクを超えると、見える行だけを描く（行の高さは 44 px に固定。発話は 1 行にして省略） |
+| R4 | `Waveform` の `embedded` と `--layout-waveform-width` を削除 |
+| R5 | 設定パネルに「基本」「詳細」の切り替えを付け、節を「認識・話者と辞書・エンジン・表示」に組み直した。ライブラリへのリンクも付けた。`settingsMap` の場所の表示を直した（G13） |
+| R6 | 検索・履歴と、設定の置き場所の説明を InfoTip にした。取り込み・バッチ・ホームの注記は安全に関わるので、常に表示したままにする |
+| R7 | 左ペインをツリーにした（`role=tree` と `aria-activedescendant`。↑/↓/Home/End で移動、←/→ で開け閉め）。読み上げるのは進捗の数だけにした。設定パネルは `aria-modal` を付け、Tab をパネルの中に閉じ込める。閉じるとフォーカスを開いた元に戻す。再描画でフォーカスを奪い直す不具合も直した |
+| R8 | `ChunkList.test.tsx`・`AsrSettingsPane.test.tsx`・`layoutPrefs.test.ts`・`chunkWindow.test.ts`・`focusTrap.test.ts` |
+| D-4 | 左ペインの見出しに検索アイコンを付け、検索・履歴の見出しに「チャンク・発話に戻る」を付けた |
+| 仕様書 | basic-specification §16.20.1/2/3/7・§16.23.1/8・英語認識の項、design/README、component-handoff、ui-state-contract（APP-01/07/15）、ui-pen-alignment |
+| 残り | G12: pen.dev のフレームを更新する |

@@ -2,6 +2,9 @@ import type { CommandResult, Command, DocumentView, ProjectView } from "@desktop
 import { useMemo, useState } from "react";
 import { formatClock, formatDateTime } from "../app/format.ts";
 import { Button } from "./Button.tsx";
+import { ListTree } from "lucide-react";
+import { IconButton } from "./IconButton.tsx";
+import { InfoTip } from "./InfoTip.tsx";
 import styles from "./SearchHistoryPanel.module.css";
 
 export interface SearchHistoryPanelProps {
@@ -9,6 +12,8 @@ export interface SearchHistoryPanelProps {
   project: ProjectView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   onJumpToSegment: (segmentId: string) => void;
+  /** チャンク・発話の表示に戻る（左ペインの見出し, D-4）。 */
+  onBack?: () => void;
 }
 
 /** APP-11: 本文検索と Revision 履歴。 */
@@ -17,6 +22,7 @@ export function SearchHistoryPanel({
   project,
   onCommand,
   onJumpToSegment,
+  onBack,
 }: SearchHistoryPanelProps) {
   const [query, setQuery] = useState("");
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -37,10 +43,21 @@ export function SearchHistoryPanel({
 
   return (
     <section className={styles.panel} aria-label="検索と履歴">
-      <h2 className={styles.title}>検索・履歴</h2>
-      <p className={styles.note}>
-        プロジェクトの本文と保存された Revision を確認します。
-      </p>
+      <h2 className={styles.title}>
+        検索・履歴
+        <InfoTip label="検索・履歴の説明">
+          プロジェクトの本文と保存された Revision を確認します。
+        </InfoTip>
+        {onBack && (
+          <span className={styles.titleAction}>
+            <IconButton
+              icon={ListTree}
+              label="チャンク・発話に戻る"
+              onClick={onBack}
+            />
+          </span>
+        )}
+      </h2>
       <label className={styles.field}>
         本文を検索
         <input
@@ -78,10 +95,11 @@ export function SearchHistoryPanel({
       <h3 className={styles.subtitle}>
         Revision 履歴
         <span className={styles.count}> {revisions.length}件 / 最大10件</span>
+        <InfoTip label="Revision 履歴の説明">
+          復元操作だけでは新しい Revision
+          は作られません。セッション内の「元に戻す／やり直し」とは別です。
+        </InfoTip>
       </h3>
-      <p className={styles.note}>
-        復元操作だけでは新しい Revision は作られません。セッション内の「元に戻す／やり直し」とは別です。
-      </p>
       <ul className={styles.list}>
         {revisions.map((rev) => (
           <li key={rev.id} className={styles.row}>

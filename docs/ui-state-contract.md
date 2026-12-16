@@ -149,10 +149,10 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 |---|---|---|
 | `Header / AppHeader` | プロジェクト名、読み取り専用・共有状態、`save.state`、canUndo/canRedo（`UndoStateChanged`） | `Save`, `Undo`, `Redo`, `OpenProject` |
 | `Header / StatusBar` | `StatusView` の各項目（§3.3）。優先度: 音声保全の障害 > 保存失敗 > エラー > 録音 > ASR > 保存状態 > その他 | — |
-| `Left / ChunkList` | `ChunkView[]`: 番号、時間範囲、`state`、`representativeSpeaker`（uniform / 複数 / 不明の3表示） | 選択 → 本文・波形の該当範囲へ移動（UI内） |
+| `Left / ChunkList` | 今の認識（録音・認識の状態、認識済み Chunk の進み、`PartialView` の末尾または直近の確定の 1 行抜粋）と、`ChunkView[]` のツリー: 番号、時間範囲、`state`、`representativeSpeaker`（uniform / 複数 / 不明の3表示）、開くとその Chunk の `SegmentView`（時刻・話者・抜粋） | 選択 → 波形の該当範囲（UI内）、Segment → 本文のその発話へ移動（UI内） |
 | `Editor / Transcript` | `SegmentView[]` を連続本文で表示。Segment境界、`speakerSpans` 境界ごとの話者マーカー、開始時刻（ミリ秒） | §APP-04 |
-| `Editor / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
-| `Right / AsrSettings` | §APP-15 | §APP-15 |
+| `Right / Waveform` | ピークタイル、Chunk境界、Segment補助マーカー、再生ヘッド | §APP-03, §4 |
+| `Overlay / SettingsPanel` | §APP-15（右上の歯車から開く） | §APP-15 |
 
 Mock: `idle`。
 
@@ -228,7 +228,7 @@ Mock: `saving`。
 
 ### APP-07 Main Editor / Compact（P0）
 
-UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波形の自動折りたたみと再表示操作。再展開時に選択・スクロール位置を復元する。
+UIだけの状態（§4 ペイン）。左右ペインの折りたたみと幅（プリセット・ドラッグ、この PC に保存）、中央が 640 px を割るときの自動折りたたみ（右、次に左。保存しない）と再表示操作。再展開時に左ペインの選択・開け閉め・絞り込み・スクロール位置を復元する。
 
 ### APP-08 Home / Projects（P1）
 
@@ -272,7 +272,9 @@ UIだけの状態（§4 ペイン）。左右ペインの折りたたみ、波�
 
 アプリ共通とプロジェクト固有を区別。自動保存（初期OFF、10分単位）、プロジェクトBackup（30分・最大10世代）、声紋ストアのBackup、ショートカット（カテゴリ別一覧・検索・競合検知・リセット）、文字送り速度、正文化の既定値（初期ON）。
 
-### APP-15 ASR Settings / Right Pane（P0）
+### APP-15 ASR Settings / Settings Panel（P0）
+
+v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネル（オーバーレイ）へ移った。「基本」「詳細」を見出しで切り替え、節は「認識・話者と辞書・エンジン・表示」。アプリ共通の既定・ホットワード・用語の候補は詳細に置く。説明・反映時期・機能状態は項目名の横の i アイコンで出す。
 
 各設定項目について次の4つを表示する。
 
