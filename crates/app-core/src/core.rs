@@ -229,7 +229,8 @@ impl Core {
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
-        self.advance_content_epoch();
+        // ASR-discovered speakers are part of the owning recognition append, not a user edit.
+        self.mark_changed();
         self.speakers.push(speaker);
     }
 
