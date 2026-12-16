@@ -1379,7 +1379,7 @@ mod restart_recovery_save_failure_tests {
         let opened = vdoc::open(&fixture.project_path).unwrap();
         let (result, _) = actor.core.open_project(opened, None, true);
         assert_eq!(result, CommandResult::Accepted);
-        actor.take_lock(&fixture.project_path, acquired);
+        let _ = actor.take_lock(&fixture.project_path, acquired);
         (actor, receiver)
     }
 
