@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use contract::{
-    AssignSpeakerTarget, Command, CommandResult, CoreEvent, Id16, Progress, RejectCode, SamplePos,
-    StreamEvent, TextOp, TextPos,
+    AsrRecoveryCandidateView, AssignSpeakerTarget, Command, CommandResult, CoreEvent, Id16,
+    Progress, RejectCode, SamplePos, StreamEvent, TextOp, TextPos,
 };
 use serde_json::json;
 
@@ -38,6 +38,45 @@ fn コマンドはtypeタグとキャメルケースの項目で表す() {
     .unwrap();
     assert!(
         matches!(parsed, Command::CommitSegmentEdit { ops, .. } if matches!(ops[0], TextOp::Insert { .. }))
+    );
+}
+
+#[test]
+fn asr_restart_recovery_command_and_candidate_event_shape() {
+    let command = Command::RecoverAsrJournal {
+        journal_id: "0123456789abcdef0123456789abcdef".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(command).unwrap(),
+        json!({
+            "type": "RecoverAsrJournal",
+            "journalId": "0123456789abcdef0123456789abcdef"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(Command::RefreshAsrRecoveryCandidates).unwrap(),
+        json!({ "type": "RefreshAsrRecoveryCandidates" })
+    );
+
+    let event = CoreEvent::AsrRecoveryCandidatesChanged {
+        candidates: vec![AsrRecoveryCandidateView {
+            journal_id: "0123456789abcdef0123456789abcdef".into(),
+            job_id: "job0000000000001".into(),
+            generation: 7,
+            lifecycle: "active".into(),
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        json!({
+            "type": "AsrRecoveryCandidatesChanged",
+            "candidates": [{
+                "journalId": "0123456789abcdef0123456789abcdef",
+                "jobId": "job0000000000001",
+                "generation": 7,
+                "lifecycle": "active"
+            }]
+        })
     );
 }
 

@@ -15,7 +15,7 @@ use contract::{
     Command, CommandResult, CoreEvent, NoticeLevel, ProjectView, RejectCode, RevisionPart,
     RevisionView, SaveState, SaveStatus,
 };
-use domain::{Id16, SampleRate};
+use domain::{Id16, SampleRate, TranscriptDocument};
 use vdoc::{
     AppStamp, AudioPayload, History, ProjectMeta, ProjectSnapshot, RestoredRevision, RevisionPlan,
     SaveDurability, SaveOutcome, VdocError, VdocErrorKind,
@@ -60,6 +60,60 @@ pub struct SaveRequest {
     pub snapshot: ProjectSnapshot,
     /// Monotonic within this Core, so delayed/duplicate completions cannot finish a newer save.
     pub save_id: u64,
+}
+
+/// A restart-recovery transaction that owns the validated shared journal lock.
+#[derive(Debug)]
+pub struct JournalRecoveryPlan {
+    binding: vdoc::JournalRecoveryBinding,
+    reader: asr_adapter::OwnedJournalReader,
+    starting_cursor: u64,
+    terminal_record: bool,
+    boundary_verified: bool,
+}
+
+impl JournalRecoveryPlan {
+    pub fn binding(&self) -> &vdoc::JournalRecoveryBinding {
+        &self.binding
+    }
+
+    fn reader(&self) -> &asr_adapter::OwnedJournalReader {
+        &self.reader
+    }
+
+    fn has_terminal_record(&self) -> bool {
+        self.terminal_record
+    }
+
+    pub fn next_record(&mut self) -> vdoc::VdocResult<Option<asr_adapter::JournalRecord>> {
+        self.reader
+            .next_record()
+            .map_err(|error| recovery_journal_error(&error))
+    }
+}
+
+fn documents_match(left: &TranscriptDocument, right: &TranscriptDocument) -> bool {
+    left.sample_rate() == right.sample_rate()
+        && left.chunks() == right.chunks()
+        && left.segments() == right.segments()
+        && left.lineage() == right.lineage()
+}
+
+fn recovery_journal_error(error: &asr_adapter::JournalError) -> VdocError {
+    use asr_adapter::JournalError;
+    match &error {
+        JournalError::OwnerMismatch | JournalError::InvalidOwner => {
+            VdocError::new(VdocErrorKind::Reference, error.to_string())
+        }
+        JournalError::CursorAheadOfJournal { .. } => {
+            VdocError::new(VdocErrorKind::Conflict, error.to_string())
+        }
+        JournalError::Io(io) => VdocError::new(
+            VdocErrorKind::Io,
+            format!("ASR journal recovery could not read the journal: {io}"),
+        ),
+        _ => VdocError::new(VdocErrorKind::Corrupt, error.to_string()),
+    }
 }
 
 /// 開いているプロジェクトの状態。
@@ -152,6 +206,11 @@ impl ProjectState {
     /// Return the durable recovery bindings attached to this project's snapshot metadata.
     pub fn journal_recovery_bindings(&self) -> vdoc::VdocResult<Vec<vdoc::JournalRecoveryBinding>> {
         self.preserved.journal_recovery_bindings()
+    }
+
+    /// Semantic content epoch, independent of save Revision history.
+    pub fn content_epoch(&self) -> vdoc::VdocResult<Option<Id16>> {
+        self.preserved.content_epoch()
     }
 }
 
@@ -341,6 +400,576 @@ impl Core {
         Ok((true, events))
     }
 
+    /// Open a restart plan only for the exact persisted binding and semantic content epoch.
+    /// The returned plan owns the shared lock through record streaming and snapshot verification.
+    pub fn open_journal_recovery_plan(
+        &self,
+        path: &Path,
+        binding: &vdoc::JournalRecoveryBinding,
+    ) -> vdoc::VdocResult<JournalRecoveryPlan> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if self.project.path.is_none()
+            || self.project.read_only.is_some()
+            || self.project.is_dirty()
+        {
+            return Err(fail(
+                "Restart recovery requires a clean, durably opened writable .vdoc project.",
+            ));
+        }
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding) {
+            return Err(fail(
+                "Restart recovery binding no longer matches the project snapshot.",
+            ));
+        }
+        if binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch
+                != self
+                    .project
+                    .preserved
+                    .content_epoch()?
+                    .map(|value| value.to_string())
+        {
+            return Err(fail("Restart recovery content epoch is stale."));
+        }
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        {
+            return Err(fail(
+                "Restart recovery lifecycle or replay policy is unsupported.",
+            ));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| fail("Restart recovery has no durable terminal boundary."))?;
+        let owner = asr_adapter::JournalOwner::new(
+            binding.project_id.clone(),
+            binding.job_id.clone(),
+            binding.generation,
+        )
+        .map_err(|error| recovery_journal_error(&error))?;
+        let cursor = self
+            .project
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?;
+        let reader = asr_adapter::open_owned_journal_reader(path, &owner, cursor)
+            .map_err(|error| recovery_journal_error(&error))?;
+        let boundary_matches = match binding.lifecycle {
+            vdoc::RecoveryLifecycle::Completed => {
+                reader.terminal_sequence() == Some(terminal_sequence)
+                    && reader.last_sequence() == terminal_sequence
+            }
+            vdoc::RecoveryLifecycle::Interrupted => {
+                reader.last_sequence() == terminal_sequence
+                    && reader
+                        .terminal_sequence()
+                        .is_none_or(|sequence| sequence == terminal_sequence)
+            }
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+        };
+        if reader.journal_id() != binding.journal_id
+            || reader.session_id() != Some(binding.session_id.as_str())
+            || reader.snapshot_applied_sequence() != cursor
+            || !boundary_matches
+        {
+            return Err(fail(
+                "Restart recovery journal identity or terminal boundary changed.",
+            ));
+        }
+        let terminal_record = reader.terminal_sequence().is_some();
+        Ok(JournalRecoveryPlan {
+            binding: binding.clone(),
+            reader,
+            starting_cursor: cursor,
+            terminal_record,
+            boundary_verified: true,
+        })
+    }
+
+    /// Freeze a crash-interrupted Active binding at the validated end of its journal.
+    /// The returned plan retains the shared lock; its boundary snapshot must be saved and
+    /// verified before any record is applied.
+    pub fn stage_interrupted_journal_plan(
+        &mut self,
+        binding: &vdoc::JournalRecoveryBinding,
+        reader: asr_adapter::OwnedJournalReader,
+    ) -> vdoc::VdocResult<JournalRecoveryPlan> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding)
+            || binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch
+                != self
+                    .project
+                    .preserved
+                    .content_epoch()?
+                    .map(|value| value.to_string())
+        {
+            return Err(fail(
+                "Interrupted recovery binding or content epoch is stale.",
+            ));
+        }
+        if binding.lifecycle != vdoc::RecoveryLifecycle::Active
+            || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+            || binding.terminal_sequence.is_some()
+            || reader.journal_id() != binding.journal_id
+            || reader.owner().project_id != binding.project_id
+            || reader.owner().job_id != binding.job_id
+            || reader.owner().generation != binding.generation
+            || reader.session_id() != Some(binding.session_id.as_str())
+            || reader
+                .terminal_sequence()
+                .is_some_and(|sequence| sequence != reader.last_sequence())
+            || reader.last_sequence() == 0
+        {
+            return Err(fail(
+                "Active journal cannot be safely frozen as an interrupted recovery.",
+            ));
+        }
+        if self.project.path.is_none()
+            || self.project.read_only.is_some()
+            || self.project.saving.is_some()
+            || self.project.is_dirty()
+            || self.recording.is_some()
+            || self.recognition.job.is_some()
+            || self.recognition.rerecognition.is_some()
+        {
+            return Err(fail(
+                "Project state is not available to stage interrupted recovery.",
+            ));
+        }
+
+        let starting_cursor = self
+            .project
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?;
+        if starting_cursor > reader.last_sequence()
+            || reader.snapshot_applied_sequence() != starting_cursor
+        {
+            return Err(fail(
+                "Interrupted recovery cursor does not match the validated reader.",
+            ));
+        }
+        let mut interrupted = binding.clone();
+        interrupted.lifecycle = vdoc::RecoveryLifecycle::Interrupted;
+        interrupted.terminal_sequence = Some(reader.last_sequence());
+        self.upsert_journal_recovery_binding(interrupted.clone())?;
+        let terminal_record = reader.terminal_sequence().is_some();
+        Ok(JournalRecoveryPlan {
+            binding: interrupted,
+            reader,
+            starting_cursor,
+            terminal_record,
+            boundary_verified: false,
+        })
+    }
+
+    /// Verify the durable Interrupted boundary before replay starts.
+    pub fn verify_interrupted_recovery_save(
+        &self,
+        outcome: &SaveOutcome,
+        plan: &mut JournalRecoveryPlan,
+    ) -> vdoc::VdocResult<()> {
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let binding = plan.binding();
+        if binding.lifecycle != vdoc::RecoveryLifecycle::Interrupted
+            || outcome.durability != SaveDurability::Confirmed
+        {
+            return Err(fail(
+                "Interrupted recovery boundary is not durably confirmed.",
+            ));
+        }
+        let saved = &outcome.project;
+        if saved.meta.project_id.to_string() != binding.project_id
+            || !documents_match(&saved.document, self.document())
+            || !saved
+                .preserved
+                .journal_recovery_bindings()?
+                .iter()
+                .any(|stored| stored == binding)
+            || saved
+                .preserved
+                .content_epoch()?
+                .map(|value| value.to_string())
+                != binding.content_epoch
+            || saved
+                .preserved
+                .applied_event_sequence(&binding.journal_id)?
+                != plan.starting_cursor
+        {
+            return Err(fail(
+                "Reopened snapshot does not contain the exact Interrupted boundary.",
+            ));
+        }
+        plan.boundary_verified = true;
+        Ok(())
+    }
+
+    /// Apply one record from a validated, lock-holding restart reader.
+    ///
+    /// The reader reference is required so callers cannot accidentally separate record
+    /// validation from the shared-lock lifetime. The caller must retain the reader through
+    /// the subsequent atomic snapshot save and reopen verification.
+    fn validate_recovery_binding(&self, plan: &JournalRecoveryPlan) -> vdoc::VdocResult<u64> {
+        let binding = plan.binding();
+        let reader = plan.reader();
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if !plan.boundary_verified {
+            return Err(reject(
+                "Interrupted recovery boundary has not been durably verified.",
+            ));
+        }
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding) {
+            return Err(reject(
+                "Restart recovery binding no longer matches the project snapshot.",
+            ));
+        }
+        let epoch = self
+            .project
+            .preserved
+            .content_epoch()?
+            .map(|value| value.to_string());
+        if binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch != epoch
+        {
+            return Err(reject("Restart recovery content epoch is stale."));
+        }
+        if reader.journal_id() != binding.journal_id
+            || reader.owner().project_id != binding.project_id
+            || reader.owner().job_id != binding.job_id
+            || reader.owner().generation != binding.generation
+            || reader.session_id() != Some(binding.session_id.as_str())
+        {
+            return Err(reject(
+                "Restart recovery reader identity does not match its binding.",
+            ));
+        }
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        {
+            return Err(reject(
+                "Restart recovery lifecycle or replay policy is unsupported.",
+            ));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
+        let boundary_matches = if plan.has_terminal_record() {
+            reader.terminal_sequence() == Some(terminal_sequence)
+        } else {
+            binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted
+                && reader.terminal_sequence().is_none()
+        };
+        if !boundary_matches || reader.last_sequence() != terminal_sequence {
+            return Err(reject(
+                "Restart recovery journal terminal boundary changed.",
+            ));
+        }
+
+        Ok(terminal_sequence)
+    }
+
+    fn validate_recovery_record(
+        &self,
+        plan: &JournalRecoveryPlan,
+        record: asr_adapter::JournalRecord,
+        terminal_sequence: u64,
+    ) -> vdoc::VdocResult<(Option<AsrEvent>, bool, u64)> {
+        let binding = plan.binding();
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if record.generation != binding.generation {
+            return Err(reject(
+                "Restart recovery record belongs to a stale generation.",
+            ));
+        }
+        if record.terminal {
+            if !plan.has_terminal_record()
+                || record.sequence != terminal_sequence
+                || record.event.is_some()
+            {
+                return Err(reject(
+                    "Restart recovery terminal record does not match its boundary.",
+                ));
+            }
+            let expected_cursor = terminal_sequence - 1;
+            if self
+                .project
+                .preserved
+                .applied_event_sequence(&binding.journal_id)?
+                != expected_cursor
+            {
+                return Err(reject(
+                    "Restart recovery reached its terminal boundary before all events were applied.",
+                ));
+            }
+            return Ok((None, false, record.sequence));
+        }
+        let outside_boundary = if plan.has_terminal_record() {
+            record.sequence >= terminal_sequence
+        } else {
+            record.sequence > terminal_sequence
+        };
+        if outside_boundary {
+            return Err(reject(
+                "Restart recovery record is outside the terminal boundary.",
+            ));
+        }
+        let event = record
+            .event
+            .ok_or_else(|| reject("Restart recovery event record has no event payload."))?;
+        if record.stream != event.stream {
+            return Err(reject(
+                "Restart recovery stream identity does not match its event payload.",
+            ));
+        }
+        // These event kinds are intentionally no-ops in the live Core event path.
+        // Consume them to preserve journal sequence continuity, but never materialize them
+        // as transcript content during restart recovery.
+        if !matches!(
+            event.kind,
+            EventKind::Partial
+                | EventKind::Final
+                | EventKind::Speaker
+                | EventKind::Polished
+                | EventKind::Metrics
+                | EventKind::Error
+                | EventKind::Turn
+                | EventKind::Overlap
+                | EventKind::Relabel
+                | EventKind::LlmContext
+                | EventKind::Correction
+                | EventKind::Normalized
+        ) {
+            return Err(reject(
+                "Unknown ASR event kinds cannot be acknowledged during restart recovery.",
+            ));
+        }
+        if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
+            && !self.text_stage.has_final(&event)
+        {
+            return Err(reject(
+                "Restart recovery cannot apply a normalized/correction event without its persisted Final target.",
+            ));
+        }
+        let final_has_text = event.kind == EventKind::Final
+            && !event
+                .text
+                .chars()
+                .filter(|character| !domain::text::is_line_break(*character))
+                .collect::<String>()
+                .trim()
+                .is_empty();
+        if final_has_text && self.recognition.audio.is_none() {
+            return Err(reject(
+                "Restart recovery has no audio timeline for a non-empty Final event.",
+            ));
+        }
+        if self.project.read_only.is_some()
+            || self.project.saving.is_some()
+            || self.recording.is_some()
+            || self.recognition.job.is_some()
+            || self.recognition.rerecognition.is_some()
+        {
+            return Err(reject(
+                "Project state is not available for restart recovery.",
+            ));
+        }
+
+        Ok((Some(event), final_has_text, record.sequence))
+    }
+
+    pub fn apply_recovered_journal_record(
+        &mut self,
+        plan: &JournalRecoveryPlan,
+        record: asr_adapter::JournalRecord,
+    ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+        let binding = plan.binding();
+        let terminal_sequence = self.validate_recovery_binding(plan)?;
+        let (event, final_has_text, record_sequence) =
+            self.validate_recovery_record(plan, record, terminal_sequence)?;
+        let Some(event) = event else {
+            return Ok((false, Vec::new()));
+        };
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        let mut next_preserved = self.project.preserved.clone();
+        if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record_sequence)? {
+            return Ok((false, Vec::new()));
+        }
+        let job_id = domain::JobId::parse(&binding.job_id)
+            .ok_or_else(|| reject("Restart recovery job ID is invalid."))?;
+        let speaker_map_before = self.recognition.speakers.clone();
+        if event.kind == EventKind::Final
+            && let (Some(label), Some(name)) =
+                (event.speaker.as_deref(), event.speaker_name.as_deref())
+            && !self
+                .recognition
+                .speakers
+                .iter()
+                .any(|(known, _)| known == label)
+        {
+            let mut matching_speakers = self.speakers.iter().filter(|speaker| speaker.name == name);
+            match (matching_speakers.next(), matching_speakers.next()) {
+                (Some(existing), None) => self
+                    .recognition
+                    .speakers
+                    .push((label.to_owned(), existing.id)),
+                _ if !self.speakers.is_empty() => {
+                    return Err(reject(
+                        "Restart recovery cannot safely map a speaker label to a unique persisted speaker.",
+                    ));
+                }
+                _ => {}
+            }
+        } else if event.kind == EventKind::Final
+            && event.speaker.is_some()
+            && !self.speakers.is_empty()
+            && !self
+                .recognition
+                .speakers
+                .iter()
+                .any(|(known, _)| Some(known.as_str()) == event.speaker.as_deref())
+        {
+            return Err(reject(
+                "Restart recovery cannot safely reconstruct the previous speaker mapping.",
+            ));
+        }
+        self.recognition.job = Some(crate::recognition::ActiveJob {
+            id: job_id,
+            generation: domain::Generation(binding.generation),
+            cancelling: false,
+        });
+        let edits_before = self.project.edits;
+        let document_revision_before = self.document_revision();
+        let speakers_before = self.speakers.clone();
+        let mut events = self.apply_delivery(Delivery::Event(event));
+        self.recognition.job = None;
+        if final_has_text && self.document_revision() == document_revision_before {
+            // A malformed/unapplicable Final must not advance its durable cursor or
+            // leave a speculative speaker entry behind.
+            self.speakers = speakers_before;
+            self.recognition.speakers = speaker_map_before;
+            self.project.edits = edits_before;
+            return Err(reject(
+                "Restart recovery could not apply a non-empty Final event.",
+            ));
+        }
+        self.project.preserved = next_preserved;
+        if self.project.edits == edits_before {
+            self.mark_changed();
+        }
+        events.push(self.status_event());
+        events.push(self.project_event());
+        Ok((true, events))
+    }
+
+    /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
+    ///
+    /// The plan owns the validated journal reader until this check succeeds.
+    /// A replacement with unavailable directory durability is not an acknowledgement.
+    pub fn verify_recovered_journal_save(
+        &self,
+        outcome: &SaveOutcome,
+        plan: &JournalRecoveryPlan,
+    ) -> vdoc::VdocResult<()> {
+        let binding = plan.binding();
+        let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if !plan.boundary_verified || outcome.durability != SaveDurability::Confirmed {
+            return Err(fail(
+                "Restart recovery snapshot durability is not confirmed.",
+            ));
+        }
+        let saved = &outcome.project;
+        if saved.meta.project_id.to_string() != binding.project_id
+            || !documents_match(&saved.document, self.document())
+        {
+            return Err(fail(
+                "Reopened recovery snapshot does not match the applied project state.",
+            ));
+        }
+        let saved_bindings = saved.preserved.journal_recovery_bindings()?;
+        if !saved_bindings.iter().any(|stored| stored == binding) {
+            return Err(fail(
+                "Reopened recovery snapshot does not contain the exact journal binding.",
+            ));
+        }
+        if saved
+            .preserved
+            .content_epoch()?
+            .map(|value| value.to_string())
+            != binding.content_epoch
+        {
+            return Err(fail(
+                "Reopened recovery snapshot content epoch does not match.",
+            ));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| fail("Recovery binding has no terminal sequence."))?;
+        let expected_cursor = if plan.has_terminal_record() {
+            terminal_sequence - 1
+        } else if binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted {
+            terminal_sequence
+        } else {
+            return Err(fail(
+                "Recovery lifecycle is not eligible for durable replay.",
+            ));
+        };
+        if saved
+            .preserved
+            .applied_event_sequence(&binding.journal_id)?
+            != expected_cursor
+        {
+            return Err(fail(
+                "Reopened recovery snapshot does not cover the journal terminal boundary.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn new_content_epoch(&mut self) -> Id16 {
+        let mut used = std::collections::HashSet::<Id16>::new();
+        if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
+            used.insert(epoch);
+        }
+        if let Ok(bindings) = self.project.preserved.journal_recovery_bindings() {
+            used.extend(
+                bindings
+                    .into_iter()
+                    .filter_map(|binding| binding.content_epoch)
+                    .filter_map(|value| Id16::parse(&value)),
+            );
+        }
+        self.ids.new_id(&|candidate| used.contains(&candidate))
+    }
+
+    /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
+    /// The epoch is saved atomically with that binding by the recognition-start barrier.
+    pub(crate) fn ensure_content_epoch(&mut self) -> vdoc::VdocResult<Id16> {
+        if let Some(epoch) = self.project.preserved.content_epoch()? {
+            return Ok(epoch);
+        }
+        let epoch = self.new_content_epoch();
+        self.project.preserved.set_content_epoch(epoch);
+        Ok(epoch)
+    }
+
+    /// Rotate the semantic content epoch after a user-originated document mutation.
+    /// Checkpoint saves and owning-journal ASR appends must not call this method.
+    pub(crate) fn advance_content_epoch(&mut self) -> Id16 {
+        let epoch = self.new_content_epoch();
+        self.project.preserved.set_content_epoch(epoch);
+        self.mark_changed();
+        epoch
+    }
+
     /// 内容が変わった（未保存にする）。
     pub(crate) fn mark_changed(&mut self) {
         self.project.edits += 1;
@@ -404,6 +1033,7 @@ impl Core {
             | Command::Undo
             | Command::Redo
             | Command::Save
+            | Command::RecoverAsrJournal { .. }
             | Command::RestoreRevision { .. }
             | Command::StartRecognition
             | Command::RequestReRecognition { .. }
@@ -674,6 +1304,14 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// Check a completion's identity before any dependent transaction state is mutated.
+    pub(crate) fn is_current_save(&self, save_id: u64) -> bool {
+        self.project
+            .saving
+            .as_ref()
+            .is_some_and(|job| job.id == save_id)
+    }
+
     /// Apply a completion only to the exact save operation that produced it.
     /// `None` means stale or duplicate; in that case the current save remains untouched.
     pub fn save_finished_with_id(
@@ -853,6 +1491,361 @@ mod cancelled_terminal_snapshot_tests {
         )
     }
 
+    fn save_initial_project(core: &mut Core, path: &std::path::Path) {
+        let (request, _) = core.begin_save(path.to_str()).unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        core.save_finished_with_id(request.save_id, Ok(outcome), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn content_epoch_is_stable_for_external_checkpoint_work_and_rotates_for_user_edits() {
+        let mut core = core();
+        let initial = core.ensure_content_epoch().unwrap();
+        assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
+
+        // External ASR/checkpoint work does not change the semantic lineage.
+        let document = core.document().clone();
+        core.commit_external(document);
+        assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
+
+        // A user-originated speaker operation rotates the semantic lineage.
+        let (result, _) = core.execute(&contract::Command::CreateSpeaker {
+            name: "Speaker 1".into(),
+        });
+        assert_eq!(result, contract::CommandResult::Accepted);
+        let next = core.project_state().content_epoch().unwrap().unwrap();
+        assert_ne!(next, initial);
+    }
+
+    #[test]
+    fn restart_apply_requires_exact_epoch_and_advances_cursor_idempotently() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("app-core-restart-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, ""))
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone())
+            .unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
+
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let record = plan.next_record().unwrap().unwrap();
+        assert!(
+            core.apply_recovered_journal_record(&plan, record.clone())
+                .unwrap()
+                .0
+        );
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            1
+        );
+        assert!(
+            !core
+                .apply_recovered_journal_record(&plan, record)
+                .unwrap()
+                .0,
+            "duplicate recovery records must be idempotent"
+        );
+        let terminal = plan.next_record().unwrap().unwrap();
+        assert!(
+            !core
+                .apply_recovered_journal_record(&plan, terminal)
+                .unwrap()
+                .0
+        );
+
+        let snapshot_path = directory.join("recovered.vdoc");
+        let (request, _) = core.begin_save(snapshot_path.to_str()).unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        if outcome.durability == SaveDurability::Confirmed {
+            core.verify_recovered_journal_save(&outcome, &plan).unwrap();
+        } else {
+            assert!(core.verify_recovered_journal_save(&outcome, &plan).is_err());
+        }
+        assert!(
+            core.save_finished_with_id(request.save_id, Ok(outcome), None)
+                .is_some()
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn interrupted_journal_is_frozen_saved_replayed_and_verified_without_terminal_record() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-interrupted-replay-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, last_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, ""))
+                .unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                journal.last_sequence(),
+            )
+        };
+        let active = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Active,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: None,
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(active.clone())
+            .unwrap();
+        save_initial_project(&mut core, &directory.join("active-bound.vdoc"));
+
+        let reader = asr_adapter::open_owned_journal_reader(&path, &owner, 0).unwrap();
+        let mut plan = core
+            .stage_interrupted_journal_plan(&active, reader)
+            .unwrap();
+        let boundary_path = directory.join("interrupted-boundary.vdoc");
+        let (boundary_request, _) = core.begin_save(boundary_path.to_str()).unwrap();
+        let boundary_outcome =
+            vdoc::save(&boundary_request.target, &boundary_request.snapshot).unwrap();
+        if boundary_outcome.durability == SaveDurability::Confirmed {
+            core.verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
+                .unwrap();
+        } else {
+            assert!(
+                core.verify_interrupted_recovery_save(&boundary_outcome, &mut plan)
+                    .is_err()
+            );
+            core.save_finished_with_id(boundary_request.save_id, Ok(boundary_outcome), None)
+                .unwrap();
+            drop(plan);
+            let _ = std::fs::remove_dir_all(directory);
+            return;
+        }
+        core.save_finished_with_id(boundary_request.save_id, Ok(boundary_outcome), None)
+            .unwrap();
+
+        let record = plan.next_record().unwrap().unwrap();
+        assert!(
+            core.apply_recovered_journal_record(&plan, record)
+                .unwrap()
+                .0
+        );
+        assert!(plan.next_record().unwrap().is_none());
+
+        let final_path = directory.join("interrupted-replayed.vdoc");
+        let (final_request, _) = core.begin_save(final_path.to_str()).unwrap();
+        let final_outcome = vdoc::save(&final_request.target, &final_request.snapshot).unwrap();
+        if final_outcome.durability == SaveDurability::Confirmed {
+            core.verify_recovered_journal_save(&final_outcome, &plan)
+                .unwrap();
+        } else {
+            assert!(
+                core.verify_recovered_journal_save(&final_outcome, &plan)
+                    .is_err()
+            );
+        }
+        core.save_finished_with_id(final_request.save_id, Ok(final_outcome), None)
+            .unwrap();
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            last_sequence
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn restart_apply_fails_closed_when_normalization_target_was_not_persisted() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-recovery-text-stage-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "raw"))
+                .unwrap();
+            journal
+                .append(
+                    generation,
+                    &AsrEvent::new(EventKind::Normalized, "normalized"),
+                )
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        assert!(
+            core.project
+                .preserved
+                .advance_applied_event_cursor(&journal_id, 1)
+                .unwrap()
+        );
+        core.mark_changed();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone())
+            .unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
+
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let normalized = plan.next_record().unwrap().unwrap();
+        assert!(
+            core.apply_recovered_journal_record(&plan, normalized)
+                .is_err()
+        );
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            1
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn restart_apply_rejects_a_stale_content_epoch_before_cursor_mutation() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-restart-stale-epoch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "stale"))
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone())
+            .unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let record = plan.next_record().unwrap().unwrap();
+        core.advance_content_epoch();
+        assert!(core.apply_recovered_journal_record(&plan, record).is_err());
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            0
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     fn terminal_binding(core: &Core) -> vdoc::JournalRecoveryBinding {
         vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
             journal_id: "0123456789abcdef0123456789abcdef".into(),
@@ -931,6 +1924,7 @@ mod cancelled_terminal_snapshot_tests {
         let _ = std::fs::remove_file(&path);
 
         let first = core.begin_save(path.to_str()).unwrap().0;
+        assert!(core.is_current_save(first.save_id));
         assert!(
             core.save_finished_with_id(
                 first.save_id,
@@ -939,10 +1933,13 @@ mod cancelled_terminal_snapshot_tests {
             )
             .is_some()
         );
+        assert!(!core.is_current_save(first.save_id));
 
         assert_eq!(core.new_project(true).0, CommandResult::Accepted);
         let second = core.begin_save(path.to_str()).unwrap().0;
         assert_ne!(first.save_id, second.save_id);
+        assert!(!core.is_current_save(first.save_id));
+        assert!(core.is_current_save(second.save_id));
         assert!(
             core.save_finished_with_id(
                 first.save_id,

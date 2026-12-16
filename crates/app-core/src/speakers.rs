@@ -289,6 +289,7 @@ impl Core {
 
     /// 本文の変更が無い話者の操作を記録して確定する。
     fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
+        self.advance_content_epoch();
         let ops = vec![op];
         self.apply_speaker_ops(&ops);
         self.history

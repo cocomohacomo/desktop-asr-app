@@ -44,8 +44,14 @@ pub struct JournalRecoveryBinding {
     pub generation: u64,
     pub session_id: String,
     pub document_revision: String,
+    /// Semantic content epoch captured when this recognition job was durably started.
+    /// Missing values are legacy and are never eligible for restart replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_epoch: Option<String>,
     pub lifecycle: RecoveryLifecycle,
     pub replay_policy: RecoveryReplayPolicy,
+    /// Completed/Cancelled: terminal marker sequence. Interrupted: frozen last record
+    /// sequence, which may be either a terminal marker or the final event after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_sequence: Option<u64>,
 }
@@ -74,12 +80,20 @@ impl JournalRecoveryBinding {
             generation: input.generation,
             session_id: input.session_id,
             document_revision: input.document_revision,
+            content_epoch: None,
             lifecycle: input.lifecycle,
             replay_policy: input.replay_policy,
             terminal_sequence: input.terminal_sequence,
         };
         binding.validate()?;
         Ok(binding)
+    }
+
+    /// Attach the exact durable content epoch captured by Core at recognition start.
+    #[must_use]
+    pub fn with_content_epoch(mut self, epoch: Id16) -> Self {
+        self.content_epoch = Some(epoch.to_string());
+        self
     }
 
     fn validate(&self) -> VdocResult<()> {
@@ -106,8 +120,18 @@ impl JournalRecoveryBinding {
                 return Err(invalid(name));
             }
         }
+        if self
+            .content_epoch
+            .as_deref()
+            .is_some_and(|value| Id16::parse(value).is_none())
+        {
+            return Err(invalid("content epoch"));
+        }
         if self.generation == 0 {
             return Err(invalid("generation must be greater than zero"));
+        }
+        if self.terminal_sequence == Some(0) {
+            return Err(invalid("terminal sequence must be greater than zero"));
         }
         match (self.lifecycle, self.terminal_sequence) {
             (RecoveryLifecycle::Active, Some(_)) => {
@@ -221,6 +245,7 @@ impl Preserved {
                 && existing.generation == binding.generation
                 && existing.session_id == binding.session_id
                 && existing.document_revision == binding.document_revision
+                && existing.content_epoch == binding.content_epoch
                 && existing.replay_policy == binding.replay_policy;
             if !same_owner {
                 return Err(VdocError::new(
@@ -286,7 +311,9 @@ impl Preserved {
         };
         if !matches!(
             existing.lifecycle,
-            RecoveryLifecycle::Completed | RecoveryLifecycle::Cancelled
+            RecoveryLifecycle::Completed
+                | RecoveryLifecycle::Cancelled
+                | RecoveryLifecycle::Interrupted
         ) || existing.terminal_sequence != Some(terminal_sequence)
         {
             return Ok(false);
@@ -468,6 +495,51 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn content_epoch_is_optional_for_legacy_bindings_and_immutable_when_present() {
+        let epoch = Id16::parse("aaaaaaaaaaaaaaaa").unwrap();
+        let mut active = binding(RecoveryLifecycle::Active, None).with_content_epoch(epoch);
+        assert_eq!(active.content_epoch.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+
+        let mut preserved = Preserved::default();
+        preserved
+            .upsert_journal_recovery_binding(active.clone())
+            .unwrap();
+
+        let mut changed_epoch = active.clone();
+        changed_epoch.content_epoch = Some("bbbbbbbbbbbbbbbb".into());
+        assert!(
+            preserved
+                .upsert_journal_recovery_binding(changed_epoch)
+                .is_err()
+        );
+
+        active.content_epoch = Some("invalid".into());
+        assert!(active.validate().is_err());
+
+        let legacy = binding(RecoveryLifecycle::Active, None);
+        assert_eq!(legacy.content_epoch, None);
+    }
+
+    #[test]
+    fn terminal_transition_preserves_the_captured_content_epoch() {
+        let epoch = Id16::parse("aaaaaaaaaaaaaaaa").unwrap();
+        let active = binding(RecoveryLifecycle::Active, None).with_content_epoch(epoch);
+        let mut preserved = Preserved::default();
+        preserved
+            .upsert_journal_recovery_binding(active.clone())
+            .unwrap();
+
+        let mut terminal = active;
+        terminal.lifecycle = RecoveryLifecycle::Completed;
+        terminal.terminal_sequence = Some(12);
+        preserved.upsert_journal_recovery_binding(terminal).unwrap();
+
+        let stored = preserved.journal_recovery_bindings().unwrap();
+        assert_eq!(stored[0].content_epoch.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+        assert_eq!(stored[0].terminal_sequence, Some(12));
     }
 
     #[test]
