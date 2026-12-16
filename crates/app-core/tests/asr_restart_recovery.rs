@@ -162,12 +162,19 @@ fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_ver
         }),
         CommandResult::Accepted
     );
-    let completed = wait_for(&events, |event| {
-        matches!(
-            event,
-            CoreEvent::Notice { code, .. } if code == "asrRecoveryCompleted"
-        )
-    });
+    let completed = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("recovery did not emit a completion or failure notice");
+        if let CoreEvent::Notice { code, message, .. } = &event {
+            if code == "asrRecoveryFailed" {
+                panic!("recovery failed before completion: {message}");
+            }
+            if code == "asrRecoveryCompleted" {
+                break event;
+            }
+        }
+    };
     assert!(matches!(
         completed,
         CoreEvent::Notice { message, .. }
@@ -251,11 +258,13 @@ fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
         &events,
         |event| matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed"),
     );
-    assert!(matches!(
-        failed,
-        CoreEvent::Notice { message, .. }
-            if message.contains("再適用") && message.contains("保持")
-    ));
+    let CoreEvent::Notice { message, .. } = failed else {
+        panic!("expected recovery failure notice");
+    };
+    assert!(
+        message.contains("再適用") && message.contains("保持"),
+        "unexpected recovery failure: {message}"
+    );
 
     let reopened = vdoc::open(&fixture.project_path).unwrap();
     let binding = reopened
