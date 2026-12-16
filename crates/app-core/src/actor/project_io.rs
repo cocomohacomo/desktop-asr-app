@@ -562,7 +562,9 @@ enum RecoveryCandidateOutcome {
 fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidateOutcome {
     use asr_adapter::JournalError;
     match error {
-        JournalError::OwnerMismatch => RecoveryCandidateOutcome::OwnerMismatch,
+        JournalError::OwnerMismatch | JournalError::InvalidOwner => {
+            RecoveryCandidateOutcome::OwnerMismatch
+        }
         JournalError::CursorAheadOfJournal { .. } => {
             RecoveryCandidateOutcome::CursorUnavailableOrAhead
         }
@@ -573,7 +575,6 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
         JournalError::OwnerRequired | JournalError::SessionIdentityRequired => {
             RecoveryCandidateOutcome::UnknownLegacyOwnership
         }
-        JournalError::InvalidOwner => RecoveryCandidateOutcome::OwnerMismatch,
         JournalError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
             RecoveryCandidateOutcome::JournalChanged
         }
