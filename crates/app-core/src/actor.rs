@@ -24,6 +24,8 @@ use crate::recognition::{
 };
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService};
 
+const MAX_RECORDS_PER_TURN: usize = 128;
+
 mod app_db;
 mod batch;
 mod edit_journal;
@@ -1700,18 +1702,16 @@ impl Actor {
         }
         let mut events = Vec::new();
         let mut processed = 0_usize;
-        const MAX_RECORDS_PER_TURN: usize = 128;
         loop {
-            let next = match self.pending_recovery.as_mut() {
-                Some(pending) => pending.plan.next_record(),
-                None => {
-                    events.push(restart_recovery_notice(
-                        "asrRecoveryFailed",
-                        "復旧計画が失われたため処理を中止しました。元ジャーナルは保持しています。"
-                            .into(),
-                    ));
-                    return events;
-                }
+            let next = if let Some(pending) = self.pending_recovery.as_mut() {
+                pending.plan.next_record()
+            } else {
+                events.push(restart_recovery_notice(
+                    "asrRecoveryFailed",
+                    "復旧計画が失われたため処理を中止しました。元ジャーナルは保持しています。"
+                        .into(),
+                ));
+                return events;
             };
             match next {
                 Ok(Some(record)) => {
@@ -1790,7 +1790,7 @@ impl Actor {
         {
             return Err("復旧トランザクションの識別情報が一致しません。".into());
         }
-        let outcome = result.as_ref().map_err(|error| error.to_string())?;
+        let outcome = result.as_ref().map_err(std::string::ToString::to_string)?;
         if boundary {
             self.core
                 .verify_interrupted_recovery_save(outcome, &mut pending.plan)
