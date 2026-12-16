@@ -654,6 +654,9 @@ impl Core {
         let event = record
             .event
             .ok_or_else(|| reject("Restart recovery event record has no event payload."))?;
+        if record.stream != event.stream {
+            return Err(reject("Restart recovery stream identity does not match its event payload."));
+        }
         if event.kind == EventKind::Partial {
             return Err(reject("Partial ASR events cannot be applied during restart recovery."));
         }
