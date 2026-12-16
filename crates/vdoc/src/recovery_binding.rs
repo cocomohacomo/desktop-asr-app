@@ -486,6 +486,26 @@ mod tests {
     }
 
     #[test]
+    fn content_epoch_is_optional_for_legacy_bindings_and_immutable_when_present() {
+        let epoch = Id16::parse("aaaaaaaaaaaaaaaa").unwrap();
+        let mut active = binding(RecoveryLifecycle::Active, None).with_content_epoch(epoch);
+        assert_eq!(active.content_epoch.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+
+        let mut preserved = Preserved::default();
+        preserved.upsert_journal_recovery_binding(active.clone()).unwrap();
+
+        let mut changed_epoch = active.clone();
+        changed_epoch.content_epoch = Some("bbbbbbbbbbbbbbbb".into());
+        assert!(preserved.upsert_journal_recovery_binding(changed_epoch).is_err());
+
+        active.content_epoch = Some("invalid".into());
+        assert!(active.validate().is_err());
+
+        let legacy = binding(RecoveryLifecycle::Active, None);
+        assert_eq!(legacy.content_epoch, None);
+    }
+
+    #[test]
     fn unknown_future_schema_version_is_preserved_but_not_actionable() {
         let mut preserved = Preserved::default();
         let future = serde_json::json!({"schemaVersion": 2, "journalId": "future"});
