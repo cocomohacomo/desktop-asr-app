@@ -302,6 +302,10 @@ impl Core {
         &self.document
     }
 
+    pub(crate) fn document_revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
