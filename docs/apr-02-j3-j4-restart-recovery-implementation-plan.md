@@ -1,6 +1,6 @@
 # J3/J4 restart recovery implementation plan
 
-Status: design gate; implementation must not bypass the revision-lineage blocker.
+Status: backend implementation in progress. Content-epoch, typed inspection, lock-owning replay, and save-verification primitives are implemented on this branch. Actor command orchestration/UI trigger, full CI, and merge remain outstanding.
 
 ## Scope
 
@@ -9,10 +9,10 @@ Complete the read-only J3 recovery planner, then add the separate J4 Core apply 
 ## Verified current behavior
 
 - Startup inspection discovers project-owned journals and compares owner/session/job/generation/binding/cursor metadata.
-- It currently aggregates candidates into pending, unresolved, and invalid counts and emits a review notice.
-- The inspection helper does not yet expose the complete typed outcome matrix required by the roadmap.
+- Startup inspection now classifies replayable, interrupted candidates, already-applied, stale epoch, unknown legacy ownership, owner mismatch, corruption, changed journal, unsupported lifecycle/policy, and cursor failures.
+- The inspection remains read-only and reports counts; it does not auto-replay or remove source files.
 - `Core::apply_journaled_event` requires the active in-process recognition job and is not a restart-replay API.
-- Recovery bindings persist the recognition-start `document_revision`.
+- Recovery bindings persist the recognition-start `document_revision` and optional `content_epoch`. New bindings capture the epoch; legacy bindings without one remain unresolved.
 - Checkpoint saves can advance the project's current base revision while recognition continues.
 - Revision history is bounded to ten entries and may prune ancestry. A retained parent chain is therefore not a permanent proof of lineage.
 
@@ -43,7 +43,7 @@ Introduce a typed planner result with explicit outcomes:
 - UnsupportedLifecycleOrReplayPolicy
 - CursorUnavailableOrAhead
 
-The planner must compare the exact snapshot binding, project/job/generation/session/journal identities, content epoch, lifecycle, replay policy, terminal boundary, and snapshot cursor. Hold a validated shared journal lock while streaming. It must remain read-only and retain every source file.
+The read-only inspection compares the exact snapshot binding, project/job/generation/session/journal identities, content epoch, lifecycle, replay policy, terminal boundary, and snapshot cursor. It retains every source file. The subsequent apply plan reopens and revalidates under a shared lock; the plan owns that lock through streaming and save verification.
 
 ## J4 implementation
 
@@ -54,10 +54,13 @@ Add a distinct Core method for restart recovery. It must:
 - Reject Partial and terminal records as transcript events.
 - Deduplicate by (journal_id, sequence), require contiguous cursor advancement, and mutate document plus cursor atomically in Core memory.
 - Leave the live apply method and active-job guard unchanged.
+- Added `JournalRecoveryPlan`, which owns the validated reader, binding, cursor, and terminal-boundary mode.
+- Added an explicit Active-to-Interrupted staging path. It freezes the validated journal end, requires a clean writable project and exact snapshot cursor, and requires a durable boundary save before replay.
+- Added a separate Core apply method with exact owner/session/generation/epoch checks, contiguous cursor advancement, duplicate no-op behavior, terminal-record handling, and fail-closed handling for missing normalized/correction targets and ambiguous speaker mappings.
 
 ## J5 persistence boundary
 
-Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory mutation alone. Retain journal and owner sidecar until the saved snapshot is reopened and verified to contain the resulting document, cursor, binding, epoch, and terminal boundary. Cleanup is a later independent operation.
+Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory mutation alone. Added separate verification methods for the Interrupted boundary snapshot and the final replay snapshot. Both require confirmed durability and verify the reopened document, cursor, binding, epoch, and terminal boundary. Journals and owner sidecars are retained; cleanup is not implemented and remains a separate future operation.
 
 ## Required tests
 
@@ -70,13 +73,39 @@ Use the existing atomic .vdoc save path. Acknowledge nothing based on in-memory 
 - Fault injection around replacement, reopen verification, and cleanup.
 - Linux, Windows, and frontend CI; no UI changes in this workstream.
 
-## Review gates before CI
+## Three implementation-code review passes before CI
 
-1. Design review: invariants, state transitions, persistence boundaries, and compatibility.
-2. Correctness review: concurrency, stale identity, replay idempotency, crash windows, and lock lifetime.
-3. Maintainability review: API boundaries, error taxonomy, test completeness, and CI/lint risks.
+### Pass 1: design and compatibility
 
-CI must not be submitted until all three reviews have been recorded and every finding fixed. Do not merge until all required CI jobs are green.
+- Found that an ASR-discovered speaker was routed through the same helper as a user speaker edit. That would rotate the epoch during the owning job. Fixed by preserving the epoch for ASR-originated speaker additions and rotating only on user speaker operations.
+- Found that rebuilding a terminal binding from input fields could drop the captured epoch. Fixed by cloning the validated Active binding and changing only lifecycle and terminal sequence.
+- Added the .vdoc 1.5 minor-version marker and kept missing legacy epochs unresolved.
+- Confirmed checkpoint saves and ASR-owned appends preserve the epoch; user edit, Undo/Redo, reset/replacement, and speaker-list operations rotate it.
+
+### Pass 2: concurrency, replay, and crash windows
+
+- Added a lock-owning, non-cloneable recovery plan. The reader exposes the validated owner, journal/session identity, terminal boundary, last sequence, and snapshot cursor.
+- Require the reader cursor to equal the exact snapshot cursor. Reopen and revalidate after discovery to close the inspection/apply TOCTOU window.
+- Freeze Active bindings as Interrupted only after full journal validation; persist and verify that boundary before replay. Support journals with or without a terminal marker.
+- Require contiguous cursor advancement, make duplicates no-ops, reject cursor gaps/ahead, and verify the final reopened snapshot before considering replay durable.
+- Found that a checkpoint can persist a Final while its in-memory normalization target is lost. Fixed by rejecting Normalized/Correction events without a live Final target instead of silently advancing the cursor.
+- Found that speaker-label mappings can be lost across a checkpoint. Fixed by reconstructing only unambiguous mappings from persisted speaker names and failing closed otherwise.
+- Added tests for duplicate replay, stale epochs, interrupted journals with/without terminal markers, durable boundary saves, and missing normalization targets.
+
+### Pass 3: maintainability, error taxonomy, and CI risks
+
+- Separated legacy ownership, owner mismatch, cursor failure, corruption, and journal-changed outcomes; made outcome reporting deterministic.
+- Narrowed recovery-plan internals and kept the live recognition path unchanged.
+- Found and fixed a cross-crate visibility error by mapping journal I/O errors through the public VdocError constructor.
+- Added a monotonic uniqueness check against existing binding epochs.
+- Confirmed UI files are untouched and source journals are never deleted by this implementation.
+
+## Remaining integration and verification
+
+- The Core/J3/J4/J5 backend primitives are present, but the actor does not yet expose a user-invoked recovery command that wires candidate selection, Active-to-Interrupted staging, boundary save, replay loop, and final save together. The UI trigger is intentionally left to the Cursor UI workstream.
+- No cleanup or journal deletion is implemented.
+- No local `cargo fmt`, `cargo test`, or CI run has been claimed. Run formatting checks and the full Linux, Windows, and Frontend CI only after the remaining actor/contract integration is complete.
+- Do not merge until all required CI jobs are green.
 
 
 ## Three-pass plan review
