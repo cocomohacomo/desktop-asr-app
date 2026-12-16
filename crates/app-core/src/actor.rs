@@ -2242,8 +2242,12 @@ impl CoreHandle {
                                 let events = actor.apply_queued_asr(queued);
                                 actor.broadcast(&events);
                             }
-                            Message::JobFinished(job, error) => actor.job_finished(job, error, false),
-                            Message::EnginePanicked(generation) => actor.engine_panicked(generation),
+                            Message::JobFinished(job, error) => {
+                                actor.job_finished(job, error, false)
+                            }
+                            Message::EnginePanicked(generation) => {
+                                actor.engine_panicked(generation)
+                            }
                             Message::Saved(done) => {
                                 actor.handle(Message::Saved(done));
                             }
