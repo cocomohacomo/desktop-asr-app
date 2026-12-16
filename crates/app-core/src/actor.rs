@@ -1496,6 +1496,7 @@ impl Actor {
 
     /// Start a user-confirmed restart recovery for one exact journal ID from the
     /// current project's read-only inspection catalog. The actor remains the sole writer.
+    #[allow(clippy::too_many_lines)] // Identity checks and lifecycle-specific setup stay adjacent.
     fn recover_asr_journal(&mut self, journal_id: &str) -> (CommandResult, Vec<CoreEvent>) {
         let reject = |code, message: String| (CommandResult::rejected(code, message), Vec::new());
         if self.pending_recovery.is_some() {
