@@ -1500,9 +1500,11 @@ mod cancelled_terminal_snapshot_tests {
         core.commit_external(document);
         assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
 
-        // The normal user-edit commit path rotates the lineage.
-        let document = core.document().clone();
-        core.commit_recorded("user edit", editing::DocumentChange::default(), document);
+        // A user-originated speaker operation rotates the semantic lineage.
+        let (result, _) = core.execute(&contract::Command::CreateSpeaker {
+            name: "Speaker 1".into(),
+        });
+        assert_eq!(result, contract::CommandResult::Accepted);
         let next = core.project_state().content_epoch().unwrap().unwrap();
         assert_ne!(next, initial);
     }
