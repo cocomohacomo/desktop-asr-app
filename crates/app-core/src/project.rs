@@ -409,9 +409,6 @@ impl Core {
                 "Restart recovery requires a clean, durably opened writable .vdoc project.",
             ));
         }
-        if !plan.boundary_verified {
-            return Err(reject("Interrupted recovery boundary has not been durably verified."));
-        }
         let bindings = self.project.preserved.journal_recovery_bindings()?;
         if !bindings.iter().any(|stored| stored == binding) {
             return Err(fail("Restart recovery binding no longer matches the project snapshot."));
@@ -591,6 +588,9 @@ impl Core {
         let reject = |message: &str| {
             VdocError::new(VdocErrorKind::Conflict, message)
         };
+        if !plan.boundary_verified {
+            return Err(reject("Interrupted recovery boundary has not been durably verified."));
+        }
         let bindings = self.project.preserved.journal_recovery_bindings()?;
         if !bindings.iter().any(|stored| stored == binding) {
             return Err(reject("Restart recovery binding no longer matches the project snapshot."));
