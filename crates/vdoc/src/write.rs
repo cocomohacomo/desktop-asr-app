@@ -89,16 +89,6 @@ pub enum SaveDurability {
     Unconfirmed(String),
 }
 
-impl SaveDurability {
-    /// Whether the file contents and replacement are safe to acknowledge for restart recovery.
-    ///
-    /// Some platforms (notably Windows without backup privileges) cannot flush directory
-    /// entries. That known platform limitation is distinct from an uncertain replacement.
-    pub fn is_recovery_safe(&self) -> bool {
-        !matches!(self, Self::Unconfirmed(_))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct SaveOutcome {
     pub project: OpenedProject,
@@ -505,6 +495,7 @@ fn sync_dir(target: &Path) -> std::io::Result<()> {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     OpenOptions::new()
         .read(true)
+        .write(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(parent_dir(target))?
         .sync_all()
@@ -790,18 +781,4 @@ mod crash_boundary_tests {
     }
 }
 
-#[cfg(test)]
-mod save_durability_tests {
-    use super::SaveDurability;
-
-    #[test]
-    fn recovery_accepts_known_directory_sync_limits_but_rejects_uncertain_replacements() {
-        assert!(SaveDurability::Confirmed.is_recovery_safe());
-        assert!(
-            SaveDurability::DirectorySyncUnavailable("platform limitation".into())
-                .is_recovery_safe()
-        );
-        assert!(!SaveDurability::Unconfirmed("injected failure".into()).is_recovery_safe());
-    }
-}
 
