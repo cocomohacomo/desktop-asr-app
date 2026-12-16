@@ -348,13 +348,13 @@ impl Core {
 
     /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
     /// The epoch is saved atomically with that binding by the recognition-start barrier.
-    pub(crate) fn ensure_content_epoch(&mut self) -> Id16 {
-        if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
-            return epoch;
+    pub(crate) fn ensure_content_epoch(&mut self) -> vdoc::VdocResult<Id16> {
+        if let Some(epoch) = self.project.preserved.content_epoch()? {
+            return Ok(epoch);
         }
         let epoch = self.ids.new_id(&|_| false);
         self.project.preserved.set_content_epoch(epoch);
-        epoch
+        Ok(epoch)
     }
 
     /// Rotate the semantic content epoch after a user-originated document mutation.
