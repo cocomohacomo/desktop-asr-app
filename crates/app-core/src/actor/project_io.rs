@@ -570,13 +570,17 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
             reason: "journal changed after read-only validation",
             ..
         } => RecoveryCandidateOutcome::JournalChanged,
+        JournalError::OwnerRequired | JournalError::SessionIdentityRequired => {
+            RecoveryCandidateOutcome::UnknownLegacyOwnership
+        }
+        JournalError::InvalidOwner => RecoveryCandidateOutcome::OwnerMismatch,
+        JournalError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            RecoveryCandidateOutcome::JournalChanged
+        }
         JournalError::InvalidHeader { .. }
         | JournalError::ChecksumMismatch { .. }
         | JournalError::NonMonotonicSequence { .. }
         | JournalError::PayloadTooLarge { .. }
-        | JournalError::InvalidOwner
-        | JournalError::OwnerRequired
-        | JournalError::SessionIdentityRequired
         | JournalError::Io(_)
         | JournalError::Encode(_) => RecoveryCandidateOutcome::JournalCorruption,
     }
