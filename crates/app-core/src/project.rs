@@ -1508,6 +1508,76 @@ mod cancelled_terminal_snapshot_tests {
     }
 
     #[test]
+    fn restart_apply_fails_closed_when_normalization_target_was_not_persisted() {
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
+
+        let mut core = core();
+        let project_id = core.project_state().project_id().to_string();
+        let job_id = "job0000000000001";
+        let generation = 7;
+        let epoch = core.ensure_content_epoch().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "app-core-recovery-text-stage-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("owned.journal");
+        let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
+        let (journal_id, session_id, terminal_sequence) = {
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Final, "raw"))
+                .unwrap();
+            journal
+                .append(generation, &AsrEvent::new(EventKind::Normalized, "normalized"))
+                .unwrap();
+            let terminal_sequence = journal.append_terminal(generation).unwrap();
+            (
+                journal.journal_id().unwrap().to_owned(),
+                journal.session_id().unwrap().to_owned(),
+                terminal_sequence,
+            )
+        };
+        assert!(
+            core.project
+                .preserved
+                .advance_applied_event_cursor(&journal_id, 1)
+                .unwrap()
+        );
+        core.mark_changed();
+        save_initial_project(&mut core, &directory.join("project.vdoc"));
+        let binding = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+            journal_id: journal_id.clone(),
+            project_id,
+            job_id: job_id.into(),
+            generation,
+            session_id,
+            document_revision: "cccccccccccccccc".into(),
+            lifecycle: vdoc::RecoveryLifecycle::Completed,
+            replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+            terminal_sequence: Some(terminal_sequence),
+        })
+        .unwrap()
+        .with_content_epoch(epoch);
+        core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let normalized = plan.next_record().unwrap().unwrap();
+        assert!(core
+            .apply_recovered_journal_record(&plan, normalized)
+            .is_err());
+        assert_eq!(
+            core.project_state()
+                .applied_event_sequence(&journal_id)
+                .unwrap(),
+            1
+        );
+        drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn restart_apply_rejects_a_stale_content_epoch_before_cursor_mutation() {
         use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
 
