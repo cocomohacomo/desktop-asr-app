@@ -901,7 +901,7 @@ mod cancelled_terminal_snapshot_tests {
     }
 
     #[test]
-    fn stale_save_completion_cannot_finish_a_newer_save() {
+    fn stale_save_completion_cannot_finish_a_save_after_project_switch() {
         let mut core = core();
         let path = std::env::temp_dir().join(format!(
             "app-core-stale-save-completion-{}.vdoc",
@@ -919,6 +919,7 @@ mod cancelled_terminal_snapshot_tests {
             .is_some()
         );
 
+        assert_eq!(core.new_project(true).0, CommandResult::Accepted);
         let second = core.begin_save(path.to_str()).unwrap().0;
         assert_ne!(first.save_id, second.save_id);
         assert!(
