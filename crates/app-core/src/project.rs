@@ -87,14 +87,16 @@ impl JournalRecoveryPlan {
 
 fn recovery_journal_error(error: asr_adapter::JournalError) -> VdocError {
     use asr_adapter::JournalError;
-    match error {
+    match &error {
         JournalError::OwnerMismatch | JournalError::InvalidOwner => {
             VdocError::new(VdocErrorKind::Reference, error.to_string())
         }
         JournalError::CursorAheadOfJournal { .. } => {
             VdocError::new(VdocErrorKind::Conflict, error.to_string())
         }
-        JournalError::Io(error) => VdocError::io("ASR journal recovery could not read the journal", &error),
+        JournalError::Io(io) => {
+            VdocError::io("ASR journal recovery could not read the journal", io)
+        }
         _ => VdocError::new(VdocErrorKind::Corrupt, error.to_string()),
     }
 }
