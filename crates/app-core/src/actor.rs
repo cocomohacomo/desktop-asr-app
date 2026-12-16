@@ -617,7 +617,7 @@ struct Actor {
 
 impl Actor {
     #[cfg(test)]
-    pub(in crate::actor) fn new_for_test(core: Core, sender: Sender<Message>) -> Self {
+    fn new_for_test(core: Core, sender: Sender<Message>) -> Self {
         let asr_metrics = Arc::new(AsrMailboxMetrics::default());
         Self {
             core,
