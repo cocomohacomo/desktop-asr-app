@@ -63,6 +63,13 @@ struct ActiveJournalFixture {
 }
 
 fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
+    active_journal_fixture_with_event(label, AsrEvent::new(EventKind::Final, ""))
+}
+
+fn active_journal_fixture_with_event(
+    label: &str,
+    event: AsrEvent,
+) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
     let asr_dir = data_dir.join("asr");
     std::fs::create_dir_all(&asr_dir).unwrap();
@@ -89,9 +96,7 @@ fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
     let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
     let (journal_id, session_id, owner_path) = {
         let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
-        journal
-            .append(generation, &AsrEvent::new(EventKind::Final, ""))
-            .unwrap();
+        journal.append(generation, &event).unwrap();
         (
             journal.journal_id().unwrap().to_owned(),
             journal.session_id().unwrap().to_owned(),
@@ -220,6 +225,57 @@ fn actor_rejects_recovery_when_project_has_uncommitted_changes() {
     ));
     assert!(fixture.journal_path.exists());
     assert!(fixture.owner_path.exists());
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
+
+#[test]
+fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
+    let fixture = active_journal_fixture_with_event(
+        "unmatched-normalization",
+        AsrEvent::new(EventKind::Normalized, "normalized without a Final"),
+    );
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+    assert_eq!(
+        handle.execute(Command::RecoverAsrJournal {
+            journal_id: fixture.journal_id.clone(),
+        }),
+        CommandResult::Accepted
+    );
+    let failed = wait_for(&events, |event| {
+        matches!(event, CoreEvent::Notice { code, .. } if code == "asrRecoveryFailed")
+    });
+    assert!(matches!(
+        failed,
+        CoreEvent::Notice { message, .. }
+            if message.contains("再適用") && message.contains("保持")
+    ));
+
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    let binding = reopened
+        .preserved
+        .journal_recovery_bindings()
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.journal_id == fixture.journal_id)
+        .expect("boundary binding remains persisted after replay failure");
+    assert_eq!(binding.lifecycle, RecoveryLifecycle::Interrupted);
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "a rejected normalization record must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
 
     drop(handle);
     std::fs::remove_dir_all(fixture.data_dir).unwrap();
