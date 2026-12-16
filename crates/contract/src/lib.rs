@@ -24,14 +24,14 @@ pub use document::{
     SpeakerSpanView, SpeakerView, SuggestionKind, SuggestionView, TimePrecisionView,
 };
 pub use event::{
-    AppDbBackupView, AppDbBackupsView, AsrRecoveryCandidateView, AsrSettingsView, AudioInspectionView, AudioVerdict,
-    BackupView, BackupsView, BatchJobState, BatchJobView, BatchStage, BatchThrottle, BatchView,
-    CoreEvent, DictionaryView, FeatureEntry, FeatureKey, FeatureState, InputDeviceView,
-    InputDevicesView, LanguageOption, LeftoverView, NoticeLevel, PlaybackView,
-    ProjectDictionaryView, ProjectView, RecentProjectState, RecentProjectView, RecoveryKind,
-    RecoveryView, RevisionPart, RevisionView, SettingsApply, StreamEvent, VoiceprintBackupKind,
-    VoiceprintBackupView, VoiceprintLibraryView, VoiceprintProfileView, VoiceprintStoreState,
-    WaveformLane, WaveformState, WaveformView,
+    AppDbBackupView, AppDbBackupsView, AsrRecoveryCandidateView, AsrSettingsView,
+    AudioInspectionView, AudioVerdict, BackupView, BackupsView, BatchJobState, BatchJobView,
+    BatchStage, BatchThrottle, BatchView, CoreEvent, DictionaryView, FeatureEntry, FeatureKey,
+    FeatureState, InputDeviceView, InputDevicesView, LanguageOption, LeftoverView, NoticeLevel,
+    PlaybackView, ProjectDictionaryView, ProjectView, RecentProjectState, RecentProjectView,
+    RecoveryKind, RecoveryView, RevisionPart, RevisionView, SettingsApply, StreamEvent,
+    VoiceprintBackupKind, VoiceprintBackupView, VoiceprintLibraryView, VoiceprintProfileView,
+    VoiceprintStoreState, WaveformLane, WaveformState, WaveformView,
 };
 pub use status::{
     AsrState, AsrStatus, BatchStatus, EngineStatus, Issue, LiveEngineState, OfflineEngineState,
