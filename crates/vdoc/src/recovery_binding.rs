@@ -123,6 +123,9 @@ impl JournalRecoveryBinding {
         if self.generation == 0 {
             return Err(invalid("generation must be greater than zero"));
         }
+        if self.terminal_sequence == Some(0) {
+            return Err(invalid("terminal sequence must be greater than zero"));
+        }
         match (self.lifecycle, self.terminal_sequence) {
             (RecoveryLifecycle::Active, Some(_)) => {
                 return Err(invalid("active binding cannot have a terminal sequence"));
