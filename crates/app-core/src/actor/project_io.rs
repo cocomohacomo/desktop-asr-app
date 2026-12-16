@@ -838,7 +838,7 @@ mod open_tests {
     }
 
     /// `path` の読み込みを、返す合図を送るまで止める。
-    fn hold(path: &str) -> (Sender<()>, Receiver<()>) {
+    pub(super) fn hold(path: &str) -> (Sender<()>, Receiver<()>) {
         let (release, wait) = mpsc::channel();
         let (reached, at_gate) = mpsc::channel();
         GATES.lock().unwrap().push((path.to_owned(), reached, wait));
@@ -1269,7 +1269,7 @@ mod restart_recovery_save_failure_tests {
         RecoveryReplayPolicy,
     };
 
-    use super::super::{CoreHandle, Message};
+    use super::super::{Actor, CoreHandle, Message};
     use crate::{Core, EngineAvailability, Services};
 
     struct Fixture {
@@ -1353,6 +1353,24 @@ mod restart_recovery_save_failure_tests {
             owner_path,
             journal_id,
         }
+    }
+
+    fn direct_actor(fixture: &Fixture) -> (Actor, Receiver<Message>) {
+        let (sender, receiver) = mpsc::channel();
+        let mut actor = Actor::new_for_test(empty_core(), sender);
+        actor.handle(Message::Attach(
+            Box::new(Services {
+                data_dir: Some(fixture.data_dir.clone()),
+                ..Services::default()
+            }),
+            EngineAvailability::Unavailable("recovery actor unit test".into()),
+        ));
+        let (result, _) = actor.open_project(
+            &fixture.project_path.to_string_lossy(),
+            true,
+        );
+        assert_eq!(result, CommandResult::Accepted);
+        (actor, receiver)
     }
 
     fn start(fixture: &Fixture) -> (CoreHandle, Receiver<CoreEvent>) {
@@ -1473,5 +1491,87 @@ mod restart_recovery_save_failure_tests {
         drop(handle);
         std::fs::remove_dir_all(fixture.data_dir).unwrap();
     }
+
+    #[test]
+    fn duplicate_recovery_is_rejected_while_boundary_save_is_pending() {
+        let fixture = fixture("duplicate");
+        let (mut actor, receiver) = direct_actor(&fixture);
+
+        assert_eq!(
+            actor.recover_asr_journal(&fixture.journal_id).0,
+            CommandResult::Accepted
+        );
+        let duplicate = actor.recover_asr_journal(&fixture.journal_id).0;
+        assert!(matches!(
+            duplicate,
+            CommandResult::Rejected {
+                code: contract::RejectCode::Locked,
+                ..
+            }
+        ));
+
+        for worker in actor.save_workers.drain(..) {
+            worker.join().unwrap();
+        }
+        assert_disk_binding(&fixture, RecoveryLifecycle::Interrupted, 0);
+        assert_source_retained(&fixture);
+        actor.release_lock();
+        drop(actor);
+        drop(receiver);
+        std::fs::remove_dir_all(fixture.data_dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_invalidates_an_older_project_open_completion() {
+        let fixture = fixture("stale-open");
+        let (mut actor, receiver) = direct_actor(&fixture);
+        let slow_path = fixture.data_dir.join("slow-open.vdoc");
+        std::fs::copy(&fixture.project_path, &slow_path).unwrap();
+        let slow = slow_path.to_string_lossy().into_owned();
+        let (release, at_gate) = super::open_tests::hold(&slow);
+        let (reply, _reply_rx) = mpsc::channel();
+        assert!(
+            actor
+                .begin_open_project(&slow, true, reply)
+                .is_none(),
+            "the slow project open should be queued"
+        );
+        at_gate
+            .recv_timeout(Duration::from_secs(5))
+            .expect("slow project open did not reach its gate");
+
+        assert_eq!(
+            actor.recover_asr_journal(&fixture.journal_id).0,
+            CommandResult::Accepted
+        );
+        release.send(()).unwrap();
+
+        let done = loop {
+            match receiver.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Message::Opened(done) => break done,
+                Message::Saved(_) | Message::AsrRecoveryInspection(..) => {}
+                _ => {}
+            }
+        };
+        let (result, _) = actor.finish_open_project(*done);
+        assert!(matches!(
+            result,
+            CommandResult::Rejected {
+                code: contract::RejectCode::StaleRevision,
+                ..
+            }
+        ));
+
+        for worker in actor.save_workers.drain(..) {
+            worker.join().unwrap();
+        }
+        assert_disk_binding(&fixture, RecoveryLifecycle::Interrupted, 0);
+        assert_source_retained(&fixture);
+        actor.release_lock();
+        drop(actor);
+        drop(receiver);
+        std::fs::remove_dir_all(fixture.data_dir).unwrap();
+    }
+
 }
 
