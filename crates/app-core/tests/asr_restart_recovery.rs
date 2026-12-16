@@ -8,7 +8,9 @@ use app_core::{Core, CoreHandle, EngineAvailability, Services};
 use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
 use contract::{Command, CommandResult, CoreEvent};
 use domain::{SampleRate, TranscriptDocument, testing::SequentialIdSource};
-use vdoc::{JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle, RecoveryReplayPolicy};
+use vdoc::{
+    JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle, RecoveryReplayPolicy,
+};
 
 fn temp_dir(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -147,8 +149,7 @@ fn open_project_with_data_dir(
 #[test]
 fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_verified() {
     let fixture = active_journal_fixture("active-success");
-    let (handle, events) =
-        open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
 
     wait_for(&events, |event| {
         matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
