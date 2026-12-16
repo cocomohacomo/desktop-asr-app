@@ -612,11 +612,10 @@ impl Core {
     /// The reader reference is required so callers cannot accidentally separate record
     /// validation from the shared-lock lifetime. The caller must retain the reader through
     /// the subsequent atomic snapshot save and reopen verification.
-    pub fn apply_recovered_journal_record(
-        &mut self,
+    fn validate_recovery_binding(
+        &self,
         plan: &JournalRecoveryPlan,
-        record: asr_adapter::JournalRecord,
-    ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+    ) -> vdoc::VdocResult<u64> {
         let binding = plan.binding();
         let reader = plan.reader();
         let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
@@ -675,6 +674,18 @@ impl Core {
                 "Restart recovery journal terminal boundary changed.",
             ));
         }
+
+        Ok(terminal_sequence)
+    }
+
+    fn validate_recovery_record(
+        &self,
+        plan: &JournalRecoveryPlan,
+        record: asr_adapter::JournalRecord,
+        terminal_sequence: u64,
+    ) -> vdoc::VdocResult<(Option<AsrEvent>, bool, u64)> {
+        let binding = plan.binding();
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         if record.generation != binding.generation {
             return Err(reject(
                 "Restart recovery record belongs to a stale generation.",
@@ -700,7 +711,7 @@ impl Core {
                     "Restart recovery reached its terminal boundary before all events were applied.",
                 ));
             }
-            return Ok((false, Vec::new()));
+            return Ok((None, false, record.sequence));
         }
         let outside_boundary = if plan.has_terminal_record() {
             record.sequence >= terminal_sequence
@@ -756,8 +767,26 @@ impl Core {
             ));
         }
 
+
+        Ok((Some(event), final_has_text, record.sequence))
+
+    }
+
+    pub fn apply_recovered_journal_record(
+        &mut self,
+        plan: &JournalRecoveryPlan,
+        record: asr_adapter::JournalRecord,
+    ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+        let binding = plan.binding();
+        let terminal_sequence = self.validate_recovery_binding(plan)?;
+        let (event, final_has_text, record_sequence) =
+            self.validate_recovery_record(plan, record, terminal_sequence)?;
+        let Some(event) = event else {
+            return Ok((false, Vec::new()));
+        };
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         let mut next_preserved = self.project.preserved.clone();
-        if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record.sequence)? {
+        if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record_sequence)? {
             return Ok((false, Vec::new()));
         }
         let job_id = domain::JobId::parse(&binding.job_id)
@@ -820,7 +849,6 @@ impl Core {
         }
         events.push(self.status_event());
         events.push(self.project_event());
-        Ok((true, events))
     }
 
     /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
