@@ -235,6 +235,8 @@ pub enum Command {
     RecoverAsrJournal {
         journal_id: String,
     },
+    /// Refresh the read-only catalog of restart-recovery candidates for the open project.
+    RefreshAsrRecoveryCandidates,
     /// 今回は一覧から外す（ファイルは消さない。次の起動でまた出る）。
     #[serde(rename_all = "camelCase")]
     DiscardRecoveryLater {
