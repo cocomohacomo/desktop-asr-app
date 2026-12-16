@@ -454,7 +454,7 @@ impl Core {
             .preserved
             .applied_event_sequence(&binding.journal_id)?;
         let reader = asr_adapter::open_owned_journal_reader(path, &owner, cursor)
-            .map_err(recovery_journal_error)?;
+            .map_err(|error| recovery_journal_error(&error))?;
         let boundary_matches = match binding.lifecycle {
             vdoc::RecoveryLifecycle::Completed => {
                 reader.terminal_sequence() == Some(terminal_sequence)
