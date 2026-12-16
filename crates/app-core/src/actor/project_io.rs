@@ -992,6 +992,47 @@ mod startup_recovery_inspection_tests {
     }
 
     #[test]
+    fn stale_content_epoch_is_classified_without_replay() {
+        let fixture = Fixture::new("stale-epoch", true);
+        let event = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some("bbbbbbbbbbbbbbbb"),
+            &[fixture.binding()],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap()
+        .expect("stale epoch notice");
+        let contract::CoreEvent::Notice { message, .. } = event else {
+            panic!("expected notice");
+        };
+        assert!(message.contains("文書世代が古い候補"));
+    }
+
+    #[test]
+    fn active_lifecycle_is_not_restart_replayable() {
+        let fixture = Fixture::new("active-lifecycle", true);
+        let mut binding = fixture.binding();
+        binding.lifecycle = RecoveryLifecycle::Active;
+        binding.terminal_sequence = None;
+        let event = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some(CONTENT_EPOCH),
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap()
+        .expect("unsupported lifecycle notice");
+        let contract::CoreEvent::Notice { message, .. } = event else {
+            panic!("expected notice");
+        };
+        assert!(message.contains("未対応のLifecycle/ReplayPolicy候補"));
+    }
+
+    #[test]
     fn active_binding_with_missing_journal_is_unresolved_not_adopted() {
         let fixture = Fixture::new("missing", false);
         fs::remove_file(&fixture.journal_path).unwrap();
