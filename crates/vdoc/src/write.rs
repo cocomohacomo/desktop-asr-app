@@ -444,7 +444,12 @@ fn write_container(
     w.bytes(REVISIONS, false, &to_json(REVISIONS, &revisions)?)?;
     let manifest = Manifest {
         format: FORMAT_NAME.into(),
-        format_version: format!("{FORMAT_MAJOR}.{FORMAT_MINOR}"),
+        // Opening a newer compatible Minor must not downgrade its marker on save.
+        // Unknown fields/entries may rely on semantics introduced by that version.
+        format_version: format!(
+            "{FORMAT_MAJOR}.{}",
+            FORMAT_MINOR.max(preserved.source_format_minor.unwrap_or_default())
+        ),
         created_by: snapshot.meta.created_by.clone(),
         updated_by: snapshot.app.clone(),
         created_at: snapshot.meta.created_at.clone(),
