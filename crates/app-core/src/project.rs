@@ -849,6 +849,7 @@ impl Core {
         }
         events.push(self.status_event());
         events.push(self.project_event());
+        Ok((true, events))
     }
 
     /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
