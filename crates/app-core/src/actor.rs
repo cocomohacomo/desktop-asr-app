@@ -2172,7 +2172,7 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
 }
 
 /// Join save workers and apply all completion messages before releasing project ownership.
-/// JobFinished can enqueue a terminal save, so repeat until the mailbox and worker set are stable.
+/// `JobFinished` can enqueue a terminal save, so repeat until the mailbox and worker set are stable.
 fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message>) {
     loop {
         for worker in actor.save_workers.drain(..) {
