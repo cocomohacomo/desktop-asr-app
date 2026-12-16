@@ -509,6 +509,7 @@ impl Core {
         if self.project.path.is_none()
             || self.project.read_only.is_some()
             || self.project.saving.is_some()
+            || self.project.is_dirty()
             || self.recording.is_some()
             || self.recognition.job.is_some()
             || self.recognition.rerecognition.is_some()
@@ -1398,6 +1399,7 @@ mod cancelled_terminal_snapshot_tests {
         .unwrap()
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
 
         let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
         let record = plan.next_record().unwrap().unwrap();
@@ -1485,6 +1487,7 @@ mod cancelled_terminal_snapshot_tests {
         .unwrap()
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(active.clone()).unwrap();
+        save_initial_project(&mut core, &directory.join("active-bound.vdoc"));
 
         let reader = asr_adapter::open_owned_journal_reader(&path, &owner, 0).unwrap();
         let mut plan = core.stage_interrupted_journal_plan(&active, reader).unwrap();
@@ -1591,6 +1594,7 @@ mod cancelled_terminal_snapshot_tests {
         .unwrap()
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
 
         let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
         let normalized = plan.next_record().unwrap().unwrap();
@@ -1651,6 +1655,7 @@ mod cancelled_terminal_snapshot_tests {
         .unwrap()
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        save_initial_project(&mut core, &directory.join("bound.vdoc"));
         let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
         let record = plan.next_record().unwrap().unwrap();
         core.advance_content_epoch();
