@@ -229,6 +229,7 @@ impl Core {
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerEntry) {
+        self.advance_content_epoch();
         self.mark_changed();
         self.speakers.push(speaker);
     }
@@ -240,6 +241,7 @@ impl Core {
         speakers: Vec<SpeakerEntry>,
     ) -> Vec<CoreEvent> {
         self.revision += 1;
+        self.advance_content_epoch();
         self.mark_changed();
         self.document = document;
         self.speakers = speakers;
@@ -286,6 +288,7 @@ impl Core {
         document: TranscriptDocument,
     ) -> Vec<CoreEvent> {
         self.record(label, change);
+        self.advance_content_epoch();
         self.commit(document)
     }
 
@@ -484,6 +487,7 @@ impl Core {
             ),
             Command::Undo => match self.history.undo(&self.document) {
                 Ok(document) => {
+                    self.advance_content_epoch();
                     let ops = self.history.peek_redo().map(|e| e.extra.clone());
                     self.revert_speaker_ops(&ops.unwrap_or_default());
                     (CommandResult::Accepted, self.commit(document))
@@ -492,6 +496,7 @@ impl Core {
             },
             Command::Redo => match self.history.redo(&self.document) {
                 Ok(document) => {
+                    self.advance_content_epoch();
                     let ops = self.history.peek_undo().map(|e| e.extra.clone());
                     self.apply_speaker_ops(&ops.unwrap_or_default());
                     (CommandResult::Accepted, self.commit(document))
