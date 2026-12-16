@@ -1033,6 +1033,7 @@ impl Core {
             | Command::Undo
             | Command::Redo
             | Command::Save
+            | Command::RecoverAsrJournal { .. }
             | Command::RestoreRevision { .. }
             | Command::StartRecognition
             | Command::RequestReRecognition { .. }
