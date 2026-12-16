@@ -1129,11 +1129,8 @@ mod cancelled_terminal_snapshot_tests {
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
         core.advance_content_epoch();
 
-        let reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
-        let record = {
-            let mut reader = reader;
-            reader.next_record().unwrap().unwrap()
-        };
+        let mut reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
+        let record = reader.next_record().unwrap().unwrap();
         assert!(
             core.apply_recovered_journal_record(&binding, &reader, record)
                 .is_err()
