@@ -455,11 +455,12 @@ impl Core {
         {
             return Err(fail("Restart recovery journal identity or terminal boundary changed."));
         }
+        let terminal_record = reader.terminal_sequence().is_some();
         Ok(JournalRecoveryPlan {
             binding: binding.clone(),
             reader,
             starting_cursor: cursor,
-            terminal_record: reader.terminal_sequence().is_some(),
+            terminal_record,
         })
     }
 
@@ -516,11 +517,12 @@ impl Core {
         interrupted.lifecycle = vdoc::RecoveryLifecycle::Interrupted;
         interrupted.terminal_sequence = Some(reader.last_sequence());
         self.upsert_journal_recovery_binding(interrupted.clone())?;
+        let terminal_record = reader.terminal_sequence().is_some();
         Ok(JournalRecoveryPlan {
             binding: interrupted,
             reader,
             starting_cursor,
-            terminal_record: reader.terminal_sequence().is_some(),
+            terminal_record,
         })
     }
 
@@ -601,9 +603,13 @@ impl Core {
         let terminal_sequence = binding
             .terminal_sequence
             .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
-        if reader.terminal_sequence() != Some(terminal_sequence)
-            || reader.last_sequence() != terminal_sequence
-        {
+        let boundary_matches = if plan.has_terminal_record() {
+            reader.terminal_sequence() == Some(terminal_sequence)
+        } else {
+            binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted
+                && reader.terminal_sequence().is_none()
+        };
+        if !boundary_matches || reader.last_sequence() != terminal_sequence {
             return Err(reject("Restart recovery journal terminal boundary changed."));
         }
         if record.generation != binding.generation {
