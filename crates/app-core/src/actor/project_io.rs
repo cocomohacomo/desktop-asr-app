@@ -681,6 +681,7 @@ fn classify_recovery_candidate(
 
 /// Reconcile a project's owned journals against the exact snapshot bindings, content epoch,
 /// and cursors. This pass is read-only and never acknowledges or removes source data.
+#[allow(clippy::too_many_lines)] // Candidate classification and summary must share one consistent snapshot.
 fn inspect_asr_recovery_candidates(
     directory: &Path,
     project_id: &str,
