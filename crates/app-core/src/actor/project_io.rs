@@ -708,8 +708,7 @@ fn inspect_asr_recovery_candidates(
         *outcomes.entry(outcome).or_default() += 1;
         if matches!(
             outcome,
-            RecoveryCandidateOutcome::Replayable
-                | RecoveryCandidateOutcome::InterruptedCandidate
+            RecoveryCandidateOutcome::Replayable | RecoveryCandidateOutcome::InterruptedCandidate
         ) {
             if let Some(binding) = bindings
                 .iter()
