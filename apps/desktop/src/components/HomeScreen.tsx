@@ -180,12 +180,13 @@ export function HomeScreen({
                 まだありません。開いたり保存したりしたプロジェクトがここに並びます。
               </p>
             ) : (
+              <div className={styles.recent}>
               <table className={styles.table}>
                 <thead>
                   <tr>
                     <th scope="col">名前</th>
-                    <th scope="col">場所</th>
-                    <th scope="col">更新日時</th>
+                    <th scope="col" className={styles.wide}>場所</th>
+                    <th scope="col" className={styles.wide}>更新日時</th>
                     <th scope="col">状態</th>
                     <th scope="col">操作</th>
                   </tr>
@@ -198,11 +199,15 @@ export function HomeScreen({
                       <tr key={row.path}>
                         <td className={styles.name} title={row.path}>
                           {row.name}
+                          {/* 幅が狭いときは場所と日時を名前の下にまとめる。 */}
+                          <span className={styles.nameMeta}>
+                            {row.folder} · {formatDateTime(row.modifiedAt ?? row.openedAt)}
+                          </span>
                         </td>
-                        <td className={styles.folder} title={row.folder}>
+                        <td className={`${styles.folder} ${styles.wide}`} title={row.folder}>
                           {row.folder}
                         </td>
-                        <td className={styles.date}>
+                        <td className={`${styles.date} ${styles.wide}`}>
                           {formatDateTime(row.modifiedAt ?? row.openedAt)}
                         </td>
                         <td>
@@ -264,6 +269,7 @@ export function HomeScreen({
                   )}
                 </tbody>
               </table>
+              </div>
             )}
             <p className={styles.note}>
               アクセスできない項目はファイルを変更しません。ドライブや共有先を確認してから開き直します。

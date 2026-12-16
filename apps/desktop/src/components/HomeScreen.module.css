@@ -22,7 +22,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 280px;
+  flex: 0 1 280px;
+  min-width: 120px;
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border-subtle);
@@ -44,6 +45,12 @@
   font: inherit;
   font-size: var(--type-ui-size);
   outline: none;
+}
+
+/* 最近開いたプロジェクト: 枠の幅に合わせて列を組み替える（はみ出さない）。 */
+.recent {
+  container-type: inline-size;
+  min-width: 0;
 }
 
 .table {
@@ -70,10 +77,20 @@
 
 .table .name {
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nameMeta {
+  display: none;
+  margin-top: 2px;
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  color: var(--text-secondary);
 }
 
 .table .folder {
-  max-width: 320px;
+  max-width: 0;
+  width: 40%;
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
@@ -111,6 +128,7 @@
 
 .rowActions {
   display: flex;
+  white-space: nowrap;
   align-items: center;
   justify-content: flex-start;
   gap: 4px;
@@ -214,3 +232,20 @@
   width: 72px;
 }
 
+
+@container (max-width: 640px) {
+  .table .wide {
+    display: none;
+  }
+
+  .nameMeta {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+
+  .table td {
+    height: auto;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+}
