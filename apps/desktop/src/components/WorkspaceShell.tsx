@@ -1,6 +1,6 @@
 import {
-  ArrowLeft,
   BookText,
+  FilePen,
   FileAudio,
   House,
   Layers,
@@ -25,8 +25,10 @@ export interface WorkspaceNavHandlers {
   onImportAudio: () => void;
   onBatch: () => void;
   onLibrary: (tab: "voiceprints" | "dictionaries" | "settings") => void;
-  /** 編集中のファイルがあるときだけ。無いときはボタンを出さない。 */
+  /** 編集中のファイルがあるときだけ。無いときは「編集中」の欄を出さない。 */
   onBack?: () => void;
+  /** 編集中のファイル名（「編集中」の欄に出す）。 */
+  editingName?: string;
 }
 
 function NavItem({
@@ -86,14 +88,20 @@ export function WorkspaceShell({
       <div className={styles.body}>
         <nav className={styles.nav} aria-label="ワークスペース">
           {nav.onBack && (
-            <button
-              type="button"
-              className={styles.back}
-              onClick={nav.onBack}
-            >
-              <ArrowLeft size={16} aria-hidden="true" />
-              編集画面に戻る
-            </button>
+            <>
+              <p className={styles.navHeading}>編集中</p>
+              <button
+                type="button"
+                className={[styles.navItem, styles.editing].join(" ")}
+                title="編集画面に戻る"
+                aria-label={`編集画面に戻る: ${nav.editingName ?? "無題"}`}
+                onClick={nav.onBack}
+              >
+                <FilePen size={16} aria-hidden="true" />
+                <span className={styles.editingName}>{nav.editingName ?? "無題"}</span>
+              </button>
+              <span className={styles.navGap} aria-hidden="true" />
+            </>
           )}
           <p className={styles.navHeading}>ワークスペース</p>
           <NavItem

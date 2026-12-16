@@ -324,6 +324,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       setScreen("libraries");
     },
     onBack: editingFile ? () => setScreen("editor") : undefined,
+    editingName: session.project?.name ?? "無題",
   };
 
   const returnToEditor =
