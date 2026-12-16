@@ -411,6 +411,65 @@ impl Actor {
         }
     }
 
+    fn acquire_save_target_lock(
+        &mut self,
+        target: Option<&str>,
+    ) -> Result<(), (CommandResult, Vec<CoreEvent>)> {
+        // 新しい保存先なら、先に編集ロックを取る（ほかで編集中なら保存しない, 16.17.7）。
+        let target_path = target
+            .map(PathBuf::from)
+            .or_else(|| self.core.project_state().path().map(Path::to_path_buf));
+        if let Some(path) = target_path
+            && self.held_lock.as_ref().map(|(held, _)| held) != Some(&path)
+        {
+            match crate::lock::acquire(&path, &self.lock_owner) {
+                crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((path, lock)),
+                crate::lock::Acquired::Unwritable(reason) => {
+                    let message =
+                        format!("保存先に書き込めません（{reason}）。保存先を選び直してください。");
+                    return Err((
+                        CommandResult::rejected(RejectCode::FileAccess, message.clone()),
+                        vec![CoreEvent::Notice {
+                            level: NoticeLevel::Error,
+                            code: "saveFailed".into(),
+                            message,
+                        }],
+                    ));
+                }
+                crate::lock::Acquired::ReadOnly(reason) => {
+                    return Err((
+                        CommandResult::rejected(
+                            RejectCode::Locked,
+                            format!("保存先の .vdoc を保存できません: {reason}"),
+                        ),
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn queue_recovery_save_fault(&self, save_id: u64, purpose: SavePurpose) -> bool {
+        let point = match purpose {
+            SavePurpose::RecoveryBoundary(_) => "actor.recovery.boundary_save",
+            SavePurpose::RecoveryFinal(_) => "actor.recovery.final_save",
+            _ => return false,
+        };
+        let Err(message) = crate::fault::point(point) else {
+            return false;
+        };
+        let error = vdoc::VdocError::new(vdoc::VdocErrorKind::Io, message);
+        let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
+            save_id,
+            result: Err(error),
+            cached: None,
+            purpose,
+        })));
+        true
+    }
+
     /// 保存を始める（書き込み・検証・置き換えは別スレッド, 16.34.16）。
     pub(super) fn save(&mut self, target: Option<&str>) -> (CommandResult, Vec<CoreEvent>) {
         self.save_with_purpose(target, SavePurpose::Ordinary)
@@ -431,37 +490,8 @@ impl Actor {
             self.retry_recording_tail();
             return (rejected, Vec::new());
         }
-        // 新しい保存先なら、先に編集ロックを取る（ほかで編集中なら保存しない, 16.17.7）。
-        let target_path = target
-            .map(PathBuf::from)
-            .or_else(|| self.core.project_state().path().map(Path::to_path_buf));
-        if let Some(t) = target_path
-            && self.held_lock.as_ref().map(|(v, _)| v) != Some(&t)
-        {
-            match crate::lock::acquire(&t, &self.lock_owner) {
-                crate::lock::Acquired::Owned(lock) => self.pending_lock = Some((t, lock)),
-                crate::lock::Acquired::Unwritable(reason) => {
-                    let message =
-                        format!("保存先に書き込めません（{reason}）。保存先を選び直してください。");
-                    return (
-                        CommandResult::rejected(RejectCode::FileAccess, message.clone()),
-                        vec![CoreEvent::Notice {
-                            level: NoticeLevel::Error,
-                            code: "saveFailed".into(),
-                            message,
-                        }],
-                    );
-                }
-                crate::lock::Acquired::ReadOnly(reason) => {
-                    return (
-                        CommandResult::rejected(
-                            RejectCode::Locked,
-                            format!("保存先の .vdoc を保存できません: {reason}"),
-                        ),
-                        Vec::new(),
-                    );
-                }
-            }
+        if let Err(rejected) = self.acquire_save_target_lock(target) {
+            return rejected;
         }
         let (request, mut events) = match self.core.begin_save(target) {
             Ok(started) => started,
@@ -475,24 +505,8 @@ impl Actor {
         let cache = self.maintenance.audio_cache.clone();
         let save_id = request.save_id;
         #[cfg(test)]
-        {
-            let recovery_fault = match purpose {
-                SavePurpose::RecoveryBoundary(_) => Some("actor.recovery.boundary_save"),
-                SavePurpose::RecoveryFinal(_) => Some("actor.recovery.final_save"),
-                _ => None,
-            };
-            if let Some(point) = recovery_fault
-                && let Err(message) = crate::fault::point(point)
-            {
-                let error = vdoc::VdocError::new(vdoc::VdocErrorKind::Io, message);
-                let _ = self.sender.send(Message::Saved(Box::new(SaveDone {
-                    save_id,
-                    result: Err(error),
-                    cached: None,
-                    purpose,
-                })));
-                return (CommandResult::Accepted, events);
-            }
+        if self.queue_recovery_save_fault(save_id, purpose) {
+            return (CommandResult::Accepted, events);
         }
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
