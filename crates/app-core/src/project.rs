@@ -104,9 +104,10 @@ fn recovery_journal_error(error: asr_adapter::JournalError) -> VdocError {
         JournalError::CursorAheadOfJournal { .. } => {
             VdocError::new(VdocErrorKind::Conflict, error.to_string())
         }
-        JournalError::Io(io) => {
-            VdocError::io("ASR journal recovery could not read the journal", io)
-        }
+        JournalError::Io(io) => VdocError::new(
+            VdocErrorKind::Io,
+            format!("ASR journal recovery could not read the journal: {io}"),
+        ),
         _ => VdocError::new(VdocErrorKind::Corrupt, error.to_string()),
     }
 }
