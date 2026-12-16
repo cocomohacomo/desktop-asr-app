@@ -5,5 +5,6 @@ lcov.info
 .vscode/
 node_modules/
 dist/
+dist-preview/
 *.tsbuildinfo
 apps/desktop/src-tauri/asr/
