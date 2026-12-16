@@ -878,6 +878,23 @@ mod cancelled_terminal_snapshot_tests {
         )
     }
 
+    #[test]
+    fn content_epoch_is_stable_for_external_checkpoint_work_and_rotates_for_user_edits() {
+        let mut core = core();
+        let initial = core.ensure_content_epoch().unwrap();
+        assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
+
+        // External ASR/checkpoint work does not change the semantic lineage.
+        let document = core.document().clone();
+        core.commit_external(document);
+        assert_eq!(core.project_state().content_epoch().unwrap(), Some(initial));
+
+        // A user-originated semantic mutation rotates the lineage.
+        let next = core.advance_content_epoch();
+        assert_ne!(next, initial);
+        assert_eq!(core.project_state().content_epoch().unwrap(), Some(next));
+    }
+
     fn terminal_binding(core: &Core) -> vdoc::JournalRecoveryBinding {
         vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
             journal_id: "0123456789abcdef0123456789abcdef".into(),
