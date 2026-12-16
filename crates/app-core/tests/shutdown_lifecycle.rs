@@ -274,7 +274,7 @@ fn finals(events: &[CoreEvent]) -> usize {
         .filter(|e| matches!(e, CoreEvent::FinalCommitted { .. }))
         .count()
 }
-/// SaveAs の直後に Actor を破棄しても、保存ワーカーの完了を待ち、
+/// `SaveAs` の直後に Actor を破棄しても、保存ワーカーの完了を待ち、
 /// Saved 通知を適用してから終了する（保存先を不完全なまま残さない）。
 #[test]
 fn shutdown_joins_inflight_project_save_and_applies_completion() {
@@ -302,7 +302,7 @@ fn shutdown_joins_inflight_project_save_and_applies_completion() {
         "shutdown drain must apply the queued Saved completion"
     );
     let reopened = vdoc::open(&target).expect("shutdown must wait for a valid .vdoc");
-    assert!(reopened.document.segments().is_empty());
+    assert_eq!(reopened.document.segments(), []);
     let _ = std::fs::remove_dir_all(dir);
 }
 
