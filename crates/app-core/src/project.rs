@@ -389,12 +389,26 @@ impl Core {
         let terminal_sequence = binding
             .terminal_sequence
             .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
+        if reader.terminal_sequence() != Some(terminal_sequence)
+            || reader.last_sequence() != terminal_sequence
+        {
+            return Err(reject("Restart recovery journal terminal boundary changed."));
+        }
         if record.generation != binding.generation {
             return Err(reject("Restart recovery record belongs to a stale generation."));
         }
         if record.terminal {
             if record.sequence != terminal_sequence || record.event.is_some() {
                 return Err(reject("Restart recovery terminal record does not match its boundary."));
+            }
+            let expected_cursor = terminal_sequence - 1;
+            if self
+                .project
+                .preserved
+                .applied_event_sequence(&binding.journal_id)?
+                != expected_cursor
+            {
+                return Err(reject("Restart recovery reached its terminal boundary before all events were applied."));
             }
             return Ok((false, Vec::new()));
         }
