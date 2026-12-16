@@ -499,7 +499,8 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         settings: project.asr_settings,
         preserved: Preserved {
             source: Some(path.to_path_buf()),
-            source_format_minor: crate::read::parse_version(&manifest.format_version).map(|(_, minor)| minor),
+            source_format_minor: crate::read::parse_version(&manifest.format_version)
+                .map(|(_, minor)| minor),
             unknown_entries,
             manifest_extra: manifest.extra.clone(),
             project_extra: project.extra,
