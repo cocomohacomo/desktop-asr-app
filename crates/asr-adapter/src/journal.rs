@@ -93,6 +93,10 @@ impl OwnedJournalReader {
         self.terminal_sequence
     }
 
+    pub fn snapshot_applied_sequence(&self) -> u64 {
+        self.snapshot_applied_sequence
+    }
+
     /// Return the next validated record after the supplied snapshot cursor.
     ///
     /// Records at or below the cursor are consumed and skipped. At most one decoded record
