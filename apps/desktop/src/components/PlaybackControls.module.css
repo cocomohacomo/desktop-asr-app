@@ -1,12 +1,29 @@
-.select {
+/* ヘッダーの再生操作: アイコンと短い値だけ（速度・音量は枠なしの小さな選択）。 */
+.field {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
   height: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
+  padding: 0 2px 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.field:hover {
+  background: var(--bg-hover);
+}
+
+.select {
+  height: 26px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
   color: var(--text-primary);
   font: inherit;
-  font-size: var(--type-ui-size);
+  font-family: var(--type-mono);
+  font-size: var(--type-meta-size);
+  cursor: pointer;
 }
 
 .select:focus-visible {
@@ -14,15 +31,10 @@
   outline-offset: 1px;
 }
 
-.mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.modeLabel {
+  flex: 0 0 auto;
+  margin-right: 4px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
   white-space: nowrap;
-}
-
-@media (max-width: 1100px) {
-  .modeLabel {
-    display: none;
-  }
 }

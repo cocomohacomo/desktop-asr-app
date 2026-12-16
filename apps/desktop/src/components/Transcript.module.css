@@ -56,7 +56,8 @@
   align-items: baseline;
   /* 段落のあいだは行間に合わせる（1 行の余白と同じだけ空ける）。 */
   margin: 0 0 calc((var(--line-height) - 1) * 1em);
-  padding: 0 20px;
+  /* 左は引出線の終わりに話者名をつける（余白なし）。 */
+  padding: 0 20px 0 0;
   /* 画面外の段落は描画を省く。DOM は残すので検索・選択・IME はそのまま使える。 */
   content-visibility: auto;
   contain-intrinsic-size: auto 64px;

@@ -3,14 +3,14 @@ import type {
   CommandResult,
   PlaybackView,
 } from "@desktop-asr/contract";
-import { Repeat, Repeat1, Square } from "lucide-react";
+import { Gauge, Repeat, Repeat1, Square, Volume2, VolumeX } from "lucide-react";
 import {
   nextPlaybackMode,
   PLAYBACK_MODE_LABEL,
   playbackUiMode,
   SUPPORTED_PLAYBACK_MODES,
 } from "../app/playbackMode.ts";
-import { Button } from "./Button.tsx";
+import { IconButton } from "./IconButton.tsx";
 import styles from "./PlaybackControls.module.css";
 
 const RATES = Array.from({ length: 46 }, (_, index) =>
@@ -43,11 +43,10 @@ export function PlaybackControls({
   const volume = playback?.volume ?? 1;
   return (
     <>
-      <Button
-        variant={mode === "stop" ? "default" : "primary"}
-        className={styles.mode}
-        aria-label={`再生モード: ${PLAYBACK_MODE_LABEL[mode]}`}
-        title={`押すと「${PLAYBACK_MODE_LABEL[next]}」に切り替え${chunkNote}`}
+      <IconButton
+        icon={Icon}
+        pressed={mode !== "stop"}
+        label={`再生モード: ${PLAYBACK_MODE_LABEL[mode]}（押すと「${PLAYBACK_MODE_LABEL[next]}」）${chunkNote}`}
         onClick={() =>
           void onCommand({
             type: "SetPlaybackMode",
@@ -55,11 +54,11 @@ export function PlaybackControls({
             mode: next === "segmentLoop" ? "segmentLoop" : "stop",
           })
         }
-      >
-        <Icon size={14} aria-hidden="true" />
-        <span className={styles.modeLabel}>{PLAYBACK_MODE_LABEL[mode]}</span>
-      </Button>
-      <select
+      />
+      <span className={styles.modeLabel}>{PLAYBACK_MODE_LABEL[mode]}</span>
+      <label className={styles.field} title="再生速度">
+        <Gauge size={14} aria-hidden="true" />
+        <select
         className={styles.select}
         aria-label="再生速度"
         value={RATES.includes(rate) ? rate : ""}
@@ -73,8 +72,15 @@ export function PlaybackControls({
             {Number.isInteger(r) ? r.toFixed(1) : r}×
           </option>
         ))}
-      </select>
-      <select
+        </select>
+      </label>
+      <label className={styles.field} title="音量">
+        {volume === 0 ? (
+          <VolumeX size={14} aria-hidden="true" />
+        ) : (
+          <Volume2 size={14} aria-hidden="true" />
+        )}
+        <select
         className={styles.select}
         aria-label="音量"
         value={Math.round(volume * 100)}
@@ -87,15 +93,16 @@ export function PlaybackControls({
       >
         {VOLUMES.includes(Math.round(volume * 100)) ? null : (
           <option value={Math.round(volume * 100)}>
-            音量 {Math.round(volume * 100)}%
+            {Math.round(volume * 100)}%
           </option>
         )}
         {VOLUMES.map((v) => (
           <option key={v} value={v}>
-            音量 {v}%
+            {v}%
           </option>
         ))}
-      </select>
+        </select>
+      </label>
     </>
   );
 }

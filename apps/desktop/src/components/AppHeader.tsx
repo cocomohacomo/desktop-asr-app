@@ -1,17 +1,24 @@
-import type { ReactNode } from "react";
+import type { ReactNode, WheelEvent } from "react";
 import {
   ArrowLeft,
   FilePen,
   Keyboard,
   Redo2,
+  Save,
   Search,
   Settings,
   Undo2,
 } from "lucide-react";
-import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
+
+/** 縦のホイールを、横にスクロールできる欄の横スクロールに回す。 */
+function scrollSideways(event: WheelEvent<HTMLDivElement>) {
+  const el = event.currentTarget;
+  if (el.scrollWidth <= el.clientWidth || event.deltaX !== 0) return;
+  el.scrollLeft += event.deltaY;
+}
 
 export type HeaderSaveState = "saved" | "dirty" | "saving" | "failed";
 
@@ -84,16 +91,10 @@ export function AppHeader({
   );
   return (
     <header className={styles.header}>
-      <Button
-        className={styles.workspace}
-        title={homeHint}
-        aria-label="ワークスペース"
-        onClick={onGoHome}
-      >
-        <ArrowLeft size={14} aria-hidden="true" />
-        <span className={styles.workspaceLabel}>ワークスペース</span>
-      </Button>
+      <IconButton icon={ArrowLeft} label={homeHint} onClick={onGoHome} />
       <span className={styles.divider} aria-hidden="true" />
+      {/* 案件名・保存状態・録音と再生の操作。入りきらないときは横にスクロールする（ホイールでも動く）。 */}
+      <div className={styles.scroller} onWheel={scrollSideways}>
       <div className={styles.title}>
         <h1 className={styles.project} title={projectName}>
           {projectName}
@@ -106,7 +107,13 @@ export function AppHeader({
           {SAVE_LABEL[saveState]}
         </span>
       </div>
-      {controls && <div className={styles.controls}>{controls}</div>}
+      {controls && (
+        <>
+          <span className={styles.divider} aria-hidden="true" />
+          <div className={styles.controls}>{controls}</div>
+        </>
+      )}
+      </div>
       <div className={styles.actions}>
         <IconButton
           icon={Undo2}
@@ -121,13 +128,18 @@ export function AppHeader({
           onClick={onRedo}
         />
         <span className={styles.divider} aria-hidden="true" />
-        <Button
+        <IconButton
+          icon={Save}
+          label={
+            readOnly
+              ? "読み取り専用のため上書き保存できません"
+              : saving
+                ? "保存中…"
+                : saveHint
+          }
           disabled={saving || readOnly}
-          title={readOnly ? "読み取り専用のため上書き保存できません" : saveHint}
           onClick={onSave}
-        >
-          {saving ? "保存中…" : "保存"}
-        </Button>
+        />
         {onSaveAs && (
           <IconButton
             icon={FilePen}

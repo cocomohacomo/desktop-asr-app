@@ -3,7 +3,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Mic, Square } from "lucide-react";
+import { Captions, Mic, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
@@ -253,16 +253,15 @@ export function MainEditor({
           })
         }
       />
-      <Button
-        disabled={recognitionDisabledReason !== undefined}
-        title={
+      <IconButton
+        icon={Captions}
+        label={
           recognitionDisabledReason ??
           `文字起こし（${keysLabel(bindings, "startRecognition")}）`
         }
+        disabled={recognitionDisabledReason !== undefined}
         onClick={() => void session.run({ type: "StartRecognition" })}
-      >
-        文字起こし
-      </Button>
+      />
       <PlaybackControls playback={session.playback} onCommand={session.run} />
     </>
   );
