@@ -607,161 +607,6 @@ impl Core {
         Ok(())
     }
 
-    fn validate_recovery_binding(&self, plan: &JournalRecoveryPlan) -> vdoc::VdocResult<u64> {
-        let binding = plan.binding();
-        let reader = plan.reader();
-        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-            if !plan.boundary_verified {
-                return Err(reject(
-                    "Interrupted recovery boundary has not been durably verified.",
-                ));
-            }
-            let bindings = self.project.preserved.journal_recovery_bindings()?;
-            if !bindings.iter().any(|stored| stored == binding) {
-                return Err(reject(
-                    "Restart recovery binding no longer matches the project snapshot.",
-                ));
-            }
-            let epoch = self
-                .project
-                .preserved
-                .content_epoch()?
-                .map(|value| value.to_string());
-            if binding.project_id != self.project.project_id().to_string()
-                || binding.content_epoch.as_deref().is_none()
-                || binding.content_epoch != epoch
-            {
-                return Err(reject("Restart recovery content epoch is stale."));
-            }
-            if reader.journal_id() != binding.journal_id
-                || reader.owner().project_id != binding.project_id
-                || reader.owner().job_id != binding.job_id
-                || reader.owner().generation != binding.generation
-                || reader.session_id() != Some(binding.session_id.as_str())
-            {
-                return Err(reject(
-                    "Restart recovery reader identity does not match its binding.",
-                ));
-            }
-            if !matches!(
-                binding.lifecycle,
-                vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
-            ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
-            {
-                return Err(reject(
-                    "Restart recovery lifecycle or replay policy is unsupported.",
-                ));
-            }
-            let terminal_sequence = binding
-                .terminal_sequence
-                .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
-            let boundary_matches = if plan.has_terminal_record() {
-                reader.terminal_sequence() == Some(terminal_sequence)
-            } else {
-                binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted
-                    && reader.terminal_sequence().is_none()
-            };
-            if !boundary_matches || reader.last_sequence() != terminal_sequence {
-                return Err(reject(
-                    "Restart recovery journal terminal boundary changed.",
-                ));
-            }
-    
-    }
-
-    fn validate_recovery_record(
-        &self,
-        plan: &JournalRecoveryPlan,
-        record: asr_adapter::JournalRecord,
-        terminal_sequence: u64,
-    ) -> vdoc::VdocResult<Option<AsrEvent>> {
-        let binding = plan.binding();
-        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-            if record.generation != binding.generation {
-                return Err(reject(
-                    "Restart recovery record belongs to a stale generation.",
-                ));
-            }
-            if record.terminal {
-                if !plan.has_terminal_record()
-                    || record.sequence != terminal_sequence
-                    || record.event.is_some()
-                {
-                    return Err(reject(
-                        "Restart recovery terminal record does not match its boundary.",
-                    ));
-                }
-                let expected_cursor = terminal_sequence - 1;
-                if self
-                    .project
-                    .preserved
-                    .applied_event_sequence(&binding.journal_id)?
-                    != expected_cursor
-                {
-                    return Err(reject(
-                        "Restart recovery reached its terminal boundary before all events were applied.",
-                    ));
-                }
-                return Ok((false, Vec::new()));
-            }
-            let outside_boundary = if plan.has_terminal_record() {
-                record.sequence >= terminal_sequence
-            } else {
-                record.sequence > terminal_sequence
-            };
-            if outside_boundary {
-                return Err(reject(
-                    "Restart recovery record is outside the terminal boundary.",
-                ));
-            }
-            let event = record
-                .event
-                .ok_or_else(|| reject("Restart recovery event record has no event payload."))?;
-            if record.stream != event.stream {
-                return Err(reject(
-                    "Restart recovery stream identity does not match its event payload.",
-                ));
-            }
-            if event.kind == EventKind::Partial {
-                return Err(reject(
-                    "Partial ASR events cannot be applied during restart recovery.",
-                ));
-            }
-            if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
-                && !self.text_stage.has_final(&event)
-            {
-                return Err(reject(
-                    "Restart recovery cannot apply a normalized/correction event without its persisted Final target.",
-                ));
-            }
-            let final_has_text = event.kind == EventKind::Final
-                && !event
-                    .text
-                    .chars()
-                    .filter(|character| !domain::text::is_line_break(*character))
-                    .collect::<String>()
-                    .trim()
-                    .is_empty();
-            if final_has_text && self.recognition.audio.is_none() {
-                return Err(reject(
-                    "Restart recovery has no audio timeline for a non-empty Final event.",
-                ));
-            }
-            if self.project.read_only.is_some()
-                || self.project.saving.is_some()
-                || self.recording.is_some()
-                || self.recognition.job.is_some()
-                || self.recognition.rerecognition.is_some()
-            {
-                return Err(reject(
-                    "Project state is not available for restart recovery.",
-                ));
-            }
-    
-    
-        Ok(Some(event))
-    }
-
     /// Apply one record from a validated, lock-holding restart reader.
     ///
     /// The reader reference is required so callers cannot accidentally separate record
@@ -773,10 +618,144 @@ impl Core {
         record: asr_adapter::JournalRecord,
     ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
         let binding = plan.binding();
-        let terminal_sequence = self.validate_recovery_binding(plan)?;
-        let Some(event) = self.validate_recovery_record(plan, record, terminal_sequence)? else {
-            return Ok((false, Vec::new()));
+        let reader = plan.reader();
+        let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
+        if !plan.boundary_verified {
+            return Err(reject(
+                "Interrupted recovery boundary has not been durably verified.",
+            ));
+        }
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding) {
+            return Err(reject(
+                "Restart recovery binding no longer matches the project snapshot.",
+            ));
+        }
+        let epoch = self
+            .project
+            .preserved
+            .content_epoch()?
+            .map(|value| value.to_string());
+        if binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch != epoch
+        {
+            return Err(reject("Restart recovery content epoch is stale."));
+        }
+        if reader.journal_id() != binding.journal_id
+            || reader.owner().project_id != binding.project_id
+            || reader.owner().job_id != binding.job_id
+            || reader.owner().generation != binding.generation
+            || reader.session_id() != Some(binding.session_id.as_str())
+        {
+            return Err(reject(
+                "Restart recovery reader identity does not match its binding.",
+            ));
+        }
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        {
+            return Err(reject(
+                "Restart recovery lifecycle or replay policy is unsupported.",
+            ));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
+        let boundary_matches = if plan.has_terminal_record() {
+            reader.terminal_sequence() == Some(terminal_sequence)
+        } else {
+            binding.lifecycle == vdoc::RecoveryLifecycle::Interrupted
+                && reader.terminal_sequence().is_none()
         };
+        if !boundary_matches || reader.last_sequence() != terminal_sequence {
+            return Err(reject(
+                "Restart recovery journal terminal boundary changed.",
+            ));
+        }
+        if record.generation != binding.generation {
+            return Err(reject(
+                "Restart recovery record belongs to a stale generation.",
+            ));
+        }
+        if record.terminal {
+            if !plan.has_terminal_record()
+                || record.sequence != terminal_sequence
+                || record.event.is_some()
+            {
+                return Err(reject(
+                    "Restart recovery terminal record does not match its boundary.",
+                ));
+            }
+            let expected_cursor = terminal_sequence - 1;
+            if self
+                .project
+                .preserved
+                .applied_event_sequence(&binding.journal_id)?
+                != expected_cursor
+            {
+                return Err(reject(
+                    "Restart recovery reached its terminal boundary before all events were applied.",
+                ));
+            }
+            return Ok((false, Vec::new()));
+        }
+        let outside_boundary = if plan.has_terminal_record() {
+            record.sequence >= terminal_sequence
+        } else {
+            record.sequence > terminal_sequence
+        };
+        if outside_boundary {
+            return Err(reject(
+                "Restart recovery record is outside the terminal boundary.",
+            ));
+        }
+        let event = record
+            .event
+            .ok_or_else(|| reject("Restart recovery event record has no event payload."))?;
+        if record.stream != event.stream {
+            return Err(reject(
+                "Restart recovery stream identity does not match its event payload.",
+            ));
+        }
+        if event.kind == EventKind::Partial {
+            return Err(reject(
+                "Partial ASR events cannot be applied during restart recovery.",
+            ));
+        }
+        if matches!(event.kind, EventKind::Normalized | EventKind::Correction)
+            && !self.text_stage.has_final(&event)
+        {
+            return Err(reject(
+                "Restart recovery cannot apply a normalized/correction event without its persisted Final target.",
+            ));
+        }
+        let final_has_text = event.kind == EventKind::Final
+            && !event
+                .text
+                .chars()
+                .filter(|character| !domain::text::is_line_break(*character))
+                .collect::<String>()
+                .trim()
+                .is_empty();
+        if final_has_text && self.recognition.audio.is_none() {
+            return Err(reject(
+                "Restart recovery has no audio timeline for a non-empty Final event.",
+            ));
+        }
+        if self.project.read_only.is_some()
+            || self.project.saving.is_some()
+            || self.recording.is_some()
+            || self.recognition.job.is_some()
+            || self.recognition.rerecognition.is_some()
+        {
+            return Err(reject(
+                "Project state is not available for restart recovery.",
+            ));
+        }
+
         let mut next_preserved = self.project.preserved.clone();
         if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record.sequence)? {
             return Ok((false, Vec::new()));
@@ -842,7 +821,6 @@ impl Core {
         events.push(self.status_event());
         events.push(self.project_event());
         Ok((true, events))
-    }
     }
 
     /// Verify the reopened .vdoc snapshot before treating recovered records as durable.
