@@ -1557,9 +1557,7 @@ mod restart_recovery_save_failure_tests {
         release.send(()).unwrap();
 
         let done = loop {
-            if let Message::Opened(done) =
-                receiver.recv_timeout(Duration::from_secs(15)).unwrap()
-            {
+            if let Message::Opened(done) = receiver.recv_timeout(Duration::from_secs(15)).unwrap() {
                 break done;
             }
         };
