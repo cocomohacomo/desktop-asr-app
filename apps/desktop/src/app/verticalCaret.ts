@@ -121,22 +121,70 @@ export function moveCaretVertically(
   const groups = lineGroups(host);
   const located = locateCaret(groups, selection.focusNode, selection.focusOffset);
   if (goal.x == null) goal.x = located?.x ?? host.getBoundingClientRect().left;
-  const nextIndex = (located?.index ?? (direction < 0 ? 0 : -1)) + direction;
-  if (nextIndex >= 0 && nextIndex < groups.length) {
-    placeOnGlyphs(host, groups[nextIndex]!.glyphs, goal.x, anchor);
-    return;
-  }
   const hosts = segmentHosts(host);
-  const neighbor = hosts[hosts.indexOf(host) + direction];
-  if (!neighbor) return;
-  neighbor.scrollIntoView({ block: "nearest" });
-  const neighborGroups = lineGroups(neighbor);
-  const group = direction < 0 ? neighborGroups.at(-1) : neighborGroups[0];
-  if (!group) {
-    placeEdge(neighbor, direction < 0 ? "end" : "start");
-    return;
+  const own = hosts.indexOf(host);
+  if (own < 0) return;
+  // 段落の中では発話が同じ行に並ぶので、発話ではなく見た目の行で動かす。
+  const current = located ? groups[located.index] : undefined;
+  const currentTop = current
+    ? current.glyphs[0]!.top
+    : host.getBoundingClientRect().top;
+  const cache = new Map<HTMLElement, { glyphs: Glyph[] }[]>([[host, groups]]);
+  const groupsOf = (el: HTMLElement) => {
+    let found = cache.get(el);
+    if (!found) {
+      found = lineGroups(el);
+      cache.set(el, found);
+    }
+    return found;
+  };
+  const beyond = (top: number, height: number) =>
+    direction > 0
+      ? top > currentTop + height * 0.6
+      : top < currentTop - height * 0.6;
+  let target: { top: number; height: number; index: number } | null = null;
+  for (
+    let index = own;
+    index >= 0 && index < hosts.length && !target;
+    index += direction
+  ) {
+    const list = groupsOf(hosts[index]!);
+    const ordered = direction > 0 ? list : [...list].reverse();
+    for (const group of ordered) {
+      const glyph = group.glyphs[0]!;
+      const height = glyph.bottom - glyph.top;
+      if (beyond(glyph.top, height)) {
+        target = { top: glyph.top, height, index };
+        break;
+      }
+    }
   }
-  placeOnGlyphs(neighbor, group.glyphs, goal.x, anchor);
+  if (!target) return;
+  const onLine = (glyph: Glyph) =>
+    Math.abs(glyph.top - target.top) < target.height * 0.6;
+  const glyphs: Glyph[] = [];
+  const collect = (index: number) => {
+    const el = hosts[index];
+    if (!el) return false;
+    const hit = groupsOf(el).find((group) => onLine(group.glyphs[0]!));
+    if (!hit) return false;
+    glyphs.push(...hit.glyphs);
+    return true;
+  };
+  collect(target.index);
+  for (let index = target.index - 1; collect(index); index -= 1);
+  for (let index = target.index + 1; collect(index); index += 1);
+  glyphs.sort((a, b) => a.left - b.left);
+  const neighbor = hostOf(glyphs[0]) ?? hosts[target.index]!;
+  if (neighbor !== host) neighbor.scrollIntoView({ block: "nearest" });
+  placeOnGlyphs(neighbor, glyphs, goal.x, anchor);
+}
+
+function hostOf(glyph: Glyph | undefined): HTMLElement | null {
+  return (
+    glyph?.node.parentElement?.closest<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`) ??
+    null
+  );
 }
 
 function segmentHosts(host: HTMLElement): HTMLElement[] {
@@ -212,9 +260,11 @@ function placeOnGlyphs(
   anchor: CaretPoint | null,
 ): void {
   const hit = caretOnLine(glyphs, x);
-  host.focus({ preventScroll: true });
+  // 行が複数の発話にまたがるときは、当たった文字の発話へ置く。
+  const owner = (hit && hostOf(hit.item)) ?? host;
+  owner.focus({ preventScroll: true });
   if (!hit) {
-    placeEdge(host, "end");
+    placeEdge(owner, "end");
     return;
   }
   const doc = host.ownerDocument;

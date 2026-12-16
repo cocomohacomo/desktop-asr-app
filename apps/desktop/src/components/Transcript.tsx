@@ -22,7 +22,7 @@ import {
 } from "react";
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
-import { primarySpeakerLabel } from "../app/speakerText.ts";
+import { buildParagraphs } from "../app/paragraphs.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
 import {
   NON_TEXT_ATTR,
@@ -148,7 +148,7 @@ function moveFocusToText(
   const first = nodes[0];
   if (!first) return;
   const article =
-    target instanceof Element ? target.closest("article") : null;
+    target instanceof Element ? target.closest("[data-segment]") : null;
   const own = article?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
   const index = own ? nodes.indexOf(own) : -1;
   if (index < 0) {
@@ -186,7 +186,7 @@ function SegmentText({
   onDirty: (segmentId: string, dirty: boolean) => void;
   onActivate: (segmentId: string) => void;
 }) {
-  const ref = useRef<HTMLParagraphElement>(null);
+  const ref = useRef<HTMLSpanElement>(null);
   const dirty = useRef(false);
   const pending = useRef<string | null>(null);
   const runsRef = useRef(runs);
@@ -242,7 +242,7 @@ function SegmentText({
   };
 
   return (
-    <p
+    <span
       ref={ref}
       {...{ [SEGMENT_TEXT_ATTR]: segment.id }}
       className={styles.text}
@@ -779,14 +779,18 @@ export function Transcript({
     void editSelection("");
   };
 
-  /** 左の欄（話者・時刻）を押して選ぶ。Ctrl・Shift で複数。 */
-  const selectSegment = (segmentId: string, event: MouseEvent) => {
+  /** 段落頭の話者名を押して、その段落の発話を選ぶ。Ctrl・Shift で追加・解除。 */
+  const selectParagraph = (segmentIds: readonly string[], event: MouseEvent) => {
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
     const next = new Set(multi ? selected : []);
-    if (multi && next.has(segmentId)) next.delete(segmentId);
-    else next.add(segmentId);
+    const all = segmentIds.every((id) => next.has(id));
+    for (const id of segmentIds) {
+      if (multi && all) next.delete(id);
+      else next.add(id);
+    }
     setSelected(next);
-    setCurrentSegmentId(segmentId);
+    const last = segmentIds.at(-1) ?? null;
+    setCurrentSegmentId(last);
     latest.current.onActiveSegment?.([...next].at(-1) ?? null);
   };
 
@@ -796,64 +800,86 @@ export function Transcript({
   const documentRevision = document?.docRevision;
   const segmentList = useMemo(
     () =>
-      segments.map((segment) => {
-        const isSelected = selected.has(segment.id);
-        const isCurrent = segment.id === currentSegmentId;
-        const showReplaced =
-          Boolean(segment.autoReplaced) && !hiddenAutoReplace.has(segment.id);
-        const classes = [
-          styles.segment,
-          segment.locked ? styles.locked : "",
-          segment.editProtected ? styles.protected : "",
-          showReplaced ? styles.replaced : "",
-          isSelected ? styles.selected : "",
-          isCurrent ? styles.current : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        const suggestions = segment.suggestions.filter(
-          (item) => !silentGone.has(item.id),
-        );
-        const textRuns = markedTextRuns(segment, names, suggestions);
-        const speaker = primarySpeakerLabel(segment, names);
+      buildParagraphs(segments, names).map((paragraph) => {
+        const ids = paragraph.segments.map((segment) => segment.id);
+        const paragraphSelected = ids.every((id) => selected.has(id));
         return (
-          <article
-            id={`segment-${segment.id}`}
-            key={segment.id}
-            className={classes}
+          <div
+            key={paragraph.id}
+            className={styles.paragraph}
+            data-paragraph={paragraph.id}
           >
             {showSpeakers && (
               <button
                 type="button"
-                className={styles.gutter}
+                className={styles.speakerLabel}
                 tabIndex={-1}
-                aria-pressed={isSelected}
-                aria-label={`${speaker} を選択`}
-                onClick={(e) => selectSegment(segment.id, e)}
+                aria-pressed={paragraphSelected}
+                aria-label={`${paragraph.label} の段落を選択`}
+                {...{ [NON_TEXT_ATTR]: "" }}
+                onClick={(e) => selectParagraph(ids, e)}
               >
-                <span className={styles.speaker}>{speaker}</span>
+                <span className={styles.speaker}>{paragraph.label}</span>
+                <span className={styles.speakerSep} aria-hidden>
+                  {" : "}
+                </span>
               </button>
             )}
-            <span className={styles.boundary} aria-hidden />
-            <div className={styles.content}>
-              <SegmentText
-                segment={segment}
-                runs={textRuns}
-                editable={!readOnly && !segment.locked}
-                suggestions={suggestionUi.current}
-                caretGoal={caretGoal}
-                onCommit={(current, text) => commitText(current, text)}
-                onDirty={noteDirty}
-                onActivate={(segmentId) => {
-                  setCurrentSegmentId(segmentId);
-                  latest.current.onActiveSegment?.(segmentId);
-                }}
-              />
-              {segment.locked && (
-                <span className={styles.lockReason}>再認識でロック</span>
-              )}
+            <div className={styles.paragraphText}>
+              {paragraph.segments.map((segment, index) => {
+                const isSelected = selected.has(segment.id);
+                const isCurrent = segment.id === currentSegmentId;
+                const showReplaced =
+                  Boolean(segment.autoReplaced) &&
+                  !hiddenAutoReplace.has(segment.id);
+                const classes = [
+                  styles.segment,
+                  paragraph.spaceBefore[index] ? styles.spaced : "",
+                  segment.locked ? styles.locked : "",
+                  segment.editProtected ? styles.protected : "",
+                  showReplaced ? styles.replaced : "",
+                  isSelected ? styles.selected : "",
+                  isCurrent ? styles.current : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                const suggestions = segment.suggestions.filter(
+                  (item) => !silentGone.has(item.id),
+                );
+                const textRuns = markedTextRuns(segment, names, suggestions);
+                return (
+                  <span
+                    id={`segment-${segment.id}`}
+                    key={segment.id}
+                    className={classes}
+                    data-segment={segment.id}
+                  >
+                    <SegmentText
+                      segment={segment}
+                      runs={textRuns}
+                      editable={!readOnly && !segment.locked}
+                      suggestions={suggestionUi.current}
+                      caretGoal={caretGoal}
+                      onCommit={(current, text) => commitText(current, text)}
+                      onDirty={noteDirty}
+                      onActivate={(segmentId) => {
+                        setCurrentSegmentId(segmentId);
+                        latest.current.onActiveSegment?.(segmentId);
+                      }}
+                    />
+                    {segment.locked && (
+                      <span
+                        className={styles.lockReason}
+                        {...{ [NON_TEXT_ATTR]: "" }}
+                      >
+                        再認識でロック
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
             </div>
-          </article>
+          </div>
         );
       }),
     [
@@ -966,18 +992,22 @@ export function Transcript({
         {banner}
         {segmentList}
         {partial && (
-          <article
-            className={`${styles.segment} ${styles.partial}`}
+          <div
+            className={`${styles.paragraph} ${styles.partial}`}
             aria-live="polite"
           >
             {showSpeakers && (
-              <span className={styles.gutter}>
+              <span className={styles.speakerLabel}>
                 <span className={styles.speaker}>認識途中</span>
+                <span className={styles.speakerSep} aria-hidden>
+                  {" : "}
+                </span>
               </span>
             )}
-            <span className={styles.boundary} aria-hidden />
-            <PartialText text={partial.text} rate={partialRate} />
-          </article>
+            <div className={styles.paragraphText}>
+              <PartialText text={partial.text} rate={partialRate} />
+            </div>
+          </div>
         )}
         {document && document.segments.length === 0 && !partial && (
           <p className={styles.empty}>

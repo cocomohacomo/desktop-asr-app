@@ -85,7 +85,8 @@ function idle(): Scenario {
     const start = i * segmentLength;
     const end = start + segmentLength;
     const first = PHRASES[i % PHRASES.length] ?? "";
-    const speaker = speakers[i % 3]?.id ?? null;
+    // 同じ話者が数発話続く会話（段落表示の確認用）。
+    const speaker = speakers[[0, 0, 1, 0, 2, 2, 2, 1][i % 8]!]?.id ?? null;
     const merged = i % 25 === 24;
     const second = PHRASES[(i + 3) % PHRASES.length] ?? "";
     const text = merged ? first + second : first;

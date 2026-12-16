@@ -1,0 +1,63 @@
+import type { SegmentView } from "@desktop-asr/contract";
+import { primarySpeakerLabel } from "./speakerText.ts";
+
+/**
+ * 本文の段落（v3.0 編集画面）。話者が変わる位置で段落を分け、
+ * 同じ話者が続くセグメントはチャンクをまたいでも 1 段落につなげる。
+ */
+export interface Paragraph {
+  /** 段落の識別子（先頭セグメントの ID）。 */
+  id: string;
+  /** 話者の識別。単独の話者 ID、未割当は null、複数話者のセグメントは "mixed"。 */
+  speakerId: string | null | "mixed";
+  /** 段落頭に出す名前（`名前 : ` の名前部分）。 */
+  label: string;
+  segments: SegmentView[];
+  /** segments と同じ並び。前のセグメントとの間に空白を入れるか（欧文どうし）。 */
+  spaceBefore: boolean[];
+}
+
+type SpeakerKey = string | null | "mixed";
+
+/** セグメントの話者。話者が 1 人ならその ID（未割当は null）、複数なら "mixed"。 */
+export function segmentSpeakerKey(
+  segment: Pick<SegmentView, "speakerSpans">,
+): SpeakerKey {
+  const ids = new Set(segment.speakerSpans.map((span) => span.speakerId));
+  if (ids.size > 1) return "mixed";
+  return segment.speakerSpans[0]?.speakerId ?? null;
+}
+
+const LATIN_END = /[A-Za-z0-9.,!?;:)'"\]]$/;
+const LATIN_START = /^[A-Za-z0-9('"[]/;
+
+/** 欧文どうしが続くときだけ間に空白を入れる（和文は詰める）。 */
+export function needsSpaceBetween(previous: string, next: string): boolean {
+  return LATIN_END.test(previous.trimEnd()) && LATIN_START.test(next.trimStart());
+}
+
+export function buildParagraphs(
+  segments: readonly SegmentView[],
+  names: ReadonlyMap<string, string>,
+): Paragraph[] {
+  const paragraphs: Paragraph[] = [];
+  for (const segment of segments) {
+    const key = segmentSpeakerKey(segment);
+    const last = paragraphs.at(-1);
+    // 複数話者のセグメントは文中に話者名が入るので、前後とつなげない。
+    if (last && key !== "mixed" && last.speakerId === key) {
+      const previous = last.segments.at(-1)!;
+      last.segments.push(segment);
+      last.spaceBefore.push(needsSpaceBetween(previous.text, segment.text));
+      continue;
+    }
+    paragraphs.push({
+      id: segment.id,
+      speakerId: key,
+      label: primarySpeakerLabel(segment, names),
+      segments: [segment],
+      spaceBefore: [false],
+    });
+  }
+  return paragraphs;
+}
