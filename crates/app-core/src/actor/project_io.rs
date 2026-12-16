@@ -548,6 +548,7 @@ fn asr_recovery_notice(code: &str, message: String) -> CoreEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RecoveryCandidateOutcome {
     Replayable,
+    InterruptedCandidate,
     AlreadyApplied,
     StaleRevision,
     UnknownLegacyOwnership,
@@ -628,13 +629,17 @@ fn inspect_asr_recovery_candidates(
             record(RecoveryCandidateOutcome::StaleRevision);
             continue;
         }
-        // Active jobs have not durably published a terminal boundary. ReplaceExisting
-        // journals are never eligible for the append-only restart path.
-        if !matches!(
-            binding.lifecycle,
-            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
-        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
-            || binding.terminal_sequence.is_none()
+        // Active bindings may be frozen as Interrupted only when the journal itself
+        // validates and has no terminal marker. ReplaceExisting is never append-replayed.
+        let active_candidate = binding.lifecycle == vdoc::RecoveryLifecycle::Active;
+        if binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+            || (active_candidate && binding.terminal_sequence.is_some())
+            || (!active_candidate
+                && !matches!(
+                    binding.lifecycle,
+                    vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+                ))
+            || (!active_candidate && binding.terminal_sequence.is_none())
         {
             record(RecoveryCandidateOutcome::UnsupportedLifecycleOrReplayPolicy);
             continue;
@@ -654,12 +659,35 @@ fn inspect_asr_recovery_candidates(
                     && inspection.journal_id == binding.journal_id
                     && inspection.session_id.as_deref() == Some(binding.session_id.as_str()) =>
             {
-                if inspection.terminal_sequence != binding.terminal_sequence {
-                    record(RecoveryCandidateOutcome::JournalChanged);
-                } else if inspection.unapplied_sequence_range.is_some() {
-                    record(RecoveryCandidateOutcome::Replayable);
+                if active_candidate {
+                    if inspection.terminal_sequence.is_some() {
+                        record(RecoveryCandidateOutcome::JournalChanged);
+                    } else if inspection.unapplied_sequence_range.is_some() {
+                        record(RecoveryCandidateOutcome::InterruptedCandidate);
+                    } else {
+                        record(RecoveryCandidateOutcome::AlreadyApplied);
+                    }
                 } else {
-                    record(RecoveryCandidateOutcome::AlreadyApplied);
+                    let boundary_matches = match binding.lifecycle {
+                        vdoc::RecoveryLifecycle::Completed => {
+                            inspection.terminal_sequence == binding.terminal_sequence
+                                && inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                        }
+                        vdoc::RecoveryLifecycle::Interrupted => {
+                            inspection.last_sequence == binding.terminal_sequence.unwrap_or(0)
+                                && inspection
+                                    .terminal_sequence
+                                    .is_none_or(|sequence| Some(sequence) == binding.terminal_sequence)
+                        }
+                        vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Cancelled => false,
+                    };
+                    if !boundary_matches {
+                        record(RecoveryCandidateOutcome::JournalChanged);
+                    } else if inspection.unapplied_sequence_range.is_some() {
+                        record(RecoveryCandidateOutcome::Replayable);
+                    } else {
+                        record(RecoveryCandidateOutcome::AlreadyApplied);
+                    }
                 }
             }
             Ok(_) => record(RecoveryCandidateOutcome::OwnerMismatch),
@@ -684,6 +712,7 @@ fn inspect_asr_recovery_candidates(
 
     let label = |outcome| match outcome {
         RecoveryCandidateOutcome::Replayable => "再確認が必要な未反映候補",
+        RecoveryCandidateOutcome::InterruptedCandidate => "中断した認識の復旧候補",
         RecoveryCandidateOutcome::AlreadyApplied => "適用済み候補",
         RecoveryCandidateOutcome::StaleRevision => "文書世代が古い候補",
         RecoveryCandidateOutcome::UnknownLegacyOwnership => "所有情報がない候補",
