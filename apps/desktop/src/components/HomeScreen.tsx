@@ -27,6 +27,7 @@ import { LeftoverBanner } from "./LeftoverBanner.tsx";
 import { ProjectCare } from "./ProjectCare.tsx";
 import { RecoveryBanner } from "./RecoveryBanner.tsx";
 import styles from "./HomeScreen.module.css";
+import ws from "./WorkspaceCards.module.css";
 import {
   WorkspaceShell,
   type WorkspaceNavHandlers,
@@ -109,53 +110,53 @@ export function HomeScreen({
             />
           </div>
 
-          <div className={styles.cards}>
-            <section className={styles.card}>
-              <h2 className={styles.cardTitle}>
+          <div className={ws.cards}>
+            <section className={ws.card}>
+              <h2 className={ws.cardTitle}>
                 <FilePlus size={18} aria-hidden="true" />
                 新規プロジェクト
               </h2>
-              <p className={styles.cardText}>
+              <p className={ws.cardText}>
                 空の .vdoc を作成して、録音や編集を始めます。
               </p>
               <Button
-                className={styles.cardAction}
+                className={ws.cardAction}
                 variant="primary"
                 onClick={onNewProject}
               >
                 新規作成
               </Button>
             </section>
-            <section className={styles.card}>
-              <h2 className={styles.cardTitle}>
+            <section className={ws.card}>
+              <h2 className={ws.cardTitle}>
                 <FolderOpen size={18} aria-hidden="true" />
                 既存の .vdoc を開く
               </h2>
-              <p className={styles.cardText}>
+              <p className={ws.cardText}>
                 ローカルまたは共有フォルダから選択します。
               </p>
-              <Button className={styles.cardAction} onClick={onOpenProject}>
+              <Button className={ws.cardAction} onClick={onOpenProject}>
                 ファイルを開く
               </Button>
             </section>
-            <section className={styles.card}>
-              <h2 className={styles.cardTitle}>
+            <section className={ws.card}>
+              <h2 className={ws.cardTitle}>
                 <AudioLines size={18} aria-hidden="true" />
                 音声から新規作成
               </h2>
-              <p className={styles.cardText}>
+              <p className={ws.cardText}>
                 原本を保持したまま、新規プロジェクトへ取り込みます。
               </p>
-              <Button className={styles.cardAction} onClick={onImportAudio}>
+              <Button className={ws.cardAction} onClick={onImportAudio}>
                 音声を選ぶ
               </Button>
             </section>
           </div>
 
-          <section className={styles.panel} aria-label="最近開いたプロジェクト">
-            <div className={styles.panelHead}>
-              <h2 className={styles.panelTitle}>最近開いたプロジェクト</h2>
-              <span className={styles.spacer} />
+          <section className={ws.panel} aria-label="最近開いたプロジェクト">
+            <div className={ws.panelHead}>
+              <h2 className={ws.panelTitle}>最近開いたプロジェクト</h2>
+              <span className={ws.spacer} />
               <label className={styles.filter}>
                 <Search size={14} aria-hidden="true" />
                 <input

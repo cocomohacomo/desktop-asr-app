@@ -4,12 +4,14 @@ import type {
   Command,
   CommandResult,
 } from "@desktop-asr/contract";
+import { ListChecks, RotateCcw, Upload } from "lucide-react";
 import { Button } from "./Button.tsx";
 import {
   WorkspaceShell,
   type WorkspaceNavHandlers,
 } from "./WorkspaceShell.tsx";
 import styles from "./BatchScreen.module.css";
+import ws from "./WorkspaceCards.module.css";
 
 export interface BatchScreenProps {
   batch: BatchView | null;
@@ -94,6 +96,8 @@ export function BatchScreen({
 }: BatchScreenProps) {
   const jobs = batch?.jobs ?? [];
   const throttle = throttleLabel(batch?.throttle ?? "full");
+  const failed = jobs.filter((j) => j.state === "failed").length;
+  const needsInput = jobs.filter((j) => j.state === "needsInput").length;
   return (
     <WorkspaceShell
       active="batch"
@@ -101,156 +105,196 @@ export function BatchScreen({
       title="バッチ処理"
       description="複数の音声を独立したジョブとして処理します。"
     >
-      <div className={styles.toolbar} role="toolbar" aria-label="バッチの操作">
-        <Button
-          variant="primary"
-          disabled={Boolean(batch?.unavailable)}
-          onClick={() => {
-            void askEnqueue().then((payload) => {
-              if (!payload) return;
-              void onCommand({
-                type: "EnqueueBatch",
-                paths: payload.paths,
-                outputDir: payload.outputDir,
+      {batch?.unavailable && <p className={styles.warn}>{batch.unavailable}</p>}
+
+      <div className={ws.cards}>
+        <section className={ws.card} aria-label="ファイルを追加">
+          <h2 className={ws.cardTitle}>
+            <Upload size={18} aria-hidden="true" />
+            ファイルを追加
+          </h2>
+          <p className={ws.cardText}>
+            音声ファイルと出力先を選び、ジョブとして登録します。
+          </p>
+          <p className={ws.cardMeta}>出力先：{batch?.lastOutputDir ?? "—"}</p>
+          <Button
+            className={ws.cardAction}
+            variant="primary"
+            disabled={Boolean(batch?.unavailable)}
+            onClick={() => {
+              void askEnqueue().then((payload) => {
+                if (!payload) return;
+                void onCommand({
+                  type: "EnqueueBatch",
+                  paths: payload.paths,
+                  outputDir: payload.outputDir,
+                });
               });
-            });
-          }}
-        >
-          ファイルを追加
-        </Button>
-        {batch?.paused ? (
-          <Button onClick={() => void onCommand({ type: "ResumeBatch" })}>
-            再開
+            }}
+          >
+            ファイルを追加
           </Button>
-        ) : (
-          <Button onClick={() => void onCommand({ type: "PauseBatch" })}>
-            一時停止
-          </Button>
-        )}
-        <Button onClick={() => void onCommand({ type: "CancelBatch" })}>
-          すべて取消
-        </Button>
-        <Button onClick={() => void onCommand({ type: "RetryFailedBatch" })}>
-          失敗のみ再試行
-        </Button>
-      </div>
-      {batch?.unavailable && (
-        <p className={styles.warn}>{batch.unavailable}</p>
-      )}
-
-      <section className={styles.panel} aria-label="全体の進捗">
-        <h2 className={styles.panelTitle}>全体の進捗</h2>
-        <p className={styles.summary}>
-          完了 {batch?.completed ?? 0} / {batch?.total ?? 0} 件
-          {batch?.paused ? " · 一時停止中" : ""}
-        </p>
-        <p className={styles.meta}>全体の進捗率は算出できません</p>
-        {throttle && <p className={styles.meta}>{throttle}</p>}
-        <p className={styles.meta}>
-          出力先：{batch?.lastOutputDir ?? "—"}
-        </p>
-      </section>
-
-      <section className={styles.panel} aria-label="ファイル別の処理">
-        <h2 className={styles.panelTitle}>ファイル別の処理</h2>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th scope="col">入力ファイル</th>
-              <th scope="col">状態</th>
-              <th scope="col">処理段階</th>
-              <th scope="col">個別進捗</th>
-              <th scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {jobs.length === 0 && (
-              <tr>
-                <td colSpan={5} className={styles.empty}>
-                  ジョブはありません。「ファイルを追加」から登録します。
-                </td>
-              </tr>
+        </section>
+        <section className={ws.card} aria-label="全体の進捗">
+          <h2 className={ws.cardTitle}>
+            <ListChecks size={18} aria-hidden="true" />
+            全体の進捗
+          </h2>
+          <p className={styles.summary}>
+            完了 {batch?.completed ?? 0} / {batch?.total ?? 0} 件
+            {batch?.paused ? " · 一時停止中" : ""}
+          </p>
+          <p className={ws.cardMeta}>全体の進捗率は算出できません</p>
+          {throttle && <p className={ws.cardMeta}>{throttle}</p>}
+          <div className={ws.cardActions}>
+            {batch?.paused ? (
+              <Button onClick={() => void onCommand({ type: "ResumeBatch" })}>
+                再開
+              </Button>
+            ) : (
+              <Button onClick={() => void onCommand({ type: "PauseBatch" })}>
+                一時停止
+              </Button>
             )}
-            {jobs.map((job) => (
-              <tr key={job.id}>
-                <td>
-                  <div className={styles.name}>{job.inputName}</div>
-                  {job.outputPath && (
-                    <div className={styles.meta}>{job.outputPath}</div>
-                  )}
-                  {job.attempts > 1 && (
-                    <div className={styles.meta}>試行 {job.attempts} 回</div>
-                  )}
-                </td>
-                <td>
-                  <span
-                    className={[
-                      styles.state,
-                      job.state === "failed" || job.state === "needsInput"
-                        ? styles.stateError
-                        : job.state === "completed"
-                          ? styles.stateOk
-                          : "",
-                    ].join(" ")}
-                  >
-                    {stateLabel(job.state)}
-                  </span>
-                </td>
-                <td className={job.error ? styles.error : undefined}>
-                  {detailLabel(job)}
-                </td>
-                <td>{progressLabel(job)}</td>
-                <td>
-                  <div className={styles.actions}>
-                    {(job.state === "failed" || job.state === "interrupted") && (
-                      <Button
-                        onClick={() =>
-                          void onCommand({ type: "RetryBatchJob", jobId: job.id })
-                        }
-                      >
-                        再試行
-                      </Button>
-                    )}
-                    {(job.state === "needsInput" || job.state === "failed") && (
-                      <Button
-                        onClick={() => {
-                          void askRelocate().then((path) => {
-                            if (!path) return;
-                            void onCommand({
-                              type: "RelocateBatchInput",
-                              jobId: job.id,
-                              path,
-                            });
-                          });
-                        }}
-                      >
-                        入力を変更
-                      </Button>
-                    )}
-                    {(job.state === "queued" || job.state === "running") && (
-                      <Button
-                        onClick={() =>
-                          void onCommand({ type: "CancelBatchJob", jobId: job.id })
-                        }
-                      >
-                        取消
-                      </Button>
-                    )}
-                    {job.state !== "running" && job.state !== "publishing" && (
-                      <Button
-                        onClick={() =>
-                          void onCommand({ type: "RemoveBatchJob", jobId: job.id })
-                        }
-                      >
-                        削除
-                      </Button>
-                    )}
-                  </div>
-                </td>
+            <Button onClick={() => void onCommand({ type: "CancelBatch" })}>
+              すべて取消
+            </Button>
+          </div>
+        </section>
+        <section className={ws.card} aria-label="失敗したファイル">
+          <h2 className={ws.cardTitle}>
+            <RotateCcw size={18} aria-hidden="true" />
+            失敗したファイル
+          </h2>
+          <p className={ws.cardText}>
+            エラー {failed} 件 · 入力要 {needsInput} 件
+          </p>
+          <p className={ws.cardMeta}>
+            1件のエラーで他のファイルは停止しません。
+          </p>
+          <Button
+            className={ws.cardAction}
+            onClick={() => void onCommand({ type: "RetryFailedBatch" })}
+          >
+            失敗のみ再試行
+          </Button>
+        </section>
+      </div>
+
+      <section className={ws.panel} aria-label="ファイル別の処理">
+        <h2 className={ws.panelTitle}>ファイル別の処理</h2>
+        <div className={ws.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th scope="col">入力ファイル</th>
+                <th scope="col">状態</th>
+                <th scope="col">処理段階</th>
+                <th scope="col">個別進捗</th>
+                <th scope="col">操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {jobs.length === 0 && (
+                <tr>
+                  <td colSpan={5} className={styles.empty}>
+                    ジョブはありません。「ファイルを追加」から登録します。
+                  </td>
+                </tr>
+              )}
+              {jobs.map((job) => (
+                <tr key={job.id}>
+                  <td>
+                    <div className={styles.name}>{job.inputName}</div>
+                    {job.outputPath && (
+                      <div className={styles.meta}>{job.outputPath}</div>
+                    )}
+                    {job.attempts > 1 && (
+                      <div className={styles.meta}>試行 {job.attempts} 回</div>
+                    )}
+                  </td>
+                  <td>
+                    <span
+                      className={[
+                        styles.state,
+                        job.state === "failed" || job.state === "needsInput"
+                          ? styles.stateError
+                          : job.state === "completed"
+                            ? styles.stateOk
+                            : "",
+                      ].join(" ")}
+                    >
+                      {stateLabel(job.state)}
+                    </span>
+                  </td>
+                  <td className={job.error ? styles.error : undefined}>
+                    {detailLabel(job)}
+                  </td>
+                  <td>{progressLabel(job)}</td>
+                  <td>
+                    <div className={styles.actions}>
+                      {(job.state === "failed" ||
+                        job.state === "interrupted") && (
+                        <Button
+                          onClick={() =>
+                            void onCommand({
+                              type: "RetryBatchJob",
+                              jobId: job.id,
+                            })
+                          }
+                        >
+                          再試行
+                        </Button>
+                      )}
+                      {(job.state === "needsInput" ||
+                        job.state === "failed") && (
+                        <Button
+                          onClick={() => {
+                            void askRelocate().then((path) => {
+                              if (!path) return;
+                              void onCommand({
+                                type: "RelocateBatchInput",
+                                jobId: job.id,
+                                path,
+                              });
+                            });
+                          }}
+                        >
+                          入力を変更
+                        </Button>
+                      )}
+                      {(job.state === "queued" || job.state === "running") && (
+                        <Button
+                          onClick={() =>
+                            void onCommand({
+                              type: "CancelBatchJob",
+                              jobId: job.id,
+                            })
+                          }
+                        >
+                          取消
+                        </Button>
+                      )}
+                      {job.state !== "running" &&
+                        job.state !== "publishing" && (
+                          <Button
+                            onClick={() =>
+                              void onCommand({
+                                type: "RemoveBatchJob",
+                                jobId: job.id,
+                              })
+                            }
+                          >
+                            削除
+                          </Button>
+                        )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <p className={styles.note}>
           各行は独立して処理され、1件のエラーで他のファイルは停止しません。
         </p>

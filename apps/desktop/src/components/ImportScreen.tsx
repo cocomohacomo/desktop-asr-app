@@ -10,6 +10,7 @@ import {
 } from "../app/importFlow.ts";
 import { Button } from "./Button.tsx";
 import styles from "./ImportScreen.module.css";
+import ws from "./WorkspaceCards.module.css";
 import {
   WorkspaceShell,
   type WorkspaceNavHandlers,
@@ -79,47 +80,47 @@ export function ImportScreen({
       title="音声を取り込む"
       description="録音するか、音声または動画を選んで新しいプロジェクトを作ります。"
     >
-      <div className={styles.cards}>
-        <section className={styles.card}>
-          <h2 className={styles.cardTitle}>
+      <div className={ws.cards}>
+        <section className={ws.card}>
+          <h2 className={ws.cardTitle}>
             <Mic size={18} aria-hidden="true" />
             録音を開始する
           </h2>
-          <p className={styles.cardText}>
+          <p className={ws.cardText}>
             空のプロジェクトを作り、すぐに録音を始めます。
           </p>
-          <Button className={styles.cardAction} variant="primary" onClick={onStartRecording}>
+          <Button className={ws.cardAction} variant="primary" onClick={onStartRecording}>
             録音を開始
           </Button>
         </section>
-        <section className={styles.card}>
-          <h2 className={styles.cardTitle}>
+        <section className={ws.card}>
+          <h2 className={ws.cardTitle}>
             <FileAudio size={18} aria-hidden="true" />
             音声ファイルを選ぶ
           </h2>
-          <p className={styles.cardText}>
+          <p className={ws.cardText}>
             複数の音声を選べます。保存先はそのファイルのフォルダです。
           </p>
-          <Button className={styles.cardAction} onClick={onChooseAudio}>
+          <Button className={ws.cardAction} onClick={onChooseAudio}>
             音声を選ぶ
           </Button>
         </section>
-        <section className={styles.card}>
-          <h2 className={styles.cardTitle}>
+        <section className={ws.card}>
+          <h2 className={ws.cardTitle}>
             <Film size={18} aria-hidden="true" />
             動画ファイルを選ぶ
           </h2>
-          <p className={styles.cardText}>
+          <p className={ws.cardText}>
             複数の動画を選べます。音声を取り出して取り込みます。
           </p>
-          <Button className={styles.cardAction} onClick={onChooseVideo}>
+          <Button className={ws.cardAction} onClick={onChooseVideo}>
             動画を選ぶ
           </Button>
         </section>
       </div>
 
       <section
-        className={`${styles.panel} ${dragging ? styles.dropActive : ""}`}
+        className={`${ws.panel} ${dragging ? styles.dropActive : ""}`}
         aria-label="選んだファイル"
         onDragOver={(event) => {
           event.preventDefault();
@@ -134,7 +135,7 @@ export function ImportScreen({
           if (names.length > 0) onDropPaths?.(names);
         }}
       >
-        <h2 className={styles.panelTitle}>選んだファイル</h2>
+        <h2 className={ws.panelTitle}>選んだファイル</h2>
         {paths.length === 0 && (
           <p className={styles.hint}>
             カードから選ぶか、ここへファイルをドロップできます。
@@ -203,8 +204,8 @@ export function ImportScreen({
         </p>
       </section>
 
-      <section className={styles.panel} aria-label="出力先">
-        <h2 className={styles.panelTitle}>出力先</h2>
+      <section className={ws.panel} aria-label="出力先">
+        <h2 className={ws.panelTitle}>出力先</h2>
         <dl className={`${styles.facts} ${styles.factsWide}`}>
           <Fact
             label="作成するファイル"

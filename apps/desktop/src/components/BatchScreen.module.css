@@ -1,27 +1,9 @@
 /* APP-10 Batch Queue: 全体の進捗とファイル別の表。枠は WorkspaceShell。 */
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0 0 16px;
-}
 
-.panel {
-  margin-bottom: 16px;
-  padding: 16px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-}
 
-.panelTitle {
-  margin: 0 0 8px;
-  font-size: var(--type-heading-size);
-}
 
 .summary {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: var(--type-ui-size);
   font-weight: 600;
 }
@@ -34,6 +16,7 @@
 
 .table {
   width: 100%;
+  min-width: 640px;
   border-collapse: collapse;
   font-size: var(--type-ui-size);
 }

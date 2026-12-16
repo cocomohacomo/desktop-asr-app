@@ -79,6 +79,12 @@
   - `VoiceprintStoreBanner` … loading|ready|unavailable|accessDenied|working
   - 拒否コード追加 … ChunksNotAdjacent, VoiceprintBusy, UnknownVoiceprint
 
+- `WorkspaceCards`（v2.11）… ワークスペース各画面（ホーム・取り込み・バッチ・
+  話者ライブラリ・辞書ライブラリ・設定）は共通のカードとパネルで組む。
+  上段にカード 3 枚（題・説明・操作）、下段にパネル（一覧・表）。
+  角丸 `--radius-md`、余白はカード 24/20px・パネル 20px、題は 17px/700。
+  幅 1100px 以下でカードは縦 1 列に並べ、表はパネル内で横スクロールする。
+
 ## 原本と画面側の使い分け
 
 - ライブラリの再利用ルートは32件。画面側には同名の23件と、

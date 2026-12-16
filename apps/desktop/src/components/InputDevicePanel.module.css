@@ -1,16 +1,3 @@
-.panel {
-  margin: 0 0 16px;
-  padding: var(--space-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-}
-
-.heading {
-  margin: 0 0 var(--space-3);
-  font-size: var(--type-heading-size);
-}
-
 .row {
   display: flex;
   flex-wrap: wrap;
