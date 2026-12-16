@@ -63,10 +63,10 @@ struct ActiveJournalFixture {
 }
 
 fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
-    active_journal_fixture_with_event(label, AsrEvent::new(EventKind::Final, ""))
+    active_journal_fixture_with_event(label, &AsrEvent::new(EventKind::Final, ""))
 }
 
-fn active_journal_fixture_with_event(label: &str, event: AsrEvent) -> ActiveJournalFixture {
+fn active_journal_fixture_with_event(label: &str, event: &AsrEvent) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
     let asr_dir = data_dir.join("asr");
     std::fs::create_dir_all(&asr_dir).unwrap();
@@ -230,7 +230,7 @@ fn actor_rejects_recovery_when_project_has_uncommitted_changes() {
 fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
     let fixture = active_journal_fixture_with_event(
         "unmatched-normalization",
-        AsrEvent::new(EventKind::Normalized, "normalized without a Final"),
+        &AsrEvent::new(EventKind::Normalized, "normalized without a Final"),
     );
     let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
 
