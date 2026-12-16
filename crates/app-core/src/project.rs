@@ -1924,6 +1924,7 @@ mod cancelled_terminal_snapshot_tests {
         let _ = std::fs::remove_file(&path);
 
         let first = core.begin_save(path.to_str()).unwrap().0;
+        assert!(core.is_current_save(first.save_id));
         assert!(
             core.save_finished_with_id(
                 first.save_id,
@@ -1932,10 +1933,13 @@ mod cancelled_terminal_snapshot_tests {
             )
             .is_some()
         );
+        assert!(!core.is_current_save(first.save_id));
 
         assert_eq!(core.new_project(true).0, CommandResult::Accepted);
         let second = core.begin_save(path.to_str()).unwrap().0;
         assert_ne!(first.save_id, second.save_id);
+        assert!(!core.is_current_save(first.save_id));
+        assert!(core.is_current_save(second.save_id));
         assert!(
             core.save_finished_with_id(
                 first.save_id,
