@@ -2171,6 +2171,47 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
     )
 }
 
+/// Join save workers and apply all completion messages before releasing project ownership.
+/// JobFinished can enqueue a terminal save, so repeat until the mailbox and worker set are stable.
+fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message>) {
+    loop {
+        for worker in actor.save_workers.drain(..) {
+            if worker.join().is_err() {
+                eprintln!("app-core: プロジェクト保存スレッドが異常終了しました");
+            }
+        }
+
+        let mut processed = false;
+        for message in receiver.try_iter() {
+            processed = true;
+            match message {
+                Message::Recording(event) => {
+                    let events = actor.recording_event(*event);
+                    actor.broadcast(&events);
+                }
+                Message::Asr(queued) => {
+                    let events = actor.apply_queued_asr(queued);
+                    actor.broadcast(&events);
+                }
+                Message::JobFinished(job, error) => {
+                    actor.job_finished(job, error, false);
+                }
+                Message::EnginePanicked(generation) => {
+                    actor.engine_panicked(generation);
+                }
+                Message::Saved(done) => {
+                    actor.handle(Message::Saved(done));
+                }
+                _ => {}
+            }
+        }
+
+        if !processed && actor.save_workers.is_empty() {
+            break;
+        }
+    }
+}
+
 impl CoreHandle {
     pub fn spawn(core: Core) -> Self {
         let (sender, receiver) = mpsc::channel::<Message>();
@@ -2222,42 +2263,7 @@ impl CoreHandle {
                     actor.reap_save_workers();
                 }
                 // 終了で止めた録音の末尾と、書けていなかった末尾を最後にもう一度書き足す。
-                // JobFinished may start a terminal snapshot save. Drain mailbox messages and
-                // join all save workers until neither can produce more completion work.
-                loop {
-                    for worker in actor.save_workers.drain(..) {
-                        if worker.join().is_err() {
-                            eprintln!("app-core: プロジェクト保存スレッドが異常終了しました");
-                        }
-                    }
-                    let mut processed = false;
-                    for message in receiver.try_iter() {
-                        processed = true;
-                        match message {
-                            Message::Recording(event) => {
-                                let events = actor.recording_event(*event);
-                                actor.broadcast(&events);
-                            }
-                            Message::Asr(queued) => {
-                                let events = actor.apply_queued_asr(queued);
-                                actor.broadcast(&events);
-                            }
-                            Message::JobFinished(job, error) => {
-                                actor.job_finished(job, error, false)
-                            }
-                            Message::EnginePanicked(generation) => {
-                                actor.engine_panicked(generation)
-                            }
-                            Message::Saved(done) => {
-                                actor.handle(Message::Saved(done));
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !processed && actor.save_workers.is_empty() {
-                        break;
-                    }
-                }
+                drain_shutdown_save_work(&mut actor, &receiver);
                 // Stop playback before final persistence; recording tails are retried below.
                 drop(actor.services.player.take());
                 if let Some(tail) = actor.recording_tail.take() {
