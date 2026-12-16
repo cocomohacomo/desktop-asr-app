@@ -1144,9 +1144,7 @@ mod cancelled_terminal_snapshot_tests {
 
     #[test]
     fn restart_apply_requires_exact_epoch_and_advances_cursor_idempotently() {
-        use asr_adapter::{
-            AsrEvent, DurableEventJournal, EventKind, JournalOwner, open_owned_journal_reader,
-        };
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
 
         let mut core = core();
         let project_id = core.project_state().project_id().to_string();
@@ -1188,10 +1186,10 @@ mod cancelled_terminal_snapshot_tests {
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
 
-        let mut reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
-        let record = reader.next_record().unwrap().unwrap();
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let record = plan.next_record().unwrap().unwrap();
         assert!(core
-            .apply_recovered_journal_record(&binding, &reader, record.clone())
+            .apply_recovered_journal_record(&plan, record.clone())
             .unwrap()
             .0);
         assert_eq!(
@@ -1202,15 +1200,15 @@ mod cancelled_terminal_snapshot_tests {
         );
         assert!(
             !core
-                .apply_recovered_journal_record(&binding, &reader, record)
+                .apply_recovered_journal_record(&plan, record)
                 .unwrap()
                 .0,
             "duplicate recovery records must be idempotent"
         );
-        let terminal = reader.next_record().unwrap().unwrap();
+        let terminal = plan.next_record().unwrap().unwrap();
         assert!(
             !core
-                .apply_recovered_journal_record(&binding, &reader, terminal)
+                .apply_recovered_journal_record(&plan, terminal)
                 .unwrap()
                 .0
         );
@@ -1219,23 +1217,21 @@ mod cancelled_terminal_snapshot_tests {
         let (request, _) = core.begin_save(snapshot_path.to_str()).unwrap();
         let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
         if outcome.durability == SaveDurability::Confirmed {
-            core.verify_recovered_journal_save(&outcome, &binding).unwrap();
+            core.verify_recovered_journal_save(&outcome, &plan).unwrap();
         } else {
-            assert!(core.verify_recovered_journal_save(&outcome, &binding).is_err());
+            assert!(core.verify_recovered_journal_save(&outcome, &plan).is_err());
         }
         assert!(
             core.save_finished_with_id(request.save_id, Ok(outcome), None)
                 .is_some()
         );
-        drop(reader);
+        drop(plan);
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn restart_apply_rejects_a_stale_content_epoch_before_cursor_mutation() {
-        use asr_adapter::{
-            AsrEvent, DurableEventJournal, EventKind, JournalOwner, open_owned_journal_reader,
-        };
+        use asr_adapter::{AsrEvent, DurableEventJournal, EventKind, JournalOwner};
 
         let mut core = core();
         let project_id = core.project_state().project_id().to_string();
@@ -1276,12 +1272,11 @@ mod cancelled_terminal_snapshot_tests {
         .unwrap()
         .with_content_epoch(epoch);
         core.upsert_journal_recovery_binding(binding.clone()).unwrap();
+        let mut plan = core.open_journal_recovery_plan(&path, &binding).unwrap();
+        let record = plan.next_record().unwrap().unwrap();
         core.advance_content_epoch();
-
-        let mut reader = open_owned_journal_reader(&path, &owner, 0).unwrap();
-        let record = reader.next_record().unwrap().unwrap();
         assert!(
-            core.apply_recovered_journal_record(&binding, &reader, record)
+            core.apply_recovered_journal_record(&plan, record)
                 .is_err()
         );
         assert_eq!(
@@ -1290,7 +1285,7 @@ mod cancelled_terminal_snapshot_tests {
                 .unwrap(),
             0
         );
-        drop(reader);
+        drop(plan);
         let _ = std::fs::remove_dir_all(directory);
     }
 
