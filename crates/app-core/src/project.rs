@@ -346,6 +346,99 @@ impl Core {
         Ok((true, events))
     }
 
+    /// Apply one record from a validated, lock-holding restart reader.
+    ///
+    /// The reader reference is required so callers cannot accidentally separate record
+    /// validation from the shared-lock lifetime. The caller must retain the reader through
+    /// the subsequent atomic snapshot save and reopen verification.
+    pub fn apply_recovered_journal_record(
+        &mut self,
+        binding: &vdoc::JournalRecoveryBinding,
+        reader: &asr_adapter::OwnedJournalReader,
+        record: asr_adapter::JournalRecord,
+    ) -> vdoc::VdocResult<(bool, Vec<CoreEvent>)> {
+        let reject = |message: &str| {
+            VdocError::new(VdocErrorKind::Conflict, message)
+        };
+        let bindings = self.project.preserved.journal_recovery_bindings()?;
+        if !bindings.iter().any(|stored| stored == binding) {
+            return Err(reject("Restart recovery binding no longer matches the project snapshot."));
+        }
+        let epoch = self.project.preserved.content_epoch()?.map(|value| value.to_string());
+        if binding.project_id != self.project.project_id().to_string()
+            || binding.content_epoch.as_deref().is_none()
+            || binding.content_epoch != epoch
+        {
+            return Err(reject("Restart recovery content epoch is stale."));
+        }
+        if reader.journal_id() != binding.journal_id
+            || reader.owner().project_id != binding.project_id
+            || reader.owner().job_id != binding.job_id
+            || reader.owner().generation != binding.generation
+            || reader.session_id() != Some(binding.session_id.as_str())
+        {
+            return Err(reject("Restart recovery reader identity does not match its binding."));
+        }
+        if !matches!(
+            binding.lifecycle,
+            vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Interrupted
+        ) || binding.replay_policy != vdoc::RecoveryReplayPolicy::AppendOnly
+        {
+            return Err(reject("Restart recovery lifecycle or replay policy is unsupported."));
+        }
+        let terminal_sequence = binding
+            .terminal_sequence
+            .ok_or_else(|| reject("Restart recovery has no durable terminal boundary."))?;
+        if record.generation != binding.generation {
+            return Err(reject("Restart recovery record belongs to a stale generation."));
+        }
+        if record.terminal {
+            if record.sequence != terminal_sequence || record.event.is_some() {
+                return Err(reject("Restart recovery terminal record does not match its boundary."));
+            }
+            return Ok((false, Vec::new()));
+        }
+        if record.sequence >= terminal_sequence {
+            return Err(reject("Restart recovery record is outside the terminal boundary."));
+        }
+        let event = record
+            .event
+            .ok_or_else(|| reject("Restart recovery event record has no event payload."))?;
+        if event.kind == EventKind::Partial {
+            return Err(reject("Partial ASR events cannot be applied during restart recovery."));
+        }
+        if self.project.read_only.is_some()
+            || self.project.saving.is_some()
+            || self.recording.is_some()
+            || self.recognition.job.is_some()
+            || self.recognition.rerecognition.is_some()
+        {
+            return Err(reject("Project state is not available for restart recovery."));
+        }
+
+        let mut next_preserved = self.project.preserved.clone();
+        if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record.sequence)? {
+            return Ok((false, Vec::new()));
+        }
+        let job_id = domain::JobId::parse(&binding.job_id)
+            .ok_or_else(|| reject("Restart recovery job ID is invalid."))?;
+        self.recognition.job = Some(crate::recognition::ActiveJob {
+            id: job_id,
+            generation: domain::Generation(binding.generation),
+            cancelling: false,
+        });
+        let edits_before = self.project.edits;
+        let mut events = self.apply_delivery(Delivery::Event(event));
+        self.recognition.job = None;
+        self.project.preserved = next_preserved;
+        if self.project.edits == edits_before {
+            self.mark_changed();
+        }
+        events.push(self.status_event());
+        events.push(self.project_event());
+        Ok((true, events))
+    }
+
     /// Ensure a legacy project receives a fresh epoch before a durable recognition binding is created.
     /// The epoch is saved atomically with that binding by the recognition-start barrier.
     pub(crate) fn ensure_content_epoch(&mut self) -> vdoc::VdocResult<Id16> {
