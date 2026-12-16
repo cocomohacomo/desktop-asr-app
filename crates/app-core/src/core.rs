@@ -287,7 +287,7 @@ impl Core {
         document: TranscriptDocument,
     ) -> Vec<CoreEvent> {
         self.record(label, change);
-        self.advance_content_epoch();
+        // ASR-owned normalized/correction appends are part of the journal's semantic epoch.
         self.commit(document)
     }
 
@@ -619,6 +619,8 @@ impl Core {
                     self.apply_speaker_ops(&ops);
                     self.history.record_with(label, change, ops);
                 }
+                // User-originated semantic edits invalidate any in-flight restart-recovery binding.
+                self.advance_content_epoch();
                 (CommandResult::Accepted, self.commit(document))
             }
             Err(e) => reject_error(&e),
