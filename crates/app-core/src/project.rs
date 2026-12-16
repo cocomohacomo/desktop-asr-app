@@ -69,6 +69,7 @@ pub struct JournalRecoveryPlan {
     reader: asr_adapter::OwnedJournalReader,
     starting_cursor: u64,
     terminal_record: bool,
+    boundary_verified: bool,
 }
 
 impl JournalRecoveryPlan {
@@ -408,6 +409,9 @@ impl Core {
                 "Restart recovery requires a clean, durably opened writable .vdoc project.",
             ));
         }
+        if !plan.boundary_verified {
+            return Err(reject("Interrupted recovery boundary has not been durably verified."));
+        }
         let bindings = self.project.preserved.journal_recovery_bindings()?;
         if !bindings.iter().any(|stored| stored == binding) {
             return Err(fail("Restart recovery binding no longer matches the project snapshot."));
@@ -467,6 +471,7 @@ impl Core {
             reader,
             starting_cursor: cursor,
             terminal_record,
+            boundary_verified: true,
         })
     }
 
@@ -533,6 +538,7 @@ impl Core {
             reader,
             starting_cursor,
             terminal_record,
+            boundary_verified: false,
         })
     }
 
@@ -540,7 +546,7 @@ impl Core {
     pub fn verify_interrupted_recovery_save(
         &self,
         outcome: &SaveOutcome,
-        plan: &JournalRecoveryPlan,
+        plan: &mut JournalRecoveryPlan,
     ) -> vdoc::VdocResult<()> {
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         let binding = plan.binding();
@@ -566,6 +572,7 @@ impl Core {
         {
             return Err(fail("Reopened snapshot does not contain the exact Interrupted boundary."));
         }
+        plan.boundary_verified = true;
         Ok(())
     }
 
@@ -757,7 +764,7 @@ impl Core {
     ) -> vdoc::VdocResult<()> {
         let binding = plan.binding();
         let fail = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
-        if outcome.durability != SaveDurability::Confirmed {
+        if !plan.boundary_verified || outcome.durability != SaveDurability::Confirmed {
             return Err(fail("Restart recovery snapshot durability is not confirmed."));
         }
         let saved = &outcome.project;
