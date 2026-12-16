@@ -76,15 +76,11 @@ impl JournalRecoveryPlan {
         &self.binding
     }
 
-    pub fn reader(&self) -> &asr_adapter::OwnedJournalReader {
+    fn reader(&self) -> &asr_adapter::OwnedJournalReader {
         &self.reader
     }
 
-    pub fn starting_cursor(&self) -> u64 {
-        self.starting_cursor
-    }
-
-    pub fn has_terminal_record(&self) -> bool {
+    fn has_terminal_record(&self) -> bool {
         self.terminal_record
     }
 
