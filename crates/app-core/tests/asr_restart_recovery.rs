@@ -167,9 +167,10 @@ fn actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_ver
             .recv_timeout(Duration::from_secs(15))
             .expect("recovery did not emit a completion or failure notice");
         if let CoreEvent::Notice { code, message, .. } = &event {
-            if code == "asrRecoveryFailed" {
-                panic!("recovery failed before completion: {message}");
-            }
+            assert!(
+                code != "asrRecoveryFailed",
+                "recovery failed before completion: {message}"
+            );
             if code == "asrRecoveryCompleted" {
                 break event;
             }
