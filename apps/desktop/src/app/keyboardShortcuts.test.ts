@@ -127,7 +127,7 @@ describe("keyboardShortcuts", () => {
       expect.arrayContaining([
         expect.objectContaining({
           keys: "Shift+Enter（本文・範囲なし）",
-          label: "キャレット位置で発話を分割",
+          label: "キャレット位置で発話を分割（後ろは別の話者で改段落）",
         }),
         expect.objectContaining({
           keys: "Shift+Enter（範囲選択）",

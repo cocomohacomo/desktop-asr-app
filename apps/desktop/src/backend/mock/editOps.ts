@@ -222,7 +222,20 @@ export function handleEditCommand(
     const leftText = joinGraphemes(parts.slice(0, command.at.offset));
     const rightText = joinGraphemes(parts.slice(command.at.offset));
     const mid = Math.floor((segment.start + segment.end) / 2);
-    const inheritedSpeaker = segment.speakerSpans[0]?.speakerId ?? null;
+    // 話者の区間は分けた位置で切る（左右それぞれの位置に詰め直す）。
+    const cut = command.at.offset;
+    const sliceSpans = (from: number, to: number) => {
+      const out = segment.speakerSpans
+        .map((span) => ({
+          from: Math.max(span.from, from) - from,
+          to: Math.min(span.to, to) - from,
+          speakerId: span.speakerId,
+        }))
+        .filter((span) => span.to > span.from);
+      return out.length > 0
+        ? out
+        : [{ from: 0, to: to - from, speakerId: segment.speakerSpans[0]?.speakerId ?? null }];
+    };
     const chunkSplit = splitChunkAt(document.chunks, mid);
     const chunks = chunkSplit?.chunks ?? document.chunks;
     const chunkIdsFor = (start: number, end: number) =>
@@ -234,13 +247,7 @@ export function handleEditCommand(
       text: leftText,
       end: mid,
       chunkIds: chunkIdsFor(segment.start, mid),
-      speakerSpans: [
-        {
-          from: 0,
-          to: graphemes(leftText).length,
-          speakerId: inheritedSpeaker,
-        },
-      ],
+      speakerSpans: sliceSpans(0, cut),
       suggestions: [],
       autoReplaced: undefined,
       editProtected: true,
@@ -253,13 +260,7 @@ export function handleEditCommand(
       text: rightText,
       start: mid,
       chunkIds: chunkIdsFor(mid, segment.end),
-      speakerSpans: [
-        {
-          from: 0,
-          to: graphemes(rightText).length,
-          speakerId: inheritedSpeaker,
-        },
-      ],
+      speakerSpans: sliceSpans(cut, parts.length),
       suggestions: [],
       autoReplaced: undefined,
       editProtected: true,

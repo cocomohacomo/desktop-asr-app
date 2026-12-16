@@ -24,6 +24,7 @@ import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.t
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
 import { SpeakerNameEditor } from "./SpeakerNameEditor.tsx";
+import { planSplitSpeakers } from "../app/splitSpeakers.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
@@ -586,6 +587,19 @@ export function Transcript({
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment });
   latest.current = { onCommand, onActiveSegment };
+  const docRef = useRef(document);
+  docRef.current = document;
+  const showSpeakersRef = useRef(showSpeakers);
+  showSpeakersRef.current = showSpeakers;
+  /** 文書の版が target 以上になるのを待つ（コマンドの結果は文書の更新で届く）。 */
+  const documentAtLeast = async (target: number) => {
+    for (let i = 0; i < 40; i += 1) {
+      const doc = docRef.current;
+      if (doc && doc.docRevision >= target) return doc;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return null;
+  };
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
 
@@ -769,14 +783,19 @@ export function Transcript({
     const segment = document.segments.find((item) => item.id === point.segmentId);
     if (!segment || segment.locked) return;
     const offset = graphemeOffsetFromCodeUnit(segment.text, point.codeUnit);
-    if (
-      offset === null ||
-      offset <= 0 ||
-      offset >= graphemeLength(segment.text)
-    ) {
+    const length = graphemeLength(segment.text);
+    if (offset === null || offset <= 0 || offset >= length) {
       return;
     }
     const index = document.segments.findIndex((item) => item.id === segment.id);
+    // 分けた後ろ側は別の段落・別の話者にする（複数話者の発話は左右の話者に分ける）。
+    const speakers = planSplitSpeakers(
+      document.segments,
+      index,
+      offset,
+      length,
+      document.speakers.map((speaker) => speaker.id),
+    );
     const token = {};
     pendingCaret.current = {
       token,
@@ -786,15 +805,44 @@ export function Transcript({
       nextIdBefore: document.segments[index + 1]?.id ?? null,
       textLengthBefore: segment.text.length,
     };
+    const base = document.docRevision;
     void latest.current
       .onCommand({
         type: "SplitSegment",
-        baseDocRevision: document.docRevision,
+        baseDocRevision: base,
         at: { segmentId: segment.id, offset },
       })
-      .then((result) => {
-        if (pendingCaret.current?.token !== token) return;
-        if (result.status === "rejected") pendingCaret.current = null;
+      .then(async (result) => {
+        if (pendingCaret.current?.token === token && result.status === "rejected") {
+          pendingCaret.current = null;
+        }
+        if (result.status === "rejected" || !speakers) return;
+        const doc = await documentAtLeast(base + 1);
+        const left = doc?.segments[index];
+        const right = doc?.segments[index + 1];
+        if (!doc || left?.id !== segment.id || !right) return;
+        let revision = doc.docRevision;
+        const assign = async (segmentId: string, speakerId: string | null) => {
+          const assigned = await latest.current.onCommand({
+            type: "AssignSpeaker",
+            baseDocRevision: revision,
+            target: { kind: "segments", segmentIds: [segmentId] },
+            speakerId,
+          });
+          if (assigned.status !== "rejected") revision += 1;
+        };
+        if (segmentSpeakerKey(left) !== speakers.left) await assign(left.id, speakers.left);
+        if (segmentSpeakerKey(right) !== speakers.right) await assign(right.id, speakers.right);
+        // 見当で決めた話者は、名前欄を開いてすぐ直せるようにする（Enter でそのまま、打てば変更）。
+        if (speakers.guessed && showSpeakersRef.current) {
+          await documentAtLeast(revision);
+          requestAnimationFrame(() => {
+            const el = window.document.getElementById(`segment-${right.id}`);
+            const paragraphId =
+              el?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
+            if (paragraphId) setEditingParagraph(paragraphId);
+          });
+        }
       });
   };
 
