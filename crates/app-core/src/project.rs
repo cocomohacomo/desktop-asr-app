@@ -1373,7 +1373,7 @@ mod cancelled_terminal_snapshot_tests {
         let (journal_id, session_id, terminal_sequence) = {
             let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
             journal
-                .append(generation, &AsrEvent::new(EventKind::Final, "recovered"))
+                .append(generation, &AsrEvent::new(EventKind::Final, ""))
                 .unwrap();
             let terminal_sequence = journal.append_terminal(generation).unwrap();
             (
@@ -1462,7 +1462,7 @@ mod cancelled_terminal_snapshot_tests {
         let (journal_id, session_id, last_sequence) = {
             let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
             journal
-                .append(generation, &AsrEvent::new(EventKind::Final, "interrupted"))
+                .append(generation, &AsrEvent::new(EventKind::Final, ""))
                 .unwrap();
             (
                 journal.journal_id().unwrap().to_owned(),
