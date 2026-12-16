@@ -182,7 +182,7 @@ export const FIXED_SHORTCUTS: readonly {
   },
   {
     keys: "Shift+Enter（本文・範囲なし）",
-    label: "キャレット位置で発話を分割（後ろは別の話者で改段落）",
+    label: "キャレット位置で区切って改段落（後ろは別の話者。発話の先頭・末尾ではその境目で）",
     category: "編集",
   },
   {

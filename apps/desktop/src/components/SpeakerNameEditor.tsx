@@ -45,7 +45,7 @@ export function SpeakerNameEditor({
   };
 
   return (
-    <span className={styles.editor} data-nontext="">
+    <span className={styles.editor} data-nontext="" data-shortcut-context="name">
       <input
         ref={inputRef}
         className={styles.input}

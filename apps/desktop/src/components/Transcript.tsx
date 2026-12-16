@@ -20,11 +20,15 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
+import { graphemeLength, graphemeOffsetFromCodeUnit, graphemes } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
 import { SpeakerNameEditor } from "./SpeakerNameEditor.tsx";
-import { planSplitSpeakers } from "../app/splitSpeakers.ts";
+import {
+  paragraphTail,
+  planParagraphBreak,
+  planSplitSpeakers,
+} from "../app/splitSpeakers.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
@@ -328,7 +332,12 @@ function SegmentText({
     const index = nodes.indexOf(host);
     const next = nodes[index + step];
     if (!next) return false;
-    placeCaret(next, step < 0 ? "end" : "start");
+    // 発話の境目は 1 つの位置として扱う（本文の続きのように、1 回で隣の 1 文字ぶん進む）。
+    const text = editablePlainText(next);
+    const parts = graphemes(text);
+    const codeUnit =
+      step > 0 ? (parts[0]?.length ?? 0) : text.length - (parts.at(-1)?.length ?? 0);
+    placeCaretAt(next, codeUnit);
     return true;
   };
 
@@ -784,10 +793,13 @@ export function Transcript({
     if (!segment || segment.locked) return;
     const offset = graphemeOffsetFromCodeUnit(segment.text, point.codeUnit);
     const length = graphemeLength(segment.text);
-    if (offset === null || offset <= 0 || offset >= length) {
+    if (offset === null) return;
+    const index = document.segments.findIndex((item) => item.id === segment.id);
+    // 先頭・末尾では発話は分けず、その境目で段落を区切る（末尾なら次の発話から新しい段落）。
+    if (offset <= 0 || offset >= length) {
+      breakParagraphBefore(offset <= 0 ? index : index + 1);
       return;
     }
-    const index = document.segments.findIndex((item) => item.id === segment.id);
     // 分けた後ろ側は別の段落・別の話者にする（複数話者の発話は左右の話者に分ける）。
     const speakers = planSplitSpeakers(
       document.segments,
@@ -796,6 +808,8 @@ export function Transcript({
       length,
       document.speakers.map((speaker) => speaker.id),
     );
+    // 同じ話者の段落を区切ったら、段落の残り（後ろの発話）も新しい段落へ移す。
+    const tail = speakers?.guessed ? paragraphTail(document.segments, index) : [];
     const token = {};
     pendingCaret.current = {
       token,
@@ -822,27 +836,61 @@ export function Transcript({
         const right = doc?.segments[index + 1];
         if (!doc || left?.id !== segment.id || !right) return;
         let revision = doc.docRevision;
-        const assign = async (segmentId: string, speakerId: string | null) => {
+        const assign = async (segmentIds: string[], speakerId: string | null) => {
           const assigned = await latest.current.onCommand({
             type: "AssignSpeaker",
             baseDocRevision: revision,
-            target: { kind: "segments", segmentIds: [segmentId] },
+            target: { kind: "segments", segmentIds },
             speakerId,
           });
           if (assigned.status !== "rejected") revision += 1;
         };
-        if (segmentSpeakerKey(left) !== speakers.left) await assign(left.id, speakers.left);
-        if (segmentSpeakerKey(right) !== speakers.right) await assign(right.id, speakers.right);
-        // 見当で決めた話者は、名前欄を開いてすぐ直せるようにする（Enter でそのまま、打てば変更）。
-        if (speakers.guessed && showSpeakersRef.current) {
-          await documentAtLeast(revision);
-          requestAnimationFrame(() => {
-            const el = window.document.getElementById(`segment-${right.id}`);
-            const paragraphId =
-              el?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
-            if (paragraphId) setEditingParagraph(paragraphId);
-          });
+        if (segmentSpeakerKey(left) !== speakers.left) await assign([left.id], speakers.left);
+        if (segmentSpeakerKey(right) !== speakers.right || tail.length > 0) {
+          await assign([right.id, ...tail], speakers.right);
         }
+        if (speakers.guessed) {
+          await documentAtLeast(revision);
+          openNameEditorFor(right.id);
+        }
+      });
+  };
+
+  /** 見当で決めた話者は、名前欄を開いてすぐ直せるようにする（Enter でそのまま、打てば変更）。 */
+  const openNameEditorFor = (segmentId: string) => {
+    requestAnimationFrame(() => {
+      const el = window.document.getElementById(`segment-${segmentId}`);
+      const paragraphId = el?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
+      if (showSpeakersRef.current && paragraphId) {
+        setEditingParagraph(paragraphId);
+        return;
+      }
+      const host = el?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
+      if (host) placeCaretAt(host, 0);
+    });
+  };
+
+  /** index の発話の前で段落を区切り、段落の残りを別の話者（見当）にする。 */
+  const breakParagraphBefore = (index: number) => {
+    if (!document) return;
+    const plan = planParagraphBreak(
+      document.segments,
+      index,
+      document.speakers.map((speaker) => speaker.id),
+    );
+    if (!plan) return;
+    const base = document.docRevision;
+    void latest.current
+      .onCommand({
+        type: "AssignSpeaker",
+        baseDocRevision: base,
+        target: { kind: "segments", segmentIds: plan.targets },
+        speakerId: plan.speaker,
+      })
+      .then(async (result) => {
+        if (result.status === "rejected") return;
+        await documentAtLeast(base + 1);
+        openNameEditorFor(plan.targets[0]!);
       });
   };
 

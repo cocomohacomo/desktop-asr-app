@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
-import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
+import { ShortcutBar } from "../components/ShortcutBar.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
@@ -722,12 +722,6 @@ export function MainEditor({
           leftovers={leftovers}
           onGoHome={onGoHome}
         />
-        {showShortcuts && (
-          <ShortcutSettings
-            overrides={session.keyBindings}
-            onCommand={session.run}
-          />
-        )}
         <div className={styles.editor}>
           {find.open && (
             <FindBar
@@ -816,6 +810,14 @@ export function MainEditor({
               }}
             />
         </div>
+        {showShortcuts && (
+          <ShortcutBar
+            bindings={bindings}
+            overrides={session.keyBindings}
+            onCommand={session.run}
+            onClose={() => setShowShortcuts(false)}
+          />
+        )}
         <StreamStatusBar
           store={stream}
           status={session.status}

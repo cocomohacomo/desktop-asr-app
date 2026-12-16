@@ -80,7 +80,12 @@ export function FindBar({
   }, [matches, index]);
 
   return (
-    <div className={styles.bar} role="search" aria-label="本文内を検索">
+    <div
+      className={styles.bar}
+      role="search"
+      aria-label="本文内を検索"
+      data-shortcut-context="find"
+    >
       <input
         ref={inputRef}
         className={styles.input}

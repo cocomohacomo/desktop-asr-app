@@ -53,7 +53,7 @@
 
 .list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr));
   gap: var(--space-1) var(--space-3);
   margin: 0;
   padding: 0;
@@ -62,14 +62,18 @@
 
 .row {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
   align-items: center;
   min-height: 30px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
+/* 文言は折り返しても縦に潰れない幅を確保する。 */
 .label {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 12em;
+  min-width: 10em;
 }
 
 .keys {
@@ -88,6 +92,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
+  white-space: nowrap;
 }
 
 .removeKey {

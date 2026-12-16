@@ -83,3 +83,39 @@ export function planSplitSpeakers(
   if (other === undefined) return null;
   return { left, right: other, guessed: true };
 }
+
+/** index の発話より後ろで、同じ段落（同じ話者が続く範囲）に入る発話の id。 */
+export function paragraphTail(segments: readonly Seg[], index: number): string[] {
+  const key = segments[index] ? segmentSpeakerKey(segments[index]) : undefined;
+  const out: string[] = [];
+  for (let i = index + 1; i < segments.length; i += 1) {
+    if (segmentSpeakerKey(segments[i]!) !== key) break;
+    out.push(segments[i]!.id);
+  }
+  return out;
+}
+
+export interface ParagraphBreakPlan {
+  /** 新しい段落に移す発話（境目の後ろから段落の終わりまで）。 */
+  targets: string[];
+  speaker: string | null;
+}
+
+/**
+ * 発話の先頭・末尾の Shift+Enter（v3.0）: index の発話の前で段落を区切る。
+ * 境目から段落の終わりまでを別の話者（見当）にする。もう段落の境目なら null。
+ */
+export function planParagraphBreak(
+  segments: readonly Seg[],
+  index: number,
+  speakerIds: readonly string[],
+): ParagraphBreakPlan | null {
+  const segment = segments[index];
+  const before = segments[index - 1];
+  if (!segment || !before) return null;
+  const key = segmentSpeakerKey(segment);
+  if (key === "mixed" || segmentSpeakerKey(before) !== key) return null;
+  const speaker = otherSpeakerGuess(segments, index, key, speakerIds);
+  if (speaker === undefined) return null;
+  return { targets: [segment.id, ...paragraphTail(segments, index)], speaker };
+}

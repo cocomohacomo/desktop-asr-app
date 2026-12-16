@@ -62,6 +62,7 @@ export function CaretMenu({ x, y, label, onClose, children }: CaretMenuProps) {
     <div
       ref={ref}
       className={styles.menu}
+      data-shortcut-context="menu"
       role="dialog"
       aria-label={label}
       style={{ left: place.left, top: place.top }}
