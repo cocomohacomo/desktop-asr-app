@@ -635,7 +635,11 @@ impl Core {
             },
         };
         let save_id = self.project.next_save_id;
-        self.project.next_save_id = self.project.next_save_id.wrapping_add(1).max(1);
+        self.project.next_save_id = self
+            .project
+            .next_save_id
+            .checked_add(1)
+            .expect("project save operation identity exhausted");
         self.project.saving = Some(SaveJob {
             id: save_id,
             edits: self.project.edits,
