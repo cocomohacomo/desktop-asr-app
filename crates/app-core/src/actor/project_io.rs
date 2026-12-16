@@ -1560,7 +1560,6 @@ mod restart_recovery_save_failure_tests {
         let done = loop {
             match receiver.recv_timeout(Duration::from_secs(15)).unwrap() {
                 Message::Opened(done) => break done,
-                Message::Saved(_) | Message::AsrRecoveryInspection(..) => {}
                 _ => {}
             }
         };
