@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./ConfirmDialog.module.css";
 
@@ -12,6 +12,10 @@ export interface ConfirmDialogProps {
   onSecondary?: () => void;
   /** 対象・変更・取り消しなどの項目（pen.dev APP-16）。 */
   details?: { label: string; text: string }[];
+  /** 本文の下に置く入力欄など。`data-autofocus` があれば開いたときそこへ。 */
+  children?: ReactNode;
+  /** 確定できないとき（入力が足りないなど）。 */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -25,15 +29,19 @@ export function ConfirmDialog({
   secondaryLabel,
   onSecondary,
   details,
+  children,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   // 開いたら確定のボタンへ（Enter で確定、Esc で取消）。
   useEffect(() => {
-    ref.current
-      ?.querySelector<HTMLButtonElement>("[data-confirm]")
-      ?.focus({ preventScroll: true });
+    const root = ref.current;
+    (
+      root?.querySelector<HTMLElement>("[data-autofocus]") ??
+      root?.querySelector<HTMLButtonElement>("[data-confirm]")
+    )?.focus({ preventScroll: true });
   }, []);
   return (
     <div className={styles.backdrop} role="presentation">
@@ -67,12 +75,13 @@ export function ConfirmDialog({
             ))}
           </dl>
         )}
+        {children}
         <div className={styles.actions}>
           <Button onClick={onCancel}>{cancelLabel}</Button>
           {secondaryLabel && onSecondary && (
             <Button onClick={onSecondary}>{secondaryLabel}</Button>
           )}
-          <Button variant="primary" data-confirm onClick={onConfirm}>
+          <Button variant="primary" data-confirm disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

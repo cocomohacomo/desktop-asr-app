@@ -41,7 +41,7 @@ import {
   startsComposition,
 } from "../app/documentSelection.ts";
 import { minimalSegmentOps } from "../app/textDiff.ts";
-import { DEFAULT_SEGMENT_GAP } from "../app/segmentGap.ts";
+import { DEFAULT_LINE_HEIGHT } from "../app/lineHeight.ts";
 import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
 import {
   moveCaretVertically,
@@ -450,8 +450,8 @@ export interface TranscriptProps {
   partial: PartialView | null;
   /** Partial の文字送りの速さ（文字/秒、0 は送らない, UX-15）。 */
   partialRate?: number;
-  /** 発話と発話のあいだ（px）。右の表示設定。 */
-  segmentGap?: number;
+  /** 本文の行間（倍率）。段落のあいだも合わせて広がる。⚙ › 表示。 */
+  lineHeight?: number;
   readOnly?: boolean;
   focusSegmentId?: string | null;
   /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
@@ -491,7 +491,7 @@ export function Transcript({
   document,
   partial,
   partialRate = DEFAULT_PARTIAL_RATE,
-  segmentGap = DEFAULT_SEGMENT_GAP,
+  lineHeight = DEFAULT_LINE_HEIGHT,
   readOnly = false,
   focusSegmentId = null,
   followSegmentId = null,
@@ -1335,7 +1335,7 @@ export function Transcript({
           showSpeakers ? "" : styles.noGutter,
         ].join(" ")}
         style={
-          { "--segment-gap": `${segmentGap}px` } as CSSProperties
+          { "--line-height": String(lineHeight) } as CSSProperties
         }
         ref={bodyRef}
         data-transcript-body=""

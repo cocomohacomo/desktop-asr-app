@@ -10,7 +10,7 @@ import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ShortcutSettings } from "../components/ShortcutSettings.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
-import { loadSegmentGap, saveSegmentGap } from "./segmentGap.ts";
+import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { loadPref, savePref } from "./localPref.ts";
 import { nextInOrder, reviewQueues } from "./editAssist.ts";
@@ -170,7 +170,7 @@ export function MainEditor({
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
-  const [segmentGap, setSegmentGap] = useState(loadSegmentGap);
+  const [lineHeight, setLineHeight] = useState(loadLineHeight);
   const [recordingNote, setRecordingNote] = useState<string | null>(null);
   const recordingState = session.status?.recording.state ?? null;
   const previousRecording = useRef<RecordingState | null>(null);
@@ -417,6 +417,13 @@ export function MainEditor({
       y: rect.bottom,
       segmentIds: targetSegmentIds(),
     });
+  };
+
+  /** メニューから開いた確認を閉じたあと、本文の選択に戻す。 */
+  const resumeText = () => {
+    const range = savedRange.current;
+    savedRange.current = null;
+    queueMicrotask(() => restoreRange(range));
   };
 
   /** メニューを閉じて本文の選択に戻す。 */
@@ -774,7 +781,7 @@ export function MainEditor({
               document={session.document}
               partial={session.partial}
               partialRate={partialRate}
-              segmentGap={segmentGap}
+              lineHeight={lineHeight}
               onCommand={session.run}
               readOnly={saving || readOnly}
               focusSegmentId={focusSegmentId}
@@ -892,14 +899,11 @@ export function MainEditor({
                 onVoiceprint={() => {
                   if (!single) return;
                   const name = primarySpeakerLabel(single, names);
-                  const displayName = window.prompt(
-                    "声紋の表示名",
-                    name === "未割当" ? "新規話者" : name,
-                  );
                   leave();
-                  if (displayName?.trim()) {
-                    setPendingVoiceprint({ segmentId: single.id, displayName: displayName.trim() });
-                  }
+                  setPendingVoiceprint({
+                    segmentId: single.id,
+                    displayName: name === "未割当" ? "新規話者" : name,
+                  });
                 }}
                 onMerge={() => {
                   leave();
@@ -936,10 +940,14 @@ export function MainEditor({
               "元に戻すで戻せます。再認識中の発話は結合できません。"
             }
             confirmLabel="結合する"
-            onCancel={() => setConfirmMerge(null)}
+            onCancel={() => {
+              setConfirmMerge(null);
+              resumeText();
+            }}
             onConfirm={() => {
               const ids = confirmMerge;
               setConfirmMerge(null);
+              resumeText();
               void session.run({
                 type: "MergeSegments",
                 baseDocRevision: latestDocument.current?.docRevision ?? 0,
@@ -956,20 +964,25 @@ export function MainEditor({
           return (
             <VoiceprintDialog
               segment={segment}
-              displayName={pendingVoiceprint.displayName}
+              initialName={pendingVoiceprint.displayName}
               sampleRate={session.document.audio?.sampleRate ?? 16_000}
-              onCancel={() => setPendingVoiceprint(null)}
-              onConfirm={() => {
+              onCancel={() => {
+                setPendingVoiceprint(null);
+                resumeText();
+              }}
+              onConfirm={(displayName) => {
                 void session
                   .run({
                     type: "EnrollVoiceprint",
                     profileId: null,
-                    displayName: pendingVoiceprint.displayName,
+                    displayName,
                     from: segment.start,
                     to: segment.end,
                   })
                   .then((result) => {
-                    if (result.status !== "rejected") setPendingVoiceprint(null);
+                    if (result.status === "rejected") return;
+                    setPendingVoiceprint(null);
+                    resumeText();
                   });
               }}
             />
@@ -1048,10 +1061,10 @@ export function MainEditor({
                 setPartialRate(rate);
                 savePartialRate(rate);
               }}
-              segmentGap={segmentGap}
-              onSegmentGap={(gap) => {
-                setSegmentGap(gap);
-                saveSegmentGap(gap);
+              lineHeight={lineHeight}
+              onLineHeight={(value) => {
+                setLineHeight(value);
+                saveLineHeight(value);
               }}
               onCommand={session.run}
               onCollapse={() => setSettingsOpen(false)}

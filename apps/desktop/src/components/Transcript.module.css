@@ -1,6 +1,6 @@
 /* Editor / Transcript（APP-01 v3.0）: 本文は話者ごとの段落。段落頭に「名前 : 」。 */
 .pane {
-  --segment-gap: 0px;
+  --line-height: 1.5;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -36,7 +36,7 @@
   background: var(--bg-panel);
   font-family: var(--type-body);
   font-size: var(--type-body-size);
-  line-height: var(--type-body-line);
+  line-height: var(--line-height);
   color: var(--state-final);
 }
 
@@ -54,7 +54,8 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
-  margin: 0 0 calc(0.6em + var(--segment-gap));
+  /* 段落のあいだは行間に合わせる（1 行の余白と同じだけ空ける）。 */
+  margin: 0 0 calc((var(--line-height) - 1) * 1em);
   padding: 0 20px;
   /* 画面外の段落は描画を省く。DOM は残すので検索・選択・IME はそのまま使える。 */
   content-visibility: auto;

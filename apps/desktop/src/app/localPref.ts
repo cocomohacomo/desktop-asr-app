@@ -35,6 +35,7 @@ export const RETIRED_PREF_KEYS = [
   "desktop-asr.layout",
   "desktop-asr.waveformView",
   "desktop-asr.leftView",
+  "desktop-asr.segmentGap",
 ] as const;
 
 /** 使わなくなった好みを消す（起動時に一度）。 */

@@ -12,7 +12,7 @@ describe("表示の好み", () => {
     for (const key of RETIRED_PREF_KEYS) savePref(key, "x", storage);
     savePref("desktop-asr.timelineZoom", "3", storage);
     removeRetiredPrefs(storage);
-    expect(RETIRED_PREF_KEYS.map((k) => loadPref(k, storage))).toEqual([null, null, null]);
+    expect(RETIRED_PREF_KEYS.map((k) => loadPref(k, storage))).toEqual(RETIRED_PREF_KEYS.map(() => null));
     expect(loadPref("desktop-asr.timelineZoom", storage)).toBe("3");
   });
 });

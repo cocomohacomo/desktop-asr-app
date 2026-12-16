@@ -56,3 +56,28 @@
 .detail dd {
   margin: 0;
 }
+
+/* 確認の中の入力欄（声紋の登録名など）。 */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 16px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.field input {
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size, 13px);
+}
+
+.field input:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}

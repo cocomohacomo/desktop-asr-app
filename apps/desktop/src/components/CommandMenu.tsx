@@ -48,6 +48,24 @@ interface Item {
   dismiss?: () => void;
 }
 
+/** 絞り込みの語にいちばん合う項目: 語そのもの、語で始まる、の順。どれでもなければ先頭。 */
+function bestMatch(items: readonly Item[], query: string): number {
+  const score = (item: Item) => {
+    // 新しい話者を作る項目は、ほかに合う項目が無いときだけ。
+    if (item.key === "sp-create") return 4;
+    const words = item.text.toLowerCase().split(/\s+/);
+    if (words[0] === query) return 0;
+    if (words[0]?.startsWith(query)) return 1;
+    if (words.includes(query)) return 2;
+    return 3;
+  };
+  let at = 0;
+  items.forEach((item, index) => {
+    if (score(item) < score(items[at]!)) at = index;
+  });
+  return at;
+}
+
 /** 一度に出す提案の数。 */
 const MAX_SUGGESTIONS = 6;
 
@@ -59,7 +77,8 @@ const MAX_SUGGESTIONS = 6;
 export function CommandMenu(props: CommandMenuProps) {
   const { document, segmentIds, readOnly } = props;
   const [filter, setFilter] = useState("");
-  const [active, setActive] = useState(0);
+  /** ↑↓・マウスで選んだ位置（null は絞り込みに合う項目）。 */
+  const [active, setActive] = useState<number | null>(null);
   const query = filter.trim().toLowerCase();
   const colors = useMemo(() => speakerColorIndex(document.speakers), [document.speakers]);
 
@@ -198,7 +217,10 @@ export function CommandMenu(props: CommandMenuProps) {
     (item) => query === "" || item.text.toLowerCase().includes(query) || item.key === "sp-create",
   );
   const selectable = shown.filter((item) => !item.disabled);
-  const activeItem = selectable[Math.min(active, Math.max(0, selectable.length - 1))];
+  // 絞り込み中は、打った語にいちばん合う項目を最初に選ぶ（見出しの並びは変えない）。
+  const best = query === "" ? 0 : bestMatch(selectable, query);
+  const activeItem =
+    selectable[Math.min(active ?? best, Math.max(0, selectable.length - 1))];
 
   const step = (delta: number) => {
     if (selectable.length === 0) return;
@@ -217,7 +239,7 @@ export function CommandMenu(props: CommandMenuProps) {
         aria-label="操作・話者を検索、新しい話者名"
         onChange={(event) => {
           setFilter(event.target.value);
-          setActive(0);
+          setActive(null);
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;

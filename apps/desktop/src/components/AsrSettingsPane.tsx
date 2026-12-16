@@ -12,10 +12,12 @@ import { ChevronDown, ChevronRight, X, SlidersHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
-  MAX_SEGMENT_GAP,
-  MIN_SEGMENT_GAP,
-  clampSegmentGap,
-} from "../app/segmentGap.ts";
+  DEFAULT_LINE_HEIGHT,
+  LINE_HEIGHT_STEP,
+  MAX_LINE_HEIGHT,
+  MIN_LINE_HEIGHT,
+  clampLineHeight,
+} from "../app/lineHeight.ts";
 import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
 import { Button } from "./Button.tsx";
 import { InfoTip } from "./InfoTip.tsx";
@@ -52,8 +54,8 @@ export interface AsrSettingsPaneProps {
   partialRate?: number;
   onPartialRate?: (rate: number) => void;
   /** 発話と発話のあいだ（px、この PC の表示の好み）。 */
-  segmentGap?: number;
-  onSegmentGap?: (gap: number) => void;
+  lineHeight?: number;
+  onLineHeight?: (value: number) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
   /** 「すべての設定を開く」（入力デバイス・ショートカット・バックアップなどの設定の画面へ）。 */
@@ -138,8 +140,8 @@ export function AsrSettingsPane({
   status = null,
   partialRate,
   onPartialRate,
-  segmentGap,
-  onSegmentGap,
+  lineHeight,
+  onLineHeight,
   onCommand,
   onCollapse,
   onOpenAllSettings,
@@ -695,29 +697,29 @@ export function AsrSettingsPane({
         </Section>
 
         <Section title="表示" defaultOpen={false}>
-            {segmentGap != null && onSegmentGap && (
+            {lineHeight != null && onLineHeight && (
               <div className={styles.field}>
                 <div className={styles.fieldHead}>
-                  <label className={styles.label} htmlFor="segment-gap">
-                    セグメントの間隔
+                  <label className={styles.label} htmlFor="line-height">
+                    本文の行間
                   </label>
                   <span className={styles.scope}>この PC</span>
                 </div>
                 <span className={styles.gapRow}>
                   <input
-                    id="segment-gap"
+                    id="line-height"
                     className={styles.input}
                     type="number"
-                    min={MIN_SEGMENT_GAP}
-                    max={MAX_SEGMENT_GAP}
-                    step={1}
-                    value={segmentGap}
+                    min={MIN_LINE_HEIGHT}
+                    max={MAX_LINE_HEIGHT}
+                    step={LINE_HEIGHT_STEP}
+                    value={lineHeight}
                     onChange={(e) => {
                       if (e.target.value.trim() === "") return;
-                      onSegmentGap(clampSegmentGap(Number(e.target.value)));
+                      onLineHeight(clampLineHeight(Number(e.target.value)));
                     }}
                   />
-                  <span className={styles.scope}>px（既定 0）</span>
+                  <span className={styles.scope}>倍（既定 {DEFAULT_LINE_HEIGHT}、段落の間隔も連動）</span>
                 </span>
               </div>
             )}
