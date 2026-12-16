@@ -1257,7 +1257,7 @@ mod startup_recovery_inspection_tests {
 
 #[cfg(test)]
 mod restart_recovery_save_failure_tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
@@ -1478,7 +1478,5 @@ mod restart_recovery_save_failure_tests {
         std::fs::remove_dir_all(fixture.data_dir).unwrap();
     }
 
-    #[allow(dead_code)]
-    fn _path_is_used_for_portable_fixture_paths(_: &Path) {}
 }
 
