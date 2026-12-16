@@ -1,0 +1,75 @@
+/* 段落頭の名前欄（v3.0 §3.2）。 */
+.editor {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.input {
+  min-width: 4em;
+  max-width: 14em;
+  padding: 0 4px;
+  border: 1px solid var(--focus-ring);
+  border-radius: 3px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+}
+
+.input:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.sep {
+  color: var(--text-muted);
+}
+
+.list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 16%);
+  font-family: var(--type-ui);
+  font-size: var(--type-ui-size);
+  font-weight: 400;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.option:hover,
+.option[data-active="true"] {
+  background: var(--bg-selected);
+}
+
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.hint {
+  padding: 4px 6px 2px;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 2px;
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+  white-space: normal;
+}

@@ -177,6 +177,7 @@ describe("段階 7 のキー", () => {
     expect(shortcutActionFromEvent(ev("F", { ctrlKey: true, shiftKey: true }))).toBe("searchHistory");
     expect(shortcutActionFromEvent(ev(",", { ctrlKey: true }))).toBe("openSettings");
     expect(shortcutActionFromEvent(ev("/", { ctrlKey: true }))).toBe("shortcutList");
+    expect(shortcutActionFromEvent(ev("F2"))).toBe("renameSpeaker");
     expect(isCommandCombo(ev("F3"))).toBe(true);
     expect(isCommandCombo(ev(" "))).toBe(false);
   });

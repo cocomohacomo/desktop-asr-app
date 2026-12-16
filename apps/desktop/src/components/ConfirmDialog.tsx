@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./ConfirmDialog.module.css";
 
@@ -27,9 +28,23 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  // 開いたら確定のボタンへ（Enter で確定、Esc で取消）。
+  useEffect(() => {
+    ref.current
+      ?.querySelector<HTMLButtonElement>("[data-confirm]")
+      ?.focus({ preventScroll: true });
+  }, []);
   return (
     <div className={styles.backdrop} role="presentation">
       <div
+        ref={ref}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }}
         className={styles.dialog}
         role="alertdialog"
         aria-modal="true"
@@ -57,7 +72,7 @@ export function ConfirmDialog({
           {secondaryLabel && onSecondary && (
             <Button onClick={onSecondary}>{secondaryLabel}</Button>
           )}
-          <Button variant="primary" onClick={onConfirm}>
+          <Button variant="primary" data-confirm onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

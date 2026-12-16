@@ -331,3 +331,10 @@
 .body:focus {
   outline: none;
 }
+
+/* 名前欄を編集中の段落: 候補の一覧が切れないよう、描画の省略と重なり順を外す。 */
+.paragraphEditing {
+  position: relative;
+  z-index: 3;
+  content-visibility: visible;
+}

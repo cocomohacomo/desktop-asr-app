@@ -23,6 +23,7 @@ import {
 import { graphemeLength, graphemeOffsetFromCodeUnit } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
+import { SpeakerNameEditor } from "./SpeakerNameEditor.tsx";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { decideEditKey } from "../app/editKeyPolicy.ts";
@@ -470,6 +471,14 @@ export interface TranscriptProps {
   /** 左の欄で選んだ発話（操作は左ペインの「選択した発話」, 親が持つ）。 */
   selectedSegments?: ReadonlySet<string>;
   onSelectedSegmentsChange?: (next: Set<string>) => void;
+  /** 段落頭の名前欄で話者名を確定した（v3.0 §3.2）。 */
+  onRenameParagraph?: (
+    segmentIds: string[],
+    original: string | null | "mixed",
+    name: string,
+  ) => void;
+  /** その発話の段落の名前欄を開く（F2）。nonce が変わるたびに開く。 */
+  nameEditRequest?: { segmentId: string; nonce: number } | null;
   /** 本文の左の欄に話者を出す（左ペインの話者別表示で切り替える）。 */
   showSpeakers?: boolean;
 }
@@ -495,6 +504,8 @@ export function Transcript({
   onEditingChange,
   selectedSegments = NO_SELECTION,
   onSelectedSegmentsChange,
+  onRenameParagraph,
+  nameEditRequest,
   showSpeakers = true,
 }: TranscriptProps) {
   const rate = document?.audio?.sampleRate ?? 16_000;
@@ -508,6 +519,10 @@ export function Transcript({
   );
   const selected = selectedSegments;
   const setSelected = (next: Set<string>) => onSelectedSegmentsChange?.(next);
+  /** 名前欄を編集中の段落。 */
+  const [editingParagraph, setEditingParagraph] = useState<string | null>(null);
+  const renameRef = useRef(onRenameParagraph);
+  renameRef.current = onRenameParagraph;
   const [currentSegmentId, setCurrentSegmentId] = useState<string | null>(
     null,
   );
@@ -1008,6 +1023,31 @@ export function Transcript({
   };
 
   /** 段落頭の話者名を押して、その段落の発話を選ぶ。Ctrl・Shift で追加・解除。 */
+  useEffect(() => {
+    if (!nameEditRequest || readOnly) return;
+    const el = window.document.getElementById(`segment-${nameEditRequest.segmentId}`);
+    const paragraphId = el?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
+    if (paragraphId) setEditingParagraph(paragraphId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nameEditRequest]);
+
+  /** 名前欄を閉じて、段落の先頭の発話へキャレットを戻す。 */
+  const finishNameEdit = (firstSegmentId: string | undefined) => {
+    setEditingParagraph(null);
+    setSelected(new Set());
+    if (!firstSegmentId) return;
+    requestAnimationFrame(() => {
+      const host = bodyRef.current?.querySelector<HTMLElement>(
+        `[${SEGMENT_TEXT_ATTR}="${CSS.escape(firstSegmentId)}"]`,
+      );
+      if (host && window.document.activeElement === window.document.body) {
+        placeCaret(host, "start");
+      }
+    });
+  };
+  const finishRef = useRef(finishNameEdit);
+  finishRef.current = finishNameEdit;
+
   const selectParagraph = (segmentIds: readonly string[], event: MouseEvent) => {
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
     const next = new Set(multi ? selected : []);
@@ -1023,6 +1063,7 @@ export function Transcript({
   };
 
   const segments = document?.segments ?? [];
+  const speakerList = useMemo(() => document?.speakers ?? [], [document?.speakers]);
   const speakerColors = useMemo(
     () => speakerColorIndex(document?.speakers ?? []),
     [document?.speakers],
@@ -1039,18 +1080,52 @@ export function Transcript({
         return (
           <div
             key={paragraph.id}
-            className={styles.paragraph}
+            className={[
+              styles.paragraph,
+              editingParagraph === paragraph.id ? styles.paragraphEditing : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
             data-paragraph={paragraph.id}
           >
-            {showSpeakers && (
+            {showSpeakers && editingParagraph === paragraph.id && (
+              <span className={styles.speakerLabel} {...{ [NON_TEXT_ATTR]: "" }}>
+                <SpeakerNameEditor
+                  initial={
+                    typeof paragraph.speakerId === "string" &&
+                    paragraph.speakerId !== "mixed"
+                      ? paragraph.label
+                      : ""
+                  }
+                  speakers={speakerList}
+                  colors={colors}
+                  onCommit={(name) => {
+                    renameRef.current?.(ids, paragraph.speakerId, name);
+                    finishRef.current(ids[0]);
+                  }}
+                  onCancel={() => finishRef.current(ids[0])}
+                />
+              </span>
+            )}
+            {showSpeakers && editingParagraph !== paragraph.id && (
               <button
                 type="button"
+                title={
+                  readOnly
+                    ? undefined
+                    : "押すと名前を直せます（F2）。Ctrl・Shift で発話を選ぶ"
+                }
                 className={styles.speakerLabel}
                 tabIndex={-1}
                 aria-pressed={paragraphSelected}
                 aria-label={`${paragraph.label} の段落を選択`}
                 {...{ [NON_TEXT_ATTR]: "" }}
-                onClick={(e) => selectParagraph(ids, e)}
+                onClick={(e) => {
+                  selectParagraph(ids, e);
+                  if (!readOnly && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+                    setEditingParagraph(paragraph.id);
+                  }
+                }}
               >
                 <span
                   className={styles.speaker}
@@ -1144,6 +1219,8 @@ export function Transcript({
       speakerColors,
       readOnly,
       rate,
+      editingParagraph,
+      speakerList,
     ],
   );
 

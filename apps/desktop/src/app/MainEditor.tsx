@@ -34,6 +34,12 @@ import { SpeakerMenu } from "../components/SpeakerMenu.tsx";
 import { findMatches, stepMatch } from "./findInText.ts";
 import { segmentSpeakerKey } from "./paragraphs.ts";
 import {
+  planSpeakerRename,
+  type SpeakerChange,
+  type SpeakerRenamePlan,
+} from "./speakerRename.ts";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import {
   nextPlaybackMode,
   playbackUiMode,
 } from "./playbackMode.ts";
@@ -136,6 +142,15 @@ export function MainEditor({
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<Range | null>(null);
   const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
+  /** 名前欄を開く依頼（F2）と、一括で変えるかの確認。 */
+  const [nameEditRequest, setNameEditRequest] = useState<{
+    segmentId: string;
+    nonce: number;
+  } | null>(null);
+  const [pendingRename, setPendingRename] = useState<{
+    plan: Extract<SpeakerRenamePlan, { kind: "ask" }>;
+    segmentIds: string[];
+  } | null>(null);
   /** 本文内の検索（Ctrl+F）。 */
   const [find, setFind] = useState<{ open: boolean; query: string; index: number }>(
     { open: false, query: "", index: -1 },
@@ -334,6 +349,47 @@ export function MainEditor({
     }
   };
 
+  /** 名前欄での話者変更を送る（v3.0 §3.2）。 */
+  const applySpeakerChange = (segmentIds: string[], change: SpeakerChange) => {
+    const doc = latestDocument.current;
+    if (!doc || readOnly || saving) return;
+    if (change.type === "assign") assignSpeaker(segmentIds, change.speakerId);
+    else if (change.type === "createAssign") void createAndAssign(segmentIds, change.name);
+    else if (change.type === "rename") {
+      void session.run({ type: "RenameSpeaker", speakerId: change.speakerId, name: change.name });
+    } else {
+      void session.run({
+        type: "MergeSpeakers",
+        baseDocRevision: doc.docRevision,
+        sourceId: change.sourceId,
+        targetId: change.targetId,
+      });
+    }
+  };
+  /** 確認のあと本文へ戻る（段落の先頭の発話へキャレット）。 */
+  const backToText = (segmentId: string | undefined) => {
+    if (!segmentId) return;
+    jumpToSegment(segmentId);
+    setActiveSegmentId(segmentId);
+  };
+  const renameParagraph = (
+    segmentIds: string[],
+    original: string | null | "mixed",
+    name: string,
+  ) => {
+    const doc = latestDocument.current;
+    if (!doc) return;
+    const plan = planSpeakerRename({
+      speakers: doc.speakers,
+      segments: doc.segments,
+      paragraphIds: segmentIds,
+      original,
+      name,
+    });
+    if (plan.kind === "apply") applySpeakerChange(segmentIds, plan.change);
+    else if (plan.kind === "ask") setPendingRename({ plan, segmentIds });
+  };
+
   const startLoopAt = async (segmentId: string | null) => {
     const id = segmentId ?? segments[0]?.id ?? null;
     if (!id || !hasAudio) return;
@@ -514,6 +570,11 @@ export function MainEditor({
         }
         void session.run({ type: "StartRecognition" });
         return;
+      case "renameSpeaker": {
+        const id = targetSegmentIds()[0] ?? activeSegmentId;
+        if (id) setNameEditRequest({ segmentId: id, nonce: Date.now() });
+        return;
+      }
       case "speakerMenu":
         openCaretMenu("speaker");
         return;
@@ -723,6 +784,8 @@ export function MainEditor({
               onEditingChange={setEditingDraft}
               selectedSegments={selectedSegments}
               onSelectedSegmentsChange={setSelectedSegments}
+              onRenameParagraph={renameParagraph}
+              nameEditRequest={nameEditRequest}
               showSpeakers={showSpeakers}
               banner={
                 saveBanner && (
@@ -801,6 +864,36 @@ export function MainEditor({
               />
             )}
           </CaretMenu>
+        )}
+        {pendingRename && (
+          <ConfirmDialog
+            title="話者を変更します"
+            body={
+              `話者分離で「${pendingRename.plan.from}」と判定したほかの発話（${pendingRename.plan.others} 件）も、` +
+              `まとめて「${pendingRename.plan.to}」に変えますか？\n` +
+              (pendingRename.plan.all.type === "merge"
+                ? `すべてを選ぶと「${pendingRename.plan.from}」は「${pendingRename.plan.to}」に統合されます。`
+                : `すべてを選ぶと話者「${pendingRename.plan.from}」の名前を「${pendingRename.plan.to}」に変えます。`) +
+              "元に戻すで戻せます。"
+            }
+            cancelLabel="取消"
+            secondaryLabel={`すべて（ほか ${pendingRename.plan.others} 件も）`}
+            confirmLabel="この段落だけ"
+            onCancel={() => {
+              setPendingRename(null);
+              backToText(pendingRename.segmentIds[0]);
+            }}
+            onSecondary={() => {
+              applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.all);
+              setPendingRename(null);
+              backToText(pendingRename.segmentIds[0]);
+            }}
+            onConfirm={() => {
+              applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.paragraph);
+              setPendingRename(null);
+              backToText(pendingRename.segmentIds[0]);
+            }}
+          />
         )}
         {speakerManagerOpen && session.document && (
           <SettingsPanel

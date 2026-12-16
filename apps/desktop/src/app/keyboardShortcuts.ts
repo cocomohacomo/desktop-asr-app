@@ -21,6 +21,7 @@ export type ShortcutAction =
   | "nextSegmentPlay"
   | "startRecognition"
   | "speakerMenu"
+  | "renameSpeaker"
   | "quickActions"
   | "nextReview"
   | "prevReview"
@@ -85,6 +86,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "話者メニュー（割り当て・新規・管理・表示）",
     category: "話者",
     defaults: ["Alt+S"],
+  },
+  {
+    action: "renameSpeaker",
+    label: "段落の話者名を直す（名前欄）",
+    category: "話者",
+    defaults: ["F2"],
   },
   {
     action: "togglePlayback",
