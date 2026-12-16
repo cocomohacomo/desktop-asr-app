@@ -62,6 +62,8 @@ pub struct JournalRecoveryInspection {
 pub struct OwnedJournalReader {
     file: File,
     owner: JournalOwner,
+    journal_id: String,
+    session_id: Option<String>,
     next_offset: u64,
     previous_sequence: u64,
     last_sequence: u64,
@@ -69,6 +71,19 @@ pub struct OwnedJournalReader {
 }
 
 impl OwnedJournalReader {
+    /// Exact identity validated while acquiring the shared journal lock.
+    pub fn owner(&self) -> &JournalOwner {
+        &self.owner
+    }
+
+    pub fn journal_id(&self) -> &str {
+        &self.journal_id
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
     /// Return the next validated record after the supplied snapshot cursor.
     ///
     /// Records at or below the cursor are consumed and skipped. At most one decoded record
@@ -1242,6 +1257,8 @@ pub fn open_owned_journal_reader(
     Ok(OwnedJournalReader {
         file,
         owner: inspection.owner,
+        journal_id: inspection.journal_id,
+        session_id: inspection.session_id,
         next_offset: FILE_HEADER_LEN as u64,
         previous_sequence: 0,
         last_sequence: inspection.last_sequence,
