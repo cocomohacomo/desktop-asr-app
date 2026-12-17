@@ -248,7 +248,7 @@
 | REV-005 | 実装済み | d220279 | 射影の差分・変更の計算で先頭と末尾の同じ部分を除く。10 万発話の編集が 227 → 120 ms（`performance.md`）。変わった発話だけ射影し直す段は必要になってから |
 | REV-006 | 実装済み | d220279 | 複数ブロックの適用を前からの一度の走査にした（順序が合わないときだけ従来の探索） |
 | REV-007 | 文言を是正 | d220279 | 「設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）」。声紋の場所（`%LOCALAPPDATA%\sherpa-embed-asr`）と消し方を `distribution.md` に書いた |
-| REV-008 | 実装済み | d220279, (this) | WebView2 のオフラインインストーラを NSIS に同梱する（`webviewInstallMode: offlineInstaller`、約 +130 MB。2026-12-18 に利用者が決定）。確認は DIST-DEVICE-01 |
+| REV-008 | 実装済み | d220279, 8c0aa51 | WebView2 のオフラインインストーラを NSIS に同梱する（`webviewInstallMode: offlineInstaller`、約 +130 MB。2026-12-18 に利用者が決定）。確認は DIST-DEVICE-01 |
 | REV-009 | 未（CI） | — | シークレット `ASR_REPO_TOKEN` を利用者が登録したら、手動実行（workflow_dispatch）で初回を走らせて成果物を確かめる |
 | REV-010 | 未（実機） | — | `cursor-real-device-verification-plan.md` の AUD-DEVICE-03/04 |
 | REV-011 | 未（配布物） | — | 配布 DLL での版照合は DIST-DEVICE-01 とリリース CI の初回実行で確かめる |
