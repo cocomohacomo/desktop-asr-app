@@ -131,7 +131,7 @@ fn chunk検索indexと範囲検索は半開区間境界を維持する() {
             .collect::<Vec<_>>(),
         [c(1), c(2), c(3)]
     );
-    assert!(d.chunks_intersecting(range(50, 60)).is_empty());
+    assert_eq!(d.chunks_intersecting(range(50, 60)), []);
 }
 
 #[test]
