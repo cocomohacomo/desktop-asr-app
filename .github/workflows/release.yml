@@ -69,9 +69,20 @@ jobs:
       - name: Build ASR library and models
         shell: pwsh
         working-directory: asr-src
+        env:
+          # 話者分離のモデル（CAM++・pyannote の区切り）も取る。無いと pack_distro が止まる
+          ASR_FETCH_EMBEDDING: "1"
+          ASR_FETCH_SEGMENTATION: "1"
         run: |
-          .\scripts\windows\fetch_models.ps1
-          .\scripts\windows\pack_distro.ps1 -Flavor lib -SherpaOnnxRoot $env:SHERPA_ONNX_ROOT -Out "$env:RUNNER_TEMP\asr-dist"
+          $src = (Get-Location).Path
+          # fetch_models.ps1 は models へ Set-Location するので、絶対パスで呼んで戻る
+          & "$src\scripts\windows\fetch_models.ps1"
+          Set-Location $src
+          # 製品の既定の CAM++ 分割モデル（asr-performance-plan §12.5）。元モデルとの一致を --check で確かめる
+          python -m pip install --disable-pip-version-check -q onnx numpy onnxruntime
+          python scripts\split_campplus_trunk.py --model models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx --out-dir models\campplus_split --check
+          if ($LASTEXITCODE -ne 0) { throw "split_campplus_trunk.py failed" }
+          & "$src\scripts\windows\pack_distro.ps1" -Flavor lib -SherpaOnnxRoot $env:SHERPA_ONNX_ROOT -Out "$env:RUNNER_TEMP\asr-dist"
       - name: Stage ASR into the app
         shell: pwsh
         run: tools\package\stage-asr.ps1 -Dist "$env:RUNNER_TEMP\asr-dist" -Repo asr-src
