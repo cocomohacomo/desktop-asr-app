@@ -249,7 +249,7 @@
 | REV-006 | 実装済み | d220279 | 複数ブロックの適用を前からの一度の走査にした（順序が合わないときだけ従来の探索） |
 | REV-007 | 文言を是正 | d220279 | 「設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）」。声紋の場所（`%LOCALAPPDATA%\sherpa-embed-asr`）と消し方を `distribution.md` に書いた |
 | REV-008 | 実装済み | d220279, 8c0aa51 | WebView2 のオフラインインストーラを NSIS に同梱する（`webviewInstallMode: offlineInstaller`、約 +130 MB。2026-12-18 に利用者が決定）。確認は DIST-DEVICE-01 |
-| REV-009 | 未（CI） | — | シークレット `ASR_REPO_TOKEN` を利用者が登録したら、手動実行（workflow_dispatch）で初回を走らせて成果物を確かめる |
+| REV-009 | 初回実行に合格 | c5863d1 ほか | 2026-12-18 の手動実行（run 50156085589）で ASR のビルド・`asr_bundle_check`（0.20.0 OK）・第三者ライセンス・NSIS・ZIP・SHA256SUMS まで通った。途中で直したこと: `fetch_models.ps1` の後に作業フォルダを戻す、話者分離のモデルと CAM++ 分割を作る、Windows で pnpm を起動・CRLF をそろえる。実機での起動は DIST-DEVICE-01 |
 | REV-010 | 未（実機） | — | `cursor-real-device-verification-plan.md` の AUD-DEVICE-03/04 |
 | REV-011 | 未（配布物） | — | 配布 DLL での版照合は DIST-DEVICE-01 とリリース CI の初回実行で確かめる |
 

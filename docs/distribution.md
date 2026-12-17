@@ -83,6 +83,19 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 6. 古い版を入れたまま新しい版のインストーラーを入れても、設定・辞書・話者・最近のプロジェクトが残る（AT-025）
 7. 署名したとき: `Get-AuthenticodeSignature` で実行ファイル・インストーラーが Valid
 
+### リリース CI の初回実行（2026-12-18）
+
+手動実行（workflow_dispatch、run 50156085589、約 17 分）で成果物を作れた。署名なし。
+
+| 成果物 | 大きさ |
+|---|---|
+| `Desktop ASR_0.1.0_x64-setup.exe`（NSIS、WebView2 のオフラインインストーラ同梱） | 461 MiB |
+| `desktop-asr-0.1.0-windows-x64-portable.zip` | 184 MiB |
+| 同梱の `asr\`（展開後） | 227 MB |
+
+- `asr_bundle_check` は `sherpa-embed-asr 0.20.0 bundle: OK`。話者分離のモデル（CAM++ 分割・pyannote の区切り）を含む。
+- インストーラは見込み（約 177 MB + WebView2 約 130 MB）より大きい。内訳は未確認で、WebView2 のオフラインインストーラが見込みより大きい可能性が高い。小さくするなら WebView2 を `embedBootstrapper`（通信が要る）に戻すか、モデルを別配布にする。
+
 ### 署名・更新・アンインストール（W3-5・W3-6, 2026-12-17）
 
 - **署名**: リリース CI（`.github/workflows/release.yml`）は、シークレット `WINDOWS_CERT_PFX`（.pfx を base64 にしたもの）と
