@@ -19,7 +19,18 @@ export type PathKind =
   | "batchOutput"
   | "saveProject"
   | "exportSettings"
-  | "importSettings";
+  | "importSettings"
+  | "exportFile";
+
+/** フォルダの中の 1 項目（アプリのファイル選択ウィンドウで並べる）。 */
+export interface DirEntry {
+  name: string;
+  kind: "file" | "dir";
+  /** バイト数（ファイルだけ）。 */
+  size?: number;
+  /** 更新日時（ISO 8601）。 */
+  modified?: string;
+}
 
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
 export interface Backend {
@@ -58,5 +69,15 @@ export interface Backend {
   directoryWritable?(path: string): Promise<boolean>;
   /** 権限不足のときの一時フォルダ。 */
   tempDir?(): Promise<string>;
+  /**
+   * アプリのファイル選択ウィンドウ用: よく使う場所と、フォルダの中身。
+   * OS のダイアログを使う本番では無くてよい（無ければパスの入力だけにする）。
+   */
+  fileRoots?(): Promise<{ label: string; path: string }[]>;
+  listDirectory?(path: string): Promise<DirEntry[] | null>;
+  /**
+   * 書き出したファイルを保存する（文字起こしの書き出し）。無ければ UI がブラウザの保存（ダウンロード）にする。
+   */
+  writeFile?(path: string, data: Uint8Array): Promise<void>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }

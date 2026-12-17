@@ -1,3 +1,5 @@
+import { ExportDialog, type ExportChoice } from "../components/ExportDialog.tsx";
+import { downloadBytes } from "./download.ts";
 import type {
   LeftoverView,
   RecordingState,
@@ -23,6 +25,7 @@ import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
+import { EXPORT_FORMATS, buildExport, speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
@@ -83,6 +86,11 @@ export interface MainEditorProps {
   backend: Backend;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
   askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  /** 書き出し先を選ぶ（書き込める Backend のとき）。 */
+  askExportPath?: (
+    suggested: string,
+    filter: { label: string; extensions: readonly string[] },
+  ) => Promise<string | null>;
   session: DocumentSession;
   versionNote?: string;
   onSave: () => void;
@@ -101,6 +109,7 @@ export interface MainEditorProps {
 export function MainEditor({
   backend,
   askPath,
+  askExportPath,
   session,
   versionNote = "",
   onSave,
@@ -181,6 +190,36 @@ export function MainEditor({
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  /** 書き出し: 文字起こしを形式に直し、保存先へ書く（書けない Backend はブラウザのダウンロード）。 */
+  const runExport = async ({ format, options }: ExportChoice) => {
+    setExportOpen(false);
+    const doc = session.document;
+    if (!doc) return;
+    const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
+    const title = session.project?.name ?? "無題";
+    const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
+    const data = buildExport(format, {
+      title,
+      segments: doc.segments,
+      names: new Map(doc.speakers.map((s) => [s.id, s.name] as const)),
+      rate: doc.audio?.sampleRate ?? 16_000,
+      options,
+    });
+    if (backend.writeFile && askExportPath) {
+      const path = await askExportPath(fileName, { label: meta.label, extensions: [meta.ext] });
+      if (!path) return;
+      try {
+        await backend.writeFile(path, data);
+        session.notify(`${meta.label}を書き出しました: ${path}`);
+      } catch {
+        session.notify("書き出せませんでした", "error");
+      }
+      return;
+    }
+    downloadBytes(fileName, data, meta.mime);
+    session.notify(`${meta.label}をダウンロードしました: ${fileName}`);
+  };
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [lineHeight, setLineHeight] = useState(loadLineHeight);
   const [recordingNote, setRecordingNote] = useState<string | null>(null);
@@ -730,6 +769,7 @@ export function MainEditor({
           controls={headerActions}
           onSave={onSave}
           onSaveAs={onSaveAs}
+          onExport={session.document ? () => setExportOpen(true) : undefined}
           onUndo={() => void session.run({ type: "Undo" })}
           onRedo={() => void session.run({ type: "Redo" })}
           onGoHome={onGoHome}
@@ -848,6 +888,14 @@ export function MainEditor({
               }}
             />
         </div>
+        {exportOpen && (
+          <ExportDialog
+            segmentCount={session.document?.segments.length ?? 0}
+            asksPath={Boolean(backend.writeFile && askExportPath)}
+            onCancel={() => setExportOpen(false)}
+            onConfirm={(choice) => void runExport(choice)}
+          />
+        )}
         {showShortcuts && (
           <ShortcutBar
             bindings={bindings}
@@ -955,6 +1003,31 @@ export function MainEditor({
                   closeCaretMenu();
                   if (!first || !last) return;
                   void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
+                }}
+                onCopyWithSpeakers={(scope) => {
+                  closeCaretMenu();
+                  const all = document.segments;
+                  let list = targets;
+                  if (scope === "all") list = all;
+                  else if (targets.length === 1) {
+                    // キャレットだけなら、その段落（同じ話者が続くところ）。
+                    const label = (s: (typeof all)[number]) => primarySpeakerLabel(s, names);
+                    const at = all.findIndex((s) => s.id === targets[0]!.id);
+                    let lo = at;
+                    let hi = at;
+                    while (lo > 0 && label(all[lo - 1]!) === label(all[at]!)) lo -= 1;
+                    while (hi < all.length - 1 && label(all[hi + 1]!) === label(all[at]!)) hi += 1;
+                    list = all.slice(lo, hi + 1);
+                  }
+                  const text = toSpeakerText(speakerBlocks(list, names), rate);
+                  void navigator.clipboard?.writeText(text).then(
+                    () => session.notify(scope === "all" ? "全文を話者つきでコピーしました" : "話者つきでコピーしました"),
+                    () => session.notify("クリップボードに書けませんでした", "error"),
+                  );
+                }}
+                onExport={() => {
+                  closeCaretMenu();
+                  setExportOpen(true);
                 }}
                 onReRecognizeChunks={() => {
                   closeCaretMenu();

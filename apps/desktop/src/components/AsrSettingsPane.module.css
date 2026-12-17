@@ -307,10 +307,37 @@
 }
 
 .page .body {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
   overflow: visible;
+}
+
+@media (max-width: 1180px) {
+  .page .body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .page .body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cardWide {
+  grid-column: 1 / -1;
+}
+
+.scopeTag {
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .card {

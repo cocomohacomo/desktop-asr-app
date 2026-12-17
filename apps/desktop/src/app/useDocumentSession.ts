@@ -82,6 +82,8 @@ export interface DocumentSession {
   coreVersion: string | null;
   lastResult: CommandResult | null;
   dismissNotice: (id: number) => void;
+  /** UI だけの短い知らせ（コピーした・書き出した など）。 */
+  notify: (message: string, level?: "info" | "warning" | "error") => void;
   clearFollowSegment: () => void;
   run: (command: Command) => Promise<CommandResult>;
 }
@@ -295,6 +297,16 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     [backend],
   );
 
+  const notify = useCallback(
+    (message: string, level: "info" | "warning" | "error" = "info") => {
+      const id = noticeSerial.current;
+      noticeSerial.current += 1;
+      setNotices((current) =>
+        appendNotice(current, noticeFromPayload(id, { level, code: "ui", message })),
+      );
+    },
+    [],
+  );
   const dismissNotice = useCallback((id: number) => {
     setNotices((current) => removeNotice(current, id));
   }, []);
@@ -325,6 +337,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     features,
     batch,
     recognitionLocks,
+    notify,
     notices,
     followSegmentId,
     canUndo,

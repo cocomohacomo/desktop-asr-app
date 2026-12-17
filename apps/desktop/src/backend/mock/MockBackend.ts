@@ -14,6 +14,7 @@ import {
   type WaveformView,
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
+import { MOCK_FILE_ROOTS, mockListDirectory, mockWriteFile } from "./mockFs.ts";
 import {
   advanceRunningBatch,
   batchSnapshotEvents,
@@ -411,6 +412,9 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     contractVersion: async () => CONTRACT_VERSION,
     // 試しの既存ファイル（上書きの事前確認を見るため）。
     pathExists: async (path: string) => MOCK_EXISTING_PATHS.includes(path),
+    fileRoots: async () => MOCK_FILE_ROOTS,
+    listDirectory: async (path: string) => mockListDirectory(path),
+    writeFile: async (path: string, data: Uint8Array) => mockWriteFile(path, data),
     directoryWritable: async (path: string) =>
       !path.toLowerCase().includes("nowrite"),
     tempDir: async () => "C:/Users/mock/AppData/Local/Temp/desktop-asr",

@@ -52,6 +52,7 @@ import {
   type CaretGoal,
 } from "../app/verticalCaret.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
+import { speakerBlocks, toSpeakerText } from "../app/transcriptExport.ts";
 import styles from "./Transcript.module.css";
 
 const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
@@ -1106,6 +1107,19 @@ export function Transcript({
     void editSelection(event.clipboardData.getData("text/plain"));
   };
 
+  /** 発話をまたいで選んだときのコピーは、話者ごとの段落にする（「話者: 本文」）。 */
+  const onBodyCopy = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (inSegmentText(event.target) && !currentSelectionSpan()) return;
+    const range = currentSelectionSpan();
+    if (!range || !document || range.start.segmentId === range.end.segmentId) return;
+    event.preventDefault();
+    const rate = document.audio?.sampleRate ?? 16_000;
+    event.clipboardData.setData(
+      "text/plain",
+      toSpeakerText(speakerBlocks(document.segments, names, range), rate),
+    );
+  };
+
   const onBodyCut = (event: ClipboardEvent<HTMLDivElement>) => {
     if (readOnly || inSegmentText(event.target)) return;
     const range = currentSelectionSpan();
@@ -1399,6 +1413,7 @@ export function Transcript({
         onKeyDown={onBodyKeyDown}
         onPaste={onBodyPaste}
         onCut={onBodyCut}
+        onCopy={onBodyCopy}
       >
         <textarea
           ref={imeRef}

@@ -150,9 +150,7 @@ export function InputDevicePanel({
       )}
       {active && (
         <p className={styles.meta}>
-          {active.name}: {shape(active.channels, active.sampleRate)}
-          。録音は選んだチャンネルをこの形式のまま保存し、認識には 16 kHz
-          に変換して使います（認識モードが mix なら 1 チャンネルにまとめます）。
+          {active.name}: {shape(active.channels, active.sampleRate)}（認識は 16 kHz に変換）
         </p>
       )}
       {total !== null && total > 1 && (
@@ -179,6 +177,7 @@ export function InputDevicePanel({
         <div className={styles.row}>
           <Button
             aria-pressed={testing}
+            title="録音せずに入力レベルを表示します"
             disabled={!inputDevices || Boolean(inputDevices.error)}
             onClick={() =>
               void onCommand({
@@ -189,15 +188,10 @@ export function InputDevicePanel({
           >
             {testing ? "確認を止める" : "入力レベルを確認"}
           </Button>
-          <span className={styles.meta}>
-            録音せずに、選んだデバイス・チャンネルのレベルを表示します。
-          </span>
         </div>
       )}
       {backend && testing && <LevelMeters backend={backend} channels={used} />}
-      <p className={styles.meta}>
-        次の録音から使います。録音中の入力は変えません。この PC だけの設定です。
-      </p>
+      <p className={styles.meta}>次の録音から使います。</p>
     </section>
   );
 }

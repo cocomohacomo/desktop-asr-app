@@ -1,5 +1,6 @@
 import type { ReactNode, WheelEvent } from "react";
 import {
+  Download,
   House,
   FilePen,
   Keyboard,
@@ -43,6 +44,8 @@ export interface AppHeaderProps {
   controls?: ReactNode;
   onSave: () => void;
   onSaveAs?: () => void;
+  /** 文字起こしを書き出す（テキスト・字幕・Word・CSV）。 */
+  onExport?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   /** ワークスペース（ホーム・取り込み・ライブラリ）へ。 */
@@ -71,6 +74,7 @@ export function AppHeader({
   controls,
   onSave,
   onSaveAs,
+  onExport,
   onUndo,
   onRedo,
   onGoHome,
@@ -146,6 +150,13 @@ export function AppHeader({
             label="名前を付けて保存"
             disabled={saving}
             onClick={onSaveAs}
+          />
+        )}
+        {onExport && (
+          <IconButton
+            icon={Download}
+            label="書き出し（テキスト・字幕・Word・CSV）"
+            onClick={onExport}
           />
         )}
         <IconButton

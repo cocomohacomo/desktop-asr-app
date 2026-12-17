@@ -42,7 +42,7 @@ describe("AsrSettingsPane", () => {
     expect(html).toContain("ホットワード");
     expect(html).toContain("既定の認識モード");
     expect(html).not.toContain("共通既定（すべてのプロジェクト）");
-    expect(html).toContain('aria-label="認識の設定の範囲"');
+    expect(html).toContain('aria-label="認識の補足"');
     expect(html).toContain("話者ライブラリ");
     expect(html).not.toMatch(/sectionHeader/);
     for (const title of ["音声入力", "保存とバックアップ", "キーボードショートカット", "設定とデータの管理"]) {

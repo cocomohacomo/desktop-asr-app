@@ -11,7 +11,9 @@ import {
 } from "../components/LibrariesScreen.tsx";
 import { NoticeStack } from "../components/NoticeStack.tsx";
 import { acceptTermSuggestion } from "./termSuggestion.ts";
+import { FilePickerDialog } from "../components/FilePickerDialog.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
+import { PICKER_META, pickerInitialPath, type PickerKind } from "./pathKinds.ts";
 import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
@@ -25,16 +27,12 @@ export interface AppShellProps {
 }
 
 type PromptKind =
-  | { type: "open" }
-  | { type: "import" }
-  | { type: "importVideo" }
-  | { type: "saveAs" }
-  | { type: "exportSettings" }
-  | { type: "importSettings" }
+  | {
+      type: PickerKind;
+      suggested?: string;
+      filter?: { label: string; extensions: readonly string[] } | null;
+    }
   | { type: "passphrase" }
-  | { type: "batchPaths" }
-  | { type: "batchOutput" }
-  | { type: "relocate" }
   | null;
 
 type Screen = "home" | "editor" | "libraries" | "batch" | "import";
@@ -100,9 +98,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     suggested?: string,
   ): Promise<string | null> => {
     const picked = await backend.choosePaths?.(PATH_KINDS[kind], suggested);
-    if (picked === undefined) return askPrompt({ type: kind });
+    if (picked === undefined) return askPrompt({ type: kind, suggested });
     return picked ? picked.join("\n") : null;
   };
+
+  /** 書き出し先: OS のダイアログの種類が無いので、書き込める Backend（Mock）だけアプリの選択ウィンドウで聞く。 */
+  const askExportPath = (suggested: string, filter: { label: string; extensions: readonly string[] }) =>
+    askPrompt({ type: "exportFile", suggested, filter });
 
   const runGuarded = (
     command:
@@ -249,7 +251,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     );
     const path =
       picked === undefined
-        ? await askPrompt({ type: "saveAs" })
+        ? await askPrompt({ type: "saveAs", suggested: suggestedProjectName(name) })
         : (picked?.join("\n") ?? null);
     if (!path) return;
     if (picked === undefined && (await backend.pathExists?.(path))) {
@@ -397,6 +399,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onGoHome={() => setScreen("home")}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
           askPath={(kind) => askPath(kind)}
+          askExportPath={askExportPath}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
@@ -526,72 +529,32 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         />
       )}
 
-      {prompt && promptResolver && (
+      {prompt && promptResolver && prompt.type === "passphrase" && (
         <PromptDialog
-          title={
-            prompt.type === "saveAs"
-              ? "名前を付けて保存"
-              : prompt.type === "open"
-                ? "プロジェクトを開く"
-                : prompt.type === "import"
-                  ? "音声ファイルを取り込む"
-                  : prompt.type === "importVideo"
-                    ? "動画ファイルを取り込む"
-                  : prompt.type === "exportSettings"
-                    ? "設定の書き出し先"
-                    : prompt.type === "importSettings"
-                      ? "設定の取り込み元"
-                      : prompt.type === "batchPaths"
-                        ? "バッチ入力ファイル"
-                        : prompt.type === "batchOutput"
-                          ? "バッチ出力先"
-                          : prompt.type === "relocate"
-                            ? "入力ファイルの場所"
-                            : "声紋バックアップのパスフレーズ"
-          }
-          body={
-            prompt.type === "passphrase"
-              ? "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
-              : prompt.type === "batchPaths" ||
-                  prompt.type === "import" ||
-                  prompt.type === "importVideo"
-                ? "パスをカンマまたは改行で複数指定できます（Mock）。"
-                : "パスを入力してください（Mock）。"
-          }
-          label={prompt.type === "passphrase" ? "パスフレーズ" : "パス"}
-          allowEmpty={prompt.type === "passphrase"}
-          initialValue={
-            prompt.type === "saveAs"
-              ? "C:/Users/mock/Documents/無題.vdoc"
-              : prompt.type === "open"
-                ? "C:/Users/mock/Documents/サンプル会議.vdoc"
-                : prompt.type === "import"
-                  ? "C:/Users/mock/Music/meeting.wav"
-                  : prompt.type === "importVideo"
-                    ? "C:/Users/mock/Videos/a.mp4,C:/Users/mock/Videos/b.mp4"
-                  : prompt.type === "exportSettings"
-                    ? "C:/Users/mock/Documents/asr-settings.json"
-                    : prompt.type === "importSettings"
-                      ? "C:/Users/mock/Documents/asr-settings.json"
-                      : prompt.type === "batchPaths"
-                        ? "C:/Users/mock/Music/a.wav,C:/Users/mock/Music/b.wav"
-                        : prompt.type === "batchOutput"
-                          ? "C:/Users/mock/Documents/batch-out"
-                          : prompt.type === "relocate"
-                            ? "C:/Users/mock/Music/relocated.wav"
-                            : ""
-          }
-          confirmLabel={
-            prompt.type === "passphrase"
-              ? "バックアップ"
-              : prompt.type === "saveAs"
-                ? "保存"
-                : prompt.type === "open"
-                  ? "開く"
-                  : prompt.type === "import"
-                    ? "取り込む"
-                    : "実行"
-          }
+          title="声紋バックアップのパスフレーズ"
+          body="8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+          label="パスフレーズ"
+          allowEmpty
+          initialValue=""
+          confirmLabel="バックアップ"
+          onCancel={() => {
+            promptResolver(null);
+            setPromptResolver(null);
+            setPrompt(null);
+          }}
+          onConfirm={(value) => {
+            promptResolver(value);
+            setPromptResolver(null);
+            setPrompt(null);
+          }}
+        />
+      )}
+      {prompt && promptResolver && prompt.type !== "passphrase" && (
+        <FilePickerDialog
+          {...PICKER_META[prompt.type]}
+          filter={prompt.filter !== undefined ? prompt.filter : PICKER_META[prompt.type].filter}
+          initialPath={pickerInitialPath(prompt.type, prompt.suggested)}
+          backend={backend}
           onCancel={() => {
             promptResolver(null);
             setPromptResolver(null);

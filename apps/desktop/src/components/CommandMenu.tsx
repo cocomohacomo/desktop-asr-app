@@ -31,6 +31,10 @@ export interface CommandMenuProps {
   onReRecognize: () => void;
   /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
   onReRecognizeChunks: () => void;
+  /** 選んだ発話（キャレットなら その段落）・全文を「話者: 本文」でクリップボードへ。 */
+  onCopyWithSpeakers: (scope: "selection" | "all") => void;
+  /** 書き出し（テキスト・字幕・Word・CSV）を開く。 */
+  onExport?: () => void;
   /** 再認識中の発話なら、その再認識を取り消す（無ければ項目を出さない）。 */
   onCancelReRecognition?: () => void;
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
@@ -213,6 +217,32 @@ export function CommandMenu(props: CommandMenuProps) {
       run: props.onReRecognizeChunks,
     },
   );
+  items.push(
+    {
+      key: "copy-speakers",
+      section: "発話",
+      label: count > 1 ? `選んだ ${count} 件を話者つきでコピー` : "この段落を話者つきでコピー",
+      text: "コピー 話者",
+      disabled: noTarget,
+      run: () => props.onCopyWithSpeakers("selection"),
+    },
+    {
+      key: "copy-all",
+      section: "発話",
+      label: "全文を話者つきでコピー",
+      text: "コピー 全文 話者",
+      run: () => props.onCopyWithSpeakers("all"),
+    },
+  );
+  if (props.onExport) {
+    items.push({
+      key: "export",
+      section: "発話",
+      label: "書き出し…",
+      text: "書き出し エクスポート 保存 字幕 Word CSV テキスト",
+      run: props.onExport,
+    });
+  }
   if (locked && props.onCancelReRecognition) {
     items.push({
       key: "cancel-rerecognize",

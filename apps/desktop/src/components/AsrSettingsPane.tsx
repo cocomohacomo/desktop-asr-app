@@ -169,10 +169,16 @@ function Section({
   icon: Icon,
   defaultOpen,
   info,
+  scope,
+  wide = false,
   children,
 }: {
   title: string;
   icon: LucideIcon;
+  /** 節ぜんぶがアプリ共通なら、見出しに小さく示す（説明文にしない）。 */
+  scope?: "app";
+  /** カード表示で横幅いっぱいに置く（項目の多い表など）。 */
+  wide?: boolean;
   /** 歯車のパネルで最初に開いておくか（開け閉めはこの PC に覚える）。 */
   defaultOpen: boolean;
   /** 見出しの横の補足（範囲の説明など）。 */
@@ -187,11 +193,12 @@ function Section({
   };
   if (card) {
     return (
-      <section className={styles.card} aria-label={title}>
+      <section className={[styles.card, wide ? styles.cardWide : ""].filter(Boolean).join(" ")} aria-label={title}>
         <h2 className={styles.cardTitle}>
           <Icon size={18} aria-hidden="true" />
           {title}
-          {info && <InfoTip label={`${title}の設定の範囲`}>{info}</InfoTip>}
+          {scope === "app" && <span className={styles.scopeTag}>アプリ共通</span>}
+          {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
       </section>
@@ -209,10 +216,11 @@ function Section({
         >
           <Chevron size={14} aria-hidden="true" />
           {title}
+          {scope === "app" && <span className={styles.scopeTag}>アプリ共通</span>}
         </button>
         {info && (
           <span className={styles.sectionInfo}>
-            <InfoTip label={`${title}の設定の範囲`}>{info}</InfoTip>
+            <InfoTip label={`${title}の補足`}>{info}</InfoTip>
           </span>
         )}
       </div>
@@ -279,7 +287,7 @@ export function AsrSettingsPane({
         title="音声入力"
         icon={Mic}
         defaultOpen={false}
-        info={<span>アプリ共通です。録音に使うデバイスとチャンネルを選び、入力レベルを確認します。</span>}
+        scope="app"
       >
         <InputDevicePanel
           inputDevices={inputDevices ?? null}
@@ -292,7 +300,8 @@ export function AsrSettingsPane({
         title="保存とバックアップ"
         icon={Save}
         defaultOpen={false}
-        info={<span>アプリ共通です。プロジェクトごとの保存履歴とバックアップの一覧はホームにあります。</span>}
+        scope="app"
+        info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
       >
         <SaveSettings backups={backups ?? null} onCommand={onCommand} />
       </Section>
@@ -301,7 +310,9 @@ export function AsrSettingsPane({
         title="キーボードショートカット"
         icon={Keyboard}
         defaultOpen={false}
-        info={<span>アプリ共通です。編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
+        scope="app"
+        wide
+        info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
         <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
       </Section>
@@ -310,7 +321,7 @@ export function AsrSettingsPane({
         title="設定とデータの管理"
         icon={DatabaseBackup}
         defaultOpen={false}
-        info={<span>アプリ共通の設定の書き出し・取り込みと、辞書と用語を保存する DB のバックアップです。</span>}
+        scope="app"
       >
         <div className={styles.field}>
           <span className={styles.label}>設定の書き出し・取り込み</span>
@@ -573,12 +584,7 @@ export function AsrSettingsPane({
           title="認識"
           icon={AudioLines}
           defaultOpen
-          info={
-            <>
-              <span>上はこのプロジェクトの設定です。</span>
-              <span>区切り線より下は共通既定（すべてのプロジェクト）です。</span>
-            </>
-          }
+          info={<span>線より上はこのプロジェクト、下はすべてのプロジェクトの既定です。</span>}
         >
           <div className={styles.field}>
             <div className={styles.fieldHead}>
@@ -743,7 +749,7 @@ export function AsrSettingsPane({
           title="話者・辞書"
           icon={Users}
           defaultOpen={false}
-          info={<span>区切り線より下（ホットワード・用語の候補）はアプリ共通です。</span>}
+          info={<span>線より下（ホットワード・用語の候補）はアプリ共通です。</span>}
         >
           {projectToggle(
             "speakers",
@@ -950,7 +956,7 @@ export function AsrSettingsPane({
           title="エンジン"
           icon={Cpu}
           defaultOpen={engineRows.some((r) => r.tone === "limited")}
-          info={<span>区切り線より下は共通既定で、新しいプロジェクトにも使います。</span>}
+          info={<span>線より下はすべてのプロジェクトの既定です。</span>}
         >
           <EngineDetails rows={engineRows} />
           <>
@@ -1018,7 +1024,6 @@ function SaveSettings({
           <label className={styles.label} htmlFor="autosave-minutes">
             自動保存
           </label>
-          <span className={styles.scope}>アプリ共通</span>
         </div>
         <select
           id="autosave-minutes"
@@ -1039,14 +1044,13 @@ function SaveSettings({
             </option>
           ))}
         </select>
-        <span className={styles.scope}>保存先のあるプロジェクトだけが対象です。</span>
+        <span className={styles.scope}>保存先のあるプロジェクトだけ</span>
       </div>
       <div className={styles.field}>
         <div className={styles.fieldHead}>
           <label className={styles.label} htmlFor="backup-minutes">
             バックアップの間隔
           </label>
-          <span className={styles.scope}>アプリ共通</span>
         </div>
         <span className={styles.gapRow}>
           <input

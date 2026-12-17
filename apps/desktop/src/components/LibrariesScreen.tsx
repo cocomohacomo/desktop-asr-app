@@ -106,8 +106,7 @@ const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   },
   settings: {
     title: "設定",
-    description:
-      "すべての設定をここで変えます。編集画面の歯車から開く設定と同じ内容です。",
+    description: "編集画面の歯車と同じ設定です。",
   },
 };
 
