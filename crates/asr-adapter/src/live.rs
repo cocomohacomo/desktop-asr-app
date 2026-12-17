@@ -11,6 +11,7 @@
 //! - エンジン呼び出しはすべて1本のスレッドで行う（ライブラリは同時呼び出しを保証していない）。
 //! - 細かく届いた PCM はまとめて push する（呼び出し回数を減らす）。遅れたときほど大きくまとめて追いつく。
 //! - Partial は最新値だけを配送する（古い Partial を溜めて UI を遅らせない）。Final 等は順序どおり全件。
+//! - 配送待ちには上限がある（MEM-002）。超えたらコールバックを待たせ、Final は捨てない。
 //! - [`LiveEngine::cancel`] は呼んだ時点で以後の配送を止め（世代の無効化）、ネイティブの停止は裏で待つ。
 
 use std::any::Any;
@@ -99,7 +100,8 @@ pub struct FeedStats {
     pub skipped_samples: u64,
     /// push が失敗して認識されなかったサンプル数。
     pub failed_samples: u64,
-    /// 配送待ちのイベント（Final など。捨てないので上限は無い。滞留の監視, R25-2）。
+    /// 配送待ちのイベント（Final など。捨てない。上限 [`events::EventPumpLimits`] を超えると
+    /// エンジンスレッドを待たせ、その間の音声は `skipped_samples` に数える, MEM-002）。
     pub events_pending: u64,
     /// 配送待ちのイベントの最大値。
     pub events_pending_peak: u64,
@@ -113,6 +115,9 @@ pub struct FeedStats {
     /// `EventPump` に滞留する payload の概算バイト数。
     pub events_pending_payload_bytes: u64,
     pub events_peak_pending_payload_bytes: u64,
+    /// 配送待ちが上限に達してエンジンスレッドが待った回数と合計時間。
+    pub events_blocked_posts: u64,
+    pub events_blocked_time: Duration,
 }
 
 impl FeedStats {
@@ -687,6 +692,8 @@ impl LiveEngine {
             events_handler_panics: event_stats.handler_panics,
             events_pending_payload_bytes: event_stats.pending_payload_bytes,
             events_peak_pending_payload_bytes: event_stats.peak_pending_payload_bytes,
+            events_blocked_posts: event_stats.blocked_posts,
+            events_blocked_time: event_stats.blocked_time,
         }
     }
 

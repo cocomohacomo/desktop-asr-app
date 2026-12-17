@@ -1,7 +1,10 @@
 //! 任意のスレッドから投入されたイベントを、投入順のまま単一のハンドラへ届ける。
 //!
-//! - 投入側は待たずに戻る（ASRコールバック内で重い処理・同期的な状態更新をしない）。
+//! - 投入側は通常は待たずに戻る（ASRコールバック内で重い処理・同期的な状態更新をしない）。
 //! - イベントは破棄しない（Finalを欠落させない）。Partialの集約はASR層の責務。
+//! - 滞留には上限がある（[`EventPumpLimits`], MEM-002）。上限を超えると投入側を
+//!   空きが出るまで待たせる（捨てない背圧）。配送スレッド自身からの投入は待たせない
+//!   （ハンドラ内の追加投入で自分を待つデッドロックを避ける）。1件だけなら上限より大きくても受け付ける。
 //! - ハンドラは専用スレッド（アプリ状態の単一更新経路）で順に実行する。
 //! - ハンドラのpanicは `on_panic` へ渡し、後続イベントの配送を続ける。
 //!
@@ -14,11 +17,50 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
+
+/// 配送待ちの上限（MEM-002）。どちらかを超えると投入側を待たせる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventPumpLimits {
+    /// 未完了イベント数の上限（1以上）。
+    pub max_pending: u64,
+    /// 未完了 payload の概算バイト数の上限。
+    pub max_pending_bytes: u64,
+}
+
+impl Default for EventPumpLimits {
+    /// Final は1件数百バイト程度なので、通常の録音では届かない大きさにしてある。
+    fn default() -> Self {
+        Self {
+            max_pending: 4096,
+            max_pending_bytes: 32 * 1024 * 1024,
+        }
+    }
+}
+
+impl EventPumpLimits {
+    /// 上限なし（試験・計測用）。
+    pub const UNBOUNDED: Self = Self {
+        max_pending: u64::MAX,
+        max_pending_bytes: u64::MAX,
+    };
+
+    fn is_full(&self, pending: u64, pending_bytes: u64, bytes: u64) -> bool {
+        pending > 0
+            && (pending >= self.max_pending.max(1)
+                || pending_bytes.saturating_add(bytes) > self.max_pending_bytes)
+    }
+}
 
 struct Shared<E> {
     sender: Mutex<Option<Sender<(u64, E)>>>,
+    /// 空きが出た・締め切った（`sender` のロックで待つ）。
+    space: Condvar,
+    limits: EventPumpLimits,
+    worker_thread: std::sync::OnceLock<ThreadId>,
+    blocked_posts: AtomicU64,
+    blocked_nanos: AtomicU64,
     posted: AtomicU64,
     completed: AtomicU64,
     pending: AtomicU64,
@@ -47,6 +89,9 @@ pub struct EventPumpStats {
     pub pending_payload_bytes: u64,
     pub peak_pending_payload_bytes: u64,
     pub oldest_pending_age: Duration,
+    /// 上限に達して投入側が待った回数と合計時間（背圧の計測）。
+    pub blocked_posts: u64,
+    pub blocked_time: Duration,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -97,18 +142,41 @@ impl<E> EventPoster<E> {
     }
 
     /// イベントを投入する。配送を締め切った後は `false`。
+    /// 滞留が上限を超えていれば、空きが出るか締め切られるまで待つ（捨てない）。
     pub fn post(&self, event: E) -> bool {
-        let sender = self
+        let bytes = (self.shared.size_of)(&event);
+        let mut guard = self
             .shared
             .sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(sender) = sender.as_ref() else {
+        let reentrant = self.shared.worker_thread.get() == Some(&thread::current().id());
+        let mut blocked_since = None;
+        while !reentrant
+            && guard.is_some()
+            && self.shared.limits.is_full(
+                self.shared.pending.load(Ordering::Acquire),
+                self.shared.pending_bytes.load(Ordering::Acquire),
+                bytes,
+            )
+        {
+            blocked_since.get_or_insert_with(Instant::now);
+            guard = self
+                .shared
+                .space
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if let Some(since) = blocked_since {
+            self.shared.blocked_posts.fetch_add(1, Ordering::AcqRel);
+            let nanos = u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.shared.blocked_nanos.fetch_add(nanos, Ordering::AcqRel);
+        }
+        let Some(sender) = guard.as_ref() else {
             return false;
         };
         // 送信より先に数える（配送側の減算が先行して負にならないように）。
         let sequence = self.shared.posted.fetch_add(1, Ordering::AcqRel) + 1;
-        let bytes = (self.shared.size_of)(&event);
         let now = self.shared.pending.fetch_add(1, Ordering::AcqRel) + 1;
         let pending_bytes = self.shared.pending_bytes.fetch_add(bytes, Ordering::AcqRel) + bytes;
         self.shared
@@ -187,6 +255,8 @@ impl<E> EventPoster<E> {
                 .map(|(at, _)| at.elapsed())
                 .max()
                 .unwrap_or_default(),
+            blocked_posts: self.shared.blocked_posts.load(Ordering::Acquire),
+            blocked_time: Duration::from_nanos(self.shared.blocked_nanos.load(Ordering::Acquire)),
         }
     }
 }
@@ -216,7 +286,22 @@ impl<E: Send + 'static> EventPump<E> {
     }
 
     /// Construct a pump with a caller-provided estimate of heap-backed payload bytes.
-    pub fn new_with_size<H, P, S>(mut handler: H, mut on_panic: P, size_of: S) -> Self
+    pub fn new_with_size<H, P, S>(handler: H, on_panic: P, size_of: S) -> Self
+    where
+        H: FnMut(E) + Send + 'static,
+        P: FnMut(Box<dyn Any + Send>) + Send + 'static,
+        S: Fn(&E) -> u64 + Send + Sync + 'static,
+    {
+        Self::with_limits(handler, on_panic, size_of, EventPumpLimits::default())
+    }
+
+    /// 滞留の上限を指定して作る（MEM-002）。
+    pub fn with_limits<H, P, S>(
+        mut handler: H,
+        mut on_panic: P,
+        size_of: S,
+        limits: EventPumpLimits,
+    ) -> Self
     where
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
@@ -225,6 +310,11 @@ impl<E: Send + 'static> EventPump<E> {
         let (sender, receiver) = mpsc::channel::<(u64, E)>();
         let shared = Arc::new(Shared {
             sender: Mutex::new(Some(sender)),
+            space: Condvar::new(),
+            limits,
+            worker_thread: std::sync::OnceLock::new(),
+            blocked_posts: AtomicU64::new(0),
+            blocked_nanos: AtomicU64::new(0),
             posted: AtomicU64::new(0),
             completed: AtomicU64::new(0),
             pending: AtomicU64::new(0),
@@ -243,6 +333,7 @@ impl<E: Send + 'static> EventPump<E> {
         let worker = thread::Builder::new()
             .name("event-pump".into())
             .spawn(move || {
+                let _ = worker_shared.worker_thread.set(thread::current().id());
                 for (sequence, event) in receiver {
                     // 1件のハンドラpanicで配送全体を止めない。
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler(event))) {
@@ -264,6 +355,14 @@ impl<E: Send + 'static> EventPump<E> {
                         .fetch_sub(bytes, Ordering::AcqRel);
                     worker_shared.completed_count.fetch_add(1, Ordering::AcqRel);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
+                    {
+                        // 待っている投入側を起こす（判定と待機は sender のロック下なので取りこぼさない）。
+                        let _sender = worker_shared
+                            .sender
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        worker_shared.space.notify_all();
+                    }
                     let _guard = worker_shared
                         .drain_lock
                         .lock()
@@ -323,6 +422,8 @@ impl<E> EventPump<E> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        // 上限で待っている投入側は締め切りを見て `false` で戻る。
+        self.poster.shared.space.notify_all();
         if let Some(worker) = self.worker.take() {
             // handler と on_panic の panic は配送ループ内で隔離する。
             let _ = worker.join();
@@ -615,5 +716,199 @@ mod pressure_metrics_tests {
         assert_eq!(stats.completed, 1);
         assert_eq!(stats.handler_panics, 1);
         assert_eq!(stats.pending, 0);
+    }
+}
+
+/// MEM-002: 上限付きの配送は捨てずに投入側を待たせ、自己投入・締め切りでデッドロックしない。
+#[cfg(test)]
+mod backpressure_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn limits(max_pending: u64) -> EventPumpLimits {
+        EventPumpLimits {
+            max_pending,
+            max_pending_bytes: u64::MAX,
+        }
+    }
+
+    #[test]
+    fn producer_waits_at_the_limit_and_nothing_is_lost_or_reordered() {
+        let (release, wait) = mpsc::channel::<()>();
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::with_limits(
+            move |n: u32| {
+                let _ = wait.recv();
+                sink.lock().unwrap().push(n);
+            },
+            |_| {},
+            |_| 0,
+            limits(2),
+        );
+        let poster = pump.poster();
+        let (posted_tx, posted_rx) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            for n in 0..6 {
+                assert!(poster.post(n));
+                posted_tx.send(n).unwrap();
+            }
+        });
+        // 2件で満杯: 3件目は配送が進むまで受け付けられない。
+        assert_eq!(posted_rx.recv_timeout(Duration::from_secs(1)), Ok(0));
+        assert_eq!(posted_rx.recv_timeout(Duration::from_secs(1)), Ok(1));
+        assert!(posted_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        assert!(pump.pending() <= 2);
+        for _ in 0..6 {
+            release.send(()).unwrap();
+        }
+        producer.join().unwrap();
+        pump.drain();
+        let stats = pump.stats();
+        assert!(stats.blocked_posts >= 1);
+        assert!(stats.peak_pending <= 2, "peak {}", stats.peak_pending);
+        pump.close();
+        assert_eq!(*delivered.lock().unwrap(), (0..6).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn handler_can_post_followups_even_when_the_queue_is_full() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let slot = Arc::new(Mutex::new(None::<EventPoster<u32>>));
+        let handler_slot = Arc::clone(&slot);
+        let pump = EventPump::with_limits(
+            move |n: u32| {
+                if n < 100 {
+                    let poster = handler_slot.lock().unwrap().clone().unwrap();
+                    // 満杯でも自分のスレッドからの投入は待たない（待てば自分を待つ）。
+                    assert!(poster.post(n + 100));
+                    assert!(poster.post(n + 200));
+                }
+                sink.lock().unwrap().push(n);
+            },
+            |_| {},
+            |_| 0,
+            limits(1),
+        );
+        *slot.lock().unwrap() = Some(pump.poster());
+        for n in 0..5 {
+            assert!(pump.post(n));
+        }
+        pump.drain();
+        slot.lock().unwrap().take();
+        pump.close();
+        let mut got = delivered.lock().unwrap().clone();
+        got.sort_unstable();
+        let mut expected: Vec<u32> = (0..5).flat_map(|n| [n, n + 100, n + 200]).collect();
+        expected.sort_unstable();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn close_releases_blocked_producers_and_delivers_everything_accepted() {
+        let (release, wait) = mpsc::channel::<()>();
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::with_limits(
+            move |n: u32| {
+                let _ = wait.recv();
+                sink.lock().unwrap().push(n);
+            },
+            |_| {},
+            |_| 0,
+            limits(1),
+        );
+        let poster = pump.poster();
+        assert!(pump.post(0));
+        let producer = thread::spawn(move || {
+            let mut accepted = Vec::new();
+            for n in 1..4 {
+                if poster.post(n) {
+                    accepted.push(n);
+                }
+            }
+            accepted
+        });
+        thread::sleep(Duration::from_millis(30));
+        // 締め切ってから配送を進める（close は配送の完了まで待つので別スレッドで解放する）。
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            for _ in 0..4 {
+                let _ = release.send(());
+            }
+        });
+        pump.close();
+        releaser.join().unwrap();
+        let accepted = producer.join().unwrap();
+        let mut expected = vec![0];
+        expected.extend(accepted);
+        assert_eq!(*delivered.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_single_event_larger_than_the_byte_limit_is_accepted() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::with_limits(
+            move |s: String| sink.lock().unwrap().push(s.len()),
+            |_| {},
+            |s: &String| s.len() as u64,
+            EventPumpLimits {
+                max_pending: 16,
+                max_pending_bytes: 8,
+            },
+        );
+        assert!(pump.post("x".repeat(100)));
+        assert!(pump.post("y".repeat(4)));
+        assert!(pump.post("z".repeat(100)));
+        pump.close();
+        assert_eq!(*delivered.lock().unwrap(), vec![100, 4, 100]);
+    }
+
+    #[test]
+    fn many_producers_on_a_tiny_queue_deliver_exactly_once_in_order() {
+        const PRODUCERS: usize = 6;
+        const EACH: u32 = 500;
+        let delivered = Arc::new(Mutex::new(Vec::<(usize, u32)>::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::with_limits(
+            move |event: (usize, u32)| {
+                assert!(event.1 != 7, "handler panic is isolated");
+                if event.1 % 50 == 0 {
+                    thread::sleep(Duration::from_micros(200));
+                }
+                sink.lock().unwrap().push(event);
+            },
+            |_| {},
+            |_| 1,
+            limits(3),
+        );
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|producer| {
+                let poster = pump.poster();
+                thread::spawn(move || {
+                    for n in 0..EACH {
+                        assert!(poster.post((producer, n)));
+                    }
+                })
+            })
+            .collect();
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        let stats = pump.stats();
+        pump.close();
+        assert!(stats.peak_pending <= 3, "peak {}", stats.peak_pending);
+        let delivered = delivered.lock().unwrap();
+        for producer in 0..PRODUCERS {
+            let got: Vec<u32> = delivered
+                .iter()
+                .filter(|(p, _)| *p == producer)
+                .map(|(_, n)| *n)
+                .collect();
+            let expected: Vec<u32> = (0..EACH).filter(|n| *n != 7).collect();
+            assert_eq!(got, expected, "producer {producer}");
+        }
     }
 }
