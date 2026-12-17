@@ -108,6 +108,33 @@ fn chunkは開始位置順に並ぶ() {
 }
 
 #[test]
+fn chunk検索indexと範囲検索は半開区間境界を維持する() {
+    let d = doc(
+        vec![chunk(1, 0, 10), chunk(2, 20, 30), chunk(3, 40, 50)],
+        vec![],
+    );
+
+    assert_eq!(d.chunk(c(2)).map(|value| value.id), Some(c(2)));
+    assert!(d.chunk(c(9)).is_none());
+
+    assert_eq!(
+        d.chunks_intersecting(range(10, 40))
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        [c(2)]
+    );
+    assert_eq!(
+        d.chunks_intersecting(range(5, 45))
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        [c(1), c(2), c(3)]
+    );
+    assert_eq!(d.chunks_intersecting(range(50, 60)), []);
+}
+
+#[test]
 fn 同時発話は時間範囲が重なる複数segmentとして保持できる() {
     let d = doc(
         vec![chunk(1, 0, 10_000)],
