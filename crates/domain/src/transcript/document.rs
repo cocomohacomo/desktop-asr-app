@@ -70,8 +70,7 @@ impl TranscriptDocument {
             // Segment は文書順であり時間順とは限らないため、二ポインタ走査ではなく
             // partition_point による O(log C) 検索を使う。
             let range = segment.range();
-            let first_possible = chunks
-                .partition_point(|chunk| chunk.range.end() <= range.start());
+            let first_possible = chunks.partition_point(|chunk| chunk.range.end() <= range.start());
             let intersects = chunks
                 .get(first_possible)
                 .map(|chunk| chunk.range.intersects(&range))
