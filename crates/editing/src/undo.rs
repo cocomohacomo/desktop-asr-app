@@ -82,7 +82,8 @@ impl<X> UndoHistory<X> {
             if !self.undo.is_empty() {
                 self.undo.remove(0);
             } else if !self.redo.is_empty() {
-                self.redo.remove(0);
+                // Redoは次に適用する操作が末尾。末尾が元の時系列で最も古い。
+                self.redo.pop();
             } else {
                 break;
             }
