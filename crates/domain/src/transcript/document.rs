@@ -16,17 +16,17 @@ use crate::timeline::{SampleRange, SampleRate};
 /// - すべての Segment は時間範囲の交差により1つ以上の Chunk と関連する。
 ///
 /// Chunk–Segment の関連は保持せず、時間範囲の交差から都度導出する（多対多）。
-/// Segment・系譜は `Arc` で共有し、変更されていない要素は編集の前後で同じポインタになる
-/// （差分によるUndo/Redoがこれを利用する）。
+/// Segment・系譜と不変検索indexは `Arc` で共有し、Clone時のindex複製を避ける。
+/// 変更されていない要素は編集の前後で同じポインタになる（差分Undo/Redoが利用する）。
 #[derive(Debug, Clone)]
 pub struct TranscriptDocument {
     sample_rate: SampleRate,
     chunks: Vec<Chunk>,
     segments: Vec<Arc<Segment>>,
     lineage: Vec<Arc<LineageRecord>>,
-    index: HashMap<SegmentId, usize>,
-    chunk_index: HashMap<ChunkId, usize>,
-    lineage_ids: HashSet<Id16>,
+    index: Arc<HashMap<SegmentId, usize>>,
+    chunk_index: Arc<HashMap<ChunkId, usize>>,
+    lineage_ids: Arc<HashSet<Id16>>,
 }
 
 impl TranscriptDocument {
@@ -99,9 +99,9 @@ impl TranscriptDocument {
             chunks,
             segments,
             lineage,
-            index,
-            chunk_index,
-            lineage_ids,
+            index: Arc::new(index),
+            chunk_index: Arc::new(chunk_index),
+            lineage_ids: Arc::new(lineage_ids),
         })
     }
 
@@ -223,5 +223,20 @@ impl TranscriptDocument {
         lineage: Vec<Arc<LineageRecord>>,
     ) -> DomainResult<Self> {
         Self::new(self.sample_rate, chunks, segments, lineage)
+    }
+}
+
+#[cfg(test)]
+mod clone_index_tests {
+    use super::*;
+
+    #[test]
+    fn cloning_document_shares_immutable_indexes() {
+        let document = TranscriptDocument::empty(SampleRate::new(16_000).unwrap());
+        let cloned = document.clone();
+
+        assert!(Arc::ptr_eq(&document.index, &cloned.index));
+        assert!(Arc::ptr_eq(&document.chunk_index, &cloned.chunk_index));
+        assert!(Arc::ptr_eq(&document.lineage_ids, &cloned.lineage_ids));
     }
 }
