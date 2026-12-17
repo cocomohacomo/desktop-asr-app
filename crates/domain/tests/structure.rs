@@ -2,7 +2,7 @@
 
 use domain::structure::{
     assign_speaker, assign_speaker_to_span_at, group_contiguous, merge_chunks, merge_segments,
-    split_segment,
+    move_segment_boundary, split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -388,4 +388,113 @@ fn 編集済みの印は分割と結合で引き継ぐ() {
     assert!(merged.segments()[0].is_edited());
     let assigned = assign_speaker(&d, &[s(1)], Some(sp('a'))).unwrap().document;
     assert!(assigned.segments()[0].is_edited());
+}
+
+fn pos(n: u64) -> domain::SamplePosition {
+    domain::SamplePosition(n)
+}
+
+/// S1「abcd」[0,8000) 文字時刻 0,2000,4000,6000 / 無音 / S2「efgh」[10000,18000) 文字時刻 10000…16000
+fn two_aligned() -> domain::TranscriptDocument {
+    doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            aligned(1, 0, 8_000, "abcd", Some(sp('a'))),
+            aligned(2, 10_000, 18_000, "efgh", Some(sp('b'))),
+        ],
+    )
+}
+
+#[test]
+fn w1_3_発話境界の移動は前の終わりと後の始まりだけを変え本文と話者とidを保つ() {
+    let d = two_aligned();
+    for to in [6_001, 9_000, 10_000] {
+        let result = move_segment_boundary(&d, s(1), pos(to)).unwrap();
+        let [left, right] = result.document.segments() else {
+            panic!("発話は2つのまま")
+        };
+        assert_eq!(left.range(), range(0, to));
+        assert_eq!(right.range(), range(to, 18_000));
+        assert_eq!((left.id(), right.id()), (s(1), s(2)));
+        assert_eq!(texts(&result.document), "abcd|efgh");
+        assert_eq!(left.chars(), d.segments()[0].chars());
+        assert_eq!(right.chars(), d.segments()[1].chars());
+        assert!(
+            result.document.lineage().is_empty(),
+            "IDは変えないので系譜も増やさない"
+        );
+    }
+}
+
+#[test]
+fn w1_3_文字時刻と矛盾する位置や範囲の外には動かさない() {
+    let d = two_aligned();
+    for to in [0, 6_000, 10_001, 18_000, 40_000] {
+        let error = move_segment_boundary(&d, s(1), pos(to)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NoValidTime, "to={to}");
+    }
+}
+
+#[test]
+fn w1_3_最後の発話_重なる発話_チャンクをまたぐ発話の境界は動かさない() {
+    let d = two_aligned();
+    let error = move_segment_boundary(&d, s(2), pos(17_000)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SegmentsNotAdjacent);
+
+    let overlapping = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            seg(1, 0, 12_000, "abc", None),
+            seg(2, 8_000, 16_000, "def", None),
+        ],
+    );
+    let error = move_segment_boundary(&overlapping, s(1), pos(10_000)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SegmentsNotAdjacent);
+
+    // standard: S2 は Chunk 1 で始まり、S3 は Chunk 2 で始まる。
+    let error = move_segment_boundary(&standard(), s(2), pos(21_000)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SegmentsNotAdjacent);
+    let error = move_segment_boundary(&standard(), s(9), pos(1)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::UnknownSegment);
+}
+
+#[test]
+fn w1_3_チャンク精度の発話は時刻を推測しないので動かさない() {
+    let fallback = |n, text: &str| {
+        Arc::new(
+            Segment::from_text(
+                s(n),
+                range(0, 16_000),
+                text,
+                None,
+                TimePrecision::ChunkFallback,
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![fallback(1, "ab"), fallback(2, "cd")],
+    );
+    let error = move_segment_boundary(&d, s(1), pos(8_000)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::NoValidTime);
+}
+
+#[test]
+fn w1_3_文字時刻のない発話は範囲の中ならどこでも動かせ編集済みの印を保つ() {
+    let edited = Arc::new(
+        seg(1, 0, 8_000, "ab", None)
+            .as_ref()
+            .clone()
+            .mark_edited(true),
+    );
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![edited, seg(2, 8_000, 16_000, "cd", None)],
+    );
+    let result = move_segment_boundary(&d, s(1), pos(1)).unwrap();
+    assert_eq!(result.document.segments()[0].range(), range(0, 1));
+    assert!(result.document.segments()[0].is_edited());
+    assert!(!result.document.segments()[1].is_edited());
 }

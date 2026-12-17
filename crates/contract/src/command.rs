@@ -36,6 +36,17 @@ pub enum Command {
         base_doc_revision: u64,
         segment_ids: Vec<Id16>,
     },
+    /// 発話 `segmentId` と文書順で次の発話との境界（前の終わり・後の始まり）を `to` へ動かす
+    /// （W1-3）。本文・文字時刻・話者・ID は変えない。Undo の対象。
+    /// 次の発話が無い・時間が重なる・別の Chunk で始まるなら `SegmentsNotAdjacent`、
+    /// 範囲の外・文字時刻と矛盾する・発話ごとの時刻が無いなら `NoValidTime`、再認識中なら `Locked`。
+    #[serde(rename_all = "camelCase")]
+    MoveSegmentBoundary {
+        #[ts(type = "number")]
+        base_doc_revision: u64,
+        segment_id: Id16,
+        to: SamplePos,
+    },
     #[serde(rename_all = "camelCase")]
     MergeChunks {
         #[ts(type = "number")]
@@ -654,6 +665,8 @@ pub enum RejectCode {
     SplitTimeUndetermined,
     MergeNotAdjacent,
     ChunksNotAdjacent,
+    /// 境界を動かせる隣の発話がない（W1-3）。
+    SegmentsNotAdjacent,
     GraphemeBoundary,
     PendingEdit,
     InvariantViolation,

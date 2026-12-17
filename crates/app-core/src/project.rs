@@ -1022,6 +1022,7 @@ impl Core {
             Command::CommitSegmentEdit { .. }
             | Command::SplitSegment { .. }
             | Command::MergeSegments { .. }
+            | Command::MoveSegmentBoundary { .. }
             | Command::MergeChunks { .. }
             | Command::AssignSpeaker { .. }
             | Command::CreateSpeaker { .. }

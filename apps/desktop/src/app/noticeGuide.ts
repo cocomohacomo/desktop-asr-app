@@ -202,6 +202,11 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     preserved: NOTHING_CHANGED,
     next: "隣り合うチャンクを選んでください。",
   },
+  SegmentsNotAdjacent: {
+    impact: "同じチャンクで続く発話のあいだではないため、境界を動かせません。",
+    preserved: NOTHING_CHANGED,
+    next: "チャンクをまたぐ境界はチャンク境界として動かしてください。",
+  },
   GraphemeBoundary: {
     impact: "文字の途中は指定できません。",
     preserved: NOTHING_CHANGED,

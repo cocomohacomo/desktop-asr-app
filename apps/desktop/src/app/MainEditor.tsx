@@ -844,6 +844,19 @@ export function MainEditor({
                 ? result.message || "境界を動かせません"
                 : null;
             }}
+            onMoveSegmentBoundary={async (segmentId, to) => {
+              const doc = latestDocument.current ?? session.document;
+              if (!doc) return "文書がありません";
+              const result = await session.run({
+                type: "MoveSegmentBoundary",
+                baseDocRevision: doc.docRevision,
+                segmentId,
+                to: Math.round(to),
+              });
+              return result.status === "rejected"
+                ? result.message || "境界を動かせません"
+                : null;
+            }}
             onExitBoundary={() => {
               if (activeSegmentId) jumpToSegment(activeSegmentId);
             }}

@@ -297,6 +297,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.31.0: 音声の書き出しは `ExportAudio { path }`（場所は UI の保存ダイアログで決める。拡張子は `.wav`）。原本が WAV ならバイト単位でそのまま、それ以外（圧縮音声・録音）は 32 bit float の WAV。受け付けたら別スレッドで書き、結果は `Notice`（`audioExported` / `audioExportFailed`）。書き出し中の次の書き出し・録音中は `Locked`、音声が無ければ `FeatureUnavailable`。書き出しは一時ファイルから置き換えるので、失敗しても既存のファイルを壊さない。文字起こしの書き出し（テキスト・字幕・Word・CSV）は UI が作り、Tauri の `write_export_file`（保存ダイアログで選んだパスにだけ書ける）で保存する。
 
+契約 v0.32.0: 発話境界の時刻移動は `MoveSegmentBoundary { baseDocRevision, segmentId, to }`（W1-3）。`segmentId` の発話と文書順で次の発話の境界を `to` へ動かし、前は `[start, to)`、後は `[to, end)` になる（間の無音は境界に吸収）。本文・文字時刻・話者・ID は変えず、再認識もしない。1 回の Undo で戻る。次の発話が無い・時間が重なる・別のチャンクで始まるなら `SegmentsNotAdjacent`、範囲の外・文字時刻と矛盾する・発話ごとの時刻が無い（`timePrecision: "chunk"`）なら `NoValidTime`、再認識中の範囲に掛かれば `Locked`。UI はタイムラインの発話境界（点線）をドラッグか ↑↓ で動かし、Enter で確定する。チャンク境界と同じ操作で、Shift+←→・Alt+B は両方の境界を時刻順にたどる。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

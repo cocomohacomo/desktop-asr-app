@@ -189,33 +189,85 @@ export function timelineBoundaryStep(
   return base * factor;
 }
 
-/** その位置にいちばん近い境界（最後以外のチャンクの終わり）。Alt+B で移る先。 */
-export function nearestBoundary(
-  chunks: readonly { id: string; end: number }[],
-  position: number,
-): string | null {
-  let best: { id: string; distance: number } | null = null;
-  for (const chunk of chunks.slice(0, -1)) {
-    const distance = Math.abs(chunk.end - position);
-    if (!best || distance < best.distance) best = { id: chunk.id, distance };
-  }
-  return best?.id ?? null;
+/**
+ * タイムラインで動かせる境界。チャンク境界（最後以外のチャンクの終わり、動かすと前後を再認識）と、
+ * 発話境界（同じチャンクで時間順に続く 2 発話のあいだ、W1-3。時刻だけを直し再認識しない）。
+ * `at` は今の位置、`min`〜`max` は動かせる範囲（前の始まり〜後の終わり）。
+ */
+export interface TimelineBoundary {
+  key: string;
+  kind: "chunk" | "segment";
+  /** チャンク境界ならその前のチャンク、発話境界ならその前の発話の ID。 */
+  id: string;
+  at: number;
+  min: number;
+  max: number;
 }
 
-/** 境界の前後のチャンクに再認識中の区間が掛かる（境界を動かせない, §16.23.5）。 */
+interface Span {
+  id: string;
+  start: number;
+  end: number;
+}
+
+/** 動かせる境界を時刻順に並べる（同じ時刻ならチャンク境界が先）。 */
+export function timelineBoundaries(
+  chunks: readonly Span[],
+  segments: readonly (Span & { timePrecision?: string })[],
+): TimelineBoundary[] {
+  const result: TimelineBoundary[] = [];
+  chunks.slice(0, -1).forEach((chunk, i) => {
+    result.push({
+      key: `chunk:${chunk.id}`,
+      kind: "chunk",
+      id: chunk.id,
+      at: chunk.end,
+      min: chunk.start,
+      max: chunks[i + 1]!.end,
+    });
+  });
+  const chunkAt = (position: number) =>
+    chunks.find((c) => c.start <= position && position < c.end);
+  segments.slice(0, -1).forEach((segment, i) => {
+    const next = segments[i + 1]!;
+    if (segment.timePrecision === "chunk" || next.timePrecision === "chunk") return;
+    if (segment.start >= next.start || segment.end > next.start) return;
+    const chunk = chunkAt(segment.start);
+    if (!chunk || chunk !== chunkAt(next.start)) return;
+    result.push({
+      key: `segment:${segment.id}`,
+      kind: "segment",
+      id: segment.id,
+      at: segment.end,
+      min: segment.start,
+      max: Math.min(next.end, chunk.end),
+    });
+  });
+  return result.sort((a, b) => a.at - b.at || (a.kind === b.kind ? 0 : a.kind === "chunk" ? -1 : 1));
+}
+
+/** その位置にいちばん近い境界のキー。Alt+B で移る先。 */
+export function nearestBoundary(
+  boundaries: readonly TimelineBoundary[],
+  position: number,
+): string | null {
+  let best: { key: string; distance: number } | null = null;
+  for (const boundary of boundaries) {
+    const distance = Math.abs(boundary.at - position);
+    if (!best || distance < best.distance) best = { key: boundary.key, distance };
+  }
+  return best?.key ?? null;
+}
+
+/** 境界の前後に再認識中の区間が掛かる（境界を動かせない, §16.23.5）。 */
 export function boundaryLockedBy(
-  chunks: readonly { id: string; start: number; end: number }[],
-  chunkId: string,
+  boundary: TimelineBoundary,
   locks: readonly RecognitionLock[],
 ): boolean {
-  const index = chunks.findIndex((c) => c.id === chunkId);
-  const chunk = chunks[index];
-  const next = chunks[index + 1];
-  if (!chunk || !next) return true;
   return locks.some((lock) => {
     const { before, target, after } = lock.window;
     return [target, before, after].some(
-      (w) => "start" in w && w.start < next.end && w.end > chunk.start,
+      (w) => "start" in w && w.start < boundary.max && w.end > boundary.min,
     );
   });
 }
@@ -234,50 +286,38 @@ export function formatDelta(samples: number, rate: number): string {
   return `${seconds >= 0 ? "+" : "−"}${Math.abs(seconds).toFixed(3)}秒`;
 }
 
-/**
- * 仮境界の次の位置。隣のチャンクの中に収める（両端から `margin` 以上離す）。
- * 動かせる境界（最後のチャンク以外の終わり）でなければ `null`。
- */
+/** 仮境界の次の位置。動かせる範囲に収める（両端から `margin` 以上離す）。 */
 export function nudgeBoundary(
-  chunks: readonly { id: string; start: number; end: number }[],
-  chunkId: string,
+  boundary: TimelineBoundary,
   current: number,
   delta: number,
   margin: number,
-): number | null {
-  const index = chunks.findIndex((c) => c.id === chunkId);
-  const chunk = chunks[index];
-  const next = chunks[index + 1];
-  if (!chunk || !next) return null;
-  const min = chunk.start + margin;
-  const max = next.end - margin;
+): number {
+  const min = boundary.min + margin;
+  const max = boundary.max - margin;
   if (max <= min) return current;
   return Math.min(max, Math.max(min, Math.round(current + delta)));
 }
 
 /**
- * Shift+←→ で移る境界（チャンク単位, §16.20.2）。境界は最後以外のチャンクの終わり。
+ * Shift+←→ で移る境界のキー（時刻順, §16.20.2）。
  * 今の境界が無ければ、`position`（再生位置）より後（→）・前（←）の最も近い境界。
  */
 export function adjacentBoundary(
-  chunks: readonly { id: string; end: number }[],
-  currentChunkId: string | null,
+  boundaries: readonly TimelineBoundary[],
+  currentKey: string | null,
   position: number,
   direction: "prev" | "next",
 ): string | null {
-  const boundaries = chunks.slice(0, -1);
   if (boundaries.length === 0) return null;
   const at =
-    currentChunkId == null
-      ? -1
-      : boundaries.findIndex((c) => c.id === currentChunkId);
+    currentKey == null ? -1 : boundaries.findIndex((b) => b.key === currentKey);
   if (at >= 0) {
     const to = at + (direction === "next" ? 1 : -1);
-    return boundaries[Math.max(0, Math.min(boundaries.length - 1, to))]!.id;
+    return boundaries[Math.max(0, Math.min(boundaries.length - 1, to))]!.key;
   }
   if (direction === "next") {
-    return (boundaries.find((c) => c.end > position) ?? boundaries.at(-1))!.id;
+    return (boundaries.find((b) => b.at > position) ?? boundaries.at(-1))!.key;
   }
-  return ([...boundaries].reverse().find((c) => c.end < position) ??
-    boundaries[0])!.id;
+  return ([...boundaries].reverse().find((b) => b.at < position) ?? boundaries[0])!.key;
 }

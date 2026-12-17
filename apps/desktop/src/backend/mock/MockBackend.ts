@@ -676,6 +676,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
         command.type === "MergeSegments" ||
+        command.type === "MoveSegmentBoundary" ||
         command.type === "MergeChunks" ||
         command.type === "AssignSpeaker" ||
         command.type === "CreateSpeaker" ||

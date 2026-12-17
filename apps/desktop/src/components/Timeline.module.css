@@ -224,6 +224,18 @@
   cursor: not-allowed;
 }
 
+/* 発話境界（W1-3）: 帯の幅だけの点線。チャンク境界より控えめにする。 */
+.segmentBoundary {
+  left: 82px;
+  width: 20px;
+}
+
+.segmentBoundary::after {
+  height: 0;
+  border-top: 1px dashed var(--text-muted);
+  background: transparent;
+}
+
 .draftTime {
   position: absolute;
   left: 2px;
@@ -290,4 +302,17 @@
 .compact .boundary {
   opacity: 0;
   pointer-events: none;
+}
+
+.segmentBoundary.boundaryFocused::after,
+.segmentBoundary:focus-visible::after {
+  height: 3px;
+  border-top: none;
+  background: var(--focus-ring);
+}
+
+.segmentBoundary.boundaryDraft::after {
+  height: 3px;
+  border-top: none;
+  background: var(--state-warning);
 }

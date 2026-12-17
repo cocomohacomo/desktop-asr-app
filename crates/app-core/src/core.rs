@@ -88,6 +88,8 @@ pub(crate) fn reject_code(kind: ErrorKind) -> RejectCode {
         ErrorKind::SplitTimeUndetermined => RejectCode::SplitTimeUndetermined,
         ErrorKind::MergeNotAdjacent => RejectCode::MergeNotAdjacent,
         ErrorKind::ChunksNotAdjacent => RejectCode::ChunksNotAdjacent,
+        ErrorKind::SegmentsNotAdjacent => RejectCode::SegmentsNotAdjacent,
+        ErrorKind::NoValidTime => RejectCode::NoValidTime,
         ErrorKind::GraphemeBoundary => RejectCode::GraphemeBoundary,
         ErrorKind::PendingEdit => RejectCode::PendingEdit,
         ErrorKind::StaleRevision => RejectCode::StaleRevision,
@@ -450,6 +452,17 @@ impl Core {
                     .map(segment_id)
                     .collect::<DomainResult<Vec<_>>>()?;
                 Ok(structure::merge_segments(doc, &targets, ids)?.document)
+            }),
+            Command::MoveSegmentBoundary {
+                base_doc_revision,
+                segment_id: target,
+                to,
+            } => self.edit(*base_doc_revision, "発話境界の移動", |doc, _| {
+                let target = segment_id(target)?;
+                Ok(
+                    structure::move_segment_boundary(doc, target, domain::SamplePosition(to.0))?
+                        .document,
+                )
             }),
             Command::MergeChunks {
                 base_doc_revision,

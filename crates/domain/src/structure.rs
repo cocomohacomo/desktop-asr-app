@@ -318,6 +318,84 @@ pub fn merge_chunks(
     document.with_parts(chunks, document.segments().to_vec(), lineage)
 }
 
+/// 発話 `segment_id` と、文書順で次の発話との境界（前の終わり・後の始まり）を `to` へ動かす（W1-3）。
+///
+/// 本文・文字時刻・話者・ID は変えない。2 つの発話は同じ Chunk にあり、時間順に並び（重ならない）、
+/// どちらも発話精度の時刻を持つこと。`to` は前の開始より後・後の終了より前・Chunk の中で、
+/// 前の発話の文字時刻（開始）は `to` より前、後の発話の文字時刻は `to` 以降であること（時刻を推測しない）。
+/// 間の無音は境界に吸収される（前は `[start, to)`、後は `[to, end)`）。
+pub fn move_segment_boundary(
+    document: &TranscriptDocument,
+    segment_id: SegmentId,
+    to: crate::timeline::SamplePosition,
+) -> DomainResult<EditResult> {
+    let Some(index) = document.index_of(segment_id) else {
+        return fail(
+            ErrorKind::UnknownSegment,
+            format!("発話がありません: {segment_id}"),
+        );
+    };
+    let not_adjacent = |reason: &str| fail(ErrorKind::SegmentsNotAdjacent, reason.to_owned());
+    let Some(next) = document.segments().get(index + 1) else {
+        return not_adjacent("後ろに続く発話がないため境界を動かせません。");
+    };
+    let current = &document.segments()[index];
+    let (before, after) = (current.range(), next.range());
+    if current.precision() != TimePrecision::Segment || next.precision() != TimePrecision::Segment {
+        return fail(
+            ErrorKind::NoValidTime,
+            "発話ごとの時刻を持たない発話の境界は動かせません（時刻を推測しない）。",
+        );
+    }
+    if before.start() >= after.start() || before.end() > after.start() {
+        return not_adjacent("時間が重なる・前後が入れ替わった発話の境界は動かせません。");
+    }
+    let chunk = document
+        .chunks()
+        .iter()
+        .find(|chunk| chunk.range.contains(before.start()));
+    let Some(chunk) = chunk.filter(|chunk| chunk.range.contains(after.start())) else {
+        return not_adjacent("チャンクをまたぐ境界はチャンク境界の移動で動かしてください。");
+    };
+    let fits_chars = current
+        .chars()
+        .iter()
+        .all(|c| c.alignment.is_none_or(|a| a.start < to))
+        && next
+            .chars()
+            .iter()
+            .all(|c| c.alignment.is_none_or(|a| a.start >= to));
+    let ranges = (
+        SampleRange::from_positions(before.start(), to),
+        SampleRange::from_positions(to, after.end()),
+    );
+    let (Some(left), Some(right)) = ranges else {
+        return fail(
+            ErrorKind::NoValidTime,
+            "境界は前の発話の始まりと後の発話の終わりの間に置いてください。",
+        );
+    };
+    if !fits_chars || !chunk.range.contains(to) {
+        return fail(
+            ErrorKind::NoValidTime,
+            "文字の時刻と合わない位置には境界を置けません。",
+        );
+    }
+    if left == before && right == after {
+        return Ok(EditResult {
+            document: document.clone(),
+            caret: None,
+        });
+    }
+    let mut segments = document.segments().to_vec();
+    segments[index] = Arc::new(current.with_range(left));
+    segments[index + 1] = Arc::new(next.with_range(right));
+    Ok(EditResult {
+        document: document.with_segments(segments)?,
+        caret: None,
+    })
+}
+
 fn split_ranges(
     segment: &Segment,
     left: &[TranscriptChar],

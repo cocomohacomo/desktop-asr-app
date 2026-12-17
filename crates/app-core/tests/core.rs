@@ -381,3 +381,51 @@ fn actor_subscription_is_removed_explicitly() {
         "events after unsubscribe must not reach the removed sink"
     );
 }
+
+/// W1-3: 発話境界の移動は 1 つの Undo 単位で、拒否は契約のコードで返す。
+#[test]
+fn w1_3_発話境界の移動はundoでき拒否理由を契約のコードで返す() {
+    use contract::SamplePos;
+    let mut core = core();
+    let ranges = |core: &Core| -> Vec<(u64, u64)> {
+        core.view()
+            .segments
+            .iter()
+            .map(|s| (s.start.0, s.end.0))
+            .collect()
+    };
+    let before = ranges(&core);
+    let (result, events) = core.execute(&Command::MoveSegmentBoundary {
+        base_doc_revision: 1,
+        segment_id: sid(1),
+        to: SamplePos(4_000),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert_ne!(events.len(), 0);
+    assert_eq!(
+        ranges(&core),
+        vec![(0, 4_000), (4_000, 20_000), (20_000, 32_000)]
+    );
+    let ids: Vec<_> = core.view().segments.iter().map(|s| s.id.clone()).collect();
+    assert_eq!(ids, vec![sid(1), sid(2), sid(3)], "IDは変えない");
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(ranges(&core), before);
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    assert_eq!(ranges(&core)[0], (0, 4_000));
+
+    let revision = core.revision();
+    for (segment, to, expected) in [
+        (2, 21_000, RejectCode::SegmentsNotAdjacent),
+        (3, 31_000, RejectCode::SegmentsNotAdjacent),
+        (1, 25_000, RejectCode::NoValidTime),
+        (1, 0, RejectCode::NoValidTime),
+    ] {
+        let (result, events) = core.execute(&Command::MoveSegmentBoundary {
+            base_doc_revision: revision,
+            segment_id: sid(segment),
+            to: SamplePos(to),
+        });
+        assert_eq!(code(&result), Some(expected), "segment {segment} to {to}");
+        assert_eq!(events.len(), 0);
+    }
+}

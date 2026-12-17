@@ -24,6 +24,7 @@ import {
   formatDelta,
   adjacentBoundary,
   nudgeBoundary,
+  timelineBoundaries,
   visibleRange,
 } from "./timelineView.ts";
 
@@ -125,10 +126,11 @@ describe("境界の修正", () => {
     expect(timelineBoundaryStep(16_000, 128, 10)).toBe(500);
     expect(timelineBoundaryStep(16_000, 128, 40)).toBe(2_000);
   });
+  const bs = timelineBoundaries(chunks, []);
   it("いちばん近い境界（最後のチャンクの終わりは境界ではない）", () => {
-    expect(nearestBoundary(chunks, 120)).toBe("a");
-    expect(nearestBoundary(chunks, 390)).toBe("b");
-    expect(nearestBoundary(chunks.slice(0, 1), 0)).toBeNull();
+    expect(nearestBoundary(bs, 120)).toBe("chunk:a");
+    expect(nearestBoundary(bs, 390)).toBe("chunk:b");
+    expect(nearestBoundary(timelineBoundaries(chunks.slice(0, 1), []), 0)).toBeNull();
   });
   it("再認識中の区間に接する境界はロック", () => {
     const lock = (start: number, end: number) =>
@@ -139,9 +141,8 @@ describe("境界の修正", () => {
           after: { kind: "none" },
         },
       }) as never;
-    expect(boundaryLockedBy(chunks, "a", [lock(350, 400)])).toBe(false);
-    expect(boundaryLockedBy(chunks, "b", [lock(350, 400)])).toBe(true);
-    expect(boundaryLockedBy(chunks, "c", [])).toBe(true);
+    expect(boundaryLockedBy(bs[0]!, [lock(350, 400)])).toBe(false);
+    expect(boundaryLockedBy(bs[1]!, [lock(350, 400)])).toBe(true);
   });
   it("時刻と差の表示", () => {
     expect(formatPrecise(16_000 * 61.5, 16_000)).toBe("01:01.500");
@@ -157,24 +158,56 @@ describe("チャンク境界のキー操作（§16.20.2）", () => {
     { id: "c", start: 60 * 16_000, end: 90 * 16_000 },
   ];
 
+  const bs = timelineBoundaries(chunks, []);
+  const keyOf = (id: string) => `chunk:${id}`;
+
   it("仮境界は隣のチャンクの中に収める", () => {
-    expect(nudgeBoundary(chunks, "a", 30 * 16_000, 16_000, 16_000)).toBe(
-      31 * 16_000,
-    );
-    expect(nudgeBoundary(chunks, "a", 30 * 16_000, -1e9, 16_000)).toBe(16_000);
-    expect(nudgeBoundary(chunks, "a", 30 * 16_000, 1e9, 16_000)).toBe(
-      59 * 16_000,
-    );
-    expect(nudgeBoundary(chunks, "c", 0, 1, 1)).toBeNull();
+    const a = bs[0]!;
+    expect(nudgeBoundary(a, 30 * 16_000, 16_000, 16_000)).toBe(31 * 16_000);
+    expect(nudgeBoundary(a, 30 * 16_000, -1e9, 16_000)).toBe(16_000);
+    expect(nudgeBoundary(a, 30 * 16_000, 1e9, 16_000)).toBe(59 * 16_000);
   });
 
   it("Shift+←→ で前後の境界へ（無ければ再生位置の前後）", () => {
-    expect(adjacentBoundary(chunks, null, 40 * 16_000, "next")).toBe("b");
-    expect(adjacentBoundary(chunks, null, 40 * 16_000, "prev")).toBe("a");
-    expect(adjacentBoundary(chunks, "a", 0, "next")).toBe("b");
-    expect(adjacentBoundary(chunks, "b", 0, "next")).toBe("b");
-    expect(adjacentBoundary(chunks, "a", 0, "prev")).toBe("a");
-    expect(adjacentBoundary([chunks[0]!], null, 0, "next")).toBeNull();
+    expect(adjacentBoundary(bs, null, 40 * 16_000, "next")).toBe(keyOf("b"));
+    expect(adjacentBoundary(bs, null, 40 * 16_000, "prev")).toBe(keyOf("a"));
+    expect(adjacentBoundary(bs, keyOf("a"), 0, "next")).toBe(keyOf("b"));
+    expect(adjacentBoundary(bs, keyOf("b"), 0, "next")).toBe(keyOf("b"));
+    expect(adjacentBoundary(bs, keyOf("a"), 0, "prev")).toBe(keyOf("a"));
+    expect(adjacentBoundary([], null, 0, "next")).toBeNull();
+  });
+});
+
+describe("発話境界（W1-3）", () => {
+  const rate = 16_000;
+  const chunks = [
+    { id: "a", start: 0, end: 30 * rate },
+    { id: "b", start: 30 * rate, end: 60 * rate },
+  ];
+  const seg = (id: string, start: number, end: number, timePrecision = "segment") => ({
+    id,
+    start: start * rate,
+    end: end * rate,
+    timePrecision,
+  });
+
+  it("同じチャンクで時間順に続く発話のあいだだけを境界にし、時刻順に並べる", () => {
+    const bs = timelineBoundaries(chunks, [
+      seg("s1", 0, 10),
+      seg("s2", 12, 25),
+      seg("s3", 31, 40),
+      seg("s4", 35, 45), // s3 と重なる
+      seg("s5", 46, 50, "chunk"),
+      seg("s6", 51, 55),
+    ]);
+    expect(bs.map((b) => b.key)).toEqual(["segment:s1", "chunk:a"]);
+    expect(bs[0]).toMatchObject({ kind: "segment", id: "s1", at: 10 * rate, min: 0, max: 25 * rate });
+  });
+
+  it("動かせる範囲は前の始まり〜後の終わり（チャンクの中）", () => {
+    const [b] = timelineBoundaries([chunks[0]!], [seg("s1", 0, 10), seg("s2", 10, 20)]);
+    expect(nudgeBoundary(b!, 10 * rate, -1e9, 1_600)).toBe(1_600);
+    expect(nudgeBoundary(b!, 10 * rate, 1e9, 1_600)).toBe(20 * rate - 1_600);
   });
 });
 

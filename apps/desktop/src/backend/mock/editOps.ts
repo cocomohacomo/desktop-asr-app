@@ -1,4 +1,5 @@
 // Segment 分割・結合・話者割当の Mock（APP-04）。
+import { timelineBoundaries } from "../../app/timelineView.ts";
 import type {
   ChunkView,
   Command,
@@ -387,6 +388,65 @@ export function handleEditCommand(
               afterId,
               removeIds: command.segmentIds,
               insert: [merged],
+            },
+          ],
+        },
+      },
+      mutators.undoEvent(),
+      {
+        type: "StatusChanged",
+        status: structuredClone(mutators.getStatus()),
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "MoveSegmentBoundary") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    // コアと同じ条件（timelineBoundaries と同じ判定）で、前の終わりと後の始まりだけを変える。
+    const boundary = timelineBoundaries(document.chunks, document.segments).find(
+      (b) => b.kind === "segment" && b.id === command.segmentId,
+    );
+    if (!boundary) {
+      return {
+        status: "rejected",
+        code: "SegmentsNotAdjacent",
+        message: "同じチャンクで続く発話のあいだではないため、境界を動かせません。",
+      };
+    }
+    if (command.to <= boundary.min || command.to >= boundary.max) {
+      return {
+        status: "rejected",
+        code: "NoValidTime",
+        message: "境界は前の発話の始まりと後の発話の終わりの間に置いてください。",
+      };
+    }
+    const index = document.segments.findIndex((s) => s.id === command.segmentId);
+    const before = document.segments[index]!;
+    const after = document.segments[index + 1]!;
+    const moved = [
+      { ...before, end: command.to },
+      { ...after, start: command.to },
+    ];
+    const segments = [...document.segments];
+    segments.splice(index, 2, ...moved);
+    const baseRevision = document.docRevision;
+    mutators.pushHistory("発話境界の移動");
+    mutators.setDocument({ ...document, segments, docRevision: baseRevision + 1 });
+    mutators.markDirty();
+    mutators.emitAll([
+      {
+        type: "DocumentPatch",
+        patch: {
+          baseRevision,
+          docRevision: baseRevision + 1,
+          segmentBlocks: [
+            {
+              afterId: document.segments[index - 1]?.id ?? null,
+              removeIds: [before.id, after.id],
+              insert: structuredClone(moved),
             },
           ],
         },

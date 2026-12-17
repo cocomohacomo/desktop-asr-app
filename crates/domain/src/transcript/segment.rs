@@ -160,6 +160,15 @@ impl Segment {
         self.id
     }
 
+    /// 時間範囲だけを変えたSegment（本文・文字時刻・話者・編集済みの印は保つ）。
+    #[must_use]
+    pub fn with_range(&self, range: SampleRange) -> Self {
+        Self {
+            range,
+            ..self.clone()
+        }
+    }
+
     /// 原本音声上の時間範囲。時間不明のSegmentは存在しない。
     pub fn range(&self) -> SampleRange {
         self.range

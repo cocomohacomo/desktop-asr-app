@@ -33,6 +33,10 @@ pub enum ErrorKind {
     MergeTooFew,
     /// 隣接していないChunkの結合（ADR-0002 I-7）。
     ChunksNotAdjacent,
+    /// 境界を動かせる隣の発話がない（同じChunk内で時間順に続く発話のみ, W1-3）。
+    SegmentsNotAdjacent,
+    /// 動かした先の時刻が発話の範囲・文字時刻と矛盾する（W1-3）。
+    NoValidTime,
     /// 未確定編集の対象外への移動・編集（16.22.1）。
     PendingEdit,
     /// 変更対象が別の操作で変わっている（16.29.4）。
@@ -51,6 +55,8 @@ impl ErrorKind {
             Self::SplitTimeUndetermined => "SplitTimeUndetermined",
             Self::MergeNotAdjacent => "MergeNotAdjacent",
             Self::ChunksNotAdjacent => "ChunksNotAdjacent",
+            Self::SegmentsNotAdjacent => "SegmentsNotAdjacent",
+            Self::NoValidTime => "NoValidTime",
             Self::GraphemeBoundary => "GraphemeBoundary",
             Self::PendingEdit => "PendingEdit",
             Self::StaleRevision => "StaleRevision",
