@@ -33,8 +33,7 @@ where
         matched += u64::from(lookup(black_box(chunks), black_box(range)));
     }
     black_box(matched);
-    let segment_count =
-        u128::try_from(segments.len()).expect("segment count fits u128");
+    let segment_count = u128::try_from(segments.len()).expect("segment count fits u128");
     started.elapsed().as_nanos() / segment_count
 }
 
