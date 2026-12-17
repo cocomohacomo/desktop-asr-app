@@ -225,3 +225,19 @@ impl TranscriptDocument {
         Self::new(self.sample_rate, chunks, segments, lineage)
     }
 }
+
+
+#[cfg(test)]
+mod clone_index_tests {
+    use super::*;
+
+    #[test]
+    fn cloning_document_shares_immutable_indexes() {
+        let document = TranscriptDocument::empty(SampleRate::new(16_000).unwrap());
+        let cloned = document.clone();
+
+        assert!(Arc::ptr_eq(&document.index, &cloned.index));
+        assert!(Arc::ptr_eq(&document.chunk_index, &cloned.chunk_index));
+        assert!(Arc::ptr_eq(&document.lineage_ids, &cloned.lineage_ids));
+    }
+}
