@@ -5,7 +5,7 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 
 ## ゴール（スタンドアロンの定義）
 
-1. **単体で動く**: インストーラ（NSIS）またはインストール不要版（ZIP）だけで起動。ASR の DLL・モデル・設定を同梱し、環境変数・別途のランタイム（VC++ 等）を要らない。WebView2 は OS 同梱のものを使う（無い PC は NSIS のブートストラッパーがダウンロードする）。**完全なオフライン導入の前提**: Windows 11・更新済みの Windows 10 には WebView2 が入っている。入っていない PC を通信なしで使うときは、WebView2 Runtime を先に入れておく（GPT-REV-008。同梱するかは下の「決めていないこと」）。
+1. **単体で動く**: インストーラ（NSIS）またはインストール不要版（ZIP）だけで起動。ASR の DLL・モデル・設定を同梱し、環境変数・別途のランタイム（VC++ 等）を要らない。WebView2 は OS に入っているものを使い、無い PC には NSIS インストーラに同梱したオフラインインストーラ（`webviewInstallMode: offlineInstaller`、約 +130 MB）で通信なしに入れる（GPT-REV-008、2026-12-18 に同梱と決定）。ZIP 版は WebView2 を同梱しない（無い PC では先に入れておく）。
 2. **外部送信なし**: `tools/check-no-network.sh` が通り、アプリが通信しない。
 3. **主要フローが本番 Backend で完結**: 取り込み・録音 → 文字起こし → 編集 → 保存・開き直し → 書き出し（テキスト・字幕・Word・CSV・音声）。UI の Mock にしか無い機能を残さない。
 4. **データを失わない**: 保存・復旧・異常終了・ディスク満杯で原本音声と保存済み .vdoc を壊さない（AT-001〜025）。
@@ -78,10 +78,14 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 
 各段は「現状確認 → 再現テスト → 実装 → fmt / Clippy / テスト（Rust・Frontend）→ main へ → CI（Ubuntu・Windows・Frontend）確認 → この文書と課題文書の状態を更新」。CI が skipped・cancelled のものは成功扱いにしない。
 
+## 決めたこと（2026-12-18）
+
+- コード署名証明書は用意しない。署名なしで配り、`SHA256SUMS.txt` と SmartScreen の案内（`distribution.md`）で補う。
+- WebView2 はインストーラに同梱する（`offlineInstaller`）。
+- リポジトリのシークレット `ASR_REPO_TOKEN` を登録して、リリース CI を動かす（登録は利用者。GitHub の Settings → Secrets and variables → Actions）。
+
 ## 決めていないこと（利用者の判断が要る）
 
-- コード署名証明書を用意するか（無いと SmartScreen の警告が出る）
-- WebView2 をインストーラに同梱するか（`offlineInstaller` で約 +130 MB。同梱しなければ、WebView2 の無い PC では通信が要る。GPT-REV-008）
 - モデルを本体と別に配るか（インストーラは約 180 MB）
 - 英語モデルを同梱するか（任意機能、+数十 MB）
 - 対応 OS を Windows 10/11 x64 に絞るか（macOS・Linux は .deb の e2e のみ）
@@ -122,4 +126,4 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 - リリース CI（`.github/workflows/release.yml`）: タグ `v*` で下書きのリリース、手動実行で成果物だけ。ASR は非公開の sherpa-embed-asr を `tools/package/asr-source.env` のコミットに固定して Windows ランナーで作る（`pack_distro.ps1 -Flavor lib` → `stage-asr.ps1` → `asr_bundle_check` で版と同梱物を確認）。**リポジトリのシークレット `ASR_REPO_TOKEN`（sherpa-embed-asr を読めるトークン）が無いと最初の手順で止まる。**
 - 版: `tools/check-version.sh` が 3 か所の一致を CI で、タグとの一致をリリースで確かめる。版を上げるときは 3 か所を同時に。
 - ライセンス: `tools/package/third-party-notices.mjs` が Rust（Windows・Linux の実行時依存）と npm（本番依存）の表記を `src-tauri/licenses/third-party-notices.txt` に生成。依存を変えたら再生成（CI は `--check`）。ASR 側は配布物の `licenses`。どちらもインストーラ・ZIP に入り、設定の「このアプリについて」から読める。
-- 未決: WebView2 が無い PC へのインストールは今の設定（`downloadBootstrapper`）だとネットワークが要る。オフラインで入れるなら `offlineInstaller`（+約 130 MB）か、WebView2 を別に配る。
+- 決定（2026-12-18）: WebView2 はインストーラに同梱する（`offlineInstaller`）。WebView2 が無い PC でも通信なしで入る。

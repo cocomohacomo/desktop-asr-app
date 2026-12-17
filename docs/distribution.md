@@ -61,8 +61,10 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
   VC++ 再頒布可能パッケージは要らない。v1.13.8 から配布物の名前に `MT`/`MD` が付いた（クロスのスクリプトの既定の名前では 404）。
 - Windows では ASR の DLL を `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` で開き、依存（ONNX Runtime）をそのフォルダから先に探す。
   実行ファイルの隣でない `asr\` からも読め、System32 の古い `onnxruntime.dll`（WinML 用）を拾わない。
-- NSIS はユーザー単位のインストール（管理者権限が要らない）、日本語・英語。WebView2 が無い PC ではインストール時に
-  ブートストラッパーが取りに行く（Windows 11・更新済みの Windows 10 には入っている。アプリ自身は外部へ送らない）。
+- NSIS はユーザー単位のインストール（管理者権限が要らない）、日本語・英語。WebView2 のオフラインインストーラを同梱し
+  （`webviewInstallMode: offlineInstaller`、約 +130 MB）、WebView2 が無い PC でも通信なしで入る（GPT-REV-008）。
+  Windows 11・更新済みの Windows 10 には入っているので、そのときは何もしない。オフラインインストーラはリリース CI の
+  ビルド時に取得する（アプリ自身は外部へ送らない）。
 - 単一起動（`tauri-plugin-single-instance`）は Windows では名前付きのミューテックス。
 
 ### 確認したこと（2026-12-08, Linux からのクロス）
@@ -85,7 +87,7 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 
 - **署名**: リリース CI（`.github/workflows/release.yml`）は、シークレット `WINDOWS_CERT_PFX`（.pfx を base64 にしたもの）と
   `WINDOWS_CERT_PASSWORD` があれば実行ファイルとインストーラーに署名する（SHA-256、タイムスタンプは DigiCert）。
-  無ければ署名なしで作る。**証明書を用意するかは利用者の判断**（下の「決めていないこと」）。
+  無ければ署名なしで作る。**証明書は用意しない**（2026-12-18 に決定）。署名なしで配り、`SHA256SUMS.txt` で確かめてもらう。
 - **署名なしで配るとき**: 初回の起動・インストールで SmartScreen の「Windows によって PC が保護されました」が出る。
   「詳細情報」→「実行」で進める。配布元の案内に、配布ファイルの SHA-256（リリースのページに載せる）で
   改ざんが無いことを確かめる手順を添える。ZIP 版は `portable-README.txt` に同じ案内がある。
@@ -116,4 +118,4 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 ## 残り
 
 - Windows の実機での確認（上の「実機で確かめること」）
-- モデルを別配布にするか（インストーラの大きさ）、署名の証明書を用意するか
+- モデルを別配布にするか（インストーラの大きさ）

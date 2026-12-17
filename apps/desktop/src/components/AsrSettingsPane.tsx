@@ -20,6 +20,7 @@ import {
   DatabaseBackup,
   Info,
   Keyboard,
+  LayoutList,
   Mic,
   Monitor,
   Save,
@@ -96,7 +97,7 @@ export interface AsrSettingsPaneProps {
   askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
-  /** 画面いっぱいに置く（ワークスペースの設定）。閉じるボタンを出さない。 */
+  /** 画面いっぱいに置く（ワークスペースの設定）。左に分類、右に 1 列の設定。閉じるボタンを出さない。 */
   page?: boolean;
   /** 話者・辞書のライブラリを開く。 */
   onOpenLibrary?: (tab: "voiceprints" | "dictionaries") => void;
@@ -140,8 +141,128 @@ function applyLabel(apply: AsrSettingsView["engine"]): string {
 
 type ProjectSetting = "normalize" | "english" | "speakers";
 
-/** 画面いっぱいの設定（ワークスペース）では、節を開閉しないカードにする。 */
-const CardSections = createContext(false);
+/** 設定の効く範囲。項目のラベルの横（節ぜんぶなら節の見出しの横）に小さなバッジで示す。 */
+export type SettingScope = "pc" | "app" | "project";
+
+const SCOPE_LABEL: Record<SettingScope, string> = {
+  pc: "この PC",
+  app: "アプリ共通",
+  project: "プロジェクト",
+};
+
+const SCOPE_TITLE: Record<SettingScope, string> = {
+  pc: "この PC だけに保存します",
+  app: "すべてのプロジェクトに効きます",
+  project: "このプロジェクト（.vdoc）に保存します",
+};
+
+export function ScopeBadge({ scope }: { scope: SettingScope }) {
+  return (
+    <span
+      className={[styles.badge, styles[`badge-${scope}`]].join(" ")}
+      title={SCOPE_TITLE[scope]}
+    >
+      {SCOPE_LABEL[scope]}
+    </span>
+  );
+}
+
+/**
+ * 設定の 1 行。左にラベル・範囲・補足、右に操作。
+ * 幅が足りないとき（歯車のパネル）は操作を下に回す。
+ */
+function Row({
+  label,
+  htmlFor,
+  scope,
+  tip,
+  desc,
+  control,
+  below,
+  testId,
+}: {
+  label: string;
+  /** ラベルを結びつける操作の id。 */
+  htmlFor?: string;
+  scope?: SettingScope;
+  /** ラベルの横の i（状態・注意など）。 */
+  tip?: ReactNode;
+  /** ラベルの下の補足（1 行程度）。 */
+  desc?: ReactNode;
+  control?: ReactNode;
+  /** 行の下に全幅で置くもの（候補のチップ・警告など）。 */
+  below?: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <div className={styles.row} data-testid={testId}>
+      <div className={styles.rowText}>
+        <span className={styles.rowLabel}>
+          {htmlFor ? (
+            <label className={styles.label} htmlFor={htmlFor}>
+              {label}
+            </label>
+          ) : (
+            <span className={styles.label}>{label}</span>
+          )}
+          {scope && <ScopeBadge scope={scope} />}
+          {tip}
+        </span>
+        {desc && <span className={styles.desc}>{desc}</span>}
+      </div>
+      {control && <div className={styles.rowControl}>{control}</div>}
+      {below && <div className={styles.rowBelow}>{below}</div>}
+    </div>
+  );
+}
+
+/** 節の中のまとまりの見出し（「このプロジェクト」「すべてのプロジェクトの既定」）。 */
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className={styles.group} role="group" aria-label={title}>
+      <h3 className={styles.groupTitle}>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+/** 設定の分類（ワークスペースの設定の左の一覧）。 */
+type Category =
+  | "all"
+  | "display"
+  | "recognition"
+  | "speakers"
+  | "engine"
+  | "input"
+  | "save"
+  | "keys"
+  | "data"
+  | "about";
+
+const CATEGORIES: { key: Category; title: string; icon: LucideIcon }[] = [
+  { key: "all", title: "すべて表示", icon: LayoutList },
+  { key: "display", title: "表示", icon: Monitor },
+  { key: "recognition", title: "認識", icon: AudioLines },
+  { key: "speakers", title: "話者・辞書", icon: Users },
+  { key: "engine", title: "エンジン", icon: Cpu },
+  { key: "input", title: "音声入力", icon: Mic },
+  { key: "save", title: "保存とバックアップ", icon: Save },
+  { key: "keys", title: "キーボードショートカット", icon: Keyboard },
+  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup },
+  { key: "about", title: "このアプリについて", icon: Info },
+];
+
+const CATEGORY_KEY = "desktop-asr.settingsCategory";
+function loadCategory(): Category {
+  const raw = loadPref(CATEGORY_KEY);
+  return CATEGORIES.some((c) => c.key === raw) ? (raw as Category) : "all";
+}
+
+/** 画面いっぱいの設定（ワークスペース）では節を開閉しないカードにし、選んだ分類だけ出す。 */
+const PageView = createContext<{ page: boolean; category: Category }>({
+  page: false,
+  category: "all",
+});
 
 /** 歯車のパネルで節を開いているか（この PC に覚える。無ければ既定）。 */
 const SECTION_OPEN_KEY = "desktop-asr.settingsSections";
@@ -167,39 +288,36 @@ function saveSectionOpen(title: string, open: boolean) {
 }
 
 function Section({
-  title,
-  icon: Icon,
+  category,
   defaultOpen,
   info,
   scope,
-  wide = false,
   children,
 }: {
-  title: string;
-  icon: LucideIcon;
-  /** 節ぜんぶがアプリ共通なら、見出しに小さく示す（説明文にしない）。 */
-  scope?: "app";
-  /** カード表示で横幅いっぱいに置く（項目の多い表など）。 */
-  wide?: boolean;
+  category: Exclude<Category, "all">;
+  /** 節ぜんぶの範囲。見出しの横にバッジで示す。 */
+  scope?: SettingScope;
   /** 歯車のパネルで最初に開いておくか（開け閉めはこの PC に覚える）。 */
   defaultOpen: boolean;
-  /** 見出しの横の補足（範囲の説明など）。 */
+  /** 見出しの横の補足。 */
   info?: ReactNode;
   children: ReactNode;
 }) {
-  const card = useContext(CardSections);
+  const view = useContext(PageView);
+  const { title, icon: Icon } = CATEGORIES.find((c) => c.key === category)!;
   const [open, setOpenState] = useState(() => loadSectionOpen(title, defaultOpen));
   const setOpen = (next: boolean) => {
     setOpenState(next);
     saveSectionOpen(title, next);
   };
-  if (card) {
+  if (view.page) {
+    if (view.category !== "all" && view.category !== category) return null;
     return (
-      <section className={[styles.card, wide ? styles.cardWide : ""].filter(Boolean).join(" ")} aria-label={title}>
+      <section className={styles.card} aria-label={title} id={`settings-${category}`}>
         <h2 className={styles.cardTitle}>
-          <Icon size={18} aria-hidden="true" />
+          <Icon size={18} aria-hidden="true" className={styles.cardIcon} />
           {title}
-          {scope === "app" && <span className={styles.scopeTag}>アプリ共通</span>}
+          {scope && <ScopeBadge scope={scope} />}
           {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
@@ -218,8 +336,8 @@ function Section({
         >
           <Chevron size={14} aria-hidden="true" />
           {title}
-          {scope === "app" && <span className={styles.scopeTag}>アプリ共通</span>}
         </button>
+        {scope && <ScopeBadge scope={scope} />}
         {info && (
           <span className={styles.sectionInfo}>
             <InfoTip label={`${title}の補足`}>{info}</InfoTip>
@@ -231,10 +349,46 @@ function Section({
   );
 }
 
+/** ワークスペースの設定の左の分類。押すとその節だけを右に出す。 */
+function CategoryNav({
+  active,
+  onSelect,
+  hasAbout,
+}: {
+  active: Category;
+  onSelect: (category: Category) => void;
+  hasAbout: boolean;
+}) {
+  return (
+    <nav className={styles.catNav} aria-label="設定の分類">
+      <ul className={styles.catList}>
+        {CATEGORIES.filter((c) => c.key !== "about" || hasAbout).map(
+          ({ key, title, icon: Icon }) => (
+            <li key={key} className={key === "all" ? styles.catAll : undefined}>
+              <button
+                type="button"
+                className={[styles.catItem, active === key ? styles.catActive : ""]
+                  .filter(Boolean)
+                  .join(" ")}
+                aria-current={active === key ? "page" : undefined}
+                onClick={() => onSelect(key)}
+              >
+                <Icon size={16} aria-hidden="true" />
+                <span>{title}</span>
+              </button>
+            </li>
+          ),
+        )}
+      </ul>
+    </nav>
+  );
+}
+
 /**
- * 設定のパネル（歯車, APP-15・§16.20.3）。項目はすべて常に見せる。
+ * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
  * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
- * 編集画面の歯車とワークスペースの設定で同じものを出し、すべての設定をここで変える。範囲の説明は節見出しの i に置く。各項目の範囲（プロジェクト・共通既定・この PC）は右肩に示す。
+ * 各項目は 1 行（左にラベルと補足、右に操作）。効く範囲（この PC・アプリ共通・プロジェクト）はラベルの横のバッジで示す。
+ * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
 export function AsrSettingsPane({
   settings,
@@ -262,6 +416,13 @@ export function AsrSettingsPane({
 }: AsrSettingsPaneProps) {
   const closeHint = "設定を閉じる（Esc）";
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
+  const [category, setCategoryState] = useState<Category>(loadCategory);
+  const hasAbout = Boolean(backend?.appInfo);
+  const shownCategory = category === "about" && !hasAbout ? "all" : category;
+  const setCategory = (next: Category) => {
+    setCategoryState(next);
+    savePref(CATEGORY_KEY, next);
+  };
 
   const header = (
     <div className={styles.header}>
@@ -282,25 +443,43 @@ export function AsrSettingsPane({
 
   const paneClass = [styles.pane, page ? styles.page : ""].filter(Boolean).join(" ");
 
+  const frame = (content: ReactNode) => (
+    <PageView.Provider value={{ page, category: shownCategory }}>
+      <aside className={paneClass} aria-label="設定">
+        {page ? (
+          <div className={styles.split}>
+            <CategoryNav
+              active={shownCategory}
+              onSelect={setCategory}
+              hasAbout={hasAbout}
+            />
+            <div className={styles.content}>{content}</div>
+          </div>
+        ) : (
+          <>
+            {header}
+            <div className={styles.body}>{content}</div>
+          </>
+        )}
+      </aside>
+    </PageView.Provider>
+  );
+
   // 認識以外の設定（入力・保存・キー・データ）。認識の設定を読み込み中でも出す。
   const extras = (
     <>
-      <Section
-        title="音声入力"
-        icon={Mic}
-        defaultOpen={false}
-        scope="app"
-      >
-        <InputDevicePanel
-          inputDevices={inputDevices ?? null}
-          onCommand={onCommand}
-          backend={backend}
-        />
+      <Section category="input" defaultOpen={false} scope="app">
+        <div className={styles.panelBody}>
+          <InputDevicePanel
+            inputDevices={inputDevices ?? null}
+            onCommand={onCommand}
+            backend={backend}
+          />
+        </div>
       </Section>
 
       <Section
-        title="保存とバックアップ"
-        icon={Save}
+        category="save"
         defaultOpen={false}
         scope="app"
         info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
@@ -309,96 +488,94 @@ export function AsrSettingsPane({
       </Section>
 
       <Section
-        title="キーボードショートカット"
-        icon={Keyboard}
+        category="keys"
         defaultOpen={false}
         scope="app"
-        wide
         info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
-        <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
+        <div className={styles.panelBody}>
+          <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
+        </div>
       </Section>
 
-      <Section
-        title="設定とデータの管理"
-        icon={DatabaseBackup}
-        defaultOpen={false}
-        scope="app"
-      >
-        <div className={styles.field}>
-          <span className={styles.label}>設定の書き出し・取り込み</span>
-          <div className={styles.inline}>
-            <Button
-              disabled={!askPath}
-              onClick={() => {
-                void askPath?.("exportSettings").then((path) => {
-                  if (path) void onCommand({ type: "ExportSettings", path });
-                });
-              }}
-            >
-              書き出し
-            </Button>
-            <Button
-              disabled={!askPath}
-              onClick={() => {
-                void askPath?.("importSettings").then((path) => {
-                  if (path) void onCommand({ type: "ImportSettings", path });
-                });
-              }}
-            >
-              取り込み
-            </Button>
-          </div>
-        </div>
-        <div className={styles.field}>
-          <div className={styles.fieldHead}>
-            <span className={styles.label}>アプリ管理 DB のバックアップ</span>
+      <Section category="data" defaultOpen={false} scope="app">
+        <Row
+          label="設定の書き出し・取り込み"
+          desc="設定をファイルに保存して、別の PC へ移せます。"
+          control={
+            <div className={styles.buttons}>
+              <Button
+                disabled={!askPath}
+                onClick={() => {
+                  void askPath?.("exportSettings").then((path) => {
+                    if (path) void onCommand({ type: "ExportSettings", path });
+                  });
+                }}
+              >
+                書き出し
+              </Button>
+              <Button
+                disabled={!askPath}
+                onClick={() => {
+                  void askPath?.("importSettings").then((path) => {
+                    if (path) void onCommand({ type: "ImportSettings", path });
+                  });
+                }}
+              >
+                取り込み
+              </Button>
+            </div>
+          }
+        />
+        <Row
+          label="アプリ管理 DB のバックアップ"
+          desc="辞書と話者の一覧を保存します。"
+          control={
             <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
               今すぐ作成
             </Button>
-          </div>
-          {(appDbBackups?.items ?? []).length === 0 ? (
-            <span className={styles.scope}>バックアップはまだありません。</span>
-          ) : (
-            <ul className={styles.backupList}>
-              {(appDbBackups?.items ?? []).map((item) => (
-                <li key={item.id} className={styles.backupRow}>
-                  <span>
-                    {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} / 語 {item.terms}
-                  </span>
-                  <Button
-                    onClick={() =>
-                      void onCommand({ type: "RestoreAppDb", backupId: item.id })
-                    }
-                  >
-                    復元
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+          }
+          below={
+            (appDbBackups?.items ?? []).length === 0 ? (
+              <span className={styles.desc}>バックアップはまだありません。</span>
+            ) : (
+              <ul className={styles.backupList}>
+                {(appDbBackups?.items ?? []).map((item) => (
+                  <li key={item.id} className={styles.backupRow}>
+                    <span>
+                      {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} / 語 {item.terms}
+                    </span>
+                    <Button
+                      onClick={() =>
+                        void onCommand({ type: "RestoreAppDb", backupId: item.id })
+                      }
+                    >
+                      復元
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )
+          }
+        />
       </Section>
 
       {backend?.appInfo && (
-        <Section title="このアプリについて" icon={Info} defaultOpen={false} scope="app">
-          <AboutPanel backend={backend} />
+        <Section category="about" defaultOpen={false} scope="app">
+          <div className={styles.panelBody}>
+            <AboutPanel backend={backend} />
+          </div>
         </Section>
       )}
     </>
   );
 
   if (!settings) {
-    return (
-      <CardSections.Provider value={page}>
-      <aside className={paneClass} aria-label="設定">
-        {!page && header}
-        <div className={styles.body}>
-          <p className={styles.note}>認識の設定を読み込み中…</p>
-          {extras}
-        </div>
-      </aside>
-      </CardSections.Provider>
+    return frame(
+      <>
+        <p className={styles.loading}>認識の設定を読み込み中…</p>
+        {extras}
+      </>,
     );
   }
 
@@ -421,7 +598,7 @@ export function AsrSettingsPane({
   const setProject = (setting: ProjectSetting, value: boolean | null) =>
     void onCommand({ type: "SetProjectAsrSetting", setting, value });
 
-  /** 本文の切り替え（プロジェクトで上書き）と、共通既定に戻すリンク。 */
+  /** このプロジェクトの切り替え（上書き）と、アプリ共通の既定に戻すリンク。 */
   const projectToggle = (
     setting: ProjectSetting,
     label: string,
@@ -435,42 +612,64 @@ export function AsrSettingsPane({
       : featureNote(features, feature);
     const warned = Boolean(disabledReason) || featureWarns(features, feature);
     return (
-      <div className={styles.toggleRow}>
-        <div className={styles.toggleText}>
-          <span className={styles.labelRow}>
-            <span className={styles.label}>{label}</span>
-            {note && (
-              <InfoTip label={`${label}の状態`} tone={warned ? "warn" : "info"}>
-                {note}
-              </InfoTip>
-            )}
-          </span>
-          <span className={styles.scope}>
-            {project == null ? "共通既定" : "プロジェクト"}・
-            {effective ? "オン" : "オフ"}
-            {project != null && (
-              <>
-                {" "}
-                <button
-                  type="button"
-                  className={styles.link}
-                  onClick={() => setProject(setting, null)}
-                >
-                  共通に戻す
-                </button>
-              </>
-            )}
-          </span>
-        </div>
-        <Toggle
-          checked={effective}
-          label={label}
-          disabled={Boolean(disabledReason)}
-          onChange={(value) => setProject(setting, value)}
-        />
-      </div>
+      <Row
+        label={label}
+        scope={project == null ? "app" : "project"}
+        tip={
+          note && (
+            <InfoTip label={`${label}の状態`} tone={warned ? "warn" : "info"}>
+              {note}
+            </InfoTip>
+          )
+        }
+        desc={
+          project == null ? (
+            "アプリ共通の既定に従っています。"
+          ) : (
+            <>
+              このプロジェクトだけ{effective ? "オン" : "オフ"}にしています。{" "}
+              <button
+                type="button"
+                className={styles.link}
+                onClick={() => setProject(setting, null)}
+              >
+                アプリ共通に戻す
+              </button>
+            </>
+          )
+        }
+        control={
+          <Toggle
+            checked={effective}
+            label={label}
+            disabled={Boolean(disabledReason)}
+            onChange={(value) => setProject(setting, value)}
+          />
+        }
+      />
     );
   };
+
+  /** すべてのプロジェクトの既定（アプリ共通）の切り替え。 */
+  const appToggle = (
+    key: "english" | "speakers" | "normalize",
+    label: string,
+    value: boolean,
+  ) => (
+    <Row
+      label={`${label}の既定`}
+      scope="app"
+      desc="上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+      control={
+        <Toggle
+          checked={value}
+          label={`アプリ共通の既定: ${label}`}
+          disabled={key === "english" && Boolean(settings.englishUnavailable)}
+          onChange={(v) => setApp({ [key]: v })}
+        />
+      }
+    />
+  );
 
   const engineRows = engineDetails(
     status ?? null,
@@ -481,215 +680,143 @@ export function AsrSettingsPane({
   const activeProfiles = (voiceprints?.profiles ?? []).filter((p) => p.active);
   const knownIds = settings.knownSpeakers?.map((s) => s.id) ?? null;
   const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
+  const applyHotwords = () => {
+    const terms = hotwordsValue
+      .split(/[,、]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    void onCommand({ type: "SetHotwords", terms });
+    setHotwordsDraft(null);
+  };
+  const languageWarns = settings.languages.some((l) => l.unavailable);
 
-  return (
-    <CardSections.Provider value={page}>
-    <aside className={paneClass} aria-label="設定">
-      {!page && header}
-      <div className={styles.body}>
-        {settings.storageProblem && (
-          <p className={styles.warn}>{settings.storageProblem}</p>
-        )}
+  return frame(
+    <>
+      {settings.storageProblem && (
+        <p className={styles.warnBanner} role="alert">
+          {settings.storageProblem}
+        </p>
+      )}
 
-        <Section title="表示" icon={Monitor} defaultOpen>
-            {lineHeight != null && onLineHeight && (
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <label className={styles.label} htmlFor="line-height">
-                    本文の行間
-                  </label>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <span className={styles.gapRow}>
-                  <input
-                    id="line-height"
-                    className={styles.input}
-                    type="number"
-                    min={MIN_LINE_HEIGHT}
-                    max={MAX_LINE_HEIGHT}
-                    step={LINE_HEIGHT_STEP}
-                    value={lineHeight}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      onLineHeight(clampLineHeight(Number(e.target.value)));
-                    }}
-                  />
-                  <span className={styles.scope}>倍（既定 {DEFAULT_LINE_HEIGHT}、段落の間隔も連動）</span>
-                </span>
-              </div>
-            )}
-            {partialRate != null && onPartialRate && (
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <span className={styles.labelRow}>
-                    <label className={styles.label} htmlFor="partial-rate">
-                      認識途中の文字送り
-                    </label>
-                    <InfoTip label="文字送りの説明">
-                      表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
-                    </InfoTip>
-                  </span>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <select
-                  id="partial-rate"
-                  className={styles.select}
-                  value={partialRate}
-                  onChange={(e) => onPartialRate(Number(e.target.value))}
-                >
-                  {PARTIAL_RATES.map((rate) => (
-                    <option key={rate} value={rate}>
-                      {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
-                      {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-                    {showSpeakers != null && onShowSpeakers && (
-              <div className={styles.toggleRow}>
-                <div className={styles.toggleText}>
-                  <span className={styles.label}>本文に話者名を表示</span>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <Toggle
-                  checked={showSpeakers}
-                  label="本文に話者名を表示"
-                  onChange={onShowSpeakers}
+      <Section category="display" defaultOpen>
+        {lineHeight != null && onLineHeight && (
+          <Row
+            label="本文の行間"
+            htmlFor="line-height"
+            scope="pc"
+            desc={`既定 ${DEFAULT_LINE_HEIGHT} 倍。段落の間隔も連動します。`}
+            control={
+              <span className={styles.unitInput}>
+                <input
+                  id="line-height"
+                  className={styles.number}
+                  type="number"
+                  min={MIN_LINE_HEIGHT}
+                  max={MAX_LINE_HEIGHT}
+                  step={LINE_HEIGHT_STEP}
+                  value={lineHeight}
+                  onChange={(e) => {
+                    if (e.target.value.trim() === "") return;
+                    onLineHeight(clampLineHeight(Number(e.target.value)));
+                  }}
                 />
-              </div>
-            )}
-            {timelineZoom != null && onTimelineZoom && (
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <span className={styles.labelRow}>
-                    <label className={styles.label} htmlFor="timeline-zoom">
-                      タイムラインの拡大率
-                    </label>
-                    <InfoTip label="拡大率の説明">
-                      タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。
-                    </InfoTip>
-                  </span>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <select
-                  id="timeline-zoom"
-                  className={styles.select}
-                  value={timelineZoom}
-                  onChange={(e) => onTimelineZoom(Number(e.target.value))}
-                >
-                  {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
-                    <option key={px} value={index}>
-                      1 秒 {px}px
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-        </Section>
-
-        <Section
-          title="認識"
-          icon={AudioLines}
-          defaultOpen
-          info={<span>線より上はこのプロジェクト、下はすべてのプロジェクトの既定です。</span>}
-        >
-          <div className={styles.field}>
-            <div className={styles.fieldHead}>
-              <span className={styles.labelRow}>
-                <label
-                  className={styles.label}
-                  htmlFor="project-recognition-mode"
-                >
-                  認識モード
-                </label>
-                <InfoTip label="このプロジェクトの認識モードの説明">
-                  このプロジェクトのライブ・ファイル認識で使います（.vdoc
-                  に保存）。
-                </InfoTip>
+                <span className={styles.unit}>倍</span>
               </span>
-              <span
-                className={
-                  settings.projectRecognitionMode
-                    ? styles.scopeStrong
-                    : styles.scope
+            }
+          />
+        )}
+        {partialRate != null && onPartialRate && (
+          <Row
+            label="認識途中の文字送り"
+            htmlFor="partial-rate"
+            scope="pc"
+            desc="表示の演出だけで、確定の速さは変わりません。"
+            control={
+              <select
+                id="partial-rate"
+                className={styles.select}
+                value={partialRate}
+                onChange={(e) => onPartialRate(Number(e.target.value))}
+              >
+                {PARTIAL_RATES.map((rate) => (
+                  <option key={rate} value={rate}>
+                    {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
+                    {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+        )}
+        {showSpeakers != null && onShowSpeakers && (
+          <Row
+            label="本文に話者名を表示"
+            scope="pc"
+            desc="発話の頭に話者名を出します。"
+            control={
+              <Toggle
+                checked={showSpeakers}
+                label="本文に話者名を表示"
+                onChange={onShowSpeakers}
+              />
+            }
+          />
+        )}
+        {timelineZoom != null && onTimelineZoom && (
+          <Row
+            label="タイムラインの拡大率"
+            htmlFor="timeline-zoom"
+            scope="pc"
+            desc="タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。"
+            control={
+              <select
+                id="timeline-zoom"
+                className={styles.select}
+                value={timelineZoom}
+                onChange={(e) => onTimelineZoom(Number(e.target.value))}
+              >
+                {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
+                  <option key={px} value={index}>
+                    1 秒 {px}px
+                  </option>
+                ))}
+              </select>
+            }
+          />
+        )}
+      </Section>
+
+      <Section category="recognition" defaultOpen>
+        <Group title="このプロジェクト">
+          <Row
+            label="認識モード"
+            htmlFor="project-recognition-mode"
+            scope={settings.projectRecognitionMode ? "project" : "app"}
+            desc="ライブ・ファイル認識で使います（.vdoc に保存）。"
+            control={
+              <select
+                id="project-recognition-mode"
+                className={styles.select}
+                value={settings.projectRecognitionMode ?? ""}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetProjectRecognitionMode",
+                    mode:
+                      e.target.value === ""
+                        ? null
+                        : (e.target.value as RecognitionMode),
+                  })
                 }
               >
-                {settings.projectRecognitionMode ? "プロジェクト" : "共通既定"}
-              </span>
-            </div>
-            <select
-              id="project-recognition-mode"
-              className={styles.select}
-              value={settings.projectRecognitionMode ?? ""}
-              onChange={(e) =>
-                void onCommand({
-                  type: "SetProjectRecognitionMode",
-                  mode:
-                    e.target.value === ""
-                      ? null
-                      : (e.target.value as RecognitionMode),
-                })
-              }
-            >
-              <option value="">アプリ共通に従う</option>
-              {RECOGNITION_MODES.map(([mode, label]) => (
-                <option key={mode} value={mode}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className={styles.field}>
-            <div className={styles.fieldHead}>
-              <span className={styles.labelRow}>
-                <label className={styles.label} htmlFor="primary-language">
-                  主言語
-                </label>
-                <InfoTip
-                  label="主言語の説明"
-                  tone={
-                    settings.languages.some((l) => l.unavailable)
-                      ? "warn"
-                      : "info"
-                  }
-                >
-                  <span>言語の判定が不確かな発話はこの言語で認識します。</span>
-                  {settings.languages
-                    .filter((l) => l.unavailable)
-                    .map((l) => (
-                      <span key={l.code}>
-                        {l.label}: {l.unavailable}
-                      </span>
-                    ))}
-                </InfoTip>
-              </span>
-              <span className={styles.scope}>共通既定</span>
-            </div>
-            <select
-              id="primary-language"
-              className={styles.select}
-              value={settings.primaryLanguage}
-              onChange={(e) =>
-                void onCommand({
-                  type: "SetRecognitionOptions",
-                  mode: null,
-                  primaryLanguage: e.target.value,
-                })
-              }
-            >
-              {settings.languages.map((l) => (
-                <option
-                  key={l.code}
-                  value={l.code}
-                  disabled={l.unavailable != null}
-                >
-                  {l.unavailable ? `${l.label}（選べません）` : l.label}
-                </option>
-              ))}
-            </select>
-          </div>
+                <option value="">アプリ共通に従う</option>
+                {RECOGNITION_MODES.map(([mode, label]) => (
+                  <option key={mode} value={mode}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
           {projectToggle(
             "english",
             "英語モデル",
@@ -705,60 +832,95 @@ export function AsrSettingsPane({
             settings.effectiveNormalize,
             "normalization",
           )}
+        </Group>
 
-          <>
-              <hr className={styles.divider} />
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <span className={styles.labelRow}>
-                    <label className={styles.label} htmlFor="recognition-mode">
-                      既定の認識モード
-                    </label>
-                    <InfoTip label="認識モードの説明">
-                      <span>
-                        {RECOGNITION_MODE_HINTS[settings.recognitionMode]}
+        <Group title="すべてのプロジェクトの既定">
+          <Row
+            label="既定の認識モード"
+            htmlFor="recognition-mode"
+            scope="app"
+            desc={RECOGNITION_MODE_HINTS[settings.recognitionMode]}
+            tip={
+              settings.recognitionModeNote && (
+                <InfoTip label="認識モードの説明">
+                  <span>{settings.recognitionModeNote}</span>
+                </InfoTip>
+              )
+            }
+            control={
+              <select
+                id="recognition-mode"
+                className={styles.select}
+                value={settings.recognitionMode}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetRecognitionOptions",
+                    mode: e.target.value as RecognitionMode,
+                    primaryLanguage: null,
+                  })
+                }
+              >
+                {RECOGNITION_MODES.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            }
+            below={
+              inputModeUsedText(settings.inputModeUsed) && (
+                <span className={styles.desc} data-testid="input-mode-used">
+                  {inputModeUsedText(settings.inputModeUsed)}
+                </span>
+              )
+            }
+          />
+          <Row
+            label="主言語"
+            htmlFor="primary-language"
+            scope="app"
+            desc="言語の判定が不確かな発話はこの言語で認識します。"
+            tip={
+              languageWarns && (
+                <InfoTip label="主言語の説明" tone="warn">
+                  {settings.languages
+                    .filter((l) => l.unavailable)
+                    .map((l) => (
+                      <span key={l.code}>
+                        {l.label}: {l.unavailable}
                       </span>
-                      {settings.recognitionModeNote && (
-                        <span>{settings.recognitionModeNote}</span>
-                      )}
-                    </InfoTip>
-                  </span>
-                  <span className={styles.scope}>共通既定</span>
-                </div>
-                <select
-                  id="recognition-mode"
-                  className={styles.select}
-                  value={settings.recognitionMode}
-                  onChange={(e) =>
-                    void onCommand({
-                      type: "SetRecognitionOptions",
-                      mode: e.target.value as RecognitionMode,
-                      primaryLanguage: null,
-                    })
-                  }
-                >
-                  {RECOGNITION_MODES.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                {inputModeUsedText(settings.inputModeUsed) && (
-                  <span className={styles.scope} data-testid="input-mode-used">
-                    {inputModeUsedText(settings.inputModeUsed)}
-                  </span>
-                )}
-              </div>
+                    ))}
+                </InfoTip>
+              )
+            }
+            control={
+              <select
+                id="primary-language"
+                className={styles.select}
+                value={settings.primaryLanguage}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetRecognitionOptions",
+                    mode: null,
+                    primaryLanguage: e.target.value,
+                  })
+                }
+              >
+                {settings.languages.map((l) => (
+                  <option key={l.code} value={l.code} disabled={l.unavailable != null}>
+                    {l.unavailable ? `${l.label}（選べません）` : l.label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          {appToggle("english", "英語モデル", settings.english)}
+          {appToggle("normalize", "正文化", settings.normalize)}
+        </Group>
+      </Section>
 
-          </>
-        </Section>
-
-        <Section
-          title="話者・辞書"
-          icon={Users}
-          defaultOpen={false}
-          info={<span>線より下（ホットワード・用語の候補）はアプリ共通です。</span>}
-        >
+      <Section category="speakers" defaultOpen={false}>
+        <Group title="このプロジェクト">
           {projectToggle(
             "speakers",
             "話者識別",
@@ -766,241 +928,223 @@ export function AsrSettingsPane({
             settings.effectiveSpeakers,
             "diarization",
           )}
-          <div className={styles.field}>
-            <div className={styles.fieldHead}>
-              <label className={styles.label} htmlFor="known-speakers">
-                既知話者候補
-              </label>
-              <span className={styles.scope}>
-                {knownIds == null ? "共通既定" : "プロジェクト"}
-              </span>
-            </div>
-            <select
-              id="known-speakers"
-              className={styles.select}
-              value={knownIds == null ? "" : "limited"}
-              onChange={(e) =>
-                void onCommand({
-                  type: "SetProjectKnownSpeakers",
-                  profileIds:
-                    e.target.value === ""
-                      ? null
-                      : activeProfiles.map((p) => p.id),
-                })
-              }
-            >
-              <option value="">限定しない</option>
-              <option value="limited" disabled={activeProfiles.length === 0}>
-                登録話者に限定
-              </option>
-            </select>
-            {knownIds != null && (
-              <div className={styles.chips}>
-                {activeProfiles.map((profile) => {
-                  const selected = knownIds.includes(profile.id);
-                  return (
-                    <button
-                      key={profile.id}
-                      type="button"
-                      aria-pressed={selected}
-                      className={[
-                        styles.chip,
-                        selected ? styles.chipOn : "",
-                      ].join(" ")}
-                      onClick={() => {
-                        const next = selected
-                          ? knownIds.filter((id) => id !== profile.id)
-                          : [...knownIds, profile.id];
-                        void onCommand({
-                          type: "SetProjectKnownSpeakers",
-                          profileIds: next,
-                        }).then((result) => {
-                          if (
-                            result.status === "rejected" &&
-                            result.code === "UnknownVoiceprint"
-                          ) {
-                            void onCommand({ type: "RefreshVoiceprints" });
-                          }
-                        });
-                      }}
-                    >
-                      {profile.displayName}
-                    </button>
-                  );
-                })}
-                {settings.knownSpeakers
-                  ?.filter((s) => !s.available)
-                  .map((s) => (
-                    <span key={s.id} className={styles.chipMissing}>
-                      {s.name}（見つかりません）
-                    </span>
-                  ))}
-              </div>
-            )}
-          </div>
-          <div className={styles.field}>
-            <div className={styles.fieldHead}>
-              <span className={styles.labelRow}>
-                <span className={styles.label}>追加辞書</span>
-                {featureNote(features, "dictionaryLive") && (
-                  <InfoTip
-                    label="追加辞書の反映"
-                    tone={
-                      featureWarns(features, "dictionaryLive") ? "warn" : "info"
-                    }
-                  >
-                    {featureNote(features, "dictionaryLive")}
-                  </InfoTip>
-                )}
-              </span>
-              <span className={styles.scopeStrong}>プロジェクト</span>
-            </div>
-            <div className={styles.valueBox}>
-              {settings.projectDictionaries.length === 0
+          <Row
+            label="既知話者候補"
+            htmlFor="known-speakers"
+            scope={knownIds == null ? "app" : "project"}
+            desc="登録話者に限定すると、識別がその中から選ばれます。"
+            control={
+              <select
+                id="known-speakers"
+                className={styles.select}
+                value={knownIds == null ? "" : "limited"}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetProjectKnownSpeakers",
+                    profileIds:
+                      e.target.value === ""
+                        ? null
+                        : activeProfiles.map((p) => p.id),
+                  })
+                }
+              >
+                <option value="">限定しない</option>
+                <option value="limited" disabled={activeProfiles.length === 0}>
+                  登録話者に限定
+                </option>
+              </select>
+            }
+            below={
+              knownIds != null && (
+                <div className={styles.chips}>
+                  {activeProfiles.map((profile) => {
+                    const selected = knownIds.includes(profile.id);
+                    return (
+                      <button
+                        key={profile.id}
+                        type="button"
+                        aria-pressed={selected}
+                        className={[styles.chip, selected ? styles.chipOn : ""].join(" ")}
+                        onClick={() => {
+                          const next = selected
+                            ? knownIds.filter((id) => id !== profile.id)
+                            : [...knownIds, profile.id];
+                          void onCommand({
+                            type: "SetProjectKnownSpeakers",
+                            profileIds: next,
+                          }).then((result) => {
+                            if (
+                              result.status === "rejected" &&
+                              result.code === "UnknownVoiceprint"
+                            ) {
+                              void onCommand({ type: "RefreshVoiceprints" });
+                            }
+                          });
+                        }}
+                      >
+                        {profile.displayName}
+                      </button>
+                    );
+                  })}
+                  {settings.knownSpeakers
+                    ?.filter((s) => !s.available)
+                    .map((s) => (
+                      <span key={s.id} className={styles.chipMissing}>
+                        {s.name}（見つかりません）
+                      </span>
+                    ))}
+                </div>
+              )
+            }
+          />
+          <Row
+            label="追加辞書"
+            scope="project"
+            tip={
+              featureNote(features, "dictionaryLive") && (
+                <InfoTip
+                  label="追加辞書の反映"
+                  tone={featureWarns(features, "dictionaryLive") ? "warn" : "info"}
+                >
+                  {featureNote(features, "dictionaryLive")}
+                </InfoTip>
+              )
+            }
+            desc={
+              settings.projectDictionaries.length === 0
                 ? "選んでいません"
                 : settings.projectDictionaries
-                    .map(
-                      (d) =>
-                        `${d.name}${d.available ? "" : "（見つかりません）"}`,
-                    )
-                    .join("、")}
-            </div>
-          </div>
-
-          {onOpenLibrary && (
-            <div className={styles.links}>
-              <button
-                type="button"
-                className={styles.link}
-                onClick={() => onOpenLibrary("voiceprints")}
-              >
-                話者ライブラリ
-              </button>
-              <button
-                type="button"
-                className={styles.link}
-                onClick={() => onOpenLibrary("dictionaries")}
-              >
-                辞書ライブラリ
-              </button>
-            </div>
-          )}
-          <>
-              <hr className={styles.divider} />
-              <div className={styles.field}>
-                <span className={styles.labelRow}>
-                  <label className={styles.label} htmlFor="hotwords">
-                    ホットワード
-                  </label>
-                  <InfoTip
-                    label="ホットワードの反映"
-                    tone={featureWarns(features, "hotwordsLive") ? "warn" : "info"}
+                    .map((d) => `${d.name}${d.available ? "" : "（見つかりません）"}`)
+                    .join("、")
+            }
+            control={
+              onOpenLibrary && (
+                <div className={styles.links}>
+                  <button
+                    type="button"
+                    className={styles.link}
+                    onClick={() => onOpenLibrary("voiceprints")}
                   >
-                    <span>{applyLabel(settings.hotwordsApply)}</span>
-                    {featureNote(features, "hotwordsLive") && (
-                      <span>{featureNote(features, "hotwordsLive")}</span>
-                    )}
-                  </InfoTip>
-                </span>
-                <div className={styles.inline}>
-                  <input
-                    id="hotwords"
-                    className={styles.input}
-                    value={hotwordsValue}
-                    placeholder="読点かカンマで区切る"
-                    onChange={(e) => setHotwordsDraft(e.target.value)}
-                  />
-                  <Button
-                    disabled={hotwordsDraft == null}
-                    onClick={() => {
-                      const terms = hotwordsValue
-                        .split(/[,、]/)
-                        .map((t) => t.trim())
-                        .filter(Boolean);
-                      void onCommand({ type: "SetHotwords", terms });
-                      setHotwordsDraft(null);
-                    }}
+                    話者ライブラリ
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.link}
+                    onClick={() => onOpenLibrary("dictionaries")}
                   >
-                    適用
-                  </Button>
+                    辞書ライブラリ
+                  </button>
                 </div>
-                {settings.rejectedHotwords.length > 0 && (
-                  <span className={styles.warn}>
-                    使えなかった語: {settings.rejectedHotwords.join("、")}
-                  </span>
+              )
+            }
+          />
+        </Group>
+
+        <Group title="すべてのプロジェクトの既定">
+          {appToggle("speakers", "話者識別", settings.speakers)}
+          <Row
+            label="ホットワード"
+            htmlFor="hotwords"
+            scope="app"
+            desc="認識で優先する語。読点かカンマで区切ります。"
+            tip={
+              <InfoTip
+                label="ホットワードの反映"
+                tone={featureWarns(features, "hotwordsLive") ? "warn" : "info"}
+              >
+                <span>{applyLabel(settings.hotwordsApply)}</span>
+                {featureNote(features, "hotwordsLive") && (
+                  <span>{featureNote(features, "hotwordsLive")}</span>
                 )}
-              </div>
-
-              <div className={styles.toggleRow}>
-                <div className={styles.toggleText}>
-                  <span className={styles.labelRow}>
-                    <span className={styles.label}>用語の候補を出す</span>
-                    {featureNote(features, "contextCorrection") && (
-                      <InfoTip
-                        label="用語の候補の状態"
-                        tone={
-                          featureWarns(features, "contextCorrection")
-                            ? "warn"
-                            : "info"
-                        }
-                      >
-                        {featureNote(features, "contextCorrection")}
-                      </InfoTip>
-                    )}
-                  </span>
-                  <span className={styles.scope}>共通既定</span>
-                </div>
-                <Toggle
-                  checked={settings.suggestTerms}
-                  label="用語の候補を出す"
-                  onChange={(value) => setApp({ suggestTerms: value })}
+              </InfoTip>
+            }
+            control={
+              <div className={styles.inputGroup}>
+                <input
+                  id="hotwords"
+                  className={styles.groupInput}
+                  value={hotwordsValue}
+                  placeholder="例: 議事録、Tauri"
+                  onChange={(e) => setHotwordsDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && hotwordsDraft != null) applyHotwords();
+                  }}
                 />
+                <button
+                  type="button"
+                  className={styles.groupButton}
+                  disabled={hotwordsDraft == null}
+                  onClick={applyHotwords}
+                >
+                  適用
+                </button>
               </div>
+            }
+            below={
+              settings.rejectedHotwords.length > 0 && (
+                <span className={styles.warn}>
+                  使えなかった語: {settings.rejectedHotwords.join("、")}
+                </span>
+              )
+            }
+          />
+          <Row
+            label="用語の候補を出す"
+            scope="app"
+            desc="文脈から、辞書に登録すると良い語を提案します。"
+            tip={
+              featureNote(features, "contextCorrection") && (
+                <InfoTip
+                  label="用語の候補の状態"
+                  tone={featureWarns(features, "contextCorrection") ? "warn" : "info"}
+                >
+                  {featureNote(features, "contextCorrection")}
+                </InfoTip>
+              )
+            }
+            control={
+              <Toggle
+                checked={settings.suggestTerms}
+                label="用語の候補を出す"
+                onChange={(value) => setApp({ suggestTerms: value })}
+              />
+            }
+          />
+        </Group>
+      </Section>
 
-          </>
-        </Section>
+      <Section
+        category="engine"
+        defaultOpen={engineRows.some((r) => r.tone === "limited")}
+        info={
+          <span>
+            英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
+          </span>
+        }
+      >
+        <EngineDetails rows={engineRows} />
+        <Row
+          label="設定の反映"
+          desc="設定を変えたあと、認識エンジンに反映した状態です。"
+          control={
+            <span
+              className={[
+                styles.status,
+                settings.engine.kind === "applied"
+                  ? styles.statusOk
+                  : settings.engine.kind === "failed"
+                    ? styles.statusLimited
+                    : styles.statusBusy,
+              ].join(" ")}
+            >
+              {applyLabel(settings.engine)}
+            </span>
+          }
+        />
+      </Section>
 
-        <Section
-          title="エンジン"
-          icon={Cpu}
-          defaultOpen={engineRows.some((r) => r.tone === "limited")}
-          info={<span>線より下はすべてのプロジェクトの既定です。</span>}
-        >
-          <EngineDetails rows={engineRows} />
-          <>
-              <hr className={styles.divider} />
-              {(
-                [
-                  ["english", "英語モデル", settings.english],
-                  ["speakers", "話者識別", settings.speakers],
-                  ["normalize", "正文化", settings.normalize],
-                ] as const
-              ).map(([key, label, value]) => (
-                <div key={key} className={styles.toggleRow}>
-                  <div className={styles.toggleText}>
-                    <span className={styles.label}>{label}</span>
-                    <span className={styles.scope}>共通既定</span>
-                  </div>
-                  <Toggle
-                    checked={value}
-                    label={`共通既定: ${label}`}
-                    disabled={
-                      key === "english" && Boolean(settings.englishUnavailable)
-                    }
-                    onChange={(v) => setApp({ [key]: v })}
-                  />
-                </div>
-              ))}
-              <p className={styles.note}>
-                認識エンジン: {applyLabel(settings.engine)}
-              </p>
-          </>
-        </Section>
-
-        {extras}
-      </div>
-    </aside>
-    </CardSections.Provider>
+      {extras}
+    </>,
   );
 }
 
@@ -1023,60 +1167,59 @@ function SaveSettings({
     void onCommand({ type: "SetBackupInterval", minutes });
   };
   if (!backups) {
-    return <p className={styles.note}>プロジェクトを開くと変えられます。</p>;
+    return <p className={styles.loading}>プロジェクトを開くと変えられます。</p>;
   }
   return (
     <>
-      <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <label className={styles.label} htmlFor="autosave-minutes">
-            自動保存
-          </label>
-        </div>
-        <select
-          id="autosave-minutes"
-          className={styles.select}
-          value={backups.autosaveMinutes == null ? "" : String(backups.autosaveMinutes)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            void onCommand({
-              type: "SetAutosaveInterval",
-              minutes: raw === "" ? null : Number(raw),
-            });
-          }}
-        >
-          <option value="">しない（既定）</option>
-          {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
-            <option key={m} value={m}>
-              {m} 分ごと
-            </option>
-          ))}
-        </select>
-        <span className={styles.scope}>保存先のあるプロジェクトだけ</span>
-      </div>
-      <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <label className={styles.label} htmlFor="backup-minutes">
-            バックアップの間隔
-          </label>
-        </div>
-        <span className={styles.gapRow}>
-          <input
-            id="backup-minutes"
-            className={styles.input}
-            type="number"
-            min={10}
-            step={10}
-            value={shown}
-            onChange={(e) => setIntervalDraft(e.target.value)}
-            onBlur={commitInterval}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commitInterval();
+      <Row
+        label="自動保存"
+        htmlFor="autosave-minutes"
+        desc="保存先のあるプロジェクトだけ自動で上書き保存します。"
+        control={
+          <select
+            id="autosave-minutes"
+            className={styles.select}
+            value={backups.autosaveMinutes == null ? "" : String(backups.autosaveMinutes)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              void onCommand({
+                type: "SetAutosaveInterval",
+                minutes: raw === "" ? null : Number(raw),
+              });
             }}
-          />
-          <span className={styles.scope}>分（10 分以上）</span>
-        </span>
-      </div>
+          >
+            <option value="">しない（既定）</option>
+            {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
+              <option key={m} value={m}>
+                {m} 分ごと
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <Row
+        label="バックアップの間隔"
+        htmlFor="backup-minutes"
+        desc="10 分以上で指定します。"
+        control={
+          <span className={styles.unitInput}>
+            <input
+              id="backup-minutes"
+              className={styles.number}
+              type="number"
+              min={10}
+              step={10}
+              value={shown}
+              onChange={(e) => setIntervalDraft(e.target.value)}
+              onBlur={commitInterval}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitInterval();
+              }}
+            />
+            <span className={styles.unit}>分</span>
+          </span>
+        }
+      />
     </>
   );
 }

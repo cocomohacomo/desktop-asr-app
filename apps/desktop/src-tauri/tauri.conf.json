@@ -63,7 +63,7 @@
         }
       },
       "webviewInstallMode": {
-        "type": "downloadBootstrapper",
+        "type": "offlineInstaller",
         "silent": true
       }
     }

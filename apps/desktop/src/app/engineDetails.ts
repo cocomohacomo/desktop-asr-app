@@ -14,7 +14,8 @@ export interface EngineDetailRow {
   detail?: string;
   /** 制限を解く条件。 */
   remedy?: string;
-  tone: "ok" | "busy" | "limited";
+  /** ok: 使える（緑）、idle: 待機（黄）、busy: 準備・処理中（黄）、limited: 制限・使えない（赤）。 */
+  tone: "ok" | "idle" | "busy" | "limited";
 }
 
 export const FEATURE_LABELS: Record<FeatureKey, string> = {
@@ -85,7 +86,7 @@ function offlineRow(status: StatusView): EngineDetailRow {
         label,
         stateLabel: "待機（未読み込み）",
         detail: "メモリを空けるため、使うときに読み込みます。",
-        tone: "ok",
+        tone: "idle",
       };
     case "loading":
       return { label, stateLabel: "読み込み中", tone: "busy" };

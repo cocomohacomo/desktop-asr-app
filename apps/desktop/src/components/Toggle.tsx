@@ -7,7 +7,7 @@ export interface ToggleProps {
   onChange: (checked: boolean) => void;
 }
 
-/** ui-library.pen の Toggle（36×20 のスイッチ）。 */
+/** スイッチ（40×22、オンはアクセント色でつまみが滑る）。 */
 export function Toggle({ checked, label, disabled, onChange }: ToggleProps) {
   return (
     <button

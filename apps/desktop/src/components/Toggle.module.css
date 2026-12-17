@@ -1,29 +1,66 @@
+/* スイッチ（40×22）。オンはアクセント色、つまみは滑らかに動く。 */
 .toggle {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  width: 36px;
-  height: 20px;
-  padding: 2px;
+  width: 40px;
+  height: 22px;
+  padding: 0;
   border: none;
-  border-radius: 10px;
-  background: var(--border-strong);
+  border-radius: 999px;
+  background: #cbd5e1;
   cursor: pointer;
+  transition: background-color 180ms ease;
 }
 
-.on {
-  justify-content: flex-end;
-  background: var(--text-primary);
+:global(:root[data-theme="dark"]) .toggle {
+  background: #4b5563;
+}
+
+.toggle:hover:not(:disabled) {
+  background: #94a3b8;
+}
+
+.on,
+.on:hover:not(:disabled),
+:global(:root[data-theme="dark"]) .on {
+  background: var(--accent);
+}
+
+.on:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .toggle:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .knob {
-  width: 16px;
-  height: 16px;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--bg-panel);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.on .knob {
+  transform: translateX(18px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle,
+  .knob {
+    transition: none;
+  }
 }

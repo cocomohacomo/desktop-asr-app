@@ -36,17 +36,30 @@ describe("AsrSettingsPane", () => {
     expect(html).toContain('aria-modal="true"');
   });
 
-  it("ワークスペースではカードにして、ホットワードや共通既定まですべて出す", () => {
+  it("ワークスペースでは左に分類、右に 1 列の行で、すべて表示が既定", () => {
     const html = render(true);
+    expect(html).toContain('aria-label="設定の分類"');
+    expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("aria-pressed");
     expect(html).toContain("ホットワード");
     expect(html).toContain("既定の認識モード");
-    expect(html).not.toContain("共通既定（すべてのプロジェクト）");
-    expect(html).toContain('aria-label="認識の補足"');
     expect(html).toContain("話者ライブラリ");
     expect(html).not.toMatch(/sectionHeader/);
     for (const title of ["音声入力", "保存とバックアップ", "キーボードショートカット", "設定とデータの管理"]) {
       expect(html).toContain(`aria-label="${title}"`);
     }
+  });
+
+  it("範囲は項目ごとのバッジで示し、プロジェクトと既定をまとまりに分ける", () => {
+    const html = render(true);
+    for (const label of ["この PC", "アプリ共通", "プロジェクト"]) {
+      expect(html).toContain(`>${label}</span>`);
+    }
+    expect(html).toContain('aria-label="このプロジェクト"');
+    expect(html).toContain('aria-label="すべてのプロジェクトの既定"');
+    // 英語モデル・話者識別・正文化の既定は、エンジンの節でなく各節の「既定」に一度だけ置く
+    expect(html.match(/aria-label="アプリ共通の既定: 英語モデル"/g)).toHaveLength(1);
+    expect(html.match(/aria-label="アプリ共通の既定: 話者識別"/g)).toHaveLength(1);
+    expect(html).toContain('role="switch"');
   });
 });
