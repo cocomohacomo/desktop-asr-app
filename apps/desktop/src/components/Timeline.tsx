@@ -163,12 +163,19 @@ export function Timeline({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // 描いている範囲（前後に表示の高さ以上の余白がある）。スクロールのたびに描き直すと
+    // 本文との連動・ドラッグでコマが落ちてちらつくので、余白の半分を越えて動いたときだけ描き直す。
+    let drawn = { top: -Infinity, height: 0 };
+    const stale = () =>
+      el.clientHeight !== drawn.height ||
+      Math.abs(el.scrollTop - drawn.top) > Math.max(OVERSCAN, el.clientHeight) / 2;
     const update = () => {
-      setView({ top: el.scrollTop, height: el.clientHeight });
+      drawn = { top: el.scrollTop, height: el.clientHeight };
+      setView(drawn);
     };
-    // スクロールの通知は描画の前に来る。その場で描き直して、帯が 1 コマ遅れて空かないようにする。
+    // スクロールの通知は描画の前に来る。描き直すときはその場で描いて、帯が 1 コマ遅れて空かないようにする。
     const onScroll = () => {
-      flushSync(update);
+      if (stale()) flushSync(update);
     };
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;

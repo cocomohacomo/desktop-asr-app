@@ -147,31 +147,27 @@ export function LeaderLines({
       return top + Math.min(4, (bottom - top) / 2);
     };
 
-    /** 中央の前後の 2 発話（1 行目の中央どうし）と、そのあいだの割合。 */
-    const textBracket = (segments: readonly SegmentView[], y: number) => {
-      let lo = 0;
-      let hi = segments.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        const box = segmentBox(segments[mid]!.id);
-        if (box && box.firstLine <= y) lo = mid + 1;
-        else hi = mid;
-      }
-      const i = Math.max(0, lo - 1);
-      const j = Math.min(segments.length - 1, i + 1);
-      const a = segmentBox(segments[i]!.id);
-      const b = segmentBox(segments[j]!.id);
-      if (!a || !b) return null;
-      const t =
-        j === i || b.firstLine <= a.firstLine
-          ? 0
-          : Math.min(1, Math.max(0, (y - a.firstLine) / (b.firstLine - a.firstLine)));
-      return { i, j, t, a: a.firstLine, b: b.firstLine };
+    /**
+     * 本文の同じ行に並ぶ発話のまとまり [start, next)。1 行目の高さが同じ発話を 1 つの行として扱う。
+     * 同じ行の発話どうしで割合を取ると幅が 0 になり、行をまたぐたびにタイムラインが跳ぶため。
+     */
+    const lineGroup = (segments: readonly SegmentView[], i: number) => {
+      const line = segmentBox(segments[i]!.id)?.firstLine;
+      if (line === undefined) return null;
+      const same = (k: number) => {
+        const box = segmentBox(segments[k]!.id);
+        return box !== null && Math.abs(box.firstLine - line) < 2;
+      };
+      let start = i;
+      while (start > 0 && same(start - 1)) start -= 1;
+      let next = i + 1;
+      while (next < segments.length && same(next)) next += 1;
+      return { start, next, line };
     };
 
     /**
-     * 本文の中央にある発話の引出線が水平になるようにタイムラインを動かす。
-     * 中央が 2 つの発話の 1 行目のあいだにあるときは、帯の位置を割合で補って滑らかにつなぐ。
+     * 本文の中央にある行の引出線が水平になるようにタイムラインを動かす。
+     * 行と次の行のあいだは、行の先頭の発話どうしの帯の位置を割合で補って滑らかにつなぐ。
      */
     const syncFromText = () => {
       const { segments, rate, pps } = state.current;
@@ -179,18 +175,34 @@ export function LeaderLines({
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
       const anchor = centerY(body);
-      const hit = textBracket(segments, anchor);
-      if (!hit) return;
-      const ya = bandY(segments[hit.i]!, rate, pps);
-      const yb = bandY(segments[hit.j]!, rate, pps);
-      // 前の発話より上（先頭の発話の 1 行目が中央より下）なら、その差だけずらす。
-      const before = hit.i === 0 && anchor < hit.a ? anchor - hit.a : 0;
-      const target = ya + (yb - ya) * hit.t + before;
+      let lo = 0;
+      let hi = segments.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const box = segmentBox(segments[mid]!.id);
+        if (box && box.firstLine <= anchor) lo = mid + 1;
+        else hi = mid;
+      }
+      const group = lineGroup(segments, Math.max(0, lo - 1));
+      if (!group) return;
+      const ya = bandY(segments[group.start]!, rate, pps);
+      let target: number;
+      if (lo === 0 || group.next >= segments.length) {
+        // 先頭の行より上・最後の行より下は、そのままの差だけずらす。
+        target = ya + (anchor - group.line);
+      } else {
+        const b = segmentBox(segments[group.next]!.id);
+        if (!b) return;
+        const yb = bandY(segments[group.next]!, rate, pps);
+        const span = b.firstLine - group.line;
+        const t = span <= 0 ? 0 : Math.min(1, Math.max(0, (anchor - group.line) / span));
+        target = ya + (yb - ya) * t;
+      }
       const t = tl.getBoundingClientRect();
       setScroll(tl, target - (anchor - t.top - tl.clientTop));
     };
 
-    /** タイムラインの中央の高さにある帯の発話の 1 行目を本文の中央へ動かす（syncFromText の逆）。 */
+    /** タイムラインの中央の高さにある帯から本文の行を中央へ動かす（syncFromText の逆）。 */
     const syncFromTimeline = () => {
       const { segments, rate, pps } = state.current;
       const tl = timelineRef.current;
@@ -206,16 +218,19 @@ export function LeaderLines({
         if (bandY(segments[mid]!, rate, pps) <= y) lo = mid + 1;
         else hi = mid;
       }
-      const i = Math.max(0, lo - 1);
-      const j = Math.min(segments.length - 1, i + 1);
-      const ya = bandY(segments[i]!, rate, pps);
-      const yb = bandY(segments[j]!, rate, pps);
-      const a = segmentBox(segments[i]!.id);
-      const b = segmentBox(segments[j]!.id);
-      if (!a || !b) return;
-      const ratio = j === i || yb <= ya ? 0 : Math.min(1, Math.max(0, (y - ya) / (yb - ya)));
-      const before = i === 0 && y < ya ? y - ya : 0;
-      const target = a.firstLine + (b.firstLine - a.firstLine) * ratio + before;
+      const group = lineGroup(segments, Math.max(0, lo - 1));
+      if (!group) return;
+      const ya = bandY(segments[group.start]!, rate, pps);
+      let target: number;
+      if (lo === 0 || group.next >= segments.length) {
+        target = group.line + (y - ya);
+      } else {
+        const b = segmentBox(segments[group.next]!.id);
+        if (!b) return;
+        const yb = bandY(segments[group.next]!, rate, pps);
+        const ratio = yb <= ya ? 0 : Math.min(1, Math.max(0, (y - ya) / (yb - ya)));
+        target = group.line + (b.firstLine - group.line) * ratio;
+      }
       setScroll(body, body.scrollTop + (target - anchor));
     };
 
