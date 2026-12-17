@@ -58,9 +58,6 @@
   margin: 0 0 calc((var(--line-height) - 1) * 1em);
   /* 左は引出線の終わりに話者名をつける（余白なし）。 */
   padding: 0 20px 0 0;
-  /* 画面外の段落は描画を省く。DOM は残すので検索・選択・IME はそのまま使える。 */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 64px;
 }
 
 .noGutter .paragraph {
@@ -324,9 +321,8 @@
   outline: none;
 }
 
-/* 名前欄を編集中の段落: 候補の一覧が切れないよう、描画の省略と重なり順を外す。 */
+/* 名前欄を編集中の段落: 候補の一覧が後ろの段落に隠れないよう、重なり順を上げる。 */
 .paragraphEditing {
   position: relative;
   z-index: 3;
-  content-visibility: visible;
 }
