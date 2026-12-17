@@ -88,7 +88,7 @@ impl<X> UndoHistory<X> {
         self.enforce_budget();
     }
 
-    /// UndoとRedoを合わせた履歴の概算メモリ量。
+    /// `Undo` と `Redo` を合わせた履歴の概算メモリ量。
     pub fn estimated_bytes(&self) -> usize {
         self.undo
             .iter()
@@ -98,7 +98,7 @@ impl<X> UndoHistory<X> {
             })
     }
 
-    /// UndoとRedoを合わせた保持件数。
+    /// `Undo` と `Redo` を合わせた保持件数。
     pub fn len(&self) -> usize {
         self.undo.len() + self.redo.len()
     }
