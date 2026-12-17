@@ -11,6 +11,7 @@ use crate::common::{Id16, Progress, SamplePos};
 pub struct DocumentView {
     /// 文書の版。変更のたびに1ずつ増える。UIは欠番を検出したら再同期する。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub doc_revision: u64,
     pub audio: Option<AudioInfo>,
     /// 時間順。
@@ -79,6 +80,7 @@ pub struct AutoReplaced {
     pub kind: AutoReplacedKind,
     /// 置き換えが起きた `docRevision`。表示を消すタイミングはUIが決める。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub at: u64,
 }
 
@@ -198,6 +200,7 @@ pub enum ContextSlotView {
 pub struct PartialView {
     pub job_id: Id16,
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub generation: u64,
     pub anchor_after_segment_id: Option<Id16>,
     /// 最新Partialのみ（古いものはコアで集約済み）。
@@ -211,8 +214,10 @@ pub struct PartialView {
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPatch {
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub base_revision: u64,
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub doc_revision: u64,
     /// 本文順で連続するSegment群の置き換え。配列の順に適用する。
     pub segment_blocks: Vec<SegmentBlockPatch>,

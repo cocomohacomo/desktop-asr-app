@@ -52,6 +52,20 @@ async fn execute_command(
 
 /// イベントを購読する。最初に文書全体が届き、以後は順に届く。
 /// ウィンドウが閉じて送れなくなったら、コア側で購読を外す。
+/// 送れなかったイベントの扱い。画面が閉じた（チャネルが切れた）なら購読をやめる。
+/// JSON にできない値（JavaScript の number で表せない整数, TYPE-002）はそのイベントだけを
+/// 落として記録し、購読は続ける（1 件の不具合で画面への配送全体を止めない）。
+fn keep_subscription(result: tauri::Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(tauri::Error::Json(error)) => {
+            eprintln!("desktop-asr: イベントを画面へ送れません（契約の値の範囲外）: {error}");
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn subscribe_events(
@@ -60,7 +74,9 @@ fn subscribe_events(
 ) -> Result<u64, String> {
     state
         .0
-        .subscribe_tracked(Box::new(move |event| on_event.send(event.clone()).is_ok()))
+        .subscribe_tracked(Box::new(move |event| {
+            keep_subscription(on_event.send(event.clone()))
+        }))
         .ok_or_else(|| "イベント購読を登録できません。".into())
 }
 
@@ -678,7 +694,9 @@ fn subscribe_stream(
 ) -> Result<u64, String> {
     state
         .0
-        .subscribe_stream_tracked(Box::new(move |event| on_event.send(event.clone()).is_ok()))
+        .subscribe_stream_tracked(Box::new(move |event| {
+            keep_subscription(on_event.send(event.clone()))
+        }))
         .ok_or_else(|| "ストリーム購読を登録できません。".into())
 }
 

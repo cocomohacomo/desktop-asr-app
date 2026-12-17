@@ -7,11 +7,15 @@ use ts_rs::TS;
 ///
 /// TypeScript では `number`。コアは 2^53 未満であることを保証する（48kHz で約5,900年分）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
-pub struct SamplePos(#[ts(type = "number")] pub u64);
+pub struct SamplePos(
+    #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
+    pub u64,
+);
 
 impl SamplePos {
     /// JavaScript の `number` で誤差なく表せる最大値。
-    pub const MAX_SAFE: u64 = (1 << 53) - 1;
+    pub const MAX_SAFE: u64 = crate::wire::MAX_SAFE_INTEGER;
 }
 
 /// 16文字の英小文字・数字のID（Chunk・Segment・話者・Job）。
@@ -32,8 +36,10 @@ pub enum Progress {
     Indeterminate,
     Determinate {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         done: u64,
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         total: u64,
     },
 }

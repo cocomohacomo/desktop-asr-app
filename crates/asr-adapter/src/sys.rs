@@ -308,4 +308,43 @@ mod tests {
         assert_eq!(size_of::<AsrEvent>(), 256);
         assert_eq!(size_of::<AsrConfig>(), 96);
     }
+
+    /// ABI-001: 欄の位置と整列がヘッダー（0.20.0, `asr_c_api.h`）を C コンパイラで測った値と一致する。
+    /// 大きさだけが合って途中の欄がずれる変更（型の入れ替え・並べ替え）を見つける。
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn field_offsets_and_alignment_match_the_c_header() {
+        use std::mem::{align_of, offset_of};
+        assert_eq!(align_of::<AsrEvent>(), 8);
+        assert_eq!(align_of::<AsrConfig>(), 8);
+        let config = [
+            (offset_of!(AsrConfig, model_dir), 0),
+            (offset_of!(AsrConfig, openvino_config), 56),
+            (offset_of!(AsrConfig, sample_rate), 64),
+            (offset_of!(AsrConfig, polish_level), 80),
+            (offset_of!(AsrConfig, max_speech_sec), 84),
+            (offset_of!(AsrConfig, rtf_warn_threshold), 88),
+            (offset_of!(AsrConfig, debug), 92),
+        ];
+        let event = [
+            (offset_of!(AsrEvent, kind), 0),
+            (offset_of!(AsrEvent, text), 8),
+            (offset_of!(AsrEvent, t0_sec), 24),
+            (offset_of!(AsrEvent, rss_bytes), 64),
+            (offset_of!(AsrEvent, speaker_count), 88),
+            (offset_of!(AsrEvent, speech_t0_sec), 96),
+            (offset_of!(AsrEvent, raw_text), 120),
+            (offset_of!(AsrEvent, char_times), 136),
+            (offset_of!(AsrEvent, char_count), 144),
+            (offset_of!(AsrEvent, speaker_confidence), 176),
+            (offset_of!(AsrEvent, t0_unix), 192),
+            (offset_of!(AsrEvent, correction_prob), 216),
+            (offset_of!(AsrEvent, channel), 232),
+            (offset_of!(AsrEvent, language), 240),
+            (offset_of!(AsrEvent, lost_head_sec), 248),
+        ];
+        for (i, (actual, expected)) in config.iter().chain(&event).enumerate() {
+            assert_eq!(actual, expected, "{i} 番目の欄");
+        }
+    }
 }

@@ -321,6 +321,81 @@ fn 開いた後に外部で更新されたら上書きしない() {
     assert_eq!(std::fs::read(&target).unwrap(), changed);
 }
 
+/// ROBUST-001: 大きさと更新日時を保ったままの書き換えも、保存前に見つける。
+#[test]
+fn 大きさと日時が同じままの書き換えでも上書きしない() {
+    let (_dir, target) = saved("same-size-mtime");
+    let opened = open(&target).unwrap();
+    let modified = std::fs::metadata(&target).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&target).unwrap();
+    let at = bytes.len() - 30; // ZIP の中央ディレクトリ（末尾）の中
+    bytes[at] ^= 0x55;
+    std::fs::write(&target, &bytes).unwrap();
+    File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let meta = std::fs::metadata(&target).unwrap();
+    assert_eq!(
+        (meta.len(), meta.modified().unwrap()),
+        (opened.stamp.len, modified)
+    );
+
+    let mut snap = snapshot(None);
+    snap.expected = Some(opened.stamp);
+    assert_eq!(
+        save(&target, &snap).unwrap_err().kind,
+        VdocErrorKind::Conflict
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+}
+
+/// ROBUST-001: 日時を保つ複製で置き換えられた（一時ファイル + rename、削除して作り直し）ことも見つける。
+#[cfg(unix)]
+#[test]
+fn 日時を保った別ファイルへの置き換えも上書きしない() {
+    for recreate in [false, true] {
+        let (dir, target) = saved(if recreate { "recreated" } else { "replaced" });
+        let opened = open(&target).unwrap();
+        let meta = std::fs::metadata(&target).unwrap();
+        let bytes = std::fs::read(&target).unwrap();
+        let replacement = dir.join("other.vdoc");
+        std::fs::write(&replacement, &bytes).unwrap();
+        File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        if recreate {
+            std::fs::remove_file(&target).unwrap();
+        }
+        std::fs::rename(&replacement, &target).unwrap();
+
+        let mut snap = snapshot(None);
+        snap.expected = Some(opened.stamp);
+        assert_eq!(
+            save(&target, &snap).unwrap_err().kind,
+            VdocErrorKind::Conflict,
+            "recreate={recreate}"
+        );
+    }
+}
+
+#[test]
+fn 続けて保存しても自分の保存は競合にならない() {
+    let (_dir, target) = saved("own-saves");
+    let mut stamp = open(&target).unwrap().stamp;
+    for _ in 0..3 {
+        let mut snap = snapshot(None);
+        snap.expected = Some(stamp);
+        stamp = save(&target, &snap).unwrap().project.stamp;
+        assert_eq!(open(&target).unwrap().stamp, stamp);
+    }
+}
+
 // ---- 改変したコンテナ ----
 
 type Entries = Vec<(String, Vec<u8>, CompressionMethod)>;

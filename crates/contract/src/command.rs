@@ -21,18 +21,21 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     CommitSegmentEdit {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         ops: Vec<TextOp>,
     },
     #[serde(rename_all = "camelCase")]
     SplitSegment {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         at: TextPos,
     },
     #[serde(rename_all = "camelCase")]
     MergeSegments {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         segment_ids: Vec<Id16>,
     },
@@ -43,6 +46,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     MoveSegmentBoundary {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         segment_id: Id16,
         to: SamplePos,
@@ -50,6 +54,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     MergeChunks {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         chunk_ids: Vec<Id16>,
     },
@@ -57,6 +62,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     AssignSpeaker {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         target: AssignSpeakerTarget,
         speaker_id: Option<Id16>,
@@ -77,6 +83,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     MergeSpeakers {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         source_id: Id16,
         target_id: Id16,
@@ -86,6 +93,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     DeleteSpeaker {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         speaker_id: Id16,
     },
@@ -100,6 +108,7 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     ApplySuggestion {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         segment_id: Id16,
         suggestion_id: String,

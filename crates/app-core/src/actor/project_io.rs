@@ -750,16 +750,22 @@ fn inspect_asr_recovery_candidates(
                 .find(|binding| binding.journal_id == candidate.journal_id)
             {
                 let lifecycle = match binding.lifecycle {
-                    vdoc::RecoveryLifecycle::Active => "active",
-                    vdoc::RecoveryLifecycle::Interrupted => "interrupted",
-                    vdoc::RecoveryLifecycle::Completed => "completed",
-                    vdoc::RecoveryLifecycle::Cancelled => "cancelled",
+                    vdoc::RecoveryLifecycle::Active => contract::RecoveryLifecycleView::Active,
+                    vdoc::RecoveryLifecycle::Interrupted => {
+                        contract::RecoveryLifecycleView::Interrupted
+                    }
+                    vdoc::RecoveryLifecycle::Completed => {
+                        contract::RecoveryLifecycleView::Completed
+                    }
+                    vdoc::RecoveryLifecycle::Cancelled => {
+                        contract::RecoveryLifecycleView::Cancelled
+                    }
                 };
                 replayable.push(contract::AsrRecoveryCandidateView {
                     journal_id: candidate.journal_id,
                     job_id: binding.job_id.clone(),
                     generation: binding.generation,
-                    lifecycle: lifecycle.into(),
+                    lifecycle,
                 });
             }
         }

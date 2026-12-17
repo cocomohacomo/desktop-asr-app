@@ -106,6 +106,32 @@ impl DecodedAudio {
     }
 }
 
+/// 版の照合（ABI-001）。同じ major で、写しを作ったヘッダーの版以降であること。
+/// 0.x でも、構造体の欄は末尾にだけ足される約束なので、新しい minor は受け付ける。
+fn check_version(version: &str) -> Result<()> {
+    fn parse(text: &str) -> Option<(u64, u64, u64)> {
+        let core = text.split(['-', '+', ' ']).next()?;
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+        let parsed = (parts.next()??, parts.next()??, parts.next()??);
+        parts.next().is_none().then_some(parsed)
+    }
+    let expected = parse(sys::HEADER_VERSION).expect("HEADER_VERSION は x.y.z");
+    let Some(actual) = parse(version) else {
+        return Err(AsrError::Incompatible(format!(
+            "ライブラリの版を読めません: {version:?}（想定 {} 以降）",
+            sys::HEADER_VERSION
+        )));
+    };
+    if actual.0 != expected.0 || actual < expected {
+        return Err(AsrError::Incompatible(format!(
+            "ライブラリの版 {version} は使えません（想定 {} 以降、major {}）",
+            sys::HEADER_VERSION,
+            expected.0
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn cstring(text: &str) -> Result<CString> {
     CString::new(text).map_err(|_| AsrError::InvalidOptions(format!("NUL を含みます: {text}")))
 }
@@ -136,6 +162,7 @@ impl Library {
             diarization_available: diarization != 0,
             seal_available: seal != 0,
         };
+        check_version(&info.version)?;
         // 欄は末尾にだけ足される: ネイティブが写し以上なら、写しの範囲は読める。
         if info.event_struct_size < size_of::<sys::AsrEvent>() {
             return Err(AsrError::Incompatible(format!(
@@ -150,6 +177,16 @@ impl Library {
             return Err(AsrError::Incompatible(
                 "AsrConfig の大きさを取得できません".into(),
             ));
+        }
+        // 写しより小さい AsrConfig のライブラリは、写しの末尾の設定を黙って読まない（ABI-001）。
+        if info.config_struct_size < size_of::<sys::AsrConfig>() {
+            return Err(AsrError::Incompatible(format!(
+                "AsrConfig がネイティブ {} バイト < 想定 {} バイト（ライブラリ {}、想定 {} 以降）",
+                info.config_struct_size,
+                size_of::<sys::AsrConfig>(),
+                info.version,
+                sys::HEADER_VERSION
+            )));
         }
         Ok(Self {
             api: Arc::new(api),
@@ -353,5 +390,20 @@ impl Library {
         let mut config = unsafe { config.assume_init() };
         config.enable_diarization = i32::from(options.diarization);
         config
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::check_version;
+
+    #[test]
+    fn 同じ_major_でヘッダー以降の版だけを受け付ける() {
+        for ok in ["0.20.0", "0.20.3", "0.21.0", "0.20.1-rc1", "0.20.0+build.5"] {
+            assert!(check_version(ok).is_ok(), "{ok}");
+        }
+        for bad in ["0.19.9", "1.0.0", "", "0.20", "abc", "0.20.0.1", "0.x.0"] {
+            assert!(check_version(bad).is_err(), "{bad:?}");
+        }
     }
 }

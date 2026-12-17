@@ -15,9 +15,23 @@ pub struct AsrRecoveryCandidateView {
     pub journal_id: String,
     pub job_id: String,
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub generation: u64,
-    /// "active", "interrupted", or "completed".
-    pub lifecycle: String,
+    pub lifecycle: RecoveryLifecycleView,
+}
+
+/// 再起動復旧の候補の状態（TYPE-001）。wire では camelCase の文字列。
+/// 契約は同じ版の Core と UI のあいだだけで使うので、未知の値は読み込みで拒否する
+/// （値を足すときは契約の版を上げる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecoveryLifecycleView {
+    /// 認識中のまま終わっていない（前回のプロセスが動いていた）。
+    Active,
+    /// 中断された（再開・取り込みの候補）。
+    Interrupted,
+    Completed,
+    Cancelled,
 }
 
 /// 文書・状態イベント。配送順は保証される。
@@ -44,6 +58,7 @@ pub enum CoreEvent {
     #[serde(rename_all = "camelCase")]
     FinalCommitted {
         #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
         doc_revision: u64,
         segment_ids: Vec<Id16>,
     },
@@ -253,8 +268,10 @@ pub struct AudioInspectionView {
     pub channels: Option<u16>,
     /// 長さ（フレーム数）。
     #[ts(type = "number | null")]
+    #[serde(with = "crate::wire::js_safe_opt", default)]
     pub frames: Option<u64>,
     #[ts(type = "number | null")]
+    #[serde(with = "crate::wire::js_safe_opt", default)]
     pub size_bytes: Option<u64>,
     /// 判定の理由・注意（日本語）。
     pub message: Option<String>,
@@ -320,6 +337,7 @@ pub struct RevisionView {
     pub created_at: String,
     /// 保存世代（1 から）。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub generation: u64,
     /// 親から変わった部分。
     pub changed: Vec<RevisionPart>,
@@ -367,8 +385,10 @@ pub struct BackupView {
     pub created_at: String,
     /// バックアップした時点の保存世代（履歴が無ければ 0）。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub generation: u64,
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub size: u64,
     /// バックアップした .vdoc の場所（復元先の既定）。
     pub source: String,
@@ -426,9 +446,11 @@ pub struct RecoveryView {
     pub channels: u16,
     /// 音声の有効な範囲（最後に永続化を確かめた位置までのフレーム数）。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub frames: u64,
     /// 捨てた末尾（書きかけ・破損）のバイト数。
     #[ts(type = "number")]
+    #[serde(with = "crate::wire::js_safe")]
     pub discarded_bytes: u64,
     /// 開けない理由（あれば復旧できない。削除だけできる）。
     pub problem: Option<String>,

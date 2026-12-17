@@ -64,22 +64,55 @@ pub struct Preserved {
 }
 
 /// 開いたときのファイルの状態（保存前に外部で更新されていないかを確かめる, 16.34.14）。
+///
+/// 大きさ・更新日時だけでは、同じ大きさで日時の粒度（FAT の 2 秒など）の内に書き換えられたときや、
+/// 日時を保つ複製（`cp -p`・同期ソフト）を見逃す（ROBUST-001）。そこで次も比べる。
+/// - 末尾 [`TAIL_BYTES`] の SHA-256。.vdoc は ZIP で、末尾の中央ディレクトリに全エントリの CRC32・
+///   大きさ・位置があるので、どのエントリが変わってもここが変わる。ファイル全体は読まない（音声が大きい）。
+/// - ファイルの実体（Unix の device と inode）。別のファイルへの置き換え（一時ファイル + rename）を見つける。
+///   Windows では取れないので `None`（大きさ・日時・末尾で見る）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<SystemTime>,
+    pub tail_sha256: [u8; 32],
+    pub identity: Option<(u64, u64)>,
 }
+
+/// [`FileStamp`] が中身を確かめる末尾の長さ。
+pub const TAIL_BYTES: u64 = 64 * 1024;
 
 impl FileStamp {
     pub(crate) fn of(path: &Path) -> std::io::Result<Self> {
-        let meta = std::fs::metadata(path)?;
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::open(path)?;
+        let meta = file.metadata()?;
+        let len = meta.len();
+        let mut tail = Vec::with_capacity(usize::try_from(len.min(TAIL_BYTES)).unwrap_or(0));
+        file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
+        file.take(TAIL_BYTES).read_to_end(&mut tail)?;
         Ok(Self {
-            len: meta.len(),
+            len,
             // A missing timestamp must not silently weaken optimistic concurrency
             // checks into length-only comparisons.
             modified: Some(meta.modified()?),
+            tail_sha256: Sha256::digest(&tail).into(),
+            identity: identity(&meta),
         })
     }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)] // Windows 版と同じ形にする
+fn identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 /// 開いたプロジェクト。

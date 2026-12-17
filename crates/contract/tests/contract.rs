@@ -63,7 +63,7 @@ fn asr_restart_recovery_command_and_candidate_event_shape() {
             journal_id: "0123456789abcdef0123456789abcdef".into(),
             job_id: "job0000000000001".into(),
             generation: 7,
-            lifecycle: "active".into(),
+            lifecycle: contract::RecoveryLifecycleView::Active,
         }],
     };
     assert_eq!(
@@ -78,6 +78,20 @@ fn asr_restart_recovery_command_and_candidate_event_shape() {
             }]
         })
     );
+    // TYPE-001: lifecycle は決まった値だけ。未知の値は読み込みで拒否する。
+    for (value, wire) in [
+        (contract::RecoveryLifecycleView::Active, "active"),
+        (contract::RecoveryLifecycleView::Interrupted, "interrupted"),
+        (contract::RecoveryLifecycleView::Completed, "completed"),
+        (contract::RecoveryLifecycleView::Cancelled, "cancelled"),
+    ] {
+        assert_eq!(serde_json::to_value(value).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<contract::RecoveryLifecycleView>(json!(wire)).unwrap(),
+            value
+        );
+    }
+    assert!(serde_json::from_value::<contract::RecoveryLifecycleView>(json!("paused")).is_err());
 }
 
 #[test]

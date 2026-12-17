@@ -60,6 +60,7 @@ export type { RecognitionWindowView } from "./RecognitionWindowView";
 export type { RecordingState } from "./RecordingState";
 export type { RecordingStatus } from "./RecordingStatus";
 export type { RecoveryKind } from "./RecoveryKind";
+export type { RecoveryLifecycleView } from "./RecoveryLifecycleView";
 export type { RecoveryView } from "./RecoveryView";
 export type { RejectCode } from "./RejectCode";
 export type { RepresentativeSpeakerView } from "./RepresentativeSpeakerView";
@@ -94,4 +95,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.32.0";
+export const CONTRACT_VERSION = "0.33.0";
