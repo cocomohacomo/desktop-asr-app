@@ -33,7 +33,9 @@ where
         matched += u64::from(lookup(black_box(chunks), black_box(range)));
     }
     black_box(matched);
-    started.elapsed().as_nanos() / u128::from(segments.len())
+    let segment_count =
+        u128::try_from(segments.len()).expect("segment count fits u128");
+    started.elapsed().as_nanos() / segment_count
 }
 
 fn median_ns_per_lookup<F>(chunks: &[SampleRange], segments: &[SampleRange], lookup: F) -> u128
