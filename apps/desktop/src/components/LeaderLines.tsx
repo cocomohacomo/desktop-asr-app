@@ -260,10 +260,36 @@ export function LeaderLines({
     });
     resize.observe(body);
     resize.observe(tl);
+    // 本文の中身の折り返し（行間の変更・入力・フォントの読み込み）でも引き直す。枠の大きさは変わらないため。
+    const reflow = new ResizeObserver(() => api.schedule());
+    const observeContent = () => {
+      reflow.disconnect();
+      for (const child of Array.from(body.children)) reflow.observe(child);
+    };
+    observeContent();
+    const mutation = new MutationObserver((records) => {
+      if (records.some((r) => r.type === "childList" && r.target === body)) {
+        observeContent();
+      }
+      api.schedule();
+    });
+    mutation.observe(body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+    const fonts = window.document.fonts;
+    const onFonts = () => api.schedule();
+    fonts?.addEventListener?.("loadingdone", onFonts);
     return () => {
       body.removeEventListener("scroll", onText);
       tl.removeEventListener("scroll", onLine);
       resize.disconnect();
+      reflow.disconnect();
+      mutation.disconnect();
+      fonts?.removeEventListener?.("loadingdone", onFonts);
       if (frame.current) cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
