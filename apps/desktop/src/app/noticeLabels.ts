@@ -67,6 +67,8 @@ const NOTICE_TITLES: Record<string, string> = {
   recoveryOpened: "復旧したプロジェクトを開きました",
   revisionRestored: "以前の版に戻しました",
   settingsExported: "設定を書き出しました",
+  audioExported: "音声を書き出しました",
+  audioExportFailed: "音声を書き出せませんでした",
   settingsImported: "設定を読み込みました",
   settingsNotSaved: "設定を保存できません",
   settingsUnavailable: "設定を使えません",

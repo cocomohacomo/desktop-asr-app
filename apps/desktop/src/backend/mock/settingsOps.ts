@@ -1,3 +1,4 @@
+import { mockWriteFile } from "./mockFs.ts";
 // ASR 設定・話者・辞書の Mock 操作（APP-12〜15）。
 import type {
   KeyBinding,
@@ -708,6 +709,39 @@ export function handleSettingsCommand(
         { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
       ]);
     }, 900);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ExportAudio") {
+    // Mock: 1 秒の無音の WAV を偽のファイルシステムへ置く（本物はコアが原本を写す）。
+    const rate = 16_000;
+    const bytes = new Uint8Array(44 + rate * 2);
+    const view = new DataView(bytes.buffer);
+    const text = (at: number, value: string) =>
+      [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF");
+    view.setUint32(4, 36 + rate * 2, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    text(36, "data");
+    view.setUint32(40, rate * 2, true);
+    mockWriteFile(command.path, bytes);
+    setTimeout(() => {
+      mutators.emitAll([
+        {
+          type: "Notice",
+          level: "info",
+          code: "audioExported",
+          message: `音声を書き出しました: ${command.path}`,
+        },
+      ]);
+    }, 300);
     return { status: "accepted" };
   }
 

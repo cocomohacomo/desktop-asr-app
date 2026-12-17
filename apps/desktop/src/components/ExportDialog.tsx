@@ -4,7 +4,7 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./ExportDialog.module.css";
 
 export interface ExportChoice {
-  format: Exclude<ExportFormat, "wav">;
+  format: ExportFormat;
   options: TextOptions;
 }
 
@@ -13,13 +13,21 @@ export interface ExportDialogProps {
   segmentCount: number;
   /** 保存先を聞いてから書く（無ければブラウザのダウンロード）。 */
   asksPath: boolean;
+  /** 音声を書き出せるか（音声があり、録音中でない）。 */
+  audioAvailable: boolean;
   onConfirm: (choice: ExportChoice) => void;
   onCancel: () => void;
 }
 
-/** 書き出し: 形式を選ぶ → 保存先（または ダウンロード）。音声はコアの対応待ち。 */
-export function ExportDialog({ segmentCount, asksPath, onConfirm, onCancel }: ExportDialogProps) {
-  const [format, setFormat] = useState<Exclude<ExportFormat, "wav">>("txt");
+/** 書き出し: 形式を選ぶ → 保存先（または ダウンロード）。音声（WAV）はコアが原本から書く。 */
+export function ExportDialog({
+  segmentCount,
+  asksPath,
+  audioAvailable,
+  onConfirm,
+  onCancel,
+}: ExportDialogProps) {
+  const [format, setFormat] = useState<ExportFormat>("txt");
   const [speakers, setSpeakers] = useState(true);
   const [timestamps, setTimestamps] = useState(false);
   // 話者名・時刻を選べるのは段落の形式だけ（字幕・CSV は常に時刻つき）。
@@ -28,15 +36,17 @@ export function ExportDialog({ segmentCount, asksPath, onConfirm, onCancel }: Ex
   return (
     <ConfirmDialog
       title="書き出し"
-      body={`${segmentCount} 件の発話を書き出します。`}
-      confirmLabel={asksPath ? "保存先を選ぶ…" : "ダウンロード"}
-      confirmDisabled={segmentCount === 0}
+      body={
+        format === "wav" ? "録音・取り込んだ音声を書き出します。" : `${segmentCount} 件の発話を書き出します。`
+      }
+      confirmLabel={asksPath || format === "wav" ? "保存先を選ぶ…" : "ダウンロード"}
+      confirmDisabled={format === "wav" ? !audioAvailable || !asksPath : segmentCount === 0}
       onCancel={onCancel}
       onConfirm={() => onConfirm({ format, options: { speakers, timestamps } })}
     >
       <div className={styles.formats} role="radiogroup" aria-label="形式">
         {EXPORT_FORMATS.map((f) => {
-          const disabled = f.format === "wav";
+          const disabled = f.format === "wav" && (!audioAvailable || !asksPath);
           return (
             <label
               key={f.format}
@@ -51,14 +61,16 @@ export function ExportDialog({ segmentCount, asksPath, onConfirm, onCancel }: Ex
                 checked={format === f.format}
                 disabled={disabled}
                 data-autofocus={f.format === "txt" ? "" : undefined}
-                onChange={() => f.format !== "wav" && setFormat(f.format)}
+                onChange={() => setFormat(f.format)}
               />
               <span className={styles.formatText}>
                 <span className={styles.formatLabel}>
                   {f.label}
                   <span className={styles.ext}>.{f.ext}</span>
                 </span>
-                <span className={styles.formatNote}>{disabled ? "コアの対応待ちです" : f.description}</span>
+                <span className={styles.formatNote}>
+                  {disabled ? (audioAvailable ? "保存先を選べないため使えません" : "音声がありません（録音中も不可）") : f.description}
+                </span>
               </span>
             </label>
           );

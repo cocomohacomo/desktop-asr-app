@@ -286,7 +286,7 @@ export const EXPORT_FORMATS: readonly {
   { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。1 発話 1 字幕" },
   { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け" },
   { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
-  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "録音・取り込んだ音声" },
+  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "録音・取り込んだ音声。WAV の原本はそのまま" },
 ];
 
 /** 書き出す中身（音声は除く。音声はコアが書く）。 */

@@ -55,6 +55,10 @@ try {
   const docx = await exported("Word", `${S}/export.docx`);
   if (docx[0] !== 0x50 || docx[1] !== 0x4b) fail("docx が ZIP でない");
   console.log("docx ok:", docx.length, "bytes");
+  // 音声（W1-2）: WAV の原本はバイト単位で同じものが書き出される（コアが別スレッドで書く）。
+  const wav = await exported("音声（WAV）", `${S}/export.wav`);
+  if (!wav.equals(readFileSync(WAV))) fail("書き出した WAV が原本と違う");
+  console.log("wav ok:", wav.length, "bytes");
   await w.shot(`${S}/export.png`);
   console.log("EXPORT OK");
 } catch (e) {

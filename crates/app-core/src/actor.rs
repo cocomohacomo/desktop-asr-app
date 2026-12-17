@@ -27,6 +27,7 @@ use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService};
 const MAX_RECORDS_PER_TURN: usize = 128;
 
 mod app_db;
+mod audio_export;
 mod batch;
 mod edit_journal;
 mod engine;
@@ -204,6 +205,8 @@ enum Message {
     AsrRecoveryInspection(String, u64, Vec<CoreEvent>),
     /// Continue a bounded restart-recovery replay batch on the actor thread.
     ContinueRecovery(u64),
+    /// 音声の書き出しスレッドの結果（W1-2）。
+    AudioExported(Box<audio_export::AudioExportDone>),
     /// バックアップのスレッドの結果。
     BackedUp(Box<Result<vdoc::BackupOutcome, vdoc::VdocError>>),
     /// アプリ管理 DB のバックアップのスレッドの結果（利用者の指示なら `true`）。
@@ -605,6 +608,8 @@ struct Actor {
     app_db: app_db::AppDb,
     /// 作成中の波形の世代と取り消しの合図。
     waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
+    /// 音声を書き出している（W1-2）。終わるまで次の書き出しは受け付けない。
+    audio_exporting: bool,
     /// アクターが作る認識器の状態。
     engine: engine::EngineSlot,
     /// バッチ文字起こし。
@@ -648,6 +653,7 @@ impl Actor {
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),
             waveform_cancel: None,
+            audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
             open_generation: 0,
@@ -879,6 +885,10 @@ impl Actor {
             }
             Message::BackedUp(result) => {
                 let events = self.backup_finished(&result);
+                self.broadcast(&events);
+            }
+            Message::AudioExported(done) => {
+                let events = self.audio_exported(&done);
                 self.broadcast(&events);
             }
             Message::AppDbBackedUp(result, manual) => {
@@ -1888,6 +1898,7 @@ impl Actor {
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
+            Command::ExportAudio { path } => self.export_audio(path),
             Command::RequestInputDevices => {
                 let list = self.input_device_list();
                 (
@@ -2717,6 +2728,7 @@ impl CoreHandle {
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),
             waveform_cancel: None,
+            audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
             open_generation: 0,

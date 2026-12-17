@@ -501,6 +501,12 @@ pub enum Command {
     ExportSettings {
         path: String,
     },
+    /// 開いているプロジェクトの音声を WAV で書き出す（W1-2）。原本が WAV ならそのままの写し、
+    /// それ以外（圧縮音声・録音）は 32 bit float の WAV に直す。別スレッドで書き、終わったら `Notice`
+    /// （`audioExported` / `audioExportFailed`）で知らせる。録音中・音声が無いときは拒否する。
+    ExportAudio {
+        path: String,
+    },
     /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
     /// ホットワード・辞書の語は足す）。1 つでも規則に合わなければ何も変えない。
     ImportSettings {

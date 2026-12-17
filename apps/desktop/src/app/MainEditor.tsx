@@ -199,6 +199,12 @@ export function MainEditor({
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
     const title = session.project?.name ?? "無題";
     const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
+    if (format === "wav") {
+      // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
+      const path = await askExportPath?.(fileName, { label: meta.label, extensions: [meta.ext] });
+      if (path) void session.run({ type: "ExportAudio", path });
+      return;
+    }
     const data = buildExport(format, {
       title,
       segments: doc.segments,
@@ -892,6 +898,7 @@ export function MainEditor({
           <ExportDialog
             segmentCount={session.document?.segments.length ?? 0}
             asksPath={Boolean(backend.writeFile && askExportPath)}
+            audioAvailable={Boolean(session.document?.audio) && !recording}
             onCancel={() => setExportOpen(false)}
             onConfirm={(choice) => void runExport(choice)}
           />

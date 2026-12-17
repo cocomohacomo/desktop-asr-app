@@ -94,4 +94,4 @@ export type { WaveformState } from "./WaveformState";
 export type { WaveformView } from "./WaveformView";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.30.0";
+export const CONTRACT_VERSION = "0.31.0";

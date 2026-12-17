@@ -297,6 +297,19 @@ fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16,
     Ok((rate, channels, frames))
 }
 
+/// 音声を WAV として書き出す（W1-2, `ExportAudio`）。原本が WAV ならバイト単位でそのまま写し、
+/// それ以外（圧縮音声・録音ジャーナル）は 32 bit float の WAV に直す。
+pub fn export_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
+    if source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+    {
+        copy_original(source, out)
+    } else {
+        write_wav(source, out).map(|_| ())
+    }
+}
+
 /// 原本音声を無圧縮で書く。
 fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> {
     Ok(match payload {
@@ -829,5 +842,115 @@ mod crash_boundary_tests {
         );
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod export_wav_tests {
+    use super::*;
+    use audio::ByteSlice;
+
+    fn pcm16_wav(rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data = u32::try_from(samples.len() * 2).unwrap();
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        for s in samples {
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        b
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("vdoc-export-wav-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn samples() -> Vec<i16> {
+        (0..1600i16).map(|i| (i * 37) % 2000 - 1000).collect()
+    }
+
+    #[test]
+    fn wavの原本はバイト単位でそのまま写す() {
+        let dir = scratch("copy");
+        let wav = pcm16_wav(16_000, &samples());
+        let path = dir.join("a.wav");
+        std::fs::write(&path, &wav).unwrap();
+        let mut out = Vec::new();
+        export_wav(&AudioSource::file(&path), &mut out).unwrap();
+        assert_eq!(out, wav);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vdoc内の一部のwavもその範囲だけを写す() {
+        let dir = scratch("slice");
+        let wav = pcm16_wav(16_000, &samples());
+        let mut container = b"PK-header-junk".to_vec();
+        let offset = container.len() as u64;
+        container.extend_from_slice(&wav);
+        container.extend_from_slice(b"trailing");
+        let path = dir.join("p.vdoc");
+        std::fs::write(&path, &container).unwrap();
+        let source = AudioSource::slice(
+            &path,
+            ByteSlice {
+                offset,
+                len: wav.len() as u64,
+            },
+            "wav",
+        );
+        let mut out = Vec::new();
+        export_wav(&source, &mut out).unwrap();
+        assert_eq!(out, wav);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wav以外はfloatのwavに直し中身のサンプルが一致する() {
+        let dir = scratch("convert");
+        let original = samples();
+        // 中身は WAV だが拡張子が違う（変換の経路を通す）。
+        let path = dir.join("a.raw-in");
+        std::fs::write(&path, pcm16_wav(16_000, &original)).unwrap();
+        let source = AudioSource::slice(
+            &path,
+            ByteSlice {
+                offset: 0,
+                len: std::fs::metadata(&path).unwrap().len(),
+            },
+            "flac",
+        );
+        let mut out = Vec::new();
+        match export_wav(&source, &mut out) {
+            Ok(()) => {}
+            // デコーダが拡張子どおりに扱って読めないなら、この経路の検査はできない。
+            Err(e) => panic!("変換に失敗: {e}"),
+        }
+        assert_eq!(&out[..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes([out[20], out[21]]), 3, "IEEE float");
+        let exported = dir.join("out.wav");
+        std::fs::write(&exported, &out).unwrap();
+        let mut reader = audio::open_audio(&exported).unwrap();
+        assert_eq!(reader.frames(), original.len() as u64);
+        assert_eq!(reader.sample_rate(), 16_000);
+        let read = audio::read_all(reader.as_mut()).unwrap();
+        #[allow(clippy::cast_possible_truncation)] // 試験: 16 bit の値を戻すだけ
+        let decoded: Vec<i16> = read.iter().map(|v| (v * 32768.0).round() as i16).collect();
+        assert_eq!(decoded, original);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

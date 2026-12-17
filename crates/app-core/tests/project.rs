@@ -1314,3 +1314,99 @@ fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
         1
     );
 }
+
+/// W1-2: 開いたプロジェクトの音声を WAV で書き出す。WAV の原本はバイト単位で同じ。
+/// 開き直した .vdoc（音声は .vdoc の中）からでも同じものを書き出せる。音声が無いときは拒否する。
+#[test]
+fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ() {
+    let dir = dir("export-audio");
+    let wav = dir.join("in.wav");
+    write_wav(&wav, RATE * 2);
+    let original = std::fs::read(&wav).unwrap();
+    let handle = CoreHandle::spawn(empty_core());
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    handle.attach(
+        Services {
+            loader: Some(std::sync::Arc::new(FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    let out = dir.join("書き出し.wav");
+    assert_eq!(
+        reject_code(&handle.execute(Command::ExportAudio {
+            path: out.to_str().unwrap().into()
+        })),
+        Some(RejectCode::FeatureUnavailable),
+        "音声が無ければ拒否"
+    );
+    assert_eq!(
+        handle.execute(Command::ImportAudio {
+            path: wav.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::ExportAudio {
+            path: out.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "audioExported"),
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), original);
+
+    // 保存して開き直す（音声は .vdoc の中の一部から読む）。
+    let target = dir.join("p.vdoc");
+    assert_eq!(
+        handle.execute(Command::SaveAs {
+            path: target.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: target.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::ProjectChanged { project }
+        if project.path.as_deref() == target.to_str())
+    });
+    let again = dir.join("again.wav");
+    assert_eq!(
+        handle.execute(Command::ExportAudio {
+            path: again.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "audioExported"),
+    );
+    assert_eq!(std::fs::read(&again).unwrap(), original);
+
+    // 書けない場所なら失敗を知らせ、何も残さない。
+    let missing = dir.join("無いフォルダ").join("x.wav");
+    assert_eq!(
+        handle.execute(Command::ExportAudio {
+            path: missing.to_str().unwrap().into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "audioExportFailed"),
+    );
+    assert!(!missing.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
