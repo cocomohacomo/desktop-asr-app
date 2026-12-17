@@ -8,7 +8,7 @@ import type {
   RecognitionMode,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
-import { ChevronDown, ChevronRight, X, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
@@ -25,10 +25,6 @@ import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
-import {
-  loadSettingsDetail,
-  saveSettingsDetail,
-} from "../app/settingsDetail.ts";
 import styles from "./AsrSettingsPane.module.css";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -105,33 +101,43 @@ type ProjectSetting = "normalize" | "english" | "speakers";
 function Section({
   title,
   defaultOpen,
+  info,
   children,
 }: {
   title: string;
   defaultOpen: boolean;
+  /** 見出しの横の補足（範囲の説明など）。 */
+  info?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section className={styles.section}>
-      <button
-        type="button"
-        className={styles.sectionHeader}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Chevron size={14} aria-hidden="true" />
-        {title}
-      </button>
+      <div className={styles.sectionHead}>
+        <button
+          type="button"
+          className={styles.sectionHeader}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <Chevron size={14} aria-hidden="true" />
+          {title}
+        </button>
+        {info && (
+          <span className={styles.sectionInfo}>
+            <InfoTip label={`${title}の設定の範囲`}>{info}</InfoTip>
+          </span>
+        )}
+      </div>
       {open && <div className={styles.sectionBody}>{children}</div>}
     </section>
   );
 }
 
 /**
- * 設定のパネル（歯車, APP-15・§16.20.3）。基本と詳細の 2 層で、
- * 節は「認識・話者と辞書・エンジン・表示」。各項目の範囲（プロジェクト・共通既定・この PC）は右肩に示す。
+ * 設定のパネル（歯車, APP-15・§16.20.3）。項目はすべて常に見せる。
+ * 節は「表示・認識・話者と辞書・エンジン」（よく触る表示を先頭に）。範囲の説明は節見出しの i に置く。各項目の範囲（プロジェクト・共通既定・この PC）は右肩に示す。
  */
 export function AsrSettingsPane({
   settings,
@@ -148,11 +154,6 @@ export function AsrSettingsPane({
   onOpenLibrary,
 }: AsrSettingsPaneProps) {
   const closeHint = "設定を閉じる（Esc）";
-  const [detail, setDetailState] = useState(loadSettingsDetail);
-  const setDetail = (value: boolean) => {
-    setDetailState(value);
-    saveSettingsDetail(value);
-  };
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
 
   const header = (
@@ -165,22 +166,6 @@ export function AsrSettingsPane({
         </InfoTip>
       </h2>
       <span className={styles.headerTools}>
-        <span className={styles.segmented} role="group" aria-label="表示する設定">
-          <button
-            type="button"
-            aria-pressed={!detail}
-            onClick={() => setDetail(false)}
-          >
-            基本
-          </button>
-          <button
-            type="button"
-            aria-pressed={detail}
-            onClick={() => setDetail(true)}
-          >
-            詳細
-          </button>
-        </span>
         {onCollapse && (
           <IconButton icon={X} label={closeHint} onClick={onCollapse} />
         )}
@@ -287,7 +272,73 @@ export function AsrSettingsPane({
           <p className={styles.warn}>{settings.storageProblem}</p>
         )}
 
-        <Section title="認識" defaultOpen>
+        <Section title="表示" defaultOpen>
+            {lineHeight != null && onLineHeight && (
+              <div className={styles.field}>
+                <div className={styles.fieldHead}>
+                  <label className={styles.label} htmlFor="line-height">
+                    本文の行間
+                  </label>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <span className={styles.gapRow}>
+                  <input
+                    id="line-height"
+                    className={styles.input}
+                    type="number"
+                    min={MIN_LINE_HEIGHT}
+                    max={MAX_LINE_HEIGHT}
+                    step={LINE_HEIGHT_STEP}
+                    value={lineHeight}
+                    onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
+                      onLineHeight(clampLineHeight(Number(e.target.value)));
+                    }}
+                  />
+                  <span className={styles.scope}>倍（既定 {DEFAULT_LINE_HEIGHT}、段落の間隔も連動）</span>
+                </span>
+              </div>
+            )}
+            {partialRate != null && onPartialRate && (
+              <div className={styles.field}>
+                <div className={styles.fieldHead}>
+                  <span className={styles.labelRow}>
+                    <label className={styles.label} htmlFor="partial-rate">
+                      認識途中の文字送り
+                    </label>
+                    <InfoTip label="文字送りの説明">
+                      表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
+                    </InfoTip>
+                  </span>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <select
+                  id="partial-rate"
+                  className={styles.select}
+                  value={partialRate}
+                  onChange={(e) => onPartialRate(Number(e.target.value))}
+                >
+                  {PARTIAL_RATES.map((rate) => (
+                    <option key={rate} value={rate}>
+                      {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
+                      {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+        </Section>
+
+        <Section
+          title="認識"
+          defaultOpen
+          info={
+            <>
+              <span>上はこのプロジェクトの設定です。</span>
+              <span>区切り線より下は共通既定（すべてのプロジェクト）です。</span>
+            </>
+          }
+        >
           <div className={styles.field}>
             <div className={styles.fieldHead}>
               <span className={styles.labelRow}>
@@ -400,17 +451,13 @@ export function AsrSettingsPane({
             "normalization",
           )}
 
-          {detail && (
-            <>
-              <p className={styles.subhead}>
-                <SlidersHorizontal size={12} aria-hidden="true" />
-                共通既定（すべてのプロジェクト）
-              </p>
+          <>
+              <hr className={styles.divider} />
               <div className={styles.field}>
                 <div className={styles.fieldHead}>
                   <span className={styles.labelRow}>
                     <label className={styles.label} htmlFor="recognition-mode">
-                      認識モード
+                      既定の認識モード
                     </label>
                     <InfoTip label="認識モードの説明">
                       <span>
@@ -448,11 +495,14 @@ export function AsrSettingsPane({
                 )}
               </div>
 
-            </>
-          )}
+          </>
         </Section>
 
-        <Section title="話者・辞書" defaultOpen>
+        <Section
+          title="話者・辞書"
+          defaultOpen
+          info={<span>区切り線より下（ホットワード・用語の候補）はアプリ共通です。</span>}
+        >
           {projectToggle(
             "speakers",
             "話者識別",
@@ -579,12 +629,8 @@ export function AsrSettingsPane({
               </button>
             </div>
           )}
-          {detail && (
-            <>
-              <p className={styles.subhead}>
-                <SlidersHorizontal size={12} aria-hidden="true" />
-                詳細（アプリ共通）
-              </p>
+          <>
+              <hr className={styles.divider} />
               <div className={styles.field}>
                 <span className={styles.labelRow}>
                   <label className={styles.label} htmlFor="hotwords">
@@ -655,21 +701,17 @@ export function AsrSettingsPane({
                 />
               </div>
 
-            </>
-          )}
+          </>
         </Section>
 
         <Section
           title="エンジン"
           defaultOpen={engineRows.some((r) => r.tone === "limited")}
+          info={<span>区切り線より下は共通既定で、新しいプロジェクトにも使います。</span>}
         >
           <EngineDetails rows={engineRows} />
-          {detail && (
-            <>
-              <p className={styles.subhead}>
-                <SlidersHorizontal size={12} aria-hidden="true" />
-                共通既定（新しいプロジェクトにも使う）
-              </p>
+          <>
+              <hr className={styles.divider} />
               {(
                 [
                   ["english", "英語モデル", settings.english],
@@ -678,7 +720,10 @@ export function AsrSettingsPane({
                 ] as const
               ).map(([key, label, value]) => (
                 <div key={key} className={styles.toggleRow}>
-                  <span className={styles.label}>{label}</span>
+                  <div className={styles.toggleText}>
+                    <span className={styles.label}>{label}</span>
+                    <span className={styles.scope}>共通既定</span>
+                  </div>
                   <Toggle
                     checked={value}
                     label={`共通既定: ${label}`}
@@ -692,66 +737,9 @@ export function AsrSettingsPane({
               <p className={styles.note}>
                 認識エンジン: {applyLabel(settings.engine)}
               </p>
-            </>
-          )}
+          </>
         </Section>
 
-        <Section title="表示" defaultOpen={false}>
-            {lineHeight != null && onLineHeight && (
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <label className={styles.label} htmlFor="line-height">
-                    本文の行間
-                  </label>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <span className={styles.gapRow}>
-                  <input
-                    id="line-height"
-                    className={styles.input}
-                    type="number"
-                    min={MIN_LINE_HEIGHT}
-                    max={MAX_LINE_HEIGHT}
-                    step={LINE_HEIGHT_STEP}
-                    value={lineHeight}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      onLineHeight(clampLineHeight(Number(e.target.value)));
-                    }}
-                  />
-                  <span className={styles.scope}>倍（既定 {DEFAULT_LINE_HEIGHT}、段落の間隔も連動）</span>
-                </span>
-              </div>
-            )}
-            {partialRate != null && onPartialRate && (
-              <div className={styles.field}>
-                <div className={styles.fieldHead}>
-                  <span className={styles.labelRow}>
-                    <label className={styles.label} htmlFor="partial-rate">
-                      認識途中の文字送り
-                    </label>
-                    <InfoTip label="文字送りの説明">
-                      表示の演出だけで、確定の速さは変わりません。遅れすぎたら追いつきます。
-                    </InfoTip>
-                  </span>
-                  <span className={styles.scope}>この PC</span>
-                </div>
-                <select
-                  id="partial-rate"
-                  className={styles.select}
-                  value={partialRate}
-                  onChange={(e) => onPartialRate(Number(e.target.value))}
-                >
-                  {PARTIAL_RATES.map((rate) => (
-                    <option key={rate} value={rate}>
-                      {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
-                      {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-        </Section>
       </div>
       {onOpenAllSettings && (
         <div className={styles.footer}>

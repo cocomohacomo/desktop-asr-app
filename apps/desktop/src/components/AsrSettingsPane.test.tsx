@@ -1,4 +1,4 @@
-// R8: 設定のパネル（基本・詳細の 2 層と 4 つの節）。
+// R8: 設定のパネル（項目は常に表示、4 つの節）。
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
@@ -24,20 +24,24 @@ const render = () =>
   );
 
 describe("AsrSettingsPane", () => {
-  it("節は認識・話者と辞書・エンジン・表示", () => {
+  it("節は表示・認識・話者と辞書・エンジンの順", () => {
     const html = render();
-    for (const title of ["認識", "話者・辞書", "エンジン", "表示"]) {
-      expect(html).toContain(`</svg>${title}</button>`);
-    }
+    const at = ["表示", "認識", "話者・辞書", "エンジン"].map((title) =>
+      html.indexOf(`</svg>${title}</button>`),
+    );
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
   });
 
-  it("基本では詳細（ホットワード・共通既定）を出さない", () => {
+  it("基本・詳細の切り替えはなく、ホットワードや共通既定も常に出す", () => {
     const html = render();
-    expect(html).toMatch(/aria-pressed="true"[^>]*>基本</);
-    expect(html).not.toContain("ホットワード");
+    expect(html).not.toContain("aria-pressed");
+    expect(html).toContain("ホットワード");
+    expect(html).toContain("既定の認識モード");
     expect(html).not.toContain("共通既定（すべてのプロジェクト）");
+    expect(html).toContain('aria-label="認識の設定の範囲"');
     expect(html).toContain("話者ライブラリ");
   });
 });

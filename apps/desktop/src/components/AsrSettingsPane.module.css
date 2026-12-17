@@ -203,16 +203,6 @@
   color: var(--state-warning);
 }
 
-.subhead {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 4px 0 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-}
 
 .warn {
   margin: 0;
@@ -273,38 +263,10 @@
   gap: 6px;
 }
 
-.segmented {
-  display: inline-flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
 
-.segmented button {
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  background: var(--bg-surface);
-  font: inherit;
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
 
-.segmented button + button {
-  border-left: 1px solid var(--border-subtle);
-}
 
-.segmented button[aria-pressed="true"] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-  font-weight: 600;
-}
 
-.segmented button:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
 
 .links {
   display: flex;
@@ -312,3 +274,26 @@
 }
 
 
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+}
+
+.sectionHead .sectionHeader {
+  width: auto;
+  flex: 0 1 auto;
+  padding-right: 4px;
+}
+
+.sectionInfo {
+  display: inline-flex;
+  align-items: center;
+}
+
+.divider {
+  width: 100%;
+  margin: 4px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}

@@ -38,7 +38,7 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
   {
     name: "英語モデル・話者識別・正文化の既定",
     scope: "アプリ共通",
-    where: "編集画面 › 設定（歯車） › エンジン（詳細）",
+    where: "編集画面 › 設定（歯車） › エンジン",
     storedIn: "アプリ管理 DB",
     target: { kind: "asrPane" },
   },
@@ -66,7 +66,7 @@ export const SETTINGS_MAP: readonly SettingPlace[] = [
   {
     name: "ホットワード・用語の候補",
     scope: "アプリ共通",
-    where: "編集画面 › 設定（歯車） › 話者・辞書（詳細）",
+    where: "編集画面 › 設定（歯車） › 話者・辞書",
     storedIn: "アプリ管理 DB",
     target: { kind: "asrPane" },
   },
