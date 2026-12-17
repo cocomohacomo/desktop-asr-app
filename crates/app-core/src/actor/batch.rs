@@ -60,6 +60,8 @@ pub(super) struct BatchRun {
     /// 処理中の Job の段階と実測の進捗。
     progress: Option<BatchProgress>,
     pub(super) governor: Arc<Governor>,
+    /// Job をまたいで使い回すエンジン。
+    engines: Arc<crate::batch::EngineCache>,
     /// この起動で Job を処理した（キューが空になったら知らせる）。
     worked: bool,
 }
@@ -240,12 +242,16 @@ impl Actor {
     }
 
     fn batch_schedule(&mut self) -> Vec<CoreEvent> {
+        if self.batch.running.is_some() {
+            return Vec::new();
+        }
         if self.batch.paused
-            || self.batch.running.is_some()
             || self.batch.unavailable.is_some()
             // 画面のエンジンの準備中は、もう 1 つのモデルを同時に読み込まない。
             || self.core.engine_availability() == &EngineAvailability::Preparing
         {
+            // 次の Job をすぐには始めない: 使い回し用に残したエンジンを捨てる。
+            self.batch.engines.clear_in_background();
             return Vec::new();
         }
         let (Some(db), Some(db_path), Some(factory)) = (
@@ -260,6 +266,7 @@ impl Actor {
             .ok()
             .and_then(|jobs| jobs.into_iter().find(|j| j.state.runnable()))
         else {
+            self.batch.engines.clear_in_background();
             return Vec::new();
         };
         if let Err(e) = db.start(&job.id) {
@@ -282,6 +289,7 @@ impl Actor {
             config,
             hotwords: self.core.hotwords().1,
             governor: Arc::clone(&self.batch.governor),
+            engines: Arc::clone(&self.batch.engines),
             stop: Arc::clone(&stop),
             report: Box::new(move |progress| {
                 let _ = sender.send(Message::BatchProgress(progress));

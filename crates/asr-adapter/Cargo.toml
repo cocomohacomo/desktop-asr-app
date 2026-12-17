@@ -15,7 +15,10 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / sys.rs / voiceprint.rs に閉じ込める）。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
+# FFI のため unsafe を許可する（unsafe はこのクレートの engine.rs / library.rs / power.rs / sys.rs / voiceprint.rs に閉じ込める）。
 # それ以外はワークスペースの規則と同じ。
 [lints.rust]
 missing_debug_implementations = "warn"

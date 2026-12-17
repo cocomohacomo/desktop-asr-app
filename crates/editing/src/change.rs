@@ -98,12 +98,27 @@ impl DocumentChange {
     /// # Panics
     /// 変更されていないSegmentの順序が入れ替わっている、または系譜が追記でない場合（呼び出し側の誤り）。
     pub fn compute(before: &TranscriptDocument, after: &TranscriptDocument) -> Self {
-        let (b, a) = (before.segments(), after.segments());
+        let (all_before, all_after) = (before.segments(), after.segments());
+        // 先頭と末尾の共有された発話（同じ `Arc`）は、集合を作らずに並びのまま外す（GPT-REV-005）。
+        // 1 つの文書の中で同じ発話が 2 度現れることはないので、結果は全体を比べたときと同じ。
+        let prefix = all_before
+            .iter()
+            .zip(all_after)
+            .take_while(|(b, a)| Arc::ptr_eq(b, a))
+            .count();
+        let suffix = all_before[prefix..]
+            .iter()
+            .rev()
+            .zip(all_after[prefix..].iter().rev())
+            .take_while(|(b, a)| Arc::ptr_eq(b, a))
+            .count();
+        let b = &all_before[prefix..all_before.len() - suffix];
+        let a = &all_after[prefix..all_after.len() - suffix];
         let in_before: HashSet<*const Segment> = b.iter().map(ptr).collect();
         let in_after: HashSet<*const Segment> = a.iter().map(ptr).collect();
 
         let mut blocks = Vec::new();
-        let mut anchor = None;
+        let mut anchor = prefix.checked_sub(1).map(|i| all_before[i].id());
         let (mut i, mut j) = (0, 0);
         while i < b.len() || j < a.len() {
             let removed_from = i;
@@ -164,7 +179,62 @@ impl DocumentChange {
         current: &TranscriptDocument,
         forward: bool,
     ) -> DomainResult<TranscriptDocument> {
-        let mut segments = current.segments().to_vec();
+        let segments = match self.splice_in_order(current.segments(), forward) {
+            Some(result) => result?,
+            None => self.splice_by_search(current.segments(), forward)?,
+        };
+        self.finish_apply(current, segments, forward)
+    }
+
+    /// 変更の範囲を文書の先頭から 1 回の走査で置き換える（GPT-REV-006）。範囲は文書の順に並び、
+    /// 位置決めの発話は変わらない発話なので、前から順に探せば見つかる。見つからない
+    /// （範囲が文書の順に並んでいない）ときは `None` を返し、呼び出し側は 1 つずつ探す方法に戻る。
+    fn splice_in_order(
+        &self,
+        current: &[Arc<Segment>],
+        forward: bool,
+    ) -> Option<DomainResult<Vec<Arc<Segment>>>> {
+        let mut out = Vec::with_capacity(current.len());
+        let mut pos = 0;
+        for (n, block) in self.segment_blocks.iter().enumerate() {
+            let (expected, replacement) = if forward {
+                (&block.before, &block.after)
+            } else {
+                (&block.after, &block.before)
+            };
+            let start = match block.anchor {
+                Some(anchor) => pos + current[pos..].iter().position(|s| s.id() == anchor)? + 1,
+                None if n == 0 => 0,
+                None => return None,
+            };
+            let Some(actual) = current.get(start..start + expected.len()) else {
+                return Some(conflict("変更対象の発話が見つかりません。"));
+            };
+            if let Some((_, e)) = actual
+                .iter()
+                .zip(expected)
+                .find(|(x, e)| !Arc::ptr_eq(x, e))
+            {
+                return Some(conflict(format!(
+                    "変更対象の発話が別の操作で変更されています: {}",
+                    e.id()
+                )));
+            }
+            out.extend_from_slice(&current[pos..start]);
+            out.extend(replacement.iter().cloned());
+            pos = start + expected.len();
+        }
+        out.extend_from_slice(&current[pos..]);
+        Some(Ok(out))
+    }
+
+    /// 範囲ごとに位置決めの発話を文書全体から探して置き換える（順に並ばない変更の場合）。
+    fn splice_by_search(
+        &self,
+        current: &[Arc<Segment>],
+        forward: bool,
+    ) -> DomainResult<Vec<Arc<Segment>>> {
+        let mut segments = current.to_vec();
         for block in &self.segment_blocks {
             let (expected, replacement) = if forward {
                 (&block.before, &block.after)
@@ -195,7 +265,15 @@ impl DocumentChange {
             }
             segments.splice(start..start + expected.len(), replacement.iter().cloned());
         }
+        Ok(segments)
+    }
 
+    fn finish_apply(
+        &self,
+        current: &TranscriptDocument,
+        segments: Vec<Arc<Segment>>,
+        forward: bool,
+    ) -> DomainResult<TranscriptDocument> {
         let (chunks_expected, chunks_replacement) = if forward {
             (&self.chunks_before, &self.chunks_after)
         } else {
@@ -305,5 +383,84 @@ mod chunk_difference_tests {
         let (removed, added) = chunk_difference(&many_before, &many_after);
         assert_eq!(removed, vec![many_before[2_500]]);
         assert_eq!(added, vec![many_after[2_500]]);
+    }
+}
+
+#[cfg(test)]
+mod splice_tests {
+    use super::*;
+    use domain::testing::{chunk, doc, seg};
+
+    /// 試験用の簡単な疑似乱数（依存を足さない）。
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % below
+        }
+    }
+
+    /// GPT-REV-006: 1 回の走査で置き換えた結果が、範囲ごとに探して置き換えた結果と同じで、
+    /// 適用・取り消しが元の文書に戻る。散らばった書き換え・削除・挿入を混ぜる。
+    #[test]
+    fn in_order_splice_matches_search_and_round_trips() {
+        const SLOTS: u32 = 60;
+        let mut rng = Lcg(7);
+        let originals: Vec<Arc<Segment>> = (0..SLOTS)
+            .map(|n| seg(n + 1, u64::from(n) * 10, u64::from(n) * 10 + 10, "元", None))
+            .collect();
+        for _ in 0..300 {
+            let before: Vec<Arc<Segment>> = originals
+                .iter()
+                .filter(|_| rng.next(4) != 0)
+                .cloned()
+                .collect();
+            // 後: 前にある発話を残す・消す・書き換える、前に無い発話を足す。
+            let after: Vec<Arc<Segment>> = originals
+                .iter()
+                .enumerate()
+                .filter_map(|(n, original)| {
+                    let present = before.iter().any(|s| Arc::ptr_eq(s, original));
+                    let n = u32::try_from(n).unwrap();
+                    match (present, rng.next(6)) {
+                        (true, 0) => None,
+                        (true, 1) => Some(seg(
+                            n + 1,
+                            u64::from(n) * 10,
+                            u64::from(n) * 10 + 10,
+                            "改",
+                            None,
+                        )),
+                        (true, _) | (false, 0) => Some(Arc::clone(original)),
+                        (false, _) => None,
+                    }
+                })
+                .collect();
+            let chunks = vec![chunk(1, 0, u64::from(SLOTS) * 10)];
+            let (b, a) = (doc(chunks.clone(), before), doc(chunks, after));
+            let change = DocumentChange::compute(&b, &a);
+            for (forward, from, to) in [(true, &b, &a), (false, &a, &b)] {
+                let fast = change
+                    .splice_in_order(from.segments(), forward)
+                    .expect("順に並んだ変更")
+                    .unwrap();
+                let slow = change.splice_by_search(from.segments(), forward).unwrap();
+                assert!(fast.iter().zip(&slow).all(|(x, y)| Arc::ptr_eq(x, y)));
+                assert_eq!(fast.len(), slow.len());
+                assert!(
+                    fast.len() == to.segments().len()
+                        && fast
+                            .iter()
+                            .zip(to.segments())
+                            .all(|(x, y)| Arc::ptr_eq(x, y))
+                );
+            }
+            assert!(change.apply_to(&b).is_ok());
+            assert!(change.revert_from(&a).is_ok());
+        }
     }
 }

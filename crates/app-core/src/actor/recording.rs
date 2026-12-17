@@ -103,7 +103,7 @@ impl Actor {
                 if !lost_reported {
                     lost_reported = true;
                     let lost = Delivery::InputLost { samples, reason };
-                    super::send_asr(&lost_sender, None, lost, None, Arc::clone(&lost_metrics));
+                    super::send_asr(&lost_sender, None, lost, None, &lost_metrics);
                 }
             }),
         };

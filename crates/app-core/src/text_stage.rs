@@ -151,20 +151,18 @@ impl TextStage {
 
     /// 射影へ自動置き換えの印と提案を入れる。
     pub(crate) fn project(&self, document: &TranscriptDocument, view: &mut DocumentView) {
-        // Build the lookup once. Re-scanning every document Segment for every View
-        // Segment made each projection quadratic as transcripts grew.
-        let by_id: HashMap<String, _> = document
-            .segments()
-            .iter()
-            .map(|segment| (segment.id().to_string(), segment))
-            .collect();
-        for segment_view in &mut view.segments {
-            let Some(segment) = by_id.get(&segment_view.id.0).copied() else {
-                continue;
-            };
+        // 印・提案の無い発話がほとんど。何も無ければ全体を見ない（GPT-REV-005）。
+        if self.segments.is_empty() {
+            return;
+        }
+        // 射影は文書の発話から同じ順に 1 対 1 で作る（`projection::document_view`）ので、
+        // 並べて見れば ID の表を作らなくてよい。
+        debug_assert_eq!(view.segments.len(), document.segments().len());
+        for (segment_view, segment) in view.segments.iter_mut().zip(document.segments()) {
             let Some(entry) = self.segments.get(&segment.id()) else {
                 continue;
             };
+            debug_assert_eq!(segment_view.id.0, segment.id().to_string());
             let current = segment.text();
             // 印は、置き換えた文のままで利用者が編集していない間だけ出す（U1）。
             if !segment.is_edited() && current == entry.machine {

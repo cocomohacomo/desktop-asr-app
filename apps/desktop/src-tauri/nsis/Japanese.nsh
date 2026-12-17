@@ -25,4 +25,4 @@ LangString webview2DownloadSuccess ${LANG_JAPANESE} "WebView2 ブートストラ
 LangString webview2Downloading ${LANG_JAPANESE} "WebView2 ブートストラップ をダウンロード中です..."
 LangString webview2InstallError ${LANG_JAPANESE} "エラー: WebView2 のインストールは終了コード $Webview2InstallExitCode で失敗しました。"
 LangString webview2InstallSuccess ${LANG_JAPANESE} "WebView2 が正常にインストールされました"
-LangString deleteAppData ${LANG_JAPANESE} "設定・辞書・話者・未保存の録音も削除する（.vdoc は残る）"
+LangString deleteAppData ${LANG_JAPANESE} "設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）"

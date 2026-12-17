@@ -5,7 +5,7 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 
 ## ゴール（スタンドアロンの定義）
 
-1. **単体で動く**: インストーラ（NSIS）またはインストール不要版（ZIP）だけで起動。ASR の DLL・モデル・設定を同梱し、環境変数・別途のランタイム（VC++ 等）を要らない。WebView2 は OS 同梱のものを使う（無い PC は NSIS のブートストラッパー）。
+1. **単体で動く**: インストーラ（NSIS）またはインストール不要版（ZIP）だけで起動。ASR の DLL・モデル・設定を同梱し、環境変数・別途のランタイム（VC++ 等）を要らない。WebView2 は OS 同梱のものを使う（無い PC は NSIS のブートストラッパーがダウンロードする）。**完全なオフライン導入の前提**: Windows 11・更新済みの Windows 10 には WebView2 が入っている。入っていない PC を通信なしで使うときは、WebView2 Runtime を先に入れておく（GPT-REV-008。同梱するかは下の「決めていないこと」）。
 2. **外部送信なし**: `tools/check-no-network.sh` が通り、アプリが通信しない。
 3. **主要フローが本番 Backend で完結**: 取り込み・録音 → 文字起こし → 編集 → 保存・開き直し → 書き出し（テキスト・字幕・Word・CSV・音声）。UI の Mock にしか無い機能を残さない。
 4. **データを失わない**: 保存・復旧・異常終了・ディスク満杯で原本音声と保存済み .vdoc を壊さない（AT-001〜025）。
@@ -81,6 +81,7 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 ## 決めていないこと（利用者の判断が要る）
 
 - コード署名証明書を用意するか（無いと SmartScreen の警告が出る）
+- WebView2 をインストーラに同梱するか（`offlineInstaller` で約 +130 MB。同梱しなければ、WebView2 の無い PC では通信が要る。GPT-REV-008）
 - モデルを本体と別に配るか（インストーラは約 180 MB）
 - 英語モデルを同梱するか（任意機能、+数十 MB）
 - 対応 OS を Windows 10/11 x64 に絞るか（macOS・Linux は .deb の e2e のみ）
@@ -103,12 +104,18 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 | 7 型・ABI・外部更新 | 実装済み（契約 0.33.0） | c52012e | 配布 DLL での版照合、Windows・ネットワークドライブでの外部更新検知 |
 | 8 リリース CI 等 | 実装済み（`release.yml`・`check-version.sh`・`third-party-notices.mjs`・「このアプリについて」・ASR 欠損の案内） | 61afb4f | リリース CI の初回実行（シークレット `ASR_REPO_TOKEN` の登録が要る）、欠けた ZIP での起動確認 |
 | 9 計測・署名・実機 | 計測と配布の整備は実装済み。実機（W4）は Cursor の担当 | cdf46aa | `cursor-real-device-verification-plan.md` の PERF-DEVICE-04・DIST-DEVICE-01〜04 ほか全項目、署名証明書の用意 |
+| 10 GPT 3巡レビュー是正・ASR 速度 | REV-001〜008 実装・文書化、一括処理のエンジン使い回し・EcoQoS 解除 | (this) | REV-009〜011（CI・実機）、PERF-DEVICE-05 |
+
+### ステージ 10 のメモ
+
+- GPT 3巡レビュー（`gpt-three-pass-product-review-2026-12-18.md`）の是正記録は同文書の末尾。
+- ASR の速度: 構成（スレッド数・Partial）はすでにライブラリの上限（RTF 約 0.037）に近く、変えても差は出ない。効くのはエンジン作成（約 1.9 秒）を一括処理で繰り返さないことと、Windows の電力抑制を外すこと（`asr-performance-plan.md` §12.7）。
 
 ### ステージ 9 のメモ
 
 - 計測（W2-7）: `app-core` の例 `edit_bench` で編集操作の応答を測った（`docs/performance.md`）。1 万発話（約 13 時間分）で 1 回 10〜20 ms、10 万発話で約 0.2 秒。時間の 8 割は操作ごとに画面向けの射影を作り直して差分を取る処理。想定する長さでは問題にならないので変えない（必要になったら変わった発話だけ射影し直す）。PERF-004（PCM の写し）は認識の CPU 時間の 0.1% 未満で変えない。PERF-005（`to_mono`）は製品のコードから呼ばれていない。
 - 署名（W3-5）: リリース CI はシークレット `WINDOWS_CERT_PFX`（PFX の base64）と `WINDOWS_CERT_PASSWORD` があれば証明書を取り込み、`certificateThumbprint`・SHA-256・タイムスタンプで署名する。無ければ未署名で作る。どちらでも `SHA256SUMS.txt` を成果物とリリースに付ける。未署名のときの案内は `distribution.md`。
-- 更新・アンインストール（W3-6, AT-025）: 更新はインストーラの上書き（ポータブル版は `data` を移す）。インストーラの更新モードはデータを消さない。アンインストールの「データも削除する」は既定で外れていて、文言を「設定・辞書・話者・未保存の録音も削除する（.vdoc は残る）」に変えた（`src-tauri/nsis/*.nsh`、`customLanguageFiles`）。
+- 更新・アンインストール（W3-6, AT-025）: 更新はインストーラの上書き（ポータブル版は `data` を移す）。インストーラの更新モードはデータを消さない。アンインストールの「データも削除する」は既定で外れていて、文言を「設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）」に変えた（`src-tauri/nsis/*.nsh`、`customLanguageFiles`）。
 
 ### ステージ 8 のメモ
 

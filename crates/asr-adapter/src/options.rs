@@ -103,11 +103,13 @@ impl EngineOptions {
 
     /// ファイル処理・再認識の推奨設定（Partial なし。出すと CPU が増え、正文化が遅れる）。
     ///
-    /// ライブと同時に動かすときは `num_threads_asr=1`・`parallel_workers=1` に下げる（§6 の予算）。
+    /// ASR スレッドは 1 本。2026-12-18 の再計測（アプリと同じ 1 秒ずつの供給）で 1・2・3 本の
+    /// RTF に差が無く（0.035〜0.040）、確定はワーカー（`asr_pool_threads=1`）が受け持つため。
+    /// 録音と同時に動くバッチでは少ないほど録音側の CPU を取らない（docs/asr-performance-plan.md §12.7）。
     pub fn offline(root: impl Into<PathBuf>) -> Self {
         Self {
             root: Some(root.into()),
-            num_threads_asr: Some(2),
+            num_threads_asr: Some(1),
             parallel_workers: Some(3),
             asr_pool_threads: Some(1),
             partials: PartialCadence {
@@ -378,7 +380,7 @@ mod tests {
         );
         assert_eq!(
             EngineOptions::offline("/r").to_options_string().unwrap(),
-            "root=/r;num_threads_asr=2;parallel_workers=3;asr_pool_threads=1;emit_partials=0"
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;emit_partials=0"
         );
     }
 

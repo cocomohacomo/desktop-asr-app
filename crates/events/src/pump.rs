@@ -31,8 +31,13 @@ use std::time::{Duration, Instant};
 pub struct EventPumpLimits {
     /// 未完了イベント数の上限（1以上）。
     pub max_pending: u64,
-    /// 未完了 payload の概算バイト数の上限。
+    /// 未完了 payload の概算バイト数の上限（文字列・配列の長さから数えた概算。
+    /// allocator の実使用量やキューの節点は含まない, GPT-REV-004）。
     pub max_pending_bytes: u64,
+    /// 停止中（[`EventPump::begin_shutdown`] の後）に、上限で投入側を待たせてよい時間の合計
+    /// （GPT-REV-003）。使い切った後は待たせずに受理し（Final を捨てない）、上限を超えた数を
+    /// [`EventPumpStats::shutdown_overflow`] に数える。
+    pub shutdown_wait: Duration,
 }
 
 impl Default for EventPumpLimits {
@@ -41,6 +46,7 @@ impl Default for EventPumpLimits {
         Self {
             max_pending: 4096,
             max_pending_bytes: 32 * 1024 * 1024,
+            shutdown_wait: Duration::from_secs(1),
         }
     }
 }
@@ -50,6 +56,7 @@ impl EventPumpLimits {
     pub const UNBOUNDED: Self = Self {
         max_pending: u64::MAX,
         max_pending_bytes: u64::MAX,
+        shutdown_wait: Duration::ZERO,
     };
 
     fn is_full(&self, pending: u64, pending_bytes: u64, bytes: u64) -> bool {
@@ -64,8 +71,13 @@ struct Shared<E> {
     /// 空きが出た・締め切った（`sender` のロックで待つ）。
     space: Condvar,
     limits: EventPumpLimits,
-    /// 停止中: 上限で待たせない（[`EventPump::begin_shutdown`]）。
+    /// 停止中: 上限で待たせるのは [`EventPumpLimits::shutdown_wait`] の残りの間だけ
+    /// （[`EventPump::begin_shutdown`]）。
     shutting_down: AtomicBool,
+    /// 停止中に待ってよい残りの時間（ナノ秒）。
+    shutdown_wait_left: AtomicU64,
+    /// 停止中に上限を超えて受理した数。
+    shutdown_overflow: AtomicU64,
     worker_thread: std::sync::OnceLock<ThreadId>,
     blocked_posts: AtomicU64,
     blocked_nanos: AtomicU64,
@@ -100,6 +112,8 @@ pub struct EventPumpStats {
     /// 上限に達して投入側が待った回数と合計時間（背圧の計測）。
     pub blocked_posts: u64,
     pub blocked_time: Duration,
+    /// 停止中に、待ってよい時間を使い切って上限を超えて受理した数（GPT-REV-003）。
+    pub shutdown_overflow: u64,
 }
 
 /// イベントの投入口。複製して各スレッドへ渡せる。
@@ -162,7 +176,6 @@ impl<E> EventPoster<E> {
         let mut blocked_since = None;
         while !reentrant
             && guard.is_some()
-            && !self.shared.shutting_down.load(Ordering::Acquire)
             && self.shared.limits.is_full(
                 self.shared.pending.load(Ordering::Acquire),
                 self.shared.pending_bytes.load(Ordering::Acquire),
@@ -170,11 +183,36 @@ impl<E> EventPoster<E> {
             )
         {
             blocked_since.get_or_insert_with(Instant::now);
+            if !self.shared.shutting_down.load(Ordering::Acquire) {
+                guard = self
+                    .shared
+                    .space
+                    .wait(guard)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            // 停止中: 残りの時間だけ待つ。使い切ったら捨てずに受理する（GPT-REV-003）。
+            // 停止中に届くのはエンジンが持っていた分だけ（ライブラリの確定待ちは高々 32 発話）
+            // なので、超える量も有限。
+            let left = self.shared.shutdown_wait_left.load(Ordering::Acquire);
+            if left == 0 {
+                self.shared.shutdown_overflow.fetch_add(1, Ordering::AcqRel);
+                break;
+            }
+            let started = Instant::now();
             guard = self
                 .shared
                 .space
-                .wait(guard)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(guard, Duration::from_nanos(left))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            let spent = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            // 送信側のロックの下で読み直して減らす（待つ間だけロックを手放すので、
+            // 他の投入側が減らした分を上書きしない）。
+            let now_left = self.shared.shutdown_wait_left.load(Ordering::Acquire);
+            self.shared
+                .shutdown_wait_left
+                .store(now_left.saturating_sub(spent.max(1)), Ordering::Release);
         }
         if let Some(since) = blocked_since {
             self.shared.blocked_posts.fetch_add(1, Ordering::AcqRel);
@@ -266,6 +304,7 @@ impl<E> EventPoster<E> {
                 .unwrap_or_default(),
             blocked_posts: self.shared.blocked_posts.load(Ordering::Acquire),
             blocked_time: Duration::from_nanos(self.shared.blocked_nanos.load(Ordering::Acquire)),
+            shutdown_overflow: self.shared.shutdown_overflow.load(Ordering::Acquire),
         }
     }
 }
@@ -322,6 +361,10 @@ impl<E: Send + 'static> EventPump<E> {
             space: Condvar::new(),
             limits,
             shutting_down: AtomicBool::new(false),
+            shutdown_wait_left: AtomicU64::new(
+                u64::try_from(limits.shutdown_wait.as_nanos()).unwrap_or(u64::MAX),
+            ),
+            shutdown_overflow: AtomicU64::new(0),
             worker_thread: std::sync::OnceLock::new(),
             blocked_posts: AtomicU64::new(0),
             blocked_nanos: AtomicU64::new(0),
@@ -432,8 +475,9 @@ impl<E> EventPump<E> {
         self.poster.drain();
     }
 
-    /// 停止を始める: 以後の投入は上限で待たせず受理し、待っていた投入も起こして受理する
-    /// （Final を捨てない）。投入側のスレッドを join する前に呼ぶ（上限待ちで join が終わらないのを防ぐ）。
+    /// 停止を始める: 以後の投入は上限で待たせるのを [`EventPumpLimits::shutdown_wait`] の合計までにし、
+    /// 待っていた投入も起こす。使い切った後は待たせずに受理する（Final を捨てない）。
+    /// 投入側のスレッドを join する前に呼ぶ（上限待ちで join が終わらないのを防ぐ）。
     /// 何度呼んでもよい。締め切りはしない（締め切りは [`Self::close`]）。
     pub fn begin_shutdown(&self) {
         let shared = &self.poster.shared;
@@ -805,6 +849,7 @@ mod backpressure_tests {
         EventPumpLimits {
             max_pending,
             max_pending_bytes: u64::MAX,
+            shutdown_wait: Duration::from_millis(100),
         }
     }
 
@@ -850,6 +895,12 @@ mod backpressure_tests {
 
     /// 停止中の pump: 手前の配送を止めたまま満杯にする（`release` に送るごとに1件進む）。
     fn stalled_pump(max_pending: u64) -> (EventPump<u32>, mpsc::Sender<()>, Arc<Mutex<Vec<u32>>>) {
+        stalled_pump_with(limits(max_pending))
+    }
+
+    fn stalled_pump_with(
+        limits: EventPumpLimits,
+    ) -> (EventPump<u32>, mpsc::Sender<()>, Arc<Mutex<Vec<u32>>>) {
         let (release, wait) = mpsc::channel::<()>();
         let delivered = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&delivered);
@@ -860,7 +911,7 @@ mod backpressure_tests {
             },
             |_| {},
             |_| 0,
-            limits(max_pending),
+            limits,
         )
         .unwrap();
         (pump, release, delivered)
@@ -875,15 +926,47 @@ mod backpressure_tests {
         let producer = thread::spawn(move || (0..5).map(|n| poster.post(n)).collect::<Vec<_>>());
         thread::sleep(Duration::from_millis(50));
         assert!(!producer.is_finished(), "満杯で待つはず");
+        let started = Instant::now();
         pump.begin_shutdown();
         pump.begin_shutdown(); // 何度呼んでもよい
         let accepted = producer.join().unwrap();
         assert_eq!(accepted, vec![true; 5]);
+        // 停止中に待つのは合計 shutdown_wait（100 ms）まで。使い切った後の 3 件は上限を超えて受理。
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(pump.stats().shutdown_overflow, 3);
         for _ in 0..5 {
             release.send(()).unwrap();
         }
         pump.close();
         assert_eq!(*delivered.lock().unwrap(), (0..5).collect::<Vec<_>>());
+    }
+
+    /// GPT-REV-003: 停止中も配送が進んでいれば上限を守る（超えて受理しない）。
+    #[test]
+    fn shutdown_keeps_the_limit_while_the_consumer_drains() {
+        // 待ってよい時間を十分に取る（負荷の高い CI でも使い切らない）。
+        let (pump, release, delivered) = stalled_pump_with(EventPumpLimits {
+            shutdown_wait: Duration::from_secs(30),
+            ..limits(2)
+        });
+        let poster = pump.poster();
+        pump.begin_shutdown();
+        let releaser = thread::spawn(move || {
+            for _ in 0..20 {
+                thread::sleep(Duration::from_millis(2));
+                if release.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        for n in 0..20 {
+            assert!(poster.post(n));
+            assert!(pump.stats().pending <= 2, "上限を超えない");
+        }
+        releaser.join().unwrap();
+        assert_eq!(pump.stats().shutdown_overflow, 0);
+        pump.close();
+        assert_eq!(*delivered.lock().unwrap(), (0..20).collect::<Vec<_>>());
     }
 
     /// 締め切りでも、満杯で待っていた投入側は `false` で戻る（待ち続けない）。
@@ -1042,6 +1125,7 @@ mod backpressure_tests {
             EventPumpLimits {
                 max_pending: 16,
                 max_pending_bytes: 8,
+                ..EventPumpLimits::default()
             },
         )
         .unwrap();

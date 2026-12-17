@@ -43,6 +43,16 @@ pub trait EngineFactory: Send + Sync {
         config: &EngineConfig,
         sink: Box<dyn FnMut(Delivery) + Send>,
     ) -> Result<Arc<dyn Recognizer>, String>;
+    /// バッチ（ファイルの一括処理）用の認識器。画面に出さないので Partial を出さない
+    /// 設定にできる（録音と同時に実時間の速さで供給するとき、Partial のデコードが CPU を取る）。
+    /// 既定は [`Self::create`] と同じ。
+    fn create_batch(
+        &self,
+        config: &EngineConfig,
+        sink: Box<dyn FnMut(Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        self.create(config, sink)
+    }
 }
 
 /// 今の認識器（声紋のスレッドと共有する）。
@@ -366,13 +376,7 @@ impl Actor {
                 Some((delivery, None))
             };
             if let Some((delivery, receipt)) = delivery {
-                super::send_asr(
-                    &sender,
-                    Some(generation),
-                    delivery,
-                    receipt,
-                    Arc::clone(&metrics),
-                );
+                super::send_asr(&sender, Some(generation), delivery, receipt, &metrics);
             }
         });
         // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。

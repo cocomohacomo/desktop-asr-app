@@ -278,6 +278,8 @@ fn ファイルごとに_vdoc_を作り_既存のファイルを上書きしな�
     assert_eq!(first, out.join("会議A (2).vdoc"));
     assert_eq!(text_of(&first), "バッチの本文");
     assert_eq!(text_of(&out.join("会議B.vdoc")), "バッチの本文");
+    // 2 つの Job で同じエンジンを使い回す（画面のエンジン + バッチのエンジン 1 つ）。
+    assert_eq!(app.factory.created.lock().unwrap().len(), 2);
     // 音声も入っている（音声 1 件につき .vdoc 1 件）。
     assert!(vdoc::open(&first).unwrap().audio.is_some());
 
@@ -298,8 +300,8 @@ fn ファイルごとに_vdoc_を作り_既存のファイルを上書きしな�
     assert!(first.exists());
     assert_eq!(
         app.factory.created.lock().unwrap().len(),
-        3,
-        "Job ごとのエンジン"
+        2,
+        "次の Job があるあいだはエンジンを使い回す"
     );
     drop(app);
     let _ = std::fs::remove_dir_all(root);

@@ -131,7 +131,10 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
             }
         }
     } else {
-        engine.feed(audio).expect("feed");
+        // アプリと同じく 1 秒ずつ（未供給の上限 60 秒を超える 1 回の供給は断られる）。
+        for piece in audio.chunks(SAMPLE_RATE) {
+            engine.feed(piece).expect("feed");
+        }
     }
     let fed = started.elapsed();
     engine.finish().expect("finish");
@@ -286,6 +289,21 @@ fn variants(root: &std::path::Path, encoder: Option<&PathBuf>, mode: &str) -> Ve
             feed(if realtime { 40 } else { 100 }),
             realtime,
         ));
+    } else if mode == "fast-app" {
+        // アプリの組み合わせ（2026-12-18）: 主のエンジン（ライブ設定）でのファイル認識の Partial の有無と、
+        // バッチ用（オフライン設定）の ASR スレッド数。供給は 1 秒ずつ（アプリと同じ）。各2回。
+        for round in 1..=2 {
+            for (nt, pool, partials) in [(1, 1, true), (1, 1, false), (2, 1, false), (3, 1, false)]
+            {
+                let tag = if partials { "partials" } else { "no-partials" };
+                out.push(v(
+                    format!("app pw3 nt{nt} pool{pool} {tag} #{round}"),
+                    base(3, nt, pool, partials),
+                    feed(1000),
+                    false,
+                ));
+            }
+        }
     } else if mode == "realtime2" {
         // 2回目: 確定ワーカーの認識スレッド数（自動 = コア数/2）と ASR スレッド数。各2回で再現性を見る。
         for round in 1..=2 {

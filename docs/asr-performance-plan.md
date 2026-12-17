@@ -398,3 +398,20 @@ fast（117 秒、Partial なし）:
 - 同じ総当たり: `asr-bench --lib <dll> --root <配置ルート> --audio <wav> --repeat 18 --gap-sec 1.5 --mode fast` と `--repeat 6 --mode realtime2`（それぞれ `--encoder <最適化済み>` あり・なし）。
 - 起動時間（エンジン生成）と事前最適化の効果。電源設定・EcoQoS の影響。
 - 話者分離あり・長時間・複数話者の実会議音声での遅延と CPU（`--mode fast-diar` / `realtime-diar`）。合成音声では発話が1区間しか検出されない（asr-integration-assessment.md §8.3）。
+
+### 12.7 速度・RTF の再点検（2026-12-18）
+
+`asr-bench --mode fast-app --repeat 4 --gap-sec 1.5`（117 秒の音声、1 秒ずつ供給、2 巡。生データは手元のみ）で、アプリが使い得る構成を総当たりした。
+
+| 構成 | 実時間 RTF | CPU 秒/音声1秒 |
+|---|---|---|
+| pw3・nt1・Partial あり / pw3・nt1・nt2・nt3 Partial なし（pool1） | 0.035〜0.040 | 約 0.10 |
+
+- どの構成でも Final 22 件の本文は基準と一致した。スレッド数・Partial の有無で差は出ない（音声を一気に渡すときは Partial がほぼ出ない）。現在の構成はすでにライブラリの上限に近い。
+- エンジンの作成は約 1.85 秒。ファイル 1 本ごとに作り直すと、短いファイルでは認識より作成のほうが長い。
+
+採用（コード）:
+- 一括処理はエンジンを使い回す（`batch::EngineCache`）。設定が同じで次のジョブがあるあいだは `new_session()` で次のファイルへ移り、作成と暖機（1 秒の無音）を省く。キューが空・一時停止・設定変更のときは別スレッドで解放する。実ライブラリでの確認: `live_asr::batch_transcribes_with_the_real_engine`（同じ音声 2 本で本文が一致）。
+- 一括処理のエンジンはオフライン構成（`EngineOptions::offline`: pw3・nt1・pool1・Partial なし）で作る（`EngineFactory::create_batch`）。録音と並んで動くときに、表示しない Partial の復号を省く。nt は 2 から 1 にした（上表で差が無く、CPU の取り合いが減る）。
+- Windows では起動時に EcoQoS（電力抑制）を外す（`asr_adapter::power::disable_power_throttling`、`SetProcessInformation(ProcessPowerThrottling)`）。最小化・背景にあるときに認識が遅くなるのを防ぐ。効果は目標機で確かめる（§12.6）。
+- エンコーダの事前最適化は §12.5 のとおり効果が小さいので、起動時には行わない。

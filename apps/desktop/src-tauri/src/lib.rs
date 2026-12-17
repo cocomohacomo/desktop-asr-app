@@ -264,7 +264,41 @@ impl EngineFactory for LiveEngines {
         config: &EngineConfig,
         sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
     ) -> Result<Arc<dyn Recognizer>, String> {
-        let mut options = self.options.clone();
+        // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
+        self.spawn(
+            self.options.clone(),
+            config,
+            Some(vec![0.0; SAMPLE_RATE]),
+            sink,
+        )
+    }
+
+    fn create_batch(
+        &self,
+        config: &EngineConfig,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
+        // ファイル処理の設定（Partial なし）。暖機しない（エンジンは Job をまたいで使い回す）。
+        let preset = EngineOptions::offline(&self.root);
+        let options = EngineOptions {
+            num_threads_asr: preset.num_threads_asr,
+            parallel_workers: preset.parallel_workers,
+            asr_pool_threads: preset.asr_pool_threads,
+            partials: preset.partials,
+            ..self.options.clone()
+        };
+        self.spawn(options, config, None, sink)
+    }
+}
+
+impl LiveEngines {
+    fn spawn(
+        &self,
+        mut options: EngineOptions,
+        config: &EngineConfig,
+        warmup: Option<Vec<f32>>,
+        sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
+    ) -> Result<Arc<dyn Recognizer>, String> {
         options.seibunka = Some(config.normalize);
         // ライブラリの既定も有効。モデルがあるときだけ明示し、足りないときは警告を出さない。
         options.correction_suggest = Some(correction_ready(&self.root));
@@ -293,8 +327,7 @@ impl EngineFactory for LiveEngines {
             .map_err(|e| format!("エンジンの設定が正しくありません: {e}"))?;
         let config = LiveConfig {
             options,
-            // 初回の確定を速くするため、無音 1 秒で暖機する（docs/asr-performance-plan.md §12）。
-            warmup: Some(vec![0.0; SAMPLE_RATE]),
+            warmup,
             ..LiveConfig::default()
         };
         LiveEngine::spawn(&self.library, config, sink)
@@ -787,6 +820,9 @@ pub fn run() {
             ));
             if let Some(dir) = &portable {
                 applog::log(&format!("持ち運び版: データは {}", dir.display()));
+            }
+            if let Err(e) = asr_adapter::power::disable_power_throttling() {
+                applog::log(&e);
             }
             let resource_dir = app.path().resource_dir().ok();
             let bundled = bundled_asr_dirs(resource_dir.clone());

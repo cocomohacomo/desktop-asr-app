@@ -108,10 +108,125 @@ pub(crate) enum JobOutcome {
 }
 
 /// Job の実行に要るもの。
+/// Job をまたいで使い回すバッチのエンジン。作るのに 1 ファイルあたり約 2 秒（モデルの読み込み）
+/// かかるので、次の Job があり設定が同じなら作り直さない。次の Job が無い・設定が変わった・
+/// 止めた・失敗したときは捨てる（モデルのメモリを持ち続けない）。
+#[derive(Default)]
+pub(crate) struct EngineCache(Mutex<Option<CachedEngine>>);
+
+struct CachedEngine {
+    config: EngineConfig,
+    recognizer: Arc<dyn Recognizer>,
+    route: Route,
+}
+
+/// エンジンの配送先（Job ごとの受け口に付け替える。`None` の間は捨てる）。
+type Route = Arc<Mutex<Option<mpsc::Sender<Fed>>>>;
+
+impl std::fmt::Debug for EngineCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineCache")
+            .field("cached", &self.lock().is_some())
+            .finish()
+    }
+}
+
+impl EngineCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<CachedEngine>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 設定が同じエンジンがあれば受け口を付け替えて返す（準備済み）。無ければ作る。
+    fn acquire(
+        &self,
+        ctx: &JobContext,
+        tx: &mpsc::Sender<Fed>,
+    ) -> Result<(Arc<dyn Recognizer>, Route, bool), String> {
+        let cached = self.lock().take();
+        match cached {
+            Some(cached) if cached.config == ctx.config => {
+                *lock_route(&cached.route) = Some(tx.clone());
+                return Ok((cached.recognizer, cached.route, true));
+            }
+            // 設定が変わった: 先に捨てて（2 つのモデルを同時に持たない）から作る。
+            Some(stale) => discard(stale.recognizer),
+            None => {}
+        }
+        let route: Route = Arc::new(Mutex::new(Some(tx.clone())));
+        let sink_route = Arc::clone(&route);
+        let recognizer = ctx.factory.create_batch(
+            &ctx.config,
+            Box::new(move |delivery| {
+                if let Some(tx) = lock_route(&sink_route).as_ref() {
+                    let _ = tx.send(Fed::Asr(Box::new(delivery)));
+                }
+            }),
+        )?;
+        Ok((recognizer, route, false))
+    }
+
+    /// Job が終わった。次の Job に使えるなら残し、そうでなければ捨てる。
+    fn release(
+        &self,
+        config: &EngineConfig,
+        recognizer: Arc<dyn Recognizer>,
+        route: Route,
+        keep: bool,
+    ) {
+        *lock_route(&route) = None;
+        // 新しい時間軸にして、前の Job の遅れて届く報告（正文化など）を以後の配送から外す。
+        if keep && recognizer.new_session().is_ok() {
+            let replaced = self.lock().replace(CachedEngine {
+                config: config.clone(),
+                recognizer,
+                route,
+            });
+            if let Some(old) = replaced {
+                discard(old.recognizer);
+            }
+        } else {
+            discard(recognizer);
+        }
+    }
+
+    /// 使っていないエンジンを裏で捨てる（バッチが止まった・空になった）。モデルの解放を待つので
+    /// Actor では待たない。
+    pub(crate) fn clear_in_background(&self) {
+        let Some(cached) = self.lock().take() else {
+            return;
+        };
+        let recognizer = cached.recognizer;
+        let keep = Arc::clone(&recognizer);
+        if std::thread::Builder::new()
+            .name("batch-engine-drop".into())
+            .spawn(move || discard(recognizer))
+            .is_err()
+        {
+            discard(keep);
+        }
+    }
+}
+
+fn lock_route(route: &Route) -> std::sync::MutexGuard<'_, Option<mpsc::Sender<Fed>>> {
+    route
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 止めてから捨てる（モデルの解放を待つ）。
+fn discard(recognizer: Arc<dyn Recognizer>) {
+    let _ = recognizer.cancel();
+    drop(recognizer);
+}
+
 pub(crate) struct JobContext {
     pub job: Job,
     pub db_path: PathBuf,
     pub factory: Arc<dyn crate::actor::EngineFactory>,
+    /// Job をまたいで使い回すエンジン。
+    pub engines: Arc<EngineCache>,
     pub config: EngineConfig,
     pub hotwords: Vec<String>,
     pub governor: Arc<Governor>,
@@ -175,19 +290,19 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
     let track = AudioTrack::open(&job.input.path)?;
     let total = track.frames;
 
-    // Job 専用のエンジン。
+    // バッチのエンジン（前の Job のものを使い回せれば使う）。
     let (tx, rx) = mpsc::channel::<Fed>();
-    let sink_tx = tx.clone();
-    let recognizer = ctx.factory.create(
-        &ctx.config,
-        Box::new(move |delivery| {
-            let _ = sink_tx.send(Fed::Asr(Box::new(delivery)));
-        }),
-    )?;
-    let outcome = recognize(ctx, &db, &recognizer, track, (&tx, &rx), total);
-    // 止めるとモデルの解放を待つが、このスレッドは Job 専用なので待ってよい。
-    let _ = recognizer.cancel();
-    drop(recognizer);
+    let (recognizer, route, ready) = ctx.engines.acquire(ctx, &tx)?;
+    let outcome = recognize(ctx, &db, &recognizer, ready, track, (&tx, &rx), total);
+    // 残すのは、正常に終わり、止める合図が無く、次の Job があるときだけ。
+    // 捨てるとモデルの解放を待つが、このスレッドは Job 専用なので待ってよい。
+    let keep = matches!(outcome, Ok(JobOutcome::Completed(_)))
+        && !ctx.stop.load(Ordering::Acquire)
+        && db.jobs().is_ok_and(|jobs| {
+            jobs.iter()
+                .any(|other| other.id != job.id && other.state.runnable())
+        });
+    ctx.engines.release(&ctx.config, recognizer, route, keep);
     outcome
 }
 
@@ -223,12 +338,13 @@ fn recognize(
     ctx: &JobContext,
     db: &JobDb,
     recognizer: &Arc<dyn Recognizer>,
+    ready: bool,
     track: AudioTrack,
     (tx, rx): (&mpsc::Sender<Fed>, &mpsc::Receiver<Fed>),
     total: u64,
 ) -> Result<JobOutcome, String> {
     let job = &ctx.job;
-    if wait_ready(ctx, rx)?.is_none() {
+    if !ready && wait_ready(ctx, rx)?.is_none() {
         return Ok(JobOutcome::Stopped);
     }
     if !ctx.hotwords.is_empty()

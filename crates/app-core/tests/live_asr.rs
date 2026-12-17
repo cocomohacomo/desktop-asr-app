@@ -463,26 +463,39 @@ fn batch_transcribes_with_the_real_engine() {
     );
     let audio = env("ASR_AUDIO");
     let result = handle.execute(Command::EnqueueBatch {
-        paths: vec![audio.clone()],
+        // 2 本目は 1 本目のエンジンを使い回す（作り直し・ウォームアップ無し）
+        paths: vec![audio.clone(), audio.clone()],
         output_dir: out.to_string_lossy().into_owned(),
     });
     assert_eq!(result, CommandResult::Accepted);
-    let output = loop {
+    let started = std::time::Instant::now();
+    let outputs = loop {
         let event = rx
             .recv_timeout(Duration::from_secs(600))
             .expect("バッチが終わりません");
-        if let CoreEvent::BatchChanged { batch } = event
-            && let Some(job) = batch.jobs.first()
-        {
-            match job.state {
-                BatchJobState::Completed => break PathBuf::from(job.output_path.clone().unwrap()),
-                BatchJobState::Failed | BatchJobState::NeedsInput => {
-                    panic!("失敗: {:?}", job.error)
+        if let CoreEvent::BatchChanged { batch } = event {
+            for job in &batch.jobs {
+                if matches!(job.state, BatchJobState::Failed | BatchJobState::NeedsInput) {
+                    panic!("失敗: {:?}", job.error);
                 }
-                _ => {}
+            }
+            if batch.jobs.len() == 2
+                && batch
+                    .jobs
+                    .iter()
+                    .all(|j| j.state == BatchJobState::Completed)
+            {
+                break batch
+                    .jobs
+                    .iter()
+                    .map(|j| PathBuf::from(j.output_path.clone().unwrap()))
+                    .collect::<Vec<_>>();
             }
         }
     };
+    eprintln!("batch x2: {:.2}s", started.elapsed().as_secs_f64());
+    let output = outputs[0].clone();
+    let second = vdoc::open(&outputs[1]).expect("2 本目を開ける");
     let opened = vdoc::open(&output).expect("成果物を開ける");
     let text: String = opened
         .document
@@ -493,6 +506,13 @@ fn batch_transcribes_with_the_real_engine() {
     eprintln!("batch text: {text}");
     assert_ne!(text, "", "認識した本文がある");
     assert!(opened.audio.is_some());
+    let text2: String = second
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect();
+    assert_eq!(text2, text, "使い回したエンジンでも同じ結果");
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
 }

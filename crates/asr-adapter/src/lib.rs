@@ -16,6 +16,7 @@ mod journal;
 mod library;
 mod live;
 mod options;
+pub mod power;
 pub mod sys;
 mod voiceprint;
 
