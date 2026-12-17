@@ -73,8 +73,7 @@ impl TranscriptDocument {
             let first_possible = chunks.partition_point(|chunk| chunk.range.end() <= range.start());
             let intersects = chunks
                 .get(first_possible)
-                .map(|chunk| chunk.range.intersects(&range))
-                .unwrap_or(false);
+                .is_some_and(|chunk| chunk.range.intersects(&range));
             if !intersects {
                 return fail(
                     ErrorKind::SegmentWithoutChunk,
