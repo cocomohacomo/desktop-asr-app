@@ -560,12 +560,12 @@ impl Core {
         track: Option<AudioTrack>,
     ) -> Outcome {
         if matches!(restore, EditRestore::AsNew) {
-            self.set_audio(None, None);
+            self.set_audio(None);
             self.start_new_project(None);
             self.project.meta.title.clone_from(&recovered.meta.title);
             self.project.settings = recovered.settings.clone();
             self.project_settings_changed();
-            self.set_audio(track, None);
+            self.set_audio(track);
         }
         let speakers = recovered
             .speakers
@@ -600,7 +600,6 @@ impl Core {
             self.status_event(),
             self.playback_event(),
             self.project_event(),
-            self.waveform_event(),
             self.recoveries_event(),
             CoreEvent::Notice {
                 level: NoticeLevel::Info,

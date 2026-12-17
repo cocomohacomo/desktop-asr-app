@@ -28,7 +28,6 @@ describe("MockBackend", () => {
       "UndoStateChanged",
       "StatusChanged",
       "PlaybackStateChanged",
-      "WaveformChanged",
       "ProjectChanged",
       "BackupsChanged",
       "LeftoversChanged",
@@ -98,7 +97,7 @@ describe("MockBackend", () => {
     ).resolves.toEqual({ status: "accepted" });
   });
 
-  it("購読直後に再生と波形状態も届く", async () => {
+  it("購読直後に再生状態も届く", async () => {
     const backend = createMockBackend("playback");
     const events: CoreEvent[] = [];
     backend.subscribe((e) => events.push(e));
@@ -108,7 +107,6 @@ describe("MockBackend", () => {
       "UndoStateChanged",
       "StatusChanged",
       "PlaybackStateChanged",
-      "WaveformChanged",
       "ProjectChanged",
       "BackupsChanged",
       "LeftoversChanged",

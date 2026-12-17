@@ -23,6 +23,8 @@ import {
   formatPrecise,
   formatDelta,
   adjacentBoundary,
+  boundaryKeyAction,
+  fineBoundaryStep,
   nudgeBoundary,
   timelineBoundaries,
   visibleRange,
@@ -168,7 +170,7 @@ describe("チャンク境界のキー操作（§16.20.2）", () => {
     expect(nudgeBoundary(a, 30 * 16_000, 1e9, 16_000)).toBe(59 * 16_000);
   });
 
-  it("Shift+←→ で前後の境界へ（無ければ再生位置の前後）", () => {
+  it("←→ で前後の境界へ（無ければ再生位置の前後）", () => {
     expect(adjacentBoundary(bs, null, 40 * 16_000, "next")).toBe(keyOf("b"));
     expect(adjacentBoundary(bs, null, 40 * 16_000, "prev")).toBe(keyOf("a"));
     expect(adjacentBoundary(bs, keyOf("a"), 0, "next")).toBe(keyOf("b"));
@@ -208,6 +210,61 @@ describe("発話境界（W1-3）", () => {
     const [b] = timelineBoundaries([chunks[0]!], [seg("s1", 0, 10), seg("s2", 10, 20)]);
     expect(nudgeBoundary(b!, 10 * rate, -1e9, 1_600)).toBe(1_600);
     expect(nudgeBoundary(b!, 10 * rate, 1e9, 1_600)).toBe(20 * rate - 1_600);
+  });
+});
+
+describe("境界のキー操作の割り当て", () => {
+  const rate = 16_000;
+  const chunks = [
+    { id: "a", start: 0, end: 30 * rate },
+    { id: "b", start: 30 * rate, end: 60 * rate },
+    { id: "c", start: 60 * rate, end: 90 * rate },
+  ];
+  const seg = (id: string, start: number, end: number) => ({
+    id,
+    start: start * rate,
+    end: end * rate,
+    timePrecision: "segment",
+  });
+  // 発話境界: s1|s2 (10 秒)、s3|s4 (40 秒)。チャンク境界: 30 秒・60 秒。
+  const bs = timelineBoundaries(chunks, [
+    seg("s1", 0, 10),
+    seg("s2", 10, 20),
+    seg("s3", 31, 40),
+    seg("s4", 40, 50),
+  ]);
+  const k = (e: Partial<Parameters<typeof boundaryKeyAction>[0]>) =>
+    boundaryKeyAction({ key: "", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...e });
+
+  it("↑↓ で動かし、Shift なら細かく（10 ms）", () => {
+    expect(k({ key: "ArrowDown" })).toEqual({ type: "move", direction: 1, fine: false });
+    expect(k({ key: "ArrowUp", shiftKey: true })).toEqual({ type: "move", direction: -1, fine: true });
+    expect(fineBoundaryStep(rate)).toBe(160);
+  });
+
+  it("←→・Tab で隣の境界、Shift+←→ で隣のチャンク境界。修飾キー付きは扱わない", () => {
+    expect(k({ key: "ArrowRight" })).toEqual({ type: "go", direction: "next", chunkOnly: false });
+    expect(k({ key: "ArrowLeft", shiftKey: true })).toEqual({ type: "go", direction: "prev", chunkOnly: true });
+    expect(k({ key: "Tab", shiftKey: true })).toEqual({ type: "go", direction: "prev", chunkOnly: false });
+    expect(k({ key: "Enter" })).toEqual({ type: "commit" });
+    expect(k({ key: "Escape" })).toEqual({ type: "cancel" });
+    expect(k({ key: "ArrowDown", altKey: true })).toBeNull();
+    expect(k({ key: "a" })).toBeNull();
+  });
+
+  it("チャンク境界だけをたどる（発話境界からでもその時刻の前後のチャンク境界へ）", () => {
+    expect(bs.map((b) => b.key)).toEqual(["segment:s1", "chunk:a", "segment:s3", "chunk:b"]);
+    expect(adjacentBoundary(bs, "segment:s1", 0, "next")).toBe("chunk:a");
+    expect(adjacentBoundary(bs, "chunk:a", 0, "next", "chunk")).toBe("chunk:b");
+    expect(adjacentBoundary(bs, "segment:s3", 0, "prev", "chunk")).toBe("chunk:a");
+    expect(adjacentBoundary(bs, "segment:s3", 0, "next", "chunk")).toBe("chunk:b");
+  });
+
+  it("近くの境界はチャンク境界を優先できる（無ければ全部から）", () => {
+    expect(nearestBoundary(bs, 11 * rate)).toBe("segment:s1");
+    expect(nearestBoundary(bs, 11 * rate, "chunk")).toBe("chunk:a");
+    const onlySegments = timelineBoundaries([chunks[0]!], [seg("s1", 0, 10), seg("s2", 10, 20)]);
+    expect(nearestBoundary(onlySegments, 0, "chunk")).toBe("segment:s1");
   });
 });
 

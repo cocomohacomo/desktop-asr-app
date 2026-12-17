@@ -1,4 +1,4 @@
-import type { StreamEvent, WaveformLane } from "@desktop-asr/contract";
+import type { StreamEvent } from "@desktop-asr/contract";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Backend } from "../backend/index.ts";
 import { levelFraction } from "./inputLevel.ts";
@@ -11,8 +11,6 @@ export interface StreamVisuals {
   inputLevels: number[];
   capturedUntil: number;
   persistedUntil: number;
-  peaks: WaveformLane[];
-  peaksRequestId: number | null;
 }
 
 const EMPTY: StreamVisuals = {
@@ -21,8 +19,6 @@ const EMPTY: StreamVisuals = {
   inputLevels: [],
   capturedUntil: 0,
   persistedUntil: 0,
-  peaks: [],
-  peaksRequestId: null,
 };
 
 /** 高頻度の StreamEvent の置き場。使う部品だけが購読し、画面全体は再描画しない。 */
@@ -64,10 +60,6 @@ export function createStreamStore(): StreamStore & {
         case "RecordingHead":
           latest.capturedUntil = event.capturedUntil;
           latest.persistedUntil = event.persistedUntil;
-          break;
-        case "WaveformPeaks":
-          latest.peaks = [...event.lanes];
-          latest.peaksRequestId = event.requestId;
           break;
         default:
           return;

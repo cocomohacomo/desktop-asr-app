@@ -128,5 +128,4 @@ export interface Backend {
   confirmClose?(): Promise<void>;
   /** OS の通知（トースト）を出す。 */
   notify?(title: string, body: string): Promise<void>;
-  // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }

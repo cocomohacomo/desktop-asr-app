@@ -439,12 +439,12 @@ impl Core {
                 "音声のサンプルレートが不正です。",
             );
         };
-        self.set_audio(None, None);
+        self.set_audio(None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
         let path = track.source.path.clone();
         let rate_hz = track.sample_rate;
-        self.set_audio(Some(track), None);
+        self.set_audio(Some(track));
         // Validate gap metadata against the exact recovered PCM prefix. A sidecar
         // from another generation or a truncated journal must not claim gaps beyond EOF.
         let gaps_result = self
@@ -492,7 +492,6 @@ impl Core {
         events.extend([
             self.status_event(),
             self.project_event(),
-            self.waveform_event(),
             self.recoveries_event(),
             CoreEvent::Notice {
                 level: contract::NoticeLevel::Info,

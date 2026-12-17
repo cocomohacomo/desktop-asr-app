@@ -37,7 +37,6 @@ mod project_io;
 mod recent;
 mod recording;
 mod voiceprints;
-mod waveform;
 
 pub use engine::EngineFactory;
 
@@ -234,7 +233,6 @@ enum Message {
     /// バッチの Job のスレッドが終わった（Job ID）。
     BatchDone(String),
     /// 波形の作成スレッドの知らせ（世代つき）。
-    Waveform(u64, waveform::WaveformReport),
     Shutdown,
 }
 
@@ -1002,7 +1000,6 @@ struct Actor {
     maintenance: maintenance::Maintenance,
     app_db: app_db::AppDb,
     /// 作成中の波形の世代と取り消しの合図。
-    waveform_cancel: Option<(u64, Arc<AtomicBool>)>,
     /// 音声を書き出している（W1-2）。終わるまで次の書き出しは受け付けない。
     audio_exporting: bool,
     /// アクターが作る認識器の状態。
@@ -1047,7 +1044,6 @@ impl Actor {
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),
-            waveform_cancel: None,
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
@@ -1312,7 +1308,6 @@ impl Actor {
                 let events = self.batch_done(&id);
                 self.broadcast(&events);
             }
-            Message::Waveform(epoch, report) => self.waveform_report(epoch, report),
             Message::EditRecoveries(found) => {
                 let events = self.core.set_edit_recoveries(found);
                 self.broadcast(&events);
@@ -2399,8 +2394,7 @@ impl Actor {
             | Command::SetBackupInterval { .. }
             | Command::SetAutosaveInterval { .. }
             | Command::RecoverLeftover { .. }
-            | Command::DiscardLeftover { .. }
-            | Command::RequestWaveform { .. } => self.execute_maintenance(command),
+            | Command::DiscardLeftover { .. } => self.execute_maintenance(command),
             Command::BackupAppDb => self.start_app_db_backup(true),
             Command::RestoreAppDb { backup_id } => self.restore_app_db(backup_id),
             Command::StartRecognition => self.start_recognition(Core::start_recognition, true),
@@ -3179,7 +3173,6 @@ impl CoreHandle {
             voiceprints: None,
             maintenance: maintenance::Maintenance::default(),
             app_db: app_db::AppDb::default(),
-            waveform_cancel: None,
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
@@ -3195,7 +3188,6 @@ impl CoreHandle {
                     if !actor.handle(message) {
                         break;
                     }
-                    actor.maintain_waveform();
                     actor.maintain_engine();
                     actor.maintain_batch();
                     actor.reap_save_workers();
@@ -3224,9 +3216,6 @@ impl CoreHandle {
                 // No other process may open/write this project until final recovery data
                 // and marker cleanup are complete.
                 actor.release_lock();
-                if let Some((_, cancel)) = actor.waveform_cancel.take() {
-                    cancel.store(true, Ordering::Release);
-                }
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })

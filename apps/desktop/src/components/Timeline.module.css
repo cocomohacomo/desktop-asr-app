@@ -1,5 +1,6 @@
-/* 縦タイムライン（APP-01 v3.0）: 上に凡例と拡大、下に時間を縦にとった帯。 */
+/* 縦タイムライン（APP-01 v3.0）: 上に拡大、下に時間を縦にとった帯。話者と色の対応は本文への引出線で示す（凡例は置かない）。 */
 .timeline {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
@@ -14,50 +15,8 @@
 
 .head {
   flex: 0 0 auto;
-  max-height: 40%;
-  overflow: auto;
-  padding: 8px 6px 6px;
+  padding: 6px;
   border-bottom: 1px solid var(--border-subtle);
-}
-
-.legend {
-  display: grid;
-  gap: 2px;
-  margin: 0 0 6px;
-  padding: 0;
-  list-style: none;
-}
-
-.legendItem {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.swatch {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-}
-
-.legendNo {
-  flex: 0 0 auto;
-  font-family: var(--type-mono);
-  color: var(--text-muted);
-}
-
-.legendName {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.legendEmpty {
-  color: var(--text-muted);
 }
 
 .zoom {
@@ -252,20 +211,6 @@
   z-index: 3;
 }
 
-.status {
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 6px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-
-.statusError {
-  color: var(--state-error, var(--state-warning));
-}
-
 /* 細かい目盛り（数字なし）。拡大すると細かくなる。帯の左に短く引く。 */
 .minorTick {
   position: absolute;
@@ -282,10 +227,6 @@
 }
 
 .compact .head,
-.compact .status {
-  display: none;
-}
-
 .compact .band {
   left: 6px;
 }
@@ -315,4 +256,123 @@
   height: 3px;
   border-top: none;
   background: var(--state-warning);
+}
+
+/* 「境界を調整」: 近くのチャンク境界を選んでキーボードで動かす入口（Alt+B と同じ）。 */
+.adjust {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 3px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.adjust:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.adjust:disabled {
+  color: var(--state-disabled);
+  cursor: default;
+}
+
+.compact .adjust {
+  display: none;
+}
+
+/* 境界を選んでいるあいだの案内: タイムラインの右（本文の上）に重ねる。 */
+.guide {
+  position: absolute;
+  bottom: 12px;
+  left: calc(100% + 8px);
+  z-index: 6;
+  width: min(300px, calc(100vw - 140px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
+  color: var(--text-primary);
+  font-size: var(--type-ui-size);
+}
+
+.guideHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.guideChunk,
+.guideSegment {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+}
+
+.guideChunk {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.guideSegment {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.guideTime {
+  font-family: var(--type-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.guideDelta {
+  font-family: var(--type-mono);
+  color: var(--state-playing);
+}
+
+.guideError {
+  margin: 0 0 6px;
+  color: var(--state-error);
+  font-size: var(--type-meta-size);
+}
+
+.guideKeys {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.guideKeys dt {
+  font-family: var(--type-mono);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.guideKeys dd {
+  margin: 0;
+}
+
+/* スマホの幅: タイムラインの右に収まらないので、画面の下に重ねる。 */
+@media (max-width: 600px) {
+  .guide {
+    position: fixed;
+    right: 8px;
+    bottom: 40px;
+    left: 8px;
+    width: auto;
+  }
 }

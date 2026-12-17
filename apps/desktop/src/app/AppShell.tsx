@@ -3,6 +3,7 @@ import {
   type Command,
   type CommandResult,
   type RejectCode,
+  type StatusView,
 } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import type { Backend, PathKind } from "../backend/index.ts";
@@ -26,7 +27,8 @@ import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
-import { closeBlockers } from "./windowStatus.ts";
+import { saveThenClose } from "./closeFlow.ts";
+import { closeBlockers, recordingActive } from "./windowStatus.ts";
 
 export interface AppShellProps {
   backend: Backend;
@@ -91,8 +93,29 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   }, [recordingState]);
   // 主のウィンドウを閉じる前の確認（録音中・未保存・バッチの残り）。
   const [closeReasons, setCloseReasons] = useState<string[] | null>(null);
+  const [closeBusy, setCloseBusy] = useState(false);
+  const [closeError, setCloseError] = useState<string | null>(null);
   const closeState = useRef({ status: session.status, batch: session.batch });
   closeState.current = { status: session.status, batch: session.batch };
+  // 状態が条件を満たすのを待つ（保存して終了: 録音の停止・保存の完了）。
+  const statusWaiters = useRef<
+    { predicate: (status: StatusView) => boolean; resolve: (status: StatusView) => void }[]
+  >([]);
+  useEffect(() => {
+    const status = session.status;
+    if (!status) return;
+    statusWaiters.current = statusWaiters.current.filter((waiter) => {
+      if (!waiter.predicate(status)) return true;
+      waiter.resolve(status);
+      return false;
+    });
+  }, [session.status]);
+  const waitForStatus = (predicate: (status: StatusView) => boolean) =>
+    new Promise<StatusView>((resolve) => {
+      const now = closeState.current.status;
+      if (now && predicate(now)) resolve(now);
+      else statusWaiters.current.push({ predicate, resolve });
+    });
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
     return backend.onCloseRequested(() => {
@@ -187,6 +210,14 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
   };
 
+  // 終了の確認で「保存して終了」を出す: 保存していない変更がある（保存中・録音中も含む）。
+  const saveStateNow = session.status?.save.state;
+  const canSaveBeforeClose =
+    !session.project?.readOnly &&
+    (saveStateNow === "dirty" ||
+      saveStateNow === "failed" ||
+      saveStateNow === "saving" ||
+      recordingActive(session.status?.recording.state ?? "idle"));
   const onSave = () =>
     void runSaveFlow({
       runSave: () => session.run({ type: "Save" }),
@@ -579,14 +610,49 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         <ConfirmDialog
           title="アプリを終了しますか？"
           body={
-            closeReasons.join("\n") +
-            "\n保存する場合はキャンセルしてから保存してください。"
+            closeBusy
+              ? "保存しています。終わったら閉じます…"
+              : [...closeReasons, ...(closeError ? [closeError] : [])].join("\n")
           }
-          confirmLabel="終了する"
-          onCancel={() => setCloseReasons(null)}
-          onConfirm={() => {
+          confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
+          confirmDisabled={closeBusy}
+          secondaryLabel={canSaveBeforeClose && !closeBusy ? "保存せずに終了" : undefined}
+          onSecondary={() => {
             setCloseReasons(null);
             void backend.confirmClose?.();
+          }}
+          onCancel={() => {
+            if (closeBusy) return;
+            setCloseReasons(null);
+            setCloseError(null);
+          }}
+          onConfirm={() => {
+            if (!canSaveBeforeClose) {
+              setCloseReasons(null);
+              void backend.confirmClose?.();
+              return;
+            }
+            setCloseBusy(true);
+            setCloseError(null);
+            void saveThenClose({
+              status: () => closeState.current.status,
+              waitFor: waitForStatus,
+              run: session.run,
+              save: () =>
+                runSaveFlow({
+                  runSave: () => session.run({ type: "Save" }),
+                  askPath: () => askPath("saveAs", suggestedName()),
+                  runSaveAs: (path) => session.run({ type: "SaveAs", path }),
+                }),
+            }).then((result) => {
+              setCloseBusy(false);
+              if (result.ok) {
+                setCloseReasons(null);
+                void backend.confirmClose?.();
+              } else if (result.message) {
+                setCloseError(result.message);
+              }
+            });
           }}
         />
       )}

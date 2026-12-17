@@ -706,7 +706,7 @@ export function MainEditor({
   commandsRef.current = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
     const typing = isTypingTarget(event.target);
-    // Alt+0〜9: 話者の割り当て（凡例の番号）。
+    // Alt+0〜9: 話者の割り当て（話者メニューに出る番号）。
     const digit = speakerDigitFromEvent(event);
     if (digit !== null && !event.isComposing) {
       event.preventDefault();

@@ -75,7 +75,7 @@ export function formatTick(seconds: number, step: number): string {
   return `${base}.${tenth}`;
 }
 
-/** 話者の色番号（1〜9。凡例の番号と Alt+数字に対応）。10 人目からは 9 色を繰り返す。 */
+/** 話者の色番号（1〜9。話者メニューの番号と Alt+数字に対応）。10 人目からは 9 色を繰り返す。 */
 export function speakerColorIndex(
   speakers: readonly Pick<SpeakerView, "id">[],
 ): Map<string, number> {
@@ -250,9 +250,15 @@ export function timelineBoundaries(
 export function nearestBoundary(
   boundaries: readonly TimelineBoundary[],
   position: number,
+  kind?: TimelineBoundary["kind"],
 ): string | null {
+  // 種類を指定したら、その種類があればその中から選ぶ（無ければ全部から）。
+  const pool =
+    kind && boundaries.some((b) => b.kind === kind)
+      ? boundaries.filter((b) => b.kind === kind)
+      : boundaries;
   let best: { key: string; distance: number } | null = null;
-  for (const boundary of boundaries) {
+  for (const boundary of pool) {
     const distance = Math.abs(boundary.at - position);
     if (!best || distance < best.distance) best = { key: boundary.key, distance };
   }
@@ -300,16 +306,24 @@ export function nudgeBoundary(
 }
 
 /**
- * Shift+←→ で移る境界のキー（時刻順, §16.20.2）。
+ * ←→（Shift ならチャンク境界だけ）で移る境界のキー（時刻順, §16.20.2）。
  * 今の境界が無ければ、`position`（再生位置）より後（→）・前（←）の最も近い境界。
+ * `kind` を指定したら、その種類の境界だけを順にたどる（今の境界が別の種類でも、その時刻から探す）。
  */
 export function adjacentBoundary(
-  boundaries: readonly TimelineBoundary[],
+  all: readonly TimelineBoundary[],
   currentKey: string | null,
   position: number,
   direction: "prev" | "next",
+  kind?: TimelineBoundary["kind"],
 ): string | null {
+  const current = currentKey == null ? undefined : all.find((b) => b.key === currentKey);
+  const boundaries = kind ? all.filter((b) => b.kind === kind) : all;
   if (boundaries.length === 0) return null;
+  if (current && kind && current.kind !== kind) {
+    // 別の種類の境界から: その時刻より後・前の最も近い、指定の種類の境界。
+    return adjacentBoundary(boundaries, null, current.at, direction);
+  }
   const at =
     currentKey == null ? -1 : boundaries.findIndex((b) => b.key === currentKey);
   if (at >= 0) {
@@ -320,4 +334,51 @@ export function adjacentBoundary(
     return (boundaries.find((b) => b.at > position) ?? boundaries.at(-1))!.key;
   }
   return ([...boundaries].reverse().find((b) => b.at < position) ?? boundaries[0])!.key;
+}
+
+/** 境界にフォーカスがあるときのキー操作（タイムラインの縦の向きに合わせる）。 */
+export type BoundaryKeyAction =
+  | { type: "move"; direction: -1 | 1; fine: boolean }
+  | { type: "go"; direction: "prev" | "next"; chunkOnly: boolean }
+  | { type: "commit" }
+  | { type: "cancel" };
+
+/**
+ * - ↑↓: 境界を動かす（押し続けると速く）。Shift+↑↓ は 10 ms ずつ細かく。
+ * - ←→・Tab / Shift+Tab: 前・次の境界へ。Shift+←→: 前・次のチャンク境界へ（発話境界を飛ばす）。
+ * - Enter: 確定。Esc: 取消（動かしていなければ本文へ戻る）。
+ */
+export function boundaryKeyAction(event: {
+  key: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}): BoundaryKeyAction | null {
+  if (event.altKey || event.ctrlKey || event.metaKey) return null;
+  switch (event.key) {
+    case "ArrowUp":
+    case "ArrowDown":
+      return { type: "move", direction: event.key === "ArrowDown" ? 1 : -1, fine: event.shiftKey };
+    case "ArrowLeft":
+    case "ArrowRight":
+      return {
+        type: "go",
+        direction: event.key === "ArrowRight" ? "next" : "prev",
+        chunkOnly: event.shiftKey,
+      };
+    case "Tab":
+      return { type: "go", direction: event.shiftKey ? "prev" : "next", chunkOnly: false };
+    case "Enter":
+      return { type: "commit" };
+    case "Escape":
+      return { type: "cancel" };
+    default:
+      return null;
+  }
+}
+
+/** 細かく動かすときの 1 回分（10 ms）。 */
+export function fineBoundaryStep(rate: number): number {
+  return Math.max(1, Math.round(rate * 0.01));
 }

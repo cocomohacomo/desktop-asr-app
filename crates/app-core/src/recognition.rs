@@ -465,7 +465,7 @@ impl Core {
             );
         };
         self.imported(&track);
-        self.set_audio(Some(track), None);
+        self.set_audio(Some(track));
         let mut events = self.start_new_document(rate);
         events.push(self.status_event());
         events.push(self.project_event());

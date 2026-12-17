@@ -95,7 +95,7 @@ impl Core {
                 "録音のサンプルレートが不正です。",
             ));
         };
-        self.set_audio(None, None);
+        self.set_audio(None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
         let job = (with_asr && self.engine_usable()).then(|| self.new_job());
@@ -271,7 +271,7 @@ impl Core {
             frames: audio.captured,
             asr_samples: None,
         };
-        self.set_audio(Some(track), None);
+        self.set_audio(Some(track));
         // 書けなかった末尾は捨てない: アクターがジャーナルごと持ち、書けるまで書き足しを試す。
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
@@ -414,7 +414,7 @@ mod tests {
 
         // 音声を差し替えたら（破棄・別のプロジェクト）末尾も忘れる。
         core.audio_tail = Some(1);
-        core.set_audio(None, None);
+        core.set_audio(None);
         assert!(core.audio_tail.is_none());
     }
 }

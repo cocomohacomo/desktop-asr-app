@@ -32,7 +32,7 @@ pub use event::{
     PlaybackView, ProjectDictionaryView, ProjectView, RecentProjectState, RecentProjectView,
     RecoveryKind, RecoveryLifecycleView, RecoveryView, RevisionPart, RevisionView, SettingsApply,
     StreamEvent, VoiceprintBackupKind, VoiceprintBackupView, VoiceprintLibraryView,
-    VoiceprintProfileView, VoiceprintStoreState, WaveformLane, WaveformState, WaveformView,
+    VoiceprintProfileView, VoiceprintStoreState,
 };
 pub use status::{
     AsrState, AsrStatus, BatchStatus, EngineStatus, Issue, LiveEngineState, OfflineEngineState,
@@ -41,7 +41,7 @@ pub use status::{
 };
 
 /// 契約のバージョン（SemVer）。UIは起動時に一致を確認する。
-pub const CONTRACT_VERSION: &str = "0.34.0";
+pub const CONTRACT_VERSION: &str = "0.35.0";
 
 /// TypeScript の型定義を `out_dir` へ生成する（既存の内容は消す）。生成したファイル数を返す。
 ///

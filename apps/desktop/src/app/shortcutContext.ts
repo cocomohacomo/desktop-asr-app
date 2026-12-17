@@ -78,10 +78,11 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "boundary":
       return [
-        ...fixed("↑↓ / ドラッグ", "境界を動かす"),
-        ...fixed("Enter", "確定して前後を再認識"),
+        ...fixed("↑↓ / ドラッグ", "境界を動かす（Shift で 10 ms ずつ）"),
+        ...fixed("←→ / Tab", "隣の境界へ"),
+        ...fixed("Shift+←→", "隣のチャンク境界へ"),
+        ...fixed("Enter", "確定（チャンク境界は前後を再認識）"),
         ...fixed("Esc", "取消（もう一度で本文へ）"),
-        ...fixed("Shift+←→", "隣の境界へ"),
         ...fixed("Ctrl+= / Ctrl+- / Ctrl+0", "拡大 / 縮小 / 元に戻す"),
         ...k("togglePlayback", "再生 / 停止"),
       ];

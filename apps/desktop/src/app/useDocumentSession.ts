@@ -24,7 +24,6 @@ import {
   type RecoveryView,
   type StatusView,
   type VoiceprintLibraryView,
-  type WaveformView,
 } from "@desktop-asr/contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
@@ -50,7 +49,6 @@ export interface DocumentSession {
   status: StatusView | null;
   partial: PartialView | null;
   playback: PlaybackView | null;
-  waveform: WaveformView | null;
   project: ProjectView | null;
   backups: BackupsView | null;
   leftovers: LeftoverView[];
@@ -94,7 +92,6 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [status, setStatus] = useState<StatusView | null>(null);
   const [partial, setPartial] = useState<PartialView | null>(null);
   const [playback, setPlayback] = useState<PlaybackView | null>(null);
-  const [waveform, setWaveform] = useState<WaveformView | null>(null);
   const [project, setProject] = useState<ProjectView | null>(null);
   const [backups, setBackups] = useState<BackupsView | null>(null);
   const [leftovers, setLeftovers] = useState<LeftoverView[]>([]);
@@ -180,9 +177,6 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           break;
         case "PlaybackStateChanged":
           setPlayback(event.playback);
-          break;
-        case "WaveformChanged":
-          setWaveform(event.waveform);
           break;
         case "ProjectChanged":
           setProject(event.project);
@@ -320,7 +314,6 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     status,
     partial,
     playback,
-    waveform,
     project,
     backups,
     leftovers,

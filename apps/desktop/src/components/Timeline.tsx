@@ -3,7 +3,7 @@ import type {
   PlaybackView,
   RecognitionLock,
 } from "@desktop-asr/contract";
-import { Minus, Plus } from "lucide-react";
+import { Minus, MoveVertical, Plus } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -20,6 +20,8 @@ import { formatShort } from "../app/format.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
   adjacentBoundary,
+  boundaryKeyAction,
+  fineBoundaryStep,
   anchoredScroll,
   nudgeBoundary,
   bandColor,
@@ -29,6 +31,7 @@ import {
   nearestBoundary,
   samplesAtY,
   timelineBoundaryStep,
+  type TimelineBoundary,
   clampZoom,
   pxPerSecond,
   saveTimelineZoom,
@@ -93,7 +96,7 @@ export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
 
 /**
  * 縦タイムライン（APP-01 v3.0, 波形ビューの代わり）。
- * 縦軸が時間で、セグメントを話者の色の帯で描く。上に話者の凡例（番号は Alt+数字）。
+ * 縦軸が時間で、セグメントを話者の色の帯で描く。話者と色の対応は本文への引出線で示す。
  * Ctrl+ホイール・Ctrl+= / Ctrl+- / Ctrl+0 で拡大・縮小・元に戻す。帯を押すと本文のその発話へ。
  */
 export function Timeline({
@@ -221,7 +224,7 @@ export function Timeline({
     [],
   );
 
-  // ---- 境界の修正（段階 6、Waveform から移した。発話境界は W1-3）----
+  // ---- 境界の修正（段階 6。発話境界は W1-3）----
   const chunks = document?.chunks ?? [];
   const boundaries = useMemo(
     () => timelineBoundaries(chunks, segments),
@@ -307,51 +310,45 @@ export function Timeline({
     event: React.KeyboardEvent<HTMLButtonElement>,
     key: string,
   ) => {
-    const pressed = event.key;
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.shiftKey && (pressed === "ArrowLeft" || pressed === "ArrowRight")) {
-      event.preventDefault();
-      event.stopPropagation();
-      const id = adjacentBoundary(
-        boundaries,
-        key,
-        0,
-        pressed === "ArrowRight" ? "next" : "prev",
-      );
-      if (!id || id === key) return;
-      if (draft && draft.key !== id) cancelDraft();
-      focusBoundary(id);
-      return;
-    }
-    if (pressed === "ArrowUp" || pressed === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      const base = startDraft(key);
-      const boundary = boundaryOf(key);
-      if (!base || !boundary) return;
-      repeats.current = event.repeat ? repeats.current + 1 : 0;
-      const step = timelineBoundaryStep(rate, pps, repeats.current);
-      const next = nudgeBoundary(
-        boundary,
-        base.to,
-        pressed === "ArrowDown" ? step : -step,
-        margin,
-      );
-      setBoundaryError(null);
-      setDraft({ ...base, to: next });
-      return;
-    }
-    if (pressed === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      void commitDraft();
-      return;
-    }
-    if (pressed === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (draft || boundaryError) cancelDraft();
-      else onExitBoundary();
+    const action = boundaryKeyAction(event);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    switch (action.type) {
+      case "go": {
+        const id = adjacentBoundary(
+          boundaries,
+          key,
+          0,
+          action.direction,
+          action.chunkOnly ? "chunk" : undefined,
+        );
+        if (!id || id === key) return;
+        if (draft && draft.key !== id) cancelDraft();
+        focusBoundary(id);
+        return;
+      }
+      case "move": {
+        const base = startDraft(key);
+        const boundary = boundaryOf(key);
+        if (!base || !boundary) return;
+        repeats.current = event.repeat ? repeats.current + 1 : 0;
+        const step = action.fine
+          ? fineBoundaryStep(rate)
+          : timelineBoundaryStep(rate, pps, repeats.current);
+        setBoundaryError(null);
+        setDraft({
+          ...base,
+          to: nudgeBoundary(boundary, base.to, action.direction * step, margin),
+        });
+        return;
+      }
+      case "commit":
+        void commitDraft();
+        return;
+      case "cancel":
+        if (draft || boundaryError) cancelDraft();
+        else onExitBoundary();
     }
   };
 
@@ -423,17 +420,19 @@ export function Timeline({
   };
 
   // Alt+B（ショートカットから呼ぶ）: 今の発話（無ければ再生位置）にいちばん近い境界へ。
+  // チャンク境界を優先する（無ければ発話境界）。←→ で発話境界にも移れる。
+  const focusNearest = () => {
+    const active = segments.find((s) => s.id === activeSegmentId);
+    const id = nearestBoundary(
+      boundaries,
+      active ? active.end : store.get().playbackPosition,
+      "chunk",
+    );
+    if (id) focusBoundary(id);
+    else setBoundaryError("動かせる境界がありません");
+  };
   if (apiRef) {
-    apiRef.current = {
-      focusNearestBoundary: () => {
-        const active = segments.find((s) => s.id === activeSegmentId);
-        const id = nearestBoundary(
-          boundaries,
-          active ? active.end : store.get().playbackPosition,
-        );
-        if (id) focusBoundary(id);
-      },
-    };
+    apiRef.current = { focusNearestBoundary: focusNearest };
   }
 
   // 本文に合わせて大きく飛ぶこともあるので、表示範囲の高さ分は前後に余分に描いておく。
@@ -453,6 +452,7 @@ export function Timeline({
   }
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
   const compact = narrow && focused === null && draft === null;
+  const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
 
   return (
     <aside
@@ -460,24 +460,16 @@ export function Timeline({
       aria-label="タイムライン"
     >
       <div className={styles.head}>
-        <ol className={styles.legend} aria-label="話者（番号は Alt+数字）">
-          {speakers.map((speaker) => (
-            <li key={speaker.id} className={styles.legendItem}>
-              <span
-                className={styles.swatch}
-                style={{ background: `var(--speaker-${colors.get(speaker.id)})` }}
-                aria-hidden="true"
-              />
-              <span className={styles.legendNo}>{colors.get(speaker.id)}</span>
-              <span className={styles.legendName} title={speaker.name}>
-                {speaker.name}
-              </span>
-            </li>
-          ))}
-          {speakers.length === 0 && (
-            <li className={styles.legendEmpty}>話者なし</li>
-          )}
-        </ol>
+        <button
+          type="button"
+          className={styles.adjust}
+          onClick={focusNearest}
+          disabled={boundaries.length === 0}
+          title="近くのチャンク境界を選んで、キーボードで動かす（Alt+B）"
+        >
+          <MoveVertical size={14} aria-hidden="true" />
+          境界を調整
+        </button>
         <div className={styles.zoom}>
           <IconButton
             icon={Minus}
@@ -585,10 +577,10 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  `${label} ${formatPrecise(at, rate)}（ドラッグ・↑↓ で動かし Enter で確定、Esc で取消）`
+                  `${label} ${formatPrecise(at, rate)}（ドラッグか ↑↓ で動かし、Enter で確定）`
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
-                aria-keyshortcuts="ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Enter Escape"
+                aria-keyshortcuts="ArrowUp ArrowDown Shift+ArrowUp Shift+ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Enter Escape"
                 onFocus={() => setFocused(key)}
                 onBlur={(event) => {
                   const next = event.relatedTarget as HTMLElement | null;
@@ -619,20 +611,14 @@ export function Timeline({
           />
         </div>
       </div>
-      {(boundaryError || focused) && (
-        <p
-          className={[styles.status, boundaryError ? styles.statusError : ""]
-            .filter(Boolean)
-            .join(" ")}
-          role="status"
-        >
-          {boundaryError ??
-            (draft
-              ? draft.key.startsWith("segment:")
-                ? "Enter で発話の時刻を確定（本文は変えない）/ Esc で取消"
-                : "Enter で確定して前後を再認識 / Esc で取消"
-              : "↑↓ かドラッグで境界を動かす / Shift+←→ で隣の境界 / Esc で本文へ")}
-        </p>
+      {(boundaryError || focusedBoundary) && (
+        <BoundaryGuide
+          boundary={focusedBoundary}
+          draft={draft?.key === focusedBoundary?.key ? draft : null}
+          error={boundaryError}
+          locked={focusedBoundary ? lockReason(focusedBoundary.key) : null}
+          rate={rate}
+        />
       )}
     </aside>
   );
@@ -742,4 +728,55 @@ function useNarrowWindow(): boolean {
     return () => media.removeEventListener("change", update);
   }, [query]);
   return narrow;
+}
+
+/**
+ * 境界を選んでいるあいだの案内（本文の上に重ねる）。どの境界か・動かした量・使えるキーを示す。
+ */
+function BoundaryGuide({
+  boundary,
+  draft,
+  error,
+  locked,
+  rate,
+}: {
+  boundary: TimelineBoundary | null;
+  draft: BoundaryDraft | null;
+  error: string | null;
+  locked: string | null;
+  rate: number;
+}) {
+  const chunk = boundary?.kind !== "segment";
+  return (
+    <div className={styles.guide} role="status" aria-live="polite">
+      {boundary && (
+        <p className={styles.guideHead}>
+          <span className={chunk ? styles.guideChunk : styles.guideSegment}>
+            {chunk ? "チャンク境界" : "発話境界"}
+          </span>
+          <span className={styles.guideTime}>
+            {formatPrecise(draft ? draft.to : boundary.at, rate)}
+          </span>
+          {draft && draft.to !== draft.original && (
+            <span className={styles.guideDelta}>
+              {formatDelta(draft.to - draft.original, rate)}
+            </span>
+          )}
+        </p>
+      )}
+      {(error ?? locked) && <p className={styles.guideError}>{error ?? locked}</p>}
+      {boundary && !locked && (
+        <dl className={styles.guideKeys}>
+          <dt>↑ ↓</dt>
+          <dd>動かす（Shift で 10 ms ずつ）</dd>
+          <dt>← →</dt>
+          <dd>隣の境界へ（Shift でチャンク境界だけ）</dd>
+          <dt>Enter</dt>
+          <dd>{chunk ? "確定して前後を再認識" : "確定（時刻だけ直す）"}</dd>
+          <dt>Esc</dt>
+          <dd>{draft ? "動かすのをやめる" : "本文へ戻る"}</dd>
+        </dl>
+      )}
+    </div>
+  );
 }

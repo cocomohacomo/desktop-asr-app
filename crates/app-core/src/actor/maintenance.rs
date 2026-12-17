@@ -26,7 +26,8 @@ const DEFAULT_TICK: Duration = Duration::from_secs(60);
 
 const PENDING_DIR: &str = "pending-saves";
 const BACKUP_DIR: &str = "backups";
-const PEAKS_DIR: &str = "peaks";
+/// 以前の版の波形キャッシュの置き場（波形の表示を外したので、起動時に片付ける）。
+const RETIRED_PEAKS_DIR: &str = "peaks";
 /// エンジンへ渡すファイル（辞書）の置き場。
 const ASR_DIR: &str = "asr";
 /// アプリ管理 DB（設定・辞書）。
@@ -44,8 +45,6 @@ fn unreadable(message: String) -> Outcome {
 pub(super) struct Maintenance {
     pub store: Option<BackupStore>,
     pending_dir: Option<PathBuf>,
-    /// 波形のキャッシュの置き場。
-    peaks_dir: Option<PathBuf>,
     /// エンジンへ渡すファイルの置き場。
     asr_dir: Option<PathBuf>,
     /// 実行中の保存の目印。
@@ -60,10 +59,6 @@ struct Marker {
 }
 
 impl Maintenance {
-    pub fn peaks_dir(&self) -> Option<&Path> {
-        self.peaks_dir.as_deref()
-    }
-
     pub fn asr_dir(&self) -> Option<PathBuf> {
         self.asr_dir.clone()
     }
@@ -184,22 +179,6 @@ impl Actor {
             } => self.restore_backup(backup_id, path.as_deref(), discard_unsaved.unwrap_or(false)),
             Command::SetBackupInterval { minutes } => self.core.set_backup_interval(*minutes),
             Command::SetAutosaveInterval { minutes } => self.core.set_autosave_interval(*minutes),
-            Command::RequestWaveform {
-                request_id,
-                from,
-                to,
-                buckets,
-                per_channel,
-            } => match self
-                .core
-                .request_waveform(*request_id, *from, *to, *buckets, *per_channel)
-            {
-                Ok(event) => {
-                    self.stream(&event);
-                    (CommandResult::Accepted, Vec::new())
-                }
-                Err(rejected) => (rejected, Vec::new()),
-            },
             Command::RecoverLeftover {
                 leftover_id,
                 discard_unsaved,
@@ -240,10 +219,12 @@ impl Actor {
             Err(e) => eprintln!("desktop-asr: {e}"),
         }
 
-        let peaks = data_dir.join(PEAKS_DIR);
-        match std::fs::create_dir_all(&peaks) {
-            Ok(()) => self.maintenance.peaks_dir = Some(peaks),
-            Err(e) => eprintln!("desktop-asr: 波形のキャッシュの置き場を作れません: {e}"),
+        // 以前の版が残した波形のキャッシュ（最大 256 MiB）を消す。無ければ何もしない。
+        let retired = data_dir.join(RETIRED_PEAKS_DIR);
+        if retired.is_dir()
+            && let Err(e) = std::fs::remove_dir_all(&retired)
+        {
+            eprintln!("desktop-asr: 以前の波形のキャッシュを消せません: {e}");
         }
 
         let pending = data_dir.join(PENDING_DIR);

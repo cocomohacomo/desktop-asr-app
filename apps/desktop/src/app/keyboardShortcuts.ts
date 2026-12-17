@@ -124,7 +124,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "focusBoundary",
-    label: "近くのチャンク境界へ",
+    label: "境界を調整（近くのチャンク境界を選ぶ）",
     category: "再生・認識",
     defaults: ["Alt+B"],
   },
@@ -203,17 +203,17 @@ export const FIXED_SHORTCUTS: readonly {
   },
   {
     keys: "Alt+1〜Alt+9 / Alt+0",
-    label: "凡例の n 番目の話者を割り当て / 未割当にする",
+    label: "話者メニュー（Alt+S）の n 番目の話者を割り当て / 未割当にする",
     category: "話者",
   },
   {
     keys: "↑↓ / ドラッグ（境界）",
-    label: "境界を動かす",
+    label: "境界を動かす（Shift+↑↓ で 10 ms ずつ）",
     category: "再生・認識",
   },
   {
-    keys: "Shift+←→（境界）",
-    label: "隣の境界へ",
+    keys: "←→ / Tab（境界）",
+    label: "隣の境界へ（Shift+←→ でチャンク境界だけ）",
     category: "再生・認識",
   },
   {

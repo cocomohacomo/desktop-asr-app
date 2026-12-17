@@ -46,7 +46,6 @@ mod speakers;
 mod text_stage;
 mod voiceprint;
 mod voiceprint_backup;
-mod waveform;
 
 pub use actor::{
     AsrMailboxStats, AsrPipelineStats, AudioLoader, CoreHandle, EngineFactory, EventSink,
@@ -72,4 +71,3 @@ pub use voiceprint::{
 pub use voiceprint_backup::{
     MIN_PASSPHRASE_CHARS, VOICEPRINT_BACKUP_GENERATIONS, VoiceprintBackupInfo, VoiceprintBackups,
 };
-pub use waveform::{MAX_WAVEFORM_BUCKETS, WaveformJob};

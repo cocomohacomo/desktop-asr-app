@@ -10,8 +10,6 @@ import {
   type SegmentView,
   type StatusView,
   type StreamEvent,
-  type WaveformLane,
-  type WaveformView,
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
 import { MOCK_FILE_ROOTS, mockListDirectory, mockWriteFile } from "./mockFs.ts";
@@ -94,33 +92,6 @@ function defaultPlayback(): PlaybackView {
   };
 }
 
-function defaultWaveform(document: DocumentView, ready: boolean): WaveformView {
-  const audio = document.audio;
-  return {
-    state: ready ? "ready" : "none",
-    progress: ready
-      ? { kind: "determinate", done: 1, total: 1 }
-      : { kind: "none" },
-    sampleRate: audio?.sampleRate ?? RATE,
-    channels: audio?.channels ?? 1,
-    frames: audio?.totalSamples ?? 0,
-    blockFrames: 256,
-    reason: null,
-  };
-}
-
-function syntheticPeaks(buckets: number): WaveformLane {
-  const min: number[] = [];
-  const max: number[] = [];
-  for (let i = 0; i < buckets; i += 1) {
-    const phase = (i / Math.max(buckets, 1)) * Math.PI * 4;
-    const amp = 0.2 + 0.55 * Math.abs(Math.sin(phase));
-    min.push(-amp);
-    max.push(amp);
-  }
-  return { min, max };
-}
-
 /** Mock で「既にある」とみなすパス（上書きの事前確認を試すため）。 */
 export const MOCK_EXISTING_PATHS = [
   "C:/Users/mock/Documents/サンプル会議.vdoc",
@@ -135,18 +106,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       ? [{ journalId: "journal-1", jobId: "job-1", generation: 3, lifecycle: "interrupted" }]
       : [];
   let playback = defaultPlayback();
-  let waveform = defaultWaveform(
-    document,
-    name === "idle" ||
-      name === "playback" ||
-      name === "editing" ||
-      name === "suggestions" ||
-      name === "saveFailed" ||
-      name === "leftovers" ||
-      name === "batch" ||
-      name === "rerecognition" ||
-      name === "readOnly",
-  );
   const projectBundle = initialProjectBundle(name);
   const settingsBundle = initialSettingsBundle();
   const batchBundle = initialBatchBundle(name === "batch");
@@ -225,7 +184,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     undoEvent(),
     { type: "StatusChanged", status: structuredClone(status) },
     { type: "PlaybackStateChanged", playback: structuredClone(playback) },
-    { type: "WaveformChanged", waveform: structuredClone(waveform) },
     ...projectSnapshotEvents(projectBundle),
     ...settingsSnapshotEvents(settingsBundle),
     ...batchSnapshotEvents(batchBundle),
@@ -530,11 +488,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           ...idleStatus(),
           save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
         };
-        waveform = defaultWaveform(document, true);
-        emitAll([
-          { type: "StatusChanged", status: structuredClone(status) },
-          { type: "WaveformChanged", waveform: structuredClone(waveform) },
-        ]);
+        emitAll([{ type: "StatusChanged", status: structuredClone(status) }]);
         return { status: "accepted" };
       }
 
@@ -613,34 +567,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      if (command.type === "RequestWaveform") {
-        const buckets = Math.max(1, Math.min(command.buckets, 8192));
-        const lane = syntheticPeaks(buckets);
-        const lanes = command.perChannel
-          ? [lane, syntheticPeaks(buckets)]
-          : [lane];
-        waveform = {
-          ...waveform,
-          state: "ready",
-          progress: { kind: "determinate", done: 1, total: 1 },
-          frames: document.audio?.totalSamples ?? command.to,
-          sampleRate: document.audio?.sampleRate ?? RATE,
-          channels: document.audio?.channels ?? 1,
-          reason: null,
-        };
-        emitAll([
-          { type: "WaveformChanged", waveform: structuredClone(waveform) },
-        ]);
-        emitStream({
-          type: "WaveformPeaks",
-          requestId: command.requestId,
-          from: command.from,
-          to: command.to,
-          lanes,
-        });
-        return { status: "accepted" };
-      }
-
       // 中断された認識の復旧（再起動後の復旧）。復旧の場面に 1 件だけ候補を置く。
       if (command.type === "RefreshAsrRecoveryCandidates") {
         emitAll([{ type: "AsrRecoveryCandidatesChanged", candidates: structuredClone(asrRecovery) }]);
@@ -672,7 +598,6 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         setDocument: (next) => {
           document = next;
           nextSegmentSerial = document.segments.length + 1;
-          waveform = defaultWaveform(document, document.audio != null);
         },
         getStatus: () => status,
         setStatus: (next) => {

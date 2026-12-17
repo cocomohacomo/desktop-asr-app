@@ -48,7 +48,7 @@ describe("MockBackend APP-02/03 Stream", () => {
     expect(events.some((e) => e.type === "DocumentPatch")).toBe(false);
   });
 
-  it("再生と RequestWaveform で PlaybackPosition / Peaks を返す", async () => {
+  it("再生で PlaybackPosition を返す", async () => {
     const backend = createMockBackend("playback");
     const events: CoreEvent[] = [];
     const stream: StreamEvent[] = [];
@@ -69,23 +69,6 @@ describe("MockBackend APP-02/03 Stream", () => {
 
     await wait(250);
     expect(stream.some((e) => e.type === "PlaybackPosition")).toBe(true);
-
-    await expect(
-      backend.invoke({
-        type: "RequestWaveform",
-        requestId: 7,
-        from: 0,
-        to: 16_000,
-        buckets: 32,
-        perChannel: false,
-      }),
-    ).resolves.toEqual({ status: "accepted" });
-    await nextTick();
-    const peaks = stream.find((e) => e.type === "WaveformPeaks");
-    expect(peaks?.type === "WaveformPeaks" && peaks.requestId).toBe(7);
-    expect(
-      peaks?.type === "WaveformPeaks" && peaks.lanes[0]?.max.length,
-    ).toBe(32);
 
     await backend.invoke({ type: "SetPlaybackMode", mode: "stop" });
   });

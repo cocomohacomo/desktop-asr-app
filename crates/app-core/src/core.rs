@@ -49,7 +49,6 @@ pub struct Core {
     pub(crate) project: crate::project::ProjectState,
     pub(crate) backups: crate::backup::BackupState,
     pub(crate) leftovers: Vec<crate::backup::Leftover>,
-    pub(crate) waveform: crate::waveform::Waveform,
     pub(crate) settings: crate::settings::Settings,
     /// アプリ管理 DB のバックアップの表示（ファイルの操作はアクター）。
     pub(crate) app_db: contract::AppDbBackupsView,
@@ -181,6 +180,13 @@ fn apply_text_ops(
 }
 
 impl Core {
+    /// 文書の音声を替える（取り込み・開く・録音の終了・閉じる）。
+    pub(crate) fn set_audio(&mut self, track: Option<crate::recognition::AudioTrack>) {
+        // 音声が替わったら、前の録音の書けていない末尾は今の文書のものではない。
+        self.audio_tail = None;
+        self.recognition.audio = track;
+    }
+
     pub fn new(
         document: TranscriptDocument,
         speakers: Vec<SpeakerEntry>,
@@ -205,7 +211,6 @@ impl Core {
             project,
             backups: crate::backup::BackupState::default(),
             leftovers: Vec::new(),
-            waveform: crate::waveform::Waveform::default(),
             settings: crate::settings::Settings::default(),
             app_db: contract::AppDbBackupsView {
                 unavailable: Some("アプリ管理領域が設定されていません。".into()),
@@ -330,7 +335,6 @@ impl Core {
             self.backups_event(),
             self.leftovers_event(),
             self.recoveries_event(),
-            self.waveform_event(),
             self.asr_settings_event(),
             self.dictionaries_event(),
             self.key_bindings_event(),
