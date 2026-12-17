@@ -68,8 +68,10 @@ fn 音声が替わると世代を進めて作り直し古い結果は捨てる()
     let mut core = empty_core();
     assert!(core.waveform_job().is_none());
     core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
-    let job = core.waveform_job().unwrap();
-    assert!(core.waveform_job().is_none(), "同じ世代は 1 回だけ頼む");
+    assert!(
+        core.waveform_job().is_none(),
+        "画面が問い合わせるまでは作らない"
+    );
     assert_eq!(
         reject_code(
             &core
@@ -78,6 +80,8 @@ fn 音声が替わると世代を進めて作り直し古い結果は捨てる()
         ),
         Some(RejectCode::FeatureUnavailable)
     );
+    let job = core.waveform_job().unwrap();
+    assert!(core.waveform_job().is_none(), "同じ世代は 1 回だけ頼む");
 
     // 別の音声に替わった後に届いた前の結果は使わない。
     core.new_project(true);
@@ -157,6 +161,15 @@ fn アクターで取り込むと波形を作り_問い合わせにストリー�
         }),
         CommandResult::Accepted
     );
+    // 問い合わせるまでは作らない。最初の問い合わせは断られ、作成が始まる。
+    let first = handle.execute(Command::RequestWaveform {
+        request_id: 1,
+        from: SamplePos(0),
+        to: SamplePos(10),
+        buckets: 4,
+        per_channel: false,
+    });
+    assert_eq!(reject_code(&first), Some(RejectCode::FeatureUnavailable));
     let CoreEvent::WaveformChanged { waveform } = wait_for(
         &rx,
         |e| matches!(e, CoreEvent::WaveformChanged { waveform } if waveform.state == WaveformState::Ready),
@@ -194,4 +207,17 @@ fn アクターで取り込むと波形を作り_問い合わせにストリー�
     assert!(peaks[0].min.iter().all(|m| *m < -0.4));
     let cached: Vec<_> = std::fs::read_dir(data.join("peaks")).unwrap().collect();
     assert_eq!(cached.len(), 1);
+}
+
+#[test]
+fn 明示的に止めると以後のコマンドを断り_二度止めても待たない() {
+    let handle = CoreHandle::spawn(empty_core());
+    handle.shutdown();
+    handle.shutdown();
+    assert_eq!(
+        reject_code(&handle.execute(Command::GetDocumentSnapshot)),
+        Some(RejectCode::InvariantViolation)
+    );
+    // Drop でも二重に止めない。
+    drop(handle);
 }

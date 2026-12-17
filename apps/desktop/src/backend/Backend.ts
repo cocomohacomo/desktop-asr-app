@@ -119,6 +119,13 @@ export interface Backend {
   closeRecorderWindow?(): Promise<void>;
   /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
   setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
+  /**
+   * 主のウィンドウを閉じようとしたときに知らせる（登録しているあいだは閉じるのを止める）。
+   * 確認したら `confirmClose` で閉じる。無い（Mock）ときは確認しない。
+   */
+  onCloseRequested?(handler: () => void): Unsubscribe;
+  /** 確認のうえで主のウィンドウを閉じる（アプリが終わる）。 */
+  confirmClose?(): Promise<void>;
   /** OS の通知（トースト）を出す。 */
   notify?(title: string, body: string): Promise<void>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。

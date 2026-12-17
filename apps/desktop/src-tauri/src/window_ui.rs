@@ -4,10 +4,13 @@
 //! すべてこのアプリ独自のコマンドで行い、画面から OS の API を直接は呼ばない。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use tauri::window::{ProgressBarState, ProgressBarStatus};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
+};
 use tauri_plugin_notification::NotificationExt;
 
 /// 主のウィンドウ。
@@ -17,6 +20,60 @@ pub const RECORDER: &str = "recorder";
 
 /// 主のウィンドウの題（タスクバーの状態表示を消したときに戻す）。
 const MAIN_TITLE: &str = "Desktop ASR";
+
+/// 主のウィンドウを閉じようとしたときに画面へ送るイベント（画面が確認してから `confirm_close`）。
+pub const CLOSE_REQUESTED: &str = "app-close-requested";
+
+/// 閉じる前の確認。画面が確認を引き受けている（`set_close_guard(true)`）あいだだけ、
+/// 主のウィンドウを閉じる操作を止めて画面に聞く。画面が読み込めていないときは止めない
+/// （閉じられなくならないように）。
+#[derive(Default)]
+pub struct CloseGuard {
+    active: AtomicBool,
+    confirmed: AtomicBool,
+}
+
+/// 画面が閉じる前の確認を引き受ける・やめる。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn set_close_guard(guard: State<'_, CloseGuard>, active: bool) {
+    guard.active.store(active, Ordering::Release);
+}
+
+/// 画面が確認した: 主のウィンドウを閉じる（ミニウィンドウも閉じ、アプリが終わる）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn confirm_close(app: AppHandle, guard: State<'_, CloseGuard>) -> Result<(), String> {
+    guard.confirmed.store(true, Ordering::Release);
+    match app.get_webview_window(MAIN) {
+        Some(window) => window.destroy().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// ウィンドウのイベント: 主のウィンドウを閉じる前に画面へ確認を頼み、閉じたらミニウィンドウも閉じる
+/// （ミニウィンドウだけが残って録音が続くことがないように）。
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != MAIN {
+        return;
+    }
+    let app = window.app_handle();
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let guard = app.state::<CloseGuard>();
+            if guard.active.load(Ordering::Acquire) && !guard.confirmed.load(Ordering::Acquire) {
+                api.prevent_close();
+                let _ = app.emit_to(MAIN, CLOSE_REQUESTED, ());
+            }
+        }
+        WindowEvent::Destroyed => {
+            if let Some(recorder) = app.get_webview_window(RECORDER) {
+                let _ = recorder.destroy();
+            }
+        }
+        _ => {}
+    }
+}
 
 /// 持ち運び版のウェブビューのデータの置き場（主のウィンドウと同じにする）。
 pub struct WebviewData(pub Option<PathBuf>);

@@ -1,4 +1,9 @@
-import { CONTRACT_VERSION } from "@desktop-asr/contract";
+import {
+  CONTRACT_VERSION,
+  type Command,
+  type CommandResult,
+  type RejectCode,
+} from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
 import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
@@ -21,6 +26,7 @@ import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
+import { closeBlockers } from "./windowStatus.ts";
 
 export interface AppShellProps {
   backend: Backend;
@@ -54,6 +60,12 @@ const PATH_KINDS = {
 /**
  * ホーム / 編集 / ライブラリを切り替えるアプリ殻。
  */
+/** 画面側で扱うので、知らせに出さない断り。 */
+const QUIET_REJECTIONS: ReadonlySet<RejectCode> = new Set<RejectCode>([
+  "UnsavedChanges",
+  "UnknownVoiceprint",
+]);
+
 export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const session = useDocumentSession(backend);
   useWindowStatus(backend, {
@@ -63,6 +75,43 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     notify: session.notify,
   });
   const [screen, setScreen] = useState<Screen>(initialScreen);
+  // ミニウィンドウなど編集画面の外から録音が始まったら、本文が見える編集画面へ移る。
+  const recordingState = session.status?.recording.state ?? "idle";
+  const previousRecording = useRef(recordingState);
+  useEffect(() => {
+    const was = previousRecording.current;
+    previousRecording.current = recordingState;
+    const started =
+      (recordingState === "starting" || recordingState === "recording") &&
+      (was === "idle" || was === "error");
+    if (!started) return;
+    setScreen((current) =>
+      current === "home" || current === "import" ? "editor" : current,
+    );
+  }, [recordingState]);
+  // 主のウィンドウを閉じる前の確認（録音中・未保存・バッチの残り）。
+  const [closeReasons, setCloseReasons] = useState<string[] | null>(null);
+  const closeState = useRef({ status: session.status, batch: session.batch });
+  closeState.current = { status: session.status, batch: session.batch };
+  useEffect(() => {
+    if (!backend.onCloseRequested) return undefined;
+    return backend.onCloseRequested(() => {
+      const reasons = closeBlockers(closeState.current.status, closeState.current.batch);
+      if (reasons.length === 0) void backend.confirmClose?.();
+      else setCloseReasons(reasons);
+    });
+  }, [backend]);
+  /**
+   * ワークスペースの画面（状態バーが無い）からの操作: 断られたら知らせに出す。
+   * 画面側で扱う理由（未保存の確認・声紋の読み直し）は出さない。
+   */
+  const runReported = async (command: Command): Promise<CommandResult> => {
+    const result = await session.run(command);
+    if (result.status === "rejected" && !QUIET_REJECTIONS.has(result.code)) {
+      session.notify(result.message, "warning");
+    }
+    return result;
+  };
   const [asrSettingsRequest, setAsrSettingsRequest] = useState(0);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");
   const [returnScreen, setReturnScreen] = useState<Screen>("home");
@@ -370,7 +419,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
               if (result.status === "accepted") setScreen("editor");
               return result;
             }
-            return session.run(command);
+            return runReported(command);
           }}
           onNewProject={() => {
             void runGuarded({ type: "NewProject" }).then((result) => {
@@ -434,7 +483,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           features={session.features}
           appDbBackups={session.appDbBackups}
           inputDevices={session.inputDevices}
-          onCommand={session.run}
+          onCommand={runReported}
           nav={workspaceNav}
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
@@ -457,7 +506,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           busy={importing}
           onStartRecording={startRecording}
           inputDevices={session.inputDevices}
-          onCommand={session.run}
+          onCommand={runReported}
           backend={backend}
           onChooseAudio={() => chooseMedia("audio")}
           onChooseVideo={() => chooseMedia("video")}
@@ -473,7 +522,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       {screen === "batch" && (
         <BatchScreen
           batch={session.batch}
-          onCommand={session.run}
+          onCommand={runReported}
           nav={workspaceNav}
           askEnqueue={async () => {
             const pathsRaw = await askPath("batchPaths");
@@ -522,6 +571,22 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onConfirm={() => {
             setImportSavePath(overwritePath);
             setOverwritePath(null);
+          }}
+        />
+      )}
+
+      {closeReasons && (
+        <ConfirmDialog
+          title="アプリを終了しますか？"
+          body={
+            closeReasons.join("\n") +
+            "\n保存する場合はキャンセルしてから保存してください。"
+          }
+          confirmLabel="終了する"
+          onCancel={() => setCloseReasons(null)}
+          onConfirm={() => {
+            setCloseReasons(null);
+            void backend.confirmClose?.();
           }}
         />
       )}

@@ -856,6 +856,7 @@ pub fn run() {
                 notice_dirs,
             });
             app.manage(export_file::ExportGrants::default());
+            app.manage(window_ui::CloseGuard::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -876,10 +877,23 @@ pub fn run() {
             window_ui::show_main_window,
             window_ui::close_recorder_window,
             window_ui::set_taskbar_status,
-            window_ui::notify
+            window_ui::notify,
+            window_ui::set_close_guard,
+            window_ui::confirm_close
         ])
-        .run(tauri::generate_context!())
-        .expect("アプリを起動できません");
+        .on_window_event(window_ui::on_window_event)
+        .build(tauri::generate_context!())
+        .expect("アプリを起動できません")
+        .run(|app, event| {
+            // 終了時にコアを明示的に止める（録音の末尾・未保存の編集の記録・バックアップ・ロックの解放）。
+            // Tauri は終了時に管理中の状態を破棄しないので、CoreHandle の Drop は呼ばれない。
+            if let tauri::RunEvent::Exit = event
+                && let Some(core) = app.try_state::<CoreState>()
+            {
+                applog::log("終了: コアを止めています");
+                core.0.shutdown();
+            }
+        });
 }
 
 #[cfg(test)]

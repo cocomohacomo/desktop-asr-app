@@ -6,7 +6,9 @@ import type {
   StreamEvent,
 } from "@desktop-asr/contract";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppInfo,
   Backend,
@@ -51,6 +53,31 @@ export function createTauriBackend(): Backend {
     setTaskbarStatus: (status: TaskbarStatus) =>
       invoke("set_taskbar_status", { status }),
     notify: (title: string, body: string) => invoke("notify", { title, body }),
+    onCloseRequested(handler: () => void): Unsubscribe {
+      let active = true;
+      let unlisten: (() => void) | undefined;
+      void listen("app-close-requested", () => {
+        if (active) handler();
+      })
+        .then(async (fn) => {
+          if (!active) {
+            fn();
+            return;
+          }
+          unlisten = fn;
+          // 受け取れるようになってから、閉じる操作を止めてもらう。
+          await invoke("set_close_guard", { active: true });
+        })
+        .catch(() => {
+          active = false;
+        });
+      return () => {
+        active = false;
+        unlisten?.();
+        void invoke("set_close_guard", { active: false });
+      };
+    },
+    confirmClose: () => invoke("confirm_close"),
     onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;
@@ -123,12 +150,11 @@ export function createTauriBackend(): Backend {
 
 /** このウェブビューのウィンドウの名前（`main`・`recorder`）。 */
 export function tauriWindowLabel(): string | null {
-  const internals = (
-    window as unknown as {
-      __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
-    }
-  ).__TAURI_INTERNALS__;
-  return internals?.metadata?.currentWindow?.label ?? null;
+  try {
+    return getCurrentWindow().label;
+  } catch {
+    return null;
+  }
 }
 
 /** Tauri のウェブビュー内で動いているか。 */

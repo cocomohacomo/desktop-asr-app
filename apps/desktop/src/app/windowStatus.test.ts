@@ -4,6 +4,7 @@ import { idleStatus } from "../backend/mock/scenarios.ts";
 import {
   batchFinishMessage,
   batchFinished,
+  closeBlockers,
   latestLine,
   taskbarStatus,
 } from "./windowStatus.ts";
@@ -126,5 +127,24 @@ describe("batchFinished", () => {
     expect(batchFinishMessage({ completed: 1, failed: 0, output: "C:/out/a.txt" }).body).toContain(
       "出力先: C:/out/a.txt",
     );
+  });
+});
+
+describe("closeBlockers", () => {
+  it("何も無ければ空（そのまま閉じる）", () => {
+    expect(closeBlockers(idleStatus(), null)).toEqual([]);
+    expect(closeBlockers(null, null)).toEqual([]);
+  });
+
+  it("録音中・未保存・バッチの残りを挙げる", () => {
+    const status: StatusView = {
+      ...recording("recording"),
+      save: { state: "dirty" },
+    };
+    const reasons = closeBlockers(status, batch([job("a", "running"), job("b", "completed")]));
+    expect(reasons).toHaveLength(3);
+    expect(reasons[0]).toContain("録音中");
+    expect(reasons[1]).toContain("保存していない");
+    expect(reasons[2]).toContain("1 件");
   });
 });

@@ -97,7 +97,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
       </div>
       <p
         className={[styles.line, line?.pending ? styles.pending : ""].join(" ")}
-        aria-live="polite"
+        // 確定前の文は細かく変わるので読み上げない（確定した 1 行だけ読む）。
+        aria-live={line?.pending ? "off" : "polite"}
         title={line?.text}
       >
         <span className={styles.lineText} dir="ltr">

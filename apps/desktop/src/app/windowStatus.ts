@@ -154,3 +154,28 @@ export function batchFinishMessage(finish: BatchFinish): {
     level: "warning",
   };
 }
+
+/**
+ * 主のウィンドウを閉じる前に確かめること（無ければそのまま閉じる）。
+ * 録音中・保存していない変更・保存中・バッチの処理中。
+ */
+export function closeBlockers(
+  status: StatusView | null,
+  batch: BatchView | null,
+): string[] {
+  const reasons: string[] = [];
+  if (status && recordingActive(status.recording.state)) {
+    reasons.push("録音中です。終了すると録音を止めます。");
+  }
+  const save = status?.save.state;
+  if (save === "dirty" || save === "failed") {
+    reasons.push("保存していない変更があります。");
+  } else if (save === "saving") {
+    reasons.push("保存中です。");
+  }
+  const active = batch?.jobs.filter((job) => batchActiveState(job.state)).length ?? 0;
+  if (active > 0) {
+    reasons.push(`バッチ処理が ${active} 件残っています。終了すると中断します。`);
+  }
+  return reasons;
+}

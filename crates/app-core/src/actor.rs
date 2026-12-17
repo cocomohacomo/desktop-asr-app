@@ -905,7 +905,8 @@ fn wake(
 /// 破棄すると受け付け済みのコマンドを処理し終えてからスレッドを止める。
 pub struct CoreHandle {
     sender: Sender<Message>,
-    worker: Option<JoinHandle<()>>,
+    /// アクターのスレッド。[`CoreHandle::shutdown`] で 1 回だけ待つ。
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
     next_subscription_id: AtomicU64,
     asr_metrics: Arc<AsrMailboxMetrics>,
     recognizer_stats: engine::SharedRecognizer,
@@ -3232,7 +3233,7 @@ impl CoreHandle {
             .expect("コアアクターのスレッドを起動できません");
         Self {
             sender,
-            worker: Some(worker),
+            worker: std::sync::Mutex::new(Some(worker)),
             next_subscription_id: AtomicU64::new(1),
             asr_metrics,
             recognizer_stats,
@@ -3343,13 +3344,28 @@ impl CoreHandle {
     }
 }
 
-impl Drop for CoreHandle {
-    fn drop(&mut self) {
+impl CoreHandle {
+    /// アクターを止め、終了の処理（録音の末尾・未保存の編集の記録・バックアップ・ロックの解放）が
+    /// 終わるまで待つ。2 回目以降は何もしない。以後のコマンドは「コアが停止しています」で断る。
+    ///
+    /// アプリの終了時に呼ぶ（Tauri は終了時に管理中の状態を破棄しないため、`Drop` だけに頼れない）。
+    pub fn shutdown(&self) {
         // 認識器がアクターへの送信口を持つので、チャネルの切断ではなく明示的に止める。
-        let _ = self.sender.send(Message::Shutdown);
-        if let Some(worker) = self.worker.take() {
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(worker) = worker {
+            let _ = self.sender.send(Message::Shutdown);
             let _ = worker.join();
         }
+    }
+}
+
+impl Drop for CoreHandle {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

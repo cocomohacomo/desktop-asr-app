@@ -39,6 +39,9 @@ pub struct Waveform {
     index: Option<Arc<PeakIndex>>,
     /// 作成を頼んだ世代。
     requested: Option<u64>,
+    /// 画面が一度でも波形を問い合わせた。それまでは作らない（波形を出さない画面のために
+    /// 開く・取り込み・録音の終了のたびに音声全体を読み直さない）。以後は音声が替わるたびに作る。
+    demanded: bool,
     /// 状態が変わり、まだ知らせていない。
     changed: bool,
 }
@@ -51,6 +54,7 @@ impl Default for Waveform {
             status: Status::None,
             index: None,
             requested: None,
+            demanded: false,
             changed: false,
         }
     }
@@ -129,10 +133,13 @@ impl Core {
         std::mem::take(&mut self.waveform.changed).then(|| self.waveform_event())
     }
 
-    /// 作るべき波形があれば依頼を返す（同じ世代は 1 回だけ）。
+    /// 作るべき波形があれば依頼を返す（同じ世代は 1 回だけ。画面が問い合わせるまでは作らない）。
     pub fn waveform_job(&mut self) -> Option<WaveformJob> {
         let w = &mut self.waveform;
-        if !matches!(w.status, Status::Preparing { .. }) || w.requested == Some(w.epoch) {
+        if !w.demanded
+            || !matches!(w.status, Status::Preparing { .. })
+            || w.requested == Some(w.epoch)
+        {
             return None;
         }
         let audio = self.recognition.audio.as_ref()?;
@@ -172,15 +179,17 @@ impl Core {
         w.changed = true;
     }
 
-    /// `RequestWaveform`: 表示範囲のピーク。
+    /// `RequestWaveform`: 表示範囲のピーク。まだ無ければ作成を始め、`FeatureUnavailable` で断る
+    /// （`WaveformChanged` が `ready` になってから送り直す）。
     pub fn request_waveform(
-        &self,
+        &mut self,
         request_id: u32,
         from: SamplePos,
         to: SamplePos,
         buckets: u32,
         per_channel: bool,
     ) -> Result<StreamEvent, CommandResult> {
+        self.waveform.demanded = true;
         let Some(index) = &self.waveform.index else {
             let message = match &self.waveform.status {
                 Status::None => "音声がありません。".to_owned(),
