@@ -29,7 +29,10 @@ mod output;
 
 #[cfg(feature = "device")]
 pub use capture::{MicSource, input_devices};
-pub use device_info::InputDevice;
+pub use device_info::{
+    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, LOOPBACK_SUPPORTED, loopback_silence_deficit,
+    loopback_target,
+};
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
     part_is_merged, recover,

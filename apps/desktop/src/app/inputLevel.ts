@@ -27,3 +27,30 @@ export function toggleChannel(
   if (next.length === 0) return [...current];
   return next.length === total ? null : next;
 }
+
+/** 「音が出ている」とみなすレベル（-50 dBFS。小さな BGM や声も拾い、無音のノイズは拾わない）。 */
+export const SIGNAL_DBFS = -50;
+/** 最後に音があってから、この時間は「音が出ている」と表示し続ける（話の切れ目で点滅させない）。 */
+export const SIGNAL_HOLD_MS = 1200;
+
+export type SignalState = "waiting" | "sound" | "silent";
+
+/**
+ * PC の音を取るときの表示（音が出ているか）。`lastSoundAt` は最後に {@link SIGNAL_DBFS} を超えた時刻、
+ * `firstLevelAt` は最初にレベルが届いた時刻（どちらも ms、無ければ null）。
+ */
+export function signalState(
+  lastSoundAt: number | null,
+  firstLevelAt: number | null,
+  now: number,
+): SignalState {
+  if (lastSoundAt !== null && now - lastSoundAt <= SIGNAL_HOLD_MS) return "sound";
+  if (firstLevelAt === null) return "waiting";
+  return "silent";
+}
+
+/** どれかのチャンネルが {@link SIGNAL_DBFS} を超えているか（`levels` は 0〜1）。 */
+export function hasSignal(levels: readonly number[]): boolean {
+  const threshold = levelFraction(SIGNAL_DBFS);
+  return levels.some((level) => level > threshold);
+}

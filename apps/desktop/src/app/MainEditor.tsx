@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
+import { activeSource } from "../components/RecordingSourcePicker.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
@@ -299,7 +300,13 @@ export function MainEditor({
     <>
       <IconButton
         icon={recording ? Square : Mic}
-        label={recording ? "録音を止める" : "録音を始める"}
+        label={
+          recording
+            ? "録音を止める"
+            : activeSource(session.inputDevices).kind === "loopback"
+              ? "録音を始める（PC の音）"
+              : "録音を始める（マイク）"
+        }
         outlined
         tone="recording"
         pressed={recording}

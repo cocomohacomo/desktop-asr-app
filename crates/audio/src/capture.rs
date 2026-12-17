@@ -4,7 +4,10 @@
 //! 録音スレッドが [`Source::read`] で取り出す。ストリームは専用スレッドが持つ
 //! （ストリームが `Send` でない環境があるため）。
 
-use crate::InputDevice;
+use crate::{
+    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, LOOPBACK_SUPPORTED, loopback_silence_deficit,
+    loopback_target,
+};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -20,8 +23,71 @@ use crate::recorder::{Source, SourceRead};
 /// リングバッファの長さ（秒）。録音スレッドが詰まってもこの間は取りこぼさない。
 const RING_SECONDS: usize = 4;
 
-/// 使える入力デバイスの一覧。
+/// ループバックで音が来ないとき、どれだけ遅れたら無音で埋めるか（届く間隔の揺らぎより長く）。
+const LOOPBACK_SLACK: Duration = Duration::from_millis(250);
+
+/// 使える入力デバイスの一覧。ループバックを取れる OS では、PC の出力音（既定の出力と各出力デバイス）も並べる。
 pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
+    let mut devices = microphones()?;
+    if LOOPBACK_SUPPORTED {
+        devices.extend(loopback_devices());
+    }
+    Ok(devices)
+}
+
+/// 出力デバイスを、その音を取る入力として並べる（先頭は既定の出力）。列挙に失敗しても空で返す（マイクは使える）。
+fn loopback_devices() -> Vec<InputDevice> {
+    let host = cpal::default_host();
+    let default = host.default_output_device();
+    let default_id = default.as_ref().and_then(|d| d.id().ok());
+    let describe = |device: &cpal::Device| {
+        device
+            .description()
+            .map_or_else(|_| "不明な出力".to_owned(), |d| d.name().to_owned())
+    };
+    let mut list = Vec::new();
+    if let Some(device) = &default {
+        let config = device.default_output_config().ok();
+        list.push(InputDevice {
+            id: LOOPBACK_DEFAULT.to_owned(),
+            name: format!("PC の音（既定の出力: {}）", describe(device)),
+            is_default: false,
+            channels: config.as_ref().map(cpal::SupportedStreamConfig::channels),
+            sample_rate: config
+                .as_ref()
+                .map(cpal::SupportedStreamConfig::sample_rate),
+            loopback: true,
+        });
+    }
+    if let Ok(outputs) = host.output_devices() {
+        for device in outputs {
+            let Ok(id) = device.id() else { continue };
+            let config = device.default_output_config().ok();
+            list.push(InputDevice {
+                id: format!("{LOOPBACK_PREFIX}{id}"),
+                name: format!(
+                    "PC の音: {}{}",
+                    describe(&device),
+                    if default_id.as_ref() == Some(&id) {
+                        "（既定）"
+                    } else {
+                        ""
+                    }
+                ),
+                is_default: false,
+                channels: config.as_ref().map(cpal::SupportedStreamConfig::channels),
+                sample_rate: config
+                    .as_ref()
+                    .map(cpal::SupportedStreamConfig::sample_rate),
+                loopback: true,
+            });
+        }
+    }
+    list
+}
+
+/// マイク（入力デバイス）の一覧。
+fn microphones() -> Result<Vec<InputDevice>, AudioError> {
     let host = cpal::default_host();
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let devices = host
@@ -42,6 +108,7 @@ pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
                 sample_rate: config
                     .as_ref()
                     .map(cpal::SupportedStreamConfig::sample_rate),
+                loopback: false,
             })
         })
         .collect())
@@ -58,6 +125,14 @@ pub struct MicSource {
     shared: Arc<Shared>,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
+    /// ループバックのとき、音が来ないあいだを無音で埋めるための時計。
+    loopback: Option<LoopbackClock>,
+}
+
+/// ループバックの時間軸（開始時刻と、ここまでに渡したフレーム数）。
+struct LoopbackClock {
+    started: Instant,
+    emitted_frames: u64,
 }
 
 impl std::fmt::Debug for MicSource {
@@ -82,11 +157,13 @@ struct Shared {
 
 impl MicSource {
     /// 入力デバイスを開いて取得を始める。`device_id` が無ければ既定のデバイス。
+    /// `loopback:` で始まる ID は、その出力デバイス（`loopback:default` は既定の出力）の音を取る。
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let shared = Arc::new(Shared::default());
         let thread_shared = Arc::clone(&shared);
+        let device_id_is_loopback = device_id.is_some_and(|id| loopback_target(id).is_some());
         let device_id = device_id.map(str::to_owned);
         let worker = thread::Builder::new()
             .name("mic-capture".into())
@@ -108,6 +185,10 @@ impl MicSource {
         let (consumer, rate, channels, name) = ready_rx
             .recv()
             .map_err(|_| AudioError::Device("録音デバイスを開けません。".into()))??;
+        let loopback = device_id_is_loopback.then(|| LoopbackClock {
+            started: Instant::now(),
+            emitted_frames: 0,
+        });
         Ok(Self {
             consumer,
             rate,
@@ -117,6 +198,7 @@ impl MicSource {
             shared,
             stop: Some(stop_tx),
             worker: Some(worker),
+            loopback,
         })
     }
 
@@ -158,6 +240,41 @@ impl Source for MicSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
+        let before = out.len();
+        let dropped_before = self.reported_dropped_frames;
+        let result = self.read_ring(out, wait);
+        if let (Some(clock), SourceRead::Ok) = (self.loopback.as_mut(), &result) {
+            let channels = u64::from(self.channels.max(1));
+            let got = (out.len() - before) as u64 / channels
+                + (self.reported_dropped_frames - dropped_before);
+            clock.emitted_frames += got;
+            if got == 0 {
+                // 何も再生していないあいだは届かないので、経過時間ぶんを無音で埋める（一度に最大 2 秒）。
+                let deficit = loopback_silence_deficit(
+                    clock.started.elapsed(),
+                    self.rate,
+                    clock.emitted_frames,
+                    LOOPBACK_SLACK,
+                )
+                .min(u64::from(self.rate) * 2);
+                if deficit > 0 {
+                    let samples = usize::try_from(deficit * channels).unwrap_or(0);
+                    out.resize(out.len() + samples, 0.0);
+                    clock.emitted_frames += deficit;
+                }
+            }
+        }
+        result
+    }
+
+    fn stop(&mut self) {
+        // ストリームを止めてから残りを読み出せるよう、先にスレッドを終える。
+        self.close();
+    }
+}
+
+impl MicSource {
+    fn read_ring(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
         let deadline = Instant::now() + wait;
         loop {
             let available = self.consumer.slots();
@@ -191,17 +308,15 @@ impl Source for MicSource {
             thread::sleep(Duration::from_millis(2));
         }
     }
-
-    fn stop(&mut self) {
-        // ストリームを止めてから残りを読み出せるよう、先にスレッドを終える。
-        self.close();
-    }
 }
 
 type Opened = (cpal::Stream, rtrb::Consumer<f32>, u32, u16, String);
 
 fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, AudioError> {
     let host = cpal::default_host();
+    if let Some(target) = device_id.and_then(loopback_target) {
+        return open_loopback(&host, target, shared);
+    }
     let device = match device_id {
         Some(id) => {
             let id = id
@@ -218,6 +333,46 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     let supported = device
         .default_input_config()
         .map_err(|e| AudioError::Device(format!("録音形式を取得できません: {e}")))?;
+    start_stream(&device, supported, name, shared)
+}
+
+/// 出力デバイスの音を入力として開く（WASAPI は出力デバイスに入力ストリームを作るとループバックになる）。
+fn open_loopback(
+    host: &cpal::Host,
+    target: Option<&str>,
+    shared: &Arc<Shared>,
+) -> Result<Opened, AudioError> {
+    if !LOOPBACK_SUPPORTED {
+        return Err(AudioError::Device(
+            "この OS では PC の音を直接取れません。".into(),
+        ));
+    }
+    let device = match target {
+        Some(id) => {
+            let id = id
+                .parse()
+                .map_err(|e| AudioError::Device(format!("デバイス ID が不正です: {e}")))?;
+            host.device_by_id(&id)
+        }
+        None => host.default_output_device(),
+    }
+    .ok_or_else(|| AudioError::Device("音を取る出力デバイスが見つかりません。".into()))?;
+    let name = device.description().map_or_else(
+        |_| "PC の音".to_owned(),
+        |d| format!("PC の音（{}）", d.name()),
+    );
+    let supported = device
+        .default_output_config()
+        .map_err(|e| AudioError::Device(format!("出力の形式を取得できません: {e}")))?;
+    start_stream(&device, supported, name, shared)
+}
+
+fn start_stream(
+    device: &cpal::Device,
+    supported: cpal::SupportedStreamConfig,
+    name: String,
+    shared: &Arc<Shared>,
+) -> Result<Opened, AudioError> {
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let rate = config.sample_rate;
@@ -235,14 +390,14 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
     let (producer, consumer) = rtrb::RingBuffer::new(capacity);
 
     let stream = match format {
-        SampleFormat::I8 => build::<i8>(&device, &config, producer, shared),
-        SampleFormat::I16 => build::<i16>(&device, &config, producer, shared),
-        SampleFormat::I32 => build::<i32>(&device, &config, producer, shared),
-        SampleFormat::U8 => build::<u8>(&device, &config, producer, shared),
-        SampleFormat::U16 => build::<u16>(&device, &config, producer, shared),
-        SampleFormat::U32 => build::<u32>(&device, &config, producer, shared),
-        SampleFormat::F32 => build::<f32>(&device, &config, producer, shared),
-        SampleFormat::F64 => build::<f64>(&device, &config, producer, shared),
+        SampleFormat::I8 => build::<i8>(device, &config, producer, shared),
+        SampleFormat::I16 => build::<i16>(device, &config, producer, shared),
+        SampleFormat::I32 => build::<i32>(device, &config, producer, shared),
+        SampleFormat::U8 => build::<u8>(device, &config, producer, shared),
+        SampleFormat::U16 => build::<u16>(device, &config, producer, shared),
+        SampleFormat::U32 => build::<u32>(device, &config, producer, shared),
+        SampleFormat::F32 => build::<f32>(device, &config, producer, shared),
+        SampleFormat::F64 => build::<f64>(device, &config, producer, shared),
         other => Err(AudioError::Device(format!("未対応の録音形式です: {other}"))),
     }?;
     stream
@@ -317,6 +472,7 @@ mod tests {
             shared,
             stop: None,
             worker: None,
+            loopback: None,
         };
         let mut out = Vec::new();
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
@@ -329,5 +485,40 @@ mod tests {
         out.clear();
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
         assert_eq!(out, [5.0, 6.0]);
+    }
+
+    /// ループバックで何も届かないあいだは、経過時間ぶんを無音で埋める（時間軸を保つ）。届けば埋めない。
+    #[test]
+    fn silent_loopback_is_filled_with_zeros_up_to_the_wall_clock() {
+        let (mut producer, consumer) = rtrb::RingBuffer::new(64);
+        let mut source = MicSource {
+            consumer,
+            rate: 16_000,
+            channels: 2,
+            reported_dropped_frames: 0,
+            name: "loopback".into(),
+            shared: Arc::new(Shared::default()),
+            stop: None,
+            worker: Some(thread::spawn(|| {})),
+            loopback: Some(LoopbackClock {
+                started: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+                emitted_frames: 0,
+            }),
+        };
+        let mut out = Vec::new();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        // 1 秒ぶん（2 ch）以上の無音。すぐ読み直しても、揺らぎの範囲なので埋めない。
+        assert!(out.len() >= 32_000, "{}", out.len());
+        assert!(out.iter().all(|&s| s == 0.0));
+        let filled = out.len();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        assert_eq!(out.len(), filled);
+        // 届いた音はそのまま返す。
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        out.clear();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        assert_eq!(out, [0.5, -0.5]);
+        source.worker.take().unwrap().join().unwrap();
     }
 }

@@ -301,6 +301,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.33.0: 再起動復旧の候補の `lifecycle` は `RecoveryLifecycleView`（`"active" | "interrupted" | "completed" | "cancelled"`、TYPE-001）。wire の文字列は前と同じで、未知の値は読み込みで拒否する。契約の整数（`u64`、TypeScript では `number`）は JavaScript の `Number.MAX_SAFE_INTEGER`（2^53−1）以下に限る（TYPE-002）。コアは超える値を送らずに誤りにし（Tauri はそのイベントだけを落として記録し、購読は続ける）、UI から超える値・小数・負の数が来ればコマンドを読み込まない。版の番号・サンプル位置・バイト数・件数はこの上限に届かない。
 
+契約 v0.34.0: 入力デバイス（`InputDeviceView`）に `loopback`（PC の出力音を取る入力。ID は `loopback:` で始まり、`loopback:default` は既定の出力）を、一覧（`InputDevicesView`）に `loopbackSupported`（この OS でループバックを取れるか。Windows・macOS）を足した。ループバックは何も再生していないあいだ音が届かないので、録音は経過時間ぶんを無音で埋めて時間軸を保つ。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

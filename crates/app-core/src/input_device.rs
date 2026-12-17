@@ -95,6 +95,7 @@ impl Core {
                         is_default: d.is_default,
                         channels: d.channels,
                         sample_rate: d.sample_rate,
+                        loopback: d.loopback,
                     })
                     .collect::<Vec<_>>(),
                 None,
@@ -113,6 +114,7 @@ impl Core {
                 error,
                 selected_channels: self.settings.input_channels.clone(),
                 level_test: self.settings.input_level_test,
+                loopback_supported: audio::LOOPBACK_SUPPORTED,
             },
         }
     }
@@ -175,6 +177,7 @@ mod tests {
             is_default,
             channels: Some(2),
             sample_rate: Some(48_000),
+            loopback: false,
         }
     }
 

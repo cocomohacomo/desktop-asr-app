@@ -24,4 +24,8 @@ selectedChannels: Array<number> | null,
 /**
  * 入力レベルの確認中（録音はしていない）。
  */
-levelTest: boolean, };
+levelTest: boolean, 
+/**
+ * この OS で PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無い。
+ */
+loopbackSupported: boolean, };

@@ -1,4 +1,11 @@
-import type { AudioInspectionView } from "@desktop-asr/contract";
+import type {
+  AudioInspectionView,
+  Command,
+  CommandResult,
+  InputDevicesView,
+} from "@desktop-asr/contract";
+import type { Backend } from "../backend/index.ts";
+import { RecordingSourcePicker } from "./RecordingSourcePicker.tsx";
 import { FileAudio, Film, Mic } from "lucide-react";
 import { useState } from "react";
 import { formatDuration } from "../app/format.ts";
@@ -29,6 +36,10 @@ export interface ImportScreenProps {
   saveFallback: boolean;
   busy: boolean;
   onStartRecording: () => void;
+  /** 録音の音源（マイク / PC の音）を選ぶ。無ければ選択を出さない。 */
+  inputDevices?: InputDevicesView | null;
+  onCommand?: (command: Command) => Promise<CommandResult>;
+  backend?: Backend;
   onChooseAudio: () => void;
   onChooseVideo: () => void;
   onChooseSave: () => void;
@@ -56,6 +67,9 @@ export function ImportScreen({
   saveFallback,
   busy,
   onStartRecording,
+  inputDevices = null,
+  onCommand,
+  backend,
   onChooseAudio,
   onChooseVideo,
   onChooseSave,
@@ -87,8 +101,15 @@ export function ImportScreen({
             録音を開始する
           </h2>
           <p className={ws.cardText}>
-            空のプロジェクトを作り、すぐに録音を始めます。
+            空のプロジェクトを作り、すぐに録音を始めます。PC の音を選ぶと、会議アプリや動画の音をそのまま文字起こしできます。
           </p>
+          {onCommand && (
+            <RecordingSourcePicker
+              inputDevices={inputDevices}
+              onCommand={onCommand}
+              backend={backend}
+            />
+          )}
           <Button className={ws.cardAction} variant="primary" onClick={onStartRecording}>
             録音を開始
           </Button>

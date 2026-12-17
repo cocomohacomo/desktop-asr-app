@@ -449,6 +449,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           saveFallback={importSaveFallback}
           busy={importing}
           onStartRecording={startRecording}
+          inputDevices={session.inputDevices}
+          onCommand={session.run}
+          backend={backend}
           onChooseAudio={() => chooseMedia("audio")}
           onChooseVideo={() => chooseMedia("video")}
           nativeDrop={Boolean(backend.onFileDrop)}

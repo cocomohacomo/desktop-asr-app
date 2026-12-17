@@ -15,4 +15,8 @@ isDefault: boolean,
 /**
  * 既定の録音形式（取得できなければ無し）。
  */
-channels: number | null, sampleRate: number | null, };
+channels: number | null, sampleRate: number | null, 
+/**
+ * PC の出力音を取る入力（ループバック）。マイクと分けて並べる。
+ */
+loopback: boolean, };

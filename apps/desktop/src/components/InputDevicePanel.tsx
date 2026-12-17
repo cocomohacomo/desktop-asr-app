@@ -8,6 +8,7 @@ import type { Backend } from "../backend/index.ts";
 import { toggleChannel } from "../app/inputLevel.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { Button } from "./Button.tsx";
+import { RecordingSourcePicker, activeSource } from "./RecordingSourcePicker.tsx";
 import styles from "./InputDevicePanel.module.css";
 
 export interface InputDevicePanelProps {
@@ -72,9 +73,6 @@ export function InputDevicePanel({
   backend,
 }: InputDevicePanelProps) {
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    void onCommand({ type: "RequestInputDevices" });
-  }, [onCommand]);
   // 画面を離れたら確認を止める（デバイスを開いたままにしない）。
   const testing = inputDevices?.levelTest ?? false;
   useEffect(() => {
@@ -84,12 +82,7 @@ export function InputDevicePanel({
     };
   }, [testing, onCommand]);
 
-  const devices = inputDevices?.devices ?? [];
-  const selected = inputDevices?.selected ?? null;
-  const fallback = devices.find((d) => d.isDefault) ?? null;
-  const active = selected
-    ? (devices.find((d) => d.id === selected) ?? null)
-    : fallback;
+  const { device: active, kind } = activeSource(inputDevices);
 
   const report = (result: CommandResult) =>
     setError(result.status === "rejected" ? result.message : null);
@@ -99,40 +92,14 @@ export function InputDevicePanel({
     selectedChannels ??
     (total !== null ? Array.from({ length: total }, (_, i) => i) : [0]);
 
-  const choose = (value: string) => {
-    void onCommand({
-      type: "SetInputDevice",
-      deviceId: value === "" ? null : value,
-    }).then(report);
-  };
-
   return (
     <section className={styles.panel} aria-label="音声入力デバイス">
-      <div className={styles.row}>
-        <select
-          className={styles.select}
-          aria-label="録音に使う入力デバイス"
-          value={selected ?? ""}
-          disabled={!inputDevices || Boolean(inputDevices.error)}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="">
-            OS の既定{fallback ? `（${fallback.name}）` : ""}
-          </option>
-          {inputDevices?.selectedMissing && selected && (
-            <option value={selected}>見つからないデバイス（{selected}）</option>
-          )}
-          {devices.map((device) => (
-            <option key={device.id} value={device.id}>
-              {device.name}
-              {device.isDefault ? "（既定）" : ""}
-            </option>
-          ))}
-        </select>
-        <Button onClick={() => void onCommand({ type: "RequestInputDevices" })}>
-          一覧を更新
-        </Button>
-      </div>
+      <RecordingSourcePicker
+        inputDevices={inputDevices}
+        onCommand={onCommand}
+        backend={backend}
+        onResult={report}
+      />
       {inputDevices?.error && (
         <p className={styles.error} role="alert">
           入力デバイスを取得できません: {inputDevices.error}
@@ -173,7 +140,7 @@ export function InputDevicePanel({
           ))}
         </fieldset>
       )}
-      {backend && (
+      {backend && kind === "mic" && (
         <div className={styles.row}>
           <Button
             aria-pressed={testing}

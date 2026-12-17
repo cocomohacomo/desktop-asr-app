@@ -234,6 +234,9 @@ pub struct InputDeviceView {
     /// 既定の録音形式（取得できなければ無し）。
     pub channels: Option<u16>,
     pub sample_rate: Option<u32>,
+    /// PC の出力音を取る入力（ループバック）。マイクと分けて並べる。
+    #[serde(default)]
+    pub loopback: bool,
 }
 
 /// 入力デバイスの一覧と選択（UX-06）。
@@ -251,6 +254,9 @@ pub struct InputDevicesView {
     pub selected_channels: Option<Vec<u16>>,
     /// 入力レベルの確認中（録音はしていない）。
     pub level_test: bool,
+    /// この OS で PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無い。
+    #[serde(default)]
+    pub loopback_supported: bool,
 }
 
 /// 取り込む音声を事前に調べた結果（APP-09, UX-08）。原本は読むだけで変えない。

@@ -61,10 +61,11 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
   VC++ 再頒布可能パッケージは要らない。v1.13.8 から配布物の名前に `MT`/`MD` が付いた（クロスのスクリプトの既定の名前では 404）。
 - Windows では ASR の DLL を `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` で開き、依存（ONNX Runtime）をそのフォルダから先に探す。
   実行ファイルの隣でない `asr\` からも読め、System32 の古い `onnxruntime.dll`（WinML 用）を拾わない。
-- NSIS はユーザー単位のインストール（管理者権限が要らない）、日本語・英語。WebView2 のオフラインインストーラを同梱し
-  （`webviewInstallMode: offlineInstaller`、約 +130 MB）、WebView2 が無い PC でも通信なしで入る（GPT-REV-008）。
-  Windows 11・更新済みの Windows 10 には入っているので、そのときは何もしない。オフラインインストーラはリリース CI の
-  ビルド時に取得する（アプリ自身は外部へ送らない）。
+- NSIS はユーザー単位のインストール（管理者権限が要らない）、日本語・英語。WebView2 は同梱しない（通常版のみ、
+  2026-12-18 に決定）。Windows 11・更新済みの Windows 10・Microsoft 365 Apps のある PC には入っている。無い PC では
+  インストール時にブートストラッパーが取りに行く（通信が要る。アプリ自身は外部へ送らない）。完全オフラインの PC には
+  WebView2 Runtime のオフラインインストーラ（Microsoft 配布）を先に入れてもらう。入っているかは
+  `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` の `pv` で分かる。
 - 単一起動（`tauri-plugin-single-instance`）は Windows では名前付きのミューテックス。
 
 ### 確認したこと（2026-12-08, Linux からのクロス）
@@ -89,12 +90,12 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 
 | 成果物 | 大きさ |
 |---|---|
-| `Desktop ASR_0.1.0_x64-setup.exe`（NSIS、WebView2 のオフラインインストーラ同梱） | 461 MiB |
+| `Desktop ASR_0.1.0_x64-setup.exe`（NSIS、WebView2 のオフラインインストーラ同梱。通常版に戻したので次回から小さくなる） | 461 MiB |
 | `desktop-asr-0.1.0-windows-x64-portable.zip` | 184 MiB |
 | 同梱の `asr\`（展開後） | 227 MB |
 
 - `asr_bundle_check` は `sherpa-embed-asr 0.20.0 bundle: OK`。話者分離のモデル（CAM++ 分割・pyannote の区切り）を含む。
-- インストーラは見込み（約 177 MB + WebView2 約 130 MB）より大きい。内訳は未確認で、WebView2 のオフラインインストーラが見込みより大きい可能性が高い。小さくするなら WebView2 を `embedBootstrapper`（通信が要る）に戻すか、モデルを別配布にする。
+- 同梱版のインストーラは見込みより大きかったため、WebView2 を同梱しない通常版だけを作ることにした（`downloadBootstrapper`）。
 
 ### 署名・更新・アンインストール（W3-5・W3-6, 2026-12-17）
 

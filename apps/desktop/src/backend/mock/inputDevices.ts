@@ -16,6 +16,7 @@ const DEVICES: InputDeviceView[] = [
     isDefault: true,
     channels: 1,
     sampleRate: 48_000,
+    loopback: false,
   },
   {
     id: "mock-usb",
@@ -23,6 +24,23 @@ const DEVICES: InputDeviceView[] = [
     isDefault: false,
     channels: 2,
     sampleRate: 44_100,
+    loopback: false,
+  },
+  {
+    id: "loopback:default",
+    name: "PC の音（既定の出力: スピーカー）",
+    isDefault: false,
+    channels: 2,
+    sampleRate: 48_000,
+    loopback: true,
+  },
+  {
+    id: "loopback:mock-headphones",
+    name: "PC の音: ヘッドホン",
+    isDefault: false,
+    channels: 2,
+    sampleRate: 48_000,
+    loopback: true,
   },
 ];
 
@@ -53,6 +71,7 @@ function view(state: InputDeviceState): InputDevicesView {
     error: null,
     selectedChannels: state.channels,
     levelTest: state.levelTest !== null,
+    loopbackSupported: true,
   };
 }
 
@@ -88,13 +107,17 @@ export function handleInputDeviceCommand(
   if (command.type === "SetInputLevelTest") {
     stopTest(state);
     if (command.active) {
-      const count =
-        state.channels?.length ?? activeDevice(state)?.channels ?? 1;
+      const device = activeDevice(state);
+      const count = state.channels?.length ?? device?.channels ?? 1;
+      const started = Date.now();
       state.levelTest = setInterval(() => {
+        // PC の音は「4 秒鳴って 3 秒止まる」を繰り返す（無音の表示も確かめられるように）。
+        const silent =
+          device?.loopback === true && (Date.now() - started) % 7000 >= 4000;
         emitStream({
           type: "InputLevel",
           channels: Array.from({ length: count }, (_, i) =>
-            amplitudeDbfs((0.1 + Math.random() * 0.5) / (i + 1)),
+            silent ? -120 : amplitudeDbfs((0.1 + Math.random() * 0.5) / (i + 1)),
           ),
         });
       }, 50);
