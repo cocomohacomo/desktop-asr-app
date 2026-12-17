@@ -90,10 +90,15 @@ impl<X> UndoHistory<X> {
 
     /// `Undo` と `Redo` を合わせた履歴の概算メモリ量。
     pub fn estimated_bytes(&self) -> usize {
+        let stack_capacity_bytes = self
+            .undo
+            .capacity()
+            .saturating_add(self.redo.capacity())
+            .saturating_mul(std::mem::size_of::<UndoEntry<X>>());
         self.undo
             .iter()
             .chain(&self.redo)
-            .fold(0usize, |total, entry| {
+            .fold(stack_capacity_bytes, |total, entry| {
                 total.saturating_add(entry.estimated_bytes())
             })
     }
