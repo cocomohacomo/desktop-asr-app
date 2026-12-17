@@ -33,7 +33,8 @@ where
         matched += u64::from(lookup(black_box(chunks), black_box(range)));
     }
     black_box(matched);
-    started.elapsed().as_nanos() / u128::try_from(segments.len()).expect("segment count fits u128")
+    started.elapsed().as_nanos()
+        / u128::try_from(segments.len()).expect("segment count fits u128")
 }
 
 fn median_ns_per_lookup<F>(
@@ -65,10 +66,11 @@ fn main() {
     println!("segments | linear ns/lookup | binary ns/lookup | speedup");
 
     for count in SEGMENT_COUNTS {
-        let last_chunk_start = ((CHUNK_COUNT - 1) as u64) * 1_000;
+        let last_chunk_start = u64::try_from(CHUNK_COUNT - 1).expect("chunk index fits u64") * 1_000;
         let segments: Vec<_> = (0..count)
             .map(|index| {
-                let start = last_chunk_start + u64::try_from(index % 100).expect("offset fits u64");
+                let offset = u64::try_from(index % 100).expect("offset fits u64");
+                let start = last_chunk_start + offset;
                 SampleRange::new(start, last_chunk_start + 900).expect("non-empty segment range")
             })
             .collect();
