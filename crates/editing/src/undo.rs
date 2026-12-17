@@ -1,7 +1,5 @@
 //! アプリセッション内のUndo/Redo履歴（9.1, 16.29）。
 
-use std::mem::size_of_val;
-
 use domain::{DomainError, DomainResult, ErrorKind, TranscriptDocument};
 
 use crate::change::DocumentChange;
@@ -11,6 +9,40 @@ pub const MAX_HISTORY_ENTRIES: usize = 256;
 /// Undo/Redo履歴の概算メモリ上限（UndoとRedoの合計）。
 pub const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 
+/// 値が持つヒープ領域の概算バイト数（GPT-MEM-003A）。Undo の `extra` は履歴の予算に
+/// 入れるため、これを実装する。`Vec`・`String` は確保済みの容量（capacity）で数え、
+/// 要素が持つヒープも足す。アロケータの管理領域は含まない。
+pub trait HeapSize {
+    fn heap_bytes(&self) -> usize;
+}
+
+impl HeapSize for () {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+impl HeapSize for String {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
+}
+
+impl<T: HeapSize> HeapSize for Option<T> {
+    fn heap_bytes(&self) -> usize {
+        self.as_ref().map_or(0, HeapSize::heap_bytes)
+    }
+}
+
+impl<T: HeapSize> HeapSize for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.iter().fold(
+            self.capacity().saturating_mul(std::mem::size_of::<T>()),
+            |total, item| total.saturating_add(item.heap_bytes()),
+        )
+    }
+}
+
 /// Undo/Redoの1単位。extra は文書の外で同じ操作に含まれる変更（話者一覧など）。
 #[derive(Debug, Clone)]
 pub struct UndoEntry<X = ()> {
@@ -19,13 +51,15 @@ pub struct UndoEntry<X = ()> {
     pub extra: X,
 }
 
-impl<X> UndoEntry<X> {
-    /// 履歴が保持する概算バイト数。extraのヒープ領域とアロケータ管理領域は含まない。
+impl<X: HeapSize> UndoEntry<X> {
+    /// この単位がヒープに持つ概算バイト数（ラベル・文書の変更・extra のヒープ）。
+    /// 単位そのものの大きさは履歴の Vec の容量として [`UndoHistory::estimated_bytes`] が数える。
+    /// アロケータの管理領域は含まない。
     pub fn estimated_bytes(&self) -> usize {
-        size_of_val(self)
-            .saturating_add(self.label.capacity())
+        self.label
+            .capacity()
             .saturating_add(self.change.estimated_heap_bytes())
-            .saturating_add(size_of_val(&self.extra))
+            .saturating_add(self.extra.heap_bytes())
     }
 }
 
@@ -59,7 +93,7 @@ impl UndoHistory {
     }
 }
 
-impl<X> UndoHistory<X> {
+impl<X: HeapSize> UndoHistory<X> {
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -77,7 +111,8 @@ impl<X> UndoHistory<X> {
     }
 
     /// 文書の変更と文書外の変更を1単位で記録する。新しい操作はRedoスタックを破棄する。
-    /// 上限超過時は古い履歴から決定的に破棄する。
+    /// 上限超過時は古い履歴から決定的に破棄する。記録した直後の操作は、それ1つで
+    /// [`MAX_HISTORY_BYTES`] を超えても残す（直前の操作は取り消せる。予算を超えるのはその1件分だけ）。
     pub fn record_with(&mut self, label: impl Into<String>, change: DocumentChange, extra: X) {
         self.undo.push(UndoEntry {
             label: label.into(),
@@ -112,16 +147,14 @@ impl<X> UndoHistory<X> {
         self.undo.is_empty() && self.redo.is_empty()
     }
 
+    /// 記録の直後だけ呼ぶ（Redo は空）。最も古い Undo から捨て、最新の1件は残す。
+    /// Undo・Redo の移動は合計を変えないので、そこでは呼ばない。
     fn enforce_budget(&mut self) {
-        while self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES {
-            // Undoの先頭が最も古い操作。Undoが空ならRedoの末尾が最も古い。
-            if !self.undo.is_empty() {
-                self.undo.remove(0);
-            } else if !self.redo.is_empty() {
-                self.redo.pop();
-            } else {
-                break;
-            }
+        debug_assert!(self.redo.is_empty());
+        while self.undo.len() > 1
+            && (self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES)
+        {
+            self.undo.remove(0);
         }
     }
 
@@ -205,5 +238,53 @@ mod tests {
         history.clear();
         assert!(history.is_empty());
         assert_eq!(history.estimated_bytes(), 0);
+    }
+
+    /// GPT-MEM-003A: extra のヒープ（入れ子の Vec・String）も予算に入る。
+    #[test]
+    fn nested_extra_heap_counts_against_the_budget() {
+        let small: UndoEntry<Vec<String>> = UndoEntry {
+            label: String::new(),
+            change: DocumentChange::default(),
+            extra: Vec::new(),
+        };
+        let big = UndoEntry {
+            label: String::new(),
+            change: DocumentChange::default(),
+            extra: vec!["x".repeat(1000); 10],
+        };
+        assert!(big.estimated_bytes() >= small.estimated_bytes() + 10_000);
+
+        // 1件 20 MiB の extra: 64 MiB の予算に収まるのは 3 件まで。
+        let mut history: UndoHistory<Vec<String>> = UndoHistory::default();
+        for index in 0..6 {
+            history.record_with(
+                index.to_string(),
+                DocumentChange::default(),
+                vec!["y".repeat(20 << 20)],
+            );
+            assert!(history.estimated_bytes() <= MAX_HISTORY_BYTES);
+        }
+        assert_eq!(history.len(), 3);
+        assert_eq!(history.peek_undo().map(|e| e.label.as_str()), Some("5"));
+    }
+
+    /// 予算より大きい1件は、直前の操作として残る（それより古いものは捨てる）。
+    #[test]
+    fn a_single_entry_larger_than_the_budget_is_kept_alone() {
+        let mut history: UndoHistory<Vec<String>> = UndoHistory::default();
+        history.record_with("small", DocumentChange::default(), Vec::new());
+        history.record_with(
+            "huge",
+            DocumentChange::default(),
+            vec!["z".repeat(MAX_HISTORY_BYTES + 1)],
+        );
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.peek_undo().map(|e| e.label.as_str()), Some("huge"));
+        assert!(history.estimated_bytes() > MAX_HISTORY_BYTES);
+        // 次の記録で、その大きな1件は捨てられる。
+        history.record_with("next", DocumentChange::default(), Vec::new());
+        assert_eq!(history.len(), 1);
+        assert!(history.estimated_bytes() <= MAX_HISTORY_BYTES);
     }
 }

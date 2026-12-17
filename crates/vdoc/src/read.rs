@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -67,39 +67,154 @@ pub struct Preserved {
 ///
 /// 大きさ・更新日時だけでは、同じ大きさで日時の粒度（FAT の 2 秒など）の内に書き換えられたときや、
 /// 日時を保つ複製（`cp -p`・同期ソフト）を見逃す（ROBUST-001）。そこで次も比べる。
-/// - 末尾 [`TAIL_BYTES`] の SHA-256。.vdoc は ZIP で、末尾の中央ディレクトリに全エントリの CRC32・
-///   大きさ・位置があるので、どのエントリが変わってもここが変わる。ファイル全体は読まない（音声が大きい）。
-/// - ファイルの実体（Unix の device と inode）。別のファイルへの置き換え（一時ファイル + rename）を見つける。
-///   Windows では取れないので `None`（大きさ・日時・末尾で見る）。
+/// - ZIP の中央ディレクトリから末尾（ZIP64 の記録・EOCD・コメント）までの SHA-256
+///   （GPT-ROBUST-001A）。中央ディレクトリには全エントリの名前・CRC32・大きさ・位置があるので、
+///   どのエントリが変わってもここが変わる。位置は EOCD（と ZIP64 の EOCD）から求め、
+///   長さ・位置は桁あふれを確かめて検証する。読む量はメタデータの大きさだけ（音声は読まない）。
+///   壊れた・途中で切れた ZIP は `InvalidData`。
+/// - ファイルの実体（Unix の device と inode）。別のファイルへの置き換え（一時ファイル + rename）・
+///   削除して作り直しを見つける。Windows では取れないので `None`（大きさ・日時・中央ディレクトリで見る。
+///   日時を戻した同じ大きさの書き換えでも、どれかのエントリの中身が変われば CRC32 が変わる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<SystemTime>,
-    pub tail_sha256: [u8; 32],
+    pub directory_sha256: [u8; 32],
     pub identity: Option<(u64, u64)>,
 }
 
-/// [`FileStamp`] が中身を確かめる末尾の長さ。
-pub const TAIL_BYTES: u64 = 64 * 1024;
+/// 中央ディレクトリとして読む大きさの上限（これを超える .vdoc は作らない。壊れたファイルで
+/// 大きく読まないため）。
+pub const MAX_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
 
 impl FileStamp {
     pub(crate) fn of(path: &Path) -> std::io::Result<Self> {
-        use std::io::{Seek, SeekFrom};
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
         let len = meta.len();
-        let mut tail = Vec::with_capacity(usize::try_from(len.min(TAIL_BYTES)).unwrap_or(0));
-        file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
-        file.take(TAIL_BYTES).read_to_end(&mut tail)?;
+        let start = central_directory_start(&mut file, len)?;
+        let mut hasher = Sha256::new();
+        file.seek(SeekFrom::Start(start))?;
+        std::io::copy(&mut (&mut file).take(len - start), &mut hasher)?;
         Ok(Self {
             len,
             // A missing timestamp must not silently weaken optimistic concurrency
             // checks into length-only comparisons.
             modified: Some(meta.modified()?),
-            tail_sha256: Sha256::digest(&tail).into(),
+            directory_sha256: hasher.finalize().into(),
             identity: identity(&meta),
         })
     }
+}
+
+/// 指紋を取れない: ZIP として読めなければ「.vdoc でない」、それ以外は入出力の失敗。
+fn stamp_error(e: &std::io::Error) -> VdocError {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        VdocError::new(
+            VdocErrorKind::NotVdoc,
+            format!(".vdoc（ZIP）として読めません: {e}"),
+        )
+    } else {
+        VdocError::io("ファイルを開けません", e)
+    }
+}
+
+fn invalid_zip(reason: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("ZIP として読めません: {reason}"),
+    )
+}
+
+fn read_at(file: &mut File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buf)
+}
+
+fn le_u16(b: &[u8], at: usize) -> u64 {
+    u64::from(u16::from_le_bytes([b[at], b[at + 1]]))
+}
+
+fn le_u32(b: &[u8], at: usize) -> u64 {
+    u64::from(u32::from_le_bytes(
+        b[at..at + 4].try_into().expect("4 バイト"),
+    ))
+}
+
+fn le_u64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().expect("8 バイト"))
+}
+
+const EOCD_LEN: usize = 22;
+const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+const ZIP64_LOCATOR_LEN: usize = 20;
+const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+const ZIP64_EOCD_LEN: usize = 56;
+const ZIP64_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+
+/// 中央ディレクトリの始まり（ファイル内の位置）。EOCD を末尾から探し（コメントは最大 64 KiB）、
+/// ZIP64 なら ZIP64 の EOCD から読む。中央ディレクトリは EOCD（ZIP64 なら ZIP64 の EOCD）の
+/// 直前にあるはずなので、記録された大きさを引いた位置を始まりとする（前に何か付いた ZIP も扱える）。
+fn central_directory_start(file: &mut File, len: u64) -> std::io::Result<u64> {
+    let max_window = EOCD_LEN + usize::from(u16::MAX);
+    let window = usize::try_from(len).map_or(max_window, |len| len.min(max_window));
+    if window < EOCD_LEN {
+        return Err(invalid_zip("短すぎます"));
+    }
+    let mut tail = vec![0_u8; window];
+    let tail_pos = len - window as u64;
+    read_at(file, tail_pos, &mut tail)?;
+    // 末尾から探し、コメント長が残りとちょうど合う EOCD を採る。
+    let eocd_in_tail = (0..=window - EOCD_LEN)
+        .rev()
+        .find(|&i| {
+            tail[i..i + 4] == EOCD_SIG
+                && i as u64 + EOCD_LEN as u64 + le_u16(&tail, i + 20) == window as u64
+        })
+        .ok_or_else(|| invalid_zip("終端の記録（EOCD）がありません"))?;
+    let eocd = &tail[eocd_in_tail..];
+    let eocd_pos = tail_pos + eocd_in_tail as u64;
+    let (mut entries, mut dir_size, mut dir_offset) =
+        (le_u16(eocd, 10), le_u32(eocd, 12), le_u32(eocd, 16));
+    let mut dir_end = eocd_pos;
+    let zip64 = entries == 0xffff || dir_size == 0xffff_ffff || dir_offset == 0xffff_ffff;
+    if zip64 {
+        let locator_pos = eocd_pos
+            .checked_sub(ZIP64_LOCATOR_LEN as u64)
+            .ok_or_else(|| invalid_zip("ZIP64 の位置の記録がありません"))?;
+        let mut locator = [0_u8; ZIP64_LOCATOR_LEN];
+        read_at(file, locator_pos, &mut locator)?;
+        if locator[..4] != ZIP64_LOCATOR_SIG {
+            return Err(invalid_zip("ZIP64 の位置の記録がありません"));
+        }
+        let record_pos = le_u64(&locator, 8);
+        if record_pos
+            .checked_add(ZIP64_EOCD_LEN as u64)
+            .is_none_or(|end| end > locator_pos)
+        {
+            return Err(invalid_zip("ZIP64 の終端の記録の位置が範囲外です"));
+        }
+        let mut record = [0_u8; ZIP64_EOCD_LEN];
+        read_at(file, record_pos, &mut record)?;
+        if record[..4] != ZIP64_EOCD_SIG {
+            return Err(invalid_zip("ZIP64 の終端の記録がありません"));
+        }
+        entries = le_u64(&record, 32);
+        dir_size = le_u64(&record, 40);
+        dir_offset = le_u64(&record, 48);
+        dir_end = record_pos;
+    }
+    if dir_size > MAX_DIRECTORY_BYTES {
+        return Err(invalid_zip("中央ディレクトリが大きすぎます"));
+    }
+    let start = dir_end
+        .checked_sub(dir_size)
+        .ok_or_else(|| invalid_zip("中央ディレクトリの大きさが範囲外です"))?;
+    // 記録された位置は、前に付いたデータの分だけ実際より小さいことはあっても大きくはない。
+    if dir_offset > start || (entries == 0) != (dir_size == 0) {
+        return Err(invalid_zip("中央ディレクトリの位置・件数が合いません"));
+    }
+    Ok(start)
 }
 
 #[cfg(unix)]
@@ -443,7 +558,7 @@ fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> 
 
 /// 上限を指定して開く。
 pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProject> {
-    let stamp = FileStamp::of(path).map_err(|e| VdocError::io("ファイルを開けません", &e))?;
+    let stamp = FileStamp::of(path).map_err(|e| stamp_error(&e))?;
     let mut container = Container::open(path, limits)?;
     if !container.entries.contains_key(MANIFEST) {
         return fail(VdocErrorKind::NotVdoc, "manifest.json がありません。");
@@ -878,5 +993,143 @@ mod aggregate_limit_tests {
         assert!(
             check_expanded_totals(too_large_audio, Some("audio/original.wav"), &limits).is_err()
         );
+    }
+}
+
+/// GPT-ROBUST-001A: 指紋は中央ディレクトリ全体を覆い、壊れた ZIP を拒む。
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("vdoc-stamp-{}-{name}.zip", std::process::id()))
+    }
+
+    fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, data) in entries {
+            zip.start_file(name.as_str(), options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn start_of(bytes: &[u8]) -> std::io::Result<u64> {
+        let path = temp(&format!("raw-{}", bytes.len()));
+        std::fs::write(&path, bytes).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let result = central_directory_start(&mut file, bytes.len() as u64);
+        let _ = std::fs::remove_file(path);
+        result
+    }
+
+    /// 中央ディレクトリが 64 KiB を超えても、先頭のエントリの同じ大きさの書き換え
+    /// （日時は戻す）を見つける。固定の末尾 64 KiB では見えなかった場合。
+    #[test]
+    fn same_size_change_to_an_early_entry_is_seen_beyond_64_kib_of_directory() {
+        let path = temp("large-dir");
+        let long = "n".repeat(200);
+        let mut entries: Vec<(String, Vec<u8>)> = (0..600)
+            .map(|i| (format!("{long}/{i:04}"), vec![b'a'; 8]))
+            .collect();
+        write_zip(&path, &entries);
+        let before = FileStamp::of(&path).unwrap();
+        let start = central_directory_start(&mut File::open(&path).unwrap(), before.len).unwrap();
+        assert!(
+            before.len - start > 64 * 1024,
+            "中央ディレクトリが 64 KiB を超える"
+        );
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        entries[0].1 = vec![b'b'; 8];
+        write_zip(&path, &entries);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let after = FileStamp::of(&path).unwrap();
+        assert_eq!(after.len, before.len);
+        assert_eq!(after.modified, before.modified);
+        assert_ne!(after.directory_sha256, before.directory_sha256);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn eocd(entries: u16, size: u32, offset: u32, comment: &[u8]) -> Vec<u8> {
+        let mut b = EOCD_SIG.to_vec();
+        b.extend_from_slice(&[0; 4]); // ディスク番号
+        b.extend_from_slice(&entries.to_le_bytes());
+        b.extend_from_slice(&entries.to_le_bytes());
+        b.extend_from_slice(&size.to_le_bytes());
+        b.extend_from_slice(&offset.to_le_bytes());
+        b.extend_from_slice(&u16::try_from(comment.len()).unwrap().to_le_bytes());
+        b.extend_from_slice(comment);
+        b
+    }
+
+    #[test]
+    fn eocd_with_comment_and_prefixed_data_is_located() {
+        let mut bytes = b"PREFIX".to_vec();
+        bytes.extend_from_slice(&[7; 46]); // 中央ディレクトリ（中身は見ない）
+        bytes.extend(eocd(1, 46, 0, b"comment"));
+        assert_eq!(start_of(&bytes).unwrap(), 6);
+    }
+
+    #[test]
+    fn zip64_directory_is_located_from_the_zip64_record() {
+        let mut bytes = vec![0_u8; 10]; // ローカルのエントリ（見ない）
+        let dir_start = bytes.len() as u64;
+        bytes.extend_from_slice(&[9; 30]);
+        let record_pos = bytes.len() as u64;
+        let mut record = ZIP64_EOCD_SIG.to_vec();
+        record.extend_from_slice(&44_u64.to_le_bytes()); // 残りの大きさ
+        record.extend_from_slice(&[0; 2 + 2 + 4 + 4]); // 版・ディスク番号
+        record.extend_from_slice(&1_u64.to_le_bytes()); // このディスクの件数
+        record.extend_from_slice(&1_u64.to_le_bytes()); // 件数
+        record.extend_from_slice(&30_u64.to_le_bytes()); // 大きさ
+        record.extend_from_slice(&dir_start.to_le_bytes()); // 位置
+        assert_eq!(record.len(), ZIP64_EOCD_LEN);
+        bytes.extend(record);
+        bytes.extend_from_slice(&ZIP64_LOCATOR_SIG);
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&record_pos.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend(eocd(0xffff, 0xffff_ffff, 0xffff_ffff, b""));
+        assert_eq!(start_of(&bytes).unwrap(), dir_start);
+        // ZIP64 の記録の位置が範囲外。
+        let at = bytes.len() - 22 - 20 + 8;
+        bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(
+            start_of(&bytes).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn truncated_or_inconsistent_archives_are_rejected() {
+        let invalid = |bytes: &[u8]| {
+            assert_eq!(
+                start_of(bytes).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData,
+                "{bytes:?}"
+            );
+        };
+        invalid(b"short");
+        let full = eocd(1, 46, 0, b"");
+        invalid(&full[..full.len() - 1]); // EOCD が途中で切れた
+        invalid(&eocd(1, 46, 0, b"")); // 大きさが EOCD の前に収まらない
+        let mut bytes = vec![0_u8; 46];
+        bytes.extend(eocd(1, 46, 10, b"")); // 位置が実際より後ろ
+        invalid(&bytes);
+        let mut bytes = vec![0_u8; 46];
+        bytes.extend(eocd(0, 46, 0, b"")); // 件数 0 なのに大きさがある
+        invalid(&bytes);
+        let mut bytes = vec![0_u8; 46];
+        bytes.extend(eocd(1, 46, 0, b"abc")); // コメント長が合わない（切れた）
+        bytes.truncate(bytes.len() - 1);
+        invalid(&bytes);
     }
 }

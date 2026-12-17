@@ -6,7 +6,7 @@
 
 use contract::{CommandResult, Id16, RejectCode};
 use domain::{SpeakerId, structure};
-use editing::DocumentChange;
+use editing::{DocumentChange, HeapSize};
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
 
@@ -42,6 +42,35 @@ pub(crate) enum SpeakerOp {
         before: Option<String>,
         after: Option<String>,
     },
+}
+
+/// Undo の予算に入れる話者操作のヒープ（GPT-MEM-003A）。
+impl HeapSize for SpeakerEntry {
+    fn heap_bytes(&self) -> usize {
+        self.name
+            .heap_bytes()
+            .saturating_add(self.role.heap_bytes())
+    }
+}
+
+impl HeapSize for SpeakerOp {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Created(entry) => entry.heap_bytes(),
+            Self::Renamed { before, after, .. } => {
+                before.heap_bytes().saturating_add(after.heap_bytes())
+            }
+            Self::Merged {
+                removed, labels, ..
+            }
+            | Self::Deleted {
+                removed, labels, ..
+            } => removed.heap_bytes().saturating_add(labels.heap_bytes()),
+            Self::RoleChanged { before, after, .. } => {
+                before.heap_bytes().saturating_add(after.heap_bytes())
+            }
+        }
+    }
 }
 
 fn parse(value: &Id16) -> Option<SpeakerId> {

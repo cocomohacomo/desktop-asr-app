@@ -187,6 +187,51 @@ impl TranscriptDocument {
             .collect()
     }
 
+    /// 全 Chunk の要約（[`Self::chunks`] と同じ順）を Segment の一度の走査で求める
+    /// （GPT-PERF-002A）。Chunk ごとに [`Self::segments_of`] と [`Self::representative_speaker_of`]
+    /// を呼ぶと O(Chunk 数 × Segment 数) の走査と一時 Vec が要るので、射影はこちらを使う。
+    /// 結果は両者と同じ（Segment は文書順に見るので、話者の出現順も同じ）。
+    pub fn chunk_summaries(&self) -> Vec<ChunkSummary> {
+        #[derive(Default)]
+        struct Acc {
+            has_segments: bool,
+            speakers: Vec<SpeakerId>,
+            has_unassigned: bool,
+        }
+        let mut acc: Vec<Acc> = std::iter::repeat_with(Acc::default)
+            .take(self.chunks.len())
+            .collect();
+        for segment in &self.segments {
+            let range = segment.range();
+            let first = self
+                .chunks
+                .partition_point(|chunk| chunk.range.end() <= range.start());
+            for (offset, chunk) in self.chunks[first..].iter().enumerate() {
+                if chunk.range.start() >= range.end() {
+                    break;
+                }
+                if !chunk.range.intersects(&range) {
+                    continue;
+                }
+                let a = &mut acc[first + offset];
+                a.has_segments = true;
+                for c in segment.chars() {
+                    match c.speaker {
+                        Some(sp) if !a.speakers.contains(&sp) => a.speakers.push(sp),
+                        Some(_) => {}
+                        None => a.has_unassigned = true,
+                    }
+                }
+            }
+        }
+        acc.into_iter()
+            .map(|a| ChunkSummary {
+                has_segments: a.has_segments,
+                representative_speaker: representative(a.speakers, a.has_unassigned),
+            })
+            .collect()
+    }
+
     /// Chunkの代表話者（補助情報）。
     pub fn representative_speaker_of(&self, id: ChunkId) -> RepresentativeSpeaker {
         let mut speakers: Vec<SpeakerId> = Vec::new();
@@ -198,11 +243,7 @@ impl TranscriptDocument {
                 None => has_unassigned = true,
             }
         }
-        match speakers.len() {
-            n if n >= 2 => RepresentativeSpeaker::Mixed(speakers),
-            1 if !has_unassigned => RepresentativeSpeaker::Uniform(speakers[0]),
-            _ => RepresentativeSpeaker::Unknown,
-        }
+        representative(speakers, has_unassigned)
     }
 
     /// Segmentを差し替えた新しい文書（Chunk・系譜は維持）。
@@ -238,5 +279,21 @@ mod clone_index_tests {
         assert!(Arc::ptr_eq(&document.index, &cloned.index));
         assert!(Arc::ptr_eq(&document.chunk_index, &cloned.chunk_index));
         assert!(Arc::ptr_eq(&document.lineage_ids, &cloned.lineage_ids));
+    }
+}
+
+/// Chunk の要約（[`TranscriptDocument::chunk_summaries`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkSummary {
+    /// 交差する Segment がある。
+    pub has_segments: bool,
+    pub representative_speaker: RepresentativeSpeaker,
+}
+
+fn representative(speakers: Vec<SpeakerId>, has_unassigned: bool) -> RepresentativeSpeaker {
+    match speakers.len() {
+        n if n >= 2 => RepresentativeSpeaker::Mixed(speakers),
+        1 if !has_unassigned => RepresentativeSpeaker::Uniform(speakers[0]),
+        _ => RepresentativeSpeaker::Unknown,
     }
 }

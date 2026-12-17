@@ -51,21 +51,23 @@ pub fn document_view(
     }
 }
 
+/// Chunk の射影。Segment は一度だけ走査する（GPT-PERF-002A, [`TranscriptDocument::chunk_summaries`]）。
 pub fn chunk_views(document: &TranscriptDocument) -> Vec<ChunkView> {
     document
         .chunks()
         .iter()
-        .map(|c| ChunkView {
+        .zip(document.chunk_summaries())
+        .map(|(c, summary)| ChunkView {
             id: id(c.id),
             start: sample_pos(c.range.start()),
             end: sample_pos(c.range.end()),
             // 認識状態はASR連携（P3）で持つ。それまでは本文の有無から決める。
-            state: if document.segments_of(c.id).is_empty() {
-                ChunkState::Unrecognized
-            } else {
+            state: if summary.has_segments {
                 ChunkState::Recognized
+            } else {
+                ChunkState::Unrecognized
             },
-            representative_speaker: match document.representative_speaker_of(c.id) {
+            representative_speaker: match summary.representative_speaker {
                 RepresentativeSpeaker::Uniform(sp) => {
                     RepresentativeSpeakerView::Single { id: id(sp) }
                 }

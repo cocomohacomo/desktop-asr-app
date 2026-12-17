@@ -578,6 +578,11 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
             VdocErrorKind::Conflict,
             "開いた後にファイルが移動・削除されています。上書きせずに保存を止めました。",
         ),
+        // 開いたときは読めた ZIP が、今は ZIP として読めない: 外で書き換えられている。
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => fail(
+            VdocErrorKind::Conflict,
+            "開いた後に別の場所でファイルが書き換えられています（ZIP として読めません）。上書きせずに保存を止めました。",
+        ),
         Err(e) => Err(VdocError::io("保存先を確かめられません", &e)),
     }
 }

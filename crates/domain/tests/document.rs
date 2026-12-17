@@ -265,3 +265,111 @@ fn chunkの端点が接するだけのsegmentは関連なしとして拒否す�
     );
     assert_eq!(result.unwrap_err(), ErrorKind::SegmentWithoutChunk);
 }
+
+/// GPT-PERF-002A: 一度の走査の要約は、Chunk ごとの `segments_of`・`representative_speaker_of` と一致する
+/// （乱数の文書・空の Chunk・境界ちょうど・話者なし・文書順と時間順の食い違いを含む）。
+#[test]
+#[allow(clippy::cast_possible_truncation)] // 小さな乱数の型変換
+fn chunk要約は従来の求め方と一致する() {
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let speakers = [None, Some(sp('a')), Some(sp('b')), Some(sp('c'))];
+    for round in 0..200 {
+        let chunk_count = 1 + next(12) as u32;
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for n in 0..chunk_count {
+            let len = 50 + next(100);
+            chunks.push(chunk(n + 1, at, at + len));
+            at += len;
+        }
+        let total = at;
+        let mut segments = Vec::new();
+        for n in 0..next(30) as u32 {
+            // 境界ちょうどで始まる・終わるものも作る。
+            let start = if next(4) == 0 {
+                chunks[next(chunks.len() as u64) as usize].range.start().0
+            } else {
+                next(total - 1)
+            };
+            let end = (start + 1 + next(150)).min(total);
+            let parts: Vec<(&str, Option<domain::SpeakerId>)> = (0..=next(4))
+                .map(|_| ("あ", speakers[next(4) as usize]))
+                .collect();
+            segments.push(with_speakers(1000 + n, start, end, &parts));
+        }
+        let document = TranscriptDocument::new(rate(), chunks, segments, Vec::new()).unwrap();
+        let summaries = document.chunk_summaries();
+        assert_eq!(summaries.len(), document.chunks().len());
+        for (chunk, summary) in document.chunks().iter().zip(&summaries) {
+            assert_eq!(
+                summary.has_segments,
+                !document.segments_of(chunk.id).is_empty(),
+                "round {round}"
+            );
+            assert_eq!(
+                summary.representative_speaker,
+                document.representative_speaker_of(chunk.id),
+                "round {round}"
+            );
+        }
+    }
+}
+
+/// GPT-PERF-002A の計測（`cargo test --release -p domain --test document -- --ignored --nocapture`）。
+#[test]
+#[ignore = "計測用"]
+fn chunk要約の計測() {
+    use std::time::Instant;
+    for (segment_count, chunk_count) in [(10_000_u32, 500_u32), (100_000, 2_000), (500_000, 5_000)]
+    {
+        let chunk_len = 16_000 * 30;
+        let chunks: Vec<_> = (0..chunk_count)
+            .map(|n| {
+                chunk(
+                    n + 1,
+                    u64::from(n) * chunk_len,
+                    u64::from(n + 1) * chunk_len,
+                )
+            })
+            .collect();
+        let total = u64::from(chunk_count) * chunk_len;
+        let step = total / u64::from(segment_count);
+        let segments: Vec<_> = (0..segment_count)
+            .map(|n| {
+                let start = u64::from(n) * step;
+                with_speakers(
+                    chunk_count + 1 + n,
+                    start,
+                    start + step,
+                    &[("あ", Some(sp('a'))), ("い", None)],
+                )
+            })
+            .collect();
+        let document = TranscriptDocument::new(rate(), chunks, segments, Vec::new()).unwrap();
+        let started = Instant::now();
+        let summaries = document.chunk_summaries();
+        let one_pass = started.elapsed();
+        let old = if segment_count <= 100_000 {
+            let started = Instant::now();
+            for c in document.chunks() {
+                std::hint::black_box((
+                    document.segments_of(c.id),
+                    document.representative_speaker_of(c.id),
+                ));
+            }
+            format!("{:?}", started.elapsed())
+        } else {
+            "（省略）".into()
+        };
+        println!(
+            "segments={segment_count} chunks={chunk_count}: 一度の走査 {one_pass:?} / Chunk ごと {old} ({})",
+            summaries.len()
+        );
+    }
+}
