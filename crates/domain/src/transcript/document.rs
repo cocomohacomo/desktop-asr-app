@@ -226,7 +226,6 @@ impl TranscriptDocument {
     }
 }
 
-
 #[cfg(test)]
 mod clone_index_tests {
     use super::*;
