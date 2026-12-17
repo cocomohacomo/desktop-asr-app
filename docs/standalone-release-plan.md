@@ -102,7 +102,7 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 | 6 W1-3 | 実装済み（契約 0.32.0） | 4154e30 | Tauri 実機でドラッグ・Undo、文字時刻のある実データで拒否の出方 |
 | 7 型・ABI・外部更新 | 実装済み（契約 0.33.0） | c52012e | 配布 DLL での版照合、Windows・ネットワークドライブでの外部更新検知 |
 | 8 リリース CI 等 | 実装済み（`release.yml`・`check-version.sh`・`third-party-notices.mjs`・「このアプリについて」・ASR 欠損の案内） | 61afb4f | リリース CI の初回実行（シークレット `ASR_REPO_TOKEN` の登録が要る）、欠けた ZIP での起動確認 |
-| 9 計測・署名・実機 | 計測と配布の整備は実装済み。実機（W4）は Cursor の担当 | (this) | `cursor-real-device-verification-plan.md` の PERF-DEVICE-04・DIST-DEVICE-01〜04 ほか全項目、署名証明書の用意 |
+| 9 計測・署名・実機 | 計測と配布の整備は実装済み。実機（W4）は Cursor の担当 | cdf46aa | `cursor-real-device-verification-plan.md` の PERF-DEVICE-04・DIST-DEVICE-01〜04 ほか全項目、署名証明書の用意 |
 
 ### ステージ 9 のメモ
 
