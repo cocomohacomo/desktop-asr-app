@@ -1,6 +1,6 @@
 //! Chunk–Segment交差判定の旧線形探索と二分探索を比較するマイクロベンチマーク。
 //!
-//! 実行: cargo bench -p domain --bench chunk_validation
+//! 実行: `cargo bench -p domain --bench chunk_validation`
 //! 各Segmentは最後のChunkにのみ交差するため、線形探索の最悪側を測る。
 
 use std::hint::black_box;
