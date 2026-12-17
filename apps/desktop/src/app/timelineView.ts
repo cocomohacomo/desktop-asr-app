@@ -171,10 +171,9 @@ export function timelineScrollFor(
   return Math.max(0, timelineY(samples, rate, pps) - anchorOffset);
 }
 
-/** 引出線の形（ガターの左端の y1 から右端の y2 へ、なめらかに）。 */
+/** 引出線の形（ガターの左端の y1 から右端の y2 へ、直線で）。 */
 export function leaderPath(y1: number, y2: number, width: number): string {
-  const mid = width / 2;
-  return `M0 ${y1.toFixed(1)}C${mid} ${y1.toFixed(1)} ${mid} ${y2.toFixed(1)} ${width} ${y2.toFixed(1)}`;
+  return `M0 ${y1.toFixed(1)}L${width} ${y2.toFixed(1)}`;
 }
 
 /**

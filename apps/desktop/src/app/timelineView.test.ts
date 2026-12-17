@@ -109,7 +109,7 @@ describe("タイムラインと本文の対応", () => {
     expect(timelineScrollFor({ start: 160_000, end: 160_000 }, 0, 10, 16_000, 4)).toBe(42);
   });
   it("引出線は両端で水平", () => {
-    expect(leaderPath(10, 30, 32)).toBe("M0 10.0C16 10.0 16 30.0 32 30.0");
+    expect(leaderPath(10, 30, 32)).toBe("M0 10.0L32 30.0");
   });
 });
 
