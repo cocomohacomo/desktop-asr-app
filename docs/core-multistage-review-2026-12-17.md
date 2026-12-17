@@ -116,3 +116,128 @@ Recovery viewのlifecycleはコメントで許容値を列挙したStringであ�
 - 実機依存項目はCursor向け検証リストに残し、コード上の成功と混同しない。
 - CI未実行/未完了の変更を成功扱いしない。
 - 性能改善値はベンチマーク実測前に記載しない。
+
+
+---
+
+## 実装進捗の更新（2026-12-17、PR #101/#102 統合後）
+
+この節は元レビューを消さずに、統合済み項目と未完了作業を分離する。PRのマージはコード統合を意味し、実機性能計測・実運用検証の完了を意味しない。
+
+### 完了済み（コード統合済み）
+
+| ID | 状態 | 統合内容 | 残る確認 |
+|---|---|---|---|
+| MEM-001 | 実装済み、計測待ち | PR #101。TranscriptDocumentの不変index群をArc共有し、revision clone時のindex複製を抑制。Arcポインタ共有テスト追加。 | 10k/100k/500k規模でRSS・割当量・clone/編集コストを計測。実測前に改善率を主張しない。 |
+| MEM-003 | 実装済み、実測待ち | PR #102。Undo/Redo合計256件・概算64 MiB上限、古い履歴の決定的eviction、Redo破棄、clear時のVec容量解放。 | extra内部のheap、allocator overheadは推定対象外。大きなextraを使う実経路の保持量、単一巨大entry、Undo/Redoの意味論と実RSSを検証する。 |
+
+PR #102 はCI（Ubuntu Rust、Windows Rust、Frontend）全ジョブ成功後、2026-12-17にsquash merge済み。merge commit: `7cb906b40e7590759e16161e8dd8e6fde54dda13`。PR #101 のmerge commit: `89d05404c3a12c76a927e736ad7d99538e583573`。
+
+### 未完了課題の実装バックログ
+
+#### P1: 次に着手する項目
+
+**PERF-003: EditSession scope再計算**
+- 対象: `crates/editing/src/session.rs`、`crates/editing/src/change.rs` と関連テスト。
+- 問題: scope参照のたびにbase/working間のDocumentChangeを再計算している可能性がある。特にcaret可否判定など読み取り経路での重複計算を確認する。
+- 実装方針: まず全mutating methodとscope呼び出し元を列挙。workingの変更revisionに紐づくキャッシュ、または安全な更新時再計算を選ぶ。キャッシュの無効化漏れを避け、単純な全メソッド手動invalidateを採用する場合は全更新経路を網羅する。
+- 必須テスト: 初期状態、各編集操作、操作の取消/置換、複数操作連続、commit/rollback後、caret移動のみ、scope再取得、キャッシュヒット/無効化。キャッシュ結果と常時compute結果の同値性を検証。
+- 性能検証: scope呼び出し回数、DocumentChange::compute回数、10k/100k相当の編集セッションを測定。改善値は実測のみ記載。
+- 完了条件: Rust/Windows/Frontend CI、Clippy、fmt、no-network guard成功。UIファイル変更なし。
+
+**MEM-002: EventPumpの無界キュー**
+- 対象: `crates/events/src/pump.rs` とproducer/consumer/shutdown接続箇所。
+- 問題: 現在のmpsc無界channelはproducerがconsumerより速い場合にpending queueが増え続ける。pending件数/推定bytes/滞留時間の計測だけでは上限にならない。
+- 安全要件: Final/確定イベントを黙ってdropしない。単純なbounded channel置換でproducerをデッドロックさせない。Partial等の集約可能イベントとlosslessイベントを分類し、順序・終了処理・キャンセルを明示する。
+- 実装前に比較する案: producer backpressure、専用dispatcher、lossless disk spool、Partialのみcoalesce。スレッド所有関係とUI handlerの遅延時挙動を確認してから選択。
+- 必須テスト: consumer遅延、consumer停止、queue上限到達、producer複数、shutdown中の送信、panic/切断、Final連続、順序保証、Final欠落ゼロ。bounded化する場合はdeadlock/livelockテスト。
+- 完了条件: queue memory boundまたは明示的なspool上限/容量枯渇動作を定義し、Final losslessを自動テストで保証。
+
+**PERF-002: Segment検索の線形走査**
+- 対象: Segmentの時間/位置検索呼び出し元とdocument index。
+- 方針: 先に代表的な検索パターン・文書サイズ・呼び出し頻度をprofile/benchmark。検索順序、重複timestamp、境界値、更新時index整合性を整理し、必要な場合のみtemporal index等を導入。
+- 必須テスト: 空文書、同時刻、境界値、逆順/不正時刻、編集後index再構築、既存検索との同値性。
+- 禁止: 計測なしに追加indexを導入してメモリ増加を正当化しない。
+
+#### P2: 堅牢性・型契約・ABI
+
+**ROBUST-003: ASR worker thread spawnのpanic除去**
+- 対象: `crates/asr-adapter/src/live.rs` と起動APIの呼び出し元。
+- spawn失敗をpanicではなく既存または適切なAsrError/Resultで返す。部分初期化時にworker、pump、channel、resourceが漏れず停止することを確認。
+- spawn失敗を注入可能にするテスト seamを検討。正常起動、worker終了、shutdown、二重shutdownも検証。
+
+**TYPE-001: Recovery lifecycleのString契約**
+- 対象: `crates/contract`、serde、TS生成、UIとのwire契約。
+- 許容値をenum化し、JSON wire valueを明示。未知値のdeserialize方針（拒否/Unknown保持/forward compatibility）を決める。
+- UIファイルは変更しない。UI契約変更が必要なら型定義・Cursor向け指示書に分離して競合を避ける。
+
+**TYPE-002: Rust u64とTypeScript numberの精度**
+- 対象: contract DTO、serde境界、生成TS型。
+- すべての公開u64フィールドを棚卸しし、最大値・増加率・寿命から安全整数上限超過の現実性を評価。安全整数制約、文字列wire形式等をフィールド単位で決定。
+- JSON round-trip、境界値（2^53-1、2^53、u64::MAX）、TS側変換テストを追加。暗黙のnumber変換を残さない。
+
+**ABI-001: AsrConfig ABI size/version検査**
+- 対象: ASR FFIヘッダー、Rust/C境界、DLLロード/初期化。
+- struct sizeだけでなくABI version、alignment、field layout、呼び出し規約、所有権/解放関数を一体で確認。古いDLL/新しいDLL/不一致時に安全なエラーを返す。
+- C側static_assertとRust側size/alignment testsを追加。実配布DLLとの互換性は実機検証に残す。
+
+**ROBUST-001: .vdoc外部更新・同時編集検知**
+- 対象: 保存・ロード・競合検知経路。
+- size/mtimeだけで検知している箇所を特定し、同一size・mtime粒度の更新を見逃す条件をテスト。content fingerprint、file identity、lock等を比較し、コストとネットワークFS挙動を考慮して選択。
+- 複数プロセス更新、atomic replace、ファイル削除/再作成、時計粒度差、保存中の外部更新を検証。
+
+**ROBUST-004: Windows .gaps directory durability**
+- 対象: Windowsのrename/flush/parent directory durability。
+- OS APIの保証範囲を確認し、未保証のdirectory syncを保証済みと表現しない。失敗時のエラー/復旧挙動を定義。
+- Windows実機でプロセス強制終了・OS再起動相当・rename直後の障害注入を行う。コードレビューだけで完了扱いにしない。
+
+#### P2: 音声データ経路の性能
+
+**PERF-004: PCM feedのコピー**
+- 対象: `samples.to_vec()` とその所有権境界。
+- コピー回数・サイズ・スレッド間受け渡しをprofile。借用sliceの寿命を跨ぐ必要があるかを確認し、所有権移譲/再利用buffer/チャンク化を比較。
+- 音声欠落、順序、buffer reuse後のデータ破壊、backpressureをテスト。計測で有意差がなければ複雑化しない。
+
+**PERF-005: NativeSamples mono変換の一時メモリ**
+- 対象: NativeSamplesのmono変換/チャンネル処理。
+- 一時Vecのピーク量と変換レイテンシをprofile。ブロック処理または書き込み先再利用を検討。
+- channel数、sample rate、空入力、端数block、長時間streamで出力同値性と解放を検証。
+
+### 実機・外部環境でのみ完了判定できる項目
+
+以下はコード実装やCI成功だけでは完了にしない。検証記録（OS/CPU/メモリ/DLL版/データ規模/手順/結果）を残す。
+
+1. MEM-001: 10k/100k/500k Segment、異なるChunk数でのRSS/割当量、clone 64回、編集後index再構築。
+2. MEM-003: 大規模差分・大きなextraを含むUndo/Redoの実RSS、eviction後の解放、長時間編集。
+3. MEM-002: UI consumer遅延・停止時のqueue上限、Final欠落ゼロ、shutdown/drain。
+4. PERF-002/003: 実データ規模での検索/編集操作レイテンシと計算回数。
+5. 長時間録音、ディスク満杯、権限喪失、強制終了、復旧。
+6. Windowsでのrename/flush/directory durability。
+7. 実配布ASR DLLでのABI互換性、thread lifecycle、NativeSamples解放。
+8. 複数プロセスによる.vdoc同時更新・競合回復。
+9. 対象端末でのCPU/RAM上限、長時間稼働、録音中のUI応答性。
+
+### Claude向け作業ルール・実装プロトコル
+
+- 最初にこの文書と最新main、関連実装、既存テスト、CI workflowを読み、課題IDの状態を更新してから着手する。
+- 1課題につき「現状確認 → 再現テスト → 実装案 → 影響範囲レビュー → 実装 → 多段レビュー → fmt/Clippy/tests → CI」の順で進める。
+- 修正前に関連する全mutating/call-siteを検索し、キャッシュ無効化、所有権、スレッド終了、wire互換性などの横断影響を確認する。
+- CI失敗時はログの最初の根本エラーを特定し、症状だけの回避や無関係な変更を避ける。失敗パターンと再発防止テストを課題ドキュメントに追記する。
+- CIはUbuntu Rust、Windows Rust、Frontendをすべて確認する。未完了・skipped・cancelledは成功扱いにしない。
+- UI実装はCursor側が担当中。UIファイルを変更しない。競合時はUI側変更を保持し、必要な契約変更は独立した仕様/指示書にする。
+- 実機検証項目は実装完了と分離し、上記の検証記録が揃うまで未完了とする。
+- 性能改善はbenchmark/profileの前後値を保存し、測定条件を揃える。数値を推測しない。
+- 各PRは目的を絞り、課題ID、変更範囲、設計判断、テスト、CI結果、既知制約、実機検証項目を記載する。
+- マージ後にこの文書の状態・次の着手順を更新する。完了項目を削除せず、完了コミットと残検証を記録する。
+
+### 推奨着手順（最新）
+
+1. PERF-003: EditSession scope cache（次の実装対象）。
+2. MEM-002: EventPump lossless backpressure/spool設計と実装。
+3. PERF-002: 計測を先行し、必要性を判断。
+4. ROBUST-003: worker spawnのResult化。
+5. TYPE-001/TYPE-002: contractとTS wire互換性をセットで対応。
+6. ABI-001: ABI version/layout検証。
+7. ROBUST-001/ROBUST-004: 保存競合・Windows durability。
+8. PERF-004/PERF-005: profile後に音声経路を最適化。
+9. 実機検証、全体多段コードレビュー、残課題の再棚卸し。
