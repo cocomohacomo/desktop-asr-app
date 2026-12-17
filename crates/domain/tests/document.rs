@@ -108,6 +108,33 @@ fn chunkは開始位置順に並ぶ() {
 }
 
 #[test]
+fn chunk検索indexと範囲検索は半開区間境界を維持する() {
+    let d = doc(
+        vec![chunk(1, 0, 10), chunk(2, 20, 30), chunk(3, 40, 50)],
+        vec![],
+    );
+
+    assert_eq!(d.chunk(c(2)).map(|value| value.id), Some(c(2)));
+    assert!(d.chunk(c(9)).is_none());
+
+    assert_eq!(
+        d.chunks_intersecting(range(10, 40))
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        [c(2)]
+    );
+    assert_eq!(
+        d.chunks_intersecting(range(5, 45))
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        [c(1), c(2), c(3)]
+    );
+    assert_eq!(d.chunks_intersecting(range(50, 60)), []);
+}
+
+#[test]
 fn 同時発話は時間範囲が重なる複数segmentとして保持できる() {
     let d = doc(
         vec![chunk(1, 0, 10_000)],
@@ -203,4 +230,38 @@ fn 使用済みidには系譜の旧idも含む() {
     assert!(d.is_id_taken(s(1).0));
     assert!(d.is_id_taken(c(1).0));
     assert!(!d.is_id_taken(SegmentId::parse("zzzzzzzzzzzzzzzz").unwrap().0));
+}
+
+#[test]
+fn segmentの文書順が時間順でなくてもchunk関連を検証できる() {
+    let result = create(
+        vec![chunk(2, 20, 30), chunk(1, 0, 10)],
+        vec![seg(2, 20, 30, "後", None), seg(1, 0, 10, "先", None)],
+    );
+    let document = result.expect("文書順と時間順が異なっても有効");
+    assert_eq!(
+        document
+            .chunks_of(s(2))
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        [c(2)]
+    );
+    assert_eq!(
+        document
+            .chunks_of(s(1))
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        [c(1)]
+    );
+}
+
+#[test]
+fn chunkの端点が接するだけのsegmentは関連なしとして拒否する() {
+    let result = create(
+        vec![chunk(1, 0, 10), chunk(2, 20, 30)],
+        vec![seg(1, 10, 20, "間", None)],
+    );
+    assert_eq!(result.unwrap_err(), ErrorKind::SegmentWithoutChunk);
 }

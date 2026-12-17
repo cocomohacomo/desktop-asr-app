@@ -18,5 +18,9 @@ rand.workspace = true
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }
 
+[[bench]]
+name = "chunk_validation"
+harness = false
+
 [lints]
 workspace = true
