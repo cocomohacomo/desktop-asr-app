@@ -90,7 +90,8 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 
 | 成果物 | 大きさ |
 |---|---|
-| `Desktop ASR_0.1.0_x64-setup.exe`（NSIS、WebView2 のオフラインインストーラ同梱。通常版に戻したので次回から小さくなる） | 461 MiB |
+| `Desktop ASR_0.1.0_x64-setup.exe`（NSIS、通常版。run 50164621406） | 176 MiB |
+| 同（WebView2 のオフラインインストーラ同梱、試しに作ったもの） | 461 MiB |
 | `desktop-asr-0.1.0-windows-x64-portable.zip` | 184 MiB |
 | 同梱の `asr\`（展開後） | 227 MB |
 
