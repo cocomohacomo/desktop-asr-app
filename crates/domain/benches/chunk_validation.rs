@@ -33,15 +33,10 @@ where
         matched += u64::from(lookup(black_box(chunks), black_box(range)));
     }
     black_box(matched);
-    started.elapsed().as_nanos()
-        / u128::from(segments.len())
+    started.elapsed().as_nanos() / u128::from(segments.len())
 }
 
-fn median_ns_per_lookup<F>(
-    chunks: &[SampleRange],
-    segments: &[SampleRange],
-    lookup: F,
-) -> u128
+fn median_ns_per_lookup<F>(chunks: &[SampleRange], segments: &[SampleRange], lookup: F) -> u128
 where
     F: FnMut(&[SampleRange], SampleRange) -> bool + Copy,
 {
@@ -66,7 +61,8 @@ fn main() {
     println!("segments | linear ns/lookup | binary ns/lookup | speedup");
 
     for count in SEGMENT_COUNTS {
-        let last_chunk_start = u64::try_from(CHUNK_COUNT - 1).expect("chunk index fits u64") * 1_000;
+        let last_chunk_start =
+            u64::try_from(CHUNK_COUNT - 1).expect("chunk index fits u64") * 1_000;
         let segments: Vec<_> = (0..count)
             .map(|index| {
                 let offset = u64::try_from(index % 100).expect("offset fits u64");
