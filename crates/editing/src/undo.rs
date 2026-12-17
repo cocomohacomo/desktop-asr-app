@@ -39,50 +39,80 @@ pub struct UndoHistory<X = ()> {
 
 impl<X> Default for UndoHistory<X> {
     fn default() -> Self {
-        Self { undo: Vec::new(), redo: Vec::new() }
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
     }
 }
 
 impl UndoHistory {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// 確定した操作を記録する。空の変更は記録しない。新しい操作はRedoスタックを破棄する。
     pub fn record(&mut self, label: impl Into<String>, change: DocumentChange) {
-        if !change.is_empty() { self.record_with(label, change, ()); }
+        if !change.is_empty() {
+            self.record_with(label, change, ());
+        }
     }
 }
 
 impl<X> UndoHistory<X> {
-    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
-    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
-    pub fn peek_undo(&self) -> Option<&UndoEntry<X>> { self.undo.last() }
-    pub fn peek_redo(&self) -> Option<&UndoEntry<X>> { self.redo.last() }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn peek_undo(&self) -> Option<&UndoEntry<X>> {
+        self.undo.last()
+    }
+
+    pub fn peek_redo(&self) -> Option<&UndoEntry<X>> {
+        self.redo.last()
+    }
 
     /// 文書の変更と文書外の変更を1単位で記録する。新しい操作はRedoスタックを破棄する。
     /// 上限超過時は古い履歴から決定的に破棄する。
     pub fn record_with(&mut self, label: impl Into<String>, change: DocumentChange, extra: X) {
-        self.undo.push(UndoEntry { label: label.into(), change, extra });
+        self.undo.push(UndoEntry {
+            label: label.into(),
+            change,
+            extra,
+        });
         self.redo.clear();
         self.enforce_budget();
     }
 
     /// UndoとRedoを合わせた履歴の概算メモリ量。
     pub fn estimated_bytes(&self) -> usize {
-        self.undo.iter().chain(&self.redo)
-            .fold(0usize, |total, entry| total.saturating_add(entry.estimated_bytes()))
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .fold(0usize, |total, entry| {
+                total.saturating_add(entry.estimated_bytes())
+            })
     }
 
     /// UndoとRedoを合わせた保持件数。
-    pub fn len(&self) -> usize { self.undo.len() + self.redo.len() }
-    pub fn is_empty(&self) -> bool { self.undo.is_empty() && self.redo.is_empty() }
+    pub fn len(&self) -> usize {
+        self.undo.len() + self.redo.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.undo.is_empty() && self.redo.is_empty()
+    }
 
     fn enforce_budget(&mut self) {
         while self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES {
-            // Undoの先頭が最も古い操作。Undoが空ならRedoの先頭を破棄する。
+            // Undoの先頭が最も古い操作。Undoが空ならRedoの末尾が最も古い。
             if !self.undo.is_empty() {
                 self.undo.remove(0);
             } else if !self.redo.is_empty() {
-                // Redoは次に適用する操作が末尾。末尾が元の時系列で最も古い。
                 self.redo.pop();
             } else {
                 break;
@@ -92,7 +122,10 @@ impl<X> UndoHistory<X> {
 
     pub fn undo(&mut self, current: &TranscriptDocument) -> DomainResult<TranscriptDocument> {
         let Some(entry) = self.undo.last() else {
-            return Err(DomainError::new(ErrorKind::NothingToUndo, "取り消せる操作がありません。"));
+            return Err(DomainError::new(
+                ErrorKind::NothingToUndo,
+                "取り消せる操作がありません。",
+            ));
         };
         let document = entry.change.revert_from(current)?;
         self.redo.extend(self.undo.pop());
@@ -101,7 +134,10 @@ impl<X> UndoHistory<X> {
 
     pub fn redo(&mut self, current: &TranscriptDocument) -> DomainResult<TranscriptDocument> {
         let Some(entry) = self.redo.last() else {
-            return Err(DomainError::new(ErrorKind::NothingToRedo, "やり直せる操作がありません。"));
+            return Err(DomainError::new(
+                ErrorKind::NothingToRedo,
+                "やり直せる操作がありません。",
+            ));
         };
         let document = entry.change.apply_to(current)?;
         self.undo.extend(self.redo.pop());
@@ -109,7 +145,10 @@ impl<X> UndoHistory<X> {
     }
 
     /// プロジェクトを閉じる等でセッション内履歴を破棄する。
-    pub fn clear(&mut self) { self.undo.clear(); self.redo.clear(); }
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
 }
 
 #[cfg(test)]
@@ -123,7 +162,10 @@ mod tests {
             history.record_with(index.to_string(), DocumentChange::default(), ());
         }
         assert_eq!(history.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(history.peek_undo().map(|entry| entry.label.as_str()), Some("256"));
+        assert_eq!(
+            history.peek_undo().map(|entry| entry.label.as_str()),
+            Some("256")
+        );
         assert!(history.estimated_bytes() <= MAX_HISTORY_BYTES);
     }
 
@@ -131,17 +173,28 @@ mod tests {
     fn recording_new_entry_clears_redo_stack() {
         let mut history = UndoHistory::new();
         history.record_with("first", DocumentChange::default(), ());
-        history.redo.push(UndoEntry { label: "redo".into(), change: DocumentChange::default(), extra: () });
+        history.redo.push(UndoEntry {
+            label: "redo".into(),
+            change: DocumentChange::default(),
+            extra: (),
+        });
         history.record_with("second", DocumentChange::default(), ());
         assert!(!history.can_redo());
-        assert_eq!(history.peek_undo().map(|entry| entry.label.as_str()), Some("second"));
+        assert_eq!(
+            history.peek_undo().map(|entry| entry.label.as_str()),
+            Some("second")
+        );
     }
 
     #[test]
     fn clear_releases_both_history_stacks() {
         let mut history = UndoHistory::new();
         history.record_with("undo", DocumentChange::default(), ());
-        history.redo.push(UndoEntry { label: "redo".into(), change: DocumentChange::default(), extra: () });
+        history.redo.push(UndoEntry {
+            label: "redo".into(),
+            change: DocumentChange::default(),
+            extra: (),
+        });
         history.clear();
         assert!(history.is_empty());
         assert_eq!(history.estimated_bytes(), 0);
