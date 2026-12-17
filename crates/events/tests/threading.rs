@@ -44,6 +44,7 @@ fn 複数スレッドからの投入を欠落なく投入順に単一スレッ�
             },
             |_| panic!("ハンドラは失敗しない"),
         )
+        .unwrap()
     };
 
     let poster = pump.poster();
@@ -87,6 +88,7 @@ fn ハンドラのpanicで配送を止めない() {
             },
             move |_| *errors.lock().unwrap() += 1,
         )
+        .unwrap()
     };
     for i in 1..=4 {
         assert!(pump.post(i));

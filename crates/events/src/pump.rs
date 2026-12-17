@@ -5,16 +5,22 @@
 //! - 滞留には上限がある（[`EventPumpLimits`], MEM-002）。上限を超えると投入側を
 //!   空きが出るまで待たせる（捨てない背圧）。配送スレッド自身からの投入は待たせない
 //!   （ハンドラ内の追加投入で自分を待つデッドロックを避ける）。1件だけなら上限より大きくても受け付ける。
+//! - 停止の手順（GPT-ROBUST-002）: [`EventPump::begin_shutdown`] で上限待ちを解き（待っていた投入も
+//!   捨てずに受理する）、投入側のスレッドを終わらせてから [`EventPump::close`] /
+//!   [`EventPump::close_within`] で締め切って配送し終えるのを待つ。上限待ちのまま停止が止まらない。
+//! - 配送スレッドを作れなければ構築は `Err`（panic しない, GPT-ROBUST-003A）。
 //! - ハンドラは専用スレッド（アプリ状態の単一更新経路）で順に実行する。
 //! - ハンドラのpanicは `on_panic` へ渡し、後続イベントの配送を続ける。
 //!
 //! 投入するイベントは、コールバック外で有効な値（アプリ所有のコピー）であること。
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -58,6 +64,8 @@ struct Shared<E> {
     /// 空きが出た・締め切った（`sender` のロックで待つ）。
     space: Condvar,
     limits: EventPumpLimits,
+    /// 停止中: 上限で待たせない（[`EventPump::begin_shutdown`]）。
+    shutting_down: AtomicBool,
     worker_thread: std::sync::OnceLock<ThreadId>,
     blocked_posts: AtomicU64,
     blocked_nanos: AtomicU64,
@@ -154,6 +162,7 @@ impl<E> EventPoster<E> {
         let mut blocked_since = None;
         while !reentrant
             && guard.is_some()
+            && !self.shared.shutting_down.load(Ordering::Acquire)
             && self.shared.limits.is_full(
                 self.shared.pending.load(Ordering::Acquire),
                 self.shared.pending_bytes.load(Ordering::Acquire),
@@ -277,7 +286,7 @@ impl<E> fmt::Debug for EventPump<E> {
 }
 
 impl<E: Send + 'static> EventPump<E> {
-    pub fn new<H, P>(handler: H, on_panic: P) -> Self
+    pub fn new<H, P>(handler: H, on_panic: P) -> io::Result<Self>
     where
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
@@ -286,7 +295,7 @@ impl<E: Send + 'static> EventPump<E> {
     }
 
     /// Construct a pump with a caller-provided estimate of heap-backed payload bytes.
-    pub fn new_with_size<H, P, S>(handler: H, on_panic: P, size_of: S) -> Self
+    pub fn new_with_size<H, P, S>(handler: H, on_panic: P, size_of: S) -> io::Result<Self>
     where
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
@@ -295,13 +304,13 @@ impl<E: Send + 'static> EventPump<E> {
         Self::with_limits(handler, on_panic, size_of, EventPumpLimits::default())
     }
 
-    /// 滞留の上限を指定して作る（MEM-002）。
+    /// 滞留の上限を指定して作る（MEM-002）。配送スレッドを作れなければ `Err`（panic しない）。
     pub fn with_limits<H, P, S>(
         mut handler: H,
         mut on_panic: P,
         size_of: S,
         limits: EventPumpLimits,
-    ) -> Self
+    ) -> io::Result<Self>
     where
         H: FnMut(E) + Send + 'static,
         P: FnMut(Box<dyn Any + Send>) + Send + 'static,
@@ -312,6 +321,7 @@ impl<E: Send + 'static> EventPump<E> {
             sender: Mutex::new(Some(sender)),
             space: Condvar::new(),
             limits,
+            shutting_down: AtomicBool::new(false),
             worker_thread: std::sync::OnceLock::new(),
             blocked_posts: AtomicU64::new(0),
             blocked_nanos: AtomicU64::new(0),
@@ -330,6 +340,9 @@ impl<E: Send + 'static> EventPump<E> {
             queued_at: Mutex::new(HashMap::new()),
         });
         let worker_shared = Arc::clone(&shared);
+        if FAIL_NEXT_SPAWN.with(|fail| fail.replace(false)) {
+            return Err(io::Error::other("試験で注入した失敗"));
+        }
         let worker = thread::Builder::new()
             .name("event-pump".into())
             .spawn(move || {
@@ -369,13 +382,22 @@ impl<E: Send + 'static> EventPump<E> {
                         .unwrap_or_else(PoisonError::into_inner);
                     worker_shared.drained.notify_all();
                 }
-            })
-            .expect("配送スレッドを起動できません");
-        Self {
+            })?;
+        Ok(Self {
             poster: EventPoster { shared },
             worker: Some(worker),
-        }
+        })
     }
+}
+
+thread_local! {
+    static FAIL_NEXT_SPAWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 試験用: このスレッドで次に作る `EventPump` の配送スレッド起動を失敗させる。
+#[doc(hidden)]
+pub fn inject_spawn_failure_for_test() {
+    FAIL_NEXT_SPAWN.with(|fail| fail.set(true));
 }
 
 impl<E> EventPump<E> {
@@ -410,20 +432,65 @@ impl<E> EventPump<E> {
         self.poster.drain();
     }
 
+    /// 停止を始める: 以後の投入は上限で待たせず受理し、待っていた投入も起こして受理する
+    /// （Final を捨てない）。投入側のスレッドを join する前に呼ぶ（上限待ちで join が終わらないのを防ぐ）。
+    /// 何度呼んでもよい。締め切りはしない（締め切りは [`Self::close`]）。
+    pub fn begin_shutdown(&self) {
+        let shared = &self.poster.shared;
+        let _sender = shared.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.shutting_down.store(true, Ordering::Release);
+        shared.space.notify_all();
+    }
+
     /// 新規投入を締め切り、投入済みイベントをすべて配送し終えるまで待つ。
     pub fn close(mut self) {
         self.shutdown();
     }
 
-    fn shutdown(&mut self) {
-        self.poster
-            .shared
+    /// [`Self::close`] と同じだが、配送し終えるのを `timeout` までしか待たない（最後の封じ込め）。
+    /// 時間内に終われば `true`。超えたら配送スレッドを切り離して `false`（受理済みのイベントは
+    /// 捨てず、ハンドラが進めば配送スレッドが最後まで届けて終わる）。
+    pub fn close_within(mut self, timeout: Duration) -> bool {
+        self.seal();
+        let shared = Arc::clone(&self.poster.shared);
+        let target = shared.posted.load(Ordering::Acquire);
+        let deadline = Instant::now() + timeout;
+        let mut guard = shared
+            .drain_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while shared.completed.load(Ordering::Acquire) < target {
+            let now = Instant::now();
+            if now >= deadline {
+                drop(guard);
+                // JoinHandle を捨てると切り離し（スレッドは配送を続ける）。
+                drop(self.worker.take());
+                return false;
+            }
+            guard = shared
+                .drained
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(guard);
+        self.shutdown();
+        true
+    }
+
+    /// 締め切る（以後の投入は `false`）。上限で待っている投入側も起こして `false` で戻す。
+    fn seal(&self) {
+        let shared = &self.poster.shared;
+        shared
             .sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        // 上限で待っている投入側は締め切りを見て `false` で戻る。
-        self.poster.shared.space.notify_all();
+        shared.space.notify_all();
+    }
+
+    fn shutdown(&mut self) {
+        self.seal();
         if let Some(worker) = self.worker.take() {
             // handler と on_panic の panic は配送ループ内で隔離する。
             let _ = worker.join();
@@ -458,7 +525,8 @@ mod tests {
                 panic_callbacks_seen.fetch_add(1, Ordering::AcqRel);
                 panic!("injected panic callback panic");
             },
-        );
+        )
+        .unwrap();
 
         assert!(pump.post(1));
         assert!(pump.post(2));
@@ -473,7 +541,8 @@ mod tests {
         let pump = EventPump::new(
             |_: usize| panic!("injected handler panic"),
             |_| panic!("injected panic callback panic"),
-        );
+        )
+        .unwrap();
         let poster = pump.poster();
         assert!(poster.post(1));
         pump.close();
@@ -501,7 +570,8 @@ mod tests {
                     sink.lock().unwrap().push(event);
                 },
                 |_| {},
-            );
+            )
+            .unwrap();
             let barrier = Arc::new(Barrier::new(PRODUCERS + 1));
             let producers: Vec<_> = (0..PRODUCERS)
                 .map(|producer| {
@@ -555,7 +625,8 @@ mod tests {
                 sink.fetch_add(1, Ordering::AcqRel);
             },
             |_| {},
-        );
+        )
+        .unwrap();
         assert!(pump.post(1));
         seen.recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
@@ -585,7 +656,8 @@ mod tests {
                 sink.fetch_add(1, Ordering::AcqRel);
             },
             |_| {},
-        );
+        )
+        .unwrap();
         *poster_slot.lock().unwrap() = Some(pump.poster());
         assert!(pump.post(1));
         pump.drain();
@@ -603,7 +675,8 @@ mod tests {
                 let _ = wait.recv();
             },
             |_| {},
-        );
+        )
+        .unwrap();
         assert!(pump.post(1));
         seen.recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
@@ -628,7 +701,8 @@ mod tests {
                 let _ = wait.recv();
             },
             |_| {},
-        );
+        )
+        .unwrap();
         for n in 0..10 {
             assert!(pump.post(n));
         }
@@ -652,7 +726,8 @@ mod tests {
                 sink.lock().unwrap().push(n);
             },
             |_| {},
-        );
+        )
+        .unwrap();
         let late = pump.poster();
         for n in 0..50 {
             assert!(pump.post(n));
@@ -681,7 +756,8 @@ mod pressure_metrics_tests {
             },
             |_| {},
             |payload: &String| payload.len() as u64,
-        );
+        )
+        .unwrap();
 
         assert!(pump.post("final".to_owned()));
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -708,7 +784,7 @@ mod pressure_metrics_tests {
 
     #[test]
     fn handler_panics_are_visible_even_when_the_worker_recovers() {
-        let pump = EventPump::new(|_: u8| panic!("injected handler panic"), |_| {});
+        let pump = EventPump::new(|_: u8| panic!("injected handler panic"), |_| {}).unwrap();
         assert!(pump.post(1));
         pump.drain();
         let stats = pump.stats();
@@ -745,7 +821,8 @@ mod backpressure_tests {
             |_| {},
             |_| 0,
             limits(2),
-        );
+        )
+        .unwrap();
         let poster = pump.poster();
         let (posted_tx, posted_rx) = mpsc::channel();
         let producer = thread::spawn(move || {
@@ -771,6 +848,112 @@ mod backpressure_tests {
         assert_eq!(*delivered.lock().unwrap(), (0..6).collect::<Vec<_>>());
     }
 
+    /// 停止中の pump: 手前の配送を止めたまま満杯にする（`release` に送るごとに1件進む）。
+    fn stalled_pump(max_pending: u64) -> (EventPump<u32>, mpsc::Sender<()>, Arc<Mutex<Vec<u32>>>) {
+        let (release, wait) = mpsc::channel::<()>();
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pump = EventPump::with_limits(
+            move |n: u32| {
+                let _ = wait.recv();
+                sink.lock().unwrap().push(n);
+            },
+            |_| {},
+            |_| 0,
+            limits(max_pending),
+        )
+        .unwrap();
+        (pump, release, delivered)
+    }
+
+    /// GPT-ROBUST-002: 満杯で待っている投入側は停止の開始で起きて受理され（捨てない）、
+    /// 投入側スレッドを join できる。その後の close で全件が順に届く。
+    #[test]
+    fn begin_shutdown_releases_blocked_producers_without_dropping_events() {
+        let (pump, release, delivered) = stalled_pump(2);
+        let poster = pump.poster();
+        let producer = thread::spawn(move || (0..5).map(|n| poster.post(n)).collect::<Vec<_>>());
+        thread::sleep(Duration::from_millis(50));
+        assert!(!producer.is_finished(), "満杯で待つはず");
+        pump.begin_shutdown();
+        pump.begin_shutdown(); // 何度呼んでもよい
+        let accepted = producer.join().unwrap();
+        assert_eq!(accepted, vec![true; 5]);
+        for _ in 0..5 {
+            release.send(()).unwrap();
+        }
+        pump.close();
+        assert_eq!(*delivered.lock().unwrap(), (0..5).collect::<Vec<_>>());
+    }
+
+    /// 締め切りでも、満杯で待っていた投入側は `false` で戻る（待ち続けない）。
+    #[test]
+    fn close_wakes_blocked_producers_with_false() {
+        let (pump, release, delivered) = stalled_pump(1);
+        let poster = pump.poster();
+        assert!(pump.post(0));
+        let producer = thread::spawn(move || poster.post(1));
+        thread::sleep(Duration::from_millis(50));
+        let closer = thread::spawn(move || pump.close());
+        thread::sleep(Duration::from_millis(50));
+        assert!(!producer.join().unwrap());
+        release.send(()).unwrap();
+        closer.join().unwrap();
+        assert_eq!(*delivered.lock().unwrap(), vec![0]);
+    }
+
+    /// ハンドラが止まったままなら `close_within` は時間で戻り、配送スレッドは切り離されて
+    /// ハンドラが進めば残りを全部届ける（受理済みは捨てない）。
+    #[test]
+    fn close_within_times_out_on_a_stalled_handler_and_still_delivers_later() {
+        let (pump, release, delivered) = stalled_pump(8);
+        for n in 0..3 {
+            assert!(pump.post(n));
+        }
+        let started = Instant::now();
+        assert!(!pump.close_within(Duration::from_millis(80)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        for _ in 0..3 {
+            release.send(()).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while delivered.lock().unwrap().len() < 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*delivered.lock().unwrap(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn close_within_returns_true_when_everything_is_delivered_in_time() {
+        let (pump, release, delivered) = stalled_pump(8);
+        assert!(pump.post(7));
+        release.send(()).unwrap();
+        assert!(pump.close_within(Duration::from_secs(5)));
+        assert_eq!(*delivered.lock().unwrap(), vec![7]);
+    }
+
+    /// GPT-ROBUST-003A: 配送スレッドを作れなければ panic せず `Err`。ハンドラは落とされる。
+    #[test]
+    fn spawn_failure_is_an_error_and_drops_the_handler() {
+        let alive = Arc::new(());
+        let held = Arc::clone(&alive);
+        inject_spawn_failure_for_test();
+        let result = EventPump::new(
+            move |_: u32| {
+                let _ = &held;
+            },
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            Arc::strong_count(&alive),
+            1,
+            "ハンドラ（と捕まえた値）が残っていない"
+        );
+        // 注入は1回だけ。
+        EventPump::new(|_: u32| {}, |_| {}).unwrap().close();
+    }
+
     #[test]
     fn handler_can_post_followups_even_when_the_queue_is_full() {
         let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -790,7 +973,8 @@ mod backpressure_tests {
             |_| {},
             |_| 0,
             limits(1),
-        );
+        )
+        .unwrap();
         *slot.lock().unwrap() = Some(pump.poster());
         for n in 0..5 {
             assert!(pump.post(n));
@@ -818,7 +1002,8 @@ mod backpressure_tests {
             |_| {},
             |_| 0,
             limits(1),
-        );
+        )
+        .unwrap();
         let poster = pump.poster();
         assert!(pump.post(0));
         let producer = thread::spawn(move || {
@@ -858,7 +1043,8 @@ mod backpressure_tests {
                 max_pending: 16,
                 max_pending_bytes: 8,
             },
-        );
+        )
+        .unwrap();
         assert!(pump.post("x".repeat(100)));
         assert!(pump.post("y".repeat(4)));
         assert!(pump.post("z".repeat(100)));
@@ -883,7 +1069,8 @@ mod backpressure_tests {
             |_| {},
             |_| 1,
             limits(3),
-        );
+        )
+        .unwrap();
         let producers: Vec<_> = (0..PRODUCERS)
             .map(|producer| {
                 let poster = pump.poster();

@@ -402,6 +402,8 @@ pub struct DurableEventJournal {
     terminal_sequence: Option<u64>,
     read_offset: u64,
     read_previous: u64,
+    /// 最初のレコードの位置（読み戻しの巻き戻し先）。
+    records_start: u64,
     poisoned: bool,
     journal_id: Option<String>,
     session_id: Option<String>,
@@ -495,6 +497,7 @@ impl DurableEventJournal {
             terminal_sequence,
             read_offset: record_start,
             read_previous: 0,
+            records_start: record_start,
             poisoned: false,
             journal_id,
             session_id: existing_session_id,
@@ -576,6 +579,28 @@ impl DurableEventJournal {
                 return Ok(Some(record));
             }
         }
+    }
+
+    /// 指定した番号のレコードを読み戻す（GPT-MEM-002A: Actor の受け口が溢れて本文を手放した
+    /// イベントを、書いた側のジャーナルから取り出す）。読み位置は前へ進めるだけで、
+    /// 既に通り過ぎた番号なら先頭から読み直す。番号順に頼めば全体で一度読むだけ。
+    /// 無ければ `Ok(None)`。追記とは同じハンドルを使い、追記は常に末尾へ移ってから書く。
+    pub fn read_record_at(&mut self, sequence: u64) -> Result<Option<JournalRecord>, JournalError> {
+        if sequence == 0 || sequence > self.last_sequence {
+            return Ok(None);
+        }
+        if self.read_previous >= sequence {
+            self.read_offset = self.records_start;
+            self.read_previous = 0;
+        }
+        while let Some(record) = self.next_record()? {
+            match record.sequence.cmp(&sequence) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal => return Ok(Some(record)),
+                std::cmp::Ordering::Greater => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     /// Read the next validated record without loading the complete journal into memory.
@@ -1615,6 +1640,37 @@ mod tests {
     fn path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("asr-journal-{}-{name}.bin", std::process::id()))
     }
+    /// GPT-MEM-002A: 追記中の同じハンドルから番号で読み戻せる（前へ・巻き戻し・範囲外）。
+    #[test]
+    fn read_record_at_reads_back_while_appending() {
+        let p = path("read-at");
+        let _ = std::fs::remove_file(&p);
+        let mut j = DurableEventJournal::open(&p).unwrap();
+        for n in 1..=3 {
+            assert_eq!(
+                j.append(5, &AsrEvent::new(EventKind::Final, format!("f{n}")))
+                    .unwrap(),
+                n
+            );
+        }
+        let text = |r: Option<JournalRecord>| r.and_then(|r| r.event).map(|e| e.text);
+        assert_eq!(text(j.read_record_at(2).unwrap()).as_deref(), Some("f2"));
+        assert_eq!(text(j.read_record_at(3).unwrap()).as_deref(), Some("f3"));
+        assert_eq!(text(j.read_record_at(1).unwrap()).as_deref(), Some("f1"));
+        // 読んだ後でも追記は末尾へ。
+        assert_eq!(
+            j.append(5, &AsrEvent::new(EventKind::Final, "f4")).unwrap(),
+            4
+        );
+        assert_eq!(text(j.read_record_at(4).unwrap()).as_deref(), Some("f4"));
+        assert!(j.read_record_at(5).unwrap().is_none());
+        assert!(j.read_record_at(0).unwrap().is_none());
+        drop(j);
+        let j = DurableEventJournal::open(&p).unwrap();
+        assert_eq!(j.last_sequence(), 4);
+        let _ = std::fs::remove_file(p);
+    }
+
     #[test]
     fn append_reopen_roundtrip_preserves_event_fields_and_identity() {
         let p = path("roundtrip");

@@ -280,6 +280,8 @@ struct Counters {
 }
 
 const STALL: Duration = Duration::from_millis(50);
+/// 終了時に配送し終えるのを待つ上限（最後の封じ込め。超えても捨てない, GPT-ROBUST-002）。
+const SHUTDOWN_DRAIN_LIMIT: Duration = Duration::from_secs(10);
 /// Bound queued PCM/control commands independently of the sample-count budget.
 const COMMAND_QUEUE_CAPACITY: usize = 64;
 
@@ -330,8 +332,9 @@ impl LiveEngine {
     /// エンジンスレッドを起動し、裏でエンジンを作る（モデル読み込みに1〜2秒）。
     /// 準備前に feed した音声は溜めておき、準備後に追いつく。
     ///
-    /// OS がスレッドを作れないときは panic せず [`AsrError::Create`] を返す（ROBUST-003）。
-    /// そのとき作りかけの配送スレッド（`EventPump`）は止めて片付ける。
+    /// OS がスレッドを作れないときは panic せず [`AsrError::Create`] を返す（ROBUST-003・
+    /// GPT-ROBUST-003A。配送スレッドもエンジンスレッドも）。エンジンスレッドを作れなければ、
+    /// 作りかけの配送スレッド（`EventPump`）は止めて片付ける。
     pub fn spawn<H>(library: &Library, config: LiveConfig, mut handler: H) -> Result<Self>
     where
         H: FnMut(Delivery) + Send + 'static,
@@ -357,7 +360,8 @@ impl LiveEngine {
                 eprintln!("asr-adapter: イベントハンドラで panic: {short}");
             },
             item_payload_bytes,
-        );
+        )
+        .map_err(|e| AsrError::Create(format!("配送スレッドを起動できません: {e}")))?;
         let keeps_channels = config
             .options
             .extra
@@ -708,18 +712,34 @@ impl LiveEngine {
         self.stop(discard);
     }
 
+    /// 停止の手順（GPT-ROBUST-002）: ① 配送の上限待ちを解く（エンジンスレッドが `post` で
+    /// 待ったままにならない。Final は捨てずに受理）② エンジンスレッドに終了を頼んで join
+    /// （ネイティブ側のキュー済み Final もここで受理される）③ 締め切って配送し終えるのを待つ。
+    /// ③ は [`SHUTDOWN_DRAIN_LIMIT`] までで、超えたら配送スレッドを切り離す（捨てない）。
+    /// 2 回目以降は何もしない。
     fn stop(&mut self, discard: bool) {
+        if self.worker.is_none() && self.pump.is_none() {
+            return;
+        }
         if discard {
             let next = self.gate.stream.load(Ordering::Acquire) + 1;
             self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
             self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
         }
+        if let Some(pump) = &self.pump {
+            pump.begin_shutdown();
+        }
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        if let Some(pump) = self.pump.take() {
-            pump.close();
+        if let Some(pump) = self.pump.take()
+            && !pump.close_within(SHUTDOWN_DRAIN_LIMIT)
+        {
+            eprintln!(
+                "asr-adapter: 終了時の配送が {} 秒で終わらないので配送スレッドを切り離しました（イベントは捨てていません）",
+                SHUTDOWN_DRAIN_LIMIT.as_secs()
+            );
         }
     }
 }
@@ -992,6 +1012,24 @@ mod tests {
         assert_eq!(Arc::strong_count(&owned), 1);
     }
 
+    /// GPT-ROBUST-003A: 配送スレッドを作れないときも panic せず `Create` で返る（実ライブラリ）。
+    #[test]
+    #[ignore = "ASR_LIB に実ライブラリのパスが要る"]
+    fn pump_spawn_failure_with_real_library_is_an_error() {
+        let library = crate::Library::load(std::path::Path::new(
+            &std::env::var("ASR_LIB").expect("ASR_LIB を指定する"),
+        ))
+        .expect("ライブラリ");
+        let owned = Arc::new(());
+        let held = Arc::clone(&owned);
+        events::pump::inject_spawn_failure_for_test();
+        let result = LiveEngine::spawn(&library, LiveConfig::default(), move |_| {
+            let _ = &held;
+        });
+        assert!(matches!(result, Err(AsrError::Create(_))));
+        assert_eq!(Arc::strong_count(&owned), 1);
+    }
+
     #[test]
     fn partial_slot_keeps_only_the_latest_and_notifies_once() {
         let gate = gate();
@@ -1018,7 +1056,8 @@ mod tests {
                 });
             },
             |_| {},
-        );
+        )
+        .unwrap();
         let poster = pump.poster();
         let mut seq = 0;
         for final_index in 0..100 {

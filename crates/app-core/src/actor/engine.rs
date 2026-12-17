@@ -135,7 +135,7 @@ impl ActiveJournal {
         self.journal.append_terminal(self.generation)
     }
 
-    fn record_delivery(
+    pub(super) fn record_delivery(
         &mut self,
         delivery: Delivery,
     ) -> Option<(Delivery, Option<JournalReceipt>)> {

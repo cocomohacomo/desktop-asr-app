@@ -170,3 +170,11 @@ The following items were already reported as implemented on main or as measureme
 ## Execution status
 
 This commit records the independent review findings and actionable remediation contract only. Product code fixes have not been committed in this branch yet. Do not treat this document commit as remediation completion.
+
+## Remediation progress (Claude, main)
+
+| Item | Status | Commit | Notes / remaining |
+|---|---|---|---|
+| GPT-ROBUST-002 | Implemented | (this) | `EventPump::begin_shutdown` releases producers blocked on capacity (they are accepted, never dropped) before `LiveEngine::stop` joins the engine worker; then `close_within(10 s)` waits for delivery and, only as containment, detaches the delivery thread (accepted events are still delivered when the handler resumes). `stop` is idempotent. Tests: `begin_shutdown_releases_blocked_producers_without_dropping_events`, `close_wakes_blocked_producers_with_false`, `close_within_*`. Device: shutdown under a stalled UI. |
+| GPT-ROBUST-003A | Implemented | (this) | `EventPump::{new,new_with_size,with_limits}` return `io::Result`; `LiveEngine::spawn` maps the failure to `AsrError::Create`. Injected failure test in `events` and a real-library test (`pump_spawn_failure_with_real_library_is_an_error`, passed locally with the 0.20.0 library). |
+| GPT-MEM-002A | Implemented | (this) | ASR deliveries go to an ordered `AsrLane`; the Actor mpsc holds at most one `AsrWake`, sent under the lane lock (ordering with later messages such as `JobFinished` is preserved). Resident payloads are bounded by `AsrLaneLimits` (1024 items / 8 MiB). Above the bound, journaled semantic events drop their payload and keep the receipt; the Actor reads them back with `DurableEventJournal::read_record_at` (same writer handle, forward cursor). Partials replace the previous Partial and are dropped when full (`partial_coalesced`). The producer never blocks, so the Actor waiting on EventPump drain cannot deadlock. Non-journaled paths (rerecognition, control notices) stay resident: they are bounded by the job length. Metrics: `spilled`, `replayed`, `partial_coalesced`, `resident`, `resident_payload_bytes`. Journal write failure keeps the existing behaviour (explicit `Failed` delivery, job stops). Remaining: overload measurement on a device. |

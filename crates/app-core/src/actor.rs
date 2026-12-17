@@ -180,7 +180,8 @@ enum Message {
     Playback(PlayerReport),
     Attach(Box<Services>, EngineAvailability),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
-    Asr(QueuedAsr),
+    /// ASR のレーン（[`AsrLane`]）に配送がある（未処理の知らせは常に高々 1 件）。
+    AsrWake,
     /// ホットワードの反映の結果（ホットワードの版つき）。
     Hotwords(u64, Result<Vec<String>, String>),
     Recording(Box<RecorderEvent>),
@@ -247,6 +248,15 @@ pub struct AsrMailboxStats {
     pub semantic_accepted: u64,
     pub control_accepted: u64,
     pub oldest_pending_age: Duration,
+    /// レーンが溢れて本文を手放し、受領番号だけ残した semantic イベント（GPT-MEM-002A）。
+    pub spilled: u64,
+    /// 手放した本文をジャーナルから読み戻して反映した件数。
+    pub replayed: u64,
+    /// 後の Partial に置き換えた・溢れて捨てた Partial（Partial は最新だけが意味を持つ）。
+    pub partial_coalesced: u64,
+    /// 本文を持ったまま待っている件数とバイト数（上限 [`AsrLaneLimits`] の対象）。
+    pub resident: u64,
+    pub resident_payload_bytes: u64,
 }
 
 /// `EventPump` と Actor mailbox をまたぐ保守的な ASR 滞留スナップショット。
@@ -279,8 +289,55 @@ fn combine_asr_pipeline_stats(
     }
 }
 
+/// Actor 側の ASR の受け口の上限（GPT-MEM-002A）。本文を持ったまま待つ件数とバイト数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsrLaneLimits {
+    pub max_resident: u64,
+    pub max_resident_bytes: u64,
+}
+
+impl Default for AsrLaneLimits {
+    fn default() -> Self {
+        Self {
+            max_resident: 1024,
+            max_resident_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+/// Actor へ渡す ASR 配送の受け口（GPT-MEM-002A）。
+///
+/// 以前は配送ごとに Actor の無制限の mpsc へ本文ごと積んでいたので、Actor が遅いと
+/// `EventPump` の上限を抜けた分が Actor 側に溜まり続けた。今は:
+/// - 配送はこのレーン（順序つき）に積み、Actor の mpsc には知らせ（[`Message::AsrWake`]）を
+///   高々 1 件だけ置く。知らせはレーンのロック下で送るので、配送より後に送られた
+///   メッセージ（`JobFinished` など）が配送より先に処理されることはない。
+/// - 本文を持ったまま待つのは [`AsrLaneLimits`] まで。超えた semantic イベントのうち
+///   耐久ジャーナルに書き済み（受領番号がある）ものは本文を手放し、Actor が反映するときに
+///   ジャーナルから読み戻す（Final を失わず、順序も変えない）。
+/// - Partial は直前の Partial を置き換え、溢れているときは捨てる（明示的な間引き）。
+/// - 投入側（`EventPump` の配送スレッド）は待たない。Actor が `EventPump` の排出を待つ間も
+///   デッドロックしない。
+/// - 上限を超えて本文を持つのは、ジャーナルの無い経路（再認識・制御の知らせ）だけ。
+///   これらは Job の長さで有限。
+#[derive(Default)]
+struct AsrLane {
+    limits: AsrLaneLimits,
+    items: std::collections::VecDeque<QueuedAsr>,
+    /// Actor の mpsc に知らせがある、または Actor が取り出し中。
+    wake_pending: bool,
+    /// Actor が終わった（以後は受け付けない）。
+    closed: bool,
+    resident: u64,
+    resident_bytes: u64,
+}
+
 #[derive(Default)]
 struct AsrMailboxMetrics {
+    lane: Mutex<AsrLane>,
+    spilled: AtomicU64,
+    replayed: AtomicU64,
+    partial_coalesced: AtomicU64,
     next_id: AtomicU64,
     accepted: AtomicU64,
     applied: AtomicU64,
@@ -297,7 +354,56 @@ struct AsrMailboxMetrics {
 }
 
 impl AsrMailboxMetrics {
+    #[cfg(test)]
+    fn with_limits(limits: AsrLaneLimits) -> Self {
+        let metrics = Self::default();
+        metrics
+            .lane
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .limits = limits;
+        metrics
+    }
+
+    fn lane(&self) -> std::sync::MutexGuard<'_, AsrLane> {
+        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// レーンの先頭を取り出す。空なら知らせの印を下ろして `None`（同じロック下なので、
+    /// その後の配送は新しい知らせを送る）。
+    fn take_next(&self) -> Option<QueuedAsr> {
+        let mut lane = self.lane();
+        let Some(queued) = lane.items.pop_front() else {
+            lane.wake_pending = false;
+            return None;
+        };
+        if queued.delivery.is_some() {
+            lane.resident -= 1;
+            lane.resident_bytes -= queued.bytes;
+        }
+        Some(queued)
+    }
+
+    /// Actor が終わった: 以後は受け付けず、残りは送れなかったものとして数える。
+    fn close_lane(&self) {
+        let items: Vec<QueuedAsr> = {
+            let mut lane = self.lane();
+            lane.closed = true;
+            lane.wake_pending = false;
+            lane.resident = 0;
+            lane.resident_bytes = 0;
+            lane.items.drain(..).collect()
+        };
+        for mut queued in items {
+            queued.mark_send_failed();
+        }
+    }
+
     fn snapshot(&self) -> AsrMailboxStats {
+        let (resident, resident_payload_bytes) = {
+            let lane = self.lane();
+            (lane.resident, lane.resident_bytes)
+        };
         let enqueued = self.enqueued.lock().unwrap_or_else(PoisonError::into_inner);
         AsrMailboxStats {
             accepted: self.accepted.load(Ordering::Acquire),
@@ -311,6 +417,11 @@ impl AsrMailboxMetrics {
             partial_accepted: self.partial_accepted.load(Ordering::Acquire),
             semantic_accepted: self.semantic_accepted.load(Ordering::Acquire),
             control_accepted: self.control_accepted.load(Ordering::Acquire),
+            spilled: self.spilled.load(Ordering::Acquire),
+            replayed: self.replayed.load(Ordering::Acquire),
+            partial_coalesced: self.partial_coalesced.load(Ordering::Acquire),
+            resident,
+            resident_payload_bytes,
             oldest_pending_age: enqueued
                 .values()
                 .map(|(at, _)| at.elapsed())
@@ -323,7 +434,10 @@ impl AsrMailboxMetrics {
 struct QueuedAsr {
     generation: Option<u64>,
     journal_receipt: Option<engine::JournalReceipt>,
+    /// `None` なら本文を手放した（ジャーナルから読み戻す, [`AsrLane`]）か、反映のため取り出した。
     delivery: Option<Box<Delivery>>,
+    /// 本文の概算バイト数。
+    bytes: u64,
     id: u64,
     metrics: Arc<AsrMailboxMetrics>,
     applied: bool,
@@ -368,10 +482,48 @@ impl QueuedAsr {
             generation,
             journal_receipt,
             delivery: Some(Box::new(delivery)),
+            bytes,
             id,
             metrics,
             applied: false,
         }
+    }
+
+    fn is_partial(&self) -> bool {
+        matches!(self.delivery.as_deref(), Some(Delivery::Partial(_)))
+    }
+
+    /// 本文を手放せるか: 耐久ジャーナルに書き済みの semantic イベント。
+    fn can_spill(&self) -> bool {
+        self.journal_receipt.is_some()
+            && matches!(self.delivery.as_deref(), Some(Delivery::Event(_)))
+    }
+
+    /// 本文を手放す（受領番号は残す）。滞留バイトの計上からも外す。
+    fn spill(&mut self) {
+        self.delivery = None;
+        if let Some((_, bytes)) = self
+            .metrics
+            .enqueued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&self.id)
+        {
+            self.metrics
+                .queued_payload_bytes
+                .fetch_sub(*bytes, Ordering::AcqRel);
+            *bytes = 0;
+        }
+        self.bytes = 0;
+        self.metrics.spilled.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 後の Partial に置き換えられた・溢れて捨てた Partial。
+    fn mark_coalesced(&mut self) {
+        self.metrics
+            .partial_coalesced
+            .fetch_add(1, Ordering::AcqRel);
+        self.applied = true;
     }
 
     fn mark_send_failed(&mut self) {
@@ -488,6 +640,30 @@ mod journal_receipt_target_tests {
     }
 }
 
+/// 受領番号のイベントを今の耐久ジャーナルから読む（本文を手放した配送の読み戻し）。
+fn read_spilled_event(
+    active: Option<&mut engine::ActiveJournal>,
+    receipt: &engine::JournalReceipt,
+) -> Result<asr_adapter::AsrEvent, String> {
+    let session = active
+        .filter(|session| {
+            session.job == receipt.job
+                && session.generation == receipt.generation
+                && session.journal_id == receipt.journal_id
+        })
+        .ok_or("認識イベントの受領情報が現在の耐久ジャーナルと一致しません。")?;
+    let record = session
+        .journal
+        .read_record_at(receipt.sequence)
+        .map_err(|e| format!("耐久ジャーナルからイベントを読み戻せません: {e}"))?
+        .filter(|record| record.generation == receipt.generation)
+        .ok_or("耐久ジャーナルに受領したイベントがありません。")?;
+    record
+        .event
+        .ok_or_else(|| "耐久ジャーナルの受領番号がイベントではありません。".to_owned())
+}
+
+/// ASR の配送を Actor のレーンへ積む（[`AsrLane`]）。待たない。
 fn send_asr(
     sender: &Sender<Message>,
     generation: Option<u64>,
@@ -495,16 +671,55 @@ fn send_asr(
     journal_receipt: Option<engine::JournalReceipt>,
     metrics: Arc<AsrMailboxMetrics>,
 ) {
-    if let Err(error) = sender.send(Message::Asr(QueuedAsr::new(
-        generation,
-        delivery,
-        journal_receipt,
-        metrics,
-    ))) {
-        if let Message::Asr(mut queued) = error.0 {
-            queued.mark_send_failed();
+    let mut queued = QueuedAsr::new(generation, delivery, journal_receipt, metrics);
+    let metrics = Arc::clone(&queued.metrics);
+    let mut lane = metrics.lane();
+    if lane.closed {
+        drop(lane);
+        queued.mark_send_failed();
+        return;
+    }
+    let full = |lane: &AsrLane, bytes: u64| {
+        lane.resident >= lane.limits.max_resident.max(1)
+            || lane.resident_bytes.saturating_add(bytes) > lane.limits.max_resident_bytes
+    };
+    let mut dropped = None;
+    if queued.is_partial() {
+        let replaces_last = lane
+            .items
+            .back()
+            .is_some_and(|last| last.is_partial() && last.generation == queued.generation);
+        if replaces_last {
+            let mut last = lane.items.pop_back().expect("直前の Partial");
+            lane.resident -= 1;
+            lane.resident_bytes -= last.bytes;
+            last.mark_coalesced();
+            dropped = Some(last);
+        } else if full(&lane, queued.bytes) {
+            drop(lane);
+            queued.mark_coalesced();
+            return;
+        }
+    } else if queued.can_spill() && full(&lane, queued.bytes) {
+        queued.spill();
+    }
+    if queued.delivery.is_some() {
+        lane.resident += 1;
+        lane.resident_bytes += queued.bytes;
+    }
+    lane.items.push_back(queued);
+    if !lane.wake_pending {
+        lane.wake_pending = true;
+        // ロック下で送る: この配送より後に送られるメッセージは、この知らせより後ろに並ぶ。
+        if sender.send(Message::AsrWake).is_err() {
+            drop(lane);
+            drop(dropped);
+            metrics.close_lane();
+            return;
         }
     }
+    drop(lane);
+    drop(dropped);
 }
 
 /// コアアクターへの窓口。複数スレッドから使えるよう `Sync` にしてある。
@@ -931,10 +1146,7 @@ impl Actor {
                 let events = self.core.voiceprint_finished(&done);
                 self.broadcast(&events);
             }
-            Message::Asr(queued) => {
-                let events = self.apply_queued_asr(queued);
-                self.broadcast(&events);
-            }
+            Message::AsrWake => self.apply_asr_lane(),
             Message::Hotwords(version, result) => self.hotwords_report(version, result),
             Message::Recording(event) => {
                 let events = self.recording_event(*event);
@@ -1361,9 +1573,28 @@ impl Actor {
         Ok(())
     }
 
+    /// レーンの配送を順にすべて反映する（[`Message::AsrWake`]）。
+    fn apply_asr_lane(&mut self) {
+        while let Some(queued) = self.asr_metrics.take_next() {
+            let events = self.apply_queued_asr(queued);
+            self.broadcast(&events);
+        }
+    }
+
+    /// 本文を手放した配送をジャーナルから読み戻す（[`AsrLane`]）。
+    fn replay_spilled(&self, receipt: &engine::JournalReceipt) -> Result<Delivery, String> {
+        let mut active = self
+            .engine
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let event = read_spilled_event(active.as_mut(), receipt)?;
+        self.asr_metrics.replayed.fetch_add(1, Ordering::AcqRel);
+        Ok(Delivery::Event(event))
+    }
+
     fn apply_queued_asr(&mut self, mut queued: QueuedAsr) -> Vec<CoreEvent> {
         let receipt = queued.journal_receipt.take();
-        let delivery = *queued.delivery.take().expect("ASR delivery is present");
 
         // A delayed callback can outlive its Job. Validate its identity once, before
         // branching on the payload, so every receipt-bearing path uses the same gate.
@@ -1380,6 +1611,20 @@ impl Actor {
                 return Vec::new();
             }
         }
+
+        let delivery = match (queued.delivery.take(), receipt.as_ref()) {
+            (Some(delivery), _) => *delivery,
+            (None, Some(receipt)) => match self.replay_spilled(receipt) {
+                Ok(delivery) => delivery,
+                Err(reason) => {
+                    self.fail_event_journal(receipt.job);
+                    return self
+                        .core
+                        .apply_delivery(Delivery::Failed(asr_adapter::AsrError::Load(reason)));
+                }
+            },
+            (None, None) => unreachable!("本文を手放すのは受領番号のある配送だけ"),
+        };
 
         match (receipt, delivery) {
             (Some(receipt), Delivery::Event(event)) => {
@@ -2668,10 +2913,7 @@ fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message
                     let events = actor.recording_event(*event);
                     actor.broadcast(&events);
                 }
-                Message::Asr(queued) => {
-                    let events = actor.apply_queued_asr(queued);
-                    actor.broadcast(&events);
-                }
+                Message::AsrWake => actor.apply_asr_lane(),
                 Message::JobFinished(job, error) => {
                     actor.job_finished(job, error, false);
                 }
@@ -2693,6 +2935,8 @@ fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message
             break;
         }
     }
+    // 以後の ASR 配送は受け付けない（レーンに残さない）。
+    actor.asr_metrics.close_lane();
 }
 
 impl CoreHandle {
@@ -3219,6 +3463,215 @@ mod asr_mailbox_metrics_tests {
 }
 
 #[cfg(test)]
+mod asr_lane_tests {
+    use super::*;
+    use asr_adapter::{AsrEvent, EventKind};
+
+    fn limits(max_resident: u64) -> AsrLaneLimits {
+        AsrLaneLimits {
+            max_resident,
+            max_resident_bytes: u64::MAX,
+        }
+    }
+
+    fn final_event(text: &str) -> Delivery {
+        Delivery::Event(AsrEvent::new(EventKind::Final, text))
+    }
+
+    fn partial(text: &str) -> Delivery {
+        Delivery::Partial(AsrEvent::new(EventKind::Partial, text))
+    }
+
+    fn texts(metrics: &AsrMailboxMetrics) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        while let Some(mut queued) = metrics.take_next() {
+            out.push(match queued.delivery.as_deref() {
+                Some(Delivery::Event(e) | Delivery::Partial(e)) => Some(e.text.clone()),
+                Some(_) => Some("control".into()),
+                None => None,
+            });
+            queued.mark_applied(false);
+        }
+        out
+    }
+
+    /// 知らせは高々1件で、取り出し終えると次の配送が新しい知らせを送る。
+    #[test]
+    fn one_wake_per_burst_and_a_new_wake_after_draining() {
+        let (sender, receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        for n in 0..5 {
+            send_asr(
+                &sender,
+                None,
+                final_event(&format!("f{n}")),
+                None,
+                Arc::clone(&metrics),
+            );
+        }
+        assert_eq!(receiver.try_iter().count(), 1);
+        assert_eq!(texts(&metrics).len(), 5);
+        send_asr(
+            &sender,
+            None,
+            final_event("next"),
+            None,
+            Arc::clone(&metrics),
+        );
+        assert_eq!(receiver.try_iter().count(), 1);
+        assert_eq!(texts(&metrics), vec![Some("next".into())]);
+        assert_eq!(metrics.snapshot().pending, 0);
+    }
+
+    /// Partial は直前の Partial を置き換える。Final をまたいでは置き換えない。
+    #[test]
+    fn partials_are_coalesced_but_never_across_a_final() {
+        let (sender, _receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        for d in [
+            partial("p1"),
+            partial("p2"),
+            final_event("f"),
+            partial("p3"),
+            partial("p4"),
+        ] {
+            send_asr(&sender, Some(1), d, None, Arc::clone(&metrics));
+        }
+        let stats = metrics.snapshot();
+        assert_eq!(stats.partial_coalesced, 2);
+        assert_eq!(stats.resident, 3);
+        assert_eq!(
+            texts(&metrics),
+            vec![Some("p2".into()), Some("f".into()), Some("p4".into())]
+        );
+        assert_eq!(metrics.snapshot().pending, 0);
+    }
+
+    /// 上限を超えても、ジャーナルの無い Final と制御の知らせは捨てない（有限な経路）。
+    /// 溢れているときの Partial は捨てる。
+    #[test]
+    fn unjournaled_finals_stay_resident_and_partials_are_dropped_when_full() {
+        let (sender, _receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::with_limits(limits(2)));
+        for n in 0..4 {
+            send_asr(
+                &sender,
+                None,
+                final_event(&format!("f{n}")),
+                None,
+                Arc::clone(&metrics),
+            );
+        }
+        send_asr(&sender, None, partial("p"), None, Arc::clone(&metrics));
+        let stats = metrics.snapshot();
+        assert_eq!(stats.resident, 4);
+        assert_eq!(stats.spilled, 0);
+        assert_eq!(stats.partial_coalesced, 1);
+        assert_eq!(texts(&metrics).len(), 4);
+    }
+
+    /// 送れなくなった（Actor が終わった）ら、以後は受け付けず送れなかったと数える。
+    #[test]
+    fn closed_lane_counts_send_failures() {
+        let (sender, receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        send_asr(
+            &sender,
+            None,
+            final_event("queued"),
+            None,
+            Arc::clone(&metrics),
+        );
+        drop(receiver);
+        metrics.close_lane();
+        send_asr(
+            &sender,
+            None,
+            final_event("late"),
+            None,
+            Arc::clone(&metrics),
+        );
+        let stats = metrics.snapshot();
+        assert_eq!(stats.send_failures, 2);
+        assert_eq!(stats.pending, 0);
+        assert_eq!(stats.resident, 0);
+        assert!(metrics.take_next().is_none());
+    }
+
+    /// GPT-MEM-002A の本体: 上限を超えた耐久済み Final は本文を手放し、本文を持つ件数・
+    /// バイトは上限に収まる。読み戻すと全件が順に、重複なく、元の本文で戻る。
+    #[test]
+    fn journaled_finals_spill_beyond_the_limit_and_replay_in_order() {
+        let root = std::env::temp_dir().join(format!(
+            "app-core-asr-lane-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let job = JobId::parse("job0000000000077").unwrap();
+        let signal = engine::JournalFailureSignal::default();
+        signal.accept_events.store(true, Ordering::Release);
+        let mut session =
+            engine::ActiveJournal::open(&root, "project000000077", job, 3, 1, signal).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::with_limits(limits(3)));
+        for n in 1..=10 {
+            let (delivery, receipt) = session
+                .record_delivery(final_event(&format!("final-{n}")))
+                .unwrap();
+            send_asr(&sender, Some(1), delivery, receipt, Arc::clone(&metrics));
+            send_asr(&sender, Some(1), partial("p"), None, Arc::clone(&metrics));
+            let stats = metrics.snapshot();
+            assert!(
+                stats.resident <= 3 + 1,
+                "本文を持つのは上限まで（+置き換え中の Partial）"
+            );
+        }
+        assert_eq!(receiver.try_iter().count(), 1);
+        let stats = metrics.snapshot();
+        // 本文を持つのは F1・P・F2 の3件。残りの Final 8 件は本文を手放し、溢れた Partial は捨てる。
+        assert_eq!(stats.spilled, 8);
+        assert_eq!(stats.resident, 3);
+        let mut got = Vec::new();
+        while let Some(mut queued) = metrics.take_next() {
+            let event = match queued.delivery.take().map(|d| *d) {
+                Some(Delivery::Event(event)) => event,
+                Some(Delivery::Partial(_)) => {
+                    queued.mark_applied(false);
+                    continue;
+                }
+                Some(_) => unreachable!(),
+                None => read_spilled_event(
+                    Some(&mut session),
+                    queued.journal_receipt.as_ref().expect("受領番号"),
+                )
+                .unwrap(),
+            };
+            got.push(event.text);
+            queued.mark_applied(false);
+        }
+        let expected: Vec<String> = (1..=10).map(|n| format!("final-{n}")).collect();
+        assert_eq!(got, expected);
+        let stats = metrics.snapshot();
+        assert_eq!(stats.pending, 0);
+        assert_eq!(stats.queued_payload_bytes, 0);
+        // 別のジャーナルの受領番号では読み戻さない。
+        let mut wrong = engine::JournalReceipt {
+            journal_id: session.journal_id.clone(),
+            job,
+            generation: 3,
+            sequence: 99,
+        };
+        assert!(read_spilled_event(Some(&mut session), &wrong).is_err());
+        wrong.sequence = 1;
+        wrong.generation = 4;
+        assert!(read_spilled_event(Some(&mut session), &wrong).is_err());
+        assert!(read_spilled_event(None, &wrong).is_err());
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
 mod asr_mailbox_send_failure_tests {
     use super::*;
 
@@ -3294,7 +3747,8 @@ mod asr_pipeline_slow_consumer_tests {
                 }
             },
             |_| {},
-        );
+        )
+        .unwrap();
 
         for seq in 1..=4 {
             let mut event = AsrEvent::new(EventKind::Final, format!("final-{seq}"));
@@ -3331,18 +3785,17 @@ mod asr_pipeline_slow_consumer_tests {
         assert_eq!(combined_after_drain.pending_upper_bound, 4);
 
         let mut received_sequences = Vec::new();
-        for message in actor_receiver.try_iter() {
-            if let Message::Asr(mut queued) = message {
-                let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
-                    panic!("every queued item must remain a Final event");
-                };
-                assert_eq!(event.kind, EventKind::Final);
-                received_sequences.push(event.seq);
-                queued.mark_applied(false);
-                drop(queued);
-            } else {
-                panic!("only ASR messages should be present in this test mailbox");
-            }
+        let wakes: Vec<Message> = actor_receiver.try_iter().collect();
+        assert_eq!(wakes.len(), 1, "知らせは高々1件");
+        assert!(matches!(wakes[0], Message::AsrWake));
+        while let Some(mut queued) = metrics.take_next() {
+            let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
+                panic!("every queued item must remain a Final event");
+            };
+            assert_eq!(event.kind, EventKind::Final);
+            received_sequences.push(event.seq);
+            queued.mark_applied(false);
+            drop(queued);
         }
 
         assert_eq!(received_sequences, vec![1, 2, 3, 4]);
@@ -3483,7 +3936,8 @@ mod cancellation_mailbox_order_tests {
 
         let mut messages = receiver.try_iter();
         match messages.next().expect("drained callback must be first") {
-            Message::Asr(mut queued) => {
+            Message::AsrWake => {
+                let mut queued = metrics.take_next().expect("drained Final");
                 let Some(Delivery::Event(event)) = queued.delivery.as_deref() else {
                     panic!("drain must enqueue the Final callback");
                 };

@@ -200,7 +200,8 @@ impl Engine {
         let pump = EventPump::new(
             move |event: OwnedEvent| sink.lock().expect("受信列").push(event),
             |_| eprintln!("イベント処理で panic"),
-        );
+        )
+        .map_err(|e| format!("配送スレッドを起動できません: {e}"))?;
         let ctx = Arc::new(CallbackContext {
             api,
             engine: AtomicPtr::new(raw),
