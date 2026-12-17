@@ -217,11 +217,36 @@ fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
     Ok(())
 }
 
+/// WAV の fmt チャンクに書く byte rate と block align を検証する。
+fn wav_format_fields(rate: u32, channels: u16) -> VdocResult<(u32, u16)> {
+    if rate == 0 || channels == 0 {
+        return fail(
+            VdocErrorKind::Io,
+            "録音のサンプルレートまたはチャンネル数が不正です。",
+        );
+    }
+    let block = u32::from(channels) * 4;
+    let byte_rate = rate.checked_mul(block).ok_or_else(|| {
+        VdocError::new(
+            VdocErrorKind::Io,
+            "録音の WAV byte rate が上限を超えています。",
+        )
+    })?;
+    let block_align = u16::try_from(block).map_err(|_| {
+        VdocError::new(
+            VdocErrorKind::Io,
+            "録音の WAV block align が上限を超えています。",
+        )
+    })?;
+    Ok((byte_rate, block_align))
+}
+
 /// 録音を 32 bit float の WAV で書く。書いたフレーム数を返す。
 fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
     let mut reader = audio::open_source(source)
         .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
     let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
+    let (byte_rate, block_align) = wav_format_fields(rate, channels)?;
     let block = u32::from(channels) * 4;
     let data = frames
         .checked_mul(u64::from(block))
@@ -242,8 +267,8 @@ fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16,
     header.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
     header.extend_from_slice(&channels.to_le_bytes());
     header.extend_from_slice(&rate.to_le_bytes());
-    header.extend_from_slice(&(rate * block).to_le_bytes());
-    header.extend_from_slice(&u16::try_from(block).unwrap_or(u16::MAX).to_le_bytes());
+    header.extend_from_slice(&byte_rate.to_le_bytes());
+    header.extend_from_slice(&block_align.to_le_bytes());
     header.extend_from_slice(&32u16.to_le_bytes());
     header.extend_from_slice(&0u16.to_le_bytes());
     header.extend_from_slice(b"fact");
@@ -628,6 +653,32 @@ fn save_with_stage_hook(
 /// rename 前の失敗では `target` を変えず、rename 後の同期失敗は durability warning として返す。
 pub fn save(target: &Path, snapshot: &ProjectSnapshot) -> VdocResult<SaveOutcome> {
     save_with_stage_hook(target, snapshot, |_| Ok(()))
+}
+
+#[cfg(test)]
+mod wav_format_tests {
+    use super::*;
+
+    #[test]
+    fn wav_format_fields_calculates_valid_stereo_float_format() {
+        assert_eq!(wav_format_fields(48_000, 2).unwrap(), (384_000, 8));
+    }
+
+    #[test]
+    fn wav_format_fields_rejects_byte_rate_overflow() {
+        assert!(wav_format_fields(u32::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn wav_format_fields_rejects_block_align_overflow() {
+        assert!(wav_format_fields(1, 16_384).is_err());
+    }
+
+    #[test]
+    fn wav_format_fields_rejects_zero_rate_or_channels() {
+        assert!(wav_format_fields(0, 2).is_err());
+        assert!(wav_format_fields(48_000, 0).is_err());
+    }
 }
 
 #[cfg(test)]
