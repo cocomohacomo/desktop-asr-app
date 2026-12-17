@@ -36,6 +36,39 @@ fn ptr<T>(value: &Arc<T>) -> *const T {
 }
 
 impl DocumentChange {
+    /// Undo/Redo保持分の概算メモリ量。共有Arcの中身も履歴が保持する分として数える。
+    /// アロケータ管理領域などは含まないため、厳密なRSS値ではない。
+    pub fn estimated_heap_bytes(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+
+        let mut bytes = size_of_val(self)
+            .saturating_add(self.segment_blocks.capacity() * size_of::<SegmentBlockChange>())
+            .saturating_add(self.chunks_before.capacity() * size_of::<Chunk>())
+            .saturating_add(self.chunks_after.capacity() * size_of::<Chunk>())
+            .saturating_add(self.lineage_added.capacity() * size_of::<Arc<LineageRecord>>());
+
+        for block in &self.segment_blocks {
+            bytes = bytes
+                .saturating_add(block.before.capacity() * size_of::<Arc<Segment>>())
+                .saturating_add(block.after.capacity() * size_of::<Arc<Segment>>());
+            for segment in block.before.iter().chain(&block.after) {
+                bytes = bytes.saturating_add(size_of_val(segment.as_ref()));
+                bytes = bytes.saturating_add(segment.text().len());
+                for character in segment.chars() {
+                    bytes = bytes.saturating_add(size_of_val(character));
+                    bytes = bytes.saturating_add(character.text.capacity());
+                }
+            }
+        }
+        for record in &self.lineage_added {
+            bytes = bytes
+                .saturating_add(size_of_val(record.as_ref()))
+                .saturating_add(record.source_ids.capacity() * size_of::<domain::Id16>())
+                .saturating_add(record.result_ids.capacity() * size_of::<domain::Id16>());
+        }
+        bytes
+    }
+
     pub fn is_empty(&self) -> bool {
         self.segment_blocks.is_empty()
             && self.chunks_before.is_empty()
