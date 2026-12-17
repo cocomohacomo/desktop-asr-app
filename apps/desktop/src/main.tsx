@@ -2,7 +2,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppShell } from "./app/AppShell.tsx";
 import { removeRetiredPrefs } from "./app/localPref.ts";
+import { currentWindowRole } from "./app/windowRole.ts";
 import { createBackend } from "./backend/index.ts";
+import { RecorderWidget } from "./components/RecorderWidget.tsx";
 import { ScenarioSwitcher } from "./preview/ScenarioSwitcher.tsx";
 import "./styles/tokens.css";
 
@@ -11,9 +13,17 @@ if (!root) throw new Error("#root がありません");
 
 removeRetiredPrefs();
 
+const role = currentWindowRole();
+
 createRoot(root).render(
   <StrictMode>
-    <AppShell backend={createBackend()} />
-    {import.meta.env.VITE_PREVIEW === "1" && <ScenarioSwitcher />}
+    {role === "recorder" ? (
+      <RecorderWidget backend={createBackend()} />
+    ) : (
+      <>
+        <AppShell backend={createBackend()} />
+        {import.meta.env.VITE_PREVIEW === "1" && <ScenarioSwitcher />}
+      </>
+    )}
   </StrictMode>,
 );

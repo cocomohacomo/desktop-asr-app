@@ -214,6 +214,20 @@
   }
 }
 
+/* スマホの幅: 分類を 1 行の横スクロールにして、本文をすぐ見せる。 */
+@media (max-width: 600px) {
+  .catList {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .catItem {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+
 .card {
   --row-pad-x: 24px;
 

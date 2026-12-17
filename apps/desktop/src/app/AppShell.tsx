@@ -20,6 +20,7 @@ import { MainEditor } from "./MainEditor.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
+import { useWindowStatus } from "./useWindowStatus.ts";
 
 export interface AppShellProps {
   backend: Backend;
@@ -55,6 +56,12 @@ const PATH_KINDS = {
  */
 export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   const session = useDocumentSession(backend);
+  useWindowStatus(backend, {
+    status: session.status,
+    batch: session.batch,
+    sampleRate: session.document?.audio?.sampleRate ?? 16_000,
+    notify: session.notify,
+  });
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [asrSettingsRequest, setAsrSettingsRequest] = useState(0);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("voiceprints");

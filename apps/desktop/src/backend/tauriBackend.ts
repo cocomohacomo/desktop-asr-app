@@ -7,7 +7,13 @@ import type {
 } from "@desktop-asr/contract";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { AppInfo, Backend, PathKind, Unsubscribe } from "./Backend.ts";
+import type {
+  AppInfo,
+  Backend,
+  PathKind,
+  TaskbarStatus,
+  Unsubscribe,
+} from "./Backend.ts";
 
 export function createTauriBackend(): Backend {
   return {
@@ -39,6 +45,12 @@ export function createTauriBackend(): Backend {
         headers: { path: encodeURIComponent(path) },
       });
     },
+    openRecorderWindow: () => invoke("open_recorder_window"),
+    showMainWindow: () => invoke("show_main_window"),
+    closeRecorderWindow: () => invoke("close_recorder_window"),
+    setTaskbarStatus: (status: TaskbarStatus) =>
+      invoke("set_taskbar_status", { status }),
+    notify: (title: string, body: string) => invoke("notify", { title, body }),
     onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;
@@ -107,6 +119,16 @@ export function createTauriBackend(): Backend {
       };
     },
   };
+}
+
+/** このウェブビューのウィンドウの名前（`main`・`recorder`）。 */
+export function tauriWindowLabel(): string | null {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
+    }
+  ).__TAURI_INTERNALS__;
+  return internals?.metadata?.currentWindow?.label ?? null;
 }
 
 /** Tauri のウェブビュー内で動いているか。 */

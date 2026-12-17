@@ -1,13 +1,13 @@
 .backdrop {
   position: fixed;
-  inset: var(--layout-header-height) 0 0 0;
+  inset: var(--layout-editor-header-height) 0 0 0;
   z-index: 50;
   background: rgba(0, 0, 0, 0.08);
 }
 
 .panel {
   position: fixed;
-  top: calc(var(--layout-header-height) + 4px);
+  top: calc(var(--layout-editor-header-height) + 4px);
   right: 8px;
   bottom: 8px;
   z-index: 51;

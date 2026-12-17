@@ -25,6 +25,7 @@ domain.workspace = true
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
+tauri-plugin-notification = "2"
 
 [lints]
 workspace = true

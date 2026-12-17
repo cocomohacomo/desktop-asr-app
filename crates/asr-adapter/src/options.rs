@@ -32,6 +32,9 @@ pub struct EngineOptions {
     pub parallel_workers: Option<u32>,
     /// 確定ワーカーの認識スレッド数（0 = 自動）。
     pub asr_pool_threads: Option<u32>,
+    /// `modified_beam_search` で認識する（`asr_beam_search`）。認識中のホットワード差し替え
+    /// （`asr_engine_set_hotwords`）が効くのはこの方式のときだけ。
+    pub beam_search: Option<bool>,
     /// 話者分離を有効にする（`AsrConfig.enable_diarization`）。
     pub diarization: bool,
     pub diarization_backend: Option<DiarizationBackend>,
@@ -93,6 +96,7 @@ impl EngineOptions {
             num_threads_asr: Some(1),
             parallel_workers: Some(3),
             asr_pool_threads: Some(1),
+            beam_search: Some(true),
             partials: PartialCadence {
                 emit_partials: Some(true),
                 ..PartialCadence::default()
@@ -112,6 +116,7 @@ impl EngineOptions {
             num_threads_asr: Some(1),
             parallel_workers: Some(3),
             asr_pool_threads: Some(1),
+            beam_search: Some(true),
             partials: PartialCadence {
                 emit_partials: Some(false),
                 ..PartialCadence::default()
@@ -132,6 +137,7 @@ impl EngineOptions {
         out.opt("num_threads_asr", self.num_threads_asr);
         out.opt("parallel_workers", self.parallel_workers);
         out.opt("asr_pool_threads", self.asr_pool_threads);
+        out.opt_bool("asr_beam_search", self.beam_search);
         if let Some(backend) = self.diarization_backend {
             out.raw(
                 "diarization_backend",
@@ -376,11 +382,11 @@ mod tests {
     fn presets_use_one_pool_thread_and_worker_finalization() {
         assert_eq!(
             EngineOptions::live("/r").to_options_string().unwrap(),
-            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;emit_partials=1"
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;emit_partials=1"
         );
         assert_eq!(
             EngineOptions::offline("/r").to_options_string().unwrap(),
-            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;emit_partials=0"
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;emit_partials=0"
         );
     }
 

@@ -1,0 +1,130 @@
+import type { BatchJobView, BatchView, DocumentView, StatusView } from "@desktop-asr/contract";
+import { describe, expect, it } from "vitest";
+import { idleStatus } from "../backend/mock/scenarios.ts";
+import {
+  batchFinishMessage,
+  batchFinished,
+  latestLine,
+  taskbarStatus,
+} from "./windowStatus.ts";
+
+const RATE = 16_000;
+
+const doc = (texts: [string, number][]): DocumentView => ({
+  docRevision: 1,
+  audio: null,
+  chunks: [],
+  speakers: [],
+  locks: [],
+  segments: texts.map(([text, end], i) => ({
+    id: `s${i}`,
+    text,
+    start: end - RATE,
+    end,
+    timePrecision: "segment",
+    chunkIds: ["c"],
+    speakerSpans: [],
+    language: null,
+    editProtected: false,
+    locked: false,
+  })) as unknown as DocumentView["segments"],
+});
+
+const job = (id: string, state: BatchJobView["state"], outputPath: string | null = null): BatchJobView => ({
+  id,
+  inputPath: `C:/in/${id}.wav`,
+  inputName: `${id}.wav`,
+  outputDir: "C:/out",
+  outputPath,
+  state,
+  stage: null,
+  progress: { kind: "none" },
+  error: null,
+  attempts: 1,
+});
+
+const batch = (jobs: BatchJobView[], completed = 0, paused = false): BatchView => ({
+  unavailable: null,
+  paused,
+  throttle: "full",
+  lastOutputDir: null,
+  jobs,
+  completed,
+  total: jobs.filter((j) => j.state !== "cancelled").length,
+});
+
+const recording = (state: StatusView["recording"]["state"]): StatusView => ({
+  ...idleStatus(),
+  recording: { state, persistence: "ok" },
+});
+
+describe("latestLine", () => {
+  it("Partial があればそれを確定前として出す", () => {
+    const partial = { jobId: "j", generation: 1, anchorAfterSegmentId: null, text: " 今日は " };
+    expect(latestLine(doc([["前の文。", RATE]]), partial)).toEqual({ text: "今日は", pending: true });
+  });
+
+  it("無ければ最後に終わった確定の発話（空の発話は飛ばす）", () => {
+    const d = doc([["二番目。", RATE * 3], ["一番目。", RATE * 2], ["  ", RATE * 9]]);
+    expect(latestLine(d, null)).toEqual({ text: "二番目。", pending: false });
+    expect(latestLine(null, null)).toBeNull();
+  });
+});
+
+describe("taskbarStatus", () => {
+  it("録音中は題に時間を出し、赤の印にする", () => {
+    expect(taskbarStatus(recording("recording"), 75 * RATE, RATE, null)).toEqual({
+      label: "● 録音中 01:15",
+      progress: "recording",
+    });
+    expect(taskbarStatus(recording("starting"), 0, RATE, null).progress).toBe("indeterminate");
+  });
+
+  it("録音より後にバッチの進み具合、何も無ければ消す", () => {
+    const b = batch([job("a", "completed"), job("b", "running"), job("c", "queued")], 1);
+    expect(taskbarStatus(idleStatus(), 0, RATE, b)).toEqual({
+      label: "バッチ処理中 1/3",
+      progress: "normal",
+      value: 33,
+    });
+    expect(taskbarStatus(idleStatus(), 0, RATE, batch([job("b", "running")], 0, true)).progress).toBe(
+      "paused",
+    );
+    expect(taskbarStatus(recording("recording"), 0, RATE, b).progress).toBe("recording");
+    expect(taskbarStatus(idleStatus(), 0, RATE, batch([job("a", "completed")], 1))).toEqual({
+      label: null,
+      progress: "none",
+    });
+  });
+});
+
+describe("batchFinished", () => {
+  it("処理中の仕事が全部終わったときに 1 回だけ結果を返す", () => {
+    const running = batch([job("a", "completed", "C:/out/a.txt"), job("b", "running")], 1);
+    const done = batch([job("a", "completed", "C:/out/a.txt"), job("b", "completed", "C:/out/b.txt")], 2);
+    // a は前から完了していたので数えない（今回の区切りで終わった仕事だけ）。
+    expect(batchFinished(running, done)).toEqual({ completed: 1, failed: 0, output: "C:/out/b.txt" });
+    expect(batchFinished(done, done)).toBeNull();
+    expect(batchFinished(null, done)).toBeNull();
+  });
+
+  it("まだ待ちがあれば知らせず、取り消しだけなら知らせない", () => {
+    const two = batch([job("a", "running"), job("b", "queued")]);
+    expect(batchFinished(two, batch([job("a", "completed"), job("b", "running")], 1))).toBeNull();
+    expect(batchFinished(two, batch([job("a", "cancelled"), job("b", "cancelled")]))).toBeNull();
+  });
+
+  it("失敗があれば警告の文にする", () => {
+    const finish = batchFinished(
+      batch([job("a", "running"), job("b", "queued"), job("c", "queued")]),
+      batch([job("a", "completed"), job("b", "failed"), job("c", "completed")], 2),
+    );
+    expect(finish).toEqual({ completed: 2, failed: 1, output: "C:/out" });
+    const message = batchFinishMessage(finish!);
+    expect(message.level).toBe("warning");
+    expect(message.body).toContain("完了 2 件・失敗 1 件");
+    expect(batchFinishMessage({ completed: 1, failed: 0, output: "C:/out/a.txt" }).body).toContain(
+      "出力先: C:/out/a.txt",
+    );
+  });
+});

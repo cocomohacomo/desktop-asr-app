@@ -5,7 +5,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Captions, Mic, Square } from "lucide-react";
+import { Captions, Mic, PictureInPicture2, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
@@ -317,6 +317,13 @@ export function MainEditor({
           })
         }
       />
+      {backend.openRecorderWindow && (
+        <IconButton
+          icon={PictureInPicture2}
+          label="録音のミニウィンドウを開く（常に手前に表示）"
+          onClick={() => void backend.openRecorderWindow?.()}
+        />
+      )}
       <IconButton
         icon={Captions}
         label={

@@ -103,3 +103,40 @@
 .actions {
   gap: 2px;
 }
+
+/* スマホの幅: 2 段にする（上: ワークスペース・元に戻す・保存など、下: 案件名と録音・再生の操作）。 */
+@media (max-width: 600px) {
+  .header {
+    flex-wrap: wrap;
+    align-content: center;
+    height: var(--layout-editor-header-height);
+    padding: 4px var(--space-2);
+    row-gap: 2px;
+  }
+
+  .header > .divider {
+    display: none;
+  }
+
+  .actions {
+    margin-left: auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .scroller {
+    order: 3;
+    flex: 1 0 100%;
+    height: 36px;
+  }
+
+  .title {
+    margin-right: var(--space-2);
+  }
+
+  .project {
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

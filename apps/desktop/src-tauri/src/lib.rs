@@ -3,6 +3,7 @@
 mod about;
 mod applog;
 mod export_file;
+mod window_ui;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -283,6 +284,7 @@ impl EngineFactory for LiveEngines {
         let options = EngineOptions {
             num_threads_asr: preset.num_threads_asr,
             parallel_workers: preset.parallel_workers,
+            beam_search: preset.beam_search,
             asr_pool_threads: preset.asr_pool_threads,
             partials: preset.partials,
             ..self.options.clone()
@@ -800,16 +802,20 @@ pub fn run() {
         // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
         // （同じデータ領域・未保存の編集の記録を 2 つの実行で取り合わない）。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.webview_windows().values().next() {
+            if let Some(window) = app.get_webview_window(window_ui::MAIN) {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let portable = portable_root();
             open_main_window(app, portable.as_deref())?;
+            app.manage(window_ui::WebviewData(
+                portable.as_ref().map(|dir| dir.join("webview")),
+            ));
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             applog::init(data_dir.as_deref());
             applog::log(&format!(
@@ -865,7 +871,12 @@ pub fn run() {
             import_temp_dir,
             write_export_file,
             app_info,
-            read_notice
+            read_notice,
+            window_ui::open_recorder_window,
+            window_ui::show_main_window,
+            window_ui::close_recorder_window,
+            window_ui::set_taskbar_status,
+            window_ui::notify
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

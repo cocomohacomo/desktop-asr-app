@@ -432,6 +432,25 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     directoryWritable: async (path: string) =>
       !path.toLowerCase().includes("nowrite"),
     tempDir: async () => "C:/Users/mock/AppData/Local/Temp/desktop-asr",
+    // ブラウザでは別のタブ（小窓）で録音のミニウィンドウを開く（同じ録音シナリオの Mock）。
+    openRecorderWindow: async () => {
+      window.open(
+        `${window.location.pathname}?view=recorder#recording`,
+        "desktop-asr-recorder",
+        "popup,width=380,height=170",
+      );
+    },
+    showMainWindow: async () => {
+      window.opener?.focus();
+    },
+    closeRecorderWindow: async () => {
+      window.close();
+    },
+    // タスクバーの代わりにタブの題で見せる。
+    setTaskbarStatus: async ({ label }) => {
+      window.document.title = label ? `${label} — Desktop ASR` : "Desktop ASR";
+    },
+    notify: async () => {},
     async invoke(command: Command): Promise<CommandResult> {
       if (command.type === "GetDocumentSnapshot") {
         emitAll(snapshot());

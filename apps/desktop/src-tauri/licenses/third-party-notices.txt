@@ -4,7 +4,7 @@ Desktop ASR が使う第三者ソフトウェアのライセンス
 Desktop ASR 自体のライセンスは MIT。音声認識（ASR）一式（sherpa-embed-asr・sherpa-onnx・
 ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses にある。
 
-== 一覧（392 件）==
+== 一覧（395 件）==
 
 [Rust] adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
 [Rust] aho-corasick 1.1.5 — Unlicense OR MIT — https://github.com/BurntSushi/aho-corasick
@@ -182,6 +182,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] mio 1.2.5 — MIT — https://github.com/tokio-rs/mio
 [Rust] muda 0.22.2 — Apache-2.0 OR MIT — https://github.com/tauri-apps/muda
 [Rust] new_debug_unreachable 1.0.6 — MIT — https://github.com/mbrubeck/rust-debug-unreachable
+[Rust] notify-rust 4.17.0 — MIT/Apache-2.0 — https://github.com/hoodie/notify-rust
 [Rust] ntapi 0.4.3 — Apache-2.0 OR MIT — https://github.com/MSxDOS/ntapi
 [Rust] num-complex 0.4.6 — MIT OR Apache-2.0 — https://github.com/rust-num/num-complex
 [Rust] num-conv 0.1.0 — MIT OR Apache-2.0 — https://github.com/jhpratt/num-conv
@@ -293,10 +294,12 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] tauri-macros 2.8.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
 [Rust] tauri-plugin-dialog 2.9.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/plugins-workspace
 [Rust] tauri-plugin-fs 2.8.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/plugins-workspace
+[Rust] tauri-plugin-notification 2.4.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/plugins-workspace
 [Rust] tauri-plugin-single-instance 2.4.5 — Apache-2.0 OR MIT — https://github.com/tauri-apps/plugins-workspace
 [Rust] tauri-runtime 2.13.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
 [Rust] tauri-runtime-wry 2.13.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
 [Rust] tauri-utils 2.11.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
+[Rust] tauri-winrt-notification 0.7.3 — MIT OR Apache-2.0 — https://github.com/tauri-apps/winrt-notification
 [Rust] tendril 0.5.1 — MIT OR Apache-2.0 — https://github.com/servo/html5ever
 [Rust] termcolor 1.4.1 — Unlicense OR MIT — https://github.com/BurntSushi/termcolor
 [Rust] thiserror 2.0.21 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
@@ -399,7 +402,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [npm] react-dom 19.3.1 — MIT — https://react.dev/
 [npm] scheduler 0.28.0 — MIT — https://react.dev/
 
-== ライセンス本文（重複をまとめて 219 件）==
+== ライセンス本文（重複をまとめて 221 件）==
 
 ------------------------------------------------------------------------
 適用: adler2 2.0.1
@@ -766,7 +769,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-適用: alsa 0.11.0, fdeflate 0.3.7, field-offset 0.3.6, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project-lite 0.2.19, raw-window-handle 0.6.2, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-single-instance 2.4.5, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, time 0.3.45, time-core 0.1.7, time-macros 0.2.25, @tauri-apps/api 2.13.0
+適用: alsa 0.11.0, fdeflate 0.3.7, field-offset 0.3.6, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project-lite 0.2.19, raw-window-handle 0.6.2, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.4.0, tauri-plugin-single-instance 2.4.5, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, tauri-winrt-notification 0.7.3, time 0.3.45, time-core 0.1.7, time-macros 0.2.25, @tauri-apps/api 2.13.0
 ------------------------------------------------------------------------
 
 Apache License
@@ -3271,7 +3274,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-適用: crc32fast 1.5.6, ctor 1.0.14, dpi 0.1.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, hex 0.4.3, json-patch 5.0.0, rustfft 6.4.1, strength_reduce 0.2.4, tao 0.38.0, winapi 0.3.9
+適用: crc32fast 1.5.6, ctor 1.0.14, dpi 0.1.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, hex 0.4.3, json-patch 5.0.0, notify-rust 4.17.0, rustfft 6.4.1, strength_reduce 0.2.4, tao 0.38.0, winapi 0.3.9
 ------------------------------------------------------------------------
 
 Apache License
@@ -8944,6 +8947,32 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
+適用: notify-rust 4.17.0
+------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2017 Hendrik Sollich
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
 適用: ntapi 0.4.3
 ------------------------------------------------------------------------
 
@@ -11952,7 +11981,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------
-適用: tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, @tauri-apps/api 2.13.0
+適用: tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.4.0, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, tauri-winrt-notification 0.7.3, @tauri-apps/api 2.13.0
 ------------------------------------------------------------------------
 
 MIT License
@@ -11978,7 +12007,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-適用: tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-single-instance 2.4.5
+適用: tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.4.0, tauri-plugin-single-instance 2.4.5
 ------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -12027,6 +12056,30 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------
+適用: tauri-winrt-notification 0.7.3
+------------------------------------------------------------------------
+
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: winrt-notification
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2022-2022, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>An incomplete wrapper over the WinRT toast api.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2019-05-20T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/winrt-notification
+PackageDownloadLocation: git+https://github.com/tauri-apps/winrt-notification.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
+Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------
 適用: tendril 0.5.1

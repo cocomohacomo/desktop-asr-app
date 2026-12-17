@@ -52,11 +52,11 @@ function NavItem({
       className={[styles.navItem, active ? styles.navActive : ""].join(" ")}
       aria-current={active ? "page" : undefined}
       disabled={disabled}
-      title={title}
+      title={title ?? label}
       onClick={active ? undefined : onClick}
     >
       <Icon size={16} aria-hidden="true" />
-      {label}
+      <span className={styles.navLabel}>{label}</span>
     </button>
   );
 }

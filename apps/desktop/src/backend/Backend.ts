@@ -51,6 +51,15 @@ export interface AppInfo {
   notices: NoticeFile[];
 }
 
+/** タスクバー（最小化しても見える題とボタンの進み具合）の状態。 */
+export interface TaskbarStatus {
+  /** 題の頭に付ける状態（例「● 録音中 01:23」）。`null` ならアプリ名だけに戻す。 */
+  label: string | null;
+  progress: "none" | "normal" | "indeterminate" | "paused" | "recording";
+  /** 0〜100（`normal`・`paused` のとき）。 */
+  value?: number;
+}
+
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
 export interface Backend {
   /** 実装の種類（表示・デバッグ用）。 */
@@ -102,5 +111,15 @@ export interface Backend {
    * 書き出したファイルを保存する（文字起こしの書き出し）。無ければ UI がブラウザの保存（ダウンロード）にする。
    */
   writeFile?(path: string, data: Uint8Array): Promise<void>;
+  /** 録音のミニウィンドウを開く（開いていれば前へ出す）。無ければボタンを出さない。 */
+  openRecorderWindow?(): Promise<void>;
+  /** 主のウィンドウを前へ出す（ミニウィンドウから）。 */
+  showMainWindow?(): Promise<void>;
+  /** ミニウィンドウを閉じる（ミニウィンドウから）。 */
+  closeRecorderWindow?(): Promise<void>;
+  /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
+  setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
+  /** OS の通知（トースト）を出す。 */
+  notify?(title: string, body: string): Promise<void>;
   // 波形ピークタイル `getWaveformTile` は P6（ピークキャッシュ）で契約に追加する。
 }
