@@ -110,11 +110,7 @@ fn chunkは開始位置順に並ぶ() {
 #[test]
 fn chunk検索indexと範囲検索は半開区間境界を維持する() {
     let d = doc(
-        vec![
-            chunk(1, 0, 10),
-            chunk(2, 20, 30),
-            chunk(3, 40, 50),
-        ],
+        vec![chunk(1, 0, 10), chunk(2, 20, 30), chunk(3, 40, 50)],
         vec![],
     );
 
