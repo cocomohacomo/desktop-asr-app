@@ -26,7 +26,7 @@ pub struct TranscriptDocument {
     lineage: Vec<Arc<LineageRecord>>,
     index: HashMap<SegmentId, usize>,
     chunk_index: HashMap<ChunkId, usize>,
-    used_ids: HashSet<Id16>,
+    lineage_ids: HashSet<Id16>,
 }
 
 impl TranscriptDocument {
@@ -58,9 +58,6 @@ impl TranscriptDocument {
             }
         }
 
-        let mut used_ids = HashSet::with_capacity(chunks.len().saturating_add(segments.len()));
-        used_ids.extend(chunks.iter().map(|chunk| chunk.id.0));
-
         let mut index = HashMap::with_capacity(segments.len());
         for (i, segment) in segments.iter().enumerate() {
             if index.insert(segment.id(), i).is_some() {
@@ -69,8 +66,6 @@ impl TranscriptDocument {
                     format!("発話 ID が重複しています: {}", segment.id()),
                 );
             }
-
-            used_ids.insert(segment.id().0);
 
             // Chunk は開始位置順・非重複なので、Segment の開始位置より後ろに
             // 終端がある最初の Chunk だけを調べれば交差判定できる。
@@ -93,9 +88,10 @@ impl TranscriptDocument {
             }
         }
 
+        let mut lineage_ids = HashSet::new();
         for record in &lineage {
-            used_ids.extend(record.source_ids.iter().copied());
-            used_ids.extend(record.result_ids.iter().copied());
+            lineage_ids.extend(record.source_ids.iter().copied());
+            lineage_ids.extend(record.result_ids.iter().copied());
         }
 
         Ok(Self {
@@ -105,7 +101,7 @@ impl TranscriptDocument {
             lineage,
             index,
             chunk_index,
-            used_ids,
+            lineage_ids,
         })
     }
 
@@ -151,7 +147,9 @@ impl TranscriptDocument {
 
     /// IDが文書内（Chunk・Segment・系譜の旧ID含む）で使用済みか。新規ID生成時の重複検査に使う。
     pub fn is_id_taken(&self, id: Id16) -> bool {
-        self.used_ids.contains(&id)
+        self.chunk_index.contains_key(&ChunkId(id))
+            || self.index.contains_key(&SegmentId(id))
+            || self.lineage_ids.contains(&id)
     }
 
     /// 範囲と交差するChunk（開始位置順）。
