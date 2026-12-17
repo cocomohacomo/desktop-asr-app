@@ -20,6 +20,9 @@ pub struct EditSession {
     base: TranscriptDocument,
     working: TranscriptDocument,
     has_changes: bool,
+    /// 未確定の変更を含むSegment（`base`→`working` の差分の変更後側）。
+    /// `working` を変える唯一の経路 [`EditSession::apply`] で計算し直し、読み取りでは差分を再計算しない（PERF-003）。
+    scope: HashSet<SegmentId>,
     caret: Option<TextPosition>,
 }
 
@@ -32,6 +35,7 @@ impl EditSession {
             base: document.clone(),
             working: document.clone(),
             has_changes: false,
+            scope: HashSet::new(),
             caret: Some(caret),
         }
     }
@@ -54,15 +58,9 @@ impl EditSession {
         self.has_changes
     }
 
-    /// 未確定の変更を含むSegment（作業用文書上のID）。
-    pub fn scope(&self) -> HashSet<SegmentId> {
-        if self.has_changes {
-            DocumentChange::compute(&self.base, &self.working)
-                .segments_after()
-                .collect()
-        } else {
-            HashSet::new()
-        }
+    /// 未確定の変更を含むSegment（作業用文書上のID）。変更がなければ空。
+    pub fn scope(&self) -> &HashSet<SegmentId> {
+        &self.scope
     }
 
     /// キャレットを移動できるか。未確定の変更がない、または移動先が未確定変更のSegment内なら可。
@@ -120,11 +118,21 @@ impl EditSession {
         }
         if self.has_changes {
             // 未確定の変更がある間は、編集対象外のSegmentへ変更を広げない。
-            let scope = self.scope();
-            if touched.segments_before().any(|id| !scope.contains(&id)) {
+            if touched
+                .segments_before()
+                .any(|id| !self.scope.contains(&id))
+            {
                 return Err(DomainError::new(ErrorKind::PendingEdit, PENDING_MESSAGE));
             }
         }
+        // 最初の変更では working == base なので、今回の差分がそのまま scope になる。
+        self.scope = if self.has_changes {
+            DocumentChange::compute(&self.base, &result.document)
+                .segments_after()
+                .collect()
+        } else {
+            touched.segments_after().collect()
+        };
         self.working = result.document.clone();
         self.has_changes = true;
         self.caret = result.caret;

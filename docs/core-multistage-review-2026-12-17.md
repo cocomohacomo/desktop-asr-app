@@ -241,3 +241,13 @@ PR #102 はCI（Ubuntu Rust、Windows Rust、Frontend）全ジョブ成功後、
 7. ROBUST-001/ROBUST-004: 保存競合・Windows durability。
 8. PERF-004/PERF-005: profile後に音声経路を最適化。
 9. 実機検証、全体多段コードレビュー、残課題の再棚卸し。
+
+---
+
+## 実装進捗の更新（2026-12-17、Claude 引き継ぎ後）
+
+| ID | 状態 | 内容 | 残る確認 |
+|---|---|---|---|
+| PERF-003 | 実装済み、計測待ち | `EditSession` が scope をフィールドに持ち、`working` を変える唯一の経路 `apply` でだけ計算し直す（最初の変更は今回の差分をそのまま使う）。`scope()` は参照を返し、`can_move_caret_to`・`move_caret` は差分を計算しない。書き込み 1 回あたりの差分計算は従来と同じ 2 回（初回は 1 回）、読み取りは 0 回。保持値が毎回 `DocumentChange::compute(base, working)` の結果と一致することを各操作（挿入・削除・置換・拒否・空操作・Segment をまたぐ置換・確定）の後で検査するテストを追加。 | 10k/100k 規模の編集セッションでの応答時間（数値は実測のみ） |
+
+作業プランの全体は `docs/standalone-release-plan.md`。

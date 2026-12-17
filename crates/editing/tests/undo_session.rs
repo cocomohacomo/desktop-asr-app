@@ -186,3 +186,63 @@ fn 範囲選択の削除で複数segmentにまたがる未確定編集も1単位
     assert_eq!(texts(&committed), "こんに、明日|は|晴れです");
     assert_eq!(texts(&history.undo(&committed).unwrap()), texts(&d));
 }
+
+/// PERF-003: 保持している scope は、毎回 base→working の差分を取った結果と常に同じ。
+fn assert_scope_matches(session: &EditSession) {
+    let expected: std::collections::HashSet<_> = if session.has_changes() {
+        DocumentChange::compute(session.base(), session.working())
+            .segments_after()
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    assert_eq!(session.scope(), &expected);
+}
+
+#[test]
+fn perf003_scopeは各操作の後も差分の再計算と一致する() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 0));
+    assert_scope_matches(&session);
+    assert!(session.scope().is_empty());
+    // キャレット移動だけでは変わらない
+    session.move_caret(at(2, 1)).unwrap();
+    assert_scope_matches(&session);
+    session.insert("X").unwrap();
+    assert_scope_matches(&session);
+    assert_eq!(session.scope().len(), 1);
+    session.insert("YZ").unwrap();
+    assert_scope_matches(&session);
+    // 同じSegmentの中の削除・置換
+    session.delete(TextRange::new(at(2, 0), at(2, 1))).unwrap();
+    assert_scope_matches(&session);
+    session
+        .replace(TextRange::new(at(2, 0), at(2, 2)), "今")
+        .unwrap();
+    assert_scope_matches(&session);
+    // 拒否された操作では変わらない
+    let before = session.scope().clone();
+    assert!(session.delete(TextRange::new(at(3, 0), at(3, 1))).is_err());
+    assert_eq!(session.scope(), &before);
+    assert_scope_matches(&session);
+    // 何も変えない操作（空の削除）でも変わらない
+    session.delete(TextRange::new(at(2, 0), at(2, 0))).ok();
+    assert_scope_matches(&session);
+    // 確定しても保持している scope は作業用文書のまま
+    let (committed, _) = session.commit(&d).unwrap();
+    assert_ne!(texts(&committed), texts(&d));
+    assert_scope_matches(&session);
+}
+
+#[test]
+fn perf003_segmentをまたぐ置換ではscopeが結合後のsegmentになる() {
+    let d = standard();
+    let mut session = EditSession::begin(&d, at(1, 3));
+    session
+        .replace(TextRange::new(at(1, 3), at(2, 2)), "、明日")
+        .unwrap();
+    assert_scope_matches(&session);
+    let id = session.working().segments()[0].id();
+    assert!(session.scope().contains(&id));
+    assert!(session.can_move_caret_to(TextPosition::new(id, 0)));
+}
