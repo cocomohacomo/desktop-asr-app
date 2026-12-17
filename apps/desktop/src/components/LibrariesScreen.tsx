@@ -1,4 +1,6 @@
 import type {
+  AsrSettingsView,
+  SettingsApply,
   CommandResult,
   AppDbBackupsView,
   Command,
@@ -9,7 +11,7 @@ import type {
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   BookOpen,
@@ -21,7 +23,11 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "./Button.tsx";
-import { DictionaryTermList } from "./DictionaryTermList.tsx";
+import { DictionaryCreateDialog, DictionaryEditDialog } from "./DictionaryDialogs.tsx";
+import {
+  orderedSelection,
+  sameSelection,
+} from "../app/dictionaryLibrary.ts";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import { SettingsMap } from "./SettingsMap.tsx";
 import type { Backend } from "../backend/index.ts";
@@ -72,6 +78,22 @@ function featureStateLabel(entry: FeatureEntry | undefined): string {
   }
 }
 
+/** モデルへの辞書の反映の状態。 */
+function engineApplyLabel(apply: SettingsApply | undefined): string {
+  switch (apply?.kind) {
+    case "applying":
+      return "モデルを読み込み直しています…";
+    case "waitingForIdle":
+      return "認識が終わったらモデルを読み込み直します";
+    case "failed":
+      return `モデルに反映できませんでした: ${apply.reason}`;
+    case "applied":
+      return "モデルに反映済み";
+    default:
+      return "";
+  }
+}
+
 const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   voiceprints: {
     title: "話者ライブラリ",
@@ -80,7 +102,7 @@ const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   },
   dictionaries: {
     title: "辞書ライブラリ",
-    description: "共通辞書と追加辞書の語句を管理します。",
+    description: "辞書を作成・編集し、使う辞書を選んで有効にします。",
   },
   settings: {
     title: "設定",
@@ -94,6 +116,10 @@ export interface LibrariesScreenProps {
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
   dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  /** プロジェクトの認識設定（有効な辞書とモデルへの反映の状態）。 */
+  asrSettings?: AsrSettingsView | null;
+  /** 辞書を有効化できない理由（プロジェクトが開いていないなど）。 */
+  activationBlocked?: string | null;
   features: FeatureEntry[];
   appDbBackups: AppDbBackupsView | null;
   onCommand: (command: Command) => Promise<CommandResult>;
@@ -117,6 +143,8 @@ export function LibrariesScreen({
   voiceprints,
   dictionaries,
   dictionaryTerms,
+  asrSettings = null,
+  activationBlocked = null,
   features,
   appDbBackups,
   onCommand,
@@ -131,7 +159,42 @@ export function LibrariesScreen({
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
   );
-  const [bulkDraft, setBulkDraft] = useState("");
+  /** 辞書のウィンドウ（作成・編集）。 */
+  const [dictWindow, setDictWindow] = useState<{ kind: "create" | "edit" } | null>(null);
+  /** いま有効な追加辞書（プロジェクトで使う辞書）と、一覧のチェック。 */
+  const activeDicts = asrSettings?.projectDictionaries ?? [];
+  const activeIds = activeDicts.map((d) => d.id);
+  const activeKey = activeIds.join("\n");
+  const [checkedDicts, setCheckedDicts] = useState<ReadonlySet<string>>(
+    () => new Set(activeIds),
+  );
+  // 有効な辞書が変わったら（有効化した・別のプロジェクト）、チェックを合わせる。
+  useEffect(() => {
+    setCheckedDicts(new Set(activeKey ? activeKey.split("\n") : []));
+  }, [activeKey]);
+  const selectionChanged = !sameSelection(
+    orderedSelection(dictionaries, checkedDicts),
+    activeIds.filter((id) => dictionaries.some((d) => d.id === id && !d.common)),
+  );
+  const latestDictionaries = useRef(dictionaries);
+  latestDictionaries.current = dictionaries;
+  /** 辞書を作り、最初の用語を入れて、編集する辞書に選ぶ（新しい id は一覧の更新で届く）。 */
+  const createDictionary = async (name: string, initial: DictionaryTerm[]) => {
+    const before = new Set(latestDictionaries.current.map((d) => d.id));
+    const result = await onCommand({ type: "CreateDictionary", name });
+    if (result.status === "rejected") return;
+    for (let i = 0; i < 40; i += 1) {
+      const created = latestDictionaries.current.find((d) => !before.has(d.id));
+      if (created) {
+        setSelectedDict(created.id);
+        if (initial.length > 0) {
+          await onCommand({ type: "SetDictionaryTerms", dictionaryId: created.id, terms: initial });
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
 
   useEffect(() => {
     if (!selectedDict && dictionaries[0]) {
@@ -330,157 +393,176 @@ export function LibrariesScreen({
                 辞書を作成
               </h2>
               <p className={ws.cardText}>
-                用途ごとに追加辞書を作り、プロジェクトで使い分けます。
+                用途ごとに追加辞書を作り、使う辞書を有効にして使い分けます。
               </p>
               <Button
                 className={ws.cardAction}
                 variant="primary"
-                onClick={() => {
-                  const name = window.prompt("辞書名", "追加辞書");
-                  if (!name) return;
-                  void onCommand({ type: "CreateDictionary", name });
-                }}
+                onClick={() => setDictWindow({ kind: "create" })}
               >
-                辞書を作成
+                辞書を作成…
               </Button>
             </section>
-            <section className={ws.card} aria-label="辞書の構成">
+            <section className={ws.card} aria-label="辞書を編集">
               <h2 className={ws.cardTitle}>
                 <BookOpen size={18} aria-hidden="true" />
-                辞書の構成
+                辞書を編集
               </h2>
-              <p className={ws.cardText}>
-                共通辞書 {commonDicts.length} 件 · 追加辞書{" "}
-                {dictionaries.length - commonDicts.length} 件
-              </p>
+              <select
+                className={styles.dictSelect}
+                aria-label="編集する辞書"
+                value={selectedDict}
+                onChange={(event) => setSelectedDict(event.target.value)}
+              >
+                {dictionaries.map((dict) => (
+                  <option key={dict.id} value={dict.id}>
+                    {dict.name}
+                    {dict.common ? "（共通）" : ""} · {dict.termCount} 語
+                  </option>
+                ))}
+              </select>
               <p className={ws.cardMeta}>
-                合計 {dictionaries.reduce((n, d) => n + d.termCount, 0)}{" "}
-                語。共通辞書はすべてのプロジェクトで使います。
-              </p>
-            </section>
-            <section className={ws.card} aria-label="選択中の辞書">
-              <h2 className={ws.cardTitle}>
-                <Library size={18} aria-hidden="true" />
-                選択中の辞書
-              </h2>
-              <p className={ws.cardText}>
-                {selected
-                  ? `${selected.name}${selected.common ? "（共通）" : ""} · ${selected.termCount} 語`
-                  : "辞書を選んでください。"}
+                共通辞書 {commonDicts.length} 件 · 追加辞書{" "}
+                {dictionaries.length - commonDicts.length} 件 · 合計{" "}
+                {dictionaries.reduce((n, d) => n + d.termCount, 0)} 語
               </p>
               <Button
                 className={ws.cardAction}
-                disabled={!selectedDict}
+                disabled={!selected}
+                onClick={() => setDictWindow({ kind: "edit" })}
+              >
+                辞書を編集…
+              </Button>
+            </section>
+            <section className={ws.card} aria-label="有効な辞書">
+              <h2 className={ws.cardTitle}>
+                <Library size={18} aria-hidden="true" />
+                有効な辞書
+              </h2>
+              <ul className={styles.activeList}>
+                {commonDicts.map((dict) => (
+                  <li key={dict.id}>
+                    {dict.name} <span className={styles.tag}>共通</span>
+                  </li>
+                ))}
+                {activeDicts.map((dict) => (
+                  <li key={dict.id} className={dict.available ? "" : styles.unavailable}>
+                    {dict.name}
+                    {!dict.available && (
+                      <span className={styles.tag}>この PC に無い</span>
+                    )}
+                  </li>
+                ))}
+                {commonDicts.length + activeDicts.length === 0 && <li>なし</li>}
+              </ul>
+              <p className={ws.cardMeta} role="status">
+                {activationBlocked ?? engineApplyLabel(asrSettings?.engine)}
+              </p>
+              <Button
+                className={ws.cardAction}
+                variant="primary"
+                disabled={Boolean(activationBlocked) || !selectionChanged}
+                title={
+                  activationBlocked ??
+                  (selectionChanged
+                    ? "一覧でチェックした辞書を有効にし、モデルを読み込み直します"
+                    : "一覧のチェックを変えると有効化できます")
+                }
                 onClick={() =>
                   void onCommand({
                     type: "SetProjectDictionaries",
-                    dictionaryIds: [selectedDict],
+                    dictionaryIds: orderedSelection(dictionaries, checkedDicts),
                   })
                 }
               >
-                プロジェクトで使う
+                辞書を有効化
               </Button>
             </section>
           </div>
-          <section className={ws.panel} aria-label="辞書">
-            <h2 className={ws.panelTitle}>辞書</h2>
+          <section className={ws.panel} aria-label="辞書一覧">
+            <div className={ws.panelHead}>
+              <h2 className={ws.panelTitle}>辞書一覧</h2>
+              <span className={ws.spacer} />
+              <span className={styles.hint}>
+                チェックした辞書を「辞書を有効化」で使います（共通辞書はいつも有効）
+              </span>
+            </div>
             <ul className={styles.list}>
-              {dictionaries.map((dict) => (
-                <li key={dict.id} className={styles.row}>
-                  <button
-                    type="button"
-                    className={
-                      selectedDict === dict.id
-                        ? styles.dictActive
-                        : styles.dictButton
-                    }
-                    onClick={() => setSelectedDict(dict.id)}
-                  >
-                    {dict.name}
-                    {dict.common ? "（共通）" : ""} · {dict.termCount} 語
-                  </button>
-                  <div className={styles.actions}>
-                    {!dict.common && (
-                      <>
-                        <Button
-                          onClick={() => {
-                            const name = window.prompt("新しい名前", dict.name);
-                            if (!name) return;
-                            void onCommand({
-                              type: "RenameDictionary",
-                              dictionaryId: dict.id,
-                              name,
-                            });
-                          }}
+              {dictionaries.map((dict) => {
+                const active = dict.common || activeIds.includes(dict.id);
+                const checked = dict.common || checkedDicts.has(dict.id);
+                const state = dict.common
+                  ? null
+                  : checked && !active
+                    ? "有効化待ち"
+                    : !checked && active
+                      ? "外す予定"
+                      : active
+                        ? "有効"
+                        : null;
+                return (
+                  <li key={dict.id} className={styles.row}>
+                    <label className={styles.dictCheck}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={dict.common}
+                        title={dict.common ? "共通辞書はいつも有効です" : undefined}
+                        onChange={(event) => {
+                          const next = new Set(checkedDicts);
+                          if (event.target.checked) next.add(dict.id);
+                          else next.delete(dict.id);
+                          setCheckedDicts(next);
+                        }}
+                      />
+                      <span className={styles.dictName}>{dict.name}</span>
+                      {dict.common && <span className={styles.tag}>共通</span>}
+                      {state && (
+                        <span
+                          className={[
+                            styles.tag,
+                            state === "有効" ? styles.tagOn : styles.tagPending,
+                          ].join(" ")}
                         >
-                          改名
-                        </Button>
-                        <Button
-                          onClick={() =>
-                            void onCommand({
-                              type: "DeleteDictionary",
-                              dictionaryId: dict.id,
-                            })
-                          }
-                        >
-                          削除
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              ))}
+                          {state}
+                        </span>
+                      )}
+                      <span className={styles.count}>{dict.termCount} 語</span>
+                    </label>
+                    <div className={styles.actions}>
+                      <Button
+                        onClick={() => {
+                          setSelectedDict(dict.id);
+                          setDictWindow({ kind: "edit" });
+                        }}
+                      >
+                        編集…
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </section>
-          <section className={ws.panel} aria-label="用語">
-            <h2 className={ws.panelTitle}>
-              用語{selected ? `（${selected.name}）` : ""}
-            </h2>
-            <div className={styles.bulk}>
-              <textarea
-                className={styles.bulkInput}
-                rows={3}
-                value={bulkDraft}
-                placeholder="1行に1語。読みがあればタブで続ける"
-                onChange={(e) => setBulkDraft(e.target.value)}
-              />
-              <Button
-                disabled={!selectedDict || !bulkDraft.trim()}
-                onClick={() => {
-                  const next: DictionaryTerm[] = bulkDraft
-                    .split(/\r?\n/)
-                    .map((line) => line.trim())
-                    .filter(Boolean)
-                    .map((line) => {
-                      const [term, reading] = line.split(/\t/);
-                      return {
-                        term: (term ?? "").trim(),
-                        reading: reading?.trim() || null,
-                        aliases: [],
-                        boost: null,
-                        category: null,
-                      };
-                    })
-                    .filter((t) => t.term.length > 0);
-                  void onCommand({
-                    type: "SetDictionaryTerms",
-                    dictionaryId: selectedDict,
-                    terms: next,
-                  }).then(() => setBulkDraft(""));
-                }}
-              >
-                一覧を置き換え
-              </Button>
-            </div>
-            {selectedDict && (
-              <DictionaryTermList
-                key={selectedDict}
-                dictionaryId={selectedDict}
-                terms={terms}
-                onCommand={onCommand}
-              />
-            )}
-          </section>
+          {dictWindow?.kind === "create" && (
+            <DictionaryCreateDialog
+              dictionaries={dictionaries}
+              onCancel={() => setDictWindow(null)}
+              onCreate={(name, initial) => {
+                setDictWindow(null);
+                void createDictionary(name, initial);
+              }}
+            />
+          )}
+          {dictWindow?.kind === "edit" && selected && (
+            <DictionaryEditDialog
+              dictionary={selected}
+              dictionaries={dictionaries}
+              terms={terms}
+              onCommand={onCommand}
+              onClose={() => setDictWindow(null)}
+            />
+          )}
         </>
       )}
 

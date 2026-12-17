@@ -1,0 +1,152 @@
+/* 辞書ライブラリのウィンドウ（作成・編集）。 */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #1c1f24 35%, transparent);
+}
+
+.window {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated, var(--bg-panel));
+  box-shadow: 0 12px 40px color-mix(in srgb, #1c1f24 18%, transparent);
+  font-family: var(--type-ui);
+}
+
+.wide {
+  width: min(880px, calc(100vw - 32px));
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 8px;
+}
+
+.title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--type-heading-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 20px 16px;
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.label {
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.optional {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.input,
+.textarea {
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}
+
+.textarea {
+  resize: vertical;
+  font-family: var(--type-mono);
+  font-size: var(--type-meta-size);
+}
+
+.input:focus,
+.textarea:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.static {
+  font-size: var(--type-ui-size);
+  color: var(--text-primary);
+}
+
+.problem {
+  font-size: var(--type-meta-size);
+  color: var(--state-error);
+}
+
+.bulk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--type-ui-size);
+}
+
+.bulk summary {
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.bulk[open] {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.bulk[open] .textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.danger {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--type-meta-size);
+  color: var(--state-error);
+}
+
+.window:focus {
+  outline: none;
+}

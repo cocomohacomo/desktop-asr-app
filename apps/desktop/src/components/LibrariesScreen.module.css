@@ -105,3 +105,89 @@
   color: var(--state-selected);
   font-weight: 600;
 }
+
+/* 辞書ライブラリ（v3.0）: 編集する辞書の選択・有効な辞書・一覧のチェック。 */
+.dictSelect {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}
+
+.activeList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--type-ui-size);
+  color: var(--text-primary);
+}
+
+.unavailable {
+  color: var(--text-muted);
+}
+
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.tagOn {
+  border-color: var(--state-success);
+  color: var(--state-success);
+}
+
+.tagPending {
+  border-color: var(--state-warning);
+  color: var(--state-warning);
+}
+
+.hint {
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.dictCheck {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.dictCheck input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.dictName {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count {
+  margin-left: auto;
+  padding-right: 8px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}

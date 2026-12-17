@@ -408,6 +408,12 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           voiceprints={session.voiceprints}
           dictionaries={session.dictionaries}
           dictionaryTerms={session.dictionaryTerms}
+          asrSettings={session.asrSettings}
+          activationBlocked={
+            hasProject || session.document
+              ? null
+              : "プロジェクトを開くと、辞書を有効にできます"
+          }
           features={session.features}
           appDbBackups={session.appDbBackups}
           inputDevices={session.inputDevices}

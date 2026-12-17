@@ -158,7 +158,10 @@ export function DictionaryTermList({
         void save();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") setEditing(undefined);
+        if (e.key !== "Escape" || editing === undefined) return;
+        // 編集の取消だけにする（辞書のウィンドウは閉じない）。
+        e.preventDefault();
+        setEditing(undefined);
       }}
     >
       <input

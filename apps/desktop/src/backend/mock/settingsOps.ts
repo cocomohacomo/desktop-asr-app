@@ -696,10 +696,18 @@ export function handleSettingsCommand(
           available: Boolean(dict),
         };
       }),
+      // 辞書を変えたらモデルを読み込み直す（少し経って反映済みになる）。
+      engine: { kind: "applying" },
     };
     mutators.emitAll([
       { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
     ]);
+    setTimeout(() => {
+      bundle.asr = { ...bundle.asr, engine: { kind: "applied" } };
+      mutators.emitAll([
+        { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
+      ]);
+    }, 900);
     return { status: "accepted" };
   }
 
