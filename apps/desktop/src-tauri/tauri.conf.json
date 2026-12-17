@@ -56,7 +56,11 @@
         "languages": [
           "Japanese",
           "English"
-        ]
+        ],
+        "customLanguageFiles": {
+          "Japanese": "nsis/Japanese.nsh",
+          "English": "nsis/English.nsh"
+        }
       },
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

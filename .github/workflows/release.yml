@@ -3,6 +3,9 @@ name: Release
 # Windows 版（インストーラーと ZIP）を作る。タグ v* で下書きのリリースを作り、手動実行では成果物だけ残す。
 # 音声認識（sherpa-embed-asr）は非公開のリポジトリなので、読み取り権限のあるトークンを
 # リポジトリのシークレット ASR_REPO_TOKEN に入れておく。出どころは tools/package/asr-source.env に固定。
+# コード署名は任意（W3-5）: シークレット WINDOWS_CERT_PFX（.pfx を base64 にしたもの）と
+# WINDOWS_CERT_PASSWORD があれば、実行ファイル・インストーラーに署名しタイムスタンプを付ける。
+# 無ければ署名なしで作る（SmartScreen の警告が出る。案内は docs/distribution.md）。
 on:
   push:
     tags: ["v*"]
@@ -81,11 +84,43 @@ jobs:
           if ($out -notmatch "sherpa-embed-asr $([regex]::Escape($env:ASR_VERSION)) ") { throw "ASR の版が $env:ASR_VERSION ではありません" }
       - name: Third-party notices
         run: node tools/package/third-party-notices.mjs --check
+      - name: Import signing certificate (optional)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERT_PFX) {
+            Write-Host "署名用の証明書が無いので、署名なしで作ります"
+            "SIGN_CONFIG=" >> $env:GITHUB_ENV
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          $conf = @{ bundle = @{ windows = @{
+            certificateThumbprint = $cert.Thumbprint
+            digestAlgorithm = 'sha256'
+            timestampUrl = 'http://timestamp.digicert.com'
+          } } } | ConvertTo-Json -Depth 5
+          $path = Join-Path $env:RUNNER_TEMP 'tauri.sign.conf.json'
+          Set-Content -Path $path -Value $conf -Encoding utf8
+          "SIGN_CONFIG=--config $path" >> $env:GITHUB_ENV
       - name: Build installers
-        run: pnpm tauri build --config src-tauri/tauri.asr.conf.json
+        shell: bash
+        run: pnpm tauri build --config src-tauri/tauri.asr.conf.json $SIGN_CONFIG
       - name: Pack portable ZIP
         shell: pwsh
         run: tools\package\pack-portable.ps1
+      # 署名なしで配るときの改ざん確認用（docs/distribution.md）
+      - name: Checksums
+        shell: bash
+        run: |
+          sha256sum target/release/bundle/nsis/*.exe target/release/bundle/msi/*.msi target/portable/*.zip \
+            | sed 's#  .*/#  #' > target/SHA256SUMS.txt
+          cat target/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-asr-windows-x64
@@ -93,6 +128,7 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
             target/portable/*.zip
+            target/SHA256SUMS.txt
           if-no-files-found: error
       - if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
@@ -102,3 +138,4 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
             target/portable/*.zip
+            target/SHA256SUMS.txt

@@ -102,7 +102,13 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 | 6 W1-3 | 実装済み（契約 0.32.0） | 4154e30 | Tauri 実機でドラッグ・Undo、文字時刻のある実データで拒否の出方 |
 | 7 型・ABI・外部更新 | 実装済み（契約 0.33.0） | c52012e | 配布 DLL での版照合、Windows・ネットワークドライブでの外部更新検知 |
 | 8 リリース CI 等 | 実装済み（`release.yml`・`check-version.sh`・`third-party-notices.mjs`・「このアプリについて」・ASR 欠損の案内） | 61afb4f | リリース CI の初回実行（シークレット `ASR_REPO_TOKEN` の登録が要る）、欠けた ZIP での起動確認 |
-| 9 計測・署名・実機 | 未着手 | | |
+| 9 計測・署名・実機 | 計測と配布の整備は実装済み。実機（W4）は Cursor の担当 | (this) | `cursor-real-device-verification-plan.md` の PERF-DEVICE-04・DIST-DEVICE-01〜04 ほか全項目、署名証明書の用意 |
+
+### ステージ 9 のメモ
+
+- 計測（W2-7）: `app-core` の例 `edit_bench` で編集操作の応答を測った（`docs/performance.md`）。1 万発話（約 13 時間分）で 1 回 10〜20 ms、10 万発話で約 0.2 秒。時間の 8 割は操作ごとに画面向けの射影を作り直して差分を取る処理。想定する長さでは問題にならないので変えない（必要になったら変わった発話だけ射影し直す）。PERF-004（PCM の写し）は認識の CPU 時間の 0.1% 未満で変えない。PERF-005（`to_mono`）は製品のコードから呼ばれていない。
+- 署名（W3-5）: リリース CI はシークレット `WINDOWS_CERT_PFX`（PFX の base64）と `WINDOWS_CERT_PASSWORD` があれば証明書を取り込み、`certificateThumbprint`・SHA-256・タイムスタンプで署名する。無ければ未署名で作る。どちらでも `SHA256SUMS.txt` を成果物とリリースに付ける。未署名のときの案内は `distribution.md`。
+- 更新・アンインストール（W3-6, AT-025）: 更新はインストーラの上書き（ポータブル版は `data` を移す）。インストーラの更新モードはデータを消さない。アンインストールの「データも削除する」は既定で外れていて、文言を「設定・辞書・話者・未保存の録音も削除する（.vdoc は残る）」に変えた（`src-tauri/nsis/*.nsh`、`customLanguageFiles`）。
 
 ### ステージ 8 のメモ
 

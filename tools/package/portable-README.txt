@@ -9,10 +9,15 @@ Desktop ASR（インストール不要版）
   プロジェクト（.vdoc）は保存するときに選んだ場所に置かれます。
   data フォルダを消す・名前を変えると、データは Windows の利用者ごとのフォルダ（%LOCALAPPDATA%）に置かれます。
 
+更新のしかた
+  新しい版の ZIP を別の場所に展開し、古い版の data フォルダを新しい版の desktop-asr.exe の隣へ移します。
+  自動更新はしません（外部へ送信しないため）。
+
 注意
   - 画面の表示に Microsoft Edge WebView2 ランタイムを使います。Windows 11 と更新済みの Windows 10 には入っています。
     起動しないときは Microsoft の「WebView2 Runtime」を入れてください。
-  - 署名していないため、初めての起動で Windows SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
+  - 署名していない版では、初めての起動で Windows SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
+    配布元が示す SHA-256 と ZIP の値（PowerShell の Get-FileHash）が同じことを確かめてから実行してください。
   - 声紋は Windows の利用者ごとに暗号化して保存します。別の PC や別の利用者に持って行くと声紋は使えません
     （登録し直してください）。プロジェクトの本文や話者名はそのまま使えます。
   - 同時に起動できるのは 1 つだけです。
@@ -23,3 +28,4 @@ Desktop ASR（インストール不要版）
   WebView2Loader.dll    画面の表示に使う部品
   asr\                  音声認識の部品とモデル（ライセンスは asr\licenses）
   data\                 アプリのデータ
+  licenses\             アプリと部品のライセンス

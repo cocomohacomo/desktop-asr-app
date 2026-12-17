@@ -265,5 +265,6 @@ PR #102 はCI（Ubuntu Rust、Windows Rust、Frontend）全ジョブ成功後、
 | TYPE-002 | 実装済み | 契約の `u64` 全 25 欄と `SamplePos` を棚卸しし、すべて `number` のまま上限 2^53−1 を serialize / deserialize の両方で強制（`contract::wire::js_safe`）。値の種類（版・サンプル位置・バイト数・件数・世代）はどれも現実に届かないので文字列 wire にはしない。超えたら黙って丸めず誤り。Tauri は JSON にできないイベントだけを落として記録し、購読は切らない（以前は `Channel::send` の失敗で購読が外れていた）。2^53−1 / 2^53 / u64::MAX / 小数 / 負数の試験。 | — |
 | ABI-001 | 実装済み、配布 DLL での確認待ち | 読み込み時に版を照合（同じ major で、ヘッダー 0.20.0 以降。読めない版は拒否）。`AsrConfig` もネイティブが写しより小さければ拒否（写しの末尾の設定を黙って読まれないように）。`AsrEvent` / `AsrConfig` の大きさ・整列・主な欄の位置を、ヘッダーを C コンパイラで測った値と照合する試験（64 ビット）。ローカルで作った 0.20.0 の実ライブラリで読み込みを確認。C 側の `static_assert` は sherpa-embed-asr 側の作業として残す。 | Windows の配布 DLL で読み込み、古い DLL での拒否表示 |
 | ROBUST-001 | 実装済み | `.vdoc` の `FileStamp` に、末尾 64 KiB の SHA-256（ZIP の中央ディレクトリ = 全エントリの CRC32・大きさ・位置）と、Unix ではファイルの実体（device, inode）を足した。大きさ・日時が同じままの書き換え、日時を保つ複製での置き換え、削除して作り直しを保存前に `Conflict` にする。ファイル全体は読まない（音声が大きい）。同じアプリ同士は既存の編集ロック（`.vdoc.lock`）で防ぐ。 | Windows（実体 ID なし）とネットワークドライブ・同期フォルダでの挙動 |
+| PERF-002（編集の応答）・PERF-004・PERF-005 | 計測済み、変更なし | `app-core` の例 `edit_bench` で測定（`docs/performance.md`）。1 万発話で 1 回 10〜20 ms、10 万発話で約 0.2 秒。8 割は操作ごとの全体の射影と差分（`Core::publish`）。想定の長さでは問題ないので変えない。PERF-004 の写しは認識の CPU 時間の 0.1% 未満。PERF-005 の `to_mono` は製品から呼ばれない。 | 対象機での `edit_bench` と実データでの体感（PERF-DEVICE-04） |
 
 作業プランの全体は `docs/standalone-release-plan.md`。
