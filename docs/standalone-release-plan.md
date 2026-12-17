@@ -98,7 +98,7 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 | 2 W1-1 | 実装済み、Linux 実機 e2e 合格 | 7e8e448 | Windows 実機で保存ダイアログ・日本語パス |
 | 3 W1-2 | 実装済み、Linux 実機 e2e 合格（原本 WAV とバイト一致） | b2244b7 | 圧縮音声・録音からの変換を実機で、長時間音声の書き出し時間 |
 | 4 ROBUST-003 | 実装済み | 033b5f6 | — |
-| 5 MEM-002 | 実装済み（設計は core-multistage-review の進捗節） | (this) | UI 遅延時の滞留・取りこぼし音声を実機で |
+| 5 MEM-002 | 実装済み（設計は core-multistage-review の進捗節） | 13d7b57 | UI 遅延時の滞留・取りこぼし音声を実機で |
 | 6 W1-3 | 未着手 | | |
 | 7 型・ABI・外部更新 | 未着手 | | |
 | 8 リリース CI 等 | 未着手 | | |
