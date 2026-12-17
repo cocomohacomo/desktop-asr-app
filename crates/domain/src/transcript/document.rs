@@ -64,13 +64,23 @@ impl TranscriptDocument {
                     format!("発話 ID が重複しています: {}", segment.id()),
                 );
             }
-            if !chunks.iter().any(|c| c.range.intersects(&segment.range())) {
+
+            // Chunk は開始位置順・非重複なので、Segment の開始位置より後ろに
+            // 終端がある最初の Chunk だけを調べれば交差判定できる。
+            // Segment は文書順であり時間順とは限らないため、二ポインタ走査ではなく
+            // partition_point による O(log C) 検索を使う。
+            let range = segment.range();
+            let first_possible = chunks.partition_point(|chunk| chunk.range.end() <= range.start());
+            let intersects = chunks
+                .get(first_possible)
+                .is_some_and(|chunk| chunk.range.intersects(&range));
+            if !intersects {
                 return fail(
                     ErrorKind::SegmentWithoutChunk,
                     format!(
                         "発話に関連するチャンクがありません（時間範囲が交差するチャンクが必要）: {} {}",
                         segment.id(),
-                        segment.range()
+                        range
                     ),
                 );
             }

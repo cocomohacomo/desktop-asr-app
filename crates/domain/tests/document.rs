@@ -204,3 +204,37 @@ fn 使用済みidには系譜の旧idも含む() {
     assert!(d.is_id_taken(c(1).0));
     assert!(!d.is_id_taken(SegmentId::parse("zzzzzzzzzzzzzzzz").unwrap().0));
 }
+
+#[test]
+fn segmentの文書順が時間順でなくてもchunk関連を検証できる() {
+    let result = create(
+        vec![chunk(2, 20, 30), chunk(1, 0, 10)],
+        vec![seg(2, 20, 30, "後", None), seg(1, 0, 10, "先", None)],
+    );
+    let document = result.expect("文書順と時間順が異なっても有効");
+    assert_eq!(
+        document
+            .chunks_of(s(2))
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        [c(2)]
+    );
+    assert_eq!(
+        document
+            .chunks_of(s(1))
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        [c(1)]
+    );
+}
+
+#[test]
+fn chunkの端点が接するだけのsegmentは関連なしとして拒否する() {
+    let result = create(
+        vec![chunk(1, 0, 10), chunk(2, 20, 30)],
+        vec![seg(1, 10, 20, "間", None)],
+    );
+    assert_eq!(result.unwrap_err(), ErrorKind::SegmentWithoutChunk);
+}
