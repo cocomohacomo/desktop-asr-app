@@ -1,6 +1,7 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
 mod applog;
+mod export_file;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -400,6 +401,7 @@ fn import_temp_dir() -> String {
 #[tauri::command]
 async fn choose_paths(
     app: tauri::AppHandle,
+    grants: State<'_, export_file::ExportGrants>,
     kind: String,
     suggested: Option<String>,
 ) -> Result<Option<Vec<String>>, String> {
@@ -455,9 +457,50 @@ async fn choose_paths(
             .set_title("設定の取り込み元")
             .add_filter("設定（.json）", &["json"])
             .blocking_pick_file()),
+        "exportFile" => {
+            let name = suggested.unwrap_or_else(|| "書き出し.txt".into());
+            let dialog = dialog.set_title("書き出し先");
+            let dialog = match export_file::extension_of(&name) {
+                Some(ext) => dialog.add_filter(format!("書き出し（.{ext}）"), &[ext.as_str()]),
+                None => dialog,
+            };
+            let picked = one(dialog.set_file_name(name).blocking_save_file());
+            // 書けるのは、ここで選ばれたパスだけ（write_export_file）。
+            if let Some(paths) = &picked {
+                for path in paths {
+                    grants.grant(PathBuf::from(path));
+                }
+            }
+            picked
+        }
         other => return Err(format!("選ぶものの種類が分かりません: {other}")),
     };
     Ok(picked.filter(|paths| !paths.is_empty()))
+}
+
+/// 書き出したファイルを書く（W1-1）。本体は生のバイト列、パスは `path` ヘッダー（encodeURIComponent）。
+/// 書けるのは書き出しの保存ダイアログで選んだパスだけ。試験の設定（`DESKTOP_ASR_PATH_PROMPT`）では入力されたパス。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn write_export_file(
+    request: tauri::ipc::Request<'_>,
+    grants: State<'_, export_file::ExportGrants>,
+) -> Result<(), String> {
+    let raw = request
+        .headers()
+        .get("path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "書き出し先がありません".to_string())?;
+    let path = PathBuf::from(export_file::percent_decode(raw)?);
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("書き出す内容がありません".into());
+    };
+    let prompt_mode = std::env::var_os("DESKTOP_ASR_PATH_PROMPT").is_some();
+    if !prompt_mode && !grants.take(&path) {
+        return Err("書き出し先を選び直してください".into());
+    }
+    export_file::write_atomically(&path, data)
+        .map_err(|error| format!("書き出せませんでした: {error}"))
 }
 
 /// 録音ジャーナルの置き場所。`DESKTOP_ASR_RECORDING_DIR` で変えられる（既定は一時ディレクトリ）。
@@ -689,6 +732,7 @@ pub fn run() {
             }
             let bundled = bundled_asr_dirs(app.path().resource_dir().ok());
             app.manage(CoreState(Arc::new(start_core(data_dir, &bundled))));
+            app.manage(export_file::ExportGrants::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -701,7 +745,8 @@ pub fn run() {
             choose_paths,
             path_exists,
             directory_writable,
-            import_temp_dir
+            import_temp_dir,
+            write_export_file
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");

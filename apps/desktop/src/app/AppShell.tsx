@@ -102,9 +102,15 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     return picked ? picked.join("\n") : null;
   };
 
-  /** 書き出し先: OS のダイアログの種類が無いので、書き込める Backend（Mock）だけアプリの選択ウィンドウで聞く。 */
-  const askExportPath = (suggested: string, filter: { label: string; extensions: readonly string[] }) =>
-    askPrompt({ type: "exportFile", suggested, filter });
+  /** 書き出し先: 本番は OS の保存ダイアログ、Mock・試験の設定ではアプリの選択ウィンドウ。 */
+  const askExportPath = async (
+    suggested: string,
+    filter: { label: string; extensions: readonly string[] },
+  ): Promise<string | null> => {
+    const picked = await backend.choosePaths?.("exportFile", suggested);
+    if (picked === undefined) return askPrompt({ type: "exportFile", suggested, filter });
+    return picked?.[0] ?? null;
+  };
 
   const runGuarded = (
     command:

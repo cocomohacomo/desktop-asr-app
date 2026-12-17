@@ -62,4 +62,4 @@
 ### コアへの依頼（書き出し）
 
 - `ExportAudio { path, format: "wav" }`（録音・取り込んだ原本を書き出す）。受け付けたら通知かイベントで結果を返す。
-- Tauri 側のファイル書き込み（`writeFile(path, bytes)` 相当）と、保存ダイアログの種類 `exportFile`（拡張子を渡せる）。これが入るまで Tauri では書き出しはダウンロード（保存先は WebView の既定）になる。
+- ~~Tauri 側のファイル書き込みと保存ダイアログの種類 `exportFile`~~ → 2026-12-17 対応（`write_export_file`、W1-1）。保存ダイアログで選んだパスにだけ書ける。

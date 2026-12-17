@@ -31,6 +31,12 @@ export function createTauriBackend(): Backend {
     directoryWritable: (path: string) =>
       invoke<boolean>("directory_writable", { path }),
     tempDir: () => invoke<string>("import_temp_dir"),
+    // 書き出し（W1-1）: 本体は生のバイト列、パスはヘッダーで渡す。書けるのは保存ダイアログで選んだパスだけ。
+    writeFile: async (path: string, data: Uint8Array) => {
+      await invoke("write_export_file", data, {
+        headers: { path: encodeURIComponent(path) },
+      });
+    },
     onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;
