@@ -46,7 +46,8 @@ fn spawn(f: &Fixture, options: EngineOptions) -> (LiveEngine, Log) {
             ..LiveConfig::default()
         },
         move |d| sink.lock().unwrap().push(d),
-    );
+    )
+    .expect("エンジンのスレッド");
     (engine, log)
 }
 

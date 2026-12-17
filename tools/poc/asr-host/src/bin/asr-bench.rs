@@ -95,7 +95,8 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
                 Delivery::InputLost { reason, .. } => c.failed = Some(reason),
             }
         },
-    );
+    )
+    .expect("エンジンのスレッド");
     // 準備完了を待つ（生成時間は別に記録する）。
     loop {
         let c = collected.lock().expect("集計");

@@ -278,6 +278,27 @@ const STALL: Duration = Duration::from_millis(50);
 /// Bound queued PCM/control commands independently of the sample-count budget.
 const COMMAND_QUEUE_CAPACITY: usize = 64;
 
+#[cfg(test)]
+static FAIL_NEXT_WORKER_SPAWN: AtomicBool = AtomicBool::new(false);
+
+/// エンジンスレッドを作る。作れなければ [`AsrError::Create`]（panic しない, ROBUST-003）。
+fn spawn_worker<F>(body: F) -> Result<JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    #[cfg(test)]
+    if FAIL_NEXT_WORKER_SPAWN.swap(false, Ordering::AcqRel) {
+        drop(body);
+        return Err(AsrError::Create(
+            "エンジンのスレッドを起動できません: 試験で注入した失敗".into(),
+        ));
+    }
+    thread::Builder::new()
+        .name("asr-engine".into())
+        .spawn(body)
+        .map_err(|e| AsrError::Create(format!("エンジンのスレッドを起動できません: {e}")))
+}
+
 /// ライブ認識のエンジン。複数スレッドから共有して使える（`&self` の操作）。
 pub struct LiveEngine {
     commands: SyncSender<Command>,
@@ -303,7 +324,10 @@ impl std::fmt::Debug for LiveEngine {
 impl LiveEngine {
     /// エンジンスレッドを起動し、裏でエンジンを作る（モデル読み込みに1〜2秒）。
     /// 準備前に feed した音声は溜めておき、準備後に追いつく。
-    pub fn spawn<H>(library: &Library, config: LiveConfig, mut handler: H) -> Self
+    ///
+    /// OS がスレッドを作れないときは panic せず [`AsrError::Create`] を返す（ROBUST-003）。
+    /// そのとき作りかけの配送スレッド（`EventPump`）は止めて片付ける。
+    pub fn spawn<H>(library: &Library, config: LiveConfig, mut handler: H) -> Result<Self>
     where
         H: FnMut(Delivery) + Send + 'static,
     {
@@ -345,26 +369,25 @@ impl LiveEngine {
             let counters = Arc::clone(&counters);
             let cancel_epoch = Arc::clone(&cancel_epoch);
             let stopped = Arc::clone(&stopped);
-            thread::Builder::new()
-                .name("asr-engine".into())
-                .spawn(move || {
-                    let worker = Worker {
-                        receiver,
-                        poster,
-                        gate,
-                        counters,
-                        cancel_epoch,
-                        feed: config.feed,
-                        buffer: Vec::new(),
-                        buffer_channels: 1,
-                        buffer_epoch: 0,
-                    };
-                    worker.run(&library, &config.options, config.warmup.as_deref());
-                    stopped.store(true, Ordering::Release);
-                })
-                .expect("ASRエンジンのスレッドを起動できません")
+            spawn_worker(move || {
+                let worker = Worker {
+                    receiver,
+                    poster,
+                    gate,
+                    counters,
+                    cancel_epoch,
+                    feed: config.feed,
+                    buffer: Vec::new(),
+                    buffer_channels: 1,
+                    buffer_epoch: 0,
+                };
+                worker.run(&library, &config.options, config.warmup.as_deref());
+                stopped.store(true, Ordering::Release);
+            })
         };
-        Self {
+        // 失敗したら、ここで pump を落として配送スレッドを止める（Drop が止めて待つ）。
+        let worker = worker?;
+        Ok(Self {
             commands,
             worker: Some(worker),
             pump: Some(pump),
@@ -374,7 +397,7 @@ impl LiveEngine {
             stopped,
             max_queued: config.feed.max_queued_samples.max(1) as u64,
             keeps_channels,
-        }
+        })
     }
 
     /// 多チャンネルを分けたまま渡す設定か（`input_mode` が auto・separate）。
@@ -917,6 +940,49 @@ mod tests {
             accepted_from: AtomicU64::new(1),
             partial: Mutex::new(None),
         }
+    }
+
+    /// ROBUST-003: スレッドを作れないときは panic せずエラーを返し、渡した処理は走らない。
+    #[test]
+    fn worker_spawn_failure_is_an_error_not_a_panic() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        FAIL_NEXT_WORKER_SPAWN.store(true, Ordering::Release);
+        let error = spawn_worker(move || flag.store(true, Ordering::Release)).unwrap_err();
+        assert!(
+            matches!(error, AsrError::Create(ref m) if m.contains("スレッド")),
+            "{error}"
+        );
+        assert!(!ran.load(Ordering::Acquire));
+        // 注入は 1 回だけ。次は普通に起動する。
+        let flag = Arc::clone(&ran);
+        spawn_worker(move || flag.store(true, Ordering::Release))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(ran.load(Ordering::Acquire));
+    }
+
+    /// ROBUST-003: 実ライブラリで、エンジンのスレッドを作れないときに `spawn` がエラーを返し、
+    /// 作りかけの配送スレッドを止めて片付ける（ハンドラは呼ばれず、ハンドラの持ち物も解放される）。
+    /// ライブラリが要るので既定では走らない（`ASR_LIB=... cargo test -p asr-adapter -- --ignored`）。
+    #[test]
+    #[ignore = "ASR ライブラリが要る"]
+    fn spawn_failure_with_real_library_cleans_up_the_pump() {
+        let library = crate::Library::load(std::path::Path::new(
+            &std::env::var("ASR_LIB").expect("ASR_LIB を指定する"),
+        ))
+        .expect("ライブラリ");
+        let owned = Arc::new(());
+        let held = Arc::clone(&owned);
+        FAIL_NEXT_WORKER_SPAWN.store(true, Ordering::Release);
+        let result = LiveEngine::spawn(&library, LiveConfig::default(), move |_| {
+            let _ = &held;
+            panic!("配送されてはいけない");
+        });
+        assert!(matches!(result, Err(AsrError::Create(_))));
+        // 配送スレッドが止まり、ハンドラ（held）が落ちている。
+        assert_eq!(Arc::strong_count(&owned), 1);
     }
 
     #[test]

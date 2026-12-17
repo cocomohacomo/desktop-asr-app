@@ -250,4 +250,6 @@ PR #102 はCI（Ubuntu Rust、Windows Rust、Frontend）全ジョブ成功後、
 |---|---|---|---|
 | PERF-003 | 実装済み、計測待ち | `EditSession` が scope をフィールドに持ち、`working` を変える唯一の経路 `apply` でだけ計算し直す（最初の変更は今回の差分をそのまま使う）。`scope()` は参照を返し、`can_move_caret_to`・`move_caret` は差分を計算しない。書き込み 1 回あたりの差分計算は従来と同じ 2 回（初回は 1 回）、読み取りは 0 回。保持値が毎回 `DocumentChange::compute(base, working)` の結果と一致することを各操作（挿入・削除・置換・拒否・空操作・Segment をまたぐ置換・確定）の後で検査するテストを追加。 | 10k/100k 規模の編集セッションでの応答時間（数値は実測のみ） |
 
+| ROBUST-003 | 実装済み | `LiveEngine::spawn` が `Result` を返す。OS がエンジンのスレッドを作れないときは `AsrError::Create` を返し、作りかけの配送スレッド（`EventPump`）は Drop で止めて片付ける。呼び出し元（Tauri の `EngineFactory`・試験・PoC）は `Result` を受け、アプリでは「エンジンを作れない」として既存の失敗の経路に乗る。失敗を注入する試験（常に走る単体試験と、実ライブラリで配送スレッドとハンドラが解放されることを確かめる `--ignored` の試験）を追加。 | Windows 実機でのスレッド枯渇時の表示 |
+
 作業プランの全体は `docs/standalone-release-plan.md`。

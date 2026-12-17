@@ -280,7 +280,9 @@ impl EngineFactory for LiveEngines {
             warmup: Some(vec![0.0; SAMPLE_RATE]),
             ..LiveConfig::default()
         };
-        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+        LiveEngine::spawn(&self.library, config, sink)
+            .map(|engine| Arc::new(engine) as Arc<dyn Recognizer>)
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -33,7 +33,8 @@ fn recognizes_imported_audio_into_the_document() {
         options: EngineOptions::live(PathBuf::from(env("ASR_ROOT"))),
         ..LiveConfig::default()
     };
-    let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+    let engine =
+        LiveEngine::spawn(&library, config, handle.asr_sink()).expect("エンジンのスレッド");
     handle.attach(
         Services {
             recognizer: Some(Arc::new(engine)),
@@ -143,7 +144,8 @@ fn recording_is_recognized_live() {
         options: EngineOptions::live(PathBuf::from(env("ASR_ROOT"))),
         ..LiveConfig::default()
     };
-    let engine = LiveEngine::spawn(&library, config, handle.asr_sink());
+    let engine =
+        LiveEngine::spawn(&library, config, handle.asr_sink()).expect("エンジンのスレッド");
     let dir = std::env::temp_dir().join(format!("live-rec-{}", std::process::id()));
     handle.attach(
         Services {
@@ -232,7 +234,9 @@ impl app_core::EngineFactory for RealEngines {
             options,
             ..LiveConfig::default()
         };
-        Ok(Arc::new(LiveEngine::spawn(&self.library, config, sink)))
+        LiveEngine::spawn(&self.library, config, sink)
+            .map(|engine| Arc::new(engine) as Arc<dyn app_core::Recognizer>)
+            .map_err(|e| e.to_string())
     }
 }
 
