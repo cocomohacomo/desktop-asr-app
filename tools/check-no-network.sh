@@ -25,7 +25,7 @@ connect=$(grep -o "connect-src [^;\"]*" <<<"$csp")
 [ "$connect" = "connect-src ipc: http://ipc.localhost" ] || bad "CSP の接続先: $connect"
 
 hits=$(grep -rnE "\bfetch\(|XMLHttpRequest|new WebSocket|EventSource|sendBeacon|https?://" apps/desktop/src \
-  --include=*.ts --include=*.tsx | grep -vE "/mock/|\.test\.|localhost|w3\.org" || true)
+  --include=*.ts --include=*.tsx | grep -vE "/mock/|\.test\.|localhost|w3\.org|schemas\.openxmlformats\.org" || true)
 [ -z "$hits" ] || bad "UI のネットワーク API:\n$hits"
 
 [ $fail = 0 ] && echo "OK: 外部送信の経路は見つからない"
