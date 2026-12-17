@@ -32,6 +32,25 @@ export interface DirEntry {
   modified?: string;
 }
 
+/** 「このアプリについて」で見せるライセンス文書（W3-3）。 */
+export interface NoticeFile {
+  /** `readNotice` に渡す識別子。 */
+  id: string;
+  /** `app`: アプリと依存、`asr`: 音声認識一式。 */
+  group: "app" | "asr";
+  name: string;
+}
+
+/** 「このアプリについて」（W3-2）。 */
+export interface AppInfo {
+  version: string;
+  /** 読み込めた音声認識ライブラリの版。使えなければ `null`。 */
+  asrVersion: string | null;
+  /** 音声認識を使えない理由。使えるなら `null`。 */
+  asrProblem: string | null;
+  notices: NoticeFile[];
+}
+
 /** UI からコアへの窓口。本番は Tauri、開発・Storybook は Mock を使う。 */
 export interface Backend {
   /** 実装の種類（表示・デバッグ用）。 */
@@ -63,6 +82,10 @@ export interface Backend {
    * 無い（Mock）ときは、UI が DOM のドロップからファイル名を拾う。
    */
   onFileDrop?(handler: (paths: string[]) => void): Unsubscribe;
+  /** 版・音声認識の状態・ライセンス文書の一覧。無ければ「このアプリについて」を出さない。 */
+  appInfo?(): Promise<AppInfo>;
+  /** ライセンス文書の本文。 */
+  readNotice?(id: string): Promise<string>;
   /** パスにファイルが既にあるか（上書きの事前確認用）。無いときは確認しない。 */
   pathExists?(path: string): Promise<boolean>;
   /** フォルダにファイルを作れるか。無いときは UI が書けるものとして扱う。 */

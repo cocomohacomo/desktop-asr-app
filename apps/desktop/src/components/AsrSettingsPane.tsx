@@ -18,6 +18,7 @@ import {
   ChevronRight,
   Cpu,
   DatabaseBackup,
+  Info,
   Keyboard,
   Mic,
   Monitor,
@@ -37,6 +38,7 @@ import {
   clampLineHeight,
 } from "../app/lineHeight.ts";
 import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
+import { AboutPanel } from "./AboutPanel.tsx";
 import { Button } from "./Button.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
@@ -377,6 +379,12 @@ export function AsrSettingsPane({
           )}
         </div>
       </Section>
+
+      {backend?.appInfo && (
+        <Section title="このアプリについて" icon={Info} defaultOpen={false} scope="app">
+          <AboutPanel backend={backend} />
+        </Section>
+      )}
     </>
   );
 

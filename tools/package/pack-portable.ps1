@@ -28,6 +28,10 @@ Copy-Item "$Bin\desktop-asr.exe" $stage
 # MSVC で作ると WebView2Loader は実行ファイルに入る。別のファイルがあるときだけ写す（GNU で作ったとき）。
 if (Test-Path "$Bin\WebView2Loader.dll") { Copy-Item "$Bin\WebView2Loader.dll" $stage }
 Copy-Item -Recurse $Asr "$stage\asr"
+# アプリと依存のライセンス（W3-3）。ASR 一式のものは asr\licenses。
+New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null
+Copy-Item "$root\apps\desktop\src-tauri\licenses\*" "$stage\licenses"
+Copy-Item "$root\LICENSE" "$stage\licenses\desktop-asr.LICENSE.txt"
 # data フォルダがあると持ち運び版として動く（設定・バックアップ・ログ・WebView のデータをここに置く）。
 Copy-Item "$root\tools\package\portable-README.txt" "$stage\はじめにお読みください.txt"
 Set-Content -Encoding UTF8 "$stage\data\README.txt" "このフォルダにアプリのデータ（設定・バックアップ・ログ）が入ります。消すと初期状態に戻ります。"

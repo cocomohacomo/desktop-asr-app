@@ -101,5 +101,12 @@ GPT 側のコア作業（`docs/core-multistage-review-2026-12-17.md`, e1b67cd）
 | 5 MEM-002 | 実装済み（設計は core-multistage-review の進捗節） | 13d7b57 | UI 遅延時の滞留・取りこぼし音声を実機で |
 | 6 W1-3 | 実装済み（契約 0.32.0） | 4154e30 | Tauri 実機でドラッグ・Undo、文字時刻のある実データで拒否の出方 |
 | 7 型・ABI・外部更新 | 実装済み（契約 0.33.0） | c52012e | 配布 DLL での版照合、Windows・ネットワークドライブでの外部更新検知 |
-| 8 リリース CI 等 | 未着手 | | |
+| 8 リリース CI 等 | 実装済み（`release.yml`・`check-version.sh`・`third-party-notices.mjs`・「このアプリについて」・ASR 欠損の案内） | (this) | リリース CI の初回実行（シークレット `ASR_REPO_TOKEN` の登録が要る）、欠けた ZIP での起動確認 |
 | 9 計測・署名・実機 | 未着手 | | |
+
+### ステージ 8 のメモ
+
+- リリース CI（`.github/workflows/release.yml`）: タグ `v*` で下書きのリリース、手動実行で成果物だけ。ASR は非公開の sherpa-embed-asr を `tools/package/asr-source.env` のコミットに固定して Windows ランナーで作る（`pack_distro.ps1 -Flavor lib` → `stage-asr.ps1` → `asr_bundle_check` で版と同梱物を確認）。**リポジトリのシークレット `ASR_REPO_TOKEN`（sherpa-embed-asr を読めるトークン）が無いと最初の手順で止まる。**
+- 版: `tools/check-version.sh` が 3 か所の一致を CI で、タグとの一致をリリースで確かめる。版を上げるときは 3 か所を同時に。
+- ライセンス: `tools/package/third-party-notices.mjs` が Rust（Windows・Linux の実行時依存）と npm（本番依存）の表記を `src-tauri/licenses/third-party-notices.txt` に生成。依存を変えたら再生成（CI は `--check`）。ASR 側は配布物の `licenses`。どちらもインストーラ・ZIP に入り、設定の「このアプリについて」から読める。
+- 未決: WebView2 が無い PC へのインストールは今の設定（`downloadBootstrapper`）だとネットワークが要る。オフラインで入れるなら `offlineInstaller`（+約 130 MB）か、WebView2 を別に配る。

@@ -410,6 +410,20 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
   return {
     kind: "mock",
     contractVersion: async () => CONTRACT_VERSION,
+    // 「このアプリについて」の見本（プレビュー用）。
+    appInfo: async () => ({
+      version: "0.1.0",
+      asrVersion: "0.20.0",
+      asrProblem: null,
+      notices: [
+        { id: "app/desktop-asr.LICENSE.txt", group: "app", name: "desktop-asr.LICENSE.txt" },
+        { id: "app/third-party-notices.txt", group: "app", name: "third-party-notices.txt" },
+        { id: "asr/onnxruntime.LICENSE.txt", group: "asr", name: "onnxruntime.LICENSE.txt" },
+        { id: "asr/sherpa-onnx.LICENSE.txt", group: "asr", name: "sherpa-onnx.LICENSE.txt" },
+      ],
+    }),
+    readNotice: async (id: string) =>
+      `${id}\n\n（プレビューの見本です。アプリでは同梱のライセンス文書の本文を表示します。）`,
     // 試しの既存ファイル（上書きの事前確認を見るため）。
     pathExists: async (path: string) => MOCK_EXISTING_PATHS.includes(path),
     fileRoots: async () => MOCK_FILE_ROOTS,

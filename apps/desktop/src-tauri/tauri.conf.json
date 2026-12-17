@@ -35,6 +35,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "licenses/": "licenses/",
+      "../../../LICENSE": "licenses/desktop-asr.LICENSE.txt"
+    },
     "publisher": "desktop-asr",
     "category": "Productivity",
     "shortDescription": "ローカルで動く日本語の文字起こし・編集アプリ",

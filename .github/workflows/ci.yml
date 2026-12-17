@@ -55,6 +55,10 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # アプリの版が package.json・tauri.conf.json・Cargo.toml で揃っていること
+      - run: bash tools/check-version.sh
+      # 同梱するライセンス表記（licenses/third-party-notices.txt）が依存と一致すること
+      - run: node tools/package/third-party-notices.mjs --check
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

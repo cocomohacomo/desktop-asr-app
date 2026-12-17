@@ -88,7 +88,7 @@ const GUIDES: Record<string, NoticeGuide> = {
   asrUnavailable: {
     impact: "音声認識を使えません。",
     preserved: "録音・編集・保存はそのまま使えます。",
-    next: "認識設定の状態を確かめてください。",
+    next: "理由を確かめてください。同梱の音声認識が欠けているときは、ZIP 版は展開し直し、インストール版は入れ直してください。",
     action: "openAsrSettings",
   },
   asrInputLost: {

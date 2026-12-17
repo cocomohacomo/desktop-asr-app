@@ -1,5 +1,6 @@
 //! Tauri シェル。UI（ウェブビュー）とコアアクターを契約の型でつなぐだけにし、処理を持たない。
 
+mod about;
 mod applog;
 mod export_file;
 
@@ -324,15 +325,34 @@ impl Microphone for DefaultMicrophone {
 /// 環境変数で指定された ASR ライブラリとモデルを読み込む。
 fn load_asr(bundled: &[PathBuf]) -> Result<(Library, PathBuf), String> {
     let (lib, root) = asr_location(bundled)?;
-    let library = Library::load(Path::new(&lib))
-        .map_err(|e| format!("ASRライブラリを読み込めません: {e}"))?;
-    let missing = library
-        .bundle_check(Some(&root))
-        .map_err(|e| format!("ASRモデルを確認できません: {e}"))?;
+    let library = Library::load(Path::new(&lib)).map_err(|e| {
+        format!("同梱の音声認識ライブラリを読み込めません（{e}）。{REINSTALL_HINT}")
+    })?;
+    let missing = library.bundle_check(Some(&root)).map_err(|e| {
+        format!("同梱の音声認識のモデルを確かめられません（{e}）。{REINSTALL_HINT}")
+    })?;
     if !missing.is_empty() {
-        return Err(format!("ASRモデルが足りません: {}", missing.join(", ")));
+        return Err(missing_models_message(&missing));
     }
     Ok((library, root))
+}
+
+/// 同梱の音声認識が欠けている・壊れているときの案内（W3-4）。編集・録音・保存は使える。
+const REINSTALL_HINT: &str = "ZIP 版は展開し直し、インストール版は入れ直してください（編集・録音・保存はそのまま使えます）。";
+
+fn missing_models_message(missing: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let list = missing
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
+    let more = match missing.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" ほか {n} 件"),
+    };
+    format!("同梱の音声認識のモデルが欠けています（{list}{more}）。{REINSTALL_HINT}")
 }
 
 /// ASR ライブラリのファイル名（OS ごと）。
@@ -362,7 +382,7 @@ fn asr_location(bundled: &[PathBuf]) -> Result<(PathBuf, PathBuf), String> {
         }
     }
     Err(format!(
-        "ASRライブラリが見つかりません（同梱の asr フォルダ、または {LIB_ENV}・{ROOT_ENV}）。"
+        "同梱の音声認識（asr フォルダ）が見つかりません。{REINSTALL_HINT}"
     ))
 }
 
@@ -380,9 +400,20 @@ fn bundled_asr_dirs(resource_dir: Option<PathBuf>) -> Vec<PathBuf> {
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "wma"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "m4v", "webm", "avi", "wmv"];
 
-/// ファイルを選ぶ（OS の標準のダイアログ）。`kind` は選ぶものの種類、`multiple` は複数選ぶか。
-/// 選ばなければ `None`。`DESKTOP_ASR_PATH_PROMPT` があればダイアログを出さず `Err("prompt")`
-/// （UI がパスの入力欄で聞く。WebDriver の試験用）。
+/// 「このアプリについて」: 版・音声認識の状態・ライセンス文書の一覧。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn app_info(state: State<'_, about::AboutState>) -> about::AppInfo {
+    about::info(&state)
+}
+
+/// ライセンス文書を読む（一覧の `id` だけ）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+fn read_notice(state: State<'_, about::AboutState>, id: String) -> Result<String, String> {
+    about::read(&state, &id)
+}
+
 /// 上書きの事前確認用: パスにファイルが既にあるか。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
@@ -416,6 +447,9 @@ fn import_temp_dir() -> String {
     dir.display().to_string()
 }
 
+/// ファイルを選ぶ（OS の標準のダイアログ）。`kind` は選ぶものの種類、`multiple` は複数選ぶか。
+/// 選ばなければ `None`。`DESKTOP_ASR_PATH_PROMPT` があればダイアログを出さず `Err("prompt")`
+/// （UI がパスの入力欄で聞く。WebDriver の試験用）。
 #[tauri::command]
 async fn choose_paths(
     app: tauri::AppHandle,
@@ -613,19 +647,23 @@ fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
 }
 
 /// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
-fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
-    let handle = start_core_inner(data_dir, bundled);
+/// 起動したコアと、音声認識の状態（使えるなら `Ok((版, モデルの場所))`、使えなければ理由）。
+type AsrOutcome = Result<(String, PathBuf), String>;
+
+fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHandle, AsrOutcome) {
+    let (handle, asr) = start_core_inner(data_dir, bundled);
     let mut seen = Vec::new();
     handle.subscribe(Box::new(move |event| {
         applog::event(event, &mut seen);
         true
     }));
-    handle
+    (handle, asr)
 }
 
-fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandle {
+fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHandle, AsrOutcome) {
     match load_asr(bundled) {
         Ok((library, root)) => {
+            let outcome = Ok((library.info().version.clone(), root.clone()));
             applog::log(&format!(
                 "ASR: ライブラリ {}（話者分離 {}）、モデル {}",
                 library.info().version,
@@ -660,7 +698,7 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandl
                 },
                 EngineAvailability::Preparing,
             );
-            handle
+            (handle, outcome)
         }
         Err(reason) => {
             applog::log(&format!(
@@ -678,9 +716,9 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> CoreHandl
             // 音声認識が無くても、取り込み・録音（ジャーナルへの保全）・再生はできる。
             handle.attach(
                 devices(&handle, data_dir),
-                EngineAvailability::Unavailable(reason),
+                EngineAvailability::Unavailable(reason.clone()),
             );
-            handle
+            (handle, Err(reason))
         }
     }
 }
@@ -750,8 +788,31 @@ pub fn run() {
             if let Some(dir) = &portable {
                 applog::log(&format!("持ち運び版: データは {}", dir.display()));
             }
-            let bundled = bundled_asr_dirs(app.path().resource_dir().ok());
-            app.manage(CoreState(Arc::new(start_core(data_dir, &bundled))));
+            let resource_dir = app.path().resource_dir().ok();
+            let bundled = bundled_asr_dirs(resource_dir.clone());
+            let (core, asr) = start_core(data_dir, &bundled);
+            app.manage(CoreState(Arc::new(core)));
+            let mut notice_dirs: Vec<(&'static str, PathBuf)> =
+                about::app_notice_dirs(resource_dir.as_deref())
+                    .into_iter()
+                    .map(|dir| ("app", dir))
+                    .collect();
+            let (asr_version, asr_problem) = match asr {
+                Ok((version, root)) => {
+                    notice_dirs.push(("asr", root.join("licenses")));
+                    (Some(version), None)
+                }
+                Err(reason) => {
+                    // 認識は使えなくても、同梱の asr フォルダにライセンスがあれば見せる。
+                    notice_dirs.extend(bundled.iter().map(|dir| ("asr", dir.join("licenses"))));
+                    (None, Some(reason))
+                }
+            };
+            app.manage(about::AboutState {
+                asr_version,
+                asr_problem,
+                notice_dirs,
+            });
             app.manage(export_file::ExportGrants::default());
             Ok(())
         })
@@ -766,7 +827,9 @@ pub fn run() {
             path_exists,
             directory_writable,
             import_temp_dir,
-            write_export_file
+            write_export_file,
+            app_info,
+            read_notice
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できません");
@@ -775,6 +838,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::portable_data_in;
+
+    #[test]
+    fn 欠けたモデルの案内は数件だけ示して入れ直しを勧める() {
+        let missing: Vec<String> = (1..=5).map(|i| format!("models/m{i}.onnx")).collect();
+        let message = super::missing_models_message(&missing);
+        assert!(message.contains("models/m1.onnx、models/m2.onnx、models/m3.onnx ほか 2 件"));
+        assert!(message.contains("入れ直して"));
+        assert!(message.contains("編集・録音・保存はそのまま使えます"));
+    }
 
     #[test]
     fn 実行ファイルの隣にdataがあれば持ち運び版() {

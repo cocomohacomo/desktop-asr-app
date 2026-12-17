@@ -7,7 +7,7 @@ import type {
 } from "@desktop-asr/contract";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Backend, PathKind, Unsubscribe } from "./Backend.ts";
+import type { AppInfo, Backend, PathKind, Unsubscribe } from "./Backend.ts";
 
 export function createTauriBackend(): Backend {
   return {
@@ -27,6 +27,8 @@ export function createTauriBackend(): Backend {
         throw error;
       }
     },
+    appInfo: () => invoke<AppInfo>("app_info"),
+    readNotice: (id: string) => invoke<string>("read_notice", { id }),
     pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
     directoryWritable: (path: string) =>
       invoke<boolean>("directory_writable", { path }),

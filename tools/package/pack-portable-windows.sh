@@ -24,6 +24,10 @@ STAGE="$OUT/$NAME"
 rm -rf "$STAGE" "$OUT/$NAME.zip"; mkdir -p "$STAGE/data"
 cp "$BIN/desktop-asr.exe" "$BIN/WebView2Loader.dll" "$STAGE/"
 cp -r "$ASR" "$STAGE/asr"
+# アプリと依存のライセンス（W3-3）。ASR 一式のものは asr/licenses。
+mkdir -p "$STAGE/licenses"
+cp "$ROOT/apps/desktop/src-tauri/licenses/"* "$STAGE/licenses/"
+cp "$ROOT/LICENSE" "$STAGE/licenses/desktop-asr.LICENSE.txt"
 # data フォルダがあると持ち運び版として動く（設定・バックアップ・ログ・WebView のデータをここに置く）。
 cp "$ROOT/tools/package/portable-README.txt" "$STAGE/はじめにお読みください.txt"
 printf 'このフォルダにアプリのデータ（設定・バックアップ・ログ）が入ります。消すと初期状態に戻ります。\r\n' > "$STAGE/data/README.txt"
