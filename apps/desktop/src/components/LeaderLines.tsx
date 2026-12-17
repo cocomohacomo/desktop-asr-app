@@ -11,11 +11,7 @@ import {
   bandColor,
   leaderPath,
   pxPerSecond,
-  samplesAtY,
-  segmentAtTime,
   speakerColorIndex,
-  TIMELINE_PAD,
-  timelineScrollFor,
   timelineY,
 } from "../app/timelineView.ts";
 import styles from "./LeaderLines.module.css";
@@ -84,11 +80,6 @@ function firstSegmentBelow(
   return lo;
 }
 
-/** タイムラインの基準の高さ（表示範囲の上端から）。両端の余白の分だけ内側。 */
-function timelineAnchor(tl: HTMLElement, ratio: number): number {
-  return TIMELINE_PAD + ratio * (tl.clientHeight - 2 * TIMELINE_PAD);
-}
-
 function transcriptBody(gutter: HTMLElement | null): HTMLElement | null {
   return (
     gutter?.parentElement?.querySelector<HTMLElement>("[data-transcript-body]") ??
@@ -99,8 +90,8 @@ function transcriptBody(gutter: HTMLElement | null): HTMLElement | null {
 /**
  * タイムラインと本文のあいだのガター（APP-01 v3.0 段階 5）。
  * - 各帯から本文の発話の 1 行目へ引出線を引く。キャレットのある発話・選択中は濃く。
- * - 本文とタイムラインのスクロールを連動させる。本文の基準の高さ（スクロールの進み具合に応じて上端〜下端）
- *   にある時刻を、タイムラインの同じ割合の高さに置く。タイムラインを直接スクロールしたときは逆向きに合わせる。
+ * - 本文とタイムラインのスクロールを連動させる。本文の表示範囲の中央にある発話の引出線が水平になるように
+ *   タイムラインを動かす（発話のあいだは割合で補う）。タイムラインを直接スクロールしたときは逆向きに合わせる。
  */
 export function LeaderLines({
   document,
@@ -139,49 +130,86 @@ export function LeaderLines({
       expected.current.set(el, el.scrollTop);
     };
 
-    /** スクロールの進み具合（0〜1）。基準の高さを上端から下端へ移し、両端で端どうしがそろうようにする。 */
-    const progress = (el: HTMLElement) => {
-      const max = el.scrollHeight - el.clientHeight;
-      return max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0;
+    /** 本文・タイムラインを合わせる基準の高さ（画面上の y）。本文の表示範囲の中央。 */
+    const centerY = (body: HTMLElement) =>
+      body.getBoundingClientRect().top + body.clientTop + body.clientHeight / 2;
+
+    /** 帯の引出線の起点（タイムラインの中身の上端からの y）。 */
+    const bandY = (segment: SegmentView, rate: number, pps: number) => {
+      const top = timelineY(segment.start, rate, pps);
+      const bottom = timelineY(segment.end, rate, pps);
+      return top + Math.min(4, (bottom - top) / 2);
     };
 
-    /** 本文の基準の高さにある時刻を、タイムラインの同じ割合の高さに置く。 */
+    /** 中央の前後の 2 発話（1 行目の中央どうし）と、そのあいだの割合。 */
+    const textBracket = (segments: readonly SegmentView[], y: number) => {
+      let lo = 0;
+      let hi = segments.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const box = segmentBox(segments[mid]!.id);
+        if (box && box.firstLine <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      const i = Math.max(0, lo - 1);
+      const j = Math.min(segments.length - 1, i + 1);
+      const a = segmentBox(segments[i]!.id);
+      const b = segmentBox(segments[j]!.id);
+      if (!a || !b) return null;
+      const t =
+        j === i || b.firstLine <= a.firstLine
+          ? 0
+          : Math.min(1, Math.max(0, (y - a.firstLine) / (b.firstLine - a.firstLine)));
+      return { i, j, t, a: a.firstLine, b: b.firstLine };
+    };
+
+    /**
+     * 本文の中央にある発話の引出線が水平になるようにタイムラインを動かす。
+     * 中央が 2 つの発話の 1 行目のあいだにあるときは、帯の位置を割合で補って滑らかにつなぐ。
+     */
     const syncFromText = () => {
       const { segments, rate, pps } = state.current;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
-      const ratio = progress(body);
-      const b = body.getBoundingClientRect();
-      const anchor = b.top + body.clientHeight * ratio;
-      const index = firstSegmentBelow(segments, anchor);
-      const segment = segments[Math.min(index, segments.length - 1)]!;
-      const box = segmentBox(segment.id);
-      if (!box) return;
-      const fraction =
-        index >= segments.length
-          ? 1
-          : Math.min(1, Math.max(0, (anchor - box.top) / Math.max(1, box.bottom - box.top)));
-      setScroll(
-        tl,
-        timelineScrollFor(segment, fraction, timelineAnchor(tl, ratio), rate, pps),
-      );
+      const anchor = centerY(body);
+      const hit = textBracket(segments, anchor);
+      if (!hit) return;
+      const ya = bandY(segments[hit.i]!, rate, pps);
+      const yb = bandY(segments[hit.j]!, rate, pps);
+      // 前の発話より上（先頭の発話の 1 行目が中央より下）なら、その差だけずらす。
+      const before = hit.i === 0 && anchor < hit.a ? anchor - hit.a : 0;
+      const target = ya + (yb - ya) * hit.t + before;
+      const t = tl.getBoundingClientRect();
+      setScroll(tl, target - (anchor - t.top - tl.clientTop));
     };
 
-    /** タイムラインの基準の高さにある時刻へ本文を動かす。 */
+    /** タイムラインの中央の高さにある帯の発話の 1 行目を本文の中央へ動かす（syncFromText の逆）。 */
     const syncFromTimeline = () => {
       const { segments, rate, pps } = state.current;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
-      if (!tl || !body) return;
-      const ratio = progress(tl);
-      const y = tl.scrollTop + timelineAnchor(tl, ratio);
-      const hit = segmentAtTime(segments, samplesAtY(y, rate, pps));
-      if (!hit) return;
-      const box = segmentBox(segments[hit.index]!.id);
-      if (!box) return;
-      const anchor = body.getBoundingClientRect().top + body.clientHeight * ratio;
-      const target = box.top + (box.bottom - box.top) * hit.fraction;
+      if (!tl || !body || segments.length === 0) return;
+      const anchor = centerY(body);
+      const t = tl.getBoundingClientRect();
+      const y = tl.scrollTop + (anchor - t.top - tl.clientTop);
+      let lo = 0;
+      let hi = segments.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bandY(segments[mid]!, rate, pps) <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      const i = Math.max(0, lo - 1);
+      const j = Math.min(segments.length - 1, i + 1);
+      const ya = bandY(segments[i]!, rate, pps);
+      const yb = bandY(segments[j]!, rate, pps);
+      const a = segmentBox(segments[i]!.id);
+      const b = segmentBox(segments[j]!.id);
+      if (!a || !b) return;
+      const ratio = j === i || yb <= ya ? 0 : Math.min(1, Math.max(0, (y - ya) / (yb - ya)));
+      const before = i === 0 && y < ya ? y - ya : 0;
+      const target = a.firstLine + (b.firstLine - a.firstLine) * ratio + before;
       setScroll(body, body.scrollTop + (target - anchor));
     };
 
@@ -312,6 +340,7 @@ export function LeaderLines({
         {lines.map((line) => (
           <path
             key={line.id}
+            data-leader={line.id}
             d={line.d}
             stroke={line.color}
             className={[
