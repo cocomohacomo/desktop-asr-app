@@ -220,14 +220,23 @@ fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
 /// WAV の fmt チャンクに書く byte rate と block align を検証する。
 fn wav_format_fields(rate: u32, channels: u16) -> VdocResult<(u32, u16)> {
     if rate == 0 || channels == 0 {
-        return fail(VdocErrorKind::Io, "録音のサンプルレートまたはチャンネル数が不正です。");
+        return fail(
+            VdocErrorKind::Io,
+            "録音のサンプルレートまたはチャンネル数が不正です。",
+        );
     }
     let block = u32::from(channels) * 4;
     let byte_rate = rate.checked_mul(block).ok_or_else(|| {
-        VdocError::new(VdocErrorKind::Io, "録音の WAV byte rate が上限を超えています。")
+        VdocError::new(
+            VdocErrorKind::Io,
+            "録音の WAV byte rate が上限を超えています。",
+        )
     })?;
     let block_align = u16::try_from(block).map_err(|_| {
-        VdocError::new(VdocErrorKind::Io, "録音の WAV block align が上限を超えています。")
+        VdocError::new(
+            VdocErrorKind::Io,
+            "録音の WAV block align が上限を超えています。",
+        )
     })?;
     Ok((byte_rate, block_align))
 }
