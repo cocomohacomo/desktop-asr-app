@@ -153,6 +153,8 @@ impl<X> UndoHistory<X> {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.undo.shrink_to_fit();
+        self.redo.shrink_to_fit();
     }
 }
 
