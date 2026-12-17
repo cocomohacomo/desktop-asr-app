@@ -12,8 +12,22 @@ import type {
   RecognitionMode,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import {
+  AudioLines,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  DatabaseBackup,
+  Keyboard,
+  Mic,
+  Monitor,
+  Save,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { loadPref, savePref } from "../app/localPref.ts";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
   DEFAULT_LINE_HEIGHT,
@@ -124,19 +138,65 @@ function applyLabel(apply: AsrSettingsView["engine"]): string {
 
 type ProjectSetting = "normalize" | "english" | "speakers";
 
+/** 画面いっぱいの設定（ワークスペース）では、節を開閉しないカードにする。 */
+const CardSections = createContext(false);
+
+/** 歯車のパネルで節を開いているか（この PC に覚える。無ければ既定）。 */
+const SECTION_OPEN_KEY = "desktop-asr.settingsSections";
+function loadSectionOpen(title: string, fallback: boolean): boolean {
+  const raw = loadPref(SECTION_OPEN_KEY);
+  if (!raw) return fallback;
+  try {
+    const value = (JSON.parse(raw) as Record<string, boolean>)[title];
+    return typeof value === "boolean" ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function saveSectionOpen(title: string, open: boolean) {
+  let all: Record<string, boolean> = {};
+  try {
+    all = JSON.parse(loadPref(SECTION_OPEN_KEY) ?? "{}") as Record<string, boolean>;
+  } catch {
+    all = {};
+  }
+  all[title] = open;
+  savePref(SECTION_OPEN_KEY, JSON.stringify(all));
+}
+
 function Section({
   title,
+  icon: Icon,
   defaultOpen,
   info,
   children,
 }: {
   title: string;
+  icon: LucideIcon;
+  /** 歯車のパネルで最初に開いておくか（開け閉めはこの PC に覚える）。 */
   defaultOpen: boolean;
   /** 見出しの横の補足（範囲の説明など）。 */
   info?: ReactNode;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const card = useContext(CardSections);
+  const [open, setOpenState] = useState(() => loadSectionOpen(title, defaultOpen));
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    saveSectionOpen(title, next);
+  };
+  if (card) {
+    return (
+      <section className={styles.card} aria-label={title}>
+        <h2 className={styles.cardTitle}>
+          <Icon size={18} aria-hidden="true" />
+          {title}
+          {info && <InfoTip label={`${title}の設定の範囲`}>{info}</InfoTip>}
+        </h2>
+        <div className={styles.cardBody}>{children}</div>
+      </section>
+    );
+  }
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section className={styles.section}>
@@ -145,7 +205,7 @@ function Section({
           type="button"
           className={styles.sectionHeader}
           aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => setOpen(!open)}
         >
           <Chevron size={14} aria-hidden="true" />
           {title}
@@ -217,6 +277,7 @@ export function AsrSettingsPane({
     <>
       <Section
         title="音声入力"
+        icon={Mic}
         defaultOpen={false}
         info={<span>アプリ共通です。録音に使うデバイスとチャンネルを選び、入力レベルを確認します。</span>}
       >
@@ -229,6 +290,7 @@ export function AsrSettingsPane({
 
       <Section
         title="保存とバックアップ"
+        icon={Save}
         defaultOpen={false}
         info={<span>アプリ共通です。プロジェクトごとの保存履歴とバックアップの一覧はホームにあります。</span>}
       >
@@ -237,6 +299,7 @@ export function AsrSettingsPane({
 
       <Section
         title="キーボードショートカット"
+        icon={Keyboard}
         defaultOpen={false}
         info={<span>アプリ共通です。編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
@@ -245,6 +308,7 @@ export function AsrSettingsPane({
 
       <Section
         title="設定とデータの管理"
+        icon={DatabaseBackup}
         defaultOpen={false}
         info={<span>アプリ共通の設定の書き出し・取り込みと、辞書と用語を保存する DB のバックアップです。</span>}
       >
@@ -307,6 +371,7 @@ export function AsrSettingsPane({
 
   if (!settings) {
     return (
+      <CardSections.Provider value={page}>
       <aside className={paneClass} aria-label="設定">
         {!page && header}
         <div className={styles.body}>
@@ -314,6 +379,7 @@ export function AsrSettingsPane({
           {extras}
         </div>
       </aside>
+      </CardSections.Provider>
     );
   }
 
@@ -398,6 +464,7 @@ export function AsrSettingsPane({
   const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
 
   return (
+    <CardSections.Provider value={page}>
     <aside className={paneClass} aria-label="設定">
       {!page && header}
       <div className={styles.body}>
@@ -405,7 +472,7 @@ export function AsrSettingsPane({
           <p className={styles.warn}>{settings.storageProblem}</p>
         )}
 
-        <Section title="表示" defaultOpen>
+        <Section title="表示" icon={Monitor} defaultOpen>
             {lineHeight != null && onLineHeight && (
               <div className={styles.field}>
                 <div className={styles.fieldHead}>
@@ -504,6 +571,7 @@ export function AsrSettingsPane({
 
         <Section
           title="認識"
+          icon={AudioLines}
           defaultOpen
           info={
             <>
@@ -673,7 +741,8 @@ export function AsrSettingsPane({
 
         <Section
           title="話者・辞書"
-          defaultOpen
+          icon={Users}
+          defaultOpen={false}
           info={<span>区切り線より下（ホットワード・用語の候補）はアプリ共通です。</span>}
         >
           {projectToggle(
@@ -879,6 +948,7 @@ export function AsrSettingsPane({
 
         <Section
           title="エンジン"
+          icon={Cpu}
           defaultOpen={engineRows.some((r) => r.tone === "limited")}
           info={<span>区切り線より下は共通既定で、新しいプロジェクトにも使います。</span>}
         >
@@ -916,6 +986,7 @@ export function AsrSettingsPane({
         {extras}
       </div>
     </aside>
+    </CardSections.Provider>
   );
 }
 

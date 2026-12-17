@@ -150,7 +150,7 @@ export function AppHeader({
         )}
         <IconButton
           icon={Search}
-          label="検索・履歴"
+          label="本文内を検索（Ctrl+F）"
           pressed={searchOpen}
           aria-expanded={searchOpen}
           onClick={onToggleSearch}

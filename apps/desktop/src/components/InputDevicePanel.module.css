@@ -83,3 +83,11 @@
 .meterClip {
   background: var(--state-error);
 }
+
+/* 設定の「音声入力」の中身（見出しと枠は設定の節が持つ）。 */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}

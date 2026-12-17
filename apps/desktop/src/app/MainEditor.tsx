@@ -24,7 +24,6 @@ import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
-import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
@@ -56,7 +55,8 @@ import {
   type SaveBanner,
   type SaveSnapshot,
 } from "./editorState.ts";
-import { formatClock } from "./format.ts";
+import { formatClock, formatShort } from "./format.ts";
+import { graphemeSlice } from "./textOffsets.ts";
 import type { NoticeAction } from "./noticeGuide.ts";
 import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import transcriptStyles from "../components/Transcript.module.css";
@@ -162,6 +162,8 @@ export function MainEditor({
   const [find, setFind] = useState<{ open: boolean; query: string; index: number }>(
     { open: false, query: "", index: -1 },
   );
+  /** 検索の一致の一覧を開いているか（ヘッダーの検索ボタン・Ctrl+Shift+F で開く）。 */
+  const [findList, setFindList] = useState(false);
   const findInputRef = useRef<HTMLInputElement>(null);
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
@@ -176,8 +178,6 @@ export function MainEditor({
     setFocusSegmentId(null);
     queueMicrotask(() => setFocusSegmentId(segmentId));
   };
-  /** 検索・履歴（重ねて出すパネル）。 */
-  const [searchOpen, setSearchOpen] = useState(false);
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -449,6 +449,21 @@ export function MainEditor({
     () => findMatches(segments, find.query),
     [find.query, segments],
   );
+  const findResults = useMemo(() => {
+    if (!findList) return [];
+    const byId = new Map(segments.map((seg) => [seg.id, seg]));
+    const rate = session.document?.audio?.sampleRate ?? 16_000;
+    return findMatchesList.map((m) => {
+      const seg = byId.get(m.segmentId);
+      const text = seg?.text ?? "";
+      return {
+        time: seg ? formatShort(seg.start, rate) : "",
+        before: graphemeSlice(text, Math.max(0, m.from - 12), m.from),
+        hit: graphemeSlice(text, m.from, m.to),
+        after: graphemeSlice(text, m.to, m.to + 24),
+      };
+    });
+  }, [findList, findMatchesList, segments, session.document?.audio?.sampleRate]);
   /** 検索バーを開く前の本文の選択（一致を選ばずに閉じたら戻す）。 */
   const findSavedRange = useRef<Range | null>(null);
   const restoreRange = (range: Range | null) => {
@@ -617,7 +632,8 @@ export function MainEditor({
         stepFind(-1);
         return;
       case "searchHistory":
-        setSearchOpen(true);
+        setFindList(true);
+        openFind();
         return;
       case "openSettings":
         setSettingsOpen((v) => !v);
@@ -710,14 +726,14 @@ export function MainEditor({
           redoLabel={session.redoLabel}
           saving={saving}
           readOnly={readOnly}
-          searchOpen={searchOpen}
+          searchOpen={find.open}
           controls={headerActions}
           onSave={onSave}
           onSaveAs={onSaveAs}
           onUndo={() => void session.run({ type: "Undo" })}
           onRedo={() => void session.run({ type: "Redo" })}
           onGoHome={onGoHome}
-          onToggleSearch={() => setSearchOpen((v) => !v)}
+          onToggleSearch={() => (find.open ? closeFind(false) : openFind())}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
@@ -750,6 +766,10 @@ export function MainEditor({
               onQuery={(query) => setFind({ open: true, query, index: -1 })}
               onStep={stepFind}
               onClose={closeFind}
+              listOpen={findList}
+              onToggleList={() => setFindList((v) => !v)}
+              results={findResults}
+              onPick={showMatch}
             />
           )}
           <Timeline
@@ -1065,23 +1085,6 @@ export function MainEditor({
               onCommand={session.run}
               onClose={() => setSpeakerManagerOpen(false)}
               selectedSegmentIds={[...selectedSegments]}
-            />
-          </SettingsPanel>
-        )}
-        {searchOpen && (
-          <SettingsPanel
-            label="検索・履歴"
-            onClose={() => setSearchOpen(false)}
-          >
-            <SearchHistoryPanel
-              document={session.document}
-              project={session.project}
-              onCommand={session.run}
-              onJumpToSegment={(id) => {
-                setFocusSegmentId(id);
-                setSearchOpen(false);
-              }}
-              onBack={() => setSearchOpen(false)}
             />
           </SettingsPanel>
         )}

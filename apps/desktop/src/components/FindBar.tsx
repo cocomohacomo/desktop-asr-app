@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronUp, List, X } from "lucide-react";
 import { useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
 import type { TextMatch } from "../app/findInText.ts";
@@ -15,7 +15,23 @@ export interface FindBarProps {
   onStep: (direction: 1 | -1) => void;
   /** 閉じる。`select` なら、いまの一致を本文で選んだ状態にする。 */
   onClose: (select: boolean) => void;
+  /** 一致の一覧（時刻と前後の文字）。開いているときだけ出す。 */
+  listOpen: boolean;
+  onToggleList: () => void;
+  results: readonly FindResult[];
+  /** 一覧から一致を選ぶ（本文をそこへ）。 */
+  onPick: (index: number) => void;
 }
+
+export interface FindResult {
+  time: string;
+  before: string;
+  hit: string;
+  after: string;
+}
+
+/** 一覧に出す一致の数の上限。 */
+const MAX_LIST = 200;
 
 /** 本文要素の中の一致の Range。 */
 export function matchRange(match: TextMatch): Range | null {
@@ -48,7 +64,8 @@ function registry(): { highlights: HighlightRegistry; Highlight: HighlightCtor }
 const MAX_HIGHLIGHTS = 2000;
 
 /**
- * 本文内の検索バー（v3.0 §5.6）。Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じて一致を選ぶ。
+ * 本文内の検索（v3.0 §5.6）。Ctrl+F とヘッダーの検索ボタンの両方から開く。
+ * Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じて一致を選ぶ。一覧ボタンで一致を時刻つきで並べる。
  * 一致は CSS Custom Highlight で塗る（本文の DOM は変えない）。
  */
 export function FindBar({
@@ -59,6 +76,10 @@ export function FindBar({
   onQuery,
   onStep,
   onClose,
+  listOpen,
+  onToggleList,
+  results,
+  onPick,
 }: FindBarProps) {
   useEffect(() => {
     const reg = registry();
@@ -81,11 +102,12 @@ export function FindBar({
 
   return (
     <div
-      className={styles.bar}
+      className={styles.wrap}
       role="search"
       aria-label="本文内を検索"
       data-shortcut-context="find"
     >
+    <div className={styles.bar}>
       <input
         ref={inputRef}
         className={styles.input}
@@ -124,7 +146,41 @@ export function FindBar({
         disabled={matches.length === 0}
         onClick={() => onStep(1)}
       />
+      <IconButton
+        icon={List}
+        label="一致の一覧"
+        pressed={listOpen}
+        aria-expanded={listOpen}
+        onClick={onToggleList}
+      />
       <IconButton icon={X} label="閉じる（Esc）" onClick={() => onClose(false)} />
+    </div>
+    {listOpen && query !== "" && (
+      <ol className={styles.list} aria-label="一致の一覧">
+        {results.slice(0, MAX_LIST).map((r, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              className={[styles.result, i === index ? styles.current : ""]
+                .filter(Boolean)
+                .join(" ")}
+              onClick={() => onPick(i)}
+            >
+              <span className={styles.time}>{r.time}</span>
+              <span className={styles.snippet}>
+                {r.before}
+                <mark>{r.hit}</mark>
+                {r.after}
+              </span>
+            </button>
+          </li>
+        ))}
+        {results.length === 0 && <li className={styles.empty}>一致なし</li>}
+        {results.length > MAX_LIST && (
+          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（F3 で順に移れます）</li>
+        )}
+      </ol>
+    )}
     </div>
   );
 }

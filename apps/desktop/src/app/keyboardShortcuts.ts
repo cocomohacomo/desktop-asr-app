@@ -149,7 +149,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "searchHistory",
-    label: "検索・履歴（全体）",
+    label: "検索の一致を一覧",
     category: "検索",
     defaults: ["Ctrl+Shift+F"],
   },

@@ -90,6 +90,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Enter / F3", "次の一致"),
         ...fixed("Shift+Enter / Shift+F3", "前の一致"),
         ...fixed("Esc", "閉じて一致を選ぶ"),
+        ...k("searchHistory", "一致の一覧"),
       ];
     case "menu":
       return [

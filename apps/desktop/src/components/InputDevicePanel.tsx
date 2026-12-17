@@ -9,7 +9,6 @@ import { toggleChannel } from "../app/inputLevel.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { Button } from "./Button.tsx";
 import styles from "./InputDevicePanel.module.css";
-import ws from "./WorkspaceCards.module.css";
 
 export interface InputDevicePanelProps {
   inputDevices: InputDevicesView | null;
@@ -108,8 +107,7 @@ export function InputDevicePanel({
   };
 
   return (
-    <section className={ws.panel} aria-label="音声入力デバイス">
-      <h2 className={ws.panelTitle}>音声入力デバイス</h2>
+    <section className={styles.panel} aria-label="音声入力デバイス">
       <div className={styles.row}>
         <select
           className={styles.select}

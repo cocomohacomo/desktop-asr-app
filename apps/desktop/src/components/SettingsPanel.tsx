@@ -16,7 +16,7 @@ export function SettingsPanel({
   children,
 }: {
   onClose: () => void;
-  /** ダイアログの名前（検索・履歴にも使う）。 */
+  /** ダイアログの名前。 */
   label?: string;
   children: ReactNode;
 }) {

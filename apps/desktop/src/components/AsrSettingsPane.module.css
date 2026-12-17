@@ -298,16 +298,42 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-/* ワークスペースの設定（画面いっぱい）。読みやすい幅に収める。 */
+/* ワークスペースの設定（画面いっぱい）: 節をカードにして 1 列に並べる（ほかのワークスペースの画面と同じ形）。 */
 .page {
   height: auto;
   min-height: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md, 8px);
+  border: 0;
+  background: transparent;
 }
 
 .page .body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   overflow: visible;
+}
+
+.card {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+
+.cardTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.cardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .backupList {

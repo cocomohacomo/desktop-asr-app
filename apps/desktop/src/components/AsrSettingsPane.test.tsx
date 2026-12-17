@@ -9,10 +9,11 @@ import {
 import { AsrSettingsPane } from "./AsrSettingsPane.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 
-const render = () =>
+const render = (page = false) =>
   renderToStaticMarkup(
     <SettingsPanel onClose={() => {}}>
       <AsrSettingsPane
+        page={page}
         settings={defaultAsrSettings(defaultDictionaries())}
         features={defaultFeatures()}
         onCommand={async () => ({ status: "accepted" })}
@@ -35,13 +36,17 @@ describe("AsrSettingsPane", () => {
     expect(html).toContain('aria-modal="true"');
   });
 
-  it("基本・詳細の切り替えはなく、ホットワードや共通既定も常に出す", () => {
-    const html = render();
+  it("ワークスペースではカードにして、ホットワードや共通既定まですべて出す", () => {
+    const html = render(true);
     expect(html).not.toContain("aria-pressed");
     expect(html).toContain("ホットワード");
     expect(html).toContain("既定の認識モード");
     expect(html).not.toContain("共通既定（すべてのプロジェクト）");
     expect(html).toContain('aria-label="認識の設定の範囲"');
     expect(html).toContain("話者ライブラリ");
+    expect(html).not.toMatch(/sectionHeader/);
+    for (const title of ["音声入力", "保存とバックアップ", "キーボードショートカット", "設定とデータの管理"]) {
+      expect(html).toContain(`aria-label="${title}"`);
+    }
   });
 });

@@ -38,7 +38,12 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-auto-rows: 21px;
+  align-content: start;
   gap: 4px 24px;
+  /* 文脈で項目の数が変わっても高さを変えない（本文とタイムラインが動かないように）。4 行分。 */
+  height: calc(4 * 21px + 3 * 4px);
+  overflow-y: auto;
   margin: 0;
   padding: 0;
   list-style: none;
