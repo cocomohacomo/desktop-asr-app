@@ -25,6 +25,8 @@ pub struct TranscriptDocument {
     segments: Vec<Arc<Segment>>,
     lineage: Vec<Arc<LineageRecord>>,
     index: HashMap<SegmentId, usize>,
+    chunk_index: HashMap<ChunkId, usize>,
+    used_ids: HashSet<Id16>,
 }
 
 impl TranscriptDocument {
@@ -56,6 +58,14 @@ impl TranscriptDocument {
             }
         }
 
+        let chunk_index = chunks
+            .iter()
+            .enumerate()
+            .map(|(i, chunk)| (chunk.id, i))
+            .collect();
+        let mut used_ids = HashSet::new();
+        used_ids.extend(chunks.iter().map(|chunk| chunk.id.0));
+
         let mut index = HashMap::with_capacity(segments.len());
         for (i, segment) in segments.iter().enumerate() {
             if index.insert(segment.id(), i).is_some() {
@@ -64,6 +74,8 @@ impl TranscriptDocument {
                     format!("発話 ID が重複しています: {}", segment.id()),
                 );
             }
+
+            used_ids.insert(segment.id().0);
 
             // Chunk は開始位置順・非重複なので、Segment の開始位置より後ろに
             // 終端がある最初の Chunk だけを調べれば交差判定できる。
@@ -86,12 +98,19 @@ impl TranscriptDocument {
             }
         }
 
+        for record in &lineage {
+            used_ids.extend(record.source_ids.iter().copied());
+            used_ids.extend(record.result_ids.iter().copied());
+        }
+
         Ok(Self {
             sample_rate,
             chunks,
             segments,
             lineage,
             index,
+            chunk_index,
+            used_ids,
         })
     }
 
@@ -132,24 +151,23 @@ impl TranscriptDocument {
     }
 
     pub fn chunk(&self, id: ChunkId) -> Option<&Chunk> {
-        self.chunks.iter().find(|c| c.id == id)
+        self.chunk_index.get(&id).map(|index| &self.chunks[*index])
     }
 
     /// IDが文書内（Chunk・Segment・系譜の旧ID含む）で使用済みか。新規ID生成時の重複検査に使う。
     pub fn is_id_taken(&self, id: Id16) -> bool {
-        self.chunks.iter().any(|c| c.id.0 == id)
-            || self.segments.iter().any(|s| s.id().0 == id)
-            || self
-                .lineage
-                .iter()
-                .any(|l| l.source_ids.contains(&id) || l.result_ids.contains(&id))
+        self.used_ids.contains(&id)
     }
 
     /// 範囲と交差するChunk（開始位置順）。
     pub fn chunks_intersecting(&self, range: SampleRange) -> Vec<Chunk> {
-        self.chunks
+        let first_possible = self
+            .chunks
+            .partition_point(|chunk| chunk.range.end() <= range.start());
+        self.chunks[first_possible..]
             .iter()
-            .filter(|c| c.range.intersects(&range))
+            .take_while(|chunk| chunk.range.start() < range.end())
+            .filter(|chunk| chunk.range.intersects(&range))
             .copied()
             .collect()
     }
@@ -162,6 +180,9 @@ impl TranscriptDocument {
     }
 
     /// Chunkに関連するSegment（文書順）。
+    ///
+    /// Segmentは文書順で時間順とは限らないため、時間検索用indexを導入する場合も
+    /// 結果順序の復元コストと追加メモリを実測してから判断する。現状は線形走査を維持する。
     pub fn segments_of(&self, id: ChunkId) -> Vec<Arc<Segment>> {
         let Some(chunk) = self.chunk(id) else {
             return Vec::new();
