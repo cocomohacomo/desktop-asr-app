@@ -205,7 +205,6 @@ fn 使用済みidには系譜の旧idも含む() {
     assert!(!d.is_id_taken(SegmentId::parse("zzzzzzzzzzzzzzzz").unwrap().0));
 }
 
-
 #[test]
 fn segmentの文書順が時間順でなくてもchunk関連を検証できる() {
     let result = create(
