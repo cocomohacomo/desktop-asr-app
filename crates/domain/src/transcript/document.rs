@@ -38,9 +38,9 @@ impl TranscriptDocument {
     ) -> DomainResult<Self> {
         chunks.sort_by_key(|c| c.range.start());
 
-        let mut chunk_ids = HashSet::new();
+        let mut chunk_index = HashMap::with_capacity(chunks.len());
         for (i, chunk) in chunks.iter().enumerate() {
-            if !chunk_ids.insert(chunk.id) {
+            if chunk_index.insert(chunk.id, i).is_some() {
                 return fail(
                     ErrorKind::DuplicateId,
                     format!("チャンク ID が重複しています: {}", chunk.id),
@@ -58,12 +58,7 @@ impl TranscriptDocument {
             }
         }
 
-        let chunk_index = chunks
-            .iter()
-            .enumerate()
-            .map(|(i, chunk)| (chunk.id, i))
-            .collect();
-        let mut used_ids = HashSet::new();
+        let mut used_ids = HashSet::with_capacity(chunks.len().saturating_add(segments.len()));
         used_ids.extend(chunks.iter().map(|chunk| chunk.id.0));
 
         let mut index = HashMap::with_capacity(segments.len());
