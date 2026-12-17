@@ -22,7 +22,9 @@ const LICENSE_FILE = /^(licen[cs]e|copying|notice|unlicense)/i;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function run(cmd, args, cwd = root) {
-  return execFileSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  // Windows の pnpm は pnpm.cmd で、.cmd はシェル経由でないと起動できない（引数は固定の値だけ）。
+  const shell = process.platform === "win32" && cmd === "pnpm";
+  return execFileSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, shell });
 }
 
 function rustPackages() {
@@ -101,7 +103,7 @@ function fallbackText(pkg) {
     pkg.authors.length > 0 ? `Copyright (c) ${pkg.authors.join(", ")}\n\n` : "";
   for (const id of ["MIT", "BSD-3-Clause", "Apache-2.0"]) {
     if (ids.includes(id)) {
-      const body = readFileSync(join(texts, `${id}.txt`), "utf8").trim();
+      const body = readFileSync(join(texts, `${id}.txt`), "utf8").replace(/\r\n/g, "\n").trim();
       return `${id}（パッケージにライセンスのファイルが無いため標準の本文）\n\n${copyright}${body}`;
     }
   }
@@ -155,7 +157,8 @@ function render() {
 
 const text = render();
 if (process.argv.includes("--check")) {
-  const current = existsSync(out) ? readFileSync(out, "utf8") : "";
+  // Windows の checkout（autocrlf）では改行が CRLF になるので、比べる前に LF へそろえる。
+  const current = existsSync(out) ? readFileSync(out, "utf8").replace(/\r\n/g, "\n") : "";
   if (current !== text) {
     console.error(
       `${out} が依存と合っていません。node tools/package/third-party-notices.mjs で作り直してください。`,
