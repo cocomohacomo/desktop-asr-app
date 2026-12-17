@@ -40,6 +40,7 @@ import {
   TIMELINE_PAD as PAD,
   TIMELINE_ZOOM_PX_PER_SEC,
   timelineY,
+  segmentAtTime,
   visibleRange,
 } from "../app/timelineView.ts";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
@@ -451,7 +452,11 @@ export function Timeline({
             if (event.target !== event.currentTarget) return;
             const rect = event.currentTarget.getBoundingClientRect();
             const y = event.clientY - rect.top - PAD;
-            onSeek(Math.max(0, Math.min(totalSamples, (y / pps) * rate)));
+            const samples = Math.max(0, Math.min(totalSamples, (y / pps) * rate));
+            // その時刻の発話（あいだなら次の発話）へ本文を移し、再生位置もそこへ。
+            const hit = segmentAtTime(segments, samples);
+            if (hit) onJump(segments[hit.index]!.id, samples);
+            else onSeek(samples);
           }}
         >
           {!compact &&

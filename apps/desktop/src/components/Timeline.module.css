@@ -83,7 +83,12 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  /* スクロールバーは引出線に重なるので出さない（ホイール・本文との連動で動かす）。 */
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .track {
@@ -259,14 +264,6 @@
 
 .compact .head,
 .compact .status {
-  display: none;
-}
-
-.compact .scroll {
-  scrollbar-width: none;
-}
-
-.compact .scroll::-webkit-scrollbar {
   display: none;
 }
 
