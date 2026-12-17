@@ -34,7 +34,7 @@ where
     }
     black_box(matched);
     started.elapsed().as_nanos()
-        / u128::try_from(segments.len()).expect("segment count fits u128")
+        / u128::from(segments.len())
 }
 
 fn median_ns_per_lookup<F>(
