@@ -396,6 +396,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           onSaveAs={onSaveAs}
           onGoHome={() => setScreen("home")}
           onOpenLibraries={(tab) => openLibraries(tab, "editor")}
+          askPath={(kind) => askPath(kind)}
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
@@ -423,16 +424,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           askPath={(kind) => askPath(kind)}
           askPassphrase={() => askPrompt({ type: "passphrase" })}
           backend={backend}
-          onOpenSetting={(target) => {
-            if (target.kind === "library") setLibraryTab(target.tab);
-            else if (target.kind === "home") setScreen("home");
-            else if (session.document) {
-              setScreen("editor");
-              if (target.kind === "asrPane") {
-                setAsrSettingsRequest((n) => n + 1);
-              }
-            }
-          }}
+          status={session.status}
+          keyBindings={session.keyBindings}
+          backups={session.backups}
         />
       )}
 

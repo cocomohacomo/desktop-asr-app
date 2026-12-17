@@ -5,7 +5,6 @@ import type {
   ProjectView,
 } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
-import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 import styles from "./HomeScreen.module.css";
 
@@ -15,23 +14,8 @@ export interface ProjectCareProps {
   onCommand: (command: Command) => Promise<CommandResult>;
 }
 
-/** ホームの折りたたみ: 開いているプロジェクトの保存履歴・バックアップ・自動保存（APP-08 / APP-17）。 */
+/** ホームの折りたたみ: 開いているプロジェクトの保存履歴とバックアップ（APP-08 / APP-17）。間隔は設定で変える。 */
 export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
-  const savedInterval = backups?.intervalMinutes ?? 30;
-  // 入力中の値。確定（フォーカスを外す・Enter）で送り、コアの値が変わったら追従する。
-  const [intervalDraft, setIntervalDraft] = useState(String(savedInterval));
-  useEffect(() => setIntervalDraft(String(savedInterval)), [savedInterval]);
-  const commitInterval = () => {
-    const minutes = Number(intervalDraft);
-    if (intervalDraft.trim() === "" || !Number.isFinite(minutes)) {
-      setIntervalDraft(String(savedInterval));
-      return;
-    }
-    if (minutes === savedInterval) return;
-    void onCommand({ type: "SetBackupInterval", minutes }).then((result) => {
-      if (result.status !== "accepted") setIntervalDraft(String(savedInterval));
-    });
-  };
   return (
     <details className={styles.details}>
       <summary>{project.name} の保存履歴とバックアップ</summary>
@@ -96,44 +80,8 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
             </li>
           ))}
         </ul>
-        <label className={styles.interval}>
-          バックアップ間隔（分・アプリ共通）
-          <input
-            type="number"
-            min={10}
-            step={10}
-            value={intervalDraft}
-            onChange={(e) => setIntervalDraft(e.target.value)}
-            onBlur={commitInterval}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commitInterval();
-            }}
-          />
-        </label>
-        <label className={styles.interval}>
-          自動保存（アプリ共通）
-          <select
-            value={
-              backups?.autosaveMinutes == null
-                ? ""
-                : String(backups.autosaveMinutes)
-            }
-            onChange={(e) => {
-              const raw = e.target.value;
-              const minutes = raw === "" ? null : Number(raw);
-              void onCommand({ type: "SetAutosaveInterval", minutes });
-            }}
-          >
-            <option value="">無効（既定）</option>
-            {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
-              <option key={m} value={m}>
-                {m} 分
-              </option>
-            ))}
-          </select>
-        </label>
         <p className={styles.meta}>
-          自動保存は保存先のあるプロジェクトだけが対象です。未保存の新規は自動保存しません。
+          自動保存とバックアップの間隔は「設定 › 保存とバックアップ」で変えます。
         </p>
       </section>
     </details>

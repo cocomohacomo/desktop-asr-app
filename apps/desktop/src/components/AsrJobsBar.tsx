@@ -1,0 +1,84 @@
+import type {
+  AsrRecoveryCandidateView,
+  Command,
+  CommandResult,
+  RecognitionLock,
+} from "@desktop-asr/contract";
+import { formatShort } from "../app/format.ts";
+import { Button } from "./Button.tsx";
+import styles from "./AsrJobsBar.module.css";
+
+export interface AsrJobsBarProps {
+  locks: readonly RecognitionLock[];
+  candidates: readonly AsrRecoveryCandidateView[];
+  rate: number;
+  readOnly: boolean;
+  onCommand: (command: Command) => Promise<CommandResult>;
+}
+
+function progressText(lock: RecognitionLock): string {
+  if (lock.state === "cancelling") return "取り消し中…";
+  const p = lock.progress;
+  if (p.kind === "determinate" && p.total > 0) {
+    return `${Math.round((p.done / p.total) * 100)}%`;
+  }
+  return "処理中…";
+}
+
+/** 前後の文脈に使う区間があるか（16.2 の前・対象・後）。 */
+function contextText(lock: RecognitionLock): string {
+  const parts = [
+    lock.window.before.kind === "audio" ? "前" : null,
+    lock.window.after.kind === "audio" ? "後" : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? `（${parts.join("・")}の区間を文脈に）` : "";
+}
+
+/**
+ * 編集画面の認識ジョブの帯: 実行中の再認識（進み具合と取り消し）と、
+ * 前回中断した認識の復旧候補（復旧して続きを反映）。どちらも無いときは出さない。
+ */
+export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: AsrJobsBarProps) {
+  const interrupted = candidates.filter((c) => c.lifecycle === "interrupted");
+  if (locks.length === 0 && interrupted.length === 0) return null;
+  return (
+    <div className={styles.wrap}>
+      {locks.map((lock) => (
+        <section key={lock.jobId} className={styles.bar} aria-label="再認識の進み具合">
+          <p className={styles.text}>
+            再認識中 {formatShort(lock.lockedRange.start, rate)}〜
+            {formatShort(lock.lockedRange.end, rate)}
+            {contextText(lock)} · 発話 {lock.lockedSegmentIds.length} 件 · {progressText(lock)}
+          </p>
+          <Button
+            disabled={lock.state === "cancelling"}
+            onClick={() => void onCommand({ type: "CancelJob", jobId: lock.jobId })}
+          >
+            取り消す
+          </Button>
+        </section>
+      ))}
+      {interrupted.map((candidate) => (
+        <section
+          key={candidate.journalId}
+          className={`${styles.bar} ${styles.warn}`}
+          aria-label="中断された認識"
+        >
+          <p className={styles.text}>
+            前回中断した認識があります（世代 {candidate.generation}）。復旧すると、認識できていた分を本文に反映します。
+          </p>
+          <Button
+            variant="primary"
+            disabled={readOnly}
+            title={readOnly ? "読み取り専用です" : undefined}
+            onClick={() =>
+              void onCommand({ type: "RecoverAsrJournal", journalId: candidate.journalId })
+            }
+          >
+            復旧する
+          </Button>
+        </section>
+      ))}
+    </div>
+  );
+}

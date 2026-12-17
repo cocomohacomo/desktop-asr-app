@@ -1,6 +1,7 @@
 // Mock Backend（UI担当）。Tauri なしでブラウザ・Storybook から画面を確認するための実装。
 import {
   CONTRACT_VERSION,
+  type AsrRecoveryCandidateView,
   type Command,
   type CommandResult,
   type CoreEvent,
@@ -128,6 +129,10 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
   const scenario = loadScenario(name);
   let document = cloneDocument(scenario.document);
   let status: StatusView = structuredClone(scenario.status);
+  let asrRecovery: AsrRecoveryCandidateView[] =
+    name === "recoveries"
+      ? [{ journalId: "journal-1", jobId: "job-1", generation: 3, lifecycle: "interrupted" }]
+      : [];
   let playback = defaultPlayback();
   let waveform = defaultWaveform(
     document,
@@ -596,6 +601,32 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
           to: command.to,
           lanes,
         });
+        return { status: "accepted" };
+      }
+
+      // 中断された認識の復旧（再起動後の復旧）。復旧の場面に 1 件だけ候補を置く。
+      if (command.type === "RefreshAsrRecoveryCandidates") {
+        emitAll([{ type: "AsrRecoveryCandidatesChanged", candidates: structuredClone(asrRecovery) }]);
+        return { status: "accepted" };
+      }
+      if (command.type === "RecoverAsrJournal") {
+        if (!asrRecovery.some((c) => c.journalId === command.journalId)) {
+          return {
+            status: "rejected",
+            code: "UnknownItem",
+            message: "復旧できる認識が見つかりません。",
+          };
+        }
+        asrRecovery = asrRecovery.filter((c) => c.journalId !== command.journalId);
+        emitAll([
+          { type: "AsrRecoveryCandidatesChanged", candidates: structuredClone(asrRecovery) },
+          {
+            type: "Notice",
+            level: "info",
+            code: "asr_recovered",
+            message: "中断していた認識を復旧しました",
+          },
+        ]);
         return { status: "accepted" };
       }
 

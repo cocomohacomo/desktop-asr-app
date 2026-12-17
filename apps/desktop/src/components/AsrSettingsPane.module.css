@@ -297,3 +297,32 @@
   border: 0;
   border-top: 1px solid var(--border-subtle);
 }
+
+/* ワークスペースの設定（画面いっぱい）。読みやすい幅に収める。 */
+.page {
+  height: auto;
+  min-height: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+}
+
+.page .body {
+  overflow: visible;
+}
+
+.backupList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backupRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--type-meta-size);
+}

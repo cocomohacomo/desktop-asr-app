@@ -8,17 +8,18 @@ import type {
   DictionaryView,
   FeatureEntry,
   InputDevicesView,
+  BackupsView,
+  KeyBinding,
+  StatusView,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeftRight,
   BookOpen,
   BookPlus,
   DatabaseBackup,
   Library,
-  Mic,
   ShieldCheck,
   UserRound,
 } from "lucide-react";
@@ -28,14 +29,13 @@ import {
   orderedSelection,
   sameSelection,
 } from "../app/dictionaryLibrary.ts";
-import { InputDevicePanel } from "./InputDevicePanel.tsx";
-import { SettingsMap } from "./SettingsMap.tsx";
+import { AsrSettingsPane, type AsrSettingsPaneProps } from "./AsrSettingsPane.tsx";
 import type { Backend } from "../backend/index.ts";
-import {
-  INPUT_DEVICE_ANCHOR,
-  SETTINGS_EXPORT_ANCHOR,
-  type SettingTarget,
-} from "../app/settingsMap.ts";
+import { loadLineHeight, saveLineHeight } from "../app/lineHeight.ts";
+import { loadPartialRate, savePartialRate } from "../app/typewriter.ts";
+import { loadPref, savePref } from "../app/localPref.ts";
+import { SHOW_SPEAKERS_KEY } from "../app/displayPrefs.ts";
+import { loadTimelineZoom, saveTimelineZoom } from "../app/timelineView.ts";
 import styles from "./LibrariesScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 import {
@@ -107,7 +107,7 @@ const PAGE: Record<LibraryTab, { title: string; description: string }> = {
   settings: {
     title: "設定",
     description:
-      "この PC のアプリ共通設定を管理します。プロジェクト単位の認識条件は、編集画面の ASR 設定で変更します。",
+      "すべての設定をここで変えます。編集画面の歯車から開く設定と同じ内容です。",
   },
 };
 
@@ -132,7 +132,12 @@ export interface LibrariesScreenProps {
   ) => Promise<string | null>;
   askPassphrase: () => Promise<string | null>;
   /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
-  onOpenSetting?: (target: SettingTarget) => void;
+  /** エンジンの状態（設定の「エンジン」に出す）。 */
+  status?: StatusView | null;
+  /** キーボードショートカットの変更。 */
+  keyBindings?: KeyBinding[];
+  /** 自動保存・バックアップ間隔。 */
+  backups?: BackupsView | null;
   /** 入力レベルの確認でレベルを受け取る（A4）。 */
   backend?: Backend;
 }
@@ -153,8 +158,10 @@ export function LibrariesScreen({
   onReturnToEditor,
   askPath,
   askPassphrase,
-  onOpenSetting,
   backend,
+  status = null,
+  keyBindings = [],
+  backups = null,
 }: LibrariesScreenProps) {
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
@@ -567,125 +574,72 @@ export function LibrariesScreen({
       )}
 
       {tab === "settings" && (
-        <div className={ws.cards}>
-          <section className={ws.card} aria-label="音声入力デバイス">
-            <h2 className={ws.cardTitle}>
-              <Mic size={18} aria-hidden="true" />
-              音声入力デバイス
-            </h2>
-            <p className={ws.cardText}>
-              録音に使うデバイスとチャンネルを選び、入力レベルを確認します。
-            </p>
-            <Button
-              className={ws.cardAction}
-              onClick={() => {
-                const el = window.document.getElementById(INPUT_DEVICE_ANCHOR);
-                el?.scrollIntoView({ block: "start" });
-                el?.focus({ preventScroll: true });
-              }}
-            >
-              デバイスを選ぶ
-            </Button>
-          </section>
-          <section
-            id={SETTINGS_EXPORT_ANCHOR}
-            tabIndex={-1}
-            className={ws.card}
-            aria-label="設定の書き出し・取り込み"
-          >
-            <h2 className={ws.cardTitle}>
-              <ArrowLeftRight size={18} aria-hidden="true" />
-              設定の書き出し・取り込み
-            </h2>
-            <p className={ws.cardText}>
-              アプリ共通の設定をファイルに書き出し、別の PC で取り込みます。
-            </p>
-            <div className={ws.cardActions}>
-              <Button
-                onClick={() => {
-                  void askPath("exportSettings").then((path) => {
-                    if (!path) return;
-                    void onCommand({ type: "ExportSettings", path });
-                  });
-                }}
-              >
-                設定を書き出し
-              </Button>
-              <Button
-                onClick={() => {
-                  void askPath("importSettings").then((path) => {
-                    if (!path) return;
-                    void onCommand({ type: "ImportSettings", path });
-                  });
-                }}
-              >
-                設定を取り込み
-              </Button>
-            </div>
-          </section>
-          <section className={ws.card} aria-label="アプリ管理 DB">
-            <h2 className={ws.cardTitle}>
-              <DatabaseBackup size={18} aria-hidden="true" />
-              アプリ管理 DB
-            </h2>
-            <p className={ws.cardText}>
-              辞書と用語を保存する DB をバックアップし、必要なときに復元します。
-            </p>
-            <p className={ws.cardMeta}>
-              バックアップ {(appDbBackups?.items ?? []).length} 件
-            </p>
-            <Button
-              className={ws.cardAction}
-              onClick={() => void onCommand({ type: "BackupAppDb" })}
-            >
-              DB バックアップ
-            </Button>
-          </section>
-        </div>
-      )}
-      {tab === "settings" && (
-        <SettingsMap
-          onOpen={onOpenSetting}
-          editorAvailable={Boolean(onReturnToEditor)}
+        <WorkspaceSettings
+          settings={asrSettings}
+          features={features}
+          voiceprints={voiceprints}
+          status={status}
+          inputDevices={inputDevices}
+          backend={backend}
+          keyBindings={keyBindings}
+          backups={backups}
+          appDbBackups={appDbBackups}
+          askPath={askPath}
+          onCommand={onCommand}
+          onOpenLibrary={(next) => nav.onLibrary(next)}
         />
       )}
-      {tab === "settings" && (
-        <div id={INPUT_DEVICE_ANCHOR} tabIndex={-1}>
-          <InputDevicePanel
-            inputDevices={inputDevices}
-            onCommand={onCommand}
-            backend={backend}
-          />
-        </div>
-      )}
-      {tab === "settings" && (
-        <section className={ws.panel} aria-label="アプリ管理 DB のバックアップ">
-          <h2 className={ws.panelTitle}>アプリ管理 DB のバックアップ</h2>
-          {(appDbBackups?.items ?? []).length === 0 && (
-            <p className={styles.meta}>バックアップはまだありません。</p>
-          )}
-          <ul className={styles.list}>
-            {(appDbBackups?.items ?? []).map((item) => (
-              <li key={item.id} className={styles.row}>
-                <span>
-                  {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} /
-                  語 {item.terms}
-                </span>
-                <Button
-                  onClick={() =>
-                    void onCommand({
-                      type: "RestoreAppDb",
-                      backupId: item.id,
-                    })
-                  }
-                >
-                  復元
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </WorkspaceShell>
+  );
+}
+
+/**
+ * ワークスペースの設定（APP-14）。編集画面の歯車と同じ設定の画面を、ここでは画面いっぱいに出す。
+ * この PC の表示の好み（行間・文字送り・話者名・拡大率）は、編集画面が開くときに読み直す。
+ */
+function WorkspaceSettings(
+  props: Omit<
+    AsrSettingsPaneProps,
+    | "lineHeight"
+    | "onLineHeight"
+    | "partialRate"
+    | "onPartialRate"
+    | "showSpeakers"
+    | "onShowSpeakers"
+    | "timelineZoom"
+    | "onTimelineZoom"
+  >,
+) {
+  const [lineHeight, setLineHeight] = useState(loadLineHeight);
+  const [partialRate, setPartialRate] = useState(loadPartialRate);
+  const [showSpeakers, setShowSpeakers] = useState(() => loadPref(SHOW_SPEAKERS_KEY) !== "0");
+  const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
+  return (
+    <div className={styles.settingsPage}>
+      <AsrSettingsPane
+        {...props}
+        page
+        lineHeight={lineHeight}
+        onLineHeight={(value) => {
+          setLineHeight(value);
+          saveLineHeight(value);
+        }}
+        partialRate={partialRate}
+        onPartialRate={(rate) => {
+          setPartialRate(rate);
+          savePartialRate(rate);
+        }}
+        showSpeakers={showSpeakers}
+        onShowSpeakers={(value) => {
+          setShowSpeakers(value);
+          savePref(SHOW_SPEAKERS_KEY, value ? "1" : "0");
+        }}
+        timelineZoom={timelineZoom}
+        onTimelineZoom={(value) => {
+          setTimelineZoom(value);
+          saveTimelineZoom(value);
+        }}
+      />
+    </div>
   );
 }

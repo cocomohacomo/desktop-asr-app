@@ -13,15 +13,17 @@ import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { loadPref, savePref } from "./localPref.ts";
+import { saveTimelineZoom } from "./timelineView.ts";
 import { nextInOrder, reviewQueues } from "./editAssist.ts";
 
-const SHOW_SPEAKERS_KEY = "desktop-asr.showSpeakers";
+import { SHOW_SPEAKERS_KEY } from "./displayPrefs.ts";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { Button } from "../components/Button.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
+import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { SearchHistoryPanel } from "../components/SearchHistoryPanel.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
@@ -79,6 +81,8 @@ import {
 
 export interface MainEditorProps {
   backend: Backend;
+  /** 設定の書き出し・取り込みの保存先を選ぶ。 */
+  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
   session: DocumentSession;
   versionNote?: string;
   onSave: () => void;
@@ -96,6 +100,7 @@ export interface MainEditorProps {
  */
 export function MainEditor({
   backend,
+  askPath,
   session,
   versionNote = "",
   onSave,
@@ -158,6 +163,13 @@ export function MainEditor({
     { open: false, query: "", index: -1 },
   );
   const findInputRef = useRef<HTMLInputElement>(null);
+  // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
+  const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
+  useEffect(() => {
+    if (!projectKey) return;
+    void session.run({ type: "RefreshAsrRecoveryCandidates" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectKey]);
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   /** 本文のその発話へ移る（同じ発話へ続けて移るときも scrollIntoView させる）。 */
   const jumpToSegment = (segmentId: string) => {
@@ -721,6 +733,13 @@ export function MainEditor({
           leftovers={leftovers}
           onGoHome={onGoHome}
         />
+        <AsrJobsBar
+          locks={session.recognitionLocks}
+          candidates={session.asrRecoveryCandidates}
+          rate={session.document?.audio?.sampleRate ?? 16_000}
+          readOnly={readOnly}
+          onCommand={session.run}
+        />
         <div className={styles.editor}>
           {find.open && (
             <FindBar
@@ -917,6 +936,22 @@ export function MainEditor({
                   if (!first || !last) return;
                   void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
                 }}
+                onReRecognizeChunks={() => {
+                  closeCaretMenu();
+                  const chunkIds = [...new Set(targets.flatMap((t) => t.chunkIds))];
+                  if (chunkIds.length === 0) return;
+                  void session.run({ type: "RequestReRecognition", chunkIds });
+                }}
+                onCancelReRecognition={(() => {
+                  const lock = session.recognitionLocks.find((l) =>
+                    targets.some((t) => l.lockedSegmentIds.includes(t.id)),
+                  );
+                  if (!lock || lock.state === "cancelling") return undefined;
+                  return () => {
+                    closeCaretMenu();
+                    void session.run({ type: "CancelJob", jobId: lock.jobId });
+                  };
+                })()}
                 onApplySuggestion={(segmentId, suggestionId) => {
                   closeCaretMenu();
                   void session.run({
@@ -1067,12 +1102,24 @@ export function MainEditor({
                 setLineHeight(value);
                 saveLineHeight(value);
               }}
+              showSpeakers={showSpeakers}
+              onShowSpeakers={(value) => {
+                setShowSpeakers(value);
+                savePref(SHOW_SPEAKERS_KEY, value ? "1" : "0");
+              }}
+              timelineZoom={timelineZoom}
+              onTimelineZoom={(value) => {
+                setTimelineZoom(value);
+                saveTimelineZoom(value);
+              }}
+              inputDevices={session.inputDevices}
+              backend={backend}
+              keyBindings={session.keyBindings}
+              backups={session.backups}
+              appDbBackups={session.appDbBackups}
+              askPath={askPath}
               onCommand={session.run}
               onCollapse={() => setSettingsOpen(false)}
-              onOpenAllSettings={() => {
-                setSettingsOpen(false);
-                onOpenLibraries("settings");
-              }}
               onOpenLibrary={(tab) => {
                 setSettingsOpen(false);
                 onOpenLibraries(tab);

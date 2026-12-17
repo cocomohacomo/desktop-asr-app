@@ -191,3 +191,8 @@
   color: var(--text-secondary);
   white-space: nowrap;
 }
+
+/* ワークスペースの設定: 歯車と同じ設定を、読みやすい幅で。 */
+.settingsPage {
+  max-width: 720px;
+}

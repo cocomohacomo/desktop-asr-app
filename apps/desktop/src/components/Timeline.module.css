@@ -91,6 +91,13 @@
   display: none;
 }
 
+/* ドラッグでスクロール中。 */
+.dragging,
+.dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
 .track {
   position: relative;
   cursor: pointer;

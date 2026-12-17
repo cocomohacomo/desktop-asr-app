@@ -12,7 +12,7 @@
   bottom: 8px;
   z-index: 51;
   display: flex;
-  width: min(380px, calc(100vw - 16px));
+  width: min(460px, calc(100vw - 16px));
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--bg-panel);

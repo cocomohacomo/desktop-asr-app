@@ -82,6 +82,8 @@ interface BoundaryDraft {
 }
 /** 表示範囲の外にも描いておく高さ（px）。 */
 const OVERSCAN = 400;
+/** これだけ動かしたらドラッグでスクロールとみなす（px）。 */
+const DRAG_THRESHOLD = 4;
 
 /** タイムラインのスクロール位置をよそから変えたときに送る通知（その場で帯を描き直す）。 */
 export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
@@ -339,6 +341,47 @@ export function Timeline({
     }
   };
 
+  // ---- ドラッグでスクロール（少し動かしてから。動かさずに離したらクリックとして扱う）----
+  const drag = useRef<{ id: number; y: number; top: number } | null>(null);
+  const dragMoved = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const onDragPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.pointerType === "touch") return;
+    if ((event.target as HTMLElement).closest("[data-boundary-id]")) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    dragMoved.current = false;
+    drag.current = { id: event.pointerId, y: event.clientY, top: el.scrollTop };
+  };
+  const onDragPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const el = scrollRef.current;
+    if (!d || !el || d.id !== event.pointerId) return;
+    const dy = event.clientY - d.y;
+    if (!dragMoved.current) {
+      if (Math.abs(dy) < DRAG_THRESHOLD) return;
+      dragMoved.current = true;
+      setDragging(true);
+      el.setPointerCapture(event.pointerId);
+    }
+    el.scrollTop = d.top - dy;
+  };
+  const onDragPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== event.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+    if (scrollRef.current?.hasPointerCapture(event.pointerId)) {
+      scrollRef.current.releasePointerCapture(event.pointerId);
+    }
+    // 動かさなかったときは、この後のクリックをそのまま通す。
+    if (!dragMoved.current) return;
+    // ポインターキャプチャ中はクリックが出ないこともあるので、次のタスクで戻しておく。
+    setTimeout(() => {
+      dragMoved.current = false;
+    }, 0);
+  };
+
   const onBoundaryMouseDown = (
     event: React.MouseEvent<HTMLButtonElement>,
     chunkId: string,
@@ -444,7 +487,22 @@ export function Timeline({
           />
         </div>
       </div>
-      <div ref={scrollRef} className={styles.scroll}>
+      <div
+        ref={scrollRef}
+        className={[styles.scroll, dragging ? styles.dragging : ""].filter(Boolean).join(" ")}
+        onPointerDown={onDragPointerDown}
+        onPointerMove={onDragPointerMove}
+        onPointerUp={onDragPointerEnd}
+        onPointerCancel={onDragPointerEnd}
+        onClickCapture={(event) => {
+          // ドラッグでスクロールした直後のクリックは、ジャンプにしない。
+          if (dragMoved.current) {
+            dragMoved.current = false;
+            event.stopPropagation();
+            event.preventDefault();
+          }
+        }}
+      >
         <div
           className={styles.track}
           style={{ height }}

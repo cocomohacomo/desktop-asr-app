@@ -20,6 +20,7 @@ import {
   type ProjectView,
   type RecentProjectView,
   type RecognitionLock,
+  type AsrRecoveryCandidateView,
   type RecoveryView,
   type StatusView,
   type VoiceprintLibraryView,
@@ -69,6 +70,8 @@ export interface DocumentSession {
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
+  /** 中断された認識の復旧候補（開いているプロジェクトの分）。 */
+  asrRecoveryCandidates: AsrRecoveryCandidateView[];
   notices: NoticeItem[];
   /** FinalCommitted で追従する Segment（利用者がスクロール中は UI が無視）。 */
   followSegmentId: string | null;
@@ -114,6 +117,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   );
   const [keyBindings, setKeyBindings] = useState<KeyBinding[]>([]);
   const [batch, setBatch] = useState<BatchView | null>(null);
+  const [asrRecoveryCandidates, setAsrRecoveryCandidates] = useState<
+    AsrRecoveryCandidateView[]
+  >([]);
   const [recognitionLocks, setRecognitionLocks] = useState<RecognitionLock[]>(
     [],
   );
@@ -249,6 +255,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "RecognitionLockChanged":
           setRecognitionLocks(event.locks);
           break;
+        case "AsrRecoveryCandidatesChanged":
+          setAsrRecoveryCandidates(event.candidates);
+          break;
         case "Notice": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -325,6 +334,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     coreVersion,
     lastResult,
     dismissNotice,
+    asrRecoveryCandidates,
     clearFollowSegment,
     run,
   };

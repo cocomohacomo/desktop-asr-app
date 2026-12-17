@@ -1,6 +1,10 @@
 import type {
+  AppDbBackupsView,
+  BackupsView,
   CommandResult,
   AsrSettingsView,
+  InputDevicesView,
+  KeyBinding,
   Command,
   FeatureEntry,
   FeatureKey,
@@ -25,6 +29,11 @@ import { EngineDetails } from "./EngineDetails.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Toggle } from "./Toggle.tsx";
 import { inputModeUsedText } from "../app/inputModeUsed.ts";
+import { formatDateTime } from "../app/format.ts";
+import { TIMELINE_ZOOM_PX_PER_SEC } from "../app/timelineView.ts";
+import type { Backend } from "../backend/index.ts";
+import { InputDevicePanel } from "./InputDevicePanel.tsx";
+import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
 const RECOGNITION_MODES: [RecognitionMode, string][] = [
@@ -52,10 +61,27 @@ export interface AsrSettingsPaneProps {
   /** 発話と発話のあいだ（px、この PC の表示の好み）。 */
   lineHeight?: number;
   onLineHeight?: (value: number) => void;
+  /** 本文に話者名を表示する（この PC）。 */
+  showSpeakers?: boolean;
+  onShowSpeakers?: (value: boolean) => void;
+  /** タイムラインの拡大率（段階の番号、この PC）。 */
+  timelineZoom?: number;
+  onTimelineZoom?: (value: number) => void;
+  /** 音声入力デバイス（アプリ共通）。 */
+  inputDevices?: InputDevicesView | null;
+  backend?: Backend;
+  /** キーボードショートカットの変更（既定から変えた操作だけ）。 */
+  keyBindings?: KeyBinding[] | null;
+  /** 自動保存・バックアップ間隔（アプリ共通）。 */
+  backups?: BackupsView | null;
+  /** アプリ管理 DB のバックアップ。 */
+  appDbBackups?: AppDbBackupsView | null;
+  /** 設定の書き出し・取り込みの保存先を選ぶ。 */
+  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
-  /** 「すべての設定を開く」（入力デバイス・ショートカット・バックアップなどの設定の画面へ）。 */
-  onOpenAllSettings?: () => void;
+  /** 画面いっぱいに置く（ワークスペースの設定）。閉じるボタンを出さない。 */
+  page?: boolean;
   /** 話者・辞書のライブラリを開く。 */
   onOpenLibrary?: (tab: "voiceprints" | "dictionaries") => void;
 }
@@ -137,7 +163,8 @@ function Section({
 
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）。項目はすべて常に見せる。
- * 節は「表示・認識・話者と辞書・エンジン」（よく触る表示を先頭に）。範囲の説明は節見出しの i に置く。各項目の範囲（プロジェクト・共通既定・この PC）は右肩に示す。
+ * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
+ * 編集画面の歯車とワークスペースの設定で同じものを出し、すべての設定をここで変える。範囲の説明は節見出しの i に置く。各項目の範囲（プロジェクト・共通既定・この PC）は右肩に示す。
  */
 export function AsrSettingsPane({
   settings,
@@ -150,8 +177,18 @@ export function AsrSettingsPane({
   onLineHeight,
   onCommand,
   onCollapse,
-  onOpenAllSettings,
   onOpenLibrary,
+  showSpeakers,
+  onShowSpeakers,
+  timelineZoom,
+  onTimelineZoom,
+  inputDevices,
+  backend,
+  keyBindings,
+  backups,
+  appDbBackups,
+  askPath,
+  page = false,
 }: AsrSettingsPaneProps) {
   const closeHint = "設定を閉じる（Esc）";
   const [hotwordsDraft, setHotwordsDraft] = useState<string | null>(null);
@@ -173,12 +210,108 @@ export function AsrSettingsPane({
     </div>
   );
 
+  const paneClass = [styles.pane, page ? styles.page : ""].filter(Boolean).join(" ");
+
+  // 認識以外の設定（入力・保存・キー・データ）。認識の設定を読み込み中でも出す。
+  const extras = (
+    <>
+      <Section
+        title="音声入力"
+        defaultOpen={false}
+        info={<span>アプリ共通です。録音に使うデバイスとチャンネルを選び、入力レベルを確認します。</span>}
+      >
+        <InputDevicePanel
+          inputDevices={inputDevices ?? null}
+          onCommand={onCommand}
+          backend={backend}
+        />
+      </Section>
+
+      <Section
+        title="保存とバックアップ"
+        defaultOpen={false}
+        info={<span>アプリ共通です。プロジェクトごとの保存履歴とバックアップの一覧はホームにあります。</span>}
+      >
+        <SaveSettings backups={backups ?? null} onCommand={onCommand} />
+      </Section>
+
+      <Section
+        title="キーボードショートカット"
+        defaultOpen={false}
+        info={<span>アプリ共通です。編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
+      >
+        <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
+      </Section>
+
+      <Section
+        title="設定とデータの管理"
+        defaultOpen={false}
+        info={<span>アプリ共通の設定の書き出し・取り込みと、辞書と用語を保存する DB のバックアップです。</span>}
+      >
+        <div className={styles.field}>
+          <span className={styles.label}>設定の書き出し・取り込み</span>
+          <div className={styles.inline}>
+            <Button
+              disabled={!askPath}
+              onClick={() => {
+                void askPath?.("exportSettings").then((path) => {
+                  if (path) void onCommand({ type: "ExportSettings", path });
+                });
+              }}
+            >
+              書き出し
+            </Button>
+            <Button
+              disabled={!askPath}
+              onClick={() => {
+                void askPath?.("importSettings").then((path) => {
+                  if (path) void onCommand({ type: "ImportSettings", path });
+                });
+              }}
+            >
+              取り込み
+            </Button>
+          </div>
+        </div>
+        <div className={styles.field}>
+          <div className={styles.fieldHead}>
+            <span className={styles.label}>アプリ管理 DB のバックアップ</span>
+            <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
+              今すぐ作成
+            </Button>
+          </div>
+          {(appDbBackups?.items ?? []).length === 0 ? (
+            <span className={styles.scope}>バックアップはまだありません。</span>
+          ) : (
+            <ul className={styles.backupList}>
+              {(appDbBackups?.items ?? []).map((item) => (
+                <li key={item.id} className={styles.backupRow}>
+                  <span>
+                    {formatDateTime(item.createdAt)} · 辞書 {item.dictionaries} / 語 {item.terms}
+                  </span>
+                  <Button
+                    onClick={() =>
+                      void onCommand({ type: "RestoreAppDb", backupId: item.id })
+                    }
+                  >
+                    復元
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Section>
+    </>
+  );
+
   if (!settings) {
     return (
-      <aside className={styles.pane} aria-label="設定">
-        {header}
+      <aside className={paneClass} aria-label="設定">
+        {!page && header}
         <div className={styles.body}>
-          <p className={styles.note}>設定を読み込み中…</p>
+          <p className={styles.note}>認識の設定を読み込み中…</p>
+          {extras}
         </div>
       </aside>
     );
@@ -265,8 +398,8 @@ export function AsrSettingsPane({
   const hotwordsValue = hotwordsDraft ?? settings.hotwords.join("、");
 
   return (
-    <aside className={styles.pane} aria-label="設定">
-      {header}
+    <aside className={paneClass} aria-label="設定">
+      {!page && header}
       <div className={styles.body}>
         {settings.storageProblem && (
           <p className={styles.warn}>{settings.storageProblem}</p>
@@ -322,6 +455,46 @@ export function AsrSettingsPane({
                     <option key={rate} value={rate}>
                       {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
                       {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+                    {showSpeakers != null && onShowSpeakers && (
+              <div className={styles.toggleRow}>
+                <div className={styles.toggleText}>
+                  <span className={styles.label}>本文に話者名を表示</span>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <Toggle
+                  checked={showSpeakers}
+                  label="本文に話者名を表示"
+                  onChange={onShowSpeakers}
+                />
+              </div>
+            )}
+            {timelineZoom != null && onTimelineZoom && (
+              <div className={styles.field}>
+                <div className={styles.fieldHead}>
+                  <span className={styles.labelRow}>
+                    <label className={styles.label} htmlFor="timeline-zoom">
+                      タイムラインの拡大率
+                    </label>
+                    <InfoTip label="拡大率の説明">
+                      タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。
+                    </InfoTip>
+                  </span>
+                  <span className={styles.scope}>この PC</span>
+                </div>
+                <select
+                  id="timeline-zoom"
+                  className={styles.select}
+                  value={timelineZoom}
+                  onChange={(e) => onTimelineZoom(Number(e.target.value))}
+                >
+                  {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
+                    <option key={px} value={index}>
+                      1 秒 {px}px
                     </option>
                   ))}
                 </select>
@@ -740,18 +913,87 @@ export function AsrSettingsPane({
           </>
         </Section>
 
+        {extras}
       </div>
-      {onOpenAllSettings && (
-        <div className={styles.footer}>
-          <button
-            type="button"
-            className={styles.link}
-            onClick={onOpenAllSettings}
-          >
-            すべての設定を開く
-          </button>
-        </div>
-      )}
     </aside>
+  );
+}
+
+/** 自動保存とバックアップの間隔（アプリ共通）。値はコアから届く。 */
+function SaveSettings({
+  backups,
+  onCommand,
+}: {
+  backups: BackupsView | null;
+  onCommand: (command: Command) => Promise<CommandResult>;
+}) {
+  const savedInterval = backups?.intervalMinutes ?? 30;
+  // 入力中の値。確定（フォーカスを外す・Enter）で送り、コアの値が変わったら追従する。
+  const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
+  const shown = intervalDraft ?? String(savedInterval);
+  const commitInterval = () => {
+    const minutes = Number(shown);
+    setIntervalDraft(null);
+    if (shown.trim() === "" || !Number.isFinite(minutes) || minutes === savedInterval) return;
+    void onCommand({ type: "SetBackupInterval", minutes });
+  };
+  if (!backups) {
+    return <p className={styles.note}>プロジェクトを開くと変えられます。</p>;
+  }
+  return (
+    <>
+      <div className={styles.field}>
+        <div className={styles.fieldHead}>
+          <label className={styles.label} htmlFor="autosave-minutes">
+            自動保存
+          </label>
+          <span className={styles.scope}>アプリ共通</span>
+        </div>
+        <select
+          id="autosave-minutes"
+          className={styles.select}
+          value={backups.autosaveMinutes == null ? "" : String(backups.autosaveMinutes)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            void onCommand({
+              type: "SetAutosaveInterval",
+              minutes: raw === "" ? null : Number(raw),
+            });
+          }}
+        >
+          <option value="">しない（既定）</option>
+          {Array.from({ length: 12 }, (_, i) => (i + 1) * 10).map((m) => (
+            <option key={m} value={m}>
+              {m} 分ごと
+            </option>
+          ))}
+        </select>
+        <span className={styles.scope}>保存先のあるプロジェクトだけが対象です。</span>
+      </div>
+      <div className={styles.field}>
+        <div className={styles.fieldHead}>
+          <label className={styles.label} htmlFor="backup-minutes">
+            バックアップの間隔
+          </label>
+          <span className={styles.scope}>アプリ共通</span>
+        </div>
+        <span className={styles.gapRow}>
+          <input
+            id="backup-minutes"
+            className={styles.input}
+            type="number"
+            min={10}
+            step={10}
+            value={shown}
+            onChange={(e) => setIntervalDraft(e.target.value)}
+            onBlur={commitInterval}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitInterval();
+            }}
+          />
+          <span className={styles.scope}>分（10 分以上）</span>
+        </span>
+      </div>
+    </>
   );
 }

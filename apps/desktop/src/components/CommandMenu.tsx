@@ -29,6 +29,10 @@ export interface CommandMenuProps {
   onVoiceprint: () => void;
   onMerge: () => void;
   onReRecognize: () => void;
+  /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
+  onReRecognizeChunks: () => void;
+  /** 再認識中の発話なら、その再認識を取り消す（無ければ項目を出さない）。 */
+  onCancelReRecognition?: () => void;
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
   onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
 }
@@ -200,7 +204,24 @@ export function CommandMenu(props: CommandMenuProps) {
       disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
       run: props.onReRecognize,
     },
+    {
+      key: "rerecognize-chunks",
+      section: "発話",
+      label: "区間ごと再認識（前後の区間を文脈に）",
+      text: "再認識 区間 文脈",
+      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
+      run: props.onReRecognizeChunks,
+    },
   );
+  if (locked && props.onCancelReRecognition) {
+    items.push({
+      key: "cancel-rerecognize",
+      section: "発話",
+      label: "再認識を取り消す",
+      text: "取消 再認識 キャンセル",
+      run: props.onCancelReRecognition,
+    });
+  }
 
   // 結合は範囲を選んだときだけ出す（1 件なら先頭・末尾の Backspace / Delete）。
   if (count >= 2) {
