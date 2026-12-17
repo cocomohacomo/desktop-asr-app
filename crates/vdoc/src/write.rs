@@ -880,7 +880,9 @@ mod export_wav_tests {
     }
 
     fn samples() -> Vec<i16> {
-        (0..1600i16).map(|i| (i * 37) % 2000 - 1000).collect()
+        (0..1600i32)
+            .map(|i| i16::try_from((i * 37) % 2000 - 1000).unwrap())
+            .collect()
     }
 
     #[test]
