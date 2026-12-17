@@ -306,14 +306,21 @@ impl Library {
         };
         self.file_result("asr_file_unseal", rc, &err)?;
         if out.is_null() {
-            return Ok(Vec::new());
+            return if n == 0 {
+                Ok(Vec::new())
+            } else {
+                Err(AsrError::Decode(format!(
+                    "asr_file_unseal: バッファが無いのに {n} バイト"
+                )))
+            };
         }
-        let len = usize::try_from(n).unwrap_or(0);
-        // SAFETY: ライブラリが n バイトを確保して返した。写してから放す。
-        let bytes = unsafe { std::slice::from_raw_parts(out.cast::<u8>(), len) }.to_vec();
-        // SAFETY: このライブラリが確保したバッファ。
+        let len = buffer_len(n);
+        // SAFETY: ライブラリが n バイトを確保して返した（n は検証済み）。写してから放す。
+        let bytes =
+            len.map(|len| unsafe { std::slice::from_raw_parts(out.cast::<u8>(), len) }.to_vec());
+        // SAFETY: このライブラリが確保したバッファ（長さが不正でも放す）。
         unsafe { (self.api.asr_buffer_free)(out) };
-        Ok(bytes)
+        bytes.ok_or_else(|| AsrError::Decode(format!("asr_file_unseal: 不正な大きさ {n}")))
     }
 
     fn file_result(&self, call: &'static str, rc: i32, err: &[u8]) -> Result<()> {
@@ -361,17 +368,19 @@ impl Library {
                 c_buffer_text(&err)
             )));
         }
-        let channels = usize::try_from(channels).unwrap_or(1).max(1);
-        let len = usize::try_from(frames).unwrap_or(0) * channels;
-        let samples = NativeSamples {
+        // 先に持つ（検証で拒んでもバッファは放す）。
+        let mut owned = NativeSamples {
             api: Arc::clone(&self.api),
             ptr: samples,
-            len: if samples.is_null() { 0 } else { len },
+            len: 0,
         };
+        let shape = audio_shape(samples.is_null(), frames, channels, rate)
+            .map_err(|reason| AsrError::Decode(format!("{}: {reason}", path.display())))?;
+        owned.len = shape.len;
         Ok(DecodedAudio {
-            samples,
-            channels,
-            sample_rate: u32::try_from(rate).unwrap_or(0),
+            samples: owned,
+            channels: shape.channels,
+            sample_rate: shape.sample_rate,
             format: c_buffer_text(&format),
         })
     }
@@ -405,5 +414,99 @@ mod version_tests {
         for bad in ["0.19.9", "1.0.0", "", "0.20", "abc", "0.20.0.1", "0.x.0"] {
             assert!(check_version(bad).is_err(), "{bad:?}");
         }
+    }
+}
+
+/// デコード結果の形（GPT-FFI-001）。ネイティブの値は既定値で埋めずに検証して拒む。
+#[derive(Debug, PartialEq, Eq)]
+struct AudioShape {
+    channels: usize,
+    sample_rate: u32,
+    /// サンプルの総数（フレーム数 × チャンネル数）。
+    len: usize,
+}
+
+/// 1 ファイルのチャンネル数の上限（これを超える音声は扱わない）。
+const MAX_DECODED_CHANNELS: i32 = 64;
+/// サンプリング周波数の上限。
+const MAX_DECODED_RATE: i32 = 768_000;
+
+fn audio_shape(
+    samples_null: bool,
+    frames: i64,
+    channels: i32,
+    rate: i32,
+) -> std::result::Result<AudioShape, String> {
+    if !(1..=MAX_DECODED_CHANNELS).contains(&channels) {
+        return Err(format!("チャンネル数が不正です（{channels}）"));
+    }
+    if !(1..=MAX_DECODED_RATE).contains(&rate) {
+        return Err(format!("サンプリング周波数が不正です（{rate}）"));
+    }
+    let frames =
+        usize::try_from(frames).map_err(|_| format!("フレーム数が不正です（{frames}）"))?;
+    let channels = usize::try_from(channels).map_err(|_| "チャンネル数".to_owned())?;
+    let len = frames
+        .checked_mul(channels)
+        .filter(|&len| len <= isize::MAX as usize / std::mem::size_of::<f32>())
+        .ok_or_else(|| format!("音声が大きすぎます（{frames} フレーム × {channels}）"))?;
+    if samples_null && len > 0 {
+        return Err("音声のバッファがありません".into());
+    }
+    Ok(AudioShape {
+        channels,
+        sample_rate: u32::try_from(rate).map_err(|_| "サンプリング周波数".to_owned())?,
+        len: if samples_null { 0 } else { len },
+    })
+}
+
+/// ネイティブが返したバッファの大きさ（負・アドレス空間を超えるものは `None`）。
+fn buffer_len(n: i64) -> Option<usize> {
+    usize::try_from(n)
+        .ok()
+        .filter(|&len| isize::try_from(len).is_ok())
+}
+
+#[cfg(test)]
+mod ffi_validation_tests {
+    use super::*;
+
+    #[test]
+    fn decoded_audio_metadata_is_rejected_rather_than_defaulted() {
+        assert_eq!(
+            audio_shape(false, 10, 2, 48_000),
+            Ok(AudioShape {
+                channels: 2,
+                sample_rate: 48_000,
+                len: 20
+            })
+        );
+        assert_eq!(audio_shape(true, 0, 1, 16_000).unwrap().len, 0);
+        for (frames, channels, rate) in [
+            (10, 0, 16_000),
+            (10, -1, 16_000),
+            (10, 65, 16_000),
+            (10, 1, 0),
+            (10, 1, -16_000),
+            (10, 1, 10_000_000),
+            (-1, 1, 16_000),
+            (i64::MAX, 64, 16_000),
+        ] {
+            assert!(
+                audio_shape(false, frames, channels, rate).is_err(),
+                "{frames} {channels} {rate}"
+            );
+        }
+        assert!(
+            audio_shape(true, 10, 1, 16_000).is_err(),
+            "NULL なのにフレームがある"
+        );
+    }
+
+    #[test]
+    fn native_buffer_length_is_checked() {
+        assert_eq!(buffer_len(0), Some(0));
+        assert_eq!(buffer_len(5), Some(5));
+        assert_eq!(buffer_len(-1), None);
     }
 }

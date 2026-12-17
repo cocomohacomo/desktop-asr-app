@@ -7,7 +7,7 @@
 //! 製品コードはこのモジュールを直接使わず、[`crate::Library`] と [`crate::LiveEngine`] を使う。
 //! 試作・計測ツールのために公開している。
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::path::Path;
 
 use libloading::Library;
@@ -172,16 +172,30 @@ pub type EventCallback = unsafe extern "C" fn(event: *const AsrEvent, user_data:
 /// # Safety
 /// `ptr` は NULL か、NUL 終端の有効な文字列であること。
 pub unsafe fn owned(ptr: *const c_char) -> Option<String> {
+    // SAFETY: 呼び出し側の約束をそのまま渡す。
+    unsafe { owned_bounded(ptr, MAX_NATIVE_TEXT_BYTES) }
+}
+
+/// ネイティブから受け取る文字列 1 つの上限（GPT-FFI-001）。これを超える分は読まずに切る。
+pub const MAX_NATIVE_TEXT_BYTES: usize = 1024 * 1024;
+
+/// NUL か `max` バイトまでを写す（UTF-8 でない部分は置き換え、途中で切れた文字も置き換え）。
+/// 終端が無い・壊れた長さでも `max` を超えて読まない。
+///
+/// # Safety
+/// `ptr` は NULL か、NUL 終端の文字列（または少なくとも `max` バイト読める領域）。
+pub unsafe fn owned_bounded(ptr: *const c_char, max: usize) -> Option<String> {
     if ptr.is_null() {
-        None
-    } else {
-        Some(
-            // SAFETY: 呼び出し側の約束（NULL でない NUL 終端文字列）。
-            unsafe { CStr::from_ptr(ptr) }
-                .to_string_lossy()
-                .into_owned(),
-        )
+        return None;
     }
+    let mut len = 0;
+    // SAFETY: 呼び出し側の約束。NUL の手前か max までしか読まない。
+    while len < max && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: 上で読めた len バイト。
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
 macro_rules! api {

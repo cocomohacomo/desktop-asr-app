@@ -211,26 +211,65 @@ fn append_gap(journal: &Path, at: u64, frames: u64) -> std::io::Result<()> {
     };
     writeln!(file, "{at} {frames}")?;
     file.sync_all()?;
-    if created {
-        sync_gap_parent(&path)?;
+    if created && let ParentSync::Unconfirmed(reason) = sync_gap_parent(&path)? {
+        // 録音は止めない（中身は sync 済み、時間軸は無音で保全済み）。保証できないことだけを記す。
+        eprintln!(
+            "audio: 入力欠落の記録（{}）のフォルダへの登録を永続化できたか確かめられません: {reason}",
+            path.display()
+        );
     }
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_gap_parent(path: &Path) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::File::open(parent)?.sync_all()
+/// 新しく作ったファイルの、親フォルダへの登録（ディレクトリエントリ）の永続化の結果
+/// （GPT-ROBUST-004A）。
+///
+/// - Unix: 親フォルダを開いて `fsync`。失敗は `Err`。成功で `Synced`。
+/// - Windows: 親フォルダを `FILE_FLAG_BACKUP_SEMANTICS` で書き込み可能に開き
+///   `FlushFileBuffers`（std の `sync_all`）。NTFS はメタデータをジャーナルで守るが、
+///   フラッシュできたときだけ `Synced`。開けない・フラッシュを拒まれたら `Unconfirmed`
+///   （成功とは言わない）。停電後に中身と一覧が食い違わないことは実機で確かめる項目。
+#[derive(Debug, PartialEq, Eq)]
+enum ParentSync {
+    Synced,
+    #[cfg_attr(unix, allow(dead_code))] // Unix では失敗は Err で返す
+    Unconfirmed(String),
 }
 
-#[cfg(not(unix))]
+fn gap_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(unix)]
+fn sync_gap_parent(path: &Path) -> std::io::Result<ParentSync> {
+    std::fs::File::open(gap_parent(path))?.sync_all()?;
+    Ok(ParentSync::Synced)
+}
+
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // Unix 版と同じ形にする
+fn sync_gap_parent(path: &Path) -> std::io::Result<ParentSync> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let flushed = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(gap_parent(path))
+        .and_then(|dir| dir.sync_all());
+    Ok(match flushed {
+        Ok(()) => ParentSync::Synced,
+        Err(error) => ParentSync::Unconfirmed(error.to_string()),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::unnecessary_wraps)]
-fn sync_gap_parent(_path: &Path) -> std::io::Result<()> {
-    // std does not expose portable directory-entry synchronization.
-    Ok(())
+fn sync_gap_parent(_path: &Path) -> std::io::Result<ParentSync> {
+    Ok(ParentSync::Unconfirmed(
+        "この OS ではフォルダの永続化を行えません".into(),
+    ))
 }
 
 /// 退避ジャーナルの名前: `<録音の名前>.from-<開始フレーム>.jrn`。
@@ -1517,5 +1556,34 @@ mod gap_recovered_bounds_tests {
             Vec::<(u64, u64)>::new()
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// GPT-ROBUST-004A: 親フォルダの永続化は、できたときだけ `Synced` を返す。
+#[cfg(test)]
+mod gap_parent_sync_tests {
+    use super::*;
+
+    #[test]
+    fn sync_of_an_existing_parent_reports_its_outcome() {
+        let dir = std::env::temp_dir().join(format!("gap-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = sync_gap_parent(&dir.join("rec.gaps")).unwrap();
+        // Unix は必ず Synced。Windows は環境次第で Unconfirmed もあり得る（成功とは偽らない）。
+        if cfg!(unix) {
+            assert_eq!(result, ParentSync::Synced);
+        } else if let ParentSync::Unconfirmed(reason) = &result {
+            assert_ne!(reason.as_str(), "");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_parent_is_an_error_not_a_success() {
+        let missing = std::env::temp_dir()
+            .join("gap-parent-missing-xyz")
+            .join("rec.gaps");
+        assert!(sync_gap_parent(&missing).is_err());
     }
 }

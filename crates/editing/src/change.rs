@@ -138,20 +138,11 @@ impl DocumentChange {
             "系譜は追記のみ可能です。"
         );
 
+        let (chunks_before, chunks_after) = chunk_difference(before.chunks(), after.chunks());
         Self {
             segment_blocks: blocks,
-            chunks_before: before
-                .chunks()
-                .iter()
-                .filter(|c| !after.chunks().contains(c))
-                .copied()
-                .collect(),
-            chunks_after: after
-                .chunks()
-                .iter()
-                .filter(|c| !before.chunks().contains(c))
-                .copied()
-                .collect(),
+            chunks_before,
+            chunks_after,
             lineage_added: la[lb.len()..].to_vec(),
         }
     }
@@ -210,16 +201,15 @@ impl DocumentChange {
         } else {
             (&self.chunks_after, &self.chunks_before)
         };
-        if chunks_expected
-            .iter()
-            .any(|c| !current.chunks().contains(c))
-        {
+        let present: HashSet<&Chunk> = current.chunks().iter().collect();
+        if chunks_expected.iter().any(|c| !present.contains(c)) {
             return conflict("変更対象のチャンクが別の操作で変更されています。");
         }
+        let expected: HashSet<&Chunk> = chunks_expected.iter().collect();
         let mut chunks: Vec<Chunk> = current
             .chunks()
             .iter()
-            .filter(|c| !chunks_expected.contains(c))
+            .filter(|c| !expected.contains(c))
             .copied()
             .collect();
         chunks.extend_from_slice(chunks_replacement);
@@ -250,4 +240,70 @@ impl DocumentChange {
 
 fn conflict<T>(message: impl Into<String>) -> DomainResult<T> {
     Err(DomainError::new(ErrorKind::StaleRevision, message))
+}
+
+/// 2 つの Chunk 列の差（`before` にだけある・`after` にだけある）。それぞれ元の並び順のまま。
+/// 集合で引くので O(C)（GPT-CHANGE-001。以前は `Vec::contains` で O(C²)）。
+fn chunk_difference(before: &[Chunk], after: &[Chunk]) -> (Vec<Chunk>, Vec<Chunk>) {
+    let in_before: HashSet<&Chunk> = before.iter().collect();
+    let in_after: HashSet<&Chunk> = after.iter().collect();
+    (
+        before
+            .iter()
+            .filter(|c| !in_after.contains(c))
+            .copied()
+            .collect(),
+        after
+            .iter()
+            .filter(|c| !in_before.contains(c))
+            .copied()
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod chunk_difference_tests {
+    use super::*;
+    use domain::testing::chunk;
+
+    /// 以前の `Vec::contains` による求め方と同じ結果（順序も）になる。
+    #[test]
+    fn matches_the_quadratic_definition() {
+        let old = |x: &[Chunk], y: &[Chunk]| -> Vec<Chunk> {
+            x.iter().filter(|c| !y.contains(c)).copied().collect()
+        };
+        let cases: Vec<(Vec<Chunk>, Vec<Chunk>)> = vec![
+            (vec![], vec![]),
+            (vec![chunk(1, 0, 10)], vec![]),
+            (vec![], vec![chunk(1, 0, 10)]),
+            // 分割: 1 → 2・3
+            (
+                vec![chunk(1, 0, 20), chunk(4, 20, 30)],
+                vec![chunk(2, 0, 10), chunk(3, 10, 20), chunk(4, 20, 30)],
+            ),
+            // 同じ ID で範囲だけ変わった（境界移動）
+            (
+                vec![chunk(1, 0, 10), chunk(2, 10, 20)],
+                vec![chunk(1, 0, 12), chunk(2, 12, 20)],
+            ),
+            // 並びの入れ替え・重複
+            (
+                vec![chunk(1, 0, 10), chunk(2, 10, 20)],
+                vec![chunk(2, 10, 20), chunk(1, 0, 10), chunk(1, 0, 10)],
+            ),
+        ];
+        for (before, after) in &cases {
+            let (removed, added) = chunk_difference(before, after);
+            assert_eq!(removed, old(before, after));
+            assert_eq!(added, old(after, before));
+        }
+        let many_before: Vec<Chunk> = (0..5_000)
+            .map(|n| chunk(n + 1, u64::from(n) * 10, u64::from(n) * 10 + 10))
+            .collect();
+        let mut many_after = many_before.clone();
+        many_after[2_500] = chunk(9_999, 25_000, 25_010);
+        let (removed, added) = chunk_difference(&many_before, &many_after);
+        assert_eq!(removed, vec![many_before[2_500]]);
+        assert_eq!(added, vec![many_after[2_500]]);
+    }
 }

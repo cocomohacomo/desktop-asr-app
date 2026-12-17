@@ -145,15 +145,18 @@ impl AsrEvent {
 
     /// コールバック中に有効なイベントを写す。
     ///
+    /// ネイティブの値は信用しない（GPT-FFI-001）: 文字ごとの時刻は NULL・0 以下・
+    /// [`MAX_EVENT_CHARS`] を超える数なら持たない（本文は残す。時刻は発話単位に落ちる）。
+    /// 文字列は [`sys::MAX_NATIVE_TEXT_BYTES`] までしか読まない。
+    ///
     /// # Safety
     /// `raw` はコールバック中の有効なイベントで、ネイティブの構造体が `sys::AsrEvent` 以上の大きさであること
     /// （[`crate::Library::load`] が照合済み）。
     pub(crate) unsafe fn copy_from(raw: &sys::AsrEvent, seq: u64, stream: u64) -> Self {
-        let char_times = if raw.char_times.is_null() || raw.char_count <= 0 {
-            Vec::new()
-        } else {
-            // SAFETY: char_times は char_count 個の double で、コールバック中は有効。
-            unsafe { std::slice::from_raw_parts(raw.char_times, raw.char_count as usize) }.to_vec()
+        let char_times = match char_times_len(raw.char_times.is_null(), raw.char_count) {
+            // SAFETY: char_times は NULL でなく、char_count（検証済み）個の double で、コールバック中は有効。
+            Some(len) => unsafe { std::slice::from_raw_parts(raw.char_times, len) }.to_vec(),
+            None => Vec::new(),
         };
         // SAFETY: 各文字列は NULL か NUL 終端で、コールバック中は有効。
         unsafe {
@@ -192,5 +195,52 @@ impl AsrEvent {
                 lost_head_sec: raw.lost_head_sec,
             }
         }
+    }
+}
+
+/// 1 イベントの文字ごとの時刻の上限（GPT-FFI-001）。発話 1 つの文字数より十分大きい。
+pub const MAX_EVENT_CHARS: usize = 256 * 1024;
+
+/// 文字ごとの時刻として読める数。NULL・0 以下・上限超えは `None`（読まない）。
+fn char_times_len(is_null: bool, count: i32) -> Option<usize> {
+    let len = usize::try_from(count).ok().filter(|&n| n > 0)?;
+    (!is_null && len <= MAX_EVENT_CHARS).then_some(len)
+}
+
+#[cfg(test)]
+mod ffi_validation_tests {
+    use super::*;
+
+    #[test]
+    fn char_times_count_is_validated_before_building_a_slice() {
+        assert_eq!(char_times_len(false, 3), Some(3));
+        assert_eq!(char_times_len(true, 3), None, "NULL で数だけある");
+        assert_eq!(char_times_len(false, 0), None);
+        assert_eq!(char_times_len(false, -1), None);
+        assert_eq!(char_times_len(false, i32::MIN), None);
+        let max = i32::try_from(MAX_EVENT_CHARS).unwrap();
+        assert_eq!(char_times_len(false, max), Some(MAX_EVENT_CHARS));
+        assert_eq!(char_times_len(false, max + 1), None);
+        assert_eq!(char_times_len(false, i32::MAX), None);
+    }
+
+    #[test]
+    fn native_text_is_read_up_to_nul_or_the_bound() {
+        let text = b"abc\0def\0";
+        // SAFETY: NUL 終端のバイト列。
+        let got = unsafe { sys::owned_bounded(text.as_ptr().cast(), 100) };
+        assert_eq!(got.as_deref(), Some("abc"));
+        // 終端の無い領域でも上限までしか読まない。
+        let unterminated = [b'x'; 8];
+        // SAFETY: 8 バイト読める領域で、上限 8。
+        let got = unsafe { sys::owned_bounded(unterminated.as_ptr().cast(), 8) };
+        assert_eq!(got.as_deref(), Some("xxxxxxxx"));
+        // 上限で切れた UTF-8 は置き換える。
+        let kana = "あい\0".as_bytes();
+        // SAFETY: NUL 終端。上限 4 は「い」の途中。
+        let got = unsafe { sys::owned_bounded(kana.as_ptr().cast(), 4) };
+        assert_eq!(got.as_deref(), Some("あ\u{fffd}"));
+        // SAFETY: NULL。
+        assert!(unsafe { sys::owned_bounded(std::ptr::null(), 8) }.is_none());
     }
 }

@@ -373,3 +373,61 @@ fn chunk要約の計測() {
         );
     }
 }
+
+/// GPT-MEM-001A の計測: 1 発話だけ変えた版を 64 個持つときの、版ごとに複製される主記憶の配列の大きさと時間。
+#[test]
+#[ignore = "計測用"]
+fn 版の保持の計測() {
+    use std::time::Instant;
+    for segment_count in [10_000_u32, 100_000, 500_000] {
+        let chunk_len = 16_000 * 30;
+        let chunk_count = segment_count / 20;
+        let chunks: Vec<_> = (0..chunk_count)
+            .map(|n| {
+                chunk(
+                    n + 1,
+                    u64::from(n) * chunk_len,
+                    u64::from(n + 1) * chunk_len,
+                )
+            })
+            .collect();
+        let step = u64::from(chunk_count) * chunk_len / u64::from(segment_count);
+        let segments: Vec<_> = (0..segment_count)
+            .map(|n| {
+                seg(
+                    chunk_count + 1 + n,
+                    u64::from(n) * step,
+                    u64::from(n + 1) * step,
+                    "あいう",
+                    None,
+                )
+            })
+            .collect();
+        let mut document = TranscriptDocument::new(rate(), chunks, segments, Vec::new()).unwrap();
+        let mut kept = Vec::new();
+        let started = Instant::now();
+        for revision in 0..64_u32 {
+            let mut segments = document.segments().to_vec();
+            let i = (revision as usize * 997) % segments.len();
+            let old = &segments[i];
+            segments[i] = seg(
+                9_000_000 + revision,
+                old.range().start().0,
+                old.range().end().0,
+                "えお",
+                None,
+            );
+            document = document.with_segments(segments).unwrap();
+            kept.push(document.clone());
+        }
+        let elapsed = started.elapsed();
+        let per_revision =
+            std::mem::size_of_val(document.segments()) + std::mem::size_of_val(document.chunks());
+        println!(
+            "segments={segment_count}: 64 版 {elapsed:?}（1 版 {:?}）, 版ごとの配列 {} KiB, 64 版で {} MiB",
+            elapsed / 64,
+            per_revision / 1024,
+            per_revision * 64 / (1024 * 1024)
+        );
+    }
+}
