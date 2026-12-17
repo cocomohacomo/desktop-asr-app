@@ -14,6 +14,8 @@ import {
   speakerColorIndex,
   timelineY,
 } from "../app/timelineView.ts";
+import { flushSync } from "react-dom";
+import { TIMELINE_SCROLLED_EVENT } from "./Timeline.tsx";
 import styles from "./LeaderLines.module.css";
 
 export interface LeaderLinesProps {
@@ -126,8 +128,12 @@ export function LeaderLines({
 
   const api = useMemo(() => {
     const setScroll = (el: HTMLElement, top: number) => {
+      const before = el.scrollTop;
       el.scrollTop = top;
       expected.current.set(el, el.scrollTop);
+      if (el === timelineRef.current && el.scrollTop !== before) {
+        el.dispatchEvent(new Event(TIMELINE_SCROLLED_EVENT));
+      }
     };
 
     /** 本文・タイムラインを合わせる基準の高さ（画面上の y）。本文の表示範囲の中央。 */
@@ -248,8 +254,11 @@ export function LeaderLines({
           outside: clamped !== bandY,
         });
       }
-      setSize(g.height);
-      setLines(next);
+      // スクロールの通知の中から呼ぶので、その場で描いて線が 1 コマ遅れないようにする。
+      flushSync(() => {
+        setSize(g.height);
+        setLines(next);
+      });
     };
     const schedule = () => {
       if (!frame.current) frame.current = requestAnimationFrame(draw);
@@ -263,7 +272,12 @@ export function LeaderLines({
       return Math.abs(el.scrollTop - value) <= 1.5;
     };
 
-    return { syncFromText, syncFromTimeline, schedule, isEcho };
+    const drawNow = () => {
+      if (frame.current) cancelAnimationFrame(frame.current);
+      draw();
+    };
+
+    return { syncFromText, syncFromTimeline, schedule, drawNow, isEcho };
   }, [timelineRef]);
 
   // スクロール・大きさの変化で連動し、線を引き直す。
@@ -274,11 +288,11 @@ export function LeaderLines({
     if (!tl || !body || !gutter) return;
     const onText = () => {
       if (!api.isEcho(body)) api.syncFromText();
-      api.schedule();
+      api.drawNow();
     };
     const onLine = () => {
       if (!api.isEcho(tl)) api.syncFromTimeline();
-      api.schedule();
+      api.drawNow();
     };
     body.addEventListener("scroll", onText, { passive: true });
     tl.addEventListener("scroll", onLine, { passive: true });

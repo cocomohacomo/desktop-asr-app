@@ -15,6 +15,7 @@ import {
   type RefObject,
 } from "react";
 import type React from "react";
+import { flushSync } from "react-dom";
 import { formatShort } from "../app/format.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
@@ -80,6 +81,9 @@ interface BoundaryDraft {
 }
 /** 表示範囲の外にも描いておく高さ（px）。 */
 const OVERSCAN = 400;
+
+/** タイムラインのスクロール位置をよそから変えたときに送る通知（その場で帯を描き直す）。 */
+export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
 
 /**
  * 縦タイムライン（APP-01 v3.0, 波形ビューの代わり）。
@@ -149,13 +153,12 @@ export function Timeline({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    let frame = 0;
     const update = () => {
-      frame = 0;
       setView({ top: el.scrollTop, height: el.clientHeight });
     };
+    // スクロールの通知は描画の前に来る。その場で描き直して、帯が 1 コマ遅れて空かないようにする。
     const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(update);
+      flushSync(update);
     };
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
@@ -167,12 +170,16 @@ export function Timeline({
     const resize = new ResizeObserver(update);
     resize.observe(el);
     el.addEventListener("scroll", onScroll, { passive: true });
+    // 本文との連動でスクロール位置が変わったとき（scroll の通知は次のコマまで来ない）。
+    // 描画中（レイアウトの効果の中）から送られることもあるので、終わってから描画の前に描き直す。
+    const onScrolled = () => queueMicrotask(onScroll);
+    el.addEventListener(TIMELINE_SCROLLED_EVENT, onScrolled);
     el.addEventListener("wheel", onWheel, { passive: false });
     update();
     return () => {
-      if (frame) cancelAnimationFrame(frame);
       resize.disconnect();
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener(TIMELINE_SCROLLED_EVENT, onScrolled);
       el.removeEventListener("wheel", onWheel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,8 +378,10 @@ export function Timeline({
     };
   }
 
-  const fromSample = Math.max(0, ((view.top - OVERSCAN - PAD) / pps) * rate);
-  const toSample = ((view.top + view.height + OVERSCAN - PAD) / pps) * rate;
+  // 本文に合わせて大きく飛ぶこともあるので、表示範囲の高さ分は前後に余分に描いておく。
+  const overscan = Math.max(OVERSCAN, view.height);
+  const fromSample = Math.max(0, ((view.top - overscan - PAD) / pps) * rate);
+  const toSample = ((view.top + view.height + overscan - PAD) / pps) * rate;
   const [first, last] = visibleRange(segments, fromSample, toSample);
   // 目盛り: 数字つきの主目盛りと、拡大に応じて細かくなる目盛り（整数の刻みで数えて誤差をためない）。
   const step = tickStepSeconds(pps);
