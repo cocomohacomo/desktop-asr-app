@@ -241,14 +241,14 @@
 
 | 指摘 | 状態 | コミット | 内容・残り |
 |---|---|---|---|
-| REV-001 | 実装済み | (this) | レーンが満杯のときに届いたジャーナル済み Final は、連続した受領番号を 1 つの範囲（`SpilledRun`）にまとめて持つ。1 万件届いても管理項目は数件。範囲は取り出すときに 1 件ずつ復元する。`AsrMailboxStats.lane_entries`・`spilled_waiting` で観測できる |
-| REV-002 | 実装済み | (this) | 1 回の wake で適用するのは 256 件・20 ms まで。残りがあれば `AsrWake` を送り直し、ほかのコマンドが間に入れる。順序が要るメッセージ（ジョブ完了・録音・Attach・Shutdown など）の前では残りをすべて適用する |
-| REV-003 | 実装済み | (this) | 終了処理中も容量の上限を守り、消費側を `shutdown_wait`（既定 1 秒、終了処理全体で共有）まで待つ。使い切った後だけ上限を超えて受け取り、`EventPumpStats.shutdown_overflow` に数える |
-| REV-004 | 実装済み | (this) | payload の見積もりに確保量（capacity）と包みの大きさを含めた。実メモリの上限ではなく見積もりであることを `AsrLaneLimits` に書いた。実測（RSS）は PERF-DEVICE-01 |
-| REV-005 | 実装済み | (this) | 射影の差分・変更の計算で先頭と末尾の同じ部分を除く。10 万発話の編集が 227 → 120 ms（`performance.md`）。変わった発話だけ射影し直す段は必要になってから |
-| REV-006 | 実装済み | (this) | 複数ブロックの適用を前からの一度の走査にした（順序が合わないときだけ従来の探索） |
-| REV-007 | 文言を是正 | (this) | 「設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）」。声紋の場所（`%LOCALAPPDATA%\sherpa-embed-asr`）と消し方を `distribution.md` に書いた |
-| REV-008 | 要件を明記、判断待ち | (this) | WebView2 が無い PC では完全オフライン導入にならないことを `standalone-release-plan.md` の目標に書いた。オフラインインストーラ同梱（約 +130 MB）は「決めていないこと」 |
+| REV-001 | 実装済み | d220279 | レーンが満杯のときに届いたジャーナル済み Final は、連続した受領番号を 1 つの範囲（`SpilledRun`）にまとめて持つ。1 万件届いても管理項目は数件。範囲は取り出すときに 1 件ずつ復元する。`AsrMailboxStats.lane_entries`・`spilled_waiting` で観測できる |
+| REV-002 | 実装済み | d220279 | 1 回の wake で適用するのは 256 件・20 ms まで。残りがあれば `AsrWake` を送り直し、ほかのコマンドが間に入れる。順序が要るメッセージ（ジョブ完了・録音・Attach・Shutdown など）の前では残りをすべて適用する |
+| REV-003 | 実装済み | d220279 | 終了処理中も容量の上限を守り、消費側を `shutdown_wait`（既定 1 秒、終了処理全体で共有）まで待つ。使い切った後だけ上限を超えて受け取り、`EventPumpStats.shutdown_overflow` に数える |
+| REV-004 | 実装済み | d220279 | payload の見積もりに確保量（capacity）と包みの大きさを含めた。実メモリの上限ではなく見積もりであることを `AsrLaneLimits` に書いた。実測（RSS）は PERF-DEVICE-01 |
+| REV-005 | 実装済み | d220279 | 射影の差分・変更の計算で先頭と末尾の同じ部分を除く。10 万発話の編集が 227 → 120 ms（`performance.md`）。変わった発話だけ射影し直す段は必要になってから |
+| REV-006 | 実装済み | d220279 | 複数ブロックの適用を前からの一度の走査にした（順序が合わないときだけ従来の探索） |
+| REV-007 | 文言を是正 | d220279 | 「設定・辞書・話者の一覧・未保存の録音も削除する（.vdoc と声紋は残る）」。声紋の場所（`%LOCALAPPDATA%\sherpa-embed-asr`）と消し方を `distribution.md` に書いた |
+| REV-008 | 要件を明記、判断待ち | d220279 | WebView2 が無い PC では完全オフライン導入にならないことを `standalone-release-plan.md` の目標に書いた。オフラインインストーラ同梱（約 +130 MB）は「決めていないこと」 |
 | REV-009 | 未（CI） | — | リリース CI の初回実行にはシークレット `ASR_REPO_TOKEN` の登録が要る |
 | REV-010 | 未（実機） | — | `cursor-real-device-verification-plan.md` の AUD-DEVICE-03/04 |
 | REV-011 | 未（配布物） | — | 配布 DLL での版照合は DIST-DEVICE-01 とリリース CI の初回実行で確かめる |
