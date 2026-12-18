@@ -83,6 +83,12 @@ describe("transcriptExport", () => {
     expect(text).toContain("こんにちは。よろしく。");
   });
 
+  it("CSV の本文が数式として実行されないよう文字列化する", () => {
+    const malicious = [seg("x", "=HYPERLINK(""https://example.invalid"")", 0, 1, [[0, 30, null]])];
+    const csv = toCsv(malicious, names, R);
+    expect(csv).toContain("'=HYPERLINK");
+  });
+
   it("CRC32 は標準の値", () => {
     expect(crc32(new TextEncoder().encode("123456789"))).toBe(0xcbf43926);
   });
