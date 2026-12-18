@@ -299,7 +299,7 @@ Issue は作成できなかった。GitHub の Issue 作成が `403 Resource not
 
 ### 是正と再試験の依頼（2026-12-19 Windows の FAIL への対応）
 
-Windows 実機の FAIL を次のように直した。**再試験は下の表の項目だけでよい。** 対象は是正を入れた main の最新コミット。Release の成果物で試す項目は、Release ワークフローを main で手動実行してから試す。
+Windows 実機の FAIL を次のように直した。**再試験は下の表の項目だけでよい。** Claude Code（CLI）で行う手順と指示文は `claude-cli-windows-retest-2026-12-19.md`。 対象は是正を入れた main の最新コミット。Release の成果物で試す項目は、Release ワークフローを main で手動実行してから試す。
 
 | FAIL | 原因 | 是正 | 再試験 |
 |---|---|---|---|

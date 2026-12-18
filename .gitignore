@@ -8,3 +8,6 @@ dist/
 dist-preview/
 *.tsbuildinfo
 apps/desktop/src-tauri/asr/
+
+# Claude Code の手元だけの設定
+.claude/settings.local.json
