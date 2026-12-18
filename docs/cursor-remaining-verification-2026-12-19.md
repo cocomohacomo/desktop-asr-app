@@ -186,6 +186,8 @@ Linux セッションの表は上書きしていない。Windows で確認でき
 
 2026-12-19 04:28–06:52 JST に、前回 NOT RUN だった P1 の ED-DEVICE-02、ED-DEVICE-03、ED-DEVICE-05、ED-DEVICE-06、WIN-DEVICE-03、ED-DEVICE-12、DIST-DEVICE-02 を同じ PC で続けた。機能確認は同じ持ち運び版（SHA-256 `10FBB70BB27762C0A94AF6481982D80E9E80B2945A043F177DF4056E34167C05`、対象コミット `348949beb233fee628764751610cfac519825957`）。製品コードは変更していない。
 
+2026-12-19 06:55 JST 以降に、WIN-DEVICE-03 の FAIL を引用証跡と照合し直した。イベントログの AUMID `app.desktop-asr.desktop` と、画面に出た差出人は分けた。トースト画面に差出人の文字は無く、アクションセンターの引用画面にも Desktop ASR の差出人は無い。画面の差出人がアプリ名であることは観測できなかったため、判定は FAIL のままにした。件数は変えていない。
+
 | 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考・Issue |
 |---|---|---|---|---|---|
 | DIST-DEVICE-01 | FAIL | 4399364（成果物） | Windows 実機 | `installer-done.png` `installed-launch.png` `overwrite-installed-launch.png` | ハッシュは一致。未署名 NSIS はユーザー領域へ入り、起動した。SmartScreen の「詳細情報→実行」は画面に出なかった（抽出直後は Zone.Identifier なし。ZoneId=3 を付けた再試行でも警告画面は未観測）。WebView2 なしの PC は BLOCKED。起動時に `seibunka_unavailable`（`kana_kanji.tsv` なし）。current-main の手元持ち運び版ではこの警告は出ていない。MSI はハッシュのみ。Issue 未起票（API 403） |
@@ -201,7 +203,7 @@ Linux セッションの表は上書きしていない。Windows で確認でき
 | ED-DEVICE-06 | PASS | 348949b | Windows 実機 | `ed06-speakers-created.png` `ed06-speaker-renamed.png` `ed06-bulk-assigned.png` `ed06-merged.png` `ed06-mixed-undo-speakers.png` `ed06-retest-delete-confirm-b.png` `ed06-retest-b-gone.png` `ed06-retest-delete-undo-click.png` `ed06-retest-delete-redo-click.png` | `p1-edit.vdoc` で検証話者Aと検証話者Bを作り、A を検証話者A改に改名し、2 発話を検証話者A改へ一括割当し、検証話者Bを統合した。本文の Undo と話者操作を混ぜたあと、話者1 に 2 発話、検証話者A改と検証話者Bは 0 発話だった。2026-12-19 06:47 JST までに検証話者Bを削除し、一覧から消えた。ツールバーの元に戻すで検証話者Bが戻り、やり直しで再び消えた。話者1 の 2 発話は残った |
 | WIN-DEVICE-01 | FAIL | 348949b | Windows 実機 | `mini-window-retest-desktop.png` | 小窓は開き、タイトルは「録音 — Desktop ASR」、大きさは約 396×167。中身は白いまま。CDP では `about:blank`。録音・停止と「本体のウィンドウを開く」は画面が出ないため確認できない。Issue 未起票（API 403） |
 | WIN-DEVICE-02 | FAIL | 348949b | Windows 実機 | `recording-30min-desktop.png` `loopback-after-stop.png` | 録音中の時間表示とタイムラインが、ジャーナルの実時間と合わない。長時間録音ではタイトルの時間が止まった。タスクバーの赤い帯は、縮小表示ではっきり確認できなかった。バッチの進み具合は NOT RUN。Issue 未起票（API 403） |
-| WIN-DEVICE-03 | FAIL | 348949b | Windows 実機・インストール版 | `win03-hotword-applied.png` `win03-hotword-spoken.png` `win03-installed-batch-done.png` `win03-installed-toast-desktop.png` | 録音中にホットワード `ゼノン` を足すと「反映済み」が出て、次の確定は `ゼノンの確認をお願いします。` と `次の議題はゼノンです。` だった。インストール版のバッチ 1 件は完了し、Windows のトーストが 1 回出た。イベントログは 2026-12-19 06:15:03 JST に `app.desktop-asr.desktop` へ toast 902 を 1 件配送した。画面の差出人は `Desktop ASR` ではなく `app.desktop-asr.desktop` だった。Issue 未起票（API 403） |
+| WIN-DEVICE-03 | FAIL | 348949b | Windows 実機・インストール版 | `win03-hotword-applied.png` `win03-hotword-spoken.png` `win03-installed-batch-done.png` `win03-installed-toast-desktop.png` `win03-installed-action-center.png` `win03-installed-action-center-retest.png` | 録音中にホットワード `ゼノン` を足すと「反映済み」が出て、次の確定は `ゼノンの確認をお願いします。` と `次の議題はゼノンです。` だった。インストール版のバッチ 1 件は完了し、Windows のトーストが 1 回出た。`win03-installed-toast-desktop.png` のトーストはアイコン、題 `バッチ文字起こしが完了しました`、本文だけで、差出人の文字は `Desktop ASR` も `app.desktop-asr.desktop` も無い。同じ画面の `Desktop ASR` はアプリの題とサイドバーである。`win03-installed-action-center.png` ではアクションセンターが開いていない。`win03-installed-action-center-retest.png` のアクションセンターにある差出人は `Cursor` と `Google Chrome` で、Desktop ASR の通知は無い。イベントログの AUMID は別件で、2026-12-19 06:15:03 JST に toast 902 を `app.desktop-asr.desktop` へ 1 件配送した。画面の差出人がアプリ名であることは観測できなかった。Issue 未起票（API 403） |
 | WIN-DEVICE-04 | FAIL | 348949b | Windows 実機 | `close-confirm.png` `recovery-after-unsaved-close.png` | 別の未保存状態では確認が出て、キャンセルで閉じなかった。2026-12-19 04:13 JST の再試験では、本文を `xz` まで確定したあともヘッダーは「保存済み」で、閉じても確認が出なかった。`.vdoc` は更新されず、再起動後に未保存の編集が残った。何もない状態の終了ではログに「終了: コアを止めています」が残り、プロセスは残らなかった。保存して終了、録音中の終了、境界調整のキー操作は NOT RUN。Issue 未起票（API 403） |
 | DIST-DEVICE-02 | PASS | 4399364 → 348949b | Windows 実機 | `dist02-old-settings-changed.png` `dist02-old-dict.png` `dist02-old-speaker-renamed.png` `dist02-old-after-rerecog.png` `dist02-new-launch.png` `dist02-new-settings.png` `dist02-new-dict.png` `dist02-new-speaker.png` `dist02-old-vdoc-opened.png` | 旧 NSIS SHA-256 `407ED514466EAC4DC612FAA56D786521FE8C4D3A702D29FBA8FF3E2477621435` を入れ、戻す秒数を 5 秒、聞き直しを 0.50×、辞書に `更新確認語`、話者 `高橋` を `更新話者` にし、未保存の録音を残して終了した。新 NSIS SHA-256 `CCBBE01562DC00D95A20A287F708CB96097027E96FAFFE0137322E0ACF2A4347` のあと、設定・辞書・話者は残り、ホームに有効長 0:39 の録音と未保存の編集の復旧案内が出た。旧 `dist02-old.vdoc` は開けた。更新後の exe は `%LOCALAPPDATA%\Desktop ASR\desktop-asr.exe`、SHA-256 `7F865BC991B6B51034BBAB6F6D6BAA3EFAA17ABF3A59D32F90154CF6873F5684`。持ち運び版のハッシュとは一致しない。復旧して開いた本文と音声は、この項目の合格条件には含めていない |
 | DIST-DEVICE-03 | PASS | 4399364 | Windows 実機 | `uninstall-start.png` `uninstall-done.png` | 削除チェックは既定でオフ。チェックせずにアンインストールすると、実行ファイルは消え、`%LOCALAPPDATA%\app.desktop-asr.desktop` とサンプル `.vdoc` は残った。アンインストール後の再インストールと、削除チェックありのアンインストールは、インストーラ起動が戻らず NOT RUN |
@@ -288,11 +290,11 @@ Issue は作成できなかった。GitHub の Issue 作成が `403 Resource not
 - 実測: この PC では 10 万発話の本文編集が中央値 405.434 ms
 - 対象コミット: `348949beb233fee628764751610cfac519825957`
 
-#### バッチ完了トーストの差出人がアプリ名ではない
+#### バッチ完了トーストの差出人が画面に出ていない
 
 - 再現: current-main の NSIS で更新したインストール版で、音声 1 件のバッチを最後まで処理する
-- 期待: Windows の通知が 1 回出て、差出人がアプリ名 `Desktop ASR` である
-- 実測: 2026-12-19 06:15:03 JST にトーストが 1 回出た。画面の差出人は `app.desktop-asr.desktop`。イベントログも同じ識別子へ toast 902 を配送した。録音中のホットワード追加と「反映済み」は確認できた
+- 期待: Windows の通知が 1 回出て、画面の差出人がアプリ名 `Desktop ASR` である
+- 実測: トーストは 1 回出た。`win03-installed-toast-desktop.png` では差出人の文字が無く、題と本文だけだった。画面上の `Desktop ASR` はアプリ窓の表示である。アクションセンターの再撮影では Desktop ASR の通知が残っておらず、差出人 `Desktop ASR` は出ていない。イベントログは toast 902 を AUMID `app.desktop-asr.desktop` へ配送した。この AUMID は画面の差出人表示ではない。録音中のホットワード追加と「反映済み」は確認できた
 - 対象コミット: `348949beb233fee628764751610cfac519825957`
 
 ## 5. 完了の判断
