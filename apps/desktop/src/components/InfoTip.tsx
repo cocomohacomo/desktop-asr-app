@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type React from "react";
 import styles from "./InfoTip.module.css";
 
 export interface InfoTipProps {
@@ -19,12 +20,41 @@ export interface InfoTipProps {
 
 const WIDTH = 280;
 
+/** マウスを乗せてから出すまで・離れてから消すまでの間（ms）。 */
+const HOVER_OPEN_MS = 150;
+const HOVER_CLOSE_MS = 120;
+
 /**
- * 説明書きをアイコンにしまう（押すと吹き出しで出す）。設定の画面を説明文で埋めない。
- * 吹き出しは画面に固定して置くので、スクロールする欄の端で切れない。外を押す・Esc・スクロールで閉じる。
+ * 説明書きをアイコンにしまう。設定の画面を説明文で埋めない。
+ * マウスを乗せると吹き出しで出し、離れると消す（吹き出しの上に移っても消えない）。
+ * 押すと出したままにする（キーボード・タッチもこちら）。外を押す・Esc・スクロールで閉じる。
+ * 吹き出しは画面に固定して置くので、スクロールする欄の端で切れない。
  */
 export function InfoTip({ label, tone = "info", children }: InfoTipProps) {
   const [open, setOpen] = useState(false);
+  /** 押して出したか（マウスが離れても消さない）。 */
+  const pinned = useRef(false);
+  const hoverTimer = useRef(0);
+  const clearHover = () => {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = 0;
+  };
+  const hoverIn = (event: React.PointerEvent) => {
+    if (event.pointerType !== "mouse") return;
+    clearHover();
+    if (open) return;
+    hoverTimer.current = window.setTimeout(() => setOpen(true), HOVER_OPEN_MS);
+  };
+  const hoverOut = (event: React.PointerEvent) => {
+    if (event.pointerType !== "mouse") return;
+    clearHover();
+    if (pinned.current) return;
+    hoverTimer.current = window.setTimeout(() => setOpen(false), HOVER_CLOSE_MS);
+  };
+  useEffect(() => clearHover, []);
+  useEffect(() => {
+    if (!open) pinned.current = false;
+  }, [open]);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(
     null,
   );
@@ -85,7 +115,18 @@ export function InfoTip({ label, tone = "info", children }: InfoTipProps) {
         title={label}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onPointerEnter={hoverIn}
+        onPointerLeave={hoverOut}
+        onClick={() => {
+          clearHover();
+          // マウスで出ているだけなら押して固定する。固定していれば閉じる。
+          if (open && !pinned.current) {
+            pinned.current = true;
+            return;
+          }
+          pinned.current = !open;
+          setOpen(!open);
+        }}
       >
         <Icon size={14} aria-hidden="true" />
       </button>
@@ -95,6 +136,8 @@ export function InfoTip({ label, tone = "info", children }: InfoTipProps) {
           id={id}
           role="note"
           className={styles.bubble}
+          onPointerEnter={hoverIn}
+          onPointerLeave={hoverOut}
           style={
             place
               ? {
