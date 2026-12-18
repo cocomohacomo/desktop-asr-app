@@ -1,8 +1,8 @@
 /* タイムラインと本文のあいだの引出線（APP-01 v3.0 段階 5）。 */
 .gutter {
   position: relative;
-  flex: 0 0 var(--leader-width, 42px);
-  width: var(--leader-width, 42px);
+  flex: 0 0 var(--leader-width, 35px);
+  width: var(--leader-width, 35px);
   min-height: 0;
   overflow: visible;
   background: var(--bg-panel);

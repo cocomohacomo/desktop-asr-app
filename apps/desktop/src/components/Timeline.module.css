@@ -4,7 +4,7 @@
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  /* 幅と数字の欄は Timeline.tsx が目盛りの文字数から決める（--tl-w・--tl-label）。帯は右端から 14px。 */
+  /* 幅と数字の欄は Timeline.tsx が目盛りの文字数から決める（--tl-w・--tl-label）。帯は右端から 7px（引出線の水平部分と同じ）。 */
   width: var(--tl-w, 88px);
   min-height: 0;
   border-right: 1px solid var(--border-subtle);
@@ -84,7 +84,7 @@
 /* セグメントの帯（話者の色）。 */
 .band {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 26px);
+  left: calc(var(--tl-w, 88px) - 19px);
   width: 12px;
   padding: 0;
   border: none;
@@ -99,7 +99,7 @@
 }
 
 .active {
-  left: calc(var(--tl-w, 88px) - 29px);
+  left: calc(var(--tl-w, 88px) - 22px);
   width: 18px;
   opacity: 1;
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--focus-ring);
@@ -130,8 +130,8 @@
 /* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
 .boundary {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 38px);
-  width: 36px;
+  left: calc(var(--tl-w, 88px) - 31px);
+  width: 29px;
   height: 9px;
   margin-top: -5px;
   padding: 0;
@@ -183,7 +183,7 @@
 
 /* 発話境界（W1-3）: 帯の幅だけの点線。チャンク境界より控えめにする。 */
 .segmentBoundary {
-  left: calc(var(--tl-w, 88px) - 30px);
+  left: calc(var(--tl-w, 88px) - 23px);
   width: 20px;
 }
 
@@ -212,7 +212,7 @@
 /* 細かい目盛り（数字なし）。拡大すると細かくなる。帯の左に短く引く。 */
 .minorTick {
   position: absolute;
-  left: calc(var(--tl-w, 88px) - 42px);
+  left: calc(var(--tl-w, 88px) - 35px);
   width: 12px;
   height: 0;
   border-top: 1px solid var(--border-subtle);

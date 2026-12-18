@@ -464,7 +464,7 @@ export function Timeline({
   const compact = narrow && focused === null && draft === null;
   // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は右に寄せ、数字と帯のあいだを詰める。
   const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
-  const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 38);
+  const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 31);
   const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
 
   return (
