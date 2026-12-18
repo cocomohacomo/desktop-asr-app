@@ -28,7 +28,7 @@ describe("変更履歴", () => {
   it("CSV の編集者名と本文を数式インジェクションから保護する", () => {
     const csv = toChangeCsv([{
       at: "2026-12-18T05:00:00Z",
-      author: "=HYPERLINK(""https://example.invalid"")",
+      author: '=HYPERLINK("https://example.invalid")',
       label: "本文編集",
       segments: [{ segmentId: "s1", before: "安全", after: "=1+1" }],
       omitted: 0,
