@@ -182,7 +182,7 @@ function ScopeHeading({ scope }: { scope: SettingScope }) {
   return (
     <div className={styles.scopeHeading}>
       <h2 className={styles.scopeTitle}>{group.title}</h2>
-      <p className={styles.scopeDesc}>{group.desc}</p>
+      <InfoTip label={`${group.title}の設定について`}>{group.desc}</InfoTip>
     </div>
   );
 }

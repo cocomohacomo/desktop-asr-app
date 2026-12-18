@@ -136,9 +136,27 @@ export function LeaderLines({
       }
     };
 
-    /** 本文・タイムラインを合わせる基準の高さ（画面上の y）。本文の表示範囲の中央。 */
-    const centerY = (body: HTMLElement) =>
-      body.getBoundingClientRect().top + body.clientTop + body.clientHeight / 2;
+    /**
+     * 本文・タイムラインを合わせる基準の高さ（表示範囲の上からの割合 0〜1）。ふだんは中央（0.5）。
+     * 端に近づくと基準を端へ寄せ、いちばん上（下）では 0（1）にする。中央のままだと、本文の先頭（末尾）を
+     * 出したときにタイムラインの始端（終端）が画面の外に残り、最初（最後）の発話の引出線が切れるため。
+     * `scroller` は位置を見る側（本文から合わせるときは本文、タイムラインから合わせるときはタイムライン）。
+     */
+    const anchorRatio = (scroller: HTMLElement) => {
+      const height = scroller.clientHeight;
+      if (height <= 0) return 0.5;
+      const half = height / 2;
+      const max = Math.max(0, scroller.scrollHeight - height);
+      const fromTop = scroller.scrollTop;
+      const fromBottom = max - scroller.scrollTop;
+      const offset =
+        fromTop <= fromBottom ? Math.min(fromTop, half) : height - Math.min(fromBottom, half);
+      return offset / height;
+    };
+
+    /** 表示範囲の上から割合 `ratio` の高さ（画面上の y）。本文とタイムラインで同じ割合を使う。 */
+    const anchorY = (el: HTMLElement, ratio: number) =>
+      el.getBoundingClientRect().top + el.clientTop + el.clientHeight * ratio;
 
     /** 帯の引出線の起点（タイムラインの中身の上端からの y）。 */
     const bandY = (segment: SegmentView, rate: number, pps: number) => {
@@ -174,7 +192,8 @@ export function LeaderLines({
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
-      const anchor = centerY(body);
+      const ratio = anchorRatio(body);
+      const anchor = anchorY(body, ratio);
       let lo = 0;
       let hi = segments.length;
       while (lo < hi) {
@@ -198,8 +217,7 @@ export function LeaderLines({
         const t = span <= 0 ? 0 : Math.min(1, Math.max(0, (anchor - group.line) / span));
         target = ya + (yb - ya) * t;
       }
-      const t = tl.getBoundingClientRect();
-      setScroll(tl, target - (anchor - t.top - tl.clientTop));
+      setScroll(tl, target - (anchorY(tl, ratio) - tl.getBoundingClientRect().top - tl.clientTop));
     };
 
     /** タイムラインの中央の高さにある帯から本文の行を中央へ動かす（syncFromText の逆）。 */
@@ -208,9 +226,10 @@ export function LeaderLines({
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
-      const anchor = centerY(body);
+      const ratio = anchorRatio(tl);
+      const anchor = anchorY(body, ratio);
       const t = tl.getBoundingClientRect();
-      const y = tl.scrollTop + (anchor - t.top - tl.clientTop);
+      const y = tl.scrollTop + (anchorY(tl, ratio) - t.top - tl.clientTop);
       let lo = 0;
       let hi = segments.length;
       while (lo < hi) {

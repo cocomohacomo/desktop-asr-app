@@ -1,3 +1,26 @@
+.scopeHeading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 2px;
+}
+
+.section + .scopeHeading,
+.card + .scopeHeading,
+.loading + .scopeHeading {
+  margin-top: 12px;
+}
+
+.scopeTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--set-title);
+}
+
 /*
  * 設定（歯車のパネルとワークスペースの設定）。
  * 各項目は 1 行（左にラベルと補足、右に操作）で、行の間に細い線を引く。
@@ -357,12 +380,6 @@
   color: var(--set-title);
 }
 
-.scopeDesc {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--set-desc);
-}
-
 .catGroup {
   padding: 10px 12px 4px;
   font-size: 11px;
@@ -716,6 +733,8 @@
 
 /* 歯車のパネルでは節の見出しと左をそろえる。 */
 .body .scopeHeading {
-  padding: 12px 14px 4px;
+  height: 40px;
+  margin-top: 0;
+  padding: 0 14px;
   border-bottom: 1px solid var(--set-border);
 }

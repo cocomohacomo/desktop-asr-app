@@ -51,6 +51,9 @@ import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Timeline.module.css";
 
+/** タイムラインの最小の幅（px）。「境界を調整」が 1 行に収まる幅。 */
+const TIMELINE_MIN_WIDTH = 88;
+
 export interface TimelineProps {
   document: DocumentView | null;
   playback: PlaybackView | null;
@@ -459,11 +462,15 @@ export function Timeline({
   }
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
   const compact = narrow && focused === null && draft === null;
+  // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は右に寄せ、数字と帯のあいだを詰める。
+  const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
+  const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 38);
   const focusedBoundary = focused ? (boundaryOf(focused) ?? null) : null;
 
   return (
     <aside
       className={[styles.timeline, compact ? styles.compact : ""].filter(Boolean).join(" ")}
+      style={{ "--tl-w": `${width}px`, "--tl-label": `${labelWidth}px` } as React.CSSProperties}
       aria-label="タイムライン"
       data-focus-hide
     >
@@ -475,27 +482,23 @@ export function Timeline({
           disabled={boundaries.length === 0}
           title="近くのチャンク境界を選んで、キーボードで動かす（Alt+B）"
         >
-          <MoveVertical size={14} aria-hidden="true" />
+          <MoveVertical size={12} aria-hidden="true" />
           境界を調整
         </button>
         <div className={styles.zoom}>
           <IconButton
             icon={Minus}
-            label="縮小（Ctrl+-）"
+            label="縮小（Ctrl+-。Ctrl+0 で元に戻す）"
+            size={14}
+            className={styles.zoomButton}
             disabled={zoom <= 0}
             onClick={() => zoomTo(zoom - 1)}
           />
-          <button
-            type="button"
-            className={styles.zoomValue}
-            title="元の拡大率に戻す（Ctrl+0）"
-            onClick={() => zoomTo(TIMELINE_DEFAULT_ZOOM)}
-          >
-            {pps}px/秒
-          </button>
           <IconButton
             icon={Plus}
-            label="拡大（Ctrl+=）"
+            label="拡大（Ctrl+=。Ctrl+0 で元に戻す）"
+            size={14}
+            className={styles.zoomButton}
             disabled={zoom >= TIMELINE_ZOOM_PX_PER_SEC.length - 1}
             onClick={() => zoomTo(zoom + 1)}
           />
