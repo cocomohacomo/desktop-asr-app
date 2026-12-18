@@ -3,7 +3,7 @@ import type {
   CommandResult,
   InputDevicesView,
 } from "@desktop-asr/contract";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { toggleChannel } from "../app/inputLevel.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
@@ -75,12 +75,14 @@ export function InputDevicePanel({
   const [error, setError] = useState<string | null>(null);
   // 画面を離れたら確認を止める（デバイスを開いたままにしない）。
   const testing = inputDevices?.levelTest ?? false;
+  const command = useRef(onCommand);
+  command.current = onCommand;
   useEffect(() => {
     if (!testing) return;
     return () => {
-      void onCommand({ type: "SetInputLevelTest", active: false });
+      void command.current({ type: "SetInputLevelTest", active: false });
     };
-  }, [testing, onCommand]);
+  }, [testing]);
 
   const { device: active, kind } = activeSource(inputDevices);
 

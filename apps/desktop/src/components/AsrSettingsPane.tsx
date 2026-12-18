@@ -17,7 +17,6 @@ import {
   ChevronDown,
   ClipboardCopy,
   Headphones,
-  Palette,
   ChevronRight,
   Cpu,
   DatabaseBackup,
@@ -32,7 +31,7 @@ import {
   type LucideIcon,
   History,
 } from "lucide-react";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
 import {
   BODY_SIZE_MAX,
   BODY_SIZE_MIN,
@@ -159,29 +158,32 @@ function applyLabel(apply: AsrSettingsView["engine"]): string {
 
 type ProjectSetting = "normalize" | "english" | "speakers";
 
-/** 設定の効く範囲。項目のラベルの横（節ぜんぶなら節の見出しの横）に小さなバッジで示す。 */
-export type SettingScope = "pc" | "app" | "project";
+/** 設定の効く範囲の大分類（左の一覧と「すべて表示」の見出し）。 */
+type SettingScope = "pc" | "app";
 
-const SCOPE_LABEL: Record<SettingScope, string> = {
-  pc: "この PC",
-  app: "アプリ共通",
-  project: "プロジェクト",
-};
+const SCOPE_GROUPS: { scope: SettingScope; title: string; desc: string }[] = [
+  { scope: "pc", title: "この PC", desc: "この PC だけに保存します。" },
+  {
+    scope: "app",
+    title: "アプリ共通",
+    desc: "すべてのプロジェクトに効きます。プロジェクトごとに変えられる項目は「このプロジェクト」にまとめています。",
+  },
+];
 
-const SCOPE_TITLE: Record<SettingScope, string> = {
-  pc: "この PC だけに保存します",
-  app: "すべてのプロジェクトに効きます",
-  project: "このプロジェクト（.vdoc）に保存します",
-};
+function scopeTitle(scope: SettingScope): string {
+  return SCOPE_GROUPS.find((g) => g.scope === scope)!.title;
+}
 
-export function ScopeBadge({ scope }: { scope: SettingScope }) {
+/** 大分類の見出し（「すべて表示」と歯車のパネルで出す。分類を選んでいるときは出さない）。 */
+function ScopeHeading({ scope }: { scope: SettingScope }) {
+  const view = useContext(PageView);
+  if (view.page && view.category !== "all") return null;
+  const group = SCOPE_GROUPS.find((g) => g.scope === scope)!;
   return (
-    <span
-      className={[styles.badge, styles[`badge-${scope}`]].join(" ")}
-      title={SCOPE_TITLE[scope]}
-    >
-      {SCOPE_LABEL[scope]}
-    </span>
+    <div className={styles.scopeHeading}>
+      <h2 className={styles.scopeTitle}>{group.title}</h2>
+      <p className={styles.scopeDesc}>{group.desc}</p>
+    </div>
   );
 }
 
@@ -192,7 +194,6 @@ export function ScopeBadge({ scope }: { scope: SettingScope }) {
 function Row({
   label,
   htmlFor,
-  scope,
   tip,
   desc,
   control,
@@ -202,7 +203,6 @@ function Row({
   label: string;
   /** ラベルを結びつける操作の id。 */
   htmlFor?: string;
-  scope?: SettingScope;
   /** ラベルの横の i（状態・注意など）。 */
   tip?: ReactNode;
   /** ラベルの下の補足（1 行程度）。 */
@@ -223,7 +223,6 @@ function Row({
           ) : (
             <span className={styles.label}>{label}</span>
           )}
-          {scope && <ScopeBadge scope={scope} />}
           {tip}
         </span>
         {desc && <span className={styles.desc}>{desc}</span>}
@@ -303,11 +302,12 @@ function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChan
 }
 
 /** この PC の表示・操作の好み（テーマ・フォント・聞き直し・コピー・字幕）。 */
-function PrefSections() {
+function PrefSections({ displayRows }: { displayRows: ReactNode }) {
   const prefs = useUiPrefs();
   return (
     <>
-      <Section category="appearance" defaultOpen scope="pc">
+      <Section category="display" defaultOpen>
+        <Group title="テーマとフォント">
         <Row
           label="明るさ"
           htmlFor="theme-mode"
@@ -384,9 +384,11 @@ function PrefSections() {
           desc="ボタン・メニュー・設定の文字。"
           control={<FontSelect id="ui-font" value={prefs.uiFont} onChange={(uiFont) => updateUiPrefs({ uiFont })} />}
         />
+        </Group>
+        <Group title="本文とタイムライン">{displayRows}</Group>
       </Section>
 
-      <Section category="editing" defaultOpen={false} scope="pc">
+      <Section category="editing" defaultOpen={false}>
         <Row
           label="打ち込むあいだは再生を止める"
           desc="本文に文字を打ちはじめたら一時停止します。"
@@ -438,7 +440,7 @@ function PrefSections() {
         />
       </Section>
 
-      <Section category="output" defaultOpen={false} scope="pc">
+      <Section category="output" defaultOpen={false}>
         <Group title="全文コピー（クリップボードに入れる内容）">
           <Row
             label="話者名"
@@ -588,7 +590,6 @@ function ChangeHistorySettings({
     <Section
       category="history"
       defaultOpen={false}
-      scope="app"
       info={<span>発話ごとの変更と編集者名をプロジェクトのファイルに残します。</span>}
     >
       <Row
@@ -635,7 +636,6 @@ function ChangeHistorySettings({
 /** 設定の分類（ワークスペースの設定の左の一覧）。 */
 type Category =
   | "all"
-  | "appearance"
   | "display"
   | "editing"
   | "output"
@@ -649,26 +649,32 @@ type Category =
   | "data"
   | "about";
 
-const CATEGORIES: { key: Category; title: string; icon: LucideIcon }[] = [
+const CATEGORIES: {
+  key: Category;
+  title: string;
+  icon: LucideIcon;
+  /** 大分類（無いものは一覧の端に置く）。 */
+  scope?: SettingScope;
+}[] = [
   { key: "all", title: "すべて表示", icon: LayoutList },
-  { key: "appearance", title: "テーマとフォント", icon: Palette },
-  { key: "display", title: "表示", icon: Monitor },
-  { key: "editing", title: "編集と再生", icon: Headphones },
-  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy },
-  { key: "recognition", title: "認識", icon: AudioLines },
-  { key: "speakers", title: "話者・辞書", icon: Users },
-  { key: "engine", title: "エンジン", icon: Cpu },
-  { key: "input", title: "音声入力", icon: Mic },
-  { key: "save", title: "保存とバックアップ", icon: Save },
-  { key: "history", title: "変更履歴", icon: History },
-  { key: "keys", title: "キーボードショートカット", icon: Keyboard },
-  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup },
+  { key: "display", title: "表示", icon: Monitor, scope: "pc" },
+  { key: "editing", title: "編集と再生", icon: Headphones, scope: "pc" },
+  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "pc" },
+  { key: "recognition", title: "認識", icon: AudioLines, scope: "app" },
+  { key: "speakers", title: "話者・辞書", icon: Users, scope: "app" },
+  { key: "engine", title: "エンジン", icon: Cpu, scope: "app" },
+  { key: "input", title: "音声入力", icon: Mic, scope: "app" },
+  { key: "save", title: "保存とバックアップ", icon: Save, scope: "app" },
+  { key: "history", title: "変更履歴", icon: History, scope: "app" },
+  { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "app" },
+  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "app" },
   { key: "about", title: "このアプリについて", icon: Info },
 ];
 
 const CATEGORY_KEY = "desktop-asr.settingsCategory";
 function loadCategory(): Category {
   const raw = loadPref(CATEGORY_KEY);
+  if (raw === "appearance") return "display";
   return CATEGORIES.some((c) => c.key === raw) ? (raw as Category) : "all";
 }
 
@@ -705,12 +711,9 @@ function Section({
   category,
   defaultOpen,
   info,
-  scope,
   children,
 }: {
   category: Exclude<Category, "all">;
-  /** 節ぜんぶの範囲。見出しの横にバッジで示す。 */
-  scope?: SettingScope;
   /** 歯車のパネルで最初に開いておくか（開け閉めはこの PC に覚える）。 */
   defaultOpen: boolean;
   /** 見出しの横の補足。 */
@@ -731,7 +734,6 @@ function Section({
         <h2 className={styles.cardTitle}>
           <Icon size={18} aria-hidden="true" className={styles.cardIcon} />
           {title}
-          {scope && <ScopeBadge scope={scope} />}
           {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
@@ -751,7 +753,6 @@ function Section({
           <Chevron size={14} aria-hidden="true" />
           {title}
         </button>
-        {scope && <ScopeBadge scope={scope} />}
         {info && (
           <span className={styles.sectionInfo}>
             <InfoTip label={`${title}の補足`}>{info}</InfoTip>
@@ -777,21 +778,39 @@ function CategoryNav({
     <nav className={styles.catNav} aria-label="設定の分類">
       <ul className={styles.catList}>
         {CATEGORIES.filter((c) => c.key !== "about" || hasAbout).map(
-          ({ key, title, icon: Icon }) => (
-            <li key={key} className={key === "all" ? styles.catAll : undefined}>
-              <button
-                type="button"
-                className={[styles.catItem, active === key ? styles.catActive : ""]
-                  .filter(Boolean)
-                  .join(" ")}
-                aria-current={active === key ? "page" : undefined}
-                onClick={() => onSelect(key)}
-              >
-                <Icon size={16} aria-hidden="true" />
-                <span>{title}</span>
-              </button>
-            </li>
-          ),
+          ({ key, title, icon: Icon, scope }, index, list) => {
+            const prev = list[index - 1];
+            const group =
+              scope && prev?.scope !== scope ? scopeTitle(scope) : null;
+            const tail = !scope && key !== "all";
+            return (
+              <Fragment key={key}>
+                {group && (
+                  <li className={styles.catGroup} aria-hidden="true">
+                    {group}
+                  </li>
+                )}
+                <li
+                  className={
+                    key === "all" ? styles.catAll : tail ? styles.catTail : undefined
+                  }
+                >
+                  <button
+                    type="button"
+                    className={[styles.catItem, active === key ? styles.catActive : ""]
+                      .filter(Boolean)
+                      .join(" ")}
+                    aria-current={active === key ? "page" : undefined}
+                    aria-label={scope ? `${title}（${scopeTitle(scope)}）` : undefined}
+                    onClick={() => onSelect(key)}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    <span>{title}</span>
+                  </button>
+                </li>
+              </Fragment>
+            );
+          },
         )}
       </ul>
     </nav>
@@ -801,7 +820,7 @@ function CategoryNav({
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
  * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
- * 各項目は 1 行（左にラベルと補足、右に操作）。効く範囲（この PC・アプリ共通・プロジェクト）はラベルの横のバッジで示す。
+ * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「この PC」「アプリ共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
 export function AsrSettingsPane({
@@ -879,11 +898,105 @@ export function AsrSettingsPane({
     </PageView.Provider>
   );
 
-  // 認識以外の設定（入力・保存・キー・データ）。認識の設定を読み込み中でも出す。
+  // 表示の節の後半（本文とタイムライン）。値は親から届く。
+  const displayRows = (
+    <>
+      {lineHeight != null && onLineHeight && (
+        <Row
+          label="本文の行間"
+          htmlFor="line-height"
+          desc={`既定 ${DEFAULT_LINE_HEIGHT} 倍。段落の間隔も連動します。`}
+          control={
+            <span className={styles.unitInput}>
+              <input
+                id="line-height"
+                className={styles.number}
+                type="number"
+                min={MIN_LINE_HEIGHT}
+                max={MAX_LINE_HEIGHT}
+                step={LINE_HEIGHT_STEP}
+                value={lineHeight}
+                onChange={(e) => {
+                  if (e.target.value.trim() === "") return;
+                  onLineHeight(clampLineHeight(Number(e.target.value)));
+                }}
+              />
+              <span className={styles.unit}>倍</span>
+            </span>
+          }
+        />
+      )}
+      {partialRate != null && onPartialRate && (
+        <Row
+          label="認識途中の文字送り"
+          htmlFor="partial-rate"
+          desc="表示の演出だけで、確定の速さは変わりません。"
+          control={
+            <select
+              id="partial-rate"
+              className={styles.select}
+              value={partialRate}
+              onChange={(e) => onPartialRate(Number(e.target.value))}
+            >
+              {PARTIAL_RATES.map((rate) => (
+                <option key={rate} value={rate}>
+                  {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
+                  {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
+                </option>
+              ))}
+            </select>
+          }
+        />
+      )}
+      {showSpeakers != null && onShowSpeakers && (
+        <Row
+          label="本文に話者名を表示"
+          desc="発話の頭に話者名を出します。"
+          control={
+            <Toggle
+              checked={showSpeakers}
+              label="本文に話者名を表示"
+              onChange={onShowSpeakers}
+            />
+          }
+        />
+      )}
+      {timelineZoom != null && onTimelineZoom && (
+        <Row
+          label="タイムラインの拡大率"
+          htmlFor="timeline-zoom"
+          desc="タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。"
+          control={
+            <select
+              id="timeline-zoom"
+              className={styles.select}
+              value={timelineZoom}
+              onChange={(e) => onTimelineZoom(Number(e.target.value))}
+            >
+              {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
+                <option key={px} value={index}>
+                  1 秒 {px}px
+                </option>
+              ))}
+            </select>
+          }
+        />
+      )}
+    </>
+  );
+
+  // この PC の設定（表示・編集と再生・コピーと書き出し）。認識の設定を読み込み中でも出す。
+  const pcSections = (
+    <>
+      <ScopeHeading scope="pc" />
+      <PrefSections displayRows={displayRows} />
+    </>
+  );
+
+  // 認識以外のアプリ共通の設定（入力・保存・履歴・キー・データ）。読み込み中でも出す。
   const extras = (
     <>
-      <PrefSections />
-      <Section category="input" defaultOpen={false} scope="app">
+      <Section category="input" defaultOpen={false}>
         <div className={styles.panelBody}>
           <InputDevicePanel
             inputDevices={inputDevices ?? null}
@@ -896,7 +1009,6 @@ export function AsrSettingsPane({
       <Section
         category="save"
         defaultOpen={false}
-        scope="app"
         info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
       >
         <SaveSettings backups={backups ?? null} onCommand={onCommand} />
@@ -907,7 +1019,6 @@ export function AsrSettingsPane({
       <Section
         category="keys"
         defaultOpen={false}
-        scope="app"
         info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
         <div className={styles.panelBody}>
@@ -915,7 +1026,7 @@ export function AsrSettingsPane({
         </div>
       </Section>
 
-      <Section category="data" defaultOpen={false} scope="app">
+      <Section category="data" defaultOpen={false}>
         <Row
           label="設定の書き出し・取り込み"
           desc="設定をファイルに保存して、別の PC へ移せます。"
@@ -978,7 +1089,7 @@ export function AsrSettingsPane({
       </Section>
 
       {backend?.appInfo && (
-        <Section category="about" defaultOpen={false} scope="app">
+        <Section category="about" defaultOpen={false}>
           <div className={styles.panelBody}>
             <AboutPanel backend={backend} />
           </div>
@@ -990,6 +1101,8 @@ export function AsrSettingsPane({
   if (!settings) {
     return frame(
       <>
+        {pcSections}
+        <ScopeHeading scope="app" />
         <p className={styles.loading}>認識の設定を読み込み中…</p>
         {extras}
       </>,
@@ -1031,7 +1144,6 @@ export function AsrSettingsPane({
     return (
       <Row
         label={label}
-        scope={project == null ? "app" : "project"}
         tip={
           note && (
             <InfoTip label={`${label}の状態`} tone={warned ? "warn" : "info"}>
@@ -1075,7 +1187,6 @@ export function AsrSettingsPane({
   ) => (
     <Row
       label={`${label}の既定`}
-      scope="app"
       desc={
         key === "normalize"
           ? "「えー」「あのー」などのフィラーを除き、句読点と表記を整えます。オフで素起こし（話したとおり）。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
@@ -1119,100 +1230,15 @@ export function AsrSettingsPane({
         </p>
       )}
 
-      <Section category="display" defaultOpen>
-        {lineHeight != null && onLineHeight && (
-          <Row
-            label="本文の行間"
-            htmlFor="line-height"
-            scope="pc"
-            desc={`既定 ${DEFAULT_LINE_HEIGHT} 倍。段落の間隔も連動します。`}
-            control={
-              <span className={styles.unitInput}>
-                <input
-                  id="line-height"
-                  className={styles.number}
-                  type="number"
-                  min={MIN_LINE_HEIGHT}
-                  max={MAX_LINE_HEIGHT}
-                  step={LINE_HEIGHT_STEP}
-                  value={lineHeight}
-                  onChange={(e) => {
-                    if (e.target.value.trim() === "") return;
-                    onLineHeight(clampLineHeight(Number(e.target.value)));
-                  }}
-                />
-                <span className={styles.unit}>倍</span>
-              </span>
-            }
-          />
-        )}
-        {partialRate != null && onPartialRate && (
-          <Row
-            label="認識途中の文字送り"
-            htmlFor="partial-rate"
-            scope="pc"
-            desc="表示の演出だけで、確定の速さは変わりません。"
-            control={
-              <select
-                id="partial-rate"
-                className={styles.select}
-                value={partialRate}
-                onChange={(e) => onPartialRate(Number(e.target.value))}
-              >
-                {PARTIAL_RATES.map((rate) => (
-                  <option key={rate} value={rate}>
-                    {rate === 0 ? "送らない（すぐ表示）" : `${rate} 文字/秒`}
-                    {rate === DEFAULT_PARTIAL_RATE ? "（既定）" : ""}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-        )}
-        {showSpeakers != null && onShowSpeakers && (
-          <Row
-            label="本文に話者名を表示"
-            scope="pc"
-            desc="発話の頭に話者名を出します。"
-            control={
-              <Toggle
-                checked={showSpeakers}
-                label="本文に話者名を表示"
-                onChange={onShowSpeakers}
-              />
-            }
-          />
-        )}
-        {timelineZoom != null && onTimelineZoom && (
-          <Row
-            label="タイムラインの拡大率"
-            htmlFor="timeline-zoom"
-            scope="pc"
-            desc="タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。"
-            control={
-              <select
-                id="timeline-zoom"
-                className={styles.select}
-                value={timelineZoom}
-                onChange={(e) => onTimelineZoom(Number(e.target.value))}
-              >
-                {TIMELINE_ZOOM_PX_PER_SEC.map((px, index) => (
-                  <option key={px} value={index}>
-                    1 秒 {px}px
-                  </option>
-                ))}
-              </select>
-            }
-          />
-        )}
-      </Section>
+      {pcSections}
+      <ScopeHeading scope="app" />
+
 
       <Section category="recognition" defaultOpen>
         <Group title="このプロジェクト">
           <Row
             label="認識モード"
             htmlFor="project-recognition-mode"
-            scope={settings.projectRecognitionMode ? "project" : "app"}
             desc="ライブ・ファイル認識で使います（.vdoc に保存）。"
             control={
               <select
@@ -1259,7 +1285,6 @@ export function AsrSettingsPane({
           <Row
             label="既定の認識モード"
             htmlFor="recognition-mode"
-            scope="app"
             desc={RECOGNITION_MODE_HINTS[settings.recognitionMode]}
             tip={
               settings.recognitionModeNote && (
@@ -1299,7 +1324,6 @@ export function AsrSettingsPane({
           <Row
             label="主言語"
             htmlFor="primary-language"
-            scope="app"
             desc="言語の判定が不確かな発話はこの言語で認識します。"
             tip={
               languageWarns && (
@@ -1352,7 +1376,6 @@ export function AsrSettingsPane({
           <Row
             label="既知話者候補"
             htmlFor="known-speakers"
-            scope={knownIds == null ? "app" : "project"}
             desc="登録話者に限定すると、識別がその中から選ばれます。"
             control={
               <select
@@ -1420,7 +1443,6 @@ export function AsrSettingsPane({
           />
           <Row
             label="追加辞書"
-            scope="project"
             tip={
               featureNote(features, "dictionaryLive") && (
                 <InfoTip
@@ -1466,7 +1488,6 @@ export function AsrSettingsPane({
           <Row
             label="ホットワード"
             htmlFor="hotwords"
-            scope="app"
             desc="認識で優先する語。読点かカンマで区切ります。"
             tip={
               <InfoTip
@@ -1511,7 +1532,6 @@ export function AsrSettingsPane({
           />
           <Row
             label="用語の候補を出す"
-            scope="app"
             desc="文脈から、辞書に登録すると良い語を提案します。"
             tip={
               featureNote(features, "contextCorrection") && (

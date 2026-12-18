@@ -50,11 +50,15 @@ describe("AsrSettingsPane", () => {
     }
   });
 
-  it("範囲は項目ごとのバッジで示し、プロジェクトと既定をまとまりに分ける", () => {
+  it("範囲は大分類（この PC・アプリ共通）にまとめ、項目のバッジは出さない", () => {
     const html = render(true);
-    for (const label of ["この PC", "アプリ共通", "プロジェクト"]) {
-      expect(html).toContain(`>${label}</span>`);
+    for (const label of ["この PC", "アプリ共通"]) {
+      expect(html).toContain(`>${label}</h2>`);
     }
+    expect(html).not.toMatch(/_badge-(pc|app|project)_/);
+    // テーマとフォントは「表示」の中のまとまり
+    expect(html).toContain('aria-label="テーマとフォント"');
+    expect(html).not.toContain('aria-label="テーマとフォント"><h2');
     expect(html).toContain('aria-label="このプロジェクト"');
     expect(html).toContain('aria-label="すべてのプロジェクトの既定"');
     // 英語モデル・話者識別・正文化の既定は、エンジンの節でなく各節の「既定」に一度だけ置く

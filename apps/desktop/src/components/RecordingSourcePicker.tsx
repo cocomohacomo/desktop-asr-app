@@ -57,10 +57,15 @@ export function RecordingSourcePicker({
   const defaultMic = mics.find((d) => d.isDefault) ?? null;
   const disabled = !inputDevices || Boolean(inputDevices.error);
 
+  // onCommand は呼び出し側で毎回作り直されることがある。依存に入れると
+  // 「一覧を取り直す → 一覧が届いて描き直す → また取り直す」が止まらなくなるので、最新を ref で持つ。
+  const command = useRef(onCommand);
+  command.current = onCommand;
+
   // 開いたときに一覧を取り直す（抜き差しで変わる）。
   useEffect(() => {
-    void onCommand({ type: "RequestInputDevices" });
-  }, [onCommand]);
+    void command.current({ type: "RequestInputDevices" });
+  }, []);
 
   const choose = (deviceId: string | null) =>
     void onCommand({ type: "SetInputDevice", deviceId }).then(report);
@@ -75,11 +80,11 @@ export function RecordingSourcePicker({
   const metering = Boolean(backend) && kind === "loopback" && !disabled;
   useEffect(() => {
     if (!metering) return;
-    void onCommand({ type: "SetInputLevelTest", active: true });
+    void command.current({ type: "SetInputLevelTest", active: true });
     return () => {
-      void onCommand({ type: "SetInputLevelTest", active: false });
+      void command.current({ type: "SetInputLevelTest", active: false });
     };
-  }, [metering, selected, onCommand]);
+  }, [metering, selected]);
 
   const loopbackHint = supported
     ? outputs.length === 0
