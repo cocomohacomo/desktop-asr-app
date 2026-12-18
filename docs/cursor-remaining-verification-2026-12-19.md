@@ -167,7 +167,7 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 - 対象コミット: `08934baf5873d15c3e32a2c77c0702d20369baa5`
 - 対応: `411bbe9` でマウスを乗せると説明が出るように修正（押すと出したまま、キーボード・タッチは押して出す）。Windows 実機での再試験は未実施
 
-### セッション（2026-12-19 02:10–04:25 JST）
+### セッション（2026-12-19 02:10–06:52 JST）
 
 - 対象コミット: `348949beb233fee628764751610cfac519825957`（`origin/main`。取得時に作業ツリーは clean だった）
 - 機能確認のビルド: 手元の current-main 持ち運び版 `D:\DX\verify-win-2026-12-19\portable\desktop-asr.exe`（SHA-256 `10FBB70BB27762C0A94AF6481982D80E9E80B2945A043F177DF4056E34167C05`）。この版には `asr\models\seibunka\kana_kanji.tsv` がある
@@ -184,6 +184,8 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 
 Linux セッションの表は上書きしていない。Windows で確認できた項目だけを下に足す。P1 は FAIL が残るため、出荷判定はできない。
 
+2026-12-19 04:28–06:52 JST に、前回 NOT RUN だった P1 の ED-DEVICE-02、ED-DEVICE-03、ED-DEVICE-05、ED-DEVICE-06、WIN-DEVICE-03、ED-DEVICE-12、DIST-DEVICE-02 を同じ PC で続けた。機能確認は同じ持ち運び版（SHA-256 `10FBB70BB27762C0A94AF6481982D80E9E80B2945A043F177DF4056E34167C05`、対象コミット `348949beb233fee628764751610cfac519825957`）。製品コードは変更していない。
+
 | 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考・Issue |
 |---|---|---|---|---|---|
 | DIST-DEVICE-01 | FAIL | 4399364（成果物） | Windows 実機 | `installer-done.png` `installed-launch.png` `overwrite-installed-launch.png` | ハッシュは一致。未署名 NSIS はユーザー領域へ入り、起動した。SmartScreen の「詳細情報→実行」は画面に出なかった（抽出直後は Zone.Identifier なし。ZoneId=3 を付けた再試行でも警告画面は未観測）。WebView2 なしの PC は BLOCKED。起動時に `seibunka_unavailable`（`kana_kanji.tsv` なし）。current-main の手元持ち運び版ではこの警告は出ていない。MSI はハッシュのみ。Issue 未起票（API 403） |
@@ -193,18 +195,18 @@ Linux セッションの表は上書きしていない。Windows で確認でき
 | AUD-DEVICE-02 | BLOCKED | 348949b | Windows 実機 | `audio-input-retest.png` | 音声入力の一覧は出て、画面は固まらなかった。入力は内蔵マイクで、録音中の抜き差しができない |
 | AUD-DEVICE-03 | BLOCKED | 348949b | Windows 実機 | — | ディスクを逼迫させる試験は、この PC のデータを壊すおそれがあるため実施していない |
 | ED-DEVICE-01 | PASS | 348949b | Windows 実機・Microsoft IME | `ime-app-compose-cdp.png` `ime-app-cand-open.png` `ime-app-cand-committed.png` `ime-app-after-cancel.png` `ime-app-reconvert.png` | 変換中に `にほんご` が出て、候補から `漢字して` を一度だけ確定できた。Esc の取消では本文が変わらず、再変換の候補が出て、2 回目の Esc で元の文字に戻った |
-| ED-DEVICE-02 | NOT RUN | 348949b | Windows 実機 | — | 変換中に認識 Final が届く条件は、後のコア停止のあと再実施していない |
-| ED-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | 矢印・選択・貼付の一式は未実施 |
-| ED-DEVICE-05 | NOT RUN | 348949b | Windows 実機 | — | 編集中に Final が届く競合は未実施 |
-| ED-DEVICE-06 | NOT RUN | 348949b | Windows 実機 | — | 話者の作成・統合・削除と Undo/Redo の一式は未実施。本文の Undo は以前の操作で使えたが、この ID の合格条件は満たしていない |
+| ED-DEVICE-02 | PASS | 348949b | Windows 実機・Microsoft IME・PC の音 | `ed02-final-during-compose.png` `ed02-compose-committed.png` `ed02-final-during-compose-cancel.png` `ed02-compose-cancelled.png` | 変換中の `にほんご` のあいだに Final `次の議題は来週の予定です。` と `資料は今日中に共有してください。` が届いても、変換中の文字は下線のまま残った。Enter で `にほんご` は一度だけ確定した。別の変換 `かいぎ` のあいだに Final が届いたあと Esc すると、`かいぎ` は消え、元の本文と新しい Final が残った。録音停止後の再認識で、一部の確定文は後から書き換わった。判定は変換中と確定・取消の直後の画面による |
+| ED-DEVICE-03 | BLOCKED | 348949b | Windows 実機 | `ed03-shift-select-retest.png` `ed03-paste-retest.png` | →← でキャレットが 0→1→0、Shift+→ で `う` と `うん`、End でキャレット 20、Home で 0、Ctrl+→ で 2、Ctrl+← で 0。Delete で `うん` が消え、元に戻すと戻った。マウスと Shift 選択はどちらも `ん日本`。貼り付けで末尾に `貼` が入った。長押しによる範囲選択の加速は、キーを押し続ける人がこの場にいないため確認していない。合成の押しっぱなしでは選択が増えなかった |
+| ED-DEVICE-05 | PASS | 348949b | Windows 実機・PC の音 | `ed05-editing-before-final.png` `ed05-final-during-edit.png` `ed05-composing-before-final.png` `ed05-final-during-compose.png` `ed05-compose-cancelled-after-final.png` | 先頭発話を `共和会議の予定を確認します。X` まで直している途中に Final `編集中の確認です。` と `新しい発話は後ろに追加してください。` が届き、編集中の文字と `話者1 00:38〜00:44` は残った。`次の議題はゼノンです。` で `にほんご` を変換中に Final `編集中に届いた確定です。` と `返還は、そのまま残してください。` が届いても、変換中の文字とフォーカスは残った。Esc のあと本文は `次の議題はゼノンです。` に戻り、新しい Final は後ろに残った。認識が「変換」を「返還」にしたのは認識結果であり、編集の上書きではない |
+| ED-DEVICE-06 | PASS | 348949b | Windows 実機 | `ed06-speakers-created.png` `ed06-speaker-renamed.png` `ed06-bulk-assigned.png` `ed06-merged.png` `ed06-mixed-undo-speakers.png` `ed06-retest-delete-confirm-b.png` `ed06-retest-b-gone.png` `ed06-retest-delete-undo-click.png` `ed06-retest-delete-redo-click.png` | `p1-edit.vdoc` で検証話者Aと検証話者Bを作り、A を検証話者A改に改名し、2 発話を検証話者A改へ一括割当し、検証話者Bを統合した。本文の Undo と話者操作を混ぜたあと、話者1 に 2 発話、検証話者A改と検証話者Bは 0 発話だった。2026-12-19 06:47 JST までに検証話者Bを削除し、一覧から消えた。ツールバーの元に戻すで検証話者Bが戻り、やり直しで再び消えた。話者1 の 2 発話は残った |
 | WIN-DEVICE-01 | FAIL | 348949b | Windows 実機 | `mini-window-retest-desktop.png` | 小窓は開き、タイトルは「録音 — Desktop ASR」、大きさは約 396×167。中身は白いまま。CDP では `about:blank`。録音・停止と「本体のウィンドウを開く」は画面が出ないため確認できない。Issue 未起票（API 403） |
 | WIN-DEVICE-02 | FAIL | 348949b | Windows 実機 | `recording-30min-desktop.png` `loopback-after-stop.png` | 録音中の時間表示とタイムラインが、ジャーナルの実時間と合わない。長時間録音ではタイトルの時間が止まった。タスクバーの赤い帯は、縮小表示ではっきり確認できなかった。バッチの進み具合は NOT RUN。Issue 未起票（API 403） |
-| WIN-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | バッチ完了のトーストと、録音中のホットワード追加は未実施 |
+| WIN-DEVICE-03 | FAIL | 348949b | Windows 実機・インストール版 | `win03-hotword-applied.png` `win03-hotword-spoken.png` `win03-installed-batch-done.png` `win03-installed-toast-desktop.png` | 録音中にホットワード `ゼノン` を足すと「反映済み」が出て、次の確定は `ゼノンの確認をお願いします。` と `次の議題はゼノンです。` だった。インストール版のバッチ 1 件は完了し、Windows のトーストが 1 回出た。イベントログは 2026-12-19 06:15:03 JST に `app.desktop-asr.desktop` へ toast 902 を 1 件配送した。画面の差出人は `Desktop ASR` ではなく `app.desktop-asr.desktop` だった。Issue 未起票（API 403） |
 | WIN-DEVICE-04 | FAIL | 348949b | Windows 実機 | `close-confirm.png` `recovery-after-unsaved-close.png` | 別の未保存状態では確認が出て、キャンセルで閉じなかった。2026-12-19 04:13 JST の再試験では、本文を `xz` まで確定したあともヘッダーは「保存済み」で、閉じても確認が出なかった。`.vdoc` は更新されず、再起動後に未保存の編集が残った。何もない状態の終了ではログに「終了: コアを止めています」が残り、プロセスは残らなかった。保存して終了、録音中の終了、境界調整のキー操作は NOT RUN。Issue 未起票（API 403） |
-| DIST-DEVICE-02 | NOT RUN | 4399364 | Windows 実機 | `overwrite-setup-done.png` `overwrite-installed-launch.png` | 旧版から新版への更新は、手元に current-main のインストーラが無いため未実施。同じ NSIS の上書きでは、`%LOCALAPPDATA%\app.desktop-asr.desktop` の DB と確認用マーカーが残り、再起動できた。起動時の正文化警告は残った |
+| DIST-DEVICE-02 | PASS | 4399364 → 348949b | Windows 実機 | `dist02-old-settings-changed.png` `dist02-old-dict.png` `dist02-old-speaker-renamed.png` `dist02-old-after-rerecog.png` `dist02-new-launch.png` `dist02-new-settings.png` `dist02-new-dict.png` `dist02-new-speaker.png` `dist02-old-vdoc-opened.png` | 旧 NSIS SHA-256 `407ED514466EAC4DC612FAA56D786521FE8C4D3A702D29FBA8FF3E2477621435` を入れ、戻す秒数を 5 秒、聞き直しを 0.50×、辞書に `更新確認語`、話者 `高橋` を `更新話者` にし、未保存の録音を残して終了した。新 NSIS SHA-256 `CCBBE01562DC00D95A20A287F708CB96097027E96FAFFE0137322E0ACF2A4347` のあと、設定・辞書・話者は残り、ホームに有効長 0:39 の録音と未保存の編集の復旧案内が出た。旧 `dist02-old.vdoc` は開けた。更新後の exe は `%LOCALAPPDATA%\Desktop ASR\desktop-asr.exe`、SHA-256 `7F865BC991B6B51034BBAB6F6D6BAA3EFAA17ABF3A59D32F90154CF6873F5684`。持ち運び版のハッシュとは一致しない。復旧して開いた本文と音声は、この項目の合格条件には含めていない |
 | DIST-DEVICE-03 | PASS | 4399364 | Windows 実機 | `uninstall-start.png` `uninstall-done.png` | 削除チェックは既定でオフ。チェックせずにアンインストールすると、実行ファイルは消え、`%LOCALAPPDATA%\app.desktop-asr.desktop` とサンプル `.vdoc` は残った。アンインストール後の再インストールと、削除チェックありのアンインストールは、インストーラ起動が戻らず NOT RUN |
 | DIST-DEVICE-04 | PASS | 4399364 | Windows 実機 | `portable-official-launch-desktop.png` `portable-official-moved-desktop.png` `portable-official-update-desktop.png` | ZIP を展開して起動すると、データは exe の隣の `data` に入り、ログに持ち運び版と出た。フォルダを移しても、移した先の `data` で起動した。新しい展開先へ `data` を移すと、以前のログを引き継いで起動した。公式 ZIP でも起動時に `kana_kanji.tsv` なしの警告が出た |
-| ED-DEVICE-12 | NOT RUN | 348949b | Windows 実機 | — | 置換、校正、見出し、テーマ、全文コピー、SRT、集中モードは同じセッションの前半で操作した。辞書への登録、打鍵で再生が止まること、Ctrl+A、Yu Gothic などの実フォント、保存して開き直した校正印は、この追記時点で一式としては揃っていないため PASS にしていない |
+| ED-DEVICE-12 | PASS | 348949b | Windows 実機 | `ed12-ctrl-a-retest.png` `ed12-ime-ctrl-a-retest.png` `ed12-dictionary.png` `ed12-copy-all-retest.png` `ed12-focus-mode.png` `ed12-focus-mode-restored.png` `ed12-home-search-opened-retest.png` `ed12-slow-toggle.png` `ed12-font-retest.png` `ed12-rewind-merged-typed.png` `ed12-rewind-merged-resumed.png` | Ctrl+A で本文が選ばれ、Shift+↑↓ で範囲が変わり、変換中の Ctrl+A は文書を選ばなかった。辞書に `置換語` と `日本語置換語` が増えた。全文コピーに見出しとメモが入った。集中モードでタイムラインが消え、戻すと位置が残った。ホーム検索の本文ヒットから `p1-edit.vdoc` が開いた。Ctrl+Shift+Space で 0.75 倍速と等速が切り替わった。Yu Gothic UI、Meiryo、BIZ UDPGothic が実際のフォントとして使われた。SRT は設定の 6 文字で分かれた。`multi_spk_synth_16k.vdoc` の発話を結合して `話者1 00:04〜00:10` にし、再生中に `q` を打つと止まった。停止時の時計は `00:00:10.466`、再開直後は `00:00:08.926`。設定の戻す秒数は 2 秒 |
 | ED-DEVICE-13 | FAIL | 348949b | Windows 実機・Excel | `settings-editor-name-retest.png` `history-tamper-warning.png` `history-record-off.png` `history-after-record-off-edit.png` `excel-history-csv-wide.png` | 履歴は新しい順で、編集者は `管理者`。差分、保存して開き直し、記録オフ、改ざん警告、Excel の日本語は確認できた。編集者名が空のとき、欄の値もプレースホルダも `管理者` で、空欄のプレースホルダにはなっていない。改行を含む本文の 1 セル、名前を入れて再起動、別ログイン名は未完了または BLOCKED。Issue 未起票（API 403） |
 | PERF-DEVICE-04 | FAIL | 348949b | Windows 実機 | edit_bench の出力 | `edit_bench 10000 100000`。1 万発話の本文編集は中央値 36.316 ms。10 万発話は中央値 405.434 ms、最大 518.734 ms。目安の 0.1 秒と、`performance.md` の Linux 中央値 120 ms を超える。数時間の実文書での画面応答は NOT RUN。Issue 未起票（API 403） |
 | PERF-DEVICE-05 | NOT RUN | 348949b | Windows 実機 | — | 一括処理 5 本の速度は未実施。バッテリーを外す操作は、この場に人がいないため BLOCKED |
@@ -224,7 +226,7 @@ Linux セッションの表は上書きしていない。Windows で確認でき
 | UX-002 | NOT RUN | 348949b | Windows 実機 | — | 音源を選べないときの二重表示は未実施 |
 | ROBUST-004 | BLOCKED | 348949b | Windows 実機 | — | 保存中の電源断は、この実機では行っていない |
 
-件数: PASS 5、FAIL 9、BLOCKED 6、NOT RUN 17。
+件数: PASS 10、FAIL 10、BLOCKED 7、NOT RUN 10。
 
 ### FAIL の詳細（Windows 実機）
 
@@ -284,6 +286,13 @@ Issue は作成できなかった。GitHub の Issue 作成が `403 Resource not
 - 再現: `cargo run --release -p app-core --example edit_bench -- 10000 100000`
 - 期待: 目安 0.1 秒以内。Linux の記録では 10 万発話の本文編集が中央値 120 ms
 - 実測: この PC では 10 万発話の本文編集が中央値 405.434 ms
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### バッチ完了トーストの差出人がアプリ名ではない
+
+- 再現: current-main の NSIS で更新したインストール版で、音声 1 件のバッチを最後まで処理する
+- 期待: Windows の通知が 1 回出て、差出人がアプリ名 `Desktop ASR` である
+- 実測: 2026-12-19 06:15:03 JST にトーストが 1 回出た。画面の差出人は `app.desktop-asr.desktop`。イベントログも同じ識別子へ toast 902 を配送した。録音中のホットワード追加と「反映済み」は確認できた
 - 対象コミット: `348949beb233fee628764751610cfac519825957`
 
 ## 5. 完了の判断
