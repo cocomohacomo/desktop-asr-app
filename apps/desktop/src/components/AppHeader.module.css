@@ -119,7 +119,10 @@
   }
 
   .actions {
-    margin-left: auto;
+    /* 幅が足りないときは折り返さず横にスクロールする（基準幅 0 で同じ段に収める）。 */
+    flex: 1 1 0;
+    justify-content: flex-start;
+    min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
   }

@@ -192,7 +192,7 @@ export function FindBar({
         <input
           className={styles.input}
           value={replacement}
-          placeholder="置き換える文字（空なら削除）"
+          placeholder="置換後（空で削除）"
           aria-label="置き換える文字"
           data-replace-input
           disabled={Boolean(replaceBlocked)}
