@@ -136,6 +136,8 @@ pub struct ProjectState {
     last_saved_at: Option<String>,
     /// 開いた・保存した .vdoc の保存履歴。
     history: History,
+    /// 発話単位の変更履歴（保存のたびに .vdoc へ書く）。
+    pub(crate) changes: vdoc::ChangeLog,
     /// 今の文書の元の Revision（次の保存の親, 16.4）。
     pub(crate) base: Option<Id16>,
     /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
@@ -166,6 +168,7 @@ impl ProjectState {
             failed: false,
             last_saved_at: None,
             history: History::default(),
+            changes: vdoc::ChangeLog::default(),
             base: None,
             settings: vdoc::ProjectSettings::default(),
             read_only: None,
@@ -1172,6 +1175,7 @@ impl Core {
             last_saved_at: None,
             base: opened.history.current,
             history: opened.history,
+            changes: opened.changes,
             settings: opened.settings,
             read_only: None,
             pending_note: None,
@@ -1263,6 +1267,7 @@ impl Core {
                 parent: self.project.base,
                 new_id: self.ids.new_id(&|_| false),
             },
+            changes: self.project.changes.clone(),
         };
         let save_id = self.project.next_save_id;
         self.project.next_save_id = self

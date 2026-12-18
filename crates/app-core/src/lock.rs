@@ -350,7 +350,7 @@ pub(crate) fn host_name() -> String {
 }
 
 /// OS のログインユーザー名（取れなければ unknown, 16.18）。
-fn user_name() -> String {
+pub(crate) fn user_name() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .ok()

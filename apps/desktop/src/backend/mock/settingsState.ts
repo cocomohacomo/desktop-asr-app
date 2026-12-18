@@ -48,6 +48,9 @@ export function defaultAsrSettings(
     effectiveSpeakers: true,
     knownSpeakers: null,
     suggestTerms: true,
+    editorName: "プレビュー",
+    defaultEditorName: "プレビュー",
+    recordChanges: true,
     recognitionMode: "auto",
     recognitionModeNote: null,
     inputModeUsed: null,
@@ -172,4 +175,18 @@ export function recomputeEffective(settings: AsrSettingsView): AsrSettingsView {
     effectiveNormalize,
     effectiveSpeakers,
   };
+}
+
+/** Mock の変更履歴の設定（`SetChangeHistorySettings` で変わる）。 */
+let editorName = "";
+let recordChanges = true;
+export function getMockEditorName(): string {
+  return editorName || "プレビュー";
+}
+export function mockRecordChanges(): boolean {
+  return recordChanges;
+}
+export function setMockChangeHistory(name: string | null, record: boolean | null) {
+  if (name !== null) editorName = name.trim();
+  if (record !== null) recordChanges = record;
 }

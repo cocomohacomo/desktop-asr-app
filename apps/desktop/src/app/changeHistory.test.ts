@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+import { diffMiddle, toChangeCsv } from "./changeHistory.ts";
+
+describe("変更履歴", () => {
+  it("CSV は BOM と見出しつきで、引用符と改行をエスケープする", () => {
+    const csv = toChangeCsv([
+      {
+        at: "2026-12-18T05:00:00Z",
+        author: "佐藤",
+        label: "本文編集",
+        segments: [{ segmentId: "s1", before: 'あ"い', after: "う,え" }],
+        omitted: 2,
+      },
+      {
+        at: "2026-12-18T05:01:00Z",
+        author: "鈴木",
+        label: "発話結合",
+        segments: [{ segmentId: "s2", before: "消える" }],
+        omitted: 0,
+      },
+    ]);
+    expect(csv.startsWith("\uFEFF日時,編集者,操作,発話ID,変更前,変更後\r\n")).toBe(true);
+    expect(csv).toContain(',佐藤,本文編集,s1,"あ""い","う,え"\r\n');
+    expect(csv).toContain("（ほか 2 件の発話は省略）");
+    expect(csv).toContain(",鈴木,発話結合,s2,消える,\r\n");
+  });
+
+  it("差分は共通の先頭と末尾を除いた中央を返す", () => {
+    expect(diffMiddle("今日は晴れです", "今日は雨です")).toEqual({
+      prefix: "今日は",
+      removed: "晴れ",
+      added: "雨",
+      suffix: "です",
+    });
+    expect(diffMiddle("同じ", "同じ")).toEqual({ prefix: "同じ", removed: "", added: "", suffix: "" });
+  });
+});

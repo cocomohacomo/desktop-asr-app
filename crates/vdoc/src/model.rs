@@ -15,7 +15,8 @@ pub const FORMAT_MAJOR: u32 = 1;
 /// 1.3: ASR 適用カーソル（`project.json` の `asrAppliedCursors`）を追加。
 /// 1.4: ASR ジャーナル復旧バインディング（`project.json` の `asrJournalRecoveryBindings`）を追加。
 /// 1.5: ASR 再起動復旧の意味的な内容世代（`project.json` の `asrContentEpoch`）を追加。
-pub const FORMAT_MINOR: u32 = 5;
+/// 1.6: 発話単位の変更履歴（`history/changes.json`）と、発話の校正済み・見出し・メモを追加。
+pub const FORMAT_MINOR: u32 = 6;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";

@@ -130,6 +130,7 @@ fn snapshot(audio: Option<AudioPayload>) -> ProjectSnapshot {
             parent: None,
             new_id: revision_id(0),
         },
+        changes: vdoc::ChangeLog::default(),
     }
 }
 
@@ -173,7 +174,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.5");
+    assert_eq!(opened.manifest.format_version, "1.6");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -1171,4 +1172,38 @@ fn asr_applied_cursor_is_persisted_with_the_project_snapshot() {
             .unwrap(),
         2
     );
+}
+
+#[test]
+fn 変更履歴を保存して開き直しても残り_つながりを検証できる() {
+    let dir = dir("changes");
+    let path = dir.join("changes.vdoc");
+    let mut snap = snapshot(None);
+    snap.changes.append(
+        "2026-12-19T00:00:00Z".into(),
+        "佐藤".into(),
+        "本文編集".into(),
+        vec![vdoc::SegmentChangeRecord {
+            segment_id: "s000000000000001".into(),
+            before: Some("a".into()),
+            after: Some("b".into()),
+        }],
+    );
+    vdoc::save(&path, &snap).unwrap();
+    let opened = vdoc::open(&path).unwrap();
+    assert_eq!(opened.changes, snap.changes);
+    assert!(opened.changes.verify());
+    assert!(
+        opened
+            .manifest
+            .entry("history/changes.json")
+            .is_some_and(|e| !e.required)
+    );
+
+    // 履歴が無ければエントリを書かず、開くと空
+    let empty = dir.join("empty.vdoc");
+    vdoc::save(&empty, &snapshot(None)).unwrap();
+    let opened = vdoc::open(&empty).unwrap();
+    assert!(opened.changes.is_empty());
+    assert!(opened.manifest.entry("history/changes.json").is_none());
 }

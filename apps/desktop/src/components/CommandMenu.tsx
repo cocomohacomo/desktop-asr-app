@@ -44,6 +44,10 @@ export interface CommandMenuProps {
   onToggleProofread?: () => void;
   /** 見出し・メモを編集する。 */
   onEditNote?: () => void;
+  /** この発話の変更履歴を開く。 */
+  onShowHistory?: () => void;
+  /** プロジェクト全体の変更履歴を開く。 */
+  onShowAllHistory?: () => void;
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
   onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
 }
@@ -247,6 +251,25 @@ export function CommandMenu(props: CommandMenuProps) {
       hint: props.keys.note,
       disabled: readOnly ? "読み取り専用です" : count === 0 ? noTarget : false,
       run: props.onEditNote,
+    });
+  }
+  if (props.onShowHistory) {
+    items.push({
+      key: "history",
+      section: "発話",
+      label: "この発話の変更履歴…",
+      text: "変更履歴 履歴 編集者 差分 誰が",
+      disabled: count === 0 ? noTarget : false,
+      run: props.onShowHistory,
+    });
+  }
+  if (props.onShowAllHistory) {
+    items.push({
+      key: "history-all",
+      section: "発話",
+      label: "変更履歴（全体）…",
+      text: "変更履歴 履歴 全体 編集者 CSV",
+      run: props.onShowAllHistory,
     });
   }
   items.push(

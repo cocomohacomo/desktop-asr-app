@@ -1,4 +1,5 @@
 // Mock Backend（UI担当）。Tauri なしでブラウザ・Storybook から画面を確認するための実装。
+import { MockChangeLog } from "./changeLog.ts";
 import {
   CONTRACT_VERSION,
   type AsrRecoveryCandidateView,
@@ -127,6 +128,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     };
   }
   const undoStack: HistoryEntry[] = [];
+  const changeLog = new MockChangeLog();
   const redoStack: HistoryEntry[] = [];
   const handlers = new Set<(event: CoreEvent) => void>();
   const streamHandlers = new Set<(event: StreamEvent) => void>();
@@ -410,8 +412,18 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     },
     notify: async () => {},
     async invoke(command: Command): Promise<CommandResult> {
+      const before = document;
+      const undoDepth = undoStack.length;
+      const redoDepth = redoStack.length;
+      const lastUndo = undoStack.at(-1)?.label;
+      const lastRedo = redoStack.at(-1)?.label;
+      const result = await (async (): Promise<CommandResult> => {
       if (command.type === "GetDocumentSnapshot") {
         emitAll(snapshot());
+        return { status: "accepted" };
+      }
+      if (command.type === "GetChangeHistory") {
+        emitAll([changeLog.event(command.segmentId)]);
         return { status: "accepted" };
       }
 
@@ -968,6 +980,21 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         code: "NotImplemented",
         message: `Mock では ${command.type} をまだ扱いません。`,
       };
+          })();
+      // 変更履歴（コアの history/changes.json の代わり）: 元に戻せる操作と元に戻す・やり直し。
+      if (result.status !== "rejected" && document !== before) {
+        const label =
+          command.type === "Undo"
+            ? `元に戻す: ${lastUndo ?? ""}`
+            : command.type === "Redo"
+              ? `やり直し: ${lastRedo ?? ""}`
+              : undoStack.length > undoDepth ||
+                  (undoStack.length === undoDepth && redoStack.length < redoDepth)
+                ? (undoStack.at(-1)?.label ?? "編集")
+                : null;
+        if (label) changeLog.record(label, before.segments, document.segments);
+      }
+      return result;
     },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
       handlers.add(handler);

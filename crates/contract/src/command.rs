@@ -180,6 +180,19 @@ pub enum Command {
     },
     /// 最近開いたプロジェクトの状態（あるか・書けるか）を調べ直す。
     RefreshRecentProjects,
+    /// 発話単位の変更履歴を求める（`segmentId` があればその発話に関わる記録だけ）。
+    /// 答えは `ChangeHistory`。読み取り専用でも使える。
+    #[serde(rename_all = "camelCase")]
+    GetChangeHistory {
+        segment_id: Option<Id16>,
+    },
+    /// 変更履歴の設定（アプリ共通）。変える項目だけを送る。`editorName` を空にすると
+    /// OS のログイン名に戻す（100 文字まで、改行不可。超えると `InvalidSetting`）。
+    #[serde(rename_all = "camelCase")]
+    SetChangeHistorySettings {
+        editor_name: Option<String>,
+        record_changes: Option<bool>,
+    },
     /// 最近開いたプロジェクトの本文を探す（保存した内容。大文字・小文字は区別しない）。
     /// 受理後、別スレッドで探して `ProjectSearchResults` で届く。空の語なら結果は空。
     #[serde(rename_all = "camelCase")]

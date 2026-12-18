@@ -19,6 +19,7 @@ export type { BatchStage } from "./BatchStage";
 export type { BatchStatus } from "./BatchStatus";
 export type { BatchThrottle } from "./BatchThrottle";
 export type { BatchView } from "./BatchView";
+export type { ChangeRecordView } from "./ChangeRecordView";
 export type { ChunkState } from "./ChunkState";
 export type { ChunkView } from "./ChunkView";
 export type { Command } from "./Command";
@@ -73,6 +74,7 @@ export type { SampleSpan } from "./SampleSpan";
 export type { SaveState } from "./SaveState";
 export type { SaveStatus } from "./SaveStatus";
 export type { SegmentBlockPatch } from "./SegmentBlockPatch";
+export type { SegmentChangeView } from "./SegmentChangeView";
 export type { SegmentView } from "./SegmentView";
 export type { SettingsApply } from "./SettingsApply";
 export type { SpeakerSpanView } from "./SpeakerSpanView";
@@ -94,4 +96,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.36.0";
+export const CONTRACT_VERSION = "0.37.0";

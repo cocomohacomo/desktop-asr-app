@@ -44,6 +44,7 @@ fn write_vdoc(path: &Path, title: &str) {
             parent: None,
             new_id: Id16::parse("r000000000000001").unwrap(),
         },
+        changes: vdoc::ChangeLog::default(),
     };
     vdoc::save(path, &snapshot).unwrap();
 }

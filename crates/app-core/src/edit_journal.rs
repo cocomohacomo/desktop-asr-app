@@ -469,6 +469,7 @@ impl Core {
     pub fn begin_edit_journal(&mut self) -> EditJournalWrite {
         let key = self.edit_key();
         let project = self.project_state();
+        let changes = project.changes.clone();
         let meta = EditJournalMeta {
             version: VERSION,
             host: Some(crate::lock::host_name()),
@@ -510,6 +511,7 @@ impl Core {
                 parent: None,
                 new_id: self.ids.new_id(&|_| false),
             },
+            changes,
         };
         self.recovery.journaled = Some(key);
         EditJournalWrite {

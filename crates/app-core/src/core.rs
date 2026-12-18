@@ -594,6 +594,10 @@ impl Core {
             ),
             Command::Undo => match self.history.undo(&self.document) {
                 Ok(document) => {
+                    if let Some(entry) = self.history.peek_redo() {
+                        let (label, change) = (entry.label.clone(), entry.change.clone());
+                        self.log_change(&format!("元に戻す: {label}"), &change, true);
+                    }
                     self.advance_content_epoch();
                     let ops = self.history.peek_redo().map(|e| e.extra.clone());
                     self.revert_speaker_ops(&ops.unwrap_or_default());
@@ -603,6 +607,10 @@ impl Core {
             },
             Command::Redo => match self.history.redo(&self.document) {
                 Ok(document) => {
+                    if let Some(entry) = self.history.peek_undo() {
+                        let (label, change) = (entry.label.clone(), entry.change.clone());
+                        self.log_change(&format!("やり直し: {label}"), &change, false);
+                    }
                     self.advance_content_epoch();
                     let ops = self.history.peek_undo().map(|e| e.extra.clone());
                     self.apply_speaker_ops(&ops.unwrap_or_default());
@@ -642,7 +650,12 @@ impl Core {
             | Command::DeleteDictionaryTerm { .. }
             | Command::ExportSettings { .. }
             | Command::ImportSettings { .. }
+            | Command::SetChangeHistorySettings { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
+            Command::GetChangeHistory { segment_id } => (
+                CommandResult::Accepted,
+                vec![self.change_history_event(segment_id.as_ref())],
+            ),
             _ => reject(
                 RejectCode::NotImplemented,
                 "この操作はまだ実装されていません。",
@@ -717,6 +730,7 @@ impl Core {
         }
         match change.apply_to(&self.document) {
             Ok(document) => {
+                self.log_change(label, &change, false);
                 if ops.is_empty() {
                     self.record(label, change);
                 } else {
@@ -728,6 +742,90 @@ impl Core {
                 (CommandResult::Accepted, self.commit(document))
             }
             Err(e) => reject_error(&e),
+        }
+    }
+
+    /// 発話単位の変更履歴に 1 件足す（設定で切っていれば何もしない）。
+    /// `invert` は元に戻すとき（変化の前後を入れ替えて記録する）。
+    fn log_change(&mut self, label: &str, change: &DocumentChange, invert: bool) {
+        if !self.settings.record_changes {
+            return;
+        }
+        let mut segments: Vec<vdoc::SegmentChangeRecord> = Vec::new();
+        for block in &change.segment_blocks {
+            let (before, after) = if invert {
+                (&block.after, &block.before)
+            } else {
+                (&block.before, &block.after)
+            };
+            let after_text = |id| {
+                after
+                    .iter()
+                    .find(|s| s.id() == id)
+                    .map(|s| s.text().to_owned())
+            };
+            for segment in before {
+                segments.push(vdoc::SegmentChangeRecord {
+                    segment_id: segment.id().to_string(),
+                    before: Some(segment.text().to_owned()),
+                    after: after_text(segment.id()),
+                });
+            }
+            for segment in after
+                .iter()
+                .filter(|s| !before.iter().any(|b| b.id() == s.id()))
+            {
+                segments.push(vdoc::SegmentChangeRecord {
+                    segment_id: segment.id().to_string(),
+                    before: None,
+                    after: Some(segment.text().to_owned()),
+                });
+            }
+        }
+        if segments.is_empty() {
+            return;
+        }
+        self.project.changes.append(
+            vdoc::now_iso8601(),
+            self.settings.editor(),
+            label.to_owned(),
+            segments,
+        );
+    }
+
+    /// 変更履歴（新しい順。発話を指定すればその発話に関わる記録だけ）。
+    pub(crate) fn change_history_event(&self, segment_id: Option<&Id16>) -> CoreEvent {
+        const MAX_SHOWN: usize = 1000;
+        let log = &self.project.changes;
+        let matching: Vec<&vdoc::ChangeRecord> = log
+            .records
+            .iter()
+            .rev()
+            .filter(|r| segment_id.is_none_or(|id| r.segments.iter().any(|s| s.segment_id == id.0)))
+            .collect();
+        CoreEvent::ChangeHistory {
+            segment_id: segment_id.cloned(),
+            total: u32::try_from(matching.len()).unwrap_or(u32::MAX),
+            verified: log.verify(),
+            records: matching
+                .into_iter()
+                .take(MAX_SHOWN)
+                .map(|r| contract::ChangeRecordView {
+                    at: r.at.clone(),
+                    author: r.author.clone(),
+                    label: r.label.clone(),
+                    omitted: r.omitted,
+                    segments: r
+                        .segments
+                        .iter()
+                        .map(|s| contract::SegmentChangeView {
+                            segment_id: Id16(s.segment_id.clone()),
+                            before: s.before.clone(),
+                            after: s.after.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 

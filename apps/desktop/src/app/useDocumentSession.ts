@@ -5,6 +5,7 @@ import {
   type KeyBinding,
   type AppDbBackupsView,
   type AsrSettingsView,
+  type ChangeRecordView,
   type BackupsView,
   type BatchView,
   type Command,
@@ -45,6 +46,13 @@ export interface NoticeItem {
   wrong?: string;
 }
 
+export interface ChangeHistoryState {
+  segmentId: string | null;
+  records: ChangeRecordView[];
+  total: number;
+  verified: boolean;
+}
+
 export interface DocumentSession {
   document: DocumentView | null;
   status: StatusView | null;
@@ -58,6 +66,8 @@ export interface DocumentSession {
   recentProjects: RecentProjectView[];
   /** ホームの横断検索（本文に語を含むプロジェクト）。最後に届いた結果。 */
   projectSearch: { query: string; results: ProjectSearchResult[] } | null;
+  /** 最後に届いた変更履歴（発話ごと、または全体）。 */
+  changeHistory: ChangeHistoryState | null;
   asrSettings: AsrSettingsView | null;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
@@ -128,6 +138,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [recentProjects, setRecentProjects] = useState<RecentProjectView[]>([]);
   const [projectSearch, setProjectSearch] = useState<DocumentSession["projectSearch"]>(null);
+  const [changeHistory, setChangeHistory] = useState<ChangeHistoryState | null>(null);
   const [followSegmentId, setFollowSegmentId] = useState<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -199,6 +210,14 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           break;
         case "ProjectSearchResults":
           setProjectSearch({ query: event.query, results: event.results });
+          break;
+        case "ChangeHistory":
+          setChangeHistory({
+            segmentId: event.segmentId ?? null,
+            records: event.records,
+            total: event.total,
+            verified: event.verified,
+          });
           break;
         case "RecentProjectsChanged":
           setRecentProjects(event.projects);
@@ -331,6 +350,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     appDbBackups,
     recentProjects,
     projectSearch,
+    changeHistory,
     asrSettings,
     voiceprints,
     dictionaries,

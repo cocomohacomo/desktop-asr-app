@@ -12,6 +12,9 @@ import type {
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import {
+  getMockEditorName,
+  mockRecordChanges,
+  setMockChangeHistory,
   defaultAsrSettings,
   defaultDictionaries,
   defaultDictionaryTerms,
@@ -122,6 +125,21 @@ export function handleSettingsCommand(
     ]);
     return { status: "accepted" };
   }
+  if (command.type === "SetChangeHistorySettings") {
+    const name = command.editorName?.trim() ?? null;
+    if (name !== null && (/[\r\n]/.test(name) || [...name].length > 100)) {
+      return { status: "rejected", code: "InvalidSetting", message: "編集者名は改行なしで 100 文字までです。" };
+    }
+    setMockChangeHistory(name, command.recordChanges ?? null);
+    bundle.asr = {
+      ...bundle.asr,
+      editorName: getMockEditorName(),
+      recordChanges: mockRecordChanges(),
+    };
+    mutators.emitAll([{ type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) }]);
+    return { status: "accepted" };
+  }
+
   if (command.type === "SetAsrSettings") {
     let asr = { ...bundle.asr };
     if (command.english !== undefined && command.english !== null) {

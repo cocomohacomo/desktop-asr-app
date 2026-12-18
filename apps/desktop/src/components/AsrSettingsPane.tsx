@@ -30,6 +30,7 @@ import {
   Users,
   X,
   type LucideIcon,
+  History,
 } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import {
@@ -566,6 +567,71 @@ function PrefSections() {
   );
 }
 
+/** 変更履歴の設定（編集者名・記録する）。 */
+function ChangeHistorySettings({
+  settings,
+  onCommand,
+}: {
+  settings: AsrSettingsView;
+  onCommand: (command: Command) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? settings.editorName;
+  const commit = () => {
+    if (draft === null) return;
+    const next = draft.trim();
+    setDraft(null);
+    if (next === settings.editorName) return;
+    onCommand({ type: "SetChangeHistorySettings", editorName: next, recordChanges: null });
+  };
+  return (
+    <Section
+      category="history"
+      defaultOpen={false}
+      scope="app"
+      info={<span>発話ごとの変更と編集者名をプロジェクトのファイルに残します。</span>}
+    >
+      <Row
+        label="編集者名"
+        htmlFor="history-editor-name"
+        desc={`変更履歴に残す名前です（本人確認ではなく名乗りです）。ファイルを渡すと名前も一緒に渡ります。空にすると「${settings.defaultEditorName}」（この PC のログイン名）を使います。`}
+        control={
+          <input
+            id="history-editor-name"
+            className={styles.select}
+            type="text"
+            maxLength={100}
+            value={value}
+            placeholder={settings.defaultEditorName}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commit();
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setDraft(null);
+              }
+            }}
+          />
+        }
+      />
+      <Row
+        label="変更履歴を記録する"
+        desc="切ると、これからの編集は履歴に残りません（いままでの履歴は残ります）。認識し直しによる変更は記録しません。"
+        control={
+          <Toggle
+            checked={settings.recordChanges}
+            label="変更履歴を記録する"
+            onChange={(recordChanges) =>
+              onCommand({ type: "SetChangeHistorySettings", editorName: null, recordChanges })
+            }
+          />
+        }
+      />
+    </Section>
+  );
+}
+
 /** 設定の分類（ワークスペースの設定の左の一覧）。 */
 type Category =
   | "all"
@@ -578,6 +644,7 @@ type Category =
   | "engine"
   | "input"
   | "save"
+  | "history"
   | "keys"
   | "data"
   | "about";
@@ -593,6 +660,7 @@ const CATEGORIES: { key: Category; title: string; icon: LucideIcon }[] = [
   { key: "engine", title: "エンジン", icon: Cpu },
   { key: "input", title: "音声入力", icon: Mic },
   { key: "save", title: "保存とバックアップ", icon: Save },
+  { key: "history", title: "変更履歴", icon: History },
   { key: "keys", title: "キーボードショートカット", icon: Keyboard },
   { key: "data", title: "設定とデータの管理", icon: DatabaseBackup },
   { key: "about", title: "このアプリについて", icon: Info },
@@ -833,6 +901,8 @@ export function AsrSettingsPane({
       >
         <SaveSettings backups={backups ?? null} onCommand={onCommand} />
       </Section>
+
+      {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
 
       <Section
         category="keys"

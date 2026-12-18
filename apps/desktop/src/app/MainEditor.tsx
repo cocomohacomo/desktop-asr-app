@@ -1,6 +1,7 @@
 import { ExportDialog, type ExportChoice } from "../components/ExportDialog.tsx";
 import { downloadBytes } from "./download.ts";
 import type {
+  ChangeRecordView,
   LeftoverView,
   RecordingState,
   RecoveryView,
@@ -10,6 +11,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
+import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
+import { toChangeCsv } from "./changeHistory.ts";
 import { getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
 import { emptiedSegments, replaceOps } from "./replaceText.ts";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
@@ -182,6 +185,30 @@ export function MainEditor({
   const [replace, setReplace] = useState({ open: false, text: "", register: false });
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
+  /** 変更履歴のダイアログ（segmentId が null なら全体）。 */
+  const [historyFor, setHistoryFor] = useState<{ segmentId: string | null } | null>(null);
+  const openHistory = (segmentId: string | null) => {
+    setHistoryFor({ segmentId });
+    void session.run({ type: "GetChangeHistory", segmentId });
+  };
+  const exportHistoryCsv = async (records: ChangeRecordView[]) => {
+    const title = (session.project?.name ?? "無題").replace(/\.vdoc$/i, "");
+    const fileName = `${title}_変更履歴.csv`;
+    const data = new TextEncoder().encode(toChangeCsv(records));
+    if (backend.writeFile && askExportPath) {
+      const path = await askExportPath(fileName, { label: "CSV", extensions: ["csv"] });
+      if (!path) return;
+      try {
+        await backend.writeFile(path, data);
+        session.notify(`変更履歴を書き出しました: ${path}`);
+      } catch {
+        session.notify("書き出せませんでした", "error");
+      }
+      return;
+    }
+    downloadBytes(fileName, data, "text/csv");
+    session.notify(`変更履歴をダウンロードしました: ${fileName}`);
+  };
   const uiPrefs = useUiPrefs();
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
@@ -1232,6 +1259,15 @@ export function MainEditor({
                   const id = ids[0] ?? activeSegmentId;
                   if (id) setNoteFor(id);
                 }}
+                onShowHistory={() => {
+                  leave();
+                  const id = ids[0] ?? activeSegmentId;
+                  if (id) openHistory(id);
+                }}
+                onShowAllHistory={() => {
+                  leave();
+                  openHistory(null);
+                }}
                 onAssign={(speakerId) => {
                   assignSpeaker(ids, speakerId);
                   closeCaretMenu();
@@ -1340,6 +1376,26 @@ export function MainEditor({
             </CaretMenu>
           );
         })()}
+        {historyFor && (
+          <ChangeHistoryDialog
+            segmentId={historyFor.segmentId}
+            history={session.changeHistory}
+            excerpt={(() => {
+              const seg = session.document?.segments.find((s) => s.id === historyFor.segmentId);
+              return seg ? graphemeSlice(seg.text, 0, 40) : undefined;
+            })()}
+            onExportCsv={(records) => void exportHistoryCsv(records)}
+            onJump={(segmentId) => {
+              setHistoryFor(null);
+              queueMicrotask(() => jumpToSegment(segmentId));
+            }}
+            onClose={() => {
+              const id = historyFor.segmentId;
+              setHistoryFor(null);
+              if (id) queueMicrotask(() => jumpToSegment(id));
+            }}
+          />
+        )}
         {noteFor && session.document && (() => {
           const segment = session.document.segments.find((s) => s.id === noteFor);
           if (!segment) return null;

@@ -245,6 +245,8 @@ pub struct OpenedProject {
     pub stamp: FileStamp,
     /// 保存履歴（版 1.0 のファイルなら空）。
     pub history: History,
+    /// 発話単位の変更履歴（版 1.6 より前のファイル・読めないときは空）。
+    pub changes: crate::ChangeLog,
 }
 
 /// 既定の上限で開く。
@@ -557,6 +559,31 @@ fn check_manifest(manifest: &Manifest, container: &Container) -> VdocResult<()> 
 }
 
 /// 上限を指定して開く。
+/// 読み手が知っている項目（それ以外は未知として保存し直す）。
+fn known_entries<'a>(manifest: &'a Manifest, audio: Option<&'a str>) -> HashSet<&'a str> {
+    [
+        MANIFEST,
+        PROJECT,
+        CHUNKS,
+        TRANSCRIPT,
+        ALIGNMENT,
+        SPEAKERS,
+        LINEAGE,
+        REVISIONS,
+        crate::changes::CHANGES,
+    ]
+    .into_iter()
+    .chain(audio)
+    .chain(
+        manifest
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .filter(|p| p.starts_with(BLOB_PREFIX)),
+    )
+    .collect()
+}
+
 pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProject> {
     let stamp = FileStamp::of(path).map_err(|e| stamp_error(&e))?;
     let mut container = Container::open(path, limits)?;
@@ -599,19 +626,8 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let mut total = project_bytes.len() as u64;
     let files = read_document_files(&mut container, &manifest, limits, &mut total)?;
     let (history, revisions_extra) = read_history(&mut container, &manifest, limits, &mut total)?;
-    let known: HashSet<&str> = [
-        MANIFEST, PROJECT, CHUNKS, TRANSCRIPT, ALIGNMENT, SPEAKERS, LINEAGE, REVISIONS,
-    ]
-    .into_iter()
-    .chain(audio.as_ref().map(|a| a.meta.entry.as_str()))
-    .chain(
-        manifest
-            .entries
-            .iter()
-            .map(|e| e.path.as_str())
-            .filter(|p| p.starts_with(BLOB_PREFIX)),
-    )
-    .collect();
+    let changes = read_changes(&mut container, &manifest, limits, &mut total);
+    let known = known_entries(&manifest, audio.as_ref().map(|a| a.meta.entry.as_str()));
     let unknown_entries = unknown_entries(&mut container, &manifest, &known, limits)?;
 
     let (document, speakers) = from_files(
@@ -657,6 +673,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         manifest,
         stamp,
         history,
+        changes,
     })
 }
 
@@ -740,6 +757,22 @@ fn read_history(
     let file: RevisionsFile = parse_json(&bytes, limits, REVISIONS)?;
     let history = history::from_file(&file, limits.max_revisions, |sha| blobs.contains(sha))?;
     Ok((history, file.extra))
+}
+
+/// 変更履歴を読む。任意のエントリなので、無い・壊れている・形が違うときは空にする
+/// （文書は開ける。次の保存で新しい履歴を書く）。
+fn read_changes(
+    container: &mut Container,
+    manifest: &Manifest,
+    limits: &Limits,
+    total: &mut u64,
+) -> crate::ChangeLog {
+    if manifest.entry(crate::changes::CHANGES).is_none() {
+        return crate::ChangeLog::default();
+    }
+    verified(container, manifest, crate::changes::CHANGES, limits, total)
+        .and_then(|bytes| parse_json(&bytes, limits, crate::changes::CHANGES))
+        .unwrap_or_default()
 }
 
 /// 戻した Revision の文書。

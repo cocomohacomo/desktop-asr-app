@@ -16,6 +16,7 @@
 
 mod applied;
 mod backup;
+mod changes;
 mod content_epoch;
 mod convert;
 mod error;
@@ -30,6 +31,9 @@ mod write;
 
 pub use applied::AppliedEventCursor;
 pub use backup::{BackupInfo, BackupOutcome, BackupStore, MAX_BACKUPS, RestoreOutcome};
+pub use changes::{
+    ChangeLog, ChangeRecord, MAX_CHANGE_RECORDS, MAX_SEGMENTS_PER_RECORD, SegmentChangeRecord,
+};
 pub use error::{VdocError, VdocErrorKind, VdocResult};
 pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
 pub use limits::Limits;

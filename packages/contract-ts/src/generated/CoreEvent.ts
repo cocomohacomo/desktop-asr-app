@@ -5,6 +5,7 @@ import type { AsrSettingsView } from "./AsrSettingsView";
 import type { AudioInspectionView } from "./AudioInspectionView";
 import type { BackupsView } from "./BackupsView";
 import type { BatchView } from "./BatchView";
+import type { ChangeRecordView } from "./ChangeRecordView";
 import type { DictionaryTerm } from "./DictionaryTerm";
 import type { DictionaryView } from "./DictionaryView";
 import type { DocumentPatch } from "./DocumentPatch";
@@ -28,4 +29,16 @@ import type { VoiceprintLibraryView } from "./VoiceprintLibraryView";
 /**
  * 文書・状態イベント。配送順は保証される。
  */
-export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "PlaybackStateChanged", playback: PlaybackView, } | { "type": "VoiceprintsChanged", voiceprints: VoiceprintLibraryView, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "AsrRecoveryCandidatesChanged", candidates: Array<AsrRecoveryCandidateView>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, } | { "type": "ProjectChanged", project: ProjectView, } | { "type": "InputDevicesChanged", devices: InputDevicesView, } | { "type": "AudioInspected", inspection: AudioInspectionView, } | { "type": "RecentProjectsChanged", projects: Array<RecentProjectView>, } | { "type": "ProjectSearchResults", query: string, results: Array<ProjectSearchResult>, } | { "type": "BackupsChanged", backups: BackupsView, } | { "type": "LeftoversChanged", leftovers: Array<LeftoverView>, } | { "type": "RecoveriesChanged", recoveries: Array<RecoveryView>, } | { "type": "AsrSettingsChanged", settings: AsrSettingsView, } | { "type": "KeyBindingsChanged", bindings: Array<KeyBinding>, } | { "type": "DictionariesChanged", dictionaries: Array<DictionaryView>, } | { "type": "DictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "BatchChanged", batch: BatchView, } | { "type": "AppDbBackupsChanged", backups: AppDbBackupsView, } | { "type": "TermSuggested", segmentId: Id16, term: string, wrong: string, };
+export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "PlaybackStateChanged", playback: PlaybackView, } | { "type": "VoiceprintsChanged", voiceprints: VoiceprintLibraryView, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "AsrRecoveryCandidatesChanged", candidates: Array<AsrRecoveryCandidateView>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, } | { "type": "ProjectChanged", project: ProjectView, } | { "type": "InputDevicesChanged", devices: InputDevicesView, } | { "type": "AudioInspected", inspection: AudioInspectionView, } | { "type": "RecentProjectsChanged", projects: Array<RecentProjectView>, } | { "type": "ProjectSearchResults", query: string, results: Array<ProjectSearchResult>, } | { "type": "ChangeHistory", 
+/**
+ * 絞った発話（無ければ全体）。
+ */
+segmentId: Id16 | null, records: Array<ChangeRecordView>, 
+/**
+ * 条件に合う記録の総数（`records` は新しいものから最大 1000 件）。
+ */
+total: number, 
+/**
+ * 記録のハッシュのつながりが正しい（途中の書き換え・削除が無い）。
+ */
+verified: boolean, } | { "type": "BackupsChanged", backups: BackupsView, } | { "type": "LeftoversChanged", leftovers: Array<LeftoverView>, } | { "type": "RecoveriesChanged", recoveries: Array<RecoveryView>, } | { "type": "AsrSettingsChanged", settings: AsrSettingsView, } | { "type": "KeyBindingsChanged", bindings: Array<KeyBinding>, } | { "type": "DictionariesChanged", dictionaries: Array<DictionaryView>, } | { "type": "DictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, } | { "type": "BatchChanged", batch: BatchView, } | { "type": "AppDbBackupsChanged", backups: AppDbBackupsView, } | { "type": "TermSuggested", segmentId: Id16, term: string, wrong: string, };

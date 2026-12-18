@@ -533,3 +533,97 @@ fn 確認済みと見出しメモはundoでき分割と結合で引き継ぐ() {
     assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
     assert!(core.view().segments.iter().all(|s| !s.reviewed));
 }
+
+fn history(core: &mut Core, segment: Option<Id16>) -> (Vec<contract::ChangeRecordView>, u32, bool) {
+    let (result, events) = core.execute(&Command::GetChangeHistory {
+        segment_id: segment,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    match events.into_iter().next() {
+        Some(CoreEvent::ChangeHistory {
+            records,
+            total,
+            verified,
+            ..
+        }) => (records, total, verified),
+        other => panic!("ChangeHistory が届く: {other:?}"),
+    }
+}
+
+#[test]
+fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件として足す() {
+    let mut core = core();
+    let (result, _) = core.execute(&Command::SetChangeHistorySettings {
+        editor_name: Some("  佐藤  ".into()),
+        record_changes: None,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (result, _) = core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![TextOp::Replace {
+            range: span((1, 0), (1, 2)),
+            text: "コン".into(),
+        }],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (result, _) = core.execute(&Command::Undo);
+    assert_eq!(result, CommandResult::Accepted);
+    let (result, _) = core.execute(&Command::Redo);
+    assert_eq!(result, CommandResult::Accepted);
+
+    let (records, total, verified) = history(&mut core, None);
+    assert_eq!(total, 3);
+    assert!(verified);
+    // 新しい順
+    let labels: Vec<&str> = records.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["やり直し: 本文編集", "元に戻す: 本文編集", "本文編集"]
+    );
+    assert!(
+        records.iter().all(|r| r.author == "佐藤"),
+        "前後の空白は除く"
+    );
+    let edit = &records[2].segments[0];
+    assert_eq!(edit.segment_id, sid(1));
+    assert_eq!(edit.before.as_deref(), Some("こんにちは"));
+    assert_eq!(edit.after.as_deref(), Some("コンにちは"));
+    let undo = &records[1].segments[0];
+    assert_eq!(undo.before.as_deref(), Some("コンにちは"));
+    assert_eq!(undo.after.as_deref(), Some("こんにちは"));
+
+    // 発話で絞る: 2 番目の発話には記録が無い
+    assert_eq!(history(&mut core, Some(sid(2))).1, 0);
+    assert_eq!(history(&mut core, Some(sid(1))).1, 3);
+
+    // 結合は消えた発話を after 無しで残す
+    let (result, _) = core.execute(&Command::MergeSegments {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![sid(1), sid(2)],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (records, ..) = history(&mut core, Some(sid(2)));
+    assert_eq!(records[0].label, "発話結合");
+    let gone = records[0]
+        .segments
+        .iter()
+        .find(|s| s.segment_id == sid(2))
+        .unwrap();
+    assert_eq!(gone.after, None);
+
+    // 記録しない設定にすると足さない
+    let (result, _) = core.execute(&Command::SetChangeHistorySettings {
+        editor_name: None,
+        record_changes: Some(false),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    core.execute(&Command::Undo);
+    assert_eq!(history(&mut core, None).1, 4);
+
+    // 改行を含む名前は断る
+    let (result, _) = core.execute(&Command::SetChangeHistorySettings {
+        editor_name: Some("a\nb".into()),
+        record_changes: None,
+    });
+    assert_eq!(code(&result), Some(RejectCode::InvalidSetting));
+}

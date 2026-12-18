@@ -1422,3 +1422,41 @@ fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ
     assert!(!missing.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn 変更履歴は保存して開き直すと残り_新しいプロジェクトでは空になる() {
+    let dir = dir("changes");
+    let mut core = recognized(&dir);
+    assert_eq!(
+        core.execute(&insert(&core, "え")).0,
+        CommandResult::Accepted
+    );
+    let target = dir.join("c.vdoc");
+    save_now(&mut core, target.to_str());
+
+    let mut other = empty_core();
+    let opened = vdoc::open(&target).unwrap();
+    assert_eq!(opened.changes.records.len(), 1);
+    let track = AudioTrack::open_source(opened.audio.as_ref().unwrap().source(&target)).unwrap();
+    other.open_project(opened, Some(track), false);
+    let (_, events) = other.execute(&Command::GetChangeHistory { segment_id: None });
+    let Some(CoreEvent::ChangeHistory {
+        records, verified, ..
+    }) = events.first()
+    else {
+        panic!("ChangeHistory が届く");
+    };
+    assert!(*verified);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].segments[0].after.as_deref(),
+        Some("えこんにちは")
+    );
+
+    assert_eq!(other.new_project(true).0, CommandResult::Accepted);
+    let (_, events) = other.execute(&Command::GetChangeHistory { segment_id: None });
+    assert!(matches!(
+        events.first(),
+        Some(CoreEvent::ChangeHistory { total: 0, .. })
+    ));
+}

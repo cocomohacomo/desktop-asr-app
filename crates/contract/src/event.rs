@@ -117,6 +117,17 @@ pub enum CoreEvent {
         query: String,
         results: Vec<ProjectSearchResult>,
     },
+    /// 発話単位の変更履歴（`GetChangeHistory` への答え。新しい順）。
+    #[serde(rename_all = "camelCase")]
+    ChangeHistory {
+        /// 絞った発話（無ければ全体）。
+        segment_id: Option<Id16>,
+        records: Vec<ChangeRecordView>,
+        /// 条件に合う記録の総数（`records` は新しいものから最大 1000 件）。
+        total: u32,
+        /// 記録のハッシュのつながりが正しい（途中の書き換え・削除が無い）。
+        verified: bool,
+    },
     /// プロジェクトのバックアップ（置き場の状態・周期・世代）。
     BackupsChanged {
         backups: BackupsView,
@@ -177,6 +188,34 @@ pub struct ProjectSearchResult {
     pub hits: Vec<ProjectSearchHit>,
     /// 見つかった発話の数（`hits` より多いことがある）。
     pub total: u32,
+}
+
+/// 変更履歴の 1 件（元に戻せる操作 1 回か、元に戻す・やり直し）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRecordView {
+    /// UTC の ISO 8601。
+    pub at: String,
+    /// 編集者名（利用者の名乗り。認証ではない）。
+    pub author: String,
+    /// 操作の名前（例「本文編集」「置換」「元に戻す: 結合」）。
+    pub label: String,
+    pub segments: Vec<SegmentChangeView>,
+    /// `segments` に入りきらなかった発話の数。
+    pub omitted: u32,
+}
+
+/// 発話 1 つの変化。新しくできた発話は `before` が無く、消えた発話は `after` が無い。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentChangeView {
+    pub segment_id: Id16,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// 見つかった発話 1 件。
@@ -637,6 +676,12 @@ pub struct AsrSettingsView {
     pub hotwords_apply: SettingsApply,
     /// 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
     pub storage_problem: Option<String>,
+    /// 変更履歴に残す編集者名（設定の名前、無ければ OS のログイン名）。
+    pub editor_name: String,
+    /// 設定で名前を決めていないときの名前（OS のログイン名）。
+    pub default_editor_name: String,
+    /// 発話単位の変更履歴を .vdoc に残すか（既定は有効）。
+    pub record_changes: bool,
 }
 
 /// 主言語の選択肢。

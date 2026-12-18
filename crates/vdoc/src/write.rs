@@ -75,6 +75,8 @@ pub struct ProjectSnapshot {
     pub expected: Option<FileStamp>,
     /// 保存履歴（親と新しい Revision の ID）。
     pub revision: RevisionPlan,
+    /// 発話単位の変更履歴（空なら書かない）。
+    pub changes: crate::ChangeLog,
 }
 
 /// 保存の結果: 保存したファイルを開き直したもの（音声の位置・状態は新しいファイルのもの）。
@@ -480,6 +482,10 @@ fn write_container(
     write_blobs(&mut w, &history, &bodies, preserved.source.as_deref())?;
     let revisions = history::to_file(&history, extra(REVISIONS).cloned().unwrap_or_default());
     w.bytes(REVISIONS, false, &to_json(REVISIONS, &revisions)?)?;
+    if !snapshot.changes.is_empty() {
+        let name = crate::changes::CHANGES;
+        w.bytes(name, false, &to_json(name, &snapshot.changes)?)?;
+    }
     let manifest = Manifest {
         format: FORMAT_NAME.into(),
         // Opening a newer compatible Minor must not downgrade its marker on save.
@@ -738,6 +744,7 @@ mod crash_boundary_tests {
                 parent: None,
                 new_id: Id16::parse("r000000000000001").unwrap(),
             },
+            changes: crate::ChangeLog::default(),
         }
     }
 

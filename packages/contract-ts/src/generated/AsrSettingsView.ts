@@ -88,4 +88,16 @@ hotwordsApply: SettingsApply,
 /**
  * 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
  */
-storageProblem: string | null, };
+storageProblem: string | null, 
+/**
+ * 変更履歴に残す編集者名（設定の名前、無ければ OS のログイン名）。
+ */
+editorName: string, 
+/**
+ * 設定で名前を決めていないときの名前（OS のログイン名）。
+ */
+defaultEditorName: string, 
+/**
+ * 発話単位の変更履歴を .vdoc に残すか（既定は有効）。
+ */
+recordChanges: boolean, };

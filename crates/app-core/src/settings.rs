@@ -29,6 +29,10 @@ pub(crate) const SUGGEST_TERMS: &str = "asr.suggestTerms";
 pub(crate) const HOTWORDS: &str = "asr.hotwords";
 pub(crate) const RECOGNITION_MODE: &str = "asr.recognitionMode";
 pub(crate) const PRIMARY_LANGUAGE: &str = "asr.primaryLanguage";
+pub(crate) const EDITOR_NAME: &str = "history.editorName";
+pub(crate) const RECORD_CHANGES: &str = "history.recordChanges";
+/// 編集者名の最大の長さ（文字）。
+pub(crate) const MAX_EDITOR_NAME_CHARS: usize = 100;
 /// 主モデルの言語（同梱するモデルは日本語）。
 pub const MAIN_LANGUAGE: &str = "ja";
 /// プロジェクトのバックアップの周期（分）。
@@ -76,6 +80,10 @@ pub(crate) struct Settings {
     pub(crate) normalize: bool,
     pub(crate) speakers: bool,
     pub(crate) suggest_terms: bool,
+    /// 変更履歴に残す編集者名（無ければ OS のログイン名）。
+    pub(crate) editor_name: Option<String>,
+    /// 発話単位の変更履歴を残すか。
+    pub(crate) record_changes: bool,
     pub(crate) hotwords: Vec<String>,
     pub(crate) recognition_mode: RecognitionMode,
     pub(crate) primary_language: String,
@@ -118,6 +126,8 @@ impl Default for Settings {
             normalize: true,
             speakers: true,
             suggest_terms: true,
+            editor_name: None,
+            record_changes: true,
             hotwords: Vec::new(),
             recognition_mode: RecognitionMode::Auto,
             primary_language: MAIN_LANGUAGE.into(),
@@ -150,11 +160,24 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 変更履歴に残す編集者名（設定の名前、無ければ OS のログイン名）。
+    pub(crate) fn editor(&self) -> String {
+        self.editor_name
+            .clone()
+            .unwrap_or_else(crate::lock::user_name)
+    }
+
     fn use_store(&mut self, store: Store) {
         self.english = store.setting(ENGLISH).ok().flatten().unwrap_or(false);
         self.normalize = store.setting(NORMALIZE).ok().flatten().unwrap_or(true);
         self.speakers = store.setting(SPEAKERS).ok().flatten().unwrap_or(true);
         self.suggest_terms = store.setting(SUGGEST_TERMS).ok().flatten().unwrap_or(true);
+        self.editor_name = store
+            .setting::<String>(EDITOR_NAME)
+            .ok()
+            .flatten()
+            .filter(|n| !n.trim().is_empty());
+        self.record_changes = store.setting(RECORD_CHANGES).ok().flatten().unwrap_or(true);
         self.hotwords = store
             .setting::<Vec<String>>(HOTWORDS)
             .ok()
@@ -498,6 +521,9 @@ impl Core {
                 engine: s.engine_apply.clone(),
                 hotwords_apply: s.hotwords_apply.clone(),
                 storage_problem: s.storage_problem.clone(),
+                editor_name: s.editor(),
+                default_editor_name: crate::lock::user_name(),
+                record_changes: s.record_changes,
             },
         }
     }
@@ -627,6 +653,10 @@ impl Core {
                 mode,
                 primary_language,
             } => self.set_recognition_options(mode, primary_language),
+            Command::SetChangeHistorySettings {
+                editor_name,
+                record_changes,
+            } => self.set_change_history_settings(editor_name, record_changes),
             Command::SetKeyBindings { bindings } => self.set_key_bindings(bindings),
             Command::SetProjectKnownSpeakers { profile_ids } => {
                 self.set_project_known_speakers(profile_ids.as_deref())
@@ -715,6 +745,43 @@ impl Core {
         {
             self.settings.suggest_terms = suggest;
             events.extend(self.settings.persist(SUGGEST_TERMS, &suggest));
+            self.settings.changed = true;
+        }
+        (CommandResult::Accepted, events)
+    }
+
+    /// `SetChangeHistorySettings`。空の名前は OS のログイン名に戻す。
+    pub fn set_change_history_settings(
+        &mut self,
+        editor_name: Option<String>,
+        record_changes: Option<bool>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let name = editor_name.map(|n| n.trim().to_owned());
+        if let Some(name) = &name
+            && (name.contains(['\n', '\r']) || name.chars().count() > MAX_EDITOR_NAME_CHARS)
+        {
+            return rejected(
+                RejectCode::InvalidSetting,
+                format!("編集者名は改行なしで {MAX_EDITOR_NAME_CHARS} 文字までです。"),
+            );
+        }
+        let mut events = Vec::new();
+        if let Some(name) = name {
+            let next = (!name.is_empty()).then_some(name);
+            if next != self.settings.editor_name {
+                events.extend(
+                    self.settings
+                        .persist(EDITOR_NAME, &next.clone().unwrap_or_default()),
+                );
+                self.settings.editor_name = next;
+                self.settings.changed = true;
+            }
+        }
+        if let Some(record) = record_changes
+            && record != self.settings.record_changes
+        {
+            self.settings.record_changes = record;
+            events.extend(self.settings.persist(RECORD_CHANGES, &record));
             self.settings.changed = true;
         }
         (CommandResult::Accepted, events)
