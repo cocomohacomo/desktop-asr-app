@@ -145,7 +145,7 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 | UI-DEVICE-03 | BLOCKED | 08934ba | Linux VM / Chrome | `leaders-top.png` `leaders-bottom.png` | 実機長文の本試験は未実施。プレビューの 30 分・300 発話は先頭から末尾までスクロールできた |
 | UI-DEVICE-04 | BLOCKED | 08934ba | Linux VM / Chrome | `keyboard-settings.png` | Windows 実機のキーボード一式は未実施。プレビューでは Ctrl+, で設定が開き、Esc で閉じ、フォーカス枠が見えた |
 | ED-DEVICE-04 | BLOCKED | 08934ba | Linux VM / Chrome | `after-real-merge.png` | 実機の境界またぎ本試験は未実施。プレビューでは Shift+Enter で分割、Ctrl+A のあと 3 発話を 1 件に結合できた |
-| §3.2 設定 | FAIL | 08934ba | Linux プレビュー | `home-settings.png` `home2-infotip-pc.png` `home2-audio-input.png` `editor-settings.png` `editor-audio-input.png` | ホーム設定の左一覧は「この PC」「アプリ共通」「このアプリについて」。見出しの行の高さは 36px で一致。項目バッジなし。「表示」にテーマとフォント・本文とタイムライン。音声入力は固まらず一覧が出た。歯車でも同様。期待は i にホバーで説明。実測はホバーでは出ず、クリックで「この PC だけに保存します。」等が出た。Issue は未作成（プレビュー確認。コードは直していない） |
+| §3.2 設定 | FAIL | 08934ba | Linux プレビュー | `home-settings.png` `home2-infotip-pc.png` `home2-audio-input.png` `editor-settings.png` `editor-audio-input.png` | ホーム設定の左一覧は「この PC」「アプリ共通」「このアプリについて」。見出しの行の高さは 36px で一致。項目バッジなし。「表示」にテーマとフォント・本文とタイムライン。音声入力は固まらず一覧が出た。歯車でも同様。期待は i にホバーで説明。実測はホバーでは出ず、クリックで「この PC だけに保存します。」等が出た。Issue: https://github.com/cocomohacomo/desktop-asr-app/issues/106 （コードは直していない） |
 | §3.3 タイムライン | PASS | 08934ba | Linux プレビュー 1280/900 | `timeline-1280.png` `timeline-zoomed.png` `timeline-900.png` | 数字と帯のあいだに大きな空白なし。上部は「境界を調整」と −＋ のみ。px/秒なし。Ctrl+0 で拡大前の目盛りに戻る。900px で細いタイムライン、−＋ が縦並び。1 時間超の幅と 125/150% は BLOCKED（Mock は 30 分、DPI 変更不可） |
 | §3.4 引出線 | PASS | 08934ba | Linux プレビュー | `leaders-top.png` `leaders-mid.png` `leaders-bottom.png` | 先頭で 00:00、末尾で 30:00 まで見え線がつながる。形は水平→斜め→水平。本文側に外枠色の縦線。スクロール・ドラッグ中も線は消えない。高 DPI のにじみは BLOCKED |
 | §3.1 変更履歴（プレビュー） | PASS | 08934ba | Linux プレビュー | 上記 ED-DEVICE-13 の画面 | Windows 固有の項目は ED-DEVICE-13 のとおり BLOCKED |
@@ -163,6 +163,8 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 - 期待: 説明が出る
 - 実測: ホバーでは吹き出しが出ない。クリックすると「この PC だけに保存します。」「すべてのプロジェクトに効きます。…」が出る
 - 影響: 説明自体はクリックで読める。ホバー前提の手順とは違う
+- Issue: https://github.com/cocomohacomo/desktop-asr-app/issues/106
+- 対象コミット: `08934baf5873d15c3e32a2c77c0702d20369baa5`
 
 ## 5. 完了の判断
 
