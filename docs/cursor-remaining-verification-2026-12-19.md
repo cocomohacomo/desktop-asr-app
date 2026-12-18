@@ -167,9 +167,129 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 - 対象コミット: `08934baf5873d15c3e32a2c77c0702d20369baa5`
 - 対応: `411bbe9` でマウスを乗せると説明が出るように修正（押すと出したまま、キーボード・タッチは押して出す）。Windows 実機での再試験は未実施
 
+### セッション（2026-12-19 02:10–04:25 JST）
+
+- 対象コミット: `348949beb233fee628764751610cfac519825957`（`origin/main`。取得時に作業ツリーは clean だった）
+- 機能確認のビルド: 手元の current-main 持ち運び版 `D:\DX\verify-win-2026-12-19\portable\desktop-asr.exe`（SHA-256 `10FBB70BB27762C0A94AF6481982D80E9E80B2945A043F177DF4056E34167C05`）。この版には `asr\models\seibunka\kana_kanji.tsv` がある
+- 配布確認の成果物: Release run `50263859548`、コミット `4399364e3a51c5198754fd586f250399a6d968e5`（current-main より前）。NSIS `407ed514466eac4dc612faa56d786521fe8c4d3a702d29fba8ff3e2477621435`、MSI `24dcd01c4e644a6dcef0979844c52aa2d6b89ca8c7155b5b94100ec0184f979e`、持ち運び ZIP `5d5ef6aa876f04d67be070c35ab1a5ce2ea8170e80c798f588aa653074a3484e`。いずれも `SHA256SUMS.txt` と一致。NSIS は未署名
+- OS: Windows 10 Enterprise LTSC、Version 10.0.17763、Build 17763
+- 端末: NEC PC-VKM17DZQ7、Intel Core i5-10310U、メモリ 7.8 GB。C: 空き 46.3 GB、D: 空き 159.8 GB
+- 音声: Realtek の内蔵マイクとスピーカー。ループバックは既定の出力 `スピーカー (Realtek High Definition Audio)`、2 ch、48 kHz
+- 画面: 1920×1080、DPI 96（100%）、モニター 1 台（DISPLAY1）
+- 入力: 日本語 Microsoft IME。ログイン名 `管理者`。WebView2 `159.0.4402.55`。Excel（Office 16）
+- 電源: AC 接続、電源プラン ECO
+- 判定者: Cursor（Windows 実機）。製品コードは変更していない
+- 証跡: `media/verify-win-2026-12-19/`（Project の Agent Store）
+- Issue: FAIL の起票は GitHub API が `403 Resource not accessible by personal access token` で失敗した。下の FAIL 詳細に再現・期待・実測・コミットを書いた
+
+Linux セッションの表は上書きしていない。Windows で確認できた項目だけを下に足す。P1 は FAIL が残るため、出荷判定はできない。
+
+| 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考・Issue |
+|---|---|---|---|---|---|
+| DIST-DEVICE-01 | FAIL | 4399364（成果物） | Windows 実機 | `installer-done.png` `installed-launch.png` `overwrite-installed-launch.png` | ハッシュは一致。未署名 NSIS はユーザー領域へ入り、起動した。SmartScreen の「詳細情報→実行」は画面に出なかった（抽出直後は Zone.Identifier なし。ZoneId=3 を付けた再試行でも警告画面は未観測）。WebView2 なしの PC は BLOCKED。起動時に `seibunka_unavailable`（`kana_kanji.tsv` なし）。current-main の手元持ち運び版ではこの警告は出ていない。MSI はハッシュのみ。Issue 未起票（API 403） |
+| AUD-DEVICE-01 | FAIL | 348949b | Windows 実機・マイク | `recording-30min-desktop.png` | 2026-12-19 02:35:39 JST 開始、03:20:09 JST に強制終了。ジャーナルは 48 kHz・2 ch・2670.034 秒、欠落 0、重複 0。30 分以上の録音自体は残った。停止操作が戻らず、タイトルの時間も止まったため強制終了した。Issue 未起票（API 403） |
+| AUD-DEVICE-04 | FAIL | 348949b | Windows 実機 | `recovery-after-kill.png` `recovery-opened.png` `recovery-timeline-end.png` `recovery-loopback-retest.png` | 強制終了後、ホームに有効長 44:30 の残った録音が出た。復旧して開くと「復旧したプロジェクトを開きました」のあと編集画面は「音声がありません」。2026-12-19 04:14 JST に有効長 1:10 のジャーナルでも同じ。編集を戻した別操作では本文は出たが、タイムライン末尾は約 1:34:30。ジャーナルファイル自体は残っている。Issue 未起票（API 403） |
+| AUD-DEVICE-05 | FAIL | 348949b | Windows 実機・ループバック | `loopback-after-stop.png` `core-hung-after-loopback.png` `audio-input-retest.png` | PC の音を選べ、レベル表示は動いた。ジャーナルは 70.092 秒、欠落 0、重複 0。停止後のタイムラインは 03:00 まであり、ジャーナルの長さと合わない。停止後、設定の音声入力が「確認中...」のまま止まった。ヘッドホン切替と Bluetooth 通話は NOT RUN。Issue 未起票（API 403） |
+| AUD-DEVICE-02 | BLOCKED | 348949b | Windows 実機 | `audio-input-retest.png` | 音声入力の一覧は出て、画面は固まらなかった。入力は内蔵マイクで、録音中の抜き差しができない |
+| AUD-DEVICE-03 | BLOCKED | 348949b | Windows 実機 | — | ディスクを逼迫させる試験は、この PC のデータを壊すおそれがあるため実施していない |
+| ED-DEVICE-01 | PASS | 348949b | Windows 実機・Microsoft IME | `ime-app-compose-cdp.png` `ime-app-cand-open.png` `ime-app-cand-committed.png` `ime-app-after-cancel.png` `ime-app-reconvert.png` | 変換中に `にほんご` が出て、候補から `漢字して` を一度だけ確定できた。Esc の取消では本文が変わらず、再変換の候補が出て、2 回目の Esc で元の文字に戻った |
+| ED-DEVICE-02 | NOT RUN | 348949b | Windows 実機 | — | 変換中に認識 Final が届く条件は、後のコア停止のあと再実施していない |
+| ED-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | 矢印・選択・貼付の一式は未実施 |
+| ED-DEVICE-05 | NOT RUN | 348949b | Windows 実機 | — | 編集中に Final が届く競合は未実施 |
+| ED-DEVICE-06 | NOT RUN | 348949b | Windows 実機 | — | 話者の作成・統合・削除と Undo/Redo の一式は未実施。本文の Undo は以前の操作で使えたが、この ID の合格条件は満たしていない |
+| WIN-DEVICE-01 | FAIL | 348949b | Windows 実機 | `mini-window-retest-desktop.png` | 小窓は開き、タイトルは「録音 — Desktop ASR」、大きさは約 396×167。中身は白いまま。CDP では `about:blank`。録音・停止と「本体のウィンドウを開く」は画面が出ないため確認できない。Issue 未起票（API 403） |
+| WIN-DEVICE-02 | FAIL | 348949b | Windows 実機 | `recording-30min-desktop.png` `loopback-after-stop.png` | 録音中の時間表示とタイムラインが、ジャーナルの実時間と合わない。長時間録音ではタイトルの時間が止まった。タスクバーの赤い帯は、縮小表示ではっきり確認できなかった。バッチの進み具合は NOT RUN。Issue 未起票（API 403） |
+| WIN-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | バッチ完了のトーストと、録音中のホットワード追加は未実施 |
+| WIN-DEVICE-04 | FAIL | 348949b | Windows 実機 | `close-confirm.png` `recovery-after-unsaved-close.png` | 別の未保存状態では確認が出て、キャンセルで閉じなかった。2026-12-19 04:13 JST の再試験では、本文を `xz` まで確定したあともヘッダーは「保存済み」で、閉じても確認が出なかった。`.vdoc` は更新されず、再起動後に未保存の編集が残った。何もない状態の終了ではログに「終了: コアを止めています」が残り、プロセスは残らなかった。保存して終了、録音中の終了、境界調整のキー操作は NOT RUN。Issue 未起票（API 403） |
+| DIST-DEVICE-02 | NOT RUN | 4399364 | Windows 実機 | `overwrite-setup-done.png` `overwrite-installed-launch.png` | 旧版から新版への更新は、手元に current-main のインストーラが無いため未実施。同じ NSIS の上書きでは、`%LOCALAPPDATA%\app.desktop-asr.desktop` の DB と確認用マーカーが残り、再起動できた。起動時の正文化警告は残った |
+| DIST-DEVICE-03 | PASS | 4399364 | Windows 実機 | `uninstall-start.png` `uninstall-done.png` | 削除チェックは既定でオフ。チェックせずにアンインストールすると、実行ファイルは消え、`%LOCALAPPDATA%\app.desktop-asr.desktop` とサンプル `.vdoc` は残った。アンインストール後の再インストールと、削除チェックありのアンインストールは、インストーラ起動が戻らず NOT RUN |
+| DIST-DEVICE-04 | PASS | 4399364 | Windows 実機 | `portable-official-launch-desktop.png` `portable-official-moved-desktop.png` `portable-official-update-desktop.png` | ZIP を展開して起動すると、データは exe の隣の `data` に入り、ログに持ち運び版と出た。フォルダを移しても、移した先の `data` で起動した。新しい展開先へ `data` を移すと、以前のログを引き継いで起動した。公式 ZIP でも起動時に `kana_kanji.tsv` なしの警告が出た |
+| ED-DEVICE-12 | NOT RUN | 348949b | Windows 実機 | — | 置換、校正、見出し、テーマ、全文コピー、SRT、集中モードは同じセッションの前半で操作した。辞書への登録、打鍵で再生が止まること、Ctrl+A、Yu Gothic などの実フォント、保存して開き直した校正印は、この追記時点で一式としては揃っていないため PASS にしていない |
+| ED-DEVICE-13 | FAIL | 348949b | Windows 実機・Excel | `settings-editor-name-retest.png` `history-tamper-warning.png` `history-record-off.png` `history-after-record-off-edit.png` `excel-history-csv-wide.png` | 履歴は新しい順で、編集者は `管理者`。差分、保存して開き直し、記録オフ、改ざん警告、Excel の日本語は確認できた。編集者名が空のとき、欄の値もプレースホルダも `管理者` で、空欄のプレースホルダにはなっていない。改行を含む本文の 1 セル、名前を入れて再起動、別ログイン名は未完了または BLOCKED。Issue 未起票（API 403） |
+| PERF-DEVICE-04 | FAIL | 348949b | Windows 実機 | edit_bench の出力 | `edit_bench 10000 100000`。1 万発話の本文編集は中央値 36.316 ms。10 万発話は中央値 405.434 ms、最大 518.734 ms。目安の 0.1 秒と、`performance.md` の Linux 中央値 120 ms を超える。数時間の実文書での画面応答は NOT RUN。Issue 未起票（API 403） |
+| PERF-DEVICE-05 | NOT RUN | 348949b | Windows 実機 | — | 一括処理 5 本の速度は未実施。バッテリーを外す操作は、この場に人がいないため BLOCKED |
+| UI-DEVICE-01 | BLOCKED | 348949b | Windows 実機 100% | — | 100%・1920×1080 では操作できた。125/150/200% はサインアウトが要るため変更していない。モニターは 1 台 |
+| UI-DEVICE-02 | BLOCKED | 348949b | Windows 実機 | — | タッチパッドのピンチは、この場で操作する人がいない |
+| UI-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | 長文・大量 Segment の本試験は未実施 |
+| UI-DEVICE-04 | NOT RUN | 348949b | Windows 実機 | `keyboard-ctrl-comma.png` `keyboard-after-esc.png` | Ctrl+, で編集画面の設定が開き、Esc で閉じた。主要な操作をマウスなしで一通り行う試験は未実施 |
+| ED-DEVICE-04 | NOT RUN | 348949b | Windows 実機 | — | 発話・チャンク境界をまたぐ編集の本試験は未実施 |
+| §3.2 設定 | PASS | 348949b | Windows 実機・WebView2 | `infotip-hover-retest.png` `audio-input-retest.png` | 「すべて表示」で「この PC」「アプリ共通」の見出し高さは 36px。「表示」にテーマとフォント、本文とタイムラインがある。i にマウスを乗せると「この PC だけに保存します。」が出た。音声入力を開いても固まらず、デバイス表示が出た。Linux の Issue 106 は、この実機では再現しなかった |
+| §3.3 タイムライン | NOT RUN | 348949b | Windows 実機 100% | `loopback-after-stop.png` | 100% の編集画面でタイムラインは見えた。幅 960px 未満、1 時間超の幅、125/150% は、この Windows セッションでは取り直していない。1 時間超に見える録音タイムラインは、長さ自体がジャーナルと合わない |
+| §3.4 引出線 | PASS | 348949b | Windows 実機 100% | `settings-editor-name-retest.png` `keyboard-after-esc.png` | 100% では、帯から本文へ線がつながり、本文側に折れが見える。高 DPI のにじみは BLOCKED |
+| PERF-DEVICE-01 | NOT RUN | 348949b | Windows 実機 | — | 3 時間以上の録音と、メモリ・キューの定期記録は未実施。44 分の録音は AUD-DEVICE-01 |
+| PERF-DEVICE-02 | NOT RUN | 348949b | Windows 実機 | — | 未実施 |
+| PERF-DEVICE-03 | NOT RUN | 348949b | Windows 実機 | — | 未実施。2 回目の起動ではプロセスは 1 つのままだったが、前面に出るかは画面で確認していない |
+| MW-001 | BLOCKED | 348949b | Windows 実機 | `mini-window-retest-desktop.png` | ミニウィンドウの中身が出ないため、長時間の CPU・メモリ差を測れない |
+| NOTIF-001 | NOT RUN | 4399364 | Windows 実機 | — | 持ち運び版のバッチ完了通知は未実施 |
+| UX-002 | NOT RUN | 348949b | Windows 実機 | — | 音源を選べないときの二重表示は未実施 |
+| ROBUST-004 | BLOCKED | 348949b | Windows 実機 | — | 保存中の電源断は、この実機では行っていない |
+
+件数: PASS 5、FAIL 9、BLOCKED 6、NOT RUN 17。
+
+### FAIL の詳細（Windows 実機）
+
+Issue は作成できなかった。GitHub の Issue 作成が `403 Resource not accessible by personal access token` で拒否された。コードは直していない。
+
+#### 録音の復旧で音声が出ない
+
+- 再現: マイクまたは PC の音で録音し、強制終了または停止のあと再起動する。ホームの「復旧して開く」
+- 期待: 録音した音声が残り、再生できる
+- 実測: 知らせは復旧成功と出るが、編集画面は「音声がありません」。ジャーナルはディスクに残る
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### 録音のタイムラインがジャーナルの長さと合わない
+
+- 再現: PC の音で約 70 秒録音して停止する。またはマイクで 30 分以上録音する
+- 期待: 表示時間とタイムラインが録音の実時間と合う
+- 実測: ループバックのジャーナルは 70.092 秒なのに、停止後のタイムラインは 03:00 まであった。マイク録音のジャーナルは 2670.034 秒（44:30）なのに、復旧後に本文が出た操作ではタイムライン末尾が約 1:34:30 だった
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### 録音停止や復旧のあとコアが応答しない
+
+- 再現: 30 分以上の録音を停止する。またはループバック停止後に音声入力を開く。または復旧を開く
+- 期待: 操作のあと画面が戻る
+- 実測: 停止が戻らない、設定が「確認中...」のまま、文書スナップショットが 10 秒で戻らない、があった。毎回ではない
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### ミニウィンドウが白い
+
+- 再現: 編集画面で録音のミニウィンドウを開く
+- 期待: 録音ボタン、時間、最新の 1 行が出る
+- 実測: 小窓は開くが中身が白い。CDP では `about:blank`
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### Release 成果物にかな漢字表が無い
+
+- 再現: Release run 50263859548 の NSIS または持ち運び ZIP を起動する
+- 期待: ASR の警告なしで起動する
+- 実測: `kana_kanji.tsv` が無く、`seibunka_unavailable` の警告が出る。同じ PC の current-main 持ち運び版には表がある
+- 対象コミット: 成果物 `4399364e3a51c5198754fd586f250399a6d968e5`
+
+#### 編集者名が空欄のプレースホルダにならない
+
+- 再現: 編集者名を未設定のまま、設定の変更履歴を開く
+- 期待: 空のとき、プレースホルダにログイン名が出る
+- 実測: 欄の値が `管理者`。空にしてフォーカスを外すと `管理者` に戻る
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### 未保存なのに保存済みと出て、閉じる確認が出ない
+
+- 再現: 保存済み `.vdoc` の本文を直し、確定してから主ウィンドウを閉じる
+- 期待: 未保存なら終了確認が出る
+- 実測: ヘッダーは「保存済み」のまま確認なしで終了した。ファイルは更新されず、再起動後に未保存の編集が残った
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
+#### 10 万発話の編集が 0.1 秒を超える
+
+- 再現: `cargo run --release -p app-core --example edit_bench -- 10000 100000`
+- 期待: 目安 0.1 秒以内。Linux の記録では 10 万発話の本文編集が中央値 120 ms
+- 実測: この PC では 10 万発話の本文編集が中央値 405.434 ms
+- 対象コミット: `348949beb233fee628764751610cfac519825957`
+
 ## 5. 完了の判断
 
 - P1 がすべて PASS、または「既知の制約」として理由と回避策を記録済み。
 - 致命・高の FAIL が 0 件（音声の欠落・破損、データ消失、起動できない、編集の取り違えは致命か高）。
 - P2・P3 の結果は `product-acceptance-2026-12-19.md` の判定に追記する材料にする。
 - 2026-12-19 の Linux プレビューでは P1 は BLOCKED のまま。出荷判定はできない。
+- 2026-12-19 の Windows 実機では P1 に FAIL が残り、出荷判定はできない。
