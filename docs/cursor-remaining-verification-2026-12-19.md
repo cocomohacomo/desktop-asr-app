@@ -165,6 +165,7 @@ Windows 実機が前提の項目は BLOCKED。プレビューで操作できた 
 - 影響: 説明自体はクリックで読める。ホバー前提の手順とは違う
 - Issue: https://github.com/cocomohacomo/desktop-asr-app/issues/106
 - 対象コミット: `08934baf5873d15c3e32a2c77c0702d20369baa5`
+- 対応: `411bbe9` でマウスを乗せると説明が出るように修正（押すと出したまま、キーボード・タッチは押して出す）。Windows 実機での再試験は未実施
 
 ## 5. 完了の判断
 
