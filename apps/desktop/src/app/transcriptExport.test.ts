@@ -84,7 +84,7 @@ describe("transcriptExport", () => {
   });
 
   it("CSV の本文が数式として実行されないよう文字列化する", () => {
-    const malicious = [seg("x", "=HYPERLINK(""https://example.invalid"")", 0, 1, [[0, 30, null]])];
+    const malicious = [seg("x", '=HYPERLINK("https://example.invalid")', 0, 1, [[0, 30, null]])];
     const csv = toCsv(malicious, names, R);
     expect(csv).toContain("'=HYPERLINK");
   });
