@@ -19,6 +19,9 @@ export interface CommandMenuProps {
   keys: {
     playback: string;
     rename: string;
+    proofread?: string;
+    note?: string;
+    copyAll?: string;
   };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
@@ -37,6 +40,10 @@ export interface CommandMenuProps {
   onExport?: () => void;
   /** 再認識中の発話なら、その再認識を取り消す（無ければ項目を出さない）。 */
   onCancelReRecognition?: () => void;
+  /** 校正済みの印を切り替える（全部が校正済みなら外す）。 */
+  onToggleProofread?: () => void;
+  /** 見出し・メモを編集する。 */
+  onEditNote?: () => void;
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
   onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
 }
@@ -217,6 +224,31 @@ export function CommandMenu(props: CommandMenuProps) {
       run: props.onReRecognizeChunks,
     },
   );
+  if (props.onToggleProofread) {
+    const allReviewed = count > 0 && targets.every((s) => s.reviewed);
+    items.push({
+      key: "proofread",
+      section: "発話",
+      label: allReviewed
+        ? "校正済みの印を外す"
+        : count > 1 ? `選んだ ${count} 件を校正済みにする` : "校正済みにする",
+      text: "校正済み 確認 チェック 印",
+      hint: props.keys.proofread,
+      disabled: editBlock,
+      run: props.onToggleProofread,
+    });
+  }
+  if (props.onEditNote) {
+    items.push({
+      key: "note",
+      section: "発話",
+      label: "見出し・メモ…",
+      text: "見出し メモ 注釈 コメント",
+      hint: props.keys.note,
+      disabled: readOnly ? "読み取り専用です" : count === 0 ? noTarget : false,
+      run: props.onEditNote,
+    });
+  }
   items.push(
     {
       key: "copy-speakers",
@@ -229,8 +261,9 @@ export function CommandMenu(props: CommandMenuProps) {
     {
       key: "copy-all",
       section: "発話",
-      label: "全文を話者つきでコピー",
+      label: "全文をコピー（設定の形式）",
       text: "コピー 全文 話者",
+      hint: props.keys.copyAll,
       run: () => props.onCopyWithSpeakers("all"),
     },
   );

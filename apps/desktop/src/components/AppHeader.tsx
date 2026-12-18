@@ -1,15 +1,21 @@
 import type { ReactNode, WheelEvent } from "react";
 import {
+  ClipboardCopy,
   Download,
+  Focus,
   House,
   FilePen,
   Keyboard,
+  Moon,
   Redo2,
   Save,
   Search,
   Settings,
+  Sun,
   Undo2,
 } from "lucide-react";
+import { resolvedScheme } from "../app/appearance.ts";
+import { getUiPrefs as getPrefs, updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
@@ -55,6 +61,13 @@ export interface AppHeaderProps {
   settingsOpen?: boolean;
   onOpenSettings: () => void;
   onToggleShortcuts: () => void;
+  /** 全文をコピー（内容は設定 › コピーと書き出し）。 */
+  onCopyAll?: () => void;
+}
+
+/** ライト・ダークを切り替える（OS に合わせていたら、今の逆に固定する。ショートカットからも呼ぶ）。 */
+export function toggleThemeMode() {
+  updateUiPrefs({ themeMode: resolvedScheme(getPrefs()) === "dark" ? "light" : "dark" });
 }
 
 /**
@@ -82,7 +95,16 @@ export function AppHeader({
   settingsOpen = false,
   onOpenSettings,
   onToggleShortcuts,
+  onCopyAll,
 }: AppHeaderProps) {
+  const prefs = useUiPrefs();
+  const dark = resolvedScheme(prefs) === "dark";
+  const copyHint = useShortcutHint("全文をコピー（内容は設定 › コピーと書き出し）", "copyAll");
+  const focusHint = useShortcutHint(
+    prefs.focusMode ? "集中モードを終える" : "集中モード（本文だけにする）",
+    "focusMode",
+  );
+  const themeHint = useShortcutHint(dark ? "ライトにする" : "ダークにする", "toggleTheme");
   const saveHint = useShortcutHint("保存", "save");
   const homeHint = useShortcutHint("ワークスペース", "home");
   const undoHint = useShortcutHint(
@@ -159,12 +181,30 @@ export function AppHeader({
             onClick={onExport}
           />
         )}
+        {onCopyAll && (
+          <IconButton
+            icon={ClipboardCopy}
+            label={copyHint}
+            onClick={onCopyAll}
+          />
+        )}
         <IconButton
           icon={Search}
-          label="本文内を検索（Ctrl+F）"
+          label="本文内を検索・置換（Ctrl+F / Ctrl+H）"
           pressed={searchOpen}
           aria-expanded={searchOpen}
           onClick={onToggleSearch}
+        />
+        <IconButton
+          icon={Focus}
+          label={focusHint}
+          pressed={prefs.focusMode}
+          onClick={() => updateUiPrefs({ focusMode: !prefs.focusMode })}
+        />
+        <IconButton
+          icon={dark ? Sun : Moon}
+          label={themeHint}
+          onClick={toggleThemeMode}
         />
         <IconButton
           icon={Keyboard}

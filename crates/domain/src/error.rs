@@ -43,6 +43,8 @@ pub enum ErrorKind {
     StaleRevision,
     NothingToUndo,
     NothingToRedo,
+    /// 見出し・メモが規則に合わない（改行・長さ）。
+    InvalidMark,
 }
 
 impl ErrorKind {
@@ -60,6 +62,7 @@ impl ErrorKind {
             Self::GraphemeBoundary => "GraphemeBoundary",
             Self::PendingEdit => "PendingEdit",
             Self::StaleRevision => "StaleRevision",
+            Self::InvalidMark => "InvalidSetting",
             Self::SegmentEmpty
             | Self::SegmentContainsLineBreak
             | Self::SegmentWithoutChunk

@@ -376,3 +376,22 @@
     width: auto;
   }
 }
+
+/* 見出し・メモの印（帯の右上）。 */
+.headingMark,
+.noteMark {
+  position: absolute;
+  top: -2px;
+  left: calc(100% + 3px);
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.headingMark {
+  color: var(--accent);
+}
+
+.noteMark {
+  color: var(--state-warning);
+}

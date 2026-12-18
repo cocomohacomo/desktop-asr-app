@@ -6,6 +6,7 @@ import type {
   ProjectView,
   RecentProjectView,
   RecoveryView,
+  ProjectSearchResult,
 } from "@desktop-asr/contract";
 import {
   AudioLines,
@@ -19,7 +20,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatDateTime } from "../app/format.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -39,6 +40,8 @@ export interface HomeScreenProps {
   leftovers: LeftoverView[];
   recoveries: RecoveryView[];
   recentProjects: RecentProjectView[];
+  /** 本文の横断検索の結果（SearchProjects の答え）。 */
+  projectSearch?: { query: string; results: ProjectSearchResult[] } | null;
   onCommand: (command: Command) => Promise<CommandResult>;
   onNewProject: () => void;
   onOpenProject: () => void;
@@ -69,6 +72,7 @@ export function HomeScreen({
   leftovers,
   recoveries,
   recentProjects,
+  projectSearch = null,
   onCommand,
   onNewProject,
   onOpenProject,
@@ -83,6 +87,18 @@ export function HomeScreen({
   const rows = recentProjects.filter(
     (r) => !query || r.name.includes(query) || r.folder.includes(query),
   );
+  // 2 文字以上なら、最近のプロジェクトの本文も探す（打ち終わるのを少し待つ）。
+  const searchable = query.length >= 2;
+  useEffect(() => {
+    if (!searchable) return;
+    const timer = window.setTimeout(() => {
+      void onCommand({ type: "SearchProjects", query });
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, searchable]);
+  const textHits =
+    searchable && projectSearch?.query === query ? projectSearch.results : null;
 
   return (
     <WorkspaceShell
@@ -161,8 +177,8 @@ export function HomeScreen({
                 <Search size={14} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder="プロジェクト名で絞り込む"
-                  aria-label="プロジェクト名で絞り込む"
+                  placeholder="名前・本文の語で探す"
+                  aria-label="プロジェクト名と本文から探す（本文は 2 文字以上）"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 />
@@ -276,6 +292,43 @@ export function HomeScreen({
             </p>
           </section>
 
+          {searchable && (
+            <section className={ws.panel} aria-label="本文の検索結果" aria-live="polite">
+              <div className={ws.panelHead}>
+                <h2 className={ws.panelTitle}>本文に「{query}」を含むプロジェクト</h2>
+              </div>
+              {textHits === null ? (
+                <p className={styles.empty}>探しています…</p>
+              ) : textHits.length === 0 ? (
+                <p className={styles.empty}>最近開いたプロジェクトの本文には見つかりません。</p>
+              ) : (
+                <ul className={styles.hits}>
+                  {textHits.map((result) => (
+                    <li key={result.path} className={styles.hitProject}>
+                      <button
+                        type="button"
+                        className={styles.hitOpen}
+                        title={result.path}
+                        onClick={() => onOpenRecent(result.path)}
+                      >
+                        <b>{result.name}</b>
+                        <span className={styles.hitCount}>{result.total} 件</span>
+                      </button>
+                      <ul className={styles.hitLines}>
+                        {result.hits.slice(0, 3).map((hit) => (
+                          <li key={hit.segmentId}>
+                            <span className={styles.hitTime}>{formatSeconds(hit.atSec)}</span>
+                            {highlight(hit.snippet, query)}
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           {project?.path && (
             <ProjectCare
               project={project}
@@ -284,5 +337,22 @@ export function HomeScreen({
             />
           )}
     </WorkspaceShell>
+  );
+}
+
+/** 秒を「1:02:03」「2:03」にする。 */
+function formatSeconds(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** 抜粋の中の検索語を強調する。 */
+function highlight(snippet: string, query: string) {
+  const parts = snippet.split(query);
+  return parts.flatMap((part, i) =>
+    i === 0 ? [part] : [<mark key={i}>{query}</mark>, part],
   );
 }

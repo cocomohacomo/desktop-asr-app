@@ -92,6 +92,7 @@ pub(crate) fn reject_code(kind: ErrorKind) -> RejectCode {
         ErrorKind::GraphemeBoundary => RejectCode::GraphemeBoundary,
         ErrorKind::PendingEdit => RejectCode::PendingEdit,
         ErrorKind::StaleRevision => RejectCode::StaleRevision,
+        ErrorKind::InvalidMark => RejectCode::InvalidSetting,
         ErrorKind::SegmentEmpty
         | ErrorKind::SegmentContainsLineBreak
         | ErrorKind::SegmentWithoutChunk
@@ -150,6 +151,50 @@ fn range(value: &TextSpan) -> DomainResult<TextRange> {
         position(&value.start)?,
         position(&value.end)?,
     ))
+}
+
+/// 本文内の一括置換。操作ごとに 1 発話の中の範囲であることを確かめ、発話が変わるたびに
+/// 新しい編集セッションで続ける（未確定の変更を他の発話へ広げない規則は各発話の中で保つ）。
+fn apply_replace_ops(
+    document: &TranscriptDocument,
+    ops: &[TextOp],
+) -> DomainResult<TranscriptDocument> {
+    let mut working = document.clone();
+    let mut session: Option<EditSession> = None;
+    for op in ops {
+        let (r, text) = match op {
+            TextOp::Replace { range, text } => (range, Some(text)),
+            TextOp::Delete { range } => (range, None),
+            TextOp::Insert { .. } => {
+                return Err(DomainError::new(
+                    ErrorKind::InvalidRange,
+                    "置換は発話の中の範囲で指定してください",
+                ));
+            }
+        };
+        if r.start.segment_id != r.end.segment_id {
+            return Err(DomainError::new(
+                ErrorKind::InvalidRange,
+                "置換は発話の中の範囲で指定してください",
+            ));
+        }
+        let start = position(&r.start)?;
+        let same = session
+            .as_ref()
+            .is_some_and(|s| !s.has_changes() || s.scope().contains(&start.segment));
+        if !same {
+            if let Some(done) = session.take() {
+                working = done.working().clone();
+            }
+            session = Some(EditSession::begin(&working, start));
+        }
+        let current = session.as_mut().expect("編集セッションを始めた");
+        match text {
+            Some(text) => current.replace(range(r)?, text)?,
+            None => current.delete(range(r)?)?,
+        };
+    }
+    Ok(session.map_or(working, |s| s.working().clone()))
 }
 
 /// 未確定編集の操作列を1つの編集セッションで適用する（対象範囲の制限 ADR-0002 I-8 を含む）。
@@ -431,6 +476,22 @@ impl Core {
                 }
                 (result, events)
             }
+            Command::ReplaceInSegments {
+                base_doc_revision,
+                ops,
+            } => {
+                if ops.is_empty() {
+                    return (CommandResult::Accepted, Vec::new());
+                }
+                let before = self.document.clone();
+                let (result, mut events) = self.edit(*base_doc_revision, "置換", |doc, _| {
+                    apply_replace_ops(doc, ops)
+                });
+                if result == CommandResult::Accepted {
+                    events.extend(self.term_suggestions(&before, &edited_segments(ops)));
+                }
+                (result, events)
+            }
             Command::ApplySuggestion {
                 base_doc_revision,
                 segment_id,
@@ -441,6 +502,32 @@ impl Core {
                 segment_id,
                 suggestion_id,
             } => self.dismiss_suggestion(segment_id, suggestion_id),
+            Command::SetSegmentsReviewed {
+                base_doc_revision,
+                segment_ids,
+                reviewed,
+            } => {
+                let label = if *reviewed {
+                    "確認済みにする"
+                } else {
+                    "確認済みを外す"
+                };
+                self.edit(*base_doc_revision, label, |doc, _| {
+                    let targets = segment_ids
+                        .iter()
+                        .map(segment_id)
+                        .collect::<DomainResult<Vec<_>>>()?;
+                    structure::set_reviewed(doc, &targets, *reviewed)
+                })
+            }
+            Command::SetSegmentNote {
+                base_doc_revision,
+                segment_id: target,
+                heading,
+                note,
+            } => self.edit(*base_doc_revision, "見出し・メモ", |doc, _| {
+                structure::set_note(doc, segment_id(target)?, heading.clone(), note.clone())
+            }),
             Command::SplitSegment {
                 base_doc_revision,
                 at,

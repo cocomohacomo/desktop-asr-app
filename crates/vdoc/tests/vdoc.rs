@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use audio::{AudioSource, JournalFormat, JournalWriter};
 use domain::testing::{aligned, chunk, rate, sp, with_speakers};
-use domain::{Id16, LineageKind, LineageRecord, TranscriptDocument};
+use domain::{Id16, LineageKind, LineageRecord, SegmentMarks, TranscriptDocument};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vdoc::{
@@ -64,7 +64,16 @@ fn document() -> TranscriptDocument {
             ("は", None),
         ],
     );
-    let edited = Arc::new((*edited).clone().mark_edited(true));
+    let edited = Arc::new(
+        (*edited)
+            .clone()
+            .mark_edited(true)
+            .with_marks(SegmentMarks {
+                reviewed: true,
+                heading: Some("議題".into()),
+                note: Some("要確認\n2 行目".into()),
+            }),
+    );
     TranscriptDocument::new(
         rate(),
         vec![chunk(1, 0, 16_000), chunk(2, 16_000, 48_000)],
@@ -159,6 +168,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     for (a, b) in doc.segments().iter().zip(expected.segments()) {
         assert!(**a == **b, "{a:?} != {b:?}");
         assert_eq!(a.is_edited(), b.is_edited());
+        assert_eq!(a.marks(), b.marks(), "確認済み・見出し・メモも戻る");
     }
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());

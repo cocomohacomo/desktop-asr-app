@@ -465,6 +465,7 @@ export function Timeline({
     <aside
       className={[styles.timeline, compact ? styles.compact : ""].filter(Boolean).join(" ")}
       aria-label="タイムライン"
+      data-focus-hide
     >
       <div className={styles.head}>
         <button
@@ -682,9 +683,24 @@ const Bands = memo(function Bands({
               } as CSSProperties
             }
             aria-label={`${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`}
-            title={`${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`}
+            title={[
+              `${primarySpeakerLabel(segment, names)} ${formatShort(segment.start, rate)}〜${formatShort(segment.end, rate)}`,
+              segment.heading ? `■ ${segment.heading}` : "",
+              segment.note ? `※ ${segment.note}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n")}
             onClick={() => onJump(segment.id, segment.start)}
-          />
+          >
+            {(segment.heading || segment.note) && (
+              <span
+                className={segment.heading ? styles.headingMark : styles.noteMark}
+                aria-hidden="true"
+              >
+                {segment.heading ? "■" : "※"}
+              </span>
+            )}
+          </button>
         );
       })}
     </>

@@ -654,3 +654,69 @@
 .body .select {
   width: 190px;
 }
+
+/* テーマのカタログ */
+.themeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.themeCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--set-control-border);
+  border-radius: 10px;
+  background: var(--set-panel);
+  cursor: pointer;
+}
+
+.themeCard:hover {
+  border-color: var(--border-strong);
+}
+
+.themeOn {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.themeRadio {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.themeCard:has(.themeRadio:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.swatch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgba(127, 127, 127, 0.3);
+  border-radius: 6px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.swatchAccent {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 18px;
+  height: 6px;
+  border-radius: 3px;
+}
+
+.themeLabel {
+  font-size: 12px;
+  color: var(--set-title);
+}

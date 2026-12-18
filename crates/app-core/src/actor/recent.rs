@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use contract::{CommandResult, CoreEvent, RecentProjectState, RecentProjectView};
+use contract::{
+    CommandResult, CoreEvent, Id16, ProjectSearchHit, ProjectSearchResult, RecentProjectState,
+    RecentProjectView,
+};
 use serde::{Deserialize, Serialize};
 
 use super::Actor;
@@ -20,7 +23,104 @@ struct Entry {
     opened_at: String,
 }
 
+/// 1 プロジェクトで返す発話の数。
+const MAX_HITS: usize = 20;
+/// 抜き出しで語の前後に付ける文字数。
+const SNIPPET_CONTEXT: usize = 18;
+
+/// `text` の中の `query`（小文字にしたもの）の位置（文字単位）。
+fn find_chars(text: &str, query: &[char]) -> Option<usize> {
+    let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    if query.is_empty() || lower.len() < query.len() {
+        return None;
+    }
+    // 小文字にして文字数が変わる字（ẞ など）は位置がずれうるが、抜き出しの目安なので許す。
+    (0..=lower.len() - query.len()).find(|&i| lower[i..i + query.len()] == *query)
+}
+
+/// 見つかった位置の前後を抜き出す。
+fn snippet(text: &str, at: usize, len: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let from = at.saturating_sub(SNIPPET_CONTEXT);
+    let to = (at + len + SNIPPET_CONTEXT).min(chars.len());
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[from..to]);
+    if to < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// 1 つの .vdoc の本文を探す（開けなければ無し）。
+pub(crate) fn search_file(path: &Path, query: &str) -> Option<ProjectSearchResult> {
+    let needle: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let opened = vdoc::open(path).ok()?;
+    let rate = opened.document.sample_rate();
+    let mut hits = Vec::new();
+    let mut total = 0u32;
+    for segment in opened.document.segments() {
+        let Some(at) = find_chars(segment.text(), &needle) else {
+            continue;
+        };
+        total += 1;
+        if hits.len() < MAX_HITS {
+            hits.push(ProjectSearchHit {
+                segment_id: Id16(segment.id().to_string()),
+                at_sec: rate.to_elapsed(segment.range().start()).as_secs_f64(),
+                snippet: snippet(segment.text(), at, needle.len()),
+            });
+        }
+    }
+    (total > 0).then(|| ProjectSearchResult {
+        path: path.display().to_string(),
+        name: path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        hits,
+        total,
+    })
+}
+
 impl Actor {
+    /// 最近のプロジェクトを別スレッドで探し、`ProjectSearchResults` を届ける。
+    pub(super) fn search_projects(&self, query: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            return (
+                CommandResult::Accepted,
+                vec![CoreEvent::ProjectSearchResults {
+                    query,
+                    results: Vec::new(),
+                }],
+            );
+        }
+        let paths: Vec<String> = self.recent_entries().into_iter().map(|e| e.path).collect();
+        let sender = self.sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("project-search".into())
+            .spawn(move || {
+                let results = paths
+                    .iter()
+                    .filter_map(|p| search_file(Path::new(p), &query))
+                    .collect();
+                let _ = sender.send(super::Message::ProjectSearch(Box::new((query, results))));
+            });
+        match spawned {
+            Ok(_) => (CommandResult::Accepted, Vec::new()),
+            Err(e) => crate::core::reject(
+                contract::RejectCode::FileAccess,
+                format!("検索を始められませんでした: {e}"),
+            ),
+        }
+    }
+
     fn recent_entries(&self) -> Vec<Entry> {
         self.core
             .settings
@@ -141,5 +241,22 @@ fn view(entry: Entry, is_open: bool, me: &crate::lock::Owner) -> RecentProjectVi
         modified_at,
         state,
         reason,
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{find_chars, snippet};
+
+    #[test]
+    fn 大文字小文字を区別せずに探し前後を抜き出す() {
+        let needle: Vec<char> = "asr".chars().collect();
+        assert_eq!(find_chars("今日は ASR の話", &needle), Some(4));
+        assert_eq!(find_chars("無し", &needle), None);
+        let text = "あ".repeat(30) + "議事録" + &"い".repeat(30);
+        let s = snippet(&text, 30, 3);
+        assert!(s.starts_with('…') && s.ends_with('…'));
+        assert!(s.contains("議事録"));
+        assert_eq!(snippet("短い文", 0, 2), "短い文");
     }
 }

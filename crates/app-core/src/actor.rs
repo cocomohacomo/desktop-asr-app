@@ -201,6 +201,8 @@ enum Message {
     /// 認識器が異常終了した（その世代）。次に使う前に作り直す。
     EnginePanicked(u64),
     Voiceprint(Box<VoiceprintDone>),
+    /// プロジェクト横断の検索の結果（語と結果）。
+    ProjectSearch(Box<(String, Vec<contract::ProjectSearchResult>)>),
     /// 保存スレッドの結果。
     /// 保存の結果と、音声の手元の写し（作れなければその理由）。
     Saved(Box<SaveDone>),
@@ -1185,6 +1187,10 @@ impl Actor {
                 events.push(self.recent_event());
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
                 self.broadcast(&events);
+            }
+            Message::ProjectSearch(found) => {
+                let (query, results) = *found;
+                self.broadcast(&[CoreEvent::ProjectSearchResults { query, results }]);
             }
             Message::Saved(done) => {
                 let SaveDone {
@@ -2381,6 +2387,7 @@ impl Actor {
             } => self.open_project(path, discard_unsaved.unwrap_or(false)),
             Command::ForgetRecentProject { path } => self.forget_recent(path),
             Command::RefreshRecentProjects => (CommandResult::Accepted, vec![self.recent_event()]),
+            Command::SearchProjects { query } => self.search_projects(query),
             Command::RefreshAsrRecoveryCandidates => {
                 self.inspect_startup_asr_recovery();
                 (CommandResult::Accepted, Vec::new())

@@ -25,6 +25,38 @@ pub enum Command {
         base_doc_revision: u64,
         ops: Vec<TextOp>,
     },
+    /// 本文内の置換（検索の「すべて置換」）。離れた発話の置き換え・削除をまとめて 1 回の Undo にする。
+    /// 各操作は 1 つの発話の中の範囲（`replace` か `delete`。`insert` と発話をまたぐ範囲は
+    /// `InvariantViolation`）。位置は直前の操作を適用した後の文書上の位置（発話の中では後ろから送る）。
+    /// 再認識中の発話は `Locked`。
+    #[serde(rename_all = "camelCase")]
+    ReplaceInSegments {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        ops: Vec<TextOp>,
+    },
+    /// 発話の確認済みの印をまとめて付ける・外す（校正の進み具合）。本文・時刻・話者は変えない。
+    /// Undo の対象。知らない発話なら `InvariantViolation`、再認識中なら `Locked`。
+    #[serde(rename_all = "camelCase")]
+    SetSegmentsReviewed {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+        reviewed: bool,
+    },
+    /// 発話の見出し（その発話の前に置く区切り）とメモを設定する。空・`null` は外す。
+    /// 見出しは改行なし 120 文字まで、メモは 2000 文字まで（超えたら `InvalidSetting`）。Undo の対象。
+    #[serde(rename_all = "camelCase")]
+    SetSegmentNote {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_id: Id16,
+        heading: Option<String>,
+        note: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     SplitSegment {
         #[ts(type = "number")]
@@ -148,6 +180,12 @@ pub enum Command {
     },
     /// 最近開いたプロジェクトの状態（あるか・書けるか）を調べ直す。
     RefreshRecentProjects,
+    /// 最近開いたプロジェクトの本文を探す（保存した内容。大文字・小文字は区別しない）。
+    /// 受理後、別スレッドで探して `ProjectSearchResults` で届く。空の語なら結果は空。
+    #[serde(rename_all = "camelCase")]
+    SearchProjects {
+        query: String,
+    },
     /// 開いている .vdoc へ保存する。保存先が無ければ `SaveLocationRequired`（`SaveAs` を使う）。
     /// 受理後は別スレッドで書き、結果は `StatusView.save` と `Notice` で届く。保存中の編集は `Saving`。
     Save,

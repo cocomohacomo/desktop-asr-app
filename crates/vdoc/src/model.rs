@@ -216,6 +216,15 @@ pub(crate) struct SegmentDto {
     pub edited: bool,
     pub text: String,
     pub speakers: Vec<SpanDto>,
+    /// 校正で確認済み。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed: bool,
+    /// 発話の前に置く見出し。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    /// 発話のメモ。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

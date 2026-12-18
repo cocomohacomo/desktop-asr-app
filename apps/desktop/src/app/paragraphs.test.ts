@@ -56,6 +56,21 @@ describe("paragraphs", () => {
     ]);
   });
 
+  it("見出しのある発話から新しい段落にする", () => {
+    const list = buildParagraphs(
+      [
+        seg("1", "こんにちは。", [[0, 6, "a"]]),
+        { ...seg("2", "議題です。", [[0, 5, "a"]]), heading: "議題 1" },
+        seg("3", "続けます。", [[0, 5, "a"]]),
+      ],
+      names,
+    );
+    expect(list.map((p) => [p.segments.map((s) => s.id), p.heading ?? null])).toEqual([
+      [["1"], null],
+      [["2", "3"], "議題 1"],
+    ]);
+  });
+
   it("未割当どうしはつなげ、複数話者のセグメントは単独の段落にする", () => {
     const list = buildParagraphs(
       [

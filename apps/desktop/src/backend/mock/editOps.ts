@@ -10,7 +10,7 @@ import type {
   StatusView,
   TextOp,
 } from "@desktop-asr/contract";
-import { graphemes, joinGraphemes } from "./textOps.ts";
+import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
 import { id } from "./scenarios.ts";
 import { handleSpeakerCommand } from "./speakerOps.ts";
 
@@ -594,6 +594,115 @@ export function handleEditCommand(
         type: "StatusChanged",
         status: structuredClone(mutators.getStatus()),
       },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ReplaceInSegments") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    if (mutators.getStatus().save.state === "saving") {
+      return { status: "rejected", code: "Saving", message: "保存が終わるまで編集できません。" };
+    }
+    const bySegment = new Map<string, typeof command.ops>();
+    for (const op of command.ops) {
+      if (op.kind === "insert" || op.range.start.segmentId !== op.range.end.segmentId) {
+        return { status: "rejected", code: "InvariantViolation", message: "置換は発話の中の範囲で指定してください。" };
+      }
+      const list = bySegment.get(op.range.start.segmentId) ?? [];
+      list.push(op);
+      bySegment.set(op.range.start.segmentId, list);
+    }
+    const segments = [];
+    for (const segment of document.segments) {
+      const ops = bySegment.get(segment.id);
+      if (!ops) {
+        segments.push(segment);
+        continue;
+      }
+      if (segment.locked) {
+        return { status: "rejected", code: "Locked", message: "再認識中のため操作できません。" };
+      }
+      const text = applyTextOps(segment.text, segment.id, ops);
+      if (text === null) {
+        return { status: "rejected", code: "InvariantViolation", message: "置換の範囲が本文と合いません。" };
+      }
+      if (text.trim() === "") continue;
+      const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
+      segments.push({
+        ...segment,
+        text,
+        editProtected: true,
+        autoReplaced: undefined,
+        suggestions: [],
+        speakerSpans: [{ from: 0, to: graphemes(text).length, speakerId }],
+      });
+    }
+    if (bySegment.size === 0) return { status: "accepted" };
+    if ([...bySegment.keys()].some((sid) => !document.segments.some((s) => s.id === sid))) {
+      return { status: "rejected", code: "NoTargetSegment", message: "対象の発話がありません。" };
+    }
+    mutators.pushHistory("置換");
+    mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
+    mutators.markDirty();
+    mutators.emitAll([
+      { type: "DocumentSnapshot", document: structuredClone(mutators.getDocument()) },
+      mutators.undoEvent(),
+      { type: "StatusChanged", status: structuredClone(mutators.getStatus()) },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetSegmentsReviewed" || command.type === "SetSegmentNote") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const ids =
+      command.type === "SetSegmentsReviewed" ? command.segmentIds : [command.segmentId];
+    if (ids.some((sid) => !document.segments.some((s) => s.id === sid))) {
+      return { status: "rejected", code: "InvariantViolation", message: "発話がありません。" };
+    }
+    if (document.segments.some((s) => ids.includes(s.id) && s.locked)) {
+      return { status: "rejected", code: "Locked", message: "再認識中のため操作できません。" };
+    }
+    let heading: string | undefined;
+    let note: string | undefined;
+    if (command.type === "SetSegmentNote") {
+      heading = command.heading?.trim() || undefined;
+      note = command.note?.trim() || undefined;
+      if (heading && (/[\r\n]/.test(heading) || [...heading].length > 120)) {
+        return { status: "rejected", code: "InvalidSetting", message: "見出しは改行なしで 120 文字までです。" };
+      }
+      if (note && [...note].length > 2000) {
+        return { status: "rejected", code: "InvalidSetting", message: "メモは 2000 文字までです。" };
+      }
+    }
+    const segments = document.segments.map((s) => {
+      if (!ids.includes(s.id)) return s;
+      if (command.type === "SetSegmentsReviewed") {
+        const next: typeof s = { ...s, reviewed: command.reviewed };
+        if (!command.reviewed) delete next.reviewed;
+        return next;
+      }
+      const next: typeof s = { ...s, heading, note };
+      if (!heading) delete next.heading;
+      if (!note) delete next.note;
+      return next;
+    });
+    mutators.pushHistory(
+      command.type === "SetSegmentNote"
+        ? "見出し・メモ"
+        : command.reviewed
+          ? "確認済みにする"
+          : "確認済みを外す",
+    );
+    mutators.setDocument({ ...document, segments, docRevision: document.docRevision + 1 });
+    mutators.markDirty();
+    mutators.emitAll([
+      { type: "DocumentSnapshot", document: structuredClone(mutators.getDocument()) },
+      mutators.undoEvent(),
+      { type: "StatusChanged", status: structuredClone(mutators.getStatus()) },
     ]);
     return { status: "accepted" };
   }

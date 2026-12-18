@@ -57,6 +57,18 @@ pub struct SegmentView {
     pub auto_replaced: Option<AutoReplaced>,
     /// 適用待ちの提案（16.37.2）。空なら何も出さない。
     pub suggestions: Vec<SuggestionView>,
+    /// 校正で確認済み（`SetSegmentsReviewed`）。偽なら送らない。
+    #[ts(as = "Option<bool>", optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed: bool,
+    /// この発話の前に置く見出し（`SetSegmentNote`）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    /// 発話のメモ（`SetSegmentNote`）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

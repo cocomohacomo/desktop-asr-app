@@ -81,6 +81,8 @@ export function decideEditKey(input: EditKeyInput): EditKeyAction {
     const direction = arrowDirection(input.key);
     if (
       direction &&
+      // Shift+矢印は本文側の選択を伸ばす（編集欄へ移ると選択が消える）。
+      !input.shiftKey &&
       !input.composing &&
       !input.inSegmentText &&
       !input.inField &&

@@ -21,6 +21,7 @@ pub use ids::{ChunkId, Generation, Id16, IdSource, JobId, RandomIdSource, Segmen
 pub use position::{EditResult, TextPosition, TextRange};
 pub use timeline::{SamplePosition, SampleRange, SampleRate};
 pub use transcript::{
-    CharAlignment, Chunk, ChunkSummary, LineageKind, LineageRecord, RepresentativeSpeaker, Segment,
-    SpeakerSpan, TimePrecision, TranscriptChar, TranscriptDocument,
+    CharAlignment, Chunk, ChunkSummary, LineageKind, LineageRecord, MAX_HEADING_CHARS,
+    MAX_NOTE_CHARS, RepresentativeSpeaker, Segment, SegmentMarks, SpeakerSpan, TimePrecision,
+    TranscriptChar, TranscriptDocument,
 };

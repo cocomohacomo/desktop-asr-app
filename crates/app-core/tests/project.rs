@@ -893,6 +893,18 @@ fn 最近開いたプロジェクトを覚え_状態を調べ_外せる() {
             .all(|p| p.state == Available && p.modified_at.is_some())
     );
 
+    // 横断検索は別スレッドで探して結果を届ける（音声だけの文書なので見つからない）。
+    assert_eq!(
+        handle.execute(Command::SearchProjects {
+            query: "議事録".into()
+        }),
+        CommandResult::Accepted
+    );
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::ProjectSearchResults { query, results } if query == "議事録" && results.is_empty()),
+    );
+
     // 開き直すと先頭へ（重複しない）。
     handle.execute(Command::OpenProject {
         path: a.to_str().unwrap().into(),

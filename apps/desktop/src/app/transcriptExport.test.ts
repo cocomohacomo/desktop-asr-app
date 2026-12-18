@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildExport,
+  clipboardText,
   clock,
+  splitCue,
+  splitInto,
+  wrapLines,
   crc32,
   speakerBlocks,
   toCsv,
@@ -81,5 +85,60 @@ describe("transcriptExport", () => {
 
   it("CRC32 は標準の値", () => {
     expect(crc32(new TextEncoder().encode("123456789"))).toBe(0xcbf43926);
+  });
+});
+
+describe("全文コピーと字幕の分け方", () => {
+  const marked = [
+    { ...segments[0]!, heading: "開会" },
+    { ...segments[1]!, note: "固有名詞を確認" },
+    segments[2]!,
+  ];
+  it("設定に合わせて話者・時刻・見出し・メモを入れる", () => {
+    const full = clipboardText(marked, names, R, {
+      speaker: true,
+      time: "range",
+      joinSpeaker: true,
+      blankLine: true,
+      notes: true,
+    });
+    expect(full).toContain("■ 開会");
+    expect(full).toContain("※ 固有名詞を確認");
+    expect(full).toContain("佐藤");
+    const plain = clipboardText(marked, names, R, {
+      speaker: false,
+      time: "none",
+      joinSpeaker: true,
+      blankLine: false,
+      notes: false,
+    });
+    expect(plain).not.toContain("佐藤");
+    expect(plain).not.toContain("■");
+    expect(plain).not.toContain("※");
+    expect(plain).toContain("こんにちは。");
+  });
+
+  it("句読点の後ろを優先して分け、1 行の文字数で折り返す", () => {
+    expect(splitInto("今日は晴れです。明日は雨でしょう。", 2)).toEqual(["今日は晴れです。", "明日は雨でしょう。"]);
+    expect(wrapLines("あいうえお", 10)).toEqual(["あいうえお"]);
+    expect(wrapLines("あいうえおかきくけこさしすせそ", 5)).toHaveLength(3);
+  });
+
+  it("長い字幕は文字数・秒数で分け、時間は文字数で按分する", () => {
+    const cues = splitCue(
+      { start: 0, end: 12 * R, speaker: null, text: "一二三四五六七八九十、一二三四五六七八九十。" },
+      R,
+      { maxChars: 11, maxLines: 1, maxSeconds: 6 },
+    );
+    expect(cues).toHaveLength(2);
+    expect(cues[0]!.end).toBe(cues[1]!.start);
+    expect(cues[1]!.end).toBe(12 * R);
+    const bySeconds = splitCue({ start: 0, end: 13 * R, speaker: "佐藤", text: "短い発話です" }, R, {
+      maxChars: 0,
+      maxLines: 2,
+      maxSeconds: 6,
+    });
+    expect(bySeconds).toHaveLength(3);
+    expect(bySeconds[0]!.text.startsWith("佐藤: ")).toBe(true);
   });
 });

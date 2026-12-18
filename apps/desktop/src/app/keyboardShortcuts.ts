@@ -30,7 +30,16 @@ export type ShortcutAction =
   | "findPrev"
   | "searchHistory"
   | "openSettings"
-  | "shortcutList";
+  | "shortcutList"
+  | "toggleProofread"
+  | "nextUnproofed"
+  | "prevUnproofed"
+  | "editNote"
+  | "replaceInText"
+  | "copyAll"
+  | "slowPlayback"
+  | "toggleTheme"
+  | "focusMode";
 
 export type ShortcutCategory =
   | "ファイル"
@@ -81,6 +90,36 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Shift+F8"],
   },
   {
+    action: "toggleProofread",
+    label: "発話を校正済みにして次の未校正へ（校正済みなら外す）",
+    category: "編集",
+    defaults: ["Ctrl+Enter"],
+  },
+  {
+    action: "nextUnproofed",
+    label: "次の未校正の発話",
+    category: "編集",
+    defaults: ["Ctrl+F8"],
+  },
+  {
+    action: "prevUnproofed",
+    label: "前の未校正の発話",
+    category: "編集",
+    defaults: ["Ctrl+Shift+F8"],
+  },
+  {
+    action: "editNote",
+    label: "見出し・メモを付ける",
+    category: "編集",
+    defaults: ["Alt+N"],
+  },
+  {
+    action: "copyAll",
+    label: "全文をコピー（内容は設定のコピーと書き出し）",
+    category: "編集",
+    defaults: ["Ctrl+Shift+C"],
+  },
+  {
     action: "renameSpeaker",
     label: "段落の話者名を直す（名前欄）",
     category: "話者",
@@ -123,6 +162,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Alt+↓"],
   },
   {
+    action: "slowPlayback",
+    label: "聞き直しの速さに切り替え / 1.0× に戻す",
+    category: "再生・認識",
+    defaults: ["Ctrl+Shift+Space"],
+  },
+  {
     action: "focusBoundary",
     label: "境界を調整（近くのチャンク境界を選ぶ）",
     category: "再生・認識",
@@ -139,6 +184,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "本文内を検索",
     category: "検索",
     defaults: ["Ctrl+F"],
+  },
+  {
+    action: "replaceInText",
+    label: "本文内を置換",
+    category: "検索",
+    defaults: ["Ctrl+H"],
   },
   { action: "findNext", label: "次を検索", category: "検索", defaults: ["F3"] },
   {
@@ -165,6 +216,18 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "表示",
     defaults: ["Ctrl+/"],
   },
+  {
+    action: "toggleTheme",
+    label: "ライト / ダークを切り替え",
+    category: "表示",
+    defaults: ["Ctrl+Shift+L"],
+  },
+  {
+    action: "focusMode",
+    label: "集中モード（本文だけにする）",
+    category: "表示",
+    defaults: ["Ctrl+Shift+M"],
+  },
 ];
 
 /** 文脈で決まる固定のキー（変更できない。OS 標準・編集の基本操作）。 */
@@ -190,7 +253,8 @@ export const FIXED_SHORTCUTS: readonly {
     label: "選択範囲のチャンクと発話を結合",
     category: "編集",
   },
-  { keys: "Shift+↑↓（本文）", label: "文字範囲選択（標準）", category: "編集" },
+  { keys: "Shift+↑↓（本文）", label: "文字範囲選択（発話をまたいで伸ばせる）", category: "編集" },
+  { keys: "Ctrl+A（本文）", label: "本文の全文を選択", category: "編集" },
   {
     keys: "Backspace（発話の先頭）/ Delete（末尾）",
     label: "隣の発話と結合（話者は前側）",

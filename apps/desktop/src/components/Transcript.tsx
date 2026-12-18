@@ -468,6 +468,8 @@ export interface TranscriptProps {
   followSegmentId?: string | null;
   onUserScrollTranscript?: () => void;
   onActiveSegment?: (segmentId: string | null) => void;
+  /** 見出し・メモを直す（見出し・※ を押したとき）。 */
+  onEditNote?: (segmentId: string) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
   /** 見出しの右の操作（録音・再生・速度・音量）。 */
   headerActions?: ReactNode;
@@ -506,6 +508,7 @@ export function Transcript({
   focusSegmentId = null,
   followSegmentId = null,
   onUserScrollTranscript,
+  onEditNote,
   onActiveSegment,
   onCommand,
   headerActions,
@@ -595,8 +598,8 @@ export function Transcript({
   } | null>(null);
   const dirtyIds = useRef(new Set<string>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
-  const latest = useRef({ onCommand, onActiveSegment });
-  latest.current = { onCommand, onActiveSegment };
+  const latest = useRef({ onCommand, onActiveSegment, onEditNote });
+  latest.current = { onCommand, onActiveSegment, onEditNote };
   const docRef = useRef(document);
   docRef.current = document;
   const showSpeakersRef = useRef(showSpeakers);
@@ -1035,6 +1038,7 @@ export function Transcript({
   };
 
   const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (selectAllOnKey(event)) return;
     if (crossSelection.collapseOnKey(event)) return;
     if (crossSelection.extendOnKey(event)) return;
     const action = decideEditKey({
@@ -1098,6 +1102,44 @@ export function Transcript({
     if (!currentSelectionSpan()) return;
     event.preventDefault();
     void editSelection(printable ? event.key : "");
+  };
+
+  /** Ctrl+A（⌘A）: ページ全体ではなく本文の全文を選ぶ（発話をまたぐ選択になる）。 */
+  const selectAllOnKey = (event: KeyboardEvent<HTMLDivElement>): boolean => {
+    if (
+      event.key.toLowerCase() !== "a" ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.altKey ||
+      event.shiftKey ||
+      event.nativeEvent.isComposing ||
+      isFormField(event.target) ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLInputElement
+    ) {
+      return false;
+    }
+    const body = event.currentTarget;
+    const texts = [...body.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`)]
+      .flatMap((host) => {
+        const walker = host.ownerDocument.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+        const out: Text[] = [];
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.parentElement?.closest(`[${NON_TEXT_ATTR}]`) && (n as Text).length) {
+            out.push(n as Text);
+          }
+        }
+        return out;
+      });
+    const first = texts[0];
+    const last = texts.at(-1);
+    if (!first || !last) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    crossSelection.select(
+      { node: first, offset: 0 },
+      { node: last, offset: last.length },
+    );
+    return true;
   };
 
   const onBodyPaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -1198,6 +1240,18 @@ export function Transcript({
               .join(" ")}
             data-paragraph={paragraph.id}
           >
+            {paragraph.heading && (
+              <button
+                type="button"
+                className={styles.heading}
+                tabIndex={-1}
+                title="見出し（押すと直せます。Alt+N）"
+                {...{ [NON_TEXT_ATTR]: "" }}
+                onClick={() => latest.current.onEditNote?.(paragraph.segments[0]!.id)}
+              >
+                {paragraph.heading}
+              </button>
+            )}
             {showSpeakers && editingParagraph === paragraph.id && (
               <span className={styles.speakerLabel} {...{ [NON_TEXT_ATTR]: "" }}>
                 <SpeakerNameEditor
@@ -1301,6 +1355,29 @@ export function Transcript({
                         latest.current.onActiveSegment?.(segmentId);
                       }}
                     />
+                    {segment.reviewed && (
+                      <span
+                        className={styles.reviewedMark}
+                        title="校正済み（Ctrl+Enter で外す）"
+                        aria-label="校正済み"
+                        {...{ [NON_TEXT_ATTR]: "" }}
+                      >
+                        ✓
+                      </span>
+                    )}
+                    {segment.note && (
+                      <button
+                        type="button"
+                        className={styles.noteMark}
+                        tabIndex={-1}
+                        title={`メモ: ${segment.note}（押すと直せます。Alt+N）`}
+                        aria-label={`メモ: ${segment.note}`}
+                        {...{ [NON_TEXT_ATTR]: "" }}
+                        onClick={() => latest.current.onEditNote?.(segment.id)}
+                      >
+                        ※
+                      </button>
+                    )}
                     {segment.locked && (
                       <span
                         className={styles.lockReason}

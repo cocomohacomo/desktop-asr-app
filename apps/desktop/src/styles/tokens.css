@@ -109,6 +109,106 @@
   --speaker-none: #5A626C;
 }
 
+/* テーマのカタログ（⚙ › 表示 › テーマ）。明暗ごとに標準＋2 つ。`data-palette` で上書きする。 */
+:root[data-theme="light"][data-palette="sepia"] {
+  --bg-canvas: #F1E9DA;
+  --bg-panel: #FBF6EC;
+  --bg-surface: #F5EEDF;
+  --bg-elevated: #FFFBF3;
+  --bg-hover: #EFE5D2;
+  --bg-pressed: #E6D9C1;
+  --bg-selected: #F0E0C4;
+  --text-primary: #3B3024;
+  --text-secondary: #6A5A47;
+  --text-muted: #77654F;
+  --border-subtle: #E2D5BE;
+  --border-strong: #C7B597;
+  --state-final: #3B3024;
+  --state-partial: #7D6C57;
+  --state-playing: #7A4512;
+  --state-selected: #7A4512;
+  --focus-ring: #9A5B1E;
+  --accent: #9A5B1E;
+  --accent-strong: #7A4512;
+  --accent-soft: #F3E3C9;
+  --accent-ring: rgba(154, 91, 30, 0.2);
+  --accent-contrast: #FFFFFF;
+}
+
+:root[data-theme="light"][data-palette="contrast"] {
+  --bg-canvas: #FFFFFF;
+  --bg-panel: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-hover: #E8EEFF;
+  --bg-pressed: #D6E0FF;
+  --bg-selected: #D6E0FF;
+  --text-primary: #000000;
+  --text-secondary: #1F1F1F;
+  --text-muted: #333333;
+  --border-subtle: #6B6B6B;
+  --border-strong: #000000;
+  --state-final: #000000;
+  --state-partial: #3D3D3D;
+  --state-playing: #0035B8;
+  --state-selected: #0035B8;
+  --focus-ring: #0035B8;
+  --accent: #0035B8;
+  --accent-strong: #002080;
+  --accent-soft: #E0E8FF;
+  --accent-ring: rgba(0, 53, 184, 0.35);
+  --accent-contrast: #FFFFFF;
+}
+
+:root[data-theme="dark"][data-palette="midnight"] {
+  --bg-canvas: #0B1220;
+  --bg-panel: #111A2B;
+  --bg-surface: #16223A;
+  --bg-elevated: #1B2944;
+  --bg-hover: #1A2742;
+  --bg-pressed: #243455;
+  --bg-selected: #1B3557;
+  --text-primary: #E6ECF5;
+  --text-secondary: #B6C2D6;
+  --text-muted: #9AA8BF;
+  --border-subtle: #24324D;
+  --border-strong: #4A5B7C;
+  --state-final: #E6ECF5;
+  --state-partial: #9AA8BF;
+  --state-playing: #6CB6FF;
+  --state-selected: #6CB6FF;
+  --focus-ring: #6CB6FF;
+  --accent: #6CB6FF;
+  --accent-strong: #9CCEFF;
+  --accent-soft: #15304F;
+  --accent-ring: rgba(108, 182, 255, 0.3);
+  --accent-contrast: #06101F;
+}
+
+:root[data-theme="dark"][data-palette="contrast"] {
+  --bg-canvas: #000000;
+  --bg-panel: #000000;
+  --bg-surface: #0A0A0A;
+  --bg-elevated: #111111;
+  --bg-hover: #1F1F1F;
+  --bg-pressed: #2E2E2E;
+  --bg-selected: #333300;
+  --text-primary: #FFFFFF;
+  --text-secondary: #F0F0F0;
+  --text-muted: #D6D6D6;
+  --border-subtle: #8A8A8A;
+  --border-strong: #FFFFFF;
+  --state-final: #FFFFFF;
+  --state-partial: #D6D6D6;
+  --state-playing: #FFD400;
+  --state-selected: #FFD400;
+  --focus-ring: #FFD400;
+  --accent: #FFD400;
+  --accent-strong: #FFE566;
+  --accent-soft: #332B00;
+  --accent-ring: rgba(255, 212, 0, 0.4);
+  --accent-contrast: #000000;
+}
+
 *,
 *::before,
 *::after {

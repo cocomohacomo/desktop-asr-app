@@ -5,7 +5,7 @@ import type {
   SpeakerView,
 } from "@desktop-asr/contract";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { speakerUsage } from "../app/speakerUsage.ts";
+import { formatTalkTime, speakerTalkTime, speakerUsage } from "../app/speakerUsage.ts";
 import { Button } from "./Button.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./SpeakerManager.module.css";
@@ -23,6 +23,7 @@ function SpeakerRow({
   speaker,
   others,
   usage,
+  talk,
   readOnly,
   selectedCount,
   onRename,
@@ -34,6 +35,8 @@ function SpeakerRow({
   speaker: SpeakerView;
   others: SpeakerView[];
   usage: number;
+  /** 発言時間の表示（例「3分12秒・25%」）。 */
+  talk?: string;
   readOnly: boolean;
   selectedCount: number;
   onRename: (name: string) => Promise<boolean>;
@@ -95,7 +98,9 @@ function SpeakerRow({
           }
         }}
       />
-      <span className={styles.usage}>{usage} 件の発話</span>
+      <span className={styles.usage} title="発言時間（話者が混ざる発話は文字数の割合で分けます）">
+        {usage} 件の発話{talk ? ` · ${talk}` : ""}
+      </span>
       {selectedCount > 0 && (
         <Button disabled={readOnly} onClick={onAssign}>
           選択中の {selectedCount} 件に割り当て
@@ -142,6 +147,15 @@ export function SpeakerManager({
   const [removing, setRemoving] = useState<SpeakerView | null>(null);
   const firstField = useRef<HTMLInputElement | null>(null);
   const usage = speakerUsage(document.segments);
+  const talkTime = speakerTalkTime(document.segments);
+  const talkTotal = [...talkTime.values()].reduce((a, b) => a + b, 0);
+  const rate = document.audio?.sampleRate ?? 16_000;
+  const talkLabel = (id: string) => {
+    const samples = talkTime.get(id) ?? 0;
+    if (samples <= 0) return undefined;
+    const share = talkTotal > 0 ? Math.round((samples / talkTotal) * 100) : 0;
+    return `${formatTalkTime(samples, rate)}・${share}%`;
+  };
 
   useEffect(() => {
     firstField.current?.focus();
@@ -220,6 +234,7 @@ export function SpeakerManager({
               speaker={speaker}
               others={document.speakers.filter((s) => s.id !== speaker.id)}
               usage={usage.get(speaker.id) ?? 0}
+              talk={talkLabel(speaker.id)}
               readOnly={readOnly}
               selectedCount={selectedSegmentIds.length}
               onRename={(name) =>

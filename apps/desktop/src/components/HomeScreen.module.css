@@ -249,3 +249,68 @@
     padding-bottom: 8px;
   }
 }
+
+/* 本文の横断検索 */
+.hits {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0 4px 4px;
+  list-style: none;
+}
+
+.hitProject {
+  display: grid;
+  gap: 4px;
+}
+
+.hitOpen {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hitOpen:hover b {
+  text-decoration: underline;
+}
+
+.hitCount {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.hitLines {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 0 12px;
+  list-style: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.hitLines li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hitLines mark {
+  background: var(--highlight-bg, color-mix(in srgb, var(--accent) 22%, transparent));
+  color: var(--text-primary);
+  border-radius: 2px;
+}
+
+.hitTime {
+  display: inline-block;
+  min-width: 4.5em;
+  color: var(--text-tertiary, var(--text-secondary));
+  font-variant-numeric: tabular-nums;
+}

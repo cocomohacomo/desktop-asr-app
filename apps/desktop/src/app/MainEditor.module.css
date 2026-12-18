@@ -86,3 +86,8 @@
 .bannerSpacer {
   flex: 1;
 }
+
+/* 集中モード（Ctrl+Shift+M）: タイムラインと引出線を隠し、本文だけにする。 */
+.focus > [data-focus-hide] {
+  display: none;
+}

@@ -326,3 +326,50 @@
   position: relative;
   z-index: 3;
 }
+
+/* 見出し（議題の区切り）。段落の 2 列にまたがる。 */
+.heading {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin: calc((var(--line-height) - 1) * 0.6em) 0 0.35em;
+  padding: 0 0 0 10px;
+  border: 0;
+  border-left: 3px solid var(--accent);
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--type-heading);
+  font-size: 0.95em;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+
+.heading:hover {
+  color: var(--accent-strong);
+}
+
+/* 校正済みの印・メモ（本文の文字ではない）。 */
+.reviewedMark,
+.noteMark {
+  display: inline-block;
+  margin-inline-start: 0.2em;
+  font-family: var(--type-ui);
+  font-size: 0.7em;
+  line-height: 1;
+  vertical-align: 0.15em;
+  user-select: none;
+}
+
+.reviewedMark {
+  color: var(--state-success);
+}
+
+.noteMark {
+  padding: 1px 3px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--state-warning);
+  cursor: pointer;
+}

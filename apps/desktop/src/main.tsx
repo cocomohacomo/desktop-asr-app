@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppShell } from "./app/AppShell.tsx";
+import { startAppearance } from "./app/appearance.ts";
 import { removeRetiredPrefs } from "./app/localPref.ts";
 import { currentWindowRole } from "./app/windowRole.ts";
 import { createBackend } from "./backend/index.ts";
@@ -12,6 +13,7 @@ const root = document.getElementById("root");
 if (!root) throw new Error("#root がありません");
 
 removeRetiredPrefs();
+startAppearance();
 
 const role = currentWindowRole();
 

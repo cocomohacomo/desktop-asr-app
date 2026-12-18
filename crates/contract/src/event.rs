@@ -112,6 +112,11 @@ pub enum CoreEvent {
     RecentProjectsChanged {
         projects: Vec<RecentProjectView>,
     },
+    /// 最近のプロジェクトの本文を探した結果（`SearchProjects` への答え。保存した内容を探す）。
+    ProjectSearchResults {
+        query: String,
+        results: Vec<ProjectSearchResult>,
+    },
     /// プロジェクトのバックアップ（置き場の状態・周期・世代）。
     BackupsChanged {
         backups: BackupsView,
@@ -158,6 +163,31 @@ pub enum CoreEvent {
         term: String,
         wrong: String,
     },
+}
+
+/// プロジェクト横断の検索で見つかったプロジェクト 1 件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSearchResult {
+    /// .vdoc のパス（`OpenProject` に渡す）。
+    pub path: String,
+    /// ファイル名。
+    pub name: String,
+    /// 見つかった発話（先頭から最大 20 件）。
+    pub hits: Vec<ProjectSearchHit>,
+    /// 見つかった発話の数（`hits` より多いことがある）。
+    pub total: u32,
+}
+
+/// 見つかった発話 1 件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSearchHit {
+    pub segment_id: Id16,
+    /// 発話の時刻（秒）。
+    pub at_sec: f64,
+    /// 見つかった語の前後を含む抜き出し。
+    pub snippet: String,
 }
 
 /// 最近開いたプロジェクトの 1 件（APP-08 の表の 1 行）。

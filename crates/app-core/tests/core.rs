@@ -133,6 +133,58 @@ fn 本文編集の確定は1つの差分とundo単位になる() {
 }
 
 #[test]
+fn 離れた発話の置換をまとめて1操作で確定しundo1回で戻す() {
+    // 本文内の「すべて置換」: 発話の中では後ろから、発話は文書順に並べる。
+    let mut core = core();
+    let before = core.view().clone();
+    let (result, events) = core.execute(&Command::ReplaceInSegments {
+        base_doc_revision: 1,
+        ops: vec![
+            TextOp::Replace {
+                range: span((1, 2), (1, 3)),
+                text: "N".into(),
+            },
+            TextOp::Replace {
+                range: span((1, 0), (1, 1)),
+                text: "K".into(),
+            },
+            TextOp::Delete {
+                range: span((3, 0), (3, 1)),
+            },
+        ],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let replayed = replay(before, &events);
+    assert_eq!(texts(&replayed), "KんNちは|今日は|れです");
+    let (undo, events) = core.execute(&Command::Undo);
+    assert_eq!(undo, CommandResult::Accepted);
+    assert_eq!(
+        texts(&replay(replayed, &events)),
+        "こんにちは|今日は|晴れです"
+    );
+
+    // 発話をまたぐ範囲・挿入は拒否し、文書を変えない
+    for ops in [
+        vec![TextOp::Replace {
+            range: span((1, 0), (2, 1)),
+            text: "X".into(),
+        }],
+        vec![insert(1, 0, "A")],
+    ] {
+        let (result, events) = core.execute(&Command::ReplaceInSegments {
+            base_doc_revision: core.revision(),
+            ops,
+        });
+        assert!(
+            matches!(result, CommandResult::Rejected { .. }),
+            "{result:?}"
+        );
+        assert_eq!(events.len(), 0);
+    }
+    assert_eq!(texts(core.view()), "こんにちは|今日は|晴れです");
+}
+
+#[test]
 fn segmentをまたぐ範囲の置換は1操作で確定し隣を結合しない() {
     let mut core = core();
     let before = core.view().clone();
@@ -428,4 +480,56 @@ fn w1_3_発話境界の移動はundoでき拒否理由を契約のコードで�
         assert_eq!(code(&result), Some(expected), "segment {segment} to {to}");
         assert_eq!(events.len(), 0);
     }
+}
+
+/// 校正の印: 確認済み・見出し・メモは 1 操作ずつ Undo でき、分割・結合で引き継ぐ。
+#[test]
+fn 確認済みと見出しメモはundoでき分割と結合で引き継ぐ() {
+    let mut core = core();
+    let (result, _) = core.execute(&Command::SetSegmentsReviewed {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![sid(1), sid(2)],
+        reviewed: true,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let reviewed: Vec<bool> = core.view().segments.iter().map(|s| s.reviewed).collect();
+    assert_eq!(reviewed, vec![true, true, false]);
+
+    let (result, _) = core.execute(&Command::SetSegmentNote {
+        base_doc_revision: core.revision(),
+        segment_id: sid(1),
+        heading: Some("  議題1  ".into()),
+        note: Some("要確認".into()),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let first = core.view().segments[0].clone();
+    assert_eq!(first.heading.as_deref(), Some("議題1"), "前後の空白は除く");
+    assert_eq!(first.note.as_deref(), Some("要確認"));
+
+    // 見出しに改行は入れられない
+    let (result, events) = core.execute(&Command::SetSegmentNote {
+        base_doc_revision: core.revision(),
+        segment_id: sid(1),
+        heading: Some("a\nb".into()),
+        note: None,
+    });
+    assert_eq!(code(&result), Some(RejectCode::InvalidSetting));
+    assert_eq!(events.len(), 0);
+
+    // 1 と 2 を結合: 見出しは 1 のもの、確認済みは両方確認済みなので残る
+    let (result, _) = core.execute(&Command::MergeSegments {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![sid(1), sid(2)],
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let merged = core.view().segments[0].clone();
+    assert!(merged.reviewed);
+    assert_eq!(merged.heading.as_deref(), Some("議題1"));
+
+    // 結合・見出し・確認済みを順に戻す
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(core.view().segments[0].heading, None);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert!(core.view().segments.iter().all(|s| !s.reviewed));
 }

@@ -116,6 +116,9 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
         locked: false,
         auto_replaced: None,
         suggestions: Vec::new(),
+        reviewed: segment.marks().reviewed,
+        heading: segment.marks().heading.clone(),
+        note: segment.marks().note.clone(),
     }
 }
 
@@ -285,6 +288,9 @@ mod diff_tests {
             locked: false,
             auto_replaced: None,
             suggestions: Vec::new(),
+            reviewed: false,
+            heading: None,
+            note: None,
         }
     }
 

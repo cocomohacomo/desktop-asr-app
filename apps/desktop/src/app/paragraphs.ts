@@ -15,6 +15,8 @@ export interface Paragraph {
   segments: SegmentView[];
   /** segments と同じ並び。前のセグメントとの間に空白を入れるか（欧文どうし）。 */
   spaceBefore: boolean[];
+  /** 段落の前に置く見出し（先頭の発話の見出し）。 */
+  heading?: string;
 }
 
 type SpeakerKey = string | null | "mixed";
@@ -44,8 +46,8 @@ export function buildParagraphs(
   for (const segment of segments) {
     const key = segmentSpeakerKey(segment);
     const last = paragraphs.at(-1);
-    // 複数話者のセグメントは文中に話者名が入るので、前後とつなげない。
-    if (last && key !== "mixed" && last.speakerId === key) {
+    // 複数話者のセグメントは文中に話者名が入るので、前後とつなげない。見出しのある発話から新しい段落。
+    if (last && key !== "mixed" && last.speakerId === key && !segment.heading) {
       const previous = last.segments.at(-1)!;
       last.segments.push(segment);
       last.spaceBefore.push(needsSpaceBetween(previous.text, segment.text));
@@ -57,6 +59,7 @@ export function buildParagraphs(
       label: primarySpeakerLabel(segment, names),
       segments: [segment],
       spaceBefore: [false],
+      ...(segment.heading ? { heading: segment.heading } : {}),
     });
   }
   return paragraphs;

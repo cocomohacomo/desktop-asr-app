@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, List, X } from "lucide-react";
+import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-react";
 import { useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
 import type { TextMatch } from "../app/findInText.ts";
@@ -21,6 +21,20 @@ export interface FindBarProps {
   results: readonly FindResult[];
   /** 一覧から一致を選ぶ（本文をそこへ）。 */
   onPick: (index: number) => void;
+  /** 置換の行を出す（Ctrl+H・置換のボタン）。 */
+  replaceOpen?: boolean;
+  onToggleReplace?: () => void;
+  replacement?: string;
+  onReplacement?: (text: string) => void;
+  /** 置換した語を辞書にも登録する（誤記 → 置換後の語）。 */
+  registerTerm?: boolean;
+  onRegisterTerm?: (value: boolean) => void;
+  /** いまの一致を置き換えて次へ。 */
+  onReplaceOne?: () => void;
+  /** すべて置き換える（1 回の元に戻す）。 */
+  onReplaceAll?: () => void;
+  /** 置換できない理由（読み取り専用など）。 */
+  replaceBlocked?: string | null;
 }
 
 export interface FindResult {
@@ -80,6 +94,15 @@ export function FindBar({
   onToggleList,
   results,
   onPick,
+  replaceOpen = false,
+  onToggleReplace,
+  replacement = "",
+  onReplacement,
+  registerTerm = false,
+  onRegisterTerm,
+  onReplaceOne,
+  onReplaceAll,
+  replaceBlocked = null,
 }: FindBarProps) {
   useEffect(() => {
     const reg = registry();
@@ -153,8 +176,64 @@ export function FindBar({
         aria-expanded={listOpen}
         onClick={onToggleList}
       />
+      {onToggleReplace && (
+        <IconButton
+          icon={Replace}
+          label="置換（Ctrl+H）"
+          pressed={replaceOpen}
+          aria-expanded={replaceOpen}
+          onClick={onToggleReplace}
+        />
+      )}
       <IconButton icon={X} label="閉じる（Esc）" onClick={() => onClose(false)} />
     </div>
+    {replaceOpen && (
+      <div className={styles.bar} aria-label="置換">
+        <input
+          className={styles.input}
+          value={replacement}
+          placeholder="置き換える文字（空なら削除）"
+          aria-label="置き換える文字"
+          data-replace-input
+          disabled={Boolean(replaceBlocked)}
+          onChange={(event) => onReplacement?.(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              if (event.ctrlKey || event.metaKey) onReplaceAll?.();
+              else onReplaceOne?.();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              onClose(false);
+            }
+          }}
+        />
+        <IconButton
+          icon={Replace}
+          label="置換して次へ（Enter）"
+          disabled={matches.length === 0 || Boolean(replaceBlocked)}
+          onClick={() => onReplaceOne?.()}
+        />
+        <IconButton
+          icon={ReplaceAll}
+          label={`すべて置換（Ctrl+Enter・${matches.length} 件を 1 回で元に戻せます）`}
+          disabled={matches.length === 0 || Boolean(replaceBlocked)}
+          onClick={() => onReplaceAll?.()}
+        />
+        <label className={styles.register} title="誤って認識された表記として辞書に足し、次の認識から置き換わるようにします">
+          <input
+            type="checkbox"
+            checked={registerTerm}
+            disabled={Boolean(replaceBlocked) || replacement.trim() === ""}
+            onChange={(event) => onRegisterTerm?.(event.target.checked)}
+          />
+          辞書にも登録
+        </label>
+        {replaceBlocked && <span className={styles.count}>{replaceBlocked}</span>}
+      </div>
+    )}
     {listOpen && query !== "" && (
       <ol className={styles.list} aria-label="一致の一覧">
         {results.slice(0, MAX_LIST).map((r, i) => (

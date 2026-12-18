@@ -386,6 +386,39 @@ export function handleProjectCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "SearchProjects") {
+    // 試作: どの最近のプロジェクトも同じ見本の文書として探す。
+    const query = command.query.trim();
+    const needle = query.toLowerCase();
+    const doc = mutators.getDocument();
+    const rate = doc.audio?.sampleRate ?? 16_000;
+    const results = needle
+      ? bundle.recent
+          .filter((r) => r.state !== "unavailable")
+          .map((r) => {
+            const found = doc.segments.filter((s) => s.text.toLowerCase().includes(needle));
+            return {
+              path: r.path,
+              name: r.name,
+              total: found.length,
+              hits: found.slice(0, 20).map((s) => {
+                const at = s.text.toLowerCase().indexOf(needle);
+                const from = Math.max(0, at - 18);
+                const to = Math.min(s.text.length, at + needle.length + 18);
+                return {
+                  segmentId: s.id,
+                  atSec: s.start / rate,
+                  snippet: `${from > 0 ? "…" : ""}${s.text.slice(from, to)}${to < s.text.length ? "…" : ""}`,
+                };
+              }),
+            };
+          })
+          .filter((r) => r.total > 0)
+      : [];
+    setTimeout(() => mutators.emitAll([{ type: "ProjectSearchResults", query, results }]), 120);
+    return { status: "accepted" };
+  }
+
   if (command.type === "RefreshRecentProjects") {
     mutators.emitAll([
       { type: "RecentProjectsChanged", projects: structuredClone(bundle.recent) },

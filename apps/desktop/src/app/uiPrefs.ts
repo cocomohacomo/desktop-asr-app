@@ -1,0 +1,202 @@
+/**
+ * この PC の表示・操作の好み（テーマ・フォント・全文コピー・聞き直し・字幕の分け方・集中モード）。
+ * 1 つの JSON にまとめて保存し、設定画面と編集画面（と録音の小窓）が同じものを読む。
+ * 文書やアプリ共通の設定（コア）には入れない。
+ */
+import { useSyncExternalStore } from "react";
+import { loadPref, savePref } from "./localPref.ts";
+
+export type ThemeMode = "system" | "light" | "dark";
+export type LightThemeId = "standard" | "sepia" | "contrast";
+export type DarkThemeId = "standard" | "midnight" | "contrast";
+export type FontId = "noto" | "yugothic" | "meiryo" | "bizud" | "mincho" | "bizudMincho";
+export type CopyTime = "none" | "start" | "range";
+
+export interface CopyPrefs {
+  /** 話者名を付ける（「話者: 本文」）。 */
+  speaker: boolean;
+  /** 時刻（無し・開始・開始〜終了）。 */
+  time: CopyTime;
+  /** 同じ話者の続く発話を 1 段落にまとめる。 */
+  joinSpeaker: boolean;
+  /** 段落のあいだを 1 行空ける。 */
+  blankLine: boolean;
+  /** 見出し・メモも入れる。 */
+  notes: boolean;
+}
+
+export interface AssistPrefs {
+  /** 本文に打ち込みはじめたら再生を止める。 */
+  pauseWhileTyping: boolean;
+  /** 再生を再開するときに戻す秒数（0 で戻さない）。 */
+  rewindSec: number;
+  /** 聞き直しの速さ（速さの切り替えキーで 1.0× と行き来する）。 */
+  slowRate: number;
+}
+
+export interface SubtitlePrefs {
+  /** 1 行の最大文字数（0 で分けない）。 */
+  maxChars: number;
+  /** 1 字幕の最大行数。 */
+  maxLines: number;
+  /** 1 字幕の最大秒数（0 で分けない）。 */
+  maxSeconds: number;
+}
+
+export interface UiPrefs {
+  themeMode: ThemeMode;
+  lightTheme: LightThemeId;
+  darkTheme: DarkThemeId;
+  uiFont: FontId;
+  bodyFont: FontId;
+  /** 本文の文字の大きさ（px）。 */
+  bodySize: number;
+  copy: CopyPrefs;
+  assist: AssistPrefs;
+  subtitle: SubtitlePrefs;
+  /** 集中モード（タイムライン・引出線を隠して本文だけにする）。 */
+  focusMode: boolean;
+}
+
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  themeMode: "system",
+  lightTheme: "standard",
+  darkTheme: "standard",
+  uiFont: "noto",
+  bodyFont: "noto",
+  bodySize: 17,
+  copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
+  assist: { pauseWhileTyping: true, rewindSec: 2, slowRate: 0.75 },
+  subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
+  focusMode: false,
+};
+
+export const BODY_SIZE_MIN = 13;
+export const BODY_SIZE_MAX = 28;
+export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
+export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
+
+/** テーマのカタログ（おすすめの 6 つ）。 */
+export const LIGHT_THEMES: { id: LightThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
+  { id: "standard", label: "標準", desc: "白地にインディゴのアクセント", swatch: ["#FFFFFF", "#1C1F24", "#4F46E5"] },
+  { id: "sepia", label: "セピア", desc: "紙のような生成り。長時間の校正向け", swatch: ["#FBF6EC", "#3B3024", "#9A5B1E"] },
+  { id: "contrast", label: "高コントラスト", desc: "文字と枠をくっきり", swatch: ["#FFFFFF", "#000000", "#0035B8"] },
+];
+export const DARK_THEMES: { id: DarkThemeId; label: string; desc: string; swatch: [string, string, string] }[] = [
+  { id: "standard", label: "標準", desc: "落ち着いたグレー", swatch: ["#212429", "#F2F4F6", "#818CF8"] },
+  { id: "midnight", label: "ミッドナイト", desc: "青みの濃紺。暗い部屋向け", swatch: ["#111A2B", "#E6ECF5", "#6CB6FF"] },
+  { id: "contrast", label: "高コントラスト", desc: "黒地に白と黄", swatch: ["#000000", "#FFFFFF", "#FFD400"] },
+];
+
+/** フォント（Windows に入っているものを先に、無ければ同系統に落ちる）。 */
+export const FONTS: { id: FontId; label: string; stack: string }[] = [
+  { id: "noto", label: "Noto Sans JP（標準）", stack: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif' },
+  { id: "yugothic", label: "游ゴシック", stack: '"Yu Gothic UI", "Yu Gothic", YuGothic, "Hiragino Sans", sans-serif' },
+  { id: "meiryo", label: "メイリオ", stack: 'Meiryo, "Meiryo UI", "Hiragino Sans", sans-serif' },
+  { id: "bizud", label: "BIZ UDPゴシック（読みやすさ重視）", stack: '"BIZ UDPGothic", "BIZ UDGothic", "Yu Gothic UI", sans-serif' },
+  { id: "mincho", label: "游明朝", stack: '"Yu Mincho", YuMincho, "Hiragino Mincho ProN", serif' },
+  { id: "bizudMincho", label: "BIZ UDP明朝", stack: '"BIZ UDPMincho", "BIZ UDMincho", "Yu Mincho", serif' },
+];
+
+const KEY = "desktop-asr.uiPrefs";
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
+}
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+function num(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, value))
+    : fallback;
+}
+
+/** 保存した値を検証して既定と合わせる（壊れた・古い値は既定）。 */
+export function parseUiPrefs(raw: string | null): UiPrefs {
+  const d = DEFAULT_UI_PREFS;
+  let v: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object") v = parsed as Record<string, unknown>;
+  } catch {
+    v = {};
+  }
+  const c = (v.copy ?? {}) as Record<string, unknown>;
+  const a = (v.assist ?? {}) as Record<string, unknown>;
+  const s = (v.subtitle ?? {}) as Record<string, unknown>;
+  const fonts = FONTS.map((f) => f.id);
+  return {
+    themeMode: oneOf(v.themeMode, ["system", "light", "dark"], d.themeMode),
+    lightTheme: oneOf(v.lightTheme, ["standard", "sepia", "contrast"], d.lightTheme),
+    darkTheme: oneOf(v.darkTheme, ["standard", "midnight", "contrast"], d.darkTheme),
+    uiFont: oneOf(v.uiFont, fonts, d.uiFont),
+    bodyFont: oneOf(v.bodyFont, fonts, d.bodyFont),
+    bodySize: Math.round(num(v.bodySize, BODY_SIZE_MIN, BODY_SIZE_MAX, d.bodySize)),
+    copy: {
+      speaker: bool(c.speaker, d.copy.speaker),
+      time: oneOf(c.time, ["none", "start", "range"], d.copy.time),
+      joinSpeaker: bool(c.joinSpeaker, d.copy.joinSpeaker),
+      blankLine: bool(c.blankLine, d.copy.blankLine),
+      notes: bool(c.notes, d.copy.notes),
+    },
+    assist: {
+      pauseWhileTyping: bool(a.pauseWhileTyping, d.assist.pauseWhileTyping),
+      rewindSec: num(a.rewindSec, 0, 10, d.assist.rewindSec),
+      slowRate: num(a.slowRate, 0.25, 1, d.assist.slowRate),
+    },
+    subtitle: {
+      maxChars: Math.round(num(s.maxChars, 0, 80, d.subtitle.maxChars)),
+      maxLines: Math.round(num(s.maxLines, 1, 3, d.subtitle.maxLines)),
+      maxSeconds: num(s.maxSeconds, 0, 30, d.subtitle.maxSeconds),
+    },
+    focusMode: bool(v.focusMode, d.focusMode),
+  };
+}
+
+let current: UiPrefs = parseUiPrefs(loadPref(KEY));
+const listeners = new Set<() => void>();
+
+export function getUiPrefs(): UiPrefs {
+  return current;
+}
+
+/** 一部だけ変える（copy などの入れ子も一部だけでよい）。 */
+export function updateUiPrefs(patch: DeepPartial<UiPrefs>) {
+  const next = parseUiPrefs(
+    JSON.stringify({
+      ...current,
+      ...patch,
+      copy: { ...current.copy, ...patch.copy },
+      assist: { ...current.assist, ...patch.assist },
+      subtitle: { ...current.subtitle, ...patch.subtitle },
+    }),
+  );
+  current = next;
+  savePref(KEY, JSON.stringify(next));
+  for (const listener of listeners) listener();
+}
+
+type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+// 別のウィンドウ（録音の小窓・設定）で変えたときも合わせる。
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== KEY) return;
+    current = parseUiPrefs(event.newValue);
+    for (const listener of listeners) listener();
+  });
+}
+
+export function useUiPrefs(): UiPrefs {
+  return useSyncExternalStore(subscribe, getUiPrefs, getUiPrefs);
+}
+
+export function subscribeUiPrefs(listener: () => void) {
+  return subscribe(listener);
+}

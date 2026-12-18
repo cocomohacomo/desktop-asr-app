@@ -1023,6 +1023,9 @@ impl Core {
             | Command::SplitSegment { .. }
             | Command::MergeSegments { .. }
             | Command::MoveSegmentBoundary { .. }
+            | Command::SetSegmentsReviewed { .. }
+            | Command::SetSegmentNote { .. }
+            | Command::ReplaceInSegments { .. }
             | Command::MergeChunks { .. }
             | Command::AssignSpeaker { .. }
             | Command::CreateSpeaker { .. }

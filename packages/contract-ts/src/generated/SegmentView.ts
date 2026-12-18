@@ -41,4 +41,16 @@ autoReplaced?: AutoReplaced,
 /**
  * 適用待ちの提案（16.37.2）。空なら何も出さない。
  */
-suggestions: Array<SuggestionView>, };
+suggestions: Array<SuggestionView>, 
+/**
+ * 校正で確認済み（`SetSegmentsReviewed`）。偽なら送らない。
+ */
+reviewed?: boolean, 
+/**
+ * この発話の前に置く見出し（`SetSegmentNote`）。
+ */
+heading?: string, 
+/**
+ * 発話のメモ（`SetSegmentNote`）。
+ */
+note?: string, };

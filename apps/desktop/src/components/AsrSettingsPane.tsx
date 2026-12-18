@@ -15,6 +15,9 @@ import type {
 import {
   AudioLines,
   ChevronDown,
+  ClipboardCopy,
+  Headphones,
+  Palette,
   ChevronRight,
   Cpu,
   DatabaseBackup,
@@ -29,6 +32,20 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  BODY_SIZE_MAX,
+  BODY_SIZE_MIN,
+  DARK_THEMES,
+  FONTS,
+  LIGHT_THEMES,
+  REWIND_CHOICES,
+  SLOW_RATE_CHOICES,
+  updateUiPrefs,
+  useUiPrefs,
+  type CopyTime,
+  type FontId,
+  type ThemeMode,
+} from "../app/uiPrefs.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
 import { engineDetails } from "../app/engineDetails.ts";
 import {
@@ -226,10 +243,336 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** テーマのカタログ（色見本つきのラジオ）。 */
+function ThemePicker<T extends string>({
+  name,
+  value,
+  themes,
+  onChange,
+}: {
+  name: string;
+  value: T;
+  themes: { id: T; label: string; desc: string; swatch: [string, string, string] }[];
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className={styles.themeGrid} role="radiogroup" aria-label={name}>
+      {themes.map((theme) => (
+        <label
+          key={theme.id}
+          className={[styles.themeCard, theme.id === value ? styles.themeOn : ""].join(" ")}
+          title={theme.desc}
+        >
+          <input
+            type="radio"
+            name={name}
+            className={styles.themeRadio}
+            checked={theme.id === value}
+            onChange={() => onChange(theme.id)}
+          />
+          <span
+            className={styles.swatch}
+            style={{ background: theme.swatch[0], color: theme.swatch[1] }}
+            aria-hidden="true"
+          >
+            あ<span className={styles.swatchAccent} style={{ background: theme.swatch[2] }} />
+          </span>
+          <span className={styles.themeLabel}>{theme.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChange: (id: FontId) => void }) {
+  return (
+    <select
+      id={id}
+      className={styles.select}
+      value={value}
+      onChange={(e) => onChange(e.target.value as FontId)}
+    >
+      {FONTS.map((font) => (
+        <option key={font.id} value={font.id} style={{ fontFamily: font.stack }}>
+          {font.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** この PC の表示・操作の好み（テーマ・フォント・聞き直し・コピー・字幕）。 */
+function PrefSections() {
+  const prefs = useUiPrefs();
+  return (
+    <>
+      <Section category="appearance" defaultOpen scope="pc">
+        <Row
+          label="明るさ"
+          htmlFor="theme-mode"
+          desc="編集画面の右上の月・太陽のボタンでも切り替えられます。"
+          control={
+            <select
+              id="theme-mode"
+              className={styles.select}
+              value={prefs.themeMode}
+              onChange={(e) => updateUiPrefs({ themeMode: e.target.value as ThemeMode })}
+            >
+              <option value="system">OS の設定に合わせる</option>
+              <option value="light">ライト</option>
+              <option value="dark">ダーク</option>
+            </select>
+          }
+        />
+        <Row
+          label="ライトのテーマ"
+          below={
+            <ThemePicker
+              name="ライトのテーマ"
+              value={prefs.lightTheme}
+              themes={LIGHT_THEMES}
+              onChange={(lightTheme) => updateUiPrefs({ lightTheme })}
+            />
+          }
+        />
+        <Row
+          label="ダークのテーマ"
+          below={
+            <ThemePicker
+              name="ダークのテーマ"
+              value={prefs.darkTheme}
+              themes={DARK_THEMES}
+              onChange={(darkTheme) => updateUiPrefs({ darkTheme })}
+            />
+          }
+        />
+        <Row
+          label="本文のフォント"
+          htmlFor="body-font"
+          desc="入っていないフォントは近いものに置き換わります。"
+          control={
+            <FontSelect id="body-font" value={prefs.bodyFont} onChange={(bodyFont) => updateUiPrefs({ bodyFont })} />
+          }
+        />
+        <Row
+          label="本文の文字の大きさ"
+          htmlFor="body-size"
+          desc="既定 17px。"
+          control={
+            <span className={styles.unitInput}>
+              <input
+                id="body-size"
+                className={styles.number}
+                type="number"
+                min={BODY_SIZE_MIN}
+                max={BODY_SIZE_MAX}
+                step={1}
+                value={prefs.bodySize}
+                onChange={(e) => {
+                  if (e.target.value.trim() === "") return;
+                  updateUiPrefs({ bodySize: Number(e.target.value) });
+                }}
+              />
+              <span className={styles.unit}>px</span>
+            </span>
+          }
+        />
+        <Row
+          label="画面のフォント"
+          htmlFor="ui-font"
+          desc="ボタン・メニュー・設定の文字。"
+          control={<FontSelect id="ui-font" value={prefs.uiFont} onChange={(uiFont) => updateUiPrefs({ uiFont })} />}
+        />
+      </Section>
+
+      <Section category="editing" defaultOpen={false} scope="pc">
+        <Row
+          label="打ち込むあいだは再生を止める"
+          desc="本文に文字を打ちはじめたら一時停止します。"
+          control={
+            <Toggle
+              checked={prefs.assist.pauseWhileTyping}
+              label="打ち込むあいだは再生を止める"
+              onChange={(pauseWhileTyping) => updateUiPrefs({ assist: { pauseWhileTyping } })}
+            />
+          }
+        />
+        <Row
+          label="再開するときに戻す"
+          htmlFor="assist-rewind"
+          desc="一時停止から再生を始めるとき、少し前から流します。"
+          control={
+            <select
+              id="assist-rewind"
+              className={styles.select}
+              value={prefs.assist.rewindSec}
+              onChange={(e) => updateUiPrefs({ assist: { rewindSec: Number(e.target.value) } })}
+            >
+              {REWIND_CHOICES.map((sec) => (
+                <option key={sec} value={sec}>
+                  {sec === 0 ? "戻さない" : `${sec} 秒`}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <Row
+          label="聞き直しの速さ"
+          htmlFor="assist-slow"
+          desc="「聞き直しの速さに切り替え」（Ctrl+Shift+Space）で 1.0× と行き来します。"
+          control={
+            <select
+              id="assist-slow"
+              className={styles.select}
+              value={prefs.assist.slowRate}
+              onChange={(e) => updateUiPrefs({ assist: { slowRate: Number(e.target.value) } })}
+            >
+              {SLOW_RATE_CHOICES.map((rate) => (
+                <option key={rate} value={rate}>
+                  {rate.toFixed(2)}×
+                </option>
+              ))}
+            </select>
+          }
+        />
+      </Section>
+
+      <Section category="output" defaultOpen={false} scope="pc">
+        <Group title="全文コピー（クリップボードに入れる内容）">
+          <Row
+            label="話者名"
+            desc="「話者A: 本文」の形にします。"
+            control={
+              <Toggle
+                checked={prefs.copy.speaker}
+                label="全文コピーに話者名を入れる"
+                onChange={(speaker) => updateUiPrefs({ copy: { speaker } })}
+              />
+            }
+          />
+          <Row
+            label="時刻"
+            htmlFor="copy-time"
+            control={
+              <select
+                id="copy-time"
+                className={styles.select}
+                value={prefs.copy.time}
+                onChange={(e) => updateUiPrefs({ copy: { time: e.target.value as CopyTime } })}
+              >
+                <option value="none">入れない</option>
+                <option value="start">開始時刻</option>
+                <option value="range">開始〜終了</option>
+              </select>
+            }
+          />
+          <Row
+            label="同じ話者の発話をまとめる"
+            desc="続けて話した発話を 1 段落にします。"
+            control={
+              <Toggle
+                checked={prefs.copy.joinSpeaker}
+                label="同じ話者の発話をまとめる"
+                onChange={(joinSpeaker) => updateUiPrefs({ copy: { joinSpeaker } })}
+              />
+            }
+          />
+          <Row
+            label="段落のあいだを 1 行空ける"
+            control={
+              <Toggle
+                checked={prefs.copy.blankLine}
+                label="段落のあいだを 1 行空ける"
+                onChange={(blankLine) => updateUiPrefs({ copy: { blankLine } })}
+              />
+            }
+          />
+          <Row
+            label="見出し・メモを入れる"
+            control={
+              <Toggle
+                checked={prefs.copy.notes}
+                label="全文コピーに見出し・メモを入れる"
+                onChange={(notes) => updateUiPrefs({ copy: { notes } })}
+              />
+            }
+          />
+        </Group>
+        <Group title="字幕（SRT・WebVTT）の分け方">
+          <Row
+            label="1 行の文字数"
+            htmlFor="sub-chars"
+            desc="超える発話は句読点を優先して分けます。0 で分けません。"
+            control={
+              <span className={styles.unitInput}>
+                <input
+                  id="sub-chars"
+                  className={styles.number}
+                  type="number"
+                  min={0}
+                  max={80}
+                  value={prefs.subtitle.maxChars}
+                  onChange={(e) => {
+                    if (e.target.value.trim() === "") return;
+                    updateUiPrefs({ subtitle: { maxChars: Number(e.target.value) } });
+                  }}
+                />
+                <span className={styles.unit}>文字</span>
+              </span>
+            }
+          />
+          <Row
+            label="1 字幕の行数"
+            htmlFor="sub-lines"
+            control={
+              <select
+                id="sub-lines"
+                className={styles.select}
+                value={prefs.subtitle.maxLines}
+                onChange={(e) => updateUiPrefs({ subtitle: { maxLines: Number(e.target.value) } })}
+              >
+                <option value={1}>1 行</option>
+                <option value={2}>2 行</option>
+                <option value={3}>3 行</option>
+              </select>
+            }
+          />
+          <Row
+            label="1 字幕の長さ"
+            htmlFor="sub-seconds"
+            desc="超える字幕は時間で分けます。0 で分けません。"
+            control={
+              <span className={styles.unitInput}>
+                <input
+                  id="sub-seconds"
+                  className={styles.number}
+                  type="number"
+                  min={0}
+                  max={30}
+                  step={0.5}
+                  value={prefs.subtitle.maxSeconds}
+                  onChange={(e) => {
+                    if (e.target.value.trim() === "") return;
+                    updateUiPrefs({ subtitle: { maxSeconds: Number(e.target.value) } });
+                  }}
+                />
+                <span className={styles.unit}>秒</span>
+              </span>
+            }
+          />
+        </Group>
+      </Section>
+    </>
+  );
+}
+
 /** 設定の分類（ワークスペースの設定の左の一覧）。 */
 type Category =
   | "all"
+  | "appearance"
   | "display"
+  | "editing"
+  | "output"
   | "recognition"
   | "speakers"
   | "engine"
@@ -241,7 +584,10 @@ type Category =
 
 const CATEGORIES: { key: Category; title: string; icon: LucideIcon }[] = [
   { key: "all", title: "すべて表示", icon: LayoutList },
+  { key: "appearance", title: "テーマとフォント", icon: Palette },
   { key: "display", title: "表示", icon: Monitor },
+  { key: "editing", title: "編集と再生", icon: Headphones },
+  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy },
   { key: "recognition", title: "認識", icon: AudioLines },
   { key: "speakers", title: "話者・辞書", icon: Users },
   { key: "engine", title: "エンジン", icon: Cpu },
@@ -468,6 +814,7 @@ export function AsrSettingsPane({
   // 認識以外の設定（入力・保存・キー・データ）。認識の設定を読み込み中でも出す。
   const extras = (
     <>
+      <PrefSections />
       <Section category="input" defaultOpen={false} scope="app">
         <div className={styles.panelBody}>
           <InputDevicePanel
@@ -659,7 +1006,11 @@ export function AsrSettingsPane({
     <Row
       label={`${label}の既定`}
       scope="app"
-      desc="上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+      desc={
+        key === "normalize"
+          ? "「えー」「あのー」などのフィラーを除き、句読点と表記を整えます。オフで素起こし（話したとおり）。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+          : "上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+      }
       control={
         <Toggle
           checked={value}
@@ -827,7 +1178,7 @@ export function AsrSettingsPane({
           )}
           {projectToggle(
             "normalize",
-            "正文化",
+            "正文化（ケバ取り・整文）",
             settings.projectNormalize,
             settings.effectiveNormalize,
             "normalization",
@@ -915,7 +1266,7 @@ export function AsrSettingsPane({
             }
           />
           {appToggle("english", "英語モデル", settings.english)}
-          {appToggle("normalize", "正文化", settings.normalize)}
+          {appToggle("normalize", "正文化（ケバ取り・整文）", settings.normalize)}
         </Group>
       </Section>
 

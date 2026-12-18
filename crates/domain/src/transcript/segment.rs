@@ -83,6 +83,60 @@ pub enum TimePrecision {
     ChunkFallback,
 }
 
+/// 見出し・メモの上限（文字数）。
+pub const MAX_HEADING_CHARS: usize = 120;
+pub const MAX_NOTE_CHARS: usize = 2000;
+
+/// 発話に付ける校正の印（確認済み・見出し・メモ）。本文・時刻・話者には関わらない。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SegmentMarks {
+    /// 校正で確認した。
+    pub reviewed: bool,
+    /// この発話の前に置く見出し（議題の区切りなど。改行なし）。
+    pub heading: Option<String>,
+    /// 発話に付けるメモ（要調査など。改行あり）。
+    pub note: Option<String>,
+}
+
+impl SegmentMarks {
+    /// 前後の空白を除き、空なら無しにする。見出しの改行・長すぎる値は拒否する。
+    pub fn normalized(self) -> DomainResult<Self> {
+        let clean = |v: Option<String>| v.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let heading = clean(self.heading);
+        let note = clean(self.note);
+        if let Some(h) = &heading {
+            if h.chars().any(text::is_line_break) {
+                return fail(ErrorKind::InvalidMark, "見出しに改行は入れられません。");
+            }
+            if h.chars().count() > MAX_HEADING_CHARS {
+                return fail(
+                    ErrorKind::InvalidMark,
+                    format!("見出しは {MAX_HEADING_CHARS} 文字までです。"),
+                );
+            }
+        }
+        if note
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS)
+        {
+            return fail(
+                ErrorKind::InvalidMark,
+                format!("メモは {MAX_NOTE_CHARS} 文字までです。"),
+            );
+        }
+        Ok(Self {
+            reviewed: self.reviewed,
+            heading,
+            note,
+        })
+    }
+
+    /// 印が何も無い。
+    pub fn is_empty(&self) -> bool {
+        !self.reviewed && self.heading.is_none() && self.note.is_none()
+    }
+}
+
 /// 確定Segment。文字起こし・発話・話者情報の単位。
 ///
 /// 不変条件: 有効な時間範囲を持つ（型で保証）／1文字以上／改行を含まない／書記素クラスタ列として安定。
@@ -96,6 +150,7 @@ pub struct Segment {
     language: Option<String>,
     text: String,
     edited: bool,
+    marks: SegmentMarks,
 }
 
 impl Segment {
@@ -137,6 +192,7 @@ impl Segment {
             language,
             text,
             edited: false,
+            marks: SegmentMarks::default(),
         })
     }
 
@@ -204,6 +260,18 @@ impl Segment {
         self
     }
 
+    /// 確認済み・見出し・メモ。
+    pub fn marks(&self) -> &SegmentMarks {
+        &self.marks
+    }
+
+    /// 印を差し替えたSegment（本文・時刻・話者は保つ）。
+    #[must_use]
+    pub fn with_marks(mut self, marks: SegmentMarks) -> Self {
+        self.marks = marks;
+        self
+    }
+
     /// 書記素クラスタ数。
     pub fn len(&self) -> usize {
         self.chars.len()
@@ -239,7 +307,7 @@ impl Segment {
             self.precision,
             self.language.clone(),
         )
-        .map(|s| s.mark_edited(self.edited))
+        .map(|s| s.mark_edited(self.edited).with_marks(self.marks.clone()))
     }
 }
 

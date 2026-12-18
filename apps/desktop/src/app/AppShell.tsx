@@ -441,6 +441,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           recentProjects={session.recentProjects}
+          projectSearch={session.projectSearch}
           onCommand={async (command) => {
             if (
               command.type === "RestoreRevision" ||

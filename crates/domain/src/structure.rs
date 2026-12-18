@@ -9,7 +9,8 @@ use crate::ids::{ChunkId, Id16, IdSource, SegmentId, SpeakerId};
 use crate::position::{EditResult, TextPosition, locate};
 use crate::timeline::SampleRange;
 use crate::transcript::{
-    Chunk, LineageKind, LineageRecord, Segment, TimePrecision, TranscriptChar, TranscriptDocument,
+    Chunk, LineageKind, LineageRecord, Segment, SegmentMarks, TimePrecision, TranscriptChar,
+    TranscriptDocument,
 };
 
 /// キャレット位置でSegmentを分割する。両側に新しいIDを発行し、系譜を記録する。
@@ -42,7 +43,9 @@ pub fn split_segment(
         segment.precision(),
         language.clone(),
     )?
-    .mark_edited(segment.is_edited());
+    .mark_edited(segment.is_edited())
+    // 見出し・メモは前の発話に残し、確認済みは両方に引き継ぐ。
+    .with_marks(segment.marks().clone());
     let right = Segment::new(
         right_id,
         right_range,
@@ -50,7 +53,11 @@ pub fn split_segment(
         segment.precision(),
         language,
     )?
-    .mark_edited(segment.is_edited());
+    .mark_edited(segment.is_edited())
+    .with_marks(SegmentMarks {
+        reviewed: segment.marks().reviewed,
+        ..SegmentMarks::default()
+    });
 
     let mut segments = document.segments().to_vec();
     segments.splice(index..=index, [Arc::new(left), Arc::new(right)]);
@@ -127,7 +134,8 @@ pub fn merge_segments(
 
     let merged_id = SegmentId(new_id(document, ids, &[]));
     let merged = Segment::new(merged_id, range, chars, precision, language)?
-        .mark_edited(sources.iter().any(|s| s.is_edited()));
+        .mark_edited(sources.iter().any(|s| s.is_edited()))
+        .with_marks(merged_marks(&sources));
 
     let first = indexes[0];
     let mut segments = document.segments().to_vec();
@@ -432,4 +440,70 @@ fn split_ranges(
 
 fn new_id(document: &TranscriptDocument, ids: &mut dyn IdSource, reserved: &[Id16]) -> Id16 {
     ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id))
+}
+
+/// 結合した発話の印: 全部が確認済みなら確認済み、見出しは最初のもの、メモはつなぐ。
+fn merged_marks(sources: &[&Arc<Segment>]) -> SegmentMarks {
+    let heading = sources.iter().find_map(|s| s.marks().heading.clone());
+    let notes: Vec<&str> = sources
+        .iter()
+        .filter_map(|s| s.marks().note.as_deref())
+        .collect();
+    SegmentMarks {
+        reviewed: sources.iter().all(|s| s.marks().reviewed),
+        heading,
+        note: (!notes.is_empty()).then(|| notes.join("\n")),
+    }
+}
+
+/// 発話の確認済みの印をまとめて変える（本文・時刻・話者は変えない）。変わらない発話はそのまま。
+pub fn set_reviewed(
+    document: &TranscriptDocument,
+    targets: &[SegmentId],
+    reviewed: bool,
+) -> DomainResult<TranscriptDocument> {
+    let mut segments = document.segments().to_vec();
+    for id in targets {
+        let Some(index) = segments.iter().position(|s| s.id() == *id) else {
+            return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+        };
+        let segment = &segments[index];
+        if segment.marks().reviewed == reviewed {
+            continue;
+        }
+        let marks = SegmentMarks {
+            reviewed,
+            ..segment.marks().clone()
+        };
+        segments[index] = Arc::new(segment.as_ref().clone().with_marks(marks));
+    }
+    document.with_segments(segments)
+}
+
+/// 発話の見出し・メモを変える（空なら外す）。
+pub fn set_note(
+    document: &TranscriptDocument,
+    target: SegmentId,
+    heading: Option<String>,
+    note: Option<String>,
+) -> DomainResult<TranscriptDocument> {
+    let mut segments = document.segments().to_vec();
+    let Some(index) = segments.iter().position(|s| s.id() == target) else {
+        return fail(
+            ErrorKind::UnknownSegment,
+            format!("発話がありません: {target}"),
+        );
+    };
+    let segment = &segments[index];
+    let marks = SegmentMarks {
+        reviewed: segment.marks().reviewed,
+        heading,
+        note,
+    }
+    .normalized()?;
+    if &marks == segment.marks() {
+        return Ok(document.clone());
+    }
+    segments[index] = Arc::new(segment.as_ref().clone().with_marks(marks));
+    document.with_segments(segments)
 }

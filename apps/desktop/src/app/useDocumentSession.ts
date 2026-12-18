@@ -24,6 +24,7 @@ import {
   type RecoveryView,
   type StatusView,
   type VoiceprintLibraryView,
+  type ProjectSearchResult,
 } from "@desktop-asr/contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
@@ -55,6 +56,8 @@ export interface DocumentSession {
   recoveries: RecoveryView[];
   appDbBackups: AppDbBackupsView | null;
   recentProjects: RecentProjectView[];
+  /** ホームの横断検索（本文に語を含むプロジェクト）。最後に届いた結果。 */
+  projectSearch: { query: string; results: ProjectSearchResult[] } | null;
   asrSettings: AsrSettingsView | null;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
@@ -124,6 +127,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   );
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [recentProjects, setRecentProjects] = useState<RecentProjectView[]>([]);
+  const [projectSearch, setProjectSearch] = useState<DocumentSession["projectSearch"]>(null);
   const [followSegmentId, setFollowSegmentId] = useState<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -193,6 +197,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "AppDbBackupsChanged":
           setAppDbBackups(event.backups);
           break;
+        case "ProjectSearchResults":
+          setProjectSearch({ query: event.query, results: event.results });
+          break;
         case "RecentProjectsChanged":
           setRecentProjects(event.projects);
           break;
@@ -227,7 +234,10 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
           setNotices((current) => [
-            ...current.slice(-4),
+            // 同じ候補（置換で何か所も直したときなど）は 1 つにまとめる。
+            ...current
+              .filter((n) => !(n.code === "termSuggested" && n.term === event.term && n.wrong === event.wrong))
+              .slice(-4),
             {
               id,
               level: "info",
@@ -320,6 +330,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     recoveries,
     appDbBackups,
     recentProjects,
+    projectSearch,
     asrSettings,
     voiceprints,
     dictionaries,

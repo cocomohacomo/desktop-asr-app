@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use domain::{
     CharAlignment, Chunk, ChunkId, Id16, LineageKind, LineageRecord, SamplePosition, SampleRange,
-    SampleRate, Segment, SegmentId, SpeakerId, TimePrecision, TranscriptChar, TranscriptDocument,
-    text,
+    SampleRate, Segment, SegmentId, SegmentMarks, SpeakerId, TimePrecision, TranscriptChar,
+    TranscriptDocument, text,
 };
 
 use crate::Speaker;
@@ -75,6 +75,9 @@ pub(crate) fn to_files(document: &TranscriptDocument, speakers: &[Speaker]) -> D
                             speaker: span.speaker.map(|sp| sp.to_string()),
                         })
                         .collect(),
+                    reviewed: s.marks().reviewed,
+                    heading: s.marks().heading.clone(),
+                    note: s.marks().note.clone(),
                 })
                 .collect(),
             extra: serde_json::Map::new(),
@@ -232,7 +235,18 @@ fn segment_of(
         dto.language.clone(),
     )
     .or_else(|e| reference(format!("Segment {}: {}", dto.id, e.message)))?;
-    Ok(segment.mark_edited(dto.edited))
+    // 印は読めた範囲だけ使う（壊れた見出し・メモは捨てても本文は開ける）。
+    let marks = SegmentMarks {
+        reviewed: dto.reviewed,
+        heading: dto.heading.clone(),
+        note: dto.note.clone(),
+    }
+    .normalized()
+    .unwrap_or(SegmentMarks {
+        reviewed: dto.reviewed,
+        ..SegmentMarks::default()
+    });
+    Ok(segment.mark_edited(dto.edited).with_marks(marks))
 }
 
 /// JSON → 文書。参照と範囲が整っていなければ拒否する。

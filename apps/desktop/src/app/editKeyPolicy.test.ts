@@ -140,6 +140,18 @@ describe("decideEditKey", () => {
         }),
       ),
     ).toEqual({ type: "ignore" });
+    // 本文側の選択中の Shift+↑↓ は選択を伸ばす（編集欄へ移らない）。
+    expect(
+      decideEditKey(
+        input({
+          surface: "transcript-body",
+          key: "ArrowUp",
+          shiftKey: true,
+          inSegmentText: false,
+          typing: false,
+        }),
+      ),
+    ).toEqual({ type: "ignore" });
   });
 
   it("本文にいるあいだは Ctrl・Alt 付きとファンクションキーだけ効かせ、取り消しは未確定が無いときだけ", () => {

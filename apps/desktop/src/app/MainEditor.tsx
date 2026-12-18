@@ -8,7 +8,10 @@ import type {
 import { Captions, Mic, PictureInPicture2, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
-import { AppHeader, type HeaderSaveState } from "../components/AppHeader.tsx";
+import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
+import { NoteDialog } from "../components/NoteDialog.tsx";
+import { getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
+import { emptiedSegments, replaceOps } from "./replaceText.ts";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { activeSource } from "../components/RecordingSourcePicker.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
@@ -26,7 +29,7 @@ import { IconButton } from "../components/IconButton.tsx";
 import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
-import { EXPORT_FORMATS, buildExport, speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
+import { EXPORT_FORMATS, buildExport, clipboardText, speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
@@ -175,6 +178,11 @@ export function MainEditor({
   /** 検索の一致の一覧を開いているか（ヘッダーの検索ボタン・Ctrl+Shift+F で開く）。 */
   const [findList, setFindList] = useState(false);
   const findInputRef = useRef<HTMLInputElement>(null);
+  /** 置換（Ctrl+H）。 */
+  const [replace, setReplace] = useState({ open: false, text: "", register: false });
+  /** 見出し・メモを編集している発話。 */
+  const [noteFor, setNoteFor] = useState<string | null>(null);
+  const uiPrefs = useUiPrefs();
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
   const projectKey = session.project?.path ?? (session.document ? "unsaved" : null);
   useEffect(() => {
@@ -212,6 +220,7 @@ export function MainEditor({
       names: new Map(doc.speakers.map((s) => [s.id, s.name] as const)),
       rate: doc.audio?.sampleRate ?? 16_000,
       options,
+      subtitle: getUiPrefs().subtitle,
     });
     if (backend.writeFile && askExportPath) {
       const path = await askExportPath(fileName, { label: meta.label, extensions: [meta.ext] });
@@ -608,6 +617,177 @@ export function MainEditor({
     return keys.size === 1 ? [...keys][0]! : "mixed";
   };
 
+  // ---- 校正済み・見出しメモ・全文コピー・置換・聞き直し（C12）----
+  const proofread = useMemo(() => {
+    const done = segments.filter((s) => s.reviewed).length;
+    return { done, total: segments.length };
+  }, [segments]);
+  const unproofedIds = useMemo(
+    () => segments.filter((s) => !s.reviewed).map((s) => s.id),
+    [segments],
+  );
+  const goUnproofed = (direction: 1 | -1, from: string | null = activeSegmentId) => {
+    const order = segments.map((s) => s.id);
+    const next =
+      direction === 1
+        ? nextInOrder(order, unproofedIds, from)
+        : nextInOrder([...order].reverse(), [...unproofedIds].reverse(), from);
+    if (next) {
+      jumpToSegment(next);
+      setActiveSegmentId(next);
+    } else if (unproofedIds.length === 0 && segments.length > 0) {
+      session.notify("すべての発話が校正済みです");
+    }
+  };
+  const toggleProofread = (ids: string[] = targetSegmentIds()) => {
+    const doc = latestDocument.current;
+    if (!doc || readOnly || saving || ids.length === 0) return;
+    const targets = doc.segments.filter((s) => ids.includes(s.id));
+    const reviewed = !targets.every((s) => s.reviewed);
+    void session
+      .run({ type: "SetSegmentsReviewed", baseDocRevision: doc.docRevision, segmentIds: ids, reviewed })
+      .then((result) => {
+        // 印をつけたら次の未校正へ進む（範囲選択のときは最後の発話の次）。
+        if (result.status !== "rejected" && reviewed && ids.length === 1) {
+          goUnproofed(1, ids.at(-1) ?? null);
+        }
+      });
+  };
+  const saveNote = (segmentId: string, heading: string, note: string) => {
+    const doc = latestDocument.current;
+    setNoteFor(null);
+    if (!doc) return;
+    void session.run({
+      type: "SetSegmentNote",
+      baseDocRevision: doc.docRevision,
+      segmentId,
+      heading: heading.trim() || null,
+      note: note.trim() || null,
+    });
+    queueMicrotask(() => jumpToSegment(segmentId));
+  };
+  const copyAll = () => {
+    const doc = latestDocument.current;
+    if (!doc) return;
+    const names = new Map(doc.speakers.map((s) => [s.id, s.name] as const));
+    const text = clipboardText(doc.segments, names, doc.audio?.sampleRate ?? 16_000, getUiPrefs().copy);
+    void navigator.clipboard?.writeText(text).then(
+      () => session.notify(`全文をコピーしました（${doc.segments.length} 発話）`),
+      () => session.notify("クリップボードに書けませんでした", "error"),
+    );
+  };
+  const replaceBlocked = readOnly ? "読み取り専用です" : saving ? "保存中です" : null;
+  const openReplace = () => {
+    setReplace((r) => ({ ...r, open: true }));
+    if (!find.open) openFind();
+    // 検索語があれば置換の欄へ、無ければ検索の欄へ（描き終わってから）。
+    window.setTimeout(() => {
+      if (findInputRef.current?.value) {
+        window.document.querySelector<HTMLInputElement>("[data-replace-input]")?.focus();
+      } else findInputRef.current?.focus();
+    }, 0);
+  };
+  /** 置き換える前に、置換後の語を辞書へ（誤記を別名に）足す。 */
+  const registerReplacement = async () => {
+    if (!replace.register || replace.text.trim() === "" || find.query.trim() === "") return;
+    const dictionaryId =
+      session.dictionaries.find((d) => !d.common)?.id ?? session.dictionaries[0]?.id;
+    if (!dictionaryId) return;
+    await session.run({
+      type: "AddDictionaryTerm",
+      dictionaryId,
+      term: replace.text.trim(),
+      alias: find.query.trim(),
+    });
+  };
+  const commitReplace = async (matches: typeof findMatchesList) => {
+    const doc = latestDocument.current;
+    if (!doc || replaceBlocked) return false;
+    const locked = new Set(doc.segments.filter((s) => s.locked).map((s) => s.id));
+    let usable = matches.filter((m) => !locked.has(m.segmentId));
+    const emptied = new Set(emptiedSegments(doc.segments, usable, replace.text));
+    usable = usable.filter((m) => !emptied.has(m.segmentId));
+    const skipped = matches.length - usable.length;
+    const ops = replaceOps(doc.segments, usable, replace.text);
+    if (ops.length === 0) {
+      if (skipped > 0) session.notify("再認識中か、本文が空になる発話は置換できません", "warning");
+      return false;
+    }
+    await registerReplacement();
+    const base = latestDocument.current?.docRevision ?? doc.docRevision;
+    const result = await session.run({ type: "ReplaceInSegments", baseDocRevision: base, ops });
+    if (result.status === "rejected") return false;
+    if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");
+    return true;
+  };
+  const replaceOne = async () => {
+    const match = findMatchesList[find.index];
+    if (!match) {
+      stepFind(1);
+      return;
+    }
+    const at = find.index;
+    if (!(await commitReplace([match]))) return;
+    // 置換後の語に検索語が含まれるときは、同じ所に留まらないよう次へ。
+    const stay = !replace.text.includes(find.query);
+    setFind((f) => ({ ...f, index: stay ? at : at + 1 }));
+  };
+  const replaceAll = async () => {
+    const count = findMatchesList.length;
+    if (count === 0) return;
+    if (await commitReplace(findMatchesList)) {
+      session.notify(`${count} 件を置換しました（元に戻す 1 回で戻せます）`);
+      setFind((f) => ({ ...f, index: -1 }));
+    }
+  };
+  /** 聞き直し: 止めた位置（再開で少し戻して続ける）。 */
+  const pausedAt = useRef<{ segmentId: string; position: number } | null>(null);
+  const stopPlayback = () => {
+    const segmentId = session.playback?.segmentId ?? null;
+    if (segmentId) pausedAt.current = { segmentId, position: stream.get().playbackPosition };
+    void session.run({ type: "SetPlaybackMode", mode: "stop" });
+  };
+  const resumePlayback = async (segmentId: string | null) => {
+    const paused = pausedAt.current;
+    pausedAt.current = null;
+    await startLoopAt(segmentId);
+    const id = segmentId ?? segments[0]?.id;
+    const segment = segments.find((s) => s.id === id);
+    if (!paused || !segment || paused.segmentId !== segment.id) return;
+    const rate = session.document?.audio?.sampleRate ?? 16_000;
+    const back = getUiPrefs().assist.rewindSec * rate;
+    const position = Math.max(segment.start, Math.round(paused.position - back));
+    if (position > segment.start && position < segment.end) {
+      void session.run({ type: "Seek", position });
+    }
+  };
+  const toggleSlowPlayback = () => {
+    const slow = getUiPrefs().assist.slowRate;
+    const current = session.playback?.rate ?? 1;
+    const next = Math.abs(current - slow) < 0.01 ? 1 : slow;
+    void session.run({ type: "SetRate", rate: next });
+    session.notify(next === 1 ? "等速で再生します" : `${next} 倍速で再生します`);
+  };
+  // 打ち込むあいだは再生を止める（設定「編集と再生」）。
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const stopPlaybackRef = useRef(stopPlayback);
+  stopPlaybackRef.current = stopPlayback;
+  useEffect(() => {
+    const onBeforeInput = (event: Event) => {
+      if (!playingRef.current || !getUiPrefs().assist.pauseWhileTyping) return;
+      const target = event.target as Element | null;
+      if (!target?.closest?.("[data-segment-text]")) return;
+      stopPlaybackRef.current();
+    };
+    window.addEventListener("beforeinput", onBeforeInput, true);
+    window.addEventListener("compositionstart", onBeforeInput, true);
+    return () => {
+      window.removeEventListener("beforeinput", onBeforeInput, true);
+      window.removeEventListener("compositionstart", onBeforeInput, true);
+    };
+  }, []);
+
   const runShortcut = (action: ShortcutAction) => {
     const playingNow = session.playback?.mode === "segmentLoop";
     const rate = session.document?.audio?.sampleRate ?? 16_000;
@@ -625,8 +805,37 @@ export function MainEditor({
         onGoHome();
         return;
       case "togglePlayback":
-        if (playingNow) void session.run({ type: "SetPlaybackMode", mode: "stop" });
-        else void startLoopAt(activeSegmentId);
+        if (playingNow) stopPlayback();
+        else void resumePlayback(activeSegmentId);
+        return;
+      case "slowPlayback":
+        toggleSlowPlayback();
+        return;
+      case "toggleProofread":
+        toggleProofread();
+        return;
+      case "nextUnproofed":
+        goUnproofed(1);
+        return;
+      case "prevUnproofed":
+        goUnproofed(-1);
+        return;
+      case "editNote": {
+        const id = targetSegmentIds()[0] ?? activeSegmentId;
+        if (id && !readOnly) setNoteFor(id);
+        return;
+      }
+      case "copyAll":
+        copyAll();
+        return;
+      case "replaceInText":
+        openReplace();
+        return;
+      case "toggleTheme":
+        toggleThemeMode();
+        return;
+      case "focusMode":
+        updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
         return;
       case "cyclePlaybackMode": {
         const next = nextPlaybackMode(playbackUiMode(session.playback?.mode));
@@ -755,6 +964,16 @@ export function MainEditor({
       >
         要確認 {reviewIds.length}
       </button>
+      {proofread.total > 0 && (
+        <button
+          type="button"
+          className={styles.review}
+          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ（Ctrl+Enter で校正済みにする）`}
+          onClick={() => goUnproofed(1)}
+        >
+          校正 {proofPercent(proofread.done, proofread.total)}%
+        </button>
+      )}
       <span className={styles.position}>
         <PlaybackClock
           store={stream}
@@ -794,6 +1013,7 @@ export function MainEditor({
           onRedo={() => void session.run({ type: "Redo" })}
           onGoHome={onGoHome}
           onToggleSearch={() => (find.open ? closeFind(false) : openFind())}
+          onCopyAll={session.document ? copyAll : undefined}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
@@ -816,7 +1036,7 @@ export function MainEditor({
           readOnly={readOnly}
           onCommand={session.run}
         />
-        <div className={styles.editor}>
+        <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
           {find.open && (
             <FindBar
               query={find.query}
@@ -830,6 +1050,15 @@ export function MainEditor({
               onToggleList={() => setFindList((v) => !v)}
               results={findResults}
               onPick={showMatch}
+              replaceOpen={replace.open}
+              onToggleReplace={() => setReplace((r) => ({ ...r, open: !r.open }))}
+              replacement={replace.text}
+              onReplacement={(text) => setReplace((r) => ({ ...r, text }))}
+              registerTerm={replace.register}
+              onRegisterTerm={(register) => setReplace((r) => ({ ...r, register }))}
+              onReplaceOne={() => void replaceOne()}
+              onReplaceAll={() => void replaceAll()}
+              replaceBlocked={replaceBlocked}
             />
           )}
           <Timeline
@@ -898,6 +1127,7 @@ export function MainEditor({
               onRenameParagraph={renameParagraph}
               nameEditRequest={nameEditRequest}
               showSpeakers={showSpeakers}
+              onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
               banner={
                 saveBanner && (
                   <SaveBannerView
@@ -989,6 +1219,18 @@ export function MainEditor({
                 keys={{
                   playback: bindings.togglePlayback[0] ?? "",
                   rename: bindings.renameSpeaker[0] ?? "",
+                  proofread: bindings.toggleProofread[0] ?? "",
+                  note: bindings.editNote[0] ?? "",
+                  copyAll: bindings.copyAll[0] ?? "",
+                }}
+                onToggleProofread={() => {
+                  closeCaretMenu();
+                  toggleProofread([...ids]);
+                }}
+                onEditNote={() => {
+                  leave();
+                  const id = ids[0] ?? activeSegmentId;
+                  if (id) setNoteFor(id);
                 }}
                 onAssign={(speakerId) => {
                   assignSpeaker(ids, speakerId);
@@ -1016,7 +1258,7 @@ export function MainEditor({
                   closeCaretMenu();
                   if (session.playback?.mode === "segmentLoop") {
                     void session.run({ type: "SetPlaybackMode", mode: "stop" });
-                  } else void startLoopAt(ids[0] ?? activeSegmentId);
+                  } else void resumePlayback(ids[0] ?? activeSegmentId);
                 }}
                 onVoiceprint={() => {
                   if (!single) return;
@@ -1040,10 +1282,13 @@ export function MainEditor({
                 }}
                 onCopyWithSpeakers={(scope) => {
                   closeCaretMenu();
+                  if (scope === "all") {
+                    copyAll();
+                    return;
+                  }
                   const all = document.segments;
                   let list = targets;
-                  if (scope === "all") list = all;
-                  else if (targets.length === 1) {
+                  if (targets.length === 1) {
                     // キャレットだけなら、その段落（同じ話者が続くところ）。
                     const label = (s: (typeof all)[number]) => primarySpeakerLabel(s, names);
                     const at = all.findIndex((s) => s.id === targets[0]!.id);
@@ -1055,7 +1300,7 @@ export function MainEditor({
                   }
                   const text = toSpeakerText(speakerBlocks(list, names), rate);
                   void navigator.clipboard?.writeText(text).then(
-                    () => session.notify(scope === "all" ? "全文を話者つきでコピーしました" : "話者つきでコピーしました"),
+                    () => session.notify("話者つきでコピーしました"),
                     () => session.notify("クリップボードに書けませんでした", "error"),
                   );
                 }}
@@ -1093,6 +1338,22 @@ export function MainEditor({
                 }}
               />
             </CaretMenu>
+          );
+        })()}
+        {noteFor && session.document && (() => {
+          const segment = session.document.segments.find((s) => s.id === noteFor);
+          if (!segment) return null;
+          return (
+            <NoteDialog
+              excerpt={graphemeSlice(segment.text, 0, 40)}
+              heading={segment.heading ?? ""}
+              note={segment.note ?? ""}
+              onSave={(heading, note) => saveNote(segment.id, heading, note)}
+              onCancel={() => {
+                setNoteFor(null);
+                queueMicrotask(() => jumpToSegment(segment.id));
+              }}
+            />
           );
         })()}
         {confirmMerge && (
@@ -1302,4 +1563,11 @@ function SaveBannerView({
       </span>
     </div>
   );
+}
+
+/** 校正の進み具合（1 件でも済めば 1% 以上、全部済むまで 100% にしない）。 */
+export function proofPercent(done: number, total: number): number {
+  if (total <= 0 || done <= 0) return 0;
+  if (done >= total) return 100;
+  return Math.min(99, Math.max(1, Math.floor((done / total) * 100)));
 }

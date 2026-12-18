@@ -364,7 +364,7 @@ export function LeaderLines({
   }, [api, activeSegmentId, selectedSegments]);
 
   return (
-    <div ref={gutterRef} className={styles.gutter} aria-hidden="true">
+    <div ref={gutterRef} className={styles.gutter} aria-hidden="true" data-focus-hide>
       <svg width={WIDTH} height={size} className={styles.svg}>
         {lines.map((line) => (
           <path

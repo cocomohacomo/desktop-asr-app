@@ -4,6 +4,7 @@
  */
 import type { SegmentView } from "@desktop-asr/contract";
 import { speakerTextParts } from "./speakerText.ts";
+import type { CopyPrefs, SubtitlePrefs } from "./uiPrefs.ts";
 import { graphemeSlice, graphemes } from "./textOffsets.ts";
 
 /** 話者がそろった、ひと続きの発言（同じ話者の発話をまとめる）。 */
@@ -13,6 +14,10 @@ export interface SpeakerBlock {
   /** サンプル位置。 */
   start: number;
   end: number;
+  /** この段落の前に置く見出し。 */
+  heading?: string;
+  /** 段落の中の発話のメモ。 */
+  notes?: string[];
 }
 
 /** 書き出し・コピーの対象の一部（範囲選択の端）。無ければ発話の全体。 */
@@ -21,7 +26,8 @@ export interface PartialSpan {
   end: { segmentId: string; offset: number };
 }
 
-type Seg = Pick<SegmentView, "id" | "text" | "start" | "end" | "speakerSpans">;
+type Seg = Pick<SegmentView, "id" | "text" | "start" | "end" | "speakerSpans"> &
+  Partial<Pick<SegmentView, "heading" | "note">>;
 
 /** 発話ごとの話者の断片（範囲があれば、その中だけ）。 */
 function pieces(
@@ -41,6 +47,7 @@ function pieces(
     const lo = span && segment.id === span.start.segmentId ? span.start.offset : 0;
     const hi = span && segment.id === span.end.segmentId ? span.end.offset : Infinity;
     let cursor = 0;
+    const first = out.length;
     for (const part of speakerTextParts(segment, names)) {
       const length = graphemes(part.text).length;
       const a = Math.max(lo, cursor);
@@ -55,27 +62,37 @@ function pieces(
       }
       cursor += length;
     }
+    // 見出しは発話の最初の断片に、メモは最後の断片に付ける（部分の範囲の中だけ）。
+    if (out.length > first) {
+      if (segment.heading && lo === 0) out[first]!.heading = segment.heading;
+      if (segment.note && hi === Infinity) out[out.length - 1]!.notes = [segment.note];
+    }
   }
   return out;
 }
 
-/** 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。 */
+/**
+ * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出しのある発話からは新しい段落。
+ * `join` が false なら発話（話者の断片）ごとに段落にする。
+ */
 export function speakerBlocks(
   segments: readonly Seg[],
   names: ReadonlyMap<string, string>,
   span?: PartialSpan,
+  join = true,
 ): SpeakerBlock[] {
   const blocks: SpeakerBlock[] = [];
   for (const piece of pieces(segments, names, span)) {
     const last = blocks.at(-1);
-    if (last && last.speaker === piece.speaker) {
+    if (join && last && last.speaker === piece.speaker && !piece.heading) {
       last.text += piece.text;
       last.end = Math.max(last.end, piece.end);
+      if (piece.notes) last.notes = [...(last.notes ?? []), ...piece.notes];
     } else {
       blocks.push({ ...piece });
     }
   }
-  return blocks.filter((b) => b.text.trim() !== "");
+  return blocks.filter((b) => b.text.trim() !== "" || b.heading || b.notes);
 }
 
 function pad(n: number, width = 2): string {
@@ -95,46 +112,180 @@ export function clock(samples: number, rate: number, msSep?: "," | "."): string 
 export interface TextOptions {
   speakers: boolean;
   timestamps: boolean;
+  /** 時刻を「開始〜終了」にする（既定は開始だけ）。 */
+  range?: boolean;
+  /** 段落のあいだを 1 行空ける（既定 true）。 */
+  blankLine?: boolean;
+  /** 見出し・メモを入れる（既定 true）。 */
+  notes?: boolean;
 }
 
-/** 話者ごとのテキスト（コピー・.txt）。段落のあいだは 1 行空ける。 */
+/** 話者ごとのテキスト（コピー・.txt）。段落のあいだは 1 行空ける。見出しは「■」、メモは「※」。 */
 export function toSpeakerText(
   blocks: readonly SpeakerBlock[],
   rate: number,
   options: TextOptions = { speakers: true, timestamps: false },
 ): string {
+  const notes = options.notes ?? true;
   return blocks
     .map((b) => {
-      const head = [
-        options.timestamps ? `[${clock(b.start, rate)}]` : "",
-        options.speakers ? `${b.speaker}:` : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      return head ? `${head} ${b.text}` : b.text;
+      const lines: string[] = [];
+      if (notes && b.heading) lines.push(`■ ${b.heading}`);
+      if (b.text.trim() !== "") {
+        const time = options.range
+          ? `[${clock(b.start, rate)}–${clock(b.end, rate)}]`
+          : `[${clock(b.start, rate)}]`;
+        const head = [options.timestamps ? time : "", options.speakers ? `${b.speaker}:` : ""]
+          .filter(Boolean)
+          .join(" ");
+        lines.push(head ? `${head} ${b.text}` : b.text);
+      }
+      if (notes) for (const note of b.notes ?? []) lines.push(`※ ${note}`);
+      return lines.join("\n");
     })
-    .join("\n\n");
+    .filter((text) => text !== "")
+    .join(options.blankLine === false ? "\n" : "\n\n");
 }
 
-/** 字幕の 1 件（発話ごと。複数の話者がいれば話者ごと）。 */
-function cues(segments: readonly Seg[], names: ReadonlyMap<string, string>) {
+/** 全文コピーの中身（設定 › コピーと書き出しの好みに従う）。 */
+export function clipboardText(
+  segments: readonly Seg[],
+  names: ReadonlyMap<string, string>,
+  rate: number,
+  prefs: CopyPrefs,
+): string {
+  return toSpeakerText(speakerBlocks(segments, names, undefined, prefs.joinSpeaker), rate, {
+    speakers: prefs.speaker,
+    timestamps: prefs.time !== "none",
+    range: prefs.time === "range",
+    blankLine: prefs.blankLine,
+    notes: prefs.notes,
+  });
+}
+
+// ---- 字幕の分け方（1 行の文字数・行数・秒数） ----
+
+const BREAK_AFTER = /[、。，．,.!?！？…」』）)\s]/u;
+
+/** 目安の位置の近くで、句読点の後ろを優先して切る位置（書記素の位置）。 */
+function breakNear(chars: readonly string[], target: number, window: number): number {
+  const lo = Math.max(1, target - window);
+  const hi = Math.min(chars.length - 1, target + Math.floor(window / 2));
+  for (let i = target; i >= lo; i -= 1) if (BREAK_AFTER.test(chars[i - 1]!)) return i;
+  for (let i = target + 1; i <= hi; i += 1) if (BREAK_AFTER.test(chars[i - 1]!)) return i;
+  return Math.max(1, Math.min(chars.length - 1, target));
+}
+
+/** 文を `n` 個に分ける（長さをそろえ、句読点の後ろを優先）。 */
+export function splitInto(text: string, n: number): string[] {
+  const chars = graphemes(text);
+  if (n <= 1 || chars.length < 2) return [text];
+  const out: string[] = [];
+  let from = 0;
+  for (let k = 1; k < n; k += 1) {
+    const rest = chars.length - from;
+    const target = from + Math.round(rest / (n - k + 1));
+    if (target <= from || target >= chars.length) break;
+    const at = Math.max(from + 1, breakNear(chars, target, Math.max(2, Math.floor(rest / (n - k + 1) / 3))));
+    if (at >= chars.length) break;
+    out.push(chars.slice(from, at).join(""));
+    from = at;
+  }
+  out.push(chars.slice(from).join(""));
+  return out.map((t) => t.trim()).filter((t) => t !== "");
+}
+
+/** 1 行 `maxChars` 文字以下に折り返す（0 なら折り返さない）。 */
+export function wrapLines(text: string, maxChars: number): string[] {
+  const length = graphemes(text).length;
+  if (maxChars <= 0 || length <= maxChars) return [text];
+  return splitInto(text, Math.ceil(length / maxChars));
+}
+
+interface Cue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** 1 つの字幕を規則に合わせて分ける（時間は文字数で按分）。 */
+export function splitCue(
+  cue: { start: number; end: number; speaker: string | null; text: string },
+  rate: number,
+  rules: SubtitlePrefs,
+): Cue[] {
+  const length = graphemes(cue.text).length;
+  const perCue = rules.maxChars > 0 ? rules.maxChars * Math.max(1, rules.maxLines) : Infinity;
+  const seconds = (cue.end - cue.start) / rate;
+  const n = Math.max(
+    1,
+    Number.isFinite(perCue) ? Math.ceil(length / perCue) : 1,
+    rules.maxSeconds > 0 ? Math.ceil(seconds / rules.maxSeconds - 1e-9) : 1,
+  );
+  const pieces = splitInto(cue.text, Math.min(n, Math.max(1, length)));
+  const total = pieces.reduce((sum, p) => sum + graphemes(p).length, 0) || 1;
+  let at = cue.start;
+  let used = 0;
+  return pieces.map((piece, i) => {
+    used += graphemes(piece).length;
+    const end = i === pieces.length - 1 ? cue.end : Math.round(cue.start + ((cue.end - cue.start) * used) / total);
+    const lines = wrapLines(piece, rules.maxChars);
+    const body = (cue.speaker && i === 0 ? [`${cue.speaker}: ${lines[0]}`, ...lines.slice(1)] : lines).join("\n");
+    const out = { start: at, end, text: body };
+    at = end;
+    return out;
+  });
+}
+
+/**
+ * 字幕の 1 件（発話ごと。複数の話者がいれば話者ごと）。分け方の規則があれば、長い発話を
+ * 文字数・秒数で分ける（話者の断片の時間は文字数で按分）。
+ */
+function cues(
+  segments: readonly Seg[],
+  names: ReadonlyMap<string, string>,
+  rate: number,
+  rules?: SubtitlePrefs,
+): Cue[] {
   return segments
     .filter((s) => s.text.trim() !== "" && s.end > s.start)
-    .map((s) => {
+    .flatMap((s) => {
       const parts = speakerTextParts(s, names).filter((p) => p.text.trim() !== "");
-      const text = parts.map((p) => (p.speaker ? `${p.speaker}: ${p.text}` : p.text)).join("\n");
-      return { start: s.start, end: s.end, text };
+      if (!rules || (rules.maxChars <= 0 && rules.maxSeconds <= 0)) {
+        const text = parts.map((p) => (p.speaker ? `${p.speaker}: ${p.text}` : p.text)).join("\n");
+        return [{ start: s.start, end: s.end, text }];
+      }
+      const total = parts.reduce((sum, p) => sum + graphemes(p.text).length, 0) || 1;
+      let at = s.start;
+      let used = 0;
+      return parts.flatMap((p, i) => {
+        used += graphemes(p.text).length;
+        const end = i === parts.length - 1 ? s.end : Math.round(s.start + ((s.end - s.start) * used) / total);
+        const out = splitCue({ start: at, end, speaker: p.speaker, text: p.text }, rate, rules);
+        at = end;
+        return out;
+      });
     });
 }
 
-export function toSrt(segments: readonly Seg[], names: ReadonlyMap<string, string>, rate: number): string {
-  return cues(segments, names)
+export function toSrt(
+  segments: readonly Seg[],
+  names: ReadonlyMap<string, string>,
+  rate: number,
+  rules?: SubtitlePrefs,
+): string {
+  return cues(segments, names, rate, rules)
     .map((c, i) => `${i + 1}\n${clock(c.start, rate, ",")} --> ${clock(c.end, rate, ",")}\n${c.text}\n`)
     .join("\n");
 }
 
-export function toVtt(segments: readonly Seg[], names: ReadonlyMap<string, string>, rate: number): string {
-  const body = cues(segments, names)
+export function toVtt(
+  segments: readonly Seg[],
+  names: ReadonlyMap<string, string>,
+  rate: number,
+  rules?: SubtitlePrefs,
+): string {
+  const body = cues(segments, names, rate, rules)
     .map((c) => `${clock(c.start, rate, ".")} --> ${clock(c.end, rate, ".")}\n${c.text}\n`)
     .join("\n");
   return `WEBVTT\n\n${body}`;
@@ -240,13 +391,27 @@ export function toDocx(
 ): Uint8Array {
   const run = (text: string, bold = false, color?: string) =>
     `<w:r><w:rPr>${bold ? "<w:b/>" : ""}${color ? `<w:color w:val="${color}"/>` : ""}<w:rFonts w:eastAsia="Yu Gothic"/></w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r>`;
+  const notes = options.notes ?? true;
   const paragraphs = blocks
     .map((b) => {
+      const heading =
+        notes && b.heading
+          ? `<w:p><w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/><w:rFonts w:eastAsia="Yu Gothic"/></w:rPr><w:t xml:space="preserve">${xmlEscape(b.heading)}</w:t></w:r></w:p>`
+          : "";
       const head = [
         options.timestamps ? run(`[${clock(b.start, rate)}] `, false, "666666") : "",
         options.speakers ? run(`${b.speaker}: `, true) : "",
       ].join("");
-      return `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${head}${run(b.text)}</w:p>`;
+      const body =
+        b.text.trim() === ""
+          ? ""
+          : `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${head}${run(b.text)}</w:p>`;
+      const memo = notes
+        ? (b.notes ?? [])
+            .map((n) => `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${run(`※ ${n}`, false, "7A5A00")}</w:p>`)
+            .join("")
+        : "";
+      return heading + body + memo;
     })
     .join("");
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -283,8 +448,8 @@ export const EXPORT_FORMATS: readonly {
 }[] = [
   { format: "txt", label: "テキスト", ext: "txt", mime: "text/plain;charset=utf-8", description: "話者ごとの段落。話者名・時刻は選べます" },
   { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: "話者名を太字にした Word 文書" },
-  { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。1 発話 1 字幕" },
-  { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け" },
+  { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
+  { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
   { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
   { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "録音・取り込んだ音声。WAV の原本はそのまま" },
 ];
@@ -298,9 +463,11 @@ export function buildExport(
     names: ReadonlyMap<string, string>;
     rate: number;
     options: TextOptions;
+    /** 字幕（SRT・WebVTT）の分け方。無ければ 1 発話 1 字幕。 */
+    subtitle?: SubtitlePrefs;
   },
 ): Uint8Array {
-  const { title, segments, names, rate, options } = input;
+  const { title, segments, names, rate, options, subtitle } = input;
   const enc = new TextEncoder();
   switch (format) {
     case "txt":
@@ -308,9 +475,9 @@ export function buildExport(
     case "docx":
       return toDocx(title, speakerBlocks(segments, names), rate, options);
     case "srt":
-      return enc.encode(toSrt(segments, names, rate));
+      return enc.encode(toSrt(segments, names, rate, subtitle));
     case "vtt":
-      return enc.encode(toVtt(segments, names, rate));
+      return enc.encode(toVtt(segments, names, rate, subtitle));
     case "csv":
       return enc.encode(toCsv(segments, names, rate));
   }
