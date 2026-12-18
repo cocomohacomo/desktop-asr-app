@@ -37,7 +37,7 @@
 
 ## 出荷前に残ること（優先順）
 
-1. **Windows 実機の受け入れ**（`cursor-real-device-verification-plan.md` の 29 項目）。とくに次の項目：
+1. **Windows 実機の受け入れ**（`cursor-real-device-verification-plan.md` の項目。優先順と直近の変更は `cursor-remaining-verification-2026-12-19.md`）。とくに次の項目：
    - WIN-DEVICE-01〜04：ミニウィンドウ、タスクバー、通知、終了時の確認と後片付け。
    - AUD-DEVICE-05：PC の音の録音。
    - DIST-DEVICE-01〜04：インストール、上書き更新、アンインストール、持ち運び版。
