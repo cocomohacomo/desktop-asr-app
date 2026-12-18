@@ -1,4 +1,6 @@
 import type { ChangeRecordView } from "@desktop-asr/contract";
+import { csvCell } from "./csvSafety.ts";
+import { graphemes } from "./textOffsets.ts";
 
 /** 記録の日時（ISO 8601）を この PC の時刻で「2026/12/18 14:05:09」に。読めなければそのまま。 */
 export function formatChangeTime(at: string): string {
@@ -9,10 +11,6 @@ export function formatChangeTime(at: string): string {
     `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ` +
     `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
   );
-}
-
-function cell(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
 /**
@@ -30,7 +28,7 @@ export function toChangeCsv(records: readonly ChangeRecordView[]): string {
       rows.push([time, r.author, r.label, "", `（ほか ${r.omitted} 件の発話は省略）`, ""]);
     }
   }
-  return "\uFEFF" + rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+  return "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
 /** 変更前後の共通の先頭・末尾を除いた中央（差分の強調に使う）。 */
@@ -38,8 +36,9 @@ export function diffMiddle(
   before: string,
   after: string,
 ): { prefix: string; removed: string; added: string; suffix: string } {
-  const a = [...before];
-  const b = [...after];
+  // 本文の編集単位と同じ書記素で差分を切り、絵文字や結合文字を分断しない。
+  const a = graphemes(before);
+  const b = graphemes(after);
   let p = 0;
   while (p < a.length && p < b.length && a[p] === b[p]) p += 1;
   let s = 0;
