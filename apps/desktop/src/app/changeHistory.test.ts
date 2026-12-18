@@ -25,6 +25,18 @@ describe("変更履歴", () => {
     expect(csv).toContain(",鈴木,発話結合,s2,消える,\r\n");
   });
 
+  it("CSV の編集者名と本文を数式インジェクションから保護する", () => {
+    const csv = toChangeCsv([{
+      at: "2026-12-18T05:00:00Z",
+      author: '=HYPERLINK("https://example.invalid")',
+      label: "本文編集",
+      segments: [{ segmentId: "s1", before: "安全", after: "=1+1" }],
+      omitted: 0,
+    }]);
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).toContain(",'=1+1");
+  });
+
   it("差分は共通の先頭と末尾を除いた中央を返す", () => {
     expect(diffMiddle("今日は晴れです", "今日は雨です")).toEqual({
       prefix: "今日は",
@@ -33,5 +45,14 @@ describe("変更履歴", () => {
       suffix: "です",
     });
     expect(diffMiddle("同じ", "同じ")).toEqual({ prefix: "同じ", removed: "", added: "", suffix: "" });
+  });
+
+  it("差分は絵文字の書記素クラスタを分断しない", () => {
+    expect(diffMiddle("前👨‍👩‍👧‍👦後", "前👨‍👩‍👧‍👦猫後")).toEqual({
+      prefix: "前👨‍👩‍👧‍👦",
+      removed: "",
+      added: "猫",
+      suffix: "後",
+    });
   });
 });

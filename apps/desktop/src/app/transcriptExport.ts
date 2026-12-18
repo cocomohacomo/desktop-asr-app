@@ -6,6 +6,7 @@ import type { SegmentView } from "@desktop-asr/contract";
 import { speakerTextParts } from "./speakerText.ts";
 import type { CopyPrefs, SubtitlePrefs } from "./uiPrefs.ts";
 import { graphemeSlice, graphemes } from "./textOffsets.ts";
+import { csvCell } from "./csvSafety.ts";
 
 /** 話者がそろった、ひと続きの発言（同じ話者の発話をまとめる）。 */
 export interface SpeakerBlock {
@@ -289,10 +290,6 @@ export function toVtt(
     .map((c) => `${clock(c.start, rate, ".")} --> ${clock(c.end, rate, ".")}\n${c.text}\n`)
     .join("\n");
   return `WEBVTT\n\n${body}`;
-}
-
-function csvCell(value: string): string {
-  return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
 /** CSV（Excel で文字化けしないよう BOM つき）。1 行 1 発話・話者。 */
