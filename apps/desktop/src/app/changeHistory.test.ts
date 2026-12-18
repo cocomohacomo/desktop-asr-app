@@ -34,4 +34,13 @@ describe("変更履歴", () => {
     });
     expect(diffMiddle("同じ", "同じ")).toEqual({ prefix: "同じ", removed: "", added: "", suffix: "" });
   });
+
+  it("差分は絵文字の書記素クラスタを分断しない", () => {
+    expect(diffMiddle("前👨‍👩‍👧‍👦後", "前👨‍👩‍👧‍👦猫後")).toEqual({
+      prefix: "前👨‍👩‍👧‍👦",
+      removed: "",
+      added: "猫",
+      suffix: "後",
+    });
+  });
 });
