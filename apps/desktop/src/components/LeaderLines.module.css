@@ -1,12 +1,23 @@
 /* タイムラインと本文のあいだの引出線（APP-01 v3.0 段階 5）。 */
 .gutter {
   position: relative;
-  flex: 0 0 28px;
-  width: 28px;
+  flex: 0 0 var(--leader-width, 42px);
+  width: var(--leader-width, 42px);
   min-height: 0;
   overflow: visible;
   background: var(--bg-panel);
   pointer-events: none;
+}
+
+/* 本文側の折れ点の縦線（タイムラインの外枠と同じ色）。線より先に描き、引出線が上を通る。 */
+.gutter::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--leader-slant, 28px) - 1px);
+  width: 1px;
+  background: var(--border-subtle);
 }
 
 .svg {

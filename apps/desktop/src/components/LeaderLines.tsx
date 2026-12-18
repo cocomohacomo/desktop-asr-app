@@ -14,6 +14,7 @@ import {
   speakerColorIndex,
   timelineY,
 } from "../app/timelineView.ts";
+import type React from "react";
 import { flushSync } from "react-dom";
 import { TIMELINE_SCROLLED_EVENT } from "./Timeline.tsx";
 import styles from "./LeaderLines.module.css";
@@ -27,10 +28,13 @@ export interface LeaderLinesProps {
   selectedSegments: ReadonlySet<string>;
 }
 
-/** ガターの幅（px）。 */
-const WIDTH = 28;
-/** 帯の右端からガターまで（タイムラインの中に引く長さ、px）。 */
+/** 帯の右端からガターまで（タイムラインの中に引く長さ、px）。本文側も同じ長さだけ水平に引く。 */
 const STUB = 14;
+/** 斜めに引く幅（px）。その右端（本文側の折れ点）にタイムラインの外枠と同じ色の縦線を引き、
+ *  タイムラインが厚みを持って浮き出しているように見せる。 */
+const SLANT = 28;
+/** ガターの幅（px）= 斜め + 本文側の水平。 */
+const WIDTH = SLANT + STUB;
 /** 一度に引く線の上限（本文に見えている発話がこれより多いときは先頭から）。 */
 const MAX_LINES = 240;
 
@@ -281,7 +285,7 @@ export function LeaderLines({
         const clamped = Math.min(t.bottom - 1, Math.max(t.top + 1, bandY));
         next.push({
           id: segment.id,
-          d: `M${-STUB} ${(clamped - g.top).toFixed(1)}H0${leaderPath(clamped - g.top, box.firstLine - g.top, WIDTH)}`,
+          d: `M${-STUB} ${(clamped - g.top).toFixed(1)}H0${leaderPath(clamped - g.top, box.firstLine - g.top, SLANT)}H${WIDTH}`,
           color: bandColor(segment, colors),
           strong:
             segment.id === activeSegmentId || selectedSegments.has(segment.id),
@@ -383,7 +387,13 @@ export function LeaderLines({
   }, [api, activeSegmentId, selectedSegments]);
 
   return (
-    <div ref={gutterRef} className={styles.gutter} aria-hidden="true" data-focus-hide>
+    <div
+      ref={gutterRef}
+      className={styles.gutter}
+      style={{ "--leader-slant": `${SLANT}px`, "--leader-width": `${WIDTH}px` } as React.CSSProperties}
+      aria-hidden="true"
+      data-focus-hide
+    >
       <svg width={WIDTH} height={size} className={styles.svg}>
         {lines.map((line) => (
           <path
