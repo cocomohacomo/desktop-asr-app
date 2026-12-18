@@ -5,7 +5,9 @@ describe("CSV cell safety", () => {
   it.each(["=1+1", "+SUM(A1:A2)", "-1+1", "@SUM(A1)", "  =HYPERLINK(\"https://example.invalid\")", "\t=1+1", "\r@SUM(A1)"])(
     "数式として解釈される可能性がある先頭を文字列化する: %j",
     (value) => {
-      expect(csvCell(value)).toBe(`'${value}`);
+      const safe = `'${value}`;
+      const expected = /[",\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+      expect(csvCell(value)).toBe(expected);
     },
   );
 
