@@ -325,6 +325,21 @@ impl Core {
         view
     }
 
+    /// 音声（録音中なら録音）の情報が射影と食い違っていれば、射影を直して文書全体を送り直す。
+    /// 差分（`DocumentPatch`）は音声の情報を運ばないので、音声を付け替えたら必ず呼ぶ。
+    /// 送らないと UI は「音声がありません」のままになり、時間を既定の 16 kHz で読んで
+    /// タイムラインが実際より長くなる（48 kHz の録音で 3 倍）。
+    pub(crate) fn audio_snapshot(&mut self) -> Option<CoreEvent> {
+        let audio = self.audio_info();
+        if self.view.audio == audio {
+            return None;
+        }
+        self.view.audio = audio;
+        Some(CoreEvent::DocumentSnapshot {
+            document: self.view.clone(),
+        })
+    }
+
     /// 文書は変えずに射影だけを作り直す（ロックの開始・終了）。版は進める。
     pub(crate) fn refresh_view(&mut self) -> CoreEvent {
         let document = self.document.clone();
@@ -452,8 +467,24 @@ impl Core {
     }
 
     /// コマンドを処理する。拒否した場合は状態を変えない。
-    #[allow(clippy::too_many_lines)] // コマンドの振り分け
     pub fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
+        let save_before = self.save_status().state;
+        let (result, mut events) = self.execute_command(command);
+        // 編集・Undo・Redo で保存状態が変わったら、ヘッダーと閉じる確認が古い表示のまま残らないよう知らせる。
+        if self.save_status().state != save_before {
+            let has_status = events
+                .iter()
+                .any(|e| matches!(e, CoreEvent::StatusChanged { .. }));
+            if !has_status {
+                events.push(self.status_event());
+                events.push(self.project_event());
+            }
+        }
+        (result, events)
+    }
+
+    #[allow(clippy::too_many_lines)] // コマンドの振り分け
+    fn execute_command(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         if let Some(rejected) = self.read_only_rejection(command) {
             return (rejected, Vec::new());
         }

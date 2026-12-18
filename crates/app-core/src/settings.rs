@@ -521,7 +521,7 @@ impl Core {
                 engine: s.engine_apply.clone(),
                 hotwords_apply: s.hotwords_apply.clone(),
                 storage_problem: s.storage_problem.clone(),
-                editor_name: s.editor(),
+                editor_name: s.editor_name.clone().unwrap_or_default(),
                 default_editor_name: crate::lock::user_name(),
                 record_changes: s.record_changes,
             },

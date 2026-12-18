@@ -111,6 +111,7 @@ impl Core {
             stopping: false,
             job: job.map(|j| j.id),
         });
+        events.extend(self.audio_snapshot());
         events.push(self.status_event());
         Ok((job, events))
     }
@@ -275,7 +276,8 @@ impl Core {
         // 書けなかった末尾は捨てない: アクターがジャーナルごと持ち、書けるまで書き足しを試す。
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
-        let mut events = vec![self.status_event(), self.project_event()];
+        let mut events: Vec<CoreEvent> = self.audio_snapshot().into_iter().collect();
+        events.extend([self.status_event(), self.project_event()]);
         if let Some(notice) = gaps_notice(&audio.gaps, audio.format.sample_rate) {
             events.push(notice);
         }
@@ -383,6 +385,58 @@ mod tests {
     use domain::{SampleRate, TranscriptDocument};
 
     use crate::Core;
+
+    /// 最後に送った文書の音声の情報（文書を送っていない・音声なしは `None`）。
+    fn snapshot_audio(events: &[contract::CoreEvent]) -> Option<contract::AudioInfo> {
+        events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                contract::CoreEvent::DocumentSnapshot { document } => Some(document.audio.clone()),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// 録音の開始・停止のあと、UI へ渡る文書に録音の音声の情報が載る（無いと「音声がありません」になり、
+    /// 時間を 16 kHz で読んで 48 kHz の録音のタイムラインが 3 倍に伸びる）。
+    #[test]
+    fn recording_start_and_stop_send_the_audio_to_the_ui() {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        let start = super::RecordingStart {
+            path: "rec.journal".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            device: None,
+        };
+        let (_, events) = core.begin_recording(start, false).unwrap();
+        let audio = snapshot_audio(&events).expect("録音の音声");
+        assert_eq!((audio.sample_rate, audio.channels), (48_000, 2));
+        assert_eq!(
+            core.view().audio.as_ref().map(|a| a.sample_rate),
+            Some(48_000)
+        );
+
+        let recorded = audio::RecordedAudio {
+            path: "rec.journal".into(),
+            format: audio::JournalFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            },
+            captured: 48_000 * 70,
+            persisted: 48_000 * 70,
+            unsaved: None,
+            gaps: Vec::new(),
+        };
+        let events = core.recording_stopped(&recorded);
+        let audio = snapshot_audio(&events).expect("停止後の音声");
+        assert_eq!(audio.total_samples.0, 48_000 * 70);
+        assert_eq!(core.view().audio, Some(audio));
+    }
 
     #[test]
     fn unwritten_tail_keeps_project_dirty_and_blocks_save_until_written() {

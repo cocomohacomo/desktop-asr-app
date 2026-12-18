@@ -1460,3 +1460,22 @@ fn 変更履歴は保存して開き直すと残り_新しいプロジェクト�
         Some(CoreEvent::ChangeHistory { total: 0, .. })
     ));
 }
+
+#[test]
+fn 保存したあとの本文編集で未保存の知らせが届く() {
+    let dir = dir("dirty-event");
+    let mut core = recognized(&dir);
+    let target = dir.join("会議.vdoc");
+    save_now(&mut core, target.to_str());
+    assert_eq!(core.status().save.state, SaveState::Saved);
+    let (result, events) = core.execute(&insert(&core, "あ"));
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(core.status().save.state, SaveState::Dirty);
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::ProjectChanged { .. }))
+    );
+}

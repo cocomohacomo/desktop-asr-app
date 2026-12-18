@@ -12,7 +12,7 @@ import type {
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import {
-  getMockEditorName,
+  getMockConfiguredEditorName,
   mockRecordChanges,
   setMockChangeHistory,
   defaultAsrSettings,
@@ -133,7 +133,7 @@ export function handleSettingsCommand(
     setMockChangeHistory(name, command.recordChanges ?? null);
     bundle.asr = {
       ...bundle.asr,
-      editorName: getMockEditorName(),
+      editorName: getMockConfiguredEditorName(),
       recordChanges: mockRecordChanges(),
     };
     mutators.emitAll([{ type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) }]);

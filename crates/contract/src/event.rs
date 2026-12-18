@@ -676,7 +676,7 @@ pub struct AsrSettingsView {
     pub hotwords_apply: SettingsApply,
     /// 設定・辞書を保存できない理由（あれば変更はアプリを閉じると失われる）。
     pub storage_problem: Option<String>,
-    /// 変更履歴に残す編集者名（設定の名前、無ければ OS のログイン名）。
+    /// 設定で決めた編集者名（決めていなければ空。実際に残る名前はこれ、空なら `default_editor_name`）。
     pub editor_name: String,
     /// 設定で名前を決めていないときの名前（OS のログイン名）。
     pub default_editor_name: String,

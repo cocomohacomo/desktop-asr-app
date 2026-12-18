@@ -23,6 +23,12 @@ use crate::recorder::{Source, SourceRead};
 /// リングバッファの長さ（秒）。録音スレッドが詰まってもこの間は取りこぼさない。
 const RING_SECONDS: usize = 4;
 
+/// デバイスを開くのを待つ上限。OS の音声の層が応答しないとき、呼び出し元（コア）まで止めない。
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// ストリームの片付けを待つ上限。過ぎたら取得スレッドを手放して先へ進む（録音の停止を戻らなくしない）。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// ループバックで音が来ないとき、どれだけ遅れたら無音で埋めるか（届く間隔の揺らぎより長く）。
 const LOOPBACK_SLACK: Duration = Duration::from_millis(250);
 
@@ -182,9 +188,19 @@ impl MicSource {
                 }
             })
             .map_err(|e| AudioError::Device(format!("録音スレッドを起動できません: {e}")))?;
-        let (consumer, rate, channels, name) = ready_rx
-            .recv()
-            .map_err(|_| AudioError::Device("録音デバイスを開けません。".into()))??;
+        // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
+        let (consumer, rate, channels, name) = match ready_rx.recv_timeout(OPEN_TIMEOUT) {
+            Ok(opened) => opened?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(AudioError::Device(
+                    "録音デバイスが応答しません。デバイスの接続や、ほかのアプリが使っていないかを確かめてください。"
+                        .into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(AudioError::Device("録音デバイスを開けません。".into()));
+            }
+        };
         let loopback = device_id_is_loopback.then(|| LoopbackClock {
             started: Instant::now(),
             emitted_frames: 0,
@@ -211,7 +227,7 @@ impl MicSource {
         self.shared.stopped.store(true, Ordering::Release);
         self.stop.take();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            join_within(worker, CLOSE_TIMEOUT);
         }
     }
 }
@@ -308,6 +324,20 @@ impl MicSource {
             thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+/// 取得スレッドの終わりを `limit` まで待つ。終わらなければ手放す（OS のストリームの破棄が戻らない
+/// ことがあり、待ち続けると録音の停止・デバイスの切り替え・コアの応答まで止まる）。
+fn join_within(worker: JoinHandle<()>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !worker.is_finished() {
+        if Instant::now() >= deadline {
+            eprintln!("audio: 録音デバイスの片付けが {limit:?} で終わらないため、待たずに進めます");
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = worker.join();
 }
 
 type Opened = (cpal::Stream, rtrb::Consumer<f32>, u32, u16, String);
@@ -520,5 +550,16 @@ mod tests {
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
         assert_eq!(out, [0.5, -0.5]);
         source.worker.take().unwrap().join().unwrap();
+    }
+
+    /// 片付けが戻らないストリームでも、録音の停止は上限で先へ進む。
+    #[test]
+    fn stuck_capture_thread_is_left_behind_after_the_limit() {
+        let stuck = thread::spawn(|| thread::sleep(Duration::from_secs(2)));
+        let started = Instant::now();
+        join_within(stuck, Duration::from_millis(50));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let done = thread::spawn(|| {});
+        join_within(done, Duration::from_secs(1));
     }
 }

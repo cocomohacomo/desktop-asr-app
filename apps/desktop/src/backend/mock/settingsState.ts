@@ -48,7 +48,7 @@ export function defaultAsrSettings(
     effectiveSpeakers: true,
     knownSpeakers: null,
     suggestTerms: true,
-    editorName: "プレビュー",
+    editorName: "",
     defaultEditorName: "プレビュー",
     recordChanges: true,
     recognitionMode: "auto",
@@ -182,6 +182,10 @@ let editorName = "";
 let recordChanges = true;
 export function getMockEditorName(): string {
   return editorName || "プレビュー";
+}
+/** 設定で決めた名前そのもの（未設定は空）。 */
+export function getMockConfiguredEditorName(): string {
+  return editorName;
 }
 export function mockRecordChanges(): boolean {
   return recordChanges;

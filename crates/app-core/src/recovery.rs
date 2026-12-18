@@ -445,6 +445,7 @@ impl Core {
         let path = track.source.path.clone();
         let rate_hz = track.sample_rate;
         self.set_audio(Some(track));
+        events.extend(self.audio_snapshot());
         // Validate gap metadata against the exact recovered PCM prefix. A sidecar
         // from another generation or a truncated journal must not claim gaps beyond EOF.
         let gaps_result = self
@@ -548,6 +549,38 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    /// 復旧して開いた文書に音声の情報が載る（無いと UI は「音声がありません」になる）。
+    #[test]
+    fn opened_recovery_sends_its_audio_to_the_ui() {
+        let mut core = crate::Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        );
+        let track = crate::AudioTrack {
+            source: audio::AudioSource::file("rec.journal"),
+            sample_rate: 48_000,
+            channels: 2,
+            frames: 48_000 * 70,
+            asr_samples: None,
+        };
+        let (result, events) = core.apply_recovery("missing", track, true);
+        assert_eq!(result, contract::CommandResult::Accepted);
+        let audio = events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                contract::CoreEvent::DocumentSnapshot { document } => Some(document.audio.clone()),
+                _ => None,
+            })
+            .flatten()
+            .expect("復旧した音声");
+        assert_eq!(
+            (audio.sample_rate, audio.total_samples.0),
+            (48_000, 48_000 * 70)
+        );
+    }
+
     #[test]
     fn startup_scan_skips_recordings_in_use() {
         let dir = std::env::temp_dir().join(format!("active-marker-{}", std::process::id()));

@@ -90,7 +90,7 @@ hotwordsApply: SettingsApply,
  */
 storageProblem: string | null, 
 /**
- * 変更履歴に残す編集者名（設定の名前、無ければ OS のログイン名）。
+ * 設定で決めた編集者名（決めていなければ空。実際に残る名前はこれ、空なら `default_editor_name`）。
  */
 editorName: string, 
 /**

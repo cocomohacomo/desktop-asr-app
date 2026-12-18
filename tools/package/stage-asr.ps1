@@ -61,6 +61,17 @@ if ($Repo -ne "") {
     $dst = Join-Path $Out 'models\seibunka'
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
     Copy-Item (Join-Path $seibunka '*') $dst -Force
+    $mozcNotice = Join-Path $seibunka 'NOTICE'
+    if (Test-Path $mozcNotice) {
+      New-Item -ItemType Directory -Force -Path (Join-Path $Out 'licenses') | Out-Null
+      Copy-Item $mozcNotice (Join-Path $Out 'licenses\mozc_dictionary_oss.NOTICE.txt') -Force
+    }
+  }
+  # 正文化は既定で有効。かな漢字表が無いまま配ると製品で正文化が使えないので止める
+  foreach ($need in @('models\seibunka\kana_kanji.tsv', 'models\seibunka\NOTICE')) {
+    if (-not (Test-Path (Join-Path $Out $need))) {
+      throw "$need がありません（asr-src で python scripts\fetch_text_assets.py --only seibunka）"
+    }
   }
   foreach ($notice in @('punct_ja_conv.NOTICE.txt', 'punct_ja_cv.NOTICE.txt', 'seibunka_ngram.NOTICE.txt')) {
     $src = Join-Path $Repo "licenses\$notice"

@@ -79,9 +79,12 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 pub struct WebviewData(pub Option<PathBuf>);
 
 /// 録音のミニウィンドウを開く（開いていれば前へ出す）。常に手前に表示する小さな窓。
+///
+/// `async` にするのは必須。同期のコマンドでウィンドウを作ると Windows では主のスレッドと
+/// 取り合いになり、ミニウィンドウが白いまま（`about:blank`）止まる（Tauri の既知の制約）。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
-pub fn open_recorder_window(app: AppHandle) -> Result<(), String> {
+pub async fn open_recorder_window(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(RECORDER) {
         let _ = window.unminimize();
         window.show().map_err(|e| e.to_string())?;

@@ -82,6 +82,10 @@ jobs:
           python -m pip install --disable-pip-version-check -q onnx numpy onnxruntime
           python scripts\split_campplus_trunk.py --model models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx --out-dir models\campplus_split --check
           if ($LASTEXITCODE -ne 0) { throw "split_campplus_trunk.py failed" }
+          # 正文化の かな漢字表（Mozc 由来、git に無い）。Windows の fetch_models / pack_distro は作らないので
+          # ここで作る。無いと製品で「正文化を使えません（seibunka_unavailable）」になる
+          python scripts\fetch_text_assets.py --only seibunka
+          if ($LASTEXITCODE -ne 0) { throw "fetch_text_assets.py failed" }
           & "$src\scripts\windows\pack_distro.ps1" -Flavor lib -SherpaOnnxRoot $env:SHERPA_ONNX_ROOT -Out "$env:RUNNER_TEMP\asr-dist"
       - name: Stage ASR into the app
         shell: pwsh
