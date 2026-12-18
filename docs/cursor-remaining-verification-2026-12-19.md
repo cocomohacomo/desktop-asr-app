@@ -102,12 +102,71 @@
 
 結果をここに足す（計画書 §7 の形式）。1 行 1 試験。
 
+### セッション（2026-12-19 01:22–01:35 JST）
+
+- 対象コミット: `08934baf5873d15c3e32a2c77c0702d20369baa5`（`origin/main`）
+- ビルド: 手元の Vite プレビュー（`pnpm dev`、Mock バックエンド）。Windows の Release 成果物は未使用
+- OS: Ubuntu 24.04.5 LTS x86_64（Linux 6.12）。Windows 10/11 ではない
+- CPU / メモリ / ディスク: Intel Xeon 4 vCPU / 15 GiB / 空き 247 GiB
+- 音声: マイク・ループバックなし（`arecord`/`aplay` なし）
+- 画面: 1280×800 と 900×800。OS の表示スケール変更・複数モニターなし
+- 入力: Chrome 157。Microsoft IME なし
+- 自動試験: `pnpm --filter @desktop-asr/desktop test` 63 ファイル 304 件通過（実機試験の代わりではない）
+- 判定者: Cursor（Linux プレビュー）。コードは変更していない
+
+Windows 実機が前提の項目は BLOCKED。プレビューで操作できた UI は、下表の備考にプレビュー結果を書いた。出荷判定の P1 は未完了。
+
 | 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考・Issue |
 |---|---|---|---|---|---|
-| （例）DIST-DEVICE-01 | NOT RUN | | | | |
+| DIST-DEVICE-01 | BLOCKED | 08934ba | Linux VM | — | Windows の NSIS/MSI・SHA256SUMS・SmartScreen・WebView2 なし PC が無い |
+| AUD-DEVICE-01 | BLOCKED | 08934ba | Linux VM | — | マイクが無く、30 分録音ができない |
+| AUD-DEVICE-04 | BLOCKED | 08934ba | Linux VM | — | ネイティブ録音中の強制終了・再起動ができない |
+| AUD-DEVICE-05 | BLOCKED | 08934ba | Linux VM | — | PC の音（ループバック）が無い |
+| AUD-DEVICE-02 | BLOCKED | 08934ba | Linux VM | — | 実入力デバイスの抜き差しができない。プレビューの音声入力一覧は表示できた |
+| AUD-DEVICE-03 | BLOCKED | 08934ba | Linux VM | — | ディスク逼迫の録音試験ができない |
+| ED-DEVICE-01 | BLOCKED | 08934ba | Linux VM / Chrome | — | Microsoft IME が無い |
+| ED-DEVICE-02 | BLOCKED | 08934ba | Linux VM / Chrome | — | IME 変換中の Final 到着を再現できない |
+| ED-DEVICE-03 | BLOCKED | 08934ba | Linux VM / Chrome | プレビュー操作 | Windows 実機のキー操作一式は未実施。プレビューでは本文入力・Ctrl+A・Ctrl+Z は動いた |
+| ED-DEVICE-05 | BLOCKED | 08934ba | Linux VM | — | 実認識の Final と編集の競合を再現できない |
+| ED-DEVICE-06 | BLOCKED | 08934ba | Linux VM / Chrome | `history-undo-redo.png` | 話者の作成・統合・削除の実機一式は未実施。プレビューでは本文の Undo/Redo と話者割当が履歴に残った |
+| WIN-DEVICE-01 | BLOCKED | 08934ba | Linux VM | — | ネイティブのミニウィンドウが無い |
+| WIN-DEVICE-02 | BLOCKED | 08934ba | Linux VM | — | Windows タスクバーが無い |
+| WIN-DEVICE-03 | BLOCKED | 08934ba | Linux VM | — | Windows トースト通知が無い |
+| WIN-DEVICE-04 | BLOCKED | 08934ba | Linux VM | — | ネイティブの閉じる確認とプロセス後片付けができない |
+| DIST-DEVICE-02 | BLOCKED | 08934ba | Linux VM | — | 上書きインストールができない |
+| DIST-DEVICE-03 | BLOCKED | 08934ba | Linux VM | — | アンインストールができない |
+| DIST-DEVICE-04 | BLOCKED | 08934ba | Linux VM | — | 持ち運び ZIP の Windows 展開ができない |
+| ED-DEVICE-12 | BLOCKED | 08934ba | Linux VM / Chrome | `after-replace-all.png` `after-note.png` `focus-mode.png` `theme-toggled.png` `home-search.png` | 計画書の Windows 実機一式は未実施。プレビューでは Ctrl+A、置換（すべて置換→Ctrl+Z で戻る）、Ctrl+Enter 校正、Alt+N 見出し・メモ、集中モード、テーマ切替、全文コピーは動いた。Yu Gothic 等の実フォントと SRT の Windows 確認は未実施。ホームで「会議」は名前で絞れた。「よろしく」の本文検索は Mock のホーム文書が空のため 0 件 |
+| ED-DEVICE-13 | BLOCKED | 08934ba | Linux VM / Chrome | `history-segment.png` `history-undo-redo.png` `csv-done.png` `history-toggle-after.png` | Windows ログイン名・別 PC・Excel・.vdoc 改ざん・保存して開き直しは未実施。プレビューでは編集者プレースホルダ「プレビュー」、本文編集の履歴（追加は緑）、Undo/Redo で件数が増える、CSV 書き出し通知、記録オフ後は増えない、を確認。分割・結合・話者割当もプレビューで実施 |
+| PERF-DEVICE-04 | BLOCKED | 08934ba | Linux VM | — | 最低要件の Windows PC が無い |
+| PERF-DEVICE-05 | BLOCKED | 08934ba | Linux VM | — | 実機の一括処理と電源条件が無い |
+| UI-DEVICE-01 | BLOCKED | 08934ba | Linux VM / Chrome | `timeline-1280.png` `timeline-900.png` | 100/125/150/200% と複数モニターは未実施。プレビューの幅 1280 と 900 では操作できた |
+| UI-DEVICE-02 | BLOCKED | 08934ba | Linux VM | — | タッチパッドのピンチが無い |
+| UI-DEVICE-03 | BLOCKED | 08934ba | Linux VM / Chrome | `leaders-top.png` `leaders-bottom.png` | 実機長文の本試験は未実施。プレビューの 30 分・300 発話は先頭から末尾までスクロールできた |
+| UI-DEVICE-04 | BLOCKED | 08934ba | Linux VM / Chrome | `keyboard-settings.png` | Windows 実機のキーボード一式は未実施。プレビューでは Ctrl+, で設定が開き、Esc で閉じ、フォーカス枠が見えた |
+| ED-DEVICE-04 | BLOCKED | 08934ba | Linux VM / Chrome | `after-real-merge.png` | 実機の境界またぎ本試験は未実施。プレビューでは Shift+Enter で分割、Ctrl+A のあと 3 発話を 1 件に結合できた |
+| §3.2 設定 | FAIL | 08934ba | Linux プレビュー | `home-settings.png` `home2-infotip-pc.png` `home2-audio-input.png` `editor-settings.png` `editor-audio-input.png` | ホーム設定の左一覧は「この PC」「アプリ共通」「このアプリについて」。見出しの行の高さは 36px で一致。項目バッジなし。「表示」にテーマとフォント・本文とタイムライン。音声入力は固まらず一覧が出た。歯車でも同様。期待は i にホバーで説明。実測はホバーでは出ず、クリックで「この PC だけに保存します。」等が出た。Issue は未作成（プレビュー確認。コードは直していない） |
+| §3.3 タイムライン | PASS | 08934ba | Linux プレビュー 1280/900 | `timeline-1280.png` `timeline-zoomed.png` `timeline-900.png` | 数字と帯のあいだに大きな空白なし。上部は「境界を調整」と −＋ のみ。px/秒なし。Ctrl+0 で拡大前の目盛りに戻る。900px で細いタイムライン、−＋ が縦並び。1 時間超の幅と 125/150% は BLOCKED（Mock は 30 分、DPI 変更不可） |
+| §3.4 引出線 | PASS | 08934ba | Linux プレビュー | `leaders-top.png` `leaders-mid.png` `leaders-bottom.png` | 先頭で 00:00、末尾で 30:00 まで見え線がつながる。形は水平→斜め→水平。本文側に外枠色の縦線。スクロール・ドラッグ中も線は消えない。高 DPI のにじみは BLOCKED |
+| §3.1 変更履歴（プレビュー） | PASS | 08934ba | Linux プレビュー | 上記 ED-DEVICE-13 の画面 | Windows 固有の項目は ED-DEVICE-13 のとおり BLOCKED |
+| PERF-DEVICE-01 | BLOCKED | 08934ba | Linux VM | — | 3 時間以上の実録音ができない |
+| PERF-DEVICE-02 | NOT RUN | 08934ba | Linux VM | — | 未実施 |
+| PERF-DEVICE-03 | NOT RUN | 08934ba | Linux VM | — | 未実施 |
+| MW-001 | BLOCKED | 08934ba | Linux VM | — | 長時間録音とミニウィンドウの計測ができない |
+| NOTIF-001 | BLOCKED | 08934ba | Linux VM | — | 持ち運び版の Windows 通知が無い |
+| UX-002 | BLOCKED | 08934ba | Linux プレビュー | `import.png` | 取り込み画面は開け、マイク/PC の音を選べた。音源を選べないときの理由の二重表示は再現できなかった |
+| ROBUST-004 | BLOCKED | 08934ba | Linux VM | — | Windows の保存中電源断ができない |
+
+### FAIL の詳細（§3.2 見出しの説明）
+
+- 再現: ホームの設定、または編集画面の歯車 → 「すべて表示」→ 見出し横の i にマウスを乗せる
+- 期待: 説明が出る
+- 実測: ホバーでは吹き出しが出ない。クリックすると「この PC だけに保存します。」「すべてのプロジェクトに効きます。…」が出る
+- 影響: 説明自体はクリックで読める。ホバー前提の手順とは違う
 
 ## 5. 完了の判断
 
 - P1 がすべて PASS、または「既知の制約」として理由と回避策を記録済み。
 - 致命・高の FAIL が 0 件（音声の欠落・破損、データ消失、起動できない、編集の取り違えは致命か高）。
 - P2・P3 の結果は `product-acceptance-2026-12-19.md` の判定に追記する材料にする。
+- 2026-12-19 の Linux プレビューでは P1 は BLOCKED のまま。出荷判定はできない。
