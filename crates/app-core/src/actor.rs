@@ -3343,8 +3343,9 @@ impl CoreHandle {
 }
 
 impl CoreHandle {
-    /// アクターを止め、終了の処理（録音の末尾・未保存の編集の記録・バックアップ・ロックの解放）が
-    /// 終わるまで待つ。2 回目以降は何もしない。以後のコマンドは「コアが停止しています」で断る。
+    /// アクターの終了を要求し、最大 `SHUTDOWN_WAIT_TIMEOUT` だけ完了を待つ。
+    /// 期限を超えた場合は待機を切り離す。未完了の終了処理はバックグラウンドで続き、
+    /// プロセスが先に終了した場合は録音の占有印を残して次回起動時の復旧に委ねる。
     ///
     /// アプリの終了時に呼ぶ（Tauri は終了時に管理中の状態を破棄しないため、`Drop` だけに頼れない）。
     pub fn shutdown(&self) {
@@ -3358,7 +3359,7 @@ impl CoreHandle {
             let _ = self.sender.send(Message::Shutdown);
             if !join_worker_within(worker, SHUTDOWN_WAIT_TIMEOUT) {
                 eprintln!(
-                    "app-core: shutdown did not finish within {SHUTDOWN_WAIT_TIMEOUT:?};                      the worker is detached and its active recovery markers are retained"
+                    "app-core: shutdown did not finish within {SHUTDOWN_WAIT_TIMEOUT:?}; the worker is detached and active recovery markers remain until cleanup completes"
                 );
             }
         }
