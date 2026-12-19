@@ -208,14 +208,18 @@ export function LibrariesScreen({
     }
   }, [dictionaries, selectedDict]);
 
+  // onCommand は親の描画ごとに作り直される。依存に入れると、用語の応答で親が描き直す
+  // たびに要求し直して止まらなくなる（モックは同期で応答するので画面が固まる）。
+  const latestCommand = useRef(onCommand);
+  latestCommand.current = onCommand;
   useEffect(() => {
     if (tab === "dictionaries" && selectedDict) {
-      void onCommand({
+      void latestCommand.current({
         type: "RequestDictionaryTerms",
         dictionaryId: selectedDict,
       });
     }
-  }, [tab, selectedDict, onCommand]);
+  }, [tab, selectedDict]);
 
   const profiles = voiceprints?.profiles ?? [];
   const commonDicts = dictionaries.filter((d) => d.common);
