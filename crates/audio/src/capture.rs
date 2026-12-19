@@ -357,11 +357,21 @@ static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 /// 予約枠を確保する。spawn 前に CAS するため、同時 open でも上限を超えない。
 fn reserve_capture_worker() -> bool {
-    ACTIVE_CAPTURE_WORKERS
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-            (active < MAX_ORPHANS).then_some(active + 1)
-        })
-        .is_ok()
+    let mut active = ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire);
+    loop {
+        if active >= MAX_ORPHANS {
+            return false;
+        }
+        match ACTIVE_CAPTURE_WORKERS.compare_exchange_weak(
+            active,
+            active + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => active = observed,
+        }
+    }
 }
 
 /// ワーカーの生存期間に対応する予約枠。`open_stream` がタイムアウトしてもスレッド終了まで保持する。
