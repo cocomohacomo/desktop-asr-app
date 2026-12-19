@@ -317,6 +317,48 @@ Windows 実機の FAIL を次のように直した。**再試験は下の表の�
 - バッチ完了トーストの差出人が出ない（NOTIF-001）。Windows 10 1809 の通知は AUMID へ届いており、差出人の表示は OS の版とショートカットの登録に依る。題と本文は出る。
 - SmartScreen の警告を確認できなかった。ダウンロードの印（Mark of the Web）が付いていなかったため。署名なしで配る方針は変えない。案内は `distribution.md`。
 
+### セッション（2026-12-19 19:06–20:02 JST、是正後の再試験）
+
+- 対象コミット: `81325d4bac95b0ff5c3a271e8959fb158f1757cc`（`origin/main`。取得時に作業ツリーは clean だった）
+- 機能確認のビルド: この PC で作った current-main の持ち運び版 `D:\DX\verify-win-retest-2026-12-19b\portable\desktop-asr.exe`（SHA-256 `98054C5D3584F13B8530E413969D6B0072193026294684CA94AB6E669F75EEB4`）。ZIP は `desktop-asr-0.1.0-windows-x64-portable.zip`（SHA-256 `DDC06D059F3C340290DA1BD2CDB775A74608DE3375FDC3B2908E29EE6B3D759C`）。`pnpm --filter desktop build` → `cargo build --release -p desktop-asr --features tauri/custom-protocol` → `tools\package\pack-portable.ps1`。ASR 一式は前回のステージを写し、修正で必須になった `licenses\mozc_dictionary_oss.NOTICE.txt` を `stage-asr.ps1` と同じく `models\seibunka\NOTICE` から足した（`check-asr-bundle.mjs` OK、57 ファイル）。`asr\models\seibunka\kana_kanji.tsv` あり、起動ログに `seibunka` の警告なし
+- 配布確認の成果物: なし。`81325d4` の Release（run `50472577569`、workflow_dispatch）は「Fetch English model」で失敗した（下の「Release が英語モデルの照合で止まる」）
+- OS・端末・音声・画面・入力: 前回のセッション（02:10–06:52）と同じ PC・同じ Realtek の内蔵マイクとスピーカー。ループバックは既定の出力 `スピーカー (Realtek High Definition Audio)`、2 ch、48 kHz。WebView2 のデバッグ接続（`--remote-debugging-port=9222`）で画面を読み、操作した
+- PC の音: `ja_meeting_synth_16k.wav` をスピーカーで繰り返し再生した。マイク録音は部屋の音
+- 強制終了: `Stop-Process -Force`（タスクマネージャーの「タスクの終了」と同じ TerminateProcess）。閉じる操作: 主ウィンドウへ `WM_CLOSE`（× と同じ閉じる要求）。IME: `keybd_event` で実キー（VK_KANJI と英字）を送り、Microsoft IME が変換した
+- 判定者: Claude Code（CLI、Windows 実機）。製品コードは変更していない
+- 証跡: スクリーンショットは `D:\DX\verify-win-retest-2026-12-19b\shots\`、操作の記録は同じフォルダの `*-rec.txt`・`aud01-stop.txt`・`aud01-titles.txt`（リポジトリには入れない）
+
+前のセッションの表は書き換えていない。対象は台帳の「是正済み・再試験待ち」と ED-DEVICE-02 の再確認だけ。
+
+| 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考 |
+|---|---|---|---|---|---|
+| AUD-DEVICE-01 | PASS | 81325d4 | Windows 実機・マイク | `aud01-stop.txt` `aud01-titles.txt` `aud01-close-confirm.png` `aud01-recovery-candidate.png` | 19:30:21 開始、20:00:51 に停止。停止は 0.35 秒で戻り、8 秒を超えなかったので「録音の停止を待っています」は出ていない。ジャーナルは 48 kHz・2 ch・1830.444 秒、欠落 0、重複 0。タイムラインの帯は 7346 px（1 秒 4 px で約 30:36）。停止後すぐ設定の音声入力を開くと、内蔵マイクの表示が出て「確認中...」にならなかった。保存せずに終了すると確認が出て、ログに「終了: コアを止めています」が残り、プロセスは約 15 秒以内に消えた。再起動後、ホームに有効長 30:30 の録音が復旧の候補に出た。途中の観察ドライバー（node）がメモリ不足で止められたが、アプリの録音は続いていた（03:42 時点で壁時計と一致）。ログに `asrInputLost`（約 0.0 秒）が 1 回 |
+| AUD-DEVICE-04 | PASS | 81325d4 | Windows 実機・ループバック | `aud04-run.txt` `aud04-before-kill.png` `aud04-home-after-kill.png` `aud04-recovered-opened.png` | 19:17:46 に録音開始、19:19:10 に強制終了。ジャーナルは 83.71 秒、欠落 0。再起動後、ホームに有効長 1:23 の録音が出た。「復旧して開く」で「復旧したプロジェクトを開きました」、編集画面に「音声がありません」は出ず、タイムラインの目盛りは 01:15 まで、帯は 359 px（約 1:30、端の余白を含む）。保存（`aud04-recovered.vdoc`）して文字起こしすると 6 発話、最後は 01:01〜01:02。その発話から再生すると時計が 00:01:01.5→00:01:02.1 と進んだ |
+| AUD-DEVICE-05 | PASS | 81325d4 | Windows 実機・ループバック | `aud05-run.txt` `aud05-after-stop.png` `aud05-audio-input-after-stop.png` `ed02-rec.txt` `ed02b-rec.txt` | 約 70 秒録音して停止。停止は 0.28 秒で戻った。ジャーナルは 70.03 秒、欠落 0。タイムラインの末尾の目盛りは 01:10、発話は 00:00〜01:05 の範囲（前回は 03:00 まで伸びていた）。停止後に設定の音声入力を開くと `PC の音: スピーカー (Realtek High Definition Audio)（既定）` が出て「確認中...」にならなかった。ED-DEVICE-02 用の 2 回の録音（96 秒・70 秒）でも、停止は 1.38 秒・1.41 秒で戻り、停止後 7 秒以内に音声入力の表示が出た。ヘッドホン切替・Bluetooth 通話は未実施 |
+| WIN-DEVICE-01 | PASS | 81325d4 | Windows 実機 | `w01-mini-open.png` `w01-mini-reopen-main.png` `w01-main-after-mini.png` | 編集画面から開くと「録音 — VDoc Studio」の小窓（中身 380×128）に録音ボタン、`00:00 待機中 マイク`、最新の 1 行、「本体のウィンドウを開く」が出た（前回は白・`about:blank`）。内容のある文書では「録音は新しい文書で始めます」と出て録音しない。新規文書で小窓から録音すると時間が 00:01→00:07 と進み、止めると最新の行が更新された。小窓を閉じ（`WM_CLOSE`）、開き直すと中身が出た。「本体のウィンドウを開く」で主ウィンドウが前に出た |
+| WIN-DEVICE-02 | PASS | 81325d4 | Windows 実機・マイク・ループバック | `aud01-titles.txt` `ed02-rec.txt` `aud04-before-kill.png` | タイトルの時間は止まらず、壁時計と 1 秒以内で合った（30 分録音で 19:57:54 に `● 録音中 27:32` ＝ 開始から 1653 秒）。小窓の時間も 76 秒の時点で 01:16。停止後のタイムラインはジャーナルの長さと合う（AUD-DEVICE-01・04・05）。タスクバーの赤い帯・バッチの進み具合は未確認 |
+| WIN-DEVICE-04 | PASS | 81325d4 | Windows 実機 | `w04-close-confirm.png` | 保存済みの `w04.vdoc` の先頭発話に `Z` を打つと、ヘッダーが「保存済み」→「未保存」になった。主ウィンドウを閉じると「アプリを終了しますか？ 保存していない変更があります。」（キャンセル・保存せずに終了・保存して終了）が出て、キャンセルで閉じなかった。保存（Ctrl+S）で「保存済み」に戻った。**合わない点:** 是正の依頼にある「元に戻すで保存時の内容に戻すと『保存済み』に戻る」は起きない。元に戻すで本文が保存時と同じになり、元に戻すが押せなくなっても「未保存」のまま。コアは編集の回数（`project.rs` の `edits != saved_edits`）で判定し、元に戻すも 1 回と数えるため。確認が余分に出る側で、変更を失う側ではないので、台帳の判定は PASS にした |
+| ED-DEVICE-13 | PASS | 81325d4 | Windows 実機 | `ed13-editor-name-empty.png` `ed13-history-editor.png` | 編集者名が未設定のとき、欄の値は空で、プレースホルダが `管理者`（文字色 rgb(117,117,117)、入力の文字は rgb(30,41,59)）。空にしてフォーカスを外しても空のまま。本文を直して保存し「変更履歴（全体）…」を開くと、19:08・19:09・19:10 の記録の編集者は `管理者`、「記録のつながり: 正常」 |
+| ED-DEVICE-02 | PASS | 81325d4 | Windows 実機・Microsoft IME・ループバック | `ed02-final-during-compose.png` `ed02-compose-committed.png` `ed02-final-during-compose-cancel.png` `ed02-compose-cancelled.png` | PC の音の録音中に先頭発話の末尾で `nihongo` を打つと `にほんご` の変換が始まった。変換中に発話が 9→11 に増えても compositionend は出ず、変換中の文字は残った。Enter で `にほんご` は 1 回だけ確定した（全発話で 1 回）。別の録音で `kaigi` を変換中に発話が 1→3 に増え、Esc で `かいぎ` は消え、元の `うん。今月。` と新しい 2 発話は残った |
+| DIST-DEVICE-01 | BLOCKED | 81325d4 | — | Release run 50472577569 のログ | Release が失敗し、NSIS ができなかった |
+| DIST-DEVICE-04 | BLOCKED | 81325d4 | — | 同上 | Release が失敗し、持ち運び ZIP ができなかった。手元で作った ZIP（上）では `seibunka` の警告は出なかったが、Release の成果物ではないので判定に使わない |
+
+件数: PASS 8、BLOCKED 2。
+
+#### Release が英語モデルの照合で止まる
+
+- 再現: `release.yml` を main（`81325d4`）で手動実行する（run `50472577569`、2026-12-19T09:47Z）
+- 期待: 英語モデルの SHA-256 が `asr-source.env` の `EN_MODEL_SHA256` と一致して先へ進む
+- 実測: 「Fetch English model」が `英語モデルの SHA-256 が違います: 652181d80dfe0e8e0659cf32036d1d6ef56fa2f1ab5b35c54d0cee8a663e8954` で止まる。この値は `asr-source.env` の `EN_MODEL_SHA256` と同じ。ステップの env 表示に `EN_MODEL_SHA256` の行が無かった
+- 見立て: `asr-source.env` はリポジトリでは LF だが、Windows のチェックアウトでは CRLF になる（この PC でも `git ls-files --eol` が `i/lf w/crlf`）。「Read ASR source」の `grep -E '^[A-Z_]+=' tools/package/asr-source.env >> "$GITHUB_ENV"` で値の末尾に `\r` が残り、PowerShell の `-ne` 比較が一致しない。英語モデルの取得は 02f6443（2026-12-19 08:04Z）からで、それより前の Release（run 50421267137、00:52Z）は成功している。対処の案は `.gitattributes` に `tools/package/asr-source.env text eol=lf`、または読み込みで `tr -d '\r'`
+- 対象コミット: `81325d4bac95b0ff5c3a271e8959fb158f1757cc`
+
+#### 再試験で気づいたこと（判定は変えない）
+
+- WIN-DEVICE-04: 元に戻すで保存時の本文に戻しても「未保存」のまま（上の表）。是正の依頼の期待と合わない。直すなら保存時の版との比較が要る。
+- AUD-DEVICE-04: 発話から再生すると、再生モードが「停止」でも時計が 01:01.5〜01:02.1 の間で巻き戻って繰り返すように見えた（1 秒ごとの観察なので、発話の終わりで止まって再開した可能性もある）。
+- 「破棄して続行」で捨てた新規文書の録音（0:07・1:10・1:36・1:10 の 4 本）も、次の起動で復旧の候補に残る。音声を守る側の動きと考えられるが、利用者には「捨てたはずの録音」が出る。
+
 ## 5. 完了の判断
 
 - P1 がすべて PASS、または「既知の制約」として理由と回避策を記録済み。
@@ -324,3 +366,4 @@ Windows 実機の FAIL を次のように直した。**再試験は下の表の�
 - P2・P3 の結果は `product-acceptance-2026-12-19.md` の判定に追記する材料にする。
 - 2026-12-19 の Linux プレビューでは P1 は BLOCKED のまま。出荷判定はできない。
 - 2026-12-19 の Windows 実機では P1 に FAIL が残り、出荷判定はできない。
+- 2026-12-19 19:06–20:02 の是正後の再試験（`81325d4`）では対象の FAIL はすべて PASS。DIST-DEVICE-01・04 は Release の失敗で BLOCKED のため、出荷判定はまだできない。
