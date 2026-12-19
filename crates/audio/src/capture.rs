@@ -555,6 +555,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_capture_worker_reservations_never_exceed_the_limit() {
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    if reserve_capture_worker() {
+                        let _reservation = CaptureWorkerReservation;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            })
+            .collect();
+        let reserved = workers
+            .into_iter()
+            .filter(|worker| worker.join().unwrap())
+            .count();
+        assert!(reserved > 0);
+        assert!(reserved <= MAX_ORPHANS);
+        assert_eq!(ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn queued_pre_overrun_audio_is_returned_before_the_gap_counter() {
         let (mut producer, consumer) = rtrb::RingBuffer::new(4);
         for sample in [1.0, 2.0, 3.0, 4.0] {
