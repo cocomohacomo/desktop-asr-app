@@ -19,6 +19,27 @@ if (-not (Test-Path "$Bin\desktop-asr.exe")) {
 }
 if (-not (Test-Path "$Asr\sherpa_embed_asr.dll")) { throw "$Asr\sherpa_embed_asr.dll がありません（stage-asr.ps1 で集めてください）" }
 
+# Portable ZIP is a release artifact, so validate the feature-critical model manifest
+# independently of the earlier staging step. This catches stale/incomplete staging dirs.
+$requiredAsrFiles = @(
+  'models\silero_vad.int8.onnx',
+  'models\sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01\encoder-epoch-99-avg-1.int8.onnx',
+  'models\sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01\decoder-epoch-99-avg-1.onnx',
+  'models\sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01\joiner-epoch-99-avg-1.int8.onnx',
+  'models\sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01\tokens.txt',
+  'models\sherpa-onnx-pyannote-segmentation-3-0\model.onnx',
+  'models\seibunka\kana_kanji.tsv',
+  'models\seibunka\NOTICE',
+  'licenses\mozc_dictionary_oss.NOTICE.txt'
+)
+$missingAsrFiles = @($requiredAsrFiles | Where-Object { -not (Test-Path (Join-Path $Asr $_)) })
+if ($missingAsrFiles.Count -gt 0) {
+  throw "ASR 同梱物が不足しています。stage-asr.ps1 を再実行してください: $($missingAsrFiles -join ', ')"
+}
+$hasSpeakerModel = (Test-Path "$Asr\models\campplus_split") -or
+  (Test-Path "$Asr\models\3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx")
+if (-not $hasSpeakerModel) { throw '話者埋め込みモデルがありません（campplus_split または 3dspeaker model）' }
+
 $stage = Join-Path $Out $name
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
