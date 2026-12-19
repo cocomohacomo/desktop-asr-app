@@ -1148,7 +1148,7 @@ export function AsrSettingsPane({
     disabledReason?: string | null,
   ) => {
     const note = disabledReason
-      ? "未導入（任意）"
+      ? "見つかりません"
       : featureNote(features, feature);
     const warned = Boolean(disabledReason) || featureWarns(features, feature);
     return (
@@ -1200,7 +1200,9 @@ export function AsrSettingsPane({
       desc={
         key === "normalize"
           ? "「えー」「あのー」などのフィラーを除き、句読点と表記を整えます。オフで素起こし（話したとおり）。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
-          : "上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+          : key === "english"
+            ? "日本語の中の英語の発話（2 秒以上）を英語で書き起こします。英語の部分には句読点・正文化はかかりません。オンにすると認識が少し遅くなり、メモリを約 70 MB 多く使います。上書きしていないプロジェクトと、新しいプロジェクトで使います。"
+            : "上書きしていないプロジェクトと、新しいプロジェクトで使います。"
       }
       control={
         <Toggle

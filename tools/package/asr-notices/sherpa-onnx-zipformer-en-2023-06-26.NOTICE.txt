@@ -1,0 +1,13 @@
+English speech recognition model: sherpa-onnx-zipformer-en-2023-06-26
+(files: models/sherpa-onnx-zipformer-en-2023-06-26/*.int8.onnx, tokens.txt)
+
+License: Apache License, Version 2.0 (see Apache-2.0.txt in this folder)
+
+Distributed in sherpa-onnx format by k2-fsa:
+  https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+Exported from the icefall Zipformer model trained on LibriSpeech:
+  https://huggingface.co/Zengwei/icefall-asr-librispeech-zipformer-2023-05-15
+Training code: https://github.com/k2-fsa/icefall (pull request 1058)
+
+Only the INT8-quantized encoder/decoder/joiner published by k2-fsa and the
+token list are included. The files are not modified.

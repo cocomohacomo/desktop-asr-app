@@ -18,7 +18,7 @@
 | 文字起こしの速さ | 1 時間の音声がおよそ 7〜8 分（i5-10310U、話者の識別込み、ライブラリの計測 RTF 約 0.11〜0.13）。4 コアの新しい PC ではもっと速い |
 | 録音しながら | 話してから数秒で本文に出る（確定の遅れ p90 約 2.2 秒） |
 | 想定の長さ | 1 本あたり数時間（約 1 万発話）。10 万発話では編集 1 回に約 0.4 秒かかる（`product-acceptance-2026-12-19.md`） |
-| ディスク | アプリ約 550 MB（音声認識のモデル込み）。.vdoc は元の音声を含むので 1 時間で数百 MB |
+| ディスク | アプリ約 620 MB（音声認識のモデル・英語モデル込み）。.vdoc は元の音声を含むので 1 時間で数百 MB |
 | 通信 | なし（音声・本文を外部へ送らない。自動更新もしない） |
 
 ## ASR の同梱
@@ -34,6 +34,13 @@
 - `libsherpa_embed_asr.so` と、それが使う ONNX Runtime・sherpa-onnx の共有ライブラリ（runpath を `$ORIGIN` に直す。`patchelf` が要る）
 - 必須のモデル（ライブラリの `asr_bundle_check` が求めるもの）と、あれば正文化・話者の分割モデル・話者埋め込み・英語モデル・設定
 - 最後に `asr_bundle_check` で揃っていることを確かめる
+
+### 英語モデル（2026-12-19 から製品に同梱、既定はオフ）
+
+- `models/sherpa-onnx-zipformer-en-2023-06-26/` の int8 の encoder・decoder・joiner と `tokens.txt`・`README.md`（約 68 MB）。fp32 は入れない（ライブラリは `.int8.` を優先して読む）。一覧は `tools/package/asr-files.txt`。
+- リリースでは `release.yml` の「Fetch English model」が k2-fsa の配布（`asr-source.env` の `EN_MODEL_URL`）を取り、`EN_MODEL_SHA256` と照合して必要なファイルだけを配布フォルダへ置く。`stage-asr.ps1 -RequireEnglish` は足りなければ止める。
+- ライセンスは Apache-2.0（モデルカード `license: apache-2.0`、LibriSpeech で学習した icefall の Zipformer）。`asr/licenses/` に `sherpa-onnx-zipformer-en-2023-06-26.NOTICE.txt` と `Apache-2.0.txt` を入れる（stage の 3 スクリプトが行う）。
+- 英語認識は設定（「認識」の英語モデル、プロジェクトごとに上書き可）でオンにしたときだけ読み込む。オンにすると 2 秒以上で日本語モデルの自信が低い確定だけを英語モデルでもデコードし、英語に決まった確定には日本語の句読点・正文化・補正・辞書をかけない（空白の整理・文頭の大文字・文末のピリオドだけ）。日本語の確定は変わらない（ライブラリの `docs/MULTILINGUAL.md`：日本語の CER は同じ、RTF は 0.036 → 0.047 など）。空きメモリが少ないときはアプリが自動で止める。
 
 ```bash
 tools/package/stage-asr.sh /path/to/sherpa-embed-asr
@@ -92,7 +99,7 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 ### 確認したこと（2026-12-08, Linux からのクロス）
 
 - アプリ本体（`x86_64-pc-windows-gnu`）と ASR の DLL を作れる。依存は Windows の標準の DLL と同梱の DLL だけ（objdump で確認）。
-- 集めた ASR 一式は 238 MB、NSIS のインストーラは 177 MB（`desktop-asr.exe`・`WebView2Loader.dll`・`asr\` の DLL とモデルを含むことを 7z で確認）。英語モデルはクロスの配布フォルダに無いため含まない（任意）。署名はしていない。
+- 集めた ASR 一式は 238 MB、NSIS のインストーラは 177 MB（`desktop-asr.exe`・`WebView2Loader.dll`・`asr\` の DLL とモデルを含むことを 7z で確認）。この時点では英語モデルを含まない（2026-12-19 から同梱。約 68 MB 増える）。署名はしていない。
 - この環境の wine は起動しないため、Windows の上での動作は未確認。
 
 ### 実機で確かめること

@@ -25,5 +25,11 @@ mkdir -p "$OUT/configs"
 for f in "$DIST"/configs/*.bin "$DIST"/configs/*.tsv; do [ -f "$f" ] && cp "$f" "$OUT/configs/"; done
 [ -d "$DIST/licenses" ] && cp -r "$DIST/licenses" "$OUT/"
 [ -f "$DIST/LICENSE" ] && mkdir -p "$OUT/licenses" && cp "$DIST/LICENSE" "$OUT/licenses/sherpa-embed-asr.LICENSE.txt"
+# 英語モデルを同梱したなら、そのライセンス表記（NOTICE と Apache-2.0 の本文）も。
+if [ -f "$OUT/models/sherpa-onnx-zipformer-en-2023-06-26/encoder-epoch-99-avg-1.int8.onnx" ]; then
+  mkdir -p "$OUT/licenses"
+  cp "$(dirname "$0")/asr-notices/sherpa-onnx-zipformer-en-2023-06-26.NOTICE.txt" "$OUT/licenses/"
+  [ -f "$OUT/licenses/Apache-2.0.txt" ] || cp "$(dirname "$0")/license-texts/Apache-2.0.txt" "$OUT/licenses/"
+fi
 ls "$OUT"
 du -sh "$OUT"

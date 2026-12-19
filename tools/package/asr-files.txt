@@ -8,7 +8,13 @@ models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt
 models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx
 # a|b は先にあるほうだけ（分割した話者埋め込み。無ければ全体のモデル）
 models/campplus_split|models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
-# 任意: 正文化・英語モデル・ライセンス
+# 任意: 正文化・ライセンス
 models/seibunka
-models/sherpa-onnx-zipformer-en-2023-06-26
+# 英語モデル（英語認識。既定はオフ）。int8 だけ（ライブラリは .int8. を優先して読む。fp32 は入れない。約 70 MB）。
+# README.md はモデルのライセンス表記（apache-2.0）と出どころ。リリースでは release.yml が取得する
+models/sherpa-onnx-zipformer-en-2023-06-26/encoder-epoch-99-avg-1.int8.onnx
+models/sherpa-onnx-zipformer-en-2023-06-26/decoder-epoch-99-avg-1.int8.onnx
+models/sherpa-onnx-zipformer-en-2023-06-26/joiner-epoch-99-avg-1.int8.onnx
+models/sherpa-onnx-zipformer-en-2023-06-26/tokens.txt
+models/sherpa-onnx-zipformer-en-2023-06-26/README.md
 models/sherpa-onnx-pyannote-segmentation-3-0/LICENSE

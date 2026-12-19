@@ -35,7 +35,7 @@ const FEATURE_REMEDIES: Record<FeatureKey, string> = {
   contextCorrection: "対応する認識ライブラリで使えるようになります。",
   diarization: "話者識別のモデルを導入すると使えます。",
   voiceprint: "話者ライブラリで声紋ストアの状態を確かめてください。",
-  englishModel: "英語モデルを導入すると有効にできます（任意）。",
+  englishModel: "英語モデルは同梱しています。見つからないときはアプリを入れ直してください。",
   arrayMode: "対応する 2 チャンネルのマイクアレイの入力で使えます。",
   hotwordsLive: "録音・認識が終わると反映します。",
   dictionaryLive: "録音・認識が終わると反映します。",
@@ -136,7 +136,7 @@ export function engineDetails(
     limited(
       FEATURE_LABELS.englishModel,
       settings.englishUnavailable,
-      "英語モデルを導入すると有効にできます（任意）。",
+      "英語モデルは同梱しています。見つからないときはアプリを入れ直してください。",
     );
   }
   const store = voiceprints?.state;

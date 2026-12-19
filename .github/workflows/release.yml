@@ -87,9 +87,26 @@ jobs:
           python scripts\fetch_text_assets.py --only seibunka
           if ($LASTEXITCODE -ne 0) { throw "fetch_text_assets.py failed" }
           & "$src\scripts\windows\pack_distro.ps1" -Flavor lib -SherpaOnnxRoot $env:SHERPA_ONNX_ROOT -Out "$env:RUNNER_TEMP\asr-dist"
+      - name: Fetch English model
+        shell: pwsh
+        run: |
+          # 英語認識の追加モデル（既定はオフ）。int8 と tokens・README だけを配布フォルダへ置く（asr-files.txt が拾う）
+          $tmp = Join-Path $env:RUNNER_TEMP 'en-model'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          $archive = Join-Path $tmp 'en.tar.bz2'
+          curl.exe -fsSL --retry 3 -o $archive $env:EN_MODEL_URL
+          if ($LASTEXITCODE -ne 0) { throw '英語モデルを取得できません' }
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($hash -ne $env:EN_MODEL_SHA256) { throw "英語モデルの SHA-256 が違います: $hash" }
+          $name = 'sherpa-onnx-zipformer-en-2023-06-26'
+          $files = 'encoder-epoch-99-avg-1.int8.onnx,decoder-epoch-99-avg-1.int8.onnx,joiner-epoch-99-avg-1.int8.onnx,tokens.txt,README.md'
+          $dst = Join-Path $env:RUNNER_TEMP 'asr-dist\models'
+          python -c "import sys,tarfile; n,fs,d=sys.argv[2],sys.argv[3].split(','),sys.argv[4]; t=tarfile.open(sys.argv[1]); t.extractall(d, members=[t.getmember(n+'/'+f) for f in fs], filter='data')" $archive $name $files $dst
+          if ($LASTEXITCODE -ne 0) { throw '英語モデルを展開できません' }
+          Get-ChildItem (Join-Path $dst $name) | Format-Table Name, Length
       - name: Stage ASR into the app
         shell: pwsh
-        run: tools\package\stage-asr.ps1 -Dist "$env:RUNNER_TEMP\asr-dist" -Repo asr-src
+        run: tools\package\stage-asr.ps1 -Dist "$env:RUNNER_TEMP\asr-dist" -Repo asr-src -RequireEnglish
       - name: Check ASR version
         shell: pwsh
         run: |

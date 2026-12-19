@@ -7,6 +7,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$Dist,
   [string]$Repo = "",
+  # 英語モデル（任意の機能だが製品には同梱する）が無ければ止める。release.yml が付ける
+  [switch]$RequireEnglish,
   [string]$Out = (Join-Path $PSScriptRoot '..\..\apps\desktop\src-tauri\asr')
 )
 $ErrorActionPreference = 'Stop'
@@ -80,6 +82,21 @@ if ($Repo -ne "") {
       Copy-Item $src (Join-Path $Out 'licenses') -Force
     }
   }
+}
+
+# 英語モデル: 同梱したならライセンス表記（NOTICE と Apache-2.0 の本文）を licenses へ。
+$enDir = Join-Path $Out 'models\sherpa-onnx-zipformer-en-2023-06-26'
+$enFiles = @('encoder-epoch-99-avg-1.int8.onnx', 'decoder-epoch-99-avg-1.int8.onnx', 'joiner-epoch-99-avg-1.int8.onnx', 'tokens.txt')
+$enMissing = @($enFiles | Where-Object { -not (Test-Path (Join-Path $enDir $_)) })
+if ($enMissing.Count -eq 0) {
+  $licDir = Join-Path $Out 'licenses'
+  New-Item -ItemType Directory -Force -Path $licDir | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot 'asr-notices\sherpa-onnx-zipformer-en-2023-06-26.NOTICE.txt') $licDir -Force
+  if (-not (Test-Path (Join-Path $licDir 'Apache-2.0.txt'))) {
+    Copy-Item (Join-Path $PSScriptRoot 'license-texts\Apache-2.0.txt') $licDir
+  }
+} elseif ($RequireEnglish) {
+  throw "英語モデルが足りません（$enDir : $($enMissing -join ', ')）"
 }
 
 $check = Join-Path $Dist 'bin\asr_bundle_check.exe'
