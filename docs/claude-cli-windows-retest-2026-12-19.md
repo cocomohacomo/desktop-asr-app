@@ -109,34 +109,44 @@ claude --permission-mode acceptEdits
 
 ## 3. Claude Code に渡す指示文
 
-`claude` を起動したら、次をそのまま貼ります。
+`claude` を起動したら、次をそのまま貼ります。対象は五段階レビューの修正（6fb2ac9）以降の main です。
 
 ```text
 Windows 実機の再試験をします。製品コードは変えないでください。
 
-1. git fetch origin main をして、origin/main の最新コミットを対象にする。作業ツリーが clean か確かめる。
-2. docs/cursor-remaining-verification-2026-12-19.md を読む。とくに §4 の「セッション（2026-12-19 02:10–06:52 JST）」と、
-   「是正と再試験の依頼」の表。再試験するのはその表の 7 件だけ:
-   WIN-DEVICE-04（未保存の表示と閉じる確認）、ED-DEVICE-13（編集者名の欄）、WIN-DEVICE-01（ミニウィンドウ）、
-   DIST-DEVICE-01/04（Release のかな漢字表）、AUD-DEVICE-04（復旧の音声）、AUD-DEVICE-01/05（タイムラインの長さとコアの応答）。
-3. 前回と同じ PC・同じ音声デバイスで試す。機能は current-main の持ち運び版、DIST は main で手動実行した Release の
-   NSIS と持ち運び ZIP。どのビルドかを SHA-256 で記録する。
+1. git fetch origin main をして origin/main の最新コミットを対象にする。作業ツリーが clean か確かめる。
+   対象 SHA を最初に私へ示す。
+2. docs/acceptance-ledger.md を読む。これが判定の正本。状態が「是正済み・再試験待ち」の行と、
+   ED-DEVICE-02 の再確認が今回の対象:
+   AUD-DEVICE-01・04・05、WIN-DEVICE-01・02・04、ED-DEVICE-13、ED-DEVICE-02、DIST-DEVICE-01・04。
+   各行の「次の操作」が手順。前回の詳細は docs/cursor-remaining-verification-2026-12-19.md の §4 と
+   「是正と再試験の依頼」、修正の中身は docs/full-code-five-stage-deep-review-2026-12-19.md の §11。
+3. 機能の項目は current-main の持ち運び版で試す（作り方は docs/distribution.md の「インストール不要版」）。
+   DIST の項目は main で実行した Release の NSIS と持ち運び ZIP が要る。Release の成果物が無ければ、
+   実行してよいか私に確認する（勝手に実行しない）。断られたら DIST は BLOCKED にする。
+   どのビルドかを SHA-256 で記録する。前回と同じ PC・同じ音声デバイスで試す。
 4. 画面の操作が要る手順は、操作する内容を私に一つずつ示して待つ。私が操作してスクリーンショットのパスを返すので、
    それを見て判定する。CDP で読めるところは CDP で確かめてよい。
-5. コアの応答（AUD-DEVICE-01/05）は次の 3 つを別々に試す。止まったら、時刻・直前の操作・
-   アプリのログ（持ち運び版は exe の隣の data\logs\desktop-asr.log、インストール版は
-   %LOCALAPPDATA%\app.desktop-asr.desktop\logs\desktop-asr.log）の末尾を記録する:
-   a) マイクで 30 分以上録音して停止  b) PC の音で約 70 秒録音して停止し、すぐ設定の音声入力を開く
-   c) 録音中にアプリを強制終了 → 再起動 → 復旧して開く
-6. 結果は docs/cursor-remaining-verification-2026-12-19.md の §4 に新しいセッションとして追記する。
-   前のセッションの表は書き換えない。列は前と同じ（試験 ID・結果・対象コミット・環境・証跡・備考）。
-   FAIL は再現・期待・実測・対象コミットを書く。スクリーンショットはリポジトリに入れない（パスだけ書く）。
-7. ブランチ cursor/windows-retest-20261219 にコミットして push し、PR を作る。main へ直接 push しない。
+5. 録音の 3 つは別々に試す。止まったら、時刻・直前の操作・ログの末尾（持ち運び版は exe の隣の
+   data\logs\desktop-asr.log、インストール版は %LOCALAPPDATA%\app.desktop-asr.desktop\logs\desktop-asr.log）を記録する:
+   a) マイクで 30 分以上録音して停止。停止が 8 秒を超えたら、状態欄に「録音の停止を待っています（ここまでの音声は
+      ディスクに書き込み済み…）」が出るかも記録する。そのままアプリを閉じ、再起動して復旧の候補に出るかを見る。
+   b) PC の音で約 70 秒録音して停止 → タイムラインの末尾が約 1:10 か。すぐ設定の音声入力を開けるか。
+   c) 録音中にアプリを強制終了（タスクマネージャー）→ 再起動 → 復旧して開く → 再生でき、末尾の時刻が
+      録音した長さと合うか。
+6. 結果を記録する:
+   - docs/acceptance-ledger.md の該当行の「状態」「試験 SHA」「次の操作」を更新する。PASS は同じ試験を
+     今回の SHA でやり直したものだけ。「現在の判定」も結果に合わせて書き直す。
+   - 詳細は docs/cursor-remaining-verification-2026-12-19.md の §4 に新しいセッションとして追記する
+     （前のセッションの表は書き換えない。列: 試験 ID・結果・対象コミット・環境・証跡・備考）。
+   - FAIL は再現手順・期待・実測・対象コミットを書く。スクリーンショットはリポジトリに入れない（パスだけ書く）。
+   - 最後に node tools/check-docs.mjs が通ることを確かめる。
+7. ブランチ claude/windows-retest-20261219b にコミットして push し、PR を作る。main へ直接 push しない。
    force push しない。
-8. 最後に、7 件それぞれの PASS / FAIL / BLOCKED を一覧で報告する。
+8. 最後に、対象の各項目の PASS / FAIL / BLOCKED を一覧で報告する。
 ```
 
 ## 4. 終わったら
 
-- PR の URL を Claude（こちらのセッション）に渡してください。記録を確かめ、残った FAIL を直します。
+- PR の URL（または番号）を Claude（こちらのセッション）に渡してください。記録を確かめ、残った FAIL を直します。
 - コアがまだ止まる場合は、止まった時刻と操作がいちばん大事な手がかりです。必ず残してください。
