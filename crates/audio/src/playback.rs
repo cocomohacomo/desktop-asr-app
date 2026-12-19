@@ -100,20 +100,38 @@ impl Renderer {
         to_frame(self.position)
     }
 
-    /// 範囲を変える。`restart` なら範囲の先頭から、そうでなければ今の位置が範囲内なら続ける。
+    /// 範囲を変える。`restart` なら範囲の先頭から、そうでなければ今鳴っている位置が範囲内なら続ける。
     pub fn set_range(&mut self, range: PlayRange, restart: bool) {
         let end = range.end.min(self.reader.frames());
         let start = range.start.min(end);
-        self.range = PlayRange {
+        let next = PlayRange {
             start,
             end,
             looping: range.looping,
         };
+        // 時間伸縮の先読みは前の範囲で読んだもの（新しい範囲の外を含みうる）なので、
+        // 鳴らしていないぶんを読み直す（REV5-002）。
+        if next != self.range {
+            self.rewind_unplayed();
+        }
+        self.range = next;
         let inside = (start..end).contains(&self.position());
         if restart || !inside {
             self.position = to_f64(start);
             self.stretch = None;
         }
+    }
+
+    /// 時間伸縮が先読みしてまだ鳴らしていないぶん、読み込み位置を戻して捨てる。
+    /// 速度・範囲を変えるとき、先読みした音を飛ばさないために使う（REV5-001）。
+    fn rewind_unplayed(&mut self) {
+        let Some(stretch) = self.stretch.take() else {
+            return;
+        };
+        let unit = f64::from(self.reader.sample_rate()) / f64::from(self.out_rate);
+        let behind = stretch.pending_input(self.speed) * unit;
+        // ループで折り返した直後は戻しすぎないよう、範囲の先頭で止める。
+        self.position = (self.position - behind).max(to_f64(self.range.start));
     }
 
     /// 範囲内で位置を移す（範囲外は範囲の端へ寄せる）。
@@ -128,8 +146,13 @@ impl Renderer {
 
     /// 再生速度（1.0 = 等速）。
     pub fn set_speed(&mut self, speed: f32) {
-        self.speed = f64::from(speed).clamp(0.1, 10.0);
-        self.stretch = None;
+        let speed = f64::from(speed).clamp(0.1, 10.0);
+        if (speed - self.speed).abs() < f64::EPSILON {
+            return;
+        }
+        // 先読みしたぶんは前の速度で数えるので、速度を変える前に戻す。
+        self.rewind_unplayed();
+        self.speed = speed;
     }
 
     /// 等速か（時間伸縮を使わない）。
@@ -662,6 +685,85 @@ mod tests {
         r.seek(100_000);
         let piece = r.render(800, &mut Vec::new()).unwrap();
         assert_eq!(piece.source_start, 100_000);
+    }
+
+    fn sine_renderer(rate: u32, seconds: u64, range: Option<PlayRange>) -> Renderer {
+        let frames = u64::from(rate) * seconds;
+        let reader = Sine {
+            rate,
+            frames,
+            hz: 200.0,
+        };
+        let range = range.unwrap_or(PlayRange {
+            start: 0,
+            end: frames,
+            looping: false,
+        });
+        Renderer::new(Box::new(reader), rate, 1, range).unwrap()
+    }
+
+    /// 再生中に速度を変えても、先読みしてまだ鳴らしていない音を飛ばさない（REV5-001）。
+    #[test]
+    fn changing_speed_mid_play_resumes_where_the_sound_was() {
+        for (from, to) in [(1.5_f32, 2.0_f32), (2.0, 1.0), (1.0, 3.0), (3.0, 0.5)] {
+            let mut kept = sine_renderer(16_000, 20, None);
+            let mut changed = sine_renderer(16_000, 20, None);
+            for r in [&mut kept, &mut changed] {
+                r.set_speed(from);
+                for _ in 0..10 {
+                    r.render(700, &mut Vec::new()).unwrap();
+                }
+            }
+            changed.set_speed(to);
+            let heard = kept.render(1, &mut Vec::new()).unwrap().source_start;
+            let resumed = changed.render(1, &mut Vec::new()).unwrap().source_start;
+            // 粒 1 つ（30 ms = 480 フレーム）ほどの差は許す。先読みのぶん（2 048 以上）飛ばない。
+            assert!(
+                resumed.abs_diff(heard) <= 600,
+                "{from}→{to}: 鳴っていた {heard}、再開 {resumed}"
+            );
+        }
+    }
+
+    /// 再生中に範囲を縮めても、新しい範囲の外の音を鳴らさない（REV5-002）。
+    #[test]
+    fn shrinking_the_range_mid_play_never_plays_beyond_it() {
+        let rate = 16_000;
+        let range = PlayRange {
+            start: 0,
+            end: u64::from(rate) * 20,
+            looping: true,
+        };
+        let mut r = sine_renderer(rate, 20, Some(range));
+        r.set_speed(2.0);
+        let mut heard = 0;
+        for _ in 0..10 {
+            heard = r.render(700, &mut Vec::new()).unwrap().source_start;
+        }
+        // 鳴っている位置の少し先で範囲を終える（先読みはその先まで進んでいる）。
+        let end = heard + 2_000;
+        r.set_range(
+            PlayRange {
+                start: 0,
+                end,
+                looping: true,
+            },
+            false,
+        );
+        let first = r.render(1, &mut Vec::new()).unwrap().source_start;
+        assert!(
+            first < end && first + 600 >= heard,
+            "続きから: {first}（鳴っていた {heard}）"
+        );
+        for _ in 0..40 {
+            let piece = r.render(400, &mut Vec::new()).unwrap();
+            assert!(
+                piece.source_start < end,
+                "範囲外 {}（終わり {end}）",
+                piece.source_start
+            );
+        }
+        assert!(r.position() <= end);
     }
 
     #[test]

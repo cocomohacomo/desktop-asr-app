@@ -164,13 +164,16 @@ export function clipboardText(
   });
 }
 
-/** Markdown の記号として読まれないようにする（行頭の見出し・引用・箇条書き・番号も）。 */
+/**
+ * Markdown の記号として読まれないようにする。行ごとに、行頭の見出し・引用・箇条書き・番号も文字にする
+ * （本文・見出し・メモに改行があっても、2 行目以降が構造にならない, REV5-004）。
+ */
 export function escapeMarkdown(text: string): string {
   return text
-    .replace(/[\\`*_[\]<>|]/g, (c) => `\\${c}`)
-    .replace(/^(\s*)([#>+-])/u, (_, space: string, mark: string) => `${space}\\${mark}`)
+    .replace(/[\\`*_[\]<>|~]/g, (c) => `\\${c}`)
+    .replace(/^([ \t]*)([#>+=-])/gmu, (_, space: string, mark: string) => `${space}\\${mark}`)
     // 番号付きの箇条書き（「1. 」「2) 」）は、数字の後ろの記号を文字にする。
-    .replace(/^(\s*\d+)([.)])/u, (_, number: string, mark: string) => `${number}\\${mark}`);
+    .replace(/^([ \t]*\d+)([.)])/gmu, (_, number: string, mark: string) => `${number}\\${mark}`);
 }
 
 /**

@@ -86,10 +86,17 @@ export function createTauriBackend(): Backend {
         if (active) handler();
       })
         .then((fn) => {
-          if (active) unlisten = fn;
-          else fn();
+          if (!active) {
+            fn();
+            return;
+          }
+          unlisten = fn;
+          // 受け取れるようになってから溜まっている分を取りに行く（REV5-003）。
+          handler();
         })
         .catch(() => {
+          // 知らせを受け取れなくても、起動時の分は開く。
+          if (active) handler();
           active = false;
         });
       return () => {

@@ -4,25 +4,46 @@
 //! - すでに起動しているときは、単一起動の仕組みが 2 つ目の起動の引数をここへ渡す。
 //!   主のウィンドウへ `open-files` を知らせ、UI が同じく `take_launch_files` で受け取る。
 //! - 開くのは UI の通常の手順（未保存の確認つき）。ここでは開かない。
+//! - 一度に開けるプロジェクトは 1 つなので、UI は受け取ったうち最後のものを開く（製品の仕様）。
+//!   溜めておくのは最近の [`MAX_PENDING`] 件まで、同じパスは 1 件にまとめる（REV5-005）。
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tauri::{AppHandle, Emitter, State};
 
-/// UI へ渡す前の .vdoc のパス。
+/// 溜めておくパスの上限（古いものから捨てる）。UI が受け取れないまま起動を繰り返されても増え続けない。
+pub const MAX_PENDING: usize = 16;
+
+/// UI へ渡す前の .vdoc のパス（古い順）。
 #[derive(Default)]
 pub struct LaunchFiles(Mutex<Vec<String>>);
 
 impl LaunchFiles {
     pub fn new(paths: Vec<String>) -> Self {
-        Self(Mutex::new(paths))
+        let files = Self::default();
+        files.push(paths);
+        files
+    }
+
+    /// 中身は文字列の並びだけなので、ほかのスレッドが途中で落ちても使い続けてよい（黙って捨てない）。
+    fn pending(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn push(&self, paths: Vec<String>) {
-        if let Ok(mut pending) = self.0.lock() {
-            pending.extend(paths);
+        let mut pending = self.pending();
+        for path in paths {
+            // 同じファイルは最後に開かれた順へ移す。
+            pending.retain(|p| p != &path);
+            pending.push(path);
         }
+        let excess = pending.len().saturating_sub(MAX_PENDING);
+        pending.drain(..excess);
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.pending())
     }
 }
 
@@ -67,17 +88,25 @@ pub fn forward(app: &AppHandle, args: Vec<String>, cwd: &str) {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 pub fn take_launch_files(state: State<'_, LaunchFiles>) -> Vec<String> {
-    state
-        .0
-        .lock()
-        .map(|mut pending| std::mem::take(&mut *pending))
-        .unwrap_or_default()
+    state.take()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::vdoc_paths;
+    use super::{LaunchFiles, MAX_PENDING, vdoc_paths};
     use std::path::Path;
+
+    #[test]
+    fn pending_files_are_deduplicated_and_capped() {
+        let files = LaunchFiles::new(vec!["a.vdoc".into(), "b.vdoc".into()]);
+        files.push(vec!["a.vdoc".into()]);
+        assert_eq!(files.take(), ["b.vdoc", "a.vdoc"]);
+        assert_eq!(files.take().len(), 0);
+        files.push((0..100).map(|i| format!("{i}.vdoc")).collect());
+        let kept = files.take();
+        assert_eq!(kept.len(), MAX_PENDING);
+        assert_eq!(kept.last().map(String::as_str), Some("99.vdoc"));
+    }
 
     #[test]
     fn only_vdoc_arguments_are_taken_and_relative_ones_resolved() {

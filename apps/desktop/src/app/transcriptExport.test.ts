@@ -181,4 +181,16 @@ describe("Markdown の書き出し", () => {
     expect(md).toBe("# t\n\n本文\n");
     expect(escapeMarkdown("- 項目 <b>")).toBe("\\- 項目 \\<b\\>");
   });
+
+  it("複数行でも 2 行目以降の行頭の記号を文字にする（REV5-004）", () => {
+    expect(escapeMarkdown("本文\n# 見出し\r\n- 箇条\n  > 引用\n12. 番号\n```")).toBe(
+      "本文\n\\# 見出し\r\n\\- 箇条\n  \\> 引用\n12\\. 番号\n\\`\\`\\`",
+    );
+    const md = toMarkdown("題", [{ speaker: "A", text: "一\n# 二", start: 0, end: 1, notes: ["メモ\n- 続き"] }], 16_000, {
+      speakers: false,
+      timestamps: false,
+    });
+    expect(md).toContain("一\n\\# 二");
+    expect(md).toContain("> ※ メモ\n\\- 続き");
+  });
 });

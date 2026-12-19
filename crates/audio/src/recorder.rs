@@ -969,6 +969,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         let _ = std::fs::remove_file(&path);
+        // PID は再利用されうるので、前回の欠落記録（.gaps）も残さない。
+        let _ = std::fs::remove_file(gaps_path(&path));
         path
     }
 

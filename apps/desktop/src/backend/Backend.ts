@@ -133,6 +133,9 @@ export interface Backend {
    * 起動時の引数と、起動中にもう一度開いたもの。無い（Mock）ときは扱わない。
    */
   takeLaunchFiles?(): Promise<string[]>;
-  /** 起動中に .vdoc が開かれたことを知らせる（中身は `takeLaunchFiles` で受け取る）。 */
+  /**
+   * 起動中に .vdoc が開かれたことを知らせる（中身は `takeLaunchFiles` で受け取る）。
+   * 受け取れるようになったら、まず 1 回呼ぶ（登録までに届いた分・起動時の分を取りこぼさない）。
+   */
   onOpenFiles?(handler: () => void): Unsubscribe;
 }

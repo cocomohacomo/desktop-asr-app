@@ -260,8 +260,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         })
         .catch(() => undefined);
     };
+    // 知らせの登録が済んでから溜まった分を取る（登録の前に届いた知らせを取りこぼさない, REV5-003）。
+    if (backend.onOpenFiles) return backend.onOpenFiles(openPending);
     openPending();
-    return backend.onOpenFiles?.(openPending);
+    return undefined;
   }, [backend]);
 
   const openLibraries = (tab: LibraryTab, from: Screen) => {

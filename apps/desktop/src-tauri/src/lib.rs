@@ -39,12 +39,7 @@ async fn execute_command(
     let core = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
         // 断られた操作は診断のログへ（種類だけ。引数には本文が入りうる）。
-        let debug = format!("{command:?}");
-        let kind = debug
-            .split([' ', '{', '('])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let kind = variant_name(&command);
         let result = core.execute(command);
         applog::rejected(&kind, &result);
         result
@@ -905,9 +900,50 @@ pub fn run() {
         });
 }
 
+/// 列挙の値の名前（`Debug` の先頭）だけを取る。名前を書き終えたところで書式化を打ち切るので、
+/// 本文などの大きな引数を文字列にしない（REV5-007）。
+fn variant_name<T: std::fmt::Debug>(value: &T) -> String {
+    use std::fmt::Write as _;
+
+    // 派生した Debug は最初の 1 回の書き込みで名前を書く（続けて「 {」「(」と中身）。
+    // 最初の書き込みだけを受け取り、以降は失敗を返して書式化を止める。
+    struct Head(String);
+    impl std::fmt::Write for Head {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let name = s.split([' ', '{', '(']).next().unwrap_or_default();
+            self.0.push_str(name);
+            Err(std::fmt::Error)
+        }
+    }
+    let mut head = Head(String::new());
+    let _ = write!(head, "{value:?}");
+    head.0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::portable_data_in;
+    use super::{portable_data_in, variant_name};
+
+    #[derive(Debug)]
+    #[allow(dead_code)] // 書式化の形だけを試す
+    enum Sample {
+        Unit,
+        Tuple(String),
+        Struct { text: String },
+    }
+
+    #[test]
+    fn variant_name_takes_only_the_name() {
+        assert_eq!(variant_name(&Sample::Unit), "Unit");
+        assert_eq!(variant_name(&Sample::Tuple("本文".repeat(10_000))), "Tuple");
+        assert_eq!(
+            variant_name(&Sample::Struct {
+                text: "本文".into()
+            }),
+            "Struct"
+        );
+        assert_eq!(variant_name(&contract::Command::Undo), "Undo");
+    }
 
     #[test]
     fn 欠けたモデルの案内は数件だけ示して入れ直しを勧める() {

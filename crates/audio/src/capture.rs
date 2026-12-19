@@ -165,6 +165,11 @@ impl MicSource {
     /// 入力デバイスを開いて取得を始める。`device_id` が無ければ既定のデバイス。
     /// `loopback:` で始まる ID は、その出力デバイス（`loopback:default` は既定の出力）の音を取る。
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
+        if orphaned_capture_threads() >= MAX_ORPHANS {
+            return Err(AudioError::Device(
+                "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
+            ));
+        }
         let (ready_tx, ready_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let shared = Arc::new(Shared::default());
@@ -326,13 +331,41 @@ impl MicSource {
     }
 }
 
+/// 片付けが終わらず手放した取得スレッドを、いくつまで許すか。超えたらデバイスを開かない
+/// （OS の音声の層が戻らない状態で開き直しを繰り返し、スレッドとストリームが増え続けないように, REV5-006）。
+const MAX_ORPHANS: usize = 2;
+
+/// 手放した取得スレッド。後から終わったものは開くときに片付ける。
+static ORPHANS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// 手放した取得スレッドのうち、終わったものを片付け、まだ終わらない数を返す。
+pub fn orphaned_capture_threads() -> usize {
+    let mut orphans = ORPHANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (finished, running): (Vec<_>, Vec<_>) =
+        orphans.drain(..).partition(JoinHandle::is_finished);
+    for worker in finished {
+        let _ = worker.join();
+    }
+    *orphans = running;
+    orphans.len()
+}
+
 /// 取得スレッドの終わりを `limit` まで待つ。終わらなければ手放す（OS のストリームの破棄が戻らない
 /// ことがあり、待ち続けると録音の停止・デバイスの切り替え・コアの応答まで止まる）。
 fn join_within(worker: JoinHandle<()>, limit: Duration) {
     let deadline = Instant::now() + limit;
     while !worker.is_finished() {
         if Instant::now() >= deadline {
-            eprintln!("audio: 録音デバイスの片付けが {limit:?} で終わらないため、待たずに進めます");
+            let mut orphans = ORPHANS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            orphans.push(worker);
+            eprintln!(
+                "audio: 録音デバイスの片付けが {limit:?} で終わらないため、待たずに進めます（終わっていないもの {} 件）",
+                orphans.len()
+            );
             return;
         }
         thread::sleep(Duration::from_millis(5));
@@ -555,10 +588,24 @@ mod tests {
     /// 片付けが戻らないストリームでも、録音の停止は上限で先へ進む。
     #[test]
     fn stuck_capture_thread_is_left_behind_after_the_limit() {
-        let stuck = thread::spawn(|| thread::sleep(Duration::from_secs(2)));
+        let release = Arc::new(AtomicBool::new(false));
+        let stuck_release = Arc::clone(&release);
+        let stuck = thread::spawn(move || {
+            while !stuck_release.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(2));
+            }
+        });
         let started = Instant::now();
         join_within(stuck, Duration::from_millis(50));
         assert!(started.elapsed() < Duration::from_secs(1));
+        // 手放したものは数えられ、終われば片付く（REV5-006）。
+        assert!(orphaned_capture_threads() >= 1);
+        release.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while orphaned_capture_threads() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(orphaned_capture_threads(), 0);
         let done = thread::spawn(|| {});
         join_within(done, Duration::from_secs(1));
     }
