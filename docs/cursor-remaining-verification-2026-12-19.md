@@ -359,6 +359,44 @@ Windows 実機の FAIL を次のように直した。**再試験は下の表の�
 - AUD-DEVICE-04: 発話から再生すると、再生モードが「停止」でも時計が 01:01.5〜01:02.1 の間で巻き戻って繰り返すように見えた（1 秒ごとの観察なので、発話の終わりで止まって再開した可能性もある）。
 - 「破棄して続行」で捨てた新規文書の録音（0:07・1:10・1:36・1:10 の 4 本）も、次の起動で復旧の候補に残る。音声を守る側の動きと考えられるが、利用者には「捨てたはずの録音」が出る。
 
+### セッション（2026-12-19 21:46–22:20 JST、bf83387 の Release）
+
+- 対象コミット: `bf8338714e00f9ee7919b1ffc066e06817088644`（文書は `origin/main` の `fcab995` で読んだ。取得時に作業ツリーは clean）
+- 成果物: Release run `50482277629`（workflow_dispatch、main、`bf83387`、成功）を `gh run download` で取得。SHA-256 は `SHA256SUMS.txt` とすべて一致
+  - NSIS `VDoc Studio_0.1.0_x64-setup.exe` `1f522931eb82d3cb6b2ddc02a417f32b970b4135f3ffd902255a2a7cdfb0fba9`
+  - MSI `VDoc Studio_0.1.0_x64_ja-JP.msi` `51d2a62c95deb9c245a7ba35818442b840ed7a2bedf02f22baa3b014876d1173`（ハッシュのみ）
+  - 持ち運び ZIP `desktop-asr-0.1.0-windows-x64-portable.zip` `3fa4db032ae129a62797bcdc6b46ff04b54a8ef34ff8ea6ee48c93e1095c7632`（展開した `desktop-asr.exe` は `E4E33B563137B7606A07DE9CA79B4F9D115A518796256E268EB0C3BF67802A8D`）
+  - インストールされた `desktop-asr.exe` は `A463091DC99F7A245FABFC110FB28B00A65E45F11E5144F3666AEA131B27C257`
+- ビルド: この PC ではしていない
+- PC・音声: 前回と同じ PC、Realtek の内蔵マイクとスピーカー。22:06 ごろ USB ヘッドセットがつながれ、OS の既定のマイクが `マイク (2- USB Headset + Microphone)` に変わった。その後の録音は設定で `内蔵マイク (Realtek High Definition Audio)` を選んで行った
+- 機能の項目は持ち運び ZIP（`D:\DX\verify-win-retest\zip\…\desktop-asr.exe`）、DIST-DEVICE-01 はインストール版で試した。操作のしかたは前のセッションと同じ（CDP・`WM_CLOSE`・`Stop-Process -Force`・`keybd_event` の実キー・PC の音は `ja_meeting_synth_16k.wav` の繰り返し再生）
+- 判定者: Claude Code（CLI、Windows 実機）。製品コードは変更していない
+- 証跡: スクリーンショットは `D:\DX\verify-win-retest\shots\`、操作の記録は `D:\DX\verify-win-retest\*.txt`（リポジトリには入れない）
+
+前のセッションの表は書き換えていない。
+
+| 試験 ID | 結果 | 対象コミット | 環境 | 証跡 | 備考 |
+|---|---|---|---|---|---|
+| DIST-DEVICE-01 | PASS | bf83387（NSIS） | Windows 実機・インストール版 | `dist01-installed-launch.png` | `/S` でユーザー単位にインストール（終了コード 0、約 1 分 30 秒）。`%LOCALAPPDATA%\VDoc Studio` に `desktop-asr.exe`・`asr\`・`licenses\`・`uninstall.exe`。`asr\models\seibunka\kana_kanji.tsv` あり。起動ログは `ASR: ライブラリ 0.20.0 … モデル …\VDoc Studio\asr` で、`seibunka_unavailable` は出ない。データは従来の `%LOCALAPPDATA%\app.desktop-asr.desktop` を使い、前の版の復旧の候補が出た。旧「Desktop ASR」（前回 DIST-DEVICE-02 で入れたもの）は消えず、アプリの一覧に「Desktop ASR」と「VDoc Studio」の 2 つが残る（下の備考）。SmartScreen は前回と同じく未確認 |
+| DIST-DEVICE-04 | PASS | bf83387（ZIP） | Windows 実機・持ち運び版 | `D:\DX\verify-win-retest\aud05-run.txt` | 展開して起動すると「持ち運び版: データは …\data」、`seibunka` の警告なし。`asr\models\seibunka\kana_kanji.tsv` と `asr\licenses\mozc_dictionary_oss.NOTICE.txt` あり。設定の「正文化（ケバ取り・整文）の既定」はオンで操作でき、「使えません」の表示はない。PC の音を認識したあともログに正文化の警告は出ない |
+| WIN-DEVICE-04 | PASS | bf83387 | Windows 実機 | `w04-after-undo.png` `w04-close-confirm.png` | 保存済みの `w04c.vdoc` に `Z` を打つと「未保存」、元に戻すで本文が保存時に戻ると「保存済み」に戻った（前回の指摘が直った）。やり直しで「未保存」、閉じると確認（キャンセル・保存せずに終了・保存して終了）、キャンセルで閉じない。元に戻して「保存済み」で閉じると確認なしで終了し、ファイルのハッシュは元のまま |
+| ED-DEVICE-13 | PASS | bf83387 | Windows 実機 | `ed13-editor-name-empty.png` `ed13-history-editor.png` | 未設定で欄は空、プレースホルダ `管理者`（rgb(117,117,117)）。空にして外しても空。本文を直して保存すると 21:52:19 の履歴の編集者は `管理者`、「記録のつながり: 正常」 |
+| WIN-DEVICE-01 | PASS | bf83387 | Windows 実機 | `w01-mini-reopened.png` | 小窓に録音ボタン・`00:00 待機中 マイク`・最新の 1 行。新規文書で録音すると 00:01→00:07、止めると最新の行が更新。閉じて開き直しても中身が出て、「本体のウィンドウを開く」が効いた |
+| AUD-DEVICE-05 | PASS | bf83387 | Windows 実機・ループバック | `aud05-after-stop.png` `aud05-audio-input.png` | 約 70 秒で停止、1.26 秒で戻った。ジャーナル 71.06 秒・48 kHz・欠落 0。タイムラインの末尾は 01:11。停止後に音声入力を開くと PC の音のデバイスが出て「確認中...」にならない（今回は道具の都合で停止の約 30 秒後に開いた。ED-DEVICE-02 用の録音の停止も 1.28 秒・1.49 秒で戻った） |
+| ED-DEVICE-02 | PASS | bf83387 | Windows 実機・Microsoft IME・ループバック | `ed02-final-during-compose.png` `ed02-compose-committed.png` `ed02-final-during-compose-cancel.png` `ed02-compose-cancelled.png` | `にほんご` の変換中に発話が 1→3 に増えても compositionend は出ず、Enter で 1 回だけ確定。`かいぎ` の変換中に 6→7 に増え、Esc で `かいぎ` は消え、`にほんご` と新しい発話は残った。1 回目の試行はミニウィンドウを開いたままで、本文に IME の入力が届かなかった（下の備考） |
+| AUD-DEVICE-04 | PASS | bf83387 | Windows 実機・ループバック | `aud04-home-after-kill.png` `aud04-recovered-opened.png` `D:\DX\verify-win-retest\aud04-playback.txt` | 22:01:17 に録音開始、22:02:39 に強制終了（タイトル `● 録音中 01:22`）。ジャーナル 82.07 秒・欠落 0。再起動後に有効長 1:22 の候補、復旧して開くと「音声がありません」なし、帯 352 px（約 82 秒＋端の余白）。保存して文字起こしすると 7 発話、最後は 01:13〜01:16。**巻き戻るように見えた点:** Alt+P（キャレット位置から再生）は再生モードを「セグメントループ」に切り替える仕様で、時計は 01:13.4→01:16.0 を繰り返し、モードの表示も「セグメントループ」になる。止めて（01:15.756）再開すると約 01:13.76 から再生した。聞き直し支援の「再開で戻す秒数」は既定の 2 秒（設定は未変更、`uiPrefs.ts` の既定）で、その分だけ戻っている。不具合ではない |
+| AUD-DEVICE-01 | PASS（5 分） | bf83387 | Windows 実機・内蔵マイク | `D:\DX\verify-win-retest\aud01b-rec.txt` `aud01-recovery-candidate.png` | 依頼どおり 5 分。22:13:05 開始、22:18:06 に停止、1.14 秒で戻り、8 秒を超えないので「停止を待っています」は出ない。ジャーナル 300.94 秒・48 kHz・欠落 0。タイムラインは 05:00 まで、16 発話。停止後すぐ音声入力の表示が出た。保存せずに終了すると確認が出て、ログに「終了: コアを止めています」、プロセスは約 25〜30 秒で消えた（前回の 30 分録音のあとは 15 秒以内）。再起動後に有効長 5:00 の候補が出た。1 回目（22:04:58 開始）は録音中に USB ヘッドセットがつながれて止まったので数えていない（下の備考） |
+| WIN-DEVICE-02 | PASS | bf83387 | Windows 実機・マイク・ループバック | `aud01b-rec.txt` | タイトルの時間は壁時計と 1 秒以内（57.0 秒で 00:56、67.9 秒で 01:07、強制終了の直前は 01:22）。停止後のタイムラインはジャーナルの長さと合う |
+
+件数: PASS 10。
+
+#### 再試験で気づいたこと（要確認。判定は変えない）
+
+- **録音中に既定のマイクが変わると録音が止まる（AUD-DEVICE-02 の範囲）。** 22:04:58 にマイク（OS の既定）で録音を始め、22:06:39 に USB ヘッドセットがつながれて OS の既定が変わると、`recordingDeviceLost: 録音デバイスを使えなくなりました: The stream configuration is no longer valid and must be rebuilt.。それまでに取得した音声は保持しています。` が出て録音が止まった。続けて再生も `playbackFailed`（再生デバイスを使えなくなりました）。その後の操作は人が行い、その録音は「破棄して続行」で捨てたと聞いている。そのため、この録音のジャーナル（約 101 秒）が残っていないことは不具合とはしない。ほかの捨てた録音のジャーナルは残っていたので、捨てたときに消えるかどうかの扱いが揃っているかは確かめたほうがよい。設定でマイクを「OS の既定」にしているときに既定が変わったら新しい既定へ切り替えて続けるかは、仕様として決める必要がある。
+- **ミニウィンドウを開いたままだと、主ウィンドウの本文に IME の入力が届かなかった。** 主ウィンドウを前に出し（SetForegroundWindow）、本文をクリックしてから `keybd_event` で打っても、変換も文字も入らなかった。ミニウィンドウを閉じると同じ操作で変換が始まった。常に手前のミニウィンドウがキーボードのフォーカスを持ったままになる可能性がある。人の手で、ミニウィンドウを開いたまま主ウィンドウの本文に打てるかを確かめる。
+- **設定のパネルを開いたまま主ウィンドウを閉じる要求を送ると、確認も出ず閉じもしなかった。** パネルを閉じてから送ると確認が出た。× ボタンで同じになるかは未確認。
+- **改名で上書きインストールにならない。** 「VDoc Studio」の NSIS は `%LOCALAPPDATA%\VDoc Studio` に入り、旧「Desktop ASR」（`%LOCALAPPDATA%\Desktop ASR`）は残る。データのフォルダ（`app.desktop-asr.desktop`）は共通なので設定・復旧の候補は引き継がれる。単一起動も共通なので、旧版と新版を同時には起動できない。DIST-DEVICE-02（上書きインストール）を新しい名前で試し直し、旧版を消す案内が要るか決める。
+
 ## 5. 完了の判断
 
 - P1 がすべて PASS、または「既知の制約」として理由と回避策を記録済み。
@@ -367,3 +405,4 @@ Windows 実機の FAIL を次のように直した。**再試験は下の表の�
 - 2026-12-19 の Linux プレビューでは P1 は BLOCKED のまま。出荷判定はできない。
 - 2026-12-19 の Windows 実機では P1 に FAIL が残り、出荷判定はできない。
 - 2026-12-19 19:06–20:02 の是正後の再試験（`81325d4`）では対象の FAIL はすべて PASS。DIST-DEVICE-01・04 は Release の失敗で BLOCKED のため、出荷判定はまだできない。
+- 2026-12-19 21:46–22:20 の `bf83387` の Release での再試験では、DIST-DEVICE-01・04 と WIN-DEVICE-04 の追加確認を含む対象の 10 項目がすべて PASS。P0/P1 の FAIL・再試験待ちは 0 件だが、BLOCKED / NOT RUN の P1 が残るので出荷判定はまだできない。
