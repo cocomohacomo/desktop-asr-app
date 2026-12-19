@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Read ASR source
         shell: bash
-        run: grep -E '^[A-Z_]+=' tools/package/asr-source.env | tr -d '\r' >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z0-9_]+=' tools/package/asr-source.env | tr -d '\r' >> "$GITHUB_ENV"
       - name: Check version
         shell: bash
         run: |
@@ -97,7 +97,7 @@ jobs:
           curl.exe -fsSL --retry 3 -o $archive $env:EN_MODEL_URL
           if ($LASTEXITCODE -ne 0) { throw '英語モデルを取得できません' }
           $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-          if ($hash -ne $env:EN_MODEL_SHA256.Trim()) { throw "英語モデルの SHA-256 が違います: $hash" }
+          if (-not $env:EN_MODEL_SHA256 -or $hash -ne $env:EN_MODEL_SHA256.Trim()) { throw "英語モデルの SHA-256 が違います: $hash" }
           $name = 'sherpa-onnx-zipformer-en-2023-06-26'
           $files = 'encoder-epoch-99-avg-1.int8.onnx,decoder-epoch-99-avg-1.int8.onnx,joiner-epoch-99-avg-1.int8.onnx,tokens.txt,README.md'
           $dst = Join-Path $env:RUNNER_TEMP 'asr-dist\models'
