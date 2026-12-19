@@ -46,11 +46,11 @@ pub use reader::{
 };
 pub use recorder::{
     RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
-    UnsavedTail, emergency_part_path, emergency_parts, gaps_path, read_gaps,
+    SourceSlot, UnsavedTail, emergency_part_path, emergency_parts, gaps_path, read_gaps,
     read_gaps_within_frames,
 };
 pub use resample::{ChannelResampler, Converter, StreamResampler, TARGET_RATE, to_target_rate};
-pub use source_adapters::{Metered, PickChannels, SILENCE_DBFS, peak_dbfs};
+pub use source_adapters::{Conform, Metered, PickChannels, SILENCE_DBFS, peak_dbfs};
 
 /// 書き込み失敗の分類（画面の案内を分けるため, AT-003）。
 #[derive(Debug, Clone, PartialEq, Eq)]

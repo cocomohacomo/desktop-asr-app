@@ -311,6 +311,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.38.0: 録音の一時停止。コマンド `PauseRecording`・`ResumeRecording`（録音していない・止めている途中は拒否、同じ状態への切り替えは何もしないで受け付ける）。`RecordingState` に `paused` を追加。一時停止中はデバイスを開いたまま入力を読み捨て、録音ファイル・認識・録音時間（`capturedUntil`）を進めない。欠落（`.gaps`）にもしない。再開すると止めた位置の直後に続けて書くので、文書の時間軸は一時停止の間を詰めた一本になる。一時停止中も録音の扱い（取り込み・認識・保存・二重録音は受けない）。止める（`StopRecording`）と録音は終わり、次の録音は新しい文書で始める（UI は内容のある文書なら保存の確認をしてから新しい文書にする）。
 
+契約 v0.39.0: 録音中のデバイスの変更。入力デバイスを失っても（USB ヘッドセットの抜き差し、OS の既定の変更など）録音を終えず、`paused` にして `recording.autoResume` を `waitingForDevice` にする（通知 `recordingDeviceChanged`、続けて失っても通知は 1 回）。コアは設定のデバイスを開き直し、開けなければ OS の既定を開く。開けたら `waitingForSound`（通知 `recordingDeviceRestored`）。新しいデバイスの形式は録音ファイルの形式に揃える。音を検出すると直前 0.3 秒を含めて自動で `recording` に戻り、`autoResume` は無くなる（通知 `recordingAutoResumed`）。`waitingForDevice` の間の `ResumeRecording` は `locked` で拒否する。手で一時停止・再開すると自動の再開はやめる。停止はいつでもできる。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

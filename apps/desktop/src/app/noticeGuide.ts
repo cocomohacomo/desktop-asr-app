@@ -53,6 +53,11 @@ const GUIDES: Record<string, NoticeGuide> = {
     next: "デバイスをつなぎ直すか、設定の「音声入力デバイス」で選び直してから録音を再開してください。",
     action: "openSettings",
   },
+  recordingDeviceChanged: {
+    impact: "録音デバイスを使えなくなったため、録音を一時停止しました。",
+    preserved: "それまでに取得した音声は保持しています。",
+    next: "新しいマイクを開き直し、声を検出したら自動で同じ文書に続けて録ります。録音を終えるときは停止してください。",
+  },
   recordingPersistFailed: {
     impact: "録音は続けていますが、録音ファイルへ書き込めていません。",
     preserved: "取得した音声はメモリ上に保持しています（上限まで）。",

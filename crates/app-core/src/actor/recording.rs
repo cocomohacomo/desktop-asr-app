@@ -1,13 +1,16 @@
 //! アクターの録音（開始・終了・録音器からの知らせ）。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self};
+use std::time::Duration;
 
 use asr_adapter::Delivery;
-use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers};
+use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, SourceSlot};
 use contract::{Command, CommandResult, CoreEvent, SamplePos, StreamEvent};
 
+use super::level_test::prepare_source;
 use super::{Actor, Message, guarded, unavailable};
 use crate::Recognizer;
 use crate::recording::RecordingStart;
@@ -58,6 +61,8 @@ impl Actor {
             .clone_from(&self.services.emergency_dir);
         let recognizer = self.recording_recognizer();
         // 認識モードが mix 以外なら、多チャンネルを分けたまま認識へ渡す。
+        // デバイスを失っても止めず、一時停止して開き直す（音を検出したら自動で再開）。
+        config.survive_source_loss = true;
         config.keep_channels = recognizer.as_ref().is_some_and(|r| r.keeps_channels());
         let channels = if config.keep_channels {
             source.channels().max(1)
@@ -139,6 +144,7 @@ impl Actor {
 
     /// 録音スレッドを止め、録音中の認識を確定させる（待つ処理は別スレッドで行う）。
     pub(super) fn finish_recording(&mut self) {
+        self.cancel_reopen();
         let Some(recorder) = self.recorder.take() else {
             return;
         };
@@ -202,6 +208,16 @@ impl Actor {
                 self.finish_recording();
                 events
             }
+            RecorderEvent::SourceLost(message) => {
+                let events = self.core.recording_source_lost(&message);
+                self.spawn_reopen();
+                events
+            }
+            RecorderEvent::SourceRestored { device } => {
+                self.cancel_reopen();
+                self.core.recording_source_restored(device)
+            }
+            RecorderEvent::AutoResumed => self.core.recording_auto_resumed(),
             RecorderEvent::Spilled { path, at } => self.core.recording_spilled(&path, at),
             RecorderEvent::InputOverrun { at, frames } => self.core.recording_overrun(at, frames),
             RecorderEvent::UnsavedLimit { frames } => {
@@ -222,7 +238,67 @@ impl Actor {
     }
 }
 
+/// 入力デバイスを開き直す間隔。
+const REOPEN_INTERVAL: Duration = Duration::from_millis(500);
+
 impl Actor {
+    fn cancel_reopen(&mut self) {
+        if let Some(cancel) = self.reopen.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    /// 失った入力デバイスを別スレッドで開き直し、録音器へ渡す。
+    /// 設定のデバイスを開けなければ OS の既定の入力を開く（USB ヘッドセットの抜き差しなど）。
+    fn spawn_reopen(&mut self) {
+        self.cancel_reopen();
+        let (Some(recorder), Some(microphone)) = (&self.recorder, self.services.microphone.clone())
+        else {
+            return;
+        };
+        let slot: SourceSlot = recorder.source_slot();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.reopen = Some(Arc::clone(&cancel));
+        let device = self.core.input_device().map(str::to_owned);
+        let channels = self.core.input_channels().map(<[u16]>::to_vec);
+        let sender = self.sender.clone();
+        let spawned = thread::Builder::new()
+            .name("recording-reopen".into())
+            .spawn(move || {
+                let mut reported = false;
+                while !cancel.load(Ordering::Acquire) {
+                    thread::sleep(REOPEN_INTERVAL);
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let opened = match microphone.open_device(device.as_deref()) {
+                        Ok(source) => prepare_source(source, channels.as_deref(), sender.clone()),
+                        Err(e) if device.is_some() => microphone
+                            .open_device(None)
+                            .map_err(|fallback| format!("{e} / {fallback}"))
+                            .and_then(|source| prepare_source(source, None, sender.clone())),
+                        Err(e) => Err(e),
+                    };
+                    match opened {
+                        Ok(source) => {
+                            slot.offer(source);
+                            return;
+                        }
+                        Err(e) if !reported => {
+                            reported = true;
+                            eprintln!(
+                                "app-core: 入力デバイスをまだ開けません（開き直しを続けます）: {e}"
+                            );
+                        }
+                        Err(_) => {}
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("app-core: 入力デバイスを開き直すスレッドを起動できません: {e}");
+        }
+    }
+
     /// 録音中に認識へ渡せなかった区間を、空いたら 1 つずつ再認識する（認識結果の欠けを補う）。
     pub(super) fn start_catchup(&mut self) -> Vec<CoreEvent> {
         if self.core.recording().is_some() || self.core.recognition_busy() {

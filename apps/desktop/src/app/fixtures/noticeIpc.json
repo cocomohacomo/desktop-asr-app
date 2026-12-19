@@ -327,9 +327,27 @@
       "type": "Notice"
     },
     {
-      "code": "recordingDeviceLost",
+      "code": "recordingAutoResumed",
       "level": "warning",
+      "message": "recordingAutoResumed の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "recordingDeviceChanged",
+      "level": "error",
+      "message": "recordingDeviceChanged の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "recordingDeviceLost",
+      "level": "info",
       "message": "recordingDeviceLost の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "recordingDeviceRestored",
+      "level": "warning",
+      "message": "recordingDeviceRestored の詳細",
       "type": "Notice"
     },
     {

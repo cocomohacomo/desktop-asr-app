@@ -40,6 +40,20 @@ pub struct RecordingStatus {
     pub persisted_until: Option<SamplePos>,
     /// 録音状態とは別に持つ（16.26.2）。
     pub persistence: PersistenceState,
+    /// 自動で再開する一時停止（録音中にデバイスが使えなくなった）。無ければ利用者の一時停止か、一時停止していない。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resume: Option<AutoResume>,
+}
+
+/// 録音中にデバイスが使えなくなって一時停止したときの、自動の再開を待つ段階。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoResume {
+    /// 入力デバイスを開き直している（既定のデバイス、選んだデバイスが無ければ既定）。
+    WaitingForDevice,
+    /// 新しいデバイスを開いた。音を検出したら録音を再開する。
+    WaitingForSound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -163,6 +177,7 @@ impl StatusView {
                 captured_until: None,
                 persisted_until: None,
                 persistence: PersistenceState::Ok,
+                auto_resume: None,
             },
             engines: EngineStatus {
                 live: LiveEngineState::Preparing,

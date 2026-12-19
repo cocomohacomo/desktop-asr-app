@@ -65,6 +65,10 @@ pub struct RecorderConfig {
     pub spill_after: Duration,
     /// ASR へ渡す音声のチャンネルを分けたままにする（2 チャンネル以上のとき。既定は mono）。
     pub keep_channels: bool,
+    /// 音源が使えなくなっても録音を終えない（デバイスの抜き差し・既定の切り替え）。
+    /// 一時停止して [`RecorderEvent::SourceLost`] を送り、[`SourceSlot::offer`] で新しい音源を
+    /// 受け取ったら、音を検出したところで自動で再開する。`false` なら従来どおり終える。
+    pub survive_source_loss: bool,
 }
 
 impl RecorderConfig {
@@ -77,6 +81,7 @@ impl RecorderConfig {
             emergency_dir: None,
             spill_after: Duration::from_secs(10),
             keep_channels: false,
+            survive_source_loss: false,
             created_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
@@ -101,9 +106,83 @@ pub enum RecorderEvent {
     Spilled { path: PathBuf, at: u64 },
     /// ディスクに書けないまま、メモリに持てる上限に達した。録音を止める（続いて `Stopped`）。
     UnsavedLimit { frames: u64 },
+    /// 音源が使えなくなり、一時停止した（`survive_source_loss` のとき）。録音は続いており、
+    /// 新しい音源を [`SourceSlot::offer`] で渡すと、音を検出したところで再開する。
+    SourceLost(String),
+    /// 渡された新しい音源で入力を受け始めた（まだ一時停止中。音を検出したら `AutoResumed`）。
+    SourceRestored { device: Option<String> },
+    /// 一時停止中に音を検出し、自動で再開した（直前の短い音も含めて書いた）。
+    AutoResumed,
     /// 録音が終わった。
     Stopped(RecordedAudio),
 }
+
+/// 録音器へ新しい音源を渡す口（別スレッドからデバイスを開き直して渡す）。
+#[derive(Clone, Default)]
+pub struct SourceSlot(Arc<std::sync::Mutex<Option<Box<dyn Source>>>>);
+
+impl std::fmt::Debug for SourceSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceSlot").finish_non_exhaustive()
+    }
+}
+
+impl SourceSlot {
+    /// 新しい音源を渡す（録音ファイルの形式へは録音器が合わせる）。前に渡してまだ使っていない音源は止めて捨てる。
+    pub fn offer(&self, source: Box<dyn Source>) {
+        let previous = match self.0.lock() {
+            Ok(mut slot) => slot.replace(source),
+            Err(poisoned) => poisoned.into_inner().replace(source),
+        };
+        if let Some(mut previous) = previous {
+            previous.stop();
+        }
+    }
+
+    fn take(&self) -> Option<Box<dyn Source>> {
+        match self.0.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        }
+    }
+}
+
+/// 音源を失った後、新しい音源が来るまでの代わり（何も出さない。止めれば終わる）。
+struct NoInput {
+    rate: u32,
+    channels: u16,
+    ended: bool,
+}
+
+impl Source for NoInput {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn read(&mut self, _out: &mut Vec<f32>, wait: Duration) -> SourceRead {
+        if self.ended {
+            return SourceRead::Ended;
+        }
+        thread::sleep(wait);
+        SourceRead::Ok
+    }
+    fn stop(&mut self) {
+        self.ended = true;
+    }
+}
+
+fn duration_frames(duration: Duration, rate: u32) -> u64 {
+    u64::try_from(duration.as_millis() * u128::from(rate) / 1000).unwrap_or(u64::MAX)
+}
+
+/// 自動で再開する音の大きさ（RMS）。内蔵マイクの部屋の雑音より大きく、普通の話し声より小さい。
+const RESUME_RMS: f32 = 0.02;
+/// この長さだけ音が続いたら再開する（クリック音などで再開しない）。
+const RESUME_AFTER: Duration = Duration::from_millis(100);
+/// 再開するとき、直前のこの長さも書く（話し始めを切らない）。
+const RESUME_PREROLL: Duration = Duration::from_millis(300);
 
 /// 終わった録音。
 #[derive(Debug, Clone, PartialEq)]
@@ -497,6 +576,9 @@ impl std::fmt::Debug for RecorderHandlers {
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    /// 一時停止中に音を検出したら自動で再開する（音源を失ったとき）。
+    resume_armed: Arc<AtomicBool>,
+    slot: SourceSlot,
     worker: Option<JoinHandle<()>>,
     format: JournalFormat,
     device: Option<String>,
@@ -518,6 +600,8 @@ impl Recorder {
         let device = source.device_name();
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        let resume_armed = Arc::new(AtomicBool::new(false));
+        let slot = SourceSlot::default();
         let max_unsaved_frames =
             u64::try_from(config.max_unsaved.as_millis() * u128::from(format.sample_rate) / 1000)
                 .unwrap_or(u64::MAX);
@@ -539,6 +623,11 @@ impl Recorder {
             handlers,
             stop: Arc::clone(&stop),
             paused: Arc::clone(&paused),
+            resume_armed: Arc::clone(&resume_armed),
+            slot: slot.clone(),
+            survive_source_loss: config.survive_source_loss,
+            preroll: std::collections::VecDeque::new(),
+            loud_frames: 0,
             interval: config.persist_interval,
             path: config.journal_path.clone(),
             failed: false,
@@ -550,6 +639,8 @@ impl Recorder {
         Ok(Self {
             stop,
             paused,
+            resume_armed,
+            slot,
             worker: Some(worker),
             format,
             device,
@@ -571,8 +662,15 @@ impl Recorder {
 
     /// 一時停止する・再開する。一時停止中はデバイスを開いたまま入力を読み捨てる（ジャーナルにも
     /// 認識にも渡さず、時間軸も進めない）。再開すると、止めた位置の直後に続けて書く。
+    /// 利用者の操作なので、音源を失ったときの自動の再開はやめる。
     pub fn set_paused(&self, paused: bool) {
+        self.resume_armed.store(false, Ordering::Release);
         self.paused.store(paused, Ordering::Release);
+    }
+
+    /// 新しい音源を渡す口（`survive_source_loss` で音源を失ったとき）。
+    pub fn source_slot(&self) -> SourceSlot {
+        self.slot.clone()
     }
 
     /// 止める合図だけを送る（待たない）。
@@ -601,6 +699,13 @@ struct Worker {
     handlers: RecorderHandlers,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    resume_armed: Arc<AtomicBool>,
+    slot: SourceSlot,
+    survive_source_loss: bool,
+    /// 自動で再開する前の直前の音（インターリーブ、最大 `RESUME_PREROLL`）。
+    preroll: std::collections::VecDeque<f32>,
+    /// 続けて大きかったフレーム数（自動で再開する判定）。
+    loud_frames: u64,
     interval: Duration,
     path: PathBuf,
     failed: bool,
@@ -693,6 +798,9 @@ impl Worker {
             if self.paused.load(Ordering::Acquire) {
                 // 一時停止中の入力と、その間に音源が捨てた分は録音に入れない（欠落でもない）。
                 self.dropped_seen = self.source.dropped_frames();
+                if !stopping {
+                    self.watch_for_sound(&buffer);
+                }
             } else {
                 self.take(&buffer);
                 self.fill_dropped();
@@ -700,10 +808,16 @@ impl Worker {
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
                 SourceRead::Ok | SourceRead::Ended => break,
+                SourceRead::Failed(message) if self.survive_source_loss && !stopping => {
+                    self.lose_source(message);
+                }
                 SourceRead::Failed(message) => {
                     self.emit_event(RecorderEvent::SourceFailed(message));
                     break;
                 }
+            }
+            if !stopping {
+                self.install_offered_source();
             }
             if last_persist.elapsed() >= self.interval {
                 last_persist = Instant::now();
@@ -721,6 +835,82 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// 音源を失った: 一時停止し、新しい音源が来て音を検出したら自動で再開する。
+    fn lose_source(&mut self, message: String) {
+        let _ = catch_unwind(AssertUnwindSafe(|| self.source.stop()));
+        let format = self.journal.format();
+        self.source = Box::new(NoInput {
+            rate: format.sample_rate,
+            channels: format.channels,
+            ended: false,
+        });
+        self.dropped_seen = 0;
+        self.paused.store(true, Ordering::Release);
+        self.resume_armed.store(true, Ordering::Release);
+        self.preroll.clear();
+        self.loud_frames = 0;
+        self.emit_event(RecorderEvent::SourceLost(message));
+    }
+
+    /// 渡された新しい音源があれば、録音ファイルの形式に合わせて使い始める。
+    fn install_offered_source(&mut self) {
+        let Some(offered) = self.slot.take() else {
+            return;
+        };
+        let format = self.journal.format();
+        let device = offered.device_name();
+        match crate::source_adapters::Conform::wrap(offered, format.sample_rate, format.channels) {
+            Ok(source) => {
+                let _ = catch_unwind(AssertUnwindSafe(|| self.source.stop()));
+                self.source = source;
+                self.dropped_seen = self.source.dropped_frames();
+                self.preroll.clear();
+                self.loud_frames = 0;
+                self.emit_event(RecorderEvent::SourceRestored { device });
+            }
+            Err(e) => eprintln!("audio: 新しい音源を録音の形式に合わせられません: {e}"),
+        }
+    }
+
+    /// 一時停止中（自動で再開するとき）: 音が続いたら、直前の音も含めて書いて再開する。
+    fn watch_for_sound(&mut self, samples: &[f32]) {
+        if samples.is_empty() || !self.resume_armed.load(Ordering::Acquire) {
+            return;
+        }
+        let format = self.journal.format();
+        let channels = usize::from(format.channels.max(1));
+        let keep = usize::try_from(duration_frames(RESUME_PREROLL, format.sample_rate))
+            .unwrap_or(usize::MAX / 4)
+            * channels;
+        self.preroll.extend(samples.iter().copied());
+        let excess = self.preroll.len().saturating_sub(keep);
+        self.preroll.drain(..excess);
+        #[allow(clippy::cast_precision_loss)] // 音の大きさの目安
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        let frames = (samples.len() / channels) as u64;
+        self.loud_frames = if rms >= RESUME_RMS {
+            self.loud_frames + frames
+        } else {
+            0
+        };
+        if self.loud_frames < duration_frames(RESUME_AFTER, format.sample_rate) {
+            return;
+        }
+        // 利用者が同時に操作していたら、そちらを優先する（再開の合図が残っているときだけ）。
+        if self
+            .resume_armed
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.paused.store(false, Ordering::Release);
+        let preroll: Vec<f32> = self.preroll.drain(..).collect();
+        self.loud_frames = 0;
+        self.take(&preroll);
+        self.emit_event(RecorderEvent::AutoResumed);
     }
 
     fn read_source(
@@ -1119,6 +1309,139 @@ mod tests {
         assert!(audio.gaps.is_empty(), "一時停止は欠落ではない");
         assert_eq!(recover(&path).unwrap().frames, audio.captured);
         assert_eq!(pcm.lock().unwrap().len() as u64, audio.captured);
+    }
+
+    /// `quiet` 回は静か、その後は大きい音を 160 フレームずつ出す音源（`fail_after` 回で失敗もできる）。
+    struct Levels {
+        rate: u32,
+        channels: u16,
+        reads: usize,
+        quiet: usize,
+        fail_after: Option<usize>,
+        stopped: bool,
+    }
+
+    impl Source for Levels {
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn device_name(&self) -> Option<String> {
+            Some(format!("{} Hz", self.rate))
+        }
+        fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
+            if self.stopped {
+                return SourceRead::Ended;
+            }
+            self.reads += 1;
+            if self.fail_after.is_some_and(|n| self.reads > n) {
+                return SourceRead::Failed("デバイスが外れました".into());
+            }
+            thread::sleep(Duration::from_millis(2));
+            let level = if self.reads <= self.quiet { 0.001 } else { 0.3 };
+            out.extend(std::iter::repeat_n(level, 160 * usize::from(self.channels)));
+            SourceRead::Ok
+        }
+        fn stop(&mut self) {
+            self.stopped = true;
+        }
+    }
+
+    #[test]
+    fn lost_source_pauses_and_a_new_source_resumes_on_sound() {
+        let path = temp("lost.jrn");
+        let (handlers, (rx, _pcm)) = handlers();
+        let mut config = RecorderConfig::new(&path);
+        config.persist_interval = Duration::from_millis(1);
+        config.survive_source_loss = true;
+        let first = Levels {
+            rate: 16_000,
+            channels: 1,
+            reads: 0,
+            quiet: 0,
+            fail_after: Some(20),
+            stopped: false,
+        };
+        let recorder = Recorder::start(Box::new(first), &config, handlers).unwrap();
+        let mut seen = Vec::new();
+        let mut wait_event = |want: &dyn Fn(&RecorderEvent) -> bool| loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("知らせが届かない");
+            let hit = want(&event);
+            seen.push(event);
+            if hit {
+                return;
+            }
+        };
+        wait_event(&|e| matches!(e, RecorderEvent::SourceLost(_)));
+        // 別のレート・チャンネルのデバイスでも、録音ファイルの形式に合わせて続ける。
+        recorder.source_slot().offer(Box::new(Levels {
+            rate: 48_000,
+            channels: 2,
+            reads: 0,
+            quiet: 30,
+            fail_after: None,
+            stopped: false,
+        }));
+        wait_event(
+            &|e| matches!(e, RecorderEvent::SourceRestored { device } if device.as_deref() == Some("48000 Hz")),
+        );
+        wait_event(&|e| matches!(e, RecorderEvent::AutoResumed));
+        thread::sleep(Duration::from_millis(50));
+        recorder.stop();
+        let (_, audio) = wait_stopped(&rx);
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::SourceFailed(_)))
+        );
+        assert_eq!(audio.format.sample_rate, 16_000);
+        assert_eq!(audio.format.channels, 1);
+        assert!(audio.gaps.is_empty(), "デバイスの切り替えは欠落ではない");
+        // 失う前の 20 回分（3200 フレーム）に、再開後の音（直前の音を含む）が続く。
+        assert!(audio.captured > 3_200, "再開後も書く: {}", audio.captured);
+        assert_eq!(recover(&path).unwrap().frames, audio.captured);
+    }
+
+    #[test]
+    fn manual_pause_after_a_lost_source_is_not_resumed_by_sound() {
+        let path = temp("lost-manual.jrn");
+        let (handlers, (rx, _pcm)) = handlers();
+        let mut config = RecorderConfig::new(&path);
+        config.persist_interval = Duration::from_millis(1);
+        config.survive_source_loss = true;
+        let first = Levels {
+            rate: 16_000,
+            channels: 1,
+            reads: 0,
+            quiet: 0,
+            fail_after: Some(5),
+            stopped: false,
+        };
+        let recorder = Recorder::start(Box::new(first), &config, handlers).unwrap();
+        loop {
+            if let Ok(RecorderEvent::SourceLost(_)) = rx.recv_timeout(Duration::from_secs(5)) {
+                break;
+            }
+        }
+        // 利用者が一時停止を選んだら、音がしても勝手に再開しない。
+        recorder.set_paused(true);
+        recorder.source_slot().offer(Box::new(Levels {
+            rate: 16_000,
+            channels: 1,
+            reads: 0,
+            quiet: 0,
+            fail_after: None,
+            stopped: false,
+        }));
+        thread::sleep(Duration::from_millis(200));
+        recorder.stop();
+        let (seen, audio) = wait_stopped(&rx);
+        assert!(!seen.iter().any(|e| matches!(e, RecorderEvent::AutoResumed)));
+        assert_eq!(audio.captured, 800);
     }
 
     #[test]

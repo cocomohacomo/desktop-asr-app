@@ -305,6 +305,9 @@ export function MainEditor({
   }, [saveState, lastSavedAt, session.notices]);
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
   const paused = recordingState === "paused";
+  // マイクを失って開き直している間は再開できない（開けたら音で自動再開）。
+  const waitingDevice =
+    session.status?.recording.autoResume === "waitingForDevice";
   const recording = recordingState === "recording" || paused;
   const hasContent = (session.document?.segments.length ?? 0) > 0;
   const saving = session.status?.save.state === "saving";
@@ -368,6 +371,7 @@ export function MainEditor({
           outlined
           tone="recording"
           pressed={paused}
+          disabled={paused && waitingDevice}
           onClick={() =>
             void session.run({
               type: paused ? "ResumeRecording" : "PauseRecording",

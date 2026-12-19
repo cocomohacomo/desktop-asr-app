@@ -51,6 +51,12 @@ export function recordingLabel(status: StatusView, stalled: boolean): string {
     case "recording":
       return "録音中";
     case "paused":
+      if (status.recording.autoResume === "waitingForDevice") {
+        return "マイクが変わったため一時停止中（入力デバイスを開き直しています）";
+      }
+      if (status.recording.autoResume === "waitingForSound") {
+        return "マイクが変わったため一時停止中（音を検出したら自動で再開します）";
+      }
       return "録音を一時停止中（再開すると続けて録ります）";
     case "starting":
       return "録音を開始しています";

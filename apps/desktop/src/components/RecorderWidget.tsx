@@ -32,6 +32,9 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   // 一時停止中も録音の扱い（ボタンは「止める」）。
   const recording = state === "recording" || paused;
   const busy = state === "starting" || state === "stopping";
+  // マイクを失って開き直している間は再開できない（開けたら音で自動再開）。
+  const waitingDevice =
+    session.status?.recording.autoResume === "waitingForDevice";
   const active = recordingActive(state);
   const rate = session.document?.audio?.sampleRate ?? 16_000;
   const source = activeSource(session.inputDevices);
@@ -90,7 +93,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             type="button"
             className={styles.icon}
             onClick={togglePause}
-            disabled={busy}
+            disabled={busy || (paused && waitingDevice)}
             aria-pressed={paused}
             aria-label={paused ? "録音を再開する" : "録音を一時停止する"}
             title={paused ? "録音を再開する" : "録音を一時停止する"}

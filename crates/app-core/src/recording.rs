@@ -7,8 +7,8 @@
 
 use audio::{IoFailure, RecordedAudio};
 use contract::{
-    AudioInfo, CommandResult, CoreEvent, NoticeLevel, PersistenceState, RecordingState, RejectCode,
-    SamplePos, StatusView,
+    AudioInfo, AutoResume, CommandResult, CoreEvent, NoticeLevel, PersistenceState, RecordingState,
+    RejectCode, SamplePos, StatusView,
 };
 use domain::{JobId, SampleRate};
 
@@ -36,6 +36,8 @@ pub struct RecordingSession {
     pub persisted: u64,
     pub persistence_failed: bool,
     pub phase: RecordingPhase,
+    /// デバイスが使えなくなって一時停止し、自動の再開を待っている。
+    pub auto_resume: Option<AutoResume>,
     /// 入力の欠落を知らせた（録音ごとに 1 回）。
     pub overrun_reported: bool,
     /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
@@ -119,6 +121,7 @@ impl Core {
             persistence_failed: false,
             overrun_reported: false,
             phase: RecordingPhase::Recording,
+            auto_resume: None,
             job: job.map(|j| j.id),
         });
         events.extend(self.audio_snapshot());
@@ -145,12 +148,23 @@ impl Core {
     pub fn set_recording_paused(&mut self, paused: bool) -> (CommandResult, Vec<CoreEvent>) {
         match &mut self.recording {
             Some(session) if session.phase != RecordingPhase::Stopping => {
+                if !paused && session.auto_resume == Some(AutoResume::WaitingForDevice) {
+                    return (
+                        CommandResult::rejected(
+                            RejectCode::Locked,
+                            "入力デバイスを開き直しています。開けたら、音を検出して自動で再開します。",
+                        ),
+                        Vec::new(),
+                    );
+                }
                 let phase = if paused {
                     RecordingPhase::Paused
                 } else {
                     RecordingPhase::Recording
                 };
-                if session.phase == phase {
+                // 利用者の操作なので、自動の再開はやめる。
+                let was_auto = session.auto_resume.take().is_some();
+                if session.phase == phase && !was_auto {
                     return (CommandResult::Accepted, Vec::new());
                 }
                 session.phase = phase;
@@ -165,6 +179,79 @@ impl Core {
                 Vec::new(),
             ),
         }
+    }
+
+    /// 録音デバイスが使えなくなった: 一時停止し、開き直して音を検出したら自動で再開する。
+    pub fn recording_source_lost(&mut self, message: &str) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        if session.phase == RecordingPhase::Stopping {
+            return Vec::new();
+        }
+        session.phase = RecordingPhase::Paused;
+        // 開き直したデバイスもすぐ失うことがある。知らせは最初の 1 回だけにする。
+        let first = session.auto_resume.is_none();
+        session.auto_resume = Some(AutoResume::WaitingForDevice);
+        if !first {
+            return vec![self.status_event()];
+        }
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Warning,
+                code: "recordingDeviceChanged".into(),
+                message: format!(
+                    "録音デバイスを使えなくなったため、録音を一時停止しました（{message}）。入力デバイスを開き直し、音を検出したら自動で同じ文書に続けて録ります。録った音声は保持しています。"
+                ),
+            },
+        ]
+    }
+
+    /// 開き直した入力デバイスで入力を受け始めた（まだ一時停止中）。
+    pub fn recording_source_restored(&mut self, device: Option<String>) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        let auto = session.auto_resume.is_some();
+        if auto {
+            session.auto_resume = Some(AutoResume::WaitingForSound);
+        }
+        let name = device.clone().unwrap_or_else(|| "既定の入力".into());
+        session.device = device;
+        let message = if auto {
+            format!("入力デバイス「{name}」を開きました。音を検出したら録音を再開します。")
+        } else {
+            format!("入力デバイス「{name}」を開きました。再開すると、同じ文書に続けて録ります。")
+        };
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "recordingDeviceRestored".into(),
+                message,
+            },
+        ]
+    }
+
+    /// 一時停止中に音を検出し、録音器が自動で再開した。
+    pub fn recording_auto_resumed(&mut self) -> Vec<CoreEvent> {
+        let Some(session) = &mut self.recording else {
+            return Vec::new();
+        };
+        if session.phase != RecordingPhase::Paused || session.auto_resume.is_none() {
+            return Vec::new();
+        }
+        session.phase = RecordingPhase::Recording;
+        session.auto_resume = None;
+        vec![
+            self.status_event(),
+            CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "recordingAutoResumed".into(),
+                message: "音を検出したので、録音を再開しました。".into(),
+            },
+        ]
     }
 
     /// 取得済み・永続化済みの境界が進んだ。
@@ -376,6 +463,7 @@ impl Core {
         recording.channels = Some(session.channels);
         recording.captured_until = Some(SamplePos(session.captured));
         recording.persisted_until = Some(SamplePos(session.persisted));
+        recording.auto_resume = session.auto_resume;
         recording.persistence = if session.persistence_failed {
             PersistenceState::Failed
         } else {

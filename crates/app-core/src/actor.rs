@@ -994,6 +994,8 @@ struct Actor {
     next_start_token: u64,
     next_recovery_token: u64,
     recorder: Option<Recorder>,
+    /// 録音中に失った入力デバイスを開き直すスレッドの取り消し印。
+    reopen: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// 録音前の入力レベルの確認（A4）。
     level_test: Option<level_test::LevelTest>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
@@ -1048,6 +1050,7 @@ impl Actor {
             next_start_token: 1,
             next_recovery_token: 1,
             recorder: None,
+            reopen: None,
             level_test: None,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
@@ -3187,6 +3190,7 @@ impl CoreHandle {
             next_start_token: 1,
             next_recovery_token: 1,
             recorder: None,
+            reopen: None,
             level_test: None,
             recording_stops: Vec::new(),
             shutdown_deadline: None,

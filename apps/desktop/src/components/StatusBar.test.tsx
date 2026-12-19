@@ -27,4 +27,18 @@ describe("recordingLabel", () => {
   it("停止後は録音停止", () => {
     expect(recordingLabel(idleStatus(), true)).toBe("録音停止");
   });
+
+  it("マイクが変わった一時停止は、開き直し中と音待ちを分けて出す", () => {
+    const status = idleStatus();
+    status.recording = {
+      ...status.recording,
+      state: "paused",
+      autoResume: "waitingForDevice",
+    };
+    expect(recordingLabel(status, false)).toContain("開き直しています");
+    status.recording.autoResume = "waitingForSound";
+    expect(recordingLabel(status, false)).toContain("音を検出したら自動で再開");
+    status.recording.autoResume = undefined;
+    expect(recordingLabel(status, false)).toContain("再開すると続けて録ります");
+  });
 });

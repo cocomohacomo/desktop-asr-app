@@ -18,6 +18,8 @@ pub struct StreamResampler {
     /// ダウンミックスの係数（1 / チャンネル数）。
     gain: f32,
     rate: u32,
+    /// 出力のサンプルレート（ASR 用は [`TARGET_RATE`]）。
+    target: u32,
     inner: Option<Inner>,
     /// 受け取った入力フレーム数と、出した出力フレーム数。
     frames_in: u64,
@@ -47,24 +49,23 @@ impl std::fmt::Debug for StreamResampler {
 impl StreamResampler {
     /// `rate` Hz・`channels` チャンネル（インターリーブ）の入力を受け付ける。
     pub fn new(rate: u32, channels: u16) -> Result<Self, AudioError> {
-        if rate == 0 || channels == 0 {
+        Self::with_target(rate, channels, TARGET_RATE)
+    }
+
+    /// 出力を `target` Hz の mono にする（録音の途中でデバイスが替わったとき、録音ファイルの形式へ合わせる）。
+    pub fn with_target(rate: u32, channels: u16, target: u32) -> Result<Self, AudioError> {
+        if rate == 0 || channels == 0 || target == 0 {
             return Err(AudioError::Format(format!(
                 "サンプルレート {rate} Hz・{channels} チャンネルは扱えません。"
             )));
         }
-        let inner = if rate == TARGET_RATE {
+        let inner = if rate == target {
             None
         } else {
             // 20 ms ずつ処理する（遅延を小さく保つ）。
             let chunk = (rate as usize / 50).max(64);
-            let fft = Fft::<f32>::new(
-                rate as usize,
-                TARGET_RATE as usize,
-                chunk,
-                1,
-                FixedSync::Input,
-            )
-            .map_err(|e| AudioError::Format(format!("リサンプラを作れません: {e}")))?;
+            let fft = Fft::<f32>::new(rate as usize, target as usize, chunk, 1, FixedSync::Input)
+                .map_err(|e| AudioError::Format(format!("リサンプラを作れません: {e}")))?;
             let skip = fft.output_delay();
             let output = vec![0.0; fft.output_frames_max()];
             Some(Inner {
@@ -78,6 +79,7 @@ impl StreamResampler {
             channels: usize::from(channels),
             gain: 1.0 / f32::from(channels),
             rate,
+            target,
             inner,
             frames_in: 0,
             frames_out: 0,
@@ -133,7 +135,7 @@ impl StreamResampler {
 
     /// 入力済みフレームに対応する出力の総フレーム数。
     fn expected_output(&self) -> u64 {
-        (self.frames_in * u64::from(TARGET_RATE)).div_ceil(u64::from(self.rate))
+        (self.frames_in * u64::from(self.target)).div_ceil(u64::from(self.rate))
     }
 }
 

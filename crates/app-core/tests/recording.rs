@@ -10,8 +10,8 @@ use app_core::{Core, CoreHandle, EngineAvailability, Microphone, Recognizer, Ser
 use asr_adapter::{AsrEvent, Delivery, EventKind};
 use audio::{Source, SourceRead};
 use contract::{
-    AsrState, Command, CommandResult, CoreEvent, PersistenceState, RecordingState, RejectCode,
-    StatusView,
+    AsrState, AutoResume, Command, CommandResult, CoreEvent, PersistenceState, RecordingState,
+    RejectCode, StatusView,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -303,7 +303,7 @@ fn final_times_use_the_recording_rate() {
 }
 
 #[test]
-fn device_loss_ends_the_recording_and_keeps_audio() {
+fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
     let Setup {
         handle, rx, fail, ..
     } = setup("lost");
@@ -314,11 +314,31 @@ fn device_loss_ends_the_recording_and_keeps_audio() {
     fail.store(true, Ordering::Release);
     wait_for(
         &rx,
-        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingDeviceLost"),
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingDeviceChanged"),
     );
+    status_where(&rx, |s| {
+        s.recording.state == RecordingState::Paused
+            && s.recording.auto_resume == Some(AutoResume::WaitingForDevice)
+    });
+    // デバイスを開き直すまでは、手で再開できない（停止はできる）。
+    assert!(matches!(
+        handle.execute(Command::ResumeRecording),
+        CommandResult::Rejected { .. }
+    ));
+    // 新しいデバイスが使えるようになると開き直し、音を検出して自動で再開する。
+    fail.store(false, Ordering::Release);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingAutoResumed"),
+    );
+    let status = status_where(&rx, |s| {
+        s.recording.state == RecordingState::Recording
+            && s.recording.captured_until.map(|p| p.0) > Some(u64::from(RATE) * 3 / 2)
+    });
+    assert_eq!(status.recording.auto_resume, None);
+    handle.execute(Command::StopRecording);
     let status = status_where(&rx, |s| s.recording.state == RecordingState::Idle);
     assert_eq!(status.recording.persistence, PersistenceState::Ok);
-    // 録音中の認識も確定して終わる。
     status_where(&rx, |s| s.asr.state == AsrState::Idle);
 }
 

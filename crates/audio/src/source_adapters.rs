@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+use crate::AudioError;
 use crate::recorder::{Source, SourceRead};
+use crate::resample::StreamResampler;
 
 /// 使うチャンネルだけを取り出す音源。録音ファイルにも選んだチャンネルだけが残る。
 pub struct PickChannels {
@@ -166,6 +168,88 @@ impl Source for Metered {
 
     fn dropped_frames(&self) -> u64 {
         self.inner.dropped_frames()
+    }
+}
+
+/// 音源を決まったサンプルレート・チャンネル数に合わせる（録音の途中でデバイスが替わったとき、
+/// 録音ファイルの形式のまま書き続けるため）。形式が違えば mono に混ぜて変換し、各チャンネルへ同じ音を置く。
+pub struct Conform {
+    inner: Box<dyn Source>,
+    rate: u32,
+    channels: u16,
+    resampler: StreamResampler,
+    raw: Vec<f32>,
+    mono: Vec<f32>,
+}
+
+impl std::fmt::Debug for Conform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Conform")
+            .field("rate", &self.rate)
+            .field("channels", &self.channels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Conform {
+    /// 形式が同じならそのまま返す。
+    pub fn wrap(
+        inner: Box<dyn Source>,
+        rate: u32,
+        channels: u16,
+    ) -> Result<Box<dyn Source>, AudioError> {
+        if inner.sample_rate() == rate && inner.channels() == channels {
+            return Ok(inner);
+        }
+        if channels == 0 {
+            return Err(AudioError::Format("0 チャンネルは扱えません。".into()));
+        }
+        let resampler = StreamResampler::with_target(inner.sample_rate(), inner.channels(), rate)?;
+        Ok(Box::new(Self {
+            inner,
+            rate,
+            channels,
+            resampler,
+            raw: Vec::new(),
+            mono: Vec::new(),
+        }))
+    }
+}
+
+impl Source for Conform {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn device_name(&self) -> Option<String> {
+        self.inner.device_name()
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> SourceRead {
+        self.raw.clear();
+        let read = self.inner.read(&mut self.raw, wait);
+        self.mono.clear();
+        if let Err(e) = self.resampler.process(&self.raw, &mut self.mono) {
+            return SourceRead::Failed(e.to_string());
+        }
+        out.reserve(self.mono.len() * usize::from(self.channels));
+        for &sample in &self.mono {
+            out.extend(std::iter::repeat_n(sample, usize::from(self.channels)));
+        }
+        read
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+
+    fn dropped_frames(&self) -> u64 {
+        let rate = u64::from(self.inner.sample_rate().max(1));
+        self.inner.dropped_frames() * u64::from(self.rate) / rate
     }
 }
 
