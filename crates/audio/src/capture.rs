@@ -198,7 +198,9 @@ impl MicSource {
             Ok(worker) => worker,
             Err(e) => {
                 ACTIVE_CAPTURE_WORKERS.fetch_sub(1, Ordering::AcqRel);
-                return Err(AudioError::Device(format!("録音スレッドを起動できません: {e}")));
+                return Err(AudioError::Device(format!(
+                    "録音スレッドを起動できません: {e}"
+                )));
             }
         };
         // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
