@@ -30,10 +30,10 @@
 | WIN-DEVICE-02 録音中の時間表示 | P1 | PASS | 81325d4（同上） | Windows・マイク・ループバック | 7b754e8（AUD-DEVICE-04 と同じ原因） | タスクバーの赤い帯・バッチの進み具合は未確認（前回と同じ） |
 | WIN-DEVICE-03 ホットワード・通知 | P1 | 既知の制約（差出人の表示） | 348949b | Windows・インストール版 | — | 題と本文は出る。差出人の表示は OS の版とショートカットの登録に依る |
 | WIN-DEVICE-04 未保存の閉じる確認 | P0 | PASS | 81325d4（持ち運び版 exe `98054C5D…EEB4`） | Windows | 7b754e8（保存の状態が変わったら必ず知らせる） | 元に戻すで保存時の本文に戻しても「未保存」のままだった点は、本回のコミットで直した（Undo 履歴の位置で判定し、保存した位置へ戻れば「保存済み」）。次の Release の成果物で確かめる |
-| DIST-DEVICE-01 インストーラー | P0 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8（かな漢字表を Release で作る）、S4-001（ZIP・MSI・NSIS を展開して同梱物を照合）、6611d3a・c12773d（Release の失敗） | `c12773d` の Release（run 50479375779）の NSIS で起動し、`seibunka_unavailable` が出ない |
+| DIST-DEVICE-01 インストーラー | P0 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8（かな漢字表を Release で作る）、S4-001（ZIP・MSI・NSIS を展開して同梱物を照合）、6611d3a・c12773d（Release の失敗） | `bf83387` の Release（run 50482277629）の NSIS で起動し、`seibunka_unavailable` が出ない |
 | DIST-DEVICE-02 上書きインストール | P1 | PASS | 4399364 → 348949b | Windows | — | 次の Release で再確認 |
 | DIST-DEVICE-03 アンインストール | P1 | PASS | 4399364 | Windows | — | 次の Release で再確認 |
-| DIST-DEVICE-04 持ち運び ZIP | P1 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8・S4-001・6611d3a・c12773d | `c12773d` の Release の ZIP で試す。Release の ZIP を展開して起動、正文化が使える。手元で作った `81325d4` の ZIP（`DDC06D05…759C`）では `seibunka` の警告は出なかったが、Release の成果物ではないので判定に使わない |
+| DIST-DEVICE-04 持ち運び ZIP | P1 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8・S4-001・6611d3a・c12773d | `bf83387` の Release（run 50482277629）の ZIP で試す。Release の ZIP を展開して起動、正文化が使える。手元で作った `81325d4` の ZIP（`DDC06D05…759C`）では `seibunka` の警告は出なかったが、Release の成果物ではないので判定に使わない |
 | ED-DEVICE-01/05/06/12 編集・IME | P1 | PASS | 348949b | Windows・Microsoft IME | — | 次の Release で再確認 |
 | ED-DEVICE-02 変換中に Final が届く | P1 | PASS | 81325d4（持ち運び版 exe `98054C5D…EEB4`） | Windows・Microsoft IME・ループバック | S3-002（変換を始めた時点の版で書く） | 次の Release の成果物で再確認 |
 | ED-DEVICE-13 変更履歴・編集者名 | P1 | PASS | 81325d4（同上） | Windows | 7b754e8（決めた名前だけを渡す） | 改行を含む本文の 1 セル・名前を入れて再起動・別ログイン名は前回から未完了 |
