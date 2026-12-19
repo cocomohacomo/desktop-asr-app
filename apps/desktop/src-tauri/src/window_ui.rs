@@ -85,10 +85,10 @@ pub struct WebviewData(pub Option<PathBuf>);
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 pub async fn open_recorder_window(app: AppHandle) -> Result<(), String> {
+    // キーボードのフォーカスは主のウィンドウに残す（常に手前の小窓が入力を奪うと、本文に打てない）。
     if let Some(window) = app.get_webview_window(RECORDER) {
         let _ = window.unminimize();
-        window.show().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
+        return window.show().map_err(|e| e.to_string());
     }
     let mut builder =
         WebviewWindowBuilder::new(&app, RECORDER, WebviewUrl::App("index.html".into()))
@@ -97,7 +97,7 @@ pub async fn open_recorder_window(app: AppHandle) -> Result<(), String> {
             .min_inner_size(300.0, 120.0)
             .always_on_top(true)
             .maximizable(false)
-            .focused(true);
+            .focused(false);
     if let Some(dir) = app.state::<WebviewData>().0.as_ref() {
         builder = builder.data_directory(dir.clone());
     }

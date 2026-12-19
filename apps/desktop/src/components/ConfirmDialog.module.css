@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 60; /* 設定のパネル（50・51）より手前。終了・未保存の確認が裏に隠れないように */
   display: grid;
   place-items: center;
   background: color-mix(in srgb, #1c1f24 35%, transparent);
