@@ -25,6 +25,8 @@ use crate::recognition::{
 use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService};
 
 const MAX_RECORDS_PER_TURN: usize = 128;
+/// The UI must not be held indefinitely by a native audio/recognizer worker during exit.
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 mod app_db;
 mod audio_export;
@@ -3354,8 +3356,42 @@ impl CoreHandle {
             .take();
         if let Some(worker) = worker {
             let _ = self.sender.send(Message::Shutdown);
-            let _ = worker.join();
+            if !join_worker_within(worker, SHUTDOWN_WAIT_TIMEOUT) {
+                eprintln!(
+                    "app-core: shutdown did not finish within {SHUTDOWN_WAIT_TIMEOUT:?};                      the worker is detached and its active recovery markers are retained"
+                );
+            }
         }
+    }
+}
+
+/// Wait for the actor without making the caller own an unbounded native-worker join.
+///
+/// The helper thread owns the actor handle after the deadline. If shutdown is blocked in a
+/// driver or recognizer, the caller can still return; the actor's normal cleanup continues
+/// if the dependency eventually returns. A process exit before then leaves recovery markers
+/// in place, so startup recovery can inspect the durable journal instead of assuming success.
+fn join_worker_within(worker: JoinHandle<()>, timeout: Duration) -> bool {
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    let waiter = thread::Builder::new()
+        .name("core-shutdown-join".into())
+        .spawn(move || {
+            let joined = worker.join().is_ok();
+            let _ = done_tx.send(joined);
+        });
+
+    let Ok(waiter) = waiter else {
+        eprintln!("app-core: could not spawn bounded shutdown waiter; actor handle detached");
+        return false;
+    };
+
+    match done_rx.recv_timeout(timeout) {
+        Ok(joined) => {
+            let _ = waiter.join();
+            joined
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => false,
+        Err(mpsc::RecvTimeoutError::Disconnected) => false,
     }
 }
 
