@@ -76,6 +76,11 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
         "silent": true
+      },
+      "wix": {
+        "language": [
+          "ja-JP"
+        ]
       }
     }
   }
