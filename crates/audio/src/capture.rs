@@ -573,7 +573,8 @@ mod tests {
             .collect();
         let reserved = workers
             .into_iter()
-            .filter(|worker| worker.join().unwrap())
+            .map(|worker| worker.join().unwrap())
+            .filter(|reserved| *reserved)
             .count();
         assert!(reserved > 0);
         assert!(reserved <= MAX_ORPHANS);
