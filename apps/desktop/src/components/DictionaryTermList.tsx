@@ -14,6 +14,7 @@ import {
   withCategory,
   type TermCategoryFilter,
 } from "../app/dictionaryTerms.ts";
+import { AliasInput } from "./AliasInput.tsx";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryTermList.module.css";
 
@@ -36,7 +37,7 @@ type CategoryEdit = { kind: "rename"; from: string; to: string } | { kind: "dele
 interface Draft {
   term: string;
   reading: string;
-  aliases: string;
+  aliases: string[];
   category: string;
   boost: number | null;
 }
@@ -44,7 +45,7 @@ interface Draft {
 const toDraft = (t: DictionaryTerm): Draft => ({
   term: t.term,
   reading: t.reading ?? "",
-  aliases: t.aliases.join("、"),
+  aliases: [...t.aliases],
   category: t.category ?? "",
   boost: t.boost,
 });
@@ -52,7 +53,7 @@ const toDraft = (t: DictionaryTerm): Draft => ({
 const EMPTY: Draft = {
   term: "",
   reading: "",
-  aliases: "",
+  aliases: [],
   category: "",
   boost: null,
 };
@@ -223,7 +224,7 @@ export function DictionaryTermList({
         type: "UpdateDictionaryTerm",
         dictionaryId,
         original: editing ?? null,
-        term: termFromDraft(draft),
+        term: termFromDraft({ ...draft, aliases: draft.aliases.join("、") }),
       }),
     );
     if (ok) setEditing(undefined);
@@ -268,12 +269,10 @@ export function DictionaryTermList({
         value={draft.reading}
         onChange={(e) => setDraft({ ...draft, reading: e.target.value })}
       />
-      <input
-        className={styles.input}
-        aria-label="別名"
-        placeholder="別名（、区切り）"
+      <AliasInput
         value={draft.aliases}
-        onChange={(e) => setDraft({ ...draft, aliases: e.target.value })}
+        term={draft.term}
+        onChange={(aliases) => setDraft({ ...draft, aliases })}
       />
       <input
         className={styles.input}
@@ -302,7 +301,7 @@ export function DictionaryTermList({
           type="search"
           className={styles.search}
           aria-label="用語を検索"
-          placeholder="用語・読み・別名で検索"
+          placeholder="用語・読み・表示ゆらぎで検索"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -540,7 +539,7 @@ export function DictionaryTermList({
               {term.aliases.length > 0 && (
                 <span className={styles.meta}>
                   {" "}
-                  · 別名 {term.aliases.join("/")}
+                  · ゆらぎ {term.aliases.join("、")}
                 </span>
               )}
             </span>

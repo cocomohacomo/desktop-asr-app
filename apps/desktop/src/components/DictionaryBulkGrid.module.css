@@ -1,0 +1,134 @@
+/* まとめて編集のグリッド。 */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.grid {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.body {
+  overflow-y: auto;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 40px minmax(120px, 1.3fr) minmax(110px, 1fr) minmax(90px, 0.8fr) minmax(150px, 1.6fr) 34px;
+  box-sizing: border-box;
+  height: 34px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.head {
+  height: 32px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.cellHead {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-left: 1px solid var(--border-subtle);
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.number {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 8px;
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cell {
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}
+
+.cell:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  background: var(--bg-panel);
+}
+
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.remove {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.remove:hover {
+  color: var(--state-error);
+  background: var(--bg-panel);
+}
+
+.bad {
+  background: color-mix(in srgb, var(--state-error) 9%, transparent);
+}
+
+.bad .number {
+  color: var(--state-error);
+  font-weight: 600;
+}
+
+.blank .cell::placeholder {
+  color: var(--text-muted);
+}
+
+.hint,
+.summary {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.problem {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--state-error);
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}

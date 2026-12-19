@@ -33,10 +33,16 @@ const ORDER: [Column; 5] = [
 ];
 
 fn header_column(name: &str) -> Option<Column> {
-    match name.trim().to_lowercase().as_str() {
+    // 「別名1」「表示ゆらぎ 2」のような番号付きの列も同じ列として読む（何列でもよい）。
+    let name = name
+        .trim()
+        .trim_end_matches(|c: char| c.is_ascii_digit() || ('０'..='９').contains(&c) || c == ' ')
+        .to_lowercase();
+    match name.as_str() {
         "用語" | "表記" | "term" | "word" => Some(Column::Term),
         "読み" | "よみ" | "reading" | "yomi" => Some(Column::Reading),
-        "別名" | "誤記" | "aliases" | "alias" => Some(Column::Aliases),
+        "別名" | "誤記" | "表示ゆらぎ" | "ゆらぎ" | "表記ゆれ" | "aliases" | "alias"
+        | "variants" => Some(Column::Aliases),
         "カテゴリ" | "カテゴリー" | "分類" | "category" => Some(Column::Category),
         "重み" | "boost" | "weight" => Some(Column::Boost),
         _ => None,
@@ -176,12 +182,12 @@ pub fn parse(text: &str) -> Result<Vec<Term>, String> {
                 Column::Term => value.clone_into(&mut term.term),
                 Column::Reading => term.reading = Some(value.to_owned()),
                 Column::Aliases => {
-                    term.aliases = value
-                        .split(['、', '|'])
-                        .map(str::trim)
-                        .filter(|a| !a.is_empty())
-                        .map(str::to_owned)
-                        .collect();
+                    // 別名の列が複数あれば足し合わせる（同じ表記は 1 つにする）。
+                    for alias in value.split(['、', '|']).map(str::trim) {
+                        if !alias.is_empty() && !term.aliases.iter().any(|a| a == alias) {
+                            term.aliases.push(alias.to_owned());
+                        }
+                    }
                 }
                 Column::Category => term.category = Some(value.to_owned()),
                 Column::Boost => {
@@ -226,6 +232,13 @@ mod tests {
         assert_eq!(terms[0].category.as_deref(), Some("人名"));
         assert_eq!(terms[0].boost, Some(2.5));
         assert_eq!(terms[1].category, None);
+    }
+
+    #[test]
+    fn several_alias_columns_add_up() {
+        let terms =
+            parse("用語,表示ゆらぎ1,表示ゆらぎ2,別名\nサーバー,サーバ,鯖,サーバ|server\n").unwrap();
+        assert_eq!(terms[0].aliases, ["サーバ", "鯖", "server"]);
     }
 
     #[test]

@@ -6,11 +6,9 @@ import {
   csvBytes,
   csvFileName,
   decodeCsvBytes,
-  linesToTerms,
   mergeTerms,
   parseCsvTerms,
   termsToCsv,
-  termsToLines,
 } from "./dictionaryCsv.ts";
 
 const t = (term: string, extra: Partial<DictionaryTerm> = {}): DictionaryTerm => ({
@@ -30,7 +28,7 @@ describe("辞書の CSV", () => {
       t('引用"符'),
     ];
     const csv = termsToCsv(terms);
-    expect(csv.split("\r\n")[0]).toBe("用語,読み,別名,カテゴリ,重み");
+    expect(csv.split("\r\n")[0]).toBe("用語,読み,表示ゆらぎ,カテゴリ,重み");
     expect(parseCsvTerms(csv)).toEqual(terms);
   });
 
@@ -60,19 +58,6 @@ describe("辞書の CSV", () => {
     expect(merged.terms.map((x) => x.term)).toEqual(["A", "B", "C"]);
     expect(merged.terms[1]!.reading).toBe("びー");
     expect([merged.added, merged.replaced]).toEqual([1, 1]);
-  });
-});
-
-describe("まとめて編集の行", () => {
-  it("今の語を行にし、読み戻すと重みを保つ", () => {
-    const terms = [t("山田太郎", { reading: "やまだたろう", category: "人名", aliases: ["山田太朗"], boost: 3 }), t("議事録")];
-    const lines = termsToLines(terms);
-    expect(lines).toBe("山田太郎\tやまだたろう\t人名\t山田太朗\n議事録");
-    expect(linesToTerms(lines, terms)).toEqual({ terms, duplicate: null });
-  });
-
-  it("同じ用語が 2 回あれば知らせる", () => {
-    expect(linesToTerms("A\nB\nA\n", []).duplicate).toBe("A");
   });
 });
 

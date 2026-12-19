@@ -2,12 +2,11 @@ import type { DictionaryTerm } from "@desktop-asr/contract";
 
 /**
  * 辞書の語の CSV とまとめて編集の行（UX-12 の拡張）。
- * - 書き出し: 見出し「用語,読み,別名,カテゴリ,重み」、別名は「、」区切り、UTF-8 BOM 付き（Excel で開ける）。
+ * - 書き出し: 見出し「用語,読み,表示ゆらぎ,カテゴリ,重み」、表示ゆらぎは「、」区切り、UTF-8 BOM 付き（Excel で開ける）。
  * - 取り込みはコア（`ImportDictionaryCsv`）が読む。ここの `parseCsvTerms` は Mock 用の同じ規則の写し。
- * - まとめて編集: 1 行に 1 語「用語⇥読み⇥カテゴリ⇥別名（、区切り）」。重みは同じ用語の今の値を保つ。
  */
 
-export const CSV_HEADER = ["用語", "読み", "別名", "カテゴリ", "重み"] as const;
+export const CSV_HEADER = ["用語", "読み", "表示ゆらぎ", "カテゴリ", "重み"] as const;
 
 function csvCell(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
@@ -73,7 +72,8 @@ const ORDER: Column[] = ["term", "reading", "aliases", "category", "boost"];
 const HEADERS: Record<string, Column> = {
   用語: "term", 表記: "term", term: "term", word: "term",
   読み: "reading", よみ: "reading", reading: "reading", yomi: "reading",
-  別名: "aliases", 誤記: "aliases", aliases: "aliases", alias: "aliases",
+  別名: "aliases", 誤記: "aliases", 表示ゆらぎ: "aliases", ゆらぎ: "aliases", 表記ゆれ: "aliases",
+  aliases: "aliases", alias: "aliases", variants: "aliases",
   カテゴリ: "category", カテゴリー: "category", 分類: "category", category: "category",
   重み: "boost", boost: "boost", weight: "boost",
 };
@@ -85,7 +85,8 @@ export function parseCsvTerms(text: string): DictionaryTerm[] {
   const delimiter = !first.includes(",") && first.includes("\t") ? "\t" : ",";
   const rows = csvRecords(body, delimiter).filter((r) => r.some((c) => c.trim()));
   let columns: (Column | undefined)[] = ORDER;
-  const head = rows[0]?.map((c) => HEADERS[c.trim().toLowerCase()] ?? HEADERS[c.trim()]);
+  const headerName = (c: string) => c.trim().replace(/[0-9０-９ ]+$/, "");
+  const head = rows[0]?.map((c) => HEADERS[headerName(c).toLowerCase()] ?? HEADERS[headerName(c)]);
   if (head?.includes("term")) {
     columns = head;
     rows.shift();
@@ -100,8 +101,11 @@ export function parseCsvTerms(text: string): DictionaryTerm[] {
       if (column === "term") term.term = value;
       else if (column === "reading") term.reading = value;
       else if (column === "category") term.category = value;
-      else if (column === "aliases")
-        term.aliases = value.split(/[、|]/).map((a) => a.trim()).filter(Boolean);
+      else if (column === "aliases") {
+        for (const alias of value.split(/[、|]/).map((a) => a.trim())) {
+          if (alias && !term.aliases.includes(alias)) term.aliases.push(alias);
+        }
+      }
       else {
         const boost = Number(value);
         if (!Number.isFinite(boost)) throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
@@ -136,46 +140,6 @@ export function mergeTerms(
     }
   }
   return { terms, added, replaced };
-}
-
-/** まとめて編集の行（1 行に 1 語「用語⇥読み⇥カテゴリ⇥別名」。空の列は末尾から省く）。 */
-export function termsToLines(terms: readonly DictionaryTerm[]): string {
-  return terms
-    .map((t) =>
-      [t.term, t.reading ?? "", t.category ?? "", t.aliases.join("、")]
-        .join("\t")
-        .replace(/\t+$/, ""),
-    )
-    .join("\n");
-}
-
-/**
- * まとめて編集の行を語にする。空行は飛ばす。重み（行に書かない値）は、同じ用語の今の値を保つ。
- * 同じ用語が 2 回あれば、その用語を返す（保存しない）。
- */
-export function linesToTerms(
-  text: string,
-  current: readonly DictionaryTerm[],
-): { terms: DictionaryTerm[]; duplicate: string | null } {
-  const boosts = new Map(current.map((t) => [t.term, t.boost]));
-  const seen = new Set<string>();
-  let duplicate: string | null = null;
-  const terms: DictionaryTerm[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const [term = "", reading = "", category = "", aliases = ""] = line.split("\t").map((c) => c.trim());
-    if (!term) continue;
-    if (seen.has(term)) duplicate ??= term;
-    seen.add(term);
-    terms.push({
-      term,
-      reading: reading || null,
-      category: category || null,
-      aliases: aliases.split(/[、,]/).map((a) => a.trim()).filter(Boolean),
-      boost: boosts.get(term) ?? null,
-    });
-  }
-  return { terms, duplicate };
 }
 
 /** 登録カテゴリと語に付いたカテゴリを合わせた一覧（登録順のあと、語にだけあるものを五十音順で）。 */

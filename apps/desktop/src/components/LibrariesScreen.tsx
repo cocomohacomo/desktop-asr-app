@@ -25,7 +25,11 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "./Button.tsx";
-import { DictionaryCreateDialog, DictionaryEditDialog } from "./DictionaryDialogs.tsx";
+import {
+  DictionaryCreateDialog,
+  DictionaryEditDialog,
+  type CsvToImport,
+} from "./DictionaryDialogs.tsx";
 import {
   orderedSelection,
   sameSelection,
@@ -199,7 +203,11 @@ export function LibrariesScreen({
   const latestDictionaries = useRef(dictionaries);
   latestDictionaries.current = dictionaries;
   /** 辞書を作り、最初の用語を入れて、編集する辞書に選ぶ（新しい id は一覧の更新で届く）。 */
-  const createDictionary = async (name: string, initial: DictionaryTerm[]) => {
+  const createDictionary = async (
+    name: string,
+    initial: DictionaryTerm[],
+    csv: CsvToImport | null,
+  ) => {
     const before = new Set(latestDictionaries.current.map((d) => d.id));
     const result = await onCommand({ type: "CreateDictionary", name });
     if (result.status === "rejected") return;
@@ -209,6 +217,15 @@ export function LibrariesScreen({
         setSelectedDict(created.id);
         if (initial.length > 0) {
           await onCommand({ type: "SetDictionaryTerms", dictionaryId: created.id, terms: initial });
+        }
+        if (csv) {
+          // 規則に合わない行があれば辞書は空のまま残り、理由が知らせに出る（編集から取り込み直せる）。
+          await onCommand({
+            type: "ImportDictionaryCsv",
+            dictionaryId: created.id,
+            source: csv,
+            replace: false,
+          });
         }
         return;
       }
@@ -593,10 +610,11 @@ export function LibrariesScreen({
             <DictionaryCreateDialog
               dictionaries={dictionaries}
               onCancel={() => setDictWindow(null)}
-              onCreate={(name, initial) => {
+              onCreate={(name, initial, csv) => {
                 setDictWindow(null);
-                void createDictionary(name, initial);
+                void createDictionary(name, initial, csv);
               }}
+              onFileDrop={onFileDrop}
             />
           )}
           {dictWindow?.kind === "edit" && selected && (
