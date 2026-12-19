@@ -8,7 +8,7 @@ use crate::{
     InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, LOOPBACK_SUPPORTED, loopback_silence_deficit,
     loopback_target,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -165,7 +165,9 @@ impl MicSource {
     /// 入力デバイスを開いて取得を始める。`device_id` が無ければ既定のデバイス。
     /// `loopback:` で始まる ID は、その出力デバイス（`loopback:default` は既定の出力）の音を取る。
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
-        if orphaned_capture_threads() >= MAX_ORPHANS {
+        // 完了済み orphan を回収してから、起動中を含むワーカー枠を原子的に予約する。
+        orphaned_capture_threads();
+        if !reserve_capture_worker() {
             return Err(AudioError::Device(
                 "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
             ));
@@ -176,9 +178,10 @@ impl MicSource {
         let thread_shared = Arc::clone(&shared);
         let device_id_is_loopback = device_id.is_some_and(|id| loopback_target(id).is_some());
         let device_id = device_id.map(str::to_owned);
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("mic-capture".into())
             .spawn(move || {
+                let _reservation = CaptureWorkerReservation;
                 let opened = open_stream(device_id.as_deref(), &thread_shared);
                 match opened {
                     Ok((stream, consumer, rate, channels, name)) => {
@@ -191,18 +194,30 @@ impl MicSource {
                         let _ = ready_tx.send(Err(e));
                     }
                 }
-            })
-            .map_err(|e| AudioError::Device(format!("録音スレッドを起動できません: {e}")))?;
+            }) {
+            Ok(worker) => worker,
+            Err(e) => {
+                ACTIVE_CAPTURE_WORKERS.fetch_sub(1, Ordering::AcqRel);
+                return Err(AudioError::Device(format!("録音スレッドを起動できません: {e}")));
+            }
+        };
         // 待ちきれなければ `stop_tx` がここで落ち、後から開けたストリームもすぐ片付く。
         let (consumer, rate, channels, name) = match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(opened) => opened?,
+            Ok(Ok(opened)) => opened,
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                return Err(error);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // open_stream が OS/driver 内で止まっていても、ハンドルを捨てず上限管理下に残す。
+                join_within(worker, CLOSE_TIMEOUT);
                 return Err(AudioError::Device(
                     "録音デバイスが応答しません。デバイスの接続や、ほかのアプリが使っていないかを確かめてください。"
                         .into(),
                 ));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = worker.join();
                 return Err(AudioError::Device("録音デバイスを開けません。".into()));
             }
         };
@@ -334,6 +349,27 @@ impl MicSource {
 /// 片付けが終わらず手放した取得スレッドを、いくつまで許すか。超えたらデバイスを開かない
 /// （OS の音声の層が戻らない状態で開き直しを繰り返し、スレッドとストリームが増え続けないように, REV5-006）。
 const MAX_ORPHANS: usize = 2;
+
+/// 起動中・稼働中・片付け中の取得ワーカー数。起動枠の予約と解放は原子的に行う。
+static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// 予約枠を確保する。spawn 前に CAS するため、同時 open でも上限を超えない。
+fn reserve_capture_worker() -> bool {
+    ACTIVE_CAPTURE_WORKERS
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            (active < MAX_ORPHANS).then_some(active + 1)
+        })
+        .is_ok()
+}
+
+/// ワーカーの生存期間に対応する予約枠。open_stream が timeout してもスレッド終了まで保持する。
+struct CaptureWorkerReservation;
+
+impl Drop for CaptureWorkerReservation {
+    fn drop(&mut self) {
+        ACTIVE_CAPTURE_WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// 手放した取得スレッド。後から終わったものは開くときに片付ける。
 static ORPHANS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
