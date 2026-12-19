@@ -3391,8 +3391,7 @@ fn join_worker_within(worker: JoinHandle<()>, timeout: Duration) -> bool {
             let _ = waiter.join();
             joined
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => false,
-        Err(mpsc::RecvTimeoutError::Disconnected) => false,
+        Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => false,
     }
 }
 
