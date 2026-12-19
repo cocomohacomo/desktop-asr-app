@@ -150,3 +150,38 @@
 .window:focus {
   outline: none;
 }
+
+.hint {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-ui-size);
+}
+
+.csv {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.dragging {
+  border-color: var(--accent, var(--focus-ring));
+  background: color-mix(in srgb, var(--focus-ring) 8%, transparent);
+}

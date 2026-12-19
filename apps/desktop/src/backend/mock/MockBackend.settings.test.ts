@@ -173,4 +173,42 @@ describe("MockBackend APP-12/13/14/15", () => {
         terms.terms.some((t) => t.term === "新規語"),
     ).toBe(true);
   });
+
+  it("カテゴリの登録・CSV の取り込み・ほかの辞書への移動ができる", async () => {
+    const backend = createMockBackend();
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await nextTick();
+    const lastTerms = (id: string) => {
+      const e = [...events].reverse().find((x) => x.type === "DictionaryTerms" && x.dictionaryId === id);
+      return e?.type === "DictionaryTerms" ? e : null;
+    };
+    expect(
+      await backend.invoke({ type: "SetDictionaryCategories", dictionaryId: "dict-extra", categories: ["人名"] }),
+    ).toEqual({ status: "accepted" });
+    await nextTick();
+    expect(lastTerms("dict-extra")?.categories).toEqual(["人名"]);
+    expect(
+      await backend.invoke({
+        type: "ImportDictionaryCsv",
+        dictionaryId: "dict-extra",
+        source: { kind: "text", text: "用語,カテゴリ\nCSV語,人名\n" },
+        replace: false,
+      }),
+    ).toEqual({ status: "accepted" });
+    await nextTick();
+    expect(lastTerms("dict-extra")?.terms.some((t) => t.term === "CSV語")).toBe(true);
+    expect(
+      await backend.invoke({
+        type: "TransferDictionaryTerms",
+        dictionaryId: "dict-extra",
+        targetDictionaryId: "dict-common",
+        terms: ["CSV語"],
+        mode: "move",
+      }),
+    ).toEqual({ status: "accepted" });
+    await nextTick();
+    expect(lastTerms("dict-extra")?.terms.some((t) => t.term === "CSV語")).toBe(false);
+    expect(events.some((e) => e.type === "Notice" && e.code === "dictionaryTermsTransferred")).toBe(true);
+  });
 });

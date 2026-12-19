@@ -22,12 +22,15 @@ import {
   defaultVoiceprints,
   recomputeEffective,
 } from "./settingsState.ts";
+import { mergeTerms, parseCsvTerms } from "../../app/dictionaryCsv.ts";
 
 export interface SettingsBundle {
   asr: AsrSettingsView;
   voiceprints: VoiceprintLibraryView;
   dictionaries: DictionaryView[];
   terms: Map<string, DictionaryTerm[]>;
+  /** 辞書ごとの登録カテゴリ（語が無くても残す分類）。 */
+  categories: Map<string, string[]>;
   features: FeatureEntry[];
   nextVpSerial: number;
   nextDictSerial: number;
@@ -41,6 +44,7 @@ export function initialSettingsBundle(): SettingsBundle {
     voiceprints: defaultVoiceprints(),
     dictionaries,
     terms: defaultDictionaryTerms(),
+    categories: new Map(),
     features: defaultFeatures(),
     nextVpSerial: 3,
     nextDictSerial: 3,
@@ -71,6 +75,91 @@ export interface SettingsMutators {
   emitAll: (events: CoreEvent[]) => void;
 }
 
+function termsEvent(bundle: SettingsBundle, id: string): CoreEvent {
+  return {
+    type: "DictionaryTerms",
+    dictionaryId: id,
+    terms: structuredClone(bundle.terms.get(id) ?? []),
+    categories: [...(bundle.categories.get(id) ?? [])],
+  };
+}
+
+const unknownDictionary: CommandResult = {
+  status: "rejected",
+  code: "UnknownItem",
+  message: "辞書が見つかりません。",
+};
+
+/** カテゴリ・移動とコピー・CSV の取り込み（コアの規則の写し）。 */
+function handleDictionaryExtras(
+  command: Command,
+  bundle: SettingsBundle,
+  mutators: SettingsMutators,
+): CommandResult | null {
+  const has = (id: string) => bundle.dictionaries.some((d) => d.id === id);
+  const changed = (id: string, extra: CoreEvent[] = []) => {
+    bundle.dictionaries = syncTermCount(bundle.dictionaries, bundle.terms);
+    mutators.emitAll([
+      { type: "DictionariesChanged", dictionaries: structuredClone(bundle.dictionaries) },
+      termsEvent(bundle, id),
+      ...extra,
+    ]);
+    return { status: "accepted" } as const;
+  };
+  if (command.type === "SetDictionaryCategories") {
+    if (!has(command.dictionaryId)) return unknownDictionary;
+    const names = command.categories;
+    if (names.some((c) => !c.trim() || c.trim() !== c) || new Set(names).size !== names.length) {
+      return { status: "rejected", code: "InvalidSetting", message: "カテゴリが空か、同じカテゴリが 2 回あります。" };
+    }
+    bundle.categories.set(command.dictionaryId, [...names]);
+    if (command.terms) bundle.terms.set(command.dictionaryId, structuredClone(command.terms));
+    return changed(command.dictionaryId);
+  }
+  if (command.type === "TransferDictionaryTerms") {
+    const { dictionaryId: from, targetDictionaryId: to } = command;
+    if (!has(from) || !has(to)) return unknownDictionary;
+    if (from === to) return { status: "rejected", code: "InvalidSetting", message: "同じ辞書へは移せません。" };
+    const wanted = new Set(command.terms);
+    const source = bundle.terms.get(from) ?? [];
+    const picked = source.filter((t) => wanted.has(t.term));
+    if (picked.length === 0) return { status: "rejected", code: "InvalidSetting", message: "移す語がありません。" };
+    const merged = mergeTerms(bundle.terms.get(to) ?? [], structuredClone(picked));
+    bundle.terms.set(to, merged.terms);
+    if (command.mode === "move") bundle.terms.set(from, source.filter((t) => !wanted.has(t.term)));
+    const target = bundle.dictionaries.find((d) => d.id === to)?.name ?? "ほかの辞書";
+    return changed(from, [{
+      type: "Notice",
+      level: "info",
+      code: "dictionaryTermsTransferred",
+      message: `${picked.length} 語を「${target}」へ${command.mode === "move" ? "移しました" : "コピーしました"}（追加 ${merged.added}・同じ用語の置き換え ${merged.replaced}）。`,
+    }]);
+  }
+  if (command.type === "ImportDictionaryCsv") {
+    if (!has(command.dictionaryId)) return unknownDictionary;
+    if (command.source.kind !== "text") {
+      return { status: "rejected", code: "FeatureUnavailable", message: "プレビューではファイルのパスから読めません。" };
+    }
+    let incoming: DictionaryTerm[];
+    try {
+      incoming = parseCsvTerms(command.source.text);
+    } catch (error) {
+      return { status: "rejected", code: "InvalidSetting", message: (error as Error).message };
+    }
+    const merged = mergeTerms(command.replace ? [] : (bundle.terms.get(command.dictionaryId) ?? []), incoming);
+    bundle.terms.set(command.dictionaryId, merged.terms);
+    return changed(command.dictionaryId, [{
+      type: "Notice",
+      level: "info",
+      code: "dictionaryCsvImported",
+      message: command.replace
+        ? `CSV の ${incoming.length} 語で辞書を置き換えました。`
+        : `CSV から ${incoming.length} 語を取り込みました（追加 ${merged.added}・同じ用語の置き換え ${merged.replaced}）。`,
+    }]);
+  }
+  return null;
+}
+
 function syncTermCount(
   dictionaries: DictionaryView[],
   terms: Map<string, DictionaryTerm[]>,
@@ -86,6 +175,8 @@ export function handleSettingsCommand(
   bundle: SettingsBundle,
   mutators: SettingsMutators,
 ): CommandResult | null {
+  const extra = handleDictionaryExtras(command, bundle, mutators);
+  if (extra) return extra;
   if (command.type === "SetKeyBindings") {
     const problem = keyBindingsProblem(command.bindings);
     if (problem) {
@@ -545,6 +636,7 @@ export function handleSettingsCommand(
       (d) => d.id !== command.dictionaryId,
     );
     bundle.terms.delete(command.dictionaryId);
+    bundle.categories.delete(command.dictionaryId);
     bundle.asr = {
       ...bundle.asr,
       projectDictionaries: bundle.asr.projectDictionaries.filter(
@@ -576,11 +668,7 @@ export function handleSettingsCommand(
         type: "DictionariesChanged",
         dictionaries: structuredClone(bundle.dictionaries),
       },
-      {
-        type: "DictionaryTerms",
-        dictionaryId: command.dictionaryId,
-        terms: structuredClone(command.terms),
-      },
+      termsEvent(bundle, command.dictionaryId),
     ]);
     return { status: "accepted" };
   }
@@ -611,11 +699,7 @@ export function handleSettingsCommand(
         type: "DictionariesChanged",
         dictionaries: structuredClone(bundle.dictionaries),
       },
-      {
-        type: "DictionaryTerms",
-        dictionaryId: command.dictionaryId,
-        terms: structuredClone(next),
-      },
+      termsEvent(bundle, command.dictionaryId),
     ]);
     return { status: "accepted" };
   }
@@ -677,11 +761,7 @@ export function handleSettingsCommand(
         type: "DictionariesChanged",
         dictionaries: structuredClone(bundle.dictionaries),
       },
-      {
-        type: "DictionaryTerms",
-        dictionaryId: command.dictionaryId,
-        terms: structuredClone(next),
-      },
+      termsEvent(bundle, command.dictionaryId),
     ]);
     return { status: "accepted" };
   }
@@ -695,11 +775,7 @@ export function handleSettingsCommand(
       };
     }
     mutators.emitAll([
-      {
-        type: "DictionaryTerms",
-        dictionaryId: command.dictionaryId,
-        terms: structuredClone(bundle.terms.get(command.dictionaryId) ?? []),
-      },
+      termsEvent(bundle, command.dictionaryId),
     ]);
     return { status: "accepted" };
   }

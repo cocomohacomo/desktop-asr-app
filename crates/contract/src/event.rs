@@ -157,6 +157,9 @@ pub enum CoreEvent {
     DictionaryTerms {
         dictionary_id: String,
         terms: Vec<crate::DictionaryTerm>,
+        /// 登録したカテゴリ（語が無くても残す分類。登録順）。語に付いたカテゴリは別に数える。
+        #[serde(default)]
+        categories: Vec<String>,
     },
     /// バッチ文字起こしの Job 一覧と状態（購読開始時にも届く）。
     BatchChanged {

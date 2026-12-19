@@ -14,7 +14,8 @@ import type {
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { downloadBytes } from "../app/download.ts";
 import {
   BookOpen,
   BookPlus,
@@ -114,7 +115,11 @@ export interface LibrariesScreenProps {
   tab: LibraryTab;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
-  dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  dictionaryTerms: {
+    dictionaryId: string;
+    terms: DictionaryTerm[];
+    categories: string[];
+  } | null;
   /** プロジェクトの認識設定（有効な辞書とモデルへの反映の状態）。 */
   asrSettings?: AsrSettingsView | null;
   /** 辞書を有効化できない理由（プロジェクトが開いていないなど）。 */
@@ -139,6 +144,13 @@ export interface LibrariesScreenProps {
   backups?: BackupsView | null;
   /** 入力レベルの確認でレベルを受け取る（A4）。 */
   backend?: Backend;
+  /** 書き出し先を選ぶ（CSV の書き出し）。無ければダウンロードする。 */
+  askExportPath?: (
+    suggested: string,
+    filter: { label: string; extensions: readonly string[] },
+  ) => Promise<string | null>;
+  /** 画面の下に短い知らせを出す。 */
+  notify?: (message: string, level?: "info" | "warning" | "error") => void;
 }
 
 /** APP-12 / APP-13 / APP-14 補助画面。 */
@@ -161,6 +173,8 @@ export function LibrariesScreen({
   status = null,
   keyBindings = [],
   backups = null,
+  askExportPath,
+  notify,
 }: LibrariesScreenProps) {
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
@@ -220,6 +234,27 @@ export function LibrariesScreen({
       });
     }
   }, [tab, selectedDict]);
+
+  // OS のドロップの購読は、Backend が替わらない限り同じ関数を渡す（描画ごとに購読し直さない）。
+  const onFileDrop = useMemo(
+    () => (backend?.onFileDrop ? backend.onFileDrop.bind(backend) : undefined),
+    [backend],
+  );
+  const exportCsv = async (fileName: string, data: Uint8Array) => {
+    if (backend?.writeFile && askExportPath) {
+      const path = await askExportPath(fileName, { label: "CSV", extensions: ["csv"] });
+      if (!path) return;
+      try {
+        await backend.writeFile(path, data);
+        notify?.(`辞書を CSV に書き出しました: ${path}`);
+      } catch {
+        notify?.("CSV を書き出せませんでした", "error");
+      }
+      return;
+    }
+    downloadBytes(fileName, data, "text/csv");
+    notify?.(`辞書の CSV をダウンロードしました: ${fileName}`);
+  };
 
   const profiles = voiceprints?.profiles ?? [];
   const commonDicts = dictionaries.filter((d) => d.common);
@@ -569,8 +604,13 @@ export function LibrariesScreen({
               dictionary={selected}
               dictionaries={dictionaries}
               terms={terms}
+              categories={
+                dictionaryTerms?.dictionaryId === selectedDict ? dictionaryTerms.categories : []
+              }
               onCommand={onCommand}
               onClose={() => setDictWindow(null)}
+              onExportCsv={exportCsv}
+              onFileDrop={onFileDrop}
             />
           )}
         </>

@@ -27,6 +27,7 @@ export type { Command } from "./Command";
 export type { CommandResult } from "./CommandResult";
 export type { ContextSlotView } from "./ContextSlotView";
 export type { CoreEvent } from "./CoreEvent";
+export type { CsvSource } from "./CsvSource";
 export type { DictionaryTerm } from "./DictionaryTerm";
 export type { DictionaryView } from "./DictionaryView";
 export type { DocumentPatch } from "./DocumentPatch";
@@ -86,6 +87,7 @@ export type { StatusView } from "./StatusView";
 export type { StreamEvent } from "./StreamEvent";
 export type { SuggestionKind } from "./SuggestionKind";
 export type { SuggestionView } from "./SuggestionView";
+export type { TermTransferMode } from "./TermTransferMode";
 export type { TextOp } from "./TextOp";
 export type { TextPos } from "./TextPos";
 export type { TextSpan } from "./TextSpan";
@@ -97,4 +99,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.39.0";
+export const CONTRACT_VERSION = "0.40.0";

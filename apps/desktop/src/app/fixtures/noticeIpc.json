@@ -243,284 +243,296 @@
       "type": "Notice"
     },
     {
-      "code": "dictionaryNotWritten",
+      "code": "dictionaryCsvImported",
       "level": "error",
+      "message": "dictionaryCsvImported の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "dictionaryNotWritten",
+      "level": "info",
       "message": "dictionaryNotWritten の詳細",
       "type": "Notice"
     },
     {
+      "code": "dictionaryTermsTransferred",
+      "level": "warning",
+      "message": "dictionaryTermsTransferred の詳細",
+      "type": "Notice"
+    },
+    {
       "code": "editsRecovered",
-      "level": "info",
+      "level": "error",
       "message": "editsRecovered の詳細",
       "type": "Notice"
     },
     {
       "code": "engineConfigFailed",
-      "level": "warning",
+      "level": "info",
       "message": "engineConfigFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "inputLevelTestStopped",
-      "level": "error",
+      "level": "warning",
       "message": "inputLevelTestStopped の詳細",
       "type": "Notice"
     },
     {
       "code": "leftoverRecovered",
-      "level": "info",
+      "level": "error",
       "message": "leftoverRecovered の詳細",
       "type": "Notice"
     },
     {
       "code": "leftoversFound",
-      "level": "warning",
+      "level": "info",
       "message": "leftoversFound の詳細",
       "type": "Notice"
     },
     {
       "code": "playbackFailed",
-      "level": "error",
+      "level": "warning",
       "message": "playbackFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "playbackStopped",
-      "level": "info",
+      "level": "error",
       "message": "playbackStopped の詳細",
       "type": "Notice"
     },
     {
       "code": "playbackTargetRemoved",
-      "level": "warning",
+      "level": "info",
       "message": "playbackTargetRemoved の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionCancelled",
-      "level": "error",
+      "level": "warning",
       "message": "reRecognitionCancelled の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionDone",
-      "level": "info",
+      "level": "error",
       "message": "reRecognitionDone の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionFailed",
-      "level": "warning",
+      "level": "info",
       "message": "reRecognitionFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionRejected",
-      "level": "error",
+      "level": "warning",
       "message": "reRecognitionRejected の詳細",
       "type": "Notice"
     },
     {
       "code": "readOnly",
-      "level": "info",
+      "level": "error",
       "message": "readOnly の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingAutoResumed",
-      "level": "warning",
+      "level": "info",
       "message": "recordingAutoResumed の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceChanged",
-      "level": "error",
+      "level": "warning",
       "message": "recordingDeviceChanged の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceLost",
-      "level": "info",
+      "level": "error",
       "message": "recordingDeviceLost の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceRestored",
-      "level": "warning",
+      "level": "info",
       "message": "recordingDeviceRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingGapMetadataUnreadable",
-      "level": "error",
+      "level": "warning",
       "message": "recordingGapMetadataUnreadable の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingGaps",
-      "level": "info",
+      "level": "error",
       "message": "recordingGaps の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingOverrun",
-      "level": "warning",
+      "level": "info",
       "message": "recordingOverrun の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingPersistFailed",
-      "level": "error",
+      "level": "warning",
       "message": "recordingPersistFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingPersistRecovered",
-      "level": "info",
+      "level": "error",
       "message": "recordingPersistRecovered の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingSpilled",
-      "level": "warning",
+      "level": "info",
       "message": "recordingSpilled の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingTailWritten",
-      "level": "error",
+      "level": "warning",
       "message": "recordingTailWritten の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingUnsaved",
-      "level": "info",
+      "level": "error",
       "message": "recordingUnsaved の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingUnsavedLimit",
-      "level": "warning",
+      "level": "info",
       "message": "recordingUnsavedLimit の詳細",
       "type": "Notice"
     },
     {
       "code": "recoveryOpened",
-      "level": "error",
+      "level": "warning",
       "message": "recoveryOpened の詳細",
       "type": "Notice"
     },
     {
       "code": "revisionRestored",
-      "level": "info",
+      "level": "error",
       "message": "revisionRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "saveFailed",
-      "level": "warning",
+      "level": "info",
       "message": "saveFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "saved",
-      "level": "error",
+      "level": "warning",
       "message": "saved の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsExported",
-      "level": "info",
+      "level": "error",
       "message": "settingsExported の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsImported",
-      "level": "warning",
+      "level": "info",
       "message": "settingsImported の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsNotSaved",
-      "level": "error",
+      "level": "warning",
       "message": "settingsNotSaved の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsUnavailable",
-      "level": "info",
+      "level": "error",
       "message": "settingsUnavailable の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintAccessDenied",
-      "level": "warning",
+      "level": "info",
       "message": "voiceprintAccessDenied の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBackedUp",
-      "level": "error",
+      "level": "warning",
       "message": "voiceprintBackedUp の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBackupFailed",
-      "level": "info",
+      "level": "error",
       "message": "voiceprintBackupFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBusy",
-      "level": "warning",
+      "level": "info",
       "message": "voiceprintBusy の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintEnrolled",
-      "level": "error",
+      "level": "warning",
       "message": "voiceprintEnrolled の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintFailed",
-      "level": "info",
+      "level": "error",
       "message": "voiceprintFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintModelMissing",
-      "level": "warning",
+      "level": "info",
       "message": "voiceprintModelMissing の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintNotFound",
-      "level": "error",
+      "level": "warning",
       "message": "voiceprintNotFound の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintQualityLow",
-      "level": "info",
+      "level": "error",
       "message": "voiceprintQualityLow の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintReadFailed",
-      "level": "warning",
+      "level": "info",
       "message": "voiceprintReadFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintRestored",
-      "level": "error",
+      "level": "warning",
       "message": "voiceprintRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintTooShort",
-      "level": "info",
+      "level": "error",
       "message": "voiceprintTooShort の詳細",
       "type": "Notice"
     }

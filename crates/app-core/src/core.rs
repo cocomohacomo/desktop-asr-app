@@ -688,6 +688,9 @@ impl Core {
             | Command::ExportSettings { .. }
             | Command::ImportSettings { .. }
             | Command::SetChangeHistorySettings { .. }
+            | Command::SetDictionaryCategories { .. }
+            | Command::TransferDictionaryTerms { .. }
+            | Command::ImportDictionaryCsv { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
             Command::GetChangeHistory { segment_id } => (
                 CommandResult::Accepted,

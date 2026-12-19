@@ -71,7 +71,11 @@ export interface DocumentSession {
   asrSettings: AsrSettingsView | null;
   voiceprints: VoiceprintLibraryView | null;
   dictionaries: DictionaryView[];
-  dictionaryTerms: { dictionaryId: string; terms: DictionaryTerm[] } | null;
+  dictionaryTerms: {
+    dictionaryId: string;
+    terms: DictionaryTerm[];
+    categories: string[];
+  } | null;
   /** 最後に届いた取り込み前の検査結果（APP-09）。 */
   audioInspection: AudioInspectionView | null;
   /** 入力デバイスの一覧と選択（UX-06）。 */
@@ -120,6 +124,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [dictionaryTerms, setDictionaryTerms] = useState<{
     dictionaryId: string;
     terms: DictionaryTerm[];
+    categories: string[];
   } | null>(null);
   const [features, setFeatures] = useState<FeatureEntry[]>([]);
   const [audioInspection, setAudioInspection] =
@@ -235,6 +240,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           setDictionaryTerms({
             dictionaryId: event.dictionaryId,
             terms: event.terms,
+            categories: event.categories,
           });
           break;
         case "FeatureStates":

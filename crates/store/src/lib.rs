@@ -62,6 +62,11 @@ pub const MAX_TERMS: usize = 20_000;
 pub const MAX_TEXT_CHARS: usize = 64;
 /// 1 語の別名の数の上限。
 pub const MAX_ALIASES: usize = 16;
+/// 1 つの辞書に登録できるカテゴリ（語が無くても残す分類）の数の上限。
+pub const MAX_CATEGORIES: usize = 500;
+/// 登録したカテゴリを置く設定のキー（辞書ごと。後ろに辞書の ID を付ける）。
+const CATEGORIES_KEY: &str = "dictionary.categories.";
+
 /// 重みの上限（ライブラリの既定の強さは 4。8 で誤爆が急増する）。
 pub const MAX_BOOST: f32 = 10.0;
 
@@ -212,6 +217,49 @@ pub fn check_term(term: &Term) -> StoreResult<()> {
         )));
     }
     Ok(())
+}
+
+/// 辞書の登録カテゴリを確かめる（空・前後の空白・重複は不可）。
+pub fn check_categories(categories: &[String]) -> StoreResult<()> {
+    if categories.len() > MAX_CATEGORIES {
+        return Err(StoreError::Invalid(format!(
+            "カテゴリは 1 つの辞書に {MAX_CATEGORIES} 個までです。"
+        )));
+    }
+    let mut seen = HashSet::new();
+    for category in categories {
+        check_text(category, "カテゴリ")?;
+        if !seen.insert(category.as_str()) {
+            return Err(StoreError::Invalid(format!(
+                "同じカテゴリが 2 回あります: 「{category}」"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 転記（ほかの辞書への移動・コピー）の結果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransferSummary {
+    /// 転記先に無かったので足した語。
+    pub added: usize,
+    /// 転記先の同じ用語を置き換えた語。
+    pub replaced: usize,
+}
+
+/// `incoming` の語を `terms` に合わせる。同じ用語は置き換え（位置はそのまま）、無ければ後ろへ足す。
+pub fn merge_terms(terms: &mut Vec<Term>, incoming: Vec<Term>) -> TransferSummary {
+    let mut summary = TransferSummary::default();
+    for term in incoming {
+        if let Some(slot) = terms.iter_mut().find(|t| t.term == term.term) {
+            *slot = term;
+            summary.replaced += 1;
+        } else {
+            terms.push(term);
+            summary.added += 1;
+        }
+    }
+    summary
 }
 
 /// 辞書 1 つ分の語を確かめる（同じ用語の重複も不可）。
@@ -429,6 +477,80 @@ impl Store {
         Ok(())
     }
 
+    /// 辞書に登録したカテゴリ（語が無くても残す分類。登録順）。
+    pub fn categories(&self, id: &str) -> StoreResult<Vec<String>> {
+        Ok(self
+            .setting::<Vec<String>>(&format!("{CATEGORIES_KEY}{id}"))?
+            .unwrap_or_default())
+    }
+
+    /// 登録カテゴリを置き換える。`terms` があれば語も同じトランザクションで置き換える
+    /// （カテゴリの改名・削除で語の分類も変えるとき）。どちらかが規則に合わなければ何も変えない。
+    pub fn set_categories(
+        &mut self,
+        id: &str,
+        categories: &[String],
+        terms: Option<&[Term]>,
+    ) -> StoreResult<()> {
+        check_categories(categories)?;
+        if let Some(terms) = terms {
+            check_terms(terms)?;
+        }
+        let tx = self.conn.transaction()?;
+        if !Self::exists(&tx, id)? {
+            return Err(StoreError::NotFound);
+        }
+        let text = serde_json::to_string(categories).map_err(|e| StoreError::Sql(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![format!("{CATEGORIES_KEY}{id}"), text],
+        )?;
+        if let Some(terms) = terms {
+            Self::write_terms(&tx, id, terms)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `names` の語を `from` から `to` へ写す（`remove` なら `from` から消す＝移動）。
+    /// 転記先の同じ用語は置き換える。全体を確かめてから 1 つのトランザクションで書く。
+    pub fn transfer_terms(
+        &mut self,
+        from: &str,
+        to: &str,
+        names: &[String],
+        remove: bool,
+    ) -> StoreResult<TransferSummary> {
+        if from == to {
+            return Err(StoreError::Invalid("同じ辞書へは移せません。".into()));
+        }
+        let tx = self.conn.transaction()?;
+        if !Self::exists(&tx, from)? || !Self::exists(&tx, to)? {
+            return Err(StoreError::NotFound);
+        }
+        let mut source = Self::terms_in(&tx, from)?;
+        let wanted: HashSet<&str> = names.iter().map(String::as_str).collect();
+        let picked: Vec<Term> = source
+            .iter()
+            .filter(|t| wanted.contains(t.term.as_str()))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            return Err(StoreError::Invalid("移す語がありません。".into()));
+        }
+        let mut target = Self::terms_in(&tx, to)?;
+        let summary = merge_terms(&mut target, picked);
+        check_terms(&target)?;
+        Self::write_terms(&tx, to, &target)?;
+        if remove {
+            source.retain(|t| !wanted.contains(t.term.as_str()));
+            Self::write_terms(&tx, from, &source)?;
+        }
+        tx.commit()?;
+        Ok(summary)
+    }
+
     /// 追加辞書を消す（語ごと）。共通辞書は消せない。
     pub fn delete_dictionary(&mut self, id: &str) -> StoreResult<()> {
         if id == COMMON_DICTIONARY {
@@ -439,6 +561,10 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         tx.execute("DELETE FROM dictionaries WHERE id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            params![format!("{CATEGORIES_KEY}{id}")],
+        )?;
         tx.commit()?;
         Ok(())
     }

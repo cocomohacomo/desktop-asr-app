@@ -552,6 +552,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           status={session.status}
           keyBindings={session.keyBindings}
           backups={session.backups}
+          askExportPath={askExportPath}
+          notify={session.notify}
         />
       )}
 

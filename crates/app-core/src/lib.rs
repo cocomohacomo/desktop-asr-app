@@ -24,6 +24,7 @@ mod child_process;
 mod core;
 mod db_backup;
 pub mod demo;
+mod dictionary_csv;
 mod edit_journal;
 mod enroll_quality;
 mod fault;

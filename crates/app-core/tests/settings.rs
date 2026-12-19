@@ -11,8 +11,8 @@ use app_core::{
 };
 use asr_adapter::{AsrError, Delivery, EngineInfo};
 use contract::{
-    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, RecognitionMode,
-    RejectCode, SettingsApply,
+    AsrSettingsView, Command, CommandResult, CoreEvent, CsvSource, DictionaryTerm, RecognitionMode,
+    RejectCode, SettingsApply, TermTransferMode,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -129,7 +129,7 @@ fn 既定値と入力の規則() {
     assert_eq!(result, CommandResult::Accepted);
     assert!(events.iter().any(|event| matches!(
         event,
-        CoreEvent::DictionaryTerms { dictionary_id, terms }
+        CoreEvent::DictionaryTerms { dictionary_id, terms, .. }
             if dictionary_id == &id && terms == &vec![term("占星学")]
     )));
     let (_, events) = core.execute(&Command::RequestDictionaryTerms {
@@ -139,7 +139,8 @@ fn 既定値と入力の規則() {
         events,
         vec![CoreEvent::DictionaryTerms {
             dictionary_id: id.clone(),
-            terms: vec![term("占星学")]
+            terms: vec![term("占星学")],
+            categories: Vec::new(),
         }]
     );
     let (result, _) = core.execute(&Command::DeleteDictionary {
@@ -1181,4 +1182,138 @@ fn 認識モードのプロジェクト上書きがエンジン設定に効き_�
     // アプリ共通の値に戻す。
     core.execute(&Command::SetProjectRecognitionMode { mode: None });
     assert_eq!(core.wanted_engine_config(None).mode, RecognitionMode::Auto);
+}
+
+fn terms_of(events: &[CoreEvent]) -> (Vec<DictionaryTerm>, Vec<String>) {
+    events
+        .iter()
+        .find_map(|e| match e {
+            CoreEvent::DictionaryTerms {
+                terms, categories, ..
+            } => Some((terms.clone(), categories.clone())),
+            _ => None,
+        })
+        .expect("DictionaryTerms")
+}
+
+fn new_dictionary(core: &mut Core, name: &str) -> String {
+    core.execute(&Command::CreateDictionary { name: name.into() });
+    core.take_settings_changes()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            CoreEvent::DictionariesChanged { dictionaries } => dictionaries
+                .iter()
+                .find(|d| d.name == name)
+                .map(|d| d.id.clone()),
+            _ => None,
+        })
+        .expect("作った辞書")
+}
+
+#[test]
+fn カテゴリの登録_語の移動とコピー_csvの取り込み() {
+    let mut core = empty_core();
+    let a = new_dictionary(&mut core, "A");
+    let b = new_dictionary(&mut core, "B");
+    // 語が無くても残るカテゴリ。重複・空は拒否。
+    let (result, events) = core.execute(&Command::SetDictionaryCategories {
+        dictionary_id: a.clone(),
+        categories: vec!["人名".into(), "製品".into()],
+        terms: None,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(terms_of(&events).1, ["人名", "製品"]);
+    for bad in [
+        vec!["人名".to_owned(), "人名".to_owned()],
+        vec![String::new()],
+    ] {
+        let (result, _) = core.execute(&Command::SetDictionaryCategories {
+            dictionary_id: a.clone(),
+            categories: bad,
+            terms: None,
+        });
+        assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    }
+    // CSV: 見出し付きで取り込み、同じ用語は置き換える。
+    let csv = "用語,読み,別名,カテゴリ\n山田太郎,やまだたろう,山田太朗,人名\n議事録,,,\n";
+    let (result, events) = core.execute(&Command::ImportDictionaryCsv {
+        dictionary_id: a.clone(),
+        source: CsvSource::Text { text: csv.into() },
+        replace: false,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (terms, categories) = terms_of(&events);
+    assert_eq!(terms.len(), 2);
+    assert_eq!(terms[0].aliases, ["山田太朗"]);
+    assert_eq!(categories, ["人名", "製品"]);
+    assert!(
+        events.iter().any(
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code == "dictionaryCsvImported")
+        )
+    );
+    // ファイルからも読める。規則に合わない行があれば何も変えない。
+    let base = dir("csv");
+    let path = base.join("terms.csv");
+    std::fs::write(&path, "\u{feff}用語,読み\n議事録,ぎじろく\n悪い,ABC\n").unwrap();
+    let (result, _) = core.execute(&Command::ImportDictionaryCsv {
+        dictionary_id: a.clone(),
+        source: CsvSource::Path {
+            path: path.to_string_lossy().into_owned(),
+        },
+        replace: false,
+    });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    std::fs::write(&path, "用語,読み\n議事録,ぎじろく\n").unwrap();
+    let (_, events) = core.execute(&Command::ImportDictionaryCsv {
+        dictionary_id: a.clone(),
+        source: CsvSource::Path {
+            path: path.to_string_lossy().into_owned(),
+        },
+        replace: false,
+    });
+    let (terms, _) = terms_of(&events);
+    assert_eq!(terms.len(), 2, "同じ用語は置き換え");
+    assert_eq!(terms[1].reading.as_deref(), Some("ぎじろく"));
+    // コピーは元に残り、移動は元から消える。
+    let (result, events) = core.execute(&Command::TransferDictionaryTerms {
+        dictionary_id: a.clone(),
+        target_dictionary_id: b.clone(),
+        terms: vec!["議事録".into()],
+        mode: TermTransferMode::Copy,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert_eq!(terms_of(&events).0.len(), 2);
+    let (_, events) = core.execute(&Command::TransferDictionaryTerms {
+        dictionary_id: a.clone(),
+        target_dictionary_id: b.clone(),
+        terms: vec!["山田太郎".into(), "議事録".into()],
+        mode: TermTransferMode::Move,
+    });
+    assert_eq!(terms_of(&events).0, Vec::<DictionaryTerm>::new());
+    let (_, events) = core.execute(&Command::RequestDictionaryTerms {
+        dictionary_id: b.clone(),
+    });
+    let current = terms_of(&events).0;
+    let names: Vec<&str> = current.iter().map(|t| t.term.as_str()).collect();
+    assert_eq!(names, ["議事録", "山田太郎"]);
+    // カテゴリの改名: 語の分類と登録を同時に変える。
+    let renamed: Vec<DictionaryTerm> = current
+        .into_iter()
+        .map(|mut t| {
+            if t.category.as_deref() == Some("人名") {
+                t.category = Some("氏名".into());
+            }
+            t
+        })
+        .collect();
+    let (result, events) = core.execute(&Command::SetDictionaryCategories {
+        dictionary_id: b.clone(),
+        categories: vec!["氏名".into()],
+        terms: Some(renamed),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let (terms, categories) = terms_of(&events);
+    assert_eq!(categories, ["氏名"]);
+    assert_eq!(terms[1].category.as_deref(), Some("氏名"));
 }

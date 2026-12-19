@@ -2,12 +2,13 @@ import type {
   Command,
   CommandResult,
   DictionaryTerm,
+  DictionaryView,
 } from "@desktop-asr/contract";
 import { useState } from "react";
+import { allCategories } from "../app/dictionaryCsv.ts";
 import {
   filterTerms,
   renameCategory,
-  termCategories,
   termFromDraft,
   visibleRange,
   withCategory,
@@ -19,8 +20,18 @@ import styles from "./DictionaryTermList.module.css";
 export interface DictionaryTermListProps {
   dictionaryId: string;
   terms: DictionaryTerm[];
+  /** 登録したカテゴリ（語が無くても残す分類）。 */
+  categories?: readonly string[];
+  /** 選んだ語の移動・コピー先（この辞書は含めない）。 */
+  otherDictionaries?: readonly DictionaryView[];
   onCommand: (command: Command) => Promise<CommandResult>;
 }
+
+/** 選んだ語に対する操作（確認の段階）。 */
+type SelectionAction = "delete" | null;
+
+/** カテゴリの操作（改名の入力・削除の確認）。 */
+type CategoryEdit = { kind: "rename"; from: string; to: string } | { kind: "delete"; name: string } | null;
 
 interface Draft {
   term: string;
@@ -59,6 +70,8 @@ const VIEWPORT = 480;
 export function DictionaryTermList({
   dictionaryId,
   terms,
+  categories: registered = [],
+  otherDictionaries = [],
   onCommand,
 }: DictionaryTermListProps) {
   const [query, setQuery] = useState("");
@@ -71,11 +84,18 @@ export function DictionaryTermList({
   /** 選んだ用語（カテゴリの一括変更用）。 */
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkCategory, setBulkCategory] = useState("");
-  /** カテゴリの改名の入力（`null` は改名していない）。 */
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [selectionAction, setSelectionAction] = useState<SelectionAction>(null);
+  const [target, setTarget] = useState("");
+  const [showCategories, setShowCategories] = useState(false);
+  const [newCategory, setNewCategory] = useState("");
+  const [categoryEdit, setCategoryEdit] = useState<CategoryEdit>(null);
   const [scrollTop, setScrollTop] = useState(0);
 
-  const categories = termCategories(terms);
+  const categories = allCategories(registered, terms);
+  const countIn = (name: string) => terms.filter((t) => t.category === name).length;
+  const targetId = otherDictionaries.some((d) => d.id === target)
+    ? target
+    : (otherDictionaries.find((d) => !d.common)?.id ?? otherDictionaries[0]?.id ?? "");
   const shown = filterTerms(terms, query, filter);
   const filterValue =
     typeof filter === "object" ? `cat:${filter.category}` : filter;
@@ -94,23 +114,92 @@ export function DictionaryTermList({
       }),
     );
 
-  const applyBulk = async () => {
-    const names = new Set(
-      [...selected].filter((n) => terms.some((t) => t.term === n)),
+  /** 登録カテゴリと語を同時に置き換える（カテゴリの増減を伴う変更）。 */
+  const setCategories = async (next: string[], nextTerms?: DictionaryTerm[]) =>
+    report(
+      await onCommand({
+        type: "SetDictionaryCategories",
+        dictionaryId,
+        categories: next,
+        ...(nextTerms ? { terms: nextTerms } : {}),
+      }),
     );
+
+  const selectedNames = () =>
+    [...selected].filter((n) => terms.some((t) => t.term === n));
+
+  const applyBulk = async () => {
+    const names = new Set(selectedNames());
     if (names.size === 0) return;
-    if (await replaceAll(withCategory(terms, names, bulkCategory))) {
+    const name = bulkCategory.trim();
+    const next = name && !registered.includes(name) ? [...registered, name] : [...registered];
+    if (await setCategories(next, withCategory(terms, names, name))) {
       setSelected(new Set());
       setBulkCategory("");
     }
   };
 
-  const applyRename = async () => {
-    if (typeof filter !== "object" || renaming === null) return;
-    const to = renaming.trim();
-    if (await replaceAll(renameCategory(terms, filter.category, to))) {
-      setRenaming(null);
-      setFilter(to ? { category: to } : "none");
+  const deleteSelected = async () => {
+    const names = new Set(selectedNames());
+    if (await replaceAll(terms.filter((t) => !names.has(t.term)))) {
+      setSelected(new Set());
+      setSelectionAction(null);
+    }
+  };
+
+  const transfer = async (mode: "move" | "copy") => {
+    const names = selectedNames();
+    if (names.length === 0 || !targetId) return;
+    const ok = report(
+      await onCommand({
+        type: "TransferDictionaryTerms",
+        dictionaryId,
+        targetDictionaryId: targetId,
+        terms: names,
+        mode,
+      }),
+    );
+    if (ok && mode === "move") setSelected(new Set());
+  };
+
+  const addCategory = async () => {
+    const name = newCategory.trim();
+    if (!name) return;
+    if (categories.includes(name)) {
+      setProblem(`カテゴリ「${name}」はもうあります。`);
+      return;
+    }
+    if (await setCategories([...registered, name])) setNewCategory("");
+  };
+
+  const applyCategoryEdit = async () => {
+    if (!categoryEdit) return;
+    if (categoryEdit.kind === "delete") {
+      const { name } = categoryEdit;
+      const ok = await setCategories(
+        registered.filter((c) => c !== name),
+        renameCategory(terms, name, ""),
+      );
+      if (ok) {
+        setCategoryEdit(null);
+        if (typeof filter === "object" && filter.category === name) setFilter("all");
+      }
+      return;
+    }
+    const { from } = categoryEdit;
+    const to = categoryEdit.to.trim();
+    if (!to) {
+      setProblem("新しいカテゴリ名を入れてください（外すときは削除）。");
+      return;
+    }
+    // 既にある名前ならまとめる。登録の位置は元の名前の位置を引き継ぐ。
+    const base = registered.includes(from) ? registered : [...registered, from];
+    const next = base
+      .map((c) => (c === from ? to : c))
+      .filter((c, i, all) => all.indexOf(c) === i);
+    if (await setCategories(next, renameCategory(terms, from, to))) {
+      setCategoryEdit(null);
+      if (typeof filter === "object" && filter.category === from) setFilter({ category: to });
     }
   };
 
@@ -236,63 +325,161 @@ export function DictionaryTermList({
             </option>
           ))}
         </select>
-        {typeof filter === "object" && renaming === null && (
-          <Button onClick={() => setRenaming(filter.category)}>
-            カテゴリ名を変更
-          </Button>
-        )}
+        <Button
+          aria-expanded={showCategories}
+          onClick={() => setShowCategories(!showCategories)}
+        >
+          カテゴリを管理
+        </Button>
         <Button onClick={startNew} disabled={editing === null}>
           用語を追加
         </Button>
       </div>
-      {typeof filter === "object" && renaming !== null && (
-        <form
-          className={styles.form}
-          aria-label="カテゴリ名を変更"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void applyRename();
-          }}
-        >
-          <span>「{filter.category}」を</span>
-          <input
-            className={styles.input}
-            aria-label="新しいカテゴリ名"
-            list={`term-categories-${dictionaryId}`}
-            value={renaming}
-            autoFocus
-            onChange={(e) => setRenaming(e.target.value)}
-          />
-          <span>に変える（空欄は未分類。既にある名前ならまとまる）</span>
-          <Button type="submit" variant="primary">
-            変更
-          </Button>
-          <Button onClick={() => setRenaming(null)}>取消</Button>
-        </form>
+      {showCategories && (
+        <section className={styles.categories} aria-label="カテゴリの管理">
+          <form
+            className={styles.inline}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void addCategory();
+            }}
+          >
+            <input
+              className={styles.input}
+              aria-label="追加するカテゴリ"
+              placeholder="新しいカテゴリ（例: 人名、製品名）"
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value)}
+            />
+            <Button type="submit" disabled={!newCategory.trim()}>
+              カテゴリを追加
+            </Button>
+          </form>
+          <ul className={styles.categoryList}>
+            {categories.length === 0 && <li className={styles.empty}>カテゴリはまだありません。</li>}
+            {categories.map((name) => (
+              <li key={name} className={styles.categoryRow}>
+                {categoryEdit?.kind === "rename" && categoryEdit.from === name ? (
+                  <form
+                    className={styles.inline}
+                    aria-label={`「${name}」の名前を変更`}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void applyCategoryEdit();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Escape") return;
+                      e.preventDefault();
+                      setCategoryEdit(null);
+                    }}
+                  >
+                    <input
+                      className={styles.input}
+                      aria-label="新しいカテゴリ名"
+                      list={`term-categories-${dictionaryId}`}
+                      value={categoryEdit.to}
+                      autoFocus
+                      onChange={(e) => setCategoryEdit({ ...categoryEdit, to: e.target.value })}
+                    />
+                    <Button type="submit" variant="primary">
+                      変更
+                    </Button>
+                    <Button onClick={() => setCategoryEdit(null)}>取消</Button>
+                  </form>
+                ) : categoryEdit?.kind === "delete" && categoryEdit.name === name ? (
+                  <span className={styles.inline}>
+                    「{name}」を削除します（{countIn(name)} 語は未分類になります）。
+                    <Button variant="primary" onClick={() => void applyCategoryEdit()}>
+                      削除する
+                    </Button>
+                    <Button onClick={() => setCategoryEdit(null)}>やめる</Button>
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.categoryName}
+                      title="このカテゴリで絞り込む"
+                      onClick={() => setFilter({ category: name })}
+                    >
+                      {name}
+                    </button>
+                    <span className={styles.meta}>{countIn(name)} 語</span>
+                    <span className={styles.spacer} />
+                    <Button
+                      aria-label={`「${name}」の名前を変更`}
+                      onClick={() => setCategoryEdit({ kind: "rename", from: name, to: name })}
+                    >
+                      名前を変更
+                    </Button>
+                    <Button
+                      aria-label={`「${name}」を削除`}
+                      onClick={() => setCategoryEdit({ kind: "delete", name })}
+                    >
+                      削除
+                    </Button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       {selected.size > 0 && (
-        <form
-          className={styles.form}
-          aria-label="選んだ用語のカテゴリを変更"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void applyBulk();
-          }}
-        >
-          <span>{selected.size} 語を選択中。カテゴリを</span>
-          <input
-            className={styles.input}
-            aria-label="まとめて付けるカテゴリ"
-            placeholder="空欄は未分類"
-            list={`term-categories-${dictionaryId}`}
-            value={bulkCategory}
-            onChange={(e) => setBulkCategory(e.target.value)}
-          />
-          <Button type="submit" variant="primary">
-            に変更
-          </Button>
+        <section className={styles.form} aria-label="選んだ用語の操作">
+          <strong>{selected.size} 語を選択中</strong>
+          <form
+            className={styles.inline}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void applyBulk();
+            }}
+          >
+            <span>カテゴリを</span>
+            <input
+              className={styles.input}
+              aria-label="選んだ用語に付けるカテゴリ"
+              placeholder="空欄は未分類"
+              list={`term-categories-${dictionaryId}`}
+              value={bulkCategory}
+              onChange={(e) => setBulkCategory(e.target.value)}
+            />
+            <Button type="submit">に変更</Button>
+          </form>
+          {otherDictionaries.length > 0 && (
+            <span className={styles.inline}>
+              <select
+                className={styles.input}
+                aria-label="移動・コピー先の辞書"
+                value={targetId}
+                onChange={(e) => setTarget(e.target.value)}
+              >
+                {otherDictionaries.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                    {d.common ? "（共通）" : ""}
+                  </option>
+                ))}
+              </select>
+              <span>へ</span>
+              <Button onClick={() => void transfer("move")}>移動</Button>
+              <Button onClick={() => void transfer("copy")}>コピー</Button>
+            </span>
+          )}
+          {selectionAction === "delete" ? (
+            <span className={styles.inline}>
+              {selected.size} 語を削除します。
+              <Button variant="primary" onClick={() => void deleteSelected()}>
+                削除する
+              </Button>
+              <Button onClick={() => setSelectionAction(null)}>やめる</Button>
+            </span>
+          ) : (
+            <Button onClick={() => setSelectionAction("delete")}>削除…</Button>
+          )}
+          <span className={styles.spacer} />
           <Button onClick={() => setSelected(new Set())}>選択を解除</Button>
-        </form>
+        </section>
       )}
       <p className={styles.count}>
         <label className={styles.selectAll}>

@@ -11,9 +11,9 @@
 use std::path::Path;
 
 use contract::{
-    AsrSettingsView, Command, CommandResult, CoreEvent, DictionaryTerm, DictionaryView,
+    AsrSettingsView, Command, CommandResult, CoreEvent, CsvSource, DictionaryTerm, DictionaryView,
     LanguageOption, NoticeLevel, ProjectAsrSetting, ProjectDictionaryView, RecognitionMode,
-    RejectCode, SettingsApply,
+    RejectCode, SettingsApply, TermTransferMode,
 };
 use store::{COMMON_DICTIONARY, DictionaryInfo, Store, StoreError, Term};
 
@@ -698,6 +698,24 @@ impl Core {
             Command::RequestDictionaryTerms { dictionary_id } => {
                 self.dictionary_terms(&dictionary_id)
             }
+            Command::SetDictionaryCategories {
+                dictionary_id,
+                categories,
+                terms,
+            } => self.set_dictionary_categories(&dictionary_id, &categories, terms),
+            Command::TransferDictionaryTerms {
+                dictionary_id,
+                target_dictionary_id,
+                terms,
+                mode,
+            } => {
+                self.transfer_dictionary_terms(&dictionary_id, &target_dictionary_id, &terms, mode)
+            }
+            Command::ImportDictionaryCsv {
+                dictionary_id,
+                source,
+                replace,
+            } => self.import_dictionary_csv(&dictionary_id, &source, replace),
             _ => unreachable!("設定のコマンドではない"),
         }
     }
@@ -1133,15 +1151,9 @@ impl Core {
             Ok(Some(terms))
         });
         match result {
-            Ok(Some(terms)) => {
+            Ok(Some(_)) => {
                 self.refresh_dictionaries(true);
-                (
-                    CommandResult::Accepted,
-                    vec![CoreEvent::DictionaryTerms {
-                        dictionary_id: id.to_owned(),
-                        terms: terms.into_iter().map(to_view).collect(),
-                    }],
-                )
+                (CommandResult::Accepted, self.dictionary_terms_event(id))
             }
             Ok(None) => rejected(RejectCode::UnknownItem, missing.unwrap_or_default()),
             Err(rejection) => rejection,
@@ -1192,26 +1204,137 @@ impl Core {
 
     /// 今の語の一覧。読めなければ空（保存自体は成功している）。
     fn dictionary_terms_event(&mut self, id: &str) -> Vec<CoreEvent> {
-        match self.with_store(|s| s.terms(id)) {
-            Ok(terms) => vec![CoreEvent::DictionaryTerms {
+        self.read_dictionary_terms(id)
+            .map(|event| vec![event])
+            .unwrap_or_default()
+    }
+
+    /// 語と登録カテゴリを読んで `DictionaryTerms` にする。
+    fn read_dictionary_terms(
+        &mut self,
+        id: &str,
+    ) -> Result<CoreEvent, (CommandResult, Vec<CoreEvent>)> {
+        self.with_store(|s| {
+            Ok(CoreEvent::DictionaryTerms {
                 dictionary_id: id.to_owned(),
-                terms: terms.into_iter().map(to_view).collect(),
-            }],
-            Err(_) => Vec::new(),
-        }
+                terms: s.terms(id)?.into_iter().map(to_view).collect(),
+                categories: s.categories(id)?,
+            })
+        })
     }
 
     /// `RequestDictionaryTerms`。
     pub fn dictionary_terms(&mut self, id: &str) -> (CommandResult, Vec<CoreEvent>) {
-        match self.with_store(|s| s.terms(id)) {
-            Ok(terms) => (
-                CommandResult::Accepted,
-                vec![CoreEvent::DictionaryTerms {
-                    dictionary_id: id.to_owned(),
-                    terms: terms.into_iter().map(to_view).collect(),
-                }],
-            ),
+        match self.read_dictionary_terms(id) {
+            Ok(event) => (CommandResult::Accepted, vec![event]),
             Err(rejection) => rejection,
         }
+    }
+
+    /// `SetDictionaryCategories`。`terms` があれば語も同時に置き換える。
+    pub fn set_dictionary_categories(
+        &mut self,
+        id: &str,
+        categories: &[String],
+        terms: Option<Vec<DictionaryTerm>>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let terms: Option<Vec<Term>> = terms.map(|t| t.into_iter().map(from_view).collect());
+        match self.with_store(|s| s.set_categories(id, categories, terms.as_deref())) {
+            Ok(()) => {
+                if terms.is_some() {
+                    self.refresh_dictionaries(true);
+                }
+                (CommandResult::Accepted, self.dictionary_terms_event(id))
+            }
+            Err(rejection) => rejection,
+        }
+    }
+
+    /// `TransferDictionaryTerms`。選んだ語をほかの辞書へ移す・写す。
+    pub fn transfer_dictionary_terms(
+        &mut self,
+        id: &str,
+        target: &str,
+        names: &[String],
+        mode: TermTransferMode,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let remove = mode == TermTransferMode::Move;
+        let summary = match self.with_store(|s| s.transfer_terms(id, target, names, remove)) {
+            Ok(summary) => summary,
+            Err(rejection) => return rejection,
+        };
+        self.refresh_dictionaries(true);
+        let name = self
+            .settings
+            .dictionaries
+            .iter()
+            .find(|d| d.id == target)
+            .map_or_else(|| "ほかの辞書".to_owned(), |d| format!("「{}」", d.name));
+        let verb = if remove {
+            "移しました"
+        } else {
+            "コピーしました"
+        };
+        let mut events = self.dictionary_terms_event(id);
+        events.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "dictionaryTermsTransferred".into(),
+            message: format!(
+                "{} 語を{name}へ{verb}（追加 {}・同じ用語の置き換え {}）。",
+                summary.added + summary.replaced,
+                summary.added,
+                summary.replaced
+            ),
+        });
+        (CommandResult::Accepted, events)
+    }
+
+    /// `ImportDictionaryCsv`。
+    pub fn import_dictionary_csv(
+        &mut self,
+        id: &str,
+        source: &CsvSource,
+        replace: bool,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let text = match source {
+            CsvSource::Path { path } => crate::dictionary_csv::read_path(Path::new(path)),
+            CsvSource::Text { text } => {
+                if text.len() as u64 > crate::dictionary_csv::MAX_CSV_BYTES {
+                    Err("CSV が大きすぎます（16 MB まで）。".into())
+                } else {
+                    Ok(text.clone())
+                }
+            }
+        };
+        let incoming = match text.and_then(|t| crate::dictionary_csv::parse(&t)) {
+            Ok(terms) => terms,
+            Err(message) => return rejected(RejectCode::InvalidSetting, message),
+        };
+        let count = incoming.len();
+        let mut summary = store::TransferSummary::default();
+        let result = self.with_store(|s| {
+            let mut terms = if replace { Vec::new() } else { s.terms(id)? };
+            summary = store::merge_terms(&mut terms, incoming);
+            s.set_terms(id, &terms)
+        });
+        if let Err(rejection) = result {
+            return rejection;
+        }
+        self.refresh_dictionaries(true);
+        let message = if replace {
+            format!("CSV の {count} 語で辞書を置き換えました。")
+        } else {
+            format!(
+                "CSV から {count} 語を取り込みました（追加 {}・同じ用語の置き換え {}）。",
+                summary.added, summary.replaced
+            )
+        };
+        let mut events = self.dictionary_terms_event(id);
+        events.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "dictionaryCsvImported".into(),
+            message,
+        });
+        (CommandResult::Accepted, events)
     }
 }

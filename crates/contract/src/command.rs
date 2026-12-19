@@ -585,6 +585,55 @@ pub enum Command {
     RequestDictionaryTerms {
         dictionary_id: String,
     },
+    /// 辞書に登録するカテゴリ（語が無くても残す分類）を置き換える。`terms` があれば語も同時に
+    /// 置き換える（カテゴリの改名・削除で語の分類も変えるとき）。どちらかが規則に合わなければ
+    /// 何も変えない。変えた後は `DictionaryTerms` で届く。
+    #[serde(rename_all = "camelCase")]
+    SetDictionaryCategories {
+        dictionary_id: String,
+        categories: Vec<String>,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terms: Option<Vec<DictionaryTerm>>,
+    },
+    /// 選んだ語をほかの辞書へ移す・写す。転記先の同じ用語は置き換える。
+    /// 変えた後の元の辞書の語は `DictionaryTerms` で届く。
+    #[serde(rename_all = "camelCase")]
+    TransferDictionaryTerms {
+        dictionary_id: String,
+        target_dictionary_id: String,
+        terms: Vec<String>,
+        mode: TermTransferMode,
+    },
+    /// CSV（UTF-8。1 行目が見出しなら列の名前で読む）から語を取り込む。`replace` なら全部
+    /// 置き換え、そうでなければ同じ用語は置き換えて無い語を足す。1 行でも規則に合わなければ
+    /// 何も変えない。結果は `Notice`（`dictionaryCsvImported`）と `DictionaryTerms` で届く。
+    #[serde(rename_all = "camelCase")]
+    ImportDictionaryCsv {
+        dictionary_id: String,
+        source: CsvSource,
+        replace: bool,
+    },
+}
+
+/// 語の転記のしかた。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TermTransferMode {
+    /// 元の辞書から消す。
+    Move,
+    /// 元の辞書にも残す。
+    Copy,
+}
+
+/// 取り込む CSV のありか。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CsvSource {
+    /// ファイル（ドラッグ＆ドロップ・ファイルの選択）。
+    Path { path: String },
+    /// 読み込んだ本文（ブラウザのファイルの選択）。
+    Text { text: String },
 }
 
 /// 1 つの操作のキー割り当て。`keys` は UI の表記（例 `Ctrl+Shift+R`）。空なら割り当てなし。

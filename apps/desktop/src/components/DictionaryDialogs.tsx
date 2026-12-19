@@ -7,6 +7,13 @@ import type {
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { dictionaryNameProblem, parseTermLines } from "../app/dictionaryLibrary.ts";
+import {
+  csvBytes,
+  csvFileName,
+  decodeCsvBytes,
+  linesToTerms,
+  termsToLines,
+} from "../app/dictionaryCsv.ts";
 import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -140,27 +147,74 @@ export interface DictionaryEditDialogProps {
   dictionary: DictionaryView;
   dictionaries: readonly DictionaryView[];
   terms: DictionaryTerm[];
+  /** 登録したカテゴリ（語が無くても残す分類）。 */
+  categories?: readonly string[];
   onCommand: (command: Command) => Promise<CommandResult>;
   onClose: () => void;
+  /** CSV を書き出す（保存先を選んで書く。ブラウザではダウンロード）。 */
+  onExportCsv?: (fileName: string, data: Uint8Array) => Promise<void>;
+  /** OS からのファイルのドロップ（本番）。無ければ画面のドロップで本文を読む。 */
+  onFileDrop?: (handler: (paths: string[]) => void) => () => void;
 }
 
-/** 辞書を編集するウィンドウ: 名前、用語の一覧（追加・編集・削除）、まとめて置き換え、辞書の削除。 */
+/** 辞書を編集するウィンドウ: 名前、用語の一覧（追加・編集・削除・カテゴリ・移動）、まとめて編集、CSV、辞書の削除。 */
 export function DictionaryEditDialog({
   dictionary,
   dictionaries,
   terms,
+  categories = [],
   onCommand,
   onClose,
+  onExportCsv,
+  onFileDrop,
 }: DictionaryEditDialogProps) {
   const [name, setName] = useState(dictionary.name);
-  const [bulk, setBulk] = useState("");
+  /** まとめて編集の本文（開いたときに今の語で埋める。`null` は閉じている）。 */
+  const [bulk, setBulk] = useState<string | null>(null);
+  const [bulkProblem, setBulkProblem] = useState<string | null>(null);
+  const [csvReplace, setCsvReplace] = useState(false);
+  const [csvProblem, setCsvProblem] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const csvReplaceRef = useRef(csvReplace);
+  csvReplaceRef.current = csvReplace;
+  const commandRef = useRef(onCommand);
+  commandRef.current = onCommand;
+  const importCsv = async (source: { kind: "path"; path: string } | { kind: "text"; text: string }) => {
+    const result = await commandRef.current({
+      type: "ImportDictionaryCsv",
+      dictionaryId: dictionary.id,
+      source,
+      replace: csvReplaceRef.current,
+    });
+    setCsvProblem(result.status === "rejected" ? result.message : null);
+  };
+  const importFile = async (file: File) => {
+    try {
+      const text = decodeCsvBytes(new Uint8Array(await file.arrayBuffer()));
+      await importCsv({ kind: "text", text });
+    } catch (error) {
+      setCsvProblem((error as Error).message);
+    }
+  };
+  // 本番は OS のドロップでパスが届く（画面のドロップではファイルの中身を受け取れない）。
+  useEffect(() => {
+    if (!onFileDrop) return undefined;
+    return onFileDrop((paths) => {
+      const path = paths.find((p) => /\.(csv|tsv|txt)$/i.test(p));
+      if (path) void importCsv({ kind: "path", path });
+      else setCsvProblem("CSV（.csv）のファイルをドロップしてください。");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onFileDrop, dictionary.id]);
+  const others = dictionaries.filter((d) => d.id !== dictionary.id);
+  const bulkParsed = bulk === null ? null : linesToTerms(bulk, terms);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const problem = dictionary.common ? null : dictionaryNameProblem(name, dictionaries, dictionary.id);
   const rename = () => {
     if (dictionary.common || problem || name.trim() === dictionary.name) return;
     void onCommand({ type: "RenameDictionary", dictionaryId: dictionary.id, name: name.trim() });
   };
-  const replacement = parseTermLines(bulk);
   return (
     <DictionaryWindow
       title={`辞書を編集: ${dictionary.name}`}
@@ -223,31 +277,145 @@ export function DictionaryEditDialog({
           key={dictionary.id}
           dictionaryId={dictionary.id}
           terms={terms}
+          categories={categories}
+          otherDictionaries={others}
           onCommand={onCommand}
         />
       </div>
-      <details className={styles.bulk}>
-        <summary>まとめて置き換え</summary>
-        <textarea
-          className={styles.textarea}
-          rows={5}
-          value={bulk}
-          placeholder="1 行に 1 語。読みがあればタブで続ける（いまの用語はすべて置き換わります）"
-          onChange={(event) => setBulk(event.target.value)}
-        />
-        <Button
-          disabled={replacement.length === 0}
-          onClick={() =>
-            void onCommand({
-              type: "SetDictionaryTerms",
-              dictionaryId: dictionary.id,
-              terms: replacement,
-            }).then(() => setBulk(""))
-          }
-        >
-          {replacement.length} 語で置き換え
-        </Button>
+      <details
+        className={styles.bulk}
+        open={bulk !== null}
+        onToggle={(e) => {
+          const open = (e.currentTarget as HTMLDetailsElement).open;
+          setBulkProblem(null);
+          setBulk(open ? (bulk ?? termsToLines(terms)) : null);
+        }}
+      >
+        <summary>まとめて編集</summary>
+        <p className={styles.hint}>
+          1 行に 1 語。「用語⇥読み⇥カテゴリ⇥別名（、区切り）」の順にタブで区切ります。
+          行を消すと語を削除し、行を足すと追加します。重みは同じ用語の今の値を保ちます。
+        </p>
+        {bulk !== null && (
+          <>
+            <textarea
+              className={styles.textarea}
+              aria-label="まとめて編集"
+              rows={12}
+              value={bulk}
+              spellCheck={false}
+              onChange={(event) => setBulk(event.target.value)}
+              onKeyDown={(event) => {
+                // Tab は列の区切りとして入れる（フォーカスを移さない）。
+                if (event.key !== "Tab" || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                const el = event.currentTarget;
+                const { selectionStart: at, selectionEnd: end } = el;
+                const next = `${bulk.slice(0, at)}\t${bulk.slice(end)}`;
+                setBulk(next);
+                requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1));
+              }}
+            />
+            {bulkProblem && <span className={styles.problem}>{bulkProblem}</span>}
+            <div className={styles.row}>
+              <span className={styles.hint}>
+                今 {terms.length} 語 → 保存後 {bulkParsed?.terms.length ?? 0} 語
+              </span>
+              <span className={styles.spacer} />
+              <Button onClick={() => setBulk(termsToLines(terms))}>今の内容に戻す</Button>
+              <Button
+                variant="primary"
+                disabled={!bulkParsed}
+                onClick={() => {
+                  if (!bulkParsed) return;
+                  if (bulkParsed.duplicate) {
+                    setBulkProblem(`同じ用語が 2 回あります: 「${bulkParsed.duplicate}」`);
+                    return;
+                  }
+                  void onCommand({
+                    type: "SetDictionaryTerms",
+                    dictionaryId: dictionary.id,
+                    terms: bulkParsed.terms,
+                  }).then((result) => {
+                    if (result.status === "rejected") setBulkProblem(result.message);
+                    else {
+                      setBulkProblem(null);
+                      setBulk(null);
+                    }
+                  });
+                }}
+              >
+                保存
+              </Button>
+            </div>
+          </>
+        )}
       </details>
+      <section
+        className={[styles.csv, dragging ? styles.dragging : ""].filter(Boolean).join(" ")}
+        aria-label="CSV の取り込みと書き出し"
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          const file = event.dataTransfer.files[0];
+          if (file) void importFile(file);
+        }}
+      >
+        <span className={styles.label}>CSV</span>
+        <p className={styles.hint}>
+          ここへ CSV をドロップするか、「CSV を開く」で選びます。見出し（用語・読み・別名・カテゴリ・重み）があれば列の名前で読みます。文字コードは UTF-8（Excel なら「CSV UTF-8」）。
+        </p>
+        <div className={styles.row}>
+          <label className={styles.radio}>
+            <input
+              type="radio"
+              name="csv-mode"
+              checked={!csvReplace}
+              onChange={() => setCsvReplace(false)}
+            />
+            追加（同じ用語は置き換え）
+          </label>
+          <label className={styles.radio}>
+            <input
+              type="radio"
+              name="csv-mode"
+              checked={csvReplace}
+              onChange={() => setCsvReplace(true)}
+            />
+            すべて置き換え
+          </label>
+          <span className={styles.spacer} />
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".csv,.tsv,.txt,text/csv"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void importFile(file);
+            }}
+          />
+          <Button onClick={() => fileInput.current?.click()}>CSV を開く…</Button>
+          <Button
+            disabled={!onExportCsv || terms.length === 0}
+            onClick={() => void onExportCsv?.(csvFileName(dictionary.name), csvBytes(terms))}
+          >
+            CSV に書き出す…
+          </Button>
+        </div>
+        {csvProblem && (
+          <span className={styles.problem} role="alert">
+            {csvProblem}
+          </span>
+        )}
+      </section>
     </DictionaryWindow>
   );
 }
