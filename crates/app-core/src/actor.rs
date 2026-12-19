@@ -3543,6 +3543,33 @@ mod shutdown_cleanup_tests {
     }
 
     #[test]
+    fn shutdown_wait_returns_at_deadline_and_worker_can_finish_later() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = Arc::clone(&finished);
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            worker_finished.store(true, Ordering::Release);
+        });
+
+        let started = Instant::now();
+        assert!(!join_worker_within(worker, Duration::from_millis(10)));
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "shutdown caller must not wait for the blocked worker"
+        );
+        assert!(!finished.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            finished.load(Ordering::Acquire),
+            "detached waiter must allow eventual worker completion"
+        );
+    }
+
+    #[test]
     fn shutdown_marker_cleanup_retries_a_transient_remove_failure() {
         let (dir, _journal, marker) = fixture("transient");
         let mut markers = vec![marker.clone()];
