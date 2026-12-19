@@ -37,7 +37,7 @@ for f in "${required_asr_files[@]}"; do
   [ -f "$ASR/$f" ] || missing+=("$f")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-  printf 'ASR 同梱物が不足しています。stage-asr.ps1 を再実行してください: %s\\n' "${missing[*]}" >&2
+  printf 'ASR 同梱物が不足しています。stage-asr.ps1 を再実行してください: %s\n' "${missing[*]}" >&2
   exit 1
 fi
 if [ ! -d "$ASR/models/campplus_split" ] && [ ! -f "$ASR/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx" ]; then
