@@ -348,9 +348,10 @@ impl MicSource {
     }
 }
 
-/// 片付けが終わらず手放した取得スレッドを、いくつまで許すか。超えたらデバイスを開かない
-/// （OS の音声の層が戻らない状態で開き直しを繰り返し、スレッドとストリームが増え続けないように, REV5-006）。
-const MAX_ORPHANS: usize = 2;
+/// 同時に存在できる取得ワーカーの総数（起動中・稼働中・片付け中・orphanを含む）。
+/// orphanだけでなく通常稼働中のworkerも予約枠を占めるため、この名前で上限の意味を明確にする。
+/// 上限に達したら新しいデバイスを開かず、OS音声層の停滞でスレッド/streamが増え続けるのを防ぐ。
+const MAX_ACTIVE_CAPTURE_WORKERS: usize = 2;
 
 /// 起動中・稼働中・片付け中の取得ワーカー数。起動枠の予約と解放は原子的に行う。
 static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
@@ -359,7 +360,7 @@ static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 fn reserve_capture_worker(active_workers: &AtomicUsize) -> bool {
     let mut active = active_workers.load(Ordering::Acquire);
     loop {
-        if active >= MAX_ORPHANS {
+        if active >= MAX_ACTIVE_CAPTURE_WORKERS {
             return false;
         }
         match active_workers.compare_exchange_weak(
@@ -595,7 +596,7 @@ mod tests {
             .filter(|reserved| *reserved)
             .count();
         assert!(reserved > 0);
-        assert!(reserved <= MAX_ORPHANS);
+        assert!(reserved <= MAX_ACTIVE_CAPTURE_WORKERS);
         assert_eq!(active_workers.load(Ordering::Acquire), 0);
     }
 
