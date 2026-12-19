@@ -144,7 +144,7 @@ Windows 実機の再試験をします。製品コードは変えないでくだ
      （前のセッションの表は書き換えない。列: 試験 ID・結果・対象コミット・環境・証跡・備考）。
    - FAIL は再現手順・期待・実測・対象コミットを書く。スクリーンショットはリポジトリに入れない（パスだけ書く）。
    - 最後に node tools/check-docs.mjs が通ることを確かめる。
-7. ブランチ claude/windows-retest-20261219b にコミットして push し、PR を作る。main へ直接 push しない。
+7. ブランチ claude/windows-retest-20261219c にコミットして push し、PR を作る。main へ直接 push しない。
    force push しない。
 8. 最後に、対象の各項目の PASS / FAIL / BLOCKED を一覧で報告する。
 ```
