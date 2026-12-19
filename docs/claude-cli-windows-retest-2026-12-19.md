@@ -109,22 +109,23 @@ claude --permission-mode acceptEdits
 
 ## 3. Claude Code に渡す指示文
 
-`claude` を起動したら、次をそのまま貼ります。対象は五段階レビューの修正（6fb2ac9）以降の main です。
+`claude` を起動したら、次をそのまま貼ります。対象は main の c12773d で作った Release の成果物です。
 
 ```text
 Windows 実機の再試験をします。製品コードは変えないでください。
 
-1. git fetch origin main をして origin/main の最新コミットを対象にする。作業ツリーが clean か確かめる。
-   対象 SHA を最初に私へ示す。
+1. git fetch origin main をして main を最新にする（文書を読むため）。作業ツリーが clean か確かめる。
 2. docs/acceptance-ledger.md を読む。これが判定の正本。状態が「是正済み・再試験待ち」の行と、
    ED-DEVICE-02 の再確認が今回の対象:
    AUD-DEVICE-01・04・05、WIN-DEVICE-01・02・04、ED-DEVICE-13、ED-DEVICE-02、DIST-DEVICE-01・04。
    各行の「次の操作」が手順。前回の詳細は docs/cursor-remaining-verification-2026-12-19.md の §4 と
    「是正と再試験の依頼」、修正の中身は docs/full-code-five-stage-deep-review-2026-12-19.md の §11。
-3. 機能の項目は current-main の持ち運び版で試す（作り方は docs/distribution.md の「インストール不要版」）。
-   DIST の項目は main で実行した Release の NSIS と持ち運び ZIP が要る。Release の成果物が無ければ、
-   実行してよいか私に確認する（勝手に実行しない）。断られたら DIST は BLOCKED にする。
-   どのビルドかを SHA-256 で記録する。前回と同じ PC・同じ音声デバイスで試す。
+3. ビルドはしない（この PC では重い）。main で実行済みの Release（run 50479375779、コミット c12773d）の成果物で
+   すべての項目を試す。取得は次のとおり:
+     gh run download 50479375779 --repo cocomohacomo/desktop-asr-app --dir D:\DX\verify-win-retest\release
+   機能の項目は持ち運び ZIP（展開して desktop-asr.exe）で試し、DIST の項目は NSIS（*-setup.exe）と ZIP で試す。
+   成果物の SHA-256 を SHA256SUMS.txt と照合して記録する。対象 SHA は c12773d とする。
+   前回と同じ PC・同じ音声デバイスで試す。
 4. 画面の操作が要る手順は、操作する内容を私に一つずつ示して待つ。私が操作してスクリーンショットのパスを返すので、
    それを見て判定する。CDP で読めるところは CDP で確かめてよい。
 5. 録音の 3 つは別々に試す。止まったら、時刻・直前の操作・ログの末尾（持ち運び版は exe の隣の
