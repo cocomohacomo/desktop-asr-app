@@ -3,7 +3,7 @@ import type {
   RejectCode,
   StatusView,
 } from "@desktop-asr/contract";
-import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
+import { CircleAlert, Mic, MicOff, Pause, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import styles from "./StatusBar.module.css";
 import {
@@ -50,6 +50,8 @@ export function recordingLabel(status: StatusView, stalled: boolean): string {
   switch (status.recording.state) {
     case "recording":
       return "録音中";
+    case "paused":
+      return "録音を一時停止中（再開すると続けて録ります）";
     case "starting":
       return "録音を開始しています";
     case "stopping":
@@ -152,6 +154,8 @@ export function StatusBar({
       >
         {recording ? (
           <Mic size={16} aria-hidden />
+        ) : status.recording.state === "paused" ? (
+          <Pause size={16} aria-hidden />
         ) : (
           <MicOff size={16} aria-hidden />
         )}

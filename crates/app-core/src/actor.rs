@@ -2492,6 +2492,16 @@ impl Actor {
                 let outcome = self.core.set_playback_volume(*volume);
                 self.finish_playback(outcome)
             }
+            Command::PauseRecording | Command::ResumeRecording => {
+                let paused = matches!(command, Command::PauseRecording);
+                let outcome = self.core.set_recording_paused(paused);
+                if matches!(outcome.0, CommandResult::Accepted)
+                    && let Some(recorder) = &self.recorder
+                {
+                    recorder.set_paused(paused);
+                }
+                outcome
+            }
             Command::StopRecording => {
                 let outcome = self.core.stop_recording();
                 if matches!(outcome.0, CommandResult::Accepted) {

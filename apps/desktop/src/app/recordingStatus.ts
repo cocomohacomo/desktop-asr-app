@@ -15,6 +15,7 @@ export function nextRecordingNote(
   if (next === "recording" || next === "starting") return null;
   const wasActive =
     previous === "recording" ||
+    previous === "paused" ||
     previous === "starting" ||
     previous === "stopping";
   if (wasActive && next === "idle") return RECORDING_STOPPED_NOTE;

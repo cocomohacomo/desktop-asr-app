@@ -496,6 +496,7 @@ impl std::fmt::Debug for RecorderHandlers {
 #[derive(Debug)]
 pub struct Recorder {
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     format: JournalFormat,
     device: Option<String>,
@@ -516,6 +517,7 @@ impl Recorder {
         let journal = JournalWriter::create(&config.journal_path, format, config.created_ms)?;
         let device = source.device_name();
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let max_unsaved_frames =
             u64::try_from(config.max_unsaved.as_millis() * u128::from(format.sample_rate) / 1000)
                 .unwrap_or(u64::MAX);
@@ -536,6 +538,7 @@ impl Recorder {
             resampler,
             handlers,
             stop: Arc::clone(&stop),
+            paused: Arc::clone(&paused),
             interval: config.persist_interval,
             path: config.journal_path.clone(),
             failed: false,
@@ -546,6 +549,7 @@ impl Recorder {
             .map_err(|e| AudioError::Device(format!("録音スレッドを起動できません: {e}")))?;
         Ok(Self {
             stop,
+            paused,
             worker: Some(worker),
             format,
             device,
@@ -563,6 +567,12 @@ impl Recorder {
     /// 録音を止め、残りの音声を永続化し終えるまで待つ（`Stopped` はその前に届く）。
     pub fn stop(mut self) {
         self.halt();
+    }
+
+    /// 一時停止する・再開する。一時停止中はデバイスを開いたまま入力を読み捨てる（ジャーナルにも
+    /// 認識にも渡さず、時間軸も進めない）。再開すると、止めた位置の直後に続けて書く。
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
     }
 
     /// 止める合図だけを送る（待たない）。
@@ -590,6 +600,7 @@ struct Worker {
     resampler: Converter,
     handlers: RecorderHandlers,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     interval: Duration,
     path: PathBuf,
     failed: bool,
@@ -679,8 +690,13 @@ impl Worker {
                 ));
                 break;
             };
-            self.take(&buffer);
-            self.fill_dropped();
+            if self.paused.load(Ordering::Acquire) {
+                // 一時停止中の入力と、その間に音源が捨てた分は録音に入れない（欠落でもない）。
+                self.dropped_seen = self.source.dropped_frames();
+            } else {
+                self.take(&buffer);
+                self.fill_dropped();
+            }
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
                 SourceRead::Ok | SourceRead::Ended => break,
@@ -1034,6 +1050,75 @@ mod tests {
         assert!(audio.unsaved.is_none());
         assert_eq!(pcm.lock().unwrap().len(), 16_000);
         assert_eq!(recover(&path).unwrap().frames, 48_000);
+    }
+
+    /// 止めるまで 160 フレームずつ出し続ける音源。出したフレーム数を数える。
+    struct Endless {
+        produced: Arc<std::sync::atomic::AtomicU64>,
+        stopped: bool,
+    }
+
+    impl Source for Endless {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn read(&mut self, out: &mut Vec<f32>, _wait: Duration) -> SourceRead {
+            if self.stopped {
+                return SourceRead::Ended;
+            }
+            thread::sleep(Duration::from_millis(2));
+            out.extend([0.25; 160]);
+            self.produced.fetch_add(160, Ordering::Relaxed);
+            SourceRead::Ok
+        }
+        fn stop(&mut self) {
+            self.stopped = true;
+        }
+    }
+
+    #[test]
+    fn paused_input_is_dropped_and_recording_continues_after_resume() {
+        let path = temp("paused.jrn");
+        let produced = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let source = Endless {
+            produced: Arc::clone(&produced),
+            stopped: false,
+        };
+        let (handlers, (rx, pcm)) = handlers();
+        let mut config = RecorderConfig::new(&path);
+        config.persist_interval = Duration::from_millis(1);
+        let recorder = Recorder::start(Box::new(source), &config, handlers).unwrap();
+        let wait_captured = |at_least: u64| loop {
+            if let Ok(RecorderEvent::Progress { captured, .. }) =
+                rx.recv_timeout(Duration::from_secs(5))
+                && captured >= at_least
+            {
+                return captured;
+            }
+        };
+        wait_captured(1_600);
+        recorder.set_paused(true);
+        let produced_at_pause = produced.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(150));
+        let produced_during_pause = produced.load(Ordering::Relaxed) - produced_at_pause;
+        assert!(produced_during_pause >= 1_600, "音源は一時停止中も読まれる");
+        recorder.set_paused(false);
+        let resumed_at = produced.load(Ordering::Relaxed);
+        while produced.load(Ordering::Relaxed) < resumed_at + 1_600 {
+            thread::sleep(Duration::from_millis(5));
+        }
+        recorder.stop();
+        let (_, audio) = wait_stopped(&rx);
+        let total = produced.load(Ordering::Relaxed);
+        // 一時停止の間に出た分（読み取り 1 回分の行き違いを除く）は録音に入らない。
+        assert!(audio.captured + produced_during_pause - 160 <= total);
+        assert!(audio.captured >= 1_600 + 1_600 - 160, "再開後も書き続ける");
+        assert!(audio.gaps.is_empty(), "一時停止は欠落ではない");
+        assert_eq!(recover(&path).unwrap().frames, audio.captured);
+        assert_eq!(pcm.lock().unwrap().len() as u64, audio.captured);
     }
 
     #[test]

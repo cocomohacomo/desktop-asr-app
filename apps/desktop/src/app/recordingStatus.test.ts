@@ -22,4 +22,12 @@ describe("録音停止の状態表示", () => {
     expect(nextRecordingNote("idle", "idle", shown)).toBe(shown);
     expect(nextRecordingNote("idle", "recording", shown)).toBeNull();
   });
+
+  it("一時停止は停止として見せず、一時停止から止めたら出す", () => {
+    expect(nextRecordingNote("recording", "paused", null)).toBeNull();
+    expect(nextRecordingNote("paused", "recording", null)).toBeNull();
+    expect(nextRecordingNote("paused", "idle", null)).toBe(
+      RECORDING_STOPPED_NOTE,
+    );
+  });
 });

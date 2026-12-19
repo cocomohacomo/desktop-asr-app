@@ -62,7 +62,7 @@ pub use project::{JournalRecoveryPlan, ProjectState, SaveRequest, app_stamp};
 pub use recognition::{
     ActiveJob, AudioTrack, EngineAvailability, RecognitionInput, Recognizer, StartedJob,
 };
-pub use recording::{RecordingSession, RecordingStart};
+pub use recording::{RecordingPhase, RecordingSession, RecordingStart};
 pub use settings::{EngineConfig, MAX_HOTWORDS, check_hotwords};
 pub use voiceprint::{
     ENROLL_SECONDS, VoiceprintDone, VoiceprintError, VoiceprintErrorKind, VoiceprintOp,

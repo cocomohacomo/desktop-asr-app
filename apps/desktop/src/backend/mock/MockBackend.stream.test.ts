@@ -48,6 +48,39 @@ describe("MockBackend APP-02/03 Stream", () => {
     expect(events.some((e) => e.type === "DocumentPatch")).toBe(false);
   });
 
+  it("録音を一時停止すると時間が止まり、再開すると続きから進む", async () => {
+    const backend = createMockBackend("idle");
+    const events: CoreEvent[] = [];
+    const stream: StreamEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    backend.subscribeStream((e) => stream.push(e));
+    await nextTick();
+    await backend.invoke({ type: "StartRecording" });
+    await wait(250);
+    await expect(backend.invoke({ type: "PauseRecording" })).resolves.toEqual({
+      status: "accepted",
+    });
+    const lastState = () => {
+      const last = [...events].reverse().find((e) => e.type === "StatusChanged");
+      return last?.type === "StatusChanged" ? last.status.recording.state : null;
+    };
+    expect(lastState()).toBe("paused");
+    const heads = () => stream.filter((e) => e.type === "RecordingHead").length;
+    const before = heads();
+    await wait(250);
+    expect(heads()).toBe(before);
+    await backend.invoke({ type: "ResumeRecording" });
+    expect(lastState()).toBe("recording");
+    await wait(250);
+    expect(heads()).toBeGreaterThan(before);
+    await expect(backend.invoke({ type: "StopRecording" })).resolves.toEqual({
+      status: "accepted",
+    });
+    await expect(backend.invoke({ type: "ResumeRecording" })).resolves.toMatchObject({
+      status: "rejected",
+    });
+  });
+
   it("再生で PlaybackPosition を返す", async () => {
     const backend = createMockBackend("playback");
     const events: CoreEvent[] = [];

@@ -322,6 +322,10 @@ pub enum Command {
     // ---- 録音・認識
     StartRecording,
     StopRecording,
+    /// 録音を一時停止する（デバイスは開いたまま。一時停止中の音は録音にも認識にも入れない）。
+    PauseRecording,
+    /// 一時停止した録音を再開する（止めた位置の直後に続けて録る）。
+    ResumeRecording,
     StartRecognition,
     #[serde(rename_all = "camelCase")]
     CancelJob {

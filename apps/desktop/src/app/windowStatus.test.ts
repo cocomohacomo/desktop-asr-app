@@ -81,6 +81,14 @@ describe("taskbarStatus", () => {
     expect(taskbarStatus(recording("starting"), 0, RATE, null).progress).toBe("indeterminate");
   });
 
+  it("一時停止中は止めた時間を出し、黄の印にする", () => {
+    expect(taskbarStatus(recording("paused"), 75 * RATE, RATE, null)).toEqual({
+      label: "⏸ 一時停止 01:15",
+      progress: "paused",
+      value: 100,
+    });
+  });
+
   it("録音より後にバッチの進み具合、何も無ければ消す", () => {
     const b = batch([job("a", "completed"), job("b", "running"), job("c", "queued")], 1);
     expect(taskbarStatus(idleStatus(), 0, RATE, b)).toEqual({

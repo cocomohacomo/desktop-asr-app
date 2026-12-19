@@ -6,7 +6,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Captions, Mic, PictureInPicture2, Square } from "lucide-react";
+import { Captions, Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
@@ -108,6 +108,8 @@ export interface MainEditorProps {
   recoveries: RecoveryView[];
   /** 増えるたびに設定のパネルを開く（知らせの「認識設定を開く」, C1）。 */
   asrSettingsRequest?: number;
+  /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
+  onStartRecording?: () => void;
 }
 
 /**
@@ -126,6 +128,7 @@ export function MainEditor({
   leftovers,
   recoveries,
   asrSettingsRequest = 0,
+  onStartRecording,
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
@@ -300,7 +303,10 @@ export function MainEditor({
     );
     previousSave.current = next;
   }, [saveState, lastSavedAt, session.notices]);
-  const recording = session.status?.recording.state === "recording";
+  // 一時停止中も録音の扱い（取り込み・認識はできない）。
+  const paused = recordingState === "paused";
+  const recording = recordingState === "recording" || paused;
+  const hasContent = (session.document?.segments.length ?? 0) > 0;
   const saving = session.status?.save.state === "saving";
   const asrRunning = session.status?.asr.state === "running";
   const engineUnavailable = session.status?.engines.live === "error";
@@ -338,21 +344,37 @@ export function MainEditor({
         icon={recording ? Square : Mic}
         label={
           recording
-            ? "録音を止める"
-            : activeSource(session.inputDevices).kind === "loopback"
-              ? "録音を始める（PC の音）"
-              : "録音を始める（マイク）"
+            ? "録音を止める（止めた後は新しい文書で録音します。続けて録るには一時停止）"
+            : `${hasContent ? "新しい文書で" : ""}録音を始める（${
+                activeSource(session.inputDevices).kind === "loopback"
+                  ? "PC の音"
+                  : "マイク"
+              }）`
         }
         outlined
         tone="recording"
         pressed={recording}
         disabled={readOnly || (!recording && (asrRunning || saving))}
-        onClick={() =>
-          void session.run({
-            type: recording ? "StopRecording" : "StartRecording",
-          })
-        }
+        onClick={() => {
+          if (recording) void session.run({ type: "StopRecording" });
+          else if (onStartRecording) onStartRecording();
+          else void session.run({ type: "StartRecording" });
+        }}
       />
+      {recording && (
+        <IconButton
+          icon={paused ? Play : Pause}
+          label={paused ? "録音を再開する" : "録音を一時停止する"}
+          outlined
+          tone="recording"
+          pressed={paused}
+          onClick={() =>
+            void session.run({
+              type: paused ? "ResumeRecording" : "PauseRecording",
+            })
+          }
+        />
+      )}
       {backend.openRecorderWindow && (
         <IconButton
           icon={PictureInPicture2}

@@ -84,7 +84,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     const was = previousRecording.current;
     previousRecording.current = recordingState;
     const started =
-      (recordingState === "starting" || recordingState === "recording") &&
+      (recordingState === "starting" ||
+        recordingState === "recording" ||
+        recordingState === "paused") &&
       (was === "idle" || was === "error");
     if (!started) return;
     setScreen((current) =>
@@ -522,6 +524,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
+          onStartRecording={startRecording}
         />
       )}
 

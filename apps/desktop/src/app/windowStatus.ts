@@ -34,13 +34,19 @@ export function latestLine(
 
 /** 録音が動いている（始めている・止めている途中を含む）。 */
 export function recordingActive(state: RecordingState): boolean {
-  return state === "recording" || state === "starting" || state === "stopping";
+  return (
+    state === "recording" ||
+    state === "paused" ||
+    state === "starting" ||
+    state === "stopping"
+  );
 }
 
 const RECORDING_WORDS: Record<RecordingState, string> = {
   idle: "待機中",
   starting: "録音を準備中",
   recording: "録音中",
+  paused: "一時停止中",
   stopping: "録音を停止中",
   error: "録音エラー",
 };
@@ -68,6 +74,13 @@ export function taskbarStatus(
     return {
       label: `● 録音中 ${formatShort(capturedUntil, rate)}`,
       progress: "recording",
+    };
+  }
+  if (recording === "paused") {
+    return {
+      label: `⏸ 一時停止 ${formatShort(capturedUntil, rate)}`,
+      progress: "paused",
+      value: 100,
     };
   }
   if (recording === "starting" || recording === "stopping") {

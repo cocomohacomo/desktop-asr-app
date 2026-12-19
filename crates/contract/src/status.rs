@@ -48,6 +48,8 @@ pub enum RecordingState {
     Idle,
     Starting,
     Recording,
+    /// 一時停止中（`PauseRecording`）。録音時間は進まない。
+    Paused,
     Stopping,
     Error,
 }

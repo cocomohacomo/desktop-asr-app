@@ -1,4 +1,4 @@
-import { AppWindow, Mic, MonitorSpeaker, Square } from "lucide-react";
+import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { formatShort } from "../app/format.ts";
@@ -28,7 +28,9 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   }, [backend]);
 
   const state = session.status?.recording.state ?? "idle";
-  const recording = state === "recording";
+  const paused = state === "paused";
+  // 一時停止中も録音の扱い（ボタンは「止める」）。
+  const recording = state === "recording" || paused;
   const busy = state === "starting" || state === "stopping";
   const active = recordingActive(state);
   const rate = session.document?.audio?.sampleRate ?? 16_000;
@@ -37,17 +39,34 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const line = latestLine(session.document, session.partial);
   const readOnly = Boolean(session.project?.readOnly);
 
+  const report = (result: Awaited<ReturnType<typeof session.run>>) => {
+    if (result.status !== "rejected") return false;
+    setError(result.message);
+    // 保存の確認など、本体の画面で決めることがある。
+    void backend.showMainWindow?.();
+    return true;
+  };
+
   const toggle = () => {
     setError(null);
+    void (async () => {
+      if (recording) {
+        report(await session.run({ type: "StopRecording" }));
+        return;
+      }
+      // 内容のある文書なら新しい文書にしてから録音する（未保存なら本体で確認する）。
+      if ((session.document?.segments.length ?? 0) > 0) {
+        if (report(await session.run({ type: "NewProject" }))) return;
+      }
+      report(await session.run({ type: "StartRecording" }));
+    })();
+  };
+
+  const togglePause = () => {
+    setError(null);
     void session
-      .run({ type: recording ? "StopRecording" : "StartRecording" })
-      .then((result) => {
-        if (result.status === "rejected") {
-          setError(result.message);
-          // 保存の確認など、本体の画面で決めることがある。
-          void backend.showMainWindow?.();
-        }
-      });
+      .run({ type: paused ? "ResumeRecording" : "PauseRecording" })
+      .then(report);
   };
 
   return (
@@ -66,12 +85,25 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
         >
           {recording ? <Square size={16} fill="currentColor" /> : <Mic size={18} />}
         </button>
+        {recording && (
+          <button
+            type="button"
+            className={styles.icon}
+            onClick={togglePause}
+            disabled={busy}
+            aria-pressed={paused}
+            aria-label={paused ? "録音を再開する" : "録音を一時停止する"}
+            title={paused ? "録音を再開する" : "録音を一時停止する"}
+          >
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+          </button>
+        )}
         <div className={styles.meta}>
           <span className={styles.time} aria-label="録音時間">
             {formatShort(capturedUntil, rate)}
           </span>
           <span className={styles.state}>
-            {recording && <span className={styles.dot} aria-hidden="true" />}
+            {state === "recording" && <span className={styles.dot} aria-hidden="true" />}
             {recordingWord(state)}
             <span className={styles.source}>
               {loopback ? (

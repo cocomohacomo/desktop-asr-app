@@ -440,6 +440,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         }
         if (
           status.recording.state === "recording" ||
+          status.recording.state === "paused" ||
           status.recording.state === "starting"
         ) {
           return {
@@ -482,9 +483,35 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      if (
+        command.type === "PauseRecording" ||
+        command.type === "ResumeRecording"
+      ) {
+        const state = status.recording.state;
+        if (state !== "recording" && state !== "paused") {
+          return {
+            status: "rejected",
+            code: "NoTargetSegment",
+            message: "録音していません。",
+          };
+        }
+        const pause = command.type === "PauseRecording";
+        if ((state === "paused") === pause) return { status: "accepted" };
+        // 一時停止中は録音時間も文字も進めない（コアと同じ）。
+        if (pause) clearStreamTimers();
+        else startRecordingStreams();
+        status = {
+          ...status,
+          recording: { ...status.recording, state: pause ? "paused" : "recording" },
+        };
+        emitAll([{ type: "StatusChanged", status: structuredClone(status) }]);
+        return { status: "accepted" };
+      }
+
       if (command.type === "StopRecording") {
         if (
           status.recording.state !== "recording" &&
+          status.recording.state !== "paused" &&
           status.recording.state !== "starting"
         ) {
           return {

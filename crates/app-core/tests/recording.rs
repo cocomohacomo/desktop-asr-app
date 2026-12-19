@@ -413,3 +413,52 @@ fn 選んだチャンネルで入力レベルを確かめ_録音の開始で確�
     );
     handle.execute(Command::StopRecording);
 }
+
+#[test]
+fn recording_can_be_paused_and_resumed_until_stopped() {
+    let Setup { handle, rx, .. } = setup("pause");
+    // 録音していなければ一時停止できない。
+    assert_eq!(
+        reject_code(&handle.execute(Command::PauseRecording)),
+        Some(RejectCode::NoTargetSegment)
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    status_where(&rx, |s| {
+        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+    });
+    assert_eq!(
+        handle.execute(Command::PauseRecording),
+        CommandResult::Accepted
+    );
+    let paused = status_where(&rx, |s| s.recording.state == RecordingState::Paused);
+    // 一時停止中も録音の扱い（取り込み・認識・二重録音は受けない）。録った分は残る。
+    assert_eq!(
+        paused.recording.captured_until.map(|p| p.0),
+        Some(u64::from(RATE))
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecording)),
+        Some(RejectCode::Locked)
+    );
+    assert_eq!(
+        handle.execute(Command::PauseRecording),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        handle.execute(Command::ResumeRecording),
+        CommandResult::Accepted
+    );
+    status_where(&rx, |s| s.recording.state == RecordingState::Recording);
+    assert_eq!(
+        handle.execute(Command::StopRecording),
+        CommandResult::Accepted
+    );
+    status_where(&rx, |s| s.recording.state == RecordingState::Idle);
+    assert_eq!(
+        reject_code(&handle.execute(Command::ResumeRecording)),
+        Some(RejectCode::NoTargetSegment)
+    );
+}

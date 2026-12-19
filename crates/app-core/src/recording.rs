@@ -15,6 +15,16 @@ use domain::{JobId, SampleRate};
 use crate::core::Core;
 use crate::recognition::{ActiveJob, AudioTrack};
 
+/// 録音の段階。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingPhase {
+    Recording,
+    /// 一時停止中（`PauseRecording`）。
+    Paused,
+    /// 止める合図を受けた（残りの永続化と認識の確定を待つ）。
+    Stopping,
+}
+
 /// 実行中の録音。
 #[derive(Debug, Clone)]
 pub struct RecordingSession {
@@ -25,7 +35,7 @@ pub struct RecordingSession {
     pub captured: u64,
     pub persisted: u64,
     pub persistence_failed: bool,
-    pub stopping: bool,
+    pub phase: RecordingPhase,
     /// 入力の欠落を知らせた（録音ごとに 1 回）。
     pub overrun_reported: bool,
     /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
@@ -108,7 +118,7 @@ impl Core {
             persisted: 0,
             persistence_failed: false,
             overrun_reported: false,
-            stopping: false,
+            phase: RecordingPhase::Recording,
             job: job.map(|j| j.id),
         });
         events.extend(self.audio_snapshot());
@@ -119,11 +129,37 @@ impl Core {
     /// 録音を止める合図を受け付けた（残りの永続化と認識の確定を待つ）。
     pub fn stop_recording(&mut self) -> (CommandResult, Vec<CoreEvent>) {
         match &mut self.recording {
-            Some(session) if !session.stopping => {
-                session.stopping = true;
+            Some(session) if session.phase != RecordingPhase::Stopping => {
+                session.phase = RecordingPhase::Stopping;
                 (CommandResult::Accepted, vec![self.status_event()])
             }
             Some(_) => (CommandResult::Accepted, Vec::new()),
+            None => (
+                CommandResult::rejected(RejectCode::NoTargetSegment, "録音していません。"),
+                Vec::new(),
+            ),
+        }
+    }
+
+    /// 録音を一時停止する・再開する（デバイスへの反映はアクター）。
+    pub fn set_recording_paused(&mut self, paused: bool) -> (CommandResult, Vec<CoreEvent>) {
+        match &mut self.recording {
+            Some(session) if session.phase != RecordingPhase::Stopping => {
+                let phase = if paused {
+                    RecordingPhase::Paused
+                } else {
+                    RecordingPhase::Recording
+                };
+                if session.phase == phase {
+                    return (CommandResult::Accepted, Vec::new());
+                }
+                session.phase = phase;
+                (CommandResult::Accepted, vec![self.status_event()])
+            }
+            Some(_) => (
+                CommandResult::rejected(RejectCode::Locked, "録音を止めています。"),
+                Vec::new(),
+            ),
             None => (
                 CommandResult::rejected(RejectCode::NoTargetSegment, "録音していません。"),
                 Vec::new(),
@@ -193,7 +229,7 @@ impl Core {
         let Some(session) = &mut self.recording else {
             return Vec::new();
         };
-        session.stopping = true;
+        session.phase = RecordingPhase::Stopping;
         vec![
             self.status_event(),
             CoreEvent::Notice {
@@ -245,7 +281,7 @@ impl Core {
         let Some(session) = &mut self.recording else {
             return Vec::new();
         };
-        session.stopping = true;
+        session.phase = RecordingPhase::Stopping;
         let rate = session.sample_rate;
         vec![
             self.status_event(),
@@ -331,10 +367,10 @@ impl Core {
             return;
         };
         let recording = &mut status.recording;
-        recording.state = if session.stopping {
-            RecordingState::Stopping
-        } else {
-            RecordingState::Recording
+        recording.state = match session.phase {
+            RecordingPhase::Recording => RecordingState::Recording,
+            RecordingPhase::Paused => RecordingState::Paused,
+            RecordingPhase::Stopping => RecordingState::Stopping,
         };
         recording.device.clone_from(&session.device);
         recording.channels = Some(session.channels);
