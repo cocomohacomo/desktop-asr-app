@@ -129,6 +129,11 @@ pub struct ProjectState {
     /// 内容の変更回数。保存した時点の値と違えば未保存。
     pub(crate) edits: u64,
     saved_edits: u64,
+    /// 保存した内容に当たる Undo 履歴の位置。元に戻す・やり直しでここへ戻ったら未保存でなくなる。
+    /// 履歴に残らない変更（ASR の追記・設定など）をしたら `None`（もう戻れない）。
+    saved_position: Option<u64>,
+    /// Undo 履歴を動かす操作の最中（その中の変更では `saved_position` を消さない）。
+    in_history_op: bool,
     saving: Option<SaveJob>,
     /// Never reset when the active project changes.
     next_save_id: u64,
@@ -163,6 +168,8 @@ impl ProjectState {
             original_name: None,
             edits: 0,
             saved_edits: 0,
+            saved_position: None,
+            in_history_op: false,
             saving: None,
             next_save_id: 1,
             failed: false,
@@ -976,6 +983,31 @@ impl Core {
     /// 内容が変わった（未保存にする）。
     pub(crate) fn mark_changed(&mut self) {
         self.project.edits += 1;
+        if !self.project.in_history_op {
+            self.project.saved_position = None;
+        }
+    }
+
+    /// 写しを作った時点の変更回数 `edits` までを保存した。写しを作ってから変更が無ければ、
+    /// 今の履歴の位置が保存した内容（元に戻す・やり直しでここへ戻れば未保存でなくなる）。
+    fn mark_saved(&mut self, edits: u64) {
+        self.project.saved_edits = edits;
+        self.project.saved_position =
+            (edits == self.project.edits).then(|| self.history.position());
+    }
+
+    /// Undo 履歴を動かす操作（記録・元に戻す・やり直し）を包む。保存した位置へ戻ったら未保存を外す。
+    pub(crate) fn with_history_op<T>(&mut self, operation: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.project.is_dirty() {
+            self.project.saved_position = Some(self.history.position());
+        }
+        self.project.in_history_op = true;
+        let result = operation(self);
+        self.project.in_history_op = false;
+        if self.project.saved_position == Some(self.history.position()) {
+            self.project.saved_edits = self.project.edits;
+        }
+        result
     }
 
     pub(crate) fn project_event(&self) -> CoreEvent {
@@ -1169,6 +1201,8 @@ impl Core {
             stamp: Some(opened.stamp),
             edits: 0,
             saved_edits: 0,
+            saved_position: None,
+            in_history_op: false,
             saving: None,
             next_save_id,
             failed: false,
@@ -1354,7 +1388,7 @@ impl Core {
                     preserved = self.project.preserved.clone();
                 }
                 self.project.failed = false;
-                self.project.saved_edits = job.edits;
+                self.mark_saved(job.edits);
                 self.project.path = Some(job.target);
                 self.project.stamp = Some(saved.stamp);
                 self.project.preserved = preserved;

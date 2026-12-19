@@ -296,7 +296,8 @@ impl Core {
         self.advance_content_epoch();
         self.document = document;
         self.speakers = speakers;
-        self.history = UndoHistory::default();
+        // 位置を進めて、前の文書で覚えた保存の位置に一致しないようにする。
+        self.history.clear();
         self.text_stage.clear();
         self.recent = VecDeque::from([(self.revision, self.document.clone())]);
         self.view = self.project();
@@ -353,9 +354,14 @@ impl Core {
         change: DocumentChange,
         document: TranscriptDocument,
     ) -> Vec<CoreEvent> {
-        self.record(label, change);
+        if change.is_empty() {
+            return self.commit(document);
+        }
         // ASR-owned normalized/correction appends are part of the journal's semantic epoch.
-        self.commit(document)
+        self.with_history_op(|core| {
+            core.record(label, change);
+            core.commit(document)
+        })
     }
 
     /// 本文だけの操作を Undo 単位として記録する（空の変更は記録しない）。
@@ -623,32 +629,32 @@ impl Core {
                 RejectCode::Locked,
                 "再認識中の範囲に関わる操作は、再認識が終わってから行ってください。",
             ),
-            Command::Undo => match self.history.undo(&self.document) {
+            Command::Undo => self.with_history_op(|core| match core.history.undo(&core.document) {
                 Ok(document) => {
-                    if let Some(entry) = self.history.peek_redo() {
+                    if let Some(entry) = core.history.peek_redo() {
                         let (label, change) = (entry.label.clone(), entry.change.clone());
-                        self.log_change(&format!("元に戻す: {label}"), &change, true);
+                        core.log_change(&format!("元に戻す: {label}"), &change, true);
                     }
-                    self.advance_content_epoch();
-                    let ops = self.history.peek_redo().map(|e| e.extra.clone());
-                    self.revert_speaker_ops(&ops.unwrap_or_default());
-                    (CommandResult::Accepted, self.commit(document))
+                    core.advance_content_epoch();
+                    let ops = core.history.peek_redo().map(|e| e.extra.clone());
+                    core.revert_speaker_ops(&ops.unwrap_or_default());
+                    (CommandResult::Accepted, core.commit(document))
                 }
                 Err(e) => reject_error(&e),
-            },
-            Command::Redo => match self.history.redo(&self.document) {
+            }),
+            Command::Redo => self.with_history_op(|core| match core.history.redo(&core.document) {
                 Ok(document) => {
-                    if let Some(entry) = self.history.peek_undo() {
+                    if let Some(entry) = core.history.peek_undo() {
                         let (label, change) = (entry.label.clone(), entry.change.clone());
-                        self.log_change(&format!("やり直し: {label}"), &change, false);
+                        core.log_change(&format!("やり直し: {label}"), &change, false);
                     }
-                    self.advance_content_epoch();
-                    let ops = self.history.peek_undo().map(|e| e.extra.clone());
-                    self.apply_speaker_ops(&ops.unwrap_or_default());
-                    (CommandResult::Accepted, self.commit(document))
+                    core.advance_content_epoch();
+                    let ops = core.history.peek_undo().map(|e| e.extra.clone());
+                    core.apply_speaker_ops(&ops.unwrap_or_default());
+                    (CommandResult::Accepted, core.commit(document))
                 }
                 Err(e) => reject_error(&e),
-            },
+            }),
             Command::CreateSpeaker { name } => self.create_speaker(name),
             Command::RenameSpeaker { speaker_id, name } => self.rename_speaker(speaker_id, name),
             Command::MergeSpeakers {
@@ -760,18 +766,18 @@ impl Core {
             );
         }
         match change.apply_to(&self.document) {
-            Ok(document) => {
-                self.log_change(label, &change, false);
+            Ok(document) => self.with_history_op(|core| {
+                core.log_change(label, &change, false);
                 if ops.is_empty() {
-                    self.record(label, change);
+                    core.record(label, change);
                 } else {
-                    self.apply_speaker_ops(&ops);
-                    self.history.record_with(label, change, ops);
+                    core.apply_speaker_ops(&ops);
+                    core.history.record_with(label, change, ops);
                 }
                 // User-originated semantic edits invalidate any in-flight restart-recovery binding.
-                self.advance_content_epoch();
-                (CommandResult::Accepted, self.commit(document))
-            }
+                core.advance_content_epoch();
+                (CommandResult::Accepted, core.commit(document))
+            }),
             Err(e) => reject_error(&e),
         }
     }

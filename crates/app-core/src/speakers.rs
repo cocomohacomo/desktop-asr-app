@@ -318,12 +318,14 @@ impl Core {
 
     /// 本文の変更が無い話者の操作を記録して確定する。
     fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
-        self.advance_content_epoch();
-        let ops = vec![op];
-        self.apply_speaker_ops(&ops);
-        self.history
-            .record_with(label, DocumentChange::default(), ops);
-        let document = self.document().clone();
-        (CommandResult::Accepted, self.commit(document))
+        self.with_history_op(|core| {
+            core.advance_content_epoch();
+            let ops = vec![op];
+            core.apply_speaker_ops(&ops);
+            core.history
+                .record_with(label, DocumentChange::default(), ops);
+            let document = core.document().clone();
+            (CommandResult::Accepted, core.commit(document))
+        })
     }
 }

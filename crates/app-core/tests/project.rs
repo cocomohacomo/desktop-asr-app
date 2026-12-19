@@ -1479,3 +1479,68 @@ fn 保存したあとの本文編集で未保存の知らせが届く() {
             .any(|e| matches!(e, CoreEvent::ProjectChanged { .. }))
     );
 }
+
+#[test]
+fn 元に戻すで保存した内容に戻ると未保存でなくなる_履歴に残らない変更の後は戻らない() {
+    let base = dir("undo-clean");
+    let mut core = recognized(&base);
+    let target = base.join("会議.vdoc");
+    assert_eq!(notice(&save_now(&mut core, target.to_str())), Some("saved"));
+
+    // 直す → 元に戻す: 保存済みに戻り、知らせる。
+    core.execute(&insert(&core, "あ"));
+    assert!(core.project_state().is_dirty());
+    let (result, events) = core.execute(&Command::Undo);
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(!core.project_state().is_dirty());
+    assert_eq!(core.status().save.state, SaveState::Saved);
+    assert!(events.iter().any(|e| matches!(e,
+        CoreEvent::ProjectChanged { project } if !project.dirty)));
+
+    // やり直す → 未保存。もう一度元に戻す → 保存済み。
+    core.execute(&Command::Redo);
+    assert!(core.project_state().is_dirty());
+    core.execute(&Command::Undo);
+    assert!(!core.project_state().is_dirty());
+
+    // 保存より前まで戻す → 未保存（保存した内容と違う）。
+    core.execute(&insert(&core, "い"));
+    assert_eq!(notice(&save_now(&mut core, None)), Some("saved"));
+    core.execute(&Command::Undo);
+    assert!(core.project_state().is_dirty());
+    core.execute(&Command::Redo);
+    assert!(!core.project_state().is_dirty());
+
+    // 戻した後に別の編集をしたら、同じ深さでも保存済みにはならない。
+    core.execute(&Command::Undo);
+    core.execute(&insert(&core, "う"));
+    core.execute(&Command::Undo);
+    assert!(core.project_state().is_dirty());
+
+    // 話者の操作も履歴に残るので、元に戻せば保存済みに戻る。
+    assert_eq!(notice(&save_now(&mut core, None)), Some("saved"));
+    let (result, _) = core.execute(&Command::CreateSpeaker {
+        name: "佐藤".into(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(core.project_state().is_dirty());
+    core.execute(&Command::Undo);
+    assert!(!core.project_state().is_dirty());
+
+    // 履歴に残らない変更（ASR の追記）の後は、元に戻しても未保存のまま。
+    let dir2 = dir("undo-clean-asr");
+    let wav = dir2.join("追記.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    let (job, _, _) = core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(final_event("こんにちは", (0.0, 1.0))));
+    let target = dir2.join("追記.vdoc");
+    assert_eq!(notice(&save_now(&mut core, target.to_str())), Some("saved"));
+    core.execute(&insert(&core, "あ"));
+    core.apply_delivery(Delivery::Event(final_event("またね", (1.0, 2.0))));
+    core.finish_job(job.id, None);
+    core.execute(&Command::Undo);
+    assert!(core.project_state().is_dirty());
+}

@@ -14,7 +14,7 @@
 
 **出荷不可。** 2026-12-19 19:06–20:02 JST に `81325d4` の持ち運び版で再試験し、録音（AUD-DEVICE-01・04・05）、画面（WIN-DEVICE-01・02・04）、ED-DEVICE-13、ED-DEVICE-02 は PASS になった。残る理由は次のとおり。
 
-- DIST-DEVICE-01（P0）・04（P1）が BLOCKED。`81325d4` の Release（run 50472577569）が「Fetch English model」で失敗し、成果物ができない。`asr-source.env` を `grep >> $GITHUB_ENV` で読むとき、Windows のランナーで改行が CRLF になり、`EN_MODEL_SHA256` の値の末尾に `\r` が残る（取得したモデルの SHA-256 は `asr-source.env` と一致している）。
+- DIST-DEVICE-01（P0）・04（P1）が再試験待ち。`81325d4` の Release は失敗したが、原因（下の「Release の失敗の原因」）を直し、`c12773d` の Release（run 50479375779）が成功した。ZIP・MSI・NSIS を展開した中身は同梱物の正本と一致した。実機ではこの成果物で試す。
 - 下の BLOCKED / NOT RUN の P1 が残る。
 
 詳細は `cursor-remaining-verification-2026-12-19.md` §4 の「セッション（2026-12-19 19:06–20:02 JST、是正後の再試験）」。
@@ -29,11 +29,11 @@
 | WIN-DEVICE-01 ミニウィンドウ | P1 | PASS | 81325d4（同上） | Windows | 7b754e8（ウィンドウを作るコマンドを非同期に） | — |
 | WIN-DEVICE-02 録音中の時間表示 | P1 | PASS | 81325d4（同上） | Windows・マイク・ループバック | 7b754e8（AUD-DEVICE-04 と同じ原因） | タスクバーの赤い帯・バッチの進み具合は未確認（前回と同じ） |
 | WIN-DEVICE-03 ホットワード・通知 | P1 | 既知の制約（差出人の表示） | 348949b | Windows・インストール版 | — | 題と本文は出る。差出人の表示は OS の版とショートカットの登録に依る |
-| WIN-DEVICE-04 未保存の閉じる確認 | P0 | PASS | 81325d4（持ち運び版 exe `98054C5D…EEB4`） | Windows | 7b754e8（保存の状態が変わったら必ず知らせる） | 元に戻すで保存時の本文に戻しても「未保存」のまま（編集の回数で判定するため。確認が余分に出る側で、失う側ではない）。直すかは別に決める |
-| DIST-DEVICE-01 インストーラー | P0 | BLOCKED | 81325d4（Release run 50472577569 が失敗） | Windows | 7b754e8（かな漢字表を Release で作る）、S4-001（ZIP・MSI・NSIS を展開して同梱物を照合） | Release の「Fetch English model」を直す（`asr-source.env` の値から `\r` を除く）→ Release を main で実行 → NSIS で起動し、`seibunka_unavailable` が出ない |
+| WIN-DEVICE-04 未保存の閉じる確認 | P0 | PASS | 81325d4（持ち運び版 exe `98054C5D…EEB4`） | Windows | 7b754e8（保存の状態が変わったら必ず知らせる） | 元に戻すで保存時の本文に戻しても「未保存」のままだった点は、本回のコミットで直した（Undo 履歴の位置で判定し、保存した位置へ戻れば「保存済み」）。次の Release の成果物で確かめる |
+| DIST-DEVICE-01 インストーラー | P0 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8（かな漢字表を Release で作る）、S4-001（ZIP・MSI・NSIS を展開して同梱物を照合）、6611d3a・c12773d（Release の失敗） | `c12773d` の Release（run 50479375779）の NSIS で起動し、`seibunka_unavailable` が出ない |
 | DIST-DEVICE-02 上書きインストール | P1 | PASS | 4399364 → 348949b | Windows | — | 次の Release で再確認 |
 | DIST-DEVICE-03 アンインストール | P1 | PASS | 4399364 | Windows | — | 次の Release で再確認 |
-| DIST-DEVICE-04 持ち運び ZIP | P1 | BLOCKED | 81325d4（Release run 50472577569 が失敗） | Windows | 7b754e8・S4-001 | DIST-DEVICE-01 と同じ。Release の ZIP を展開して起動、正文化が使える。手元で作った `81325d4` の ZIP（`DDC06D05…759C`）では `seibunka` の警告は出なかったが、Release の成果物ではないので判定に使わない |
+| DIST-DEVICE-04 持ち運び ZIP | P1 | 是正済み・再試験待ち | 81325d4（Release が失敗し BLOCKED） | Windows | 7b754e8・S4-001・6611d3a・c12773d | `c12773d` の Release の ZIP で試す。Release の ZIP を展開して起動、正文化が使える。手元で作った `81325d4` の ZIP（`DDC06D05…759C`）では `seibunka` の警告は出なかったが、Release の成果物ではないので判定に使わない |
 | ED-DEVICE-01/05/06/12 編集・IME | P1 | PASS | 348949b | Windows・Microsoft IME | — | 次の Release で再確認 |
 | ED-DEVICE-02 変換中に Final が届く | P1 | PASS | 81325d4（持ち運び版 exe `98054C5D…EEB4`） | Windows・Microsoft IME・ループバック | S3-002（変換を始めた時点の版で書く） | 次の Release の成果物で再確認 |
 | ED-DEVICE-13 変更履歴・編集者名 | P1 | PASS | 81325d4（同上） | Windows | 7b754e8（決めた名前だけを渡す） | 改行を含む本文の 1 セル・名前を入れて再起動・別ログイン名は前回から未完了 |
@@ -47,4 +47,20 @@
 |---|---|---|
 | CI（ci.yml） | Linux Rust・Windows Rust・Frontend（fmt・clippy・全テスト・型検査・ビルド・第三者表記） | main の最新（GitHub Actions） |
 | 文書（docs.yml） | 相対リンク・同梱物の検査の道具の試験 | 同上 |
-| Release（release.yml） | 英語モデルの SHA-256、ステージの必須物、ZIP・MSI・NSIS の中身とステージの一致 | 81325d4 で失敗（run 50472577569、「Fetch English model」の SHA-256 照合。期待値の末尾に `\r`） |
+| Release（release.yml） | 英語モデルの SHA-256、ステージの必須物、ZIP・MSI・NSIS の中身とステージの一致 | c12773d で成功（run 50479375779）。ZIP・MSI・NSIS とも 49 ファイル・305 MB が正本と一致 |
+
+## Release の失敗の原因（81325d4）
+
+実機の記録の見立て（`\r` が残る）は一部だけ当たっていた。順に 3 つあった。
+
+1. **主因**: 「Read ASR source」の `grep -E '^[A-Z_]+='` が数字を含む名前を拾わず、`EN_MODEL_SHA256` が環境に入っていなかった（空の値と比べていた。ステップの env 表示にこの行が無かったのはこのため）。`^[A-Z0-9_]+=` に直し、期待値が無ければ分かる形で止める（6611d3a）。
+2. Windows のチェックアウトで `asr-source.env` が CRLF になり得るので、`*.env` を LF に固定し、読み込みで `\r` を除く（e7bfdd8）。
+3. 1 を直すと MSI の作成で止まった。.vdoc の関連付けの日本語名が、MSI の既定（en-US・コードページ 1252）で表せない。MSI を ja-JP（932）で作る（c12773d）。MSI のファイル名は `…_ja-JP.msi` になる。
+
+## 実機の記録で気づいた点の扱い（81325d4 の再試験）
+
+| 点 | 扱い |
+|---|---|
+| 元に戻すで保存時の本文に戻しても「未保存」のまま | 直した。Undo 履歴の位置を覚え、保存した位置へ戻れば「保存済み」。履歴に残らない変更（ASR の追記など）の後は戻らない。テスト `元に戻すで保存した内容に戻ると未保存でなくなる…` |
+| 発話から再生すると 01:01.5〜01:02.1 で巻き戻るように見えた | 1 秒ごとの観察で、発話の終わりで止まって再開した可能性がある。次の再試験で、聞き直し支援（発話の終わりで止まる・繰り返す）の設定と合わせて確かめる |
+| 「破棄して続行」で捨てた新規文書の録音が次の起動で復旧の候補に残る | 仕様どおり（録音の音声は自動では消さない。基本仕様 16.26.4）。候補から「削除」で消せる |

@@ -46,6 +46,8 @@ impl<T: HeapSize> HeapSize for Vec<T> {
 /// Undo/Redoの1単位。extra は文書の外で同じ操作に含まれる変更（話者一覧など）。
 #[derive(Debug, Clone)]
 pub struct UndoEntry<X = ()> {
+    /// 履歴の中で一意な番号（[`UndoHistory::position`] に使う）。
+    id: u64,
     pub label: String,
     pub change: DocumentChange,
     pub extra: X,
@@ -69,6 +71,10 @@ impl<X: HeapSize> UndoEntry<X> {
 pub struct UndoHistory<X = ()> {
     undo: Vec<UndoEntry<X>>,
     redo: Vec<UndoEntry<X>>,
+    /// 次に記録する単位の番号。
+    next_id: u64,
+    /// Undo をすべて戻したときの位置（捨てた最古の単位・破棄のたびに変わる）。
+    floor: u64,
 }
 
 impl<X> Default for UndoHistory<X> {
@@ -76,6 +82,8 @@ impl<X> Default for UndoHistory<X> {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            next_id: 1,
+            floor: 0,
         }
     }
 }
@@ -102,6 +110,12 @@ impl<X: HeapSize> UndoHistory<X> {
         !self.redo.is_empty()
     }
 
+    /// 今の位置。同じ値なら、同じ記録の並びを適用した同じ文書（保存した位置へ戻ったかの判定に使う）。
+    /// 新しい記録・Undo・Redo・古い記録の破棄・[`Self::clear`] で変わる。
+    pub fn position(&self) -> u64 {
+        self.undo.last().map_or(self.floor, |entry| entry.id)
+    }
+
     pub fn peek_undo(&self) -> Option<&UndoEntry<X>> {
         self.undo.last()
     }
@@ -114,7 +128,10 @@ impl<X: HeapSize> UndoHistory<X> {
     /// 上限超過時は古い履歴から決定的に破棄する。記録した直後の操作は、それ1つで
     /// [`MAX_HISTORY_BYTES`] を超えても残す（直前の操作は取り消せる。予算を超えるのはその1件分だけ）。
     pub fn record_with(&mut self, label: impl Into<String>, change: DocumentChange, extra: X) {
+        let id = self.next_id;
+        self.next_id += 1;
         self.undo.push(UndoEntry {
+            id,
             label: label.into(),
             change,
             extra,
@@ -154,7 +171,7 @@ impl<X: HeapSize> UndoHistory<X> {
         while self.undo.len() > 1
             && (self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES)
         {
-            self.undo.remove(0);
+            self.floor = self.undo.remove(0).id;
         }
     }
 
@@ -184,6 +201,8 @@ impl<X: HeapSize> UndoHistory<X> {
 
     /// プロジェクトを閉じる等でセッション内履歴を破棄する。
     pub fn clear(&mut self) {
+        self.floor = self.next_id;
+        self.next_id += 1;
         self.undo.clear();
         self.redo.clear();
         self.undo.shrink_to_fit();
@@ -214,6 +233,7 @@ mod tests {
         let mut history = UndoHistory::new();
         history.record_with("first", DocumentChange::default(), ());
         history.redo.push(UndoEntry {
+            id: 99,
             label: "redo".into(),
             change: DocumentChange::default(),
             extra: (),
@@ -231,6 +251,7 @@ mod tests {
         let mut history = UndoHistory::new();
         history.record_with("undo", DocumentChange::default(), ());
         history.redo.push(UndoEntry {
+            id: 99,
             label: "redo".into(),
             change: DocumentChange::default(),
             extra: (),
@@ -240,15 +261,41 @@ mod tests {
         assert_eq!(history.estimated_bytes(), 0);
     }
 
+    #[test]
+    fn position_returns_when_undo_and_redo_reach_the_same_entry() {
+        let mut history = UndoHistory::new();
+        let start = history.position();
+        history.record_with("a", DocumentChange::default(), ());
+        let after_a = history.position();
+        assert_ne!(after_a, start);
+        history.record_with("b", DocumentChange::default(), ());
+        let after_b = history.position();
+        history.redo.extend(history.undo.pop());
+        assert_eq!(history.position(), after_a);
+        history.undo.extend(history.redo.pop());
+        assert_eq!(history.position(), after_b);
+        // 戻してから別の操作をしたら、同じ深さでも別の位置。
+        history.undo.pop();
+        history.record_with("c", DocumentChange::default(), ());
+        assert_ne!(history.position(), after_b);
+        // 破棄すると、どの位置にも戻らない。
+        let before_clear = history.position();
+        history.clear();
+        assert_ne!(history.position(), before_clear);
+        assert_ne!(history.position(), start);
+    }
+
     /// GPT-MEM-003A: extra のヒープ（入れ子の Vec・String）も予算に入る。
     #[test]
     fn nested_extra_heap_counts_against_the_budget() {
         let small: UndoEntry<Vec<String>> = UndoEntry {
+            id: 0,
             label: String::new(),
             change: DocumentChange::default(),
             extra: Vec::new(),
         };
         let big = UndoEntry {
+            id: 0,
             label: String::new(),
             change: DocumentChange::default(),
             extra: vec!["x".repeat(1000); 10],
