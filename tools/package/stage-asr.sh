@@ -23,6 +23,8 @@ fi
 # アプリが使うモデルだけ（一覧は tools/package/asr-files.txt。Windows のスクリプトと共通。a|b は先にあるほう）。
 while read -r line; do
   [ -z "$line" ] || [ "${line#\#}" != "$line" ] && continue
+  [ "${line#=}" != "$line" ] && continue  # 確認だけの行（写さない）
+  line=${line#!}
   for entry in ${line//|/ }; do
     if [ -d "$ROOT/$entry" ]; then mkdir -p "$OUT/$entry"; cp -rL "$ROOT/$entry/." "$OUT/$entry/"; break
     elif [ -f "$ROOT/$entry" ]; then mkdir -p "$OUT/$(dirname "$entry")"; cp -L "$ROOT/$entry" "$OUT/$entry"; break; fi

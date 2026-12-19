@@ -27,6 +27,9 @@ use crate::voiceprint::{VoiceprintDone, VoiceprintOp, VoiceprintService};
 const MAX_RECORDS_PER_TURN: usize = 128;
 /// The UI must not be held indefinitely by a native audio/recognizer worker during exit.
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 終了の処理の中で依存スレッド（認識の供給・録音の停止・保存）を待つ上限（S1-001 / S2-001）。
+/// 呼び出し側の上限（`SHUTDOWN_WAIT_TIMEOUT`）より短くし、残りの時間で最終の記録を書く。
+const SHUTDOWN_JOIN_BUDGET: Duration = Duration::from_secs(20);
 
 mod app_db;
 mod audio_export;
@@ -995,6 +998,10 @@ struct Actor {
     level_test: Option<level_test::LevelTest>,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
+    /// 終了の処理で依存スレッドを待つ期限（`Shutdown` を受けたときに決める）。
+    shutdown_deadline: Option<Instant>,
+    /// 期限までに録音の停止が終わらなかった（占有印を残し、次の起動の復旧に任せる）。
+    recording_unfinished: bool,
     /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
     feed_workers: Vec<JoinHandle<()>>,
     /// In-flight .vdoc writers. Shutdown joins them before releasing the project lock.
@@ -1043,6 +1050,8 @@ impl Actor {
             recorder: None,
             level_test: None,
             recording_stops: Vec::new(),
+            shutdown_deadline: None,
+            recording_unfinished: false,
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             voiceprints: None,
@@ -1381,16 +1390,14 @@ impl Actor {
                 self.wait_for_edit_journal();
                 // Stop/join feeders and recording before leaving the actor loop. Their
                 // Recording/ASR/JobFinished messages are drained by the outer worker below.
-                for worker in self.feed_workers.drain(..) {
-                    if worker.join().is_err() {
-                        eprintln!("app-core: 音声認識供給スレッドが異常終了しました");
-                    }
-                }
+                // ドライバや認識器が戻らなくても終われるよう、待つのは期限まで（S1-001）。
+                let deadline = Instant::now() + SHUTDOWN_JOIN_BUDGET;
+                self.shutdown_deadline = Some(deadline);
+                join_workers_by(&mut self.feed_workers, deadline, "音声認識供給スレッド");
                 self.finish_recording();
-                for worker in self.recording_stops.drain(..) {
-                    if worker.join().is_err() {
-                        eprintln!("app-core: 録音停止スレッドが異常終了しました");
-                    }
+                if join_workers_by(&mut self.recording_stops, deadline, "録音停止スレッド") > 0
+                {
+                    self.recording_unfinished = true;
                 }
                 return false;
             }
@@ -3108,12 +3115,16 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
 /// Join save workers and apply all completion messages before releasing project ownership.
 /// `JobFinished` can enqueue a terminal save, so repeat until the mailbox and worker set are stable.
 fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message>) {
+    let deadline = actor
+        .shutdown_deadline
+        .unwrap_or_else(|| Instant::now() + SHUTDOWN_JOIN_BUDGET);
     loop {
-        for worker in actor.save_workers.drain(..) {
-            if worker.join().is_err() {
-                eprintln!("app-core: プロジェクト保存スレッドが異常終了しました");
-            }
-        }
+        // 保存が期限までに終わらなければ手放す（書き込みは一時ファイルで、置き換えの前に検証する）。
+        join_workers_by(
+            &mut actor.save_workers,
+            deadline,
+            "プロジェクト保存スレッド",
+        );
 
         let mut processed = false;
         for message in receiver.try_iter() {
@@ -3168,6 +3179,8 @@ impl CoreHandle {
             recorder: None,
             level_test: None,
             recording_stops: Vec::new(),
+            shutdown_deadline: None,
+            recording_unfinished: false,
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
@@ -3221,7 +3234,15 @@ impl CoreHandle {
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
                 // it observes a marker from a recorder that has already been joined.
-                cleanup_active_markers(&mut actor.active_markers);
+                if actor.recording_unfinished {
+                    // 録音の停止が終わっていない。占有印を残し、次の起動で録音ファイルを
+                    // 「使用中だった」として検査・復旧させる（終わったと見なさない）。
+                    eprintln!(
+                        "app-core: 録音の停止が期限までに終わりませんでした。録音ファイルの占有印を残して終了します"
+                    );
+                } else {
+                    cleanup_active_markers(&mut actor.active_markers);
+                }
                 // No other process may open/write this project until final recovery data
                 // and marker cleanup are complete.
                 actor.release_lock();
@@ -3428,6 +3449,24 @@ fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>, label: &str) {
     }
     *workers = running;
 }
+/// 終わったスレッドを回収しながら期限まで待つ。期限を過ぎても残ったスレッドは手放し
+/// （`JoinHandle` を捨てると切り離される）、その数を返す。
+fn join_workers_by(workers: &mut Vec<JoinHandle<()>>, deadline: Instant, label: &str) -> usize {
+    loop {
+        reap_finished_workers(workers, label);
+        if workers.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let left = workers.len();
+    if left > 0 {
+        eprintln!("app-core: {label}が期限までに終わりませんでした（{left} 本を切り離します）");
+        workers.clear();
+    }
+    left
+}
+
 fn reap_finished_recording_workers(workers: &mut Vec<JoinHandle<()>>) {
     let mut running = Vec::with_capacity(workers.len());
     for worker in workers.drain(..) {
@@ -3483,8 +3522,9 @@ fn cleanup_active_markers(markers: &mut Vec<PathBuf>) {
 /// Do not let shutdown discard an in-memory PCM tail merely because both the primary
 /// journal and the first emergency write are temporarily unavailable. Retry with bounded
 /// backoff until either the primary journal or an independently recoverable emergency
-/// part is durable. `CoreHandle::drop` joins this worker, so shutdown intentionally remains
-/// pending while accepted audio has no durable home.
+/// part is durable. Shutdown intentionally keeps retrying while accepted audio has no durable
+/// home; the caller's wait is bounded (`SHUTDOWN_WAIT_TIMEOUT`), so a process exit before then
+/// leaves the recording marker and journal for startup recovery.
 fn persist_recording_tail_before_shutdown(tail: &audio::UnsavedTail, emergency_dir: &Path) {
     let mut delay = Duration::from_millis(100);
     loop {
@@ -3566,6 +3606,36 @@ mod shutdown_cleanup_tests {
         assert!(
             finished.load(Ordering::Acquire),
             "detached waiter must allow eventual worker completion"
+        );
+    }
+
+    #[test]
+    fn workers_past_the_deadline_are_detached_and_counted() {
+        let release = Arc::new(AtomicBool::new(false));
+        let stuck = Arc::clone(&release);
+        let mut workers = vec![
+            thread::spawn(|| {}),
+            thread::spawn(move || {
+                while !stuck.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }),
+        ];
+        let started = Instant::now();
+        let left = join_workers_by(
+            &mut workers,
+            Instant::now() + Duration::from_millis(50),
+            "テスト",
+        );
+        assert_eq!(left, 1, "止まったスレッドだけが残る");
+        assert!(workers.is_empty(), "残りは手放す");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        release.store(true, Ordering::Release);
+
+        let mut done = vec![thread::spawn(|| {})];
+        assert_eq!(
+            join_workers_by(&mut done, Instant::now() + Duration::from_secs(5), "テスト"),
+            0
         );
     }
 

@@ -139,6 +139,9 @@ pub struct MicSource {
 struct LoopbackClock {
     started: Instant,
     emitted_frames: u64,
+    /// うち、デバイスから届いたフレーム数と、無音で埋めたフレーム数（診断用, S1-003）。
+    device_frames: u64,
+    synthetic_frames: u64,
 }
 
 impl std::fmt::Debug for MicSource {
@@ -167,11 +170,16 @@ impl MicSource {
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
         // 完了済み orphan を回収してから、起動中を含むワーカー枠を原子的に予約する。
         orphaned_capture_threads();
-        if !reserve_capture_worker(&ACTIVE_CAPTURE_WORKERS) {
+        let Some(reservation) = CaptureWorkerReservation::acquire(&ACTIVE_CAPTURE_WORKERS) else {
+            eprintln!(
+                "audio: 取得ワーカーが上限です（稼働中 {} 本・手放したもの {} 本）",
+                active_capture_workers(),
+                orphaned_capture_threads()
+            );
             return Err(AudioError::Device(
                 "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
             ));
-        }
+        };
         let (ready_tx, ready_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let shared = Arc::new(Shared::default());
@@ -181,7 +189,8 @@ impl MicSource {
         let worker = match thread::Builder::new()
             .name("mic-capture".into())
             .spawn(move || {
-                let _reservation = CaptureWorkerReservation;
+                // 枠はスレッドの終わりまで持つ（open がタイムアウトしても、片付けまで数える）。
+                let _reservation = reservation;
                 let opened = open_stream(device_id.as_deref(), &thread_shared);
                 match opened {
                     Ok((stream, consumer, rate, channels, name)) => {
@@ -197,7 +206,7 @@ impl MicSource {
             }) {
             Ok(worker) => worker,
             Err(e) => {
-                ACTIVE_CAPTURE_WORKERS.fetch_sub(1, Ordering::AcqRel);
+                // 起動できなかったクロージャは捨てられ、持っていた予約枠もそこで返る。
                 return Err(AudioError::Device(format!(
                     "録音スレッドを起動できません: {e}"
                 )));
@@ -226,6 +235,8 @@ impl MicSource {
         let loopback = device_id_is_loopback.then(|| LoopbackClock {
             started: Instant::now(),
             emitted_frames: 0,
+            device_frames: 0,
+            synthetic_frames: 0,
         });
         Ok(Self {
             consumer,
@@ -246,6 +257,16 @@ impl MicSource {
     }
 
     fn close(&mut self) {
+        if let Some(clock) = &self.loopback
+            && !self.shared.stopped.load(Ordering::Acquire)
+        {
+            eprintln!(
+                "audio: ループバックの時間軸: 経過 {:.1} 秒・届いた {} フレーム・無音で埋めた {} フレーム",
+                clock.started.elapsed().as_secs_f64(),
+                clock.device_frames,
+                clock.synthetic_frames
+            );
+        }
         self.shared.stopped.store(true, Ordering::Release);
         self.stop.take();
         if let Some(worker) = self.worker.take() {
@@ -286,7 +307,9 @@ impl Source for MicSource {
             let got = (out.len() - before) as u64 / channels
                 + (self.reported_dropped_frames - dropped_before);
             clock.emitted_frames += got;
-            if got == 0 {
+            clock.device_frames += got;
+            // 止める合図の後は埋めない（停止の待ちのあいだに時間軸が伸びないよう、終端を固定する）。
+            if got == 0 && !self.shared.stopped.load(Ordering::Acquire) {
                 // 何も再生していないあいだは届かないので、経過時間ぶんを無音で埋める（一度に最大 2 秒）。
                 let deficit = loopback_silence_deficit(
                     clock.started.elapsed(),
@@ -295,10 +318,15 @@ impl Source for MicSource {
                     LOOPBACK_SLACK,
                 )
                 .min(u64::from(self.rate) * 2);
-                if deficit > 0 {
-                    let samples = usize::try_from(deficit * channels).unwrap_or(0);
+                // 最大 2 秒ぶんに抑えてあるので収まる。収まらなければ埋めず、数えもしない（S1-006）。
+                if let Some(samples) = deficit
+                    .checked_mul(channels)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n > 0)
+                {
                     out.resize(out.len() + samples, 0.0);
                     clock.emitted_frames += deficit;
+                    clock.synthetic_frames += deficit;
                 }
             }
         }
@@ -356,32 +384,40 @@ const MAX_ACTIVE_CAPTURE_WORKERS: usize = 2;
 /// 起動中・稼働中・片付け中の取得ワーカー数。起動枠の予約と解放は原子的に行う。
 static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-/// 予約枠を確保する。spawn 前に CAS するため、同時 open でも上限を超えない。
-fn reserve_capture_worker(active_workers: &AtomicUsize) -> bool {
-    let mut active = active_workers.load(Ordering::Acquire);
-    loop {
-        if active >= MAX_ACTIVE_CAPTURE_WORKERS {
-            return false;
-        }
-        match active_workers.compare_exchange_weak(
-            active,
-            active + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return true,
-            Err(observed) => active = observed,
+/// 取得ワーカー 1 本ぶんの予約枠（S1-002）。確保は spawn の前に CAS で行うので同時 open でも
+/// 上限を超えない。返すのは `Drop` だけ（spawn 失敗・open 失敗・タイムアウト・panic のどれでも同じ）。
+struct CaptureWorkerReservation(&'static AtomicUsize);
+
+impl CaptureWorkerReservation {
+    fn acquire(counter: &'static AtomicUsize) -> Option<Self> {
+        let mut active = counter.load(Ordering::Acquire);
+        loop {
+            if active >= MAX_ACTIVE_CAPTURE_WORKERS {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter)),
+                Err(observed) => active = observed,
+            }
         }
     }
 }
 
-/// ワーカーの生存期間に対応する予約枠。`open_stream` がタイムアウトしてもスレッド終了まで保持する。
-struct CaptureWorkerReservation;
-
 impl Drop for CaptureWorkerReservation {
     fn drop(&mut self) {
-        ACTIVE_CAPTURE_WORKERS.fetch_sub(1, Ordering::AcqRel);
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// 起動中・稼働中・片付け中の取得ワーカーの数（診断用。手放したものの数は
+/// [`orphaned_capture_threads`] で別に数える）。
+fn active_capture_workers() -> usize {
+    ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire)
 }
 
 /// 手放した取得スレッド。後から終わったものは開くときに片付ける。
@@ -570,22 +606,20 @@ mod tests {
     #[test]
     fn concurrent_capture_worker_reservations_never_exceed_the_limit() {
         const CONTENDERS: usize = 8;
-        let active_workers = Arc::new(AtomicUsize::new(0));
+        let active_workers: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
         let start = Arc::new(std::sync::Barrier::new(CONTENDERS));
         let checked = Arc::new(std::sync::Barrier::new(CONTENDERS));
         let workers: Vec<_> = (0..CONTENDERS)
             .map(|_| {
-                let active_workers = Arc::clone(&active_workers);
                 let start = Arc::clone(&start);
                 let checked = Arc::clone(&checked);
                 thread::spawn(move || {
                     start.wait();
-                    let reserved = reserve_capture_worker(&active_workers);
+                    let reservation = CaptureWorkerReservation::acquire(active_workers);
                     // Keep successful reservations alive until every contender has checked.
                     checked.wait();
-                    if reserved {
-                        active_workers.fetch_sub(1, Ordering::AcqRel);
-                    }
+                    let reserved = reservation.is_some();
+                    drop(reservation);
                     reserved
                 })
             })
@@ -598,6 +632,26 @@ mod tests {
         assert!(reserved > 0);
         assert!(reserved <= MAX_ACTIVE_CAPTURE_WORKERS);
         assert_eq!(active_workers.load(Ordering::Acquire), 0);
+    }
+
+    /// 予約枠を持ったクロージャが起動前に捨てられても（spawn 失敗と同じ）、panic で終わっても枠が返る。
+    #[test]
+    fn reservations_are_released_on_drop_and_panic() {
+        let counter: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let reservation = CaptureWorkerReservation::acquire(counter).unwrap();
+        let never_run = move || drop(reservation);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        drop(never_run);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+
+        let reservation = CaptureWorkerReservation::acquire(counter).unwrap();
+        let panicked = thread::spawn(move || {
+            let _held = reservation;
+            panic!("capture worker panic");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert_eq!(counter.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -648,12 +702,15 @@ mod tests {
             loopback: Some(LoopbackClock {
                 started: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
                 emitted_frames: 0,
+                device_frames: 0,
+                synthetic_frames: 0,
             }),
         };
         let mut out = Vec::new();
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
-        // 1 秒ぶん（2 ch）以上の無音。すぐ読み直しても、揺らぎの範囲なので埋めない。
-        assert!(out.len() >= 32_000, "{}", out.len());
+        // 揺らぎの幅（250 ms）を残した 0.75 秒ぶん（2 ch）以上の無音。すぐ読み直しても埋めない。
+        assert!(out.len() >= 24_000, "{}", out.len());
+        assert!(out.len() <= 32_000, "壁時計を越えない: {}", out.len());
         assert!(out.iter().all(|&s| s == 0.0));
         let filled = out.len();
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
@@ -664,6 +721,16 @@ mod tests {
         out.clear();
         assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
         assert_eq!(out, [0.5, -0.5]);
+        let clock = source.loopback.as_ref().unwrap();
+        assert_eq!(clock.device_frames, 1);
+        assert_eq!(clock.synthetic_frames * 2, filled as u64);
+        // 止める合図の後は、どれだけ待っても無音で伸ばさない。
+        source.shared.stopped.store(true, Ordering::Release);
+        source.loopback.as_mut().unwrap().started =
+            Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+        out.clear();
+        assert_eq!(source.read(&mut out, Duration::ZERO), SourceRead::Ok);
+        assert_eq!(out, [] as [f32; 0]);
         source.worker.take().unwrap().join().unwrap();
     }
 

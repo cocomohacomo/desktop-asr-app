@@ -20,9 +20,9 @@ impl ExportGrants {
         }
     }
 
-    /// 許可があれば消費して `true`。
+    /// 許可があれば消費して `true`。比べるのは完全一致だけ（正規化しない）。相対パスは許さない（S2-004）。
     pub fn take(&self, path: &Path) -> bool {
-        self.0.lock().is_ok_and(|mut set| set.remove(path))
+        path.is_absolute() && self.0.lock().is_ok_and(|mut set| set.remove(path))
     }
 }
 
@@ -68,8 +68,20 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
     temp_name.push(name);
     temp_name.push(format!(".{}.tmp", std::process::id()));
     let temp = dir.join(temp_name);
+    if path.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "書き出し先がフォルダです",
+        ));
+    }
     let result = (|| {
-        let mut file = std::fs::File::create(&temp)?;
+        // 一時ファイルは新しく作るだけ（同じ名前の既存のファイルや、置かれたリンクの先を書き換えない, S2-004）。
+        // 前回の失敗で残ったものだけは消してから作る。
+        let _ = std::fs::remove_file(&temp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
@@ -141,10 +153,24 @@ mod tests {
     #[test]
     fn 許可は選んだパスに一度だけ() {
         let grants = ExportGrants::default();
-        let path = PathBuf::from("/tmp/a.txt");
+        let path = std::env::temp_dir().join("a.txt");
         assert!(!grants.take(&path));
         grants.grant(path.clone());
         assert!(grants.take(&path));
         assert!(!grants.take(&path));
+        // 相対パスは許可があっても書かない
+        let relative = PathBuf::from("a.txt");
+        grants.grant(relative.clone());
+        assert!(!grants.take(&relative));
+    }
+
+    #[test]
+    fn フォルダには書かない() {
+        let dir = scratch("folder");
+        let target = dir.join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(write_atomically(&target, b"x").is_err());
+        assert!(target.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -42,8 +42,11 @@ pub fn loopback_silence_deficit(
     let expected = elapsed.as_micros() * rate / 1_000_000;
     let slack = slack.as_micros() * rate / 1_000_000;
     let emitted = u128::from(emitted_frames);
-    if expected > emitted + slack {
-        u64::try_from(expected - emitted).unwrap_or(u64::MAX)
+    // 埋めるのは「経過 − 揺らぎ」まで。遅れて届いた本物の音が、先に埋めた無音の後ろへ
+    // 足されて時間軸が壁時計より伸びないよう、揺らぎの幅を残しておく（S1-003）。
+    // 遅れが揺らぎの 2 倍を越えたら埋める（埋めた直後に少しずつ埋め直さない）。
+    if expected > emitted + 2 * slack {
+        u64::try_from(expected - slack - emitted).unwrap_or(u64::MAX)
     } else {
         0
     }
@@ -72,10 +75,15 @@ mod tests {
             loopback_silence_deficit(Duration::from_secs(1), 48_000, 43_200, slack),
             0
         );
-        // 1 秒経って何も届いていない: 1 秒ぶん埋める
+        // 1 秒経って何も届いていない: 揺らぎの幅を残して 0.8 秒ぶん埋める
         assert_eq!(
             loopback_silence_deficit(Duration::from_secs(1), 48_000, 0, slack),
-            48_000
+            38_400
+        );
+        // 1 秒経って 0.65 秒ぶん: 揺らぎの 2 倍以内なので、まだ埋めない
+        assert_eq!(
+            loopback_silence_deficit(Duration::from_secs(1), 48_000, 31_200, slack),
+            0
         );
         // 先に進んでいるときは埋めない
         assert_eq!(

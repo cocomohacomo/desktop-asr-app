@@ -401,8 +401,12 @@ impl Stretch {
             None => nominal,
             Some(previous) => self.best_match(previous + hop, nominal),
         };
+        // 最初の粒は前の粒が無いので、窓の立ち上がりをかけずにそのまま鳴らす。かけると
+        // 速度・範囲・位置を変えるたびに 15 ms ほど無音から立ち上がり、音が途切れて聞こえる（S1-004）。
+        let first = self.previous.is_none();
         for i in 0..hop {
-            let (w_head, w_tail) = (self.window[i], self.window[hop + i]);
+            let w_head = if first { 1.0 } else { self.window[i] };
+            let w_tail = self.window[hop + i];
             for c in 0..channels {
                 let head = self.input[(at + i) * channels + c] * w_head;
                 self.output.push(self.tail[i * channels + c] + head);
@@ -693,6 +697,139 @@ mod tests {
         r.seek(100_000);
         let piece = r.render(800, &mut Vec::new()).unwrap();
         assert_eq!(piece.source_start, 100_000);
+    }
+
+    /// 位置をそのまま値にした音声（マーカー）。描画した値から元の位置が分かる。
+    struct Marker {
+        frames: u64,
+    }
+
+    impl AudioReader for Marker {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn frames(&self) -> u64 {
+            self.frames
+        }
+        fn read_at(
+            &mut self,
+            start: u64,
+            max: usize,
+            out: &mut Vec<f32>,
+        ) -> Result<usize, AudioError> {
+            let n = usize::try_from(self.frames.saturating_sub(start))
+                .unwrap()
+                .min(max);
+            #[allow(clippy::cast_precision_loss)] // 2^24 未満
+            out.extend((start..start + n as u64).map(|i| i as f32));
+            Ok(n)
+        }
+    }
+
+    /// S1-004: 速度の連打・範囲の変更・短いループの折り返しを混ぜても、鳴る位置は欠落・重複・逆行しない。
+    /// 決まった擬似乱数で操作を並べ、描画ごとに「前の位置 + 進んだぶん」との差を許容内に保つ。
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn position_stays_continuous_under_mixed_operations() {
+        const SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0];
+        // 報告する位置の見積もりの許容（粒 2 つ・5 倍速で元の 4 800 フレーム）。鳴った値は下で厳しく見る。
+        const TOLERANCE: f64 = 6_000.0;
+        let frames = 16_000 * 60;
+        let mut seed = 0x2545_f491_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..6 {
+            let looping = round % 2 == 1;
+            let range = if looping {
+                // 短いループ（0.25〜1.5 秒）
+                let start = 16_000 + next(16_000 * 20);
+                PlayRange {
+                    start,
+                    end: start + 4_000 + next(20_000),
+                    looping: true,
+                }
+            } else {
+                PlayRange {
+                    start: 0,
+                    end: frames,
+                    looping: false,
+                }
+            };
+            let mut r = Renderer::new(Box::new(Marker { frames }), 16_000, 1, range).unwrap();
+            let length = (range.end - range.start) as f64;
+            let mut last: Option<(u64, f64)> = None; // (位置, その後に進んだ元のフレーム数)
+            // 前の描画の最後に鳴った値（マーカーなので元の位置）
+            let mut prev_value: Option<f32> = None;
+            for _ in 0..120 {
+                let op = next(10);
+                if op < 2 {
+                    r.set_speed(SPEEDS[next(SPEEDS.len() as u64) as usize]);
+                } else if op == 2 && !looping {
+                    let at = next(frames - 16_000);
+                    r.seek(at);
+                    last = None;
+                    prev_value = None;
+                    continue;
+                }
+                let want = 200 + next(1_500) as usize;
+                let mut out = Vec::new();
+                let piece = r.render(want, &mut out).unwrap();
+                assert!(
+                    (range.start..range.end.max(range.start + 1)).contains(&piece.source_start),
+                    "範囲内: {} not in {range:?}",
+                    piece.source_start
+                );
+                if let Some((before, advanced)) = last {
+                    let expected = before as f64 + advanced;
+                    let mut diff = piece.source_start as f64 - expected;
+                    if looping {
+                        // ループでは周回の差を除く
+                        diff = (diff + length / 2.0).rem_euclid(length) - length / 2.0;
+                    }
+                    assert!(
+                        diff.abs() <= TOLERANCE,
+                        "round {round}: 位置が飛んだ（期待 {expected:.0}・実際 {}・差 {diff:.0}・速度 {}）",
+                        piece.source_start,
+                        r.speed
+                    );
+                }
+                if !looping && let (Some(prev), Some(&first)) = (prev_value, out.first()) {
+                    // つなぎ目（速度を変えた直後を含む）: 無音から始まらず、先読みのぶん飛ばない。
+                    // 粒の探索（±8 ms）と 1 粒ぶんの進みは許す。巻き戻しが無いと 2 000 以上飛ぶ。
+                    let jump = first - prev;
+                    assert!(
+                        (-600.0..=1_600.0).contains(&jump),
+                        "round {round}: つなぎ目で {jump} 飛んだ（{prev} → {first}、速度 {}）",
+                        r.speed
+                    );
+                }
+                prev_value = out.last().copied();
+                if (r.speed - 1.0).abs() < f64::EPSILON && !looping && piece.frames > 1 {
+                    // 等速ではマーカーの値がそのまま 1 ずつ進む（欠落・重複なし）
+                    for pair in out[..piece.frames].windows(2) {
+                        assert!(
+                            (pair[1] - pair[0] - 1.0).abs() < 1e-3,
+                            "等速で値が飛んだ: {pair:?}"
+                        );
+                    }
+                }
+                if piece.ended {
+                    break;
+                }
+                last = Some((piece.source_start, piece.frames as f64 * r.speed));
+            }
+        }
     }
 
     fn sine_renderer(rate: u32, seconds: u64, range: Option<PlayRange>) -> Renderer {

@@ -4,7 +4,7 @@ import type {
   StatusView,
 } from "@desktop-asr/contract";
 import { CircleAlert, Mic, MicOff, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import styles from "./StatusBar.module.css";
 import {
   NOTICE_ACTION_LABELS,
@@ -25,7 +25,28 @@ export interface StatusBarProps {
   children?: ReactNode;
 }
 
-function recordingLabel(status: StatusView): string {
+/** 録音の停止がこれより長くかかったら、待っていることと音声の保全を知らせる（S3-001）。 */
+export const STOP_STALL_MS = 8_000;
+
+/** 停止の要求を受けてから `STOP_STALL_MS` を過ぎたか。 */
+function useStopStalled(stopping: boolean): boolean {
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    setStalled(false);
+    if (!stopping) return undefined;
+    const timer = window.setTimeout(() => setStalled(true), STOP_STALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopping]);
+  return stalled;
+}
+
+export function recordingLabel(status: StatusView, stalled: boolean): string {
+  if (status.recording.state === "stopping" && stalled) {
+    // 停止の要求を受けただけで「停止した」とは見せない。保全できているかで文を分ける。
+    return status.recording.persistence === "failed"
+      ? "録音の停止を待っています（音声の書き込みに失敗しています。保存先を確かめてください）"
+      : "録音の停止を待っています（ここまでの音声はディスクに書き込み済み。終了しても次の起動で復旧できます）";
+  }
   switch (status.recording.state) {
     case "recording":
       return "録音中";
@@ -97,6 +118,7 @@ export function StatusBar({
   recordingNote = null,
   children,
 }: StatusBarProps) {
+  const stalled = useStopStalled(status?.recording.state === "stopping");
   const rejectAction =
     lastResult?.status === "rejected"
       ? rejectGuide(lastResult.code).action
@@ -133,7 +155,7 @@ export function StatusBar({
         ) : (
           <MicOff size={16} aria-hidden />
         )}
-        {recordingNote ?? recordingLabel(status)}
+        {recordingNote ?? recordingLabel(status, stalled)}
       </span>
       {recording && (
         <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>

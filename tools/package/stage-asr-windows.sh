@@ -16,6 +16,8 @@ for dll in "$DIST"/bin/*.dll; do cp "$dll" "$OUT/"; done
 # 一覧は tools/package/asr-files.txt（3 つのスクリプトで共通）。
 while read -r line; do
   [ -z "$line" ] || [ "${line#\#}" != "$line" ] && continue
+  [ "${line#=}" != "$line" ] && continue  # 確認だけの行（写さない）
+  line=${line#!}
   for entry in ${line//|/ }; do
     if [ -d "$DIST/$entry" ]; then mkdir -p "$OUT/$entry"; cp -r "$DIST/$entry/." "$OUT/$entry/"; break
     elif [ -f "$DIST/$entry" ]; then mkdir -p "$OUT/$(dirname "$entry")"; cp "$DIST/$entry" "$OUT/$entry"; break; fi

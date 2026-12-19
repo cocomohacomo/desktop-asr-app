@@ -36,7 +36,8 @@ Copy-Item (Join-Path $Dist 'bin\*.dll') $Out
 # 一覧は tools\package\asr-files.txt（Linux のスクリプトと共通）。a|b は先にあるほうだけ。
 foreach ($line in Get-Content -Encoding UTF8 (Join-Path $PSScriptRoot 'asr-files.txt')) {
   $line = $line.Trim()
-  if ($line -eq '' -or $line.StartsWith('#')) { continue }
+  if ($line -eq '' -or $line.StartsWith('#') -or $line.StartsWith('=')) { continue }
+  $line = $line.TrimStart('!')
   foreach ($entry in $line.Split('|')) {
     $src = Join-Path $Dist $entry
     if (-not (Test-Path $src)) { continue }
@@ -95,8 +96,6 @@ if ($enMissing.Count -eq 0) {
   if (-not (Test-Path (Join-Path $licDir 'Apache-2.0.txt'))) {
     Copy-Item (Join-Path $PSScriptRoot 'license-texts\Apache-2.0.txt') $licDir
   }
-} elseif ($RequireEnglish) {
-  throw "英語モデルが足りません（$enDir : $($enMissing -join ', ')）"
 }
 
 $check = Join-Path $Dist 'bin\asr_bundle_check.exe'
@@ -104,5 +103,10 @@ if (Test-Path $check) {
   & $check $Out
   if ($LASTEXITCODE -ne 0) { throw 'asr_bundle_check: 足りないものがあります' }
 }
+# 必須の同梱物（asr-files.txt の ! と =）を確かめる。英語モデルも求めるときは -RequireEnglish（S4-001）。
+$checkArgs = @((Join-Path $PSScriptRoot 'check-asr-bundle.mjs'), $Out)
+if ($RequireEnglish) { $checkArgs += '--require-english' }
+& node @checkArgs
+if ($LASTEXITCODE -ne 0) { throw 'ASR の同梱物が足りません（check-asr-bundle.mjs）' }
 $size = (Get-ChildItem -Recurse $Out | Measure-Object -Sum Length).Sum / 1MB
 '{0} ({1:N0} MB)' -f $Out, $size

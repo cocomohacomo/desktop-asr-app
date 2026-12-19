@@ -107,6 +107,12 @@ jobs:
       - name: Stage ASR into the app
         shell: pwsh
         run: tools\package\stage-asr.ps1 -Dist "$env:RUNNER_TEMP\asr-dist" -Repo asr-src -RequireEnglish
+      - name: Record ASR manifest
+        shell: bash
+        run: |
+          # 同梱物の正本（大きさ・SHA-256）。この後で作る ZIP・MSI・NSIS の中身と照合する（S4-001）
+          mkdir -p target
+          node tools/package/check-asr-bundle.mjs apps/desktop/src-tauri/asr --require-english --write-manifest target/asr-manifest.json
       - name: Check ASR version
         shell: pwsh
         run: |
@@ -146,6 +152,39 @@ jobs:
       - name: Pack portable ZIP
         shell: pwsh
         run: tools\package\pack-portable.ps1
+      - name: Verify artifacts
+        shell: pwsh
+        run: |
+          # 配る成果物を展開し、ASR 一式がステージしたものと同じかを確かめる（S4-001）。
+          $work = Join-Path $env:RUNNER_TEMP 'verify'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          function Find-Asr([string]$root) {
+            $dll = Get-ChildItem $root -Recurse -File -Filter sherpa_embed_asr.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dll) { return $dll.DirectoryName } else { return $null }
+          }
+          function Test-Asr([string]$label, [string]$root) {
+            $asr = Find-Asr $root
+            if (-not $asr) { throw "$label に ASR 一式がありません" }
+            node tools/package/check-asr-bundle.mjs $asr --require-english --compare target/asr-manifest.json
+            if ($LASTEXITCODE -ne 0) { throw "$label の ASR 一式がステージしたものと違います" }
+          }
+          # ZIP
+          $zip = (Get-ChildItem target/portable/*.zip | Select-Object -First 1).FullName
+          Expand-Archive $zip -DestinationPath "$work\zip"
+          Test-Asr 'ZIP' "$work\zip"
+          # MSI（管理者用の展開。インストールはしない）
+          $msi = (Get-ChildItem target/release/bundle/msi/*.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec.exe -ArgumentList @('/a', "`"$msi`"", '/qn', "TARGETDIR=`"$work\msi`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "MSI を展開できません（$($p.ExitCode)）" }
+          Test-Asr 'MSI' "$work\msi"
+          # NSIS（7-Zip で展開。展開できない形式なら警告にとどめ、MSI・ZIP で確かめた結果を使う）
+          $nsis = (Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1).FullName
+          & 7z x $nsis "-o$work\nsis" -y | Out-Null
+          if ($LASTEXITCODE -eq 0 -and (Find-Asr "$work\nsis")) {
+            Test-Asr 'NSIS' "$work\nsis"
+          } else {
+            Write-Host "::warning::NSIS のインストーラーを 7-Zip で展開できませんでした。中身は MSI・ZIP で確かめています"
+          }
       # 署名なしで配るときの改ざん確認用（docs/distribution.md）
       - name: Checksums
         shell: bash
@@ -161,6 +200,7 @@ jobs:
             target/release/bundle/msi/*.msi
             target/portable/*.zip
             target/SHA256SUMS.txt
+            target/asr-manifest.json
           if-no-files-found: error
       - if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2

@@ -759,7 +759,11 @@ export function Transcript({
     target instanceof HTMLElement &&
     Boolean(target.closest(`[${SEGMENT_TEXT_ATTR}]`));
 
-  const editSelection = async (text: string, span?: TextSpan | null) => {
+  const editSelection = async (
+    text: string,
+    span?: TextSpan | null,
+    baseRevision?: number,
+  ) => {
     if (!document || readOnly) return false;
     const range = span ?? currentSelectionSpan();
     if (!range) return false;
@@ -768,7 +772,9 @@ export function Transcript({
     clearAutoReplaceHints();
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
-      baseDocRevision: document.docRevision,
+      // 範囲を取った時点の版（IME の変換中に届いた更新の上に、ずれた位置で書かない, S3-002）。
+      // コアはこの版に対して編集し、最新の文書へ重ねる（重ならなければ拒否する）。
+      baseDocRevision: baseRevision ?? document.docRevision,
       ops: [spanEditOp(range, text)],
     });
     if (result.status !== "rejected") window.getSelection()?.removeAllRanges();
@@ -777,13 +783,14 @@ export function Transcript({
 
   /** Segment をまたぐ選択への IME 入力を受ける隠し欄と、その間の選択範囲（UX-04）。 */
   const imeRef = useRef<HTMLTextAreaElement>(null);
-  const imeSpanRef = useRef<TextSpan | null>(null);
+  /** 変換を始めたときの選択範囲と、そのときの文書の版。 */
+  const imeSpanRef = useRef<{ span: TextSpan; revision: number } | null>(null);
   const finishIme = (text: string) => {
-    const span = imeSpanRef.current;
+    const started = imeSpanRef.current;
     imeSpanRef.current = null;
     const proxy = imeRef.current;
     if (proxy) proxy.value = "";
-    if (span && text !== "") void editSelection(text, span);
+    if (started && text !== "") void editSelection(text, started.span, started.revision);
     bodyRef.current?.focus({ preventScroll: true });
   };
 
@@ -1085,8 +1092,8 @@ export function Transcript({
       // 変換の入力は隠し欄で受け、確定した文字で選択を 1 操作で置き換える。
       const span = currentSelectionSpan();
       const proxy = imeRef.current;
-      if (!span || !proxy) return;
-      imeSpanRef.current = span;
+      if (!span || !proxy || !document) return;
+      imeSpanRef.current = { span, revision: document.docRevision };
       proxy.focus({ preventScroll: true });
       return;
     }

@@ -16,6 +16,16 @@ import type {
   TaskbarStatus,
   Unsubscribe,
 } from "./Backend.ts";
+import { channelSubscription } from "./channelSubscription.ts";
+
+/** コアの知らせを受け取れなくなったときに画面へ出す知らせ。 */
+export const SUBSCRIPTION_FAILED: CoreEvent = {
+  type: "Notice",
+  level: "error",
+  code: "subscriptionFailed",
+  message:
+    "コアからの知らせを受け取れません。表示が古いままの可能性があります。保存してからアプリを再起動してください。",
+};
 
 export function createTauriBackend(): Backend {
   return {
@@ -126,50 +136,26 @@ export function createTauriBackend(): Backend {
       };
     },
     subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
-      let active = true;
-      let subscriptionId: number | undefined;
-      const channel = new Channel<CoreEvent>();
-      channel.onmessage = (event) => {
-        if (active) handler(event);
-      };
-      void invoke<number>("subscribe_events", { onEvent: channel })
-        .then((id) => {
-          subscriptionId = id;
-          if (!active)
-            void invoke("unsubscribe_events", { subscriptionId: id });
-        })
-        .catch(() => {
-          active = false;
-        });
-      return () => {
-        active = false;
-        if (subscriptionId !== undefined) {
-          void invoke("unsubscribe_events", { subscriptionId });
-        }
-      };
+      return channelSubscription<CoreEvent, Channel<CoreEvent>>({
+        channel: () => new Channel<CoreEvent>(),
+        open: (onEvent) => invoke<number>("subscribe_events", { onEvent }),
+        close: (subscriptionId) =>
+          invoke("unsubscribe_events", { subscriptionId }),
+        handler,
+        // 作り直しても受け取れないときは、古い表示のまま黙らずに知らせる（S3-002）。
+        onState: (state) => {
+          if (state === "failed") handler(SUBSCRIPTION_FAILED);
+        },
+      });
     },
     subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {
-      let active = true;
-      let subscriptionId: number | undefined;
-      const channel = new Channel<StreamEvent>();
-      channel.onmessage = (event) => {
-        if (active) handler(event);
-      };
-      void invoke<number>("subscribe_stream", { onEvent: channel })
-        .then((id) => {
-          subscriptionId = id;
-          if (!active)
-            void invoke("unsubscribe_stream", { subscriptionId: id });
-        })
-        .catch(() => {
-          active = false;
-        });
-      return () => {
-        active = false;
-        if (subscriptionId !== undefined) {
-          void invoke("unsubscribe_stream", { subscriptionId });
-        }
-      };
+      return channelSubscription<StreamEvent, Channel<StreamEvent>>({
+        channel: () => new Channel<StreamEvent>(),
+        open: (onEvent) => invoke<number>("subscribe_stream", { onEvent }),
+        close: (subscriptionId) =>
+          invoke("unsubscribe_stream", { subscriptionId }),
+        handler,
+      });
     },
   };
 }

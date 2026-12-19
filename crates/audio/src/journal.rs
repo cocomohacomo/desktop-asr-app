@@ -203,7 +203,12 @@ pub fn merge_part<S: Storage>(
             }
         }
         if end > have {
-            let skip = usize::try_from(have.saturating_sub(position)).unwrap_or(0) * channels;
+            // 0 にすり替えると重複を二重に書くので、変換できなければ不正として止める（S1-006）。
+            let skip = usize::try_from(have.saturating_sub(position))
+                .ok()
+                .and_then(|frames| frames.checked_mul(channels))
+                .filter(|&samples| samples <= block.len())
+                .ok_or_else(|| AudioError::Format("重複区間の長さが不正です。".into()))?;
             main.append(&block[skip..]);
             if let Err(e) = main.persist() {
                 main.pending.clear();

@@ -40,17 +40,22 @@ jobs:
         name: Validate PowerShell packaging script syntax
         shell: pwsh
         run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path 'tools/package/pack-portable.ps1'),
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | Format-List
-            exit 1
+          $failed = $false
+          foreach ($script in @('tools/package/pack-portable.ps1', 'tools/package/stage-asr.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script),
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              Write-Host "$script"
+              $errors | Format-List
+              $failed = $true
+            }
           }
+          if ($failed) { exit 1 }
       # オンプレミス要件: 外部通信・テレメトリの依存や権限を静的検査する。
       - if: runner.os == 'Linux'
         shell: bash
@@ -75,7 +80,8 @@ jobs:
       # 同梱するライセンス表記（licenses/third-party-notices.txt）が依存と一致すること
       - run: node tools/package/third-party-notices.mjs --check
       - name: Validate portable packaging shell syntax
-        run: bash -n tools/package/pack-portable-windows.sh tools/package/stage-asr.sh
+        run: |
+          for f in tools/package/pack-portable-windows.sh tools/package/stage-asr.sh tools/package/stage-asr-windows.sh; do bash -n "$f"; done
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

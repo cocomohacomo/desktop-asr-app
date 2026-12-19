@@ -1,17 +1,28 @@
-# アプリに同梱する ASR のモデル（ASR 一式のルートからの相対パス）。無いものは飛ばす。
+# アプリに同梱する ASR のモデル（ASR 一式のルートからの相対パス）。同梱する一覧と、成果物で必ず
+# 揃っているべきものの正本（S4-001）。stage-asr.ps1 / stage-asr.sh / stage-asr-windows.sh が写し、
+# check-asr-bundle.mjs がステージ・ZIP・MSI・NSIS のそれぞれで照合する。
+#   行頭 !  必須（写す。無ければ成果物として不合格）
+#   行頭 =  必須の確認だけ（写さない。別の手順が置くもの）
+#   印なし  任意（あれば写す）
+#   a|b     先にあるほうだけ（どちらかがあればよい）
 # 必須（asr_bundle_check が求めるもの）
-models/silero_vad.int8.onnx
-models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/encoder-epoch-99-avg-1.int8.onnx
-models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/decoder-epoch-99-avg-1.onnx
-models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/joiner-epoch-99-avg-1.int8.onnx
-models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt
-models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx
-# a|b は先にあるほうだけ（分割した話者埋め込み。無ければ全体のモデル）
-models/campplus_split|models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
-# 任意: 正文化・ライセンス
-models/seibunka
+!models/silero_vad.int8.onnx
+!models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/encoder-epoch-99-avg-1.int8.onnx
+!models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/decoder-epoch-99-avg-1.onnx
+!models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/joiner-epoch-99-avg-1.int8.onnx
+!models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt
+!models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx
+# 分割した話者埋め込み。無ければ全体のモデル
+!models/campplus_split|models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+# 正文化（かな漢字表は git に無く、release.yml の fetch_text_assets が作る）
+!models/seibunka
+=models/seibunka/kana_kanji.tsv
+=models/seibunka/NOTICE
+=licenses/mozc_dictionary_oss.NOTICE.txt
+=sherpa_embed_asr.dll
 # 英語モデル（英語認識。既定はオフ）。int8 だけ（ライブラリは .int8. を優先して読む。fp32 は入れない。約 70 MB）。
-# README.md はモデルのライセンス表記（apache-2.0）と出どころ。リリースでは release.yml が取得する
+# README.md はモデルのライセンス表記（apache-2.0）と出どころ。リリースでは release.yml が取得し、
+# check-asr-bundle.mjs --require-english で必須にする
 models/sherpa-onnx-zipformer-en-2023-06-26/encoder-epoch-99-avg-1.int8.onnx
 models/sherpa-onnx-zipformer-en-2023-06-26/decoder-epoch-99-avg-1.int8.onnx
 models/sherpa-onnx-zipformer-en-2023-06-26/joiner-epoch-99-avg-1.int8.onnx

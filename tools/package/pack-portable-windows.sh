@@ -18,32 +18,10 @@ NAME="desktop-asr-${VERSION}-windows-x64-portable"
 for f in desktop-asr.exe WebView2Loader.dll; do
   [ -f "$BIN/$f" ] || { echo "$BIN/$f がありません（先に Windows 向けに作ってください）" >&2; exit 1; }
 done
-[ -f "$ASR/sherpa_embed_asr.dll" ] || { echo "$ASR/sherpa_embed_asr.dll がありません（stage-asr.ps1 で集めてください）" >&2; exit 1; }
+[ -f "$ASR/sherpa_embed_asr.dll" ] || { echo "$ASR/sherpa_embed_asr.dll がありません（stage-asr-windows.sh で集めてください）" >&2; exit 1; }
 
-# Validate the feature-critical ASR manifest again at the final ZIP boundary.
-required_asr_files=(
-  "models/silero_vad.int8.onnx"
-  "models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/encoder-epoch-99-avg-1.int8.onnx"
-  "models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/decoder-epoch-99-avg-1.onnx"
-  "models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/joiner-epoch-99-avg-1.int8.onnx"
-  "models/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/tokens.txt"
-  "models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
-  "models/seibunka/kana_kanji.tsv"
-  "models/seibunka/NOTICE"
-  "licenses/mozc_dictionary_oss.NOTICE.txt"
-)
-missing=()
-for f in "${required_asr_files[@]}"; do
-  [ -f "$ASR/$f" ] || missing+=("$f")
-done
-if [ "${#missing[@]}" -gt 0 ]; then
-  printf 'ASR 同梱物が不足しています。stage-asr.ps1 を再実行してください: %s\n' "${missing[*]}" >&2
-  exit 1
-fi
-if [ ! -d "$ASR/models/campplus_split" ] && [ ! -f "$ASR/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx" ]; then
-  echo '話者埋め込みモデルがありません（campplus_split または 3dspeaker model）' >&2
-  exit 1
-fi
+# ZIP は配る成果物なので、ここでも必須の同梱物を確かめる（一覧の正本は asr-files.txt, S4-001）。
+node "$(dirname "$0")/check-asr-bundle.mjs" "$ASR" || { echo 'ASR の同梱物が足りません。stage-asr-windows.sh を実行し直してください' >&2; exit 1; }
 
 STAGE="$OUT/$NAME"
 rm -rf "$STAGE" "$OUT/$NAME.zip"; mkdir -p "$STAGE/data"

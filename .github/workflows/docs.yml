@@ -1,0 +1,21 @@
+name: Docs
+
+# 文書だけの変更では CI（ci.yml）が走らないので、文書の検査はここで行う（S4-002）。
+on:
+  push:
+    paths: ["**/*.md", "tools/check-docs.mjs", "tools/package/**", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["**/*.md", "tools/check-docs.mjs", "tools/package/**", ".github/workflows/docs.yml"]
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 相対リンクの先が在ること
+      - run: node tools/check-docs.mjs
+      # 同梱物の検査の道具の試験（asr-files.txt の読み方・成果物との照合）
+      - run: node --test tools/package/check-asr-bundle.test.mjs

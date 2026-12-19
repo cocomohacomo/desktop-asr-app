@@ -449,7 +449,9 @@ fn read_notice(state: State<'_, about::AboutState>, id: String) -> Result<String
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn path_exists(path: String) -> bool {
-    std::path::Path::new(&path).exists()
+    // 画面が選んだ絶対パスだけを調べる（相対パスは作業フォルダ次第で意味が変わる, S2-004）。
+    let path = std::path::Path::new(&path);
+    path.is_absolute() && path.exists()
 }
 
 /// フォルダに新しいファイルを作れるか。
@@ -457,7 +459,7 @@ fn path_exists(path: String) -> bool {
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn directory_writable(path: String) -> bool {
     let dir = std::path::Path::new(&path);
-    if !dir.is_dir() {
+    if !dir.is_absolute() || !dir.is_dir() {
         return false;
     }
     let probe = dir.join(format!(".desktop-asr-write-probe-{}", std::process::id()));

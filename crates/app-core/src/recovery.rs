@@ -439,6 +439,26 @@ impl Core {
                 "音声のサンプルレートが不正です。",
             );
         };
+        // 検査したときの長さと、開いた録音ファイルの長さが合わなければ開かない（S1-005）。
+        // 黙って開くと、本文・時間軸と音声の長さがずれたまま編集が始まる。ファイルは残す。
+        let inspected = self
+            .recovery
+            .items
+            .iter()
+            .find(|recovery| recovery.id == id)
+            .and_then(|recovery| recovery.info.as_ref().ok())
+            .map(|info| info.frames);
+        if let Some(frames) = inspected
+            && frames != track.frames
+        {
+            return reject(
+                RejectCode::InvariantViolation,
+                format!(
+                    "録音ファイルの長さが検査したときと違います（検査 {frames}・今 {} フレーム）。ファイルはそのまま残しています。アプリを開き直して、もう一度検査してください。",
+                    track.frames
+                ),
+            );
+        }
         self.set_audio(None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
@@ -579,6 +599,46 @@ mod tests {
             (audio.sample_rate, audio.total_samples.0),
             (48_000, 48_000 * 70)
         );
+    }
+
+    /// 検査のあとで録音ファイルの長さが変わっていたら、黙って開かない（S1-005）。
+    #[test]
+    fn recovery_whose_length_changed_since_inspection_is_not_opened() {
+        let dir = std::env::temp_dir().join(format!("recovery-len-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("rec.jrn");
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let mut writer = audio::JournalWriter::create(&journal, format, 0).unwrap();
+        writer.append(&[0.1; 16]);
+        writer.finish().unwrap();
+        let mut core = crate::Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        );
+        let found = super::inspect(vec![journal.clone()]);
+        let id = found[0].id.clone();
+        let _ = core.set_recoveries(found);
+        let track = |frames| crate::AudioTrack {
+            source: audio::AudioSource::file(&journal),
+            sample_rate: 16_000,
+            channels: 1,
+            frames,
+            asr_samples: None,
+        };
+        let (result, events) = core.apply_recovery(&id, track(32), true);
+        assert!(
+            matches!(result, contract::CommandResult::Rejected { .. }),
+            "{result:?}"
+        );
+        assert!(events.is_empty(), "文書を切り替えない");
+        let (result, _) = core.apply_recovery(&id, track(16), true);
+        assert_eq!(result, contract::CommandResult::Accepted);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
