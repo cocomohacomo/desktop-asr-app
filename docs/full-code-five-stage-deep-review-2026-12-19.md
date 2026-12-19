@@ -255,3 +255,18 @@
 - スクリーンリーダー、キーボードのみ、DPI/複数モニターの実機確認。
 
 **結論:** これはmain `6f50e887...` を基準にした全tree棚卸しと、主要実装経路を中心とした5段階統合レビューである。P0/P1の未解決・未検証項目が残る。最初の実装対象はS1-001/S2-001の停止・終了処理と、S1-005の復旧境界であり、配布manifest検査を並行する。
+
+---
+
+## 10. 実装進捗（2026-12-19）
+
+| Review ID | 状態 | 対応 |
+|---|---|---|
+| S1-001 / S2-001 | **一部修正・未検証** | PR #112で `CoreHandle::shutdown` 呼び出し側の待機を30秒に制限。Actor内部のworker join、Recorder/Recognizerのキャンセル・deadline状態機械は未完了。 |
+| S1-002 | **修正・CI待ち** | PR #112で `MAX_ORPHANS` を実態に合う `MAX_ACTIVE_CAPTURE_WORKERS` に改名。 |
+| S4-001 | **一部修正・CI待ち** | PR #112でWindows Portable ZIPの最終生成時に日本語モデル、正文化辞書、NOTICE、話者モデルを検証。MSI/NSISを含む全形式の展開検証とclean VM起動は未実施。 |
+| S1-005 / S2-006 | **未着手** | journal manifestを唯一の正本にするcommit/recovery境界とcrash matrixが必要。 |
+| S1-003 / S2-002 / S2-003 / S3-002 / S3-003 | **未着手** | Loopback frame accounting、ASR backpressure stress、UI購読初期化競合、IME順序、長文書性能を次の実装単位とする。 |
+| S5-001 | **未着手** | 実機受け入れの単一台帳を作り、過去FAILを再試験証跡と紐付ける。 |
+
+PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動済みだが、この記録時点では実行中でありPASSとは扱わない。実機driver hang、強制終了、clean VM配布検証は未実施。
