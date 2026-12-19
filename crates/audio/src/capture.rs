@@ -358,13 +358,13 @@ static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 /// 予約枠を確保する。spawn 前に CAS するため、同時 open でも上限を超えない。
 fn reserve_capture_worker() -> bool {
     ACTIVE_CAPTURE_WORKERS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
             (active < MAX_ORPHANS).then_some(active + 1)
         })
         .is_ok()
 }
 
-/// ワーカーの生存期間に対応する予約枠。open_stream が timeout してもスレッド終了まで保持する。
+/// ワーカーの生存期間に対応する予約枠。`open_stream` がタイムアウトしてもスレッド終了まで保持する。
 struct CaptureWorkerReservation;
 
 impl Drop for CaptureWorkerReservation {
