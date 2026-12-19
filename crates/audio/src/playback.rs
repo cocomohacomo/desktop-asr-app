@@ -130,8 +130,16 @@ impl Renderer {
         };
         let unit = f64::from(self.reader.sample_rate()) / f64::from(self.out_rate);
         let behind = stretch.pending_input(self.speed) * unit;
-        // ループで折り返した直後は戻しすぎないよう、範囲の先頭で止める。
-        self.position = (self.position - behind).max(to_f64(self.range.start));
+        // ループ再生では先読み中に範囲を複数周することがある。
+        // 単純な clamp だと折り返し前の未再生区間を捨ててしまうため、
+        // ループ長を法として巻き戻し位置を求める。
+        if self.range.looping && self.range.end > self.range.start {
+            let start = to_f64(self.range.start);
+            let length = to_f64(self.range.end - self.range.start);
+            self.position = start + (self.position - behind - start).rem_euclid(length);
+        } else {
+            self.position = (self.position - behind).max(to_f64(self.range.start));
+        }
     }
 
     /// 範囲内で位置を移す（範囲外は範囲の端へ寄せる）。
@@ -764,6 +772,36 @@ mod tests {
             );
         }
         assert!(r.position() <= end);
+    }
+
+    /// WSOLA の先読みが短いループを複数周した後でも、速度変更時に範囲先頭へ飛ばない。
+    #[test]
+    fn changing_speed_after_buffered_loop_wrap_keeps_the_loop_cursor() {
+        let range = PlayRange {
+            start: 500,
+            end: 1_500,
+            looping: true,
+        };
+        let mut kept = sine_renderer(16_000, 20, Some(range));
+        let mut changed = sine_renderer(16_000, 20, Some(range));
+        for renderer in [&mut kept, &mut changed] {
+            renderer.set_speed(2.0);
+            for _ in 0..12 {
+                renderer.render(700, &mut Vec::new()).unwrap();
+            }
+        }
+
+        let heard = kept.render(1, &mut Vec::new()).unwrap().source_start;
+        changed.set_speed(1.5);
+        let resumed = changed.render(1, &mut Vec::new()).unwrap().source_start;
+        let length = range.end - range.start;
+        let direct = heard.abs_diff(resumed);
+        let wrapped = length.saturating_sub(direct.min(length));
+        assert!(
+            direct.min(wrapped) <= 250,
+            "ループ位置を維持: 鳴っていた {heard}、再開 {resumed}"
+        );
+        assert!((range.start..range.end).contains(&resumed));
     }
 
     #[test]
