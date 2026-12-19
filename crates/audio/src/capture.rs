@@ -167,7 +167,7 @@ impl MicSource {
     pub fn open(device_id: Option<&str>) -> Result<Self, AudioError> {
         // 完了済み orphan を回収してから、起動中を含むワーカー枠を原子的に予約する。
         orphaned_capture_threads();
-        if !reserve_capture_worker() {
+        if !reserve_capture_worker(&ACTIVE_CAPTURE_WORKERS) {
             return Err(AudioError::Device(
                 "録音デバイスが前の録音の片付けから戻っていません。アプリを再起動してから録音してください。".into(),
             ));
@@ -356,13 +356,13 @@ const MAX_ORPHANS: usize = 2;
 static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 /// 予約枠を確保する。spawn 前に CAS するため、同時 open でも上限を超えない。
-fn reserve_capture_worker() -> bool {
-    let mut active = ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire);
+fn reserve_capture_worker(active_workers: &AtomicUsize) -> bool {
+    let mut active = active_workers.load(Ordering::Acquire);
     loop {
         if active >= MAX_ORPHANS {
             return false;
         }
-        match ACTIVE_CAPTURE_WORKERS.compare_exchange_weak(
+        match active_workers.compare_exchange_weak(
             active,
             active + 1,
             Ordering::AcqRel,
@@ -568,18 +568,24 @@ mod tests {
 
     #[test]
     fn concurrent_capture_worker_reservations_never_exceed_the_limit() {
-        let barrier = Arc::new(std::sync::Barrier::new(8));
-        let workers: Vec<_> = (0..8)
+        const CONTENDERS: usize = 8;
+        let active_workers = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(std::sync::Barrier::new(CONTENDERS));
+        let checked = Arc::new(std::sync::Barrier::new(CONTENDERS));
+        let workers: Vec<_> = (0..CONTENDERS)
             .map(|_| {
-                let barrier = Arc::clone(&barrier);
+                let active_workers = Arc::clone(&active_workers);
+                let start = Arc::clone(&start);
+                let checked = Arc::clone(&checked);
                 thread::spawn(move || {
-                    barrier.wait();
-                    if reserve_capture_worker() {
-                        let _reservation = CaptureWorkerReservation;
-                        true
-                    } else {
-                        false
+                    start.wait();
+                    let reserved = reserve_capture_worker(&active_workers);
+                    // Keep successful reservations alive until every contender has checked.
+                    checked.wait();
+                    if reserved {
+                        active_workers.fetch_sub(1, Ordering::AcqRel);
                     }
+                    reserved
                 })
             })
             .collect();
@@ -590,7 +596,7 @@ mod tests {
             .count();
         assert!(reserved > 0);
         assert!(reserved <= MAX_ORPHANS);
-        assert_eq!(ACTIVE_CAPTURE_WORKERS.load(Ordering::Acquire), 0);
+        assert_eq!(active_workers.load(Ordering::Acquire), 0);
     }
 
     #[test]
