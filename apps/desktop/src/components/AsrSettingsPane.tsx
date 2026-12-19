@@ -18,6 +18,7 @@ import {
   ClipboardCopy,
   Headphones,
   ChevronRight,
+  CircleHelp,
   Cpu,
   DatabaseBackup,
   Info,
@@ -57,6 +58,7 @@ import {
 } from "../app/lineHeight.ts";
 import { DEFAULT_PARTIAL_RATE, PARTIAL_RATES } from "../app/typewriter.ts";
 import { AboutPanel } from "./AboutPanel.tsx";
+import { HelpPanel } from "./HelpPanel.tsx";
 import { Button } from "./Button.tsx";
 import { InfoTip } from "./InfoTip.tsx";
 import { EngineDetails } from "./EngineDetails.tsx";
@@ -647,6 +649,7 @@ type Category =
   | "history"
   | "keys"
   | "data"
+  | "help"
   | "about";
 
 const CATEGORIES: {
@@ -668,6 +671,7 @@ const CATEGORIES: {
   { key: "history", title: "変更履歴", icon: History, scope: "app" },
   { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "app" },
   { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "app" },
+  { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
   { key: "about", title: "このアプリについて", icon: Info },
 ];
 
@@ -1086,6 +1090,12 @@ export function AsrSettingsPane({
             )
           }
         />
+      </Section>
+
+      <Section category="help" defaultOpen={false}>
+        <div className={styles.panelBody}>
+          <HelpPanel />
+        </div>
       </Section>
 
       {backend?.appInfo && (

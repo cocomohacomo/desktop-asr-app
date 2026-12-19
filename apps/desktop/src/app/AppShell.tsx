@@ -241,6 +241,29 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     });
   };
 
+  // エクスプローラーで .vdoc を開いた（起動時・起動中）: 通常の「開く」と同じく未保存を確かめて開く。
+  // 一度に開けるのは 1 件なので、複数なら最後のもの。
+  const openPathRef = useRef<(path: string) => void>(() => {});
+  openPathRef.current = (path: string) => {
+    void runGuarded({ type: "OpenProject", path }).then((result) => {
+      if (result.status === "accepted") setScreen("editor");
+    });
+  };
+  useEffect(() => {
+    const take = backend.takeLaunchFiles;
+    if (!take) return undefined;
+    const openPending = () => {
+      void take()
+        .then((paths) => {
+          const last = paths.at(-1);
+          if (last) openPathRef.current(last);
+        })
+        .catch(() => undefined);
+    };
+    openPending();
+    return backend.onOpenFiles?.(openPending);
+  }, [backend]);
+
   const openLibraries = (tab: LibraryTab, from: Screen) => {
     setReturnScreen(from);
     setLibraryTab(tab);

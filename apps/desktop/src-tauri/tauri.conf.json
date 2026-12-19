@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Desktop ASR",
+  "productName": "VDoc Studio",
   "version": "0.1.0",
   "identifier": "app.desktop-asr.desktop",
   "build": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "Desktop ASR",
+        "title": "VDoc Studio",
         "width": 1440,
         "height": 900,
         "minWidth": 360,
@@ -39,10 +39,21 @@
       "licenses/": "licenses/",
       "../../../LICENSE": "licenses/desktop-asr.LICENSE.txt"
     },
-    "publisher": "desktop-asr",
+    "publisher": "VDoc Studio",
     "category": "Productivity",
     "shortDescription": "ローカルで動く日本語の文字起こし・編集アプリ",
     "longDescription": "音声ファイルの取り込みと録音を、PC の中だけで文字起こしし、話者・本文を編集して .vdoc に保存する。音声と文字起こしは外部へ送らない。",
+    "fileAssociations": [
+      {
+        "ext": [
+          "vdoc"
+        ],
+        "name": "VDoc Studio 文書",
+        "description": "VDoc Studio の文字起こしプロジェクト",
+        "role": "Editor",
+        "mimeType": "application/x-vdoc"
+      }
+    ],
     "linux": {
       "deb": {
         "depends": [

@@ -9,6 +9,8 @@ import {
   crc32,
   speakerBlocks,
   toCsv,
+  toMarkdown,
+  escapeMarkdown,
   toSpeakerText,
   toSrt,
   toVtt,
@@ -146,5 +148,37 @@ describe("全文コピーと字幕の分け方", () => {
     });
     expect(bySeconds).toHaveLength(3);
     expect(bySeconds[0]!.text.startsWith("佐藤: ")).toBe(true);
+  });
+});
+
+describe("Markdown の書き出し", () => {
+  it("題・見出し・話者・時刻・メモを Markdown にし、記号は文字のまま残す", () => {
+    const md = toMarkdown(
+      "定例会議",
+      [
+        { speaker: "佐藤", text: "# 議題は *3 件* です", start: 16_000, end: 32_000, heading: "冒頭" },
+        { speaker: "田中", text: "1. 予算", start: 32_000, end: 48_000, notes: ["要確認"] },
+      ],
+      16_000,
+      { speakers: true, timestamps: true },
+    );
+    expect(md).toBe(
+      [
+        "# 定例会議",
+        "## 冒頭",
+        "\\[00:00:01\\] **佐藤**: \\# 議題は \\*3 件\\* です",
+        "\\[00:00:02\\] **田中**: 1\\. 予算",
+        "> ※ 要確認",
+      ].join("\n\n") + "\n",
+    );
+  });
+
+  it("話者名・時刻を外せる", () => {
+    const md = toMarkdown("t", [{ speaker: "A", text: "本文", start: 0, end: 1 }], 16_000, {
+      speakers: false,
+      timestamps: false,
+    });
+    expect(md).toBe("# t\n\n本文\n");
+    expect(escapeMarkdown("- 項目 <b>")).toBe("\\- 項目 \\<b\\>");
   });
 });

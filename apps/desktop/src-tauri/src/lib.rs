@@ -3,6 +3,7 @@
 mod about;
 mod applog;
 mod export_file;
+mod launch_files;
 mod window_ui;
 
 use std::path::{Path, PathBuf};
@@ -801,16 +802,23 @@ pub fn run() {
     tauri::Builder::default()
         // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
         // （同じデータ領域・未保存の編集の記録を 2 つの実行で取り合わない）。
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(window) = app.get_webview_window(window_ui::MAIN) {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            // エクスプローラーで .vdoc を開いた: 今のウィンドウで開く（未保存の確認は UI が行う）。
+            launch_files::forward(app, args, &cwd);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            app.manage(launch_files::LaunchFiles::new(launch_files::vdoc_paths(
+                std::env::args(),
+                &cwd,
+            )));
             let portable = portable_root();
             open_main_window(app, portable.as_deref())?;
             app.manage(window_ui::WebviewData(
@@ -879,7 +887,8 @@ pub fn run() {
             window_ui::set_taskbar_status,
             window_ui::notify,
             window_ui::set_close_guard,
-            window_ui::confirm_close
+            window_ui::confirm_close,
+            launch_files::take_launch_files
         ])
         .on_window_event(window_ui::on_window_event)
         .build(tauri::generate_context!())

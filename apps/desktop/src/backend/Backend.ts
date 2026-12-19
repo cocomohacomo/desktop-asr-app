@@ -128,4 +128,11 @@ export interface Backend {
   confirmClose?(): Promise<void>;
   /** OS の通知（トースト）を出す。 */
   notify?(title: string, body: string): Promise<void>;
+  /**
+   * エクスプローラーで開いた .vdoc のうち、まだ開いていないもの（受け取ると空になる）。
+   * 起動時の引数と、起動中にもう一度開いたもの。無い（Mock）ときは扱わない。
+   */
+  takeLaunchFiles?(): Promise<string[]>;
+  /** 起動中に .vdoc が開かれたことを知らせる（中身は `takeLaunchFiles` で受け取る）。 */
+  onOpenFiles?(handler: () => void): Unsubscribe;
 }

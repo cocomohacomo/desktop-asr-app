@@ -82,7 +82,7 @@ export function WorkspaceShell({
   return (
     <div className={styles.shell}>
       <header className={styles.topbar}>
-        <span className={styles.app}>Desktop ASR</span>
+        <span className={styles.app}>VDoc Studio</span>
         <span className={styles.crumb}>ワークスペース</span>
       </header>
       <div className={styles.body}>

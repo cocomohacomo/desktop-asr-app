@@ -164,6 +164,47 @@ export function clipboardText(
   });
 }
 
+/** Markdown の記号として読まれないようにする（行頭の見出し・引用・箇条書き・番号も）。 */
+export function escapeMarkdown(text: string): string {
+  return text
+    .replace(/[\\`*_[\]<>|]/g, (c) => `\\${c}`)
+    .replace(/^(\s*)([#>+-])/u, (_, space: string, mark: string) => `${space}\\${mark}`)
+    // 番号付きの箇条書き（「1. 」「2) 」）は、数字の後ろの記号を文字にする。
+    .replace(/^(\s*\d+)([.)])/u, (_, number: string, mark: string) => `${number}\\${mark}`);
+}
+
+/**
+ * Markdown（.md）。題は `#`、見出しは `##`、話者は太字、時刻は角かっこ、メモは引用。
+ * 段落・話者名・時刻の有無は .txt と同じ選択に従う。
+ */
+export function toMarkdown(
+  title: string,
+  blocks: readonly SpeakerBlock[],
+  rate: number,
+  options: TextOptions = { speakers: true, timestamps: false },
+): string {
+  const notes = options.notes ?? true;
+  const parts = [`# ${escapeMarkdown(title)}`];
+  for (const b of blocks) {
+    if (notes && b.heading) parts.push(`## ${escapeMarkdown(b.heading)}`);
+    if (b.text.trim() !== "") {
+      const time = options.range
+        ? `[${clock(b.start, rate)}–${clock(b.end, rate)}]`
+        : `[${clock(b.start, rate)}]`;
+      const head = [
+        options.timestamps ? `\\${time.slice(0, -1)}\\]` : "",
+        options.speakers ? `**${escapeMarkdown(b.speaker)}**:` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const body = escapeMarkdown(b.text);
+      parts.push(head ? `${head} ${body}` : body);
+    }
+    if (notes) for (const note of b.notes ?? []) parts.push(`> ※ ${escapeMarkdown(note)}`);
+  }
+  return `${parts.join("\n\n")}\n`;
+}
+
 // ---- 字幕の分け方（1 行の文字数・行数・秒数） ----
 
 const BREAK_AFTER = /[、。，．,.!?！？…」』）)\s]/u;
@@ -434,7 +475,7 @@ export function toDocx(
 }
 
 /** 書き出しの形式。 */
-export type ExportFormat = "txt" | "srt" | "vtt" | "csv" | "docx" | "wav";
+export type ExportFormat = "txt" | "md" | "srt" | "vtt" | "csv" | "docx" | "wav";
 
 export const EXPORT_FORMATS: readonly {
   format: ExportFormat;
@@ -444,6 +485,7 @@ export const EXPORT_FORMATS: readonly {
   description: string;
 }[] = [
   { format: "txt", label: "テキスト", ext: "txt", mime: "text/plain;charset=utf-8", description: "話者ごとの段落。話者名・時刻は選べます" },
+  { format: "md", label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8", description: "見出し・話者名を Markdown で。Notion・GitHub・社内 Wiki に貼れます" },
   { format: "docx", label: "Word", ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: "話者名を太字にした Word 文書" },
   { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
   { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
@@ -469,6 +511,8 @@ export function buildExport(
   switch (format) {
     case "txt":
       return enc.encode(`${toSpeakerText(speakerBlocks(segments, names), rate, options)}\n`);
+    case "md":
+      return enc.encode(toMarkdown(title, speakerBlocks(segments, names), rate, options));
     case "docx":
       return toDocx(title, speakerBlocks(segments, names), rate, options);
     case "srt":

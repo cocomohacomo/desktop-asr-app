@@ -31,7 +31,7 @@ export function ExportDialog({
   const [speakers, setSpeakers] = useState(true);
   const [timestamps, setTimestamps] = useState(false);
   // 話者名・時刻を選べるのは段落の形式だけ（字幕・CSV は常に時刻つき）。
-  const paragraphLike = format === "txt" || format === "docx";
+  const paragraphLike = format === "txt" || format === "md" || format === "docx";
 
   return (
     <ConfirmDialog

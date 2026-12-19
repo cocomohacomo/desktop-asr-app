@@ -1,7 +1,8 @@
 //! 再生の信号処理（デバイスに依存しない部分）: 範囲ループ、速度、出力形式への変換。
 //!
 //! - 読み込みは再生位置の周辺だけ（[`AudioReader`] から小さな単位で読む）。
-//! - 速度は線形補間で変える（音程も変わる。音程保持は実測後に決める, 基本仕様 16.21.6）。
+//! - 出力形式への変換は線形補間。等速以外では WSOLA で時間だけを伸縮し、音程は変えない
+//!   （倍速で聞き直しても声が高くならない）。
 //! - Segment ループは範囲の終わりで範囲の先頭へ戻る。前後に無音を足さない（16.22.4 #19）。
 
 use crate::AudioError;
@@ -41,6 +42,8 @@ pub struct Renderer {
     /// 読み込み済みの音声（出力のチャンネル配置に変換済み）と、その先頭位置。
     buffer: Vec<f32>,
     buffer_start: u64,
+    /// 等速以外の時間伸縮（速度・範囲・位置を変えたら作り直す）。
+    stretch: Option<Stretch>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -78,6 +81,7 @@ impl Renderer {
             speed: 1.0,
             buffer: Vec::new(),
             buffer_start: 0,
+            stretch: None,
         };
         renderer.set_range(range, true);
         Ok(renderer)
@@ -108,6 +112,7 @@ impl Renderer {
         let inside = (start..end).contains(&self.position());
         if restart || !inside {
             self.position = to_f64(start);
+            self.stretch = None;
         }
     }
 
@@ -118,11 +123,18 @@ impl Renderer {
             self.range.end.saturating_sub(1).max(self.range.start),
         );
         self.position = to_f64(clamped);
+        self.stretch = None;
     }
 
     /// 再生速度（1.0 = 等速）。
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = f64::from(speed).clamp(0.1, 10.0);
+        self.stretch = None;
+    }
+
+    /// 等速か（時間伸縮を使わない）。
+    fn unity(&self) -> bool {
+        (self.speed - 1.0).abs() < 1e-3
     }
 
     /// 元の音声の 1 フレームに対する出力の進み（元の音声のフレーム / 出力 1 フレーム）。
@@ -132,8 +144,63 @@ impl Renderer {
 
     /// 最大 `frames` 出力フレームを `out` へ追記する。
     pub fn render(&mut self, frames: usize, out: &mut Vec<f32>) -> Result<Rendered, AudioError> {
+        if self.unity() {
+            let step = self.step();
+            return self.render_linear(frames, step, out);
+        }
+        self.render_stretched(frames, out)
+    }
+
+    /// 等速で出力形式へ変換したものを、速度ぶん時間だけ縮める・伸ばす（音程は保つ）。
+    fn render_stretched(
+        &mut self,
+        frames: usize,
+        out: &mut Vec<f32>,
+    ) -> Result<Rendered, AudioError> {
+        let unit = f64::from(self.reader.sample_rate()) / f64::from(self.out_rate);
+        let mut stretch = self
+            .stretch
+            .take()
+            .unwrap_or_else(|| Stretch::new(self.out_rate, self.out_channels, self.speed));
+        // 鳴らし始めの位置: 読み込み済みでまだ鳴っていないぶんだけ、読み込み位置より前。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let behind = (stretch.pending_input(self.speed) * unit) as u64;
+        let source_start = self.position().saturating_sub(behind).max(self.range.start);
+        let mut scratch = Vec::new();
+        let mut written = 0;
+        let mut ended = false;
+        while written < frames {
+            if stretch.take_output(frames - written, out, &mut written) {
+                continue;
+            }
+            if stretch.ready() {
+                stretch.grain();
+                continue;
+            }
+            if ended {
+                break;
+            }
+            scratch.clear();
+            let piece = self.render_linear(STRETCH_FEED, unit, &mut scratch)?;
+            stretch.push(&scratch[..piece.frames * self.out_channels]);
+            ended = piece.ended;
+        }
+        self.stretch = Some(stretch);
+        Ok(Rendered {
+            frames: written,
+            source_start,
+            ended: ended && written < frames,
+        })
+    }
+
+    /// 元の音声を `step` ずつ進めて線形補間で描画する。
+    fn render_linear(
+        &mut self,
+        frames: usize,
+        step: f64,
+        out: &mut Vec<f32>,
+    ) -> Result<Rendered, AudioError> {
         let source_start = self.position();
-        let step = self.step();
         let channels = self.out_channels;
         let (start, end) = (self.range.start, self.range.end);
         let mut written = 0;
@@ -200,6 +267,159 @@ impl Renderer {
         );
         self.buffer_start = index;
         Ok(self.buffered(index) && self.buffered(next))
+    }
+}
+
+/// 時間伸縮へ一度に渡す等速の出力フレーム数。
+const STRETCH_FEED: usize = 2_048;
+
+/// WSOLA（波形の似た位置を探して重ね合わせる時間伸縮）。入力・出力は出力形式のインターリーブ。
+///
+/// 出力は `hop` フレームずつ作る。粒は長さ `2 * hop` のハン窓で、半分ずつ重ねると和が 1 になる。
+/// 次の粒の位置は、入力の名目の位置（`speed * hop` ずつ進む）の前後 `search` の中から、
+/// 前の粒の自然な続きと最もよく重なる位置を選ぶ（つなぎ目の位相のずれ・ノイズを防ぐ）。
+struct Stretch {
+    channels: usize,
+    hop: usize,
+    search: usize,
+    speed: f64,
+    window: Vec<f32>,
+    /// 入力（`input[0]` が保持している最初のフレーム）。
+    input: Vec<f32>,
+    /// 次の粒の名目の位置（`input` の先頭から）。
+    nominal: f64,
+    /// 前の粒の位置（`input` の先頭から）。
+    previous: Option<usize>,
+    /// 前の粒の後ろ半分（窓をかけたもの）。次の粒の前半と足す。
+    tail: Vec<f32>,
+    /// 作ったがまだ渡していない出力。
+    output: Vec<f32>,
+}
+
+impl Stretch {
+    fn new(rate: u32, channels: usize, speed: f64) -> Self {
+        let rate = usize::try_from(rate).unwrap_or(48_000);
+        // 粒は 30 ms（声の基本周期より十分長く、時間の分解能を損なわない長さ）、探す幅は ±8 ms。
+        let hop = (rate * 15 / 1000).max(32);
+        let search = (rate * 8 / 1000).max(8);
+        #[allow(clippy::cast_precision_loss)] // 窓の長さは数千
+        let window = (0..2 * hop)
+            .map(|i| {
+                let phase = std::f64::consts::PI * i as f64 / hop as f64;
+                #[allow(clippy::cast_possible_truncation)]
+                let w = (0.5 - 0.5 * phase.cos()) as f32;
+                w
+            })
+            .collect();
+        Self {
+            channels,
+            hop,
+            search,
+            speed,
+            window,
+            input: Vec::new(),
+            nominal: 0.0,
+            previous: None,
+            tail: vec![0.0; hop * channels],
+            output: Vec::new(),
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.input.len() / self.channels
+    }
+
+    fn push(&mut self, frames: &[f32]) {
+        self.input.extend_from_slice(frames);
+    }
+
+    /// 読み込んだがまだ鳴らしていない入力の長さ（等速のフレーム）。鳴っている位置の見積もりに使う。
+    #[allow(clippy::cast_precision_loss)]
+    fn pending_input(&self, speed: f64) -> f64 {
+        let unread = (self.frames() as f64 - self.nominal).max(0.0);
+        unread + (self.output.len() / self.channels) as f64 * speed
+    }
+
+    /// 次の粒を作るだけの入力があるか。
+    fn ready(&self) -> bool {
+        self.nominal_start() + self.search + 2 * self.hop <= self.frames()
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn nominal_start(&self) -> usize {
+        self.nominal.round().max(0.0) as usize
+    }
+
+    /// 出力があれば最大 `max` フレームを渡す。渡したら `true`。
+    fn take_output(&mut self, max: usize, out: &mut Vec<f32>, written: &mut usize) -> bool {
+        let available = self.output.len() / self.channels;
+        if available == 0 {
+            return false;
+        }
+        let n = available.min(max);
+        out.extend(self.output.drain(..n * self.channels));
+        *written += n;
+        true
+    }
+
+    /// 粒を 1 つ重ね、`hop` フレームの出力を作る。`ready()` のときだけ呼ぶ。
+    fn grain(&mut self) {
+        let (hop, channels) = (self.hop, self.channels);
+        let nominal = self.nominal_start();
+        let at = match self.previous {
+            None => nominal,
+            Some(previous) => self.best_match(previous + hop, nominal),
+        };
+        for i in 0..hop {
+            let (w_head, w_tail) = (self.window[i], self.window[hop + i]);
+            for c in 0..channels {
+                let head = self.input[(at + i) * channels + c] * w_head;
+                self.output.push(self.tail[i * channels + c] + head);
+                self.tail[i * channels + c] = self.input[(at + hop + i) * channels + c] * w_tail;
+            }
+        }
+        self.previous = Some(at);
+        #[allow(clippy::cast_precision_loss)]
+        let advance = self.speed * hop as f64;
+        self.nominal += advance;
+        self.discard_consumed();
+    }
+
+    /// `target`（前の粒の自然な続き）と最もよく重なる位置を `nominal ± search` から選ぶ。
+    /// 計算を抑えるため、位置は 2 フレームおき・比べるのは 4 フレームおきの第 1 チャンネル。
+    fn best_match(&self, target: usize, nominal: usize) -> usize {
+        let channels = self.channels;
+        let from = nominal.saturating_sub(self.search);
+        let to = nominal + self.search;
+        let mut best = (nominal, f32::MIN);
+        for candidate in (from..=to).step_by(2) {
+            let score: f32 = (0..self.hop)
+                .step_by(4)
+                .map(|i| {
+                    self.input[(candidate + i) * channels] * self.input[(target + i) * channels]
+                })
+                .sum();
+            if score > best.1 {
+                best = (candidate, score);
+            }
+        }
+        best.0
+    }
+
+    /// もう使わない先頭の入力を捨てる（前の粒より前で、次の名目の位置の探索範囲より前）。
+    fn discard_consumed(&mut self) {
+        let keep_from = self
+            .previous
+            .unwrap_or(0)
+            .min(self.nominal_start().saturating_sub(self.search));
+        if keep_from < 4 * self.hop {
+            return;
+        }
+        self.input.drain(..keep_from * self.channels);
+        self.previous = self.previous.map(|p| p - keep_from);
+        #[allow(clippy::cast_precision_loss)]
+        let shift = keep_from as f64;
+        self.nominal -= shift;
     }
 }
 
@@ -320,14 +540,128 @@ mod tests {
             end: 100_000,
             looping: false,
         };
-        // 16 kHz → 48 kHz 出力の 2 倍速: 元の 1 フレームあたり出力 1.5 フレーム。
+        // 16 kHz → 48 kHz 出力の等速: 出力 1 フレームあたり元の 1/3 フレーム。
         let mut r = renderer(16_000, 100_000, 48_000, 1, range);
-        r.set_speed(2.0);
         let mut out = Vec::new();
         r.render(3, &mut out).unwrap();
-        assert_eq!(out, [0.0, 2.0 / 3.0, 4.0 / 3.0]);
+        assert_eq!(out, [0.0, 1.0 / 3.0, 2.0 / 3.0]);
+        // 2 倍速: 出力 4 800 フレーム（0.1 秒）で元の音声は約 0.2 秒（3 200）進む。
+        // 時間伸縮の先読みぶん（数十 ms）の誤差は許す。
+        r.set_speed(2.0);
+        assert!((r.step() - 2.0 / 3.0).abs() < 1e-9);
         r.render(4_800, &mut Vec::new()).unwrap();
-        assert!((3_201..=3_202).contains(&r.position()), "{}", r.position());
+        let at = r.render(1, &mut Vec::new()).unwrap().source_start;
+        assert!((2_700..=3_700).contains(&at), "{at}");
+    }
+
+    /// 正弦波（mono）。音程を保ったかを周期で確かめる。
+    struct Sine {
+        rate: u32,
+        frames: u64,
+        hz: f64,
+    }
+
+    impl AudioReader for Sine {
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn frames(&self) -> u64 {
+            self.frames
+        }
+        fn read_at(
+            &mut self,
+            start: u64,
+            max: usize,
+            out: &mut Vec<f32>,
+        ) -> Result<usize, AudioError> {
+            let n = usize::try_from(self.frames.saturating_sub(start))
+                .unwrap()
+                .min(max);
+            out.extend((start..start + n as u64).map(|i| {
+                (2.0 * std::f64::consts::PI * self.hz * i as f64 / f64::from(self.rate)).sin()
+                    as f32
+            }));
+            Ok(n)
+        }
+    }
+
+    /// 正の向きにゼロを横切る回数から周波数を測る。
+    fn frequency(samples: &[f32], rate: u32) -> f64 {
+        let crossings = samples
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        crossings as f64 * f64::from(rate) / samples.len() as f64
+    }
+
+    #[test]
+    fn faster_playback_keeps_the_pitch_and_shortens_the_time() {
+        let rate = 16_000;
+        let frames = u64::from(rate) * 4;
+        for speed in [0.5_f32, 1.5, 2.0, 3.0] {
+            let reader = Sine {
+                rate,
+                frames,
+                hz: 220.0,
+            };
+            let range = PlayRange {
+                start: 0,
+                end: frames,
+                looping: false,
+            };
+            let mut r = Renderer::new(Box::new(reader), rate, 1, range).unwrap();
+            r.set_speed(speed);
+            let mut out = Vec::new();
+            loop {
+                let piece = r.render(1_024, &mut out).unwrap();
+                if piece.ended || piece.frames == 0 {
+                    break;
+                }
+            }
+            // 音程: 220 Hz のまま（速度に比例して上がらない）。最初と最後の粒を除いて測る。
+            let hz = frequency(&out[2_000..out.len() - 2_000], rate);
+            assert!((hz - 220.0).abs() < 6.0, "{speed}x: {hz} Hz");
+            // 長さ: 元の長さ / 速度（粒の大きさぶんの誤差は許す）。
+            let expected = frames as f64 / f64::from(speed);
+            let got = out.len() as f64;
+            assert!(
+                (got - expected).abs() < 2_000.0,
+                "{speed}x: {got} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn stretched_playback_reports_positions_in_the_source() {
+        let rate = 16_000;
+        let frames = u64::from(rate) * 10;
+        let reader = Sine {
+            rate,
+            frames,
+            hz: 200.0,
+        };
+        let range = PlayRange {
+            start: 0,
+            end: frames,
+            looping: false,
+        };
+        let mut r = Renderer::new(Box::new(reader), rate, 1, range).unwrap();
+        r.set_speed(2.0);
+        let mut last = 0;
+        for _ in 0..40 {
+            let piece = r.render(800, &mut Vec::new()).unwrap();
+            assert!(piece.source_start >= last, "位置は戻らない");
+            last = piece.source_start;
+        }
+        // 出力 32 000 フレーム（2 秒）で、元の音声はおよそ 4 秒（64 000）進む。
+        assert!((55_000..=70_000).contains(&last), "{last}");
+        // 位置を移したら、そこから鳴らす。
+        r.seek(100_000);
+        let piece = r.render(800, &mut Vec::new()).unwrap();
+        assert_eq!(piece.source_start, 100_000);
     }
 
     #[test]

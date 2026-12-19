@@ -78,6 +78,25 @@ export function createTauriBackend(): Backend {
       };
     },
     confirmClose: () => invoke("confirm_close"),
+    takeLaunchFiles: () => invoke<string[]>("take_launch_files"),
+    onOpenFiles(handler: () => void): Unsubscribe {
+      let active = true;
+      let unlisten: (() => void) | undefined;
+      void listen("open-files", () => {
+        if (active) handler();
+      })
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        })
+        .catch(() => {
+          active = false;
+        });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
     onFileDrop(handler: (paths: string[]) => void): Unsubscribe {
       let active = true;
       let unlisten: (() => void) | undefined;

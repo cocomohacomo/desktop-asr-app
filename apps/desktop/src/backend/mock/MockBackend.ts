@@ -408,7 +408,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     },
     // タスクバーの代わりにタブの題で見せる。
     setTaskbarStatus: async ({ label }) => {
-      window.document.title = label ? `${label} — Desktop ASR` : "Desktop ASR";
+      window.document.title = label ? `${label} — VDoc Studio` : "VDoc Studio";
     },
     notify: async () => {},
     async invoke(command: Command): Promise<CommandResult> {

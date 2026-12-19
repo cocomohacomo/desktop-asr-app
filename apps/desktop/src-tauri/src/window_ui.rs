@@ -19,7 +19,7 @@ pub const MAIN: &str = "main";
 pub const RECORDER: &str = "recorder";
 
 /// 主のウィンドウの題（タスクバーの状態表示を消したときに戻す）。
-const MAIN_TITLE: &str = "Desktop ASR";
+const MAIN_TITLE: &str = "VDoc Studio";
 
 /// 主のウィンドウを閉じようとしたときに画面へ送るイベント（画面が確認してから `confirm_close`）。
 pub const CLOSE_REQUESTED: &str = "app-close-requested";
@@ -92,7 +92,7 @@ pub async fn open_recorder_window(app: AppHandle) -> Result<(), String> {
     }
     let mut builder =
         WebviewWindowBuilder::new(&app, RECORDER, WebviewUrl::App("index.html".into()))
-            .title("録音 — Desktop ASR")
+            .title("録音 — VDoc Studio")
             .inner_size(380.0, 128.0)
             .min_inner_size(300.0, 120.0)
             .always_on_top(true)
@@ -217,10 +217,10 @@ mod tests {
     fn 題は状態があれば頭に付けて無ければアプリ名だけ() {
         assert_eq!(
             taskbar_title(Some("● 録音中 00:12")),
-            "● 録音中 00:12 — Desktop ASR"
+            "● 録音中 00:12 — VDoc Studio"
         );
-        assert_eq!(taskbar_title(Some("  ")), "Desktop ASR");
-        assert_eq!(taskbar_title(None), "Desktop ASR");
+        assert_eq!(taskbar_title(Some("  ")), "VDoc Studio");
+        assert_eq!(taskbar_title(None), "VDoc Studio");
     }
 
     #[test]

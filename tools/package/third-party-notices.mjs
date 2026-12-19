@@ -136,10 +136,10 @@ function render() {
     throw new Error(`ライセンスの本文が見つからないパッケージ:\n${missing.join("\n")}`);
   }
   const lines = [
-    "Desktop ASR が使う第三者ソフトウェアのライセンス",
+    "VDoc Studio が使う第三者ソフトウェアのライセンス",
     "（tools/package/third-party-notices.mjs が生成。手で編集しない）",
     "",
-    "Desktop ASR 自体のライセンスは MIT。音声認識（ASR）一式（sherpa-embed-asr・sherpa-onnx・",
+    "VDoc Studio（開発名 desktop-asr）自体のライセンスは MIT。音声認識（ASR）一式（sherpa-embed-asr・sherpa-onnx・",
     "ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses にある。",
     "",
     `== 一覧（${packages.length} 件）==`,
