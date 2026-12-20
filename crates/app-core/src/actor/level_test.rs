@@ -117,6 +117,16 @@ impl Actor {
         }
     }
 
+    /// 終了時は共有deadlineまでだけ入力レベルworkerを待つ。
+    pub(super) fn stop_level_test_by(&mut self, deadline: std::time::Instant) {
+        if let Some(test) = self.level_test.take() {
+            test.stop.store(true, Ordering::Release);
+            if super::join_worker_result_within(test.worker, deadline).is_none() {
+                eprintln!("app-core: 入力レベル確認workerが終了期限を超えました。workerを切り離します");
+            }
+        }
+    }
+
     /// 確認を止める（録音の開始・デバイスの変更・終了の前）。止めたら true。
     pub(super) fn stop_level_test(&mut self) -> bool {
         match self.level_test.take() {
