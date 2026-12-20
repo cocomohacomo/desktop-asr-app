@@ -372,9 +372,9 @@ fn actor_rejects_duplicate_sequence_after_candidate_scan() {
         .windows(4)
         .position(|window| window == b"ASRJ")
         .expect("fixture must contain one encoded journal record");
-    let first_record = bytes[record_start..].to_vec();
-    assert!(!first_record.is_empty());
-    bytes.extend_from_slice(&first_record);
+    let first_record = &bytes[record_start..];
+    assert_eq!(first_record.len(), bytes.len() - record_start);
+    bytes.extend_from_slice(first_record);
     std::fs::write(&fixture.journal_path, bytes).unwrap();
 
     let result = handle.execute(Command::RecoverAsrJournal {
