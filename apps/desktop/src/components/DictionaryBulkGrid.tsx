@@ -14,6 +14,7 @@ import {
   type GridRow,
 } from "../app/dictionaryGrid.ts";
 import { visibleRange } from "../app/dictionaryTerms.ts";
+import { saveDictionaryGrid } from "../app/dictionaryBulkSave.ts";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryBulkGrid.module.css";
 
@@ -213,22 +214,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       setProblem(`${first[0] + 1} 行目: ${first[1]}`);
       return;
     }
-    setSaving(true);
-    let shouldClose = false;
-    try {
-      const message = await onSave(next);
-      setProblem(message);
-      shouldClose = !message;
-    } catch (error) {
-      setProblem(
-        error instanceof Error
-          ? `保存に失敗しました: ${error.message}`
-          : "保存に失敗しました。もう一度お試しください。",
-      );
-    } finally {
-      setSaving(false);
-    }
-    if (shouldClose) onClose();
+    await saveDictionaryGrid(next, onSave, setSaving, setProblem, onClose);
   };
 
   return (
