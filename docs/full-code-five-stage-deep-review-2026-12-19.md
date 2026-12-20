@@ -513,13 +513,17 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 | R1-001 / R2-001 | **実装済み・CI検証待ち** | 20秒の単一deadlineをbatch/edit-journal/level-test/feed/recording/saveの待機前に開始。deadline超過workerはdetach。batchはRunning状態を残しstartup recoveryへ。journal未完了時はjournal状態とproject lockを保持 | 永久待ちfault injection、OS別device driver hang、disk stallの実機確認 |
 | R1-002 | **実装済み・CI検証待ち** | recording-stop spawn失敗時のActor thread上のRecorder Drop/Recognizer::finish同期fallbackを撤去。Recorder stop-and-detach APIを追加し、active marker保持・Job失敗扱い | thread spawn failure fault injection、録音journalの回復確認 |
 | R4-001 | **実装済み・Docs CI成功** | ASR root/entryのlstat、symlink・special file・root外path拒否。symlink/file・directory・traversal fixture追加 | 実Release staging/ZIP/MSI/NSISを用いた最終manifest照合 |
-| R3-001 | **実装済み・Frontend CI検証待ち** | DictionaryBulkGrid saveをtry/catch/finally化し、reject時もsaving解除、入力保持、エラー表示 | UI component testでreject/throwの状態遷移を直接検証 |
+| R3-001 | **修正済み・Frontend CI成功（PR #121）** | save lifecycleを独立helper化し、success/Core rejection/Promise rejection/non-Error throwの4経路でsaving解除とclose条件を検証 | React DOMを含む画面統合テストは今後の補強対象 |
 | R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
 | R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
 | R1-003 / R1-004 | **実装済み・CI検証待ち** | Core `store::check_term` の読み・文字数・制御文字・alias数・boost制約をMock parserと辞書グリッドにも適用。18件の共通CSV fixtureをRust/TS双方で実行し、CSV 16 MiB上限もMock側へ追加 | PR #120のRust/Frontend CI。実機・大量ファイル境界の追加確認は別途 |
-| R2-002 / R2-003 / R2-004 | **未解決・VERIFY/P2** | ASR RSS/backpressure測定、subscription timer dispose、export symlink/TOCTOU試験 | 計測・OS別テスト |
+| R2-002 | **未解決・VERIFY** | ASR RSS/backpressureの長時間実測と容量SLO | 固定環境の負荷試験 |
+| R2-003 | **修正済み・CI成功（PR #117）** | dispose時にretry timerをclearし、解除後の再登録を回帰テストで防止 | 実機相当のmount/unmount連続試験は継続 |
+| R2-004 | **実装済み・CI検証待ち（PR #128）** | grant時のcanonical parentを保持し、消費時とrename直前に再検証。target symlink/special file拒否、create_new一意temp、Unix symlink/TOCTOU fixture追加 | Windows symlink/replace試験、OS固有の競合検証 |
 | R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
-| R4-003 / R4-004 / R5-001 | **未解決・P2/VERIFY** | Action SHA pinning、現行Release artifactの実機証跡、acceptance ledgerのcurrent SHA/run ID更新 | CI/Release/device証跡の台帳反映 |
+| R4-003 | **修正済み・CI成功（PR #119）** | CI/Docs/Release/Stressの全Actionを40桁commit SHAへ固定し、Dependabot weekly更新を追加 | 定期更新PRの継続監視 |
+| R4-004 | **未解決・VERIFY** | 現行Release artifactをWindows clean VMでmanifest照合し、インストール/更新/起動の証跡を保存 | Release artifactの実機検証 |
+| R5-001 | **部分更新済み（PR #118）** | acceptance ledgerへmain SHAとCI/Docs run IDを記録。ただし記録対象はPR #116直後のSHA `ff76e268` | PR #120/#121後のcurrent main SHAとpost-merge run IDへ再更新 |
 | R5-003 | **継続運用** | 本節を最新状態の正本とし、§10〜§12.5は履歴として保持 | 次回監査時に再評価 |
 
 #### Shutdownの修正後の不変条件
