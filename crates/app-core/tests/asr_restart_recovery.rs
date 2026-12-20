@@ -166,6 +166,13 @@ fn active_journal_fixture_with_options(
     }
     if cursor_ahead {
         let (mut request, _) = core.begin_save(project_path.to_str()).unwrap();
+        // Cursor advancement is monotonic and contiguous: establish sequence 1
+        // before constructing the deliberately ahead-of-tail sequence 2 state.
+        request
+            .snapshot
+            .preserved
+            .advance_applied_event_cursor(&journal_id, 1)
+            .unwrap();
         request
             .snapshot
             .preserved
