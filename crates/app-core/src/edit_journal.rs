@@ -246,7 +246,15 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         replace_file(&temp, target)?;
         // P0-2-04: exercise the process-crash window after the atomic replacement
         // is visible but before the parent directory entry is synced.
-        fault::point("edit_journal.backup_atomic_replace")?;
+        let point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
+            "edit_journal.backup_snapshot_atomic_replace"
+        } else {
+            "edit_journal.backup_meta_atomic_replace"
+        };
+        fault::point(point)?;
         sync_parent(target)?;
         Ok(())
     })();
@@ -849,7 +857,8 @@ mod crash_tests {
                 point,
                 "edit_journal.backup_snapshot"
                     | "edit_journal.backup_meta"
-                    | "edit_journal.backup_atomic_replace"
+                    | "edit_journal.backup_snapshot_atomic_replace"
+                    | "edit_journal.backup_meta_atomic_replace"
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
