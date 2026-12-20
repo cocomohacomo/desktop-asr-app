@@ -119,6 +119,7 @@ pub(super) struct JournalState {
 
 impl JournalState {
     /// Detach a writer that misses the shared deadline without clearing its recovery ownership.
+    /// The caller must keep the pending journal state until the worker outcome is known.
     fn wait_for_writer(&mut self, deadline: std::time::Instant) -> EditJournalWriterWait {
         let Some(writer) = self.writer.take() else {
             return EditJournalWriterWait::NoWriter;
