@@ -210,14 +210,15 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Release成果物で実機検証を実施し、acceptance ledgerに証跡を残す。
 
 本台帳は実装の進捗に合わせて更新し、完了した項目は根拠となるPR/commit/test名を付けて状態を変更する。
-\n\n## 8. 2026-12-20 追加更新（PR #143）\n\n- 現行main: `f6a2fbf8f252f83884530e409ae7d4744b4a1e25`。Claudeの `95bb4b1c7ad262cf857a0c650b1b2d1cbccb04a3` と後続 `f6a2fbf8f252f83884530e409ae7d4744b4a1e25` はmainに含まれている。\n- mainのCI run `50630876353` / `50630876374` は成功。\n- PR #143: [Recovery確認ダイアログと再実行冪等性](https://github.com/cocomohacomo/desktop-asr-app/pull/143)。head `3032dae5c922b72e5b49d3f3522d78ee5fe2d74f`。\n- PR #143のCI run `50632157023` は実行中（Linux Rust / Windows Rust / Frontend）。この時点ではPASS判定・mergeを行わない。\n- P0-2-03のUI接続自体はmainに既に存在した。未確認だった直接実行の確認UIを追加。\n- P0-2-04は冪等性の一項目を追加しただけで、全ファイル横断の異常終了matrixは未完了。\n
 
-## 9. 2026-12-21 更新（PR #143 merge・次ステップ）
+
+## 8. 2026-12-21 更新（PR #143 merge・次ステップ）
 
 - PR #143 は squash merge 済み。merge commit: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`。
 - CI run [50679713997](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679713997): Frontend、Linux Rust、Windows Rust が全て成功。Docs run [50679714008](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679714008) も成功。
-- CIで修正確認した根本原因: 保存workerがdurable write完了前にprojectをclean扱いにし、shutdown側のdirty project探索から外れる競合。未完了saveをjournal保存条件と対象project特定に含めた。
-- 続いて発見したRecovery再要求の不具合: durable cursorがjournal末尾以上でも再要求を受け付ける経路があった。command側で `cursor >= reader.last_sequence()` を拒否し、同一要求の再適用を防止。
-- PR #143 は上記修正を含むhead `998949aa978781190b88be4f80e585b623402397` でCI成功後にmerge。
-- 次ステップはP0-2-03の異常系command matrix。まずduplicate sequence、cursor gap/ahead、content epoch mismatchについて、startup candidate inspectionだけでなく `RecoverAsrJournal` command経路の拒否結果・durable cursor不変・source journal/owner sidecar保持を検証する。
-- その後P0-2-04の横断kill matrixを実装する。対象はjournal、snapshot、owner sidecar、temp/backup、marker、project lock。実機受入は別途未完了。
+- save workerがdurable write完了前にprojectをclean扱いにし、shutdown側のdirty project探索から外れる競合を修正。
+- durable cursorがjournal末尾以上の場合、Recovery commandを `StaleRevision` で拒否し、完了済みjournalの再適用を防止。
+- 次ステップとして `actor_rejects_duplicate_sequence_after_candidate_scan` を追加。候補scan後に同一sequence recordを追加し、command拒否・cursor不変・source journal/owner sidecar保持を検証する。
+- 現在の実装ブランチ: `gpt/p0-2-recovery-validation-matrix-2026-12-21`。この追加テストはCI未確認。
+- 続けてcursor gap/ahead、content epoch mismatchのcommand経路テストを追加し、その後P0-2-04横断kill matrixへ進む。
+- 実機受入は別途未完了。CI greenを実機PASSに読み替えない。
