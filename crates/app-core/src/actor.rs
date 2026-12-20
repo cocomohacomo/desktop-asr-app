@@ -2174,6 +2174,12 @@ impl Actor {
                     );
                 }
             };
+        if cursor >= reader.last_sequence() {
+            return reject(
+                RejectCode::StaleRevision,
+                "指定されたジャーナルの全レコードは既に適用済みです。再適用しません。".into(),
+            );
+        }
         if reader.journal_id() != journal_id
             || reader.session_id() != Some(binding.session_id.as_str())
             || reader.snapshot_applied_sequence() != cursor
