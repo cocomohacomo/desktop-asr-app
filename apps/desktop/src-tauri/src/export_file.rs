@@ -283,7 +283,12 @@ mod tests {
         symlink(&outside, &link).unwrap();
         assert!(write_atomically(&link, b"replacement").is_err());
         assert_eq!(std::fs::read(&outside).unwrap(), b"original");
-        assert!(\n            std::fs::symlink_metadata(&link)\n                .unwrap()\n                .file_type()\n                .is_symlink()\n        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
