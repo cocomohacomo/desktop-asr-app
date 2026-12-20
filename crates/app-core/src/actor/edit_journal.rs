@@ -198,13 +198,17 @@ impl Actor {
         self.journal_tick();
     }
 
-    /// Wait for an in-flight writer before shutdown cleanup. The completion message may still be
-    /// queued behind Shutdown, so reconcile its file state here instead of relying on that message.
-    pub(super) fn wait_for_edit_journal(&mut self) {
+    /// Wait for an in-flight writer only until the shared shutdown deadline.
+    /// On timeout, retain the writing state and recovery path: a detached writer may still
+    /// finish its atomic journal write, and startup recovery must not treat it as disposable.
+    pub(super) fn wait_for_edit_journal(&mut self, deadline: std::time::Instant) {
         let Some(writer) = self.journal.writer.take() else {
             return;
         };
-        let joined = writer.join();
+        let Some(joined) = super::join_worker_result_within(writer, deadline) else {
+            eprintln!("desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します");
+            return;
+        };
         self.journal.writing = false;
         let path = self.journal.writing_path.take();
         let key = self.journal.writing_key.take();
