@@ -3260,10 +3260,11 @@ impl CoreHandle {
                 // If an in-flight edit journal did not finish before the deadline, keep the
                 // project lock on disk. The stale-owner protocol releases it only after this
                 // process exits, preventing another instance from racing a late journal write.
+                let journal_write_pending = actor.journal_write_pending();
                 release_shutdown_project_lock(
                     &mut actor.held_lock,
                     &actor.lock_owner,
-                    actor.journal_write_pending(),
+                    journal_write_pending,
                 );
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
