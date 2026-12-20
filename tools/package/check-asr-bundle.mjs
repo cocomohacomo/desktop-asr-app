@@ -10,8 +10,8 @@
 // - --compare: 書いておいた一覧と、大きさ・SHA-256・ファイルの有無が一致するかを確かめる
 //   （インストーラー・ZIP を展開したものが、ステージしたものと同じであること）。
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -35,20 +35,52 @@ export function requiredEntries(text) {
     .map((line) => line.slice(1).split("|"));
 }
 
-/** 足りない必須の項目（表示用の文字列）。 */
+/** A manifest entry must be a regular file below the ASR root, never a symlink. */
+function isRegularFileBelow(dir, entry) {
+  const root = resolve(dir);
+  const path = resolve(root, ...entry.split(/[\\/]+/));
+  const rel = relative(root, path);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+
+  const parts = rel.split(sep);
+  let current = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    current = join(current, parts[index]);
+    let info;
+    try {
+      info = lstatSync(current);
+    } catch {
+      return false;
+    }
+    if (info.isSymbolicLink()) return false;
+    if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false;
+  }
+  return true;
+}
+
+/** 足りない必須の項目（表示用の文字列）。Symlinkやroot外へのパスは存在扱いしない。 */
 export function missingEntries(dir, entries) {
   return entries
-    .filter((alternatives) => !alternatives.some((entry) => existsSync(join(dir, entry))))
+    .filter((alternatives) => !alternatives.some((entry) => isRegularFileBelow(dir, entry)))
     .map((alternatives) => alternatives.join(" または "));
 }
 
 function files(dir) {
   const out = [];
+  const rootInfo = lstatSync(dir);
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    throw new Error(`ASR root must be a real directory: ${dir}`);
+  }
   const walk = (at) => {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       const path = join(at, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile()) out.push(path);
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) {
+        throw new Error(`ASR bundle contains a symbolic link: ${relative(dir, path)}`);
+      }
+      if (info.isDirectory()) walk(path);
+      else if (info.isFile()) out.push(path);
+      else throw new Error(`ASR bundle contains a non-regular file: ${relative(dir, path)}`);
     }
   };
   walk(dir);
@@ -92,7 +124,13 @@ function main(argv) {
   const write = take("--write-manifest");
   const compare = take("--compare");
   const dir = args[0] && resolve(args[0]);
-  if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) {
+  let rootInfo;
+  try {
+    if (dir) rootInfo = lstatSync(dir);
+  } catch {
+    rootInfo = undefined;
+  }
+  if (!dir || !rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
     console.error("使い方: check-asr-bundle.mjs <asr フォルダ> [--require-english] [--write-manifest f] [--compare f]");
     return 2;
   }
@@ -103,7 +141,13 @@ function main(argv) {
     console.error(`ASR の同梱物が足りません（${dir}）:\n  ${missing.join("\n  ")}`);
     return 1;
   }
-  const current = manifest(dir);
+  let current;
+  try {
+    current = manifest(dir);
+  } catch (error) {
+    console.error(`ASR bundle entry is unsafe: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
   if (compare) {
     const diff = differences(JSON.parse(readFileSync(compare, "utf8")), current);
     if (diff.length > 0) {
