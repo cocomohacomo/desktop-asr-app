@@ -353,7 +353,12 @@ fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
 /// must be rejected by the command path without advancing the durable cursor.
 #[test]
 fn actor_rejects_duplicate_sequence_after_candidate_scan() {
-    let fixture = active_journal_fixture("duplicate-sequence-command");
+    // Empty Final payloads are intentionally omitted by the journal writer. Use a
+    // non-empty durable event so the fixture contains a complete first record.
+    let fixture = active_journal_fixture_with_event(
+        "duplicate-sequence-command",
+        &AsrEvent::new(EventKind::Final, "duplicate sequence fixture"),
+    );
     let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
     wait_for(&events, |event| {
         matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
