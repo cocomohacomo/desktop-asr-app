@@ -103,7 +103,7 @@ pub fn write_atomically_in_parent(
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
     })?;
     let canonical_dir = std::fs::canonicalize(dir)?;
-    if expected_parent.is_some_and(|expected| expected != canonical_dir) {
+    if expected_parent.is_some_and(|expected| expected != canonical_dir.as_path()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "選択した保存先のフォルダが変更されています",
