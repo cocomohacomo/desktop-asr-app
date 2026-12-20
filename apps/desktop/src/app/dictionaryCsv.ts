@@ -118,6 +118,9 @@ const HEADERS: Record<string, Column> = {
 
 /** CSV の本文を語にする（コアと同じ規則。Mock・試験用）。規則に合わなければ例外。 */
 export function parseCsvTerms(text: string): DictionaryTerm[] {
+  if (new TextEncoder().encode(text).byteLength > MAX_CSV_BYTES) {
+    throw new Error("CSV が大きすぎます（16 MB まで）。");
+  }
   const body = text.replace(/^\ufeff/, "");
   const first = body.split("\n")[0] ?? "";
   const delimiter = !first.includes(",") && first.includes("\t") ? "\t" : ",";
