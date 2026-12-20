@@ -2,7 +2,6 @@
 // 文書の検査（S4-002 / S5-005）。文書だけの変更でも CI で走らせる（.github/workflows/docs.yml）。
 //
 // - Markdown の相対リンク先ファイルと、Markdown 見出し anchor が存在すること。
-// - レビュー台帳の状態の表記が決まった語であること（docs/*review*.md の「状態」列）。
 //
 //   node tools/check-docs.mjs
 import { execFileSync } from "node:child_process";
