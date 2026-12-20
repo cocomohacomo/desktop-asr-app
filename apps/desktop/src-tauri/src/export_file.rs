@@ -36,20 +36,20 @@ impl ExportGrants {
     }
 
     /// 許可があれば消費して `true`。完全一致に加え、選択時の親ディレクトリが同じ実体か確かめる。
-    pub fn take(&self, path: &Path) -> bool {
+    pub fn take(&self, path: &Path) -> Option<PathBuf> {
         if !path.is_absolute() || path.file_name().is_none() {
-            return false;
+            return None;
         }
-        let Some(parent) = path.parent() else { return false };
+        let Some(parent) = path.parent() else { return None };
         let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
-            return false;
+            return None;
         };
-        let Ok(mut set) = self.0.lock() else { return false };
+        let Ok(mut set) = self.0.lock() else { return None };
         let Some(grant) = set.iter().find(|grant| grant.path == path).cloned() else {
-            return false;
+            return None;
         };
         set.remove(&grant);
-        grant.canonical_parent == canonical_parent
+        (grant.canonical_parent == canonical_parent).then_some(grant.canonical_parent)
     }
 }
 
@@ -84,6 +84,15 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
 
 /// 一時ファイルに書いてから置き換える。
 pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomically_in_parent(path, data, None)
+}
+
+/// 許可時に記録した実ディレクトリと一致する場合だけ書き出す。
+pub fn write_atomically_in_parent(
+    path: &Path,
+    data: &[u8],
+    expected_parent: Option<&Path>,
+) -> std::io::Result<()> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -94,6 +103,12 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
     })?;
     let canonical_dir = std::fs::canonicalize(dir)?;
+    if expected_parent.is_some_and(|expected| expected != canonical_dir) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "選択した保存先のフォルダが変更されています",
+        ));
+    }
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "ファイル名がありません")
     })?;
@@ -130,6 +145,13 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
+        // 保存ダイアログの選択後に親 symlink が差し替わっていないか、確定直前にも再検査する。
+        if std::fs::canonicalize(dir)? != canonical_dir {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "選択した保存先のフォルダが変更されています",
+            ));
+        }
         std::fs::rename(&temp, &target)
     })();
     if result.is_err() {
@@ -199,14 +221,14 @@ mod tests {
     fn 許可は選んだパスに一度だけ() {
         let grants = ExportGrants::default();
         let path = std::env::temp_dir().join("a.txt");
-        assert!(!grants.take(&path));
+        assert!(grants.take(&path).is_none());
         grants.grant(path.clone());
-        assert!(grants.take(&path));
-        assert!(!grants.take(&path));
+        assert!(grants.take(&path).is_some());
+        assert!(grants.take(&path).is_none());
         // 相対パスは許可があっても書かない
         let relative = PathBuf::from("a.txt");
         grants.grant(relative.clone());
-        assert!(!grants.take(&relative));
+        assert!(grants.take(&relative).is_none());
     }
 
     #[cfg(unix)]
@@ -240,7 +262,7 @@ mod tests {
         grants.grant(path.clone());
         std::fs::remove_file(&link).unwrap();
         symlink(&second, &link).unwrap();
-        assert!(!grants.take(&path));
+        assert!(grants.take(&path).is_none());
         assert!(!second.join("out.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
