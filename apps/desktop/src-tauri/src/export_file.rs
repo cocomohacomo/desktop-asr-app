@@ -31,7 +31,10 @@ impl ExportGrants {
         };
         if let Ok(mut set) = self.0.lock() {
             set.retain(|grant| grant.path != path);
-            set.insert(ExportGrant {\n                path,\n                canonical_parent,\n            });
+            set.insert(ExportGrant {
+                path,
+                canonical_parent,
+            });
         }
     }
 
@@ -99,9 +102,12 @@ pub fn write_atomically_in_parent(
             "書き出し先は絶対パスで指定してください",
         ));
     }
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
-    })?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
+        })?;
     let canonical_dir = std::fs::canonicalize(dir)?;
     if expected_parent.is_some_and(|expected| expected != canonical_dir.as_path()) {
         return Err(std::io::Error::new(
@@ -164,11 +170,13 @@ pub fn write_atomically_in_parent(
             }
         }
         let temp = temp_path.as_ref().ok_or_else(|| {
-            std::io::Error::new(\n                std::io::ErrorKind::AlreadyExists,\n                "一時ファイルを確保できません",\n            )
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "一時ファイルを確保できません",
+            )
         })?;
-        let mut file = file.ok_or_else(|| {
-            std::io::Error::other("一時ファイルのハンドルがありません")
-        })?;
+        let mut file =
+            file.ok_or_else(|| std::io::Error::other("一時ファイルのハンドルがありません"))?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
