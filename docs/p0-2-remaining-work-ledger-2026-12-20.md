@@ -1,8 +1,8 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`  
-直近マージ: [PR #143](https://github.com/cocomohacomo/desktop-asr-app/pull/143)
+基準 main SHA: `533ac840b97e02074157b55e872f0e8aa3a6e73d`  
+直近マージ: [PR #144](https://github.com/cocomohacomo/desktop-asr-app/pull/144)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
 
@@ -222,3 +222,20 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 現在の実装ブランチ: `gpt/p0-2-recovery-validation-matrix-2026-12-21`。この追加テストはCI未確認。
 - 続けてcursor gap/ahead、content epoch mismatchのcommand経路テストを追加し、その後P0-2-04横断kill matrixへ進む。
 - 実機受入は別途未完了。CI greenを実機PASSに読み替えない。
+
+
+## 9. 2026-12-21 更新（PR #144 merge・P0-2-03次スライス）
+
+- PR #144 squash merge 済み。merge commit: `533ac840b97e02074157b55e872f0e8aa3a6e73d`。
+- merge対象head `cd83c7797483e59efab9445f9718bbb2ee338265` のCIは Frontend、Rust Linux、Rust Windows、Docs が全て成功。
+- Recovery command経路で候補scan後にjournal recordを複製するテストをmainへ統合。duplicate sequenceは拒否され、durable cursor不変、journal/owner sidecar保持を検証。
+- 次ブランチ: `gpt/p0-2-recovery-cursor-epoch-matrix-2026-12-21`。
+- 実装開始: binding作成後にsemantic content epochが変化したケースをRecovery commandで拒否し、cursor不変・journal/owner sidecar保持を確認する回帰テストを追加。コミット `c5c42d7a2838664a90d3cbd2c54c00748231ec00`。CI未実行/未確認。
+- 追加実装: journal末尾を超えるdurable cursorを持つプロジェクトをRecovery commandで拒否し、cursor値を変更せずjournal/owner sidecarを保持する回帰テストを追加。コミット `8f0185e7b141938c41406e439682d58ca4e3bb45`。CI未実行/未確認。
+- 追加実装: 先頭レコードを欠落させ sequence 2 から始まるjournalを構成し、Recovery commandが拒否されdurable cursor不変・journal/owner sidecar保持となる回帰テストを追加。コミット `6db48ebf2d2333f504927d6ef36e828d1fb8a7dc`。CI未実行/未確認。
+- P0-2-03残り: cursor gap/aheadのcommand経路試験、epoch mismatch試験のCI確認。既存のduplicate/TOCTOU/owner mismatch/dirty rejection/retry testsとの組み合わせをレビューする。
+- 次のP0-2-04: journal/snapshot/owner sidecar/temp/backup/marker/project lockの横断kill/fault matrix。atomic replace、file sync、directory sync、reopen verification、residue cleanupを障害点ごとに検証する。
+- P1: multi-project/multi-writer contention、長時間・大容量journalのメモリ/性能、resource leak、typed error/diagnostics。
+- Windows Release実機受入は未実施。CI成功とは別ゲートとしてacceptance ledgerへ証跡を残す。
+
+- CI failure root cause/fix: cursor-ahead fixture called `advance_applied_event_cursor(2)` from an absent cursor, violating the API's contiguous advancement invariant before the Recovery command ran. Updated fixture to advance 1 then 2, preserving the intended ahead-of-journal state. Commit `b649a4868b80847882faa7a30cb7ae145d297a87`; awaiting CI.
