@@ -492,6 +492,7 @@ fn actor_rejects_recovery_when_applied_cursor_is_ahead_of_journal() {
     std::fs::remove_dir_all(&fixture.data_dir).unwrap();
 }
 
+/// P0-2-03: a durable binding from an older semantic content epoch must not be replayed.
 #[test]
 fn actor_rejects_recovery_when_content_epoch_no_longer_matches_binding() {
     let fixture = active_journal_fixture_with_event_and_stale_epoch(
@@ -534,6 +535,8 @@ fn actor_rejects_recovery_when_content_epoch_no_longer_matches_binding() {
     std::fs::remove_dir_all(&fixture.data_dir).unwrap();
 }
 
+/// P0-2-03: duplicate sequence records discovered after the read-only candidate scan
+/// must be rejected by the command path without advancing the durable cursor.
 #[test]
 fn actor_rejects_duplicate_sequence_after_candidate_scan() {
     // Empty Final payloads are intentionally omitted by the journal writer. Use a
