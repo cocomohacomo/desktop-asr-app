@@ -563,16 +563,16 @@ mod tests {
 
     #[test]
     fn parses_linux_memory_status_in_bytes() {
-        let status = "Name:\tasr-bench\\nVmHWM:\t2048 kB\\nVmRSS:\t1024 kB\\n";
+        let status = "Name:\tasr-bench\nVmHWM:\t2048 kB\nVmRSS:\t1024 kB\n";
         assert_eq!(parse_memory_status(status), Some((1_048_576, 2_097_152)));
     }
 
     #[test]
     fn rejects_missing_invalid_and_overflowing_memory_fields() {
-        assert_eq!(parse_memory_status("VmRSS:\t10 kB\\n"), None);
-        assert_eq!(parse_memory_status("VmRSS:\tnope kB\\nVmHWM:\t1 kB"), None);
+        assert_eq!(parse_memory_status("VmRSS:\t10 kB\n"), None);
+        assert_eq!(parse_memory_status("VmRSS:\tnope kB\nVmHWM:\t1 kB"), None);
         assert_eq!(
-            parse_memory_status("VmRSS:\t18446744073709551615 kB\\nVmHWM:\t1 kB"),
+            parse_memory_status("VmRSS:\t18446744073709551615 kB\nVmHWM:\t1 kB"),
             None
         );
     }
