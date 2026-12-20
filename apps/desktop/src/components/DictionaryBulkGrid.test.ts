@@ -1,6 +1,6 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
 import { describe, expect, it, vi } from "vitest";
-import { saveDictionaryGrid } from "./DictionaryBulkGrid.tsx";
+import { saveDictionaryGrid } from "../app/dictionaryBulkSave.ts";
 
 const terms: DictionaryTerm[] = [{ term: "議事録", reading: null, aliases: [], boost: null, category: null }];
 
