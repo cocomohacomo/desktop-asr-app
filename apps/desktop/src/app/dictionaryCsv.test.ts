@@ -1,10 +1,12 @@
 // 辞書の CSV・まとめて編集の行（UX-12 の拡張）。
 import type { DictionaryTerm } from "@desktop-asr/contract";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   allCategories,
   csvBytes,
   csvFileName,
+  dictionaryTermProblem,
   decodeCsvBytes,
   mergeTerms,
   parseCsvTerms,
@@ -67,4 +69,24 @@ it("カテゴリは登録順のあと、語にだけあるものを五十音順�
     "人名",
     "あ行",
   ]);
+});
+
+describe("Rust/Core と Mock の辞書 CSV 検証契約", () => {
+  it("共有 fixture の全ケースで受理・拒否が一致する", () => {
+    const fixtures = JSON.parse(
+      readFileSync(new URL("../../../../tests/fixtures/dictionary-csv-validation.json", import.meta.url), "utf8"),
+    ) as Array<{ name: string; csv: string; accepted: boolean }>;
+    for (const fixture of fixtures) {
+      let accepted = true;
+      try { parseCsvTerms(fixture.csv); } catch { accepted = false; }
+      expect(accepted, fixture.name).toBe(fixture.accepted);
+    }
+  });
+
+  it("Core の Term 制約を Mock/UI validator にも適用する", () => {
+    expect(dictionaryTermProblem(t("語", { reading: "ABC" }))).toContain("ひらがなかカタカナ");
+    expect(dictionaryTermProblem(t("語", { aliases: Array.from({ length: 17 }, (_, i) => `別名${i}`) }))).toContain("16");
+    expect(dictionaryTermProblem(t("語", { boost: 0 }))).toContain("0 より大きく");
+    expect(dictionaryTermProblem(t("語", { category: "あ".repeat(65) }))).toContain("64");
+  });
 });
