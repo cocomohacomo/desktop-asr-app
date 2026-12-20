@@ -849,6 +849,7 @@ mod crash_tests {
                 point,
                 "edit_journal.backup_snapshot"
                     | "edit_journal.backup_meta"
+                    | "edit_journal.backup_atomic_replace"
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
