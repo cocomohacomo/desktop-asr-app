@@ -249,3 +249,12 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 既知レビューリスク: backup snapshotとbackup metadataは別々にatomic replaceされる。途中失敗時にbackup pairが不一致となり得るが、primaryは変更前の完全な組として残る。現状テストはRecovery scanがprimaryを選ぶことを確認するが、backup pairの独立した保持保証は未確立。次にbackup pair publishを世代単位で検証し、必要ならmanifest/commit marker方式を設計する。
 - P0-2-04残り: owner sidecar・project lock・marker・temp/backupを含む横断kill matrix、atomic replace/file sync/directory sync/reopen fault matrix、kill後のtemp residue cleanup方針。
 - 実機Windows Release受入は未実施。CI成功とは別ゲート。
+
+
+### PR #146 CI failure follow-up
+
+- CI failed on both Rust Linux and Rust Windows at Clippy, not in runtime tests.
+- Root cause: the new temp-residue assertion compared a filename suffix with case-sensitive `str::ends_with(".tmp")`. Clippy lint `case_sensitive_file_extension_comparisons` is denied by workspace CI (`RUSTFLAGS=-D warnings`).
+- Fix: inspect the path extension and use `OsStr::eq_ignore_ascii_case("tmp")`, following Clippy's platform-safe recommendation. This also matches Windows filesystem extension semantics.
+- Fix commit: `552aa9167cc2984a31bca109102c78cba9e1de4b`. Re-run Linux/Windows Rust, Frontend, and Docs against this exact head.
+- Prevention: after adding filesystem-path assertions, prefer `Path::extension()` with case-insensitive comparison over string suffix checks. Run the full Clippy command before CI.
