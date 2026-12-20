@@ -139,7 +139,9 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     let meta = meta_path(path);
     let (temp, mut file) = create_temp_file(&meta)?;
     let result = (|| -> Result<(), String> {
+        fault::point("edit_journal.primary_meta_write")?;
         file.write_all(&body).map_err(|e| e.to_string())?;
+        fault::point("edit_journal.primary_meta_sync")?;
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
         fault::point("edit_journal.primary_meta")?;
