@@ -517,7 +517,9 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 | R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
 | R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
 | R1-003 / R1-004 | **未解決・P2** | Rust/TS CSV validation fixture共有、Core validatorとの意味差 | 別実装タスク |
-| R2-002 / R2-003 / R2-004 | **未解決・VERIFY/P2** | ASR RSS/backpressure測定、subscription timer dispose、export symlink/TOCTOU試験 | 計測・OS別テスト |
+| R2-002 | **未解決・VERIFY** | ASR RSS/backpressureの長時間実測と容量SLO | 固定環境の負荷試験 |
+| R2-003 | **修正済み・CI成功（PR #117）** | dispose時にretry timerをclearし、解除後の再登録を回帰テストで防止 | 実機相当のmount/unmount連続試験は継続 |
+| R2-004 | **実装済み・CI検証待ち（PR #122）** | grant時のcanonical parentを保持し、消費時とrename直前に再検証。target symlink/special file拒否、create_new一意temp、Unix symlink/TOCTOU fixture追加 | Windows symlink/replace試験、OS固有の競合検証 |
 | R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
 | R4-003 / R4-004 / R5-001 | **未解決・P2/VERIFY** | Action SHA pinning、現行Release artifactの実機証跡、acceptance ledgerのcurrent SHA/run ID更新 | CI/Release/device証跡の台帳反映 |
 | R5-003 | **継続運用** | 本節を最新状態の正本とし、§10〜§12.5は履歴として保持 | 次回監査時に再評価 |
