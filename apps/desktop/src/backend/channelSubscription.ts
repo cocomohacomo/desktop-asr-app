@@ -26,6 +26,8 @@ export interface ChannelSubscriptionOptions<T, C extends ChannelLike<T>> {
   onState?: (state: SubscriptionState, error?: unknown) => void;
   /** 待ちに使うタイマー（試験用）。 */
   setTimer?: (fn: () => void, ms: number) => unknown;
+  /** 解除時に未実行の再試行タイマーを破棄する（試験用）。 */
+  clearTimer?: (timer: unknown) => void;
 }
 
 export function channelSubscription<T, C extends ChannelLike<T>>(
@@ -35,9 +37,13 @@ export function channelSubscription<T, C extends ChannelLike<T>>(
   const delayMs = options.delayMs ?? 250;
   const setTimer =
     options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer =
+    options.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   let closed = false;
   let generation = 0;
   let subscriptionId: number | undefined;
+  let retryTimer: unknown;
+  let hasRetryTimer = false;
 
   const attempt = (tries: number) => {
     const mine = ++generation;
@@ -63,8 +69,11 @@ export function channelSubscription<T, C extends ChannelLike<T>>(
           options.onState?.("failed", error);
           return;
         }
-        setTimer(
+        hasRetryTimer = true;
+        retryTimer = setTimer(
           () => {
+            hasRetryTimer = false;
+            retryTimer = undefined;
             if (!closed && mine === generation) attempt(tries + 1);
           },
           delayMs * 2 ** tries,
@@ -76,6 +85,11 @@ export function channelSubscription<T, C extends ChannelLike<T>>(
   return () => {
     if (closed) return;
     closed = true;
+    if (hasRetryTimer) {
+      clearTimer(retryTimer);
+      hasRetryTimer = false;
+      retryTimer = undefined;
+    }
     options.onState?.("closed");
     if (subscriptionId !== undefined) {
       void options.close(subscriptionId).catch(() => undefined);

@@ -20,6 +20,7 @@ function setup() {
   const handler = vi.fn();
   const states: SubscriptionState[] = [];
   const timers: Array<() => void> = [];
+  const clearedTimers: unknown[] = [];
   const stop = channelSubscription<string, FakeChannel>({
     channel: () => {
       const c = new FakeChannel();
@@ -34,9 +35,13 @@ function setup() {
     handler,
     retries: 2,
     onState: (s) => states.push(s),
-    setTimer: (fn) => timers.push(fn),
+    setTimer: (fn) => {
+      timers.push(fn);
+      return fn;
+    },
+    clearTimer: (timer) => clearedTimers.push(timer),
   });
-  return { channels, pending, close, handler, states, timers, stop };
+  return { channels, pending, close, handler, states, timers, clearedTimers, stop };
 }
 
 const flush = async () => {
@@ -80,6 +85,18 @@ describe("channelSubscription", () => {
     expect(t.handler).toHaveBeenCalledTimes(1);
     expect(t.handler).toHaveBeenCalledWith("new");
     expect(t.states.at(-1)).toBe("ready");
+  });
+
+  it("解除時に未実行の再試行タイマーを破棄する", async () => {
+    const t = setup();
+    t.pending[0]!.reject(new Error("x"));
+    await flush();
+    expect(t.timers).toHaveLength(1);
+    t.stop();
+    expect(t.clearedTimers).toEqual([t.timers[0]]);
+    t.timers[0]!();
+    expect(t.pending).toHaveLength(1);
+    expect(t.states.at(-1)).toBe("closed");
   });
 
   it("回数を使い切ったら failed を知らせる", async () => {
