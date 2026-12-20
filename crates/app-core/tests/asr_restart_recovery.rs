@@ -349,6 +349,47 @@ fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
     });
 }
 
+/// P0-2-03: duplicate sequence records discovered after the read-only candidate scan
+/// must be rejected by the command path without advancing the durable cursor.
+#[test]
+fn actor_rejects_duplicate_sequence_after_candidate_scan() {
+    let fixture = active_journal_fixture("duplicate-sequence-command");
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    let mut bytes = std::fs::read(&fixture.journal_path).unwrap();
+    let payload_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+    let first_record_len = 40 + payload_len;
+    assert!(bytes.len() >= first_record_len);
+    let first_record = bytes[..first_record_len].to_vec();
+    bytes.extend_from_slice(&first_record);
+    std::fs::write(&fixture.journal_path, bytes).unwrap();
+
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(
+        matches!(result, CommandResult::Rejected { .. }),
+        "duplicate sequence must fail closed: {result:?}"
+    );
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "duplicate sequence must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
 #[test]
 fn actor_fails_closed_when_the_owner_sidecar_no_longer_matches() {
     assert_tampered_recovery_fails_closed("owner-mismatch", |fixture| {
