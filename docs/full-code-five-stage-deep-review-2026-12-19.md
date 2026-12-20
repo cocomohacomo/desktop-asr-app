@@ -326,8 +326,8 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 
 ### 12.2 現行CI・受け入れ状況
 
-- 現行main SHA `d471eab` のCI run #1103（run ID `50578390132`）を確認。Linux Rust jobは成功、Frontend jobは成功、Windows Rust jobは確認時点で実行中（cargo test中）。したがって現行SHAのCI全体をPASSとは判定しない。
-- 現行SHAに対するcommit statusは確認時点でpending。Docs workflowの直近成功は親SHA `cbd0a4609e920bc386a2c3845b6ca8c2513203e4` のrun #1102相当であり、現行SHAのDocs成功に読み替えない。
+- 現行main SHA `d471eab` のCI run #1103（run ID `50578390132`）はLinux Rust・Windows Rust・Frontendの3 jobすべて成功。現行SHAのCIはPASS。
+- main branchのDocs workflow直近成功は親SHA `cbd0a4609e920bc386a2c3845b6ca8c2513203e4` のrun（ID `50552306568`）。PR #115のレビュー文書SHA `4d40546ac0642ad2fe8b9d1ef5d4cb83f1784fd0` に対するDocs run（ID `50578724032`）も成功。現行main SHAそのもののDocs runではないため、区別して記録する。
 - PR #112はmainへマージ済み。30秒の呼び出し側待機、Actor内部20秒のworker待機、capture worker名の修正、portable ZIP検査は取り込まれた。ただし下記R1-001に示す期限外の同期joinが残るため、終了処理全体のbounded保証は未完了。
 - `docs/acceptance-ledger.md` の実機PASSは主にRelease SHA `bf83387` と成果物SHAに紐付く履歴証跡である。現行main SHA `d471eab` の実機PASSではない。台帳自身も「古いSHAのPASSを新しいmainのPASSと読み替えない」と定義している。現行SHAでの再試験が無い項目は未検証として扱う。
 
@@ -488,10 +488,17 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 
 ### 12.4 監査上の制約と次の検証
 
-- 現行SHA #1103のWindows Rust jobは監査時点で実行中。完了結果を追記すること。
+- 現行main SHA `d471eab` のCI #1103は3 job成功。レビュー文書PR #115のDocs runも成功。
 - Windows実機のUSB入力切替/自動再開、ミニウィンドウとIME、DPI/スクリーンリーダー、clean VMインストール、旧版上書き、長時間録音、電源断は今回実行していない。
 - 10万発話の性能値は過去実機記録であり、現行SHAの再測定ではない。
 - ASR symlink検査はコード構造から導いたリスク。実際のrelease stagingにsymlinkが存在した証拠はない。修正とfixture testで閉じる。
 - R1-001/R1-002はコード根拠があるため実装P0/P1。実機試験が必要な項目はコード指摘と分離し、PASSを推定しない。
 
 **第3回結論:** 30 commitの進展により、前回の主要課題は相当数が実装された。特にjournal/recovery境界、loopback accounting、subscription state machine、ASR artifact manifest、docs-only workflowは前進している。一方、Shutdown全体のbounded保証は未完成（R1-001）、ASR manifestのsymlink検査は追加堅牢化が必要（R4-001）、受け入れ台帳の現行SHA追跡も更新が必要（R5-001）。現行mainのCIはWindows Rust job完了前であり、実機受け入れも現行SHAでは未完了。出荷可とは判定しない。
+
+
+### 12.5 検証結果の追記（2026-12-20）
+
+- main CI #1103 / run `50578390132` / SHA `d471eabad463718bb02efbc9235934c17b2ce912`: **SUCCESS**（Linux Rust、Windows Rust、Frontend）。
+- PR #115 Docs workflow / run `50578724032` / SHA `4d40546ac0642ad2fe8b9d1ef5d4cb83f1784fd0`: **SUCCESS**（`tools/check-docs.mjs`、ASR bundle validator tests）。
+- これらの自動検査成功は、Windows実機・長時間録音・電源断・クリーンVM・IME/アクセシビリティの実機受け入れPASSを意味しない。
