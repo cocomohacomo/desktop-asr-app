@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static EXPORT_TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -169,7 +169,7 @@ pub fn write_atomically_in_parent(
                     file = Some(created);
                     break;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         }
