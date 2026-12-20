@@ -847,8 +847,39 @@ mod crash_tests {
         const TEST: &str =
             "edit_journal::crash_tests::killed_writer_process_leaves_a_complete_generation";
         if let Some((scenario, work)) = crate::child_process::scenario() {
-            assert_eq!(scenario, "write");
-            write(&work.join("run-project.vdoc"), &job(3)).unwrap();
+            let path = work.join("run-project.vdoc");
+            match scenario.as_str() {
+                "write" => {
+                    // Hold the real project lock while the journal writer reaches each
+                    // persistence fault point. The parent kills this process without Drop.
+                    let owner = crate::lock::Owner::current();
+                    let crate::lock::Acquired::Owned(_lock) =
+                        crate::lock::acquire(&path, &owner)
+                    else {
+                        panic!("writer child must acquire the project lock");
+                    };
+                    write(&path, &job(3)).unwrap();
+                }
+                "recover" => {
+                    // A fresh OS process must reclaim the dead writer's lock, inspect
+                    // the journal pair, and successfully publish the next generation.
+                    let owner = crate::lock::Owner::current();
+                    let crate::lock::Acquired::Owned(lock) =
+                        crate::lock::acquire(&path, &owner)
+                    else {
+                        panic!("recovery process must reclaim the crashed writer lock");
+                    };
+                    let generation = recovered_generation(&work);
+                    assert!(
+                        generation == 2 || generation == 3,
+                        "recovered generation {generation} is not the last complete generation"
+                    );
+                    write(&path, &job(4)).unwrap();
+                    assert_eq!(recovered_generation(&work), 4, "recovery retry");
+                    crate::lock::release(&lock, &owner);
+                }
+                other => panic!("unknown child scenario: {other}"),
+            }
             return;
         }
         let probe = dir("kill-probe");
@@ -861,18 +892,18 @@ mod crash_tests {
             let path = work.join("run-project.vdoc");
             write(&path, &job(1)).unwrap();
             write(&path, &job(2)).unwrap();
+            let lock = crate::lock::lock_path(&path);
             let mut child = crate::child_process::spawn(TEST, "write", &work, Some(point));
             assert!(child.wait_reached(), "{point}: 子が来ない");
+            assert!(lock.is_file(), "{point}: writer must hold the project lock");
             child.kill();
-            let generation = recovered_generation(&work);
-            assert!(
-                generation == 2 || generation == 3,
-                "{point}: 世代 {generation} は最後の正常な世代ではない"
-            );
-            // 再起動後の書き込みは通常どおり新しい世代になる（書きかけの一時ファイルが
-            // 残っていても邪魔をしない）。
-            write(&path, &job(4)).unwrap();
-            assert_eq!(recovered_generation(&work), 4, "{point}: 再試行");
+            // A process crash does not run Drop: the lock file remains until a new
+            // process verifies that its recorded owner is dead and takes it over.
+            assert!(lock.is_file(), "{point}: stale lock must remain for recovery");
+            let recovery = crate::child_process::spawn(TEST, "recover", &work, None);
+            recovery.wait_success();
+            assert!(!lock.exists(), "{point}: recovery process must release its lock");
+            assert_eq!(recovered_generation(&work), 4, "{point}: recovered retry");
             let _ = std::fs::remove_dir_all(work);
         }
     }
