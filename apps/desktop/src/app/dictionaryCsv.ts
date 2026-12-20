@@ -147,7 +147,7 @@ export function parseCsvTerms(text: string): DictionaryTerm[] {
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
           throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
         }
-        const boost = Number(value);
+        const boost = Math.fround(Number(value));
         if (!Number.isFinite(boost)) throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
         term.boost = boost;
       }
