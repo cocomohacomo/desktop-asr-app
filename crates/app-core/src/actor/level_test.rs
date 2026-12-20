@@ -122,7 +122,9 @@ impl Actor {
         if let Some(test) = self.level_test.take() {
             test.stop.store(true, Ordering::Release);
             if super::join_worker_result_within(test.worker, deadline).is_none() {
-                eprintln!("app-core: 入力レベル確認workerが終了期限を超えました。workerを切り離します");
+                eprintln!(
+                    "app-core: 入力レベル確認workerが終了期限を超えました。workerを切り離します"
+                );
             }
         }
     }
