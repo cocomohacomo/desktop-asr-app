@@ -1380,22 +1380,22 @@ impl Actor {
                     );
                     self.broadcast(&events);
                 }
+                // One deadline covers every shutdown dependency, including batch and edit-journal
+                // workers. Starting it after either join would leave an unbounded exit path.
+                let deadline = Instant::now() + SHUTDOWN_JOIN_BUDGET;
+                self.shutdown_deadline = Some(deadline);
                 self.stop_level_test();
                 if let Some(feeding) = self.feeding.take() {
                     feeding.finalize_on_stop.store(true, Ordering::Release);
                     feeding.stop.store(true, Ordering::Release);
                 }
-                // バッチの処理中の Job を止め、中断と記録してから終える。
-                self.batch_on_exit();
-                // Keep the project lock until Final events and the final recovery snapshot
-                // have been persisted by the post-loop shutdown drain.
-                // Finish an in-flight journal write before deciding whether its file is needed.
-                self.wait_for_edit_journal();
+                // Stop the batch job, but never block the actor beyond the shared deadline.
+                self.batch_on_exit(deadline);
+                // Keep the project lock until final events and the recovery snapshot have been
+                // drained. A timed-out journal writer is detached and its recovery file retained.
+                self.wait_for_edit_journal(deadline);
                 // Stop/join feeders and recording before leaving the actor loop. Their
                 // Recording/ASR/JobFinished messages are drained by the outer worker below.
-                // ドライバや認識器が戻らなくても終われるよう、待つのは期限まで（S1-001）。
-                let deadline = Instant::now() + SHUTDOWN_JOIN_BUDGET;
-                self.shutdown_deadline = Some(deadline);
                 join_workers_by(&mut self.feed_workers, deadline, "音声認識供給スレッド");
                 self.finish_recording();
                 if join_workers_by(&mut self.recording_stops, deadline, "録音停止スレッド") > 0
@@ -3407,27 +3407,36 @@ impl CoreHandle {
 /// driver or recognizer, the caller can still return; the actor's normal cleanup continues
 /// if the dependency eventually returns. A process exit before then leaves recovery markers
 /// in place, so startup recovery can inspect the durable journal instead of assuming success.
-fn join_worker_within(worker: JoinHandle<()>, timeout: Duration) -> bool {
+/// Join any worker through a waiter thread without extending the caller's shared deadline.
+/// Dropping the waiter handle detaches it; the worker may finish later without blocking shutdown.
+pub(super) fn join_worker_result_within<T: Send + 'static>(
+    worker: JoinHandle<T>,
+    deadline: Instant,
+) -> Option<T> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let waiter = thread::Builder::new()
         .name("core-shutdown-join".into())
         .spawn(move || {
-            let joined = worker.join().is_ok();
-            let _ = done_tx.send(joined);
+            let _ = done_tx.send(worker.join().ok());
         });
 
     let Ok(waiter) = waiter else {
-        eprintln!("app-core: could not spawn bounded shutdown waiter; actor handle detached");
-        return false;
+        eprintln!("app-core: could not spawn bounded shutdown waiter; worker detached");
+        return None;
     };
 
     match done_rx.recv_timeout(timeout) {
-        Ok(joined) => {
+        Ok(result) => {
             let _ = waiter.join();
-            joined
+            result
         }
-        Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => false,
+        Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => None,
     }
+}
+
+fn join_worker_within(worker: JoinHandle<()>, timeout: Duration) -> bool {
+    join_worker_result_within(worker, Instant::now() + timeout).is_some()
 }
 
 impl Drop for CoreHandle {
