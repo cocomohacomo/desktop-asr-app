@@ -502,6 +502,7 @@ impl Core {
                 .collect(),
             audio: None,
             settings: project.settings.clone(),
+            metadata: project.metadata.clone(),
             preserved: vdoc::Preserved::default(),
             app: crate::project::app_stamp(),
             expected: None,

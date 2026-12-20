@@ -9,7 +9,7 @@
 ## 1. コンテナと版
 
 - ZIP 互換コンテナ。エントリはすべて最上位からの相対パス（`/` 区切り）で、フォルダのエントリは置かない。
-- 形式名 `vdoc`、版は `Major.Minor`（現行 **1.2**。1.1 は 1.0 に保存履歴を、1.2 はプロジェクトの ASR 設定（`project.json` の `asrSettings`, ADR-0005 §5・§6）を足したもの。1.0・1.1 のファイルも開ける）。Major が違えば開かない（`UnsupportedVersion`）。新しい Minor は開き、知らない項目・エントリを残す。
+- 形式名 `vdoc`、版は `Major.Minor`（現行 **1.7**。1.1 は 1.0 に保存履歴を、1.2 はプロジェクトの ASR 設定（`project.json` の `asrSettings`, ADR-0005 §5・§6）を、1.3〜1.5 は ASR の復旧情報を、1.6 は発話単位の変更履歴を、1.7 はメタ情報（`project.json` の `metadata`）を足したもの。古い版のファイルも開ける）。Major が違えば開かない（`UnsupportedVersion`）。新しい Minor は開き、知らない項目・エントリを残す。
 - 版 1.0 のエントリ:
 
 | エントリ | 圧縮 | 必須 | 内容 |
@@ -25,6 +25,7 @@
 
 - 時間はすべて原本音声の整数サンプル位置。文字時刻を本文から分けて持つ（16.34.6）。
 - 版 1.1 で追加（必須ではない。Manifest の `required: false`）: `history/revisions.json`（保存履歴の一覧）と `history/blobs/<SHA-256>.json`（Revision の中身, §5）。
+- 版 1.7 で追加: `project.json` の `metadata`（空なら書かない）。基本メタ情報 `description`（複数行, 4000 文字まで）・`author`・`recordedAt`（自由な書き方。画面は `YYYY-MM-DDTHH:MM`）・`location`（いずれも改行無し 200 文字まで）・`participants`・`tags`（各 100 件まで、重複不可）と、ユーザー定義の `custom`（`key`・`value` の並び、100 件まで、`key` は空・重複不可）。題名は従来の `title`（改行無し 200 文字まで）。作成日時・作成アプリ・更新日時は `manifest.json` のものを使う。`metadata` の知らない項目は残す。不正な値のファイルは `Schema` で開かない。Revision には含めない（ASR 設定と同じ）。
 - `processing/`、`dictionary/` はまだ作らない。作る版は Minor を上げて追加する。辞書本体は .vdoc に入れない（16.20.5）。
 
 ## 2. 音声の部分読み込み（P0-03）

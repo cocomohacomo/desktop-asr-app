@@ -314,3 +314,135 @@
   color: var(--text-tertiary, var(--text-secondary));
   font-variant-numeric: tabular-nums;
 }
+
+/* 新規プロジェクト・プロジェクトを開く の 2 つのまとまり。 */
+.group {
+  margin: 0 0 24px;
+  border-radius: var(--radius-md);
+}
+
+.groupHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 12px;
+}
+
+.groupTitle {
+  margin: 0;
+  font-size: var(--type-heading-size);
+  font-weight: 700;
+}
+
+.groupHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.dropActive {
+  outline: 2px dashed var(--focus-ring);
+  outline-offset: 6px;
+}
+
+.starts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1280px) {
+  .starts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .starts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.start {
+  gap: 10px;
+  padding: 20px 18px;
+}
+
+.start > * {
+  max-width: 100%;
+}
+
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0 0 0 1.1em;
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.resume .empty {
+  padding: 0;
+}
+
+.count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--state-warning);
+  color: var(--bg-panel);
+  font-size: var(--type-meta-size);
+  font-weight: 700;
+}
+
+.editing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.editingIcon {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.editingText {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.editingName {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.editingMeta,
+.rowTitle {
+  margin-top: 2px;
+  font-size: var(--type-meta-size);
+  font-weight: 400;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.rowTitle {
+  display: block;
+}

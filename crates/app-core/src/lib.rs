@@ -35,6 +35,7 @@ mod learning;
 mod lock;
 mod playback;
 mod project;
+mod project_metadata;
 pub mod projection;
 mod recognition;
 mod recording;

@@ -10,7 +10,8 @@ import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { HomeScreen } from "../components/HomeScreen.tsx";
-import { ImportScreen } from "../components/ImportScreen.tsx";
+import type { MediaKind } from "../components/HomeNewProject.tsx";
+import { emptyMetadata } from "./projectMetadata.ts";
 import {
   LibrariesScreen,
   type LibraryTab,
@@ -32,7 +33,7 @@ import { closeBlockers, recordingActive } from "./windowStatus.ts";
 
 export interface AppShellProps {
   backend: Backend;
-  initialScreen?: "home" | "editor" | "libraries" | "batch" | "import";
+  initialScreen?: "home" | "editor" | "libraries" | "batch";
 }
 
 type PromptKind =
@@ -44,7 +45,7 @@ type PromptKind =
   | { type: "passphrase" }
   | null;
 
-type Screen = "home" | "editor" | "libraries" | "batch" | "import";
+type Screen = "home" | "editor" | "libraries" | "batch";
 
 /** 入力欄の種類 → OS のダイアログの種類。 */
 const PATH_KINDS = {
@@ -89,9 +90,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         recordingState === "paused") &&
       (was === "idle" || was === "error");
     if (!started) return;
-    setScreen((current) =>
-      current === "home" || current === "import" ? "editor" : current,
-    );
+    setScreen((current) => (current === "home" ? "editor" : current));
   }, [recordingState]);
   // 主のウィンドウを閉じる前の確認（録音中・未保存・バッチの残り）。
   const [closeReasons, setCloseReasons] = useState<string[] | null>(null);
@@ -274,8 +273,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     setScreen("libraries");
   };
 
-  // APP-09: 音声を検査 → 出力先を確認 → 取り込む（UX-08）。
+  // ホームの新規プロジェクト: 音声を検査 → 題名・出力先を確認 → 取り込む（UX-08、旧 APP-09）。
   const [importPaths, setImportPaths] = useState<string[]>([]);
+  const [importBatch, setImportBatch] = useState(false);
+  const [importTitle, setImportTitle] = useState("");
   const [importPath, setImportPath] = useState<string | null>(null);
   const [importSavePath, setImportSavePath] = useState<string | null>(null);
   const [importSaveFallback, setImportSaveFallback] = useState(false);
@@ -285,12 +286,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       ? session.audioInspection
       : null;
 
-  const importAudio = () => {
+  const clearImport = () => {
     setImportPaths([]);
+    setImportBatch(false);
+    setImportTitle("");
     setImportPath(null);
     setImportSavePath(null);
     setImportSaveFallback(false);
-    setScreen("import");
   };
 
   const fileNameOf = (path: string) => path.split(/[/\\]/).pop() || "無題";
@@ -306,13 +308,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     return resolveImportFolder(path, canWrite, temp);
   };
 
-  const acceptMedia = async (paths: string[]) => {
+  /** 選んだ・落としたファイルを確認に出す。1 件ならファイルから作成、複数（か `batch`）ならバッチ。 */
+  const acceptMedia = async (paths: string[], batch = false) => {
     const first = paths[0];
     if (!first) return;
     const place = await placeFor(first);
     setImportSaveFallback(place.fallback);
     setImportPaths(paths);
-    if (paths.length === 1) {
+    setImportTitle("");
+    const many = batch || paths.length > 1;
+    setImportBatch(many);
+    if (!many) {
       setImportPath(first);
       setImportSavePath(
         joinPath(place.folder, suggestedProjectName(fileNameOf(first))),
@@ -324,8 +330,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     setImportSavePath(place.folder);
   };
 
-  const chooseMedia = (kind: "audio" | "video") => {
-    const prompt = kind === "audio" ? "import" : "importVideo";
+  const chooseMedia = (kind: MediaKind) => {
+    const prompt =
+      kind === "audio" ? "import" : kind === "video" ? "importVideo" : "batchPaths";
     void (async () => {
       const picked = await backend.choosePaths?.(PATH_KINDS[prompt]);
       const raw =
@@ -339,7 +346,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         .split(/[\n,;]/)
         .map((item) => item.trim())
         .filter(Boolean);
-      await acceptMedia(paths);
+      await acceptMedia(paths, kind === "batch");
     })();
   };
 
@@ -351,11 +358,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     });
   };
 
-  // 取り込み画面にファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
+  // ホームにファイルを落とすと、その音声の検査を始める（本番は Tauri のドロップ）。
   const acceptMediaRef = useRef(acceptMedia);
   acceptMediaRef.current = acceptMedia;
   useEffect(() => {
-    if (screen !== "import" || !backend.onFileDrop) return undefined;
+    if (screen !== "home" || !backend.onFileDrop) return undefined;
     return backend.onFileDrop((paths) => {
       if (paths.length > 0) void acceptMediaRef.current(paths);
     });
@@ -383,7 +390,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   };
 
   const runImport = async () => {
-    if (importPaths.length > 1) {
+    if (importBatch) {
       if (!importSavePath) return;
       setImporting(true);
       try {
@@ -393,10 +400,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           outputDir: importSavePath,
         });
         if (result.status !== "accepted") return;
-        setImportPaths([]);
-        setImportPath(null);
-        setImportSavePath(null);
-        setImportSaveFallback(false);
+        clearImport();
+        setReturnScreen("home");
         setScreen("batch");
       } finally {
         setImporting(false);
@@ -411,11 +416,18 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
         path: importPath,
       });
       if (result.status !== "accepted") return;
+      // 題名はプロジェクト情報へ（保存の前に入れて、最初の保存から .vdoc に残す）。
+      const title = importTitle.trim();
+      if (title) {
+        await session.run({
+          type: "SetProjectMetadata",
+          metadata: { ...emptyMetadata(), title },
+        });
+      }
       if (importSavePath) {
         await session.run({ type: "SaveAs", path: importSavePath });
       }
-      setImportPath(null);
-      setImportSavePath(null);
+      clearImport();
       setScreen("editor");
     } finally {
       setImporting(false);
@@ -435,7 +447,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   /** APP-08〜14 共通の左ナビ。補助画面どうしは同じ戻り先を引き継ぐ。 */
   const workspaceNav: WorkspaceNavHandlers = {
     onHome: () => setScreen("home"),
-    onImportAudio: importAudio,
     onBatch: () => {
       if (screen === "home" || screen === "editor") setReturnScreen(screen);
       setScreen("batch");
@@ -480,18 +491,49 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
             }
             return runReported(command);
           }}
-          onNewProject={() => {
-            void runGuarded({ type: "NewProject" }).then((result) => {
-              if (result.status === "accepted") setScreen("editor");
-            });
+          newProject={{
+            pending:
+              importPaths.length > 0
+                ? {
+                    paths: importPaths,
+                    batch: importBatch,
+                    inspection: importInspection,
+                    savePath: importSavePath,
+                    saveFallback: importSaveFallback,
+                    busy: importing,
+                    title: importTitle,
+                  }
+                : null,
+            onStartRecording: startRecording,
+            onNewProject: () => {
+              void runGuarded({ type: "NewProject" }).then((result) => {
+                if (result.status === "accepted") setScreen("editor");
+              });
+            },
+            onChooseMedia: chooseMedia,
+            onDropPaths: (paths) => {
+              if (paths.length > 0) void acceptMedia(paths);
+            },
+            nativeDrop: Boolean(backend.onFileDrop),
+            onTitleChange: setImportTitle,
+            onChooseSave: () => void chooseImportSave(),
+            onImport: () => void runImport(),
+            onCancel: clearImport,
+            inputDevices: session.inputDevices,
+            backend,
           }}
+          editing={
+            editingFile
+              ? { name: session.project?.name ?? "無題", dirty: Boolean(session.project?.dirty) }
+              : null
+          }
+          onResumeEditing={() => setScreen("editor")}
           onOpenProject={openProject}
           onOpenRecent={(path) => {
             void runGuarded({ type: "OpenProject", path }).then((result) => {
               if (result.status === "accepted") setScreen("editor");
             });
           }}
-          onImportAudio={importAudio}
           onRecoverLeftover={(leftoverId) => {
             void runGuarded({ type: "RecoverLeftover", leftoverId }).then(
               (result) => {
@@ -554,30 +596,6 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           backups={session.backups}
           askExportPath={askExportPath}
           notify={session.notify}
-        />
-      )}
-
-      {screen === "import" && (
-        <ImportScreen
-          nav={workspaceNav}
-          paths={importPaths}
-          path={importPath}
-          inspection={importInspection}
-          savePath={importSavePath}
-          saveFallback={importSaveFallback}
-          busy={importing}
-          onStartRecording={startRecording}
-          inputDevices={session.inputDevices}
-          onCommand={runReported}
-          backend={backend}
-          onChooseAudio={() => chooseMedia("audio")}
-          onChooseVideo={() => chooseMedia("video")}
-          nativeDrop={Boolean(backend.onFileDrop)}
-          onDropPaths={(paths) => {
-            if (paths.length > 0) void acceptMedia(paths);
-          }}
-          onChooseSave={() => void chooseImportSave()}
-          onImport={() => void runImport()}
         />
       )}
 

@@ -523,8 +523,10 @@ async fn choose_paths(
             .blocking_pick_files()
             .map(to_strings),
         "batchAudio" => dialog
-            .set_title("バッチで文字起こしする音声")
+            .set_title("まとめて文字起こしする音声・動画")
+            .add_filter("音声・動画", &[AUDIO_EXTENSIONS, VIDEO_EXTENSIONS].concat())
             .add_filter("音声", AUDIO_EXTENSIONS)
+            .add_filter("動画", VIDEO_EXTENSIONS)
             .blocking_pick_files()
             .map(to_strings),
         "batchOutput" => one(dialog.set_title("出力先のフォルダ").blocking_pick_folder()),

@@ -1,0 +1,200 @@
+/* プロジェクト情報（メタ情報）のウィンドウの中身。 */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.full {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 入力部品（タグ・参加者の欄など）は内容の高さにする。 */
+.field > * {
+  flex: none;
+}
+
+.label {
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.input,
+.textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.input:focus,
+.textarea:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.input:disabled,
+.textarea:disabled {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline > .input {
+  flex: 1 1 160px;
+  width: auto;
+}
+
+.static {
+  font-size: var(--type-ui-size);
+  color: var(--text-primary);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-ui-size);
+}
+
+.table th {
+  padding: 4px 6px;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.table td {
+  padding: 3px 6px;
+  vertical-align: middle;
+}
+
+.table td:first-child {
+  width: 34%;
+}
+
+.ops {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  font-size: var(--type-meta-size);
+}
+
+.chipAdd,
+.chipRemove {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chipAdd {
+  padding: 2px 4px 2px 10px;
+}
+
+.chipRemove {
+  padding: 2px 8px 2px 4px;
+  color: var(--text-muted);
+}
+
+.chipAdd:hover,
+.chipRemove:hover {
+  color: var(--text-primary);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.fact {
+  min-width: 0;
+}
+
+.fact dt {
+  font-size: var(--type-meta-size);
+  color: var(--text-muted);
+}
+
+.fact dd {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.problem {
+  font-size: var(--type-meta-size);
+  color: var(--state-error);
+}
+
+.spacer {
+  flex: 1 1 auto;
+}

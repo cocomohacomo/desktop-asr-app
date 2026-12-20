@@ -16,7 +16,8 @@ pub const FORMAT_MAJOR: u32 = 1;
 /// 1.4: ASR ジャーナル復旧バインディング（`project.json` の `asrJournalRecoveryBindings`）を追加。
 /// 1.5: ASR 再起動復旧の意味的な内容世代（`project.json` の `asrContentEpoch`）を追加。
 /// 1.6: 発話単位の変更履歴（`history/changes.json`）と、発話の校正済み・見出し・メモを追加。
-pub const FORMAT_MINOR: u32 = 6;
+/// 1.7: プロジェクトのメタ情報（`project.json` の `metadata`）を追加。
+pub const FORMAT_MINOR: u32 = 7;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";
@@ -109,6 +110,9 @@ pub(crate) struct ProjectFile {
     pub audio: Option<AudioMeta>,
     #[serde(default, skip_serializing_if = "ProjectSettings::is_empty")]
     pub asr_settings: ProjectSettings,
+    /// メタ情報（版 1.7）。
+    #[serde(default, skip_serializing_if = "crate::ProjectMetadata::is_empty")]
+    pub metadata: crate::ProjectMetadata,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

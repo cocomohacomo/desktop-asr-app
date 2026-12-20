@@ -27,6 +27,7 @@ export const VIDEO_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "avi"] as const;
 
 const AUDIO = { label: "音声", extensions: AUDIO_EXTENSIONS };
 const VIDEO = { label: "動画", extensions: VIDEO_EXTENSIONS };
+const MEDIA = { label: "音声・動画", extensions: [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS] };
 const VDOC = { label: "プロジェクト", extensions: ["vdoc"] };
 const JSON_FILE = { label: "設定ファイル", extensions: ["json"] };
 
@@ -39,7 +40,7 @@ export const PICKER_META: Record<PickerKind, PickerMeta> = {
   saveAs: { title: "名前を付けて保存", confirmLabel: "保存", mode: "save", filter: VDOC, initialPath: `${HOME}/Documents/無題.vdoc` },
   exportSettings: { title: "設定の書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
   importSettings: { title: "設定ファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
-  batchPaths: { title: "まとめて文字起こしする音声", confirmLabel: "追加", mode: "openMany", filter: AUDIO, initialPath: `${HOME}/Music/a.wav, ${HOME}/Music/b.wav` },
+  batchPaths: { title: "まとめて文字起こしする音声・動画", confirmLabel: "追加", mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/a.wav, ${HOME}/Music/b.wav` },
   batchOutput: { title: "結果を保存するフォルダ", confirmLabel: "このフォルダにする", mode: "folder", filter: null, initialPath: `${HOME}/Documents/batch-out` },
   relocate: { title: "音声ファイルの場所", confirmLabel: "このファイルにする", mode: "open", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },
   exportFile: { title: "書き出し先", confirmLabel: "書き出す", mode: "save", filter: null, initialPath: `${HOME}/Documents/無題.txt` },

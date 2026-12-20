@@ -241,6 +241,8 @@ pub struct OpenedProject {
     pub audio: Option<AudioEntry>,
     /// プロジェクトの ASR 設定。
     pub settings: crate::ProjectSettings,
+    /// メタ情報（版 1.7 より前のファイルなら空）。
+    pub metadata: crate::ProjectMetadata,
     pub preserved: Preserved,
     pub stamp: FileStamp,
     /// 保存履歴（版 1.0 のファイルなら空）。
@@ -611,6 +613,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     };
     crate::recovery_binding::validate_project_identity(&project.extra, &project_id.to_string())?;
     check_settings(&project.asr_settings)?;
+    check_project_metadata(&project)?;
 
     let audio = match &project.audio {
         Some(meta) => Some(audio_entry(
@@ -661,6 +664,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         speakers,
         audio,
         settings: project.asr_settings,
+        metadata: project.metadata,
         preserved: Preserved {
             source: Some(path.to_path_buf()),
             source_format_minor: crate::read::parse_version(&manifest.format_version)
@@ -675,6 +679,18 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
         history,
         changes,
     })
+}
+
+/// 題名とメタ情報の検査。
+fn check_project_metadata(project: &ProjectFile) -> VdocResult<()> {
+    crate::check_title(project.title.as_deref())
+        .and_then(|()| crate::check_metadata(&project.metadata))
+        .or_else(|message| {
+            fail(
+                VdocErrorKind::Schema,
+                format!("メタ情報が不正です: {message}"),
+            )
+        })
 }
 
 /// プロジェクトの ASR 設定の検査（数・長さ・制御文字・重複）。

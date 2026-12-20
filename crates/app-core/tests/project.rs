@@ -1544,3 +1544,73 @@ fn 元に戻すで保存した内容に戻ると未保存でなくなる_履歴�
     core.execute(&Command::Undo);
     assert!(core.project_state().is_dirty());
 }
+
+fn project_metadata(events: &[CoreEvent]) -> Option<contract::ProjectMetadataView> {
+    events.iter().find_map(|e| match e {
+        CoreEvent::ProjectChanged { project } => Some(project.metadata.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否する() {
+    let dir = dir("metadata");
+    let mut core = recognized(&dir);
+    let target = dir.join("m.vdoc");
+    save_now(&mut core, target.to_str());
+    assert!(!core.project_state().is_dirty());
+
+    let input = contract::ProjectMetadataView {
+        title: Some("  定例会議  ".into()),
+        description: Some("議題\r\n予算\n".into()),
+        author: Some("山田".into()),
+        recorded_at: Some("2026-12-01T10:00".into()),
+        location: Some(" ".into()),
+        participants: vec!["山田".into(), " ".into(), "佐藤".into()],
+        tags: vec!["会議".into()],
+        custom: vec![
+            contract::MetadataFieldView {
+                key: "案件番号".into(),
+                value: "A-1".into(),
+            },
+            contract::MetadataFieldView::default(),
+        ],
+    };
+    let (result, events) = core.execute(&Command::SetProjectMetadata {
+        metadata: input.clone(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let view = project_metadata(&events).expect("ProjectChanged が届く");
+    assert_eq!(view.title.as_deref(), Some("定例会議"));
+    assert_eq!(view.description.as_deref(), Some("議題\n予算"));
+    assert_eq!(view.location, None);
+    assert_eq!(view.participants, ["山田", "佐藤"]);
+    assert_eq!(view.custom.len(), 1);
+    assert!(core.project_state().is_dirty());
+    // 同じ内容をもう一度送っても何も届かない。
+    let (_, events) = core.execute(&Command::SetProjectMetadata { metadata: input });
+    assert_eq!(events.len(), 0);
+
+    let mut bad = view.clone();
+    bad.custom.push(bad.custom[0].clone());
+    let (result, _) = core.execute(&Command::SetProjectMetadata { metadata: bad });
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+
+    save_now(&mut core, None);
+    let opened = vdoc::open(&target).unwrap();
+    assert_eq!(opened.meta.title.as_deref(), Some("定例会議"));
+    assert_eq!(opened.metadata.author.as_deref(), Some("山田"));
+    let track = AudioTrack::open_source(opened.audio.as_ref().unwrap().source(&target)).unwrap();
+    let mut other = empty_core();
+    let (_, events) = other.open_project(opened, Some(track), false);
+    let reopened = events
+        .iter()
+        .find_map(|e| match e {
+            CoreEvent::ProjectChanged { project } => Some(project.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reopened.metadata, view);
+    assert!(reopened.info.updated_at.is_some());
+    assert!(reopened.info.created_by.starts_with("desktop-asr"));
+}

@@ -52,6 +52,8 @@ import {
   type SpeakerRenamePlan,
 } from "./speakerRename.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
+import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
 import {
   nextPlaybackMode,
   playbackUiMode,
@@ -230,6 +232,7 @@ export function MainEditor({
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   /** 書き出し: 文字起こしを形式に直し、保存先へ書く（書けない Backend はブラウザのダウンロード）。 */
   const runExport = async ({ format, options }: ExportChoice) => {
     setExportOpen(false);
@@ -1050,6 +1053,8 @@ export function MainEditor({
       <div className={styles.shell}>
         <AppHeader
           projectName={projectName}
+          projectTitle={session.project?.metadata?.title ?? null}
+          onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
           canUndo={session.canUndo}
           canRedo={session.canRedo}
@@ -1204,6 +1209,19 @@ export function MainEditor({
               }}
             />
         </div>
+        {infoOpen && session.project && (
+          <ProjectInfoDialog
+            metadata={session.project.metadata ?? emptyMetadata()}
+            facts={projectFacts(
+              session.project,
+              session.document?.audio,
+              session.document?.segments.length ?? 0,
+            )}
+            readOnly={Boolean(session.project.readOnly)}
+            onSave={(metadata) => session.run({ type: "SetProjectMetadata", metadata })}
+            onClose={() => setInfoOpen(false)}
+          />
+        )}
         {exportOpen && (
           <ExportDialog
             segmentCount={session.document?.segments.length ?? 0}

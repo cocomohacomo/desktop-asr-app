@@ -35,6 +35,7 @@ fn write_vdoc(path: &Path, title: &str) {
         speakers: Vec::new(),
         audio: None,
         settings: vdoc::ProjectSettings::default(),
+        metadata: vdoc::ProjectMetadata::default(),
         preserved: vdoc::Preserved::default(),
         app: app(),
         expected: None,

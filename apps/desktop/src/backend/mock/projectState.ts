@@ -4,10 +4,12 @@ import type {
   BackupsView,
   DocumentView,
   LeftoverView,
+  ProjectMetadataView,
   ProjectView,
   RevisionView,
 } from "@desktop-asr/contract";
 import { id } from "./scenarios.ts";
+import { emptyMetadata } from "../../app/projectMetadata.ts";
 
 export function emptyDocument(): DocumentView {
   return {
@@ -37,6 +39,20 @@ export function revision(
   };
 }
 
+/** 開いたサンプルのメタ情報（ホームと編集画面の表示を確かめる）。 */
+export function sampleMetadata(): ProjectMetadataView {
+  return {
+    title: "定例会議（12 月）",
+    description: "予算と来期の体制について。",
+    author: "山田 太郎",
+    recordedAt: "2026-12-01T10:00",
+    location: "本社 3F 会議室",
+    participants: ["山田", "佐藤", "鈴木"],
+    tags: ["会議", "予算"],
+    custom: [{ key: "案件番号", value: "PJ-2026-014" }],
+  };
+}
+
 export function defaultProject(
   path: string | null,
   dirty: boolean,
@@ -53,6 +69,13 @@ export function defaultProject(
     revisions,
     baseRevision: revisions.at(-1)?.id ?? null,
     ...(readOnly ? { readOnly } : {}),
+    metadata: path ? sampleMetadata() : emptyMetadata(),
+    info: {
+      projectId: "p-mock-0001",
+      createdAt: revisions[0]?.createdAt ?? new Date().toISOString(),
+      createdBy: "desktop-asr (mock)",
+      updatedAt: revisions.at(-1)?.createdAt ?? null,
+    },
   };
 }
 

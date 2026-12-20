@@ -363,6 +363,66 @@ pub struct ProjectView {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<String>,
+    /// 題名・説明などのメタ情報（.vdoc に保存する。`SetProjectMetadata` で変える）。
+    #[serde(default)]
+    pub metadata: ProjectMetadataView,
+    /// 変えられない情報（ID・作成日時・作成したアプリ・最後に保存した日時）。
+    #[serde(default)]
+    pub info: ProjectInfoView,
+}
+
+/// プロジェクトのメタ情報（.vdoc の `project.json`）。基本メタ情報とユーザー定義の項目。
+/// 文字列は空なら `null`。1 行の項目は改行無しで 200 文字まで、説明と値は 4000 文字まで、
+/// 参加者・タグ・ユーザー定義の項目はそれぞれ 100 件まで（重複不可）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMetadataView {
+    /// 題名（ファイル名とは別に付ける）。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 説明・概要（複数行）。
+    #[serde(default)]
+    pub description: Option<String>,
+    /// 作成者・担当者。
+    #[serde(default)]
+    pub author: Option<String>,
+    /// 収録日時（自由な書き方。画面は `YYYY-MM-DDTHH:MM` で入れる）。
+    #[serde(default)]
+    pub recorded_at: Option<String>,
+    /// 収録場所。
+    #[serde(default)]
+    pub location: Option<String>,
+    /// 参加者。
+    #[serde(default)]
+    pub participants: Vec<String>,
+    /// タグ。
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// ユーザー定義の項目（並び順を保つ）。
+    #[serde(default)]
+    pub custom: Vec<MetadataFieldView>,
+}
+
+/// ユーザー定義のメタ情報 1 件。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataFieldView {
+    pub key: String,
+    pub value: String,
+}
+
+/// プロジェクトの変えられない情報。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfoView {
+    pub project_id: String,
+    /// 作成した時刻（UTC, ISO 8601）。
+    pub created_at: String,
+    /// 作成したアプリと版（例: `desktop-asr 0.9.0`）。
+    pub created_by: String,
+    /// 最後に保存した時刻（まだ保存していなければ無し）。
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 /// 保存履歴の 1 件（16.34.7）。

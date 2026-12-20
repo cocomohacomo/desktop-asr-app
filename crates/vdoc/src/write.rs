@@ -67,6 +67,8 @@ pub struct ProjectSnapshot {
     pub audio: Option<AudioPayload>,
     /// プロジェクトの ASR 設定（Revision には含めない）。
     pub settings: crate::ProjectSettings,
+    /// メタ情報（Revision には含めない）。
+    pub metadata: crate::ProjectMetadata,
     pub preserved: Preserved,
     /// 今のアプリ（`updatedBy`）。
     pub app: AppStamp,
@@ -453,6 +455,7 @@ fn write_container(
         sample_rate: rate,
         audio: audio_meta,
         asr_settings: snapshot.settings.clone(),
+        metadata: snapshot.metadata.clone(),
         extra: preserved.project_extra.clone(),
     };
     w.json(PROJECT, &project)?;
@@ -735,6 +738,7 @@ mod crash_boundary_tests {
             speakers: Vec::new(),
             audio: None,
             settings: ProjectSettings::default(),
+            metadata: crate::ProjectMetadata::default(),
             preserved: Preserved::default(),
             app,
             expected,

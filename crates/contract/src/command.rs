@@ -510,6 +510,12 @@ pub enum Command {
     SetProjectDictionaries {
         dictionary_ids: Vec<String>,
     },
+    /// プロジェクトのメタ情報（題名・説明・作成者・収録日時・場所・参加者・タグ・
+    /// ユーザー定義の項目）を丸ごと置き換える。文字列の前後の空白は除き、空は無しにする。
+    /// プロジェクトの変更として .vdoc に保存する（Undo の対象ではない）。不正なら `InvalidSetting`。
+    SetProjectMetadata {
+        metadata: crate::event::ProjectMetadataView,
+    },
     /// ホットワード（1 語ずつ。前の一覧と置き換える）。認識中でも次の確定から効く。
     SetHotwords {
         terms: Vec<String>,

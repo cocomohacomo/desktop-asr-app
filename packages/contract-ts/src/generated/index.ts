@@ -44,6 +44,7 @@ export type { KeyBinding } from "./KeyBinding";
 export type { LanguageOption } from "./LanguageOption";
 export type { LeftoverView } from "./LeftoverView";
 export type { LiveEngineState } from "./LiveEngineState";
+export type { MetadataFieldView } from "./MetadataFieldView";
 export type { NoticeLevel } from "./NoticeLevel";
 export type { OfflineEngineState } from "./OfflineEngineState";
 export type { PartialView } from "./PartialView";
@@ -53,6 +54,8 @@ export type { PlaybackView } from "./PlaybackView";
 export type { Progress } from "./Progress";
 export type { ProjectAsrSetting } from "./ProjectAsrSetting";
 export type { ProjectDictionaryView } from "./ProjectDictionaryView";
+export type { ProjectInfoView } from "./ProjectInfoView";
+export type { ProjectMetadataView } from "./ProjectMetadataView";
 export type { ProjectSearchHit } from "./ProjectSearchHit";
 export type { ProjectSearchResult } from "./ProjectSearchResult";
 export type { ProjectView } from "./ProjectView";
@@ -99,4 +102,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.40.0";
+export const CONTRACT_VERSION = "0.41.0";

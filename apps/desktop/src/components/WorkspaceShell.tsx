@@ -1,7 +1,6 @@
 import {
   BookText,
   FilePen,
-  FileAudio,
   House,
   Layers,
   Settings,
@@ -13,7 +12,6 @@ import styles from "./WorkspaceShell.module.css";
 
 export type WorkspacePage =
   | "home"
-  | "import"
   | "batch"
   | "voiceprints"
   | "dictionaries"
@@ -22,7 +20,6 @@ export type WorkspacePage =
 /** 左のワークスペースナビの遷移先。APP-08〜14 で共通。 */
 export interface WorkspaceNavHandlers {
   onHome: () => void;
-  onImportAudio: () => void;
   onBatch: () => void;
   onLibrary: (tab: "voiceprints" | "dictionaries" | "settings") => void;
   /** 編集中のファイルがあるときだけ。無いときは「編集中」の欄を出さない。 */
@@ -109,12 +106,6 @@ export function WorkspaceShell({
             label="ホーム"
             active={active === "home"}
             onClick={nav.onHome}
-          />
-          <NavItem
-            icon={FileAudio}
-            label="音声を取り込む"
-            active={active === "import"}
-            onClick={nav.onImportAudio}
           />
           <NavItem
             icon={Layers}

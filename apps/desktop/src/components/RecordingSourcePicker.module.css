@@ -55,13 +55,15 @@
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
 .select {
-  flex: 1 1 220px;
+  flex: 1 1 160px;
+  max-width: 100%;
   min-width: 0;
   height: 34px;
   padding: 0 10px;

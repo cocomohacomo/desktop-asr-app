@@ -670,6 +670,7 @@ impl Core {
                 self.set_speaker_role(speaker_id, role.as_deref())
             }
             Command::CancelJob { job_id } => self.cancel_job(job_id),
+            Command::SetProjectMetadata { metadata } => self.set_project_metadata(metadata),
             Command::SetAsrSettings { .. }
             | Command::SetRecognitionOptions { .. }
             | Command::SetKeyBindings { .. }

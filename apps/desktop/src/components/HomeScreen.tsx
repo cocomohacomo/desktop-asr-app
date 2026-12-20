@@ -9,10 +9,9 @@ import type {
   ProjectSearchResult,
 } from "@desktop-asr/contract";
 import {
-  AudioLines,
   CircleAlert,
   CircleCheck,
-  FilePlus,
+  FilePen,
   FolderOpen,
   Lock,
   RotateCw,
@@ -22,6 +21,8 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatDateTime } from "../app/format.ts";
+import { metadataSummary } from "../app/projectMetadata.ts";
+import { HomeNewProject, type HomeNewProjectProps } from "./HomeNewProject.tsx";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { LeftoverBanner } from "./LeftoverBanner.tsx";
@@ -43,10 +44,13 @@ export interface HomeScreenProps {
   /** 本文の横断検索の結果（SearchProjects の答え）。 */
   projectSearch?: { query: string; results: ProjectSearchResult[] } | null;
   onCommand: (command: Command) => Promise<CommandResult>;
-  onNewProject: () => void;
   onOpenProject: () => void;
   onOpenRecent: (path: string) => void;
-  onImportAudio: () => void;
+  /** 新規プロジェクトの 4 つの入口と、選んだファイルの確認。 */
+  newProject: Omit<HomeNewProjectProps, "onCommand">;
+  /** 編集中のプロジェクト（無ければ null）。未保存なら「未保存・復旧」に出す。 */
+  editing: { name: string; dirty: boolean } | null;
+  onResumeEditing: () => void;
   onRecoverLeftover: (leftoverId: string) => void;
   onApplyRecovery: (recoveryId: string) => void;
   nav: WorkspaceNavHandlers;
@@ -65,7 +69,11 @@ const STATE_BADGE: Record<
   },
 };
 
-/** APP-08 Home / Projects: 左のナビ・3 つの入口・最近開いたプロジェクト。 */
+/**
+ * APP-08 Home: 「新規プロジェクト」（録音・ファイル 1 件・複数ファイル・空）と
+ * 「プロジェクトを開く」（編集中・復旧・残った保存・最近開いたプロジェクト）。
+ * 旧「音声を取り込む」画面はここへ統合した。
+ */
 export function HomeScreen({
   project,
   backups,
@@ -74,10 +82,11 @@ export function HomeScreen({
   recentProjects,
   projectSearch = null,
   onCommand,
-  onNewProject,
   onOpenProject,
   onOpenRecent,
-  onImportAudio,
+  newProject,
+  editing,
+  onResumeEditing,
   onRecoverLeftover,
   onApplyRecovery,
   nav,
@@ -97,6 +106,8 @@ export function HomeScreen({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, searchable]);
+  const unsavedCount =
+    (editing?.dirty ? 1 : 0) + recoveries.length + leftovers.length;
   const textHits =
     searchable && projectSearch?.query === query ? projectSearch.results : null;
 
@@ -105,69 +116,68 @@ export function HomeScreen({
       active="home"
       nav={nav}
       title="ホーム"
-      description="プロジェクトを作成するか、既存の .vdoc を開きます。"
+      description="新しいプロジェクトを始めるか、続きから開きます。"
     >
+      <HomeNewProject {...newProject} onCommand={onCommand} />
+
+      <section className={styles.group} aria-labelledby="home-open">
+        <div className={styles.groupHead}>
+          <h2 id="home-open" className={styles.groupTitle}>
+            プロジェクトを開く
+          </h2>
+          <span className={ws.spacer} />
+          <Button onClick={onOpenProject}>
+            <FolderOpen size={16} aria-hidden="true" />
+            .vdoc ファイルを開く
+          </Button>
+        </div>
+
+        <section className={`${ws.panel} ${styles.resume}`} aria-label="未保存・復旧できるプロジェクト">
+          <div className={ws.panelHead}>
+            <h3 className={ws.panelTitle}>未保存・復旧できるプロジェクト</h3>
+            {unsavedCount > 0 && <span className={styles.count}>{unsavedCount}</span>}
+          </div>
+          {editing && (
+            <div className={styles.editing}>
+              <FilePen size={18} aria-hidden="true" className={styles.editingIcon} />
+              <div className={styles.editingText}>
+                <div className={styles.editingName}>
+                  {project?.metadata?.title ?? editing.name}
+                  <span className={`${styles.badge} ${editing.dirty ? styles.badgeWarn : styles.badgeOk}`}>
+                    {editing.dirty ? "未保存の変更あり" : "保存済み"}
+                  </span>
+                </div>
+                <div className={styles.editingMeta}>
+                  {[
+                    "編集中",
+                    project?.metadata?.title ? editing.name : null,
+                    project?.path ?? "まだ保存していません",
+                    project?.metadata ? metadataSummary(project.metadata) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <Button variant="primary" onClick={onResumeEditing}>
+                編集に戻る
+              </Button>
+            </div>
+          )}
           <div className={styles.notices}>
             <RecoveryBanner
               recoveries={recoveries}
               onApply={onApplyRecovery}
-              onDefer={(recoveryId) =>
-                void onCommand({ type: "DiscardRecoveryLater", recoveryId })
-              }
-              onDelete={(recoveryId) =>
-                void onCommand({ type: "DeleteRecovery", recoveryId })
-              }
+              onDefer={(recoveryId) => void onCommand({ type: "DiscardRecoveryLater", recoveryId })}
+              onDelete={(recoveryId) => void onCommand({ type: "DeleteRecovery", recoveryId })}
             />
-
-            <LeftoverBanner
-              leftovers={leftovers}
-              onCommand={onCommand}
-              onRecover={onRecoverLeftover}
-            />
+            <LeftoverBanner leftovers={leftovers} onCommand={onCommand} onRecover={onRecoverLeftover} />
           </div>
-
-          <div className={ws.cards}>
-            <section className={ws.card}>
-              <h2 className={ws.cardTitle}>
-                <FilePlus size={18} aria-hidden="true" />
-                新規プロジェクト
-              </h2>
-              <p className={ws.cardText}>
-                空の .vdoc を作成して、録音や編集を始めます。
-              </p>
-              <Button
-                className={ws.cardAction}
-                variant="primary"
-                onClick={onNewProject}
-              >
-                新規作成
-              </Button>
-            </section>
-            <section className={ws.card}>
-              <h2 className={ws.cardTitle}>
-                <FolderOpen size={18} aria-hidden="true" />
-                既存の .vdoc を開く
-              </h2>
-              <p className={ws.cardText}>
-                ローカルまたは共有フォルダから選択します。
-              </p>
-              <Button className={ws.cardAction} onClick={onOpenProject}>
-                ファイルを開く
-              </Button>
-            </section>
-            <section className={ws.card}>
-              <h2 className={ws.cardTitle}>
-                <AudioLines size={18} aria-hidden="true" />
-                音声から新規作成
-              </h2>
-              <p className={ws.cardText}>
-                原本を保持したまま、新規プロジェクトへ取り込みます。
-              </p>
-              <Button className={ws.cardAction} onClick={onImportAudio}>
-                音声を選ぶ
-              </Button>
-            </section>
-          </div>
+          {!editing && recoveries.length === 0 && leftovers.length === 0 && (
+            <p className={styles.empty}>
+              未保存のプロジェクト・復旧データはありません。異常終了したときは、残った録音や編集がここに出ます。
+            </p>
+          )}
+        </section>
 
           <section className={ws.panel} aria-label="最近開いたプロジェクト">
             <div className={ws.panelHead}>
@@ -215,6 +225,9 @@ export function HomeScreen({
                       <tr key={row.path}>
                         <td className={styles.name} title={row.path}>
                           {row.name}
+                          {row.path === project?.path && project.metadata?.title && (
+                            <span className={styles.rowTitle}>{project.metadata.title}</span>
+                          )}
                           {/* 幅が狭いときは場所と日時を名前の下にまとめる。 */}
                           <span className={styles.nameMeta}>
                             {row.folder} · {formatDateTime(row.modifiedAt ?? row.openedAt)}
@@ -328,6 +341,8 @@ export function HomeScreen({
               )}
             </section>
           )}
+
+      </section>
 
           {project?.path && (
             <ProjectCare

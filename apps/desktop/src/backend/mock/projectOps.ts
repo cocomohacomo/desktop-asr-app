@@ -21,6 +21,7 @@ import {
 } from "./projectState.ts";
 import { type ScenarioName, id, idleStatus, loadScenario } from "./scenarios.ts";
 import { mockInspectAudio } from "./importCheck.ts";
+import { metadataProblem, tidyMetadata } from "../../app/projectMetadata.ts";
 
 export interface ProjectBundle {
   open: boolean;
@@ -277,6 +278,7 @@ export function handleProjectCommand(
       dirty: false,
       revisions,
       baseRevision: next.id,
+      info: { ...bundle.project.info, updatedAt: createdAt },
     };
     mutators.setStatus({
       ...mutators.getStatus(),
@@ -319,6 +321,8 @@ export function handleProjectCommand(
       revisions: [next],
       baseRevision: next.id,
       // 別名保存でロック解除
+      metadata: bundle.project.metadata,
+      info: { ...bundle.project.info, updatedAt: createdAt },
     };
     bundle.backups = defaultBackups(command.path);
     mutators.setStatus({
@@ -339,6 +343,34 @@ export function handleProjectCommand(
         code: "saved",
         message: "名前を付けて保存しました。",
       },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "SetProjectMetadata") {
+    if (bundle.project.readOnly) {
+      return {
+        status: "rejected",
+        code: "Locked",
+        message: bundle.project.readOnly + " 編集するには別名で保存してください。",
+      };
+    }
+    const checked = tidyMetadata(command.metadata);
+    const problem = metadataProblem(checked);
+    if (problem) {
+      return { status: "rejected", code: "InvalidSetting", message: problem };
+    }
+    if (JSON.stringify(checked) === JSON.stringify(bundle.project.metadata)) {
+      return { status: "accepted" };
+    }
+    bundle.project = { ...bundle.project, metadata: checked, dirty: true };
+    mutators.setStatus({
+      ...mutators.getStatus(),
+      save: { state: "dirty", lastSavedAt: mutators.getStatus().save.lastSavedAt },
+    });
+    mutators.emitAll([
+      { type: "StatusChanged", status: structuredClone(mutators.getStatus()) },
+      { type: "ProjectChanged", project: structuredClone(bundle.project) },
     ]);
     return { status: "accepted" };
   }
@@ -741,3 +773,4 @@ export function handleProjectCommand(
 export function markProjectDirty(bundle: ProjectBundle): void {
   bundle.project = { ...bundle.project, dirty: true };
 }
+

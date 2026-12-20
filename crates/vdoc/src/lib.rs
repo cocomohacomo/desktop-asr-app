@@ -22,6 +22,7 @@ mod convert;
 mod error;
 mod history;
 mod limits;
+mod metadata;
 mod model;
 mod read;
 mod recovery;
@@ -37,6 +38,10 @@ pub use changes::{
 pub use error::{VdocError, VdocErrorKind, VdocResult};
 pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
 pub use limits::Limits;
+pub use metadata::{
+    MAX_META_ITEMS, MAX_META_LINE, MAX_META_TEXT, MetadataField, ProjectMetadata, check_metadata,
+    check_title,
+};
 pub use model::{
     AppStamp, AudioMeta, DictionaryRef, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME,
     MAX_PROJECT_DICTIONARIES, Manifest, ManifestEntry, ProjectMeta, ProjectSettings,

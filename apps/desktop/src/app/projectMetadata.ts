@@ -1,0 +1,191 @@
+// プロジェクトのメタ情報（.vdoc の project.json）の画面側の整え方・検査・入力候補。
+import type {
+  AudioInfo,
+  MetadataFieldView,
+  ProjectMetadataView,
+  ProjectView,
+} from "@desktop-asr/contract";
+import { formatDateTime, formatDuration } from "./format.ts";
+
+/** 1 行の項目の上限（コアの vdoc::MAX_META_LINE と同じ）。 */
+export const META_LINE_MAX = 200;
+/** 説明・値の上限（vdoc::MAX_META_TEXT）。 */
+export const META_TEXT_MAX = 4000;
+/** 参加者・タグ・項目の件数の上限（vdoc::MAX_META_ITEMS）。 */
+export const META_ITEMS_MAX = 100;
+
+export function emptyMetadata(): ProjectMetadataView {
+  return {
+    title: null,
+    description: null,
+    author: null,
+    recordedAt: null,
+    location: null,
+    participants: [],
+    tags: [],
+    custom: [],
+  };
+}
+
+/** 何も入っていない。 */
+export function isMetadataEmpty(m: ProjectMetadataView | undefined | null): boolean {
+  if (!m) return true;
+  return (
+    !m.title &&
+    !m.description &&
+    !m.author &&
+    !m.recordedAt &&
+    !m.location &&
+    m.participants.length === 0 &&
+    m.tags.length === 0 &&
+    m.custom.length === 0
+  );
+}
+
+const chars = (text: string) => [...text].length;
+
+/** 入力の問題（無ければ null）。コアの検査と同じ規則を先に画面で示す。 */
+export function metadataProblem(m: ProjectMetadataView): string | null {
+  const lines: [string, string | null][] = [
+    ["題名", m.title],
+    ["作成者", m.author],
+    ["収録日時", m.recordedAt],
+    ["場所", m.location],
+  ];
+  for (const [label, value] of lines) {
+    if (value && (chars(value) > META_LINE_MAX || /[\r\n]/.test(value))) {
+      return `${label}は改行を含めず ${META_LINE_MAX} 文字以内にしてください。`;
+    }
+  }
+  if (m.description && chars(m.description) > META_TEXT_MAX) {
+    return `説明は ${META_TEXT_MAX} 文字以内にしてください。`;
+  }
+  for (const [label, items] of [
+    ["参加者", m.participants],
+    ["タグ", m.tags],
+  ] as const) {
+    if (items.length > META_ITEMS_MAX) return `${label}は ${META_ITEMS_MAX} 件までです。`;
+    if (items.some((i) => chars(i) > META_LINE_MAX)) {
+      return `${label}は 1 件 ${META_LINE_MAX} 文字までです。`;
+    }
+    const dup = items.find((v, i) => items.indexOf(v) !== i);
+    if (dup !== undefined) return `${label}「${dup}」が 2 回あります。`;
+  }
+  const fields = m.custom.filter((f) => f.key.trim() || f.value.trim());
+  if (fields.length > META_ITEMS_MAX) return `項目は ${META_ITEMS_MAX} 件までです。`;
+  const seen = new Set<string>();
+  for (const field of fields) {
+    const key = field.key.trim();
+    if (!key) return "値のある項目には項目名を入れてください。";
+    if (chars(key) > META_LINE_MAX) return `項目名は ${META_LINE_MAX} 文字までです。`;
+    if (chars(field.value) > META_TEXT_MAX) {
+      return `項目「${key}」の値は ${META_TEXT_MAX} 文字以内にしてください。`;
+    }
+    if (seen.has(key)) return `項目名「${key}」が 2 回あります。`;
+    seen.add(key);
+  }
+  return null;
+}
+
+/** 送る前に整える（前後の空白・空の項目）。コアも同じことをする。 */
+export function tidyMetadata(m: ProjectMetadataView): ProjectMetadataView {
+  const one = (v: string | null) => (v?.trim() ? v.trim() : null);
+  return {
+    title: one(m.title),
+    description: m.description?.trim() ? m.description.replace(/\s+$/, "") : null,
+    author: one(m.author),
+    recordedAt: one(m.recordedAt),
+    location: one(m.location),
+    participants: m.participants.map((p) => p.trim()).filter(Boolean),
+    tags: m.tags.map((t) => t.trim()).filter(Boolean),
+    custom: m.custom
+      .filter((f) => f.key.trim() || f.value.trim())
+      .map((f) => ({ key: f.key.trim(), value: f.value.replace(/\s+$/, "") })),
+  };
+}
+
+/** 収録日時の表示（`YYYY-MM-DDTHH:MM` なら日本の書き方に、それ以外はそのまま）。 */
+export function formatRecordedAt(value: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(value);
+  if (!m) return value;
+  const date = `${m[1]}/${m[2]}/${m[3]}`;
+  return m[4] ? `${date} ${m[4]}:${m[5]}` : date;
+}
+
+/** 一覧などに出す 1 行の要約（題名以外）。 */
+export function metadataSummary(m: ProjectMetadataView): string {
+  return [
+    m.recordedAt ? formatRecordedAt(m.recordedAt) : null,
+    m.location,
+    m.author,
+    m.participants.length > 0 ? `参加 ${m.participants.length} 人` : null,
+    ...m.tags.map((t) => `#${t}`),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+// --- ユーザー定義の項目名の登録（次のプロジェクトで候補に出す） ---
+
+const KEYS_STORAGE = "desktop-asr.metadataKeys";
+/** 覚えておく項目名の数。 */
+const KEYS_MAX = 50;
+
+/** 登録した項目名（よく使う順ではなく、登録した順）。 */
+export function savedMetadataKeys(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(KEYS_STORAGE);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((k): k is string => typeof k === "string" && k.trim() !== "").slice(0, KEYS_MAX)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 項目名の登録を置き換える。 */
+export function saveMetadataKeys(keys: readonly string[]): string[] {
+  const unique = [...new Set(keys.map((k) => k.trim()).filter(Boolean))].slice(0, KEYS_MAX);
+  try {
+    globalThis.localStorage?.setItem(KEYS_STORAGE, JSON.stringify(unique));
+  } catch {
+    // 保存できなくても入力はできる。
+  }
+  return unique;
+}
+
+/** 使った項目名を登録に足す（既にあれば何もしない）。 */
+export function rememberMetadataKeys(fields: readonly MetadataFieldView[]): string[] {
+  const saved = savedMetadataKeys();
+  const added = fields.map((f) => f.key.trim()).filter((k) => k && !saved.includes(k));
+  return added.length > 0 ? saveMetadataKeys([...saved, ...added]) : saved;
+}
+
+/** プロジェクト情報のダイアログに出す、変えられない情報。 */
+export function projectFacts(
+  project: ProjectView | null,
+  audio: AudioInfo | null | undefined,
+  segmentCount: number,
+): { label: string; value: string }[] {
+  if (!project) return [];
+  const facts = [
+    { label: "ファイル", value: project.path ?? "まだ保存していません" },
+    project.info?.createdAt
+      ? { label: "作成日時", value: formatDateTime(project.info.createdAt) }
+      : null,
+    project.info?.updatedAt
+      ? { label: "最終保存", value: formatDateTime(project.info.updatedAt) }
+      : null,
+    project.info?.createdBy ? { label: "作成したアプリ", value: project.info.createdBy } : null,
+    audio
+      ? {
+          label: "音声",
+          value: `${formatDuration(Number(audio.totalSamples), audio.sampleRate)} · ${audio.sampleRate / 1000} kHz · ${audio.channels} ch`,
+        }
+      : null,
+    { label: "発話", value: `${segmentCount} 件` },
+    { label: "保存履歴", value: `${project.revisions.length} 件` },
+  ];
+  return facts.filter((f): f is { label: string; value: string } => f !== null);
+}

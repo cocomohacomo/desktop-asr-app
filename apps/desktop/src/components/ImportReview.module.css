@@ -1,4 +1,8 @@
-/* APP-09 Import Audio: 検査と出力先の 2 段。枠は WorkspaceShell。 */
+/* ホームの新規プロジェクト: 選んだファイルの確認（旧 APP-09 Import Audio）。 */
+.review {
+  margin: 12px 0 0;
+  border-color: var(--focus-ring);
+}
 
 
 .row {
@@ -9,7 +13,7 @@
 }
 
 .file {
-  margin-top: 12px;
+  margin: 0 0 12px;
   padding: 12px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -80,9 +84,24 @@
   font-size: var(--type-meta-size);
 }
 
-.actions {
+.titleField {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
+}
+
+.titleField input {
+  max-width: 480px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--type-ui-size);
 }
 
 
@@ -91,11 +110,9 @@
 
 
 .fileList {
-  margin: 8px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  margin: 0 0 12px;
   padding-left: 1.2em;
 }
 
-.dropActive {
-  outline: 2px dashed var(--focus-ring);
-  outline-offset: -4px;
-}

@@ -147,6 +147,10 @@ pub struct ProjectState {
     pub(crate) base: Option<Id16>,
     /// プロジェクトの ASR 設定（上書きと追加辞書の選択）。
     pub(crate) settings: vdoc::ProjectSettings,
+    /// プロジェクトのメタ情報（題名は `meta.title`）。
+    pub(crate) metadata: vdoc::ProjectMetadata,
+    /// 開いた .vdoc を最後に保存した時刻（保存すると今の時刻）。
+    updated_at: Option<String>,
     /// 読み取り専用の理由（編集ロックを取れなかった, 16.17.7）。
     read_only: Option<String>,
     /// 次に作る Revision の注記（復旧した内容のとき。保存できたら消す, 16.26.4）。
@@ -178,6 +182,8 @@ impl ProjectState {
             changes: vdoc::ChangeLog::default(),
             base: None,
             settings: vdoc::ProjectSettings::default(),
+            metadata: vdoc::ProjectMetadata::default(),
+            updated_at: None,
             read_only: None,
             pending_note: None,
         }
@@ -193,6 +199,16 @@ impl ProjectState {
 
     pub fn is_saving(&self) -> bool {
         self.saving.is_some()
+    }
+
+    pub(crate) fn updated_at(&self) -> Option<&str> {
+        self.updated_at.as_deref()
+    }
+
+    /// 保存できた時刻（Manifest の `updatedAt`）を覚える。
+    fn saved_at(&mut self, at: &str) {
+        self.last_saved_at = Some(at.to_owned());
+        self.updated_at = Some(at.to_owned());
     }
 
     pub fn project_id(&self) -> Id16 {
@@ -1033,6 +1049,8 @@ impl Core {
                     .collect(),
                 base_revision: project.base.map(|b| b.as_str().into()),
                 read_only: project.read_only.clone(),
+                metadata: self.metadata_view(),
+                info: self.info_view(),
             },
         }
     }
@@ -1081,7 +1099,8 @@ impl Core {
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }
             | Command::SetProjectKnownSpeakers { .. }
-            | Command::SetProjectDictionaries { .. } => true,
+            | Command::SetProjectDictionaries { .. }
+            | Command::SetProjectMetadata { .. } => true,
             Command::SaveAs { path } => self.project.path.as_deref() == Some(Path::new(path)),
             _ => false,
         };
@@ -1211,6 +1230,8 @@ impl Core {
             history: opened.history,
             changes: opened.changes,
             settings: opened.settings,
+            metadata: opened.metadata,
+            updated_at: Some(opened.manifest.updated_at.clone()),
             read_only: None,
             pending_note: None,
         };
@@ -1292,6 +1313,7 @@ impl Core {
                 .collect(),
             audio,
             settings: self.project.settings.clone(),
+            metadata: self.project.metadata.clone(),
             preserved: self.project.preserved.clone(),
             app: app_stamp(),
             expected,
@@ -1394,7 +1416,7 @@ impl Core {
                 self.project.preserved = preserved;
                 self.project.base = saved.history.current;
                 self.project.history = saved.history;
-                self.project.last_saved_at = Some(vdoc::now_iso8601());
+                self.project.saved_at(&saved.manifest.updated_at);
                 self.project.pending_note = None;
                 self.backups.last_save = std::time::Instant::now();
                 // 音声を保存したファイルの中から読むようにする（元のファイル・ジャーナルが無くなっても読める）。

@@ -8,6 +8,8 @@ export interface AliasInputProps {
   /** 用語（同じ表記は表示ゆらぎにできない）。 */
   term?: string;
   label?: string;
+  /** 空のときの案内（既定は表示ゆらぎ用）。 */
+  placeholder?: string;
 }
 
 /** 区切りの文字（打つと 1 つの表示ゆらぎとして確定する）。 */
@@ -17,7 +19,13 @@ const SEPARATORS = /[、,，|]/;
  * 表示ゆらぎ（別名）を複数入れる欄。Enter か「、」で 1 つずつ確定し、× で外す。
  * 空の欄で Backspace を押すと最後の 1 つを入力欄へ戻す。
  */
-export function AliasInput({ value, onChange, term, label = "表示ゆらぎ" }: AliasInputProps) {
+export function AliasInput({
+  value,
+  onChange,
+  term,
+  label = "表示ゆらぎ",
+  placeholder = "表示ゆらぎ（Enter で追加・複数可）",
+}: AliasInputProps) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const commit = (raw: string) => {
@@ -43,7 +51,7 @@ export function AliasInput({ value, onChange, term, label = "表示ゆらぎ" }:
             <button
               type="button"
               className={styles.remove}
-              aria-label={`表示ゆらぎ「${alias}」を外す`}
+              aria-label={`${label}「${alias}」を外す`}
               onClick={() => onChange(value.filter((a) => a !== alias))}
             >
               <X size={12} aria-hidden="true" />
@@ -53,7 +61,7 @@ export function AliasInput({ value, onChange, term, label = "表示ゆらぎ" }:
         <input
           className={styles.input}
           aria-label={label}
-          placeholder={value.length === 0 ? "表示ゆらぎ（Enter で追加・複数可）" : "さらに追加"}
+          placeholder={value.length === 0 ? placeholder : "さらに追加"}
           value={text}
           onChange={(e) => {
             setProblem(null);

@@ -5,6 +5,7 @@ import {
   Focus,
   House,
   FilePen,
+  Info,
   Keyboard,
   Moon,
   Redo2,
@@ -38,6 +39,10 @@ const SAVE_LABEL: Record<HeaderSaveState, string> = {
 
 export interface AppHeaderProps {
   projectName: string;
+  /** メタ情報の題名（ファイル名と違うときに名前の横へ小さく出す）。 */
+  projectTitle?: string | null;
+  /** プロジェクト情報（メタ情報）を開く。 */
+  onShowInfo?: () => void;
   saveState: HeaderSaveState;
   canUndo: boolean;
   canRedo: boolean;
@@ -76,6 +81,8 @@ export function toggleThemeMode() {
  */
 export function AppHeader({
   projectName,
+  projectTitle = null,
+  onShowInfo,
   saveState,
   canUndo,
   canRedo,
@@ -122,9 +129,17 @@ export function AppHeader({
       {/* 案件名・保存状態・録音と再生の操作。入りきらないときは横にスクロールする（ホイールでも動く）。 */}
       <div className={styles.scroller} onWheel={scrollSideways}>
       <div className={styles.title}>
-        <h1 className={styles.project} title={projectName}>
+        <h1 className={styles.project} title={projectTitle ? `${projectTitle}（${projectName}）` : projectName}>
           {projectName}
         </h1>
+        {projectTitle && (
+          <span className={styles.projectTitle} title={projectTitle}>
+            {projectTitle}
+          </span>
+        )}
+        {onShowInfo && (
+          <IconButton icon={Info} label="プロジェクト情報（題名・作成者・タグなど）" onClick={onShowInfo} />
+        )}
         <span
           className={`${styles.save} ${styles[saveState] ?? ""}`}
           role="status"
