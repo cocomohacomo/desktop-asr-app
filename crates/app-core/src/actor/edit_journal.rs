@@ -364,7 +364,17 @@ impl Actor {
         if let Some(path) = current
             && self.core.edit_journal_due_at_exit(self.unfinished.save)
         {
-            let job = self.core.begin_edit_journal();
+            let mut job = self.core.begin_edit_journal();
+            // During an unfinished Save, the Core snapshot may temporarily lack a stable
+            // project path even though this actor still owns the authoritative project lock.
+            // Preserve the recovery-to-original binding from that lock rather than publishing
+            // an otherwise valid journal that startup can only classify as an unbound draft.
+            if job.meta.vdoc_path.is_none() {
+                job.meta.vdoc_path = self
+                    .held_lock
+                    .as_ref()
+                    .map(|(project_path, _)| project_path.clone());
+            }
             // This is the last copy of unsaved user edits. Keep shutdown pending until
             // the recovery journal has a durable generation instead of logging and dropping
             // the only in-memory snapshot after one transient filesystem failure.
