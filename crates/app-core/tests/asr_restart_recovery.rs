@@ -413,10 +413,15 @@ fn actor_recovery_retry_after_durable_completion_is_idempotently_rejected() {
         cursor_before,
         "retry must not advance the durable cursor"
     );
-    assert!(fixture.journal_path.exists(), "source journal remains available");
-    assert!(fixture.owner_path.exists(), "owner sidecar remains available");
+    assert!(
+        fixture.journal_path.exists(),
+        "source journal remains available"
+    );
+    assert!(
+        fixture.owner_path.exists(),
+        "owner sidecar remains available"
+    );
 
     drop(handle);
     std::fs::remove_dir_all(fixture.data_dir).unwrap();
 }
-
