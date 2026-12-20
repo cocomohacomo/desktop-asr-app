@@ -231,6 +231,7 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Recovery command経路で候補scan後にjournal recordを複製するテストをmainへ統合。duplicate sequenceは拒否され、durable cursor不変、journal/owner sidecar保持を検証。
 - 次ブランチ: `gpt/p0-2-recovery-cursor-epoch-matrix-2026-12-21`。
 - 実装開始: binding作成後にsemantic content epochが変化したケースをRecovery commandで拒否し、cursor不変・journal/owner sidecar保持を確認する回帰テストを追加。コミット `c5c42d7a2838664a90d3cbd2c54c00748231ec00`。CI未実行/未確認。
+- 追加実装: journal末尾を超えるdurable cursorを持つプロジェクトをRecovery commandで拒否し、cursor値を変更せずjournal/owner sidecarを保持する回帰テストを追加。コミット `8f0185e7b141938c41406e439682d58ca4e3bb45`。CI未実行/未確認。
 - P0-2-03残り: cursor gap/aheadのcommand経路試験、epoch mismatch試験のCI確認。既存のduplicate/TOCTOU/owner mismatch/dirty rejection/retry testsとの組み合わせをレビューする。
 - 次のP0-2-04: journal/snapshot/owner sidecar/temp/backup/marker/project lockの横断kill/fault matrix。atomic replace、file sync、directory sync、reopen verification、residue cleanupを障害点ごとに検証する。
 - P1: multi-project/multi-writer contention、長時間・大容量journalのメモリ/性能、resource leak、typed error/diagnostics。
