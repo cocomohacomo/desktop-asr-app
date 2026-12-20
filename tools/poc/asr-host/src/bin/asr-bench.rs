@@ -158,8 +158,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
 
     let cpu_before = cpu_seconds();
     let started = Instant::now();
-    let mut max_queued = 0.0f64;
-    let mut max_pending = 0.0f64;
+    let mut pressure = PressurePeak::default();
     if realtime {
         let chunk = SAMPLE_RATE / 50; // 20 ms（録音デバイスの1回分）
         for (i, piece) in audio.chunks(chunk).enumerate() {
