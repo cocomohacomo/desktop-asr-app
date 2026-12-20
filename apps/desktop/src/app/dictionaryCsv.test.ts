@@ -47,6 +47,10 @@ describe("辞書の CSV", () => {
     ]);
   });
 
+  it("16 MiB を超える CSV は文字コードの解析前に拒否する", () => {
+    expect(() => decodeCsvBytes(new Uint8Array(16 * 1024 * 1024 + 1))).toThrow(/16 MB/);
+  });
+
   it("UTF-8 でなければ理由を出す", () => {
     expect(() => decodeCsvBytes(new Uint8Array([0x8b, 0x63]))).toThrow(/UTF-8/);
   });
