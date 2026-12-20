@@ -245,6 +245,11 @@ impl Actor {
         }
     }
 
+    /// Shutdown時にwriterの完了が確認できなかった場合、復旧記録とproject lockを保持する。
+    pub(super) fn journal_write_pending(&self) -> bool {
+        self.journal.writing
+    }
+
     /// 終了時: 未保存の変更があれば最後の記録を書き（次の起動で戻せる）、無ければ片付ける。
     pub(super) fn journal_on_exit(&mut self) {
         if self.journal.writing {
