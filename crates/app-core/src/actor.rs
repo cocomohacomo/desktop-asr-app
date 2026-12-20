@@ -3662,6 +3662,56 @@ mod shutdown_cleanup_tests {
     }
 
     #[test]
+    fn timed_out_edit_writer_publishes_while_project_lock_remains_held() {
+        let dir = std::env::temp_dir().join(format!(
+            "app-core-shutdown-writer-lock-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vdoc = dir.join("meeting.vdoc");
+        std::fs::write(&vdoc, b"fixture").unwrap();
+        let journal = dir.join("recovery.vdoc");
+        let owner = crate::lock::Owner::current();
+        let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&vdoc, &owner) else {
+            panic!("test must acquire the project lock");
+        };
+        let mut held_lock = Some((vdoc, lock.clone()));
+
+        let (release_tx, release_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker_path = journal.clone();
+        let writer = thread::spawn(move || {
+            release_rx.recv().unwrap();
+            std::fs::write(&worker_path, b"durable edit snapshot").unwrap();
+            finished_tx.send(()).unwrap();
+        });
+
+        assert!(
+            join_worker_result_within(writer, Instant::now() + Duration::from_millis(10))
+                .is_none(),
+            "writer must be detached when the shutdown deadline expires"
+        );
+        release_shutdown_project_lock(&mut held_lock, &owner, true);
+        assert!(lock.exists(), "late writer must still be protected by project lock");
+        assert!(held_lock.is_some(), "in-memory lock ownership must remain");
+
+        release_tx.send(()).unwrap();
+        finished_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("detached writer must be able to publish its recovery snapshot");
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            b"durable edit snapshot"
+        );
+
+        release_shutdown_project_lock(&mut held_lock, &owner, false);
+        assert!(!lock.exists(), "lock may be released after writer completion");
+        assert!(held_lock.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn shutdown_wait_returns_at_deadline_and_worker_can_finish_later() {
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = Arc::clone(&finished);
