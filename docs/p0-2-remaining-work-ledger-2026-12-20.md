@@ -1,7 +1,7 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `637357ba4f7b03e3753096be98cf139667da3ab4`  
+基準 main SHA: `cfc19b733d47c06578136c0908b3d4cc8036bfa0`  
 直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
@@ -267,3 +267,15 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Root-cause hardening: at shutdown, if the Core-derived journal metadata has no `vdoc_path`, populate it from the actor's still-owned project lock path. The held lock is the authoritative project identity while an in-flight save has not yet completed. Existing non-empty Core path remains preferred.
 - Fix commit: `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`. CI pending.
 - Follow-up review: confirm that the lock path is retained for all Save/SaveAs shutdown states and add an explicit test for metadata fallback if the integration test does not cover the state deterministically.
+
+
+## 11. 2026-12-21 更新（PR #146 merge・P0-2-04 atomic replace crash matrix）
+
+- PR #146 squash merge 済み。merge commit: `cfc19b733d47c06578136c0908b3d4cc8036bfa0`。PR head `8844210d96b90aa7018e50ea9fc09937c94d4643` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- Windows save-hang/restartで欠落していたRecovery metadataの `vdoc_path` は、Core metadataが空の場合にActorが保持するproject lock pathから補完する。修正コミット `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`。この修正を含むPR headの全CI成功を確認。
+- 次スライス: `copy_atomic` のatomic rename直後、親ディレクトリsync前に `edit_journal.backup_atomic_replace` fault pointを追加。既存の `every_crash_point_keeps_the_last_good_generation` と `killed_writer_process_leaves_a_complete_generation` が自動的にこの境界を走査し、旧primary世代の保持・再試行・stale lock回収を検証する。
+- 実装コミット: `a3540784f901ea84d40911d5267f12c19fc52bca`。primaryが未変更であることの明示assert追加コミット: `613bf7e8528254d1f209d072b2bcc576dc5e5b47`。CI未確認。
+- 対象ブランチ: `gpt/p0-2-04-atomic-replace-crash-matrix-2026-12-21`。
+- 次のレビュー観点: 同一fault pointがbackup snapshot/metaの両方で発生するため、各発生順のkill試験が実行されること、kill後にprimaryが完全な組としてscanされること、temp residueとbackup pairの許容状態が明文化されていること。
+- P0-2-04残り: file sync/directory sync/reopen faultの独立した境界、backup pairの世代単位publish保証、temp/backup/marker/owner sidecar/project lockの横断kill matrixと安全な残骸cleanup方針。
+- Windows Release実機受入は未実施。CI成功とは別ゲート。
