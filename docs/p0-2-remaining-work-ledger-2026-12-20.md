@@ -1,7 +1,7 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-20  
-基準 main SHA: `268f82643aa64a1ad0529232d0626b4e03d37a92`  
+基準 main SHA: `f6a2fbf8f252f83884530e409ae7d4744b4a1e25`  
 直近マージ: [PR #141](https://github.com/cocomohacomo/desktop-asr-app/pull/141)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
@@ -87,7 +87,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-03: CoreHandle Recovery候補からユーザー操作までの統合
 
-状態: コマンド経路は実装済み（`RecoverAsrJournal`）。fail-closed の網羅とUI接続が残る
+状態: コマンド経路・UI接続は実装済み。確認ダイアログと再実行保護をPR #143で追加中。異常系網羅は継続
 
 確認済み（`crates/app-core/tests/asr_restart_recovery.rs`）:
 - 境界保存（Active→Interrupted）・replay・最終スナップショットの検証後にのみ完了を通知し、journal と owner sidecar を残す（`actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_verified`）。
@@ -95,7 +95,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 - 対応の無い正規化イベントで止まり、cursor を進めない（`actor_stops_on_unmatched_normalization_and_retains_the_source_journal`）。
 - 候補を調べた後の journal の破損・切り詰め（TOCTOU）と owner sidecar の不一致で完了せず、cursor を進めず、journal と sidecar を残す（`actor_fails_closed_when_the_journal_changes_after_the_candidate_scan`、`actor_fails_closed_when_the_owner_sidecar_no_longer_matches`）。
 
-残り: duplicate・cursor gap/ahead・epoch mismatch をコマンド経路で確かめる試験、UI からの起動。
+追加対応（PR #143、CI実行中）:\n- `AsrJobsBar` の直接実行を確認ダイアログ経由に変更。ユーザーが明示確認するまで `RecoverAsrJournal` を送らない。\n- `actor_recovery_retry_after_durable_completion_is_idempotently_rejected` を追加。完了後の同一要求が拒否され、durable cursorが進まず、source journal/owner sidecarが保持されることを検証。\n\n残り: duplicate sequence・cursor gap/ahead・epoch mismatch のコマンド経路試験を拡張し、失敗ケースのmatrixを確定する。
 
 実装・検証内容:
 - 起動時のread-only Recovery candidate scan。
@@ -113,7 +113,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-04: 異常終了後のファイル・メタデータ整合性
 
-状態: 部分確認済み、組み合わせ試験が残る
+状態: 部分確認済み。PR #143でRecovery完了後の再要求に対する冪等性試験を追加中。journal/snapshot/sidecar/temp/marker/lockの横断kill matrixは未完了
 
 検証対象:
 - journal generationとsnapshot generation/cursorの整合性。
@@ -173,7 +173,7 @@ Windows実機を中心に、以下をRelease成果物で実施する。各結果
 1. ~~**P0-2-01** CoreHandle shutdownからOS process kill/restart Recoveryまでの統合テスト。~~ 実装済み。
 2. ~~**P0-2-02** shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。~~ 実装済み。
 3. **P0-2-03** Actor/CoreHandleのRecovery command orchestrationを実装し、boundary save/replay/final saveを統合。
-4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。
+4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。PR #143で完了後の再要求を追加中だが、横断kill matrixは残る。
 5. P0全項目をLinux/Windows CIで通過させる。
 6. P1の競合・性能・診断を実装。
 7. Release成果物で実機検証し、acceptance ledgerを更新する。
@@ -210,3 +210,4 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Release成果物で実機検証を実施し、acceptance ledgerに証跡を残す。
 
 本台帳は実装の進捗に合わせて更新し、完了した項目は根拠となるPR/commit/test名を付けて状態を変更する。
+\n\n## 8. 2026-12-20 追加更新（PR #143）\n\n- 現行main: `f6a2fbf8f252f83884530e409ae7d4744b4a1e25`。Claudeの `95bb4b1c7ad262cf857a0c650b1b2d1cbccb04a3` と後続 `f6a2fbf8f252f83884530e409ae7d4744b4a1e25` はmainに含まれている。\n- mainのCI run `50630876353` / `50630876374` は成功。\n- PR #143: [Recovery確認ダイアログと再実行冪等性](https://github.com/cocomohacomo/desktop-asr-app/pull/143)。head `3032dae5c922b72e5b49d3f3522d78ee5fe2d74f`。\n- PR #143のCI run `50632157023` は実行中（Linux Rust / Windows Rust / Frontend）。この時点ではPASS判定・mergeを行わない。\n- P0-2-03のUI接続自体はmainに既に存在した。未確認だった直接実行の確認UIを追加。\n- P0-2-04は冪等性の一項目を追加しただけで、全ファイル横断の異常終了matrixは未完了。\n
