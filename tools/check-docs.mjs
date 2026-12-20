@@ -55,7 +55,9 @@ for (const file of files) {
     const path = decodeURIComponent(rawPath.split("?")[0]);
     const absolute = path.startsWith("/")
       ? resolve(root, `.${path}`)
-      : resolve(root, dirname(file), path || file);
+      : path
+        ? resolve(root, dirname(file), path)
+        : resolve(root, file);
     if (absolute !== root && !absolute.startsWith(`${root}/`)) {
       problems.push(`${file}: リンク先が文書ルート外です: ${target}`);
       continue;
