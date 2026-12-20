@@ -1,8 +1,8 @@
 # P0-2 残作業台帳
 
-更新日: 2026-12-20  
-基準 main SHA: `f6a2fbf8f252f83884530e409ae7d4744b4a1e25`  
-直近マージ: [PR #141](https://github.com/cocomohacomo/desktop-asr-app/pull/141)
+更新日: 2026-12-21  
+基準 main SHA: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`  
+直近マージ: [PR #143](https://github.com/cocomohacomo/desktop-asr-app/pull/143)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
 
@@ -113,7 +113,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-04: 異常終了後のファイル・メタデータ整合性
 
-状態: 部分確認済み。PR #143でRecovery完了後の再要求に対する冪等性試験を追加中。journal/snapshot/sidecar/temp/marker/lockの横断kill matrixは未完了
+状態: 部分確認済み。PR #143で完了後再要求の冪等性をCI確認済み。journal/snapshot/sidecar/temp/marker/lockの横断kill matrixは未完了
 
 検証対象:
 - journal generationとsnapshot generation/cursorの整合性。
@@ -173,7 +173,7 @@ Windows実機を中心に、以下をRelease成果物で実施する。各結果
 1. ~~**P0-2-01** CoreHandle shutdownからOS process kill/restart Recoveryまでの統合テスト。~~ 実装済み。
 2. ~~**P0-2-02** shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。~~ 実装済み。
 3. **P0-2-03** Actor/CoreHandleのRecovery command orchestrationを実装し、boundary save/replay/final saveを統合。
-4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。PR #143で完了後の再要求を追加中だが、横断kill matrixは残る。
+4. **P0-2-03追加検証** duplicate sequence・cursor gap/ahead・epoch mismatchをRecovery command経路でfail-closed確認する。\n5. **P0-2-04** journal/snapshot/sidecar/temp/markerの横断kill matrixとatomic replace/file sync/directory sync/reopen fault matrixを完成。
 5. P0全項目をLinux/Windows CIで通過させる。
 6. P1の競合・性能・診断を実装。
 7. Release成果物で実機検証し、acceptance ledgerを更新する。
@@ -210,4 +210,15 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Release成果物で実機検証を実施し、acceptance ledgerに証跡を残す。
 
 本台帳は実装の進捗に合わせて更新し、完了した項目は根拠となるPR/commit/test名を付けて状態を変更する。
-\n\n## 8. 2026-12-20 追加更新（PR #143）\n\n- 現行main: `f6a2fbf8f252f83884530e409ae7d4744b4a1e25`。Claudeの `95bb4b1c7ad262cf857a0c650b1b2d1cbccb04a3` と後続 `f6a2fbf8f252f83884530e409ae7d4744b4a1e25` はmainに含まれている。\n- mainのCI run `50630876353` / `50630876374` は成功。\n- PR #143: [Recovery確認ダイアログと再実行冪等性](https://github.com/cocomohacomo/desktop-asr-app/pull/143)。head `3032dae5c922b72e5b49d3f3522d78ee5fe2d74f`。\n- PR #143のCI run `50632157023` は実行中（Linux Rust / Windows Rust / Frontend）。この時点ではPASS判定・mergeを行わない。\n- P0-2-03のUI接続自体はmainに既に存在した。未確認だった直接実行の確認UIを追加。\n- P0-2-04は冪等性の一項目を追加しただけで、全ファイル横断の異常終了matrixは未完了。\n
+
+
+## 8. 2026-12-21 更新（PR #143 merge・次ステップ）
+
+- PR #143 は squash merge 済み。merge commit: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`。
+- CI run [50679713997](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679713997): Frontend、Linux Rust、Windows Rust が全て成功。Docs run [50679714008](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679714008) も成功。
+- save workerがdurable write完了前にprojectをclean扱いにし、shutdown側のdirty project探索から外れる競合を修正。
+- durable cursorがjournal末尾以上の場合、Recovery commandを `StaleRevision` で拒否し、完了済みjournalの再適用を防止。
+- 次ステップとして `actor_rejects_duplicate_sequence_after_candidate_scan` を追加。候補scan後に同一sequence recordを追加し、command拒否・cursor不変・source journal/owner sidecar保持を検証する。
+- 現在の実装ブランチ: `gpt/p0-2-recovery-validation-matrix-2026-12-21`。この追加テストはCI未確認。
+- 続けてcursor gap/ahead、content epoch mismatchのcommand経路テストを追加し、その後P0-2-04横断kill matrixへ進む。
+- 実機受入は別途未完了。CI greenを実機PASSに読み替えない。

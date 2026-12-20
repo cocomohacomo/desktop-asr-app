@@ -349,6 +349,56 @@ fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
     });
 }
 
+/// P0-2-03: duplicate sequence records discovered after the read-only candidate scan
+/// must be rejected by the command path without advancing the durable cursor.
+#[test]
+fn actor_rejects_duplicate_sequence_after_candidate_scan() {
+    // Empty Final payloads are intentionally omitted by the journal writer. Use a
+    // non-empty durable event so the fixture contains a complete first record.
+    let fixture = active_journal_fixture_with_event(
+        "duplicate-sequence-command",
+        &AsrEvent::new(EventKind::Final, "duplicate sequence fixture"),
+    );
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    let mut bytes = std::fs::read(&fixture.journal_path).unwrap();
+    // The fixture contains exactly one record. Locate its magic after the file
+    // preamble and duplicate the complete encoded record, without decoding the
+    // private binary header layout in this integration test.
+    let record_start = bytes
+        .windows(4)
+        .position(|window| window == b"ASRJ")
+        .expect("fixture must contain one encoded journal record");
+    let first_record = bytes[record_start..].to_vec();
+    bytes.extend_from_slice(&first_record);
+    std::fs::write(&fixture.journal_path, bytes).unwrap();
+
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(
+        matches!(result, CommandResult::Rejected { .. }),
+        "duplicate sequence must fail closed: {result:?}"
+    );
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "duplicate sequence must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
 #[test]
 fn actor_fails_closed_when_the_owner_sidecar_no_longer_matches() {
     assert_tampered_recovery_fails_closed("owner-mismatch", |fixture| {
