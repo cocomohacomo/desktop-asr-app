@@ -683,7 +683,7 @@ impl Recorder {
     /// 終了した場合に備え、呼び出し側はrecovery markerを保持しなければならない。
     pub fn request_stop_and_detach(mut self) {
         self.stop.store(true, Ordering::Release);
-        self.worker.take();
+        drop(self.worker.take());
     }
 
     fn halt(&mut self) {
