@@ -83,5 +83,10 @@
     "name": "newline in quoted term",
     "csv": "用語\n\"複数\n行\"\n",
     "accepted": false
+  },
+  {
+    "name": "boost underflows to zero as f32",
+    "csv": "用語,重み\n語,1e-50\n",
+    "accepted": false
   }
 ]
