@@ -67,7 +67,7 @@ fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
 }
 
 fn active_journal_fixture_with_event(label: &str, event: &AsrEvent) -> ActiveJournalFixture {
-    active_journal_fixture_with_options(label, event, false, false)
+    active_journal_fixture_with_options(label, event, false, false, false)
 }
 
 fn active_journal_fixture_with_event_and_stale_epoch(
@@ -75,7 +75,7 @@ fn active_journal_fixture_with_event_and_stale_epoch(
     event: &AsrEvent,
     stale_epoch: bool,
 ) -> ActiveJournalFixture {
-    active_journal_fixture_with_options(label, event, stale_epoch, false)
+    active_journal_fixture_with_options(label, event, stale_epoch, false, false)
 }
 
 fn active_journal_fixture_with_options(
@@ -83,6 +83,7 @@ fn active_journal_fixture_with_options(
     event: &AsrEvent,
     stale_epoch: bool,
     cursor_ahead: bool,
+    sequence_gap: bool,
 ) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
     let asr_dir = data_dir.join("asr");
@@ -111,12 +112,34 @@ fn active_journal_fixture_with_options(
     let (journal_id, session_id, owner_path) = {
         let mut journal = DurableEventJournal::open_owned(&journal_path, &owner).unwrap();
         journal.append(generation, event).unwrap();
+        if sequence_gap {
+            journal
+                .append(
+                    generation,
+                    &AsrEvent::new(EventKind::Final, "second sequence gap fixture"),
+                )
+                .unwrap();
+        }
         (
             journal.journal_id().unwrap().to_owned(),
             journal.session_id().unwrap().to_owned(),
             journal.owner_path(),
         )
     };
+    if sequence_gap {
+        // Keep the valid file preamble and second complete record. The resulting
+        // journal begins at sequence 2, so the normal reader must reject the gap.
+        let bytes = std::fs::read(&journal_path).unwrap();
+        let records = bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| (window == b"ASRJ").then_some(index))
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), 2, "fixture must contain exactly two records");
+        let mut gapped = bytes[..records[0]].to_vec();
+        gapped.extend_from_slice(&bytes[records[1]..]);
+        std::fs::write(&journal_path, gapped).unwrap();
+    }
     let binding = JournalRecoveryBinding::new(JournalRecoveryBindingInput {
         journal_id: journal_id.clone(),
         project_id,
@@ -390,6 +413,45 @@ fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
 
 /// P0-2-03: duplicate sequence records discovered after the read-only candidate scan
 /// must be rejected by the command path without advancing the durable cursor.
+/// P0-2-03: a journal whose first durable record is sequence 2 must fail closed.
+#[test]
+fn actor_rejects_recovery_when_journal_sequence_has_a_gap() {
+    let fixture = active_journal_fixture_with_options(
+        "cursor-gap",
+        &AsrEvent::new(EventKind::Final, "first sequence gap fixture"),
+        false,
+        false,
+        true,
+    );
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(
+        matches!(result, CommandResult::Rejected { .. }),
+        "a journal with a missing sequence must fail closed: {result:?}"
+    );
+
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "sequence gap must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(&fixture.data_dir).unwrap();
+}
+
 /// P0-2-03: a durable binding from an older semantic content epoch must not be replayed.
 /// P0-2-03: a persisted cursor beyond the validated journal tail must be rejected.
 #[test]
@@ -399,6 +461,7 @@ fn actor_rejects_recovery_when_applied_cursor_is_ahead_of_journal() {
         &AsrEvent::new(EventKind::Final, "cursor ahead fixture"),
         false,
         true,
+        false,
     );
     let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
     wait_for(&events, |event| {
