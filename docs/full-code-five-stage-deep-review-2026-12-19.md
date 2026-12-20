@@ -516,7 +516,7 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 | R3-001 | **実装済み・Frontend CI検証待ち** | DictionaryBulkGrid saveをtry/catch/finally化し、reject時もsaving解除、入力保持、エラー表示 | UI component testでreject/throwの状態遷移を直接検証 |
 | R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
 | R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
-| R1-003 / R1-004 | **未解決・P2** | Rust/TS CSV validation fixture共有、Core validatorとの意味差 | 別実装タスク |
+| R1-003 / R1-004 | **実装済み・CI検証待ち** | Core `store::check_term` の読み・文字数・制御文字・alias数・boost制約をMock parserと辞書グリッドにも適用。18件の共通CSV fixtureをRust/TS双方で実行し、CSV 16 MiB上限もMock側へ追加 | PR #120のRust/Frontend CI。実機・大量ファイル境界の追加確認は別途 |
 | R2-002 / R2-003 / R2-004 | **未解決・VERIFY/P2** | ASR RSS/backpressure測定、subscription timer dispose、export symlink/TOCTOU試験 | 計測・OS別テスト |
 | R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
 | R4-003 / R4-004 / R5-001 | **未解決・P2/VERIFY** | Action SHA pinning、現行Release artifactの実機証跡、acceptance ledgerのcurrent SHA/run ID更新 | CI/Release/device証跡の台帳反映 |
