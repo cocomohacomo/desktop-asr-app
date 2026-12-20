@@ -80,7 +80,7 @@ for (const file of files) {
 const reviewDoc = markdownByPath.get("docs/full-code-five-stage-deep-review-2026-12-19.md");
 if (reviewDoc) {
   const definedIds = new Map();
-  for (const match of reviewDoc.matchAll(/^####\\s+(R[1-5]-\\d{3})\\b/gm)) {
+  for (const match of reviewDoc.matchAll(/^####\s+(R[1-5]-\d{3})\b/gm)) {
     const id = match[1];
     definedIds.set(id, (definedIds.get(id) ?? 0) + 1);
   }
@@ -92,8 +92,8 @@ if (reviewDoc) {
 const ledger = markdownByPath.get("docs/acceptance-ledger.md");
 if (ledger) {
   const allowedStatuses = ["PASS", "FAIL", "BLOCKED", "NOT RUN", "是正済み・再試験待ち", "既知の制約"];
-  for (const [index, line] of ledger.split("\\n").entries()) {
-    if (!/^\\|/.test(line) || !/DEVICE|PERF|MW-|NOTIF-|UX-|ROBUST-|§/.test(line)) continue;
+  for (const [index, line] of ledger.split("\n").entries()) {
+    if (!/^\|/.test(line) || !/DEVICE|PERF|MW-|NOTIF-|UX-|ROBUST-|§/.test(line)) continue;
     const cells = line.split("|").map((cell) => cell.trim());
     if (cells.length < 5) continue;
     const status = cells[3];
