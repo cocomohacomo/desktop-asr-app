@@ -20,16 +20,16 @@ const files = execFileSync("git", ["ls-files", "*.md"], { cwd: root, encoding: "
 function headingAnchors(markdown) {
   const anchors = new Set();
   const counts = new Map();
-  for (const match of markdown.matchAll(/^#{1,6}\\s+(.+?)\\s*#*\\s*$/gm)) {
+  for (const match of markdown.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)) {
     const heading = match[1]
       .replace(/<[^>]*>/g, "")
-      .replace(/\\[([^\\]]+)\\]\\([^)]*\\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
       .replace(/[`*_~]/g, "")
       .trim()
       .toLocaleLowerCase();
     const base = heading
-      .replace(/[^\\p{L}\\p{N}\\s-]/gu, "")
-      .replace(/\\s+/g, "-")
+      .replace(/[^\p{L}\p{N}\s-]/gu, "")
+      .replace(/\s+/g, "-")
       .replace(/-+/g, "-")
       .replace(/^-|-$/g, "");
     const count = counts.get(base) ?? 0;
@@ -40,14 +40,14 @@ function headingAnchors(markdown) {
 }
 
 const problems = [];
-const LINK = /\\[[^\\]]*\\]\\(([^)\\s]+)(?:\\s+"[^"]*")?\\)/g;
+const LINK = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const markdownByPath = new Map(
   files.map((file) => [file, readFileSync(join(root, file), "utf8")]),
 );
 for (const file of files) {
   const text = markdownByPath.get(file);
   // コードブロックの中は見ない
-  const body = text.replace(/```[\\s\\S]*?```/g, "");
+  const body = text.replace(/```[\s\S]*?```/g, "");
   for (const match of body.matchAll(LINK)) {
     const target = match[1];
     if (/^(https?:|mailto:|<)/.test(target)) continue;
