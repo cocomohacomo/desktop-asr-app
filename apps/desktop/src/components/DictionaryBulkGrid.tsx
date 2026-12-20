@@ -120,7 +120,7 @@ export function TermGrid({
           style={{ maxHeight }}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         >
-          {range.start > 0 && <div aria-hidden style={{ height: range.start * ROW_HEIGHT }} />}
+          {range.start > 0 && <div role="presentation" aria-hidden="true" style={{ height: range.start * ROW_HEIGHT }} />}
           {rows.slice(range.start, range.end).map((row, offset) => {
             const index = range.start + offset;
             const rowProblem = problems.get(index);
@@ -188,7 +188,7 @@ export function TermGrid({
             );
           })}
           {range.end < rows.length && (
-            <div aria-hidden style={{ height: (rows.length - range.end) * ROW_HEIGHT }} />
+            <div role="presentation" aria-hidden="true" style={{ height: (rows.length - range.end) * ROW_HEIGHT }} />
           )}
         </div>
       </div>
