@@ -3662,6 +3662,133 @@ mod shutdown_cleanup_tests {
     }
 
     #[test]
+    fn core_handle_restart_discovers_durable_edit_journal() {
+        let root = std::env::temp_dir().join(format!(
+            "app-core-restart-edit-recovery-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_dir = root.join("app-data");
+        let recovery_dir = data_dir.join("recovery");
+        std::fs::create_dir_all(&recovery_dir).unwrap();
+
+        // Model the durable output left by the previous process after its writer completed.
+        let mut previous_core = Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        );
+        let job = previous_core.begin_edit_journal();
+        let snapshot = recovery_dir.join(format!("previous-instance-{}.vdoc", job.meta.project_id));
+        crate::edit_journal::write(&snapshot, &job)
+            .expect("previous process must leave a valid durable edit journal");
+        assert!(crate::edit_journal::meta_path(&snapshot).is_file());
+        drop(previous_core);
+
+        // A fresh CoreHandle attaches the same app-data directory, just as a new app run does.
+        let restarted = CoreHandle::spawn(Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        ));
+        let (event_tx, event_rx) = mpsc::channel();
+        restarted.subscribe(Box::new(move |event| event_tx.send(event.clone()).is_ok()));
+        restarted.attach(
+            Services {
+                data_dir: Some(data_dir),
+                ..Services::default()
+            },
+            EngineAvailability::Ready,
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let recoveries = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "restarted CoreHandle must publish startup recovery candidates"
+            );
+            if let contract::CoreEvent::RecoveriesChanged { recoveries } = event_rx
+                .recv_timeout(remaining)
+                .expect("restarted CoreHandle must publish startup recovery candidates")
+                && !recoveries.is_empty()
+            {
+                break recoveries;
+            }
+        };
+        assert_eq!(
+            recoveries.len(),
+            1,
+            "one orphaned edit journal must be found"
+        );
+        assert_eq!(
+            recoveries[0].kind,
+            Some(contract::RecoveryKind::Edits),
+            "the recovered item must be classified as unsaved edits"
+        );
+        assert_eq!(
+            std::fs::read(&snapshot).unwrap(),
+            std::fs::read(&recoveries[0].path).unwrap(),
+            "startup discovery must reference the exact durable snapshot"
+        );
+
+        restarted.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn timed_out_edit_writer_publishes_while_project_lock_remains_held() {
+        let dir = std::env::temp_dir().join(format!(
+            "app-core-shutdown-writer-lock-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vdoc = dir.join("meeting.vdoc");
+        std::fs::write(&vdoc, b"fixture").unwrap();
+        let journal = dir.join("recovery.vdoc");
+        let owner = crate::lock::Owner::current();
+        let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&vdoc, &owner) else {
+            panic!("test must acquire the project lock");
+        };
+        let mut held_lock = Some((vdoc, lock.clone()));
+
+        let (release_tx, release_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker_path = journal.clone();
+        let writer = thread::spawn(move || {
+            release_rx.recv().unwrap();
+            std::fs::write(&worker_path, b"durable edit snapshot").unwrap();
+            finished_tx.send(()).unwrap();
+        });
+
+        assert!(
+            join_worker_result_within(writer, Instant::now() + Duration::from_millis(10)).is_none(),
+            "writer must be detached when the shutdown deadline expires"
+        );
+        release_shutdown_project_lock(&mut held_lock, &owner, true);
+        assert!(
+            lock.exists(),
+            "late writer must still be protected by project lock"
+        );
+        assert!(held_lock.is_some(), "in-memory lock ownership must remain");
+
+        release_tx.send(()).unwrap();
+        finished_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("detached writer must be able to publish its recovery snapshot");
+        assert_eq!(std::fs::read(&journal).unwrap(), b"durable edit snapshot");
+
+        release_shutdown_project_lock(&mut held_lock, &owner, false);
+        assert!(
+            !lock.exists(),
+            "lock may be released after writer completion"
+        );
+        assert!(held_lock.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn shutdown_wait_returns_at_deadline_and_worker_can_finish_later() {
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = Arc::clone(&finished);
