@@ -206,7 +206,9 @@ impl Actor {
             return;
         };
         let Some(joined) = super::join_worker_result_within(writer, deadline) else {
-            eprintln!("desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します");
+            eprintln!(
+                "desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します"
+            );
             return;
         };
         self.journal.writing = false;
