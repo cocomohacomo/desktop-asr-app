@@ -237,3 +237,5 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 次のP0-2-04: journal/snapshot/owner sidecar/temp/backup/marker/project lockの横断kill/fault matrix。atomic replace、file sync、directory sync、reopen verification、residue cleanupを障害点ごとに検証する。
 - P1: multi-project/multi-writer contention、長時間・大容量journalのメモリ/性能、resource leak、typed error/diagnostics。
 - Windows Release実機受入は未実施。CI成功とは別ゲートとしてacceptance ledgerへ証跡を残す。
+
+- CI failure root cause/fix: cursor-ahead fixture called `advance_applied_event_cursor(2)` from an absent cursor, violating the API's contiguous advancement invariant before the Recovery command ran. Updated fixture to advance 1 then 2, preserving the intended ahead-of-journal state. Commit `b649a4868b80847882faa7a30cb7ae145d297a87`; awaiting CI.
