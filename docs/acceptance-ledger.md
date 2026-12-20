@@ -10,12 +10,21 @@
 - 重さ（P0/P1）の `FAIL` または `是正済み・再試験待ち` が 1 件でも残っていれば、**出荷不可**。
 - CI の成功・UI プレビューの確認は、実機の `PASS` の代わりにならない（下の「自動検査」と分けて書く）。
 
-## 現在の判定（2026-12-19）
+## 現在の判定（2026-12-20）
 
 **出荷不可。** 2026-12-19 21:46–22:20 JST に `bf83387` の Release（run 50482277629）の成果物で再試験し、DIST-DEVICE-01・04、WIN-DEVICE-04（元に戻すで「保存済み」に戻る）が PASS になった。前回 PASS の AUD-DEVICE-01（5 分）・04・05、WIN-DEVICE-01・02、ED-DEVICE-02・13 も同じ成果物で PASS。P0/P1 の FAIL と是正済み・再試験待ちは 0 件。残る理由は次のとおり。
 
 - 下の BLOCKED / NOT RUN の P1（AUD-DEVICE-02・03、ED-DEVICE-03・04、UI-DEVICE-01〜04 など）が残る。
 - 再試験で見つけた要確認の点（ミニウィンドウを開いたままの IME、録音中のデバイス変更、改名後の上書きインストール）は `cursor-remaining-verification-2026-12-19.md` §4 の「セッション（2026-12-19 21:46–22:20 JST、bf83387 の Release）」に書いた。
+
+## 現行 main の自動検査 baseline（2026-12-20）
+
+| 検査 | 結果 | main SHA | Workflow run | 証跡 |
+|---|---|---|---|---|
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `ff76e26835fab9336c407406c358c7a015df44b1` | [#1112](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50580370712) | 3 job すべて success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `ff76e26835fab9336c407406c358c7a015df44b1` | [#50](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50580370700) | job success |
+
+この baseline は上記 main SHA の自動検査だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、`ff76e268` の実機 PASS を意味しない。PR #117 以降の未マージ変更もこの baseline には含まない。
 
 ## 実機の項目
 
