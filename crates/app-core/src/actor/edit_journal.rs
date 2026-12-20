@@ -215,16 +215,9 @@ impl Actor {
         let path = self.journal.writing_path.take();
         let key = self.journal.writing_key.take();
         let write_succeeded = match joined {
-            Ok(Ok(())) => true,
-            Ok(Err(e)) => {
+            Ok(()) => true,
+            Err(e) => {
                 eprintln!("desktop-asr: 編集の記録を書けません: {e}");
-                if let Some(key) = key {
-                    self.core.edit_journal_failed(key);
-                }
-                false
-            }
-            Err(_) => {
-                eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
                 if let Some(key) = key {
                     self.core.edit_journal_failed(key);
                 }
