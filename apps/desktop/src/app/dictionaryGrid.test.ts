@@ -45,6 +45,13 @@ describe("まとめて編集のグリッド", () => {
     expect(rowProblems([{ ...rows[0]!, aliases: "A、a" }]).get(0)).toContain("同じ");
   });
 
+  it("読み・カテゴリのCore制約違反を保存前に知らせる", () => {
+    const rows = rowsFromTerms([t("用語", { reading: "ABC" })]);
+    expect(rowProblems(rows).get(0)).toContain("ひらがなかカタカナ");
+    rows[0] = { ...rows[0]!, reading: "よみ", category: "あ".repeat(65) };
+    expect(rowProblems(rows).get(0)).toContain("64");
+  });
+
   it("表示ゆらぎは区切りで分けて、同じ表記は 1 つにする", () => {
     expect(splitAliases("サーバ、鯖, サーバ|server")).toEqual(["サーバ", "鯖", "server"]);
   });
