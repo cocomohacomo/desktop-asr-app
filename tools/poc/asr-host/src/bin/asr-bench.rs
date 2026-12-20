@@ -100,9 +100,9 @@ impl PressurePeak {
             .events_oldest_pending_age
             .max(stats.events_oldest_pending_age);
         let now = Instant::now();
-        let sample_memory = self.last_memory_sample.is_none_or(|last| {
-            now.duration_since(last) >= Duration::from_secs(1)
-        });
+        let sample_memory = self
+            .last_memory_sample
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1));
         if sample_memory {
             self.last_memory_sample = Some(now);
             if let Some((rss, hwm)) = process_memory_bytes() {
