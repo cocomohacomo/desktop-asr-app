@@ -357,3 +357,66 @@ fn actor_fails_closed_when_the_owner_sidecar_no_longer_matches() {
         std::fs::remove_dir_all(&other.data_dir).unwrap();
     });
 }
+
+/// P0-2-04: 同じRecovery要求を再送しても、適用済みcursorを二重に進めず、
+/// source journal / owner sidecar を勝手に削除しない。
+#[test]
+fn actor_recovery_retry_after_durable_completion_is_idempotently_rejected() {
+    let fixture = active_journal_fixture("recovery-retry-idempotent");
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    assert_eq!(
+        handle.execute(Command::RecoverAsrJournal {
+            journal_id: fixture.journal_id.clone(),
+        }),
+        CommandResult::Accepted
+    );
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("initial recovery did not finish");
+        if let CoreEvent::Notice { code, message, .. } = event {
+            assert_ne!(code, "asrRecoveryFailed", "{message}");
+            if code == "asrRecoveryCompleted" {
+                break;
+            }
+        }
+    }
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    let before = vdoc::open(&fixture.project_path).unwrap();
+    let cursor_before = before
+        .preserved
+        .applied_event_sequence(&fixture.journal_id)
+        .unwrap();
+    assert!(cursor_before > 0);
+
+    let retry = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(
+        matches!(retry, CommandResult::Rejected { .. }),
+        "a completed journal must not be replayed a second time: {retry:?}"
+    );
+
+    let after = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        after
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        cursor_before,
+        "retry must not advance the durable cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal remains available");
+    assert!(fixture.owner_path.exists(), "owner sidecar remains available");
+
+    drop(handle);
+    std::fs::remove_dir_all(fixture.data_dir).unwrap();
+}
+
