@@ -3633,6 +3633,31 @@ mod shutdown_cleanup_tests {
     }
 
     #[test]
+    fn typed_worker_join_uses_the_shared_deadline_and_detaches_late_results() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = Arc::clone(&finished);
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            worker_finished.store(true, Ordering::Release);
+            42_u32
+        });
+
+        let started = Instant::now();
+        assert_eq!(
+            join_worker_result_within(worker, Instant::now() + Duration::from_millis(10)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(!finished.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn workers_past_the_deadline_are_detached_and_counted() {
         let release = Arc::new(AtomicBool::new(false));
         let stuck = Arc::clone(&release);
