@@ -261,10 +261,22 @@ mod tests {
     #[test]
     fn shared_validation_fixtures_match_mock_parser() {
         #[derive(serde::Deserialize)]
-        struct Fixture { name: String, csv: String, accepted: bool }
-        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!("../../../tests/fixtures/dictionary-csv-validation.json")).unwrap();
+        struct Fixture {
+            name: String,
+            csv: String,
+            accepted: bool,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/dictionary-csv-validation.json"
+        ))
+        .unwrap();
         for fixture in fixtures {
-            assert_eq!(parse(&fixture.csv).is_ok(), fixture.accepted, "{}", fixture.name);
+            assert_eq!(
+                parse(&fixture.csv).is_ok(),
+                fixture.accepted,
+                "{}",
+                fixture.name
+            );
         }
     }
 
