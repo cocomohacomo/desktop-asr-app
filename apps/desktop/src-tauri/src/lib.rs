@@ -584,7 +584,7 @@ fn write_export_file(
     let expected_parent = if prompt_mode {
         None
     } else {
-        Some(grants.take(&path).ok_or_else(|| "書き出し先を選び直してください".to_string())?)
+        Some(\n            grants\n                .take(&path)\n                .ok_or_else(|| "書き出し先を選び直してください".to_string())?,\n        )
     };
     export_file::write_atomically_in_parent(&path, data, expected_parent.as_deref())
         .map_err(|error| format!("書き出せませんでした: {error}"))
