@@ -4,8 +4,8 @@ import type {
   CommandResult,
   InputDevicesView,
 } from "@desktop-asr/contract";
-import { FileAudio, FilePlus, Layers, Mic, Upload, type LucideIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { FileAudio, FilePlus, Info, Layers, Mic, Upload, type LucideIcon } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "../app/pathKinds.ts";
 import type { Backend } from "../backend/index.ts";
 import { Button } from "./Button.tsx";
@@ -54,22 +54,47 @@ function StartCard({
 }: {
   icon: LucideIcon;
   title: string;
+  /** カードに出す 1 行の説明。 */
   lead: string;
+  /** ⓘ で開く詳しい説明（作られるもの・保存先など）。 */
   notes: string[];
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
   return (
     <section className={`${ws.card} ${styles.start}`} aria-label={title}>
-      <h3 className={ws.cardTitle}>
-        <Icon size={18} aria-hidden="true" />
-        {title}
-      </h3>
+      <div className={styles.startHead}>
+        <h3 className={ws.cardTitle}>
+          <Icon size={18} aria-hidden="true" />
+          {title}
+        </h3>
+        <span className={styles.infoWrap}>
+          <button
+            type="button"
+            className={styles.info}
+            aria-label={`${title}の詳しい説明`}
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen((v) => !v)}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && open) {
+                e.stopPropagation();
+                setOpen(false);
+              }
+            }}
+          >
+            <Info size={16} aria-hidden="true" />
+          </button>
+          <ul id={id} role="note" className={`${styles.notes} ${open ? styles.notesOpen : ""}`}>
+            {notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        </span>
+      </div>
       <p className={ws.cardText}>{lead}</p>
-      <ul className={styles.notes}>
-        {notes.map((note) => (
-          <li key={note}>{note}</li>
-        ))}
-      </ul>
       {children}
     </section>
   );
@@ -123,15 +148,16 @@ export function HomeNewProject({
         </h2>
         <span className={styles.groupHint}>
           <Upload size={14} aria-hidden="true" />
-          音声・動画ファイルをここへドロップしても始められます（1 件なら取り込み、複数ならバッチ）
+          ファイルをドロップしても始められます
         </span>
       </div>
       <div className={styles.starts}>
         <StartCard
           icon={Mic}
           title="録音して始める"
-          lead="空のプロジェクトを作り、すぐ録音とリアルタイムの文字起こしを始めます。"
+          lead="すぐ録音して文字起こし。"
           notes={[
+            "空のプロジェクトを作り、すぐ録音とリアルタイムの文字起こしを始めます",
             "マイク、または PC の音（会議アプリ・動画）",
             "一時停止・再開ができ、機器を差し替えても自動で再開",
             "保存先は録音のあとで決めます",
@@ -147,8 +173,9 @@ export function HomeNewProject({
         <StartCard
           icon={FileAudio}
           title="ファイルから作る"
-          lead="音声または動画を 1 件選び、検査してから新しいプロジェクトに取り込みます。"
+          lead="音声・動画を 1 件取り込む。"
           notes={[
+            "検査してから新しいプロジェクトに取り込みます",
             `音声: ${list(AUDIO_EXTENSIONS)}`,
             `動画: ${list(VIDEO_EXTENSIONS)}（音声を取り出します）`,
             "原本は変更せず .vdoc に保持。保存先は元のフォルダ",
@@ -163,9 +190,10 @@ export function HomeNewProject({
         </StartCard>
         <StartCard
           icon={Layers}
-          title="複数ファイルをまとめて"
-          lead="いくつもの音声・動画を選び、バッチ処理で順に文字起こしします。"
+          title="まとめて作る"
+          lead="複数をバッチで文字起こし。"
           notes={[
+            "いくつもの音声・動画を順に文字起こしします",
             "1 ファイルごとに 1 つの .vdoc を作ります",
             "保存先のフォルダを選べます",
             "進み具合は「バッチ処理」で確認・中止",
@@ -178,7 +206,7 @@ export function HomeNewProject({
         <StartCard
           icon={FilePlus}
           title="空のプロジェクト"
-          lead="何も入っていないプロジェクトを作ります。"
+          lead="空の .vdoc を作る。"
           notes={[
             "あとから録音・音声の取り込みができます",
             "題名・作成者・タグなどは編集画面の ⓘ プロジェクト情報で",

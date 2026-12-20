@@ -375,15 +375,71 @@
   max-width: 100%;
 }
 
-.notes {
+.start {
+  min-height: 0;
+}
+
+.startHead {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-  padding: 0 0 0 1.1em;
-  font-size: var(--type-meta-size);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.infoWrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.info {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: var(--text-muted);
+  cursor: pointer;
+}
+
+.info:hover,
+.info[aria-expanded="true"] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.info:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ⓘ の詳しい説明（ポインタを重ねる・押す・フォーカスで出す）。 */
+.notes {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  max-width: min(300px, 80vw);
+  margin: 0;
+  padding: 10px 12px 10px 26px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated, var(--bg-panel));
+  box-shadow: 0 8px 24px color-mix(in srgb, #1c1f24 16%, transparent);
+  font-size: var(--type-meta-size);
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+.infoWrap:hover .notes,
+.notesOpen {
+  display: flex;
 }
 
 .resume .empty {
