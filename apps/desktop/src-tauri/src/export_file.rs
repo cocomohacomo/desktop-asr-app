@@ -9,20 +9,47 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// 保存ダイアログで選ばれたパスと、選択時点の実ディレクトリ。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ExportGrant {
+    path: PathBuf,
+    canonical_parent: PathBuf,
+}
+
 /// 書き出しの保存ダイアログで選ばれ、まだ書いていないパス。
 #[derive(Default)]
-pub struct ExportGrants(Mutex<HashSet<PathBuf>>);
+pub struct ExportGrants(Mutex<HashSet<ExportGrant>>);
 
 impl ExportGrants {
     pub fn grant(&self, path: PathBuf) {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return;
+        }
+        let Some(parent) = path.parent() else { return };
+        let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+            return;
+        };
         if let Ok(mut set) = self.0.lock() {
-            set.insert(path);
+            set.retain(|grant| grant.path != path);
+            set.insert(ExportGrant { path, canonical_parent });
         }
     }
 
-    /// 許可があれば消費して `true`。比べるのは完全一致だけ（正規化しない）。相対パスは許さない（S2-004）。
+    /// 許可があれば消費して `true`。完全一致に加え、選択時の親ディレクトリが同じ実体か確かめる。
     pub fn take(&self, path: &Path) -> bool {
-        path.is_absolute() && self.0.lock().is_ok_and(|mut set| set.remove(path))
+        if !path.is_absolute() || path.file_name().is_none() {
+            return false;
+        }
+        let Some(parent) = path.parent() else { return false };
+        let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+            return false;
+        };
+        let Ok(mut set) = self.0.lock() else { return false };
+        let Some(grant) = set.iter().find(|grant| grant.path == path).cloned() else {
+            return false;
+        };
+        set.remove(&grant);
+        grant.canonical_parent == canonical_parent
     }
 }
 
@@ -57,26 +84,44 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
 
 /// 一時ファイルに書いてから置き換える。
 pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "書き出し先は絶対パスで指定してください",
+        ));
+    }
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "親フォルダがありません")
+    })?;
+    let canonical_dir = std::fs::canonicalize(dir)?;
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "ファイル名がありません")
     })?;
+    // 親の symlink は選択時に解決した実ディレクトリへ固定し、対象ファイル自体の symlink は拒否する。
+    let target = canonical_dir.join(name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "書き出し先にシンボリックリンクは指定できません",
+            ));
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "書き出し先がフォルダです",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let mut temp_name = std::ffi::OsString::from(".");
     temp_name.push(name);
     temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = dir.join(temp_name);
-    if path.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "書き出し先がフォルダです",
-        ));
-    }
+    let temp = canonical_dir.join(temp_name);
     let result = (|| {
-        // 一時ファイルは新しく作るだけ（同じ名前の既存のファイルや、置かれたリンクの先を書き換えない, S2-004）。
-        // 前回の失敗で残ったものだけは消してから作る。
+        // 一時ファイルは新規作成し、既存の一時ファイルやリンクを上書きしない。
         let _ = std::fs::remove_file(&temp);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -85,7 +130,7 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path)
+        std::fs::rename(&temp, &target)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -164,6 +209,41 @@ mod tests {
         assert!(!grants.take(&relative));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn 書き出し先のシンボリックリンクは拒否して参照先を変更しない() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("target-symlink");
+        let outside = dir.join("outside.txt");
+        let link = dir.join("link.txt");
+        std::fs::write(&outside, b"original").unwrap();
+        symlink(&outside, &link).unwrap();
+        assert!(write_atomically(&link, b"replacement").is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"original");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 許可後に親ディレクトリのsymlink先が変わったら許可を拒否する() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("parent-symlink");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        let link = dir.join("selected");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        symlink(&first, &link).unwrap();
+        let path = link.join("out.txt");
+        let grants = ExportGrants::default();
+        grants.grant(path.clone());
+        std::fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        assert!(!grants.take(&path));
+        assert!(!second.join("out.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn フォルダには書かない() {
         let dir = scratch("folder");
