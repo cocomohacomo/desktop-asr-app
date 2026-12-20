@@ -3531,7 +3531,9 @@ fn release_shutdown_project_lock(
     journal_write_pending: bool,
 ) {
     if journal_write_pending {
-        eprintln!("app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します");
+        eprintln!(
+            "app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します"
+        );
         return;
     }
     if let Some((_, lock)) = held_lock.take() {
@@ -3627,10 +3629,8 @@ mod shutdown_cleanup_tests {
 
     #[test]
     fn shutdown_keeps_project_lock_until_edit_journal_writer_is_resolved() {
-        let dir = std::env::temp_dir().join(format!(
-            "app-core-shutdown-lock-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("app-core-shutdown-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let vdoc = dir.join("meeting.vdoc");
@@ -3642,12 +3642,21 @@ mod shutdown_cleanup_tests {
         let mut held_lock = Some((vdoc.clone(), lock.clone()));
 
         release_shutdown_project_lock(&mut held_lock, &owner, true);
-        assert!(lock.exists(), "pending journal must retain the on-disk lock");
-        assert!(held_lock.is_some(), "pending journal must retain lock ownership");
+        assert!(
+            lock.exists(),
+            "pending journal must retain the on-disk lock"
+        );
+        assert!(
+            held_lock.is_some(),
+            "pending journal must retain lock ownership"
+        );
 
         release_shutdown_project_lock(&mut held_lock, &owner, false);
         assert!(!lock.exists(), "resolved journal permits lock release");
-        assert!(held_lock.is_none(), "released lock ownership must be cleared");
+        assert!(
+            held_lock.is_none(),
+            "released lock ownership must be cleared"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
