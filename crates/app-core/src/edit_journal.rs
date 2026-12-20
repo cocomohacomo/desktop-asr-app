@@ -501,8 +501,7 @@ impl Core {
     /// 保存中でも記録する（保存が永続化されたか分からず、記録が最後の写しになりうる）。
     pub fn edit_journal_due_at_exit(&self, save_unfinished: bool) -> bool {
         let project = self.project_state();
-        project.is_dirty()
-            && (save_unfinished || !project.is_saving())
+        (save_unfinished || (project.is_dirty() && !project.is_saving()))
             && self.recovery.journaled != Some(self.edit_key())
     }
 
