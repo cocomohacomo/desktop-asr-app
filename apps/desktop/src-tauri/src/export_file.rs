@@ -31,7 +31,7 @@ impl ExportGrants {
         };
         if let Ok(mut set) = self.0.lock() {
             set.retain(|grant| grant.path != path);
-            set.insert(ExportGrant { path, canonical_parent });
+            set.insert(ExportGrant {\n                path,\n                canonical_parent,\n            });
         }
     }
 
@@ -40,11 +40,11 @@ impl ExportGrants {
         if !path.is_absolute() || path.file_name().is_none() {
             return None;
         }
-        let Some(parent) = path.parent() else { return None };
+        let Some(parent) = path.parent() else {\n            return None;\n        };
         let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
             return None;
         };
-        let Ok(mut set) = self.0.lock() else { return None };
+        let Ok(mut set) = self.0.lock() else {\n            return None;\n        };
         let Some(grant) = set.iter().find(|grant| grant.path == path).cloned() else {
             return None;
         };
@@ -164,7 +164,7 @@ pub fn write_atomically_in_parent(
             }
         }
         let temp = temp_path.as_ref().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::AlreadyExists, "一時ファイルを確保できません")
+            std::io::Error::new(\n                std::io::ErrorKind::AlreadyExists,\n                "一時ファイルを確保できません",\n            )
         })?;
         let mut file = file.ok_or_else(|| {
             std::io::Error::other("一時ファイルのハンドルがありません")
@@ -271,7 +271,7 @@ mod tests {
         symlink(&outside, &link).unwrap();
         assert!(write_atomically(&link, b"replacement").is_err());
         assert_eq!(std::fs::read(&outside).unwrap(), b"original");
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(\n            std::fs::symlink_metadata(&link)\n                .unwrap()\n                .file_type()\n                .is_symlink()\n        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
