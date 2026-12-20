@@ -3688,25 +3688,27 @@ mod shutdown_cleanup_tests {
         });
 
         assert!(
-            join_worker_result_within(writer, Instant::now() + Duration::from_millis(10))
-                .is_none(),
+            join_worker_result_within(writer, Instant::now() + Duration::from_millis(10)).is_none(),
             "writer must be detached when the shutdown deadline expires"
         );
         release_shutdown_project_lock(&mut held_lock, &owner, true);
-        assert!(lock.exists(), "late writer must still be protected by project lock");
+        assert!(
+            lock.exists(),
+            "late writer must still be protected by project lock"
+        );
         assert!(held_lock.is_some(), "in-memory lock ownership must remain");
 
         release_tx.send(()).unwrap();
         finished_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("detached writer must be able to publish its recovery snapshot");
-        assert_eq!(
-            std::fs::read(&journal).unwrap(),
-            b"durable edit snapshot"
-        );
+        assert_eq!(std::fs::read(&journal).unwrap(), b"durable edit snapshot");
 
         release_shutdown_project_lock(&mut held_lock, &owner, false);
-        assert!(!lock.exists(), "lock may be released after writer completion");
+        assert!(
+            !lock.exists(),
+            "lock may be released after writer completion"
+        );
         assert!(held_lock.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
