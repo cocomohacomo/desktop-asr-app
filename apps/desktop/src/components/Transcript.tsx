@@ -22,6 +22,7 @@ import {
 } from "react";
 import { graphemeLength, graphemeOffsetFromCodeUnit, graphemes } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
+import { centerSegment } from "../app/centerSegment.ts";
 import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
 import { SpeakerNameEditor } from "./SpeakerNameEditor.tsx";
 import {
@@ -616,15 +617,62 @@ export function Transcript({
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
 
+  // 発話がアクティブになったら（キャレットが別の発話へ移ったら）、その発話を表示範囲の中央へ送る。
+  // マウスを押しているあいだ（範囲選択のドラッグ中）は動かさず、離したときに選択が無ければ送る。
+  const lastCentered = useRef<string | null>(null);
+  const pointerDown = useRef(false);
+  const pendingCenter = useRef<string | null>(null);
+  const centerActive = (segmentId: string) => {
+    if (lastCentered.current === segmentId) return;
+    if (pointerDown.current) {
+      pendingCenter.current = segmentId;
+      return;
+    }
+    lastCentered.current = segmentId;
+    // キャレットの移動（↑↓）が続けて「最寄りへスクロール」するので、その後で中央へ送る。
+    window.requestAnimationFrame(() => {
+      if (lastCentered.current === segmentId) centerSegment(segmentId, bodyRef.current);
+    });
+  };
+  const centerActiveRef = useRef(centerActive);
+  centerActiveRef.current = centerActive;
+  useEffect(() => {
+    const down = (event: PointerEvent) => {
+      if (event.button === 0) pointerDown.current = true;
+    };
+    const up = () => {
+      pointerDown.current = false;
+      const id = pendingCenter.current;
+      pendingCenter.current = null;
+      if (id && window.getSelection()?.isCollapsed !== false) centerActiveRef.current(id);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
+  }, []);
+
   useEffect(() => {
     if (!focusSegmentId) return;
     const el = window.document.getElementById(`segment-${focusSegmentId}`);
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    // タイムラインなどから移ったとき: 中央へ送り（端ではいちばん近い位置）、フォーカスする。
+    if (centerSegment(focusSegmentId, bodyRef.current)) lastCentered.current = focusSegmentId;
+    pendingCenter.current = null;
     // 移った発話の先頭にキャレットを置き、そのまま打てるようにする。
     const host = el?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
     if (host?.isContentEditable) {
       crossSelection.exit();
       placeCaret(host, "start");
+    } else if (el) {
+      // 編集できない発話（読み取り専用・再認識中）も、アクティブにして発話へフォーカスを置く。
+      if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+      setCurrentSegmentId(focusSegmentId);
+      latest.current.onActiveSegment?.(focusSegmentId);
     }
   }, [focusSegmentId]);
 
@@ -1360,6 +1408,7 @@ export function Transcript({
                       onActivate={(segmentId) => {
                         setCurrentSegmentId(segmentId);
                         latest.current.onActiveSegment?.(segmentId);
+                        centerActiveRef.current(segmentId);
                       }}
                     />
                     {segment.reviewed && (
