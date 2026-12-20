@@ -244,6 +244,9 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         drop(output);
         // Never delete the last known-good target before the replacement is ready.
         replace_file(&temp, target)?;
+        // P0-2-04: exercise the process-crash window after the atomic replacement
+        // is visible but before the parent directory entry is synced.
+        fault::point("edit_journal.backup_atomic_replace")?;
         sync_parent(target)?;
         Ok(())
     })();
