@@ -1384,7 +1384,7 @@ impl Actor {
                 // workers. Starting it after either join would leave an unbounded exit path.
                 let deadline = Instant::now() + SHUTDOWN_JOIN_BUDGET;
                 self.shutdown_deadline = Some(deadline);
-                self.stop_level_test();
+                self.stop_level_test_by(deadline);
                 if let Some(feeding) = self.feeding.take() {
                     feeding.finalize_on_stop.store(true, Ordering::Release);
                     feeding.stop.store(true, Ordering::Release);
