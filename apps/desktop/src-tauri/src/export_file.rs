@@ -127,21 +127,48 @@ pub fn write_atomically_in_parent(
                 "書き出し先がフォルダです",
             ));
         }
-        Ok(_) => {}
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "通常のファイル以外には書き出せません",
+            ));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = canonical_dir.join(temp_name);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
+    let mut temp_path = None;
     let result = (|| {
-        // 一時ファイルは新規作成し、既存の一時ファイルやリンクを上書きしない。
-        let _ = std::fs::remove_file(&temp);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        // 固有名を create_new で確保し、予測可能な固定名の残骸を削除しない。
+        let mut file = None;
+        for _ in 0..128 {
+            let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+            let mut temp_name = std::ffi::OsString::from(".");
+            temp_name.push(name);
+            temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
+            let candidate = canonical_dir.join(temp_name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(created) => {
+                    temp_path = Some(candidate);
+                    file = Some(created);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        let temp = temp_path.as_ref().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AlreadyExists, "一時ファイルを確保できません")
+        })?;
+        let mut file = file.ok_or_else(|| {
+            std::io::Error::other("一時ファイルのハンドルがありません")
+        })?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
@@ -152,10 +179,12 @@ pub fn write_atomically_in_parent(
                 "選択した保存先のフォルダが変更されています",
             ));
         }
-        std::fs::rename(&temp, &target)
+        std::fs::rename(temp, &target)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
+        if let Some(temp) = temp_path {
+            let _ = std::fs::remove_file(temp);
+        }
     }
     result
 }
@@ -263,6 +292,27 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         symlink(&second, &link).unwrap();
         assert!(grants.take(&path).is_none());
+        assert!(!second.join("out.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn 許可を消費した後の親symlink差し替えも書き込み直前に拒否する() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("parent-symlink-after-take");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        let link = dir.join("selected");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        symlink(&first, &link).unwrap();
+        let path = link.join("out.txt");
+        let grants = ExportGrants::default();
+        grants.grant(path.clone());
+        let expected_parent = grants.take(&path).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        assert!(write_atomically_in_parent(&path, b"x", Some(&expected_parent)).is_err());
         assert!(!second.join("out.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
