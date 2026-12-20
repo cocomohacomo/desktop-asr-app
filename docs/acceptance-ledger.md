@@ -21,10 +21,10 @@
 
 | 検査 | 結果 | main SHA | Workflow run | 証跡 |
 |---|---|---|---|---|
-| CI（Linux Rust・Windows Rust・Frontend） | PASS | `ff76e26835fab9336c407406c358c7a015df44b1` | [#1112](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50580370712) | 3 job すべて success |
-| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `ff76e26835fab9336c407406c358c7a015df44b1` | [#50](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50580370700) | job success |
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `392538f31bff9a73d716924deca680a4cb3639cb` | [#50588466666](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50588466666) | 3 job すべて success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `4f6b4ccfbe44896b627cdc76580bc79c610db4ad`（PR #120 head） | [#50587980052](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50587980052) | job success。mainのDocs対象ファイルは同一内容 |
 
-この baseline は上記 main SHA の自動検査だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、`ff76e268` の実機 PASS を意味しない。PR #117 以降の未マージ変更もこの baseline には含まない。
+この baseline は自動検査の証跡だけを示す。Docs runはPR #120 headで実行され、PR #121はDocs対象ファイルを変更していない。PR #128の書き出しパス変更は未マージのため含まない。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、main SHA `392538f3` の実機 PASS を意味しない。
 
 ## 実機の項目
 
