@@ -25,7 +25,9 @@ impl ExportGrants {
         if !path.is_absolute() || path.file_name().is_none() {
             return;
         }
-        let Some(parent) = path.parent() else { return };
+        let Some(parent) = path.parent() else {
+            return;
+        };
         let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
             return;
         };
@@ -312,6 +314,7 @@ mod tests {
         assert!(!second.join("out.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
     #[cfg(unix)]
     #[test]
     fn 許可を消費した後の親symlink差し替えも書き込み直前に拒否する() {
@@ -333,6 +336,7 @@ mod tests {
         assert!(!second.join("out.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn フォルダには書かない() {
         let dir = scratch("folder");
