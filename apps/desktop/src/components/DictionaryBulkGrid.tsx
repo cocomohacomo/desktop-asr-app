@@ -101,9 +101,9 @@ export function TermGrid({
           <option key={c} value={c} />
         ))}
       </datalist>
-      <div className={styles.grid} role="table" aria-label={label}>
-        <div className={`${styles.row} ${styles.head}`} role="row">
-          <span className={styles.number} role="columnheader">
+      <div className={styles.grid} role="grid" aria-label={label} aria-rowcount={rows.length + 1} aria-colcount={GRID_COLUMNS.length + 2}>
+        <div className={`${styles.row} ${styles.head}`} role="row" aria-rowindex={1}>
+          <span className={styles.number} role="columnheader" aria-colindex={1}>
             #
           </span>
           {GRID_COLUMNS.map((c) => (
@@ -111,7 +111,7 @@ export function TermGrid({
               {HEADINGS[c].label}
             </span>
           ))}
-          <span className={styles.action} role="columnheader" aria-label="削除" />
+          <span className={styles.action} role="columnheader" aria-label="削除" aria-colindex={GRID_COLUMNS.length + 2} />
         </div>
         <div
           ref={body}
@@ -133,7 +133,7 @@ export function TermGrid({
                   .join(" ")}
                 title={rowProblem}
               >
-                <span className={styles.number}>{blank ? "+" : index + 1}</span>
+                <span className={styles.number} role="rowheader" aria-colindex={1}>{blank ? "+" : index + 1}</span>
                 {GRID_COLUMNS.map((column) => (
                   <input
                     key={column}
