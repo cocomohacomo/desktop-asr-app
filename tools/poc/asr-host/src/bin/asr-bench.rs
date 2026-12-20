@@ -52,8 +52,7 @@ fn quantiles(mut values: Vec<f64>) -> Value {
 }
 
 /// Linux の現在 RSS とプロセス開始後の最大 RSS（VmHWM）。他 OS では None。
-fn process_memory_bytes() -> Option<(u64, u64)> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+fn parse_memory_status(status: &str) -> Option<(u64, u64)> {
     let parse_kib = |name: &str| -> Option<u64> {
         let value = status.lines().find_map(|line| {
             let (key, value) = line.split_once(':')?;
@@ -62,6 +61,12 @@ fn process_memory_bytes() -> Option<(u64, u64)> {
         value.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
     };
     Some((parse_kib("VmRSS")?, parse_kib("VmHWM")?))
+}
+
+/// Linux の現在 RSS とプロセス開始後の最大 RSS（VmHWM）。他 OS では None。
+fn process_memory_bytes() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_memory_status(&status)
 }
 
 #[derive(Default)]
@@ -74,6 +79,7 @@ struct PressurePeak {
     events_oldest_pending_age: Duration,
     rss_bytes: Option<u64>,
     hwm_bytes: Option<u64>,
+    last_memory_sample: Option<Instant>,
 }
 
 impl PressurePeak {
@@ -86,9 +92,16 @@ impl PressurePeak {
             self.events_pending_payload_bytes.max(stats.events_pending_payload_bytes);
         self.events_oldest_pending_age =
             self.events_oldest_pending_age.max(stats.events_oldest_pending_age);
-        if let Some((rss, hwm)) = process_memory_bytes() {
-            self.rss_bytes = Some(self.rss_bytes.unwrap_or(0).max(rss));
-            self.hwm_bytes = Some(self.hwm_bytes.unwrap_or(0).max(hwm));
+        let now = Instant::now();
+        let sample_memory = self
+            .last_memory_sample
+            .map_or(true, |last| now.duration_since(last) >= Duration::from_secs(1));
+        if sample_memory {
+            self.last_memory_sample = Some(now);
+            if let Some((rss, hwm)) = process_memory_bytes() {
+                self.rss_bytes = Some(self.rss_bytes.unwrap_or(0).max(rss));
+                self.hwm_bytes = Some(self.hwm_bytes.unwrap_or(0).max(hwm));
+            }
         }
     }
 }
@@ -260,7 +273,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
         "destroy_s": round(destroy.as_secs_f64()),
         "memory": {
             "sampled_peak_rss_bytes": pressure.rss_bytes,
-            "process_peak_rss_bytes": pressure.hwm_bytes,
+            "process_lifetime_peak_rss_bytes": pressure.hwm_bytes,
             "sampling": if cfg!(target_os = "linux") { "procfs VmRSS/VmHWM" } else { "unavailable" },
         },
         "backpressure": {
@@ -540,5 +553,27 @@ fn main() {
     match out {
         Some(path) => std::fs::write(path, text).expect("書き込み"),
         None => println!("{text}"),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::parse_memory_status;
+
+    #[test]
+    fn parses_linux_memory_status_in_bytes() {
+        let status = "Name:\tasr-bench\\nVmHWM:\t2048 kB\\nVmRSS:\t1024 kB\\n";
+        assert_eq!(parse_memory_status(status), Some((1_048_576, 2_097_152)));
+    }
+
+    #[test]
+    fn rejects_missing_invalid_and_overflowing_memory_fields() {
+        assert_eq!(parse_memory_status("VmRSS:\t10 kB\\n"), None);
+        assert_eq!(parse_memory_status("VmRSS:\tnope kB\\nVmHWM:\t1 kB"), None);
+        assert_eq!(
+            parse_memory_status("VmRSS:\t18446744073709551615 kB\\nVmHWM:\t1 kB"),
+            None
+        );
     }
 }
