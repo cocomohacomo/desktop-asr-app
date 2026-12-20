@@ -28,7 +28,11 @@ fn retry_until_durable(mut attempt: impl FnMut() -> Result<(), String>, label: &
 
 #[cfg(test)]
 mod shutdown_persistence_tests {
-    use super::retry_until_durable;
+    use super::{EditJournalWriterWait, JournalState, retry_until_durable};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn shutdown_persistence_retries_transient_failures_until_success() {
@@ -46,12 +50,57 @@ mod shutdown_persistence_tests {
         );
         assert_eq!(attempts, 2);
     }
+
+    #[test]
+    fn timed_out_writer_is_detached_without_clearing_recovery_ownership() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = Arc::clone(&finished);
+        let writer = thread::spawn(move || {
+            let _ = release_rx.recv();
+            worker_finished.store(true, Ordering::Release);
+            Ok(())
+        });
+        let path = std::env::temp_dir().join("edit-journal-timeout-retained.vdoc");
+        let mut state = JournalState {
+            writing: true,
+            writer: Some(writer),
+            writing_path: Some(path.clone()),
+            ..JournalState::default()
+        };
+
+        let started = Instant::now();
+        assert!(matches!(
+            state.wait_for_writer(Instant::now() + Duration::from_millis(10)),
+            EditJournalWriterWait::TimedOut
+        ));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(state.writer.is_none(), "timed-out handle is detached");
+        assert!(state.writing, "in-flight ownership remains pending");
+        assert_eq!(state.writing_path.as_ref(), Some(&path));
+
+        release_tx.send(()).unwrap();
+        let finished_by = Instant::now() + Duration::from_secs(1);
+        while !finished.load(Ordering::Acquire) && Instant::now() < finished_by {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            finished.load(Ordering::Acquire),
+            "detached writer can finish"
+        );
+    }
 }
 
 /// 記録の間隔（最大 5 秒, 16.26.3）。
 pub(super) const JOURNAL_TICK: Duration = Duration::from_secs(5);
 /// 記録の置き場（アプリ管理領域の中）。
 const JOURNAL_DIR: &str = "recovery";
+
+enum EditJournalWriterWait {
+    NoWriter,
+    TimedOut,
+    Finished(Result<(), String>),
+}
 
 /// 記録の状態（アクターが持つ）。
 #[derive(Debug, Default)]
@@ -66,6 +115,19 @@ pub(super) struct JournalState {
     writing_key: Option<(domain::Id16, u64)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
     applied: Vec<PathBuf>,
+}
+
+impl JournalState {
+    /// Detach a writer that misses the shared deadline without clearing its recovery ownership.
+    fn wait_for_writer(&mut self, deadline: std::time::Instant) -> EditJournalWriterWait {
+        let Some(writer) = self.writer.take() else {
+            return EditJournalWriterWait::NoWriter;
+        };
+        match super::join_worker_result_within(writer, deadline) {
+            Some(result) => EditJournalWriterWait::Finished(result),
+            None => EditJournalWriterWait::TimedOut,
+        }
+    }
 }
 
 impl Actor {
@@ -202,14 +264,15 @@ impl Actor {
     /// On timeout, retain the writing state and recovery path: a detached writer may still
     /// finish its atomic journal write, and startup recovery must not treat it as disposable.
     pub(super) fn wait_for_edit_journal(&mut self, deadline: std::time::Instant) {
-        let Some(writer) = self.journal.writer.take() else {
-            return;
-        };
-        let Some(joined) = super::join_worker_result_within(writer, deadline) else {
-            eprintln!(
-                "desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します"
-            );
-            return;
+        let joined = match self.journal.wait_for_writer(deadline) {
+            EditJournalWriterWait::NoWriter => return,
+            EditJournalWriterWait::TimedOut => {
+                eprintln!(
+                    "desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します"
+                );
+                return;
+            }
+            EditJournalWriterWait::Finished(joined) => joined,
         };
         self.journal.writing = false;
         let path = self.journal.writing_path.take();
