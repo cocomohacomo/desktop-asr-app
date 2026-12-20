@@ -43,11 +43,15 @@ impl ExportGrants {
         if !path.is_absolute() || path.file_name().is_none() {
             return None;
         }
-        let Some(parent) = path.parent() else {\n            return None;\n        };
+        let Some(parent) = path.parent() else {
+            return None;
+        };
         let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
             return None;
         };
-        let Ok(mut set) = self.0.lock() else {\n            return None;\n        };
+        let Ok(mut set) = self.0.lock() else {
+            return None;
+        };
         let Some(grant) = set.iter().find(|grant| grant.path == path).cloned() else {
             return None;
         };
