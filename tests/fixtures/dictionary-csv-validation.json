@@ -1,0 +1,92 @@
+[
+  {
+    "name": "valid minimal",
+    "csv": "用語\n議事録\n",
+    "accepted": true
+  },
+  {
+    "name": "valid kana and maximum boost",
+    "csv": "用語,読み,別名,カテゴリ,重み\n議事録,ギジロク,会議メモ,会議,10\n",
+    "accepted": true
+  },
+  {
+    "name": "valid exponent boost",
+    "csv": "用語,重み\n語,1e1\n",
+    "accepted": true
+  },
+  {
+    "name": "invalid latin reading",
+    "csv": "用語,読み\n語,ABC\n",
+    "accepted": false
+  },
+  {
+    "name": "invalid digit reading",
+    "csv": "用語,読み\n語,123\n",
+    "accepted": false
+  },
+  {
+    "name": "term over 64 characters",
+    "csv": "用語\nあああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ\n",
+    "accepted": false
+  },
+  {
+    "name": "reading over 64 characters",
+    "csv": "用語,読み\n語,あああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ\n",
+    "accepted": false
+  },
+  {
+    "name": "alias over 64 characters",
+    "csv": "用語,別名\n語,あああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ\n",
+    "accepted": false
+  },
+  {
+    "name": "category over 64 characters",
+    "csv": "用語,カテゴリ\n語,あああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああああ\n",
+    "accepted": false
+  },
+  {
+    "name": "more than 16 aliases",
+    "csv": "用語,別名\n語,別0、別1、別2、別3、別4、別5、別6、別7、別8、別9、別10、別11、別12、別13、別14、別15、別16\n",
+    "accepted": false
+  },
+  {
+    "name": "zero boost",
+    "csv": "用語,重み\n語,0\n",
+    "accepted": false
+  },
+  {
+    "name": "boost over 10",
+    "csv": "用語,重み\n語,10.1\n",
+    "accepted": false
+  },
+  {
+    "name": "hex boost",
+    "csv": "用語,重み\n語,0x10\n",
+    "accepted": false
+  },
+  {
+    "name": "control character in category",
+    "csv": "用語,カテゴリ\n語,分類\u0001\n",
+    "accepted": false
+  },
+  {
+    "name": "alias equals term",
+    "csv": "用語,別名\n語,語\n",
+    "accepted": false
+  },
+  {
+    "name": "duplicate term",
+    "csv": "用語\n語\n語\n",
+    "accepted": false
+  },
+  {
+    "name": "newline in quoted term",
+    "csv": "用語\n\"複数\n行\"\n",
+    "accepted": false
+  },
+  {
+    "name": "boost underflows to zero as f32",
+    "csv": "用語,重み\n語,1e-50\n",
+    "accepted": false
+  }
+]
