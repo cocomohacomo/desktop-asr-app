@@ -365,10 +365,15 @@ fn actor_rejects_duplicate_sequence_after_candidate_scan() {
     });
 
     let mut bytes = std::fs::read(&fixture.journal_path).unwrap();
-    let payload_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
-    let first_record_len = 40 + payload_len;
-    assert!(bytes.len() >= first_record_len);
-    let first_record = bytes[..first_record_len].to_vec();
+    // The fixture contains exactly one record. Locate its magic after the file
+    // preamble and duplicate the complete encoded record, without decoding the
+    // private binary header layout in this integration test.
+    let record_start = bytes
+        .windows(4)
+        .position(|window| window == b"ASRJ")
+        .expect("fixture must contain one encoded journal record");
+    let first_record = bytes[record_start..].to_vec();
+    assert!(!first_record.is_empty());
     bytes.extend_from_slice(&first_record);
     std::fs::write(&fixture.journal_path, bytes).unwrap();
 
