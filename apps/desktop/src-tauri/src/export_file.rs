@@ -7,7 +7,10 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+static EXPORT_TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// 保存ダイアログで選ばれたパスと、選択時点の実ディレクトリ。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,18 +48,14 @@ impl ExportGrants {
         if !path.is_absolute() || path.file_name().is_none() {
             return None;
         }
-        let Some(parent) = path.parent() else {
-            return None;
-        };
+        let parent = path.parent()?;
         let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
             return None;
         };
         let Ok(mut set) = self.0.lock() else {
             return None;
         };
-        let Some(grant) = set.iter().find(|grant| grant.path == path).cloned() else {
-            return None;
-        };
+        let grant = set.iter().find(|grant| grant.path == path).cloned()?;
         set.remove(&grant);
         (grant.canonical_parent == canonical_parent).then_some(grant.canonical_parent)
     }
@@ -92,6 +91,7 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
 }
 
 /// 一時ファイルに書いてから置き換える。
+#[cfg(test)]
 pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
     write_atomically_in_parent(path, data, None)
 }
@@ -149,14 +149,12 @@ pub fn write_atomically_in_parent(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
     let mut temp_path = None;
     let result = (|| {
         // 固有名を create_new で確保し、予測可能な固定名の残骸を削除しない。
         let mut file = None;
         for _ in 0..128 {
-            let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+            let serial = EXPORT_TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
             let mut temp_name = std::ffi::OsString::from(".");
             temp_name.push(name);
             temp_name.push(format!(".{}-{serial}.tmp", std::process::id()));
@@ -171,7 +169,7 @@ pub fn write_atomically_in_parent(
                     file = Some(created);
                     break;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
                 Err(error) => return Err(error),
             }
         }
