@@ -1,0 +1,188 @@
+# P0-2 残作業台帳
+
+更新日: 2026-12-20  
+基準 main SHA: `268f82643aa64a1ad0529232d0626b4e03d37a92`  
+直近マージ: [PR #141](https://github.com/cocomohacomo/desktop-asr-app/pull/141)
+
+この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
+
+## 1. 現在地
+
+### マージ済み・CI確認済み
+
+| PR | 内容 | 状態 |
+|---|---|---|
+| #135 | ジャーナルメタデータ書き込み・sync前の障害注入 | main |
+| #136 | ジャーナルwriter待機結果とdeadline処理。timeout後もwriter所有状態を保持 | main |
+| #137 | writer完了までプロジェクトロックを保持 | main |
+| #139 | 新しいCoreHandleでの再起動後Recovery候補検出 | main |
+| #140 | 遅延writerのpublish中もプロジェクトロックを保持するテスト | main |
+| #141 | OS子プロセスを強制終了し、新プロセスでstale lockを回収してジャーナルを継続するテスト | main |
+
+PR #141 は Linux Rust、Windows Rust、Frontend の3ジョブがすべて成功した後、2026-12-20に squash merge した。merge commit は `268f82643aa64a1ad0529232d0626b4e03d37a92`。
+
+CI証跡: [PR #141 workflow run #50626401099](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50626401099)
+
+PR #141 のテストは各永続化fault pointで、writerプロセスが実ロックを保持した状態からkillされるケースを扱う。新しいOSプロセスがstale lockを回収し、最後の完全なgenerationを読み、次generationを書き込んでロックを解放することを確認する。
+
+### 重要な境界
+
+- CIのOS子プロセス試験は、実機での電源断・OSクラッシュ・ストレージ障害を保証しない。
+- CoreHandleの同一プロセス内再生成テストと、journal単体のOSプロセスkillテストは存在する。
+- 両者を実際のActor/CoreHandle shutdown経路から再起動Recoveryまで通すend-to-end統合テストは、引き続き必要。
+- 既存のJ3/J4/J5設計・実装計画は `apr-02-j3-j4-restart-recovery-implementation-plan.md` を参照する。ここではその全体計画と重複させず、今回のP0-2終了・復旧経路の残件を管理する。
+
+## 2. P0 残作業
+
+### P0-2-01: CoreHandle shutdownからOSプロセス再起動までの統合テスト
+
+状態: 未完了 / 最優先
+
+実装・検証内容:
+- CoreHandle/Actorの通常shutdownを起点にする。
+- edit journal writerを意図的にブロックし、共有shutdown deadlineを超過させる。
+- writer未完了の間、プロジェクトロックとjournal ownershipが維持されることを確認する。
+- 子プロセスを外部からkillし、Dropや正常shutdownが走らない経路を通す。
+- 新しいOSプロセスから同じapp-data/projectを開き、stale lock回収とRecovery候補検出を行う。
+- Recovery候補のowner/session/generation/journal identity、cursor、generation、snapshot bytesが期待値と一致することを確認する。
+
+完了条件:
+- Linux/Windowsで同じ契約を検証する。
+- lockがwriter未完了中に解放されない。
+- プロセスkill後にのみstale lockが回収される。
+- 新プロセスのRecovery結果が最後の完全な永続化状態と一致する。
+- テストがsleep依存や時間競合に依存せず、同期barrier/channelで決定的に制御される。
+
+### P0-2-02: shutdown deadlineとcleanupの競合・境界条件
+
+状態: 未完了
+
+実装・検証内容:
+- shared deadlineを超過したwriter handleのdetach後もwriting/path/key状態が保持されること。
+- cleanup_active_markersのretry中はproject lockを解放しないこと。
+- recording tailのpersist retryとjournal writeが同時に発生した場合の順序とdurability。
+- deadline到達時にcleanupが未完了なら、ロックを安全側に保持すること。
+- writer panic/error、marker削除失敗、snapshot sync/rename失敗のそれぞれで状態が失われないこと。
+
+完了条件:
+- timeoutを「永続化完了」と誤認しない。
+- writerまたはmarker cleanupが未完了の間、ロック所有権が維持される。
+- 再起動後に完全な世代のみが採用され、不完全世代は fail-closed となる。
+
+### P0-2-03: CoreHandle Recovery候補からユーザー操作までの統合
+
+状態: 一部基盤あり、Actor command orchestration未完了
+
+実装・検証内容:
+- 起動時のread-only Recovery candidate scan。
+- 候補選択後の再open/revalidationとTOCTOU防止。
+- ActiveからInterruptedへのdurable boundary save。
+- append-only replayとcursor連続性検査。
+- 最終snapshot save/reopen verification。
+- 失敗時にjournal/owner sidecarを削除せず、再試行可能な状態を維持する。
+
+完了条件:
+- candidate scan、boundary save、replay、final saveがActor/CoreHandleの実際のcommand経路で連結される。
+- duplicate、cursor gap/ahead、epoch mismatch、journal changed/corrupt、owner mismatchをfail-closedで処理する。
+- durable saveの確認前にRecovery完了を通知しない。
+- UI triggerはCursor UI workstreamと契約を合わせ、UI未統合を完了扱いにしない。
+
+### P0-2-04: 異常終了後のファイル・メタデータ整合性
+
+状態: 部分確認済み、組み合わせ試験が残る
+
+検証対象:
+- journal generationとsnapshot generation/cursorの整合性。
+- owner sidecarとproject lockの残存・回収。
+- atomic replace前後、file sync、directory sync、reopen verificationの各障害点。
+- temp file、backup、markerの残存状態。
+- stale lockのowner process identity再利用・PID再利用・別projectの誤回収防止。
+- recoveryを繰り返しても重複適用・データ消失・source journal削除が発生しないこと。
+
+完了条件:
+- 各障害点の前後で許容されるディスク状態を明文化し、テストで照合する。
+- cleanupはdurableな最終状態確認後に限る。
+- recovery再実行が冪等である。
+
+## 3. P1 残作業
+
+### P1-01: 複数project・複数writerの競合
+
+- 別projectのlock/journal操作が互いに干渉しない。
+- 同一projectへの二重writerは一方のみが所有し、他方は安全に待機または拒否される。
+- stale lock回収が別project・別プロセスの有効lockを奪わない。
+- 長時間writerとshutdown/recoveryの競合をstress testする。
+
+### P1-02: リソース・性能・長時間安定性
+
+- 大量journal event、長時間録音、長い編集履歴でのメモリ上限。
+- journal scan/recoveryの時間計測と上限。
+- 同期書き込み、fsync、atomic replaceのレイテンシ。
+- repeated recovery、writer timeout、cleanup retryによるthread/handle/file descriptorのリーク。
+- 大容量ファイル・低速ストレージ・空き容量不足時の挙動。
+
+### P1-03: エラー分類・運用診断
+
+- lock busy、stale lock、permission denied、disk full、corrupt journal、changed journal、writer panicを型付きエラーとして区別する。
+- Recovery候補が出ない/未解決になる理由をユーザーに安全に説明できる診断情報へ接続する。
+- 機密情報や本文をログへ出さない。
+- retry可能/不可の分類をUI/Actor契約に反映する。
+
+## 4. 実機検証（CIの代替ではない）
+
+状態: 未完了
+
+Windows実機を中心に、以下をRelease成果物で実施する。各結果は試験したcommit SHA、成果物SHA-256、OS/ファイルシステム、手順、ログとセットで記録する。
+
+- 録音中・編集writer中のアプリ強制終了と再起動。
+- shutdown中にwriterが遅延する条件での終了・再起動。
+- OS再起動、サインアウト、プロセスkill後のRecovery候補表示。
+- Recovery適用、キャンセル、再起動後の再試行。
+- ディスク空き容量不足・書き込み権限喪失・外付け/ネットワーク相当の低速ストレージ。
+- 長時間録音・大量編集後の復旧と本文/音声/カーソルの整合性。
+- 連続した異常終了・再起動での重複・欠落・ロック残留の確認。
+
+実機試験の判定は `docs/acceptance-ledger.md` に試験SHAと証跡を記録する。CI greenを実機PASSに読み替えない。
+
+## 5. 次の実装順序
+
+1. **P0-2-01** CoreHandle shutdownからOS process kill/restart Recoveryまでの統合テスト。
+2. **P0-2-02** shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。
+3. **P0-2-03** Actor/CoreHandleのRecovery command orchestrationを実装し、boundary save/replay/final saveを統合。
+4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。
+5. P0全項目をLinux/Windows CIで通過させる。
+6. P1の競合・性能・診断を実装。
+7. Release成果物で実機検証し、acceptance ledgerを更新する。
+
+各ステップは、実装前に対象APIと既存テストを読み、変更範囲を限定する。CI投入前に少なくとも以下を実施する。
+
+- 変更差分全体のレビュー（設計/所有権/並行性/エラー処理）。
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets --all-features --locked`
+- `cargo test --workspace --all-features --locked`
+- `bash tools/check-no-network.sh`（Unix）
+- `pnpm typecheck`、`pnpm test`、`pnpm build`（UI/Frontend変更時）
+- Linux・Windows・FrontendのGitHub Actions全ジョブを、対象head SHAで確認する。
+
+## 6. 既知のCI失敗パターン
+
+PR #141の初回CIでは、Linux/Windows双方の `cargo fmt --all --check` がRustテスト内の折り返し差分で失敗した。原因はコードロジックではなくrustfmt未適用。修正コミット `d4668ed0ab05f95fd331cbcb1b4f204b804203c6` で整形し、同SHAのLinux Rust、Windows Rust、Frontendがすべて成功した。
+
+再発防止:
+- Rustテスト追加後も必ず `cargo fmt --all` を実行する。
+- format diffをレビューしてからCIへ投入する。
+- CI失敗時は最初に失敗stepとログを確認し、後続stepが未実行なら未検証と明記する。
+- 過去SHAの成功を現在SHAの成功として扱わない。
+
+## 7. 完了判定
+
+P0-2は次のすべてを満たすまで完了扱いにしない。
+
+- P0-2-01〜04が実装され、Linux/WindowsでCI green。
+- CoreHandle shutdown/restart recoveryの統合テストが存在する。
+- durable boundary/final save前に成功通知しない。
+- writer/cleanup未完了中にproject lockを解放しない。
+- recoveryの再実行で重複・欠落・source journal喪失がない。
+- Release成果物で実機検証を実施し、acceptance ledgerに証跡を残す。
+
+本台帳は実装の進捗に合わせて更新し、完了した項目は根拠となるPR/commit/test名を付けて状態を変更する。
