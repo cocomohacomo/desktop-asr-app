@@ -444,9 +444,8 @@ mod stop_spawn_fault_tests {
         let closure_ran = AtomicBool::new(false);
         crate::fault::arm("recording.stop_spawn", 1);
 
-        let result = recording_stop_spawn_permitted().and_then(|()| {
+        let result = recording_stop_spawn_permitted().map(|()| {
             closure_ran.store(true, Ordering::Release);
-            Ok(())
         });
         crate::fault::disarm();
 
