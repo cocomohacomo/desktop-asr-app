@@ -258,3 +258,12 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Fix: inspect the path extension and use `OsStr::eq_ignore_ascii_case("tmp")`, following Clippy's platform-safe recommendation. This also matches Windows filesystem extension semantics.
 - Fix commit: `552aa9167cc2984a31bca109102c78cba9e1de4b`. Re-run Linux/Windows Rust, Frontend, and Docs against this exact head.
 - Prevention: after adding filesystem-path assertions, prefer `Path::extension()` with case-insensitive comparison over string suffix checks. Run the full Clippy command before CI.
+
+
+### PR #146 Windows restart-recovery failure follow-up
+
+- Second CI run exposed a separate Windows integration failure in `actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal` (167 passed, 1 failed). The failing assertion was startup RecoveryView.project_path: expected the original `.vdoc`, observed `None`, in the save-hang/forced-restart path.
+- The journal snapshot itself was readable, but the recovery metadata lacked the original project binding. This would downgrade a recoverable existing-project edit journal to an unbound draft, so the assertion is retained; it is not weakened.
+- Root-cause hardening: at shutdown, if the Core-derived journal metadata has no `vdoc_path`, populate it from the actor's still-owned project lock path. The held lock is the authoritative project identity while an in-flight save has not yet completed. Existing non-empty Core path remains preferred.
+- Fix commit: `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`. CI pending.
+- Follow-up review: confirm that the lock path is retained for all Save/SaveAs shutdown states and add an explicit test for metadata fallback if the integration test does not cover the state deterministically.
