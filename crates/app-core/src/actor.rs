@@ -3702,12 +3702,11 @@ mod shutdown_cleanup_tests {
         );
 
         let recoveries = loop {
-            match event_rx
+            if let contract::CoreEvent::RecoveriesChanged { recoveries } = event_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("restarted CoreHandle must publish startup recovery candidates")
             {
-                contract::CoreEvent::RecoveriesChanged { recoveries } => break recoveries,
-                _ => {}
+                break recoveries;
             }
         };
         assert_eq!(
