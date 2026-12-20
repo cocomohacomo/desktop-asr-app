@@ -8,6 +8,43 @@ import type { DictionaryTerm } from "@desktop-asr/contract";
 
 export const CSV_HEADER = ["用語", "読み", "表示ゆらぎ", "カテゴリ", "重み"] as const;
 
+const MAX_TEXT_CHARS = 64;
+const MAX_ALIASES = 16;
+const MAX_BOOST = 10;
+const KANA = /^[\u3041-\u3096\u309D-\u309F\u30A1-\u30FA\u30FC-\u30FF]+$/u;
+
+/** Rust store::check_term と同じ入力境界を Mock/UI 側でも検査する。 */
+export function dictionaryTermProblem(term: DictionaryTerm): string | null {
+  const checkText = (value: string, label: string): string | null => {
+    if (!value.trim()) return `${label}は空にできません。`;
+    if (Array.from(value).length > MAX_TEXT_CHARS) return `${label}は ${MAX_TEXT_CHARS} 文字までです。`;
+    if (/\p{Cc}/u.test(value)) return `${label}に改行・タブなどの制御文字は使えません。`;
+    return null;
+  };
+  const termProblem = checkText(term.term, "用語");
+  if (termProblem) return termProblem;
+  if (term.reading !== null) {
+    const readingProblem = checkText(term.reading, "読み");
+    if (readingProblem) return readingProblem;
+    if (!KANA.test(term.reading)) return "読みはひらがなかカタカナで書きます。";
+  }
+  if (term.aliases.length > MAX_ALIASES) return `別名は 1 語に ${MAX_ALIASES} 個までです。`;
+  for (const alias of term.aliases) {
+    const aliasProblem = checkText(alias, "別名");
+    if (aliasProblem) return aliasProblem;
+    if (alias === term.term) return "別名が用語と同じです。";
+  }
+  if (term.category !== null) {
+    const categoryProblem = checkText(term.category, "カテゴリ");
+    if (categoryProblem) return categoryProblem;
+  }
+  if (term.boost !== null && !(Number.isFinite(term.boost) && term.boost > 0 && term.boost <= MAX_BOOST)) {
+    return `重みは 0 より大きく ${MAX_BOOST} 以下です。`;
+  }
+  return null;
+}
+
+
 function csvCell(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
@@ -107,12 +144,17 @@ export function parseCsvTerms(text: string): DictionaryTerm[] {
         }
       }
       else {
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
+          throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
+        }
         const boost = Number(value);
         if (!Number.isFinite(boost)) throw new Error(`${index + 1} 件目: 重み「${value}」が数ではありません。`);
         term.boost = boost;
       }
     });
     if (!term.term) throw new Error(`${index + 1} 件目: 用語が空です。`);
+    const validationProblem = dictionaryTermProblem(term);
+    if (validationProblem) throw new Error(`${index + 1} 件目: ${validationProblem}`);
     if (terms.some((t) => t.term === term.term))
       throw new Error(`${index + 1} 件目: 用語「${term.term}」が重なっています。`);
     terms.push(term);
