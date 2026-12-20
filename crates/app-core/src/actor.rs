@@ -3710,7 +3710,11 @@ mod shutdown_cleanup_tests {
                 _ => continue,
             }
         };
-        assert_eq!(recoveries.len(), 1, "one orphaned edit journal must be found");
+        assert_eq!(
+            recoveries.len(),
+            1,
+            "one orphaned edit journal must be found"
+        );
         assert_eq!(
             recoveries[0].kind,
             Some(contract::RecoveryKind::Edits),
