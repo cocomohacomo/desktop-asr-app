@@ -1,7 +1,7 @@
 // 辞書の CSV・まとめて編集の行（UX-12 の拡張）。
 import type { DictionaryTerm } from "@desktop-asr/contract";
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import dictionaryCsvFixtures from "../../../../tests/fixtures/dictionary-csv-validation.json";
 import {
   allCategories,
   csvBytes,
@@ -77,9 +77,7 @@ it("カテゴリは登録順のあと、語にだけあるものを五十音順�
 
 describe("Rust/Core と Mock の辞書 CSV 検証契約", () => {
   it("共有 fixture の全ケースで受理・拒否が一致する", () => {
-    const fixtures = JSON.parse(
-      readFileSync(new URL("../../../../tests/fixtures/dictionary-csv-validation.json", import.meta.url), "utf8"),
-    ) as Array<{ name: string; csv: string; accepted: boolean }>;
+    const fixtures = dictionaryCsvFixtures as Array<{ name: string; csv: string; accepted: boolean }>;
     for (const fixture of fixtures) {
       let accepted = true;
       try { parseCsvTerms(fixture.csv); } catch { accepted = false; }
