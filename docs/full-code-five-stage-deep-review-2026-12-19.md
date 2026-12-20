@@ -445,7 +445,7 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 
 #### R4-004 CI/Stressの成功を実機受け入れと混同しない（P1・継続VERIFY）
 
-- 根拠: 現行SHAのCI #1103は確認時点でLinux RustとFrontend成功、Windows Rust実行中。acceptance ledgerのRelease実機証跡は旧SHA `bf83387`。
+- 根拠: 現行SHAのCI #1103はLinux Rust・Windows Rust・Frontendの3 jobが最終的に成功。acceptance ledgerのRelease実機証跡は旧SHA `bf83387`であり、現行SHAの実機PASSではない。
 - リファクタ: CI run SHA、release artifact SHA256、device environment、manual test evidenceを一つの台帳で結ぶ。現行SHAで未実施の実機項目をNOT RUN/BLOCKEDに保つ。
 - 受入: 出荷判定は現行Release artifactに紐付く全P0/P1実機証跡が揃うまでPASSにしない。
 
@@ -494,7 +494,7 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 - ASR symlink検査はコード構造から導いたリスク。実際のrelease stagingにsymlinkが存在した証拠はない。修正とfixture testで閉じる。
 - R1-001/R1-002はコード根拠があるため実装P0/P1。実機試験が必要な項目はコード指摘と分離し、PASSを推定しない。
 
-**第3回結論:** 30 commitの進展により、前回の主要課題は相当数が実装された。特にjournal/recovery境界、loopback accounting、subscription state machine、ASR artifact manifest、docs-only workflowは前進している。一方、Shutdown全体のbounded保証は未完成（R1-001）、ASR manifestのsymlink検査は追加堅牢化が必要（R4-001）、受け入れ台帳の現行SHA追跡も更新が必要（R5-001）。現行mainのCIはWindows Rust job完了前であり、実機受け入れも現行SHAでは未完了。出荷可とは判定しない。
+**第3回結論:** 30 commitの進展により、前回の主要課題は相当数が実装された。特にjournal/recovery境界、loopback accounting、subscription state machine、ASR artifact manifest、docs-only workflowは前進している。一方、Shutdown全体のbounded保証は未完成（R1-001）、ASR manifestのsymlink検査は追加堅牢化が必要（R4-001）、受け入れ台帳の現行SHA追跡も更新が必要（R5-001）。現行main SHAの自動CIは全3 job成功だが、実機受け入れは現行SHAでは未完了。出荷可とは判定しない。
 
 
 ### 12.5 検証結果の追記（2026-12-20）
