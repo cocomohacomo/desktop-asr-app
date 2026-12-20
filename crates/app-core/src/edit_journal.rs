@@ -765,6 +765,24 @@ mod crash_tests {
         meta.seq
     }
 
+    /// 失敗したI/O書き込みが、同じディレクトリに未回収の一時ファイルを残さない。
+    fn assert_no_staged_temps(dir: &Path, point: &str) {
+        let leftovers = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            leftovers.is_empty(),
+            "{point}: 一時ファイルが残っている: {leftovers:?}"
+        );
+    }
+
     /// P0-2-02: 期限を過ぎて手放した古い書き手が後から書き終えても、新しい世代へ戻らない。
     #[test]
     fn late_older_writer_cannot_replace_a_newer_generation() {
@@ -818,6 +836,7 @@ mod crash_tests {
             write(&path, &job(2)).unwrap();
             fault::arm(point, 1);
             assert!(write(&path, &job(3)).is_err(), "{point} で落ちる");
+            assert_no_staged_temps(&dir, point);
             let generation = recovered_generation(&dir);
             assert!(
                 generation == 2 || generation == 3,

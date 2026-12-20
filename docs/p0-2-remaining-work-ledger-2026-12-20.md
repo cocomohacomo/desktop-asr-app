@@ -1,8 +1,8 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `533ac840b97e02074157b55e872f0e8aa3a6e73d`  
-直近マージ: [PR #144](https://github.com/cocomohacomo/desktop-asr-app/pull/144)
+基準 main SHA: `637357ba4f7b03e3753096be98cf139667da3ab4`  
+直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
 
@@ -239,3 +239,31 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Windows Release実機受入は未実施。CI成功とは別ゲートとしてacceptance ledgerへ証跡を残す。
 
 - CI failure root cause/fix: cursor-ahead fixture called `advance_applied_event_cursor(2)` from an absent cursor, violating the API's contiguous advancement invariant before the Recovery command ran. Updated fixture to advance 1 then 2, preserving the intended ahead-of-journal state. Commit `b649a4868b80847882faa7a30cb7ae145d297a87`; awaiting CI.
+
+## 10. 2026-12-21 更新（PR #145 merge・P0-2-04着手）
+
+- PR #145 squash merge 済み。merge commit: `637357ba4f7b03e3753096be98cf139667da3ab4`。対象head `aea70deb1b43ab7431117ac775d1a9a710ac5236` のCIはRust Linux、Rust Windows、Frontend、Docsが全て成功。
+- P0-2-03のcommand経路異常系として、cursor gap、cursor ahead、content epoch mismatchを追加。各ケースでRecovery拒否、durable cursor不変、journal/owner sidecar保持を検証。
+- P0-2-04の次スライスを開始。編集journalのI/O fault matrixに、失敗後の同一ディレクトリ内 `.tmp` 残留がないことを追加検証する（`assert_no_staged_temps`）。既存の旧世代保持・再試行・cleanup確認と同じ各fault pointで実行する。
+- 実装コミット: `89ea3edd5ad16b6f048455aff2ab9a6531317085`。CI未実行。
+- 既知レビューリスク: backup snapshotとbackup metadataは別々にatomic replaceされる。途中失敗時にbackup pairが不一致となり得るが、primaryは変更前の完全な組として残る。現状テストはRecovery scanがprimaryを選ぶことを確認するが、backup pairの独立した保持保証は未確立。次にbackup pair publishを世代単位で検証し、必要ならmanifest/commit marker方式を設計する。
+- P0-2-04残り: owner sidecar・project lock・marker・temp/backupを含む横断kill matrix、atomic replace/file sync/directory sync/reopen fault matrix、kill後のtemp residue cleanup方針。
+- 実機Windows Release受入は未実施。CI成功とは別ゲート。
+
+
+### PR #146 CI failure follow-up
+
+- CI failed on both Rust Linux and Rust Windows at Clippy, not in runtime tests.
+- Root cause: the new temp-residue assertion compared a filename suffix with case-sensitive `str::ends_with(".tmp")`. Clippy lint `case_sensitive_file_extension_comparisons` is denied by workspace CI (`RUSTFLAGS=-D warnings`).
+- Fix: inspect the path extension and use `OsStr::eq_ignore_ascii_case("tmp")`, following Clippy's platform-safe recommendation. This also matches Windows filesystem extension semantics.
+- Fix commit: `552aa9167cc2984a31bca109102c78cba9e1de4b`. Re-run Linux/Windows Rust, Frontend, and Docs against this exact head.
+- Prevention: after adding filesystem-path assertions, prefer `Path::extension()` with case-insensitive comparison over string suffix checks. Run the full Clippy command before CI.
+
+
+### PR #146 Windows restart-recovery failure follow-up
+
+- Second CI run exposed a separate Windows integration failure in `actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal` (167 passed, 1 failed). The failing assertion was startup RecoveryView.project_path: expected the original `.vdoc`, observed `None`, in the save-hang/forced-restart path.
+- The journal snapshot itself was readable, but the recovery metadata lacked the original project binding. This would downgrade a recoverable existing-project edit journal to an unbound draft, so the assertion is retained; it is not weakened.
+- Root-cause hardening: at shutdown, if the Core-derived journal metadata has no `vdoc_path`, populate it from the actor's still-owned project lock path. The held lock is the authoritative project identity while an in-flight save has not yet completed. Existing non-empty Core path remains preferred.
+- Fix commit: `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`. CI pending.
+- Follow-up review: confirm that the lock path is retained for all Save/SaveAs shutdown states and add an explicit test for metadata fallback if the integration test does not cover the state deterministically.
