@@ -290,3 +290,70 @@ fn actor_stops_on_unmatched_normalization_and_retains_the_source_journal() {
     drop(handle);
     std::fs::remove_dir_all(fixture.data_dir).unwrap();
 }
+
+/// P0-2-03: 候補を調べた後に journal / owner sidecar が変わったら（TOCTOU）、コマンド経路は
+/// 開き直しの検査で止まり、完了を通知せず、元の journal と sidecar を残し、cursor を進めない。
+fn assert_tampered_recovery_fails_closed(label: &str, tamper: impl FnOnce(&ActiveJournalFixture)) {
+    let fixture = active_journal_fixture(label);
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+    tamper(&fixture);
+
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    if result == CommandResult::Accepted {
+        let failed = loop {
+            let event = events
+                .recv_timeout(Duration::from_secs(15))
+                .expect("tampered recovery must report a failure");
+            if let CoreEvent::Notice { code, .. } = &event {
+                assert_ne!(code, "asrRecoveryCompleted", "{label}: must not complete");
+                if code == "asrRecoveryFailed" {
+                    break event;
+                }
+            }
+        };
+        assert!(matches!(failed, CoreEvent::Notice { .. }));
+    }
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        0,
+        "{label}: the durable cursor must not advance"
+    );
+    assert!(fixture.journal_path.exists(), "{label}: journal retained");
+    assert!(
+        fixture.owner_path.exists(),
+        "{label}: owner sidecar retained"
+    );
+    drop(handle);
+    std::fs::remove_dir_all(&fixture.data_dir).unwrap();
+}
+
+#[test]
+fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
+    assert_tampered_recovery_fails_closed("journal-corrupted", |fixture| {
+        let mut bytes = std::fs::read(&fixture.journal_path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        std::fs::write(&fixture.journal_path, bytes).unwrap();
+    });
+    assert_tampered_recovery_fails_closed("journal-truncated", |fixture| {
+        std::fs::write(&fixture.journal_path, b"").unwrap();
+    });
+}
+
+#[test]
+fn actor_fails_closed_when_the_owner_sidecar_no_longer_matches() {
+    assert_tampered_recovery_fails_closed("owner-mismatch", |fixture| {
+        let other = active_journal_fixture("owner-mismatch-source");
+        std::fs::copy(&other.owner_path, &fixture.owner_path).unwrap();
+        std::fs::remove_dir_all(&other.data_dir).unwrap();
+    });
+}

@@ -87,7 +87,15 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-03: CoreHandle Recovery候補からユーザー操作までの統合
 
-状態: 一部基盤あり、Actor command orchestration未完了
+状態: コマンド経路は実装済み（`RecoverAsrJournal`）。fail-closed の網羅とUI接続が残る
+
+確認済み（`crates/app-core/tests/asr_restart_recovery.rs`）:
+- 境界保存（Active→Interrupted）・replay・最終スナップショットの検証後にのみ完了を通知し、journal と owner sidecar を残す（`actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_verified`）。
+- 未保存の変更があれば拒否（`actor_rejects_recovery_when_project_has_uncommitted_changes`）。
+- 対応の無い正規化イベントで止まり、cursor を進めない（`actor_stops_on_unmatched_normalization_and_retains_the_source_journal`）。
+- 候補を調べた後の journal の破損・切り詰め（TOCTOU）と owner sidecar の不一致で完了せず、cursor を進めず、journal と sidecar を残す（`actor_fails_closed_when_the_journal_changes_after_the_candidate_scan`、`actor_fails_closed_when_the_owner_sidecar_no_longer_matches`）。
+
+残り: duplicate・cursor gap/ahead・epoch mismatch をコマンド経路で確かめる試験、UI からの起動。
 
 実装・検証内容:
 - 起動時のread-only Recovery candidate scan。
