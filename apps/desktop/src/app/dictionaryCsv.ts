@@ -8,6 +8,7 @@ import type { DictionaryTerm } from "@desktop-asr/contract";
 
 export const CSV_HEADER = ["用語", "読み", "表示ゆらぎ", "カテゴリ", "重み"] as const;
 
+const MAX_CSV_BYTES = 16 * 1024 * 1024;
 const MAX_TEXT_CHARS = 64;
 const MAX_ALIASES = 16;
 const MAX_BOOST = 10;
@@ -197,6 +198,7 @@ export function allCategories(
 
 /** CSV のファイルの中身を文字列にする（UTF-8・BOM 付き UTF-16）。読めなければ例外。 */
 export function decodeCsvBytes(bytes: Uint8Array): string {
+  if (bytes.byteLength > MAX_CSV_BYTES) throw new Error("CSV が大きすぎます（16 MB まで）。");
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
   try {
