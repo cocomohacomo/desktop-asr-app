@@ -3707,7 +3707,7 @@ mod shutdown_cleanup_tests {
                 .expect("restarted CoreHandle must publish startup recovery candidates")
             {
                 contract::CoreEvent::RecoveriesChanged { recoveries } => break recoveries,
-                _ => {},
+                _ => {}
             }
         };
         assert_eq!(
