@@ -51,6 +51,48 @@ fn quantiles(mut values: Vec<f64>) -> Value {
     json!({ "n": values.len(), "p50": round(pick(0.5)), "p90": round(pick(0.9)), "max": round(pick(1.0)) })
 }
 
+/// Linux の現在 RSS とプロセス開始後の最大 RSS（VmHWM）。他 OS では None。
+fn process_memory_bytes() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let parse_kib = |name: &str| -> Option<u64> {
+        let value = status.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key == name).then_some(value.trim())
+        })?;
+        value.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+    };
+    Some((parse_kib("VmRSS")?, parse_kib("VmHWM")?))
+}
+
+#[derive(Default)]
+struct PressurePeak {
+    queued_samples: u64,
+    queued_frames: u64,
+    engine_pending_sec: f64,
+    events_pending: u64,
+    events_pending_payload_bytes: u64,
+    events_oldest_pending_age: Duration,
+    rss_bytes: Option<u64>,
+    hwm_bytes: Option<u64>,
+}
+
+impl PressurePeak {
+    fn observe(&mut self, stats: asr_adapter::FeedStats) {
+        self.queued_samples = self.queued_samples.max(stats.queued_samples);
+        self.queued_frames = self.queued_frames.max(stats.queued_frames);
+        self.engine_pending_sec = self.engine_pending_sec.max(stats.engine_pending_sec);
+        self.events_pending = self.events_pending.max(stats.events_pending);
+        self.events_pending_payload_bytes =
+            self.events_pending_payload_bytes.max(stats.events_pending_payload_bytes);
+        self.events_oldest_pending_age =
+            self.events_oldest_pending_age.max(stats.events_oldest_pending_age);
+        if let Some((rss, hwm)) = process_memory_bytes() {
+            self.rss_bytes = Some(self.rss_bytes.unwrap_or(0).max(rss));
+            self.hwm_bytes = Some(self.hwm_bytes.unwrap_or(0).max(hwm));
+        }
+    }
+}
+
 /// プロセスの CPU 時間（秒）。Linux 以外では取れない。
 fn cpu_seconds() -> Option<f64> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -122,9 +164,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
         let chunk = SAMPLE_RATE / 50; // 20 ms（録音デバイスの1回分）
         for (i, piece) in audio.chunks(chunk).enumerate() {
             engine.feed(piece).expect("feed");
-            let stats = engine.stats();
-            max_queued = max_queued.max(stats.queued_sec());
-            max_pending = max_pending.max(stats.engine_pending_sec);
+            pressure.observe(engine.stats());
             let due = Duration::from_secs_f64((i + 1) as f64 * chunk as f64 / SAMPLE_RATE as f64);
             if let Some(wait) = due.checked_sub(started.elapsed()) {
                 thread::sleep(wait);
@@ -134,6 +174,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
         // アプリと同じく 1 秒ずつ（未供給の上限 60 秒を超える 1 回の供給は断られる）。
         for piece in audio.chunks(SAMPLE_RATE) {
             engine.feed(piece).expect("feed");
+            pressure.observe(engine.stats());
         }
     }
     let fed = started.elapsed();
@@ -142,6 +183,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
     let cpu = cpu_before.zip(cpu_seconds()).map(|(a, b)| b - a);
     let engine_stats = engine.engine_stats().unwrap_or(Value::Null);
     let feed_stats = engine.stats();
+    pressure.observe(feed_stats);
     let destroy_started = Instant::now();
     engine.shutdown(false);
     let destroy = destroy_started.elapsed();
@@ -187,8 +229,8 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
             "final_after_speech_end_s": quantiles(final_latency),
             "first_partial_after_speech_start_s": quantiles(first_partial),
             "partial_interval_s": quantiles(intervals),
-            "max_feed_lag_s": round(max_queued),
-            "max_engine_pending_s": round(max_pending),
+            "max_feed_lag_s": round(pressure.queued_frames as f64 / SAMPLE_RATE as f64),
+            "max_engine_pending_s": round(pressure.engine_pending_sec),
         });
     }
     let normalized_latency: Vec<f64> = c
@@ -217,6 +259,26 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
         "pool_wait_s": engine_stats.get("pool_wait_sec"),
         "text_latency_max_s": engine_stats.get("text_latency_max_sec"),
         "destroy_s": round(destroy.as_secs_f64()),
+        "memory": {
+            "sampled_peak_rss_bytes": pressure.rss_bytes,
+            "process_peak_rss_bytes": pressure.hwm_bytes,
+            "sampling": if cfg!(target_os = "linux") { "procfs VmRSS/VmHWM" } else { "unavailable" },
+        },
+        "backpressure": {
+            "max_queued_samples": pressure.queued_samples,
+            "max_queued_audio_s": round(pressure.queued_frames as f64 / SAMPLE_RATE as f64),
+            "max_engine_pending_s": round(pressure.engine_pending_sec),
+            "max_events_pending": pressure.events_pending,
+            "max_events_pending_payload_bytes": pressure.events_pending_payload_bytes,
+            "max_events_oldest_pending_age_ms": round(pressure.events_oldest_pending_age.as_secs_f64() * 1000.0),
+            "skipped_samples_total": feed_stats.skipped_samples,
+            "failed_samples_total": feed_stats.failed_samples,
+            "events_pending_peak": feed_stats.events_pending_peak,
+            "events_peak_pending_payload_bytes": feed_stats.events_peak_pending_payload_bytes,
+            "events_blocked_posts_total": feed_stats.events_blocked_posts,
+            "events_blocked_time_ms_total": round(feed_stats.events_blocked_time.as_secs_f64() * 1000.0),
+            "events_handler_panics_total": feed_stats.events_handler_panics,
+        },
         "push": {
             "calls": feed_stats.push_calls,
             "mean_ms": round(feed_stats.push_total.as_secs_f64() * 1000.0 / feed_stats.push_calls.max(1) as f64),
