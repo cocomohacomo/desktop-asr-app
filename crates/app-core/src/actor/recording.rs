@@ -15,6 +15,34 @@ use super::{Actor, Message, guarded, unavailable};
 use crate::Recognizer;
 use crate::recording::RecordingStart;
 
+/// Test seam for the only fallible part before the recording-stop worker owns the recorder.
+/// Injected failures follow the same detach-and-retain-recovery path as OS spawn errors.
+fn recording_stop_spawn_permitted() -> std::io::Result<()> {
+    crate::fault::point("recording.stop_spawn").map_err(std::io::Error::other)
+}
+
+#[cfg(test)]
+mod stop_spawn_fault_tests {
+    use super::recording_stop_spawn_permitted;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn injected_spawn_failure_is_reported_before_worker_closure_runs() {
+        let closure_ran = AtomicBool::new(false);
+        crate::fault::arm("recording.stop_spawn", 1);
+
+        let result = recording_stop_spawn_permitted().and_then(|()| {
+            closure_ran.store(true, Ordering::Release);
+            Ok(())
+        });
+        crate::fault::disarm();
+
+        assert!(result.is_err());
+        assert!(!closure_ran.load(Ordering::Acquire));
+        assert!(recording_stop_spawn_permitted().is_ok());
+    }
+}
+
 impl Actor {
     /// 認識器があれば、新しい時間軸で供給を始める。
     fn recording_recognizer(&self) -> Option<Arc<dyn Recognizer>> {
@@ -158,9 +186,10 @@ impl Actor {
         // its native audio worker on the actor thread.
         let recorder = Arc::new(Mutex::new(Some(recorder)));
         let worker_recorder = Arc::clone(&recorder);
-        let spawned = thread::Builder::new()
-            .name("recording-stop".into())
-            .spawn(move || {
+        let spawned = recording_stop_spawn_permitted().and_then(|()| {
+            thread::Builder::new()
+                .name("recording-stop".into())
+                .spawn(move || {
                 let recorder = worker_recorder
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -181,7 +210,8 @@ impl Actor {
                     // reached the actor queue before JobFinished is enqueued.
                     let _ = sender.send(Message::JobFinished(job, result.err()));
                 }
-            });
+                })
+        });
         match spawned {
             Ok(worker) => self.recording_stops.push(worker),
             Err(e) => {
