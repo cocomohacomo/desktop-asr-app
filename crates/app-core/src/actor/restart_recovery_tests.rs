@@ -36,6 +36,10 @@ struct App {
 
 impl App {
     fn start(data_dir: &Path) -> Self {
+        Self::start_with(data_dir, Duration::from_millis(20))
+    }
+
+    fn start_with(data_dir: &Path, journal_tick: Duration) -> Self {
         let handle = CoreHandle::spawn(Core::new(
             domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
             Vec::new(),
@@ -46,7 +50,7 @@ impl App {
         handle.attach(
             Services {
                 data_dir: Some(data_dir.to_path_buf()),
-                journal_tick: Some(Duration::from_millis(20)),
+                journal_tick: Some(journal_tick),
                 ..Services::default()
             },
             EngineAvailability::Ready,
@@ -160,6 +164,45 @@ fn edit_then_shutdown(work: &Path) {
     wait_until("親の指示が来ない", || work.join("exit").exists());
 }
 
+/// 子: 開いたプロジェクトを編集して保存し、保存の書き込みが止まったまま終了させる。
+/// 定期の記録は走らせない（終了時の記録だけが保存中の変更を残せる）。
+fn save_hang_then_shutdown(work: &Path) {
+    SHUTDOWN_SCALE_MS.store(300, Ordering::Relaxed);
+    let (_, data, vdoc) = paths(work);
+    std::fs::write(work.join("pid"), std::process::id().to_string()).unwrap();
+    let app = App::start_with(&data, Duration::from_secs(3600));
+    let path = vdoc.to_string_lossy().into_owned();
+    app.run(Command::OpenProject {
+        path: path.clone(),
+        discard_unsaved: None,
+    });
+    app.wait_project("開く", |p| {
+        p.path.as_deref() == Some(&path) && p.read_only.is_none()
+    });
+    app.describe("unsaved");
+    app.run(Command::Save);
+    let control = PathBuf::from(std::env::var_os(crate::fault::PAUSE_DIR_ENV).unwrap());
+    wait_until("保存の書き込みが止まる点に来ない", || {
+        control.join("reached").exists()
+    });
+    app.handle.shutdown();
+    std::fs::write(work.join("shutdown-returned"), b"").unwrap();
+    wait_until("親の指示が来ない", || work.join("exit").exists());
+}
+
+/// 親: 子が開く .vdoc を用意する（別の置き場の `CoreHandle` で保存し、ロックを外して終える）。
+fn prepare_saved_project(work: &Path) {
+    let (_, _, vdoc) = paths(work);
+    let app = App::start(&work.join("prepare-data"));
+    let path = vdoc.to_string_lossy().into_owned();
+    app.run(Command::SaveAs { path: path.clone() });
+    app.wait_project("用意の保存", |p| {
+        !p.dirty && p.path.as_deref() == Some(&path)
+    });
+    app.handle.shutdown();
+    assert!(!crate::lock::lock_path(&vdoc).exists());
+}
+
 /// 子（新しいプロセス）: 古いロックを取り戻し、残った記録を見つけて確かめ、戻して保存する。
 fn restart_and_recover(work: &Path, expected: &str) {
     let (recovery, data, vdoc) = paths(work);
@@ -255,9 +298,17 @@ fn work_dir(label: &str) -> PathBuf {
 
 /// 子を終了の直後まで進める。戻り値は（子・ロック・記録の置き場）。
 fn shut_down_child(label: &str) -> (crate::child_process::Child, PathBuf, PathBuf, PathBuf) {
-    let work = work_dir(label);
+    shut_down_child_in(work_dir(label), label, "edit", PAUSE_AT)
+}
+
+fn shut_down_child_in(
+    work: PathBuf,
+    label: &str,
+    scenario: &str,
+    pause_at: &str,
+) -> (crate::child_process::Child, PathBuf, PathBuf, PathBuf) {
     let (recovery, _, vdoc) = paths(&work);
-    let mut child = crate::child_process::spawn(TEST, "edit", &work, Some(PAUSE_AT));
+    let mut child = crate::child_process::spawn(TEST, scenario, &work, Some(pause_at));
     assert!(
         child.wait_reached(),
         "{label}: 定期の書き手が止まる点に来ない"
@@ -288,6 +339,8 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     if let Some((scenario, work)) = crate::child_process::scenario() {
         match scenario.as_str() {
             "edit" => edit_then_shutdown(&work),
+            "save-hang" => save_hang_then_shutdown(&work),
+            "restart:unsaved" => restart_and_recover(&work, "unsaved"),
             "restart:gen-1" => restart_and_recover(&work, "gen-1"),
             "restart:gen-3" => restart_and_recover(&work, "gen-3"),
             other => panic!("unknown child scenario: {other}"),
@@ -323,6 +376,22 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     std::fs::write(work.join("exit"), b"").unwrap();
     child.wait_success();
     crate::child_process::spawn(TEST, "restart:gen-3", &work, None).wait_success();
+    assert!(!lock.exists());
+    let _ = std::fs::remove_dir_all(work);
+
+    // P0-2-02: 保存の書き込みが期限までに終わらない。保存中の変更を終了時に記録し、
+    // 保存スレッドが .vdoc を後から置き換えうる間はロックを保持する。
+    let work = work_dir("save-hang");
+    prepare_saved_project(&work);
+    let (child, work, lock, recovery) =
+        shut_down_child_in(work, "save-hang", "save-hang", "project.save_write");
+    assert_eq!(
+        primary_description(&recovery).as_deref(),
+        Some("unsaved"),
+        "保存が終わらないまま終えるときは、保存中の変更を記録する"
+    );
+    child.kill();
+    crate::child_process::spawn(TEST, "restart:unsaved", &work, None).wait_success();
     assert!(!lock.exists());
     let _ = std::fs::remove_dir_all(work);
 }

@@ -511,7 +511,10 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
             .spawn(move || {
-                let result = vdoc::save(&request.target, &request.snapshot);
+                // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
+                let result = crate::fault::point("project.save_write")
+                    .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
+                    .and_then(|()| vdoc::save(&request.target, &request.snapshot));
                 // 保存した音声の手元の写し（既にあれば大きさを見るだけ）。
                 let cached = match (&result, &cache) {
                     (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {

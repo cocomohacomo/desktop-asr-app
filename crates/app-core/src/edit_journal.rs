@@ -497,6 +497,15 @@ impl Core {
             && self.recovery.journaled != Some(self.edit_key())
     }
 
+    /// 終了時に記録が要るか。保存が終わらないまま手放したとき（`save_unfinished`）は、
+    /// 保存中でも記録する（保存が永続化されたか分からず、記録が最後の写しになりうる）。
+    pub fn edit_journal_due_at_exit(&self, save_unfinished: bool) -> bool {
+        let project = self.project_state();
+        project.is_dirty()
+            && (save_unfinished || !project.is_saving())
+            && self.recovery.journaled != Some(self.edit_key())
+    }
+
     pub(crate) fn edit_key(&self) -> (Id16, u64) {
         let project = self.project_state();
         (project.project_id(), project.edits)

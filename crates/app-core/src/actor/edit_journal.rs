@@ -337,6 +337,8 @@ impl Actor {
     /// （`edit_journal::write`）。そのため、ここで最新の世代を書き終えるか、要らない記録を
     /// 片付け終えれば、残った書き手はもう記録を変えられず、待ちは解消したものとして扱う。
     /// 書く必要が無く手放した書き手だけが残るときは、待ちのまま（プロジェクトのロックを保持）。
+    /// 保存が期限までに終わらなかったときは、保存中の変更も記録する（保存が永続化されたか
+    /// 分からないまま終わると、記録が最後の写しになる）。
     pub(super) fn journal_on_exit(&mut self) {
         let current = self
             .core
@@ -359,7 +361,7 @@ impl Actor {
             }
         }
         if let Some(path) = current
-            && self.core.edit_journal_due()
+            && self.core.edit_journal_due_at_exit(self.unfinished.save)
         {
             let job = self.core.begin_edit_journal();
             // This is the last copy of unsaved user edits. Keep shutdown pending until

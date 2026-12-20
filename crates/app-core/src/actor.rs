@@ -1028,7 +1028,7 @@ struct Actor {
     /// 終了の処理で依存スレッドを待つ期限（`Shutdown` を受けたときに決める）。
     shutdown_deadline: Option<Instant>,
     /// 期限までに録音の停止が終わらなかった（占有印を残し、次の起動の復旧に任せる）。
-    recording_unfinished: bool,
+    unfinished: ShutdownUnfinished,
     /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
     feed_workers: Vec<JoinHandle<()>>,
     /// In-flight .vdoc writers. Shutdown joins them before releasing the project lock.
@@ -1079,7 +1079,7 @@ impl Actor {
             level_test: None,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
-            recording_unfinished: false,
+            unfinished: ShutdownUnfinished::default(),
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             voiceprints: None,
@@ -1425,7 +1425,7 @@ impl Actor {
                 self.finish_recording();
                 if join_workers_by(&mut self.recording_stops, deadline, "録音停止スレッド") > 0
                 {
-                    self.recording_unfinished = true;
+                    self.unfinished.recording = true;
                 }
                 return false;
             }
@@ -3158,11 +3158,14 @@ fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message
         .unwrap_or_else(|| Instant::now() + shutdown_join_budget());
     loop {
         // 保存が期限までに終わらなければ手放す（書き込みは一時ファイルで、置き換えの前に検証する）。
-        join_workers_by(
+        if join_workers_by(
             &mut actor.save_workers,
             deadline,
             "プロジェクト保存スレッド",
-        );
+        ) > 0
+        {
+            actor.unfinished.save = true;
+        }
 
         let mut processed = false;
         for message in receiver.try_iter() {
@@ -3219,7 +3222,7 @@ impl CoreHandle {
             level_test: None,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
-            recording_unfinished: false,
+            unfinished: ShutdownUnfinished::default(),
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
@@ -3273,7 +3276,7 @@ impl CoreHandle {
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
                 // it observes a marker from a recorder that has already been joined.
-                if actor.recording_unfinished {
+                if actor.unfinished.recording {
                     // 録音の停止が終わっていない。占有印を残し、次の起動で録音ファイルを
                     // 「使用中だった」として検査・復旧させる（終わったと見なさない）。
                     eprintln!(
@@ -3285,12 +3288,13 @@ impl CoreHandle {
                 // If an in-flight edit journal did not finish before the deadline, keep the
                 // project lock on disk. The stale-owner protocol releases it only after this
                 // process exits, preventing another instance from racing a late journal write.
-                let journal_write_pending = actor.journal_write_pending();
-                release_shutdown_project_lock(
-                    &mut actor.held_lock,
-                    &actor.lock_owner,
-                    journal_write_pending,
-                );
+                let hold = ShutdownLockHold {
+                    journal_write_pending: actor.journal_write_pending(),
+                    recording_unfinished: actor.unfinished.recording,
+                    save_unfinished: actor.unfinished.save,
+                    markers_left: actor.active_markers.len(),
+                };
+                release_shutdown_project_lock(&mut actor.held_lock, &actor.lock_owner, hold);
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })
@@ -3575,16 +3579,61 @@ fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> s
     Ok(())
 }
 
-/// Keep project ownership until every in-flight edit-journal write has a known outcome.
+/// 終了の期限までに終わらなかった依存スレッド。
+#[derive(Debug, Clone, Copy, Default)]
+struct ShutdownUnfinished {
+    /// 録音の停止（録音ファイルへまだ書くことがある）。
+    recording: bool,
+    /// 保存スレッド（後で .vdoc を置き換えることがある）。
+    save: bool,
+}
+
+/// 終了時に残っている、プロジェクトのファイルを後から変えうる仕事。
+///
+/// どれかが残る間はプロジェクトロックを外さない（P0-2-02）。外すと別の実行がプロジェクトを
+/// 開いた後で、期限切れの書き手が記録・.vdoc を置き換えたり、まだ動いている録音の占有印を
+/// 見て復旧を見送ったりする。ロックはこのプロセスが終わった後に、次の起動が古い所有者の
+/// ものとして確かめてから取り戻す。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+struct ShutdownLockHold {
+    /// 編集ジャーナルの書き手の結果が分からない。
+    journal_write_pending: bool,
+    /// 録音の停止が期限までに終わらなかった（録音ファイルへまだ書くことがある）。
+    recording_unfinished: bool,
+    /// 保存スレッドが期限までに終わらなかった（.vdoc をまだ置き換えることがある）。
+    save_unfinished: bool,
+    /// 外せなかった録音の占有印。
+    markers_left: usize,
+}
+
+impl ShutdownLockHold {
+    /// ロックを保持する理由（無ければ外してよい）。
+    fn reason(self) -> Option<&'static str> {
+        if self.journal_write_pending {
+            Some("編集ジャーナルの完了を確認できない")
+        } else if self.save_unfinished {
+            Some("保存の完了を確認できない")
+        } else if self.recording_unfinished {
+            Some("録音の停止が終わっていない")
+        } else if self.markers_left > 0 {
+            Some("録音ファイルの占有印が残っている")
+        } else {
+            None
+        }
+    }
+}
+
+/// Keep project ownership until every in-flight writer has a known outcome.
 fn release_shutdown_project_lock(
     held_lock: &mut Option<(PathBuf, PathBuf)>,
     owner: &crate::lock::Owner,
-    journal_write_pending: bool,
+    hold: ShutdownLockHold,
 ) {
-    if journal_write_pending {
-        eprintln!(
-            "app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します"
-        );
+    if let Some(reason) = hold.reason() {
+        if held_lock.is_some() {
+            eprintln!("app-core: {reason}ため、プロジェクトロックを復旧用に保持します");
+        }
         return;
     }
     if let Some((_, lock)) = held_lock.take() {
@@ -3663,6 +3712,52 @@ fn persist_recording_tail_before_shutdown(tail: &audio::UnsavedTail, emergency_d
 mod shutdown_cleanup_tests {
     use super::*;
 
+    fn journal_pending() -> ShutdownLockHold {
+        ShutdownLockHold {
+            journal_write_pending: true,
+            ..ShutdownLockHold::default()
+        }
+    }
+
+    /// P0-2-02: 後からプロジェクトのファイルを変えうる仕事が 1 つでも残れば、ロックを保持する。
+    #[test]
+    fn any_unfinished_shutdown_work_keeps_the_project_lock() {
+        let dir =
+            std::env::temp_dir().join(format!("app-core-shutdown-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vdoc = dir.join("meeting.vdoc");
+        std::fs::write(&vdoc, b"fixture").unwrap();
+        let owner = crate::lock::Owner::current();
+        let holds = [
+            journal_pending(),
+            ShutdownLockHold {
+                recording_unfinished: true,
+                ..ShutdownLockHold::default()
+            },
+            ShutdownLockHold {
+                save_unfinished: true,
+                ..ShutdownLockHold::default()
+            },
+            ShutdownLockHold {
+                markers_left: 1,
+                ..ShutdownLockHold::default()
+            },
+        ];
+        for hold in holds {
+            let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&vdoc, &owner) else {
+                panic!("test must acquire the project lock");
+            };
+            let mut held_lock = Some((vdoc.clone(), lock.clone()));
+            release_shutdown_project_lock(&mut held_lock, &owner, hold);
+            assert!(lock.exists(), "{hold:?}: ロックを保持する");
+            assert!(held_lock.is_some(), "{hold:?}");
+            release_shutdown_project_lock(&mut held_lock, &owner, ShutdownLockHold::default());
+            assert!(!lock.exists(), "{hold:?}: 全て終われば外す");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "app-core-shutdown-marker-{}-{name}",
@@ -3692,7 +3787,7 @@ mod shutdown_cleanup_tests {
         };
         let mut held_lock = Some((vdoc.clone(), lock.clone()));
 
-        release_shutdown_project_lock(&mut held_lock, &owner, true);
+        release_shutdown_project_lock(&mut held_lock, &owner, journal_pending());
         assert!(
             lock.exists(),
             "pending journal must retain the on-disk lock"
@@ -3702,7 +3797,7 @@ mod shutdown_cleanup_tests {
             "pending journal must retain lock ownership"
         );
 
-        release_shutdown_project_lock(&mut held_lock, &owner, false);
+        release_shutdown_project_lock(&mut held_lock, &owner, ShutdownLockHold::default());
         assert!(!lock.exists(), "resolved journal permits lock release");
         assert!(
             held_lock.is_none(),
@@ -3816,7 +3911,7 @@ mod shutdown_cleanup_tests {
             join_worker_result_within(writer, Instant::now() + Duration::from_millis(10)).is_none(),
             "writer must be detached when the shutdown deadline expires"
         );
-        release_shutdown_project_lock(&mut held_lock, &owner, true);
+        release_shutdown_project_lock(&mut held_lock, &owner, journal_pending());
         assert!(
             lock.exists(),
             "late writer must still be protected by project lock"
@@ -3829,7 +3924,7 @@ mod shutdown_cleanup_tests {
             .expect("detached writer must be able to publish its recovery snapshot");
         assert_eq!(std::fs::read(&journal).unwrap(), b"durable edit snapshot");
 
-        release_shutdown_project_lock(&mut held_lock, &owner, false);
+        release_shutdown_project_lock(&mut held_lock, &owner, ShutdownLockHold::default());
         assert!(
             !lock.exists(),
             "lock may be released after writer completion"

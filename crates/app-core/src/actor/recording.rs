@@ -204,7 +204,7 @@ impl Actor {
                     // The worker may finish its journal asynchronously; keep the recovery marker.
                     recorder.request_stop_and_detach();
                 }
-                self.recording_unfinished = true;
+                self.unfinished.recording = true;
                 if let Some(job) = job {
                     let _ = self.sender.send(Message::JobFinished(
                         job,

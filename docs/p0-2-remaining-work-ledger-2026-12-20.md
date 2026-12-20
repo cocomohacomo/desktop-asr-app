@@ -67,22 +67,18 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-02: shutdown deadlineとcleanupの競合・境界条件
 
-状態: 一部実装済み
+状態: 実装済み（Linux で確認。Windows は CI で確認する）
 
-実装済み:
+実装・確認内容:
 - 世代の順序保証: 記録の書き込みはプロセス内で作った順の番号（ticket）を持ち、公開済み・片付け済みの番号より古い書き込みは何も変えない。期限切れで手放した古い書き手が、終了時に書いた新しい世代を古い世代へ戻したり、片付けた記録を生き返らせたりしない（`edit_journal::crash_tests::late_older_writer_cannot_replace_a_newer_generation`、`late_writer_cannot_resurrect_a_removed_journal`）。
-- 終了時は期限切れの書き手が残っていても最新の世代を書く（書き手の完了を直列で待つ）。最新を書き終えるか要らない記録を片付け終えた時点で書き手はもう記録を変えられないため、待ちを解消してロックを外す。書く必要が無いまま書き手だけが残るときはロックを保持する。
+- 終了時は期限切れの書き手が残っていても最新の世代を書く（書き手の完了を直列で待つ）。最新を書き終えるか要らない記録を片付け終えた時点で書き手はもう記録を変えられないため、待ちを解消してロックを外す。書く必要が無いまま書き手だけが残るときはロックを保持する（`actor::restart_recovery_tests` の release 経路）。
 - writer panic を期限切れと区別し、書けなかったものとして扱う（終了時に書き直す）（`actor::edit_journal::shutdown_persistence_tests::panicked_writer_is_a_failed_write_not_a_pending_one`）。
-
-既存テストで確認済み:
-- shared deadlineを超過したwriter handleのdetach後もwriting/path/key状態が保持されること（`timed_out_writer_is_detached_without_clearing_recovery_ownership`）。
-- cleanup_active_markersのretryで一時的な削除失敗を越えること（`shutdown_marker_cleanup_retries_a_transient_remove_failure`）。
-
-残り:
-- cleanup_active_markersのretry中にproject lockを解放しないことを、終了経路全体で確認する。
-- recording tailのpersist retryとjournal writeが同時に発生した場合の順序とdurability。
-- deadline到達時にcleanupが未完了なら、ロックを安全側に保持すること。
-- marker削除失敗、snapshot sync/rename失敗のそれぞれで状態が失われないこと（ジャーナル単体の各fault pointは既存の crash_tests が扱う）。
+- detach 後も writing/path/key 状態を保持する（`timed_out_writer_is_detached_without_clearing_recovery_ownership`）。
+- 終了時のロック保持の判定を `ShutdownLockHold` に一本化した。編集ジャーナルの書き手・保存スレッド・録音の停止のいずれかが期限までに終わらない、または録音の占有印が残る間は、プロジェクトロックを外さない（`actor::shutdown_cleanup_tests::any_unfinished_shutdown_work_keeps_the_project_lock`）。以前は録音の停止や保存が期限切れでもロックを外しており、別の実行が開いた後で .vdoc や録音ファイルが変わりうるか、動いている録音の占有印を見て復旧を見送る余地があった。
+- 保存の書き込みが期限までに終わらないときは、保存中の変更も終了時に記録する。以前は保存中を理由に記録を省き、保存が永続化されないまま終わると変更が失われた（`actor::restart_recovery_tests` の save-hang 経路: fault point `project.save_write` で保存を止め、終了 → kill → 再起動で戻して保存するまで通す）。
+- cleanup_active_markers は全ての占有印を外し終えるまで再試行し、ロックの解放はその後に限る（同じ終了スレッドで順に実行。一時的な削除失敗は `shutdown_marker_cleanup_retries_a_transient_remove_failure`）。
+- 録音末尾の永続化（primary か緊急退避が成功するまで再試行）と終了時の記録は同じ終了スレッドで順に実行し、末尾を反映した後に記録を書く。定期の書き手とは対象ファイルが別で、記録同士はプロセス内で直列。
+- 記録の snapshot/meta の書き込み・sync・rename の各 fault point では、直前の正常な世代が残る（既存の `every_crash_point_keeps_the_last_good_generation`、`killed_writer_process_leaves_a_complete_generation`）。ディレクトリ同期を確かめられないときは失敗として扱い、書けたことにしない。
 
 完了条件:
 - timeoutを「永続化完了」と誤認しない。
@@ -167,7 +163,7 @@ Windows実機を中心に、以下をRelease成果物で実施する。各結果
 ## 5. 次の実装順序
 
 1. ~~**P0-2-01** CoreHandle shutdownからOS process kill/restart Recoveryまでの統合テスト。~~ 実装済み。
-2. **P0-2-02**（残り） shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。
+2. ~~**P0-2-02** shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。~~ 実装済み。
 3. **P0-2-03** Actor/CoreHandleのRecovery command orchestrationを実装し、boundary save/replay/final saveを統合。
 4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。
 5. P0全項目をLinux/Windows CIで通過させる。
