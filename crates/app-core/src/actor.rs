@@ -3260,11 +3260,12 @@ impl CoreHandle {
                 // If an in-flight edit journal did not finish before the deadline, keep the
                 // project lock on disk. The stale-owner protocol releases it only after this
                 // process exits, preventing another instance from racing a late journal write.
-                if actor.journal_write_pending() {
-                    eprintln!("app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します");
-                } else {
-                    actor.release_lock();
-                }
+                let journal_write_pending = actor.journal_write_pending();
+                release_shutdown_project_lock(
+                    &mut actor.held_lock,
+                    &actor.lock_owner,
+                    journal_write_pending,
+                );
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })
@@ -3524,6 +3525,23 @@ fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> s
     Ok(())
 }
 
+/// Keep project ownership until every in-flight edit-journal write has a known outcome.
+fn release_shutdown_project_lock(
+    held_lock: &mut Option<(PathBuf, PathBuf)>,
+    owner: &crate::lock::Owner,
+    journal_write_pending: bool,
+) {
+    if journal_write_pending {
+        eprintln!(
+            "app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します"
+        );
+        return;
+    }
+    if let Some((_, lock)) = held_lock.take() {
+        crate::lock::release(&lock, owner);
+    }
+}
+
 /// Keep the project lock while removing every owned marker. The owner identity is
 /// process-scoped, not actor-thread-scoped, so leaving a marker behind and releasing the
 /// project lock could make another application instance treat it as live until this whole
@@ -3608,6 +3626,39 @@ mod shutdown_cleanup_tests {
             crate::recovery::create_active_marker(&journal, &crate::lock::Owner::current())
                 .unwrap();
         (dir, journal, marker)
+    }
+
+    #[test]
+    fn shutdown_keeps_project_lock_until_edit_journal_writer_is_resolved() {
+        let dir =
+            std::env::temp_dir().join(format!("app-core-shutdown-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vdoc = dir.join("meeting.vdoc");
+        std::fs::write(&vdoc, b"fixture").unwrap();
+        let owner = crate::lock::Owner::current();
+        let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&vdoc, &owner) else {
+            panic!("test must acquire the project lock");
+        };
+        let mut held_lock = Some((vdoc.clone(), lock.clone()));
+
+        release_shutdown_project_lock(&mut held_lock, &owner, true);
+        assert!(
+            lock.exists(),
+            "pending journal must retain the on-disk lock"
+        );
+        assert!(
+            held_lock.is_some(),
+            "pending journal must retain lock ownership"
+        );
+
+        release_shutdown_project_lock(&mut held_lock, &owner, false);
+        assert!(!lock.exists(), "resolved journal permits lock release");
+        assert!(
+            held_lock.is_none(),
+            "released lock ownership must be cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
