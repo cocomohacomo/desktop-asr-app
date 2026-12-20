@@ -106,8 +106,8 @@ export function TermGrid({
           <span className={styles.number} role="columnheader" aria-colindex={1}>
             #
           </span>
-          {GRID_COLUMNS.map((c) => (
-            <span key={c} className={styles.cellHead} role="columnheader">
+          {GRID_COLUMNS.map((c, columnIndex) => (
+            <span key={c} className={styles.cellHead} role="columnheader" aria-colindex={columnIndex + 2}>
               {HEADINGS[c].label}
             </span>
           ))}
@@ -116,6 +116,7 @@ export function TermGrid({
         <div
           ref={body}
           className={styles.body}
+          role="rowgroup"
           style={{ maxHeight }}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         >
@@ -128,16 +129,17 @@ export function TermGrid({
               <div
                 key={row.key}
                 role="row"
+                aria-rowindex={index + 2}
                 className={[styles.row, rowProblem ? styles.bad : "", blank ? styles.blank : ""]
                   .filter(Boolean)
                   .join(" ")}
                 title={rowProblem}
               >
                 <span className={styles.number} role="rowheader" aria-colindex={1}>{blank ? "+" : index + 1}</span>
-                {GRID_COLUMNS.map((column) => (
+                {GRID_COLUMNS.map((column, columnIndex) => (
+                  <div key={column} className={styles.gridCell} role="gridcell" aria-colindex={columnIndex + 2}>
                   <input
-                    key={column}
-                    role="cell"
+                    role="textbox"
                     className={styles.cell}
                     data-row={index}
                     data-col={column}
@@ -167,8 +169,9 @@ export function TermGrid({
                       }
                     }}
                   />
+                  </div>
                 ))}
-                <span className={styles.action}>
+                <span className={styles.action} role="gridcell" aria-colindex={GRID_COLUMNS.length + 2}>
                   {!blank && (
                     <button
                       type="button"
