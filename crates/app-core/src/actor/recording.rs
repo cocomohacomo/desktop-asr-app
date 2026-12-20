@@ -190,26 +190,26 @@ impl Actor {
             thread::Builder::new()
                 .name("recording-stop".into())
                 .spawn(move || {
-                let recorder = worker_recorder
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                let Some(recorder) = recorder else {
-                    return;
-                };
-                // Stop and join the recorder first. Its Stopped event is enqueued before
-                // Finalization begins, so the actor can persist the captured tail while
-                // native inference drains on this worker thread.
-                recorder.stop();
-                if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                    let result = guarded(&sender, generation, || recognizer.finish());
-                    if result.is_ok() {
-                        let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+                    let recorder = worker_recorder
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(recorder) = recorder else {
+                        return;
+                    };
+                    // Stop and join the recorder first. Its Stopped event is enqueued before
+                    // Finalization begins, so the actor can persist the captured tail while
+                    // native inference drains on this worker thread.
+                    recorder.stop();
+                    if let (Some(job), Some(recognizer)) = (job, recognizer) {
+                        let result = guarded(&sender, generation, || recognizer.finish());
+                        if result.is_ok() {
+                            let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+                        }
+                        // Recognizer::finish is a delivery barrier: all Final callbacks have
+                        // reached the actor queue before JobFinished is enqueued.
+                        let _ = sender.send(Message::JobFinished(job, result.err()));
                     }
-                    // Recognizer::finish is a delivery barrier: all Final callbacks have
-                    // reached the actor queue before JobFinished is enqueued.
-                    let _ = sender.send(Message::JobFinished(job, result.err()));
-                }
                 })
         });
         match spawned {
