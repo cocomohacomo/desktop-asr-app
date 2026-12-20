@@ -1,6 +1,6 @@
 # P0-2 残作業台帳
 
-更新日: 2026-12-20  
+更新日: 2026-12-21  
 基準 main SHA: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`  
 直近マージ: [PR #143](https://github.com/cocomohacomo/desktop-asr-app/pull/143)
 
