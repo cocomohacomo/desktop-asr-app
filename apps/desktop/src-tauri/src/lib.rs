@@ -583,10 +583,16 @@ fn write_export_file(
         return Err("書き出す内容がありません".into());
     };
     let prompt_mode = std::env::var_os("DESKTOP_ASR_PATH_PROMPT").is_some();
-    if !prompt_mode && !grants.take(&path) {
-        return Err("書き出し先を選び直してください".into());
-    }
-    export_file::write_atomically(&path, data)
+    let expected_parent = if prompt_mode {
+        None
+    } else {
+        Some(
+            grants
+                .take(&path)
+                .ok_or_else(|| "書き出し先を選び直してください".to_string())?,
+        )
+    };
+    export_file::write_atomically_in_parent(&path, data, expected_parent.as_deref())
         .map_err(|error| format!("書き出せませんでした: {error}"))
 }
 

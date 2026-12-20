@@ -458,15 +458,23 @@ impl Actor {
     }
 
     /// 終了時: 処理中の Job を止めて中断と記録する（記録してから終える, 16.16）。
-    pub(super) fn batch_on_exit(&mut self) {
+    pub(super) fn batch_on_exit(&mut self, deadline: std::time::Instant) {
         self.stop_running(StopReason::Shutdown);
         if let Some(mut running) = self.batch.running.take() {
             let outcome = running
                 .handle
                 .take()
-                .and_then(|h| h.join().ok())
-                .unwrap_or(JobOutcome::Stopped);
-            self.record_outcome(&running.id, &outcome, running.reason);
+                .and_then(|handle| super::join_worker_result_within(handle, deadline));
+            if let Some(outcome) = outcome {
+                self.record_outcome(&running.id, &outcome, running.reason);
+            } else {
+                // Keep the durable DB state as Running. Startup recovery can mark it
+                // Interrupted after the detached worker has stopped; do not race its writes.
+                eprintln!(
+                    "app-core: batch job {} exceeded the shutdown deadline; leaving it for startup recovery",
+                    running.id
+                );
+            }
         }
     }
 

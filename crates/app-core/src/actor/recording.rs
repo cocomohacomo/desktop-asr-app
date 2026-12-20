@@ -15,6 +15,12 @@ use super::{Actor, Message, guarded, unavailable};
 use crate::Recognizer;
 use crate::recording::RecordingStart;
 
+/// Test seam for the only fallible part before the recording-stop worker owns the recorder.
+/// Injected failures follow the same detach-and-retain-recovery path as OS spawn errors.
+fn recording_stop_spawn_permitted() -> std::io::Result<()> {
+    crate::fault::point("recording.stop_spawn").map_err(std::io::Error::other)
+}
+
 impl Actor {
     /// 認識器があれば、新しい時間軸で供給を始める。
     fn recording_recognizer(&self) -> Option<Arc<dyn Recognizer>> {
@@ -152,36 +158,58 @@ impl Actor {
         let job = self.core.recording().and_then(|r| r.job);
         let recognizer = job.and(self.services.recognizer.clone());
         let sender = self.sender.clone();
-        let fallback_sender = self.sender.clone();
-        let fallback_recognizer = recognizer.clone();
         let generation = self.engine.generation();
-        let spawned = thread::Builder::new()
-            .name("recording-stop".into())
-            .spawn(move || {
-                // Stop and join the recorder first. Its Stopped event is enqueued before
-                // Finalization begins, so the actor can persist the captured tail while
-                // native inference drains on this worker thread.
-                recorder.stop();
-                if let (Some(job), Some(recognizer)) = (job, recognizer) {
-                    let result = guarded(&sender, generation, || recognizer.finish());
-                    if result.is_ok() {
-                        let _ = sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+        // Keep ownership outside the spawn closure until spawn succeeds. Builder::spawn drops
+        // the closure on failure; directly capturing Recorder would run Recorder::drop and join
+        // its native audio worker on the actor thread.
+        let recorder = Arc::new(Mutex::new(Some(recorder)));
+        let worker_recorder = Arc::clone(&recorder);
+        let spawned = recording_stop_spawn_permitted().and_then(|()| {
+            thread::Builder::new()
+                .name("recording-stop".into())
+                .spawn(move || {
+                    let recorder = worker_recorder
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(recorder) = recorder else {
+                        return;
+                    };
+                    // Stop and join the recorder first. Its Stopped event is enqueued before
+                    // Finalization begins, so the actor can persist the captured tail while
+                    // native inference drains on this worker thread.
+                    recorder.stop();
+                    if let (Some(job), Some(recognizer)) = (job, recognizer) {
+                        let result = guarded(&sender, generation, || recognizer.finish());
+                        if result.is_ok() {
+                            let _ =
+                                sender.send(Message::InputModeUsed(recognizer.input_mode_used()));
+                        }
+                        // Recognizer::finish is a delivery barrier: all Final callbacks have
+                        // reached the actor queue before JobFinished is enqueued.
+                        let _ = sender.send(Message::JobFinished(job, result.err()));
                     }
-                    // Recognizer::finish is a delivery barrier: all Final callbacks have
-                    // reached the actor queue before JobFinished is enqueued.
-                    let _ = sender.send(Message::JobFinished(job, result.err()));
-                }
-            });
+                })
+        });
         match spawned {
             Ok(worker) => self.recording_stops.push(worker),
             Err(e) => {
-                // The failed spawn drops its closure, which drops/stops and joins the
-                // recorder. Finalize synchronously as a last-resort path so Final events
-                // still pass through the same delivery barrier before JobFinished.
-                eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
-                if let (Some(job), Some(recognizer)) = (job, fallback_recognizer) {
-                    let result = guarded(&fallback_sender, generation, || recognizer.finish());
-                    let _ = fallback_sender.send(Message::JobFinished(job, result.err()));
+                eprintln!("app-core: 録音停止workerを起動できません: {e}");
+                if let Some(recorder) = recorder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    // Never run Recorder::drop or Recognizer::finish on the actor thread.
+                    // The worker may finish its journal asynchronously; keep the recovery marker.
+                    recorder.request_stop_and_detach();
+                }
+                self.recording_unfinished = true;
+                if let Some(job) = job {
+                    let _ = self.sender.send(Message::JobFinished(
+                        job,
+                        Some("録音停止workerを起動できませんでした。録音ジャーナルを復旧対象として保持します。".into()),
+                    ));
                 }
             }
         }
@@ -403,5 +431,26 @@ fn feed_live(recognizer: &dyn Recognizer, pcm: Vec<f32>, channels: u16) -> Resul
         recognizer.feed_live_channels(pcm, channels)
     } else {
         recognizer.feed_live(pcm)
+    }
+}
+
+#[cfg(test)]
+mod stop_spawn_fault_tests {
+    use super::recording_stop_spawn_permitted;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn injected_spawn_failure_is_reported_before_worker_closure_runs() {
+        let closure_ran = AtomicBool::new(false);
+        crate::fault::arm("recording.stop_spawn", 1);
+
+        let result = recording_stop_spawn_permitted().map(|()| {
+            closure_ran.store(true, Ordering::Release);
+        });
+        crate::fault::disarm();
+
+        assert!(result.is_err());
+        assert!(!closure_ran.load(Ordering::Acquire));
+        assert!(recording_stop_spawn_permitted().is_ok());
     }
 }

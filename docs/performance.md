@@ -87,3 +87,24 @@ GPT-REV-005/006（2026-12-18）で次を変え、どの操作も約半分にな�
   数マイクロ秒で、0.1% に届かない。所有権を移す API に変える複雑さに見合わないため変えない。
 - PERF-005（`NativeSamples::to_mono` の一時メモリ）: 製品のコードからは呼ばれていない（試験と PoC のみ。
   製品の取り込みは読み出したブロックごとに `recognition.rs` の `mix_down` で mono にする）。対応なし。
+
+
+## ASR 長時間負荷・メモリ/バックプレッシャー計測（R2-002）
+
+`asr-bench` の realtime モードは、音声を実時間で供給しながら次を JSON 出力する。
+
+- Linux のサンプル済み peak RSS（約1秒間隔）とプロセス生存期間の VmHWM
+- ASR 未供給キューの peak samples / seconds と engine pending seconds
+- EventPump の pending 件数、payload bytes、最古イベント年齢の peak
+- skipped/failed samples、blocked posts/time、handler panic の累積値
+- push 回数・最大時間・50ms超過回数、Final 件数と baseline 一致
+
+例: 5秒程度の試験音声を12回連結し、約60秒の実時間負荷を行う場合:
+
+```bash
+cargo run --release -p asr-host --bin asr-bench -- \
+  --lib <native-library> --root <asr-model-root> --audio <test.wav> \
+  --mode realtime --repeat 12 --gap-sec 0 --out asr-pressure-60s.json
+```
+
+`--repeat` は試験音声の長さに応じて設定し、目標時間に合わせる。60分試験なら合計音声長を約3600秒にする。CIではネイティブモデル/実時間待ちに依存する長時間測定を実行せず、対象機で JSON と Final 完全一致を保存する。VmHWM は同一プロセス内の全variantを通した最大値なので、variant間の厳密比較には各variantを別プロセスで実行する。

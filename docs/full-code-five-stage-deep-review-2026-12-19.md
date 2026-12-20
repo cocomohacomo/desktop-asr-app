@@ -308,3 +308,230 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 | S5-005 | 修正 | `check-docs.mjs` を CI に入れ、リンク切れを検出する |
 
 残る作業は実機だけ: Release を main で作り、`claude-cli-windows-retest-2026-12-19.md` の手順で是正済みの FAIL を再試験し、台帳を更新する。
+
+
+---
+
+## 12. 現行 main 再監査（2026-12-20・第3回）
+
+### 12.1 監査基準と対象範囲
+
+- 基準ブランチ: `main`
+- 基準 commit: `d471eabad463718bb02efbc9235934c17b2ce912`
+- 前回第2回のレビュー更新 commit `219bbc65a3da1636d9b9862861269ea062a0ccc5` から30 commit進行、compare上91ファイルに変更。
+- 現行 Git tree: 756 entries / 680 blobs。拡張子別: Rust 164、TypeScript 244、TSX 58、CSS 47、Markdown 77、JSON 22、YAML/YML 6、PowerShell 2、Shell 6、MJS 8、その他。
+- 対象境界: Rust workspace全crate、Tauri command/capability、React/TypeScript/CSS、Rust↔TS契約、録音・再生・ASR・journal/recovery・DB/backup、辞書CSV/グリッド、CI/Stress/Release、配布manifest、仕様・ADR・運用・受け入れ台帳。
+- 今回重点再読: `actor.rs`、`actor/{recording,batch,edit_journal}.rs`、`audio/{capture,recorder,journal,playback}.rs`、`events/pump.rs`、`dictionary_csv.rs`、`export_file.rs`、`channelSubscription.ts`、`useDocumentSession.ts`、`dictionaryCsv.ts`、`dictionaryGrid.ts`、`DictionaryBulkGrid.tsx`、`check-asr-bundle.mjs`、CI/Docs/Release workflow、acceptance ledger、ADR-0010。
+- 680 blobsを全て列挙・分類し、変更差分91ファイルを棚卸しした。ただし680ファイルの全行を逐語的に読んだとは主張しない。未変更の低リスク画面・スタイル・生成物・第三者資産は全行再読の対象外。以下はコード根拠を確認できた指摘と、追加計測/実機が必要なリスクを分けて記録する。
+
+### 12.2 現行CI・受け入れ状況
+
+- 現行main SHA `d471eab` のCI run #1103（run ID `50578390132`）はLinux Rust・Windows Rust・Frontendの3 jobすべて成功。現行SHAのCIはPASS。
+- main branchのDocs workflow直近成功は親SHA `cbd0a4609e920bc386a2c3845b6ca8c2513203e4` のrun（ID `50552306568`）。PR #115のレビュー文書SHA `4d40546ac0642ad2fe8b9d1ef5d4cb83f1784fd0` に対するDocs run（ID `50578724032`）も成功。現行main SHAそのもののDocs runではないため、区別して記録する。
+- PR #112はmainへマージ済み。30秒の呼び出し側待機、Actor内部20秒のworker待機、capture worker名の修正、portable ZIP検査は取り込まれた。ただし下記R1-001に示す期限外の同期joinが残るため、終了処理全体のbounded保証は未完了。
+- `docs/acceptance-ledger.md` の実機PASSは主にRelease SHA `bf83387` と成果物SHAに紐付く履歴証跡である。現行main SHA `d471eab` の実機PASSではない。台帳自身も「古いSHAのPASSを新しいmainのPASSと読み替えない」と定義している。現行SHAでの再試験が無い項目は未検証として扱う。
+
+### Stage 1: 関数・アルゴリズム・局所不変条件
+
+#### R1-001 終了deadlineより前に無期限joinが残る（P0・未解決）
+
+- 根拠: `crates/app-core/src/actor.rs` のShutdown経路は `wait_for_edit_journal()` と `batch_on_exit()` を呼んだ後に `SHUTDOWN_JOIN_BUDGET` のdeadlineを作る。前者 `crates/app-core/src/actor/edit_journal.rs::wait_for_edit_journal` は `writer.join()`、後者 `crates/app-core/src/actor/batch.rs::batch_on_exit` はbatch workerの `handle.join()` を直接実行する。
+- 根本原因: 期限管理がfeed/recording/save workerに局所導入され、終了経路の全joinを統一的に包んでいない。deadline開始前の同期joinが残るため、20秒/30秒の上限は全体保証ではない。
+- 影響: 編集journal writerまたはbatch workerがI/O/外部処理で戻らない場合、Actorはdeadline設定前に停止し、Tauri側の30秒待機もActor終了を保証しない。ユーザー操作上はアプリ終了が再びハングし得る。
+- リファクタ: ShutdownCoordinatorに単一deadlineを渡し、編集journal・batch・feed・recording stop・saveの全workerを同じ管理表に登録する。期限前に必要なdurable checkpointを行い、期限後はhandleをdetachしてmarker/recovery候補を残す。終了経路に通常の `join()` を直接書けない設計にする。
+- 受入: edit journal write、batch operation、recognizer、driver、saveの各workerを個別に永久待ちさせるfault injectionを行い、Stop/Exit応答が規定時間以内で、回復可能な印と最後の確定境界が残ること。timeout経路で本文/録音データを成功扱いしない。
+
+#### R1-002 録音停止worker起動失敗時にRecognizer::finishを同期実行（P1）
+
+- 根拠: `crates/app-core/src/actor/recording.rs::finish_recording`。thread spawn成功時は別workerでrecorder.stopとrecognizer.finishを実行するが、spawn失敗分岐ではfallbackとして `recognizer.finish()` をActor thread上で直接呼ぶ。
+- 影響: OS thread作成失敗という低頻度経路で、通常は非同期化したnative recognizerの終了待ちがActor threadに戻り、終了deadlineの設計を迂回する。finishがdriver/engine内部で停止した場合、Actor mailboxも停止する。
+- リファクタ: spawn失敗時は同期finishへフォールバックせず、キャンセル要求・journal marker保持・失敗Notice/診断状態へ遷移する。可能なら既存worker poolまたは専用終了executorへ委譲する。
+- 受入: thread spawn failureを注入し、Actor threadがfinish完了を待たないこと、Final delivery barrierを完了扱いしないこと、復旧候補が残ることを検証。
+
+#### R1-003 Mock CSV parserとCore CSV validatorの意味差（P2）
+
+- 根拠: `crates/app-core/src/dictionary_csv.rs::parse` は `store::check_term` を実行し、16 MiB上限、Termの意味検証を持つ。一方 `apps/desktop/src/app/dictionaryCsv.ts::parseCsvTerms` はMock用の写しだが、同じTerm検証とファイルサイズ境界を実装していない。
+- 影響: Mock backendでは受理される語が実Coreでは拒否される可能性があり、Frontend単体試験が実バックエンドの入力契約を過大評価する。エラー行番号・制約の差もUI挙動の差になる。
+- リファクタ: Rust parserを契約正本とし、共通fixture corpus（valid/invalid/境界/UTF-16/引用符/重複/boost/alias）をTS MockとRust testで共有する。Mockが完全再現できない制約は明示し、Core validationの結果をUIに表示する。
+- 受入: 同一fixtureでRustとMockの受理/拒否・正規化結果が一致。16 MiB境界、term/reading/alias/category/boostの不正値を網羅。
+
+#### R1-004 辞書グリッドの事前検査がCoreの全検証を再現しない（P2）
+
+- 根拠: `apps/desktop/src/app/dictionaryGrid.ts::rowProblems` は空欄・重複・用語と同じaliasを検査するが、Coreの `store::check_term` が検査する読み・語長・文字種・alias等の全条件は検査しない。
+- 影響: UI上は問題なしに見える行が保存時にCoreで拒否される可能性がある。致命的なデータ損失ではないが、大量貼り付け時に修正箇所の特定が遅れる。
+- リファクタ: 契約にvalidation issue code/row indexを含め、CoreとUIが同じvalidator結果を表示する。クライアント事前検査は利便性用、最終判定はCoreという責務を明示する。
+- 受入: 不正な読み・重複alias・上限超過・空用語などの一括貼り付けで行単位エラーが一致。
+
+### Stage 2: アーキテクチャ・データフロー・並行性
+
+#### R2-001 Shutdown worker所有権が複数機能に分散（P0・R1-001と統合対応）
+
+- 根拠: actor本体の `feed_workers` / `recording_stops` / `save_workers`、編集journal writer、batch running handleが別々に所有される。終了期限とjoin方法も別実装。
+- 影響: 新しいworkerを追加した際に期限管理への登録漏れが起こりやすく、今回の期限外joinが再発しやすい。
+- リファクタ: WorkerKind、deadline、cancel signal、durable boundary、completion outcomeを持つ共通WorkerRegistry/ShutdownCoordinatorへ段階統合。worker開始APIで必ずregistryへ登録し、終了時にRAIIで完了を通知する。
+- 受入: Worker種別一覧とShutdown順序のテストがあり、未登録workerを追加できない構造的ガードを用意。
+
+#### R2-002 ASR EventPump→Actor laneの容量指標は概算値と実RSSを区別（P1・継続VERIFY）
+
+- 根拠: `actor.rs` の `AsrPipelineStats` はEventPumpとActor mailboxのpending件数/概算payload bytesを合算する際、handoff中の最大1件重複とallocator RSSではないことを明記している。Actor laneはresident/spilledを分け、Finalのspill/replay順序を管理する。
+- 評価: 設計上の計測意味は前進したが、概算byte上限はプロセスRSSの上限を保証しない。journal spill、disk full、slow subscriber、shutdown同時発生の長時間実測が必要。
+- リファクタ: resident payload・allocator RSS・journal disk bytes・oldest pending age・replay lagを別メトリクスとして記録し、容量/遅延SLOを設定する。
+- 受入: Final stormと低速subscriberを長時間実行し、順序・欠落ゼロ、RSS上限、disk full時の回復動作を計測。
+
+#### R2-003 channelSubscriptionの世代管理は導入済み、timer/失敗回復の境界テストを拡張（P2）
+
+- 根拠: `apps/desktop/src/backend/channelSubscription.ts` はpending/ready/failed/closed、generation、遅延登録後のclose、再試行を実装し、対応testを追加している。
+- 残課題: retry timer自体の取消しは保持していない。closed guardにより後続attemptは行わないが、unmount後もtimer callbackが起動する。現状は短い不要callbackでありP2。
+- リファクタ: timer handleを保持してdispose時にclearし、open rejectとclose競合、close失敗、onState例外、連続mount/unmountをテストする。
+- 受入: dispose後にtimer/open/handlerが実行されず、旧generationの通知が一切UIへ届かない。
+
+#### R2-004 Tauri export grantのパス安全性は改善済み、symlink/TOCTOUは未検証（P1・VERIFY）
+
+- 根拠: `apps/desktop/src-tauri/src/export_file.rs` は絶対パスかつ完全一致の一回限りgrant、相対パス拒否、一時ファイルcreate_new、ファイルsync後のrenameを実装。
+- 残課題: 親ディレクトリ差し替え、保存先symlink、並行rename、Windowsで既存ファイルを置換する際の原子性を網羅する試験は今回確認できていない。
+- リファクタ: OS別にsymlink/TOCTOU/既存ファイル置換のテストを追加し、親dir handle相当の安全策またはパス再検証を検討。
+- 受入: Windows/Linuxで既存ファイル・リンク・並行変更を試し、許可対象以外のファイルを変更せず、失敗時に元データが残る。
+
+### Stage 3: UI・UX・アクセシビリティ・ライフサイクル
+
+#### R3-001 辞書TermGridの保存例外でsaving状態が残留し得る（P2・堅牢性）
+
+- 根拠: `apps/desktop/src/components/DictionaryBulkGrid.tsx` のsaveは `await onSave(next)` 後にsaving=falseへ戻す。onSaveがrejectすると後続処理へ進まず、saving=trueのままボタンが無効になる。
+- 影響: backend invokeの予期しないreject時に、利用者が画面を閉じたり再試行できない状態になる可能性。
+- リファクタ: try/catch/finallyでsavingを必ず解除し、エラーをproblemへ表示。保存成功時だけ閉じる。
+- 受入: onSave resolve success/rejection/throwを試験し、どの経路でもsavingが解除され、入力内容が保持される。
+
+#### R3-002 TermGridの仮想化・キーボード・アクセシビリティ（P2・VERIFY）
+
+- 根拠: `DictionaryBulkGrid.tsx` は150行超でvisibleRangeによる仮想化、Enter/上下移動、複数セルpasteを実装。
+- 残課題: 仮想化時のTab/矢印移動、スクリーンリーダーでの行列情報、貼り付け後のfocus保持、150行境界の実機検証は未確認。
+- リファクタ: role=grid/row/columnheader/gridcellの意味を再点検し、キーボード操作の仕様とaria-rowindex/aria-colindexを整合。必要ならnative tableではなくARIA gridとして一貫実装する。
+- 受入: keyboard-only、NVDA、150/151/1000行、Excel複数行貼り付けでfocus/読み上げ/選択位置が破綻しない。
+
+#### R3-003 MainEditorの長文書性能・責務密度（P1・継続VERIFY）
+
+- 根拠: `MainEditor.tsx` は約64.7KB、既存実測は1万発話中央値36ms、10万発話405ms（受け入れ台帳上の既知制約）。
+- 評価: 想定文書量が1万発話前後であれば直ちに仮想化する根拠は弱い。一方、10万発話では操作遅延が明確であり、用途/上限を仕様化する必要がある。
+- リファクタ: 1万発話のp95入力/scroll/render latencyを固定環境で測定し、10万発話はサポート上限または段階読み込み対象として仕様化。巨大コンポーネント分割は状態所有権を保つ小単位で行う。
+- 受入: 代表端末でp50/p95、heap、render countを記録し、サポート上限を受け入れ台帳に明記。
+
+#### R3-004 録音/IME/ミニウィンドウの実機再確認（P1・VERIFY）
+
+- 根拠: acceptance ledgerはRelease SHA `bf83387` の試験で複数項目をPASSとしている一方、ミニウィンドウを開いたままのIME、録音中のUSB入力切替/自動再開、改名後の上書きインストールなどを次回確認事項として残す。
+- リファクタ: 変更後のmain SHAで実機テストを再実施し、PASSにはtested SHAとartifact SHA256を記録。過去PASSを流用しない。
+- 受入: AUD-DEVICE-02/03、UI-DEVICE-01〜04、ED-DEVICE-03/04等のP1項目を実機で再試験し、BLOCKED/NOT RUNを残す場合は理由と出荷判断を明記。
+
+### Stage 4: セキュリティ・性能・テスト・CI・配布
+
+#### R4-001 ASR bundle validatorがsymlink/special fileをmanifest対象外にする（P1）
+
+- 根拠: `tools/package/check-asr-bundle.mjs` の `files()` はDirentの `isDirectory()` と `isFile()` のみを列挙するためsymbolic link等をmanifestへ含めない。一方 `missingEntries()` は `existsSync(join(dir, entry))` で存在確認し、symlink先が存在すれば必須ファイルを満たした扱いになり得る。
+- 影響: ステージ内の必須モデルが外部参照symlinkでも存在判定を通過し、manifest比較対象から抜ける可能性。Windows配布物でsymlinkの扱いが異なると、ステージ検査と実際のZIP/MSI/NSIS内容の同一性を保証できない。
+- リファクタ: lstatで全entryを検査し、symlink/socket/device等を明示的に拒否する。必須entryもrealpathがASR root配下であることを確認。manifest生成と必須チェックで同じwalk結果を使う。
+- 受入: 必須モデルを外部ファイルへのsymlinkにしたfixture、dangling symlink、directory symlink、通常ファイル、余分なファイルを試験し、リンクを含む成果物はfailする。
+
+#### R4-002 docs checkerの実装範囲がコメント/期待より狭い（P2）
+
+- 根拠: `tools/check-docs.mjs` はMarkdown相対リンクのファイル存在を検査するが、anchor先の見出し存在は確認しない。コメントにはreview台帳の状態表記検査も記載されているが、実コードにその検査は無い。
+- 影響: 存在するMarkdownファイル内の壊れたanchor、誤ったstatus、重複Review ID、古い基準SHA/PR参照をdocs CIが検知しない。
+- リファクタ: markdown parserを使ったanchor解決、review ID重複、status enum、baseline SHA、リンク先heading検査を実装。コメントと実際の検査内容を一致させる。
+- 受入: 壊れたanchor、status typo、重複ID、古いSHAをfixtureで検出し、履歴archiveは明示的に除外。
+
+#### R4-003 CI依存ActionのSHA pinning方針が未完了（P2）
+
+- 根拠: `.github/workflows/ci.yml` と `docs.yml` は `actions/checkout@v4`、`pnpm/action-setup@v4`、`actions/setup-node@v4`、Rust toolchain/cache actionをタグ参照している。
+- リファクタ: actionlintとDependabot/Renovateを導入し、重要Actionをfull commit SHAでpin、更新PRで検証する。
+- 受入: workflow内の第三者Actionが承認済みSHA pinning方針に従う。
+
+#### R4-004 CI/Stressの成功を実機受け入れと混同しない（P1・継続VERIFY）
+
+- 根拠: 現行SHAのCI #1103はLinux Rust・Windows Rust・Frontendの3 jobが最終的に成功。acceptance ledgerのRelease実機証跡は旧SHA `bf83387`であり、現行SHAの実機PASSではない。
+- リファクタ: CI run SHA、release artifact SHA256、device environment、manual test evidenceを一つの台帳で結ぶ。現行SHAで未実施の実機項目をNOT RUN/BLOCKEDに保つ。
+- 受入: 出荷判定は現行Release artifactに紐付く全P0/P1実機証跡が揃うまでPASSにしない。
+
+### Stage 5: ドキュメント・仕様・ADR・運用・製品整合性
+
+#### R5-001 acceptance ledgerの現行baselineとCI証跡が不明瞭（P1）
+
+- 根拠: `docs/acceptance-ledger.md` は「現在の判定（2026-12-19）」と記載し、実機PASSのtested SHAは主に`bf83387`。自動検査のCI/Docs行は「mainの最新」とだけ記載し、commit SHA/run IDを明示していない。現在mainは`d471eab`へ進んでいる。
+- 影響: どのmain SHAでCIが通ったか、どのRelease artifactを実機試験したかを読み違えやすい。台帳自身の「古いSHAのPASSを新しいmainのPASSと読み替えない」という規則との可読性が不整合。
+- リファクタ: 台帳上部にcurrent main SHA、last CI run ID/SHA/conclusion、last Docs run ID/SHA/conclusion、last release artifact SHA256、last device retest SHAを分離して記録。履歴PASSはそのまま保持し、現行mainの未実施を別列にする。
+- 受入: 全PASSにtested SHA/evidenceがあり、current baselineのCI/Docs/Release/device statusが一画面で判別可能。
+
+#### R5-002 ADR-0010の終了保証記述が実装実態より強い（P1）
+
+- 根拠: `docs/adr/0010-durability-boundaries.md` §2はActor全体20秒で音声読み込み→録音停止→保存を待つと説明するが、実装にはdeadline開始前のedit-journal/batch joinと、録音停止worker spawn失敗時の同期finish fallbackが残る。
+- 影響: 運用/設計文書を信じて終了上限を保証済みと判断する危険。
+- リファクタ: R1-001/R1-002の修正が入るまでは「20秒は特定worker待ちの上限で、終了経路全体の保証ではない」と明記。実装完了後にfault injection結果と合わせてADRを更新。
+- 受入: ADRの全ての待機対象がコードと一致し、各worker hang時の実測終了時間を示す。
+
+#### R5-003 旧レビュー節の状態が新しいコード変更を反映しきれていない（P2）
+
+- 根拠: 本文§10/§11は当時の進捗履歴として残る。第3回監査時点ではその後30 commitによりS1-001、S1-003、S1-004、S1-005、S2-003、S2-004、S4-001、S4-002等が進展したが、古い節だけ読むと未着手/未検証と誤読し得る。
+- リファクタ: 本節を最新statusの正本として扱い、§10/§11は履歴として明示。次回更新時もbaseline SHAとstatusを追記し、過去記録を書き換えない。
+- 受入: すべてのIDが最新節でopen/fixed-unverified/fixed-verified/deferredのいずれかに分類される。
+
+### 12.3 統合バックログ（優先順）
+
+| 順 | 優先 | ID | 対応単位 | 完了条件 |
+|---:|---|---|---|---|
+| 1 | P0 | R1-001 / R2-001 / R5-002 | 全worker共通ShutdownCoordinator。deadline前のedit-journal/batch joinを解消 | 全worker永久待ちfault injectionでStop/Exit bounded、marker/recovery保持 |
+| 2 | P1 | R1-002 | spawn失敗時の同期Recognizer::finish fallbackを廃止 | Actor threadがnative finishを待たず、未完了を復旧可能として表す |
+| 3 | P1 | R4-001 | ASR manifestでsymlink/special file拒否 | ステージ/ZIP/MSI/NSISでmanifest同一性 |
+| 4 | P1 | R5-001 / R4-004 / R3-004 | acceptance ledgerに現行SHA/run/artifact/device evidenceを追加 | current mainとRelease artifactの証跡を混同しない |
+| 5 | P1 | R2-002 / R3-003 | ASR backpressureと長文書性能SLO | RSS/p95/lagの固定環境測定 |
+| 6 | P1 | R2-004 | Export path symlink/TOCTOU/Windows replace test | 許可外変更なし、失敗時に元ファイル保持 |
+| 7 | P2 | R1-003 / R1-004 | Rust/TS CSV validation fixture共有 | MockとCoreの受理/拒否結果一致 |
+| 8 | P2 | R3-001 / R3-002 | TermGrid save exception handling・ARIA/keyboard test | reject時のsaving解除、NVDA/keyboard pass |
+| 9 | P2 | R4-002 / R4-003 | docs checker拡張・Action SHA pinning | anchor/status/ID検査とactionlint通過 |
+| 10 | P2 | R5-003 | レビュー文書のstatus freshness | 最新節が各IDの状態を一意に示す |
+
+### 12.4 監査上の制約と次の検証
+
+- 現行main SHA `d471eab` のCI #1103は3 job成功。レビュー文書PR #115のDocs runも成功。
+- Windows実機のUSB入力切替/自動再開、ミニウィンドウとIME、DPI/スクリーンリーダー、clean VMインストール、旧版上書き、長時間録音、電源断は今回実行していない。
+- 10万発話の性能値は過去実機記録であり、現行SHAの再測定ではない。
+- ASR symlink検査はコード構造から導いたリスク。実際のrelease stagingにsymlinkが存在した証拠はない。修正とfixture testで閉じる。
+- R1-001/R1-002はコード根拠があるため実装P0/P1。実機試験が必要な項目はコード指摘と分離し、PASSを推定しない。
+
+**第3回結論:** 30 commitの進展により、前回の主要課題は相当数が実装された。特にjournal/recovery境界、loopback accounting、subscription state machine、ASR artifact manifest、docs-only workflowは前進している。一方、Shutdown全体のbounded保証は未完成（R1-001）、ASR manifestのsymlink検査は追加堅牢化が必要（R4-001）、受け入れ台帳の現行SHA追跡も更新が必要（R5-001）。現行main SHAの自動CIは全3 job成功だが、実機受け入れは現行SHAでは未完了。出荷可とは判定しない。
+
+
+### 12.5 検証結果の追記（2026-12-20）
+
+- main CI #1103 / run `50578390132` / SHA `d471eabad463718bb02efbc9235934c17b2ce912`: **SUCCESS**（Linux Rust、Windows Rust、Frontend）。
+- PR #115 Docs workflow / run `50578724032` / SHA `4d40546ac0642ad2fe8b9d1ef5d4cb83f1784fd0`: **SUCCESS**（`tools/check-docs.mjs`、ASR bundle validator tests）。
+- これらの自動検査成功は、Windows実機・長時間録音・電源断・クリーンVM・IME/アクセシビリティの実機受け入れPASSを意味しない。
+
+
+### 12.6 根本修正の実装状況（PR #116）
+
+監査指摘に対する実装を `gpt/root-cause-shutdown-and-hardening-2026-12-20` で追加した。CIは最新head SHAで再実行中。以下はコード差分の確認結果であり、CI成功・実機PASSとは別に扱う。
+
+| 指摘 | 実装状況 | 修正内容 | 残る確認 |
+|---|---|---|---|
+| R1-001 / R2-001 | **実装済み・CI検証待ち** | 20秒の単一deadlineをbatch/edit-journal/level-test/feed/recording/saveの待機前に開始。deadline超過workerはdetach。batchはRunning状態を残しstartup recoveryへ。journal未完了時はjournal状態とproject lockを保持 | 永久待ちfault injection、OS別device driver hang、disk stallの実機確認 |
+| R1-002 | **実装済み・CI検証待ち** | recording-stop spawn失敗時のActor thread上のRecorder Drop/Recognizer::finish同期fallbackを撤去。Recorder stop-and-detach APIを追加し、active marker保持・Job失敗扱い | thread spawn failure fault injection、録音journalの回復確認 |
+| R4-001 | **実装済み・Docs CI成功** | ASR root/entryのlstat、symlink・special file・root外path拒否。symlink/file・directory・traversal fixture追加 | 実Release staging/ZIP/MSI/NSISを用いた最終manifest照合 |
+| R3-001 | **修正済み・Frontend CI成功（PR #121）** | save lifecycleを独立helper化し、success/Core rejection/Promise rejection/non-Error throwの4経路でsaving解除とclose条件を検証 | React DOMを含む画面統合テストは今後の補強対象 |
+| R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
+| R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
+| R1-003 / R1-004 | **実装済み・CI検証待ち** | Core `store::check_term` の読み・文字数・制御文字・alias数・boost制約をMock parserと辞書グリッドにも適用。18件の共通CSV fixtureをRust/TS双方で実行し、CSV 16 MiB上限もMock側へ追加 | PR #120のRust/Frontend CI。実機・大量ファイル境界の追加確認は別途 |
+| R2-002 | **未解決・VERIFY** | ASR RSS/backpressureの長時間実測と容量SLO | 固定環境の負荷試験 |
+| R2-003 | **修正済み・CI成功（PR #117）** | dispose時にretry timerをclearし、解除後の再登録を回帰テストで防止 | 実機相当のmount/unmount連続試験は継続 |
+| R2-004 | **実装済み・CI検証待ち（PR #128）** | grant時のcanonical parentを保持し、消費時とrename直前に再検証。target symlink/special file拒否、create_new一意temp、Unix symlink/TOCTOU fixture追加 | Windows symlink/replace試験、OS固有の競合検証 |
+| R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
+| R4-003 | **修正済み・CI成功（PR #119）** | CI/Docs/Release/Stressの全Actionを40桁commit SHAへ固定し、Dependabot weekly更新を追加 | 定期更新PRの継続監視 |
+| R4-004 | **未解決・VERIFY** | 現行Release artifactをWindows clean VMでmanifest照合し、インストール/更新/起動の証跡を保存 | Release artifactの実機検証 |
+| R5-001 | **部分更新済み（PR #118）** | acceptance ledgerへmain SHAとCI/Docs run IDを記録。ただし記録対象はPR #116直後のSHA `ff76e268` | PR #120/#121後のcurrent main SHAとpost-merge run IDへ再更新 |
+| R5-003 | **継続運用** | 本節を最新状態の正本とし、§10〜§12.5は履歴として保持 | 次回監査時に再評価 |
+
+#### Shutdownの修正後の不変条件
+
+1. Actor shutdownの単一deadlineは、停止処理中のworker joinより前に開始し、各workerは残り時間のみ使用する。
+2. deadline超過のbatchを完了・中断済みと偽装しない。DB上のRunningをstartup recoveryへ渡す。
+3. edit-journal writerが完了したと確認できない場合、journal状態を消さずproject lockも解除しない。late writerと次のプロセスの競合を避ける。
+4. recording-stop thread spawn failure時にActor threadでRecorder/Recognizerの同期joinを行わない。録音active markerを残し、Final delivery barrier未完了のJobを成功扱いしない。
+5. CoreHandleの呼び出し側待機は従来どおり最大30秒。OSプロセス終了・電源断時の物理I/O完了までは保証しない。
+
+**更新時点:** 2026-12-20。PR #116 headはCI実行中。P0/R1-001のコード経路は修正したが、全依存を永久待ちさせるfault injectionが完了するまで「実証済み」とはしない。

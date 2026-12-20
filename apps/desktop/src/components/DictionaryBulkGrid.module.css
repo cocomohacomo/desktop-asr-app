@@ -54,7 +54,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.gridCell {
+  display: flex;
+  min-width: 0;
+}
+
 .cell {
+  width: 100%;
   min-width: 0;
   padding: 0 8px;
   border: 0;

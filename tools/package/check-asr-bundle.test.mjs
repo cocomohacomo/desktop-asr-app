@@ -1,6 +1,6 @@
 // check-asr-bundle.mjs の試験（node --test tools/package）。
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -54,5 +54,37 @@ test("一覧の照合で、無い・中身が違う・余分を見つける", ()
     ]);
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+
+test("required entries reject symlinks even when their targets exist", { skip: process.platform === "win32" }, () => {
+  const dir = tree({ "outside/model.onnx": "model" });
+  try {
+    mkdirSync(join(dir, "models"), { recursive: true });
+    symlinkSync(join(dir, "outside/model.onnx"), join(dir, "models/model.onnx"));
+    assert.deepEqual(missingEntries(dir, [["models/model.onnx"]]), ["models/model.onnx"]);
+    assert.throws(() => manifest(dir), /symbolic link/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("manifest rejects directory symlinks and special filesystem entries", { skip: process.platform === "win32" }, () => {
+  const dir = tree({ "real/file.txt": "content" });
+  try {
+    symlinkSync(join(dir, "real"), join(dir, "linked"), "dir");
+    assert.throws(() => manifest(dir), /symbolic link/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("required entries cannot escape the ASR root", () => {
+  const dir = tree({ "outside.txt": "not a model" });
+  try {
+    assert.deepEqual(missingEntries(dir, [["../outside.txt"]]), ["../outside.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

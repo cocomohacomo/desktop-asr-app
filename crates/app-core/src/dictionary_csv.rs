@@ -259,6 +259,28 @@ mod tests {
     }
 
     #[test]
+    fn shared_validation_fixtures_match_mock_parser() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            name: String,
+            csv: String,
+            accepted: bool,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/dictionary-csv-validation.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            assert_eq!(
+                parse(&fixture.csv).is_ok(),
+                fixture.accepted,
+                "{}",
+                fixture.name
+            );
+        }
+    }
+
+    #[test]
     fn decodes_utf16_and_rejects_other_encodings() {
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "用語\n議事録".encode_utf16() {

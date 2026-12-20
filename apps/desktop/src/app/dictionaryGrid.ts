@@ -1,4 +1,5 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
+import { dictionaryTermProblem } from "./dictionaryCsv.ts";
 
 /**
  * まとめて編集のグリッド（1 行 1 語。列は用語・読み・カテゴリ・表示ゆらぎ）。
@@ -95,6 +96,17 @@ export function rowProblems(rows: readonly GridRow[]): Map<number, string> {
     const term = row.term.trim();
     if (!term) {
       problems.set(i, "用語が空です");
+      return;
+    }
+    const validationProblem = dictionaryTermProblem({
+      term,
+      reading: row.reading.trim() || null,
+      aliases: splitAliases(row.aliases),
+      category: row.category.trim() || null,
+      boost: null,
+    });
+    if (validationProblem) {
+      problems.set(i, validationProblem);
       return;
     }
     const seen = first.get(term);

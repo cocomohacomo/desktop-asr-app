@@ -14,6 +14,7 @@ import {
   type GridRow,
 } from "../app/dictionaryGrid.ts";
 import { visibleRange } from "../app/dictionaryTerms.ts";
+import { saveDictionaryGrid } from "../app/dictionaryBulkSave.ts";
 import { Button } from "./Button.tsx";
 import styles from "./DictionaryBulkGrid.module.css";
 
@@ -100,25 +101,26 @@ export function TermGrid({
           <option key={c} value={c} />
         ))}
       </datalist>
-      <div className={styles.grid} role="table" aria-label={label}>
-        <div className={`${styles.row} ${styles.head}`} role="row">
-          <span className={styles.number} role="columnheader">
+      <div className={styles.grid} role="grid" aria-label={label} aria-rowcount={rows.length + 1} aria-colcount={GRID_COLUMNS.length + 2}>
+        <div className={`${styles.row} ${styles.head}`} role="row" aria-rowindex={1}>
+          <span className={styles.number} role="columnheader" aria-colindex={1}>
             #
           </span>
-          {GRID_COLUMNS.map((c) => (
-            <span key={c} className={styles.cellHead} role="columnheader">
+          {GRID_COLUMNS.map((c, columnIndex) => (
+            <span key={c} className={styles.cellHead} role="columnheader" aria-colindex={columnIndex + 2}>
               {HEADINGS[c].label}
             </span>
           ))}
-          <span className={styles.action} role="columnheader" aria-label="削除" />
+          <span className={styles.action} role="columnheader" aria-label="削除" aria-colindex={GRID_COLUMNS.length + 2} />
         </div>
         <div
           ref={body}
           className={styles.body}
+          role="rowgroup"
           style={{ maxHeight }}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         >
-          {range.start > 0 && <div aria-hidden style={{ height: range.start * ROW_HEIGHT }} />}
+          {range.start > 0 && <div role="presentation" aria-hidden="true" style={{ height: range.start * ROW_HEIGHT }} />}
           {rows.slice(range.start, range.end).map((row, offset) => {
             const index = range.start + offset;
             const rowProblem = problems.get(index);
@@ -127,16 +129,17 @@ export function TermGrid({
               <div
                 key={row.key}
                 role="row"
+                aria-rowindex={index + 2}
                 className={[styles.row, rowProblem ? styles.bad : "", blank ? styles.blank : ""]
                   .filter(Boolean)
                   .join(" ")}
                 title={rowProblem}
               >
-                <span className={styles.number}>{blank ? "+" : index + 1}</span>
-                {GRID_COLUMNS.map((column) => (
+                <span className={styles.number} role="rowheader" aria-colindex={1}>{blank ? "+" : index + 1}</span>
+                {GRID_COLUMNS.map((column, columnIndex) => (
+                  <div key={column} className={styles.gridCell} role="gridcell" aria-colindex={columnIndex + 2}>
                   <input
-                    key={column}
-                    role="cell"
+                    role="textbox"
                     className={styles.cell}
                     data-row={index}
                     data-col={column}
@@ -166,8 +169,9 @@ export function TermGrid({
                       }
                     }}
                   />
+                  </div>
                 ))}
-                <span className={styles.action}>
+                <span className={styles.action} role="gridcell" aria-colindex={GRID_COLUMNS.length + 2}>
                   {!blank && (
                     <button
                       type="button"
@@ -184,7 +188,7 @@ export function TermGrid({
             );
           })}
           {range.end < rows.length && (
-            <div aria-hidden style={{ height: (rows.length - range.end) * ROW_HEIGHT }} />
+            <div role="presentation" aria-hidden="true" style={{ height: (rows.length - range.end) * ROW_HEIGHT }} />
           )}
         </div>
       </div>
@@ -213,11 +217,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       setProblem(`${first[0] + 1} 行目: ${first[1]}`);
       return;
     }
-    setSaving(true);
-    const message = await onSave(next);
-    setSaving(false);
-    setProblem(message);
-    if (!message) onClose();
+    await saveDictionaryGrid(next, onSave, setSaving, setProblem, onClose);
   };
 
   return (
