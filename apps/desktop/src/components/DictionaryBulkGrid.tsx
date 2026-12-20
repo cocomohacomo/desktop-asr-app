@@ -196,6 +196,32 @@ export function TermGrid({
   );
 }
 
+/** 保存の成功・拒否・例外で UI 状態を一貫して閉じる。 */
+export async function saveDictionaryGrid(
+  terms: DictionaryTerm[],
+  onSave: (terms: DictionaryTerm[]) => Promise<string | null>,
+  setSaving: (saving: boolean) => void,
+  setProblem: (problem: string | null) => void,
+  onClose: () => void,
+): Promise<void> {
+  setSaving(true);
+  let shouldClose = false;
+  try {
+    const message = await onSave(terms);
+    setProblem(message);
+    shouldClose = !message;
+  } catch (error) {
+    setProblem(
+      error instanceof Error
+        ? `保存に失敗しました: ${error.message}`
+        : "保存に失敗しました。もう一度お試しください。",
+    );
+  } finally {
+    setSaving(false);
+  }
+  if (shouldClose) onClose();
+}
+
 /** まとめて編集: 今の語をグリッドで直して保存する。重みは同じ用語の今の値を保つ。 */
 export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: DictionaryBulkGridProps) {
   const [rows, setRows] = useState<GridRow[]>(() => rowsFromTerms(terms));
@@ -213,22 +239,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       setProblem(`${first[0] + 1} 行目: ${first[1]}`);
       return;
     }
-    setSaving(true);
-    let shouldClose = false;
-    try {
-      const message = await onSave(next);
-      setProblem(message);
-      shouldClose = !message;
-    } catch (error) {
-      setProblem(
-        error instanceof Error
-          ? `保存に失敗しました: ${error.message}`
-          : "保存に失敗しました。もう一度お試しください。",
-      );
-    } finally {
-      setSaving(false);
-    }
-    if (shouldClose) onClose();
+    await saveDictionaryGrid(next, onSave, setSaving, setProblem, onClose);
   };
 
   return (
