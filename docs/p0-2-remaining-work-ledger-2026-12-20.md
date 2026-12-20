@@ -1,8 +1,8 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `533ac840b97e02074157b55e872f0e8aa3a6e73d`  
-直近マージ: [PR #144](https://github.com/cocomohacomo/desktop-asr-app/pull/144)
+基準 main SHA: `637357ba4f7b03e3753096be98cf139667da3ab4`  
+直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
 
@@ -239,3 +239,13 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Windows Release実機受入は未実施。CI成功とは別ゲートとしてacceptance ledgerへ証跡を残す。
 
 - CI failure root cause/fix: cursor-ahead fixture called `advance_applied_event_cursor(2)` from an absent cursor, violating the API's contiguous advancement invariant before the Recovery command ran. Updated fixture to advance 1 then 2, preserving the intended ahead-of-journal state. Commit `b649a4868b80847882faa7a30cb7ae145d297a87`; awaiting CI.
+
+## 10. 2026-12-21 更新（PR #145 merge・P0-2-04着手）
+
+- PR #145 squash merge 済み。merge commit: `637357ba4f7b03e3753096be98cf139667da3ab4`。対象head `aea70deb1b43ab7431117ac775d1a9a710ac5236` のCIはRust Linux、Rust Windows、Frontend、Docsが全て成功。
+- P0-2-03のcommand経路異常系として、cursor gap、cursor ahead、content epoch mismatchを追加。各ケースでRecovery拒否、durable cursor不変、journal/owner sidecar保持を検証。
+- P0-2-04の次スライスを開始。編集journalのI/O fault matrixに、失敗後の同一ディレクトリ内 `.tmp` 残留がないことを追加検証する（`assert_no_staged_temps`）。既存の旧世代保持・再試行・cleanup確認と同じ各fault pointで実行する。
+- 実装コミット: `89ea3edd5ad16b6f048455aff2ab9a6531317085`。CI未実行。
+- 既知レビューリスク: backup snapshotとbackup metadataは別々にatomic replaceされる。途中失敗時にbackup pairが不一致となり得るが、primaryは変更前の完全な組として残る。現状テストはRecovery scanがprimaryを選ぶことを確認するが、backup pairの独立した保持保証は未確立。次にbackup pair publishを世代単位で検証し、必要ならmanifest/commit marker方式を設計する。
+- P0-2-04残り: owner sidecar・project lock・marker・temp/backupを含む横断kill matrix、atomic replace/file sync/directory sync/reopen fault matrix、kill後のtemp residue cleanup方針。
+- 実機Windows Release受入は未実施。CI成功とは別ゲート。
