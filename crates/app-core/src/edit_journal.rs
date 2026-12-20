@@ -853,8 +853,7 @@ mod crash_tests {
                     // Hold the real project lock while the journal writer reaches each
                     // persistence fault point. The parent kills this process without Drop.
                     let owner = crate::lock::Owner::current();
-                    let crate::lock::Acquired::Owned(_lock) =
-                        crate::lock::acquire(&path, &owner)
+                    let crate::lock::Acquired::Owned(_lock) = crate::lock::acquire(&path, &owner)
                     else {
                         panic!("writer child must acquire the project lock");
                     };
@@ -864,8 +863,7 @@ mod crash_tests {
                     // A fresh OS process must reclaim the dead writer's lock, inspect
                     // the journal pair, and successfully publish the next generation.
                     let owner = crate::lock::Owner::current();
-                    let crate::lock::Acquired::Owned(lock) =
-                        crate::lock::acquire(&path, &owner)
+                    let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&path, &owner)
                     else {
                         panic!("recovery process must reclaim the crashed writer lock");
                     };
@@ -899,10 +897,16 @@ mod crash_tests {
             child.kill();
             // A process crash does not run Drop: the lock file remains until a new
             // process verifies that its recorded owner is dead and takes it over.
-            assert!(lock.is_file(), "{point}: stale lock must remain for recovery");
+            assert!(
+                lock.is_file(),
+                "{point}: stale lock must remain for recovery"
+            );
             let recovery = crate::child_process::spawn(TEST, "recover", &work, None);
             recovery.wait_success();
-            assert!(!lock.exists(), "{point}: recovery process must release its lock");
+            assert!(
+                !lock.exists(),
+                "{point}: recovery process must release its lock"
+            );
             assert_eq!(recovered_generation(&work), 4, "{point}: recovered retry");
             let _ = std::fs::remove_dir_all(work);
         }
