@@ -21,28 +21,6 @@ fn recording_stop_spawn_permitted() -> std::io::Result<()> {
     crate::fault::point("recording.stop_spawn").map_err(std::io::Error::other)
 }
 
-#[cfg(test)]
-mod stop_spawn_fault_tests {
-    use super::recording_stop_spawn_permitted;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn injected_spawn_failure_is_reported_before_worker_closure_runs() {
-        let closure_ran = AtomicBool::new(false);
-        crate::fault::arm("recording.stop_spawn", 1);
-
-        let result = recording_stop_spawn_permitted().and_then(|()| {
-            closure_ran.store(true, Ordering::Release);
-            Ok(())
-        });
-        crate::fault::disarm();
-
-        assert!(result.is_err());
-        assert!(!closure_ran.load(Ordering::Acquire));
-        assert!(recording_stop_spawn_permitted().is_ok());
-    }
-}
-
 impl Actor {
     /// 認識器があれば、新しい時間軸で供給を始める。
     fn recording_recognizer(&self) -> Option<Arc<dyn Recognizer>> {
@@ -453,5 +431,27 @@ fn feed_live(recognizer: &dyn Recognizer, pcm: Vec<f32>, channels: u16) -> Resul
         recognizer.feed_live_channels(pcm, channels)
     } else {
         recognizer.feed_live(pcm)
+    }
+}
+
+#[cfg(test)]
+mod stop_spawn_fault_tests {
+    use super::recording_stop_spawn_permitted;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn injected_spawn_failure_is_reported_before_worker_closure_runs() {
+        let closure_ran = AtomicBool::new(false);
+        crate::fault::arm("recording.stop_spawn", 1);
+
+        let result = recording_stop_spawn_permitted().and_then(|()| {
+            closure_ran.store(true, Ordering::Release);
+            Ok(())
+        });
+        crate::fault::disarm();
+
+        assert!(result.is_err());
+        assert!(!closure_ran.load(Ordering::Acquire));
+        assert!(recording_stop_spawn_permitted().is_ok());
     }
 }
