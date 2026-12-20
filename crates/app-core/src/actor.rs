@@ -3257,9 +3257,14 @@ impl CoreHandle {
                 } else {
                     cleanup_active_markers(&mut actor.active_markers);
                 }
-                // No other process may open/write this project until final recovery data
-                // and marker cleanup are complete.
-                actor.release_lock();
+                // If an in-flight edit journal did not finish before the deadline, keep the
+                // project lock on disk. The stale-owner protocol releases it only after this
+                // process exits, preventing another instance from racing a late journal write.
+                if actor.journal_write_pending() {
+                    eprintln!("app-core: 編集ジャーナルの完了を確認できないため、プロジェクトロックを復旧用に保持します");
+                } else {
+                    actor.release_lock();
+                }
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })
