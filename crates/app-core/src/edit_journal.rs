@@ -84,6 +84,40 @@ pub struct EditJournalWrite {
     pub key: (Id16, u64),
     pub snapshot: ProjectSnapshot,
     pub meta: EditJournalMeta,
+    /// 作った順の番号（プロセス内で単調増加）。古い書き手が新しい世代を上書きしないために使う。
+    pub ticket: u64,
+}
+
+/// 記録を作った順の番号の出どころ。
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+
+fn next_ticket() -> u64 {
+    NEXT_TICKET.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 書き込みの順を守る表（記録の場所 → 公開済み・片付け済みの番号の上限）。
+///
+/// 期限を過ぎて手放した定期の書き手が、終了時に書いた新しい世代の後で書き終わると
+/// 古い世代へ戻ってしまう。片付けた後に書き終わると消した記録が生き返る。どちらも
+/// この表で防ぐ（番号が上限より小さい書き込みは何もせず成功とする: より新しい世代が
+/// すでに永続化されているか、片付けが決まっている）。
+#[derive(Default)]
+struct Published(Vec<(PathBuf, u64)>);
+
+impl Published {
+    fn floor(&self, path: &Path) -> u64 {
+        self.0
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(0, |(_, ticket)| *ticket)
+    }
+
+    fn raise(&mut self, path: &Path, ticket: u64) {
+        match self.0.iter_mut().find(|(p, _)| p == path) {
+            Some(entry) => entry.1 = entry.1.max(ticket),
+            None => self.0.push((path.to_path_buf(), ticket)),
+        }
+    }
 }
 
 /// 起動時に見つけた記録 1 件。
@@ -117,9 +151,13 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     // 同じプロセスの書き手（定期の書き込みと終了時の書き込み）を直列にする（CODE-01）。
     // 並ぶと、primary の写しを backup へ取る間に primary が置き換わり、両方の組が
     // 食い違う（どちらも正常でなくなる）ことがある。別プロセスは記録の名前が違う。
-    let _serial = WRITE_LOCK
+    let mut published = WRITE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if job.ticket < published.floor(path) {
+        // より新しい世代が公開済み、または片付け済み（古い書き手は何も変えない）。
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -154,6 +192,8 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
     }
     result?;
+    // 中身と情報が揃った時点で、この世代より古い書き手は公開できない。
+    published.raise(path, job.ticket);
     match saved.durability {
         // Unix はディレクトリの同期を確かめられる。失敗は書けなかったものとして扱う。
         vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => Err(format!(
@@ -165,8 +205,8 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     }
 }
 
-/// 記録の書き込み・削除を直列にする。
-static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 記録の書き込み・削除を直列にし、世代の順を守る。
+static WRITE_LOCK: std::sync::Mutex<Published> = std::sync::Mutex::new(Published(Vec::new()));
 
 fn backup_path(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -304,7 +344,7 @@ mod atomic_replace_tests {
 
 /// 記録を消す（.vdoc と情報）。
 pub fn remove(path: &Path) -> std::io::Result<()> {
-    let _serial = WRITE_LOCK
+    let mut published = WRITE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let primary = if path
@@ -316,6 +356,8 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     } else {
         path.to_path_buf()
     };
+    // 片付けより前に作られた記録は、後から書き終わっても生き返らせない。
+    published.raise(&primary, NEXT_TICKET.load(Ordering::Relaxed));
     let backup = backup_path(&primary);
     let paths = [
         primary.clone(),
@@ -521,6 +563,7 @@ impl Core {
             key,
             snapshot,
             meta,
+            ticket: next_ticket(),
         }
     }
 
@@ -572,6 +615,11 @@ impl Core {
             self.project_settings_changed();
             self.set_audio(track);
         }
+        // 記録した写しはプロジェクトの情報（題名・メタ情報・変更履歴）も含む。文書だけを
+        // 戻すと、記録の後に変えたメタ情報が復旧で失われる。
+        self.project.meta.title.clone_from(&recovered.meta.title);
+        self.project.metadata = recovered.metadata;
+        self.project.changes = recovered.changes;
         let speakers = recovered
             .speakers
             .into_iter()
@@ -600,6 +648,8 @@ impl Core {
             ));
         }
         self.recovery.edits.retain(|r| r.id != id);
+        // 戻した内容は保存するまで未保存（閉じる前に確かめ、次の記録の対象にする）。
+        self.mark_changed();
         events.extend([
             self.refresh_view(),
             self.status_event(),
@@ -705,6 +755,44 @@ mod crash_tests {
         let opened = vdoc::open(&found[0].path).unwrap();
         assert_eq!(opened.meta.title, meta.title, "中身と情報が同じ世代");
         meta.seq
+    }
+
+    /// P0-2-02: 期限を過ぎて手放した古い書き手が後から書き終えても、新しい世代へ戻らない。
+    #[test]
+    fn late_older_writer_cannot_replace_a_newer_generation() {
+        let dir = dir("late-older");
+        let path = dir.join("run-project.vdoc");
+        let older = job(1);
+        let newer = job(2);
+        assert!(older.ticket < newer.ticket, "作った順に番号が増える");
+
+        write(&path, &newer).unwrap();
+        write(&path, &older).expect("古い書き手は何も変えずに終わる");
+        assert_eq!(recovered_generation(&dir), 2, "新しい世代が残る");
+        assert!(
+            !backup_path(&path).exists(),
+            "古い書き手は backup も触らない"
+        );
+    }
+
+    /// P0-2-02: 片付けた記録を、片付けより前に作られた書き手が生き返らせない。
+    #[test]
+    fn late_writer_cannot_resurrect_a_removed_journal() {
+        let dir = dir("resurrect");
+        let path = dir.join("run-project.vdoc");
+        let stale = job(1);
+        remove(&path).unwrap();
+        write(&path, &stale).unwrap();
+        assert!(!path.exists(), "片付けた記録は戻らない");
+        assert!(!meta_path(&path).exists());
+
+        let fresh = job(2);
+        write(&path, &fresh).unwrap();
+        assert_eq!(
+            recovered_generation(&dir),
+            2,
+            "片付け後に作った記録は書ける"
+        );
     }
 
     #[test]

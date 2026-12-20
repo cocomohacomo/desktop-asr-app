@@ -1,0 +1,328 @@
+//! P0-2-01: `CoreHandle` の終了 → OS によるプロセスの強制終了 → 新しいプロセスでの復旧を
+//! 実際の子プロセスで通す（`crate::child_process`）。
+//!
+//! 定期の編集ジャーナルの書き手を、終了の共有期限を越えて故障注入点で止める。
+//! - `kill`: 書き手が止まったまま `CoreHandle::shutdown` が期限で戻る。プロジェクトのロックと
+//!   最後の正常な世代を保ったまま OS に終了させ（Drop も後始末も走らない）、新しいプロセスが
+//!   古いロックを取り戻し、復旧の候補を見つけ、所有者・世代・中身を確かめて戻し、保存する。
+//! - `release`: 期限の後に書き手が終わると、手放した書き手より後の変更まで終了時に書かれ、
+//!   それからロックが外れる（期限切れで変更を落とさない）。
+//!
+//! 待ち合わせは到達の印・イベント・ファイルの状態で行い、決まった時間の sleep に頼らない。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use contract::{Command, CommandResult, CoreEvent, ProjectMetadataView, RecoveryKind};
+
+use super::{CoreHandle, SHUTDOWN_SCALE_MS, Services};
+use crate::core::Core;
+use crate::edit_journal as journal;
+use crate::recognition::EngineAvailability;
+
+const TEST: &str =
+    "actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal";
+/// 定期の書き手が止まる点（primary の組が正常なときだけ通る＝2 回目の書き込みの最初の段）。
+const PAUSE_AT: &str = "edit_journal.backup_snapshot";
+/// 条件を待つ上限（遅い CI でも十分な長さ。待ち合わせ自体は条件で行う）。
+const WAIT: Duration = Duration::from_secs(15);
+
+struct App {
+    handle: CoreHandle,
+    events: mpsc::Receiver<CoreEvent>,
+}
+
+impl App {
+    fn start(data_dir: &Path) -> Self {
+        let handle = CoreHandle::spawn(Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        ));
+        let (tx, events) = mpsc::channel();
+        handle.subscribe(Box::new(move |event| tx.send(event.clone()).is_ok()));
+        handle.attach(
+            Services {
+                data_dir: Some(data_dir.to_path_buf()),
+                journal_tick: Some(Duration::from_millis(20)),
+                ..Services::default()
+            },
+            EngineAvailability::Ready,
+        );
+        Self { handle, events }
+    }
+
+    fn run(&self, command: Command) {
+        let label = format!("{command:?}");
+        assert_eq!(
+            self.handle.execute(command),
+            CommandResult::Accepted,
+            "{label}"
+        );
+    }
+
+    fn describe(&self, text: &str) {
+        self.run(Command::SetProjectMetadata {
+            metadata: ProjectMetadataView {
+                description: Some(text.into()),
+                ..ProjectMetadataView::default()
+            },
+        });
+    }
+
+    /// `pick` が値を返すイベントまで待つ。
+    fn wait_for<T>(&self, what: &str, mut pick: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self
+                .events
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("{what} が届きません"));
+            if let Some(found) = pick(&event) {
+                return found;
+            }
+        }
+    }
+
+    fn wait_project(&self, what: &str, mut ok: impl FnMut(&contract::ProjectView) -> bool) {
+        self.wait_for(what, |event| match event {
+            CoreEvent::ProjectChanged { project } if ok(project) => Some(()),
+            _ => None,
+        });
+    }
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !ok() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// 置き場の正常な記録（このプロセスから見えるもの）の説明。
+fn journaled_description(recovery: &Path) -> Option<String> {
+    let found = journal::scan(recovery, "never-skip");
+    let item = found.first()?;
+    item.meta.as_ref().ok()?;
+    vdoc::open(&item.path).ok()?.metadata.description
+}
+
+fn paths(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let data = work.join("app-data");
+    (data.join("recovery"), data, work.join("meeting.vdoc"))
+}
+
+/// 子: 保存したプロジェクトを編集し、定期の書き手を止め、その後も編集してから終了させる。
+fn edit_then_shutdown(work: &Path) {
+    // 終了の期限を縮める（比は本番と同じ。書き手は期限を越えて止まったまま）。
+    SHUTDOWN_SCALE_MS.store(300, Ordering::Relaxed);
+    let (recovery, data, vdoc) = paths(work);
+    std::fs::write(work.join("pid"), std::process::id().to_string()).unwrap();
+    let app = App::start(&data);
+    app.run(Command::SaveAs {
+        path: vdoc.to_string_lossy().into_owned(),
+    });
+    let saved = vdoc.to_string_lossy().into_owned();
+    app.wait_project("保存の完了", |p| {
+        !p.dirty && p.path.as_deref() == Some(&saved)
+    });
+    assert!(
+        crate::lock::lock_path(&vdoc).is_file(),
+        "保存したプロジェクトのロックを持つ"
+    );
+
+    app.describe("gen-1");
+    wait_until("最初の世代が記録されない", || {
+        journaled_description(&recovery).as_deref() == Some("gen-1")
+    });
+
+    // 2 回目の定期の書き込みが backup を取る前に止まる（記録の書き込みの直列を持ったまま）。
+    app.describe("gen-2");
+    let control = PathBuf::from(std::env::var_os(crate::fault::PAUSE_DIR_ENV).unwrap());
+    wait_until("定期の書き手が止まる点に来ない", || {
+        control.join("reached").exists()
+    });
+    // 止まった書き手の後の変更（終了時に書くべき最後の写し）。
+    app.describe("gen-3");
+
+    let started = Instant::now();
+    app.handle.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "書き手が止まっていても shutdown は期限で戻る"
+    );
+    std::fs::write(work.join("shutdown-returned"), b"").unwrap();
+    // 親が強制終了するか、書き手を続けさせて終わりを許すまで待つ。
+    wait_until("親の指示が来ない", || work.join("exit").exists());
+}
+
+/// 子（新しいプロセス）: 古いロックを取り戻し、残った記録を見つけて確かめ、戻して保存する。
+fn restart_and_recover(work: &Path, expected: &str) {
+    let (recovery, data, vdoc) = paths(work);
+    let previous_pid: u32 = std::fs::read_to_string(work.join("pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let opened = vdoc::open(&vdoc).expect("元の .vdoc は保存のまま読める");
+    let project_id = opened.meta.project_id.to_string();
+
+    let app = App::start(&data);
+    let candidates = app.wait_for("起動時の復旧の候補", |event| match event {
+        CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty() => {
+            Some(recoveries.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(candidates.len(), 1, "残った編集の記録が 1 件");
+    let candidate = &candidates[0];
+    assert_eq!(candidate.kind, Some(RecoveryKind::Edits));
+    assert_eq!(
+        candidate.project_path.as_deref(),
+        Some(vdoc.to_string_lossy().as_ref()),
+        "元の .vdoc を指す"
+    );
+
+    // 所有者・世代・中身の一致（情報が指すハッシュと中身が同じ組）。
+    let found = journal::scan(&recovery, "never-skip");
+    assert_eq!(found.len(), 1);
+    let meta = found[0].meta.clone().expect("正常な組が残る");
+    assert_eq!(meta.pid, Some(previous_pid), "強制終了した実行の記録");
+    assert_eq!(meta.project_id, project_id, "同じプロジェクトの記録");
+    assert_eq!(meta.vdoc_path.as_deref(), Some(vdoc.as_path()));
+    assert_eq!(
+        meta.base_revision,
+        opened.history.current.map(|id| id.to_string()),
+        "保存した Revision が基準"
+    );
+    assert_eq!(
+        found[0].path.to_string_lossy(),
+        candidate.path,
+        "一覧は確かめた組そのものを指す"
+    );
+    let snapshot = vdoc::open(&found[0].path).unwrap();
+    assert_eq!(snapshot.metadata.description.as_deref(), Some(expected));
+
+    // 死んだ実行のロックを取り戻して開く（読み取り専用にならない）。
+    app.run(Command::OpenProject {
+        path: vdoc.to_string_lossy().into_owned(),
+        discard_unsaved: None,
+    });
+    app.wait_project("古いロックを取り戻して開く", |p| {
+        p.path.as_deref() == Some(vdoc.to_string_lossy().as_ref()) && p.read_only.is_none()
+    });
+
+    app.run(Command::ApplyRecovery {
+        recovery_id: candidate.id.clone(),
+        discard_unsaved: None,
+    });
+    app.wait_project("記録の内容に戻る", |p| {
+        p.dirty && p.metadata.description.as_deref() == Some(expected)
+    });
+    // 保存が永続化されるまで記録は残る。保存の後に片付ける。
+    assert!(found[0].path.exists(), "保存前に記録を消さない");
+    app.run(Command::Save);
+    app.wait_project("戻した内容の保存", |p| {
+        !p.dirty && p.metadata.description.as_deref() == Some(expected)
+    });
+    wait_until("保存した後に記録が片付かない", || {
+        journal::scan(&recovery, "never-skip").is_empty()
+    });
+    assert_eq!(
+        vdoc::open(&vdoc).unwrap().metadata.description.as_deref(),
+        Some(expected),
+        "保存した .vdoc を開き直すと戻した内容"
+    );
+    app.handle.shutdown();
+    assert!(
+        !crate::lock::lock_path(&vdoc).exists(),
+        "終了でロックを外す"
+    );
+}
+
+fn work_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "app-core-restart-recovery-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 子を終了の直後まで進める。戻り値は（子・ロック・記録の置き場）。
+fn shut_down_child(label: &str) -> (crate::child_process::Child, PathBuf, PathBuf, PathBuf) {
+    let work = work_dir(label);
+    let (recovery, _, vdoc) = paths(&work);
+    let mut child = crate::child_process::spawn(TEST, "edit", &work, Some(PAUSE_AT));
+    assert!(
+        child.wait_reached(),
+        "{label}: 定期の書き手が止まる点に来ない"
+    );
+    wait_until("子の shutdown が期限で戻らない", || {
+        work.join("shutdown-returned").exists()
+    });
+    let lock = crate::lock::lock_path(&vdoc);
+    assert!(
+        lock.is_file(),
+        "{label}: 書き手が終わっていない間はプロジェクトのロックを保つ"
+    );
+    (child, work, lock, recovery)
+}
+
+/// 記録の置き場の primary（.bak でないもの）の説明（動いている子の記録も読む）。
+fn primary_description(recovery: &Path) -> Option<String> {
+    let entry = std::fs::read_dir(recovery).ok()?.flatten().find(|e| {
+        let path = e.path();
+        path.extension().is_some_and(|ext| ext == "vdoc")
+            && !path.with_extension("").to_string_lossy().ends_with(".bak")
+    })?;
+    vdoc::open(&entry.path()).ok()?.metadata.description
+}
+
+#[test]
+fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
+    if let Some((scenario, work)) = crate::child_process::scenario() {
+        match scenario.as_str() {
+            "edit" => edit_then_shutdown(&work),
+            "restart:gen-1" => restart_and_recover(&work, "gen-1"),
+            "restart:gen-3" => restart_and_recover(&work, "gen-3"),
+            other => panic!("unknown child scenario: {other}"),
+        }
+        return;
+    }
+
+    // kill: 書き手が止まったまま OS に終了させる。最後の正常な世代（gen-1）が残る。
+    let (child, work, lock, recovery) = shut_down_child("kill");
+    assert_eq!(
+        primary_description(&recovery).as_deref(),
+        Some("gen-1"),
+        "止まった書き手は正常な世代を壊していない"
+    );
+    child.kill();
+    assert!(
+        lock.is_file(),
+        "強制終了ではロックが残る（次の起動が取り戻す）"
+    );
+    crate::child_process::spawn(TEST, "restart:gen-1", &work, None).wait_success();
+    assert!(!lock.exists());
+    let _ = std::fs::remove_dir_all(work);
+
+    // release: 期限の後に書き手が終わると、その後の変更（gen-3）まで書いてからロックを外す。
+    let (child, work, lock, recovery) = shut_down_child("release");
+    child.release();
+    wait_until("書き手が終わってもロックが外れない", || !lock.exists());
+    assert_eq!(
+        primary_description(&recovery).as_deref(),
+        Some("gen-3"),
+        "期限切れの書き手より後の変更も記録される"
+    );
+    std::fs::write(work.join("exit"), b"").unwrap();
+    child.wait_success();
+    crate::child_process::spawn(TEST, "restart:gen-3", &work, None).wait_success();
+    assert!(!lock.exists());
+    let _ = std::fs::remove_dir_all(work);
+}

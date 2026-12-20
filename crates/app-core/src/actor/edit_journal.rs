@@ -51,6 +51,22 @@ mod shutdown_persistence_tests {
         assert_eq!(attempts, 2);
     }
 
+    /// P0-2-02: panic した書き手は期限切れと区別し、書けなかったものとして扱う。
+    #[test]
+    fn panicked_writer_is_a_failed_write_not_a_pending_one() {
+        let writer = thread::spawn(|| -> Result<(), String> { panic!("writer panic") });
+        let mut state = JournalState {
+            writing: true,
+            writer: Some(writer),
+            ..JournalState::default()
+        };
+        assert!(matches!(
+            state.wait_for_writer(Instant::now() + Duration::from_secs(5)),
+            EditJournalWriterWait::Finished(Err(_))
+        ));
+        assert!(state.writer.is_none());
+    }
+
     #[test]
     fn timed_out_writer_is_detached_without_clearing_recovery_ownership() {
         let (release_tx, release_rx) = mpsc::channel();
@@ -124,9 +140,14 @@ impl JournalState {
         let Some(writer) = self.writer.take() else {
             return EditJournalWriterWait::NoWriter;
         };
-        match super::join_worker_result_within(writer, deadline) {
-            Some(result) => EditJournalWriterWait::Finished(result),
-            None => EditJournalWriterWait::TimedOut,
+        match super::join_worker_outcome_within(writer, deadline) {
+            super::WorkerOutcome::Finished(result) => EditJournalWriterWait::Finished(result),
+            // panic した書き手はもう書かない。失敗として扱い、終了時に書き直させる
+            // （期限切れと同じに扱うと、書けていない世代を記録済みと見なしてしまう）。
+            super::WorkerOutcome::Panicked => {
+                EditJournalWriterWait::Finished(Err("編集の記録スレッドが異常終了しました".into()))
+            }
+            super::WorkerOutcome::TimedOut => EditJournalWriterWait::TimedOut,
         }
     }
 }
@@ -310,10 +331,13 @@ impl Actor {
     }
 
     /// 終了時: 未保存の変更があれば最後の記録を書き（次の起動で戻せる）、無ければ片付ける。
+    ///
+    /// 期限を過ぎて手放した定期の書き手が残っていても、その後の変更を落とさない。
+    /// 書き込みと片付けはプロセス内で直列で、作った順の番号より古い書き込みは公開されない
+    /// （`edit_journal::write`）。そのため、ここで最新の世代を書き終えるか、要らない記録を
+    /// 片付け終えれば、残った書き手はもう記録を変えられず、待ちは解消したものとして扱う。
+    /// 書く必要が無く手放した書き手だけが残るときは、待ちのまま（プロジェクトのロックを保持）。
     pub(super) fn journal_on_exit(&mut self) {
-        if self.journal.writing {
-            return;
-        }
         let current = self
             .core
             .dirty_project()
@@ -323,6 +347,17 @@ impl Actor {
         {
             let _ = journal::remove(&written);
         }
+        if self.journal.writing
+            && let Some(pending) = self.journal.writing_path.clone()
+            && Some(&pending) != current.as_ref()
+        {
+            // 手放した書き手の記録は要らなくなった（保存・切り替え済み）。片付けは書き手の
+            // 完了を待ち、書き手が後で終わっても生き返らない。
+            match journal::remove(&pending) {
+                Ok(()) => self.resolve_pending_writer(),
+                Err(e) => eprintln!("desktop-asr: 編集の記録を片付けられません: {e}"),
+            }
+        }
         if let Some(path) = current
             && self.core.edit_journal_due()
         {
@@ -331,7 +366,17 @@ impl Actor {
             // the recovery journal has a durable generation instead of logging and dropping
             // the only in-memory snapshot after one transient filesystem failure.
             retry_until_durable(|| journal::write(&path, &job), "終了時の編集ジャーナル");
+            if self.journal.writing_path.as_ref() == Some(&path) {
+                self.resolve_pending_writer();
+            }
         }
+    }
+
+    /// 手放した書き手がもう記録を変えられなくなった（新しい世代を書いた・片付けた）。
+    fn resolve_pending_writer(&mut self) {
+        self.journal.writing = false;
+        self.journal.writing_path = None;
+        self.journal.writing_key = None;
     }
 
     /// 残っていた編集を戻す。

@@ -31,6 +31,29 @@ const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 呼び出し側の上限（`SHUTDOWN_WAIT_TIMEOUT`）より短くし、残りの時間で最終の記録を書く。
 const SHUTDOWN_JOIN_BUDGET: Duration = Duration::from_secs(20);
 
+/// 試験だけが終了の期限を縮める（子プロセスの試験で、期限切れの経路を数十秒待たずに通す）。
+/// 0 は既定値。比は本番と同じ（呼び出し側の上限が依存スレッドの待ちより長い）。
+#[cfg(test)]
+static SHUTDOWN_SCALE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 呼び出し側の上限（`SHUTDOWN_WAIT_TIMEOUT`）。
+fn shutdown_wait_timeout() -> Duration {
+    #[cfg(test)]
+    if let ms @ 1.. = SHUTDOWN_SCALE_MS.load(Ordering::Relaxed) {
+        return Duration::from_millis(ms * 3 / 2);
+    }
+    SHUTDOWN_WAIT_TIMEOUT
+}
+
+/// 終了の処理の中で依存スレッドを待つ上限（`SHUTDOWN_JOIN_BUDGET`）。
+fn shutdown_join_budget() -> Duration {
+    #[cfg(test)]
+    if let ms @ 1.. = SHUTDOWN_SCALE_MS.load(Ordering::Relaxed) {
+        return Duration::from_millis(ms);
+    }
+    SHUTDOWN_JOIN_BUDGET
+}
+
 mod app_db;
 mod audio_export;
 mod batch;
@@ -41,6 +64,8 @@ mod maintenance;
 mod project_io;
 mod recent;
 mod recording;
+#[cfg(test)]
+mod restart_recovery_tests;
 mod voiceprints;
 
 pub use engine::EngineFactory;
@@ -1382,7 +1407,7 @@ impl Actor {
                 }
                 // One deadline covers every shutdown dependency, including batch and edit-journal
                 // workers. Starting it after either join would leave an unbounded exit path.
-                let deadline = Instant::now() + SHUTDOWN_JOIN_BUDGET;
+                let deadline = Instant::now() + shutdown_join_budget();
                 self.shutdown_deadline = Some(deadline);
                 self.stop_level_test_by(deadline);
                 if let Some(feeding) = self.feeding.take() {
@@ -3130,7 +3155,7 @@ fn unavailable(message: &str) -> (CommandResult, Vec<CoreEvent>) {
 fn drain_shutdown_save_work(actor: &mut Actor, receiver: &mpsc::Receiver<Message>) {
     let deadline = actor
         .shutdown_deadline
-        .unwrap_or_else(|| Instant::now() + SHUTDOWN_JOIN_BUDGET);
+        .unwrap_or_else(|| Instant::now() + shutdown_join_budget());
     loop {
         // 保存が期限までに終わらなければ手放す（書き込みは一時ファイルで、置き換えの前に検証する）。
         join_workers_by(
@@ -3398,9 +3423,10 @@ impl CoreHandle {
             .take();
         if let Some(worker) = worker {
             let _ = self.sender.send(Message::Shutdown);
-            if !join_worker_within(worker, SHUTDOWN_WAIT_TIMEOUT) {
+            let timeout = shutdown_wait_timeout();
+            if !join_worker_within(worker, timeout) {
                 eprintln!(
-                    "app-core: shutdown did not finish within {SHUTDOWN_WAIT_TIMEOUT:?}; the worker is detached and active recovery markers remain until cleanup completes"
+                    "app-core: shutdown did not finish within {timeout:?}; the worker is detached and active recovery markers remain until cleanup completes"
                 );
             }
         }
@@ -3419,6 +3445,28 @@ pub(super) fn join_worker_result_within<T: Send + 'static>(
     worker: JoinHandle<T>,
     deadline: Instant,
 ) -> Option<T> {
+    match join_worker_outcome_within(worker, deadline) {
+        WorkerOutcome::Finished(result) => Some(result),
+        WorkerOutcome::Panicked | WorkerOutcome::TimedOut => None,
+    }
+}
+
+/// 期限までに分かった依存スレッドの結果。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WorkerOutcome<T> {
+    Finished(T),
+    /// 終わったが panic した（結果は無い。永続化できたとは扱わない）。
+    Panicked,
+    /// 期限までに終わらなかった（切り離した。後で終わることがある）。
+    TimedOut,
+}
+
+/// [`join_worker_result_within`] と同じ待ち方で、panic と期限切れを区別する。
+/// 期限切れの書き手はまだ書くことがあるが、panic した書き手はもう何も書かない。
+pub(super) fn join_worker_outcome_within<T: Send + 'static>(
+    worker: JoinHandle<T>,
+    deadline: Instant,
+) -> WorkerOutcome<T> {
     let timeout = deadline.saturating_duration_since(Instant::now());
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let waiter = thread::Builder::new()
@@ -3429,15 +3477,17 @@ pub(super) fn join_worker_result_within<T: Send + 'static>(
 
     let Ok(waiter) = waiter else {
         eprintln!("app-core: could not spawn bounded shutdown waiter; worker detached");
-        return None;
+        return WorkerOutcome::TimedOut;
     };
 
     match done_rx.recv_timeout(timeout) {
         Ok(result) => {
             let _ = waiter.join();
-            result
+            result.map_or(WorkerOutcome::Panicked, WorkerOutcome::Finished)
         }
-        Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+            WorkerOutcome::TimedOut
+        }
     }
 }
 
