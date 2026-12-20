@@ -58,7 +58,12 @@ fn parse_memory_status(status: &str) -> Option<(u64, u64)> {
             let (key, value) = line.split_once(':')?;
             (key == name).then_some(value.trim())
         })?;
-        value.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+        value
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
     };
     Some((parse_kib("VmRSS")?, parse_kib("VmHWM")?))
 }
@@ -88,14 +93,16 @@ impl PressurePeak {
         self.queued_frames = self.queued_frames.max(stats.queued_frames);
         self.engine_pending_sec = self.engine_pending_sec.max(stats.engine_pending_sec);
         self.events_pending = self.events_pending.max(stats.events_pending);
-        self.events_pending_payload_bytes =
-            self.events_pending_payload_bytes.max(stats.events_pending_payload_bytes);
-        self.events_oldest_pending_age =
-            self.events_oldest_pending_age.max(stats.events_oldest_pending_age);
+        self.events_pending_payload_bytes = self
+            .events_pending_payload_bytes
+            .max(stats.events_pending_payload_bytes);
+        self.events_oldest_pending_age = self
+            .events_oldest_pending_age
+            .max(stats.events_oldest_pending_age);
         let now = Instant::now();
-        let sample_memory = self
-            .last_memory_sample
-            .map_or(true, |last| now.duration_since(last) >= Duration::from_secs(1));
+        let sample_memory = self.last_memory_sample.map_or(true, |last| {
+            now.duration_since(last) >= Duration::from_secs(1)
+        });
         if sample_memory {
             self.last_memory_sample = Some(now);
             if let Some((rss, hwm)) = process_memory_bytes() {
@@ -555,7 +562,6 @@ fn main() {
         None => println!("{text}"),
     }
 }
-
 
 #[cfg(test)]
 mod tests {
