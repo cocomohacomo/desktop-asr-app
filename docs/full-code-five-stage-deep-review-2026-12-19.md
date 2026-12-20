@@ -502,3 +502,32 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 - main CI #1103 / run `50578390132` / SHA `d471eabad463718bb02efbc9235934c17b2ce912`: **SUCCESS**（Linux Rust、Windows Rust、Frontend）。
 - PR #115 Docs workflow / run `50578724032` / SHA `4d40546ac0642ad2fe8b9d1ef5d4cb83f1784fd0`: **SUCCESS**（`tools/check-docs.mjs`、ASR bundle validator tests）。
 - これらの自動検査成功は、Windows実機・長時間録音・電源断・クリーンVM・IME/アクセシビリティの実機受け入れPASSを意味しない。
+
+
+### 12.6 根本修正の実装状況（PR #116）
+
+監査指摘に対する実装を `gpt/root-cause-shutdown-and-hardening-2026-12-20` で追加した。CIは最新head SHAで再実行中。以下はコード差分の確認結果であり、CI成功・実機PASSとは別に扱う。
+
+| 指摘 | 実装状況 | 修正内容 | 残る確認 |
+|---|---|---|---|
+| R1-001 / R2-001 | **実装済み・CI検証待ち** | 20秒の単一deadlineをbatch/edit-journal/level-test/feed/recording/saveの待機前に開始。deadline超過workerはdetach。batchはRunning状態を残しstartup recoveryへ。journal未完了時はjournal状態とproject lockを保持 | 永久待ちfault injection、OS別device driver hang、disk stallの実機確認 |
+| R1-002 | **実装済み・CI検証待ち** | recording-stop spawn失敗時のActor thread上のRecorder Drop/Recognizer::finish同期fallbackを撤去。Recorder stop-and-detach APIを追加し、active marker保持・Job失敗扱い | thread spawn failure fault injection、録音journalの回復確認 |
+| R4-001 | **実装済み・Docs CI成功** | ASR root/entryのlstat、symlink・special file・root外path拒否。symlink/file・directory・traversal fixture追加 | 実Release staging/ZIP/MSI/NSISを用いた最終manifest照合 |
+| R3-001 | **実装済み・Frontend CI検証待ち** | DictionaryBulkGrid saveをtry/catch/finally化し、reject時もsaving解除、入力保持、エラー表示 | UI component testでreject/throwの状態遷移を直接検証 |
+| R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
+| R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
+| R1-003 / R1-004 | **未解決・P2** | Rust/TS CSV validation fixture共有、Core validatorとの意味差 | 別実装タスク |
+| R2-002 / R2-003 / R2-004 | **未解決・VERIFY/P2** | ASR RSS/backpressure測定、subscription timer dispose、export symlink/TOCTOU試験 | 計測・OS別テスト |
+| R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
+| R4-003 / R4-004 / R5-001 | **未解決・P2/VERIFY** | Action SHA pinning、現行Release artifactの実機証跡、acceptance ledgerのcurrent SHA/run ID更新 | CI/Release/device証跡の台帳反映 |
+| R5-003 | **継続運用** | 本節を最新状態の正本とし、§10〜§12.5は履歴として保持 | 次回監査時に再評価 |
+
+#### Shutdownの修正後の不変条件
+
+1. Actor shutdownの単一deadlineは、停止処理中のworker joinより前に開始し、各workerは残り時間のみ使用する。
+2. deadline超過のbatchを完了・中断済みと偽装しない。DB上のRunningをstartup recoveryへ渡す。
+3. edit-journal writerが完了したと確認できない場合、journal状態を消さずproject lockも解除しない。late writerと次のプロセスの競合を避ける。
+4. recording-stop thread spawn failure時にActor threadでRecorder/Recognizerの同期joinを行わない。録音active markerを残し、Final delivery barrier未完了のJobを成功扱いしない。
+5. CoreHandleの呼び出し側待機は従来どおり最大30秒。OSプロセス終了・電源断時の物理I/O完了までは保証しない。
+
+**更新時点:** 2026-12-20。PR #116 headはCI実行中。P0/R1-001のコード経路は修正したが、全依存を永久待ちさせるfault injectionが完了するまで「実証済み」とはしない。
