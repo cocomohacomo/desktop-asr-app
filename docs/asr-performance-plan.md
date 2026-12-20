@@ -223,6 +223,8 @@ ORTのスピンによる過剰なスレッド数が最大の性能低下要因�
 | 供給 | `push_pcm` の所要時間・ブロック時間、供給遅れ |
 | システム | CPU使用率（コアごと）、RSS、ディスクI/O |
 
+`asr-bench` の各 run は、FeedStats の1秒間隔サンプリングで RSS（Linux `/proc/self/status` の VmRSS）、入力待ち音声の最大値、engine pending、EventPump の滞留件数/概算payload bytes/最古イベント年齢を JSON に記録する。累積 skipped/failed samples と EventPump blocked posts/time も記録する。VmHWM はプロセス生存期間全体の最大値であり、同一プロセス内の個別 variant の最大値ではない。Linux 以外はRSS値を null とし、OS標準の実機測定を別途行う。
+
 計測ビルドは結果をJSON Linesでローカルに出す（外部送信しない）。
 
 ### 9.2 P0-01で比較する組み合わせ（目標機 i5-10310U）
