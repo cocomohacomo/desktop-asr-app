@@ -3701,10 +3701,17 @@ mod shutdown_cleanup_tests {
             EngineAvailability::Ready,
         );
 
+        let deadline = Instant::now() + Duration::from_secs(5);
         let recoveries = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "restarted CoreHandle must publish startup recovery candidates"
+            );
             if let contract::CoreEvent::RecoveriesChanged { recoveries } = event_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(remaining)
                 .expect("restarted CoreHandle must publish startup recovery candidates")
+                && !recoveries.is_empty()
             {
                 break recoveries;
             }
