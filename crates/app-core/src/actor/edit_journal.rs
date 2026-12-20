@@ -198,27 +198,26 @@ impl Actor {
         self.journal_tick();
     }
 
-    /// Wait for an in-flight writer before shutdown cleanup. The completion message may still be
-    /// queued behind Shutdown, so reconcile its file state here instead of relying on that message.
-    pub(super) fn wait_for_edit_journal(&mut self) {
+    /// Wait for an in-flight writer only until the shared shutdown deadline.
+    /// On timeout, retain the writing state and recovery path: a detached writer may still
+    /// finish its atomic journal write, and startup recovery must not treat it as disposable.
+    pub(super) fn wait_for_edit_journal(&mut self, deadline: std::time::Instant) {
         let Some(writer) = self.journal.writer.take() else {
             return;
         };
-        let joined = writer.join();
+        let Some(joined) = super::join_worker_result_within(writer, deadline) else {
+            eprintln!(
+                "desktop-asr: 編集ジャーナルの終了待ちが期限を超えました。復旧記録を保持します"
+            );
+            return;
+        };
         self.journal.writing = false;
         let path = self.journal.writing_path.take();
         let key = self.journal.writing_key.take();
         let write_succeeded = match joined {
-            Ok(Ok(())) => true,
-            Ok(Err(e)) => {
+            Ok(()) => true,
+            Err(e) => {
                 eprintln!("desktop-asr: 編集の記録を書けません: {e}");
-                if let Some(key) = key {
-                    self.core.edit_journal_failed(key);
-                }
-                false
-            }
-            Err(_) => {
-                eprintln!("desktop-asr: 編集の記録スレッドが異常終了しました");
                 if let Some(key) = key {
                     self.core.edit_journal_failed(key);
                 }
@@ -239,6 +238,11 @@ impl Actor {
                 eprintln!("desktop-asr: 編集の記録を片付けられません: {e}");
             }
         }
+    }
+
+    /// Shutdown時にwriterの完了が確認できなかった場合、復旧記録とproject lockを保持する。
+    pub(super) fn journal_write_pending(&self) -> bool {
+        self.journal.writing
     }
 
     /// 終了時: 未保存の変更があれば最後の記録を書き（次の起動で戻せる）、無ければ片付ける。

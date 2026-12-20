@@ -152,12 +152,22 @@ impl Actor {
         let job = self.core.recording().and_then(|r| r.job);
         let recognizer = job.and(self.services.recognizer.clone());
         let sender = self.sender.clone();
-        let fallback_sender = self.sender.clone();
-        let fallback_recognizer = recognizer.clone();
         let generation = self.engine.generation();
+        // Keep ownership outside the spawn closure until spawn succeeds. Builder::spawn drops
+        // the closure on failure; directly capturing Recorder would run Recorder::drop and join
+        // its native audio worker on the actor thread.
+        let recorder = Arc::new(Mutex::new(Some(recorder)));
+        let worker_recorder = Arc::clone(&recorder);
         let spawned = thread::Builder::new()
             .name("recording-stop".into())
             .spawn(move || {
+                let recorder = worker_recorder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                let Some(recorder) = recorder else {
+                    return;
+                };
                 // Stop and join the recorder first. Its Stopped event is enqueued before
                 // Finalization begins, so the actor can persist the captured tail while
                 // native inference drains on this worker thread.
@@ -175,13 +185,22 @@ impl Actor {
         match spawned {
             Ok(worker) => self.recording_stops.push(worker),
             Err(e) => {
-                // The failed spawn drops its closure, which drops/stops and joins the
-                // recorder. Finalize synchronously as a last-resort path so Final events
-                // still pass through the same delivery barrier before JobFinished.
-                eprintln!("app-core: 録音を止めるスレッドを起動できません: {e}");
-                if let (Some(job), Some(recognizer)) = (job, fallback_recognizer) {
-                    let result = guarded(&fallback_sender, generation, || recognizer.finish());
-                    let _ = fallback_sender.send(Message::JobFinished(job, result.err()));
+                eprintln!("app-core: 録音停止workerを起動できません: {e}");
+                if let Some(recorder) = recorder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    // Never run Recorder::drop or Recognizer::finish on the actor thread.
+                    // The worker may finish its journal asynchronously; keep the recovery marker.
+                    recorder.request_stop_and_detach();
+                }
+                self.recording_unfinished = true;
+                if let Some(job) = job {
+                    let _ = self.sender.send(Message::JobFinished(
+                        job,
+                        Some("録音停止workerを起動できませんでした。録音ジャーナルを復旧対象として保持します。".into()),
+                    ));
                 }
             }
         }

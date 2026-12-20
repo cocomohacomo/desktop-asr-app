@@ -678,6 +678,14 @@ impl Recorder {
         self.stop.store(true, Ordering::Release);
     }
 
+    /// 停止を要求し、worker handleを切り離す。呼び出し側が終了期限を守る必要がある場合に使う。
+    /// 録音workerはjournalへの書き込みを完了できる場合に限り終了する。完了前にプロセスが
+    /// 終了した場合に備え、呼び出し側はrecovery markerを保持しなければならない。
+    pub fn request_stop_and_detach(mut self) {
+        self.stop.store(true, Ordering::Release);
+        drop(self.worker.take());
+    }
+
     fn halt(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {

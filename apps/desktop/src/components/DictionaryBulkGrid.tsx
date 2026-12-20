@@ -214,10 +214,21 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       return;
     }
     setSaving(true);
-    const message = await onSave(next);
-    setSaving(false);
-    setProblem(message);
-    if (!message) onClose();
+    let shouldClose = false;
+    try {
+      const message = await onSave(next);
+      setProblem(message);
+      shouldClose = !message;
+    } catch (error) {
+      setProblem(
+        error instanceof Error
+          ? `保存に失敗しました: ${error.message}`
+          : "保存に失敗しました。もう一度お試しください。",
+      );
+    } finally {
+      setSaving(false);
+    }
+    if (shouldClose) onClose();
   };
 
   return (
