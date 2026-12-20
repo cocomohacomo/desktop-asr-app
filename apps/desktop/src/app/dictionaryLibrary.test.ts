@@ -2,17 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   dictionaryNameProblem,
   orderedSelection,
-  parseTermLines,
   sameSelection,
 } from "./dictionaryLibrary.ts";
 
 describe("辞書ライブラリ", () => {
-  it("まとめ入力を用語にする（タブで読み、空行は飛ばす）", () => {
-    expect(parseTermLines("音声認識\tおんせいにんしき\n\n  話者分離 ")).toEqual([
-      { term: "音声認識", reading: "おんせいにんしき", aliases: [], boost: null, category: null },
-      { term: "話者分離", reading: null, aliases: [], boost: null, category: null },
-    ]);
-  });
   it("辞書名は空・重複・長すぎを断る（自分の名前は除く）", () => {
     const dicts = [{ id: "a", name: "医療" }];
     expect(dictionaryNameProblem(" ", dicts)).toBe("辞書名を入れてください");

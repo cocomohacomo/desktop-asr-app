@@ -1,6 +1,6 @@
 import type { DictionaryTerm } from "@desktop-asr/contract";
 import { Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   GRID_COLUMNS,
   gridDiff,
@@ -38,41 +38,52 @@ export interface DictionaryBulkGridProps {
   onClose: () => void;
 }
 
+export interface TermGridProps {
+  rows: GridRow[];
+  onRowsChange: (rows: GridRow[]) => void;
+  /** カテゴリの候補。 */
+  categories: readonly string[];
+  /** 表の高さの上限（px）。 */
+  maxHeight?: number;
+  /** 見出しの読み上げ名。 */
+  label?: string;
+}
+
 /**
- * まとめて編集のグリッド。見出し付きの列に 1 行 1 語で編集する。Enter で下の行、
- * Excel などからの複数行・複数列の貼り付けはセルに広げる。末尾の空の行に打つと語が増える。
+ * 語のグリッド（見出し付きの列に 1 行 1 語）。Enter・↑↓ で上下の行、Excel などからの
+ * 複数行・複数列の貼り付けはセルに広げる。末尾の空の行に打つと行が増える。
  */
-export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: DictionaryBulkGridProps) {
-  const [rows, setRows] = useState<GridRow[]>(() => rowsFromTerms(terms));
-  const [problem, setProblem] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+export function TermGrid({
+  rows,
+  onRowsChange,
+  categories,
+  maxHeight = VIEWPORT,
+  label = "用語の表",
+}: TermGridProps) {
   const [scrollTop, setScrollTop] = useState(0);
   const body = useRef<HTMLDivElement>(null);
-
+  const listId = useId();
   const problems = rowProblems(rows);
-  const next = termsFromRows(rows, terms);
-  const diff = gridDiff(terms, next);
-  const dirty = diff.added + diff.removed + diff.changed > 0;
   const virtual = rows.length > VIRTUALIZE_OVER;
   const range = virtual
-    ? visibleRange(scrollTop, VIEWPORT, ROW_HEIGHT, rows.length)
+    ? visibleRange(scrollTop, maxHeight, ROW_HEIGHT, rows.length)
     : { start: 0, end: rows.length };
 
   const update = (index: number, column: GridColumn, value: string) => {
-    setRows((current) =>
-      withTrailingBlank(current.map((r, i) => (i === index ? { ...r, [column]: value } : r))),
+    onRowsChange(
+      withTrailingBlank(rows.map((r, i) => (i === index ? { ...r, [column]: value } : r))),
     );
   };
   const remove = (index: number) => {
-    setRows((current) => withTrailingBlank(current.filter((_, i) => i !== index)));
+    onRowsChange(withTrailingBlank(rows.filter((_, i) => i !== index)));
   };
   const focusCell = (index: number, column: GridColumn) => {
     const root = body.current;
     if (!root) return;
     if (virtual) {
       const top = index * ROW_HEIGHT;
-      if (top < root.scrollTop || top + ROW_HEIGHT > root.scrollTop + VIEWPORT) {
-        root.scrollTop = Math.max(0, top - VIEWPORT / 2);
+      if (top < root.scrollTop || top + ROW_HEIGHT > root.scrollTop + maxHeight) {
+        root.scrollTop = Math.max(0, top - maxHeight / 2);
       }
     }
     requestAnimationFrame(() =>
@@ -82,28 +93,14 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
     );
   };
 
-  const save = async () => {
-    const first = [...problems.entries()][0];
-    if (first) {
-      setProblem(`${first[0] + 1} 行目: ${first[1]}`);
-      focusCell(first[0], "term");
-      return;
-    }
-    setSaving(true);
-    const message = await onSave(next);
-    setSaving(false);
-    setProblem(message);
-    if (!message) onClose();
-  };
-
   return (
-    <div className={styles.root}>
-      <datalist id="bulk-grid-categories">
+    <>
+      <datalist id={listId}>
         {categories.map((c) => (
           <option key={c} value={c} />
         ))}
       </datalist>
-      <div className={styles.grid} role="table" aria-label="まとめて編集">
+      <div className={styles.grid} role="table" aria-label={label}>
         <div className={`${styles.row} ${styles.head}`} role="row">
           <span className={styles.number} role="columnheader">
             #
@@ -118,7 +115,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
         <div
           ref={body}
           className={styles.body}
-          style={{ maxHeight: VIEWPORT }}
+          style={{ maxHeight }}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         >
           {range.start > 0 && <div aria-hidden style={{ height: range.start * ROW_HEIGHT }} />}
@@ -145,7 +142,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
                     data-col={column}
                     aria-label={`${index + 1} 行目の${HEADINGS[column].label}`}
                     placeholder={blank ? HEADINGS[column].placeholder : undefined}
-                    list={column === "category" ? "bulk-grid-categories" : undefined}
+                    list={column === "category" ? listId : undefined}
                     value={row[column]}
                     spellCheck={false}
                     onChange={(e) => update(index, column, e.target.value)}
@@ -153,7 +150,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
                       const pasted = pasteIntoGrid(rows, index, column, e.clipboardData.getData("text"));
                       if (!pasted) return;
                       e.preventDefault();
-                      setRows(pasted);
+                      onRowsChange(pasted);
                     }}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;
@@ -164,7 +161,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
                         e.preventDefault();
                         focusCell(Math.max(0, index - 1), column);
                       } else if (e.key === "Escape") {
-                        // 編集の取消はボタンで（ウィンドウを閉じない）。
+                        // 入力中の Esc でウィンドウを閉じない（打った内容を失わない）。
                         e.stopPropagation();
                       }
                     }}
@@ -193,8 +190,39 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
       </div>
       <p className={styles.hint}>
         Enter・↑↓ で上下の行へ、Tab で右の列へ。Excel などから複数行・複数列を貼るとセルに広げます。
-        表示ゆらぎは「、」で区切って何個でも書けます。重みは今の値を保ちます。
+        表示ゆらぎは「、」で区切って何個でも書けます。
       </p>
+    </>
+  );
+}
+
+/** まとめて編集: 今の語をグリッドで直して保存する。重みは同じ用語の今の値を保つ。 */
+export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: DictionaryBulkGridProps) {
+  const [rows, setRows] = useState<GridRow[]>(() => rowsFromTerms(terms));
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const problems = rowProblems(rows);
+  const next = termsFromRows(rows, terms);
+  const diff = gridDiff(terms, next);
+  const dirty = diff.added + diff.removed + diff.changed > 0;
+
+  const save = async () => {
+    const first = [...problems.entries()][0];
+    if (first) {
+      setProblem(`${first[0] + 1} 行目: ${first[1]}`);
+      return;
+    }
+    setSaving(true);
+    const message = await onSave(next);
+    setSaving(false);
+    setProblem(message);
+    if (!message) onClose();
+  };
+
+  return (
+    <div className={styles.root}>
+      <TermGrid rows={rows} onRowsChange={setRows} categories={categories} label="まとめて編集" />
       {problem && (
         <p className={styles.problem} role="alert">
           {problem}
@@ -205,6 +233,7 @@ export function DictionaryBulkGrid({ terms, categories, onSave, onClose }: Dicti
           今 {terms.length} 語 → 保存後 {next.length} 語
           {dirty && `（追加 ${diff.added}・削除 ${diff.removed}・変更 ${diff.changed}）`}
           {problems.size > 0 && ` · 直す行 ${problems.size}`}
+          {" · 重みは今の値を保ちます"}
         </span>
         <span className={styles.spacer} />
         <Button onClick={() => setRows(rowsFromTerms(terms))} disabled={!dirty || saving}>

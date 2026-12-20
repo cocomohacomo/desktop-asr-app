@@ -1,29 +1,9 @@
-import type { DictionaryTerm, DictionaryView } from "@desktop-asr/contract";
+import type { DictionaryView } from "@desktop-asr/contract";
 
 /**
  * 辞書ライブラリ（v3.0）の決まりごと。
  * - 共通辞書はいつも有効（外せない）。追加辞書はチェックで選び「辞書を有効化」でプロジェクトに使う。
- * - 用語のまとめ入力は 1 行に 1 語。読みがあればタブで続ける。
  */
-
-/** まとめ入力（1 行に 1 語、タブで読み）を用語にする。空行は飛ばす。 */
-export function parseTermLines(text: string): DictionaryTerm[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [term, reading] = line.split(/\t/);
-      return {
-        term: (term ?? "").trim(),
-        reading: reading?.trim() || null,
-        aliases: [],
-        boost: null,
-        category: null,
-      };
-    })
-    .filter((t) => t.term.length > 0);
-}
 
 /** 辞書名の問題（無ければ null）。空・重複は作れない。 */
 export function dictionaryNameProblem(

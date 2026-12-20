@@ -6,7 +6,7 @@ import type {
 } from "@desktop-asr/contract";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { dictionaryNameProblem, parseTermLines } from "../app/dictionaryLibrary.ts";
+import { dictionaryNameProblem } from "../app/dictionaryLibrary.ts";
 import {
   allCategories,
   csvBytes,
@@ -14,7 +14,8 @@ import {
   decodeCsvBytes,
   parseCsvTerms,
 } from "../app/dictionaryCsv.ts";
-import { DictionaryBulkGrid } from "./DictionaryBulkGrid.tsx";
+import { DictionaryBulkGrid, TermGrid } from "./DictionaryBulkGrid.tsx";
+import { blankRow, rowProblems, termsFromRows, type GridRow } from "../app/dictionaryGrid.ts";
 import { Button } from "./Button.tsx";
 import { DictionaryTermList } from "./DictionaryTermList.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -145,13 +146,14 @@ export function DictionaryCreateDialog({
   onFileDrop,
 }: DictionaryCreateDialogProps) {
   const [name, setName] = useState("");
-  const [lines, setLines] = useState("");
+  const [rows, setRows] = useState<GridRow[]>(() => [blankRow()]);
   const [touched, setTouched] = useState(false);
   /** 取り込む CSV（表示名・語数の目安と一緒に持つ）。 */
   const [csv, setCsv] = useState<{ source: CsvToImport; label: string } | null>(null);
   const [csvProblem, setCsvProblem] = useState<string | null>(null);
   const problem = dictionaryNameProblem(name, dictionaries);
-  const terms = parseTermLines(lines);
+  const terms = termsFromRows(rows, []);
+  const rowIssues = rowProblems(rows);
   const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
   const nameFrom = (file: string) => {
     // 辞書名が空なら、ファイル名（拡張子なし）を入れておく。
@@ -193,16 +195,23 @@ export function DictionaryCreateDialog({
   }, [onFileDrop]);
   const submit = () => {
     setTouched(true);
-    if (!problem) onCreate(name.trim(), terms, csv?.source ?? null);
+    if (problem || rowIssues.size > 0) return;
+    onCreate(name.trim(), terms, csv?.source ?? null);
   };
   return (
     <DictionaryWindow
       title="辞書を作成"
+      wide
       onClose={onCancel}
       footer={
         <>
           <Button onClick={onCancel}>取消</Button>
-          <Button variant="primary" disabled={touched && problem !== null} onClick={submit}>
+          <Button
+            variant="primary"
+            disabled={(touched && problem !== null) || rowIssues.size > 0}
+            title={rowIssues.size > 0 ? "最初の用語に直す行があります" : undefined}
+            onClick={submit}
+          >
             作成{terms.length > 0 ? `（${terms.length} 語）` : ""}
             {csv ? "・CSV を取り込む" : ""}
           </Button>
@@ -226,18 +235,18 @@ export function DictionaryCreateDialog({
         />
         {touched && problem && <span className={styles.problem}>{problem}</span>}
       </label>
-      <label className={styles.field}>
+      <div className={styles.field}>
         <span className={styles.label}>
           最初の用語 <span className={styles.optional}>（任意・あとで追加できます）</span>
         </span>
-        <textarea
-          className={styles.textarea}
-          rows={6}
-          value={lines}
-          placeholder={"1 行に 1 語。読みがあればタブで続ける\n例: 音声認識\tおんせいにんしき"}
-          onChange={(event) => setLines(event.target.value)}
+        <TermGrid
+          rows={rows}
+          onRowsChange={setRows}
+          categories={allCategories([], terms)}
+          maxHeight={220}
+          label="最初の用語"
         />
-      </label>
+      </div>
       <CsvPicker onFile={(file) => void pickFile(file)} onFileDrop={onFileDrop}>
         {(open) => (
           <>
