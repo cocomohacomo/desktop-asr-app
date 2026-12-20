@@ -67,13 +67,22 @@ fn active_journal_fixture(label: &str) -> ActiveJournalFixture {
 }
 
 fn active_journal_fixture_with_event(label: &str, event: &AsrEvent) -> ActiveJournalFixture {
-    active_journal_fixture_with_event_and_stale_epoch(label, event, false)
+    active_journal_fixture_with_options(label, event, false, false)
 }
 
 fn active_journal_fixture_with_event_and_stale_epoch(
     label: &str,
     event: &AsrEvent,
     stale_epoch: bool,
+) -> ActiveJournalFixture {
+    active_journal_fixture_with_options(label, event, stale_epoch, false)
+}
+
+fn active_journal_fixture_with_options(
+    label: &str,
+    event: &AsrEvent,
+    stale_epoch: bool,
+    cursor_ahead: bool,
 ) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
     let asr_dir = data_dir.join("asr");
@@ -132,7 +141,19 @@ fn active_journal_fixture_with_event_and_stale_epoch(
             CommandResult::Accepted
         );
     }
-    save_core(&mut core, &project_path);
+    if cursor_ahead {
+        let (mut request, _) = core.begin_save(project_path.to_str()).unwrap();
+        request
+            .snapshot
+            .preserved
+            .advance_applied_event_cursor(&journal_id, 2)
+            .unwrap();
+        let outcome = vdoc::save(&request.target, &request.snapshot).unwrap();
+        core.save_finished_with_id(request.save_id, Ok(outcome), None)
+            .unwrap();
+    } else {
+        save_core(&mut core, &project_path);
+    }
 
     ActiveJournalFixture {
         data_dir,
@@ -370,6 +391,44 @@ fn actor_fails_closed_when_the_journal_changes_after_the_candidate_scan() {
 /// P0-2-03: duplicate sequence records discovered after the read-only candidate scan
 /// must be rejected by the command path without advancing the durable cursor.
 /// P0-2-03: a durable binding from an older semantic content epoch must not be replayed.
+/// P0-2-03: a persisted cursor beyond the validated journal tail must be rejected.
+#[test]
+fn actor_rejects_recovery_when_applied_cursor_is_ahead_of_journal() {
+    let fixture = active_journal_fixture_with_options(
+        "cursor-ahead",
+        &AsrEvent::new(EventKind::Final, "cursor ahead fixture"),
+        false,
+        true,
+    );
+    let (handle, events) = open_project_with_data_dir(&fixture.project_path, &fixture.data_dir);
+    wait_for(&events, |event| {
+        matches!(event, CoreEvent::AsrRecoveryCandidatesChanged { .. })
+    });
+
+    let result = handle.execute(Command::RecoverAsrJournal {
+        journal_id: fixture.journal_id.clone(),
+    });
+    assert!(
+        matches!(result, CommandResult::Rejected { .. }),
+        "a cursor ahead of the journal tail must fail closed: {result:?}"
+    );
+
+    let reopened = vdoc::open(&fixture.project_path).unwrap();
+    assert_eq!(
+        reopened
+            .preserved
+            .applied_event_sequence(&fixture.journal_id)
+            .unwrap(),
+        2,
+        "rejected recovery must not rewrite the ahead cursor"
+    );
+    assert!(fixture.journal_path.exists(), "source journal is retained");
+    assert!(fixture.owner_path.exists(), "owner sidecar is retained");
+
+    drop(handle);
+    std::fs::remove_dir_all(&fixture.data_dir).unwrap();
+}
+
 #[test]
 fn actor_rejects_recovery_when_content_epoch_no_longer_matches_binding() {
     let fixture = active_journal_fixture_with_event_and_stale_epoch(
