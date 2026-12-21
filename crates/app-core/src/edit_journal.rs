@@ -809,6 +809,33 @@ mod crash_tests {
         meta.seq
     }
 
+    /// Primaryとbackupを別々に検査し、少なくとも片方に完全なsnapshot/meta pairが残る。
+    /// Pairの一方だけが新世代へ置換されたkill windowでは、もう一方を採用できなければならない。
+    fn assert_complete_generation_pair(path: &Path, point: &str) {
+        let primary = inspect(path);
+        let backup_path = backup_path(path);
+        let backup = inspect(&backup_path);
+        assert!(
+            primary.is_ok() || backup.is_ok(),
+            "{point}: primary/backupの両方が不完全: primary={primary:?}, backup={backup:?}"
+        );
+        for (label, result) in [("primary", primary), ("backup", backup)] {
+            if let Ok(meta) = result {
+                let pair_path = if label == "primary" {
+                    path
+                } else {
+                    &backup_path
+                };
+                let opened = vdoc::open(pair_path)
+                    .unwrap_or_else(|error| panic!("{point}: {label} snapshotを開けない: {error}"));
+                assert_eq!(
+                    opened.meta.title, meta.title,
+                    "{point}: {label} snapshot/metaの世代が違う"
+                );
+            }
+        }
+    }
+
     /// 失敗したI/O書き込みが、同じディレクトリに未回収の一時ファイルを残さない。
     fn assert_no_staged_temps(dir: &Path, point: &str) {
         let leftovers = std::fs::read_dir(dir)
@@ -1109,6 +1136,10 @@ mod crash_tests {
             assert!(child.wait_reached(), "{point}: 子が来ない");
             assert!(lock.is_file(), "{point}: writer must hold the project lock");
             child.kill();
+            // The two-file backup pair is not itself atomically renamed. At every
+            // kill boundary at least one complete pair (primary or backup) must
+            // remain independently inspectable; a half-published backup is ignored.
+            assert_complete_generation_pair(&path, point);
             // A process crash does not run Drop: the lock file remains until a new
             // process verifies that its recorded owner is dead and takes it over.
             assert!(
