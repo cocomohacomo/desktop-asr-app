@@ -26,7 +26,7 @@ impl StorageProblem {
         match error.kind() {
             K::StorageFull | K::QuotaExceeded => return Self::Full,
             K::PermissionDenied | K::ReadOnlyFilesystem => return Self::Denied,
-            K::ResourceBusy | K::WouldBlock | K::Interrupted | K::TimedOut => return Self::Busy,
+            K::ResourceBusy | K::WouldBlock | K::TimedOut => return Self::Busy,
             K::NotFound => return Self::Missing,
             _ => {}
         }
@@ -38,7 +38,15 @@ impl StorageProblem {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// 同じ操作をそのままやり直してよい一時的な失敗か（分類とは別に決める）。
+    pub fn is_transient(error: &io::Error) -> bool {
+        matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+        )
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
             Self::Full => "空き容量が足りません",
             Self::Denied => "書き込みの権限がありません",
@@ -68,6 +76,12 @@ mod tests {
             StorageProblem::Denied
         );
         assert_eq!(of(io::ErrorKind::ResourceBusy), StorageProblem::Busy);
+        assert_eq!(of(io::ErrorKind::Interrupted), StorageProblem::Other);
+        assert!(StorageProblem::is_transient(&io::Error::from(
+            io::ErrorKind::Interrupted
+        )));
+        let e = crate::VdocError::io("保存", &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(e.storage, Some(StorageProblem::Denied));
         assert_eq!(of(io::ErrorKind::NotFound), StorageProblem::Missing);
         let os = if cfg!(windows) { 112 } else { 28 };
         assert_eq!(

@@ -294,7 +294,9 @@ export function MainEditor({
     // 失敗の理由はコアの Notice（saveFailed / saveConflict）の本文。
     const failure = [...session.notices]
       .reverse()
-      .find((n) => n.code === "saveFailed" || n.code === "saveConflict");
+      .find(
+        (n) => n.code.startsWith("saveFailed") || n.code === "saveConflict",
+      );
     const next = { state: saveState, lastSavedAt };
     setSaveBanner((current) =>
       nextSaveBanner(

@@ -27,6 +27,8 @@ pub enum VdocErrorKind {
 pub struct VdocError {
     pub kind: VdocErrorKind,
     pub message: String,
+    /// 入出力の失敗の種類（`kind == Io` のときだけ。呼び出し側が案内を型で選べる）。
+    pub storage: Option<crate::storage_error::StorageProblem>,
 }
 
 impl VdocError {
@@ -34,14 +36,18 @@ impl VdocError {
         Self {
             kind,
             message: message.into(),
+            storage: None,
         }
     }
 
     pub(crate) fn io(context: &str, error: &std::io::Error) -> Self {
-        Self::new(
-            VdocErrorKind::Io,
-            format!("{context}: {}", crate::storage_error::describe(error)),
-        )
+        Self {
+            storage: Some(crate::storage_error::StorageProblem::of(error)),
+            ..Self::new(
+                VdocErrorKind::Io,
+                format!("{context}: {}", crate::storage_error::describe(error)),
+            )
+        }
     }
 }
 

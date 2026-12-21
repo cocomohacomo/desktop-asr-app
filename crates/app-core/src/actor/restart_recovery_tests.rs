@@ -614,3 +614,99 @@ fn repeated_start_edit_shutdown_does_not_leak_threads() {
     crate::child_process::spawn(LEAK_TEST, "leak", &work, None).wait_success();
     let _ = std::fs::remove_dir_all(work);
 }
+
+/// P1-04: 実際の書き込み失敗（置き場がディレクトリでなくなる）を Actor の書き手が受け、
+/// 置き場が戻った後の周期で同じ変更を書き直す。
+#[test]
+fn actor_rewrites_the_journal_after_a_real_write_failure() {
+    let work = work_dir("real-write-failure");
+    let (recovery, data, _) = paths(&work);
+    let app = App::start(&data);
+    let written = |recovery: &Path| -> Option<String> {
+        std::fs::read_dir(recovery)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n.ends_with(".vdoc") && !n.ends_with(".bak.vdoc") && !n.starts_with('.')
+                })
+            })
+            .find_map(|p| vdoc::open(&p).ok()?.metadata.description)
+    };
+    wait_until("置き場が作られる", || recovery.is_dir());
+    std::fs::remove_dir_all(&recovery).unwrap();
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    app.describe("after-failure");
+    // 何周期か失敗させる（置き場はファイルのまま）。
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(recovery.is_file(), "失敗中に置き場が置き換わってはいけない");
+    std::fs::remove_file(&recovery).unwrap();
+    std::fs::create_dir_all(&recovery).unwrap();
+    wait_until("置き場が戻った後の周期で書き直す", || {
+        written(&recovery).as_deref() == Some("after-failure")
+    });
+    app.handle.shutdown();
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// P1-01: 同じプロジェクトを 2 つの実行が取り合う。毎周期、片方だけが書き手になり、
+/// もう片方は読み取り専用。両方を同時に終了させても占有印が残らず、次の周期の書き手が
+/// 取れる。`VDOC_STRESS_CYCLES` で周期数を増やす（既定 5）。
+#[test]
+fn contended_project_has_one_writer_across_concurrent_shutdowns() {
+    let work = work_dir("contended");
+    let data = work.join("app-data");
+    let project = work.join("shared.vdoc");
+    let path = project.to_string_lossy().into_owned();
+    let cycles: usize = std::env::var("VDOC_STRESS_CYCLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    for n in 0..cycles {
+        let (writer, reader) = (App::start(&data), App::start(&data));
+        if n == 0 {
+            writer.run(Command::SaveAs { path: path.clone() });
+        } else {
+            writer.run(Command::OpenProject {
+                path: path.clone(),
+                discard_unsaved: None,
+            });
+        }
+        writer.wait_project("書き手が開く", |p| {
+            p.path.as_deref() == Some(&path) && p.read_only.is_none() && !p.dirty
+        });
+        let text = format!("cycle-{n}");
+        writer.describe(&text);
+        writer.run(Command::Save);
+        writer.wait_project("保存", |p| !p.dirty);
+        reader.run(Command::OpenProject {
+            path: path.clone(),
+            discard_unsaved: None,
+        });
+        reader.wait_project("読み取り専用", |p| {
+            p.path.as_deref() == Some(&path) && p.read_only.is_some()
+        });
+        assert!(
+            reader.handle.execute(Command::Save) != CommandResult::Accepted
+                || vdoc::open(&project).unwrap().metadata.description.as_deref()
+                    == Some(text.as_str()),
+            "読み取り専用の側が書いてはいけない"
+        );
+        let (w, r) = (writer.handle, reader.handle);
+        std::thread::scope(|s| {
+            s.spawn(move || w.shutdown());
+            s.spawn(move || r.shutdown());
+        });
+        assert!(
+            !crate::lock::lock_path(&project).exists(),
+            "周期 {n}: 両方の終了後に占有印が残った"
+        );
+        assert_eq!(
+            vdoc::open(&project).unwrap().metadata.description.as_deref(),
+            Some(text.as_str())
+        );
+    }
+    let _ = std::fs::remove_dir_all(work);
+}

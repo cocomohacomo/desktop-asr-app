@@ -50,4 +50,17 @@ describe("noticeGuide", () => {
       expect(label.length).toBeGreaterThan(0);
     }
   });
+
+  it("保存失敗の種類ごとに次の操作を案内する", () => {
+    for (const code of [
+      "saveFailedFull",
+      "saveFailedDenied",
+      "saveFailedBusy",
+      "saveFailedMissing",
+    ]) {
+      const g = noticeGuide(code, "error");
+      expect(g?.action).toBe("saveAs");
+      expect(g?.next).not.toBe(noticeGuide("saveFailed", "error")?.next);
+    }
+  });
 });

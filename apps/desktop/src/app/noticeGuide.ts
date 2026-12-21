@@ -35,6 +35,30 @@ const GUIDES: Record<string, NoticeGuide> = {
     next: "保存先の空き容量・書き込み権限を確かめて保存し直すか、別名で保存してください。",
     action: "saveAs",
   },
+  saveFailedFull: {
+    impact: "保存先の空き容量が足りず、保存できませんでした。",
+    preserved: `${SAVED_FILE}${EDITS_KEPT}`,
+    next: "不要なファイルを消して空きを作ってから保存し直すか、別のドライブへ別名で保存してください。",
+    action: "saveAs",
+  },
+  saveFailedDenied: {
+    impact: "保存先に書き込む権限がなく、保存できませんでした。",
+    preserved: `${SAVED_FILE}${EDITS_KEPT}`,
+    next: "ファイルの読み取り専用を外すか、書き込めるフォルダーへ別名で保存してください。",
+    action: "saveAs",
+  },
+  saveFailedBusy: {
+    impact: "保存先のファイルをほかのアプリが使用中のため、保存できませんでした。",
+    preserved: `${SAVED_FILE}${EDITS_KEPT}`,
+    next: "そのファイルを開いているアプリを閉じてから保存し直してください。",
+    action: "saveAs",
+  },
+  saveFailedMissing: {
+    impact: "保存先が見つからず、保存できませんでした（ドライブが外れた可能性があります）。",
+    preserved: `${SAVED_FILE}${EDITS_KEPT}`,
+    next: "ドライブをつなぎ直して保存し直すか、別の場所へ別名で保存してください。",
+    action: "saveAs",
+  },
   saveConflict: {
     impact: "保存先のファイルがほかから変更されています。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,

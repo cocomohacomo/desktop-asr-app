@@ -3,6 +3,10 @@
 const NOTICE_TITLES: Record<string, string> = {
   saved: "保存しました",
   saveFailed: "保存に失敗しました",
+  saveFailedFull: "保存に失敗しました（空き容量不足）",
+  saveFailedDenied: "保存に失敗しました（権限なし）",
+  saveFailedBusy: "保存に失敗しました（使用中）",
+  saveFailedMissing: "保存に失敗しました（保存先なし）",
   saveConflict: "保存の競合",
   readOnly: "読み取り専用",
   recoveryApplied: "録音を復旧しました",

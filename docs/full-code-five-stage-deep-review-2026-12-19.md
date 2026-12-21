@@ -517,13 +517,13 @@ PR #112 head: `4c312b93807deb6b6a1b8bb0f4f6cc907734d359`。CI run #1078は起動
 | R4-002 | **部分修正** | Markdown link targetのheading anchor存在確認、root外リンク拒否。実装していないreview status enum検査の誤ったコメントは削除 | review ID重複・status enum・baseline SHA検査は未実装 |
 | R5-002 | **文書更新済み** | ADR-0010に単一deadline、timeout時のbatch/journal/recording recovery semanticsを追記 | fault injection結果に合わせて実測値を追記 |
 | R1-003 / R1-004 | **実装済み・CI検証待ち** | Core `store::check_term` の読み・文字数・制御文字・alias数・boost制約をMock parserと辞書グリッドにも適用。18件の共通CSV fixtureをRust/TS双方で実行し、CSV 16 MiB上限もMock側へ追加 | PR #120のRust/Frontend CI。実機・大量ファイル境界の追加確認は別途 |
-| R2-002 | **計測機能実装・CI検証待ち（PR #130）** | asr-benchにLinux RSS/VmHWM、入力キュー/engine pending、EventPump滞留bytes/年齢、skipped/failed/blockedの採取とJSON出力を追加 | CI後、Windows/Linux実機で60分以上の長時間測定。RSSはLinuxのみ、VmHWMはプロセス全体値 |
+| R2-002 | **計測機能をmainへ統合（PR #130 取り込み）・SLO暫定値を定義** | asr-benchのRSS/VmHWM・キュー・EventPump滞留の採取。目標値は `performance.md`「性能の目標値」 | Windows対象機での実測で確定 |
 | R2-003 | **修正済み・CI成功（PR #117）** | dispose時にretry timerをclearし、解除後の再登録を回帰テストで防止 | 実機相当のmount/unmount連続試験は継続 |
 | R2-004 | **実装済み・CI検証待ち（PR #128）** | grant時のcanonical parentを保持し、消費時とrename直前に再検証。target symlink/special file拒否、create_new一意temp、Unix symlink/TOCTOU fixture追加 | Windows symlink/replace試験、OS固有の競合検証 |
-| R3-002 / R3-003 / R3-004 | **未解決・VERIFY** | TermGrid keyboard/ARIA、長文書性能SLO、IME/USB/mini-window実機試験 | NVDA・実機・性能計測 |
+| R3-002 / R3-003 / R3-004 | **R3-002 完了（PR #133）・R3-003 SLO暫定値を定義・R3-004 実機待ち** | TermGrid keyboard/ARIA は対応済み。長文書性能は `performance.md`「性能の目標値」 | NVDA・実機・性能計測 |
 | R4-003 | **修正済み・CI成功（PR #119）** | CI/Docs/Release/Stressの全Actionを40桁commit SHAへ固定し、Dependabot weekly更新を追加 | 定期更新PRの継続監視 |
 | R4-004 | **未解決・VERIFY** | 現行Release artifactをWindows clean VMでmanifest照合し、インストール/更新/起動の証跡を保存 | Release artifactの実機検証 |
-| R5-001 | **部分更新済み（PR #118）** | acceptance ledgerへmain SHAとCI/Docs run IDを記録。ただし記録対象はPR #116直後のSHA `ff76e268` | PR #120/#121後のcurrent main SHAとpost-merge run IDへ再更新 |
+| R5-001 | **更新済み（2026-12-21）** | acceptance ledgerの自動検査baselineを最新mainへ同期。正本は `acceptance-ledger.md`、本書は履歴 | 実機PASSは各行の試験SHAに限る |
 | R5-003 | **継続運用** | 本節を最新状態の正本とし、§10〜§12.5は履歴として保持 | 次回監査時に再評価 |
 
 #### Shutdownの修正後の不変条件

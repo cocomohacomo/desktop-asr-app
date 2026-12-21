@@ -99,6 +99,19 @@ fn documents_match(left: &TranscriptDocument, right: &TranscriptDocument) -> boo
         && left.lineage() == right.lineage()
 }
 
+/// 保存失敗の Notice コード。入出力の失敗は種類ごとに分け、画面が次の操作を型で選べるようにする。
+fn save_failure_code(error: &VdocError) -> &'static str {
+    use vdoc::storage_error::StorageProblem as P;
+    match (error.kind, error.storage) {
+        (VdocErrorKind::Conflict, _) => "saveConflict",
+        (_, Some(P::Full)) => "saveFailedFull",
+        (_, Some(P::Denied)) => "saveFailedDenied",
+        (_, Some(P::Busy)) => "saveFailedBusy",
+        (_, Some(P::Missing)) => "saveFailedMissing",
+        _ => "saveFailed",
+    }
+}
+
 fn recovery_journal_error(error: &asr_adapter::JournalError) -> VdocError {
     use asr_adapter::JournalError;
     match &error {
@@ -1470,11 +1483,7 @@ impl Core {
             }
             Err(error) => {
                 self.project.failed = true;
-                let code = if error.kind == VdocErrorKind::Conflict {
-                    "saveConflict"
-                } else {
-                    "saveFailed"
-                };
+                let code = save_failure_code(&error);
                 vec![
                     self.status_event(),
                     self.project_event(),
@@ -2028,5 +2037,27 @@ mod cancelled_terminal_snapshot_tests {
         );
         assert!(!core.project_state().is_saving());
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod save_failure_code_tests {
+    use super::*;
+
+    #[test]
+    fn io_failures_carry_their_storage_kind_to_the_notice_code() {
+        use vdoc::storage_error::StorageProblem as P;
+        let io = |kind| {
+            let mut e = VdocError::new(VdocErrorKind::Io, "x");
+            e.storage = Some(kind);
+            e
+        };
+        assert_eq!(save_failure_code(&io(P::Full)), "saveFailedFull");
+        assert_eq!(save_failure_code(&io(P::Denied)), "saveFailedDenied");
+        assert_eq!(save_failure_code(&io(P::Other)), "saveFailed");
+        assert_eq!(
+            save_failure_code(&VdocError::new(VdocErrorKind::Conflict, "x")),
+            "saveConflict"
+        );
     }
 }
