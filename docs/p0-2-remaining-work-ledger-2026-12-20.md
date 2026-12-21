@@ -343,3 +343,17 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
   4. Recovery適用・保存・source journal cleanupの各段でOS killし、再起動後の再実行が冪等であること。
   5. Windows Release実機で録音/保存/writer強制終了、OS再起動、disk full/permission/slow storageを検証し、`docs/acceptance-ledger.md` に証跡を記録する。
 - P0-2は上記の横断試験と実機受入が終わるまで完了扱いにしない。
+
+## 17. 2026-12-21 更新（PR #152 merge・combined kill matrix）
+
+- PR #152 squash merge 済み。merge commit: `46bfa3f099f39c0efadaadcdd49a75007bb0b4eb`。対象head `a446b6b2b731f0ef6296b36fe4f4ae4f30ed89cc` のRust Linux、Rust Windows、Frontend CIはすべて成功。
+- edit journal writerの全永続化kill境界でprimary/backupを独立inspectし、少なくとも片方に完全なsnapshot/meta pairが残ることを検証。
+- 次スライスとして、journal writer・active recording marker・project lockを同一子プロセスで保持した状態からOS killし、marker bytesの不変、stale lock/markerの再起動回収、journal generationの再試行、lock/marker cleanupを一連で検証するテストを追加。
+- 実装ブランチ: `gpt/p0-2-04-combined-kill-matrix-2026-12-21`。CI投入前レビュー中。
+- 残課題:
+  1. combined matrixへRecovery apply/save/source journal cleanupのkill境界を追加し、再実行の冪等性とsource保持を確認。
+  2. temp/backup/marker/sidecar residueを分類し、owner・durability確認後だけcleanupする方針とテスト。
+  3. backup snapshot/meta pairを世代単位でpublishする方式の設計判断。現状保証はprimaryまたはbackupの少なくとも片方に完全pairがあること。
+  4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
+  5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
+- P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。

@@ -1083,6 +1083,90 @@ mod crash_tests {
 
     /// CODE-20: 書き込みの各段で子プロセスを OS に強制終了させても（後始末も Drop も
     /// 走らない）、再起動後の一覧は直前の正常な世代か新しい世代の完全な組になる。
+    /// P0-2-04: journal writer・project lock・recording markerを跨ぐOS kill/restart。
+    #[test]
+    fn killed_writer_keeps_marker_and_lock_recoverable_together() {
+        const TEST: &str =
+            "edit_journal::crash_tests::killed_writer_keeps_marker_and_lock_recoverable_together";
+        if let Some((scenario, work)) = crate::child_process::scenario() {
+            let path = work.join("run-project.vdoc");
+            let owner = crate::lock::Owner::current();
+            match scenario.as_str() {
+                "combined-write" => {
+                    crate::recovery::create_active_marker(&path, &owner)
+                        .expect("combined writer publishes recording marker");
+                    let _lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("combined writer must own project lock, got {other:?}"),
+                    };
+                    write(&path, &job(3)).unwrap();
+                }
+                "combined-recover" => {
+                    let marker = crate::recovery::create_active_marker(&path, &owner)
+                        .expect("restart reclaims dead recording marker");
+                    let lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("restart must own project lock, got {other:?}"),
+                    };
+                    let generation = recovered_generation(&work);
+                    assert!(
+                        generation == 2 || generation == 3,
+                        "combined recovery found unexpected generation {generation}"
+                    );
+                    write(&path, &job(4)).unwrap();
+                    assert_eq!(recovered_generation(&work), 4);
+                    crate::lock::release(&lock, &owner);
+                    crate::recovery::remove_active_marker(&marker)
+                        .expect("restart removes its marker after durable retry");
+                }
+                other => panic!("unknown combined child scenario: {other}"),
+            }
+            return;
+        }
+
+        let probe = dir("combined-kill-probe");
+        let path = probe.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let points = fault::record(|| write(&path, &job(2)).unwrap());
+        let _ = std::fs::remove_dir_all(&probe);
+
+        for point in points {
+            let work = dir("combined-kill");
+            let path = work.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            let marker = crate::recovery::active_marker_path(&path);
+            let lock = crate::lock::lock_path(&path);
+            let mut child = crate::child_process::spawn(TEST, "combined-write", &work, Some(point));
+            assert!(
+                child.wait_reached(),
+                "{point}: combined writer did not reach fault"
+            );
+            assert!(marker.is_file(), "{point}: active marker must be published");
+            assert!(lock.is_file(), "{point}: project lock must be held");
+            let marker_bytes = std::fs::read(&marker).unwrap();
+            child.kill();
+
+            assert_eq!(
+                std::fs::read(&marker).unwrap(),
+                marker_bytes,
+                "{point}: kill must not rewrite the marker"
+            );
+            assert!(
+                lock.is_file(),
+                "{point}: crashed writer lock remains for takeover"
+            );
+            assert_complete_generation_pair(&path, point);
+
+            let recovery = crate::child_process::spawn(TEST, "combined-recover", &work, None);
+            recovery.wait_success();
+            assert_eq!(recovered_generation(&work), 4, "{point}: durable retry");
+            assert!(!lock.exists(), "{point}: restart releases project lock");
+            assert!(!marker.exists(), "{point}: restart removes owned marker");
+            let _ = std::fs::remove_dir_all(work);
+        }
+    }
+
     #[test]
     fn killed_writer_process_leaves_a_complete_generation() {
         const TEST: &str =
