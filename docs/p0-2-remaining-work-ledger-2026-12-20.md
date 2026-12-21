@@ -319,3 +319,12 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 再起動プロセスでOS guardを取得し、pending residueの除去、公開済みclaimのdead-owner検証と回収、新ownerによる再取得・解放、stable guard inodeの維持まで確認する。
 - 対象ブランチ: `gpt/p0-2-04-claim-process-kill-matrix-2026-12-21`。CIはPR作成後に実行。実機Windows Release受入は別ゲート。
 - 次の残件: recovery markerのpublish/reclaim/remove kill matrix、edit journal backup pairの世代整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup residue cleanupの方針と試験。
+
+
+## 15. 2026-12-21 更新（PR #150 merge・Recovery marker reclaim kill matrix）
+
+- PR #150 squash merge 済み。merge commit: `8a6c4bd8971fe9ad0611cfc9cc5be00eff8663b2`。修正後head `d5bd77af6aa55b8fe04e4b39dd9dd53f49a364d6` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- claim publishのOS process kill matrixを追加。staged / pre-publish / post-publishの各境界でkillし、新プロセスによるpending回収・dead-owner claim reclaim・stable guard保持を確認。
+- 次スライスとしてRecovery marker reclaim中のOS killを追加。`recovery.marker_reclaim` でtakeover claim取得後・marker unlink前に子プロセスをkillし、marker本体が変わらないこと、再起動側がdead claimantを回収してmarkerを安全に置換できること、pending cleanupとstable guard保持を確認する。
+- この追加は実装中。CI未確認。実機Windows Release受入は別ゲート。
+- 次の残件: backup snapshot/metaの世代単位整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup/marker residue cleanup方針と試験。Recovery再実行のプロセスkill matrixも継続。

@@ -1206,6 +1206,11 @@ mod tests {
                 "merge" => {
                     let _ = super::merge_emergency_parts(&emergency, &rec);
                 }
+                "reclaim" => {
+                    let marker = super::active_marker_path(&journal);
+                    let owner = crate::lock::Owner::current();
+                    assert!(super::reclaim_stale_active_marker(&marker, &owner).unwrap());
+                }
                 other => panic!("知らない筋書き: {other}"),
             }
             return;
@@ -1233,6 +1238,57 @@ mod tests {
             let marker = super::create_active_marker(&journal, &crate::lock::Owner::current())
                 .unwrap_or_else(|e| panic!("{point}: 印を取り直せない: {e}"));
             super::remove_active_marker(&marker).unwrap();
+            let _ = std::fs::remove_dir_all(root);
+        }
+
+        // stale marker reclaim: kill after acquiring the takeover claim but before
+        // unlinking the marker. A fresh process must reclaim the dead claimant and
+        // then remove only the unchanged stale marker.
+        {
+            let (root, rec, _) = kill_fixture("marker-reclaim");
+            let journal = rec.join("recording-kill.jrn");
+            write_journal(&journal, &[0.5; 8]);
+            let mut dead = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+                .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+                .spawn()
+                .unwrap();
+            let dead_pid = dead.id();
+            dead.wait().unwrap();
+            let me = crate::lock::Owner::current();
+            let stale = crate::lock::Owner {
+                pid: dead_pid,
+                process_start: None,
+                instance: "deadc1a1dead0001".into(),
+                ..me.clone()
+            };
+            let marker = super::active_marker_path(&journal);
+            let stale_bytes = serde_json::to_vec(&stale).unwrap();
+            std::fs::write(&marker, &stale_bytes).unwrap();
+
+            let mut child = crate::child_process::spawn(
+                KILL_TEST,
+                "reclaim",
+                &root,
+                Some("recovery.marker_reclaim"),
+            );
+            assert!(child.wait_reached(), "marker reclaim: 子が来ない");
+            let claim = PathBuf::from(format!("{}.takeover", marker.display()));
+            assert!(claim.is_file(), "reclaim claim must be published before pause");
+            child.kill();
+            assert_eq!(std::fs::read(&marker).unwrap(), stale_bytes);
+            assert!(claim.is_file(), "killed reclaimer leaves its claim for restart");
+
+            let new_owner = crate::lock::Owner::current();
+            let published = super::create_active_marker(&journal, &new_owner)
+                .unwrap_or_else(|error| panic!("restart cannot reclaim marker: {error}"));
+            assert_eq!(published, marker);
+            let actual: crate::lock::Owner =
+                serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+            assert_eq!(actual, new_owner);
+            assert!(!claim.exists(), "dead takeover claim is reclaimed");
+            assert!(!PathBuf::from(format!("{}.pending", claim.display())).exists());
+            assert!(PathBuf::from(format!("{}.guard", claim.display())).is_file());
+            super::remove_active_marker_owned(&marker, &new_owner).unwrap();
             let _ = std::fs::remove_dir_all(root);
         }
 
