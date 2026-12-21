@@ -1190,16 +1190,14 @@ mod crash_tests {
         );
         core.set_edit_recoveries(found);
         let track = open_audio(&meta);
-        let (result, _) = core.apply_edit_recovery(
-            &id,
-            opened,
-            &EditRestore::AsNew,
-            track,
-        );
+        let (result, _) = core.apply_edit_recovery(&id, opened, &EditRestore::AsNew, track);
         assert_eq!(result, CommandResult::Accepted);
 
         assert!(path.is_file(), "apply must preserve the source snapshot");
-        assert!(meta_path(&path).is_file(), "apply must preserve source metadata");
+        assert!(
+            meta_path(&path).is_file(),
+            "apply must preserve source metadata"
+        );
         assert_eq!(
             recovered_generation(&dir),
             7,
