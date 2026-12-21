@@ -357,3 +357,23 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
   4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
   5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
 - P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。
+
+
+## 18. 2026-12-21 更新（P0-2-04 Recovery apply/save cleanup）
+
+- PR #153は2026-12-21にsquash merge済み（merge commit: `58282a9b1564d7218dfd0bf03fe6bbd28748dd44`）。修正後CIはRust Linux/Windows、Frontend、Docsすべて成功。
+- 次スライスとして、edit Recovery適用後も保存成功まではsource journalのsnapshot/metaを削除しない回帰テスト applying_edit_recovery_preserves_source_until_save_cleanup を追加。apply後にsource pairを再scanし、完全な世代として再利用可能であることを確認する。
+- 実装ブランチ: `gpt/p0-2-04-recovery-apply-kill-matrix-2026-12-21`。ロック取得APIの戻り値誤認を修正し、コミット `146f68ac3ba670563a9222bba44cd191060317dd` でRust Linux/Windows、Frontend、DocsのCIすべて成功。
+- 次に追加する項目: apply直後のOS kill/restartで同じsourceを再適用できること、save durable completion前後のkill境界、save成功後のsource journal/backup/meta cleanupの冪等性と部分cleanup retry。
+- P0-2残り: recovery apply/save/source cleanupのOS-kill matrix、temp/backup/marker/sidecar residueのowner・durability検証付きcleanup、backup pair publish設計判断、Windows Release実機受入。
+- CI成功と実機受入を混同せず、実機証跡が揃うまでP0-2は完了扱いにしない。
+
+
+## 19. 2026-12-21 更新（PR #153 merge・#154 CI確認）
+
+- PR #153 squash merge済み。merge commit `58282a9b1564d7218dfd0bf03fe6bbd28748dd44`。
+- PR #153 修正head `e53b2f08831927e5ed7950b04b0071a6fb77af14` の CI: Rust Windows/Linux、Frontend、Docs 全成功。
+- PR #154 修正head `146f68ac3ba670563a9222bba44cd191060317dd` の CI: Rust Windows/Linux、Frontend、Docs 全成功。
+- PR #154はPR #153 squash mergeにより元ブランチがdivergedとなったため、main上の新しいブランチへRecovery applyテストと台帳を移植し、重複したcombined kill matrixを含めない差分に再構成する。
+- Recovery apply回帰テストはsource snapshot/metaを保存成功まで保持することを確認する。apply直後OS kill/restart、save durable completion境界、cleanup冪等性・部分cleanup retryは未実装。
+- CI成功は実機受入を意味しない。Windows Release実機受入が完了するまでP0-2は未完了。
