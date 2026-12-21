@@ -690,7 +690,11 @@ fn contended_project_has_one_writer_across_concurrent_shutdowns() {
         });
         assert!(
             reader.handle.execute(Command::Save) != CommandResult::Accepted
-                || vdoc::open(&project).unwrap().metadata.description.as_deref()
+                || vdoc::open(&project)
+                    .unwrap()
+                    .metadata
+                    .description
+                    .as_deref()
                     == Some(text.as_str()),
             "読み取り専用の側が書いてはいけない"
         );
@@ -704,7 +708,11 @@ fn contended_project_has_one_writer_across_concurrent_shutdowns() {
             "周期 {n}: 両方の終了後に占有印が残った"
         );
         assert_eq!(
-            vdoc::open(&project).unwrap().metadata.description.as_deref(),
+            vdoc::open(&project)
+                .unwrap()
+                .metadata
+                .description
+                .as_deref(),
             Some(text.as_str())
         );
     }
