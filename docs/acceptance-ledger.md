@@ -21,8 +21,8 @@
 
 | 検査 | 結果 | 対象 SHA | Workflow run | 証跡 |
 |---|---|---|---|---|
-| CI（Linux Rust・Windows Rust・Frontend） | PASS | `224b9dcba1b5db192c1cb2f2acca231a8b6f6c1e`（最後のコード変更） | [#50829427604](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50829427604) | 3 job すべて success |
-| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `224b9dcba1b5db192c1cb2f2acca231a8b6f6c1e` | [#50829427760](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50829427760) | job success |
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `a600b71d2f101b89226728c186dff5c229bf7c8e`（最後のコード変更） | [#50863454887](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50863454887) | 3 job すべて success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `a600b71d2f101b89226728c186dff5c229bf7c8e` | [#50863454772](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50863454772) | job success |
 
 読み方: main の先頭がこの表の SHA より新しく、その差分が `docs/` だけのときは、コードの CI は上の run が有効（CI は Rust・UI に変更が無いと走らない）。差分にコードが含まれるなら、この表を更新するまで baseline は古い。現行 main の SHA は `git log -1 origin/main` で確かめる。
 
