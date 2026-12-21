@@ -372,15 +372,15 @@ EventPump exposes estimated pending payload bytes, while the application also sa
 
 | ID | Priority | Area | Finding / action | Status |
 |---|---|---|---|---|
-| D-01 | P1 | Save / Journal | Stale journal retry state after durable normal save | Open, current-main revalidation required |
-| E-01 | P2 | Journal worker | Direct spawn-failure fault injection missing | Open |
+| D-01 | P1 | Save / Journal | Stale journal retry state after durable normal save | **Fixed（2026-12-22）**: 現行 main で再現を確認（永続化を確認した保存の後も記録ファイルの再試行の待ちが残り、次の編集の記録が最大 64 周期遅れる）。`journal_after_save(durable)` が確認済みの保存のときだけ、そのプロジェクトの記録ファイルの待ちを消す。未確認・失敗の保存では残す。試験 `durable_save_clears_the_stale_journal_backoff` |
+| E-01 | P2 | Journal worker | Direct spawn-failure fault injection missing | **Fixed（2026-12-22）**: 試験専用の起動失敗の差し込み口を追加。`writer_spawn_failure_is_notified_once_backed_off_and_recovers`（失敗の通知 1 回、3 回の失敗が共通処理を通り間隔が 1・2 倍以上、起動できたら記録を書いて再開を通知） |
 | E-02 | P1 | Shutdown | End-to-end bounded shutdown and join graph | Historical, revalidate |
 | B-01 | P0 | Audio / Recovery | Recording journal, recovery binding and timeline single committed boundary | Historical, revalidate |
 | B-02 | P1 | Audio | Loopback synthetic silence and frame accounting | Historical, device evidence required |
 | B-03 | P1 | Playback | WSOLA cursor continuity across combined operations | Historical, device evidence required |
 | C-01 | P1 | ASR | Model/feature availability has one authoritative policy | Candidate, trace required |
 | F-01 | P1 | Filesystem | Path authorization, symlink and TOCTOU policy | Candidate, command-by-command audit |
-| G-01 | P2 | UI sync | Snapshot resync single-flight behavior | Open, current-main confirmation required |
+| G-01 | P2 | UI sync | Snapshot resync single-flight behavior | **Fixed（2026-12-22）**: 現行 main で、差分の適用に続けて失敗するとそのたびに文書全体を取り直していた。`createResyncGate` で取り直しを同時に 1 回にし、応答までの差分は捨てる（応答に含まれる）。受け付けられない・失敗なら待ちを解く。`resyncGate.test.ts` |
 | A-01 | P2 | Architecture | Actor orchestration concentration | Ongoing |
 | A-02 | P2 | UI architecture | useDocumentSession state ownership concentration | Ongoing |
 | A-03 | P2 | Tauri | Composition root and command adapter separation | Candidate |
@@ -390,7 +390,7 @@ EventPump exposes estimated pending payload bytes, while the application also sa
 | R-01 | P1 | Release | Final artifact manifest validation for all formats | Historical, revalidate |
 | R-02 | P2 | Docs | Single acceptance status source and docs freshness CI | Improvement required |
 | K-01 | P2 | EventPump | Per-event timestamp map/locking/age scan hot-path cost | Profile required; no defect proven |
-| K-02 | P2 | Stream UI | InputLevel array mapping and per-flush snapshot allocations | Profile required; optimize only if material |
+| K-02 | P2 | Stream UI | InputLevel array mapping and per-flush snapshot allocations | 部分対応（2026-12-22）: 最大値を引数展開でなく同じ走査で求める。配列は購読者のスナップショットなので毎回作る（不変性を保つ）。rAF ごとの複製の見直しは計測後 |
 | K-03 | P2 | React UI | Session event fan-out and render/heap behavior | Profile required |
 | K-04 | P1-VERIFY | Recording | Target-Windows long-recording RSS envelope unmeasured | Open; device soak required |
 | K-05 | P2 | Core | Full projection rebuild and document validation scale with document size | Measured Linux; incremental refactor gated by correctness |

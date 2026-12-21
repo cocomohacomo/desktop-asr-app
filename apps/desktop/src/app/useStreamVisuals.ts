@@ -54,8 +54,19 @@ export function createStreamStore(): StreamStore & {
           latest.playbackPosition = event.position;
           break;
         case "InputLevel":
-          latest.inputLevels = event.channels.map(levelFraction);
-          latest.inputLevel = Math.max(0, ...latest.inputLevels);
+          // 配列は購読者が見るスナップショットになるので毎回新しく作る。最大値は同じ走査で求め、
+          // 引数展開（チャンネル数ぶんの引数）を使わない（K-02）。
+          {
+            const levels: number[] = [];
+            let max = 0;
+            for (const channel of event.channels) {
+              const level = levelFraction(channel);
+              levels.push(level);
+              if (level > max) max = level;
+            }
+            latest.inputLevels = levels;
+            latest.inputLevel = max;
+          }
           break;
         case "RecordingHead":
           latest.capturedUntil = event.capturedUntil;

@@ -35,6 +35,7 @@ import {
   removeNotice,
 } from "./noticeQueue.ts";
 import { PartialDisplayBuffer } from "./partialDisplay.ts";
+import { createResyncGate } from "./resyncGate.ts";
 
 export interface NoticeItem {
   id: number;
@@ -167,17 +168,24 @@ export function useDocumentSession(backend: Backend): DocumentSession {
       partialRaf.current = requestAnimationFrame(flushPartial);
     };
 
+    // 取り直しは同時に 1 回だけ（G-01）。
+    const resync = createResyncGate(() =>
+      backend.invoke({ type: "GetDocumentSnapshot" }),
+    );
+
     const unsubscribe = backend.subscribe((event) => {
       switch (event.type) {
         case "DocumentSnapshot":
+          resync.settled();
           documentRef.current = event.document;
           setDocument(event.document);
           break;
         case "DocumentPatch": {
+          if (resync.pending()) break;
           const current = documentRef.current;
           const next = current ? applyPatch(current, event.patch) : null;
           if (!next) {
-            void backend.invoke({ type: "GetDocumentSnapshot" });
+            resync.request();
             break;
           }
           documentRef.current = next;

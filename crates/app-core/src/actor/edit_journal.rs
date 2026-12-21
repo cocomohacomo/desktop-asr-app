@@ -167,6 +167,11 @@ impl JournalRetries {
         (retry.failures, delay)
     }
 
+    /// 保存で守られたので、`path` の待ちを消す（知らせない）。待ちがあったなら真。
+    fn clear(&mut self, path: &Path) -> bool {
+        self.0.remove(path).is_some()
+    }
+
     /// `path` が書けた。失敗が続いていたなら真（再開を知らせる）。
     fn recovered(&mut self, path: &Path) -> bool {
         self.0.remove(path).is_some()
@@ -278,13 +283,22 @@ impl Actor {
         self.journal.writing_path = Some(path.clone());
         self.journal.writing_key = Some(key);
         let sender = self.sender.clone();
-        let spawned = thread::Builder::new()
-            .name("edit-journal".into())
-            .spawn(move || {
-                let result = journal::write(&path, &job);
-                let _ = sender.send(Message::EditJournaled(key, path, result.clone()));
-                result
-            });
+        // 試験だけ: 書き手の起動失敗を起こす差し込み口（E-01）。
+        #[cfg(test)]
+        let injected = failed_writes::take_spawn_failure(&path);
+        #[cfg(not(test))]
+        let injected = false;
+        let spawned = if injected {
+            Err(std::io::Error::other("injected spawn failure"))
+        } else {
+            thread::Builder::new()
+                .name("edit-journal".into())
+                .spawn(move || {
+                    let result = journal::write(&path, &job);
+                    let _ = sender.send(Message::EditJournaled(key, path, result.clone()));
+                    result
+                })
+        };
         match spawned {
             Ok(writer) => self.journal.writer = Some(writer),
             Err(e) => {
@@ -365,9 +379,19 @@ impl Actor {
     }
 
     /// 保存できた: 復旧に使った記録を片付ける。
-    pub(super) fn journal_after_save(&mut self) {
+    /// `durable`: 保存の永続化を確認できた。そのときだけ、このプロジェクトの記録の再試行の待ちを
+    /// 消す（保存で守られたので、次の編集の記録を古い待ちで遅らせない, D-01）。確認できない保存では
+    /// 待ちを残す（記録だけが頼り）。
+    pub(super) fn journal_after_save(&mut self, durable: bool) {
         // 故障注入点: 保存は永続化済み、記録の片付けはまだ（この間の強制終了の試験）。
         let _ = crate::fault::point("edit_journal.after_save_cleanup");
+        if durable
+            && let Some(path) = self.journal_file(self.core.edit_key().0)
+            && self.journal.retries.clear(&path)
+        {
+            #[cfg(test)]
+            failed_writes::record_cleared(&path);
+        }
         for path in std::mem::take(&mut self.journal.applied) {
             if let Err(e) = journal::remove(&path) {
                 eprintln!("desktop-asr: 復旧に使った編集の記録を片付けられません: {e}");
@@ -574,6 +598,43 @@ pub(super) mod failed_writes {
             .filter(|(p, _)| p.starts_with(dir))
             .map(|(_, at)| *at)
             .collect()
+    }
+
+    static CLEARED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static SPAWN_FAILURES: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    /// 保存の後に再試行の待ちを消した。
+    pub(in crate::actor) fn record_cleared(path: &Path) {
+        CLEARED.lock().unwrap().push(path.to_path_buf());
+    }
+
+    pub(in crate::actor) fn cleared_under(dir: &Path) -> usize {
+        CLEARED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with(dir))
+            .count()
+    }
+
+    /// `dir` の下の記録の書き手の起動を、次の `times` 回だけ失敗させる。
+    pub(in crate::actor) fn fail_spawns_under(dir: &Path, times: usize) {
+        SPAWN_FAILURES
+            .lock()
+            .unwrap()
+            .push((dir.to_path_buf(), times));
+    }
+
+    pub(super) fn take_spawn_failure(path: &Path) -> bool {
+        let mut armed = SPAWN_FAILURES.lock().unwrap();
+        let Some(entry) = armed
+            .iter_mut()
+            .find(|(dir, left)| *left > 0 && path.starts_with(dir))
+        else {
+            return false;
+        };
+        entry.1 -= 1;
+        true
     }
 
     /// `dir` の下で失敗した回数。

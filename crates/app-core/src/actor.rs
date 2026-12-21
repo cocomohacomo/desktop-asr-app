@@ -1288,7 +1288,7 @@ impl Actor {
                         self.held_lock = Some((vdoc, lock));
                     }
                     events.extend(self.core.set_read_only(None));
-                    self.journal_after_save();
+                    self.journal_after_save(durability_confirmed);
                     if let Some(path) = self.core.project_state().path().map(Path::to_path_buf) {
                         events.extend(self.remember_recent(&path));
                     }

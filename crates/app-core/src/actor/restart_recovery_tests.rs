@@ -1033,3 +1033,91 @@ fn startup_path_delivers_hundreds_of_recovery_candidates_within_the_slo() {
         let _ = std::fs::remove_dir_all(work);
     }
 }
+
+/// 置き場の正常な記録（.bak・一時ファイル以外）の説明。
+fn written_description(recovery: &Path) -> Option<String> {
+    std::fs::read_dir(recovery)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n.ends_with(".vdoc") && !n.ends_with(".bak.vdoc") && !n.starts_with('.')
+            })
+        })
+        .find_map(|p| vdoc::open(&p).ok()?.metadata.description)
+}
+
+fn notice_code(event: &CoreEvent) -> Option<String> {
+    match event {
+        CoreEvent::Notice { code, .. } => Some(code.clone()),
+        _ => None,
+    }
+}
+
+/// D-01: 記録が書けず再試行を待っている間に、永続化を確認できた保存をすると、その記録ファイルの
+/// 待ちは消え、次の編集の記録は古い待ちに遅らされない。
+#[test]
+fn durable_save_clears_the_stale_journal_backoff() {
+    let work = work_dir("save-clears-backoff");
+    let (recovery, data, vdoc) = paths(&work);
+    let app = App::start(&data);
+    let path = vdoc.to_string_lossy().into_owned();
+    app.run(Command::SaveAs { path: path.clone() });
+    app.wait_project("保存", |p| !p.dirty && p.path.as_deref() == Some(&path));
+    wait_until("置き場が作られる", || recovery.is_dir());
+    std::fs::remove_dir_all(&recovery).unwrap();
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    app.describe("before-save");
+    wait_until("書き込みが 2 回失敗する", || {
+        super::edit_journal::failed_writes::count_under(&recovery) >= 2
+    });
+    // 置き場はファイルのまま保存する（保存先は別の場所。記録の再試行とは競わない）。
+    app.run(Command::Save);
+    app.wait_project("保存", |p| !p.dirty);
+    wait_until("保存の後に待ちが消える", || {
+        super::edit_journal::failed_writes::cleared_under(&recovery) == 1
+    });
+    std::fs::remove_file(&recovery).unwrap();
+    std::fs::create_dir_all(&recovery).unwrap();
+    app.describe("after-save");
+    wait_until("次の編集の記録が書かれる", || {
+        written_description(&recovery).as_deref() == Some("after-save")
+    });
+    app.handle.shutdown();
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// E-01: 書き手の起動に失敗しても、I/O の失敗と同じく 1 回だけ知らせて間隔を空けて再試行し、
+/// 起動できたら記録を書いて再開を知らせる。
+#[test]
+fn writer_spawn_failure_is_notified_once_backed_off_and_recovers() {
+    let work = work_dir("spawn-failure");
+    let (recovery, data, _) = paths(&work);
+    super::edit_journal::failed_writes::fail_spawns_under(&recovery, 3);
+    let app = App::start(&data);
+    app.describe("after-spawn-failures");
+    let mut codes = Vec::new();
+    app.wait_for("再開の通知", |event| {
+        let code = notice_code(event)?;
+        codes.push(code.clone());
+        (code == "editJournalRecovered").then_some(())
+    });
+    assert_eq!(
+        codes.iter().filter(|c| *c == "editJournalFailed").count(),
+        1,
+        "失敗の通知は 1 回だけ: {codes:?}"
+    );
+    let times = super::edit_journal::failed_writes::times_under(&recovery);
+    assert_eq!(times.len(), 3, "起動の失敗 3 回が共通の失敗処理を通る");
+    for (k, pair) in times.windows(2).enumerate() {
+        let floor = Duration::from_millis(20) * (1 << k);
+        assert!(pair[1] - pair[0] >= floor, "{k} 回目の後の間隔が短い");
+    }
+    wait_until("記録が書かれる", || {
+        written_description(&recovery).as_deref() == Some("after-spawn-failures")
+    });
+    app.handle.shutdown();
+    let _ = std::fs::remove_dir_all(work);
+}
