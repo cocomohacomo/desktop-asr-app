@@ -159,7 +159,7 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         return Ok(());
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::storage_error::describe(&e))?;
     }
     if inspect(path).is_ok() {
         let backup = backup_path(path);
@@ -178,9 +178,11 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     let (temp, mut file) = create_temp_file(&meta)?;
     let result = (|| -> Result<(), String> {
         fault::point("edit_journal.primary_meta_write")?;
-        file.write_all(&body).map_err(|e| e.to_string())?;
+        file.write_all(&body)
+            .map_err(|e| crate::storage_error::describe(&e))?;
         fault::point("edit_journal.primary_meta_sync")?;
-        file.sync_all().map_err(|e| e.to_string())?;
+        file.sync_all()
+            .map_err(|e| crate::storage_error::describe(&e))?;
         drop(file);
         fault::point("edit_journal.primary_meta_file_sync")?;
         fault::point("edit_journal.primary_meta")?;
@@ -253,9 +255,11 @@ fn create_temp_file(target: &Path) -> Result<(PathBuf, File), String> {
 fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
     let (temp, mut output) = create_temp_file(target)?;
     let result = (|| {
-        let mut input = File::open(source).map_err(|e| e.to_string())?;
-        std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
-        output.sync_all().map_err(|e| e.to_string())?;
+        let mut input = File::open(source).map_err(|e| crate::storage_error::describe(&e))?;
+        std::io::copy(&mut input, &mut output).map_err(|e| crate::storage_error::describe(&e))?;
+        output
+            .sync_all()
+            .map_err(|e| crate::storage_error::describe(&e))?;
         drop(output);
         let sync_point = if target
             .extension()
@@ -299,11 +303,13 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
 
 fn hash_file(path: &Path) -> Result<String, String> {
     use std::io::Read as _;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::open(path).map_err(|e| crate::storage_error::describe(&e))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = file
+            .read(&mut buffer)
+            .map_err(|e| crate::storage_error::describe(&e))?;
         if n == 0 {
             break;
         }
@@ -320,7 +326,7 @@ fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
     // std::fs::rename maps to the platform replacement primitive (including
     // MOVEFILE_REPLACE_EXISTING on Windows). The staged file is fully written and
     // synced before this call, so the old target remains intact if staging fails.
-    std::fs::rename(temp, target).map_err(|e| e.to_string())
+    std::fs::rename(temp, target).map_err(|e| crate::storage_error::describe(&e))
 }
 
 // On non-Unix platforms the portable standard library exposes no directory-sync
@@ -1058,6 +1064,31 @@ mod crash_tests {
             );
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// P1-04: 記録の書き込みが失敗したら（空き不足・一時的な I/O）、同じ変更を次の合図で
+    /// 書き直す。成功すれば同じ変更を書き直さない。
+    #[test]
+    fn failed_journal_write_is_retried_on_the_next_tick() {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        let created = core.execute(&contract::Command::CreateSpeaker { name: "A".into() });
+        assert_eq!(created.0, CommandResult::Accepted);
+        assert!(core.edit_journal_due());
+        let job = core.begin_edit_journal();
+        assert!(!core.edit_journal_due(), "書いている間は重ねない");
+        core.edit_journal_failed(job.key);
+        assert!(core.edit_journal_due(), "失敗した変更は次の合図で書き直す");
+        let retry = core.begin_edit_journal();
+        assert_eq!(retry.key, job.key);
+        assert!(
+            retry.ticket > job.ticket,
+            "書き直しは新しい番号で公開できる"
+        );
+        assert!(!core.edit_journal_due(), "成功扱いの後は書き直さない");
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub mod resources;
 mod settings;
 mod settings_file;
 mod speakers;
+mod storage_error;
 mod text_stage;
 mod voiceprint;
 mod voiceprint_backup;

@@ -482,3 +482,9 @@ P0-05 残存物の状態表（現在の扱い）:
 - P1-03 リソースリーク: 起動・編集・終了を 20 回繰り返すと、周期の合図のスレッド（`backup-timer`）が 1 回ごとに残っていた（`sleep` で次の合図まで、最大 1 分気づかない）。合図のスレッドを条件変数で待たせ、アクターの終わりで直ちに止めるようにした（`TimerStop`。編集ジャーナルの合図も同じ）。子プロセスで `/proc/self/task` を数え、増え続けないことを確かめる（`actor::restart_recovery_tests::repeated_start_edit_shutdown_does_not_leak_threads`、Linux のみ）。
 - P1-01 複数 project・複数 writer: 同じアプリ管理領域を使う 2 つの実行が別々のプロジェクトを編集しても記録は混ざらず、相手が開いているプロジェクトは読み取り専用で開く（`two_instances_keep_projects_and_journals_independent`）。
 - 未着手: P1-01 の長時間 stress、P1-02 性能 SLO、P1-04 ストレージ異常の自動回復、P1-05 型付きエラー。
+
+### 補遺 6（P1-04・P1-05）
+
+- P1-05 型付きエラー: 入出力の失敗を「空き不足・権限なし・使用中・見つからない・その他」に分ける `storage_error::StorageProblem` を追加した（Windows の 112/39・32/33、Unix の ENOSPC も分類）。編集ジャーナルの入出力の失敗は、本文を含めず種類の文言と OS の説明で伝える（`storage_error::tests::classifies_common_storage_failures`）。UI への種類別の表示と、他の永続化経路への適用は未着手。
+- P1-04 ストレージ異常からの回復: 記録の書き込みが失敗したら、同じ変更を次の合図で新しい番号で書き直し、成功後は重ねて書かない（`failed_journal_write_is_retried_on_the_next_tick`）。片付けの失敗は補遺 4、終了時の書き込みは永続化できるまで再試行（既存）。実際の空き不足・切断は P0-07 の実機受入で確かめる。
+- 未着手: P1-01 の長時間 stress、P1-02 性能 SLO（PR #130 の再適用を含む）。
