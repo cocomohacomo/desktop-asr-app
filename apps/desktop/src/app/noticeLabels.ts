@@ -8,6 +8,8 @@ const NOTICE_TITLES: Record<string, string> = {
   saveFailedBusy: "保存に失敗しました（使用中）",
   saveFailedMissing: "保存に失敗しました（保存先なし）",
   saveConflict: "保存の競合",
+  editJournalFailed: "自動記録を書けません",
+  editJournalRecovered: "自動記録を再開しました",
   readOnly: "読み取り専用",
   recoveryApplied: "録音を復旧しました",
   editsRecovered: "編集を復旧しました",

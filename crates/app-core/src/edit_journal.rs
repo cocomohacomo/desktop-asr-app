@@ -821,7 +821,7 @@ pub fn open_audio(meta: &EditJournalMeta) -> Option<AudioTrack> {
 
 /// R22-A: 書き込みのどの段で落ちても、最後の正常な世代が残る（EJ-01〜05, 07）。
 #[cfg(test)]
-mod crash_tests {
+pub(crate) mod crash_tests {
     use super::*;
     use domain::testing::SequentialIdSource;
     use domain::{SampleRate, TranscriptDocument};
@@ -835,6 +835,13 @@ mod crash_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// 別プロセスが残した正常な記録を `n` 件書く（起動経路の計測用）。
+    pub(crate) fn write_foreign_journals(dir: &Path, n: u64) {
+        for i in 0..n {
+            write(&dir.join(format!("inst{i:04}-p{i:04}.vdoc")), &job(i)).unwrap();
+        }
     }
 
     /// 世代 `seq` の記録（中身の題名と情報の順序番号で世代が分かる）。
@@ -1448,9 +1455,7 @@ mod crash_tests {
     #[test]
     fn startup_scan_of_200_journals_meets_the_slo_and_can_be_cancelled() {
         let dir = dir("scan-200");
-        for i in 0..200 {
-            write(&dir.join(format!("inst{i:03}-p{i:03}.vdoc")), &job(i)).unwrap();
-        }
+        write_foreign_journals(&dir, 200);
         for i in 0..20 {
             std::fs::write(dir.join(format!("broken{i:02}-p.vdoc")), b"not a vdoc").unwrap();
         }

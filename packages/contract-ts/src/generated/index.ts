@@ -76,6 +76,7 @@ export type { RevisionPart } from "./RevisionPart";
 export type { RevisionView } from "./RevisionView";
 export type { SamplePos } from "./SamplePos";
 export type { SampleSpan } from "./SampleSpan";
+export type { SaveFailure } from "./SaveFailure";
 export type { SaveState } from "./SaveState";
 export type { SaveStatus } from "./SaveStatus";
 export type { SegmentBlockPatch } from "./SegmentBlockPatch";

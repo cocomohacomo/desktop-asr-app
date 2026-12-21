@@ -43,20 +43,6 @@ export interface SaveSnapshot {
  * （結果は閉じるか次の保存まで残す）。保存中の状態は同じ描画の間に結果へ変わることが
  * あるので、結果は「失敗に変わった」「保存日時が進んだ」で判定する。
  */
-/** `afterId` より後に届いた最新の保存失敗の通知（無ければ undefined）。 */
-export function latestSaveFailure<T extends { id: number; code: string }>(
-  notices: readonly T[],
-  afterId: number,
-): T | undefined {
-  return [...notices]
-    .reverse()
-    .find(
-      (n) =>
-        n.id > afterId &&
-        (n.code.startsWith("saveFailed") || n.code === "saveConflict"),
-    );
-}
-
 export function nextSaveBanner(
   current: SaveBanner | null,
   previous: SaveSnapshot | undefined,
@@ -65,14 +51,12 @@ export function nextSaveBanner(
 ): SaveBanner | null {
   if (next.state === "saving") return { kind: "saving" };
   if (next.state === "failed") {
-    if (
-      previous?.state !== "failed" ||
-      (current?.kind === "failed" && current.reason === null)
-    ) {
-      // 理由（コアの Notice）は状態の変化の後に届くことがある。
-      return { kind: "failed", reason: failureReason };
-    }
-    return current;
+    // 理由は保存状態と同じ更新で届く（R-14）。同じ失敗の再通知では、閉じたバナーを出し直さない。
+    const same =
+      previous?.state === "failed" &&
+      (current === null ||
+        (current.kind === "failed" && current.reason === failureReason));
+    return same ? current : { kind: "failed", reason: failureReason };
   }
   if (
     previous !== undefined &&

@@ -62,7 +62,6 @@ import { Transcript } from "../components/Transcript.tsx";
 import { loadTimelineZoom } from "./timelineView.ts";
 import {
   editorStateLabel,
-  latestSaveFailure,
   nextSaveBanner,
   SAVE_BANNER_TEXT,
   type SaveBanner,
@@ -288,35 +287,23 @@ export function MainEditor({
   const [editingDraft, setEditingDraft] = useState(false);
   const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
   const previousSave = useRef<SaveSnapshot | undefined>(undefined);
-  /** 今の保存を始めた時点で最後に届いていた通知の id（それ以前の失敗理由を今回の失敗に使わない, R-10）。 */
-  const noticeAtSaveStart = useRef(-1);
   const saveState = session.status?.save.state;
   const lastSavedAt = session.status?.save.lastSavedAt;
   useEffect(() => {
     if (saveState === undefined) return;
-    if (saveState === "saving" && previousSave.current?.state !== "saving") {
-      noticeAtSaveStart.current = session.notices.reduce(
-        (max, n) => Math.max(max, n.id),
-        -1,
-      );
-    }
-    // 失敗の理由はコアの Notice（saveFailed 系 / saveConflict）の本文。今回の保存を始めた後に
-    // 届いたものだけを使う（前回の失敗の理由を出し続けない）。
-    const failure = latestSaveFailure(
-      session.notices,
-      noticeAtSaveStart.current,
-    );
+    // 失敗の理由は保存状態と同じ更新で届く（前回の失敗の通知と取り違えない, R-14）。
+    const failureReason = session.status?.save.failure?.message ?? null;
     const next = { state: saveState, lastSavedAt };
     setSaveBanner((current) =>
       nextSaveBanner(
         current,
         previousSave.current,
         next,
-        failure?.message ?? null,
+        failureReason,
       ),
     );
     previousSave.current = next;
-  }, [saveState, lastSavedAt, session.notices]);
+  }, [saveState, lastSavedAt, session.status?.save.failure?.message]);
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
   const paused = recordingState === "paused";
   // マイクを失って開き直している間は再開できない（開けたら音で自動再開）。

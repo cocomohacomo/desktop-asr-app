@@ -61,6 +61,12 @@ const GUIDES: Record<string, NoticeGuide> = {
     next: "ドライブをつなぎ直して保存し直すか、別の場所へ別名で保存してください。",
     action: "saveAs",
   },
+  editJournalFailed: {
+    impact:
+      "異常終了に備えた編集の自動記録を書けません。このまま強制終了すると、最後の保存以降の編集を戻せません。",
+    preserved: EDITS_KEPT,
+    next: "空き容量・書き込み権限を確かめてください。間隔を空けて自動で再試行します。今のうちに保存しておくと確実です。",
+  },
   saveConflict: {
     impact: "保存先のファイルがほかから変更されています。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,

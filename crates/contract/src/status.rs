@@ -141,6 +141,19 @@ pub struct SaveStatus {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_saved_at: Option<String>,
+    /// `state == Failed` のときだけ: 今回の失敗の Notice コードと本文。状態と同じ更新で届くので、
+    /// 画面は前回の失敗の通知と取り違えない（R-14）。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<SaveFailure>,
+}
+
+/// 保存の失敗の理由（`Notice` の `code`・`message` と同じもの）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFailure {
+    pub code: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -194,6 +207,7 @@ impl StatusView {
             save: SaveStatus {
                 state: SaveState::Saved,
                 last_saved_at: None,
+                failure: None,
             },
             batch: BatchStatus {
                 running: 0,

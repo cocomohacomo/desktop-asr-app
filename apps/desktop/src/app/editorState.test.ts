@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   editorStateLabel,
-  latestSaveFailure,
   nextSaveBanner,
   transcriptTitle,
 } from "./editorState.ts";
@@ -115,34 +114,31 @@ describe("nextSaveBanner", () => {
     ).toBeNull();
   });
 
-  it("保存失敗の理由は今回の保存を始めた後の通知だけから取る（R-10）", () => {
-    const notices = [
-      { id: 1, code: "saveFailedFull", message: "前回: 空き不足" },
-      { id: 2, code: "saved", message: "ok" },
-    ];
-    expect(latestSaveFailure(notices, -1)?.message).toBe("前回: 空き不足");
-    // 2 回目の保存を id 2 の時点で始めた。新しい理由がまだ届いていなければ理由なし。
-    expect(latestSaveFailure(notices, 2)).toBeUndefined();
-    const later = [
-      ...notices,
-      { id: 3, code: "saveFailedDenied", message: "今回: 権限" },
-    ];
-    expect(latestSaveFailure(later, 2)?.message).toBe("今回: 権限");
-    // 理由が状態の変化より後に届いたとき、理由なしの失敗表示を新しい理由で置き換える。
-    const failed = nextSaveBanner(
-      { kind: "saving" },
-      { state: "saving" },
-      { state: "failed" },
+  it("保存中を経ずに失敗が続いても、今回の理由に置き換える（R-14）", () => {
+    const first = nextSaveBanner(
       null,
+      { state: "dirty" },
+      { state: "failed" },
+      "前回: 空き不足",
     );
-    expect(failed).toEqual({ kind: "failed", reason: null });
+    expect(first).toEqual({ kind: "failed", reason: "前回: 空き不足" });
+    // saving の描画がまとめられて飛んでも、状態に載った今回の理由を出す。
     expect(
       nextSaveBanner(
-        failed,
+        first,
         { state: "failed" },
         { state: "failed" },
         "今回: 権限",
       ),
     ).toEqual({ kind: "failed", reason: "今回: 権限" });
+    // 同じ失敗の再通知では、閉じたバナーを出し直さない。
+    expect(
+      nextSaveBanner(
+        null,
+        { state: "failed" },
+        { state: "failed" },
+        "今回: 権限",
+      ),
+    ).toBeNull();
   });
 });

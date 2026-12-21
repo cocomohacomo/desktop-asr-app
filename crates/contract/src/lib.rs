@@ -39,8 +39,8 @@ pub use event::{
 };
 pub use status::{
     AsrState, AsrStatus, AutoResume, BatchStatus, EngineStatus, Issue, LiveEngineState,
-    OfflineEngineState, PersistenceState, RecordingState, RecordingStatus, SaveState, SaveStatus,
-    SpeakerState, SpeakerStatus, StatusView,
+    OfflineEngineState, PersistenceState, RecordingState, RecordingStatus, SaveFailure, SaveState,
+    SaveStatus, SpeakerState, SpeakerStatus, StatusView,
 };
 
 /// 契約のバージョン（SemVer）。UIは起動時に一致を確認する。

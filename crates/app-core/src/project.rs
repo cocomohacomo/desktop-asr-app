@@ -150,7 +150,8 @@ pub struct ProjectState {
     saving: Option<SaveJob>,
     /// Never reset when the active project changes.
     next_save_id: u64,
-    failed: bool,
+    /// 最後の保存の失敗（次の保存を始めるか成功すると消える）。状態と理由を一緒に持つ（R-14）。
+    failed: Option<contract::SaveFailure>,
     last_saved_at: Option<String>,
     /// 開いた・保存した .vdoc の保存履歴。
     history: History,
@@ -189,7 +190,7 @@ impl ProjectState {
             in_history_op: false,
             saving: None,
             next_save_id: 1,
-            failed: false,
+            failed: None,
             last_saved_at: None,
             history: History::default(),
             changes: vdoc::ChangeLog::default(),
@@ -1130,7 +1131,7 @@ impl Core {
         SaveStatus {
             state: if project.saving.is_some() {
                 SaveState::Saving
-            } else if project.failed {
+            } else if project.failed.is_some() {
                 SaveState::Failed
             } else if project.is_dirty() || self.audio_tail.is_some() {
                 SaveState::Dirty
@@ -1138,6 +1139,11 @@ impl Core {
                 SaveState::Saved
             },
             last_saved_at: project.last_saved_at.clone(),
+            failure: if project.saving.is_some() {
+                None
+            } else {
+                project.failed.clone()
+            },
         }
     }
 
@@ -1237,7 +1243,7 @@ impl Core {
             in_history_op: false,
             saving: None,
             next_save_id,
-            failed: false,
+            failed: None,
             last_saved_at: None,
             base: opened.history.current,
             history: opened.history,
@@ -1422,7 +1428,7 @@ impl Core {
                     eprintln!("app-core: 保存完了時にASRカーソルを統合できません: {error}");
                     preserved = self.project.preserved.clone();
                 }
-                self.project.failed = false;
+                self.project.failed = None;
                 self.mark_saved(job.edits);
                 self.project.path = Some(job.target);
                 self.project.stamp = Some(saved.stamp);
@@ -1482,18 +1488,21 @@ impl Core {
                 ]
             }
             Err(error) => {
-                self.project.failed = true;
-                let code = save_failure_code(&error);
+                let failure = contract::SaveFailure {
+                    code: save_failure_code(&error).into(),
+                    message: format!(
+                        "保存できませんでした: {}。保存先の元のファイルは変更していません。",
+                        error.message
+                    ),
+                };
+                self.project.failed = Some(failure.clone());
                 vec![
                     self.status_event(),
                     self.project_event(),
                     CoreEvent::Notice {
                         level: NoticeLevel::Error,
-                        code: code.into(),
-                        message: format!(
-                            "保存できませんでした: {}。保存先の元のファイルは変更していません。",
-                            error.message
-                        ),
+                        code: failure.code,
+                        message: failure.message,
                     },
                 ]
             }
@@ -1533,7 +1542,7 @@ impl Core {
         self.reset_playback();
         let mut events = self.reset(restored.document, speakers);
         self.project.base = Some(id);
-        self.project.failed = false;
+        self.project.failed = None;
         events.push(self.refresh_view());
         events.push(self.status_event());
         events.push(self.playback_event());

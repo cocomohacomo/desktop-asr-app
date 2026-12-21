@@ -1637,5 +1637,17 @@ fn failure_before_replace_is_a_typed_save_failure_that_leaves_the_target_untouch
         CoreEvent::Notice { code, message, .. }
             if code == "saveFailedMissing" && message.contains("元のファイルは変更していません")
     )));
+    // R-14: 理由は状態と同じ更新に載り、次の保存を始めると消える。
+    let failure = core
+        .status()
+        .save
+        .failure
+        .clone()
+        .expect("失敗の理由が状態に載る");
+    assert_eq!(failure.code, "saveFailedMissing");
+    let retry = dir.join("retry.vdoc");
+    let (_request, _) = core.begin_save(retry.to_str()).unwrap();
+    assert_eq!(core.status().save.state, SaveState::Saving);
+    assert!(core.status().save.failure.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

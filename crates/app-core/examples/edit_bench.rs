@@ -2,7 +2,8 @@
 //!
 //! `cargo run --release -p app-core --example edit_bench [発話数...]`（既定 10000 50000 100000）
 //! 発話数ぶんの文書を Core に持たせ、文書の中ほどの発話に対する操作を各 N 回行い、
-//! 1 回あたりの p50・p95・p99・最大を出す（最近順位法。SLO の p95 と比べる）。音声・ASR は使わない。
+//! 最初の WARMUP 回を捨て、1 回あたりの p50・p95・p99・最大を出す（最近順位法。SLO の p95 と比べる）。
+//! 回数は `EDIT_BENCH_REPEAT`（既定 1 万発話 1000 回・それ以上 200 回）。音声・ASR は使わない。
 
 use std::time::{Duration, Instant};
 
@@ -10,18 +11,29 @@ use app_core::Core;
 use contract::{AssignSpeakerTarget, Command, CommandResult, Id16, TextOp, TextPos};
 use domain::testing::{SequentialIdSource, aligned, chunk, doc};
 
-const REPEAT: usize = 40;
+/// 測る前に捨てる回数（キャッシュ・割り当ての立ち上がりを除く）。
+const WARMUP: usize = 10;
+
+/// 測る回数。`EDIT_BENCH_REPEAT` で上書き。既定は 1 万発話で 1000 回、それより大きい文書で 200 回。
+fn repeat_for(segment_count: u32) -> usize {
+    std::env::var("EDIT_BENCH_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if segment_count <= 10_000 { 1000 } else { 200 })
+}
 
 fn id(value: impl std::fmt::Display) -> Id16 {
     Id16(value.to_string())
 }
 
 fn stats(mut samples: Vec<Duration>) -> String {
+    let mut samples = samples.split_off(WARMUP.min(samples.len()));
     samples.sort();
     let rank = |p: usize| samples[(samples.len() * p).div_ceil(100).max(1) - 1];
     let max = samples[samples.len() - 1];
     format!(
-        "p50 {:>10.3?}  p95 {:>10.3?}  p99 {:>10.3?}  最大 {max:>10.3?}",
+        "n={:<5} p50 {:>10.3?}  p95 {:>10.3?}  p99 {:>10.3?}  最大 {max:>10.3?}",
+        samples.len(),
         rank(50),
         rank(95),
         rank(99)
@@ -74,11 +86,12 @@ fn bench(segment_count: u32) {
     );
     let load = started.elapsed();
     let middle = segment_count as usize / 2;
+    let rounds = WARMUP + repeat_for(segment_count);
 
     let mut edit = Vec::new();
     let mut undo = Vec::new();
     let mut redo = Vec::new();
-    for _ in 0..REPEAT {
+    for _ in 0..rounds {
         let segment = core.document().segments()[middle].id();
         let rev = core.revision();
         edit.push(run(
@@ -100,7 +113,7 @@ fn bench(segment_count: u32) {
 
     let mut split = Vec::new();
     let mut merge = Vec::new();
-    for _ in 0..REPEAT {
+    for _ in 0..rounds {
         let segment = core.document().segments()[middle + 1].id();
         let rev = core.revision();
         split.push(run(
@@ -126,7 +139,7 @@ fn bench(segment_count: u32) {
     }
 
     let mut speaker = Vec::new();
-    for _ in 0..REPEAT {
+    for _ in 0..rounds {
         let segment = core.document().segments()[middle].id();
         let rev = core.revision();
         speaker.push(run(
@@ -142,7 +155,7 @@ fn bench(segment_count: u32) {
     }
 
     let mut snapshot = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..WARMUP + 20 {
         snapshot.push(run(&mut core, &Command::GetDocumentSnapshot));
     }
 

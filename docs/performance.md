@@ -115,15 +115,15 @@ R2-002・R3-003・P1-02 の判定に使う目標値。上の実測（Linux 4 vCP
 
 | 項目 | 規模・条件 | 目標（p95 / 上限） | 測る道具 | 現在の実測（Linux 4 vCPU、release、各 40 回、2026-12-21） | 判定 |
 |---|---|---|---|---|---|
-| 本文の編集・Undo・Redo・分割・結合・話者（Core） | 1 万発話 | p95 ≤ 50 ms | `edit_bench` | p95 最悪 11.1 ms（本文の編集）/ p99 13.6 ms | 目標内（Linux） |
-| 同上 | 5 万発話 | p95 ≤ 120 ms | `edit_bench` | p95 最悪 74.4 ms（本文の編集）/ p99 75.4 ms | 目標内（Linux） |
-| 同上 | 10 万発話 | p95 ≤ 250 ms | `edit_bench` | p95 最悪 139.8 ms（本文の編集）/ p99 148.7 ms | 目標内（Linux） |
-| 文書を開く（Core の作成） | 10 万発話 | ≤ 500 ms | `edit_bench` | 59 ms | 目標内（Linux） |
+| 本文の編集・Undo・Redo・分割・結合・話者（Core） | 1 万発話 | p95 ≤ 50 ms | `edit_bench` | p95 最悪 12.7 ms（話者）/ p99 13.9 ms（n=1000） | 目標内（Linux） |
+| 同上 | 5 万発話 | p95 ≤ 120 ms | `edit_bench` | p95 最悪 66.3 ms（本文の編集）/ p99 69.6 ms（n=200） | 目標内（Linux） |
+| 同上 | 10 万発話 | p95 ≤ 250 ms | `edit_bench` | p95 最悪 151.7 ms（話者）/ p99 159.0 ms（n=200） | 目標内（Linux） |
+| 文書を開く（Core の作成） | 10 万発話 | ≤ 500 ms | `edit_bench` | 75 ms | 目標内（Linux） |
 | 1 画面ぶんのスクロール（UI） | 1 万発話 | p95 ≤ 100 ms | 未整備（`tools/e2e/perf.mjs` は 765 発話で末尾まで 0.2 秒を測るだけで条件が違う） | **未測定** | 判定不可 |
 | 認識中のコアの RSS | 60 分音声 | ≤ 1.5 GB、増加が Segment 数に比例しない | `asr-bench`（RSS/VmHWM） | 1.22 GB（2026-12-07） | 目標内（Linux） |
 | 長時間録音中の RSS の増加率 | 60 分録音 | 10 分以降 ≤ 20 MB / 10 分 | タスク マネージャー（P0-07 L-01） | **未測定**（実機） | 判定不可 |
 | EventPump の滞留 | 認識中 | 滞留 bytes ≤ 上限の 50%、最古の滞留 ≤ 2 秒 | `asr-bench` | **未測定**（固定環境） | 判定不可 |
-| 起動時の復旧の検査 | 正常 200 件 + 壊れた 20 件 | ≤ 1 秒（3 回の最悪）、止める合図で残りを調べない | `startup_scan_of_200_journals_meets_the_slo_and_can_be_cancelled`（CI で毎回） | 最悪 162 ms（debug ビルド） | 目標内（CI で常時確認） |
+| 起動時の復旧の検査 | 正常 200 件 + 壊れた 20 件（scan 単体）／ 200・500 件（実起動経路: 起動 → 候補の通知） | 200 件 ≤ 1 秒、500 件 ≤ 3 秒、止める合図で残りを調べず終了後に候補を出さない | `startup_scan_of_200_journals…`・`startup_path_delivers_hundreds_of_recovery_candidates_within_the_slo`（CI で毎回） | scan 162 ms、実起動経路 200 件 208 ms・500 件 512 ms（いずれも debug ビルド） | 目標内（CI で常時確認） |
 | 起動・終了の繰り返し | 200 周期 | スレッド数が増えない、RSS 増加 ≤ 32 MiB + 64 KiB/周期 | `repeated_start_edit_shutdown_does_not_leak_threads`（`VDOC_STRESS_CYCLES=200`） | 通過 | 目標内（Linux のみ。Windows は P0-07 L-03） |
 
-p95・p99 は最近順位法（40 回の 38 番目・40 番目）。最大は p99 と同じになる。Windows 対象機で同じ道具を回して確定するまで、表の「目標内」は Linux での参考であり受け入れの PASS ではない。
+p95・p99 は最近順位法。最初の 10 回を捨て、1 万発話は 1000 回・それ以上は 200 回測る（`EDIT_BENCH_REPEAT` で変更）。測定環境: Intel Xeon 2.10 GHz 4 vCPU のクラウドコンテナ、release ビルド、1 プロセス 1 回の実行（2026-12-21）。複数プロセス・複数回の集約と CPU 周波数の記録は Windows 対象機での確定時に行う。Windows 対象機で同じ道具を回して確定するまで、表の「目標内」は Linux での参考であり受け入れの PASS ではない。

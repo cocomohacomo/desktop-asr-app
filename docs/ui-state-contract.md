@@ -224,7 +224,7 @@ Mock: `reRecognition`。
 
 Mock: `saving`。
 
-契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`、入出力の種類が分かれば `saveFailedFull`・`saveFailedDenied`・`saveFailedBusy`・`saveFailedMissing`）が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。 開いた・保存した .vdoc の音声は手元へ写して読む（ADR-0003 §7.1）。写せなければ `Notice` `audioCacheFailed`（警告: 保存先との接続が切れると音声を読めなくなる）。
+契約 v0.6.0（ADR-0003）: `Save`（開いている .vdoc へ。まだ保存先が無ければ `SaveLocationRequired` → 保存先を選んで `SaveAs { path }`）。受理後は別スレッドで書き・検証・置き換えを行い、`StatusChanged`（`save.state` = `saving` → `saved` / `dirty` / `failed`、`lastSavedAt`）、`ProjectChanged`、`Notice`（`saved` / `saveConflict` = 開いた後に別の場所で更新されていたので上書きしていない / `saveFailed`、入出力の種類が分かれば `saveFailedFull`・`saveFailedDenied`・`saveFailedBusy`・`saveFailedMissing`）。失敗の理由は `save.failure`（`code`・`message`）にも載り、`state = failed` と同じ更新で届く。画面は理由を通知の一覧から探さず `save.failure` を使う（前回の失敗の理由と取り違えない）。編集の自動記録が書けないと `editJournalFailed`（警告、続く間は 1 回だけ。再試行は周期の 2 倍ずつ、最大 64 倍まで間隔を広げる）、書けるようになると `editJournalRecovered`が届く。保存中に届いた認識結果は文書へ入り、保存後は `dirty`（次の保存の対象）。録音中の `Save` は `Locked`（止めてから保存）。 開いた・保存した .vdoc の音声は手元へ写して読む（ADR-0003 §7.1）。写せなければ `Notice` `audioCacheFailed`（警告: 保存先との接続が切れると音声を読めなくなる）。
 
 ### APP-07 Main Editor / Compact（P0）
 

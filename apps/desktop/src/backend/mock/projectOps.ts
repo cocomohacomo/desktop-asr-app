@@ -247,6 +247,10 @@ export function handleProjectCommand(
         save: {
           state: "failed",
           lastSavedAt: mutators.getStatus().save.lastSavedAt,
+          failure: {
+            code: "saveFailed",
+            message: "ディスクへの書き込みに失敗しました。",
+          },
         },
       });
       mutators.emitAll([

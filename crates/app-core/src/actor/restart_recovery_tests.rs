@@ -394,6 +394,36 @@ fn primary_description(recovery: &Path) -> Option<String> {
     vdoc::open(&entry.path()).ok()?.metadata.description
 }
 
+/// 置き場に、説明が `text` の正常な記録（中身と情報の組が揃ったもの）があるか。
+fn journal_with(recovery: &Path, text: &str) -> bool {
+    std::fs::read_dir(recovery).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let path = e.path();
+            path.extension().is_some_and(|ext| ext == "vdoc")
+                && !path.with_extension("").to_string_lossy().ends_with(".bak")
+                && journal::inspect(&path).is_ok()
+                && vdoc::open(&path).is_ok_and(|o| o.metadata.description.as_deref() == Some(text))
+        })
+    })
+}
+
+/// 子（R-15）: 別のプロジェクト B を開いて未保存の編集を持ち、記録が書かれたら合図して、
+/// 親の合図まで待ってから保存して終わる。
+fn hold_other_project(work: &Path) {
+    let (recovery, data, _) = paths(work);
+    let b = work.join("b.vdoc").to_string_lossy().into_owned();
+    let app = App::start(&data);
+    app.run(Command::SaveAs { path: b.clone() });
+    app.wait_project("B の保存", |p| !p.dirty && p.path.as_deref() == Some(&b));
+    app.describe("from-b");
+    wait_until("B の記録", || journal_with(&recovery, "from-b"));
+    std::fs::write(work.join("b-ready"), b"").unwrap();
+    wait_until("親の合図", || work.join("b-done").exists());
+    app.run(Command::Save);
+    app.wait_project("B の保存", |p| !p.dirty);
+    app.handle.shutdown();
+}
+
 #[test]
 fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     if let Some((scenario, work)) = crate::child_process::scenario() {
@@ -405,6 +435,7 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
             "after-save-restart" => after_save_restart(&work),
             "apply-kill:gen-1" => restart_and_recover_until(&work, "gen-1", true),
             "restart:gen-3" => restart_and_recover(&work, "gen-3"),
+            "hold-b" => hold_other_project(&work),
             other => panic!("unknown child scenario: {other}"),
         }
         return;
@@ -639,10 +670,25 @@ fn actor_rewrites_the_journal_after_a_real_write_failure() {
     std::fs::remove_dir_all(&recovery).unwrap();
     std::fs::write(&recovery, b"not a directory").unwrap();
     app.describe("after-failure");
-    // 実際に 2 回以上失敗した（＝失敗の後も周期ごとにやり直している）ことを事実で待つ。
+    let notice = |code: &'static str| {
+        move |event: &CoreEvent| match event {
+            CoreEvent::Notice { code: c, .. } if c == code => Some(()),
+            _ => None,
+        }
+    };
+    app.wait_for("書けないことの通知", notice("editJournalFailed"));
+    // 実際に 2 回以上失敗した（＝失敗の後もやり直している）ことを事実で待つ。
+    let first = Instant::now();
     wait_until(
         "書き込みが失敗し、やり直しても失敗する",
         || super::edit_journal::failed_writes::count_under(&recovery) >= 2,
+    );
+    // 間隔を広げてやり直す（休みなく繰り返さない）。周期 20 ms で 1 秒なら、倍々で高々 7 回程度。
+    std::thread::sleep(Duration::from_secs(1).saturating_sub(first.elapsed()));
+    let failures = super::edit_journal::failed_writes::count_under(&recovery);
+    assert!(
+        failures <= 10,
+        "失敗の直後に休みなく書き直している: {failures} 回"
     );
     assert!(recovery.is_file(), "失敗中に置き場が置き換わってはいけない");
     std::fs::remove_file(&recovery).unwrap();
@@ -650,6 +696,7 @@ fn actor_rewrites_the_journal_after_a_real_write_failure() {
     wait_until("置き場が戻った後の周期で書き直す", || {
         written(&recovery).as_deref() == Some("after-failure")
     });
+    app.wait_for("再開の通知", notice("editJournalRecovered"));
     app.handle.shutdown();
     let _ = std::fs::remove_dir_all(work);
 }
@@ -841,4 +888,147 @@ fn parallel_projects_stay_independent_across_concurrent_saves_and_shutdowns() {
         );
     }
     let _ = std::fs::remove_dir_all(work);
+}
+
+/// R-16: 2 つの**別プロセス**が、取得の直前で揃ってから同じ .vdoc のロックを取り合う。
+/// 書き手はちょうど 1 つで、その終了後は別のプロセス（親）が取り直せる。
+#[test]
+fn two_processes_racing_for_the_same_lock_get_exactly_one_writer() {
+    const LOCK_TEST: &str = "actor::restart_recovery_tests::two_processes_racing_for_the_same_lock_get_exactly_one_writer";
+    if let Some((name, work)) = crate::child_process::scenario() {
+        let vdoc = work.join("shared.vdoc");
+        std::fs::write(work.join(format!("{name}.ready")), b"").unwrap();
+        wait_until("開始の合図", || work.join("go").exists());
+        let acquired = crate::lock::acquire(&vdoc, &crate::lock::Owner::current());
+        let owned = matches!(acquired, crate::lock::Acquired::Owned(_));
+        std::fs::write(
+            work.join(format!("{name}.result")),
+            if owned { "owned" } else { "read-only" },
+        )
+        .unwrap();
+        wait_until("終わりの合図", || work.join("done").exists());
+        if let crate::lock::Acquired::Owned(lock) = acquired {
+            crate::lock::release(&lock, &crate::lock::Owner::current());
+        }
+        return;
+    }
+    let cycles: usize = std::env::var("VDOC_STRESS_CYCLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    for n in 0..cycles {
+        let work = work_dir(&format!("lock-race-{n}"));
+        let vdoc = work.join("shared.vdoc");
+        std::fs::write(&vdoc, b"fixture").unwrap();
+        let children =
+            ["a", "b"].map(|name| crate::child_process::spawn(LOCK_TEST, name, &work, None));
+        wait_until("両方の子が揃う", || {
+            ["a", "b"]
+                .iter()
+                .all(|name| work.join(format!("{name}.ready")).exists())
+        });
+        std::fs::write(work.join("go"), b"").unwrap();
+        let read = |name: &str| std::fs::read_to_string(work.join(format!("{name}.result"))).ok();
+        wait_until("両方の結果", || {
+            read("a").is_some() && read("b").is_some()
+        });
+        let results = [read("a").unwrap(), read("b").unwrap()];
+        assert_eq!(
+            results.iter().filter(|r| *r == "owned").count(),
+            1,
+            "周期 {n}: 書き手はちょうど 1 つ: {results:?}"
+        );
+        std::fs::write(work.join("done"), b"").unwrap();
+        for child in children {
+            child.wait_success();
+        }
+        let me = crate::lock::Owner::current();
+        let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&vdoc, &me) else {
+            panic!("周期 {n}: 書き手の終了後に取り直せない");
+        };
+        crate::lock::release(&lock, &me);
+        let _ = std::fs::remove_dir_all(work);
+    }
+}
+
+/// R-15: A（強制終了で記録と古い占有印が残った）の復旧・保存・片付けを、別プロセスの B が
+/// 未保存の編集と記録を持ったまま動いている間に行う。A の片付けは B の記録に触れず、
+/// B の記録は A の復旧の候補に出ず、その後の B の保存・終了で B の記録も片付く。
+#[test]
+fn recovering_one_project_leaves_a_live_other_project_and_its_journal_intact() {
+    if crate::child_process::scenario().is_some() {
+        return;
+    }
+    let (child, work, lock, recovery) = shut_down_child("cross-project");
+    child.kill();
+    assert!(lock.is_file(), "A の古い占有印が残る");
+    let holder = crate::child_process::spawn(TEST, "hold-b", &work, None);
+    wait_until("B が記録を書く", || work.join("b-ready").exists());
+    // A を別プロセスで復旧する（候補は A の 1 件だけ。B は動いているので出ない）。
+    crate::child_process::spawn(TEST, "restart:gen-1", &work, None).wait_success();
+    assert!(!lock.exists(), "A の復旧後に A の占有印が片付く");
+    assert!(
+        journal_with(&recovery, "from-b"),
+        "A の片付けが B の記録を消した"
+    );
+    assert!(
+        crate::lock::lock_path(&work.join("b.vdoc")).is_file(),
+        "B の占有印は B が持ち続ける"
+    );
+    std::fs::write(work.join("b-done"), b"").unwrap();
+    holder.wait_success();
+    assert!(
+        journal::scan(&recovery, "never-skip").is_empty(),
+        "両方の保存・終了の後に記録が残った"
+    );
+    assert!(!crate::lock::lock_path(&work.join("b.vdoc")).exists());
+    assert_eq!(
+        vdoc::open(&work.join("b.vdoc"))
+            .unwrap()
+            .metadata
+            .description
+            .as_deref(),
+        Some("from-b")
+    );
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// R-21: 実際の起動経路（CoreHandle の起動 → 検査のスレッド → RecoveriesChanged）で、
+/// 別プロセスが残した記録 200・500 件が目標時間内に全件届く。起動直後に終了しても
+/// 検査は打ち切られ、終了後に候補が届かない。
+#[test]
+fn startup_path_delivers_hundreds_of_recovery_candidates_within_the_slo() {
+    for (n, limit) in [
+        (200_u64, Duration::from_secs(1)),
+        (500, Duration::from_secs(3)),
+    ] {
+        let work = work_dir(&format!("startup-scan-{n}"));
+        let data = work.join("app-data");
+        let recovery = data.join("recovery");
+        std::fs::create_dir_all(&recovery).unwrap();
+        journal::crash_tests::write_foreign_journals(&recovery, n);
+        let started = Instant::now();
+        let app = App::start(&data);
+        let count = app.wait_for("起動時の候補", |event| match event {
+            CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty() => {
+                Some(recoveries.len())
+            }
+            _ => None,
+        });
+        let elapsed = started.elapsed();
+        eprintln!("起動経路の検査 {n} 件: {elapsed:?}");
+        assert_eq!(count, usize::try_from(n).unwrap());
+        assert!(elapsed < limit, "{n} 件: {elapsed:?}（目標 {limit:?}）");
+        app.handle.shutdown();
+
+        // 起動直後に終了: 検査は打ち切られ、終了の後に候補は届かない。
+        let app = App::start(&data);
+        app.handle.shutdown();
+        let late = app.events.recv_timeout(Duration::from_millis(300));
+        assert!(
+            !matches!(late, Ok(CoreEvent::RecoveriesChanged { .. })),
+            "終了後に候補が届いた"
+        );
+        let _ = std::fs::remove_dir_all(work);
+    }
 }

@@ -131,7 +131,16 @@ pub(super) struct JournalState {
     writing_key: Option<(domain::Id16, u64)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
     applied: Vec<PathBuf>,
+    /// 続けて書けなかった回数（書けたら 0）。
+    failures: u32,
+    /// 次に書き始めてよい時刻（失敗が続くほど間隔を広げる。R-17）。
+    retry_at: Option<std::time::Instant>,
+    /// 周期の間隔（再試行の間隔の単位）。
+    tick: Duration,
 }
+
+/// 失敗が続いたときの間隔の上限（周期の 64 倍。既定の 5 秒なら約 5 分）。
+const MAX_BACKOFF_SHIFT: u32 = 6;
 
 impl JournalState {
     /// Detach a writer that misses the shared deadline without clearing its recovery ownership.
@@ -178,6 +187,7 @@ impl Actor {
             eprintln!("desktop-asr: 残った編集の検査を起動できません: {e}");
         }
         let (sender, every) = (self.sender.clone(), every.unwrap_or(JOURNAL_TICK));
+        self.journal.tick = every;
         let spawned = self
             .timers
             .spawn("edit-journal-timer", sender, every, || Message::JournalTick);
@@ -218,6 +228,13 @@ impl Actor {
         let Some(path) = current else {
             return;
         };
+        if self
+            .journal
+            .retry_at
+            .is_some_and(|at| std::time::Instant::now() < at)
+        {
+            return;
+        }
         if !self.core.edit_journal_due() {
             return;
         }
@@ -263,16 +280,53 @@ impl Actor {
         self.journal.writing_path = None;
         self.journal.writing_key = None;
         match result {
-            Ok(()) => self.journal.written = Some(path),
+            Ok(()) => {
+                self.journal.written = Some(path);
+                self.journal_write_recovered();
+            }
             Err(e) => {
-                eprintln!("desktop-asr: 編集の記録を書けません: {e}");
                 #[cfg(test)]
                 failed_writes::record(&path);
                 self.core.edit_journal_failed(key);
+                self.journal_write_failed(&e);
             }
         }
         // 書いている間に保存・切り替えがあれば片付ける。
         self.journal_tick();
+    }
+
+    /// 書けなかった: 間隔を広げて再試行し、最初の 1 回だけ利用者に知らせる（ログも間引く）。
+    /// すぐ書き直すと、容量不足などが続く間に失敗が休みなく繰り返される。
+    fn journal_write_failed(&mut self, error: &str) {
+        self.journal.failures = self.journal.failures.saturating_add(1);
+        let shift = (self.journal.failures - 1).min(MAX_BACKOFF_SHIFT);
+        let delay = self.journal.tick.saturating_mul(1 << shift);
+        self.journal.retry_at = Some(std::time::Instant::now() + delay);
+        if self.journal.failures.is_power_of_two() {
+            eprintln!(
+                "desktop-asr: 編集の記録を書けません（{} 回目、{delay:?} 後に再試行）: {error}",
+                self.journal.failures
+            );
+        }
+        if self.journal.failures == 1 {
+            self.broadcast(&[CoreEvent::Notice {
+                level: contract::NoticeLevel::Warning,
+                code: "editJournalFailed".into(),
+                message: format!("編集の自動記録を書けません（{error}）。"),
+            }]);
+        }
+    }
+
+    /// 失敗の後に書けた: 間隔を戻し、再開を知らせる。
+    fn journal_write_recovered(&mut self) {
+        self.journal.retry_at = None;
+        if std::mem::take(&mut self.journal.failures) > 0 {
+            self.broadcast(&[CoreEvent::Notice {
+                level: contract::NoticeLevel::Info,
+                code: "editJournalRecovered".into(),
+                message: "編集の自動記録を再開しました。".into(),
+            }]);
+        }
     }
 
     /// 保存できた: 復旧に使った記録を片付ける。
