@@ -131,12 +131,46 @@ pub(super) struct JournalState {
     writing_key: Option<(domain::Id16, u64)>,
     /// 復旧に使った記録（復旧したものを保存したら片付ける）。
     applied: Vec<PathBuf>,
-    /// 続けて書けなかった回数（書けたら 0）。
-    failures: u32,
-    /// 次に書き始めてよい時刻（失敗が続くほど間隔を広げる。R-17）。
-    retry_at: Option<std::time::Instant>,
+    /// 記録ファイルごとの再試行の状態（プロジェクトを切り替えても、別の記録の失敗に引きずられない。R-22）。
+    retries: JournalRetries,
     /// 周期の間隔（再試行の間隔の単位）。
     tick: Duration,
+}
+
+/// 記録ファイルごとの再試行の予定。時刻は呼び出し側が渡す（試験で仮想の時刻を使える, R-25）。
+#[derive(Debug, Default)]
+struct JournalRetries(std::collections::HashMap<PathBuf, JournalRetry>);
+
+#[derive(Debug)]
+struct JournalRetry {
+    /// 続けて書けなかった回数。
+    failures: u32,
+    /// 次に書き始めてよい時刻（失敗が続くほど間隔を広げる。R-17）。
+    retry_at: std::time::Instant,
+}
+
+impl JournalRetries {
+    /// `path` をまだ書き始めてはいけないか（他の記録ファイルの失敗には左右されない, R-22）。
+    fn blocked(&self, path: &Path, now: std::time::Instant) -> bool {
+        self.0.get(path).is_some_and(|retry| now < retry.retry_at)
+    }
+
+    /// `path` が書けなかった。続けて失敗した回数と、次に試すまでの間隔を返す。
+    fn failed(&mut self, path: &Path, now: std::time::Instant, tick: Duration) -> (u32, Duration) {
+        let retry = self.0.entry(path.to_path_buf()).or_insert(JournalRetry {
+            failures: 0,
+            retry_at: now,
+        });
+        retry.failures = retry.failures.saturating_add(1);
+        let delay = tick.saturating_mul(1 << (retry.failures - 1).min(MAX_BACKOFF_SHIFT));
+        retry.retry_at = now + delay;
+        (retry.failures, delay)
+    }
+
+    /// `path` が書けた。失敗が続いていたなら真（再開を知らせる）。
+    fn recovered(&mut self, path: &Path) -> bool {
+        self.0.remove(path).is_some()
+    }
 }
 
 /// 失敗が続いたときの間隔の上限（周期の 64 倍。既定の 5 秒なら約 5 分）。
@@ -230,8 +264,8 @@ impl Actor {
         };
         if self
             .journal
-            .retry_at
-            .is_some_and(|at| std::time::Instant::now() < at)
+            .retries
+            .blocked(&path, std::time::Instant::now())
         {
             return;
         }
@@ -255,10 +289,12 @@ impl Actor {
             Ok(writer) => self.journal.writer = Some(writer),
             Err(e) => {
                 self.journal.writing = false;
-                self.journal.writing_path = None;
+                let path = self.journal.writing_path.take();
                 self.journal.writing_key = None;
                 self.core.edit_journal_failed(key);
-                eprintln!("desktop-asr: 編集の記録を起動できません: {e}");
+                if let Some(path) = path {
+                    self.journal_write_failed(&path, &format!("書き手を起動できません: {e}"));
+                }
             }
         }
     }
@@ -281,34 +317,34 @@ impl Actor {
         self.journal.writing_key = None;
         match result {
             Ok(()) => {
+                self.journal_write_recovered(&path);
                 self.journal.written = Some(path);
-                self.journal_write_recovered();
             }
             Err(e) => {
-                #[cfg(test)]
-                failed_writes::record(&path);
                 self.core.edit_journal_failed(key);
-                self.journal_write_failed(&e);
+                self.journal_write_failed(&path, &e);
             }
         }
         // 書いている間に保存・切り替えがあれば片付ける。
         self.journal_tick();
     }
 
-    /// 書けなかった: 間隔を広げて再試行し、最初の 1 回だけ利用者に知らせる（ログも間引く）。
-    /// すぐ書き直すと、容量不足などが続く間に失敗が休みなく繰り返される。
-    fn journal_write_failed(&mut self, error: &str) {
-        self.journal.failures = self.journal.failures.saturating_add(1);
-        let shift = (self.journal.failures - 1).min(MAX_BACKOFF_SHIFT);
-        let delay = self.journal.tick.saturating_mul(1 << shift);
-        self.journal.retry_at = Some(std::time::Instant::now() + delay);
-        if self.journal.failures.is_power_of_two() {
+    /// 書けなかった（書き手を起動できなかった場合も同じ, R-23）: その記録ファイルだけ間隔を広げて
+    /// 再試行し、最初の 1 回だけ利用者に知らせる（ログも間引く）。すぐ書き直すと、容量不足などが
+    /// 続く間に失敗が休みなく繰り返される。
+    fn journal_write_failed(&mut self, path: &Path, error: &str) {
+        #[cfg(test)]
+        failed_writes::record(path);
+        let (failures, delay) =
+            self.journal
+                .retries
+                .failed(path, std::time::Instant::now(), self.journal.tick);
+        if failures.is_power_of_two() {
             eprintln!(
-                "desktop-asr: 編集の記録を書けません（{} 回目、{delay:?} 後に再試行）: {error}",
-                self.journal.failures
+                "desktop-asr: 編集の記録を書けません（{failures} 回目、{delay:?} 後に再試行）: {error}"
             );
         }
-        if self.journal.failures == 1 {
+        if failures == 1 {
             self.broadcast(&[CoreEvent::Notice {
                 level: contract::NoticeLevel::Warning,
                 code: "editJournalFailed".into(),
@@ -317,10 +353,9 @@ impl Actor {
         }
     }
 
-    /// 失敗の後に書けた: 間隔を戻し、再開を知らせる。
-    fn journal_write_recovered(&mut self) {
-        self.journal.retry_at = None;
-        if std::mem::take(&mut self.journal.failures) > 0 {
+    /// 失敗の後に書けた: その記録ファイルの間隔を戻し、再開を知らせる。
+    fn journal_write_recovered(&mut self, path: &Path) {
+        if self.journal.retries.recovered(path) {
             self.broadcast(&[CoreEvent::Notice {
                 level: contract::NoticeLevel::Info,
                 code: "editJournalRecovered".into(),
@@ -519,20 +554,65 @@ impl Actor {
 pub(super) mod failed_writes {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::time::Instant;
 
-    static FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static FAILED: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
 
     pub(in crate::actor) fn record(path: &Path) {
-        FAILED.lock().unwrap().push(path.to_path_buf());
+        FAILED
+            .lock()
+            .unwrap()
+            .push((path.to_path_buf(), Instant::now()));
     }
 
-    /// `dir` の下で失敗した回数。
-    pub(in crate::actor) fn count_under(dir: &Path) -> usize {
+    /// `dir` の下で失敗した時刻（古い順）。
+    pub(in crate::actor) fn times_under(dir: &Path) -> Vec<Instant> {
         FAILED
             .lock()
             .unwrap()
             .iter()
-            .filter(|p| p.starts_with(dir))
-            .count()
+            .filter(|(p, _)| p.starts_with(dir))
+            .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// `dir` の下で失敗した回数。
+    pub(in crate::actor) fn count_under(dir: &Path) -> usize {
+        times_under(dir).len()
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// R-22・R-25: 仮想の時刻で、記録ファイルごとに独立して倍々に間隔を広げ（上限 64 倍）、
+    /// 書けたらそのファイルだけ戻ることを確かめる。
+    #[test]
+    fn retries_back_off_per_journal_file_on_a_virtual_clock() {
+        let tick = Duration::from_secs(5);
+        let (a, b) = (Path::new("a.vdoc"), Path::new("b.vdoc"));
+        let mut retries = JournalRetries::default();
+        let t0 = Instant::now();
+        let mut now = t0;
+        let mut delays = Vec::new();
+        for _ in 0..9 {
+            let (_, delay) = retries.failed(a, now, tick);
+            delays.push(delay.as_secs());
+            assert!(retries.blocked(a, now + delay.saturating_sub(Duration::from_millis(1))));
+            assert!(!retries.blocked(a, now + delay));
+            now += delay;
+        }
+        assert_eq!(delays, [5, 10, 20, 40, 80, 160, 320, 320, 320]);
+        // A が長く待たされていても、B は最初から書ける。B の失敗も 1 回目の間隔から始まる。
+        assert!(!retries.blocked(b, t0));
+        assert_eq!(retries.failed(b, t0, tick), (1, tick));
+        // A が書けても B の予定は変わらない。
+        assert!(retries.recovered(a));
+        assert!(!retries.recovered(a), "2 回目の回復は知らせない");
+        assert!(!retries.blocked(a, t0));
+        assert!(retries.blocked(b, t0));
+        assert_eq!(retries.failed(b, t0 + tick, tick).0, 2);
     }
 }

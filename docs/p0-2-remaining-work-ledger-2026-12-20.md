@@ -535,6 +535,10 @@ P0-05 残存物の状態表（現在の扱い）:
 | R-17 記録の書き込み失敗の扱い | 完了（記録経路） | `224b9dc` | `actor_rewrites_the_journal_after_a_real_write_failure`（通知 `editJournalFailed`・`editJournalRecovered`、1 秒で失敗 10 回以下） | 同上 | 失敗直後にすぐ書き直していたため、容量不足が続くと失敗が休みなく繰り返されていた（コードを読んで判明）。周期の 2 倍ずつ最大 64 倍まで間隔を広げ、ログも間引く。バックアップ・設定・辞書は文字列のまま（下の設計判断） |
 | R-18 ベンチの統計 | 完了（1 プロセス） | `224b9dc` | `edit_bench`（ウォームアップ 10 回、1 万発話 1000 回・それ以上 200 回） | — | 複数プロセスの集約は Windows 対象機で |
 | R-21 実起動経路の復旧検査 | 完了 | `224b9dc` | `startup_path_delivers_hundreds_of_recovery_candidates_within_the_slo`（200・500 件、起動直後の終了） | 同上 | release の数値は Windows 対象機で |
+| R-22 再試行の状態のプロジェクト間共有 | 完了 | 本コミット | `retries_back_off_per_journal_file_on_a_virtual_clock`（記録ファイルごとに独立。A が上限まで待たされても B は最初から書け、B の失敗は 1 回目の間隔から。A の回復は B に影響しない） | 下の baseline | なし |
+| R-23 書き手の起動失敗 | 完了 | 本コミット | 起動失敗も I/O 失敗と同じ `journal_write_failed` に流す（通知・間隔の拡大・回復の通知が同じ） | 同上 | 起動失敗そのものを起こす試験は無い（OS の資源不足を CI で作れない）。経路は共通の関数で、その関数は上と下の試験で確かめる |
+| R-25 再試行の試験の固定待ち | 完了 | 本コミット | 仮想の時刻の単体試験（上）＋ `actor_rewrites_the_journal_after_a_real_write_failure` は 4 回の失敗を事実で待ち、間隔が周期の 1・2・4 倍以上かを下限だけで判定（固定の sleep なし） | 同上 | なし |
+| R-24 性能の文書の測定条件 | 完了 | 本コミット | `performance.md` の表の見出しを実際の回数（ウォームアップ 10・1000／200 回）に合わせた。値は 224b9dc の実行結果 | — | 複数プロセスの集約（R-18 の残り）は Windows 対象機で |
 | R-19 Windows のリソース | 未実施 | — | P0-07 L-03 | — | 実機（タスク マネージャーのスレッド・ハンドル・private bytes） |
 | R-20 UI の 1 画面スクロール | 未測定 | — | — | — | WebView2 での計測の道具が無い。Windows 対象機で P0-07 と合わせて測る |
 | P0-07 Windows 実機受け入れ | 未実施 | — | `p0-07-windows-acceptance-procedure.md` | — | 実機が必要 |

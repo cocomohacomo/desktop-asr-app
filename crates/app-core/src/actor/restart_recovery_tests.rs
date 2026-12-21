@@ -677,19 +677,20 @@ fn actor_rewrites_the_journal_after_a_real_write_failure() {
         }
     };
     app.wait_for("書けないことの通知", notice("editJournalFailed"));
-    // 実際に 2 回以上失敗した（＝失敗の後もやり直している）ことを事実で待つ。
-    let first = Instant::now();
-    wait_until(
-        "書き込みが失敗し、やり直しても失敗する",
-        || super::edit_journal::failed_writes::count_under(&recovery) >= 2,
-    );
-    // 間隔を広げてやり直す（休みなく繰り返さない）。周期 20 ms で 1 秒なら、倍々で高々 7 回程度。
-    std::thread::sleep(Duration::from_secs(1).saturating_sub(first.elapsed()));
-    let failures = super::edit_journal::failed_writes::count_under(&recovery);
-    assert!(
-        failures <= 10,
-        "失敗の直後に休みなく書き直している: {failures} 回"
-    );
+    // 4 回失敗するまで事実で待ち、失敗の間隔が周期（20 ms）の 1・2・4 倍以上に広がっていることを
+    // 確かめる（下限だけを見るので、CI が遅くても結果は変わらない。固定の待ち時間なし, R-25）。
+    wait_until("書き込みが 4 回失敗する", || {
+        super::edit_journal::failed_writes::count_under(&recovery) >= 4
+    });
+    let times = super::edit_journal::failed_writes::times_under(&recovery);
+    for (k, pair) in times.windows(2).take(3).enumerate() {
+        let gap = pair[1] - pair[0];
+        let floor = Duration::from_millis(20) * (1 << k);
+        assert!(
+            gap >= floor,
+            "{k} 回目の後の間隔 {gap:?} が {floor:?} より短い"
+        );
+    }
     assert!(recovery.is_file(), "失敗中に置き場が置き換わってはいけない");
     std::fs::remove_file(&recovery).unwrap();
     std::fs::create_dir_all(&recovery).unwrap();
