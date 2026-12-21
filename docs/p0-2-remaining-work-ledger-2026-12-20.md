@@ -309,3 +309,13 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - rustfmt形式へ整形し、同じformat failureを防止。修正commit後にLinux/Windows Rust、Frontend、Docsを同一headで再検証する。
 
 - 追加レビューで、floor更新がdirectory sync後ではreplace後faultに対して遅いことを確認。更新位置をatomic metadata replace直後へ前倒しし、post-replaceの全fault windowを回帰テストに含めた。
+
+
+## 14. 2026-12-21 更新（PR #149 merge・claim process-kill matrix）
+
+- PR #149 squash merge 済み。merge commit: `bc2997e7e21fc36f997dce8f91635797fb33e785`。対象head `e0c22af0b5489da6359bf53828756c6c6063f9ba` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- PR #149ではjournal metadataのatomic replace直後にticket floorを進め、directory sync/reopen検証のいずれが失敗しても古いwriterが新世代を上書きできないよう修正。post-publicationの3障害点を回帰テスト化。
+- 次ステップをP0-2-04のclaim process-kill matrixとし、`lock.claim_staged` / `lock.claim_before_publish` / `lock.claim_published` の各境界で子プロセスをOS強制終了するテストを追加。
+- 再起動プロセスでOS guardを取得し、pending residueの除去、公開済みclaimのdead-owner検証と回収、新ownerによる再取得・解放、stable guard inodeの維持まで確認する。
+- 対象ブランチ: `gpt/p0-2-04-claim-process-kill-matrix-2026-12-21`。CIはPR作成後に実行。実機Windows Release受入は別ゲート。
+- 次の残件: recovery markerのpublish/reclaim/remove kill matrix、edit journal backup pairの世代整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup residue cleanupの方針と試験。

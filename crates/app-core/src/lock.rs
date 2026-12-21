@@ -744,6 +744,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P0-2-04: OS-killed claim publishers leave recoverable state at every publication boundary.
+    #[test]
+    fn killed_claim_publication_is_recovered_after_restart() {
+        const TEST: &str = "lock::tests::killed_claim_publication_is_recovered_after_restart";
+        if let Some((scenario, work)) = crate::child_process::scenario() {
+            let path = work.join("recording.claim");
+            match scenario.as_str() {
+                "claim" => {
+                    let owner = Owner::current();
+                    acquire_claim(&path, &owner).unwrap();
+                    panic!("claim child must pause at the selected publication point");
+                }
+                "recover" => {
+                    let owner = Owner::current();
+                    acquire_claim(&path, &owner).unwrap();
+                    let published: Owner =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    assert_eq!(published, owner, "restart owns the recovered claim");
+                    release_claim(&path, &owner);
+                    assert!(!path.exists(), "restart releases its own claim");
+                    assert!(
+                        !appended_path(&path, ".pending").exists(),
+                        "staged residue is removed under the OS guard"
+                    );
+                    assert!(
+                        appended_path(&path, ".guard").exists(),
+                        "the stable guard inode is retained"
+                    );
+                }
+                other => panic!("unknown claim-kill scenario: {other}"),
+            }
+            return;
+        }
+
+        for point in [
+            "lock.claim_staged",
+            "lock.claim_before_publish",
+            "lock.claim_published",
+        ] {
+            let dir = dir(&format!("claim-kill-{point}"));
+            let path = dir.join("recording.claim");
+            let mut child = crate::child_process::spawn(TEST, "claim", &dir, Some(point));
+            assert!(child.wait_reached(), "{point}: child did not reach fault point");
+            assert!(
+                appended_path(&path, ".guard").is_file(),
+                "{point}: child must hold the stable OS guard"
+            );
+            child.kill();
+
+            if point == "lock.claim_published" {
+                assert!(path.is_file(), "{point}: complete claim is already public");
+            } else {
+                assert!(!path.exists(), "{point}: partial claim must not be public");
+            }
+            assert!(
+                appended_path(&path, ".pending").is_file(),
+                "{point}: killed process leaves staged residue for guarded recovery"
+            );
+
+            crate::child_process::spawn(TEST, "recover", &dir, None).wait_success();
+            assert!(!path.exists(), "{point}: recovery child releases the claim");
+            assert!(
+                !appended_path(&path, ".pending").exists(),
+                "{point}: recovery child removes pending residue"
+            );
+            assert!(
+                appended_path(&path, ".guard").is_file(),
+                "{point}: stable guard remains after restart"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn concurrent_takeover_contenders_leave_exactly_one_live_owner() {
         let dir = dir("parallel-takeover");
