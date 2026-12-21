@@ -55,6 +55,8 @@ fn shutdown_join_budget() -> Duration {
 }
 
 mod app_db;
+#[cfg(test)]
+mod asr_recovery_kill_tests;
 mod audio_export;
 mod batch;
 mod edit_journal;

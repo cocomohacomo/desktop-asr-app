@@ -449,3 +449,22 @@ P0-07はCIとは独立した受入ゲートとする。記録項目はtested com
 - PR #155 を main に統合した（GitHub 上も merged）。PR #154 の close は未実施。
 - P0-02（編集ジャーナル）: 戻した内容の保存が永続化される前（fault point `project.save_write`）に強制終了しても、元の .vdoc は変わらず、記録も残り、次のプロセスが同じ記録から戻して保存・片付けまで行う（`shutdown_kill_restart_recovers_the_durable_edit_journal` の save-kill 段）。保存の永続化の後・片付けの前の強制終了では記録が残り、次の起動で候補に出る。元の .vdoc の基準 Revision が変わっているため新しい未保存のプロジェクトとして開く（元を上書きしない安全側。重複の候補が出ることは許容）。
 - P0-06 の設計判断（編集ジャーナル）: 保証は「primary か backup の少なくとも一方に、中身とハッシュが一致する完全な組が残る」まで。backup の組（スナップショットと情報の 2 ファイル）は個別に置き換えるため、backup の組そのものは原子的ではない。scan はハッシュの一致しない組を採らないので、壊れた backup は候補にならない。組の世代を 1 回の置き換えで公開する方式（manifest や commit marker）は、現在の保証で足りない事例が見つかるまで導入しない。
+
+### 補遺 3（ASR journal の kill matrix・残存物の状態表）
+
+- ASR journal 経路の P0-01〜P0-04: `RecoverAsrJournal` の境界保存（`actor.recovery.boundary_save`）・保存の書き込み（`project.save_write`）・最終保存（`actor.recovery.final_save`）の各点で子プロセスを強制終了しても、source journal は1バイトも変わらず owner sidecar も残り、durable cursor は journal を越えない。新しいプロセスが古いロックを取り戻し、同じ journal から復旧を完了し（Interrupted、cursor = terminal）、もう一度復旧しても cursor・本文は変わらない（二重適用しない）。終了でロックを外す（`actor::asr_recovery_kill_tests::killed_asr_recovery_restarts_from_the_retained_journal`）。ASR journal は設計上、復旧の後も片付けない（cleanup の kill 境界は無い）。
+
+P0-05 残存物の状態表（現在の扱い）:
+
+| 残存物 | 採用するか | 片付け |
+|---|---|---|
+| 編集ジャーナルの primary 組（中身とハッシュが一致） | 候補にする | 保存の後、または利用者の削除で。片付けは backup → primary の情報 → primary の順 |
+| primary 不一致・backup 組が一致 | backup を候補にする | 同上 |
+| どちらの組も不一致・情報なし | 問題付きで示し、復旧しない（fail-closed） | 利用者の削除でのみ |
+| 動いている同じ PC の実行の記録 | 候補にしない | しない |
+| 一時ファイル `.<名前>.<pid>.<連番>.tmp` | 採らない（拡張子で除外） | 自動では消さない（pid の生存だけで消さない方針。P1 の回収対象） |
+| 古い所有者のプロジェクトロック | — | 所有者のプロセスが無いことを確かめてから取り戻す |
+| 録音の占有印 | 動いている実行の印なら復旧を見送る | 終了時に録音の停止が終わった場合のみ外す |
+| ASR journal・owner sidecar | binding と所有者が一致するときだけ復旧に使う | 自動では消さない |
+
+- 未実施: P0-07 Windows 実機受入（CI では代替できない。`docs/acceptance-ledger.md` に試験 SHA・成果物 SHA-256・手順・結果を記録する）。P1（複数 project 競合・性能・リソースリーク・ストレージ異常・型付きエラー）は未着手。
