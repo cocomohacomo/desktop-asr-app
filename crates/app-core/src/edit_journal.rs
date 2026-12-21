@@ -884,8 +884,6 @@ mod crash_tests {
                     | "edit_journal.backup_snapshot_directory_sync"
                     | "edit_journal.backup_meta_directory_sync"
                     | "edit_journal.primary_meta_file_sync"
-                    | "edit_journal.primary_meta_directory_sync"
-                    | "edit_journal.primary_meta_file_sync"
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
