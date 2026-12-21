@@ -298,3 +298,12 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - reopen verification完了直後のfault point `edit_journal.primary_reopen_verification` を追加。既存crash matrixで障害後も完全公開済みgeneration 3が読めること、再試行・cleanupが可能なことを検証する。
 - 対象ブランチ: `gpt/p0-2-04-reopen-verification-fault-matrix-2026-12-21`。この変更は実装開始時点であり、fmt/clippy/test/CIは未実行。未検証のため完了扱いにしない。
 - 次の残件: owner sidecar・marker・project lockを含む横断kill matrix、backup pairの世代整合性とcleanup、recovery再実行のプロセスkill試験。Windows Release実機受入は別ゲート。
+
+
+### PR #149 CI failure root-cause follow-up
+
+- Rust Linux / Windows の両方が `cargo fmt --all --check` で失敗。テスト追加行の `assert_eq!` がrustfmt形式に整形されていなかった。FrontendとDocsは成功。
+- 根本原因レビューで追加の順序バグも検出: primary directory sync後のreopen verificationをwrite transaction closure内に置いたため、検証エラー時に `published.raise(ticket)` が実行されない。既にgeneration Nが公開済みなのに、期限切れの古いwriterがticket floorを通過して上書きできる危険があった。
+- 修正: 永続化とdirectory syncが成功した直後にticket floorを進め、その後に `inspect(path)` によるreadback/hash検証を実施する。readbackが失敗しても古いwriterは必ず拒否される。
+- 回帰テスト `reopen_verification_failure_keeps_the_published_ticket_floor` を追加。post-publication fault後に新世代が復旧でき、事前生成済みの古いwriterがprimary/backupを変更できないことを確認する。
+- rustfmt形式へ整形し、同じformat failureを防止。修正commit後にLinux/Windows Rust、Frontend、Docsを同一headで再検証する。

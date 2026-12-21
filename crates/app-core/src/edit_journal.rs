@@ -188,22 +188,26 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         fault::point("edit_journal.primary_meta_written")?;
         sync_parent(&meta)?;
         fault::point("edit_journal.primary_meta_directory_sync")?;
-        // Reopen the published pair through the same validation path used at startup.
-        // A successful rename alone is not enough: metadata, snapshot bytes and hash
-        // must describe one complete generation before the writer reports success.
-        let reopened = inspect(path)?;
-        if reopened.seq != meta_value.seq || reopened.project_id != meta_value.project_id {
-            return Err("再度開いた編集の記録が書き込んだ世代と一致しません。".into());
-        }
-        fault::point("edit_journal.primary_reopen_verification")?;
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     result?;
-    // 中身と情報が揃った時点で、この世代より古い書き手は公開できない。
+
+    // The primary pair is now atomically published and its parent directory has
+    // been synced. Advance the ordering floor before readback: even if verification
+    // fails, an older detached writer must never overwrite this newer generation.
     published.raise(path, job.ticket);
+
+    // Reopen the published pair through the same validation path used at startup.
+    // A successful rename alone is not enough: metadata, snapshot bytes and hash
+    // must describe one complete generation before the writer reports success.
+    let reopened = inspect(path)?;
+    if reopened.seq != meta_value.seq || reopened.project_id != meta_value.project_id {
+        return Err("再度開いた編集の記録が書き込んだ世代と一致しません。".into());
+    }
+    fault::point("edit_journal.primary_reopen_verification")?;
     match saved.durability {
         // Unix はディレクトリの同期を確かめられる。失敗は書けなかったものとして扱う。
         vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => Err(format!(
@@ -838,6 +842,36 @@ mod crash_tests {
             !backup_path(&path).exists(),
             "古い書き手は backup も触らない"
         );
+    }
+
+    /// A failure after durable publication must still fence off older detached writers.
+    #[test]
+    fn reopen_verification_failure_keeps_the_published_ticket_floor() {
+        let dir = dir("reopen-floor");
+        let path = dir.join("run-project.vdoc");
+        let older = job(1);
+        let newer = job(2);
+        assert!(older.ticket < newer.ticket, "tickets follow creation order");
+
+        fault::arm("edit_journal.primary_reopen_verification", 1);
+        assert!(write(&path, &newer).is_err(), "post-publication fault is reported");
+        assert_eq!(
+            recovered_generation(&dir),
+            2,
+            "newer generation was already durably published"
+        );
+
+        write(&path, &older).expect("stale writer is ignored after publication");
+        assert_eq!(
+            recovered_generation(&dir),
+            2,
+            "verification failure must not allow regression to the older generation"
+        );
+        assert!(
+            !backup_path(&path).exists(),
+            "stale writer must not touch backup after the publication floor advances"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// P0-2-02: 片付けた記録を、片付けより前に作られた書き手が生き返らせない。
