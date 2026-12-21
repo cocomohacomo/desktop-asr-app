@@ -357,3 +357,13 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
   4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
   5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
 - P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。
+
+
+## 18. 2026-12-21 更新（P0-2-04 Recovery apply/save cleanup）
+
+- PR #153のWindows Rust CIで cargo fmt --all --check が失敗。原因はcombined kill matrix追加箇所のrustfmt差分。整形を修正し、headを 6ef29fe32c3b601121ac62fdb79c7a3fae144583 に更新。修正後CIの再確認とPR #153のmergeは未完了。
+- 次スライスとして、edit Recovery適用後も保存成功まではsource journalのsnapshot/metaを削除しない回帰テスト applying_edit_recovery_preserves_source_until_save_cleanup を追加。apply後にsource pairを再scanし、完全な世代として再利用可能であることを確認する。
+- 実装ブランチ: gpt/p0-2-04-recovery-apply-kill-matrix-2026-12-21。コミット d0f5f9db40f103ea9f7422c8cc905ef5c160226d。CI未実行、テスト未実行。
+- 次に追加する項目: apply直後のOS kill/restartで同じsourceを再適用できること、save durable completion前後のkill境界、save成功後のsource journal/backup/meta cleanupの冪等性と部分cleanup retry。
+- P0-2残り: recovery apply/save/source cleanupのOS-kill matrix、temp/backup/marker/sidecar residueのowner・durability検証付きcleanup、backup pair publish設計判断、Windows Release実機受入。
+- CI成功と実機受入を混同せず、実機証跡が揃うまでP0-2は完了扱いにしない。
