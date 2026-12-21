@@ -27,6 +27,7 @@ mod model;
 mod read;
 mod recovery;
 mod recovery_binding;
+pub mod storage_error;
 mod time;
 mod write;
 

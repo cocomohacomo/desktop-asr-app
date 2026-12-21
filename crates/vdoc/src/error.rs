@@ -38,7 +38,10 @@ impl VdocError {
     }
 
     pub(crate) fn io(context: &str, error: &std::io::Error) -> Self {
-        Self::new(VdocErrorKind::Io, format!("{context}: {error}"))
+        Self::new(
+            VdocErrorKind::Io,
+            format!("{context}: {}", crate::storage_error::describe(error)),
+        )
     }
 }
 

@@ -7,7 +7,7 @@ use std::io;
 
 /// 失敗の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StorageProblem {
+pub enum StorageProblem {
     /// 空き容量・割り当てが足りない。
     Full,
     /// 権限が無い・読み取り専用。
@@ -21,7 +21,7 @@ pub(crate) enum StorageProblem {
 }
 
 impl StorageProblem {
-    pub(crate) fn of(error: &io::Error) -> Self {
+    pub fn of(error: &io::Error) -> Self {
         use io::ErrorKind as K;
         match error.kind() {
             K::StorageFull | K::QuotaExceeded => return Self::Full,
@@ -50,7 +50,7 @@ impl StorageProblem {
 }
 
 /// 分類した説明（種類の文言と OS の説明）。
-pub(crate) fn describe(error: &io::Error) -> String {
+pub fn describe(error: &io::Error) -> String {
     format!("{}（{error}）", StorageProblem::of(error).label())
 }
 
