@@ -513,7 +513,7 @@ P0-05 残存物の状態表（現在の扱い）:
 | R5-001 台帳同期 | `acceptance-ledger.md` の baseline を `dade463`（CI）・`c429178`（Docs）へ更新。Deep Review の R2-002・R3-002/003・R5-001 の状態を更新 |
 | Windows のリーク検証 | 未了。`/proc` を使う試験は Linux のみ。Windows は P0-07 の L-03（タスク マネージャー）で確かめる |
 
-## 現在の状態（正本、2026-12-21、`a600b71` 時点）
+## 現在の状態（正本、2026-12-22、`8729086` 時点）
 
 この節が P0-2・P1 の**現在の状態の正本**。上の各節と補遺は経緯の記録で、そこに残る「未実装」「残り」は、この表に載っていなければ解消済み。
 
@@ -539,9 +539,9 @@ P0-05 残存物の状態表（現在の扱い）:
 | R-23 書き手の起動失敗 | 完了 | `a600b71` | 起動失敗も I/O 失敗と同じ `journal_write_failed` に流す（通知・間隔の拡大・回復の通知が同じ） | 同上 | 起動失敗そのものを起こす試験は無い（OS の資源不足を CI で作れない）。経路は共通の関数で、その関数は上と下の試験で確かめる |
 | R-25 再試行の試験の固定待ち | 完了 | `a600b71` | 仮想の時刻の単体試験（上）＋ `actor_rewrites_the_journal_after_a_real_write_failure` は 4 回の失敗を事実で待ち、間隔が周期の 1・2・4 倍以上かを下限だけで判定（固定の sleep なし） | 同上 | なし |
 | R-24 性能の文書の測定条件 | 完了 | `a600b71` | `performance.md` の表の見出しを実際の回数（ウォームアップ 10・1000／200 回）に合わせた。値は 224b9dc の実行結果 | — | 複数プロセスの集約（R-18 の残り）は Windows 対象機で |
-| D-01 保存後に残る古い再試行の待ち | 完了 | 本コミット | `durable_save_clears_the_stale_journal_backoff` | 下の baseline | 未確認の保存では待ちを残す（記録だけが頼り） |
-| E-01 書き手の起動失敗の直接試験 | 完了 | 本コミット | `writer_spawn_failure_is_notified_once_backed_off_and_recovers` | 同上 | なし |
-| G-01 取り直しの多重要求 | 完了 | 本コミット | `resyncGate.test.ts` | 同上 | なし |
+| D-01 保存後に残る古い再試行の待ち | 完了 | `8729086` | `durable_save_clears_the_stale_journal_backoff` | #50870134578 | 未確認の保存では待ちを残す（記録だけが頼り） |
+| E-01 書き手の起動失敗の直接試験 | 完了 | `8729086` | `writer_spawn_failure_is_notified_once_backed_off_and_recovers` | 同上 | なし |
+| G-01 取り直しの多重要求 | 完了 | `8729086` | `resyncGate.test.ts` | 同上 | なし |
 | R-19 Windows のリソース | 未実施 | — | P0-07 L-03 | — | 実機（タスク マネージャーのスレッド・ハンドル・private bytes） |
 | R-20 UI の 1 画面スクロール | 未測定 | — | — | — | WebView2 での計測の道具が無い。Windows 対象機で P0-07 と合わせて測る |
 | P0-07 Windows 実機受け入れ | 未実施 | — | `p0-07-windows-acceptance-procedure.md` | — | 実機が必要 |
