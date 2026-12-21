@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   AsrRecoveryCandidateView,
   Command,
@@ -6,6 +7,7 @@ import type {
 } from "@desktop-asr/contract";
 import { formatShort } from "../app/format.ts";
 import { Button } from "./Button.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./AsrJobsBar.module.css";
 
 export interface AsrJobsBarProps {
@@ -40,6 +42,7 @@ function contextText(lock: RecognitionLock): string {
  */
 export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: AsrJobsBarProps) {
   const interrupted = candidates.filter((c) => c.lifecycle === "interrupted");
+  const [pendingRecovery, setPendingRecovery] = useState<AsrRecoveryCandidateView | null>(null);
   if (locks.length === 0 && interrupted.length === 0) return null;
   return (
     <div className={styles.wrap}>
@@ -71,14 +74,29 @@ export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: Asr
             variant="primary"
             disabled={readOnly}
             title={readOnly ? "読み取り専用です" : undefined}
-            onClick={() =>
-              void onCommand({ type: "RecoverAsrJournal", journalId: candidate.journalId })
-            }
+            onClick={() => setPendingRecovery(candidate)}
           >
             復旧する
           </Button>
         </section>
       ))}
+      {pendingRecovery && (
+        <ConfirmDialog
+          title="中断した認識を復旧します"
+          body="保存済みの認識結果を現在のプロジェクト本文へ反映します。復旧中に整合性を確認し、確認が完了するまでは元のジャーナルを保持します。"
+          details={[
+            { label: "世代", text: String(pendingRecovery.generation) },
+            { label: "復旧範囲", text: "最後に保存された連続区間まで" },
+          ]}
+          confirmLabel="復旧を開始"
+          onCancel={() => setPendingRecovery(null)}
+          onConfirm={() => {
+            const journalId = pendingRecovery.journalId;
+            setPendingRecovery(null);
+            void onCommand({ type: "RecoverAsrJournal", journalId });
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -569,6 +569,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     /// 復旧して開いた文書に音声の情報が載る（無いと UI は「音声がありません」になる）。
     #[test]
     fn opened_recovery_sends_its_audio_to_the_ui() {
@@ -1189,41 +1190,45 @@ mod tests {
         all
     }
 
-    /// CODE-20: 占有印の公開・回収・削除と、退避の統合の各段で子プロセスを OS に強制終了
-    /// させても、録音が永久に使用中に見えたり、退避の音声が失われ・重複したりしない。
-    #[test]
-    fn killed_processes_never_hide_or_duplicate_recordings() {
-        if let Some((scenario, work)) = crate::child_process::scenario() {
-            let (rec, emergency) = (work.join("rec"), work.join("emergency"));
-            let journal = rec.join("recording-kill.jrn");
-            match scenario.as_str() {
-                "marker" => {
-                    let marker =
-                        super::create_active_marker(&journal, &crate::lock::Owner::current())
-                            .unwrap();
-                    super::remove_active_marker(&marker).unwrap();
-                }
-                "merge" => {
-                    let _ = super::merge_emergency_parts(&emergency, &rec);
-                }
-                other => panic!("知らない筋書き: {other}"),
+    fn run_child_scenario() -> bool {
+        let Some((scenario, work)) = crate::child_process::scenario() else {
+            return false;
+        };
+        let (rec, emergency) = (work.join("rec"), work.join("emergency"));
+        let journal = rec.join("recording-kill.jrn");
+        match scenario.as_str() {
+            "marker" => {
+                let marker =
+                    super::create_active_marker(&journal, &crate::lock::Owner::current()).unwrap();
+                super::remove_active_marker(&marker).unwrap();
             }
-            return;
+            "merge" => {
+                let _ = super::merge_emergency_parts(&emergency, &rec);
+            }
+            "reclaim" => {
+                let marker = super::active_marker_path(&journal);
+                let owner = crate::lock::Owner::current();
+                assert!(super::reclaim_stale_active_marker(&marker, &owner).unwrap());
+            }
+            other => panic!("知らない筋書き: {other}"),
         }
-        let marker_points = [
+        true
+    }
+
+    fn marker_kill_matrix() {
+        let points = [
             "recovery.marker_staged",
             "recovery.marker_before_publish",
             "recovery.marker_published",
             "recovery.marker_remove",
         ];
-        for point in marker_points {
+        for point in points {
             let (root, rec, _) = kill_fixture("marker");
             let journal = rec.join("recording-kill.jrn");
             write_journal(&journal, &[0.25; 8]);
             let mut child = crate::child_process::spawn(KILL_TEST, "marker", &root, Some(point));
             assert!(child.wait_reached(), "{point}: 子が来ない");
             child.kill();
-            // 落ちたプロセスの印は使用中とみなさず、回収して検査・再録音できる。
             assert!(
                 !super::recording_is_active(&journal),
                 "{point}: 使用中に見える"
@@ -1235,17 +1240,75 @@ mod tests {
             super::remove_active_marker(&marker).unwrap();
             let _ = std::fs::remove_dir_all(root);
         }
+    }
 
-        // 退避の統合: 統合の前後・退避の削除の前で落ちても、再起動後の統合で音声は
-        // 全て 1 回ずつ・順に録音ファイルに入り、退避は検証の後にだけ消える。
-        let merge_points = [
+    fn marker_reclaim_kill_case() {
+        let (root, rec, _) = kill_fixture("marker-reclaim");
+        let journal = rec.join("recording-kill.jrn");
+        write_journal(&journal, &[0.5; 8]);
+        let mut dead = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let me = crate::lock::Owner::current();
+        let stale = crate::lock::Owner {
+            pid: dead_pid,
+            process_start: None,
+            instance: "deadc1a1dead0001".into(),
+            ..me.clone()
+        };
+        let marker = super::active_marker_path(&journal);
+        let stale_bytes = serde_json::to_vec(&stale).unwrap();
+        std::fs::write(&marker, &stale_bytes).unwrap();
+
+        let mut child = crate::child_process::spawn(
+            KILL_TEST,
+            "reclaim",
+            &root,
+            Some("recovery.marker_reclaim"),
+        );
+        assert!(child.wait_reached(), "marker reclaim: 子が来ない");
+        let claim = PathBuf::from(format!("{}.takeover", marker.display()));
+        assert!(
+            claim.is_file(),
+            "reclaim claim must be published before pause"
+        );
+        child.kill();
+        assert_eq!(std::fs::read(&marker).unwrap(), stale_bytes);
+        assert!(
+            claim.is_file(),
+            "killed reclaimer leaves its claim for restart"
+        );
+
+        let new_owner = crate::lock::Owner::current();
+        let published = super::create_active_marker(&journal, &new_owner)
+            .unwrap_or_else(|error| panic!("restart cannot reclaim marker: {error}"));
+        assert_eq!(published, marker);
+        let actual: crate::lock::Owner =
+            serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+        assert_eq!(actual, new_owner);
+        assert!(!claim.exists(), "dead takeover claim is reclaimed");
+        assert!(!PathBuf::from(format!("{}.pending", claim.display())).exists());
+        assert!(PathBuf::from(format!("{}.guard", claim.display())).is_file());
+        super::remove_active_marker_owned(&marker, &new_owner).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn emergency_merge_kill_matrix() {
+        let points = [
             "recovery.marker_published",
             "recovery.remove_merged_part",
             "recovery.marker_remove",
         ];
         let head: Vec<f32> = (0..100u16).map(|i| f32::from(i) / 1000.0).collect();
         let tail: Vec<f32> = (100..160u16).map(|i| f32::from(i) / 1000.0).collect();
-        for point in merge_points {
+        for point in points {
             let (root, rec, emergency) = kill_fixture("merge");
             let journal = rec.join("recording-kill.jrn");
             write_journal(&journal, &head);
@@ -1254,13 +1317,11 @@ mod tests {
             let mut child = crate::child_process::spawn(KILL_TEST, "merge", &root, Some(point));
             assert!(child.wait_reached(), "{point}: 子が来ない");
             child.kill();
-            // 落ちた時点で、退避か録音ファイルのどちらかに全ての音声がある。
             let in_main = samples(&journal);
             assert!(
                 part.exists() || in_main.len() == 160,
                 "{point}: 退避を消したのに録音ファイルに入っていない"
             );
-            // 再起動後の統合。
             let left = super::merge_emergency_parts(&emergency, &rec);
             assert!(left.is_empty(), "{point}: 残った退避 {left:?}");
             assert!(!part.exists(), "{point}: 統合済みの退避が消えない");
@@ -1270,5 +1331,17 @@ mod tests {
             assert!(!super::recording_is_active(&journal));
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    /// CODE-20: 占有印の公開・回収・削除と、退避の統合の各段で子プロセスを OS に強制終了
+    /// させても、録音が永久に使用中に見えたり、退避の音声が失われ・重複したりしない。
+    #[test]
+    fn killed_processes_never_hide_or_duplicate_recordings() {
+        if run_child_scenario() {
+            return;
+        }
+        marker_kill_matrix();
+        marker_reclaim_kill_case();
+        emergency_merge_kill_matrix();
     }
 }

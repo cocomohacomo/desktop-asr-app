@@ -1,8 +1,8 @@
 # P0-2 残作業台帳
 
-更新日: 2026-12-20  
-基準 main SHA: `268f82643aa64a1ad0529232d0626b4e03d37a92`  
-直近マージ: [PR #141](https://github.com/cocomohacomo/desktop-asr-app/pull/141)
+更新日: 2026-12-21  
+基準 main SHA: `e3b60d3200937c1b4d7cd9d583dab209a8869b7b`  
+直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
 
@@ -87,7 +87,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-03: CoreHandle Recovery候補からユーザー操作までの統合
 
-状態: コマンド経路は実装済み（`RecoverAsrJournal`）。fail-closed の網羅とUI接続が残る
+状態: コマンド経路・UI接続は実装済み。確認ダイアログと再実行保護をPR #143で追加中。異常系網羅は継続
 
 確認済み（`crates/app-core/tests/asr_restart_recovery.rs`）:
 - 境界保存（Active→Interrupted）・replay・最終スナップショットの検証後にのみ完了を通知し、journal と owner sidecar を残す（`actor_recovers_active_journal_only_after_boundary_and_final_snapshots_are_verified`）。
@@ -95,7 +95,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 - 対応の無い正規化イベントで止まり、cursor を進めない（`actor_stops_on_unmatched_normalization_and_retains_the_source_journal`）。
 - 候補を調べた後の journal の破損・切り詰め（TOCTOU）と owner sidecar の不一致で完了せず、cursor を進めず、journal と sidecar を残す（`actor_fails_closed_when_the_journal_changes_after_the_candidate_scan`、`actor_fails_closed_when_the_owner_sidecar_no_longer_matches`）。
 
-残り: duplicate・cursor gap/ahead・epoch mismatch をコマンド経路で確かめる試験、UI からの起動。
+追加対応（PR #143、CI実行中）:\n- `AsrJobsBar` の直接実行を確認ダイアログ経由に変更。ユーザーが明示確認するまで `RecoverAsrJournal` を送らない。\n- `actor_recovery_retry_after_durable_completion_is_idempotently_rejected` を追加。完了後の同一要求が拒否され、durable cursorが進まず、source journal/owner sidecarが保持されることを検証。\n\n残り: duplicate sequence・cursor gap/ahead・epoch mismatch のコマンド経路試験を拡張し、失敗ケースのmatrixを確定する。
 
 実装・検証内容:
 - 起動時のread-only Recovery candidate scan。
@@ -113,7 +113,7 @@ PR #141 のテストは各永続化fault pointで、writerプロセスが実ロ�
 
 ### P0-2-04: 異常終了後のファイル・メタデータ整合性
 
-状態: 部分確認済み、組み合わせ試験が残る
+状態: 部分確認済み。PR #143で完了後再要求の冪等性をCI確認済み。journal/snapshot/sidecar/temp/marker/lockの横断kill matrixは未完了
 
 検証対象:
 - journal generationとsnapshot generation/cursorの整合性。
@@ -173,7 +173,7 @@ Windows実機を中心に、以下をRelease成果物で実施する。各結果
 1. ~~**P0-2-01** CoreHandle shutdownからOS process kill/restart Recoveryまでの統合テスト。~~ 実装済み。
 2. ~~**P0-2-02** shared deadline、writer timeout、marker cleanup、project lockの境界条件を追加。~~ 実装済み。
 3. **P0-2-03** Actor/CoreHandleのRecovery command orchestrationを実装し、boundary save/replay/final saveを統合。
-4. **P0-2-04** journal/snapshot/sidecar/temp/markerの障害マトリクスを完成。
+4. **P0-2-03追加検証** duplicate sequence・cursor gap/ahead・epoch mismatchをRecovery command経路でfail-closed確認する。\n5. **P0-2-04** journal/snapshot/sidecar/temp/markerの横断kill matrixとatomic replace/file sync/directory sync/reopen fault matrixを完成。
 5. P0全項目をLinux/Windows CIで通過させる。
 6. P1の競合・性能・診断を実装。
 7. Release成果物で実機検証し、acceptance ledgerを更新する。
@@ -210,3 +210,150 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - Release成果物で実機検証を実施し、acceptance ledgerに証跡を残す。
 
 本台帳は実装の進捗に合わせて更新し、完了した項目は根拠となるPR/commit/test名を付けて状態を変更する。
+
+
+## 8. 2026-12-21 更新（PR #143 merge・次ステップ）
+
+- PR #143 は squash merge 済み。merge commit: `2dc33c208ee292bbf3bd3c96b4b1a86728e40126`。
+- CI run [50679713997](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679713997): Frontend、Linux Rust、Windows Rust が全て成功。Docs run [50679714008](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50679714008) も成功。
+- save workerがdurable write完了前にprojectをclean扱いにし、shutdown側のdirty project探索から外れる競合を修正。
+- durable cursorがjournal末尾以上の場合、Recovery commandを `StaleRevision` で拒否し、完了済みjournalの再適用を防止。
+- 次ステップとして `actor_rejects_duplicate_sequence_after_candidate_scan` を追加。候補scan後に同一sequence recordを追加し、command拒否・cursor不変・source journal/owner sidecar保持を検証する。
+- 現在の実装ブランチ: `gpt/p0-2-recovery-validation-matrix-2026-12-21`。この追加テストはCI未確認。
+- 続けてcursor gap/ahead、content epoch mismatchのcommand経路テストを追加し、その後P0-2-04横断kill matrixへ進む。
+- 実機受入は別途未完了。CI greenを実機PASSに読み替えない。
+
+
+## 9. 2026-12-21 更新（PR #144 merge・P0-2-03次スライス）
+
+- PR #144 squash merge 済み。merge commit: `533ac840b97e02074157b55e872f0e8aa3a6e73d`。
+- merge対象head `cd83c7797483e59efab9445f9718bbb2ee338265` のCIは Frontend、Rust Linux、Rust Windows、Docs が全て成功。
+- Recovery command経路で候補scan後にjournal recordを複製するテストをmainへ統合。duplicate sequenceは拒否され、durable cursor不変、journal/owner sidecar保持を検証。
+- 次ブランチ: `gpt/p0-2-recovery-cursor-epoch-matrix-2026-12-21`。
+- 実装開始: binding作成後にsemantic content epochが変化したケースをRecovery commandで拒否し、cursor不変・journal/owner sidecar保持を確認する回帰テストを追加。コミット `c5c42d7a2838664a90d3cbd2c54c00748231ec00`。CI未実行/未確認。
+- 追加実装: journal末尾を超えるdurable cursorを持つプロジェクトをRecovery commandで拒否し、cursor値を変更せずjournal/owner sidecarを保持する回帰テストを追加。コミット `8f0185e7b141938c41406e439682d58ca4e3bb45`。CI未実行/未確認。
+- 追加実装: 先頭レコードを欠落させ sequence 2 から始まるjournalを構成し、Recovery commandが拒否されdurable cursor不変・journal/owner sidecar保持となる回帰テストを追加。コミット `6db48ebf2d2333f504927d6ef36e828d1fb8a7dc`。CI未実行/未確認。
+- P0-2-03残り: cursor gap/aheadのcommand経路試験、epoch mismatch試験のCI確認。既存のduplicate/TOCTOU/owner mismatch/dirty rejection/retry testsとの組み合わせをレビューする。
+- 次のP0-2-04: journal/snapshot/owner sidecar/temp/backup/marker/project lockの横断kill/fault matrix。atomic replace、file sync、directory sync、reopen verification、residue cleanupを障害点ごとに検証する。
+- P1: multi-project/multi-writer contention、長時間・大容量journalのメモリ/性能、resource leak、typed error/diagnostics。
+- Windows Release実機受入は未実施。CI成功とは別ゲートとしてacceptance ledgerへ証跡を残す。
+
+- CI failure root cause/fix: cursor-ahead fixture called `advance_applied_event_cursor(2)` from an absent cursor, violating the API's contiguous advancement invariant before the Recovery command ran. Updated fixture to advance 1 then 2, preserving the intended ahead-of-journal state. Commit `b649a4868b80847882faa7a30cb7ae145d297a87`; awaiting CI.
+
+## 10. 2026-12-21 更新（PR #145 merge・P0-2-04着手）
+
+- PR #145 squash merge 済み。merge commit: `637357ba4f7b03e3753096be98cf139667da3ab4`。対象head `aea70deb1b43ab7431117ac775d1a9a710ac5236` のCIはRust Linux、Rust Windows、Frontend、Docsが全て成功。
+- P0-2-03のcommand経路異常系として、cursor gap、cursor ahead、content epoch mismatchを追加。各ケースでRecovery拒否、durable cursor不変、journal/owner sidecar保持を検証。
+- P0-2-04の次スライスを開始。編集journalのI/O fault matrixに、失敗後の同一ディレクトリ内 `.tmp` 残留がないことを追加検証する（`assert_no_staged_temps`）。既存の旧世代保持・再試行・cleanup確認と同じ各fault pointで実行する。
+- 実装コミット: `89ea3edd5ad16b6f048455aff2ab9a6531317085`。CI未実行。
+- 既知レビューリスク: backup snapshotとbackup metadataは別々にatomic replaceされる。途中失敗時にbackup pairが不一致となり得るが、primaryは変更前の完全な組として残る。現状テストはRecovery scanがprimaryを選ぶことを確認するが、backup pairの独立した保持保証は未確立。次にbackup pair publishを世代単位で検証し、必要ならmanifest/commit marker方式を設計する。
+- P0-2-04残り: owner sidecar・project lock・marker・temp/backupを含む横断kill matrix、atomic replace/file sync/directory sync/reopen fault matrix、kill後のtemp residue cleanup方針。
+- 実機Windows Release受入は未実施。CI成功とは別ゲート。
+
+
+### PR #146 CI failure follow-up
+
+- CI failed on both Rust Linux and Rust Windows at Clippy, not in runtime tests.
+- Root cause: the new temp-residue assertion compared a filename suffix with case-sensitive `str::ends_with(".tmp")`. Clippy lint `case_sensitive_file_extension_comparisons` is denied by workspace CI (`RUSTFLAGS=-D warnings`).
+- Fix: inspect the path extension and use `OsStr::eq_ignore_ascii_case("tmp")`, following Clippy's platform-safe recommendation. This also matches Windows filesystem extension semantics.
+- Fix commit: `552aa9167cc2984a31bca109102c78cba9e1de4b`. Re-run Linux/Windows Rust, Frontend, and Docs against this exact head.
+- Prevention: after adding filesystem-path assertions, prefer `Path::extension()` with case-insensitive comparison over string suffix checks. Run the full Clippy command before CI.
+
+
+### PR #146 Windows restart-recovery failure follow-up
+
+- Second CI run exposed a separate Windows integration failure in `actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal` (167 passed, 1 failed). The failing assertion was startup RecoveryView.project_path: expected the original `.vdoc`, observed `None`, in the save-hang/forced-restart path.
+- The journal snapshot itself was readable, but the recovery metadata lacked the original project binding. This would downgrade a recoverable existing-project edit journal to an unbound draft, so the assertion is retained; it is not weakened.
+- Root-cause hardening: at shutdown, if the Core-derived journal metadata has no `vdoc_path`, populate it from the actor's still-owned project lock path. The held lock is the authoritative project identity while an in-flight save has not yet completed. Existing non-empty Core path remains preferred.
+- Fix commit: `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`. CI pending.
+- Follow-up review: confirm that the lock path is retained for all Save/SaveAs shutdown states and add an explicit test for metadata fallback if the integration test does not cover the state deterministically.
+
+
+## 11. 2026-12-21 更新（PR #146 merge・P0-2-04 atomic replace crash matrix）
+
+- PR #146 squash merge 済み。merge commit: `cfc19b733d47c06578136c0908b3d4cc8036bfa0`。PR head `8844210d96b90aa7018e50ea9fc09937c94d4643` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- Windows save-hang/restartで欠落していたRecovery metadataの `vdoc_path` は、Core metadataが空の場合にActorが保持するproject lock pathから補完する。修正コミット `b2e477810d7c42f37b1cac8c00a54bcbdbb4ec7f`。この修正を含むPR headの全CI成功を確認。
+- 次スライス: `copy_atomic` のatomic rename直後、親ディレクトリsync前に `edit_journal.backup_snapshot_atomic_replace` と `edit_journal.backup_meta_atomic_replace` の個別fault pointを追加。既存の `every_crash_point_keeps_the_last_good_generation` と `killed_writer_process_leaves_a_complete_generation` が自動的にこの境界を走査し、旧primary世代の保持・再試行・stale lock回収を検証する。
+- 実装コミット: `a3540784f901ea84d40911d5267f12c19fc52bca`。primaryが未変更であることの明示assert追加コミット: `613bf7e8528254d1f209d072b2bcc576dc5e5b47`。snapshot/metaの置換境界を個別に識別する修正コミット: `af4ea5c28d85c23da245d8b72b377b3dfc5589ef`。CI未確認。
+- 対象ブランチ: `gpt/p0-2-04-atomic-replace-crash-matrix-2026-12-21`。
+- 次のレビュー観点: backup snapshot/metaの置換境界が別fault pointとしてそれぞれkill試験されること、kill後にprimaryが完全な組としてscanされること、temp residueとbackup pairの許容状態が明文化されていること。
+- P0-2-04残り: file sync/directory sync/reopen faultの独立した境界、backup pairの世代単位publish保証、temp/backup/marker/owner sidecar/project lockの横断kill matrixと安全な残骸cleanup方針。
+- Windows Release実機受入は未実施。CI成功とは別ゲート。
+
+
+## 12. 2026-12-21 更新（PR #147 merge・P0-2-04 sync fault matrix）
+
+- PR #147 squash merge 済み。merge commit: `7f80ee401c3ad37ddae50e9637e2f7839e9c5e41`。head `3c303f09926e4456235efbb94de536164dea7b8e` でDocs、Frontend、Rust Linux、Rust Windowsがすべて成功。
+- backup snapshot/metadataのatomic replace直後（親directory sync前）の障害点を分離し、primaryの最後の完全世代が維持されることをテスト。
+- 次スライスではfile sync完了後とdirectory sync完了後の障害点を個別追加。対象: backup snapshot、backup metadata、primary metadata。既存 `every_crash_point_keeps_the_last_good_generation` とOS子プロセスkill matrixが `fault::record` から自動収集する。
+- 実装コミット: `d89b8650de71a3044a9e179e53a531c5a0a6ad99`。追加レビューでWindowsのopen handle中にtemp削除を試みる順序を検出し、backupとprimary metadataの両方でfile sync後にhandleを閉じてからfault pointへ進むよう修正（`767d4b149bf2cae238d869f45364b8d898019e02`、`d1ce7fef3eb63e96b21b65e2362c75d3d9207444`）。primary metadata file-sync直後はbackup世代2を必須とし、directory-sync完了後は新世代を許容する期待値を整理（`1866149da00fc8e2a9f486847829d1dcef3c971d`、`f045e33de9b8a24f0663eb5724cd3f7b2fdf65b1`）。CI未確認。
+- 対象ブランチ: `gpt/p0-2-04-sync-reopen-fault-matrix-2026-12-21`。
+- 残り: reopen verificationの独立障害点、owner sidecar/marker/project lockとの横断kill matrix、許容残骸の検査。Windows実機Release受入は別ゲート。
+
+
+## 13. 2026-12-21 更新（PR #148 merge・reopen verification）
+
+- PR #148 squash merge 済み。merge commit: `9362c65401833c89f9605bc41f480202568fba4b`。Docs、Frontend、Rust Linux、Rust WindowsのCIがすべて成功。
+- P0-2-04の次スライスとして、primary metadataのdirectory sync後に `inspect(path)` でsnapshotを再openし、metadata/schema/version・snapshot SHA-256・VDoc読込を再検証する処理を追加。書き込んだseq/project_idとの一致も確認する。
+- reopen verification完了直後のfault point `edit_journal.primary_reopen_verification` を追加。既存crash matrixで障害後も完全公開済みgeneration 3が読めること、再試行・cleanupが可能なことを検証する。
+- 対象ブランチ: `gpt/p0-2-04-reopen-verification-fault-matrix-2026-12-21`。この変更は実装開始時点であり、fmt/clippy/test/CIは未実行。未検証のため完了扱いにしない。
+- 次の残件: owner sidecar・marker・project lockを含む横断kill matrix、backup pairの世代整合性とcleanup、recovery再実行のプロセスkill試験。Windows Release実機受入は別ゲート。
+
+
+### PR #149 CI failure root-cause follow-up
+
+- Rust Linux / Windows の両方が `cargo fmt --all --check` で失敗。テスト追加行の `assert_eq!` がrustfmt形式に整形されていなかった。FrontendとDocsは成功。
+- 根本原因レビューで追加の順序バグも検出: primary directory sync後のreopen verificationをwrite transaction closure内に置いたため、検証エラー時に `published.raise(ticket)` が実行されない。既にgeneration Nが公開済みなのに、期限切れの古いwriterがticket floorを通過して上書きできる危険があった。
+- 修正: primary metadataのatomic replaceが成功した直後、後続のdirectory sync/readbackより前にticket floorを進める。replace後のどの段階が失敗しても、既に可視化した新世代を古いwriterが上書きできない。
+- 回帰テスト `post_publication_failure_keeps_the_published_ticket_floor` を追加。metadata replace直後・directory sync直後・reopen verification直後の各fault後に、新世代が復旧でき、事前生成済みの古いwriterがprimary/backupを変更できないことを確認する。
+- rustfmt形式へ整形し、同じformat failureを防止。修正commit後にLinux/Windows Rust、Frontend、Docsを同一headで再検証する。
+
+- 追加レビューで、floor更新がdirectory sync後ではreplace後faultに対して遅いことを確認。更新位置をatomic metadata replace直後へ前倒しし、post-replaceの全fault windowを回帰テストに含めた。
+
+
+## 14. 2026-12-21 更新（PR #149 merge・claim process-kill matrix）
+
+- PR #149 squash merge 済み。merge commit: `bc2997e7e21fc36f997dce8f91635797fb33e785`。対象head `e0c22af0b5489da6359bf53828756c6c6063f9ba` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- PR #149ではjournal metadataのatomic replace直後にticket floorを進め、directory sync/reopen検証のいずれが失敗しても古いwriterが新世代を上書きできないよう修正。post-publicationの3障害点を回帰テスト化。
+- 次ステップをP0-2-04のclaim process-kill matrixとし、`lock.claim_staged` / `lock.claim_before_publish` / `lock.claim_published` の各境界で子プロセスをOS強制終了するテストを追加。
+- 再起動プロセスでOS guardを取得し、pending residueの除去、公開済みclaimのdead-owner検証と回収、新ownerによる再取得・解放、stable guard inodeの維持まで確認する。
+- 対象ブランチ: `gpt/p0-2-04-claim-process-kill-matrix-2026-12-21`。CIはPR作成後に実行。実機Windows Release受入は別ゲート。
+- 次の残件: recovery markerのpublish/reclaim/remove kill matrix、edit journal backup pairの世代整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup residue cleanupの方針と試験。
+
+
+## 15. 2026-12-21 更新（PR #150 merge・Recovery marker reclaim kill matrix）
+
+- PR #150 squash merge 済み。merge commit: `8a6c4bd8971fe9ad0611cfc9cc5be00eff8663b2`。修正後head `d5bd77af6aa55b8fe04e4b39dd9dd53f49a364d6` のRust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- claim publishのOS process kill matrixを追加。staged / pre-publish / post-publishの各境界でkillし、新プロセスによるpending回収・dead-owner claim reclaim・stable guard保持を確認。
+- 次スライスとしてRecovery marker reclaim中のOS killを追加。`recovery.marker_reclaim` でtakeover claim取得後・marker unlink前に子プロセスをkillし、marker本体が変わらないこと、再起動側がdead claimantを回収してmarkerを安全に置換できること、pending cleanupとstable guard保持を確認する。
+- この追加は実装中。CI未確認。実機Windows Release受入は別ゲート。
+- 次の残件: backup snapshot/metaの世代単位整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup/marker residue cleanup方針と試験。Recovery再実行のプロセスkill matrixも継続。
+
+
+## 16. 2026-12-21 更新（PR #151 merge・backup pair kill contract）
+
+- PR #151 squash merge 済み。merge commit: `e3b60d3200937c1b4d7cd9d583dab209a8869b7b`。Rust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- Recovery marker reclaim中のOS killを追加。takeover claim取得後・marker unlink前のkillで元markerを保持し、再起動プロセスがdead claimantを回収してmarkerを置換できることを確認。
+- 次スライスとして、編集journal writerのOS kill matrixを強化。各kill境界でprimaryとbackupを独立にinspectし、少なくとも片方にsnapshot/metaが同じ世代の完全なpairとして残ることを明示的に検証する。片側だけが置換されたbackupは不完全pairとして採用しない。
+- 実装ブランチ: `gpt/p0-2-04-backup-pair-kill-contract-2026-12-21`。CI投入後にLinux/Windowsを確認する。
+- 残課題:
+  1. journal/owner sidecar/active marker/project lockを同一シナリオで跨ぐcombined OS-kill matrix。
+  2. backup snapshot/metaの2ファイルpairを世代単位でpublishする方式の検討。現状は2ファイルの途中状態を許容し、primaryまたはbackupの少なくとも一方の完全pairを保持する設計契約をテストする。
+  3. killで残るtemp/backup/marker/sidecar residueの分類、所有者確認、durable状態確認後の安全なcleanup。
+  4. Recovery適用・保存・source journal cleanupの各段でOS killし、再起動後の再実行が冪等であること。
+  5. Windows Release実機で録音/保存/writer強制終了、OS再起動、disk full/permission/slow storageを検証し、`docs/acceptance-ledger.md` に証跡を記録する。
+- P0-2は上記の横断試験と実機受入が終わるまで完了扱いにしない。
+
+## 17. 2026-12-21 更新（PR #152 merge・combined kill matrix）
+
+- PR #152 squash merge 済み。merge commit: `46bfa3f099f39c0efadaadcdd49a75007bb0b4eb`。対象head `a446b6b2b731f0ef6296b36fe4f4ae4f30ed89cc` のRust Linux、Rust Windows、Frontend CIはすべて成功。
+- edit journal writerの全永続化kill境界でprimary/backupを独立inspectし、少なくとも片方に完全なsnapshot/meta pairが残ることを検証。
+- 次スライスとして、journal writer・active recording marker・project lockを同一子プロセスで保持した状態からOS killし、marker bytesの不変、stale lock/markerの再起動回収、journal generationの再試行、lock/marker cleanupを一連で検証するテストを追加。
+- 実装ブランチ: `gpt/p0-2-04-combined-kill-matrix-2026-12-21`。CI投入前レビュー中。
+- 残課題:
+  1. combined matrixへRecovery apply/save/source journal cleanupのkill境界を追加し、再実行の冪等性とsource保持を確認。
+  2. temp/backup/marker/sidecar residueを分類し、owner・durability確認後だけcleanupする方針とテスト。
+  3. backup snapshot/meta pairを世代単位でpublishする方式の設計判断。現状保証はprimaryまたはbackupの少なくとも片方に完全pairがあること。
+  4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
+  5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
+- P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。

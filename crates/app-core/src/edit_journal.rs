@@ -182,18 +182,33 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         fault::point("edit_journal.primary_meta_sync")?;
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
+        fault::point("edit_journal.primary_meta_file_sync")?;
         fault::point("edit_journal.primary_meta")?;
         replace_file(&temp, &meta)?;
-        fault::point("edit_journal.primary_meta_written")?;
-        sync_parent(&meta)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     result?;
-    // 中身と情報が揃った時点で、この世代より古い書き手は公開できない。
+
+    // The atomic metadata replacement makes this generation the visible primary.
+    // Advance the ordering floor before any post-publication operation can fail:
+    // an older detached writer must never overwrite this newer generation.
     published.raise(path, job.ticket);
+
+    fault::point("edit_journal.primary_meta_written")?;
+    sync_parent(&meta)?;
+    fault::point("edit_journal.primary_meta_directory_sync")?;
+
+    // Reopen the published pair through the same validation path used at startup.
+    // A successful rename alone is not enough: metadata, snapshot bytes and hash
+    // must describe one complete generation before the writer reports success.
+    let reopened = inspect(path)?;
+    if reopened.seq != meta_value.seq || reopened.project_id != meta_value.project_id {
+        return Err("再度開いた編集の記録が書き込んだ世代と一致しません。".into());
+    }
+    fault::point("edit_journal.primary_reopen_verification")?;
     match saved.durability {
         // Unix はディレクトリの同期を確かめられる。失敗は書けなかったものとして扱う。
         vdoc::SaveDurability::Unconfirmed(reason) if cfg!(unix) => Err(format!(
@@ -242,9 +257,38 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
         output.sync_all().map_err(|e| e.to_string())?;
         drop(output);
+        let sync_point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
+            "edit_journal.backup_snapshot_file_sync"
+        } else {
+            "edit_journal.backup_meta_file_sync"
+        };
+        fault::point(sync_point)?;
         // Never delete the last known-good target before the replacement is ready.
         replace_file(&temp, target)?;
+        // P0-2-04: exercise the process-crash window after the atomic replacement
+        // is visible but before the parent directory entry is synced.
+        let point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
+            "edit_journal.backup_snapshot_atomic_replace"
+        } else {
+            "edit_journal.backup_meta_atomic_replace"
+        };
+        fault::point(point)?;
         sync_parent(target)?;
+        let directory_point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
+            "edit_journal.backup_snapshot_directory_sync"
+        } else {
+            "edit_journal.backup_meta_directory_sync"
+        };
+        fault::point(directory_point)?;
         Ok(())
     })();
     if result.is_err() {
@@ -504,8 +548,7 @@ impl Core {
     /// 保存中でも記録する（保存が永続化されたか分からず、記録が最後の写しになりうる）。
     pub fn edit_journal_due_at_exit(&self, save_unfinished: bool) -> bool {
         let project = self.project_state();
-        project.is_dirty()
-            && (save_unfinished || !project.is_saving())
+        (save_unfinished || (project.is_dirty() && !project.is_saving()))
             && self.recovery.journaled != Some(self.edit_key())
     }
 
@@ -769,6 +812,51 @@ mod crash_tests {
         meta.seq
     }
 
+    /// Primaryとbackupを別々に検査し、少なくとも片方に完全なsnapshot/meta pairが残る。
+    /// Pairの一方だけが新世代へ置換されたkill windowでは、もう一方を採用できなければならない。
+    fn assert_complete_generation_pair(path: &Path, point: &str) {
+        let primary = inspect(path);
+        let backup_path = backup_path(path);
+        let backup = inspect(&backup_path);
+        assert!(
+            primary.is_ok() || backup.is_ok(),
+            "{point}: primary/backupの両方が不完全: primary={primary:?}, backup={backup:?}"
+        );
+        for (label, result) in [("primary", primary), ("backup", backup)] {
+            if let Ok(meta) = result {
+                let pair_path = if label == "primary" {
+                    path
+                } else {
+                    &backup_path
+                };
+                let opened = vdoc::open(pair_path)
+                    .unwrap_or_else(|error| panic!("{point}: {label} snapshotを開けない: {error}"));
+                assert_eq!(
+                    opened.meta.title, meta.title,
+                    "{point}: {label} snapshot/metaの世代が違う"
+                );
+            }
+        }
+    }
+
+    /// 失敗したI/O書き込みが、同じディレクトリに未回収の一時ファイルを残さない。
+    fn assert_no_staged_temps(dir: &Path, point: &str) {
+        let leftovers = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            leftovers.is_empty(),
+            "{point}: 一時ファイルが残っている: {leftovers:?}"
+        );
+    }
+
     /// P0-2-02: 期限を過ぎて手放した古い書き手が後から書き終えても、新しい世代へ戻らない。
     #[test]
     fn late_older_writer_cannot_replace_a_newer_generation() {
@@ -785,6 +873,48 @@ mod crash_tests {
             !backup_path(&path).exists(),
             "古い書き手は backup も触らない"
         );
+    }
+
+    /// Any error after primary metadata replacement must fence off older detached writers.
+    #[test]
+    fn post_publication_failure_keeps_the_published_ticket_floor() {
+        for (index, point) in [
+            "edit_journal.primary_meta_written",
+            "edit_journal.primary_meta_directory_sync",
+            "edit_journal.primary_reopen_verification",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = dir(&format!("publish-floor-{index}"));
+            let path = dir.join("run-project.vdoc");
+            let older = job(1);
+            let newer = job(2);
+            assert!(older.ticket < newer.ticket, "tickets follow creation order");
+
+            fault::arm(point, 1);
+            assert!(
+                write(&path, &newer).is_err(),
+                "{point}: post-publication fault is reported"
+            );
+            assert_eq!(
+                recovered_generation(&dir),
+                2,
+                "{point}: newer generation was already published"
+            );
+
+            write(&path, &older).expect("stale writer is ignored after publication");
+            assert_eq!(
+                recovered_generation(&dir),
+                2,
+                "{point}: verification failure must not allow regression"
+            );
+            assert!(
+                !backup_path(&path).exists(),
+                "{point}: stale writer must not touch backup"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// P0-2-02: 片付けた記録を、片付けより前に作られた書き手が生き返らせない。
@@ -859,6 +989,7 @@ mod crash_tests {
             write(&path, &job(2)).unwrap();
             fault::arm(point, 1);
             assert!(write(&path, &job(3)).is_err(), "{point} で落ちる");
+            assert_no_staged_temps(&dir, point);
             let generation = recovered_generation(&dir);
             assert!(
                 generation == 2 || generation == 3,
@@ -868,9 +999,22 @@ mod crash_tests {
                 point,
                 "edit_journal.backup_snapshot"
                     | "edit_journal.backup_meta"
+                    | "edit_journal.backup_snapshot_atomic_replace"
+                    | "edit_journal.backup_meta_atomic_replace"
+                    | "edit_journal.backup_snapshot_file_sync"
+                    | "edit_journal.backup_meta_file_sync"
+                    | "edit_journal.backup_snapshot_directory_sync"
+                    | "edit_journal.backup_meta_directory_sync"
+                    | "edit_journal.primary_meta_file_sync"
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
+            }
+            if point == "edit_journal.primary_reopen_verification" {
+                assert_eq!(
+                    generation, 3,
+                    "{point}: reopen verification is after durable publication"
+                );
             }
             // 次の書き込み（再試行）で新しい世代になり、一覧は 1 件のまま。
             write(&path, &job(4)).unwrap();
@@ -979,6 +1123,90 @@ mod crash_tests {
 
     /// CODE-20: 書き込みの各段で子プロセスを OS に強制終了させても（後始末も Drop も
     /// 走らない）、再起動後の一覧は直前の正常な世代か新しい世代の完全な組になる。
+    /// P0-2-04: journal writer・project lock・recording markerを跨ぐOS kill/restart。
+    #[test]
+    fn killed_writer_keeps_marker_and_lock_recoverable_together() {
+        const TEST: &str =
+            "edit_journal::crash_tests::killed_writer_keeps_marker_and_lock_recoverable_together";
+        if let Some((scenario, work)) = crate::child_process::scenario() {
+            let path = work.join("run-project.vdoc");
+            let owner = crate::lock::Owner::current();
+            match scenario.as_str() {
+                "combined-write" => {
+                    crate::recovery::create_active_marker(&path, &owner)
+                        .expect("combined writer publishes recording marker");
+                    let _lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("combined writer must own project lock, got {other:?}"),
+                    };
+                    write(&path, &job(3)).unwrap();
+                }
+                "combined-recover" => {
+                    let marker = crate::recovery::create_active_marker(&path, &owner)
+                        .expect("restart reclaims dead recording marker");
+                    let lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("restart must own project lock, got {other:?}"),
+                    };
+                    let generation = recovered_generation(&work);
+                    assert!(
+                        generation == 2 || generation == 3,
+                        "combined recovery found unexpected generation {generation}"
+                    );
+                    write(&path, &job(4)).unwrap();
+                    assert_eq!(recovered_generation(&work), 4);
+                    crate::lock::release(&lock, &owner);
+                    crate::recovery::remove_active_marker(&marker)
+                        .expect("restart removes its marker after durable retry");
+                }
+                other => panic!("unknown combined child scenario: {other}"),
+            }
+            return;
+        }
+
+        let probe = dir("combined-kill-probe");
+        let path = probe.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let points = fault::record(|| write(&path, &job(2)).unwrap());
+        let _ = std::fs::remove_dir_all(&probe);
+
+        for point in points {
+            let work = dir("combined-kill");
+            let path = work.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            let marker = crate::recovery::active_marker_path(&path);
+            let lock = crate::lock::lock_path(&path);
+            let mut child = crate::child_process::spawn(TEST, "combined-write", &work, Some(point));
+            assert!(
+                child.wait_reached(),
+                "{point}: combined writer did not reach fault"
+            );
+            assert!(marker.is_file(), "{point}: active marker must be published");
+            assert!(lock.is_file(), "{point}: project lock must be held");
+            let marker_bytes = std::fs::read(&marker).unwrap();
+            child.kill();
+
+            assert_eq!(
+                std::fs::read(&marker).unwrap(),
+                marker_bytes,
+                "{point}: kill must not rewrite the marker"
+            );
+            assert!(
+                lock.is_file(),
+                "{point}: crashed writer lock remains for takeover"
+            );
+            assert_complete_generation_pair(&path, point);
+
+            let recovery = crate::child_process::spawn(TEST, "combined-recover", &work, None);
+            recovery.wait_success();
+            assert_eq!(recovered_generation(&work), 4, "{point}: durable retry");
+            assert!(!lock.exists(), "{point}: restart releases project lock");
+            assert!(!marker.exists(), "{point}: restart removes owned marker");
+            let _ = std::fs::remove_dir_all(work);
+        }
+    }
+
     #[test]
     fn killed_writer_process_leaves_a_complete_generation() {
         const TEST: &str =
@@ -1032,6 +1260,10 @@ mod crash_tests {
             assert!(child.wait_reached(), "{point}: 子が来ない");
             assert!(lock.is_file(), "{point}: writer must hold the project lock");
             child.kill();
+            // The two-file backup pair is not itself atomically renamed. At every
+            // kill boundary at least one complete pair (primary or backup) must
+            // remain independently inspectable; a half-published backup is ignored.
+            assert_complete_generation_pair(&path, point);
             // A process crash does not run Drop: the lock file remains until a new
             // process verifies that its recorded owner is dead and takes it over.
             assert!(

@@ -198,15 +198,22 @@ impl Actor {
         Some(dir.join(format!("{}-{project}.vdoc", self.lock_owner.instance)))
     }
 
+    /// A save worker may mark the project clean before its durable write finishes.
+    /// During shutdown, keep targeting that project's journal until the save outcome is known.
+    fn shutdown_journal_file(&self) -> Option<PathBuf> {
+        let project = self
+            .core
+            .dirty_project()
+            .or_else(|| self.unfinished.save.then(|| self.core.edit_key().0))?;
+        self.journal_file(project)
+    }
+
     /// 要らなくなった記録を消し、要るなら書き始める。
     pub(super) fn journal_tick(&mut self) {
         if self.journal.writing {
             return;
         }
-        let current = self
-            .core
-            .dirty_project()
-            .and_then(|id| self.journal_file(id));
+        let current = self.shutdown_journal_file();
         if let Some(written) = self.journal.written.take() {
             if Some(&written) == current.as_ref() {
                 self.journal.written = Some(written);
@@ -310,10 +317,7 @@ impl Actor {
             }
         };
         if let Some(path) = path {
-            let current = self
-                .core
-                .dirty_project()
-                .and_then(|id| self.journal_file(id));
+            let current = self.shutdown_journal_file();
             if Some(&path) == current.as_ref() {
                 if write_succeeded {
                     self.journal.written = Some(path);
@@ -340,10 +344,7 @@ impl Actor {
     /// 保存が期限までに終わらなかったときは、保存中の変更も記録する（保存が永続化されたか
     /// 分からないまま終わると、記録が最後の写しになる）。
     pub(super) fn journal_on_exit(&mut self) {
-        let current = self
-            .core
-            .dirty_project()
-            .and_then(|id| self.journal_file(id));
+        let current = self.shutdown_journal_file();
         if let Some(written) = self.journal.written.take()
             && Some(&written) != current.as_ref()
         {
@@ -363,7 +364,17 @@ impl Actor {
         if let Some(path) = current
             && self.core.edit_journal_due_at_exit(self.unfinished.save)
         {
-            let job = self.core.begin_edit_journal();
+            let mut job = self.core.begin_edit_journal();
+            // During an unfinished Save, the Core snapshot may temporarily lack a stable
+            // project path even though this actor still owns the authoritative project lock.
+            // Preserve the recovery-to-original binding from that lock rather than publishing
+            // an otherwise valid journal that startup can only classify as an unbound draft.
+            if job.meta.vdoc_path.is_none() {
+                job.meta.vdoc_path = self
+                    .held_lock
+                    .as_ref()
+                    .map(|(project_path, _)| project_path.clone());
+            }
             // This is the last copy of unsaved user edits. Keep shutdown pending until
             // the recovery journal has a durable generation instead of logging and dropping
             // the only in-memory snapshot after one transient filesystem failure.
