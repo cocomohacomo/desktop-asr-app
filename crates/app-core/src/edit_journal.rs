@@ -424,8 +424,42 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     first_error.map_or(Ok(()), Err)
 }
 
+/// 終わった実行が残した一時ファイル（`.<名前>.<pid>.<連番>.tmp`）を消す。
+///
+/// 一時ファイルは置き換えの前の写しで、記録として採ることは無い（拡張子で除外）。書いた
+/// プロセスがこの PC に無いと確かめられたものだけを消す。動いている・分からないものは残す
+/// （pid の再利用で生きて見えるときも残す安全側）。
+fn sweep_orphan_temps(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let _serial = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(pid) = temp_owner_pid(&name) else {
+            continue;
+        };
+        if crate::lock::process_alive(pid) == Some(false) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// `.<名前>.<pid>.<連番>.tmp` の pid。
+fn temp_owner_pid(name: &str) -> Option<u32> {
+    let body = name.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let mut parts = body.rsplitn(3, '.');
+    parts.next()?.parse::<u64>().ok()?;
+    let pid = parts.next()?.parse().ok()?;
+    parts.next().filter(|n| !n.is_empty())?;
+    Some(pid)
+}
+
 /// 置き場にある記録を調べる（起動時。`skip` で始まるもの＝今回の実行のものは除く）。
 pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
+    sweep_orphan_temps(dir);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -972,6 +1006,29 @@ mod crash_tests {
             );
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// P1: 終わった実行の一時ファイルだけを起動時に片付ける（記録としては採らない）。
+    #[test]
+    fn startup_scan_sweeps_only_temps_of_dead_writers() {
+        let dir = dir("temps");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        let mine = dir.join(format!(".run-project.vdoc.{}.9.tmp", std::process::id()));
+        let dead = dir.join(format!(".run-project.vdoc.{}.9.tmp", u32::MAX - 1));
+        let other = dir.join("notes.tmp");
+        for file in [&mine, &dead, &other] {
+            std::fs::write(file, b"partial").unwrap();
+        }
+        assert_eq!(temp_owner_pid(".a.vdoc.12.3.tmp"), Some(12));
+        assert_eq!(temp_owner_pid("notes.tmp"), None);
+        assert_eq!(recovered_generation(&dir), 1, "一時ファイルは採らない");
+        assert!(mine.exists(), "動いている実行の一時ファイルは残す");
+        assert!(other.exists(), "形の違うファイルは触らない");
+        if crate::lock::process_alive(u32::MAX - 1) == Some(false) {
+            assert!(!dead.exists(), "終わった実行の一時ファイルは消す");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
