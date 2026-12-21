@@ -569,6 +569,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     /// 復旧して開いた文書に音声の情報が載る（無いと UI は「音声がありません」になる）。
     #[test]
     fn opened_recovery_sends_its_audio_to_the_ui() {
