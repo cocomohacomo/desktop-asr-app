@@ -374,8 +374,8 @@ EventPump exposes estimated pending payload bytes, while the application also sa
 |---|---|---|---|---|
 | D-01 | P1 | Save / Journal | Stale journal retry state after durable normal save | **Fixed（2026-12-22）**: 現行 main で再現を確認（永続化を確認した保存の後も記録ファイルの再試行の待ちが残り、次の編集の記録が最大 64 周期遅れる）。`journal_after_save(durable)` が確認済みの保存のときだけ、そのプロジェクトの記録ファイルの待ちを消す。未確認・失敗の保存では残す。試験 `durable_save_clears_the_stale_journal_backoff` |
 | E-01 | P2 | Journal worker | Direct spawn-failure fault injection missing | **Fixed（2026-12-22）**: 試験専用の起動失敗の差し込み口を追加。`writer_spawn_failure_is_notified_once_backed_off_and_recovers`（失敗の通知 1 回、3 回の失敗が共通処理を通り間隔が 1・2 倍以上、起動できたら記録を書いて再開を通知） |
-| E-02 | P1 | Shutdown | End-to-end bounded shutdown and join graph | Historical, revalidate |
-| B-01 | P0 | Audio / Recovery | Recording journal, recovery binding and timeline single committed boundary | Historical, revalidate |
+| E-02 | P1 | Shutdown | End-to-end bounded shutdown and join graph | Fixed: every shutdown-path join uses the shared deadline (`join_worker_within`, `join_workers_by`, `join_worker_result_within`); child-process test `shutdown_returns_by_the_deadline_when_a_dependency_hangs` hangs the capture driver and recognizer forever and asserts return by the deadline with the recording marker kept. Journal-writer and save hangs are covered by `shutdown_kill_restart_recovers_the_durable_edit_journal` |
+| B-01 | P0 | Audio / Recovery | Recording journal, recovery binding and timeline single committed boundary | Fixed (revalidated): `audio::recover` truncates to the last persisted block and is the single frame authority; gaps are accepted only within it (`read_gaps_within_frames`, else fail-closed notice); open rechecks the length; ASR replay requires the binding's terminal sequence and content epoch (`validate_recovery_binding`) |
 | B-02 | P1 | Audio | Loopback synthetic silence and frame accounting | Historical, device evidence required |
 | B-03 | P1 | Playback | WSOLA cursor continuity across combined operations | Historical, device evidence required |
 | C-01 | P1 | ASR | Model/feature availability has one authoritative policy | Candidate, trace required |
@@ -387,7 +387,7 @@ EventPump exposes estimated pending payload bytes, while the application also sa
 | A-04 | P2 | Contract | Generated Rust/TS contract drift prevention | CI enforcement required |
 | A-05 | P2 | Observability | EventPump metric semantics and duplicate counters | Inventory required |
 | A-06 | P2 | Audio | Frame/time unit types and conversion ownership | Inventory required |
-| R-01 | P1 | Release | Final artifact manifest validation for all formats | Historical, revalidate |
+| R-01 | P1 | Release | Final artifact manifest validation for all formats | Fixed: ZIP, MSI and NSIS are each extracted and compared with the staged ASR manifest and must contain the app executable; NSIS no longer degrades to a warning (falls back to a silent install, else fails). Not yet exercised by a Release run |
 | R-02 | P2 | Docs | Single acceptance status source and docs freshness CI | Improvement required |
 | K-01 | P2 | EventPump | Per-event timestamp map/locking/age scan hot-path cost | Profile required; no defect proven |
 | K-02 | P2 | Stream UI | InputLevel array mapping and per-flush snapshot allocations | 部分対応（2026-12-22）: 最大値を引数展開でなく同じ走査で求める。配列は購読者のスナップショットなので毎回作る（不変性を保つ）。rAF ごとの複製の見直しは計測後 |

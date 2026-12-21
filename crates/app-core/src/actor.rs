@@ -61,6 +61,8 @@ mod audio_export;
 mod batch;
 mod edit_journal;
 mod engine;
+#[cfg(test)]
+mod hung_shutdown_tests;
 mod level_test;
 mod maintenance;
 mod project_io;
