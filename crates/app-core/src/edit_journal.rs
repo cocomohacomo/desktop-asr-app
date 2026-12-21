@@ -243,13 +243,16 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         let mut input = File::open(source).map_err(|e| e.to_string())?;
         std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
         output.sync_all().map_err(|e| e.to_string())?;
-        let sync_point = if target.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc")) {
+        drop(output);
+        let sync_point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
             "edit_journal.backup_snapshot_file_sync"
         } else {
             "edit_journal.backup_meta_file_sync"
         };
         fault::point(sync_point)?;
-        drop(output);
         // Never delete the last known-good target before the replacement is ready.
         replace_file(&temp, target)?;
         // P0-2-04: exercise the process-crash window after the atomic replacement
@@ -264,7 +267,10 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         };
         fault::point(point)?;
         sync_parent(target)?;
-        let directory_point = if target.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc")) {
+        let directory_point = if target
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc"))
+        {
             "edit_journal.backup_snapshot_directory_sync"
         } else {
             "edit_journal.backup_meta_directory_sync"
