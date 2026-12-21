@@ -181,11 +181,13 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         file.write_all(&body).map_err(|e| e.to_string())?;
         fault::point("edit_journal.primary_meta_sync")?;
         file.sync_all().map_err(|e| e.to_string())?;
+        fault::point("edit_journal.primary_meta_file_sync")?;
         drop(file);
         fault::point("edit_journal.primary_meta")?;
         replace_file(&temp, &meta)?;
         fault::point("edit_journal.primary_meta_written")?;
         sync_parent(&meta)?;
+        fault::point("edit_journal.primary_meta_directory_sync")?;
         Ok(())
     })();
     if result.is_err() {
@@ -241,6 +243,12 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         let mut input = File::open(source).map_err(|e| e.to_string())?;
         std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
         output.sync_all().map_err(|e| e.to_string())?;
+        let sync_point = if target.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc")) {
+            "edit_journal.backup_snapshot_file_sync"
+        } else {
+            "edit_journal.backup_meta_file_sync"
+        };
+        fault::point(sync_point)?;
         drop(output);
         // Never delete the last known-good target before the replacement is ready.
         replace_file(&temp, target)?;
@@ -256,6 +264,12 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<(), String> {
         };
         fault::point(point)?;
         sync_parent(target)?;
+        let directory_point = if target.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("vdoc")) {
+            "edit_journal.backup_snapshot_directory_sync"
+        } else {
+            "edit_journal.backup_meta_directory_sync"
+        };
+        fault::point(directory_point)?;
         Ok(())
     })();
     if result.is_err() {
@@ -859,6 +873,12 @@ mod crash_tests {
                     | "edit_journal.backup_meta"
                     | "edit_journal.backup_snapshot_atomic_replace"
                     | "edit_journal.backup_meta_atomic_replace"
+                    | "edit_journal.backup_snapshot_file_sync"
+                    | "edit_journal.backup_meta_file_sync"
+                    | "edit_journal.backup_snapshot_directory_sync"
+                    | "edit_journal.backup_meta_directory_sync"
+                    | "edit_journal.primary_meta_file_sync"
+                    | "edit_journal.primary_meta_directory_sync"
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
