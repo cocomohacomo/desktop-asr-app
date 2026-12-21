@@ -500,3 +500,92 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     assert!(!lock.exists());
     let _ = std::fs::remove_dir_all(work);
 }
+
+/// P1-01: 同じアプリ管理領域を使う 2 つの実行が別々のプロジェクトを編集しても、記録は
+/// 混ざらず、相手が開いているプロジェクトは読み取り専用で開く（二重の書き手にならない）。
+#[test]
+fn two_instances_keep_projects_and_journals_independent() {
+    let work = work_dir("two-instances");
+    let data = work.join("app-data");
+    let recovery = data.join("recovery");
+    let (a, b) = (App::start(&data), App::start(&data));
+    let (pa, pb) = (work.join("a.vdoc"), work.join("b.vdoc"));
+    for (app, path) in [(&a, &pa), (&b, &pb)] {
+        let path = path.to_string_lossy().into_owned();
+        app.run(Command::SaveAs { path: path.clone() });
+        app.wait_project("保存", |p| !p.dirty && p.path.as_deref() == Some(&path));
+    }
+    a.describe("from-a");
+    b.describe("from-b");
+    wait_until("両方の記録が書かれない", || {
+        let mut found: Vec<_> = journal::scan(&recovery, "never-skip")
+            .into_iter()
+            .filter_map(|item| {
+                item.meta.ok()?;
+                vdoc::open(&item.path).ok()?.metadata.description
+            })
+            .collect();
+        found.sort();
+        found == ["from-a", "from-b"]
+    });
+
+    // b が a のプロジェクトを開くと読み取り専用（a がロックを持つ）。
+    b.run(Command::Save);
+    b.wait_project("b の保存", |p| !p.dirty);
+    let a_path = pa.to_string_lossy().into_owned();
+    b.run(Command::OpenProject {
+        path: a_path.clone(),
+        discard_unsaved: None,
+    });
+    b.wait_project("読み取り専用で開く", |p| {
+        p.path.as_deref() == Some(&a_path) && p.read_only.is_some()
+    });
+    a.handle.shutdown();
+    b.handle.shutdown();
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// P1-03: 起動・編集・終了を繰り返しても、スレッドが増え続けない（Linux の /proc で数える。
+/// 他の試験のスレッドに左右されないよう子プロセスで測る）。
+#[test]
+fn repeated_start_edit_shutdown_does_not_leak_threads() {
+    const LEAK_TEST: &str =
+        "actor::restart_recovery_tests::repeated_start_edit_shutdown_does_not_leak_threads";
+    let threads = || std::fs::read_dir("/proc/self/task").map_or(0, Iterator::count);
+    if let Some((_, work)) = crate::child_process::scenario() {
+        let data = work.join("app-data");
+        let cycle = |n: usize| {
+            let app = App::start(&data);
+            app.describe(&format!("cycle-{n}"));
+            app.handle.shutdown();
+        };
+        for n in 0..3 {
+            cycle(n);
+        }
+        // 周期の合図のスレッドは次の合図で終わる。落ち着くのを待ってから基準を取る。
+        std::thread::sleep(Duration::from_millis(200));
+        let baseline = threads();
+        for n in 3..23 {
+            cycle(n);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let after = threads();
+        let names: Vec<String> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok())
+            .map(|n| n.trim().to_owned())
+            .collect();
+        assert!(
+            after <= baseline + 4,
+            "スレッドが増え続ける: {baseline} → {after}: {names:?}"
+        );
+        return;
+    }
+    if !Path::new("/proc/self/task").is_dir() {
+        return;
+    }
+    let work = work_dir("thread-leak");
+    crate::child_process::spawn(LEAK_TEST, "leak", &work, None).wait_success();
+    let _ = std::fs::remove_dir_all(work);
+}

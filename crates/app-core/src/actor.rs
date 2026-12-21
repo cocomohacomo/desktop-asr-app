@@ -1031,6 +1031,8 @@ struct Actor {
     shutdown_deadline: Option<Instant>,
     /// 期限までに録音の停止が終わらなかった（占有印を残し、次の起動の復旧に任せる）。
     unfinished: ShutdownUnfinished,
+    /// 周期の合図のスレッドを、アクターの終わりで直ちに止める。
+    timers: Arc<TimerStop>,
     /// File/live recognition feeder workers. Shutdown joins them before draining final messages.
     feed_workers: Vec<JoinHandle<()>>,
     /// In-flight .vdoc writers. Shutdown joins them before releasing the project lock.
@@ -1082,6 +1084,7 @@ impl Actor {
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),
+            timers: Arc::default(),
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             voiceprints: None,
@@ -3231,6 +3234,7 @@ impl CoreHandle {
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),
+            timers: Arc::default(),
             feed_workers: Vec::new(),
             save_workers: Vec::new(),
             lock_owner: crate::lock::Owner::current(),
@@ -3303,6 +3307,7 @@ impl CoreHandle {
                     markers_left: actor.active_markers.len(),
                 };
                 release_shutdown_project_lock(&mut actor.held_lock, &actor.lock_owner, hold);
+                actor.timers.stop();
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })
@@ -3585,6 +3590,46 @@ fn remove_active_marker_from_set(markers: &mut Vec<PathBuf>, marker: &Path) -> s
     crate::recovery::remove_active_marker(marker)?;
     markers.retain(|owned| owned.as_path() != marker);
     Ok(())
+}
+
+/// 周期の合図のスレッドの止め方。`sleep` だけだと、アクターが終わった後も最大で合図の
+/// 間隔（自動バックアップは 1 分）スレッドが残る（P1-03）。
+#[derive(Default)]
+struct TimerStop {
+    stopped: Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+impl TimerStop {
+    /// `every` だけ待つ。止められたら `false`。
+    fn wait(&self, every: Duration) -> bool {
+        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        let (stopped, _) = self
+            .wake
+            .wait_timeout_while(stopped, every, |stopped| !*stopped)
+            .unwrap_or_else(PoisonError::into_inner);
+        !*stopped
+    }
+
+    fn stop(&self) {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.wake.notify_all();
+    }
+
+    /// 周期の合図のスレッドを起こす（アクターが止まったら、または送れなくなったら終わる）。
+    fn spawn(
+        self: &Arc<Self>,
+        name: &str,
+        sender: Sender<Message>,
+        every: Duration,
+        message: fn() -> Message,
+    ) -> std::io::Result<()> {
+        let stop = Arc::clone(self);
+        thread::Builder::new().name(name.into()).spawn(move || {
+            while stop.wait(every) && sender.send(message()).is_ok() {}
+        })?;
+        Ok(())
+    }
 }
 
 /// 終了の期限までに終わらなかった依存スレッド。

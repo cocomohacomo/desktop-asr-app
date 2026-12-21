@@ -476,3 +476,9 @@ P0-05 残存物の状態表（現在の扱い）:
 - P0-04 片付けの実際の失敗: fault point `edit_journal.remove` で各削除を I/O エラーにしても、失敗を返し、古い世代を採らず、再実行で残りが消える（`failed_cleanup_reports_and_retries_without_resurrecting_older_generations`）。Windows の使用中ファイル・PermissionDenied の実際の発生は P0-07 の実機受入で確かめる。
 - ASR Recovery の実データ相当: kill matrix の fixture を、音声の時間軸（16 kHz WAV）を持つプロジェクトと、本文・時刻・話者を持つ確定イベントに変えた。復旧後に本文が 1 回だけ入り、再度の復旧で本文・時刻・話者・話者一覧が変わらないことを比べる（`killed_asr_recovery_restarts_from_the_retained_journal`）。
 - 未着手（GPT 精査の P1・統合管理）: 複数 project 競合 stress、リソースリーク、ストレージ異常の自動回復、型付きエラー、長文書性能 SLO、TermGrid の keyboard/ARIA、PR #130 の再適用、PR #138・#95 の整理、旧 Deep Review・受け入れ台帳の SHA 同期。
+
+### 補遺 5（P1 着手）
+
+- P1-03 リソースリーク: 起動・編集・終了を 20 回繰り返すと、周期の合図のスレッド（`backup-timer`）が 1 回ごとに残っていた（`sleep` で次の合図まで、最大 1 分気づかない）。合図のスレッドを条件変数で待たせ、アクターの終わりで直ちに止めるようにした（`TimerStop`。編集ジャーナルの合図も同じ）。子プロセスで `/proc/self/task` を数え、増え続けないことを確かめる（`actor::restart_recovery_tests::repeated_start_edit_shutdown_does_not_leak_threads`、Linux のみ）。
+- P1-01 複数 project・複数 writer: 同じアプリ管理領域を使う 2 つの実行が別々のプロジェクトを編集しても記録は混ざらず、相手が開いているプロジェクトは読み取り専用で開く（`two_instances_keep_projects_and_journals_independent`）。
+- 未着手: P1-01 の長時間 stress、P1-02 性能 SLO、P1-04 ストレージ異常の自動回復、P1-05 型付きエラー。

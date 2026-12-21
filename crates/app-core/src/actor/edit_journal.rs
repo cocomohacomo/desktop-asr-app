@@ -177,16 +177,9 @@ impl Actor {
             eprintln!("desktop-asr: 残った編集の検査を起動できません: {e}");
         }
         let (sender, every) = (self.sender.clone(), every.unwrap_or(JOURNAL_TICK));
-        let spawned = thread::Builder::new()
-            .name("edit-journal-timer".into())
-            .spawn(move || {
-                loop {
-                    thread::sleep(every);
-                    if sender.send(Message::JournalTick).is_err() {
-                        break;
-                    }
-                }
-            });
+        let spawned = self
+            .timers
+            .spawn("edit-journal-timer", sender, every, || Message::JournalTick);
         if let Err(e) = spawned {
             eprintln!("desktop-asr: 編集の記録の合図を起動できません: {e}");
         }

@@ -9,7 +9,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
@@ -146,23 +145,6 @@ fn scan_leftovers(pending_dir: &Path) -> Vec<Leftover> {
     found
 }
 
-/// 1 分ごとに合図を送る（アクターが止まったら終わる）。
-fn spawn_ticker(sender: Sender<Message>, every: Duration) {
-    let spawned = thread::Builder::new()
-        .name("backup-timer".into())
-        .spawn(move || {
-            loop {
-                thread::sleep(every);
-                if sender.send(Message::Tick).is_err() {
-                    break;
-                }
-            }
-        });
-    if let Err(e) = spawned {
-        eprintln!("desktop-asr: 自動バックアップの合図を起動できません: {e}");
-    }
-}
-
 impl Actor {
     /// 保存履歴・バックアップ・残った一時ファイル・波形のコマンド。
     pub(super) fn execute_maintenance(&mut self, command: &Command) -> Outcome {
@@ -244,7 +226,13 @@ impl Actor {
             }
             Err(e) => eprintln!("desktop-asr: 保存の目印の置き場を作れません: {e}"),
         }
-        spawn_ticker(self.sender.clone(), tick.unwrap_or(DEFAULT_TICK));
+        let every = tick.unwrap_or(DEFAULT_TICK);
+        if let Err(e) = self
+            .timers
+            .spawn("backup-timer", self.sender.clone(), every, || Message::Tick)
+        {
+            eprintln!("desktop-asr: 自動バックアップの合図を起動できません: {e}");
+        }
         events
     }
 
