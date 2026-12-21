@@ -357,3 +357,9 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
   4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
   5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
 - P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。
+
+## 補遺: 2026-12-21 統合残作業台帳（5df8733）への対応状況（編集ジャーナル経路）
+
+- P0-01: 戻した直後・保存前に強制終了しても元の記録は完全なまま残り、次のプロセスが同じ記録を再検出・再適用・保存・片付けまで行う（`actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal` の apply-kill 段）。
+- P0-03/P0-04: 片付けの削除順を backup の情報 → backup → primary の情報 → primary に変えた。どの途中で止まっても古い世代を採らず、再実行で残りが消える（`edit_journal::crash_tests::partial_cleanup_never_resurrects_an_older_generation`）。
+- 残り: ASR journal 経路の apply/save/cleanup kill matrix（PR #155 の統合後）、P0-02 の保存の永続化前後の kill 境界、P0-05 の residue 状態遷移表、P0-06 の設計判断、P0-07 実機受入。
