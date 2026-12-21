@@ -467,7 +467,13 @@ fn temp_owner_pid(name: &str) -> Option<u32> {
 }
 
 /// 置き場にある記録を調べる（起動時。`skip` で始まるもの＝今回の実行のものは除く）。
+#[cfg(test)]
 pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
+    scan_until(dir, skip, &|| false)
+}
+
+/// `stop` が真になったら残りを調べずに終わる（終了時に検査のスレッドを残さない）。
+pub(crate) fn scan_until(dir: &Path, skip: &str, stop: &dyn Fn() -> bool) -> Vec<EditRecovery> {
     sweep_orphan_temps(dir);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -495,6 +501,7 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
     found.dedup();
     found
         .into_iter()
+        .take_while(|_| !stop())
         .enumerate()
         .map(|(n, path)| {
             let primary = inspect(&path);

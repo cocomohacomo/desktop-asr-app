@@ -488,3 +488,15 @@ P0-05 残存物の状態表（現在の扱い）:
 - P1-05 型付きエラー: 入出力の失敗を「空き不足・権限なし・使用中・見つからない・その他」に分ける `storage_error::StorageProblem` を追加した（Windows の 112/39・32/33、Unix の ENOSPC も分類）。編集ジャーナルの入出力の失敗は、本文を含めず種類の文言と OS の説明で伝える（`storage_error::tests::classifies_common_storage_failures`）。UI への種類別の表示と、他の永続化経路への適用は未着手。
 - P1-04 ストレージ異常からの回復: 記録の書き込みが失敗したら、同じ変更を次の合図で新しい番号で書き直し、成功後は重ねて書かない（`failed_journal_write_is_retried_on_the_next_tick`）。片付けの失敗は補遺 4、終了時の書き込みは永続化できるまで再試行（既存）。実際の空き不足・切断は P0-07 の実機受入で確かめる。
 - 未着手: P1-01 の長時間 stress、P1-02 性能 SLO（PR #130 の再適用を含む）。
+
+## 補遺 7: P1 残りの完了（2026-12-21）
+
+| 項目 | 状態 | 内容 |
+|---|---|---|
+| ストレージ異常の分類の適用範囲 | 完了 | 分類を `vdoc::storage_error` に移し、.vdoc の読み書き（保存・読込・バックアップ）の I/O 失敗も「空き不足・権限・使用中・見つからない・その他」の文言付きで伝える。既存の UI 表示はこの文言をそのまま出す。 |
+| P1-01 長時間の負荷試験 | 完了 | `repeated_start_edit_shutdown_does_not_leak_threads` を `VDOC_STRESS_CYCLES` で周期数を増やせるようにし、スレッド数に加えて RSS が周期数に比例して増えないことを確かめる。200 周期で起動時検査のスレッドが溜まる問題を見つけ、終了時に検査を打ち切るよう修正した。 |
+| P1-02 性能の計測（PR #130） | 取り込み済み | asr-bench の RSS・キュー滞留の採取を main に取り込んだ。目標値の確定は固定環境での実測後。 |
+| R3-002 TermGrid ARIA | 完了済み | PR #133 で対応済みを確認。 |
+| PR #138 | 置き換え済み | 同じ保証を `any_unfinished_shutdown_work_keeps_the_project_lock` と `late_writer_cannot_resurrect_a_removed_journal` が現行の API で確かめる。PR は旧 API のため閉じてよい。 |
+| PR #95 | 文書のみ | 2026-12-17 時点のレビュー記録。指摘は後続の台帳で追跡済み。 |
+| P0-07 Windows 実機受け入れ | 未了 | 実機が必要。 |

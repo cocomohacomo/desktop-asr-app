@@ -567,7 +567,23 @@ fn repeated_start_edit_shutdown_does_not_leak_threads() {
         // 周期の合図のスレッドは次の合図で終わる。落ち着くのを待ってから基準を取る。
         std::thread::sleep(Duration::from_millis(200));
         let baseline = threads();
-        for n in 3..23 {
+        // 長時間の負荷試験は VDOC_STRESS_CYCLES で周期数を増やす（既定 20）。
+        let cycles: usize = std::env::var("VDOC_STRESS_CYCLES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let rss_kb = || {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| l.starts_with("VmRSS:"))
+                        .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+        };
+        let rss_before = rss_kb();
+        for n in 3..3 + cycles {
             cycle(n);
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -581,6 +597,13 @@ fn repeated_start_edit_shutdown_does_not_leak_threads() {
         assert!(
             after <= baseline + 4,
             "スレッドが増え続ける: {baseline} → {after}: {names:?}"
+        );
+        // 周期数に比例して記憶域が増えない（1周期あたり 64 KiB 未満 + 固定 32 MiB）。
+        let rss_after = rss_kb();
+        let allowed = rss_before + 32 * 1024 + 64 * cycles as u64;
+        assert!(
+            rss_after <= allowed,
+            "記憶域が増え続ける: {rss_before} KiB → {rss_after} KiB ({cycles} 周期)"
         );
         return;
     }

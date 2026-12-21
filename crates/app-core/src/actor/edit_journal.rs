@@ -165,11 +165,12 @@ impl Actor {
         }
         self.journal.dir = Some(dir.clone());
         let (sender, skip) = (self.sender.clone(), self.lock_owner.instance.clone());
+        let timers = self.timers.clone();
         let spawned = thread::Builder::new()
             .name("edit-recovery-scan".into())
             .spawn(move || {
-                let found = journal::scan(&dir, &skip);
-                if !found.is_empty() {
+                let found = journal::scan_until(&dir, &skip, &|| timers.is_stopped());
+                if !found.is_empty() && !timers.is_stopped() {
                     let _ = sender.send(Message::EditRecoveries(found));
                 }
             });
