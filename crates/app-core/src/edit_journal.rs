@@ -1095,9 +1095,8 @@ mod crash_tests {
                 "combined-write" => {
                     crate::recovery::create_active_marker(&path, &owner)
                         .expect("combined writer publishes recording marker");
-                    let crate::lock::Acquired::Owned(_lock) =
-                        crate::lock::acquire(&path, &owner)
-                            .expect("combined writer acquires project lock")
+                    let crate::lock::Acquired::Owned(_lock) = crate::lock::acquire(&path, &owner)
+                        .expect("combined writer acquires project lock")
                     else {
                         panic!("combined writer must own project lock");
                     };
@@ -1106,9 +1105,8 @@ mod crash_tests {
                 "combined-recover" => {
                     let marker = crate::recovery::create_active_marker(&path, &owner)
                         .expect("restart reclaims dead recording marker");
-                    let crate::lock::Acquired::Owned(lock) =
-                        crate::lock::acquire(&path, &owner)
-                            .expect("restart reclaims dead project lock")
+                    let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&path, &owner)
+                        .expect("restart reclaims dead project lock")
                     else {
                         panic!("restart must own project lock");
                     };
@@ -1141,9 +1139,11 @@ mod crash_tests {
             write(&path, &job(2)).unwrap();
             let marker = crate::recovery::active_marker_path(&path);
             let lock = crate::lock::lock_path(&path);
-            let mut child =
-                crate::child_process::spawn(TEST, "combined-write", &work, Some(point));
-            assert!(child.wait_reached(), "{point}: combined writer did not reach fault");
+            let mut child = crate::child_process::spawn(TEST, "combined-write", &work, Some(point));
+            assert!(
+                child.wait_reached(),
+                "{point}: combined writer did not reach fault"
+            );
             assert!(marker.is_file(), "{point}: active marker must be published");
             assert!(lock.is_file(), "{point}: project lock must be held");
             let marker_bytes = std::fs::read(&marker).unwrap();
@@ -1154,11 +1154,13 @@ mod crash_tests {
                 marker_bytes,
                 "{point}: kill must not rewrite the marker"
             );
-            assert!(lock.is_file(), "{point}: crashed writer lock remains for takeover");
+            assert!(
+                lock.is_file(),
+                "{point}: crashed writer lock remains for takeover"
+            );
             assert_complete_generation_pair(&path, point);
 
-            let recovery =
-                crate::child_process::spawn(TEST, "combined-recover", &work, None);
+            let recovery = crate::child_process::spawn(TEST, "combined-recover", &work, None);
             recovery.wait_success();
             assert_eq!(recovered_generation(&work), 4, "{point}: durable retry");
             assert!(!lock.exists(), "{point}: restart releases project lock");
