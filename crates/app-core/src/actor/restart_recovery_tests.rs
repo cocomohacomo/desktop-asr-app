@@ -419,10 +419,10 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     prepare_saved_project(&work);
     let (child, work, lock, recovery) =
         shut_down_child_in(work, "save-hang", "save-hang", "project.save_write");
-    assert_eq!(
-        primary_description(&recovery).as_deref(),
-        Some("unsaved"),
-        "保存が終わらないまま終えるときは、保存中の変更を記録する"
+    // shutdown は期限で戻る。終了スレッドはその後も最後の記録を書き続ける（プロセスは生きている）。
+    wait_until(
+        "保存が終わらないまま終えるときは、保存中の変更を記録する",
+        || primary_description(&recovery).as_deref() == Some("unsaved"),
     );
     child.kill();
     crate::child_process::spawn(TEST, "restart:unsaved", &work, None).wait_success();
