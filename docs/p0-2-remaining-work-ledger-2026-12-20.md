@@ -1,6 +1,6 @@
 # P0-2 残作業台帳
 
-更新日: 2026-12-21  
+更新日: 2026-12-21（統合残作業台帳を追記）  
 基準 main SHA: `e3b60d3200937c1b4d7cd9d583dab209a8869b7b`  
 直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
@@ -357,6 +357,86 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
   4. multi-project/multi-writer contention、長時間journalのメモリ/性能、resource leak、typed error/diagnostics（P1）。
   5. Windows Release実機受入。録音/保存/writer強制終了、OS再起動、Recovery apply/cancel/retry、disk full/permission/slow storage、長時間録音と音声・本文・cursor整合性を `docs/acceptance-ledger.md` に証跡付きで記録する。
 - P0-2は上記のRecovery cleanup kill matrixとWindows Release実機受入が完了するまで完了扱いにしない。
+
+
+## 18. 2026-12-21 更新（P0-2-04 Recovery apply/save cleanup）
+
+- PR #153は2026-12-21にsquash merge済み（merge commit: `58282a9b1564d7218dfd0bf03fe6bbd28748dd44`）。修正後CIはRust Linux/Windows、Frontend、Docsすべて成功。
+- 次スライスとして、edit Recovery適用後も保存成功まではsource journalのsnapshot/metaを削除しない回帰テスト applying_edit_recovery_preserves_source_until_save_cleanup を追加。apply後にsource pairを再scanし、完全な世代として再利用可能であることを確認する。
+- 実装ブランチ: `gpt/p0-2-04-recovery-apply-kill-matrix-2026-12-21`。ロック取得APIの戻り値誤認を修正し、コミット `146f68ac3ba670563a9222bba44cd191060317dd` でRust Linux/Windows、Frontend、DocsのCIすべて成功。
+- 次に追加する項目: apply直後のOS kill/restartで同じsourceを再適用できること、save durable completion前後のkill境界、save成功後のsource journal/backup/meta cleanupの冪等性と部分cleanup retry。
+- P0-2残り: recovery apply/save/source cleanupのOS-kill matrix、temp/backup/marker/sidecar residueのowner・durability検証付きcleanup、backup pair publish設計判断、Windows Release実機受入。
+- CI成功と実機受入を混同せず、実機証跡が揃うまでP0-2は完了扱いにしない。
+
+
+## 19. 2026-12-21 更新（PR #153 merge・#154 CI確認）
+
+- PR #153 squash merge済み。merge commit `58282a9b1564d7218dfd0bf03fe6bbd28748dd44`。
+- PR #153 修正head `e53b2f08831927e5ed7950b04b0071a6fb77af14` の CI: Rust Windows/Linux、Frontend、Docs 全成功。
+- PR #154 修正head `146f68ac3ba670563a9222bba44cd191060317dd` の CI: Rust Windows/Linux、Frontend、Docs 全成功。
+- PR #154はPR #153 squash mergeにより元ブランチがdivergedとなったため、main上の新しいブランチへRecovery applyテストと台帳を移植し、重複したcombined kill matrixを含めない差分に再構成する。
+- Recovery apply回帰テストはsource snapshot/metaを保存成功まで保持することを確認する。apply直後OS kill/restart、save durable completion境界、cleanup冪等性・部分cleanup retryは未実装。
+- CI成功は実機受入を意味しない。Windows Release実機受入が完了するまでP0-2は未完了。
+
+
+
+## 20. 2026-12-21 更新（統合残作業・次実装ゲート）
+
+更新基準: PR #155 の head `e4060d531d601276d13e3406d31ef766a587772a` を基点とする。PR #155 はPR #153 merge後のmainから作り直した差分であり、CIはこのheadに対して実行中。文書更新コミット後は更新後headのCIを改めて確認すること。
+
+### 現在のマージ・検証状態
+
+- PR #153: squash merge済み。merge commit `58282a9b1564d7218dfd0bf03fe6bbd28748dd44`。
+- PR #154: 元ブランチはPR #153のsquash merge後にdiverged。元PRを直接mergeしない。内容はPR #155へ移植している。
+- PR #155: `test(recovery): preserve source journal through apply`。main向けの再構成PR。source journalをsave成功まで保持する回帰テストと本台帳更新を含む。更新前headのCIではFrontend成功、Docs成功、Rust Linux/Windows実行中。更新後headのCI結果を別途確認する。PR #155がmergeされるまではsource-journal preservation testをmain統合済みと扱わない。
+- PR #154はPR #155の統合確認後にobsoleteとしてcloseする。#154の成功CIを#155のCI成功として扱わない。
+
+### P0 残作業（次の実装順）
+
+| ID | 優先度 | 残作業 | 完了条件 |
+|---|---|---|---|
+| P0-01 | P0 | Recovery apply直後のOS process kill/restart | source journalが完全なまま残り、新プロセスで同じsourceを再scan・再applyできる。二重適用やcursorの誤進行がない |
+| P0-02 | P0 | save durable completion前後のkill境界 | durable completion前はsourceを保持し、完了後のみcleanupへ進む。再起動後のproject本文・metadata・cursorが整合 |
+| P0-03 | P0 | save成功後のsource journal cleanup冪等性 | snapshot/meta/backup/owner sidecarの各削除境界でkillしても、再起動後のcleanup再実行が安全 |
+| P0-04 | P0 | partial cleanup retry | 一部ファイル削除失敗・権限/一時I/Oエラー後も、残存物を誤採用せず安全に再試行できる |
+| P0-05 | P0 | temp/backup/marker/sidecar residue分類とcleanup | residueを状態別に分類し、owner identityとdurable final stateを検証した場合のみ削除。未知/不整合状態はfail-closed |
+| P0-06 | P0 | backup snapshot/meta pair publish方式の設計判断 | 現行保証（primaryまたはbackupの少なくとも一方に完全pairが残る）を明記。pair自体の世代atomic publishが必要ならmanifest/commit-marker等を設計・実装・kill検証 |
+| P0-07 | P0 | Windows Release実機受入 | 実機で異常終了・再起動・Recovery apply/cancel/retry・disk full・permission denied・低速/外部ストレージ・長時間録音を実施し、証跡を `docs/acceptance-ledger.md` に記録 |
+
+P0-01〜P0-04は一つのRecovery apply/save/cleanup kill matrixとして実装する。各ケースで、kill point、期待されるディスク状態、再起動時の選択結果、cleanup可否、再試行結果を明示する。単なる関数単体試験でなく、Actor/CoreHandleの実際のcommand/save経路から子プロセスを終了させる。
+
+P0-05はcleanup実装前に状態遷移表を作る。active owner、dead owner、未完了claim、published marker、valid/invalid generation、staged temp、orphan backupを区別し、プロセス生存確認だけで削除を決めない。削除対象の所有権・世代・durable completionを再検証する。
+
+P0-06は設計判断を先に記録する。現在のテストが保証するのはprimary/backupの少なくとも一方に完全なsnapshot/meta pairが残ること。backup snapshotとmetadataの2ファイルを個別replaceする現状を「backup pair自体もatomic」と説明してはならない。
+
+P0-07はCIとは独立した受入ゲートとする。記録項目はtested commit SHA、Release artifact SHA-256、Windows version/build、filesystem/storage種別、再現手順、期待値、実測結果、ログ/証跡、判定。未実施項目はPASSにしない。
+
+### P1 残作業
+
+1. **複数project・複数writer競合**: project間の独立性、同一project二重writer拒否/待機、stale lockの誤回収防止、shutdown/recoveryとのstress。
+2. **大容量・長時間性能**: journal event数、長時間録音、長い編集履歴に対するメモリ上限、scan/recovery時間、fsync/replace latency。
+3. **リソースリーク**: detach、timeout、cleanup retry、Recovery loop後のthread/handle/file descriptor増加を測定。
+4. **ストレージ異常**: disk full、permission denied、低速/切断ストレージの再試行可能性とデータ保全。
+5. **型付きエラーと診断**: lock busy/stale、permission、disk full、corrupt/changed journal、writer panicを区別し、機密本文を含めずUI/ログへ安全に接続。
+
+### 次の実装ゲートとレビュー/CI手順
+
+1. PR #155の更新後headでDocs、Frontend、Rust Linux、Rust Windowsを確認し、全必須ジョブ成功後にmainへ統合する。古いheadの結果を流用しない。
+2. PR #155統合後、#154をobsoleteとしてcloseし、main SHAとPR状態を台帳へ記録する。
+3. P0-01〜P0-04を一括実装し、kill matrixの期待状態表とテスト名を台帳へ追記する。
+4. P0-05/P0-06のcleanup state tableとbackup publish設計判断をレビューし、合意した契約に沿って実装する。
+5. 各PRで差分レビューを複数観点（永続化順序、所有権/lock、並行性、Windows filesystem semantics、エラー/cleanup、テスト決定性）から実施する。
+6. CI前に `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked`、`cargo test --workspace --all-features --locked`、`bash tools/check-no-network.sh` を確認する。Frontend変更時は `pnpm typecheck`、`pnpm test`、`pnpm build` も実行する。
+7. Linux/Windows/Frontend/DocsのCIを同一head SHAで確認し、失敗時は最初の失敗stepとログから根本原因を修正して再投入する。
+8. P0-07実機受入の証跡が揃うまでP0-2全体を完了扱いにしない。
+
+### 完了判定上の禁止事項
+
+- CI greenを電源断・OSクラッシュ・実ストレージ障害の実機PASSに読み替えない。
+- PR #154のCI結果をPR #155のCI結果として扱わない。
+- source journalをapply直後に削除しない。saveのdurable completionと再open/整合性確認より前のcleanupは禁止。
+- backup pairの独立atomicityを、現行の「少なくとも一方の完全pair保持」契約から推定しない。
+- 未実施の実機試験、未完了のcleanup retry、未確認のCIを完了と記載しない。
 
 ## 補遺: 2026-12-21 統合残作業台帳（5df8733）への対応状況（編集ジャーナル経路）
 

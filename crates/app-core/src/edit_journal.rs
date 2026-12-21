@@ -1207,6 +1207,43 @@ mod crash_tests {
         }
     }
 
+    /// Applying an edit recovery must not remove its durable source journal.
+    /// The source is the retry point until the recovered project is saved successfully.
+    #[test]
+    fn applying_edit_recovery_preserves_source_until_save_cleanup() {
+        let dir = dir("apply-preserves-source");
+        let path = dir.join("run-project.vdoc");
+        write(&path, &job(7)).unwrap();
+
+        let found = scan(&dir, "never-skip");
+        assert_eq!(found.len(), 1);
+        let id = found[0].id.clone();
+        let meta = found[0].meta.clone().unwrap();
+        let opened = vdoc::open(&path).unwrap();
+
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(48_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        core.set_edit_recoveries(found);
+        let track = open_audio(&meta);
+        let (result, _) = core.apply_edit_recovery(&id, opened, &EditRestore::AsNew, track);
+        assert_eq!(result, CommandResult::Accepted);
+
+        assert!(path.is_file(), "apply must preserve the source snapshot");
+        assert!(
+            meta_path(&path).is_file(),
+            "apply must preserve source metadata"
+        );
+        assert_eq!(
+            recovered_generation(&dir),
+            7,
+            "the source remains a valid retry point until save succeeds"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn killed_writer_process_leaves_a_complete_generation() {
         const TEST: &str =
