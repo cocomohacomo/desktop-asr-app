@@ -20,6 +20,13 @@ use crate::recognition::{EngineAvailability, Recognizer};
 const TEST: &str =
     "actor::hung_shutdown_tests::shutdown_returns_by_the_deadline_when_a_dependency_hangs";
 
+/// 終了の中で依存先を待つ共有期限（テスト用に縮める）。
+const JOIN_BUDGET_MS: u64 = 200;
+/// 呼び出し側の上限（`shutdown_wait_timeout` は共有期限の 1.5 倍）。
+const CALLER_LIMIT_MS: u128 = JOIN_BUDGET_MS as u128 * 3 / 2;
+/// 遅い CI のスレッド起動・スケジューリングの揺れの余裕。
+const SLACK_MS: u128 = 400;
+
 /// 永久に戻らない（プロセスの終わりまで）。
 fn hang() -> ! {
     loop {
@@ -98,7 +105,7 @@ fn markers(dir: &Path) -> usize {
 
 /// 子: 録音を始め、依存先を止めたまま終了させ、戻るまでの時間と占有印を書き出す。
 fn record_then_shutdown(work: &Path, hang_source: bool) {
-    SHUTDOWN_SCALE_MS.store(200, Ordering::Relaxed);
+    SHUTDOWN_SCALE_MS.store(JOIN_BUDGET_MS, Ordering::Relaxed);
     let dir = work.join("recordings");
     let handle = CoreHandle::spawn(Core::new(
         domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
@@ -161,10 +168,14 @@ fn shutdown_returns_by_the_deadline_when_a_dependency_hangs() {
         let result = std::fs::read_to_string(work.join("result")).unwrap();
         let (elapsed, markers) = result.split_once(' ').unwrap();
         let elapsed: u128 = elapsed.parse().unwrap();
-        // 呼び出し側の上限は 300 ms（共有期限 200 ms の 1.5 倍）。遅い CI の余裕を見る。
+        // 依存先は実際に止まっていた（共有期限まで待った）が、呼び出し側の上限で戻った。
         assert!(
-            elapsed < 3_000,
-            "{scenario}: shutdown が期限で戻らない（{elapsed} ms）"
+            elapsed >= u128::from(JOIN_BUDGET_MS),
+            "{scenario}: 止まった依存先を待たずに戻った（{elapsed} ms）"
+        );
+        assert!(
+            elapsed < CALLER_LIMIT_MS + SLACK_MS,
+            "{scenario}: shutdown が上限 {CALLER_LIMIT_MS} ms で戻らない（{elapsed} ms）"
         );
         assert_eq!(
             markers, "1",
