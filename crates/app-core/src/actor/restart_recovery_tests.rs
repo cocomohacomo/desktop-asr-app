@@ -278,7 +278,8 @@ fn restart_and_recover_until(work: &Path, expected: &str, stop_after_apply: bool
     });
     // 保存が永続化されるまで記録は残る。保存の後に片付ける。
     assert!(found[0].path.exists(), "保存前に記録を消さない");
-    if stop_after_apply {
+    // 保存の故障注入点で止める指定があれば、保存の途中（永続化の前）で親に強制終了させる。
+    if stop_after_apply && std::env::var_os(crate::fault::PAUSE_AT_ENV).is_none() {
         std::fs::write(work.join("applied"), b"").unwrap();
         wait_until("親が強制終了しない", || false);
     }
@@ -381,6 +382,18 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
     let applying = crate::child_process::spawn(TEST, "apply-kill:gen-1", &work, None);
     wait_until("戻した印が来ない", || work.join("applied").exists());
     applying.kill();
+    // P0-02: 戻した内容の保存が永続化される前に強制終了しても、元の .vdoc と記録は残り、
+    // 次のプロセスが同じ記録から戻して保存できる。
+    let before = std::fs::read(work.join("meeting.vdoc")).unwrap();
+    let mut saving =
+        crate::child_process::spawn(TEST, "apply-kill:gen-1", &work, Some("project.save_write"));
+    assert!(saving.wait_reached(), "保存の書き込みが止まる点に来ない");
+    saving.kill();
+    assert_eq!(
+        std::fs::read(work.join("meeting.vdoc")).unwrap(),
+        before,
+        "永続化前の強制終了で元の .vdoc は変わらない"
+    );
     crate::child_process::spawn(TEST, "restart:gen-1", &work, None).wait_success();
     assert!(!lock.exists());
     let _ = std::fs::remove_dir_all(work);

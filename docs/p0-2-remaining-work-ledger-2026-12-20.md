@@ -443,3 +443,9 @@ P0-07はCIとは独立した受入ゲートとする。記録項目はtested com
 - P0-01: 戻した直後・保存前に強制終了しても元の記録は完全なまま残り、次のプロセスが同じ記録を再検出・再適用・保存・片付けまで行う（`actor::restart_recovery_tests::shutdown_kill_restart_recovers_the_durable_edit_journal` の apply-kill 段）。
 - P0-03/P0-04: 片付けの削除順を backup の情報 → backup → primary の情報 → primary に変えた。どの途中で止まっても古い世代を採らず、再実行で残りが消える（`edit_journal::crash_tests::partial_cleanup_never_resurrects_an_older_generation`）。
 - 残り: ASR journal 経路の apply/save/cleanup kill matrix（PR #155 の統合後）、P0-02 の保存の永続化前後の kill 境界、P0-05 の residue 状態遷移表、P0-06 の設計判断、P0-07 実機受入。
+
+### 補遺 2（PR #155 統合後）
+
+- PR #155 を main に統合した（GitHub 上も merged）。PR #154 の close は未実施。
+- P0-02（編集ジャーナル）: 戻した内容の保存が永続化される前（fault point `project.save_write`）に強制終了しても、元の .vdoc は変わらず、記録も残り、次のプロセスが同じ記録から戻して保存・片付けまで行う（`shutdown_kill_restart_recovers_the_durable_edit_journal` の save-kill 段）。保存の永続化の後・片付けの前の強制終了では記録が残り、次の起動で候補に出る。元の .vdoc の基準 Revision が変わっているため新しい未保存のプロジェクトとして開く（元を上書きしない安全側。重複の候補が出ることは許容）。
+- P0-06 の設計判断（編集ジャーナル）: 保証は「primary か backup の少なくとも一方に、中身とハッシュが一致する完全な組が残る」まで。backup の組（スナップショットと情報の 2 ファイル）は個別に置き換えるため、backup の組そのものは原子的ではない。scan はハッシュの一致しない組を採らないので、壊れた backup は候補にならない。組の世代を 1 回の置き換えで公開する方式（manifest や commit marker）は、現在の保証で足りない事例が見つかるまで導入しない。
