@@ -1229,7 +1229,10 @@ mod tests {
             let mut child = crate::child_process::spawn(KILL_TEST, "marker", &root, Some(point));
             assert!(child.wait_reached(), "{point}: 子が来ない");
             child.kill();
-            assert!(!super::recording_is_active(&journal), "{point}: 使用中に見える");
+            assert!(
+                !super::recording_is_active(&journal),
+                "{point}: 使用中に見える"
+            );
             let recovered = super::inspect(vec![journal.clone()]);
             assert_eq!(recovered[0].info.as_ref().unwrap().frames, 8, "{point}");
             let marker = super::create_active_marker(&journal, &crate::lock::Owner::current())
@@ -1244,7 +1247,11 @@ mod tests {
         let journal = rec.join("recording-kill.jrn");
         write_journal(&journal, &[0.5; 8]);
         let mut dead = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
-            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
             .spawn()
             .unwrap();
         let dead_pid = dead.id();
@@ -1261,14 +1268,23 @@ mod tests {
         std::fs::write(&marker, &stale_bytes).unwrap();
 
         let mut child = crate::child_process::spawn(
-            KILL_TEST, "reclaim", &root, Some("recovery.marker_reclaim"),
+            KILL_TEST,
+            "reclaim",
+            &root,
+            Some("recovery.marker_reclaim"),
         );
         assert!(child.wait_reached(), "marker reclaim: 子が来ない");
         let claim = PathBuf::from(format!("{}.takeover", marker.display()));
-        assert!(claim.is_file(), "reclaim claim must be published before pause");
+        assert!(
+            claim.is_file(),
+            "reclaim claim must be published before pause"
+        );
         child.kill();
         assert_eq!(std::fs::read(&marker).unwrap(), stale_bytes);
-        assert!(claim.is_file(), "killed reclaimer leaves its claim for restart");
+        assert!(
+            claim.is_file(),
+            "killed reclaimer leaves its claim for restart"
+        );
 
         let new_owner = crate::lock::Owner::current();
         let published = super::create_active_marker(&journal, &new_owner)
