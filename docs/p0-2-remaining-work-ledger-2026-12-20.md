@@ -289,3 +289,23 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 実装コミット: `d89b8650de71a3044a9e179e53a531c5a0a6ad99`。追加レビューでWindowsのopen handle中にtemp削除を試みる順序を検出し、backupとprimary metadataの両方でfile sync後にhandleを閉じてからfault pointへ進むよう修正（`767d4b149bf2cae238d869f45364b8d898019e02`、`d1ce7fef3eb63e96b21b65e2362c75d3d9207444`）。primary metadata file-sync直後はbackup世代2を必須とし、directory-sync完了後は新世代を許容する期待値を整理（`1866149da00fc8e2a9f486847829d1dcef3c971d`、`f045e33de9b8a24f0663eb5724cd3f7b2fdf65b1`）。CI未確認。
 - 対象ブランチ: `gpt/p0-2-04-sync-reopen-fault-matrix-2026-12-21`。
 - 残り: reopen verificationの独立障害点、owner sidecar/marker/project lockとの横断kill matrix、許容残骸の検査。Windows実機Release受入は別ゲート。
+
+
+## 13. 2026-12-21 更新（PR #148 merge・reopen verification）
+
+- PR #148 squash merge 済み。merge commit: `9362c65401833c89f9605bc41f480202568fba4b`。Docs、Frontend、Rust Linux、Rust WindowsのCIがすべて成功。
+- P0-2-04の次スライスとして、primary metadataのdirectory sync後に `inspect(path)` でsnapshotを再openし、metadata/schema/version・snapshot SHA-256・VDoc読込を再検証する処理を追加。書き込んだseq/project_idとの一致も確認する。
+- reopen verification完了直後のfault point `edit_journal.primary_reopen_verification` を追加。既存crash matrixで障害後も完全公開済みgeneration 3が読めること、再試行・cleanupが可能なことを検証する。
+- 対象ブランチ: `gpt/p0-2-04-reopen-verification-fault-matrix-2026-12-21`。この変更は実装開始時点であり、fmt/clippy/test/CIは未実行。未検証のため完了扱いにしない。
+- 次の残件: owner sidecar・marker・project lockを含む横断kill matrix、backup pairの世代整合性とcleanup、recovery再実行のプロセスkill試験。Windows Release実機受入は別ゲート。
+
+
+### PR #149 CI failure root-cause follow-up
+
+- Rust Linux / Windows の両方が `cargo fmt --all --check` で失敗。テスト追加行の `assert_eq!` がrustfmt形式に整形されていなかった。FrontendとDocsは成功。
+- 根本原因レビューで追加の順序バグも検出: primary directory sync後のreopen verificationをwrite transaction closure内に置いたため、検証エラー時に `published.raise(ticket)` が実行されない。既にgeneration Nが公開済みなのに、期限切れの古いwriterがticket floorを通過して上書きできる危険があった。
+- 修正: primary metadataのatomic replaceが成功した直後、後続のdirectory sync/readbackより前にticket floorを進める。replace後のどの段階が失敗しても、既に可視化した新世代を古いwriterが上書きできない。
+- 回帰テスト `post_publication_failure_keeps_the_published_ticket_floor` を追加。metadata replace直後・directory sync直後・reopen verification直後の各fault後に、新世代が復旧でき、事前生成済みの古いwriterがprimary/backupを変更できないことを確認する。
+- rustfmt形式へ整形し、同じformat failureを防止。修正commit後にLinux/Windows Rust、Frontend、Docsを同一headで再検証する。
+
+- 追加レビューで、floor更新がdirectory sync後ではreplace後faultに対して遅いことを確認。更新位置をatomic metadata replace直後へ前倒しし、post-replaceの全fault windowを回帰テストに含めた。
