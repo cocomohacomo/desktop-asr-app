@@ -1,8 +1,8 @@
 //! 編集操作の応答の計測（W2-7: PERF-002/003, MEM-001/003 の手掛かり）。
 //!
-//! `cargo run --release -p app-core --example edit_bench [発話数...]`（既定 10000 100000）
+//! `cargo run --release -p app-core --example edit_bench [発話数...]`（既定 10000 50000 100000）
 //! 発話数ぶんの文書を Core に持たせ、文書の中ほどの発話に対する操作を各 N 回行い、
-//! 1 回あたりの中央値・最大を出す。音声・ASR は使わない。
+//! 1 回あたりの p50・p95・p99・最大を出す（最近順位法。SLO の p95 と比べる）。音声・ASR は使わない。
 
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use app_core::Core;
 use contract::{AssignSpeakerTarget, Command, CommandResult, Id16, TextOp, TextPos};
 use domain::testing::{SequentialIdSource, aligned, chunk, doc};
 
-const REPEAT: usize = 20;
+const REPEAT: usize = 40;
 
 fn id(value: impl std::fmt::Display) -> Id16 {
     Id16(value.to_string())
@@ -18,9 +18,14 @@ fn id(value: impl std::fmt::Display) -> Id16 {
 
 fn stats(mut samples: Vec<Duration>) -> String {
     samples.sort();
-    let median = samples[samples.len() / 2];
+    let rank = |p: usize| samples[(samples.len() * p).div_ceil(100).max(1) - 1];
     let max = samples[samples.len() - 1];
-    format!("中央値 {median:>10.3?}  最大 {max:>10.3?}")
+    format!(
+        "p50 {:>10.3?}  p95 {:>10.3?}  p99 {:>10.3?}  最大 {max:>10.3?}",
+        rank(50),
+        rank(95),
+        rank(99)
+    )
 }
 
 fn run(core: &mut Core, command: &Command) -> Duration {
@@ -157,7 +162,7 @@ fn main() {
         .map(|a| a.parse().expect("発話数"))
         .collect();
     let counts = if counts.is_empty() {
-        vec![10_000, 100_000]
+        vec![10_000, 50_000, 100_000]
     } else {
         counts
     };

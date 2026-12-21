@@ -654,7 +654,7 @@ fn save_with_stage_hook(
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
     stage_hook(SaveStage::BeforeReplace)
         .map_err(|e| cleanup(VdocError::io("保存先置き換え前の障害", &e)))?;
-    std::fs::rename(&temp, target)
+    crate::storage_error::retry_transient(|| std::fs::rename(&temp, target))
         .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
     // rename が成功した時点で保存先は新しい内容になっている。ここから先の失敗を
     // Err として返すと、呼び出し側が旧 stamp のままになり次回保存が Conflict する。

@@ -62,6 +62,7 @@ import { Transcript } from "../components/Transcript.tsx";
 import { loadTimelineZoom } from "./timelineView.ts";
 import {
   editorStateLabel,
+  latestSaveFailure,
   nextSaveBanner,
   SAVE_BANNER_TEXT,
   type SaveBanner,
@@ -287,16 +288,24 @@ export function MainEditor({
   const [editingDraft, setEditingDraft] = useState(false);
   const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
   const previousSave = useRef<SaveSnapshot | undefined>(undefined);
+  /** 今の保存を始めた時点で最後に届いていた通知の id（それ以前の失敗理由を今回の失敗に使わない, R-10）。 */
+  const noticeAtSaveStart = useRef(-1);
   const saveState = session.status?.save.state;
   const lastSavedAt = session.status?.save.lastSavedAt;
   useEffect(() => {
     if (saveState === undefined) return;
-    // 失敗の理由はコアの Notice（saveFailed / saveConflict）の本文。
-    const failure = [...session.notices]
-      .reverse()
-      .find(
-        (n) => n.code.startsWith("saveFailed") || n.code === "saveConflict",
+    if (saveState === "saving" && previousSave.current?.state !== "saving") {
+      noticeAtSaveStart.current = session.notices.reduce(
+        (max, n) => Math.max(max, n.id),
+        -1,
       );
+    }
+    // 失敗の理由はコアの Notice（saveFailed 系 / saveConflict）の本文。今回の保存を始めた後に
+    // 届いたものだけを使う（前回の失敗の理由を出し続けない）。
+    const failure = latestSaveFailure(
+      session.notices,
+      noticeAtSaveStart.current,
+    );
     const next = { state: saveState, lastSavedAt };
     setSaveBanner((current) =>
       nextSaveBanner(

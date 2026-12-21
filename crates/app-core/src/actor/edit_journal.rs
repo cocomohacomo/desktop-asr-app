@@ -266,6 +266,8 @@ impl Actor {
             Ok(()) => self.journal.written = Some(path),
             Err(e) => {
                 eprintln!("desktop-asr: 編集の記録を書けません: {e}");
+                #[cfg(test)]
+                failed_writes::record(&path);
                 self.core.edit_journal_failed(key);
             }
         }
@@ -455,5 +457,28 @@ impl Actor {
                 Vec::new(),
             ),
         }
+    }
+}
+
+/// 試験だけ: 書けなかった記録の場所（時間待ちでなく失敗の事実で同期するため）。
+#[cfg(test)]
+pub(super) mod failed_writes {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(in crate::actor) fn record(path: &Path) {
+        FAILED.lock().unwrap().push(path.to_path_buf());
+    }
+
+    /// `dir` の下で失敗した回数。
+    pub(in crate::actor) fn count_under(dir: &Path) -> usize {
+        FAILED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with(dir))
+            .count()
     }
 }

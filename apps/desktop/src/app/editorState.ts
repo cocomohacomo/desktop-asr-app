@@ -43,6 +43,20 @@ export interface SaveSnapshot {
  * （結果は閉じるか次の保存まで残す）。保存中の状態は同じ描画の間に結果へ変わることが
  * あるので、結果は「失敗に変わった」「保存日時が進んだ」で判定する。
  */
+/** `afterId` より後に届いた最新の保存失敗の通知（無ければ undefined）。 */
+export function latestSaveFailure<T extends { id: number; code: string }>(
+  notices: readonly T[],
+  afterId: number,
+): T | undefined {
+  return [...notices]
+    .reverse()
+    .find(
+      (n) =>
+        n.id > afterId &&
+        (n.code.startsWith("saveFailed") || n.code === "saveConflict"),
+    );
+}
+
 export function nextSaveBanner(
   current: SaveBanner | null,
   previous: SaveSnapshot | undefined,
@@ -51,7 +65,10 @@ export function nextSaveBanner(
 ): SaveBanner | null {
   if (next.state === "saving") return { kind: "saving" };
   if (next.state === "failed") {
-    if (previous?.state !== "failed" || (current?.kind === "failed" && current.reason === null)) {
+    if (
+      previous?.state !== "failed" ||
+      (current?.kind === "failed" && current.reason === null)
+    ) {
       // 理由（コアの Notice）は状態の変化の後に届くことがある。
       return { kind: "failed", reason: failureReason };
     }
@@ -75,5 +92,6 @@ export const SAVE_BANNER_TEXT = {
   savedBody:
     "保存開始後に届いた録音・認識結果は現在の文書に反映され、次の保存対象になります。",
   failedTitle: "保存できませんでした",
-  failedBody: "直前の .vdoc は変更されていません。原因を確かめて再試行してください。",
+  failedBody:
+    "直前の .vdoc は変更されていません。原因を確かめて再試行してください。",
 } as const;

@@ -38,12 +38,14 @@ impl StorageProblem {
         }
     }
 
-    /// 同じ操作をそのままやり直してよい一時的な失敗か（分類とは別に決める）。
+    /// 同じ操作をすぐやり直せば通りうる一時的な失敗か（分類とは別に決める）。
+    /// 割り込み・ブロック・使用中（Windows の共有違反は検疫ソフト等で一瞬起きる）だけ。
+    /// 空き不足・権限・見つからないはやり直しても変わらないので含めない。
     pub fn is_transient(error: &io::Error) -> bool {
         matches!(
             error.kind(),
             io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-        )
+        ) || Self::of(error) == Self::Busy
     }
 
     pub fn label(self) -> &'static str {
@@ -57,6 +59,24 @@ impl StorageProblem {
     }
 }
 
+/// 一時的な失敗だけを、間隔を広げながら最大 `RETRY_DELAYS_MS.len()` 回やり直す。
+/// 最後の失敗はそのまま返す（呼び出し側が分類して利用者へ伝え、復旧の記録を保つ）。
+pub fn retry_transient<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut delays = RETRY_DELAYS_MS.iter();
+    loop {
+        match op() {
+            Err(error) if StorageProblem::is_transient(&error) => match delays.next() {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(*ms)),
+                None => return Err(error),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// やり直しの間隔（合計 210 ms）。
+pub const RETRY_DELAYS_MS: [u64; 3] = [10, 40, 160];
+
 /// 分類した説明（種類の文言と OS の説明）。
 pub fn describe(error: &io::Error) -> String {
     format!("{}（{error}）", StorageProblem::of(error).label())
@@ -65,6 +85,36 @@ pub fn describe(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_only_transient_failures_a_bounded_number_of_times() {
+        let mut calls = 0;
+        let result = retry_transient(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(result.unwrap(), 3);
+        let mut calls = 0;
+        let full = retry_transient::<()>(|| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        assert_eq!(
+            (calls, StorageProblem::of(&full.unwrap_err())),
+            (1, StorageProblem::Full)
+        );
+        let mut calls = 0;
+        let busy = retry_transient::<()>(|| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::ResourceBusy))
+        });
+        assert!(busy.is_err());
+        assert_eq!(calls, RETRY_DELAYS_MS.len() + 1);
+    }
 
     #[test]
     fn classifies_common_storage_failures() {

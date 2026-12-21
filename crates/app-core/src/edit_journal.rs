@@ -326,7 +326,8 @@ fn replace_file(temp: &Path, target: &Path) -> Result<(), String> {
     // std::fs::rename maps to the platform replacement primitive (including
     // MOVEFILE_REPLACE_EXISTING on Windows). The staged file is fully written and
     // synced before this call, so the old target remains intact if staging fails.
-    std::fs::rename(temp, target).map_err(|e| crate::storage_error::describe(&e))
+    crate::storage_error::retry_transient(|| std::fs::rename(temp, target))
+        .map_err(|e| crate::storage_error::describe(&e))
 }
 
 // On non-Unix platforms the portable standard library exposes no directory-sync
@@ -1440,5 +1441,40 @@ mod crash_tests {
             assert_eq!(recovered_generation(&work), 4, "{point}: recovered retry");
             let _ = std::fs::remove_dir_all(work);
         }
+    }
+
+    /// R-08: 起動時の検査を 200 件の正常な記録と 20 件の壊れた記録で測り、目標（1 秒）内に
+    /// 全件を正しく分類する。止める合図で残りを調べずに戻ることも確かめる。
+    #[test]
+    fn startup_scan_of_200_journals_meets_the_slo_and_can_be_cancelled() {
+        let dir = dir("scan-200");
+        for i in 0..200 {
+            write(&dir.join(format!("inst{i:03}-p{i:03}.vdoc")), &job(i)).unwrap();
+        }
+        for i in 0..20 {
+            std::fs::write(dir.join(format!("broken{i:02}-p.vdoc")), b"not a vdoc").unwrap();
+        }
+        let mut worst = std::time::Duration::ZERO;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let found = scan(&dir, "never-skip");
+            worst = worst.max(started.elapsed());
+            assert_eq!(found.len(), 220);
+            assert_eq!(found.iter().filter(|f| f.meta.is_ok()).count(), 200);
+        }
+        eprintln!("scan 220 件: 最悪 {worst:?}");
+        assert!(
+            worst < std::time::Duration::from_secs(1),
+            "目標超過: {worst:?}"
+        );
+        let checked = std::cell::Cell::new(0);
+        let started = std::time::Instant::now();
+        let found = scan_until(&dir, "never-skip", &|| {
+            checked.set(checked.get() + 1);
+            checked.get() > 1
+        });
+        assert!(found.len() <= 1, "止めた後も調べ続けた: {}", found.len());
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

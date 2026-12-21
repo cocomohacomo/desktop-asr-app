@@ -1614,3 +1614,28 @@ fn メタ情報は整えて保存し_開き直すと戻り_不正な値は拒否
     assert!(reopened.info.updated_at.is_some());
     assert!(reopened.info.created_by.starts_with("desktop-asr"));
 }
+
+/// R-11: 置き換え前の失敗（保存先のフォルダーが無い）は保存失敗として種類付きで伝わり、
+/// 「元のファイルは変更していない」と言える。置き換え後の未確認（上の試験）・確認済みと混同しない。
+#[test]
+fn failure_before_replace_is_a_typed_save_failure_that_leaves_the_target_untouched() {
+    let dir = dir("before-replace-failure");
+    let mut core = recognized(&dir);
+    let target = dir.join("missing-folder").join("x.vdoc");
+    let (request, _) = core.begin_save(target.to_str()).unwrap();
+    let error = vdoc::save(&request.target, &request.snapshot).unwrap_err();
+    assert_eq!(error.kind, vdoc::VdocErrorKind::Io);
+    assert_eq!(
+        error.storage,
+        Some(vdoc::storage_error::StorageProblem::Missing)
+    );
+    let events = core.save_finished_with(Err(error), None);
+    assert_eq!(core.status().save.state, SaveState::Failed);
+    assert!(!target.exists());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CoreEvent::Notice { code, message, .. }
+            if code == "saveFailedMissing" && message.contains("元のファイルは変更していません")
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}

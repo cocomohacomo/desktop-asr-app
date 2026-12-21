@@ -639,8 +639,11 @@ fn actor_rewrites_the_journal_after_a_real_write_failure() {
     std::fs::remove_dir_all(&recovery).unwrap();
     std::fs::write(&recovery, b"not a directory").unwrap();
     app.describe("after-failure");
-    // 何周期か失敗させる（置き場はファイルのまま）。
-    std::thread::sleep(Duration::from_millis(200));
+    // 実際に 2 回以上失敗した（＝失敗の後も周期ごとにやり直している）ことを事実で待つ。
+    wait_until(
+        "書き込みが失敗し、やり直しても失敗する",
+        || super::edit_journal::failed_writes::count_under(&recovery) >= 2,
+    );
     assert!(recovery.is_file(), "失敗中に置き場が置き換わってはいけない");
     std::fs::remove_file(&recovery).unwrap();
     std::fs::create_dir_all(&recovery).unwrap();
@@ -651,61 +654,109 @@ fn actor_rewrites_the_journal_after_a_real_write_failure() {
     let _ = std::fs::remove_dir_all(work);
 }
 
-/// P1-01: 同じプロジェクトを 2 つの実行が取り合う。毎周期、片方だけが書き手になり、
-/// もう片方は読み取り専用。両方を同時に終了させても占有印が残らず、次の周期の書き手が
-/// 取れる。`VDOC_STRESS_CYCLES` で周期数を増やす（既定 5）。
+/// 2 つの実行から同じ .vdoc を同時に開き（ロックの取得を競わせる）、それぞれが読み取り専用かを返す。
+fn open_concurrently(apps: &[App; 2], path: &str) -> Vec<bool> {
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        for handle in apps.iter().map(|app| &app.handle) {
+            let barrier = &barrier;
+            s.spawn(move || {
+                barrier.wait();
+                let result = handle.execute(Command::OpenProject {
+                    path: path.to_owned(),
+                    discard_unsaved: None,
+                });
+                assert_eq!(result, CommandResult::Accepted);
+            });
+        }
+    });
+    apps.iter()
+        .map(|app| {
+            app.wait_for("開いた結果", |event| match event {
+                CoreEvent::ProjectChanged { project } if project.path.as_deref() == Some(path) => {
+                    Some(project.read_only.is_some())
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// P1-01（R-01）: 同じプロジェクトを 2 つの実行が**同時に**開いて書き手を取り合う。
+/// 毎周期、書き手はちょうど 1 つ。もう片方の保存は拒否され、ファイルのバイト列は変わらない。
+/// 書き手を終えると、残った側が開き直して書き手を引き継げる。`VDOC_STRESS_CYCLES` で周期数を増やす（既定 5）。
 #[test]
-fn contended_project_has_one_writer_across_concurrent_shutdowns() {
+fn contended_project_has_exactly_one_writer_when_opened_concurrently() {
     let work = work_dir("contended");
     let data = work.join("app-data");
     let project = work.join("shared.vdoc");
     let path = project.to_string_lossy().into_owned();
+    {
+        let first = App::start(&data);
+        first.run(Command::SaveAs { path: path.clone() });
+        first.wait_project("最初の保存", |p| {
+            !p.dirty && p.path.as_deref() == Some(&path)
+        });
+        first.handle.shutdown();
+    }
     let cycles: usize = std::env::var("VDOC_STRESS_CYCLES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
-    for n in 0..cycles {
-        let (writer, reader) = (App::start(&data), App::start(&data));
-        if n == 0 {
-            writer.run(Command::SaveAs { path: path.clone() });
-        } else {
-            writer.run(Command::OpenProject {
-                path: path.clone(),
-                discard_unsaved: None,
-            });
-        }
-        writer.wait_project("書き手が開く", |p| {
-            p.path.as_deref() == Some(&path) && p.read_only.is_none() && !p.dirty
+    let open = |app: &App| {
+        app.run(Command::OpenProject {
+            path: path.clone(),
+            discard_unsaved: None,
         });
+    };
+    for n in 0..cycles {
+        let apps = [App::start(&data), App::start(&data)];
+        let read_only = open_concurrently(&apps, &path);
+        assert_eq!(
+            read_only.iter().filter(|r| !**r).count(),
+            1,
+            "周期 {n}: 書き手はちょうど 1 つ: {read_only:?}"
+        );
+        let (writer, reader) = if read_only[0] {
+            (&apps[1], &apps[0])
+        } else {
+            (&apps[0], &apps[1])
+        };
+        let before = std::fs::read(&project).unwrap();
+        // 読み取り専用の側は、編集しても保存できない（拒否が返る）。
+        let _ = reader.handle.execute(Command::SetProjectMetadata {
+            metadata: ProjectMetadataView {
+                description: Some("must-not-be-written".into()),
+                ..ProjectMetadataView::default()
+            },
+        });
+        assert_ne!(
+            reader.handle.execute(Command::Save),
+            CommandResult::Accepted,
+            "周期 {n}: 読み取り専用の保存が受理された"
+        );
+        assert_eq!(
+            std::fs::read(&project).unwrap(),
+            before,
+            "周期 {n}: ファイルが変わった"
+        );
+        // 書き手は保存できる。
         let text = format!("cycle-{n}");
         writer.describe(&text);
         writer.run(Command::Save);
         writer.wait_project("保存", |p| !p.dirty);
-        reader.run(Command::OpenProject {
-            path: path.clone(),
-            discard_unsaved: None,
+        // 書き手を終えると、残った側が開き直して書き手を引き継ぐ。
+        let [a, b] = apps;
+        let (writer, reader) = if read_only[0] { (b, a) } else { (a, b) };
+        writer.handle.shutdown();
+        open(&reader);
+        reader.wait_project("引き継いだ書き手", |p| {
+            p.path.as_deref() == Some(&path) && p.read_only.is_none()
         });
-        reader.wait_project("読み取り専用", |p| {
-            p.path.as_deref() == Some(&path) && p.read_only.is_some()
-        });
-        assert!(
-            reader.handle.execute(Command::Save) != CommandResult::Accepted
-                || vdoc::open(&project)
-                    .unwrap()
-                    .metadata
-                    .description
-                    .as_deref()
-                    == Some(text.as_str()),
-            "読み取り専用の側が書いてはいけない"
-        );
-        let (w, r) = (writer.handle, reader.handle);
-        std::thread::scope(|s| {
-            s.spawn(move || w.shutdown());
-            s.spawn(move || r.shutdown());
-        });
+        reader.handle.shutdown();
         assert!(
             !crate::lock::lock_path(&project).exists(),
-            "周期 {n}: 両方の終了後に占有印が残った"
+            "周期 {n}: 終了後に占有印が残った"
         );
         assert_eq!(
             vdoc::open(&project)
@@ -714,6 +765,79 @@ fn contended_project_has_one_writer_across_concurrent_shutdowns() {
                 .description
                 .as_deref(),
             Some(text.as_str())
+        );
+    }
+    let _ = std::fs::remove_dir_all(work);
+}
+
+/// P1-01（R-02）: 別々のプロジェクトを 2 つの実行が同時に保存・終了しても、占有印・記録・中身が
+/// 混ざらない。保存済みなら復旧の記録も残らない。
+#[test]
+fn parallel_projects_stay_independent_across_concurrent_saves_and_shutdowns() {
+    let work = work_dir("parallel-projects");
+    let data = work.join("app-data");
+    let recovery = data.join("recovery");
+    let paths = [work.join("a.vdoc"), work.join("b.vdoc")];
+    let cycles: usize = std::env::var("VDOC_STRESS_CYCLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    for n in 0..cycles {
+        let apps = [App::start(&data), App::start(&data)];
+        std::thread::scope(|s| {
+            for (i, (app, path)) in apps.iter().zip(&paths).enumerate() {
+                let handle = &app.handle;
+                s.spawn(move || {
+                    let path = path.to_string_lossy().into_owned();
+                    let command = if n == 0 {
+                        Command::SaveAs { path }
+                    } else {
+                        Command::OpenProject {
+                            path,
+                            discard_unsaved: None,
+                        }
+                    };
+                    assert_eq!(handle.execute(command), CommandResult::Accepted, "{i}");
+                });
+            }
+        });
+        for (app, path) in apps.iter().zip(&paths) {
+            let path = path.to_string_lossy().into_owned();
+            app.wait_project("書き手として開く", |p| {
+                p.path.as_deref() == Some(&path) && p.read_only.is_none() && !p.dirty
+            });
+        }
+        for (i, app) in apps.iter().enumerate() {
+            app.describe(&format!("{i}-{n}"));
+        }
+        std::thread::scope(|s| {
+            for app in &apps {
+                let handle = &app.handle;
+                s.spawn(move || assert_eq!(handle.execute(Command::Save), CommandResult::Accepted));
+            }
+        });
+        for app in &apps {
+            app.wait_project("保存", |p| !p.dirty);
+        }
+        let [a, b] = apps;
+        std::thread::scope(|s| {
+            s.spawn(move || a.handle.shutdown());
+            s.spawn(move || b.handle.shutdown());
+        });
+        for (i, path) in paths.iter().enumerate() {
+            assert!(
+                !crate::lock::lock_path(path).exists(),
+                "周期 {n}: 占有印 {i}"
+            );
+            assert_eq!(
+                vdoc::open(path).unwrap().metadata.description,
+                Some(format!("{i}-{n}")),
+                "周期 {n}: 中身が混ざった"
+            );
+        }
+        assert!(
+            journal::scan(&recovery, "never-skip").is_empty(),
+            "周期 {n}: 保存済みなのに記録が残った"
         );
     }
     let _ = std::fs::remove_dir_all(work);

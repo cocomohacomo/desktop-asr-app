@@ -188,7 +188,23 @@ impl Actor {
             if matches!(&acquired, crate::lock::Acquired::Owned(_)) {
                 self.inspect_startup_asr_recovery();
             }
-            outcome.1.extend(self.take_lock(Path::new(path), acquired));
+            let owned = matches!(&acquired, crate::lock::Acquired::Owned(_));
+            let lock_events = self.take_lock(Path::new(path), acquired);
+            if owned {
+                outcome.1.extend(lock_events);
+            } else {
+                // 開いた直後の「編集できる」状態を一度も見せない（R-01）。読み取り専用を
+                // 反映した後の ProjectChanged だけを出す。
+                outcome
+                    .1
+                    .retain(|event| !matches!(event, CoreEvent::ProjectChanged { .. }));
+                outcome.1.push(self.core.project_event());
+                outcome.1.extend(
+                    lock_events
+                        .into_iter()
+                        .filter(|event| !matches!(event, CoreEvent::ProjectChanged { .. })),
+                );
+            }
             outcome.1.extend(self.remember_recent(Path::new(path)));
         } else if let crate::lock::Acquired::Owned(lock) = acquired
             && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)

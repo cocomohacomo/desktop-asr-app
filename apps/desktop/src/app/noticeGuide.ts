@@ -48,13 +48,15 @@ const GUIDES: Record<string, NoticeGuide> = {
     action: "saveAs",
   },
   saveFailedBusy: {
-    impact: "保存先のファイルをほかのアプリが使用中のため、保存できませんでした。",
+    impact:
+      "保存先のファイルをほかのアプリが使用中のため、保存できませんでした。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,
     next: "そのファイルを開いているアプリを閉じてから保存し直してください。",
     action: "saveAs",
   },
   saveFailedMissing: {
-    impact: "保存先が見つからず、保存できませんでした（ドライブが外れた可能性があります）。",
+    impact:
+      "保存先が見つからず、保存できませんでした（ドライブが外れた可能性があります）。",
     preserved: `${SAVED_FILE}${EDITS_KEPT}`,
     next: "ドライブをつなぎ直して保存し直すか、別の場所へ別名で保存してください。",
     action: "saveAs",
