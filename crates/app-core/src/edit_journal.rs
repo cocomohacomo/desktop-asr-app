@@ -188,6 +188,14 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         fault::point("edit_journal.primary_meta_written")?;
         sync_parent(&meta)?;
         fault::point("edit_journal.primary_meta_directory_sync")?;
+        // Reopen the published pair through the same validation path used at startup.
+        // A successful rename alone is not enough: metadata, snapshot bytes and hash
+        // must describe one complete generation before the writer reports success.
+        let reopened = inspect(path)?;
+        if reopened.seq != meta_value.seq || reopened.project_id != meta_value.project_id {
+            return Err("再度開いた編集の記録が書き込んだ世代と一致しません。".into());
+        }
+        fault::point("edit_journal.primary_reopen_verification")?;
         Ok(())
     })();
     if result.is_err() {
@@ -887,6 +895,9 @@ mod crash_tests {
                     | "edit_journal.primary_snapshot"
             ) {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
+            }
+            if point == "edit_journal.primary_reopen_verification" {
+                assert_eq!(generation, 3, "{point}: reopen verification is after durable publication");
             }
             // 次の書き込み（再試行）で新しい世代になり、一覧は 1 件のまま。
             write(&path, &job(4)).unwrap();
