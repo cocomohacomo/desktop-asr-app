@@ -17,14 +17,14 @@
 - 下の BLOCKED / NOT RUN の P1（AUD-DEVICE-02・03、ED-DEVICE-03・04、UI-DEVICE-01〜04 など）が残る。
 - 再試験で見つけた要確認の点（ミニウィンドウを開いたままの IME、録音中のデバイス変更、改名後の上書きインストール）は `cursor-remaining-verification-2026-12-19.md` §4 の「セッション（2026-12-19 21:46–22:20 JST、bf83387 の Release）」に書いた。
 
-## 現行 main の自動検査 baseline（2026-12-21）
+## 現行 main の自動検査 baseline（2026-12-22）
 
 | 検査 | 結果 | 対象 SHA | Workflow run | 証跡 |
 |---|---|---|---|---|
-| CI（Linux Rust・Windows Rust・Frontend） | PASS | `872908621c151319d9ecd582cca51a82539da668`（最後のコード変更） | [#50870134578](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50870134578) | 3 job すべて success |
-| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `872908621c151319d9ecd582cca51a82539da668` | [#50870134602](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50870134602) | job success |
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `855f1870891e1a3b22ab0aa2800d02bee4e26320` | [#50878527651](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50878527651) | Linux Rust・Windows Rust・Frontend の3 jobすべて success。fmt・clippy・Rust workspace tests・Frontend typecheck/tests/build success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `855f1870891e1a3b22ab0aa2800d02bee4e26320` | [#50878527675](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50878527675) | docs job success |
 
-読み方: main の先頭がこの表の SHA より新しく、その差分が `docs/` だけのときは、コードの CI は上の run が有効（CI は Rust・UI に変更が無いと走らない）。差分にコードが含まれるなら、この表を更新するまで baseline は古い。現行 main の SHA は `git log -1 origin/main` で確かめる。
+読み方: この表は `855f187` の自動検査証跡を示す。以後 main にコード変更が入った場合は、その変更を含む SHA の CI を確認して更新する。docs のみの変更で CI が起動しない場合も、Docs workflow の証跡は別に記録する。
 
 この baseline は自動検査の証跡だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、この SHA の実機 PASS を意味しない。P0-07 の手順は `p0-07-windows-acceptance-procedure.md`、性能の目標値（暫定）と実測は `performance.md`「性能の目標値」。
 
