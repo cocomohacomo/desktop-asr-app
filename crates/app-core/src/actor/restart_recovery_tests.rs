@@ -205,6 +205,12 @@ fn prepare_saved_project(work: &Path) {
 
 /// 子（新しいプロセス）: 古いロックを取り戻し、残った記録を見つけて確かめ、戻して保存する。
 fn restart_and_recover(work: &Path, expected: &str) {
+    restart_and_recover_until(work, expected, false);
+}
+
+/// `stop_after_apply`: 戻した直後（保存前）に印を置き、親に強制終了されるまで待つ。
+/// その間は定期の記録を走らせない（元の記録だけが残る）。
+fn restart_and_recover_until(work: &Path, expected: &str, stop_after_apply: bool) {
     let (recovery, data, vdoc) = paths(work);
     let previous_pid: u32 = std::fs::read_to_string(work.join("pid"))
         .unwrap()
@@ -213,7 +219,12 @@ fn restart_and_recover(work: &Path, expected: &str) {
     let opened = vdoc::open(&vdoc).expect("元の .vdoc は保存のまま読める");
     let project_id = opened.meta.project_id.to_string();
 
-    let app = App::start(&data);
+    let tick = if stop_after_apply {
+        Duration::from_secs(3600)
+    } else {
+        Duration::from_millis(20)
+    };
+    let app = App::start_with(&data, tick);
     let candidates = app.wait_for("起動時の復旧の候補", |event| match event {
         CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty() => {
             Some(recoveries.clone())
@@ -267,6 +278,10 @@ fn restart_and_recover(work: &Path, expected: &str) {
     });
     // 保存が永続化されるまで記録は残る。保存の後に片付ける。
     assert!(found[0].path.exists(), "保存前に記録を消さない");
+    if stop_after_apply {
+        std::fs::write(work.join("applied"), b"").unwrap();
+        wait_until("親が強制終了しない", || false);
+    }
     app.run(Command::Save);
     app.wait_project("戻した内容の保存", |p| {
         !p.dirty && p.metadata.description.as_deref() == Some(expected)
@@ -342,6 +357,7 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
             "save-hang" => save_hang_then_shutdown(&work),
             "restart:unsaved" => restart_and_recover(&work, "unsaved"),
             "restart:gen-1" => restart_and_recover(&work, "gen-1"),
+            "apply-kill:gen-1" => restart_and_recover_until(&work, "gen-1", true),
             "restart:gen-3" => restart_and_recover(&work, "gen-3"),
             other => panic!("unknown child scenario: {other}"),
         }
@@ -360,6 +376,11 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
         lock.is_file(),
         "強制終了ではロックが残る（次の起動が取り戻す）"
     );
+    // P0-01: 戻した直後（保存前）に強制終了しても、元の記録は完全なまま残り、
+    // 次のプロセスが同じ記録を見つけ直して戻し、保存できる（二重適用しない）。
+    let applying = crate::child_process::spawn(TEST, "apply-kill:gen-1", &work, None);
+    wait_until("戻した印が来ない", || work.join("applied").exists());
+    applying.kill();
     crate::child_process::spawn(TEST, "restart:gen-1", &work, None).wait_success();
     assert!(!lock.exists());
     let _ = std::fs::remove_dir_all(work);

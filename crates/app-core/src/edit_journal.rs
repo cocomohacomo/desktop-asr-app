@@ -359,11 +359,14 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     // 片付けより前に作られた記録は、後から書き終わっても生き返らせない。
     published.raise(&primary, NEXT_TICKET.load(Ordering::Relaxed));
     let backup = backup_path(&primary);
+    // 途中で落ちても古い世代を採らない順に消す: backup の組を先に消し、primary は情報から。
+    // primary が残る間は backup が無く、primary の情報が消えた後は正常な組が残らない
+    // （scan は不完全な primary を問題付きで示し、backup の古い世代へ戻らない）。
     let paths = [
-        primary.clone(),
-        meta_path(&primary),
-        backup.clone(),
         meta_path(&backup),
+        backup.clone(),
+        meta_path(&primary),
+        primary.clone(),
     ];
     let mut first_error = None;
     for candidate in paths {
@@ -802,6 +805,43 @@ mod crash_tests {
             2,
             "片付け後に作った記録は書ける"
         );
+    }
+
+    /// P0-03/04: 片付けのどの途中で止まっても古い世代へ戻らず、片付けの再実行で消える。
+    #[test]
+    fn partial_cleanup_never_resurrects_an_older_generation() {
+        let probe = dir("cleanup-probe");
+        let path = probe.join("run-project.vdoc");
+        write(&path, &job(1)).unwrap();
+        write(&path, &job(2)).unwrap();
+        let order = [
+            meta_path(&backup_path(&path)),
+            backup_path(&path),
+            meta_path(&path),
+            path.clone(),
+        ];
+        let _ = std::fs::remove_dir_all(probe);
+        for deleted in 0..=order.len() {
+            let dir = dir("cleanup");
+            let path = dir.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            let names: Vec<_> = order.iter().map(|p| p.file_name().unwrap()).collect();
+            for name in &names[..deleted] {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            for item in scan(&dir, "never-skip") {
+                if let Ok(meta) = item.meta {
+                    assert_eq!(meta.seq, 2, "{deleted}: 古い世代を採らない");
+                }
+            }
+            remove(&path).unwrap();
+            assert!(
+                std::fs::read_dir(&dir).unwrap().next().is_none(),
+                "{deleted}: 再実行で残りが消える"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
