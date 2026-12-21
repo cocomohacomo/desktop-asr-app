@@ -513,13 +513,13 @@ P0-05 残存物の状態表（現在の扱い）:
 | R5-001 台帳同期 | `acceptance-ledger.md` の baseline を `dade463`（CI）・`c429178`（Docs）へ更新。Deep Review の R2-002・R3-002/003・R5-001 の状態を更新 |
 | Windows のリーク検証 | 未了。`/proc` を使う試験は Linux のみ。Windows は P0-07 の L-03（タスク マネージャー）で確かめる |
 
-## 現在の状態（正本、2026-12-21、`4ea620c` 時点）
+## 現在の状態（正本、2026-12-21、`224b9dc` 時点）
 
 この節が P0-2・P1 の**現在の状態の正本**。上の各節と補遺は経緯の記録で、そこに残る「未実装」「残り」は、この表に載っていなければ解消済み。
 
 | ID | 状態 | 実装 SHA | 確かめるテスト・道具 | CI run | 未解決・実機との境界 |
 |---|---|---|---|---|---|
-| P0-01〜04 編集・ASR の kill matrix | 完了 | `bd3dd05` 以前 | `shutdown_kill_restart_recovers_the_durable_edit_journal`、`asr_recovery_kill_tests` | #50823846281 | 本物の強制終了は P0-07 K-01〜04・R-01〜03 |
+| P0-01〜04 編集・ASR の kill matrix | 完了 | `bd3dd05` 以前 | `shutdown_kill_restart_recovers_the_durable_edit_journal`、`asr_recovery_kill_tests` | #50829427604 | 本物の強制終了は P0-07 K-01〜04・R-01〜03 |
 | P0-05 残存物の扱い | 完了（fail-closed） | 補遺 4 | 補遺 4 の表 | 同上 | なし |
 | P1-01 同一プロジェクトの同時取得 | 完了 | `4ea620c` | `contended_project_has_exactly_one_writer_when_opened_concurrently`（同時 OpenProject、書き手ちょうど 1、読み取り専用の保存は拒否・バイト列不変、引き継ぎ） | 同上 | なし |
 | P1-01 複数プロジェクトの並行 | 完了 | `4ea620c` | `parallel_projects_stay_independent_across_concurrent_saves_and_shutdowns`、`two_instances_keep_projects_and_journals_independent` | 同上 | 異なるプロジェクトの古い占有印の回収は `shutdown_kill_restart…` の kill 段で確認 |
@@ -529,6 +529,14 @@ P0-05 残存物の状態表（現在の扱い）:
 | P1-05 型付きストレージエラー | 保存経路は完了 | `c429178`・`4ea620c` | `classifies_common_storage_failures`、`retries_only_transient_failures_a_bounded_number_of_times`、`failure_before_replace_is_a_typed_save_failure…`、`io_failures_carry_their_storage_kind…` | 同上 | 下の「設計判断」 |
 | R-10 保存失敗の理由の取り違え | 完了 | `4ea620c` | `editorState.test.ts`「保存失敗の理由は今回の保存を始めた後の通知だけ」 | 同上 | なし |
 | R-11 保存の 3 状態 | 完了 | `4ea620c` | 置き換え前: `failure_before_replace…`、置き換え後の未確認・確認済み: `rename_success_with_unconfirmed_directory_sync…`、vdoc の `failure_after_replace…` | 同上 | なし |
+| R-14 保存失敗の理由 | 完了（状態に載せる） | `224b9dc` | `SaveStatus.failure`。`failure_before_replace…`（状態に理由が載り、次の保存で消える）、`editorState.test.ts`「保存中を経ずに失敗が続いても…」 | 同上 | なし |
+| R-15 復旧と別プロジェクトの交差 | 完了 | `224b9dc` | `recovering_one_project_leaves_a_live_other_project_and_its_journal_intact`（A の強制終了 → 別プロセス B が未保存の記録を保持中に A を別プロセスで復旧 → B の記録・占有印は無傷 → B の保存・終了で全部片付く） | 同上 | A/B 両方の記録の同時失敗は下の R-17 の再試行で扱う |
+| R-16 別プロセスのロック競合 | 完了 | `224b9dc` | `two_processes_racing_for_the_same_lock_get_exactly_one_writer`（取得の直前で揃える。`VDOC_STRESS_CYCLES=20` で通過） | 同上 | なし |
+| R-17 記録の書き込み失敗の扱い | 完了（記録経路） | `224b9dc` | `actor_rewrites_the_journal_after_a_real_write_failure`（通知 `editJournalFailed`・`editJournalRecovered`、1 秒で失敗 10 回以下） | 同上 | 失敗直後にすぐ書き直していたため、容量不足が続くと失敗が休みなく繰り返されていた（コードを読んで判明）。周期の 2 倍ずつ最大 64 倍まで間隔を広げ、ログも間引く。バックアップ・設定・辞書は文字列のまま（下の設計判断） |
+| R-18 ベンチの統計 | 完了（1 プロセス） | `224b9dc` | `edit_bench`（ウォームアップ 10 回、1 万発話 1000 回・それ以上 200 回） | — | 複数プロセスの集約は Windows 対象機で |
+| R-21 実起動経路の復旧検査 | 完了 | `224b9dc` | `startup_path_delivers_hundreds_of_recovery_candidates_within_the_slo`（200・500 件、起動直後の終了） | 同上 | release の数値は Windows 対象機で |
+| R-19 Windows のリソース | 未実施 | — | P0-07 L-03 | — | 実機（タスク マネージャーのスレッド・ハンドル・private bytes） |
+| R-20 UI の 1 画面スクロール | 未測定 | — | — | — | WebView2 での計測の道具が無い。Windows 対象機で P0-07 と合わせて測る |
 | P0-07 Windows 実機受け入れ | 未実施 | — | `p0-07-windows-acceptance-procedure.md` | — | 実機が必要 |
 
 設計判断（P1-05 の範囲）:
