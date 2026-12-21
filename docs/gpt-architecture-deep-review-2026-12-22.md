@@ -288,6 +288,84 @@ Refactor and verification:
 
 **Historical high-risk finding:** package staging and final artifact validation were not fully equivalent, and a previous device record reported a missing language resource. Revalidate every current release format before closure.
 
+
+### Block K: Performance, Allocation and Memory Safety
+
+**Assessment:** The current design already contains meaningful performance work (incremental projection diff, bounded event payload accounting, stream-specific UI updates, and throttled OS memory sampling). The next step is measurement-led optimization, not broad allocation removal. The existing performance record is useful but mixes Linux reference measurements with unmeasured Windows acceptance criteria; keep those verdicts separate.
+
+#### K.1 Confirmed measurements and limits
+
+- docs/performance.md reports Core edit-operation measurements on Linux 4 vCPU: p95 worst 12.7 ms at 10k utterances, 66.3 ms at 50k, and 151.7 ms at 100k. These are Core execution measurements, not React render or WebView2 end-to-end latency.
+- The same record reports a 60-minute ASR run with Core RSS peak 1.22 GB (startup 0.56 GB), with the increase attributed primarily to the model/inference working set. This is a Linux reference result, not a Windows target-device guarantee.
+- Long-recording RSS growth after the first 10 minutes remains unmeasured on the target Windows device. Do not infer bounded recording memory from the ASR measurement.
+- EventPump defaults cap pending payload estimates at 32 MiB and pending event count at 4096. Its own source explicitly excludes allocator overhead and queue-node memory from the byte estimate. Therefore this is a payload backpressure threshold, not a process RSS ceiling.
+- The performance record still marks 10k-utterance UI scrolling, long-recording RSS growth, and fixed-environment EventPump backlog measurements as unmeasured. These are acceptance gaps, not passes.
+
+#### K.2 Current-source findings
+
+**K-01 / P2: EventPump per-event accounting has measurable-cost potential; profile before redesign**
+
+Current crates/events/src/pump.rs retains each pending event's (Instant, estimated_bytes) in a HashMap, locks that map on post and completion, and scans values to compute oldest age. This provides useful end-to-end queue-age telemetry, but creates per-event map storage and synchronization on the event hot path. Do not remove age telemetry or weaken Final-event delivery based on source inspection alone.
+
+Action:
+- Benchmark post/completion throughput and p50/p95/p99 latency with realistic event payload distributions and concurrent producers.
+- Compare metrics enabled versus a benchmark-only no-age-tracking variant; retain production correctness and observability unless the measured cost is material.
+- If material, evaluate a FIFO timestamp queue or sequence-indexed ring only if ordering, failed-send rollback, drain barriers and shutdown behavior remain equivalent.
+- Include allocator/RSS measurements; payload bytes alone are insufficient.
+
+**K-02 / P2: StreamStore allocates on high-frequency InputLevel and each animation-frame flush**
+
+Current apps/desktop/src/app/useStreamVisuals.ts maps event.channels into a new array, computes a maximum through a spread call, and clones latest at each flush. This is a concrete allocation path, but its real cost depends on event rate, channel count and browser implementation.
+
+Action:
+- Measure InputLevel events/sec, allocated bytes/sec, GC pauses and React commits under real capture workloads.
+- If material, reuse a bounded channel buffer or compute the maximum in a loop; avoid an unbounded mutable snapshot that would violate useSyncExternalStore snapshot stability.
+- Evaluate whether the latest clone can be replaced with a stable immutable snapshot strategy without mutating a snapshot currently observed by subscribers.
+- Add tests for channel-count changes, listener notification coalescing, dispose-before-rAF and stable snapshot semantics.
+
+**K-03 / P2: Document session event fan-out and state updates need UI profiling**
+
+Current useDocumentSession owns many independent state domains and applies document patches before setting React state. This is primarily a render/fan-out and ownership concern, not proof of a memory leak. Splitting hooks can reduce change coupling, but may add subscriptions or duplicate retained state if done mechanically.
+
+Action:
+- Profile event bursts (Partial, Final, DocumentPatch, status and notices) with React Profiler and browser performance tooling.
+- Record renders per event, commit duration, retained heap and GC pause at 1k/10k/50k/100k utterances.
+- Preserve one backend subscription per intended lifecycle and avoid copying the full document into multiple hook-local stores.
+- Extract by state ownership only after profiling identifies avoidable render fan-out.
+
+**K-04 / P1-VERIFY: Recording memory growth and audio buffering require a real Windows soak test**
+
+The current performance record has no target-device measurement for RSS growth during a 60-minute recording. The EventPump payload ceiling does not cover all recording buffers, audio ring buffers, journal writer buffers, ASR queues, model memory, WebView heap, native allocations or allocator fragmentation.
+
+Action:
+- Run 60-minute and multi-hour recording on the target Windows device, with and without concurrent ASR.
+- Sample process and WebView2 RSS/private bytes at fixed intervals; record audio duration, persisted frame count, queue peaks, journal size, dropped frames and GC activity.
+- Repeat with device unplug/reconnect, slow storage and subscriber stalls.
+- Verify memory reaches a stable envelope after warm-up and that stop/recovery does not retain worker or buffer ownership.
+- Do not lower queue limits or drop Final events as a memory workaround; use explicit backpressure and preserve data.
+
+**K-05 / P2: Core projection and validation remain document-size-scaled**
+
+The performance record attributes the remaining large-document cost to full projection reconstruction, previous projection release and document validation. At 100k utterances the measured Core p95 is 151.7 ms. This is within the current provisional Linux SLO but can become user-visible on slower Windows CPUs; UI rendering is not included.
+
+Action:
+- Add a separate benchmark for patch generation/application, projection, validation and React rendering.
+- Consider reusing unchanged Arc<Segment> projections only if lock state, text runs, speaker metadata and all derived UI fields are proven unchanged.
+- Consider incremental validation only with an invariant-preserving API and differential/property tests against full validation.
+- Keep full validation as the correctness oracle. Do not trade document integrity for a benchmark win.
+
+**K-06 / P2: Memory telemetry must distinguish estimated payload, process RSS and native/WebView memory**
+
+EventPump exposes estimated pending payload bytes, while the application also samples OS available memory. These metrics answer different questions. Label dashboards and logs explicitly; never present the 32 MiB EventPump threshold as a whole-process memory cap. Include process private bytes/RSS, WebView2 process memory, native ASR working set and queue payload estimates as separate series.
+
+#### K.3 Performance and memory refactor decision
+
+1. Preserve the current bounded backpressure and Final-event delivery semantics.
+2. Instrument before optimizing EventPump, StreamStore or React state fan-out.
+3. Prioritize Windows recording memory soak and long-document UI profiling because those are currently unmeasured.
+4. Keep benchmark baselines tied to hardware, OS, build mode, dataset, warmup, sample count and commit SHA.
+5. Require before/after measurements and correctness tests for every performance refactor. A lower allocation count alone is not sufficient if latency, memory retention or data safety regresses.
+
 ---
 
 ## 5. Consolidated finding register
@@ -311,6 +389,12 @@ Refactor and verification:
 | A-06 | P2 | Audio | Frame/time unit types and conversion ownership | Inventory required |
 | R-01 | P1 | Release | Final artifact manifest validation for all formats | Historical, revalidate |
 | R-02 | P2 | Docs | Single acceptance status source and docs freshness CI | Improvement required |
+| K-01 | P2 | EventPump | Per-event timestamp map/locking/age scan hot-path cost | Profile required; no defect proven |
+| K-02 | P2 | Stream UI | InputLevel array mapping and per-flush snapshot allocations | Profile required; optimize only if material |
+| K-03 | P2 | React UI | Session event fan-out and render/heap behavior | Profile required |
+| K-04 | P1-VERIFY | Recording | Target-Windows long-recording RSS envelope unmeasured | Open; device soak required |
+| K-05 | P2 | Core | Full projection rebuild and document validation scale with document size | Measured Linux; incremental refactor gated by correctness |
+| K-06 | P2 | Observability | Payload estimate must not be confused with process memory | Documentation/telemetry clarity required |
 
 ### Previous journal retry findings
 
@@ -346,6 +430,11 @@ Do not treat historical statuses as proof of current-main behavior without check
 | RF-13 | CSS | Repeated tokens/dialog lifecycle/selectors | Coverage-led consolidation |
 | RF-14 | Release | Bash/PowerShell artifact validation drift | Shared manifest and equivalent validators |
 | RF-15 | Docs | Acceptance/review status maintained in multiple places | Single authoritative ledger |
+| RF-16 | EventPump | Per-event queue-age HashMap and lock overhead | Benchmark first; retain correctness and age telemetry |
+| RF-17 | Stream UI | InputLevel mapping and per-frame object allocations | Profile first; preserve immutable snapshot contract |
+| RF-18 | React | Session event fan-out and retained document state | Profile first; extract by ownership, avoid duplicated stores |
+| RF-19 | Core projection | Full projection/validation on large documents | Incremental reuse only with differential tests |
+| RF-20 | Memory telemetry | Payload bytes, process RSS, WebView/native memory conflated | Separate metrics and labels |
 
 ### 6.2 Safe deletion verdict
 
@@ -389,12 +478,14 @@ A code block that looks duplicated may encode different durability, ordering, re
 3. Test IME composition with concurrent ASR Final and Undo/Redo.
 4. Measure 10k/50k/100k utterance UI performance before virtualization changes.
 
-### Gate 5: Maintainability and cleanup
-1. Split Actor and useDocumentSession by ownership boundaries.
-2. Establish contract generation CI.
-3. Inventory EventPump counters and unused state.
-4. Run dead-code, dependency, CSS coverage and package-resource analysis.
-5. Consolidate docs and acceptance ledger.
+### Gate 5: Performance, memory and maintainability
+1. Measure target-Windows recording RSS/private bytes for 60-minute and multi-hour sessions.
+2. Add 1k/10k/50k/100k utterance UI profiling, separate from Core microbenchmarks.
+3. Profile EventPump hot-path accounting and StreamStore allocations before changing either.
+4. Split Actor and useDocumentSession by ownership boundaries only after transition/render behavior is covered.
+5. Establish contract generation CI; inventory counters and unused state.
+6. Run dead-code, dependency, CSS coverage and package-resource analysis.
+7. Consolidate docs and acceptance ledger.
 
 ---
 
@@ -440,6 +531,9 @@ The review document replacement commit is recorded in Git history. A CI run for 
 - Keep the current layered architecture and Rust/Core source-of-truth model.
 - Prioritize data safety, recording recovery, shutdown bounds, audio frame correctness and final-artifact completeness over cosmetic cleanup.
 - Treat Actor/UI state concentration as a maintainability risk, not a reason for a rewrite.
+- Treat EventPump's payload budget as backpressure accounting, not a total memory cap.
+- Require Windows long-recording memory evidence and UI profiling before declaring performance/memory acceptance.
+- Do not implement speculative allocation optimizations without before/after profiling and correctness tests.
 - Avoid merging superficially similar code when failure policy or ordering differs.
 - No production deletion is approved without complete reference and build-configuration analysis.
 - Product release readiness remains **NOT ESTABLISHED** until P0/P1 items and Windows/device acceptance have current, SHA-linked evidence.
