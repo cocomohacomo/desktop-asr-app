@@ -1,7 +1,7 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `7f80ee401c3ad37ddae50e9637e2f7839e9c5e41`  
+基準 main SHA: `e3b60d3200937c1b4d7cd9d583dab209a8869b7b`  
 直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
@@ -328,3 +328,18 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 次スライスとしてRecovery marker reclaim中のOS killを追加。`recovery.marker_reclaim` でtakeover claim取得後・marker unlink前に子プロセスをkillし、marker本体が変わらないこと、再起動側がdead claimantを回収してmarkerを安全に置換できること、pending cleanupとstable guard保持を確認する。
 - この追加は実装中。CI未確認。実機Windows Release受入は別ゲート。
 - 次の残件: backup snapshot/metaの世代単位整合性、journal/owner sidecar/marker/project lockを跨ぐcombined kill scenario、temp/backup/marker residue cleanup方針と試験。Recovery再実行のプロセスkill matrixも継続。
+
+
+## 16. 2026-12-21 更新（PR #151 merge・backup pair kill contract）
+
+- PR #151 squash merge 済み。merge commit: `e3b60d3200937c1b4d7cd9d583dab209a8869b7b`。Rust Linux、Rust Windows、Frontend、Docsはすべて成功。
+- Recovery marker reclaim中のOS killを追加。takeover claim取得後・marker unlink前のkillで元markerを保持し、再起動プロセスがdead claimantを回収してmarkerを置換できることを確認。
+- 次スライスとして、編集journal writerのOS kill matrixを強化。各kill境界でprimaryとbackupを独立にinspectし、少なくとも片方にsnapshot/metaが同じ世代の完全なpairとして残ることを明示的に検証する。片側だけが置換されたbackupは不完全pairとして採用しない。
+- 実装ブランチ: `gpt/p0-2-04-backup-pair-kill-contract-2026-12-21`。CI投入後にLinux/Windowsを確認する。
+- 残課題:
+  1. journal/owner sidecar/active marker/project lockを同一シナリオで跨ぐcombined OS-kill matrix。
+  2. backup snapshot/metaの2ファイルpairを世代単位でpublishする方式の検討。現状は2ファイルの途中状態を許容し、primaryまたはbackupの少なくとも一方の完全pairを保持する設計契約をテストする。
+  3. killで残るtemp/backup/marker/sidecar residueの分類、所有者確認、durable状態確認後の安全なcleanup。
+  4. Recovery適用・保存・source journal cleanupの各段でOS killし、再起動後の再実行が冪等であること。
+  5. Windows Release実機で録音/保存/writer強制終了、OS再起動、disk full/permission/slow storageを検証し、`docs/acceptance-ledger.md` に証跡を記録する。
+- P0-2は上記の横断試験と実機受入が終わるまで完了扱いにしない。
