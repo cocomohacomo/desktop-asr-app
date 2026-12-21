@@ -304,6 +304,8 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 
 - Rust Linux / Windows の両方が `cargo fmt --all --check` で失敗。テスト追加行の `assert_eq!` がrustfmt形式に整形されていなかった。FrontendとDocsは成功。
 - 根本原因レビューで追加の順序バグも検出: primary directory sync後のreopen verificationをwrite transaction closure内に置いたため、検証エラー時に `published.raise(ticket)` が実行されない。既にgeneration Nが公開済みなのに、期限切れの古いwriterがticket floorを通過して上書きできる危険があった。
-- 修正: 永続化とdirectory syncが成功した直後にticket floorを進め、その後に `inspect(path)` によるreadback/hash検証を実施する。readbackが失敗しても古いwriterは必ず拒否される。
-- 回帰テスト `reopen_verification_failure_keeps_the_published_ticket_floor` を追加。post-publication fault後に新世代が復旧でき、事前生成済みの古いwriterがprimary/backupを変更できないことを確認する。
+- 修正: primary metadataのatomic replaceが成功した直後、後続のdirectory sync/readbackより前にticket floorを進める。replace後のどの段階が失敗しても、既に可視化した新世代を古いwriterが上書きできない。
+- 回帰テスト `post_publication_failure_keeps_the_published_ticket_floor` を追加。metadata replace直後・directory sync直後・reopen verification直後の各fault後に、新世代が復旧でき、事前生成済みの古いwriterがprimary/backupを変更できないことを確認する。
 - rustfmt形式へ整形し、同じformat failureを防止。修正commit後にLinux/Windows Rust、Frontend、Docsを同一headで再検証する。
+
+- 追加レビューで、floor更新がdirectory sync後ではreplace後faultに対して遅いことを確認。更新位置をatomic metadata replace直後へ前倒しし、post-replaceの全fault windowを回帰テストに含めた。

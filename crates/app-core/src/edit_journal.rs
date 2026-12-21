@@ -185,9 +185,6 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         fault::point("edit_journal.primary_meta_file_sync")?;
         fault::point("edit_journal.primary_meta")?;
         replace_file(&temp, &meta)?;
-        fault::point("edit_journal.primary_meta_written")?;
-        sync_parent(&meta)?;
-        fault::point("edit_journal.primary_meta_directory_sync")?;
         Ok(())
     })();
     if result.is_err() {
@@ -195,10 +192,14 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
     }
     result?;
 
-    // The primary pair is now atomically published and its parent directory has
-    // been synced. Advance the ordering floor before readback: even if verification
-    // fails, an older detached writer must never overwrite this newer generation.
+    // The atomic metadata replacement makes this generation the visible primary.
+    // Advance the ordering floor before any post-publication operation can fail:
+    // an older detached writer must never overwrite this newer generation.
     published.raise(path, job.ticket);
+
+    fault::point("edit_journal.primary_meta_written")?;
+    sync_parent(&meta)?;
+    fault::point("edit_journal.primary_meta_directory_sync")?;
 
     // Reopen the published pair through the same validation path used at startup.
     // A successful rename alone is not enough: metadata, snapshot bytes and hash
@@ -844,34 +845,46 @@ mod crash_tests {
         );
     }
 
-    /// A failure after durable publication must still fence off older detached writers.
+    /// Any error after primary metadata replacement must fence off older detached writers.
     #[test]
-    fn reopen_verification_failure_keeps_the_published_ticket_floor() {
-        let dir = dir("reopen-floor");
-        let path = dir.join("run-project.vdoc");
-        let older = job(1);
-        let newer = job(2);
-        assert!(older.ticket < newer.ticket, "tickets follow creation order");
+    fn post_publication_failure_keeps_the_published_ticket_floor() {
+        for (index, point) in [
+            "edit_journal.primary_meta_written",
+            "edit_journal.primary_meta_directory_sync",
+            "edit_journal.primary_reopen_verification",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = dir(&format!("publish-floor-{index}"));
+            let path = dir.join("run-project.vdoc");
+            let older = job(1);
+            let newer = job(2);
+            assert!(older.ticket < newer.ticket, "tickets follow creation order");
 
-        fault::arm("edit_journal.primary_reopen_verification", 1);
-        assert!(write(&path, &newer).is_err(), "post-publication fault is reported");
-        assert_eq!(
-            recovered_generation(&dir),
-            2,
-            "newer generation was already durably published"
-        );
+            fault::arm(point, 1);
+            assert!(
+                write(&path, &newer).is_err(),
+                "{point}: post-publication fault is reported"
+            );
+            assert_eq!(
+                recovered_generation(&dir),
+                2,
+                "{point}: newer generation was already published"
+            );
 
-        write(&path, &older).expect("stale writer is ignored after publication");
-        assert_eq!(
-            recovered_generation(&dir),
-            2,
-            "verification failure must not allow regression to the older generation"
-        );
-        assert!(
-            !backup_path(&path).exists(),
-            "stale writer must not touch backup after the publication floor advances"
-        );
-        let _ = std::fs::remove_dir_all(dir);
+            write(&path, &older).expect("stale writer is ignored after publication");
+            assert_eq!(
+                recovered_generation(&dir),
+                2,
+                "{point}: verification failure must not allow regression"
+            );
+            assert!(
+                !backup_path(&path).exists(),
+                "{point}: stale writer must not touch backup"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// P0-2-02: 片付けた記録を、片付けより前に作られた書き手が生き返らせない。
@@ -931,7 +944,10 @@ mod crash_tests {
                 assert_eq!(generation, 2, "{point}: primary は未変更");
             }
             if point == "edit_journal.primary_reopen_verification" {
-                assert_eq!(generation, 3, "{point}: reopen verification is after durable publication");
+                assert_eq!(
+                    generation, 3,
+                    "{point}: reopen verification is after durable publication"
+                );
             }
             // 次の書き込み（再試行）で新しい世代になり、一覧は 1 件のまま。
             write(&path, &job(4)).unwrap();
