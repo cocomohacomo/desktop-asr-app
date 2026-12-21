@@ -1,7 +1,7 @@
 # P0-2 残作業台帳
 
 更新日: 2026-12-21  
-基準 main SHA: `cfc19b733d47c06578136c0908b3d4cc8036bfa0`  
+基準 main SHA: `7f80ee401c3ad37ddae50e9637e2f7839e9c5e41`  
 直近マージ: [PR #145](https://github.com/cocomohacomo/desktop-asr-app/pull/145)
 
 この文書は、編集ジャーナルの永続化・終了・異常終了・再起動復旧に関する P0-2 の残作業を追跡する。CIで確認済みの範囲、未実装の統合、実機でしか確認できない項目を分離し、テスト済みと推測を混同しない。
@@ -279,3 +279,13 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - 次のレビュー観点: backup snapshot/metaの置換境界が別fault pointとしてそれぞれkill試験されること、kill後にprimaryが完全な組としてscanされること、temp residueとbackup pairの許容状態が明文化されていること。
 - P0-2-04残り: file sync/directory sync/reopen faultの独立した境界、backup pairの世代単位publish保証、temp/backup/marker/owner sidecar/project lockの横断kill matrixと安全な残骸cleanup方針。
 - Windows Release実機受入は未実施。CI成功とは別ゲート。
+
+
+## 12. 2026-12-21 更新（PR #147 merge・P0-2-04 sync fault matrix）
+
+- PR #147 squash merge 済み。merge commit: `7f80ee401c3ad37ddae50e9637e2f7839e9c5e41`。head `3c303f09926e4456235efbb94de536164dea7b8e` でDocs、Frontend、Rust Linux、Rust Windowsがすべて成功。
+- backup snapshot/metadataのatomic replace直後（親directory sync前）の障害点を分離し、primaryの最後の完全世代が維持されることをテスト。
+- 次スライスではfile sync完了後とdirectory sync完了後の障害点を個別追加。対象: backup snapshot、backup metadata、primary metadata。既存 `every_crash_point_keeps_the_last_good_generation` とOS子プロセスkill matrixが `fault::record` から自動収集する。
+- 実装コミット: `d89b8650de71a3044a9e179e53a531c5a0a6ad99`。CI未確認。
+- 対象ブランチ: `gpt/p0-2-04-sync-reopen-fault-matrix-2026-12-21`。
+- 残り: reopen verificationの独立障害点、owner sidecar/marker/project lockとの横断kill matrix、許容残骸の検査。Windows実機Release受入は別ゲート。
