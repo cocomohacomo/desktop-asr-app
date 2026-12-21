@@ -19,12 +19,14 @@
 
 ## 現行 main の自動検査 baseline（2026-12-21）
 
-| 検査 | 結果 | main SHA | Workflow run | 証跡 |
+| 検査 | 結果 | 対象 SHA | Workflow run | 証跡 |
 |---|---|---|---|---|
-| CI（Linux Rust・Windows Rust・Frontend） | PASS | `dade4633bd019318d015ddcc7b3f48a02d51a7d2` | [#50819469365](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50819469365) | 3 job すべて success |
-| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `c429178b0a87a4e2e3b0af9be8a538e0df386b94` | [#50819008070](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50819008070) | job success。`dade463` は Rust の書式だけの変更で Docs 対象を変えていない |
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `4ea620c5e60c71d91f52a87b5d1817b9fa28e37b`（最後のコード変更） | [#50823846281](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50823846281) | 3 job すべて success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `4ea620c5e60c71d91f52a87b5d1817b9fa28e37b` | [#50823846143](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50823846143) | job success |
 
-この baseline は自動検査の証跡だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、この main SHA の実機 PASS を意味しない。P0-07 の手順は `p0-07-windows-acceptance-procedure.md`、性能の目標値（暫定）は `performance.md`「性能の目標値」。
+読み方: main の先頭がこの表の SHA より新しく、その差分が `docs/` だけのときは、コードの CI は上の run が有効（CI は Rust・UI に変更が無いと走らない）。差分にコードが含まれるなら、この表を更新するまで baseline は古い。現行 main の SHA は `git log -1 origin/main` で確かめる。
+
+この baseline は自動検査の証跡だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、この SHA の実機 PASS を意味しない。P0-07 の手順は `p0-07-windows-acceptance-procedure.md`、性能の目標値（暫定）と実測は `performance.md`「性能の目標値」。
 
 ## 実機の項目
 

@@ -512,3 +512,26 @@ P0-05 残存物の状態表（現在の扱い）:
 | P1-02 性能 SLO | `performance.md`「性能の目標値」に暫定値を定義。Windows 対象機の実測で確定する |
 | R5-001 台帳同期 | `acceptance-ledger.md` の baseline を `dade463`（CI）・`c429178`（Docs）へ更新。Deep Review の R2-002・R3-002/003・R5-001 の状態を更新 |
 | Windows のリーク検証 | 未了。`/proc` を使う試験は Linux のみ。Windows は P0-07 の L-03（タスク マネージャー）で確かめる |
+
+## 現在の状態（正本、2026-12-21、`4ea620c` 時点）
+
+この節が P0-2・P1 の**現在の状態の正本**。上の各節と補遺は経緯の記録で、そこに残る「未実装」「残り」は、この表に載っていなければ解消済み。
+
+| ID | 状態 | 実装 SHA | 確かめるテスト・道具 | CI run | 未解決・実機との境界 |
+|---|---|---|---|---|---|
+| P0-01〜04 編集・ASR の kill matrix | 完了 | `bd3dd05` 以前 | `shutdown_kill_restart_recovers_the_durable_edit_journal`、`asr_recovery_kill_tests` | #50823846281 | 本物の強制終了は P0-07 K-01〜04・R-01〜03 |
+| P0-05 残存物の扱い | 完了（fail-closed） | 補遺 4 | 補遺 4 の表 | 同上 | なし |
+| P1-01 同一プロジェクトの同時取得 | 完了 | `4ea620c` | `contended_project_has_exactly_one_writer_when_opened_concurrently`（同時 OpenProject、書き手ちょうど 1、読み取り専用の保存は拒否・バイト列不変、引き継ぎ） | 同上 | なし |
+| P1-01 複数プロジェクトの並行 | 完了 | `4ea620c` | `parallel_projects_stay_independent_across_concurrent_saves_and_shutdowns`、`two_instances_keep_projects_and_journals_independent` | 同上 | 異なるプロジェクトの古い占有印の回収は `shutdown_kill_restart…` の kill 段で確認 |
+| P1-01 長時間の繰り返し | 完了（Linux） | `7ada54d` | `repeated_start_edit_shutdown_does_not_leak_threads`（`VDOC_STRESS_CYCLES`） | 同上 | Windows のスレッド・ハンドル・private bytes は P0-07 L-03 |
+| P1-02 性能 | 目標値（暫定）と Linux 実測あり | `4ea620c` | `edit_bench`（p50/p95/p99、1 万・5 万・10 万）、`startup_scan_of_200_journals…`（CI で常時） | 同上 | UI の 1 画面スクロール、長時間録音の RSS 増加率、EventPump 滞留は未測定。確定は Windows 対象機 |
+| P1-04 実 I/O 失敗からの再試行 | 完了 | `4ea620c` | `actor_rewrites_the_journal_after_a_real_write_failure`（失敗 2 回以上を事実で待つ。sleep なし） | 同上 | 容量不足・権限・切断の本物は P0-07 S-01〜07 |
+| P1-05 型付きストレージエラー | 保存経路は完了 | `c429178`・`4ea620c` | `classifies_common_storage_failures`、`retries_only_transient_failures_a_bounded_number_of_times`、`failure_before_replace_is_a_typed_save_failure…`、`io_failures_carry_their_storage_kind…` | 同上 | 下の「設計判断」 |
+| R-10 保存失敗の理由の取り違え | 完了 | `4ea620c` | `editorState.test.ts`「保存失敗の理由は今回の保存を始めた後の通知だけ」 | 同上 | なし |
+| R-11 保存の 3 状態 | 完了 | `4ea620c` | 置き換え前: `failure_before_replace…`、置き換え後の未確認・確認済み: `rename_success_with_unconfirmed_directory_sync…`、vdoc の `failure_after_replace…` | 同上 | なし |
+| P0-07 Windows 実機受け入れ | 未実施 | — | `p0-07-windows-acceptance-procedure.md` | — | 実機が必要 |
+
+設計判断（P1-05 の範囲）:
+- 一時的な失敗（割り込み・使用中）だけを、保存と記録の置き換え（rename）で最大 3 回（合計 210 ms）やり直す。空き不足・権限・見つからないはやり直さず、すぐ種類付きで伝える。
+- 編集の記録（バックグラウンド）は種類によらず次の周期で書き直す（毎周期の費用が小さく、利用者の操作を待たせないため）。失敗の文言は同じ分類で作るが、型は呼び出し側に渡していない（呼び出し側は記録して再試行するだけで、種類で分岐する処理が無い）。バックアップ・設定・辞書の書き込みも同様に文字列のまま。種類で案内を変える必要が出たときに `VdocError.storage` と同じ形で広げる。
+- 開いた結果が読み取り専用のときは、反映前の「編集できる」状態の ProjectChanged を出さない（画面が一瞬編集可能に見えない）。
