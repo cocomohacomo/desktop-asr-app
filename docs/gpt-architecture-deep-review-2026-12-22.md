@@ -522,7 +522,7 @@ For Claude ledger/documentation commit `cda746381b7d95f70ada5ac7afbfc32ac178ccce
 
 These runs establish the results for their respective commits and workflows only. They do not establish Windows hardware acceptance, WebView2 performance, clean installer acceptance, or the status of later commits.
 
-The review document replacement commit is recorded in Git history. A CI run for that documentation commit was not available at the time this document was regenerated.
+The review document replacement commit `bc17b5100a194e08951af807929c82d19289629f` and this performance/memory integration commit `37182bcf4b7bb782016cdb37abedd3b9bb71eb52` are recorded in Git history. No push-triggered workflow run was returned for the latest integration commit at verification time; CI status is therefore unconfirmed.
 
 ---
 
