@@ -389,6 +389,8 @@ fn primary_description(recovery: &Path) -> Option<String> {
         path.extension().is_some_and(|ext| ext == "vdoc")
             && !path.with_extension("").to_string_lossy().ends_with(".bak")
     })?;
+    // 中身と情報の組が揃ったもの（ハッシュが一致）だけを見る。書き込みの途中は None。
+    journal::inspect(&entry.path()).ok()?;
     vdoc::open(&entry.path()).ok()?.metadata.description
 }
 

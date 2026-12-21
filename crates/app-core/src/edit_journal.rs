@@ -522,7 +522,7 @@ pub fn scan(dir: &Path, skip: &str) -> Vec<EditRecovery> {
         .collect()
 }
 
-fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
+pub(crate) fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
     let meta: EditJournalMeta = std::fs::read(meta_path(path))
         .map_err(|e| format!("記録の情報を読めません: {e}"))
         .and_then(|b| {
