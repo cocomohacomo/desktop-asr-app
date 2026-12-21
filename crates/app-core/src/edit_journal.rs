@@ -181,8 +181,8 @@ pub fn write(path: &Path, job: &EditJournalWrite) -> Result<(), String> {
         file.write_all(&body).map_err(|e| e.to_string())?;
         fault::point("edit_journal.primary_meta_sync")?;
         file.sync_all().map_err(|e| e.to_string())?;
-        fault::point("edit_journal.primary_meta_file_sync")?;
         drop(file);
+        fault::point("edit_journal.primary_meta_file_sync")?;
         fault::point("edit_journal.primary_meta")?;
         replace_file(&temp, &meta)?;
         fault::point("edit_journal.primary_meta_written")?;
