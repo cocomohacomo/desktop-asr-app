@@ -786,7 +786,10 @@ mod tests {
             let dir = dir(&format!("claim-kill-{point}"));
             let path = dir.join("recording.claim");
             let mut child = crate::child_process::spawn(TEST, "claim", &dir, Some(point));
-            assert!(child.wait_reached(), "{point}: child did not reach fault point");
+            assert!(
+                child.wait_reached(),
+                "{point}: child did not reach fault point"
+            );
             assert!(
                 appended_path(&path, ".guard").is_file(),
                 "{point}: child must hold the stable OS guard"
