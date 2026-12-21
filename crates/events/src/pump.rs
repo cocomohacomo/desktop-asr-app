@@ -399,7 +399,8 @@ impl<E: Send + 'static> EventPump<E> {
                         // behind this event must still be delivered.
                         let _ = catch_unwind(AssertUnwindSafe(|| on_panic(payload)));
                     }
-                    worker_shared.completed.store(sequence, Ordering::Release);
+                    // Publish completion only after every metric for this event is settled:
+                    // `drain()` returns on `completed`, so stats read afterwards must be final.
                     let bytes = worker_shared
                         .queued_at
                         .lock()
@@ -411,6 +412,7 @@ impl<E: Send + 'static> EventPump<E> {
                         .fetch_sub(bytes, Ordering::AcqRel);
                     worker_shared.completed_count.fetch_add(1, Ordering::AcqRel);
                     worker_shared.pending.fetch_sub(1, Ordering::AcqRel);
+                    worker_shared.completed.store(sequence, Ordering::Release);
                     {
                         // 待っている投入側を起こす（判定と待機は sender のロック下なので取りこぼさない）。
                         let _sender = worker_shared

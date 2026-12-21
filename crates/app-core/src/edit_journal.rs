@@ -414,7 +414,10 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     ];
     let mut first_error = None;
     for candidate in paths {
-        if let Err(error) = std::fs::remove_file(candidate)
+        let removed = fault::point("edit_journal.remove")
+            .map_err(std::io::Error::other)
+            .and_then(|()| std::fs::remove_file(candidate));
+        if let Err(error) = removed
             && error.kind() != std::io::ErrorKind::NotFound
             && first_error.is_none()
         {
@@ -1029,6 +1032,32 @@ mod crash_tests {
             assert!(!dead.exists(), "終わった実行の一時ファイルは消す");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P0-04: 片付けの各削除が I/O エラーで失敗しても、失敗を返し、古い世代を採らず、
+    /// 再実行で残りが消える。
+    #[test]
+    fn failed_cleanup_reports_and_retries_without_resurrecting_older_generations() {
+        for nth in 1..=4 {
+            let dir = dir("cleanup-fail");
+            let path = dir.join("run-project.vdoc");
+            write(&path, &job(1)).unwrap();
+            write(&path, &job(2)).unwrap();
+            fault::fail_from("edit_journal.remove", nth);
+            assert!(remove(&path).is_err(), "{nth}: 失敗を返す");
+            fault::disarm();
+            for item in scan(&dir, "never-skip") {
+                if let Ok(meta) = item.meta {
+                    assert_eq!(meta.seq, 2, "{nth}: 古い世代を採らない");
+                }
+            }
+            remove(&path).unwrap();
+            assert!(
+                std::fs::read_dir(&dir).unwrap().next().is_none(),
+                "{nth}: 再実行で残りが消える"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

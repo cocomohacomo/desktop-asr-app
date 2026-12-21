@@ -49,11 +49,62 @@ fn paths(work: &Path) -> Paths {
     }
 }
 
+/// 16 kHz・モノラルの WAV（認識結果を置く音声の時間軸）。
+fn write_wav(path: &Path, frames: u32) {
+    let rate: u32 = 16_000;
+    let data_len = frames * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..frames {
+        bytes.extend_from_slice(&i16::try_from(i % 1_000).unwrap().to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// 実データ相当の確定イベント（本文・時刻・話者を持つ）。
+fn recognized_final() -> AsrEvent {
+    let mut event = AsrEvent::new(EventKind::Final, "こんにちは世界");
+    event.seq = 1;
+    event.t0 = 0.5;
+    event.t1 = 1.5;
+    event.speech_t0 = 0.5;
+    event.speech_t1 = 1.5;
+    event.speaker = Some("spk1".into());
+    event.speaker_name = Some("Speaker 1".into());
+    event
+}
+
+/// 復旧の結果として比べる内容（本文・時刻・話者・話者一覧）。
+fn content(project: &Path) -> String {
+    let opened = vdoc::open(project).unwrap();
+    format!("{:?}\n{:?}", opened.document.segments(), opened.speakers)
+}
+
 /// 親: Active の binding を持つ保存済みプロジェクトと、所有された ASR journal を作る。
 fn fixture(work: &Path) -> String {
     std::fs::create_dir_all(work.join("asr")).unwrap();
     let p = paths(work);
     let mut core = empty_core();
+    let wav = work.join("audio.wav");
+    write_wav(&wav, 32_000);
+    let track = crate::recognition::AudioTrack::open_source(audio::AudioSource {
+        path: wav,
+        slice: None,
+        extension: Some("wav".into()),
+    })
+    .unwrap();
+    core.set_audio(Some(track));
     let created = core.execute(&Command::CreateSpeaker {
         name: "Speaker 1".into(),
     });
@@ -63,9 +114,7 @@ fn fixture(work: &Path) -> String {
     let (job_id, generation) = ("job0000000000001", 7);
     let owner = JournalOwner::new(project_id.clone(), job_id, generation).unwrap();
     let mut journal = DurableEventJournal::open_owned(&p.journal, &owner).unwrap();
-    journal
-        .append(generation, &AsrEvent::new(EventKind::Final, ""))
-        .unwrap();
+    journal.append(generation, &recognized_final()).unwrap();
     let journal_id = journal.journal_id().unwrap().to_owned();
     let session_id = journal.session_id().unwrap().to_owned();
     std::fs::write(
@@ -151,7 +200,16 @@ fn recover(work: &Path, expect_done: bool) {
         "{notice:?}"
     );
     let cursor = durable_cursor(&p.project, &journal_id);
-    let segments = vdoc::open(&p.project).unwrap().document.segments().len();
+    let recovered = content(&p.project);
+    assert!(
+        recovered.contains("こんにちは世界"),
+        "認識結果の本文が戻る: {recovered}"
+    );
+    assert_eq!(
+        recovered.matches("こんにちは世界").count(),
+        1,
+        "二重に適用しない"
+    );
 
     // もう一度復旧しても二重適用しない（拒否されるか、何も進めない）。
     let again = handle.execute(Command::RecoverAsrJournal {
@@ -165,8 +223,9 @@ fn recover(work: &Path, expect_done: bool) {
     }
     assert_eq!(durable_cursor(&p.project, &journal_id), cursor);
     assert_eq!(
-        vdoc::open(&p.project).unwrap().document.segments().len(),
-        segments
+        content(&p.project),
+        recovered,
+        "本文・時刻・話者が変わらない"
     );
     assert!(p.journal.exists() && p.owner.exists(), "source は残す");
     handle.shutdown();

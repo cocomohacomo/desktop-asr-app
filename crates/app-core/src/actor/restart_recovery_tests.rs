@@ -302,6 +302,48 @@ fn restart_and_recover_until(work: &Path, expected: &str, stop_after_apply: bool
     );
 }
 
+/// 子: 保存の後・片付けの前に落ちた実行の記録を見つけ、元を上書きしない扱いを確かめ、
+/// 片付けを再実行する。
+fn after_save_restart(work: &Path) {
+    let (recovery, data, vdoc) = paths(work);
+    let saved = std::fs::read(&vdoc).unwrap();
+    let app = App::start_with(&data, Duration::from_secs(3600));
+    let candidates = app.wait_for("片付け前の記録", |event| match event {
+        CoreEvent::RecoveriesChanged { recoveries } if !recoveries.is_empty() => {
+            Some(recoveries.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(candidates.len(), 1);
+    let found = journal::scan(&recovery, "never-skip");
+    let meta = found[0].meta.clone().expect("記録は完全な組");
+    // 戻しても保存した内容を失わない: 元に重ねるのは記録が保存と同じ内容のときだけ。
+    // 基準が変わっていれば新しいプロジェクトとして戻す（元を上書きしない）。
+    if matches!(
+        journal::restore_mode(&meta),
+        journal::EditRestore::OverOriginal(_)
+    ) {
+        assert_eq!(
+            vdoc::open(&found[0].path).unwrap().metadata,
+            vdoc::open(&vdoc).unwrap().metadata,
+            "元に重ねる記録は保存した内容と同じ"
+        );
+    }
+    app.run(Command::DeleteRecovery {
+        recovery_id: candidates[0].id.clone(),
+    });
+    assert!(
+        journal::scan(&recovery, "never-skip").is_empty(),
+        "片付けの再実行"
+    );
+    assert_eq!(
+        std::fs::read(&vdoc).unwrap(),
+        saved,
+        "保存した .vdoc は変わらない"
+    );
+    app.handle.shutdown();
+}
+
 fn work_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "app-core-restart-recovery-{label}-{}",
@@ -358,6 +400,7 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
             "save-hang" => save_hang_then_shutdown(&work),
             "restart:unsaved" => restart_and_recover(&work, "unsaved"),
             "restart:gen-1" => restart_and_recover(&work, "gen-1"),
+            "after-save-restart" => after_save_restart(&work),
             "apply-kill:gen-1" => restart_and_recover_until(&work, "gen-1", true),
             "restart:gen-3" => restart_and_recover(&work, "gen-3"),
             other => panic!("unknown child scenario: {other}"),
@@ -394,7 +437,35 @@ fn shutdown_kill_restart_recovers_the_durable_edit_journal() {
         before,
         "永続化前の強制終了で元の .vdoc は変わらない"
     );
-    crate::child_process::spawn(TEST, "restart:gen-1", &work, None).wait_success();
+    // P0-02: 保存が永続化された後・記録の片付けの前に強制終了する。保存した内容は残り、
+    // 記録も残る。次のプロセスは元の .vdoc を上書きしない扱い（新しいプロジェクトとして戻す）
+    // を選び、片付けを再実行できる。
+    let mut saved = crate::child_process::spawn(
+        TEST,
+        "apply-kill:gen-1",
+        &work,
+        Some("edit_journal.after_save_cleanup"),
+    );
+    assert!(saved.wait_reached(), "保存の後の片付けの前に来ない");
+    saved.kill();
+    assert_eq!(
+        vdoc::open(&work.join("meeting.vdoc"))
+            .unwrap()
+            .metadata
+            .description
+            .as_deref(),
+        Some("gen-1"),
+        "永続化した保存は残る"
+    );
+    crate::child_process::spawn(TEST, "after-save-restart", &work, None).wait_success();
+    // 開かなかったので古いロックは残る。所有者が無いので取り戻せる。
+    let owner = crate::lock::Owner::current();
+    let crate::lock::Acquired::Owned(reclaimed) =
+        crate::lock::acquire(&work.join("meeting.vdoc"), &owner)
+    else {
+        panic!("強制終了した実行のロックを取り戻せる");
+    };
+    crate::lock::release(&reclaimed, &owner);
     assert!(!lock.exists());
     let _ = std::fs::remove_dir_all(work);
 

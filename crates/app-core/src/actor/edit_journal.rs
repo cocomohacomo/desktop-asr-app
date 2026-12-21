@@ -281,6 +281,8 @@ impl Actor {
 
     /// 保存できた: 復旧に使った記録を片付ける。
     pub(super) fn journal_after_save(&mut self) {
+        // 故障注入点: 保存は永続化済み、記録の片付けはまだ（この間の強制終了の試験）。
+        let _ = crate::fault::point("edit_journal.after_save_cleanup");
         for path in std::mem::take(&mut self.journal.applied) {
             if let Err(e) = journal::remove(&path) {
                 eprintln!("desktop-asr: 復旧に使った編集の記録を片付けられません: {e}");

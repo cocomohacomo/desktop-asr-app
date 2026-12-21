@@ -468,3 +468,11 @@ P0-05 残存物の状態表（現在の扱い）:
 | ASR journal・owner sidecar | binding と所有者が一致するときだけ復旧に使う | 自動では消さない |
 
 - 未実施: P0-07 Windows 実機受入（CI では代替できない。`docs/acceptance-ledger.md` に試験 SHA・成果物 SHA-256・手順・結果を記録する）。P1（複数 project 競合・性能・リソースリーク・ストレージ異常・型付きエラー）は未着手。
+
+### 補遺 4（GPT 精査 2026-12-21 への対応）
+
+- EventPump の完了通知の順序: `completed` を、pending 件数・payload bytes・queued_at の更新を全て終えた後に公開するよう変えた（`crates/events/src/pump.rs`）。`drain()` は `completed` で戻るため、戻った後の統計が一時的に食い違う実装上の問題だった（Windows CI の `metrics_cover_accepted_handler_in_flight_and_payload_release`・`slow_actor_consumer_exposes_backlog_in_both_layers_without_losing_finals` の間欠失敗の原因）。
+- P0-02 保存の永続化後・片付け前の強制終了: fault point `edit_journal.after_save_cleanup`（`journal_after_save` の先頭）で止めて強制終了する段を追加した。保存した内容は残り、記録も完全な組で残る。次のプロセスは候補を再検出し、元に重ねるのは記録が保存と同じ内容のときだけ（基準が変われば新しいプロジェクトとして戻す）であることを確かめ、片付けを再実行して保存済みの .vdoc を変えずに終える。古いロックは所有者が無いので取り戻せる（`shutdown_kill_restart_recovers_the_durable_edit_journal` の after-save 段）。補遺 2 の「保存の永続化の後・片付けの前」の記述は、この試験で裏付けた。
+- P0-04 片付けの実際の失敗: fault point `edit_journal.remove` で各削除を I/O エラーにしても、失敗を返し、古い世代を採らず、再実行で残りが消える（`failed_cleanup_reports_and_retries_without_resurrecting_older_generations`）。Windows の使用中ファイル・PermissionDenied の実際の発生は P0-07 の実機受入で確かめる。
+- ASR Recovery の実データ相当: kill matrix の fixture を、音声の時間軸（16 kHz WAV）を持つプロジェクトと、本文・時刻・話者を持つ確定イベントに変えた。復旧後に本文が 1 回だけ入り、再度の復旧で本文・時刻・話者・話者一覧が変わらないことを比べる（`killed_asr_recovery_restarts_from_the_retained_journal`）。
+- 未着手（GPT 精査の P1・統合管理）: 複数 project 競合 stress、リソースリーク、ストレージ異常の自動回復、型付きエラー、長文書性能 SLO、TermGrid の keyboard/ARIA、PR #130 の再適用、PR #138・#95 の整理、旧 Deep Review・受け入れ台帳の SHA 同期。
