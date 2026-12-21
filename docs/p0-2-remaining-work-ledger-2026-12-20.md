@@ -286,6 +286,6 @@ P0-2は次のすべてを満たすまで完了扱いにしない。
 - PR #147 squash merge 済み。merge commit: `7f80ee401c3ad37ddae50e9637e2f7839e9c5e41`。head `3c303f09926e4456235efbb94de536164dea7b8e` でDocs、Frontend、Rust Linux、Rust Windowsがすべて成功。
 - backup snapshot/metadataのatomic replace直後（親directory sync前）の障害点を分離し、primaryの最後の完全世代が維持されることをテスト。
 - 次スライスではfile sync完了後とdirectory sync完了後の障害点を個別追加。対象: backup snapshot、backup metadata、primary metadata。既存 `every_crash_point_keeps_the_last_good_generation` とOS子プロセスkill matrixが `fault::record` から自動収集する。
-- 実装コミット: `d89b8650de71a3044a9e179e53a531c5a0a6ad99`。CI未確認。
+- 実装コミット: `d89b8650de71a3044a9e179e53a531c5a0a6ad99`。追加レビューでWindowsのopen handle中にtemp削除を試みる順序を検出し、file sync後にhandleを閉じてからfault pointへ進むよう修正（`767d4b149bf2cae238d869f45364b8d898019e02`）。primary metadata file-sync直後はbackup世代2を必須とし、directory-sync完了後は新世代を許容する期待値を整理（`1866149da00fc8e2a9f486847829d1dcef3c971d`、`f045e33de9b8a24f0663eb5724cd3f7b2fdf65b1`）。CI未確認。
 - 対象ブランチ: `gpt/p0-2-04-sync-reopen-fault-matrix-2026-12-21`。
 - 残り: reopen verificationの独立障害点、owner sidecar/marker/project lockとの横断kill matrix、許容残骸の検査。Windows実機Release受入は別ゲート。
