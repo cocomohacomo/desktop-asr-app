@@ -821,10 +821,13 @@ mod crash_tests {
         );
         for (label, result) in [("primary", primary), ("backup", backup)] {
             if let Ok(meta) = result {
-                let pair_path = if label == "primary" { path } else { &backup_path };
-                let opened = vdoc::open(pair_path).unwrap_or_else(|error| {
-                    panic!("{point}: {label} snapshotを開けない: {error}")
-                });
+                let pair_path = if label == "primary" {
+                    path
+                } else {
+                    &backup_path
+                };
+                let opened = vdoc::open(pair_path)
+                    .unwrap_or_else(|error| panic!("{point}: {label} snapshotを開けない: {error}"));
                 assert_eq!(
                     opened.meta.title, meta.title,
                     "{point}: {label} snapshot/metaの世代が違う"
