@@ -500,3 +500,15 @@ P0-05 残存物の状態表（現在の扱い）:
 | PR #138 | 置き換え済み | 同じ保証を `any_unfinished_shutdown_work_keeps_the_project_lock` と `late_writer_cannot_resurrect_a_removed_journal` が現行の API で確かめる。PR は旧 API のため閉じてよい。 |
 | PR #95 | 文書のみ | 2026-12-17 時点のレビュー記録。指摘は後続の台帳で追跡済み。 |
 | P0-07 Windows 実機受け入れ | 未了 | 実機が必要。 |
+
+## 補遺 8: GPT レビュー（af6610e 時点）への対応（2026-12-21）
+
+| 指摘 | 対応 |
+|---|---|
+| P1-05 / R-01 型付きエラー・重複 | 分類は `vdoc::storage_error` の 1 か所だけ（app-core は再公開）。`VdocError.storage` に種類を持たせ、保存失敗の Notice を `saveFailedFull`・`saveFailedDenied`・`saveFailedBusy`・`saveFailedMissing` に分け、UI は種類ごとの案内と次の操作を出す |
+| R-02 Interrupted | `Busy` から外し `Other` に。再試行の判断は `StorageProblem::is_transient` で分類と別に行う |
+| P1-04 / R-03 実 I/O 失敗の統合試験 | `actor_rewrites_the_journal_after_a_real_write_failure`: 置き場をファイルに置き換えて Actor の書き手を実際に失敗させ、戻した後の周期で同じ変更が書かれる |
+| P1-01 同一プロジェクトの競合 stress | `contended_project_has_one_writer_across_concurrent_shutdowns`: 毎周期 1 つだけが書き手、もう片方は読み取り専用、同時終了後に占有印が残らない（`VDOC_STRESS_CYCLES=100` で通過） |
+| P1-02 性能 SLO | `performance.md`「性能の目標値」に暫定値を定義。Windows 対象機の実測で確定する |
+| R5-001 台帳同期 | `acceptance-ledger.md` の baseline を `dade463`（CI）・`c429178`（Docs）へ更新。Deep Review の R2-002・R3-002/003・R5-001 の状態を更新 |
+| Windows のリーク検証 | 未了。`/proc` を使う試験は Linux のみ。Windows は P0-07 の L-03（タスク マネージャー）で確かめる |

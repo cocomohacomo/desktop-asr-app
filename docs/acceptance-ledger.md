@@ -17,14 +17,14 @@
 - 下の BLOCKED / NOT RUN の P1（AUD-DEVICE-02・03、ED-DEVICE-03・04、UI-DEVICE-01〜04 など）が残る。
 - 再試験で見つけた要確認の点（ミニウィンドウを開いたままの IME、録音中のデバイス変更、改名後の上書きインストール）は `cursor-remaining-verification-2026-12-19.md` §4 の「セッション（2026-12-19 21:46–22:20 JST、bf83387 の Release）」に書いた。
 
-## 現行 main の自動検査 baseline（2026-12-20）
+## 現行 main の自動検査 baseline（2026-12-21）
 
 | 検査 | 結果 | main SHA | Workflow run | 証跡 |
 |---|---|---|---|---|
-| CI（Linux Rust・Windows Rust・Frontend） | PASS | `392538f31bff9a73d716924deca680a4cb3639cb` | [#50588466666](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50588466666) | 3 job すべて success |
-| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `4f6b4ccfbe44896b627cdc76580bc79c610db4ad`（PR #120 head） | [#50587980052](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50587980052) | job success。mainのDocs対象ファイルは同一内容 |
+| CI（Linux Rust・Windows Rust・Frontend） | PASS | `dade4633bd019318d015ddcc7b3f48a02d51a7d2` | [#50819469365](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50819469365) | 3 job すべて success |
+| Docs（Markdown link/anchor・ASR bundle tests） | PASS | `c429178b0a87a4e2e3b0af9be8a538e0df386b94` | [#50819008070](https://github.com/cocomohacomo/desktop-asr-app/actions/runs/50819008070) | job success。`dade463` は Rust の書式だけの変更で Docs 対象を変えていない |
 
-この baseline は自動検査の証跡だけを示す。Docs runはPR #120 headで実行され、PR #121はDocs対象ファイルを変更していない。PR #128の書き出しパス変更は未マージのため含まない。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、main SHA `392538f3` の実機 PASS を意味しない。
+この baseline は自動検査の証跡だけを示す。実機項目の PASS は引き続き各行の試験 SHA と成果物にのみ有効であり、この main SHA の実機 PASS を意味しない。P0-07 の手順は `p0-07-windows-acceptance-procedure.md`、性能の目標値（暫定）は `performance.md`「性能の目標値」。
 
 ## 実機の項目
 
