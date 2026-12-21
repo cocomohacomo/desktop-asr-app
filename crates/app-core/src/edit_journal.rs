@@ -1095,20 +1095,18 @@ mod crash_tests {
                 "combined-write" => {
                     crate::recovery::create_active_marker(&path, &owner)
                         .expect("combined writer publishes recording marker");
-                    let crate::lock::Acquired::Owned(_lock) = crate::lock::acquire(&path, &owner)
-                        .expect("combined writer acquires project lock")
-                    else {
-                        panic!("combined writer must own project lock");
+                    let _lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("combined writer must own project lock, got {other:?}"),
                     };
                     write(&path, &job(3)).unwrap();
                 }
                 "combined-recover" => {
                     let marker = crate::recovery::create_active_marker(&path, &owner)
                         .expect("restart reclaims dead recording marker");
-                    let crate::lock::Acquired::Owned(lock) = crate::lock::acquire(&path, &owner)
-                        .expect("restart reclaims dead project lock")
-                    else {
-                        panic!("restart must own project lock");
+                    let lock = match crate::lock::acquire(&path, &owner) {
+                        crate::lock::Acquired::Owned(lock) => lock,
+                        other => panic!("restart must own project lock, got {other:?}"),
                     };
                     let generation = recovered_generation(&work);
                     assert!(
