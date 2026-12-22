@@ -142,6 +142,8 @@ export interface LibrariesScreenProps {
   /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
   /** エンジンの状態（設定の「エンジン」に出す）。 */
   status?: StatusView | null;
+  /** 編集中のプロジェクトの名前（設定の「〇〇のみ」の見出し）。 */
+  projectName?: string | null;
   /** キーボードショートカットの変更。 */
   keyBindings?: KeyBinding[];
   /** 自動保存・バックアップ間隔。 */
@@ -179,6 +181,7 @@ export function LibrariesScreen({
   backups = null,
   askExportPath,
   notify,
+  projectName = null,
 }: LibrariesScreenProps) {
   const [selectedDict, setSelectedDict] = useState(
     dictionaries.find((d) => !d.common)?.id ?? dictionaries[0]?.id ?? "",
@@ -648,6 +651,7 @@ export function LibrariesScreen({
           askPath={askPath}
           onCommand={onCommand}
           onOpenLibrary={(next) => nav.onLibrary(next)}
+          projectName={projectName ?? null}
         />
       )}
     </WorkspaceShell>

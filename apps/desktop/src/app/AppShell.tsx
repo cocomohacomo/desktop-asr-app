@@ -572,6 +572,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       {screen === "libraries" && (
         <LibrariesScreen
+          projectName={session.project?.name ?? null}
           tab={libraryTab}
           voiceprints={session.voiceprints}
           dictionaries={session.dictionaries}

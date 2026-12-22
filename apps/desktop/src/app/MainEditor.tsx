@@ -1557,6 +1557,7 @@ export function MainEditor({
         {settingsOpen && (
           <SettingsPanel onClose={() => setSettingsOpen(false)}>
             <AsrSettingsPane
+              projectName={session.project?.name ?? null}
               settings={session.asrSettings}
               features={session.features}
               voiceprints={session.voiceprints}

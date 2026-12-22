@@ -50,20 +50,20 @@ describe("AsrSettingsPane", () => {
     }
   });
 
-  it("範囲は大分類（このパソコンの好み・アプリ共通）にまとめ、項目のバッジは出さない", () => {
+  it("範囲は大分類（編集中のプロジェクトのみ・全プロジェクト共通）にまとめ、項目のバッジは出さない", () => {
     const html = render(true);
-    for (const label of ["このパソコンの好み", "アプリ共通"]) {
+    for (const label of ["編集中のプロジェクトのみ", "全プロジェクト共通"]) {
       expect(html).toContain(`>${label}</h2>`);
     }
     expect(html).not.toMatch(/_badge-(pc|app|project)_/);
     // テーマとフォントは「表示」の中のまとまり
     expect(html).toContain('aria-label="テーマとフォント"');
     expect(html).not.toContain('aria-label="テーマとフォント"><h2');
-    expect(html).toContain('aria-label="このプロジェクト"');
-    expect(html).toContain('aria-label="すべてのプロジェクトの既定"');
+    expect(html).toContain('aria-label="認識"');
+    expect(html).toContain('aria-label="全プロジェクト共通の既定"');
     // 英語モデル・話者識別・正文化の既定は、エンジンの節でなく各節の「既定」に一度だけ置く
-    expect(html.match(/aria-label="アプリ共通の既定: 英語モデル"/g)).toHaveLength(1);
-    expect(html.match(/aria-label="アプリ共通の既定: 話者識別"/g)).toHaveLength(1);
+    expect(html.match(/aria-label="全プロジェクト共通の既定: 英語モデル"/g)).toHaveLength(1);
+    expect(html.match(/aria-label="全プロジェクト共通の既定: 話者識別"/g)).toHaveLength(1);
     expect(html).toContain('role="switch"');
   });
 });

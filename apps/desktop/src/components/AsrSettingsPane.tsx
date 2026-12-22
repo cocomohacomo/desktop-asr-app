@@ -31,6 +31,7 @@ import {
   X,
   type LucideIcon,
   History,
+  FolderOpen,
 } from "lucide-react";
 import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
 import {
@@ -120,6 +121,8 @@ export interface AsrSettingsPaneProps {
   page?: boolean;
   /** 話者・辞書のライブラリを開く。 */
   onOpenLibrary?: (tab: "voiceprints" | "dictionaries") => void;
+  /** 編集中のプロジェクトの名前（「〇〇のみ」の分類の見出し）。 */
+  projectName?: string | null;
 }
 
 /** 機能の状態。使えるときは何も出さない。 */
@@ -160,50 +163,41 @@ function applyLabel(apply: AsrSettingsView["engine"]): string {
 
 type ProjectSetting = "normalize" | "english" | "speakers";
 
-/** 設定の効く範囲の大分類（左の一覧と「すべて表示」の見出し）。 */
-type SettingScope = "pc" | "app";
+/** 設定の効く範囲の大分類（左の一覧と「すべて表示」の見出し）。設定はどれもユーザーの領域に保存する。 */
+type SettingScope = "all" | "project";
 
-const SCOPE_GROUPS: {
-  scope: SettingScope;
-  title: string;
-  /** 見出しの横に常に出す、効く範囲と保存先の一言。 */
-  summary: string;
-  desc: string;
-}[] = [
-  {
-    scope: "pc",
-    title: "このパソコンの好み",
-    summary: "全プロジェクト共通・このパソコンだけに保存",
-    desc: "どのプロジェクトを開いても同じように効きます。プロジェクトのファイル（.vdoc）には入らないので、ファイルを渡しても相手の表示は変わりません。",
-  },
-  {
-    scope: "app",
-    title: "アプリ共通",
-    summary: "全プロジェクト共通（「このプロジェクト」の項目を除く）",
-    desc: "すべてのプロジェクトに効きます。「このプロジェクト」と書いた組の項目だけは、今開いているプロジェクトにだけ効き、そのファイル（.vdoc）に保存します。",
-  },
-];
+/** 編集中のプロジェクトの名前（「〇〇のみ」の見出しに使う）。 */
+const ProjectNameContext = createContext<string | null>(null);
 
-/** 分類（節）の効く範囲の短い札。 */
-const SCOPE_BADGE: Record<SettingScope, string> = {
-  pc: "全プロジェクト共通・このパソコン",
-  app: "全プロジェクト共通",
+function projectLabel(name: string | null): string {
+  return name ? `「${name.replace(/\.vdoc$/i, "")}」のみ` : "編集中のプロジェクトのみ";
+}
+
+function scopeTitle(scope: SettingScope, projectName: string | null): string {
+  return scope === "all" ? "全プロジェクト共通" : projectLabel(projectName);
+}
+
+const SCOPE_SUMMARY: Record<SettingScope, string> = {
+  all: "どのプロジェクトを開いても効きます",
+  project: "編集中のプロジェクトだけに効き、全プロジェクト共通の値より優先します",
 };
 
-function scopeTitle(scope: SettingScope): string {
-  return SCOPE_GROUPS.find((g) => g.scope === scope)!.title;
-}
+const SCOPE_DESC: Record<SettingScope, string> = {
+  all: "設定はこのユーザーの領域に保存し、どのプロジェクトにも効きます。プロジェクトごとに変えた項目は、そのプロジェクトではそちらが優先します。",
+  project: "編集中のプロジェクトにだけ効きます。変えていない項目は全プロジェクト共通の値を使います。",
+};
 
 /** 大分類の見出し（「すべて表示」と歯車のパネルで出す。分類を選んでいるときは出さない）。 */
 function ScopeHeading({ scope }: { scope: SettingScope }) {
   const view = useContext(PageView);
+  const projectName = useContext(ProjectNameContext);
   if (view.page && view.category !== "all") return null;
-  const group = SCOPE_GROUPS.find((g) => g.scope === scope)!;
+  const title = scopeTitle(scope, projectName);
   return (
     <div className={styles.scopeHeading}>
-      <h2 className={styles.scopeTitle}>{group.title}</h2>
-      <span className={styles.scopeSummary}>{group.summary}</span>
-      <InfoTip label={`${group.title}の設定について`}>{group.desc}</InfoTip>
+      <h2 className={styles.scopeTitle}>{title}</h2>
+      <span className={styles.scopeSummary}>{SCOPE_SUMMARY[scope]}</span>
+      <InfoTip label={`${title}の設定について`}>{SCOPE_DESC[scope]}</InfoTip>
     </div>
   );
 }
@@ -256,8 +250,7 @@ function Row({
 
 /** 効く範囲がまぎらわしい組の補足（見出しの下に常に出す）。 */
 const GROUP_NOTES: Record<string, string> = {
-  このプロジェクト: "今開いているプロジェクトだけに効き、そのファイル（.vdoc）に保存します。",
-  すべてのプロジェクトの既定: "新しいプロジェクトと、「このプロジェクト」で変えていないプロジェクトに効きます。",
+  全プロジェクト共通の既定: "プロジェクトごとに変えていなければ、この値を使います（「〇〇のみ」で変えた項目はそちらが優先）。",
 };
 
 /** 節の中のまとまりの見出し（「このプロジェクト」「すべてのプロジェクトの既定」）。 */
@@ -723,7 +716,8 @@ type Category =
   | "keys"
   | "data"
   | "help"
-  | "about";
+  | "about"
+  | "project";
 
 const CATEGORIES: {
   key: Category;
@@ -733,17 +727,18 @@ const CATEGORIES: {
   scope?: SettingScope;
 }[] = [
   { key: "all", title: "すべて表示", icon: LayoutList },
-  { key: "display", title: "表示", icon: Monitor, scope: "pc" },
-  { key: "editing", title: "編集と再生", icon: Headphones, scope: "pc" },
-  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "pc" },
-  { key: "recognition", title: "認識", icon: AudioLines, scope: "app" },
-  { key: "speakers", title: "話者・辞書", icon: Users, scope: "app" },
-  { key: "engine", title: "エンジン", icon: Cpu, scope: "app" },
-  { key: "input", title: "音声入力", icon: Mic, scope: "app" },
-  { key: "save", title: "保存とバックアップ", icon: Save, scope: "app" },
-  { key: "history", title: "変更履歴", icon: History, scope: "app" },
-  { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "app" },
-  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "app" },
+  { key: "project", title: "認識と話者", icon: FolderOpen, scope: "project" },
+  { key: "display", title: "表示", icon: Monitor, scope: "all" },
+  { key: "editing", title: "編集と再生", icon: Headphones, scope: "all" },
+  { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "all" },
+  { key: "recognition", title: "認識", icon: AudioLines, scope: "all" },
+  { key: "speakers", title: "話者・辞書", icon: Users, scope: "all" },
+  { key: "engine", title: "エンジン", icon: Cpu, scope: "all" },
+  { key: "input", title: "音声入力", icon: Mic, scope: "all" },
+  { key: "save", title: "保存とバックアップ", icon: Save, scope: "all" },
+  { key: "history", title: "変更履歴", icon: History, scope: "all" },
+  { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "all" },
+  { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "all" },
   { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
   { key: "about", title: "このアプリについて", icon: Info },
 ];
@@ -799,6 +794,7 @@ function Section({
 }) {
   const view = useContext(PageView);
   const { title, icon: Icon, scope } = CATEGORIES.find((c) => c.key === category)!;
+  const projectName = useContext(ProjectNameContext);
   const [open, setOpenState] = useState(() => loadSectionOpen(title, defaultOpen));
   const setOpen = (next: boolean) => {
     setOpenState(next);
@@ -812,7 +808,7 @@ function Section({
           <Icon size={18} aria-hidden="true" className={styles.cardIcon} />
           {title}
           {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
-          {scope && <span className={styles.cardScope}>{SCOPE_BADGE[scope]}</span>}
+          {scope && <span className={styles.cardScope}>{scopeTitle(scope, projectName)}</span>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
       </section>
@@ -852,6 +848,7 @@ function CategoryNav({
   onSelect: (category: Category) => void;
   hasAbout: boolean;
 }) {
+  const projectName = useContext(ProjectNameContext);
   return (
     <nav className={styles.catNav} aria-label="設定の分類">
       <ul className={styles.catList}>
@@ -859,7 +856,7 @@ function CategoryNav({
           ({ key, title, icon: Icon, scope }, index, list) => {
             const prev = list[index - 1];
             const group =
-              scope && prev?.scope !== scope ? scopeTitle(scope) : null;
+              scope && prev?.scope !== scope ? scopeTitle(scope, projectName) : null;
             const tail = !scope && key !== "all";
             return (
               <Fragment key={key}>
@@ -879,7 +876,7 @@ function CategoryNav({
                       .filter(Boolean)
                       .join(" ")}
                     aria-current={active === key ? "page" : undefined}
-                    aria-label={scope ? `${title}（${scopeTitle(scope)}）` : undefined}
+                    aria-label={scope ? `${title}（${scopeTitle(scope, projectName)}）` : undefined}
                     onClick={() => onSelect(key)}
                   >
                     <Icon size={16} aria-hidden="true" />
@@ -898,7 +895,7 @@ function CategoryNav({
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
  * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
- * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「このパソコンの好み」「アプリ共通」の大分類にまとめる。
+ * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「〈プロジェクト名〉のみ」「全プロジェクト共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
 export function AsrSettingsPane({
@@ -913,6 +910,7 @@ export function AsrSettingsPane({
   onCommand,
   onCollapse,
   onOpenLibrary,
+  projectName = null,
   showSpeakers,
   onShowSpeakers,
   timelineZoom,
@@ -955,6 +953,7 @@ export function AsrSettingsPane({
   const paneClass = [styles.pane, page ? styles.page : ""].filter(Boolean).join(" ");
 
   const frame = (content: ReactNode) => (
+    <ProjectNameContext.Provider value={projectName}>
     <PageView.Provider value={{ page, category: shownCategory }}>
       <aside className={paneClass} aria-label="設定">
         {page ? (
@@ -974,6 +973,7 @@ export function AsrSettingsPane({
         )}
       </aside>
     </PageView.Provider>
+    </ProjectNameContext.Provider>
   );
 
   // 表示の節の後半（本文とタイムライン）。値は親から届く。
@@ -1066,7 +1066,7 @@ export function AsrSettingsPane({
   // この PC の設定（表示・編集と再生・コピーと書き出し）。認識の設定を読み込み中でも出す。
   const pcSections = (
     <>
-      <ScopeHeading scope="pc" />
+      <ScopeHeading scope="all" />
       <PrefSections displayRows={displayRows} />
     </>
   );
@@ -1186,7 +1186,6 @@ export function AsrSettingsPane({
     return frame(
       <>
         {pcSections}
-        <ScopeHeading scope="app" />
         <p className={styles.loading}>認識の設定を読み込み中…</p>
         {extras}
       </>,
@@ -1237,7 +1236,7 @@ export function AsrSettingsPane({
         }
         desc={
           project == null ? (
-            "アプリ共通の既定に従っています。"
+            "全プロジェクト共通の値に従っています。"
           ) : (
             <>
               このプロジェクトだけ{effective ? "オン" : "オフ"}にしています。{" "}
@@ -1246,7 +1245,7 @@ export function AsrSettingsPane({
                 className={styles.link}
                 onClick={() => setProject(setting, null)}
               >
-                アプリ共通に戻す
+                全プロジェクト共通に戻す
               </button>
             </>
           )
@@ -1281,7 +1280,7 @@ export function AsrSettingsPane({
       control={
         <Toggle
           checked={value}
-          label={`アプリ共通の既定: ${label}`}
+          label={`全プロジェクト共通の既定: ${label}`}
           disabled={key === "english" && Boolean(settings.englishUnavailable)}
           onChange={(v) => setApp({ [key]: v })}
         />
@@ -1316,12 +1315,9 @@ export function AsrSettingsPane({
         </p>
       )}
 
-      {pcSections}
-      <ScopeHeading scope="app" />
-
-
-      <Section category="recognition" defaultOpen>
-        <Group title="このプロジェクト">
+      <ScopeHeading scope="project" />
+      <Section category="project" defaultOpen>
+        <Group title="認識">
           <Row
             label="認識モード"
             htmlFor="project-recognition-mode"
@@ -1341,7 +1337,7 @@ export function AsrSettingsPane({
                   })
                 }
               >
-                <option value="">アプリ共通に従う</option>
+                <option value="">全プロジェクト共通に従う</option>
                 {RECOGNITION_MODES.map(([mode, label]) => (
                   <option key={mode} value={mode}>
                     {label}
@@ -1367,91 +1363,7 @@ export function AsrSettingsPane({
           )}
         </Group>
 
-        <Group title="すべてのプロジェクトの既定">
-          <Row
-            label="既定の認識モード"
-            htmlFor="recognition-mode"
-            desc={RECOGNITION_MODE_HINTS[settings.recognitionMode]}
-            tip={
-              settings.recognitionModeNote && (
-                <InfoTip label="認識モードの説明">
-                  <span>{settings.recognitionModeNote}</span>
-                </InfoTip>
-              )
-            }
-            control={
-              <select
-                id="recognition-mode"
-                className={styles.select}
-                value={settings.recognitionMode}
-                onChange={(e) =>
-                  void onCommand({
-                    type: "SetRecognitionOptions",
-                    mode: e.target.value as RecognitionMode,
-                    primaryLanguage: null,
-                  })
-                }
-              >
-                {RECOGNITION_MODES.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            }
-            below={
-              inputModeUsedText(settings.inputModeUsed) && (
-                <span className={styles.desc} data-testid="input-mode-used">
-                  {inputModeUsedText(settings.inputModeUsed)}
-                </span>
-              )
-            }
-          />
-          <Row
-            label="主言語"
-            htmlFor="primary-language"
-            desc="言語の判定が不確かな発話はこの言語で認識します。"
-            tip={
-              languageWarns && (
-                <InfoTip label="主言語の説明" tone="warn">
-                  {settings.languages
-                    .filter((l) => l.unavailable)
-                    .map((l) => (
-                      <span key={l.code}>
-                        {l.label}: {l.unavailable}
-                      </span>
-                    ))}
-                </InfoTip>
-              )
-            }
-            control={
-              <select
-                id="primary-language"
-                className={styles.select}
-                value={settings.primaryLanguage}
-                onChange={(e) =>
-                  void onCommand({
-                    type: "SetRecognitionOptions",
-                    mode: null,
-                    primaryLanguage: e.target.value,
-                  })
-                }
-              >
-                {settings.languages.map((l) => (
-                  <option key={l.code} value={l.code} disabled={l.unavailable != null}>
-                    {l.unavailable ? `${l.label}（選べません）` : l.label}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-          {appToggle("english", "英語モデル", settings.english)}
-          {appToggle("normalize", "正文化（ケバ取り・整文）", settings.normalize)}
-        </Group>
-      </Section>
-
-      <Section category="speakers" defaultOpen={false}>
-        <Group title="このプロジェクト">
+        <Group title="話者・辞書">
           {projectToggle(
             "speakers",
             "話者識別",
@@ -1568,8 +1480,101 @@ export function AsrSettingsPane({
             }
           />
         </Group>
+      </Section>
 
-        <Group title="すべてのプロジェクトの既定">
+      {pcSections}
+
+
+      <Section category="recognition" defaultOpen>
+        
+
+        <Group title="全プロジェクト共通の既定">
+          <Row
+            label="既定の認識モード"
+            htmlFor="recognition-mode"
+            desc={RECOGNITION_MODE_HINTS[settings.recognitionMode]}
+            tip={
+              settings.recognitionModeNote && (
+                <InfoTip label="認識モードの説明">
+                  <span>{settings.recognitionModeNote}</span>
+                </InfoTip>
+              )
+            }
+            control={
+              <select
+                id="recognition-mode"
+                className={styles.select}
+                value={settings.recognitionMode}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetRecognitionOptions",
+                    mode: e.target.value as RecognitionMode,
+                    primaryLanguage: null,
+                  })
+                }
+              >
+                {RECOGNITION_MODES.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            }
+            below={
+              inputModeUsedText(settings.inputModeUsed) && (
+                <span className={styles.desc} data-testid="input-mode-used">
+                  {inputModeUsedText(settings.inputModeUsed)}
+                </span>
+              )
+            }
+          />
+          <Row
+            label="主言語"
+            htmlFor="primary-language"
+            desc="言語の判定が不確かな発話はこの言語で認識します。"
+            tip={
+              languageWarns && (
+                <InfoTip label="主言語の説明" tone="warn">
+                  {settings.languages
+                    .filter((l) => l.unavailable)
+                    .map((l) => (
+                      <span key={l.code}>
+                        {l.label}: {l.unavailable}
+                      </span>
+                    ))}
+                </InfoTip>
+              )
+            }
+            control={
+              <select
+                id="primary-language"
+                className={styles.select}
+                value={settings.primaryLanguage}
+                onChange={(e) =>
+                  void onCommand({
+                    type: "SetRecognitionOptions",
+                    mode: null,
+                    primaryLanguage: e.target.value,
+                  })
+                }
+              >
+                {settings.languages.map((l) => (
+                  <option key={l.code} value={l.code} disabled={l.unavailable != null}>
+                    {l.unavailable ? `${l.label}（選べません）` : l.label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          {appToggle("english", "英語モデル", settings.english)}
+          {appToggle("normalize", "正文化（ケバ取り・整文）", settings.normalize)}
+        </Group>
+      </Section>
+
+      <Section category="speakers" defaultOpen={false}>
+        
+
+        <Group title="全プロジェクト共通の既定">
           {appToggle("speakers", "話者識別", settings.speakers)}
           <Row
             label="ホットワード"
