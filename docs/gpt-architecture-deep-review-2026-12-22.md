@@ -185,26 +185,15 @@ Refactor and verification:
 
 #### Finding D-01 / P1: journal retry state may survive a successful normal save
 
-**Status: OPEN / MUST REVALIDATE ON CURRENT MAIN**
+**Status: FIXED / verified on main at 855f187 (2026-12-22)**
 
-Previous code-path review observed:
-1. A journal failure stores a retry deadline and failure count for the journal path.
-2. Retry state is cleared on successful journal write.
-3. The normal-save completion path performs recovery cleanup and calls journal maintenance, but the prior review did not find a corresponding clear of that path's retry state.
-4. If the document is clean at that point, journal maintenance may return without writing.
-5. A subsequent edit may therefore inherit the stale backoff and wait before its new journal is written.
+Current-main verification:
+- Durable normal-save completion calls `journal_after_save(durable)`; only a confirmed durable save clears the retry wait for the saved project's journal.
+- Failed or unconfirmed saves preserve retry state.
+- Regression test: `durable_save_clears_the_stale_journal_backoff` exercises journal write failures, successful normal save, and an immediate subsequent edit that is journaled.
+- Commit `872908621c151319d9ecd582cca51a82539da668`; CI subsequently passed on `855f1870891e1a3b22ab0aa2800d02bee4e26320`.
 
-Potential impact: the next edit after a successful save may remain without journal protection until the old backoff expires. Previous estimate was up to roughly 320 seconds under the then-current 5-second tick and capped backoff. This duration must be recalculated from current constants before being asserted as current.
-
-Required action:
-- Re-read the complete current-main control flow for normal save completion, retry-state clearing and journal tick.
-- If still present, clear only after the save is confirmed durable.
-- Keep retry state if save is failed or durability is uncertain.
-- Clear/reconcile the user-visible failure notice consistently.
-- Add positive test: journal failure → durable normal save → immediate edit → next tick writes without stale delay.
-- Add negative test: failed/unconfirmed save preserves retry state.
-
-This finding must not be marked fixed based only on a code change. Require tests and current-main verification.
+The earlier 320-second estimate describes the historical concern only and is not a current measured delay.
 
 ### Block E: EventPump, Mailbox, Worker Concurrency and Shutdown
 
@@ -218,13 +207,13 @@ Refactor and verification:
 - Bound every blocking wait and specify ownership of timed-out workers.
 - Inject spawn failure, panic, timeout, late completion, disk full and subscriber stall.
 
-#### Finding E-01 / P2: journal writer spawn failure lacks direct fault-injection coverage
+#### Finding E-01 / P2: journal writer spawn failure
 
-The implementation was previously routed through the common journal failure handler, but no direct spawn-failure injection test was found in that review. Add an injectable spawn seam and verify writer state cleanup, Core notification, single Notice, backoff and subsequent recovery.
+**Fixed and regression-tested** on current main. A test-only spawn-failure seam routes thread creation failure through the common journal failure path. `writer_spawn_failure_is_notified_once_backed_off_and_recovers` verifies one failure notice, exponential retry spacing, successful writer restart and journal persistence. Implementation commit: `872908621c151319d9ecd582cca51a82539da668`; CI baseline: `855f1870891e1a3b22ab0aa2800d02bee4e26320`.
 
-#### Finding E-02 / P1 historical: shutdown may not be bounded end-to-end
+#### Finding E-02 / P1: bounded shutdown
 
-The historical review found bounded waits at some call sites but potentially unbounded joins deeper in Actor/recording shutdown. Revalidate current code. Require deterministic tests for hung recorder, recognizer, capture driver and journal writer.
+**Fixed and regression-tested** on current main. Shutdown-path worker joins share a deadline. Child-process tests hang the capture source and recognizer, verify the shared wait budget and caller return bound, and confirm the active-recording marker remains for recovery. Journal-writer/save hangs are covered by `shutdown_kill_restart_recovers_the_durable_edit_journal`. The test bound was tightened in `855f187` to require at least the 200 ms shared budget and less than 300 ms plus 400 ms CI scheduling slack. Permanent storage failure may intentionally leave the actor retrying durable preservation work after the caller's bounded wait; that is a data-safety tradeoff, not proof that all worker threads have terminated.
 
 ### Block F: Tauri, OS Integration and Filesystem Security
 
@@ -252,7 +241,7 @@ Refactor and verification:
 - Profile StreamStore allocations and React commits before optimizing immutable snapshots or selector behavior.
 - Audit duplicate derived state, unused selectors and unreachable UI branches using static analysis and runtime coverage.
 
-**Finding G-01 / P2:** snapshot resync may issue duplicate requests while an earlier snapshot request is still in flight. Confirm current implementation and add a single-flight guard if still reproducible.
+**Finding G-01 / P2: Fixed and regression-tested.** `createResyncGate` allows one snapshot request in flight; incoming patches are held off while it is pending, and settled/failed requests release the gate. Tests are in `resyncGate.test.ts`. Implementation commit: `872908621c151319d9ecd582cca51a82539da668`.
 
 ### Block H: Components, CSS, Accessibility and Interaction
 
@@ -315,13 +304,13 @@ Action:
 
 **K-02 / P2: StreamStore allocates on high-frequency InputLevel and each animation-frame flush**
 
-Current apps/desktop/src/app/useStreamVisuals.ts maps event.channels into a new array, computes a maximum through a spread call, and clones latest at each flush. This is a concrete allocation path, but its real cost depends on event rate, channel count and browser implementation.
+Current apps/desktop/src/app/useStreamVisuals.ts computes the channel maximum in the same loop (the spread-call cost was removed in `8729086`). It still allocates a channel array for each InputLevel event and clones the latest snapshot at each animation-frame flush. The real cost depends on event rate, channel count and browser implementation.
 
 Action:
 - Measure InputLevel events/sec, allocated bytes/sec, GC pauses and React commits under real capture workloads.
-- If material, reuse a bounded channel buffer or compute the maximum in a loop; avoid an unbounded mutable snapshot that would violate useSyncExternalStore snapshot stability.
-- Evaluate whether the latest clone can be replaced with a stable immutable snapshot strategy without mutating a snapshot currently observed by subscribers.
-- Add tests for channel-count changes, listener notification coalescing, dispose-before-rAF and stable snapshot semantics.
+- Retain immutable published snapshots; do not mutate a snapshot currently observable through useSyncExternalStore.
+- Profile before attempting buffer reuse or snapshot pooling, because reuse can violate snapshot stability.
+- Keep tests for channel-count changes, listener notification coalescing, dispose-before-rAF and stable snapshot semantics.
 
 **K-03 / P2: Document session event fan-out and state updates need UI profiling**
 
