@@ -1561,11 +1561,8 @@ mod owner_tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("aaaaaaaaaaaaaaaa-job-1.journal"), b"").unwrap();
-        assert!(
-            discover_owned_journals_for_project(&directory, "bbbbbbbbbbbbbbbb")
-                .unwrap()
-                .is_empty()
-        );
+        let others = discover_owned_journals_for_project(&directory, "bbbbbbbbbbbbbbbb").unwrap();
+        assert_eq!(others.len(), 0);
         assert!(discover_owned_journals_for_project(&directory, "aaaaaaaaaaaaaaaa").is_err());
         let _ = std::fs::remove_dir_all(&directory);
     }

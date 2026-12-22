@@ -824,7 +824,7 @@ fn 認識の途中で落ちても_次の起動で中断した認識を見つけ�
     }
     stop_whole_file(&handle);
     drop(handle);
-    assert!(vdoc::open(&target).unwrap().document.segments().is_empty());
+    assert_eq!(vdoc::open(&target).unwrap().document.segments(), []);
 
     let handle = CoreHandle::spawn(empty_core());
     let rx = subscribe(&handle);
