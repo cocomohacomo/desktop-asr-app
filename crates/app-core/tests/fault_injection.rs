@@ -933,6 +933,50 @@ fn 認識の途中で落ちても_次の起動で複数の話者の本文を復�
             ("三人目", "話者3"),
         ])
     );
+
+    // 復旧した所（5 秒）から後ろだけを、落ちた後でも続きとして文字起こしできる。
+    let factory = Arc::new(ResumeFactory::default());
+    factory.sessions.lock().unwrap().push(0.0);
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    handle.attach(
+        Services {
+            engines: Some(Arc::clone(&factory) as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            data_dir: Some(target.with_file_name("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: target.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for_named(
+        &rx,
+        "resumable",
+        |e| matches!(e, CoreEvent::StatusChanged { status } if status.asr.resumable),
+    );
+    start_when_ready(&handle);
+    wait_for_named(&rx, "後半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+    wait_for_saved(&rx);
+    assert_eq!(*factory.sessions.lock().unwrap(), [0.0, 5.0]);
+    assert_eq!(factory.fed.load(Ordering::Acquire), RATE as usize * 5);
+    assert!(!asr_status(&handle).resumable);
+    drop(handle);
+    let resumed = vdoc::open(&target).unwrap();
+    let texts: Vec<_> = resumed
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text())
+        .collect();
+    assert_eq!(texts, ["前半", "二人目", "一人目", "三人目", "後半"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

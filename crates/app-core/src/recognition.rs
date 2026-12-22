@@ -598,9 +598,11 @@ impl Core {
         Ok((job, input, vec![self.status_event()]))
     }
 
-    /// 途中で止めた文字起こしの続きを始める位置（音声のフレーム）。続きが無ければ `None`。
+    /// 途中で終わった文字起こしの続きを始める位置（音声のフレーム）。続きが無ければ `None`。
     ///
-    /// 止めたことは .vdoc の復旧情報（直近の認識が `Cancelled`）で分かるので、開き直しても続けられる。
+    /// 途中で終わったことは .vdoc の復旧情報（直近の認識）で分かるので、開き直しても続けられる。
+    /// 止めた認識（`Cancelled`）と、落ちた後に記録をすべて反映した認識（`Interrupted`）が当たる。
+    /// 反映が残っている間は、先に復旧しないと本文が前後するので続きにしない。
     pub(crate) fn resume_position(&self) -> Option<u64> {
         if self.recognition.job.is_some()
             || self.recording.is_some()
@@ -611,8 +613,18 @@ impl Core {
         let frames = self.recognition.audio.as_ref()?.frames;
         let from = self.document().chunks().last()?.range.end().0;
         let bindings = self.project_state().journal_recovery_bindings().ok()?;
-        let stopped = bindings.last()?.lifecycle == vdoc::RecoveryLifecycle::Cancelled;
-        (stopped && from < frames).then_some(from)
+        let last = bindings.last()?;
+        let unfinished = match last.lifecycle {
+            vdoc::RecoveryLifecycle::Cancelled => true,
+            vdoc::RecoveryLifecycle::Interrupted => {
+                let applied = self
+                    .project_state()
+                    .applied_event_sequence(&last.journal_id);
+                applied.ok() == last.terminal_sequence
+            }
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Completed => false,
+        };
+        (unfinished && from < frames).then_some(from)
     }
 
     /// `from` から終わりまでの音声。

@@ -2422,10 +2422,11 @@ impl Actor {
             Ok(()) => {
                 self.pending_recovery = None;
                 self.inspect_startup_asr_recovery();
-                vec![restart_recovery_completed(
-                    "asrRecoveryCompleted",
-                    "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".into(),
-                )]
+                let mut message = "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".to_owned();
+                if self.core.resume_position().is_some() {
+                    message.push_str("残りの音声は「続きから文字起こし」で文字にできます。");
+                }
+                vec![restart_recovery_completed("asrRecoveryCompleted", message)]
             }
             Err(reason) => {
                 self.pending_recovery = None;

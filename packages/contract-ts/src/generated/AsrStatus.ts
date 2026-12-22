@@ -10,6 +10,6 @@ export type AsrStatus = { state: AsrState, stage?: string, progress: Progress,
  */
 jobId?: Id16, 
 /**
- * 途中で止めた文字起こしがあり、`StartRecognition` で続きから始まる。
+ * 途中で終わった（止めた・落ちた後に復旧した）文字起こしがあり、`StartRecognition` で続きから始まる。
  */
 resumable: boolean, };
