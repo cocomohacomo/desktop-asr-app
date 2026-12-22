@@ -1191,10 +1191,11 @@ impl Actor {
             Message::Playback(report) => {
                 let events = match report {
                     PlayerReport::Position(position) => {
+                        self.core.playback_position(position);
                         self.stream(&position_event(position));
                         Vec::new()
                     }
-                    PlayerReport::Ended => self.core.set_playback_mode(PlaybackMode::Stop).1,
+                    PlayerReport::Ended => self.core.playback_ended(),
                     PlayerReport::Failed(message) => self.core.playback_failed(&message),
                 };
                 self.broadcast(&events);
@@ -2511,10 +2512,18 @@ impl Actor {
                 self.stop_after(outcome)
             }
             Command::SetPlaybackMode { mode } => {
-                if *mode == PlaybackMode::SegmentLoop && self.services.player.is_none() {
+                if *mode == PlaybackMode::Playing && self.services.player.is_none() {
                     return unavailable("再生機能がありません（再生デバイスがありません）。");
                 }
                 let outcome = self.core.set_playback_mode(*mode);
+                self.finish_playback(outcome)
+            }
+            Command::SetLoop { mode } => {
+                let outcome = self.core.set_loop(*mode);
+                self.finish_playback(outcome)
+            }
+            Command::SetLoopPoints { a, b } => {
+                let outcome = self.core.set_loop_points(*a, *b);
                 self.finish_playback(outcome)
             }
             Command::SetLoopSegment { segment_id } => {
@@ -2969,16 +2978,9 @@ impl Actor {
         };
         for action in actions {
             match action {
-                PlaybackAction::Play { source, start, end } => match audio::open_source(&source) {
+                PlaybackAction::Play { source, range, at } => match audio::open_source(&source) {
                     Ok(reader) => {
-                        player.play(
-                            reader,
-                            PlayRange {
-                                start,
-                                end,
-                                looping: true,
-                            },
-                        );
+                        player.play_at(reader, play_range(range), at);
                     }
                     Err(e) => {
                         player.stop();
@@ -2986,19 +2988,8 @@ impl Actor {
                         break;
                     }
                 },
-                PlaybackAction::SetRange {
-                    start,
-                    end,
-                    restart,
-                } => {
-                    player.set_range(
-                        PlayRange {
-                            start,
-                            end,
-                            looping: true,
-                        },
-                        restart,
-                    );
+                PlaybackAction::SetRange { range, restart } => {
+                    player.set_range(play_range(range), restart);
                 }
                 PlaybackAction::Seek(position) => player.seek(position),
                 PlaybackAction::Rate(rate) => player.set_speed(rate),
@@ -3531,6 +3522,14 @@ impl Actor {
     fn release_marker(&mut self, journal: &std::path::Path) -> std::io::Result<()> {
         let marker = crate::recovery::active_marker_path(journal);
         remove_active_marker_from_set(&mut self.active_markers, &marker)
+    }
+}
+
+fn play_range(span: crate::playback::Span) -> PlayRange {
+    PlayRange {
+        start: span.start,
+        end: span.end,
+        looping: span.looping,
     }
 }
 

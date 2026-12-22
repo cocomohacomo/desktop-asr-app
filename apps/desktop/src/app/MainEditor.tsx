@@ -55,8 +55,9 @@ import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
 import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
 import {
-  nextPlaybackMode,
-  playbackUiMode,
+  hasLoopPoints,
+  nextLoopMode,
+  segmentAt,
 } from "./playbackMode.ts";
 import { Transcript } from "../components/Transcript.tsx";
 import { loadTimelineZoom } from "./timelineView.ts";
@@ -327,7 +328,7 @@ export function MainEditor({
   }, []);
 
 
-  const playing = session.playback?.mode === "segmentLoop";
+  const playing = session.playback?.mode === "playing";
   const recognitionDisabledReason = readOnly
     ? (session.project?.readOnly ?? "読み取り専用です")
     : engineUnavailable
@@ -396,7 +397,23 @@ export function MainEditor({
         disabled={recognitionDisabledReason !== undefined}
         onClick={() => void session.run({ type: "StartRecognition" })}
       />
-      <PlaybackControls playback={session.playback} onCommand={session.run} />
+      <PlaybackControls
+        playback={session.playback}
+        onCommand={session.run}
+        onTogglePlay={() => togglePlay()}
+        onSeekBy={(seconds) => seekBy(seconds)}
+        onSetPoint={(point) => void setLoopPoint(point)}
+        sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+        disabled={!hasAudio}
+        keys={{
+          play: bindings.togglePlayback[0],
+          loop: bindings.cyclePlaybackMode[0],
+          back: bindings.seekBack[0],
+          forward: bindings.seekForward[0],
+          a: bindings.setLoopA[0],
+          b: bindings.setLoopB[0],
+        }}
+      />
     </>
   );
 
@@ -525,12 +542,16 @@ export function MainEditor({
     else if (plan.kind === "ask") setPendingRename({ plan, segmentIds });
   };
 
-  const startLoopAt = async (segmentId: string | null) => {
-    const id = segmentId ?? segments[0]?.id ?? null;
-    if (!id || !hasAudio) return;
-    const loop = await session.run({ type: "SetLoopSegment", segmentId: id });
+  /** その発話の先頭から再生する（ループのしかたはそのまま）。 */
+  const playFromSegment = async (segmentId: string | null) => {
+    const segment = segments.find((s) => s.id === segmentId) ?? segments[0];
+    if (!segment || !hasAudio) return;
+    const loop = await session.run({ type: "SetLoopSegment", segmentId: segment.id });
     if (loop.status === "rejected") return;
-    await session.run({ type: "SetPlaybackMode", mode: "segmentLoop" });
+    await session.run({ type: "Seek", position: segment.start });
+    if (session.playback?.mode !== "playing") {
+      await session.run({ type: "SetPlaybackMode", mode: "playing" });
+    }
   };
 
   const openCaretMenu = () => {
@@ -794,25 +815,64 @@ export function MainEditor({
       setFind((f) => ({ ...f, index: -1 }));
     }
   };
-  /** 聞き直し: 止めた位置（再開で少し戻して続ける）。 */
-  const pausedAt = useRef<{ segmentId: string; position: number } | null>(null);
+  /** 一時停止（位置はコアが保つ。再開は少し戻して続ける）。 */
   const stopPlayback = () => {
-    const segmentId = session.playback?.segmentId ?? null;
-    if (segmentId) pausedAt.current = { segmentId, position: stream.get().playbackPosition };
-    void session.run({ type: "SetPlaybackMode", mode: "stop" });
+    void session.run({ type: "SetPlaybackMode", mode: "paused" });
   };
+  /** 再生・再開: 一時停止の位置（少し戻す）、無ければキャレットの発話の先頭から。 */
   const resumePlayback = async (segmentId: string | null) => {
-    const paused = pausedAt.current;
-    pausedAt.current = null;
-    await startLoopAt(segmentId);
-    const id = segmentId ?? segments[0]?.id;
-    const segment = segments.find((s) => s.id === id);
-    if (!paused || !segment || paused.segmentId !== segment.id) return;
+    if (!hasAudio) return;
+    const id = segmentId ?? segments[0]?.id ?? null;
+    const before = session.playback;
+    if (id && before?.segmentId !== id) {
+      const moved = await session.run({ type: "SetLoopSegment", segmentId: id });
+      if (moved.status === "rejected") return;
+    }
+    const cue = before?.mode === "paused" && before.segmentId === id ? before.cue : null;
+    const back = getUiPrefs().assist.rewindSec * (session.document?.audio?.sampleRate ?? 16_000);
+    if (cue !== null && back > 0) {
+      await session.run({ type: "Seek", position: Math.max(0, Math.round(cue - back)) });
+    }
+    const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
+    if (result.status === "rejected") session.notify(result.message);
+  };
+  const togglePlay = () => {
+    if (session.playback?.mode === "playing") stopPlayback();
+    else void resumePlayback(activeSegmentId);
+  };
+  /** 今の位置: 再生中はストリーム、止まっていれば頭出しの位置かキャレットの発話。 */
+  const currentPosition = (edge: "start" | "end" = "start") => {
+    const p = session.playback;
+    if (p?.mode === "playing") return stream.get().playbackPosition;
+    if (p?.cue !== null && p?.cue !== undefined) return p.cue;
+    const segment = segments.find((s) => s.id === activeSegmentId);
+    return segment ? segment[edge] : stream.get().playbackPosition;
+  };
+  const seekBy = (seconds: number) => {
+    const total = session.document?.audio?.totalSamples ?? 0;
     const rate = session.document?.audio?.sampleRate ?? 16_000;
-    const back = getUiPrefs().assist.rewindSec * rate;
-    const position = Math.max(segment.start, Math.round(paused.position - back));
-    if (position > segment.start && position < segment.end) {
-      void session.run({ type: "Seek", position });
+    const position = Math.max(0, Math.min(total, Math.round(currentPosition() + seconds * rate)));
+    void session.run({ type: "Seek", position });
+  };
+  /** A・B を置く。もう一方と前後が逆になるなら、もう一方を消す。両方そろったら A-B ループにする。 */
+  const setLoopPoint = async (point: "a" | "b") => {
+    if (!hasAudio) return;
+    const p = session.playback;
+    const at = Math.round(currentPosition(point === "a" ? "start" : "end"));
+    let a = p?.loopA ?? null;
+    let b = p?.loopB ?? null;
+    if (point === "a") {
+      a = at;
+      if (b !== null && b <= a) b = null;
+    } else {
+      b = at;
+      if (a !== null && a >= b) a = null;
+    }
+    const result = await session.run({ type: "SetLoopPoints", a, b });
+    if (result.status === "rejected") return session.notify(result.message);
+    if (a !== null && b !== null) {
+      await session.run({ type: "SetLoop", mode: "range" });
+      session.notify("A-B ループにしました");
     }
   };
   const toggleSlowPlayback = () => {
@@ -843,8 +903,6 @@ export function MainEditor({
   }, []);
 
   const runShortcut = (action: ShortcutAction) => {
-    const playingNow = session.playback?.mode === "segmentLoop";
-    const rate = session.document?.audio?.sampleRate ?? 16_000;
     switch (action) {
       case "save":
         onSave();
@@ -859,8 +917,11 @@ export function MainEditor({
         onGoHome();
         return;
       case "togglePlayback":
-        if (playingNow) stopPlayback();
-        else void resumePlayback(activeSegmentId);
+        togglePlay();
+        return;
+      case "setLoopA":
+      case "setLoopB":
+        void setLoopPoint(action === "setLoopA" ? "a" : "b");
         return;
       case "slowPlayback":
         toggleSlowPlayback();
@@ -892,22 +953,16 @@ export function MainEditor({
         updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
         return;
       case "cyclePlaybackMode": {
-        const next = nextPlaybackMode(playbackUiMode(session.playback?.mode));
-        if (next === "segmentLoop") void startLoopAt(activeSegmentId);
-        else void session.run({ type: "SetPlaybackMode", mode: "stop" });
+        const next = nextLoopMode(session.playback?.loopMode ?? "off", hasLoopPoints(session.playback));
+        void session.run({ type: "SetLoop", mode: next }).then((result) => {
+          if (result.status === "rejected") session.notify(result.message);
+        });
         return;
       }
       case "seekBack":
-      case "seekForward": {
-        const total = session.document?.audio?.totalSamples ?? 0;
-        const delta = (action === "seekBack" ? -3 : 3) * rate;
-        const position = Math.max(
-          0,
-          Math.min(total, Math.round(stream.get().playbackPosition + delta)),
-        );
-        void session.run({ type: "Seek", position });
+      case "seekForward":
+        seekBy(action === "seekBack" ? -3 : 3);
         return;
-      }
       case "prevSegmentPlay":
       case "nextSegmentPlay": {
         const at = segments.findIndex((s) => s.id === activeSegmentId);
@@ -917,7 +972,7 @@ export function MainEditor({
         if (!next) return;
         jumpToSegment(next.id);
         setActiveSegmentId(next.id);
-        void startLoopAt(next.id);
+        void playFromSegment(next.id);
         return;
       }
       case "startRecognition":
@@ -1117,6 +1172,7 @@ export function MainEditor({
               replaceBlocked={replaceBlocked}
             />
           )}
+          <PlayingHighlight store={stream} segments={segments} active={playing} />
           <Timeline
             document={session.document}
             playback={session.playback}
@@ -1194,11 +1250,8 @@ export function MainEditor({
               }
               onActiveSegment={(segmentId) => {
                 setActiveSegmentId(segmentId);
-                if (
-                  session.playback?.mode === "segmentLoop" &&
-                  segmentId &&
-                  session.playback.segmentId !== segmentId
-                ) {
+                // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
+                if (segmentId && session.playback?.segmentId !== segmentId) {
                   void session.run({
                     type: "SetLoopSegment",
                     segmentId,
@@ -1278,7 +1331,7 @@ export function MainEditor({
                 segmentIds={ids}
                 currentSpeaker={current}
                 readOnly={readOnly || saving}
-                playing={session.playback?.mode === "segmentLoop"}
+                playing={session.playback?.mode === "playing"}
                 showSpeakers={showSpeakers}
                 voiceprintBlocker={
                   single
@@ -1334,9 +1387,8 @@ export function MainEditor({
                 }}
                 onTogglePlayback={() => {
                   closeCaretMenu();
-                  if (session.playback?.mode === "segmentLoop") {
-                    void session.run({ type: "SetPlaybackMode", mode: "stop" });
-                  } else void resumePlayback(ids[0] ?? activeSegmentId);
+                  if (session.playback?.mode === "playing") stopPlayback();
+                  else void resumePlayback(ids[0] ?? activeSegmentId);
                 }}
                 onVoiceprint={() => {
                   if (!single) return;
@@ -1600,6 +1652,37 @@ export function MainEditor({
       </div>
     </ShortcutBindingsContext.Provider>
   );
+}
+
+/**
+ * 再生中の発話を本文で示す（`data-playing`）。キャレットは動かさず、発話が画面の外へ出たら
+ * 見える所まで寄せる（打ち込みの邪魔をしない）。描き直しを避けて DOM の印だけを付け替える。
+ */
+function PlayingHighlight({
+  store,
+  segments,
+  active,
+}: {
+  store: StreamStore;
+  segments: readonly { id: string; start: number; end: number }[];
+  active: boolean;
+}) {
+  const position = useStreamValue(store, (v) => v.playbackPosition);
+  const id = active ? segmentAt(segments, position) : null;
+  useEffect(() => {
+    if (!id) return;
+    const els = window.document.querySelectorAll<HTMLElement>(
+      `[data-segment="${CSS.escape(id)}"]`,
+    );
+    els.forEach((el) => el.setAttribute("data-playing", ""));
+    // 本文を打ち込んでいるあいだは画面を動かさない（キャレットの所に留まる）。
+    const typing = Boolean(
+      (window.document.activeElement as HTMLElement | null)?.closest?.("[contenteditable='true']"),
+    );
+    els[0]?.scrollIntoView?.({ block: typing ? "nearest" : "center", behavior: "smooth" });
+    return () => els.forEach((el) => el.removeAttribute("data-playing"));
+  }, [id]);
+  return null;
 }
 
 function PlaybackClock({

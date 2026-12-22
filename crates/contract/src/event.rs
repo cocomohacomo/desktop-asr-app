@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::command::PlaybackMode;
+use crate::command::{LoopMode, PlaybackMode};
 use crate::common::{Id16, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
 use crate::status::StatusView;
@@ -560,7 +560,13 @@ pub struct RecoveryView {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackView {
     pub mode: PlaybackMode,
-    /// ループ再生の対象（本文のキャレットが属するSegment）。
+    pub loop_mode: LoopMode,
+    /// A-B ループの点。
+    pub loop_a: Option<SamplePos>,
+    pub loop_b: Option<SamplePos>,
+    /// 一時停止・頭出しの位置（次に鳴らす位置。再生中は無し: 位置はストリームで届く）。
+    pub cue: Option<SamplePos>,
+    /// 本文のキャレットが属する Segment（発話ループの対象・再生の始まり）。
     pub segment_id: Option<Id16>,
     /// 再生速度（0.5〜5.0）。
     pub rate: f32,

@@ -1,16 +1,18 @@
 //! 再生（ロードマップ P2-03, 基本仕様 16.21.6・16.22.4）の状態と判断。
 //!
 //! 音声の読み込み・出力はアクターが `audio::Player` で行い、ここでは何をどこから鳴らすかを決める。
-//! - モードは「停止」と「Segment ループ」。ループの対象は本文のキャレットが属する Segment
-//!   （`SetLoopSegment`）。別の Segment へ移ったら、その先頭から鳴らし直す。同じなら続ける。
-//! - 対象 Segment の時間範囲をそのまま使い、前後に無音を足さない。無効なら鳴らさず、
-//!   別の Segment へ自動で切り替えない（16.22.4 #18・#19）。
+//! 再生の状態（再生・一時停止・停止）とループのしかた（なし・発話・A-B）は別の軸に持つ。
+//! - 再生: 一時停止・頭出しの位置、無ければキャレットの発話の先頭から鳴らす。ループなしなら
+//!   音声の終わりまで続けて鳴らし、終われば止まる。
+//! - 一時停止: 位置を保って止める（再開はそこから）。停止: 位置を忘れる。
+//! - 発話ループ: キャレットが属する Segment の時間範囲（前後に無音を足さない）。別の Segment へ
+//!   移ったら、その先頭から鳴らし直す。無効なら鳴らさず、別の Segment へ自動で切り替えない
+//!   （16.22.4 #18・#19）。編集で対象が消えたら止め、範囲が変わったら位置を保って差し替える。
+//! - A-B ループ: 利用者が決めた 2 点のあいだ（A < B）。
 //! - 録音中は再生しない（録音中の音声範囲は確定していないため, 16.22.4 #22 の簡略化）。
-//! - 編集で対象 Segment が消えたら止め、範囲が変わったら位置を保ったまま範囲を差し替える。
-
 use contract::{
-    CommandResult, CoreEvent, Id16, NoticeLevel, PlaybackMode, PlaybackView, RejectCode, SamplePos,
-    StreamEvent,
+    CommandResult, CoreEvent, Id16, LoopMode, NoticeLevel, PlaybackMode, PlaybackView, RejectCode,
+    SamplePos, StreamEvent,
 };
 use domain::{SampleRange, SegmentId};
 
@@ -22,16 +24,15 @@ pub const RATE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=5.0;
 /// アクターが再生器に行わせること。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlaybackAction {
-    /// 音声ファイルを開き、範囲をループ再生する（先頭から）。
+    /// 音声ファイルを開き、範囲を `at` から鳴らす（`looping` なら終わりで先頭へ戻る）。
     Play {
         source: audio::AudioSource,
-        start: u64,
-        end: u64,
+        range: Span,
+        at: u64,
     },
-    /// ループ範囲を差し替える。`restart` なら先頭から。
+    /// 鳴らす範囲を差し替える。`restart` なら範囲の先頭から。
     SetRange {
-        start: u64,
-        end: u64,
+        range: Span,
         restart: bool,
     },
     Seek(u64),
@@ -40,13 +41,38 @@ pub enum PlaybackAction {
     Stop,
 }
 
+/// 鳴らす範囲。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub looping: bool,
+}
+
+impl Span {
+    fn contains(self, position: u64) -> bool {
+        (self.start..self.end).contains(&position)
+    }
+
+    fn clamp(self, position: u64) -> u64 {
+        position.clamp(self.start, self.end.saturating_sub(1).max(self.start))
+    }
+}
+
 /// 再生の状態（Core が持つ）。
 #[derive(Debug, Clone)]
 pub struct PlaybackState {
     pub mode: PlaybackMode,
+    pub loop_mode: LoopMode,
+    pub loop_a: Option<u64>,
+    pub loop_b: Option<u64>,
+    /// 一時停止・頭出しの位置（次に鳴らす位置）。
+    pub cue: Option<u64>,
+    /// 再生器が最後に知らせた位置（再生中のみ）。
+    pub position: Option<u64>,
     pub segment: Option<SegmentId>,
-    /// 鳴らしている範囲（ループ中のみ）。
-    pub range: Option<SampleRange>,
+    /// 鳴らしている範囲（再生中のみ）。
+    pub span: Option<Span>,
     pub rate: f32,
     pub volume: f32,
 }
@@ -55,8 +81,13 @@ impl Default for PlaybackState {
     fn default() -> Self {
         Self {
             mode: PlaybackMode::Stop,
+            loop_mode: LoopMode::Off,
+            loop_a: None,
+            loop_b: None,
+            cue: None,
+            position: None,
             segment: None,
-            range: None,
+            span: None,
             rate: 1.0,
             volume: 1.0,
         }
@@ -78,6 +109,13 @@ impl Core {
         let p = &self.playback;
         PlaybackView {
             mode: p.mode,
+            loop_mode: p.loop_mode,
+            loop_a: p.loop_a.map(SamplePos),
+            loop_b: p.loop_b.map(SamplePos),
+            cue: p
+                .cue
+                .filter(|_| p.mode != PlaybackMode::Playing)
+                .map(SamplePos),
             segment_id: p.segment.map(|s| Id16(s.to_string())),
             rate: p.rate,
             volume: p.volume,
@@ -88,6 +126,18 @@ impl Core {
         CoreEvent::PlaybackStateChanged {
             playback: self.playback_view(),
         }
+    }
+
+    fn accepted(&self, actions: Vec<PlaybackAction>) -> Outcome {
+        (
+            CommandResult::Accepted,
+            vec![self.playback_event()],
+            actions,
+        )
+    }
+
+    fn total_frames(&self) -> u64 {
+        self.audio_info().map_or(0, |a| a.total_samples.0)
     }
 
     /// 鳴らす音声のファイル（録音中は無し）。
@@ -127,47 +177,178 @@ impl Core {
         Ok(range)
     }
 
+    /// ループのしかたで決まる、鳴らす範囲。
+    fn loop_span(&self, mode: LoopMode) -> Result<Span, Outcome> {
+        match mode {
+            LoopMode::Off => {
+                let end = self.total_frames();
+                if end == 0 {
+                    return Err(rejected(
+                        RejectCode::FeatureUnavailable,
+                        "再生する音声がありません。",
+                    ));
+                }
+                Ok(Span {
+                    start: 0,
+                    end,
+                    looping: false,
+                })
+            }
+            LoopMode::Segment => {
+                let segment = self.playback.segment.ok_or_else(|| {
+                    rejected(
+                        RejectCode::NoTargetSegment,
+                        "ループする発話がありません。本文にカーソルを置いてください。",
+                    )
+                })?;
+                let range = self.segment_range(segment)?;
+                Ok(Span {
+                    start: range.start().0,
+                    end: range.end().0,
+                    looping: true,
+                })
+            }
+            LoopMode::Range => match (self.playback.loop_a, self.playback.loop_b) {
+                (Some(start), Some(end)) if start < end => Ok(Span {
+                    start,
+                    end,
+                    looping: true,
+                }),
+                _ => Err(rejected(
+                    RejectCode::InvariantViolation,
+                    "A-B ループの A と B を両方決めてください。",
+                )),
+            },
+        }
+    }
+
+    /// 再生を始める位置: 頭出し（一時停止）の位置、無ければキャレットの発話の先頭。
+    fn start_position(&self, span: Span) -> u64 {
+        let caret = self
+            .playback
+            .segment
+            .and_then(|s| self.document().segment(s))
+            .map(|s| s.range().start().0);
+        span.clamp(self.playback.cue.or(caret).unwrap_or(span.start))
+    }
+
     pub fn set_playback_mode(&mut self, mode: PlaybackMode) -> Outcome {
+        let current = self.playback.mode;
         match mode {
             PlaybackMode::Stop => {
-                if self.playback.mode == PlaybackMode::Stop {
+                if current == PlaybackMode::Stop && self.playback.cue.is_none() {
                     return (CommandResult::Accepted, Vec::new(), Vec::new());
                 }
                 self.stop_playback_state();
-                (
-                    CommandResult::Accepted,
-                    vec![self.playback_event()],
-                    vec![PlaybackAction::Stop],
-                )
-            }
-            PlaybackMode::SegmentLoop => {
-                let Some(segment) = self.playback.segment else {
-                    return rejected(
-                        RejectCode::NoTargetSegment,
-                        "再生する発話がありません。本文にカーソルを置いてください。",
-                    );
+                self.playback.cue = None;
+                let actions = if current == PlaybackMode::Playing {
+                    vec![PlaybackAction::Stop]
+                } else {
+                    Vec::new()
                 };
+                self.accepted(actions)
+            }
+            PlaybackMode::Paused => {
+                if current != PlaybackMode::Playing {
+                    return (CommandResult::Accepted, Vec::new(), Vec::new());
+                }
+                let at = self
+                    .playback
+                    .position
+                    .or(self.playback.span.map(|s| s.start));
+                self.stop_playback_state();
+                self.playback.mode = PlaybackMode::Paused;
+                self.playback.cue = at;
+                self.accepted(vec![PlaybackAction::Stop])
+            }
+            PlaybackMode::Playing => {
+                if current == PlaybackMode::Playing {
+                    return (CommandResult::Accepted, Vec::new(), Vec::new());
+                }
                 let source = match self.playable_source() {
                     Ok(source) => source,
                     Err(outcome) => return outcome,
                 };
-                let range = match self.segment_range(segment) {
-                    Ok(range) => range,
+                let span = match self.loop_span(self.playback.loop_mode) {
+                    Ok(span) => span,
                     Err(outcome) => return outcome,
                 };
-                self.playback.mode = PlaybackMode::SegmentLoop;
-                self.playback.range = Some(range);
-                (
-                    CommandResult::Accepted,
-                    vec![self.playback_event()],
-                    vec![PlaybackAction::Play {
-                        source,
-                        start: range.start().0,
-                        end: range.end().0,
-                    }],
-                )
+                let at = self.start_position(span);
+                self.playback.mode = PlaybackMode::Playing;
+                self.playback.span = Some(span);
+                self.playback.position = Some(at);
+                self.playback.cue = None;
+                self.accepted(vec![PlaybackAction::Play {
+                    source,
+                    range: span,
+                    at,
+                }])
             }
         }
+    }
+
+    /// 再生中なら、鳴らす範囲を `span` に差し替える（今の位置が外れるなら範囲の先頭から）。
+    fn retarget(&mut self, span: Span) -> Vec<PlaybackAction> {
+        if self.playback.mode != PlaybackMode::Playing || self.playback.span == Some(span) {
+            return Vec::new();
+        }
+        let restart = !self.playback.position.is_some_and(|p| span.contains(p));
+        self.playback.span = Some(span);
+        vec![PlaybackAction::SetRange {
+            range: span,
+            restart,
+        }]
+    }
+
+    pub fn set_loop(&mut self, mode: LoopMode) -> Outcome {
+        if self.playback.loop_mode == mode {
+            return (CommandResult::Accepted, Vec::new(), Vec::new());
+        }
+        // 止まっているときも、使えない組み合わせ（A-B の点が無いなど）は先に知らせる。
+        let span = match self.loop_span(mode) {
+            Ok(span) => Some(span),
+            Err(outcome)
+                if self.playback.mode == PlaybackMode::Playing || mode == LoopMode::Range =>
+            {
+                return outcome;
+            }
+            Err(_) => None,
+        };
+        self.playback.loop_mode = mode;
+        let actions = span.map_or_else(Vec::new, |span| self.retarget(span));
+        self.accepted(actions)
+    }
+
+    pub fn set_loop_points(&mut self, a: Option<SamplePos>, b: Option<SamplePos>) -> Outcome {
+        let total = self.total_frames();
+        let (a, b) = (a.map(|p| p.0), b.map(|p| p.0));
+        if a.zip(b).is_some_and(|(a, b)| a >= b) {
+            return rejected(
+                RejectCode::InvariantViolation,
+                "A は B より前に置いてください。",
+            );
+        }
+        if a.into_iter().chain(b).any(|p| p > total) {
+            return rejected(
+                RejectCode::InvariantViolation,
+                "A・B は音声の範囲の中に置いてください。",
+            );
+        }
+        self.playback.loop_a = a;
+        self.playback.loop_b = b;
+        let mut actions = Vec::new();
+        if self.playback.loop_mode == LoopMode::Range {
+            if let Ok(span) = self.loop_span(LoopMode::Range) {
+                actions = self.retarget(span);
+            } else {
+                // 点が揃わなくなったらループをやめ、続けて鳴らす。
+                self.playback.loop_mode = LoopMode::Off;
+                if let Ok(span) = self.loop_span(LoopMode::Off) {
+                    actions = self.retarget(span);
+                }
+            }
+        }
+        self.accepted(actions)
     }
 
     /// 本文のキャレットが属する Segment が変わった。
@@ -181,25 +362,29 @@ impl Core {
             return (CommandResult::Accepted, Vec::new(), Vec::new());
         }
         self.playback.segment = Some(segment);
-        if self.playback.mode != PlaybackMode::SegmentLoop {
-            return (
-                CommandResult::Accepted,
-                vec![self.playback_event()],
-                Vec::new(),
-            );
+        // 止まっているあいだに別の発話へ移ったら、次の再生はその発話から（頭出しを捨てる）。
+        if self.playback.mode != PlaybackMode::Playing {
+            let inside = self
+                .document()
+                .segment(segment)
+                .map(|s| s.range())
+                .zip(self.playback.cue)
+                .is_some_and(|(r, cue)| (r.start().0..r.end().0).contains(&cue));
+            if !inside {
+                self.playback.cue = None;
+            }
+            return self.accepted(Vec::new());
         }
-        match self.segment_range(segment) {
-            Ok(range) => {
-                self.playback.range = Some(range);
-                (
-                    CommandResult::Accepted,
-                    vec![self.playback_event()],
-                    vec![PlaybackAction::SetRange {
-                        start: range.start().0,
-                        end: range.end().0,
-                        restart: true,
-                    }],
-                )
+        if self.playback.loop_mode != LoopMode::Segment {
+            return self.accepted(Vec::new());
+        }
+        match self.loop_span(LoopMode::Segment) {
+            Ok(span) => {
+                self.playback.span = Some(span);
+                self.accepted(vec![PlaybackAction::SetRange {
+                    range: span,
+                    restart: true,
+                }])
             }
             // 移動先が再生できないなら止める（別の Segment へ切り替えない）。
             Err((result, _, _)) => {
@@ -224,19 +409,30 @@ impl Core {
         }
     }
 
-    /// 再生位置を移す（ループ範囲の中だけ）。
+    /// 再生中は位置を移し、止まっているあいだは次に鳴らす位置にする。
     pub fn seek(&mut self, position: SamplePos) -> Outcome {
-        let actions = match self.playback.range {
-            Some(range) if self.playback.mode == PlaybackMode::SegmentLoop => {
-                vec![PlaybackAction::Seek(
-                    position
-                        .0
-                        .clamp(range.start().0, range.end().0.saturating_sub(1)),
-                )]
-            }
-            _ => Vec::new(),
-        };
-        (CommandResult::Accepted, Vec::new(), actions)
+        if let (PlaybackMode::Playing, Some(span)) = (self.playback.mode, self.playback.span) {
+            let at = span.clamp(position.0);
+            self.playback.position = Some(at);
+            return (
+                CommandResult::Accepted,
+                Vec::new(),
+                vec![PlaybackAction::Seek(at)],
+            );
+        }
+        let total = self.total_frames();
+        if total == 0 {
+            return rejected(RejectCode::FeatureUnavailable, "再生する音声がありません。");
+        }
+        self.playback.cue = Some(position.0.min(total - 1));
+        self.accepted(Vec::new())
+    }
+
+    /// 再生器が知らせた位置（一時停止で保つ）。
+    pub(crate) fn playback_position(&mut self, position: u64) {
+        if self.playback.mode == PlaybackMode::Playing {
+            self.playback.position = Some(position);
+        }
     }
 
     pub fn set_playback_rate(&mut self, rate: f32) -> Outcome {
@@ -247,11 +443,7 @@ impl Core {
             );
         }
         self.playback.rate = rate;
-        (
-            CommandResult::Accepted,
-            vec![self.playback_event()],
-            vec![PlaybackAction::Rate(rate)],
-        )
+        self.accepted(vec![PlaybackAction::Rate(rate)])
     }
 
     pub fn set_playback_volume(&mut self, volume: f32) -> Outcome {
@@ -262,21 +454,19 @@ impl Core {
             );
         }
         self.playback.volume = volume;
-        (
-            CommandResult::Accepted,
-            vec![self.playback_event()],
-            vec![PlaybackAction::Volume(volume)],
-        )
+        self.accepted(vec![PlaybackAction::Volume(volume)])
     }
 
-    /// 文書が変わった後: 対象 Segment が消えたら止め、範囲が変わったら差し替える。
+    /// 文書が変わった後: 発話ループの対象が消えたら止め、範囲が変わったら差し替える。
     pub fn playback_after_change(&mut self) -> (Vec<CoreEvent>, Vec<PlaybackAction>) {
         let Some(segment) = self.playback.segment else {
             return (Vec::new(), Vec::new());
         };
+        let looping_segment = self.playback.mode == PlaybackMode::Playing
+            && self.playback.loop_mode == LoopMode::Segment;
         if self.document().segment(segment).is_none() {
             self.playback.segment = None;
-            if self.playback.mode == PlaybackMode::Stop {
+            if !looping_segment {
                 return (vec![self.playback_event()], Vec::new());
             }
             self.stop_playback_state();
@@ -292,20 +482,25 @@ impl Core {
                 vec![PlaybackAction::Stop],
             );
         }
-        if self.playback.mode != PlaybackMode::SegmentLoop {
+        if !looping_segment {
             return (Vec::new(), Vec::new());
         }
-        let range = self.document().segment(segment).map(|s| s.range());
-        if range.is_none() || range == self.playback.range {
+        let Some(range) = self.document().segment(segment).map(|s| s.range()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let span = Span {
+            start: range.start().0,
+            end: range.end().0,
+            looping: true,
+        };
+        if self.playback.span == Some(span) {
             return (Vec::new(), Vec::new());
         }
-        let range = range.expect("確認済み");
-        self.playback.range = Some(range);
+        self.playback.span = Some(span);
         (
             Vec::new(),
             vec![PlaybackAction::SetRange {
-                start: range.start().0,
-                end: range.end().0,
+                range: span,
                 restart: false,
             }],
         )
@@ -324,22 +519,41 @@ impl Core {
         ]
     }
 
+    /// ループしない再生が音声の終わりまで鳴った。
+    pub(crate) fn playback_ended(&mut self) -> Vec<CoreEvent> {
+        if self.playback.mode != PlaybackMode::Playing {
+            return Vec::new();
+        }
+        self.stop_playback_state();
+        self.playback.cue = None;
+        vec![self.playback_event()]
+    }
+
     /// 音声が変わる（取り込み・録音開始）ときに再生を止める。止めたなら `true`。
     pub(crate) fn reset_playback(&mut self) -> bool {
-        let was_playing = self.playback.mode != PlaybackMode::Stop;
+        let was_playing = self.playback.mode == PlaybackMode::Playing;
         self.stop_playback_state();
         self.playback.segment = None;
+        self.playback.cue = None;
+        self.playback.loop_a = None;
+        self.playback.loop_b = None;
+        if self.playback.loop_mode == LoopMode::Range {
+            self.playback.loop_mode = LoopMode::Off;
+        }
         was_playing
     }
 
-    /// 再認識でロックした範囲を鳴らしていれば止める（16.8）。止めたなら `true`。
+    /// 再認識でロックした発話をループしていれば止める（16.8）。止めたなら `true`。
     pub(crate) fn stop_playback_in_lock(&mut self) -> bool {
-        let playing = self.playback.mode == PlaybackMode::SegmentLoop
+        let playing = self.playback.mode == PlaybackMode::Playing
+            && self.playback.loop_mode == LoopMode::Segment
             && self
                 .playback
-                .range
+                .span
                 .zip(self.locked_range())
-                .is_some_and(|(r, l)| r.intersects(&l));
+                .is_some_and(|(s, l)| {
+                    SampleRange::new(s.start, s.end).is_some_and(|r| r.intersects(&l))
+                });
         if playing {
             self.stop_playback_state();
         }
@@ -348,7 +562,8 @@ impl Core {
 
     fn stop_playback_state(&mut self) {
         self.playback.mode = PlaybackMode::Stop;
-        self.playback.range = None;
+        self.playback.span = None;
+        self.playback.position = None;
     }
 }
 

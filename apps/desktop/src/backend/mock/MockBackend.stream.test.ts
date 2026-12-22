@@ -90,13 +90,13 @@ describe("MockBackend APP-02/03 Stream", () => {
     await nextTick();
 
     await expect(
-      backend.invoke({ type: "SetPlaybackMode", mode: "segmentLoop" }),
+      backend.invoke({ type: "SetPlaybackMode", mode: "playing" }),
     ).resolves.toEqual({ status: "accepted" });
     await nextTick();
     expect(
       events.some(
         (e) =>
-          e.type === "PlaybackStateChanged" && e.playback.mode === "segmentLoop",
+          e.type === "PlaybackStateChanged" && e.playback.mode === "playing",
       ),
     ).toBe(true);
 
@@ -106,12 +106,32 @@ describe("MockBackend APP-02/03 Stream", () => {
     await backend.invoke({ type: "SetPlaybackMode", mode: "stop" });
   });
 
+  it("ループなしは音声の終わりで止まる", async () => {
+    vi.useFakeTimers();
+    const backend = createMockBackend("editing");
+    const events: CoreEvent[] = [];
+    backend.subscribe((e) => events.push(e));
+    await backend.invoke({ type: "Seek", position: 0 });
+    await backend.invoke({ type: "SetPlaybackMode", mode: "playing" });
+    await backend.invoke({ type: "SetPlaybackMode", mode: "paused" });
+    const paused = events.findLast((e) => e.type === "PlaybackStateChanged");
+    expect(paused?.type === "PlaybackStateChanged" && paused.playback.mode).toBe("paused");
+    await backend.invoke({ type: "SetPlaybackMode", mode: "playing" });
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    const last = events.findLast((e) => e.type === "PlaybackStateChanged");
+    expect(last?.type === "PlaybackStateChanged" && last.playback.mode).toBe("stop");
+    vi.useRealTimers();
+  });
+
   it("セグメントループは終端でその発話の先頭へ戻る", async () => {
     vi.useFakeTimers();
     const backend = createMockBackend("editing");
     const stream: StreamEvent[] = [];
     backend.subscribeStream((event) => stream.push(event));
-    await backend.invoke({ type: "SetPlaybackMode", mode: "segmentLoop" });
+    await backend.invoke({ type: "SetLoopSegment", segmentId: "s000000000000001" });
+    await backend.invoke({ type: "SetLoop", mode: "segment" });
+    await backend.invoke({ type: "SetPlaybackMode", mode: "playing" });
+    stream.length = 0;
 
     const end = 20 * 16_000;
     const step = 1_600;

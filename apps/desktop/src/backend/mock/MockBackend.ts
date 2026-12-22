@@ -87,6 +87,10 @@ function speakerSpansForText(
 function defaultPlayback(): PlaybackView {
   return {
     mode: "stop",
+    loopMode: "off",
+    loopA: null,
+    loopB: null,
+    cue: null,
     segmentId: null,
     rate: 1,
     volume: 1,
@@ -327,22 +331,42 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     });
   };
 
+  /** 鳴らす範囲（コアの loop_span と同じ決め方）。使えなければ null。 */
+  const loopSpan = (
+    mode: PlaybackView["loopMode"],
+  ): { start: number; end: number; looping: boolean } | null => {
+    const total = document.audio?.totalSamples ?? RATE * 60;
+    if (mode === "off") return { start: 0, end: total, looping: false };
+    if (mode === "segment") {
+      const seg = document.segments.find((s) => s.id === playback.segmentId);
+      return seg && seg.end > seg.start ? { start: seg.start, end: seg.end, looping: true } : null;
+    }
+    const { loopA, loopB } = playback;
+    return loopA !== null && loopB !== null && loopA < loopB
+      ? { start: loopA, end: loopB, looping: true }
+      : null;
+  };
+  const emitPlayback = () =>
+    emitAll([{ type: "PlaybackStateChanged", playback: structuredClone(playback) }]);
+
   const startPlaybackStreams = () => {
     clearStreamTimers();
-    const total = document.audio?.totalSamples ?? RATE * 60;
     streamTimers.push(
       setInterval(() => {
+        const span = loopSpan(playback.loopMode) ?? loopSpan("off")!;
         const step = Math.floor((RATE / 10) * playback.rate);
         playbackPosition += step;
-        const loop = document.segments.find((s) => s.id === playback.segmentId);
-        if (loop && loop.end > loop.start) {
-          const span = loop.end - loop.start;
-          if (playbackPosition >= loop.end || playbackPosition < loop.start) {
-            const into = playbackPosition - loop.start;
-            playbackPosition = loop.start + ((into % span) + span) % span;
+        if (playbackPosition >= span.end || playbackPosition < span.start) {
+          if (!span.looping && playbackPosition >= span.end) {
+            // ループなしは終わりで止まる。
+            stopPlaybackStreams();
+            playback = { ...playback, mode: "stop", cue: null };
+            emitPlayback();
+            return;
           }
-        } else if (playbackPosition >= total) {
-          playbackPosition = 0;
+          const len = span.end - span.start;
+          const into = playbackPosition - span.start;
+          playbackPosition = span.start + (((into % len) + len) % len);
         }
         emitStream({
           type: "PlaybackPosition",
@@ -532,53 +556,104 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       }
 
       if (command.type === "SetPlaybackMode") {
-        playback = { ...playback, mode: command.mode };
-        if (command.mode === "segmentLoop") {
-          if (!playback.segmentId && document.segments[0]) {
-            playback = {
-              ...playback,
-              segmentId: document.segments[0].id,
+        const was = playback.mode;
+        if (command.mode === "playing") {
+          if (was === "playing") return { status: "accepted" };
+          const span = loopSpan(playback.loopMode);
+          if (!span) {
+            return {
+              status: "rejected",
+              code: playback.loopMode === "segment" ? "NoTargetSegment" : "InvariantViolation",
+              message:
+                playback.loopMode === "segment"
+                  ? "ループする発話がありません。本文にカーソルを置いてください。"
+                  : "A-B ループの A と B を両方決めてください。",
             };
-            playbackPosition = document.segments[0].start;
           }
+          const caret = document.segments.find((s) => s.id === playback.segmentId)?.start;
+          const at = playback.cue ?? caret ?? span.start;
+          playbackPosition = Math.min(Math.max(at, span.start), span.end - 1);
+          playback = { ...playback, mode: "playing", cue: null };
           startPlaybackStreams();
+        } else if (command.mode === "paused") {
+          if (was !== "playing") return { status: "accepted" };
+          stopPlaybackStreams();
+          playback = { ...playback, mode: "paused", cue: playbackPosition };
         } else {
           stopPlaybackStreams();
+          playback = { ...playback, mode: "stop", cue: null };
         }
-        emitAll([
-          {
-            type: "PlaybackStateChanged",
-            playback: structuredClone(playback),
-          },
-        ]);
+        emitPlayback();
+        emitStream({ type: "PlaybackPosition", position: playbackPosition });
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetLoop") {
+        const span = loopSpan(command.mode);
+        if (!span && (command.mode === "range" || playback.mode === "playing")) {
+          return {
+            status: "rejected",
+            code: command.mode === "segment" ? "NoTargetSegment" : "InvariantViolation",
+            message:
+              command.mode === "segment"
+                ? "ループする発話がありません。本文にカーソルを置いてください。"
+                : "A-B ループの A と B を両方決めてください。",
+          };
+        }
+        playback = { ...playback, loopMode: command.mode };
+        if (span && playback.mode === "playing" &&
+          (playbackPosition < span.start || playbackPosition >= span.end)) {
+          playbackPosition = span.start;
+        }
+        emitPlayback();
+        return { status: "accepted" };
+      }
+
+      if (command.type === "SetLoopPoints") {
+        const { a, b } = command;
+        if (a !== null && b !== null && a >= b) {
+          return {
+            status: "rejected",
+            code: "InvariantViolation",
+            message: "A は B より前に置いてください。",
+          };
+        }
+        playback = { ...playback, loopA: a, loopB: b };
+        if (playback.loopMode === "range" && !loopSpan("range")) {
+          playback = { ...playback, loopMode: "off" };
+        }
+        emitPlayback();
         return { status: "accepted" };
       }
 
       if (command.type === "SetLoopSegment") {
+        if (playback.segmentId === command.segmentId) return { status: "accepted" };
         playback = { ...playback, segmentId: command.segmentId };
-        const segment = document.segments.find(
-          (s) => s.id === command.segmentId,
-        );
-        if (segment) playbackPosition = segment.start;
-        emitAll([
-          {
-            type: "PlaybackStateChanged",
-            playback: structuredClone(playback),
-          },
-        ]);
-        emitStream({
-          type: "PlaybackPosition",
-          position: playbackPosition,
-        });
+        const segment = document.segments.find((s) => s.id === command.segmentId);
+        if (playback.mode !== "playing") {
+          const cue = playback.cue;
+          if (cue !== null && !(segment && cue >= segment.start && cue < segment.end)) {
+            playback = { ...playback, cue: null };
+          }
+        } else if (playback.loopMode === "segment" && segment) {
+          playbackPosition = segment.start;
+          emitStream({ type: "PlaybackPosition", position: playbackPosition });
+        }
+        emitPlayback();
         return { status: "accepted" };
       }
 
       if (command.type === "Seek") {
-        playbackPosition = command.position;
-        emitStream({
-          type: "PlaybackPosition",
-          position: playbackPosition,
-        });
+        const span =
+          playback.mode === "playing"
+            ? (loopSpan(playback.loopMode) ?? loopSpan("off")!)
+            : loopSpan("off")!;
+        playbackPosition = Math.min(Math.max(command.position, span.start), span.end - 1);
+        if (playback.mode !== "playing") {
+          playback = { ...playback, cue: playbackPosition };
+          emitPlayback();
+        }
+        emitStream({ type: "PlaybackPosition", position: playbackPosition });
         return { status: "accepted" };
       }
 

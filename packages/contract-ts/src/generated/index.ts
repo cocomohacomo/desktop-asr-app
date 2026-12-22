@@ -44,6 +44,7 @@ export type { KeyBinding } from "./KeyBinding";
 export type { LanguageOption } from "./LanguageOption";
 export type { LeftoverView } from "./LeftoverView";
 export type { LiveEngineState } from "./LiveEngineState";
+export type { LoopMode } from "./LoopMode";
 export type { MetadataFieldView } from "./MetadataFieldView";
 export type { NoticeLevel } from "./NoticeLevel";
 export type { OfflineEngineState } from "./OfflineEngineState";

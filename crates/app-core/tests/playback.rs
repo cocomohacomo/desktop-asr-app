@@ -17,7 +17,8 @@ use app_core::{Core, CoreHandle, EngineAvailability, FileLoader, Recognizer, Ser
 use asr_adapter::{AsrEvent, Delivery, EventKind};
 use audio::{OutputSink, Player};
 use contract::{
-    Command, CommandResult, CoreEvent, Id16, PlaybackMode, PlaybackView, RejectCode, StreamEvent,
+    Command, CommandResult, CoreEvent, Id16, LoopMode, PlaybackMode, PlaybackView, RejectCode,
+    StreamEvent,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -256,10 +257,17 @@ fn segment_loop_follows_the_caret() {
         segments,
         ..
     } = setup("loop");
-    // キャレットが無いと始められない。
+    // キャレットが無いと発話ループは始められない。
+    assert_eq!(
+        handle.execute(Command::SetLoop {
+            mode: LoopMode::Segment
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(playback_state(&events).loop_mode, LoopMode::Segment);
     assert_eq!(
         reject_code(&handle.execute(Command::SetPlaybackMode {
-            mode: PlaybackMode::SegmentLoop
+            mode: PlaybackMode::Playing
         })),
         Some(RejectCode::NoTargetSegment)
     );
@@ -273,11 +281,11 @@ fn segment_loop_follows_the_caret() {
     assert_eq!(playback_state(&events).segment_id, Some(first));
     assert_eq!(
         handle.execute(Command::SetPlaybackMode {
-            mode: PlaybackMode::SegmentLoop
+            mode: PlaybackMode::Playing
         }),
         CommandResult::Accepted
     );
-    assert_eq!(playback_state(&events).mode, PlaybackMode::SegmentLoop);
+    assert_eq!(playback_state(&events).mode, PlaybackMode::Playing);
     // 1 つ目の Segment（0.5〜1.0 秒 = 8000〜16000）だけを繰り返す。
     let seen = positions(&stream, Duration::from_millis(700));
     assert_ne!(seen.len(), 0);
@@ -345,8 +353,11 @@ fn rate_and_volume_are_validated_and_applied() {
     handle.execute(Command::SetLoopSegment {
         segment_id: segments[0].clone(),
     });
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Segment,
+    });
     handle.execute(Command::SetPlaybackMode {
-        mode: PlaybackMode::SegmentLoop,
+        mode: PlaybackMode::Playing,
     });
     std::thread::sleep(Duration::from_millis(200));
     let heard = sink.heard.lock().unwrap().clone();
@@ -368,14 +379,18 @@ fn removing_the_playing_segment_stops_playback() {
     handle.execute(Command::SetLoopSegment {
         segment_id: segments[1].clone(),
     });
-    handle.execute(Command::SetPlaybackMode {
-        mode: PlaybackMode::SegmentLoop,
-    });
     assert_eq!(
         playback_state(&events).segment_id,
         Some(segments[1].clone())
     );
-    assert_eq!(playback_state(&events).mode, PlaybackMode::SegmentLoop);
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Segment,
+    });
+    playback_state(&events);
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Playing,
+    });
+    assert_eq!(playback_state(&events).mode, PlaybackMode::Playing);
     // 2 つ目の本文をすべて消す → Segment が無くなる。
     let doc_revision = {
         let (tx, rx) = mpsc::channel();
@@ -415,4 +430,137 @@ fn removing_the_playing_segment_stops_playback() {
         })),
         Some(RejectCode::NoTargetSegment)
     );
+}
+
+/// 通常の再生はキャレットの発話の先頭から音声の終わりへ続け、一時停止は位置を保ち、
+/// 再開はそこから。終わりまで鳴ったら止まる。
+#[test]
+fn normal_playback_pauses_resumes_and_ends() {
+    let Setup {
+        handle,
+        events,
+        stream,
+        sink,
+        segments,
+        ..
+    } = setup("normal");
+    handle.execute(Command::SetLoopSegment {
+        segment_id: segments[0].clone(),
+    });
+    playback_state(&events);
+    assert_eq!(
+        handle.execute(Command::SetPlaybackMode {
+            mode: PlaybackMode::Playing
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(playback_state(&events).loop_mode, LoopMode::Off);
+    std::thread::sleep(Duration::from_millis(700));
+    // 発話の終わり（16000）で戻らずに先へ進む。
+    let heard: Vec<u64> = sink
+        .heard
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|v| frame_of(*v))
+        .collect();
+    assert_eq!(heard.first(), Some(&8_000), "キャレットの発話の先頭から");
+    assert!(heard.iter().any(|f| *f >= 16_000), "発話を越えて続ける");
+
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Paused,
+    });
+    let paused = playback_state(&events);
+    assert_eq!(paused.mode, PlaybackMode::Paused);
+    let cue = paused.cue.expect("一時停止は位置を保つ").0;
+    assert!(cue > 8_000, "{cue}");
+    std::thread::sleep(Duration::from_millis(50));
+    let before = sink.heard.lock().unwrap().len();
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Playing,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let resumed = frame_of(sink.heard.lock().unwrap()[before]);
+    assert!(
+        resumed.abs_diff(cue) < 2_000,
+        "止めた位置から: {resumed} / {cue}"
+    );
+
+    // 終わり（48000）まで鳴ったら止まり、位置を忘れる。
+    handle.execute(Command::Seek {
+        position: contract::SamplePos(47_000),
+    });
+    let ended = wait_for(
+        &events,
+        |e| matches!(e, CoreEvent::PlaybackStateChanged { playback } if playback.mode == PlaybackMode::Stop),
+    );
+    let CoreEvent::PlaybackStateChanged { playback } = ended else {
+        unreachable!()
+    };
+    assert_eq!(playback.cue, None);
+    let _ = positions(&stream, Duration::from_millis(10));
+}
+
+/// A-B ループは A < B の点のあいだだけを繰り返し、点を消すとループなしに戻る。
+#[test]
+fn ab_loop_repeats_between_the_points() {
+    let Setup {
+        handle,
+        events,
+        sink,
+        ..
+    } = setup("ab");
+    // 点が無いと A-B ループにできない。A >= B は拒否。
+    assert_eq!(
+        reject_code(&handle.execute(Command::SetLoop {
+            mode: LoopMode::Range
+        })),
+        Some(RejectCode::InvariantViolation)
+    );
+    assert_eq!(
+        reject_code(&handle.execute(Command::SetLoopPoints {
+            a: Some(contract::SamplePos(5_000)),
+            b: Some(contract::SamplePos(5_000)),
+        })),
+        Some(RejectCode::InvariantViolation)
+    );
+    handle.execute(Command::SetLoopPoints {
+        a: Some(contract::SamplePos(4_000)),
+        b: Some(contract::SamplePos(6_000)),
+    });
+    let state = playback_state(&events);
+    assert_eq!(
+        (state.loop_a, state.loop_b),
+        (
+            Some(contract::SamplePos(4_000)),
+            Some(contract::SamplePos(6_000))
+        )
+    );
+    handle.execute(Command::SetLoop {
+        mode: LoopMode::Range,
+    });
+    playback_state(&events);
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Playing,
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let heard = sink.heard.lock().unwrap().clone();
+    assert!(heard.len() > 4_000, "繰り返している: {}", heard.len());
+    assert!(heard.iter().all(|v| (4_000..6_000).contains(&frame_of(*v))));
+
+    // 点を消すとループなしに戻る（鳴らし続ける）。
+    handle.execute(Command::SetLoopPoints { a: None, b: None });
+    let CoreEvent::PlaybackStateChanged { playback: state } = wait_for(
+        &events,
+        |e| matches!(e, CoreEvent::PlaybackStateChanged { playback } if playback.loop_a.is_none()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        (state.loop_mode, state.mode),
+        (LoopMode::Off, PlaybackMode::Playing)
+    );
+    handle.execute(Command::SetPlaybackMode {
+        mode: PlaybackMode::Stop,
+    });
 }

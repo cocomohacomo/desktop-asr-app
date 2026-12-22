@@ -18,9 +18,9 @@ export function editorStateLabel(state: EditorStateInput): string {
   if (state.recording) return "録音中 · 確定済みの本文は編集できます";
   if (state.locked) return "対象区間をロック中 · 対象外は編集・再生できます";
   if (state.editing) {
-    return `${state.playing ? "ループ再生中" : "再生停止中"} · 編集内容は未確定`;
+    return `${state.playing ? "再生中" : "再生停止中"} · 編集内容は未確定`;
   }
-  return state.playing ? "ループ再生中 · 本文は編集できます" : "再生停止中";
+  return state.playing ? "再生中 · 本文は編集できます" : "再生停止中";
 }
 
 /** 本文ペインの見出し。 */

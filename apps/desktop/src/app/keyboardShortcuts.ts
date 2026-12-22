@@ -17,6 +17,8 @@ export type ShortcutAction =
   | "cyclePlaybackMode"
   | "seekBack"
   | "seekForward"
+  | "setLoopA"
+  | "setLoopB"
   | "prevSegmentPlay"
   | "nextSegmentPlay"
   | "startRecognition"
@@ -127,13 +129,13 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "togglePlayback",
-    label: "キャレット位置から再生 / 停止（Space は入力中以外）",
+    label: "再生 / 一時停止（キャレットの発話から。再開は少し戻す。Space は入力中以外）",
     category: "再生・認識",
     defaults: ["Alt+P", "Space"],
   },
   {
     action: "cyclePlaybackMode",
-    label: "再生モードを切り替え",
+    label: "ループを切り替え（なし → 発話 → A-B）",
     category: "再生・認識",
     defaults: ["Alt+L"],
   },
@@ -148,6 +150,18 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "3 秒進む",
     category: "再生・認識",
     defaults: ["Ctrl+]"],
+  },
+  {
+    action: "setLoopA",
+    label: "A-B ループの A を今の位置に置く",
+    category: "再生・認識",
+    defaults: ["Alt+["],
+  },
+  {
+    action: "setLoopB",
+    label: "A-B ループの B を今の位置に置く",
+    category: "再生・認識",
+    defaults: ["Alt+]"],
   },
   {
     action: "prevSegmentPlay",

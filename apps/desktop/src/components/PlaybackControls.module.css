@@ -38,3 +38,80 @@
   color: var(--text-secondary);
   white-space: nowrap;
 }
+
+/* 再生の帯: 送り | ループ | A・B | 速度・音量。狭いときは折り返す。 */
+.bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+
+.segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segment:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.segmentOn {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.point {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pointSet {
+  border-style: solid;
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.pointTime {
+  font-family: var(--type-mono);
+  font-weight: 400;
+}

@@ -354,14 +354,26 @@ pub enum Command {
         to: SamplePos,
     },
 
-    // ---- 再生
+    // ---- 再生（再生・一時停止・停止と、ループ「なし・発話・A-B」は別の軸）
+    /// `Playing`: 一時停止の位置・頭出しの位置（`Seek`）・キャレットの発話の先頭の順で決めた
+    /// 位置から鳴らす。`Paused`: 位置を保って止める。`Stop`: 止めて位置を忘れる。
     SetPlaybackMode {
         mode: PlaybackMode,
+    },
+    /// ループのしかた。`Segment` はキャレットの発話、`Range` は A-B（両方の点が要る）。
+    SetLoop {
+        mode: LoopMode,
+    },
+    /// A-B ループの点（どちらも無しで消す）。A < B でなければ拒否する。
+    SetLoopPoints {
+        a: Option<SamplePos>,
+        b: Option<SamplePos>,
     },
     #[serde(rename_all = "camelCase")]
     SetLoopSegment {
         segment_id: Id16,
     },
+    /// 再生中は位置を移し、止まっている・一時停止中は次に鳴らす位置にする（ループの中に収める）。
     Seek {
         position: SamplePos,
     },
@@ -734,7 +746,20 @@ pub enum AssignSpeakerTarget {
 #[serde(rename_all = "camelCase")]
 pub enum PlaybackMode {
     Stop,
-    SegmentLoop,
+    Playing,
+    Paused,
+}
+
+/// ループのしかた（再生・一時停止とは別）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopMode {
+    /// ループしない（音声の終わりまで続けて鳴らす）。
+    Off,
+    /// キャレットの発話を繰り返す。
+    Segment,
+    /// A-B の範囲を繰り返す。
+    Range,
 }
 
 /// コマンドの受理/拒否。

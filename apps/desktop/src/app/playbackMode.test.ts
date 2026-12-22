@@ -1,22 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { nextPlaybackMode, playbackUiMode } from "./playbackMode.ts";
+import { hasLoopPoints, nextLoopMode, segmentAt } from "./playbackMode.ts";
 
-describe("playbackMode", () => {
-  it("使えるモードだけを順に回す（チャンクループは準備中なので飛ばす）", () => {
-    expect(nextPlaybackMode("stop")).toBe("segmentLoop");
-    expect(nextPlaybackMode("segmentLoop")).toBe("stop");
+describe("ループの切り替え", () => {
+  it("なし → 発話 → A-B → なし（A-B は点が揃うときだけ）", () => {
+    expect(nextLoopMode("off", true)).toBe("segment");
+    expect(nextLoopMode("segment", true)).toBe("range");
+    expect(nextLoopMode("range", true)).toBe("off");
+    expect(nextLoopMode("segment", false)).toBe("off");
   });
 
-  it("チャンクループが使えるときは 3 つを回す", () => {
-    const all = new Set(["segmentLoop", "chunkLoop", "stop"] as const);
-    expect(nextPlaybackMode("segmentLoop", all)).toBe("chunkLoop");
-    expect(nextPlaybackMode("chunkLoop", all)).toBe("stop");
-    expect(nextPlaybackMode("stop", all)).toBe("segmentLoop");
+  it("A-B の点は両方あり A < B のときだけ揃う", () => {
+    const base = {
+      mode: "stop",
+      loopMode: "off",
+      cue: null,
+      segmentId: null,
+      rate: 1,
+      volume: 1,
+    } as const;
+    expect(hasLoopPoints({ ...base, loopA: 10, loopB: 20 })).toBe(true);
+    expect(hasLoopPoints({ ...base, loopA: 10, loopB: null })).toBe(false);
+    expect(hasLoopPoints({ ...base, loopA: 30, loopB: 20 })).toBe(false);
   });
+});
 
-  it("契約の状態からボタンのモードを求める", () => {
-    expect(playbackUiMode("segmentLoop")).toBe("segmentLoop");
-    expect(playbackUiMode(undefined)).toBe("stop");
-    expect(playbackUiMode("stop")).toBe("stop");
+describe("再生位置の発話", () => {
+  const segs = [
+    { id: "a", start: 0, end: 100 },
+    { id: "b", start: 150, end: 300 },
+    { id: "c", start: 300, end: 400 },
+  ];
+  it("位置を含む発話を返し、隙間では null", () => {
+    expect(segmentAt(segs, 0)).toBe("a");
+    expect(segmentAt(segs, 120)).toBeNull();
+    expect(segmentAt(segs, 300)).toBe("c");
+    expect(segmentAt(segs, 999)).toBeNull();
   });
 });

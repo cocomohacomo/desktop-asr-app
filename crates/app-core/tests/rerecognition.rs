@@ -207,11 +207,12 @@ fn ロック中の範囲は編集も再生もできず範囲外はできる() {
 
     let locked = id(core.document().segments()[0].id());
     core.set_loop_segment(&locked);
-    let (result, _, _) = core.set_playback_mode(PlaybackMode::SegmentLoop);
+    core.set_loop(contract::LoopMode::Segment);
+    let (result, _, _) = core.set_playback_mode(PlaybackMode::Playing);
     assert_eq!(reject_code(&result), Some(RejectCode::Locked));
     let free = id(core.document().segments()[3].id());
     core.set_loop_segment(&free);
-    let (result, _, _) = core.set_playback_mode(PlaybackMode::SegmentLoop);
+    let (result, _, _) = core.set_playback_mode(PlaybackMode::Playing);
     assert_eq!(result, CommandResult::Accepted);
 
     // 二重の開始は拒否。

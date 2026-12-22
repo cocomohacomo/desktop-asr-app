@@ -617,7 +617,7 @@ export function Timeline({
           <Playhead
             store={store}
             toY={toY}
-            following={playback?.mode === "segmentLoop"}
+            following={playback?.mode === "playing"}
             scrollRef={scrollRef}
           />
         </div>

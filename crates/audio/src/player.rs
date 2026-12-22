@@ -50,7 +50,8 @@ pub enum PlayerReport {
 }
 
 enum Control {
-    Play(Box<dyn AudioReader>, PlayRange),
+    /// 音声・範囲・鳴らし始める位置（範囲の中に収める）。
+    Play(Box<dyn AudioReader>, PlayRange, u64),
     SetRange(PlayRange, bool),
     Seek(u64),
     Speed(f32),
@@ -216,7 +217,13 @@ impl Player {
 
     /// 音声と範囲を指定して、範囲の先頭から鳴らす。
     pub fn play(&self, reader: Box<dyn AudioReader>, range: PlayRange) {
-        self.send(Control::Play(reader, range));
+        let start = range.start;
+        self.send(Control::Play(reader, range, start));
+    }
+
+    /// 音声と範囲を指定して、`at` から鳴らす（範囲の先頭を鳴らさずに始める）。
+    pub fn play_at(&self, reader: Box<dyn AudioReader>, range: PlayRange, at: u64) {
+        self.send(Control::Play(reader, range, at));
     }
 
     /// 範囲を変える。`restart` なら先頭から、そうでなければ今の位置が範囲内なら続ける。
@@ -324,11 +331,14 @@ impl Worker {
 
     fn apply(&mut self, control: Control) {
         match control {
-            Control::Play(reader, range) => {
+            Control::Play(reader, range, at) => {
                 self.restart_output();
                 let (rate, channels) = (self.sink.sample_rate(), self.sink.channels());
                 match Renderer::new(reader, rate, channels, range) {
                     Ok(mut renderer) => {
+                        if at != range.start {
+                            renderer.seek(at);
+                        }
                         renderer.set_speed(self.speed);
                         self.renderer = Some(renderer);
                         self.playing = true;

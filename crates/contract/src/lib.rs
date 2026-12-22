@@ -14,7 +14,7 @@ pub mod status;
 pub mod wire;
 
 pub use command::{
-    AssignSpeakerTarget, Command, CommandResult, CsvSource, DictionaryTerm, KeyBinding,
+    AssignSpeakerTarget, Command, CommandResult, CsvSource, DictionaryTerm, KeyBinding, LoopMode,
     PlaybackMode, ProjectAsrSetting, RecognitionMode, RejectCode, TermTransferMode, TextOp,
     TextPos, TextSpan,
 };
