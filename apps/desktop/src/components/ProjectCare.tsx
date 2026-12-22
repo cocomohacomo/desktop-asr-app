@@ -39,7 +39,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
                     })
                   }
                 >
-                  この世代を基点に
+                  復元する
                 </Button>
               </li>
             ))}
@@ -75,7 +75,7 @@ export function ProjectCare({ project, backups, onCommand }: ProjectCareProps) {
                   })
                 }
               >
-                復元
+                復元する
               </Button>
             </li>
           ))}

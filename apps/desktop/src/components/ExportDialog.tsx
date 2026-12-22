@@ -95,6 +95,13 @@ export function ExportDialog({
           />
           時刻
         </label>
+        <span className={styles.optionsNote}>
+          {paragraphLike
+            ? "テキスト・Markdown・Word に効きます。"
+            : format === "srt" || format === "vtt"
+              ? "字幕の分け方は 設定 › コピーと書き出し › 字幕の分け方 で変えます。"
+              : "この形式には選べる設定がありません。"}
+        </span>
       </div>
     </ConfirmDialog>
   );

@@ -163,14 +163,32 @@ type ProjectSetting = "normalize" | "english" | "speakers";
 /** 設定の効く範囲の大分類（左の一覧と「すべて表示」の見出し）。 */
 type SettingScope = "pc" | "app";
 
-const SCOPE_GROUPS: { scope: SettingScope; title: string; desc: string }[] = [
-  { scope: "pc", title: "この PC", desc: "この PC だけに保存します。" },
+const SCOPE_GROUPS: {
+  scope: SettingScope;
+  title: string;
+  /** 見出しの横に常に出す、効く範囲と保存先の一言。 */
+  summary: string;
+  desc: string;
+}[] = [
+  {
+    scope: "pc",
+    title: "このパソコンの好み",
+    summary: "全プロジェクト共通・このパソコンだけに保存",
+    desc: "どのプロジェクトを開いても同じように効きます。プロジェクトのファイル（.vdoc）には入らないので、ファイルを渡しても相手の表示は変わりません。",
+  },
   {
     scope: "app",
     title: "アプリ共通",
-    desc: "すべてのプロジェクトに効きます。プロジェクトごとに変えられる項目は「このプロジェクト」にまとめています。",
+    summary: "全プロジェクト共通（「このプロジェクト」の項目を除く）",
+    desc: "すべてのプロジェクトに効きます。「このプロジェクト」と書いた組の項目だけは、今開いているプロジェクトにだけ効き、そのファイル（.vdoc）に保存します。",
   },
 ];
+
+/** 分類（節）の効く範囲の短い札。 */
+const SCOPE_BADGE: Record<SettingScope, string> = {
+  pc: "全プロジェクト共通・このパソコン",
+  app: "全プロジェクト共通",
+};
 
 function scopeTitle(scope: SettingScope): string {
   return SCOPE_GROUPS.find((g) => g.scope === scope)!.title;
@@ -184,6 +202,7 @@ function ScopeHeading({ scope }: { scope: SettingScope }) {
   return (
     <div className={styles.scopeHeading}>
       <h2 className={styles.scopeTitle}>{group.title}</h2>
+      <span className={styles.scopeSummary}>{group.summary}</span>
       <InfoTip label={`${group.title}の設定について`}>{group.desc}</InfoTip>
     </div>
   );
@@ -235,11 +254,37 @@ function Row({
   );
 }
 
+/** 効く範囲がまぎらわしい組の補足（見出しの下に常に出す）。 */
+const GROUP_NOTES: Record<string, string> = {
+  このプロジェクト: "今開いているプロジェクトだけに効き、そのファイル（.vdoc）に保存します。",
+  すべてのプロジェクトの既定: "新しいプロジェクトと、「このプロジェクト」で変えていないプロジェクトに効きます。",
+};
+
 /** 節の中のまとまりの見出し（「このプロジェクト」「すべてのプロジェクトの既定」）。 */
-function Group({ title, children }: { title: string; children: ReactNode }) {
+function Group({
+  title,
+  appliesTo,
+  children,
+}: {
+  title: string;
+  /** この組の設定が効く出力（形式の名前）。出すと見出しの下に「効く出力」を並べる。 */
+  appliesTo?: string[];
+  children: ReactNode;
+}) {
   return (
     <div className={styles.group} role="group" aria-label={title}>
       <h3 className={styles.groupTitle}>{title}</h3>
+      {GROUP_NOTES[title] && <p className={styles.groupNote}>{GROUP_NOTES[title]}</p>}
+      {appliesTo && (
+        <p className={styles.appliesTo}>
+          <span className={styles.appliesLabel}>効く出力</span>
+          {appliesTo.map((name) => (
+            <span key={name} className={styles.formatChip}>
+              {name}
+            </span>
+          ))}
+        </p>
+      )}
       {children}
     </div>
   );
@@ -443,7 +488,35 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
       </Section>
 
       <Section category="output" defaultOpen={false}>
-        <Group title="全文コピー（クリップボードに入れる内容）">
+        <Group title="出力形式と設定の対応">
+          <table className={styles.formatMap}>
+            <thead>
+              <tr>
+                <th scope="col">出力</th>
+                <th scope="col">使う設定</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">全文コピー（クリップボード）</th>
+                <td>下の「全文コピー」</td>
+              </tr>
+              <tr>
+                <th scope="row">テキスト・Markdown・Word</th>
+                <td>書き出すときに画面で選ぶ（話者名・時刻）</td>
+              </tr>
+              <tr>
+                <th scope="row">字幕（SRT・WebVTT）</th>
+                <td>下の「字幕の分け方」</td>
+              </tr>
+              <tr>
+                <th scope="row">CSV・音声（WAV）</th>
+                <td>設定なし（すべての列・音声をそのまま）</td>
+              </tr>
+            </tbody>
+          </table>
+        </Group>
+        <Group title="全文コピー" appliesTo={["クリップボード"]}>
           <Row
             label="話者名"
             desc="「話者A: 本文」の形にします。"
@@ -503,7 +576,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
             }
           />
         </Group>
-        <Group title="字幕（SRT・WebVTT）の分け方">
+        <Group title="字幕の分け方" appliesTo={["字幕（SRT）", "字幕（WebVTT）"]}>
           <Row
             label="1 行の文字数"
             htmlFor="sub-chars"
@@ -725,7 +798,7 @@ function Section({
   children: ReactNode;
 }) {
   const view = useContext(PageView);
-  const { title, icon: Icon } = CATEGORIES.find((c) => c.key === category)!;
+  const { title, icon: Icon, scope } = CATEGORIES.find((c) => c.key === category)!;
   const [open, setOpenState] = useState(() => loadSectionOpen(title, defaultOpen));
   const setOpen = (next: boolean) => {
     setOpenState(next);
@@ -739,6 +812,7 @@ function Section({
           <Icon size={18} aria-hidden="true" className={styles.cardIcon} />
           {title}
           {info && <InfoTip label={`${title}の補足`}>{info}</InfoTip>}
+          {scope && <span className={styles.cardScope}>{SCOPE_BADGE[scope]}</span>}
         </h2>
         <div className={styles.cardBody}>{children}</div>
       </section>
@@ -824,7 +898,7 @@ function CategoryNav({
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
  * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
- * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「この PC」「アプリ共通」の大分類にまとめる。
+ * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「このパソコンの好み」「アプリ共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
 export function AsrSettingsPane({

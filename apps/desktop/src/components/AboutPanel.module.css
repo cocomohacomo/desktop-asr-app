@@ -34,7 +34,8 @@
 
 .groupTitle {
   font-size: var(--type-meta-size);
-  color: var(--text-secondary);
+  font-weight: 700;
+  color: var(--heading-color);
 }
 
 .files {

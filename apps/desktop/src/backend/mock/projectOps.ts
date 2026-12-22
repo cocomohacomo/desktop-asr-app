@@ -545,7 +545,7 @@ export function handleProjectCommand(
         type: "Notice",
         level: "info",
         code: "revisionRestored",
-        message: "保存履歴を基点に戻しました。",
+        message: "保存履歴から復元しました。",
       },
     ]);
     return { status: "accepted" };

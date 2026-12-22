@@ -43,7 +43,8 @@
 .legend {
   padding: 0 var(--space-1);
   font-size: var(--type-meta-size);
-  color: var(--text-secondary);
+  font-weight: 700;
+  color: var(--heading-color);
 }
 
 .channel {

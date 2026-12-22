@@ -55,6 +55,8 @@
 
 .table {
   width: 100%;
+  /* 列幅を見出しで決め、名前の列が残りを使う（中身の長さで名前が潰れない）。 */
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--type-ui-size);
 }
@@ -88,9 +90,23 @@
   color: var(--text-secondary);
 }
 
+.table .colFolder {
+  width: 28%;
+}
+
+.table .colDate {
+  width: 10.5em;
+}
+
+.table .colState {
+  width: 9.5em;
+}
+
+.table .colActions {
+  width: 11.5em;
+}
+
 .table .folder {
-  max-width: 0;
-  width: 40%;
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
@@ -233,7 +249,7 @@
 }
 
 
-@container (max-width: 640px) {
+@container (max-width: 820px) {
   .table .wide {
     display: none;
   }

@@ -211,10 +211,10 @@ export function HomeScreen({
                 <thead>
                   <tr>
                     <th scope="col">名前</th>
-                    <th scope="col" className={styles.wide}>場所</th>
-                    <th scope="col" className={styles.wide}>更新日時</th>
-                    <th scope="col">状態</th>
-                    <th scope="col">操作</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colFolder}`}>場所</th>
+                    <th scope="col" className={`${styles.wide} ${styles.colDate}`}>更新日時</th>
+                    <th scope="col" className={styles.colState}>状態</th>
+                    <th scope="col" className={styles.colActions}>操作</th>
                   </tr>
                 </thead>
                 <tbody>

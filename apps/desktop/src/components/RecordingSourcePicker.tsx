@@ -76,15 +76,16 @@ export function RecordingSourcePicker({
     else if (outputs[0]) choose(outputs[0].id);
   };
 
-  // PC の音を選んでいるあいだは、レベルの確認を回して「音が出ているか」を見せる（離れたら止める）。
-  const metering = Boolean(backend) && kind === "loopback" && !disabled;
+  // 音源を選んでいるあいだは（マイク・PC の音とも）レベルの確認を回して「音声があるか」を見せる
+  // （閉じたら止める）。
+  const metering = Boolean(backend) && !disabled;
   useEffect(() => {
     if (!metering) return;
     void command.current({ type: "SetInputLevelTest", active: true });
     return () => {
       void command.current({ type: "SetInputLevelTest", active: false });
     };
-  }, [metering, selected]);
+  }, [metering, selected, kind]);
 
   const loopbackHint = supported
     ? outputs.length === 0
@@ -94,6 +95,7 @@ export function RecordingSourcePicker({
 
   return (
     <div className={styles.picker}>
+      <div className={styles.top}>
       <div className={styles.segmented} role="radiogroup" aria-label="録音の音源">
         <button
           type="button"
@@ -118,6 +120,8 @@ export function RecordingSourcePicker({
           <MonitorSpeaker size={15} aria-hidden="true" />
           PC の音
         </button>
+      </div>
+      {metering && backend && <SignalIndicator backend={backend} kind={kind} />}
       </div>
 
       <div className={styles.row}>
@@ -167,7 +171,6 @@ export function RecordingSourcePicker({
       {kind === "loopback" && (
         <p className={styles.hint}>{loopbackHint}。</p>
       )}
-      {metering && backend && <SignalIndicator backend={backend} />}
       {error && !onResult && (
         <p className={styles.error} role="alert">
           {error}
@@ -179,17 +182,30 @@ export function RecordingSourcePicker({
 
 const SIGNAL_TEXT: Record<SignalState, string> = {
   waiting: "確認中…",
-  sound: "音が出ています",
-  silent: "音が出ていません",
+  sound: "音声あり",
+  silent: "音声なし",
 };
 
-/** PC の音が出ているか（バーが跳ねる・止まる）。レベルの購読はこの部品だけで行う。 */
-function SignalIndicator({ backend }: { backend: Backend }) {
+const SILENT_HINT: Record<SourceKind, string> = {
+  mic: "マイクに向かって話してください。ミュートやデバイスの選択も確かめてください。",
+  loopback: "取り込みたい音声を再生してください。録音中の無音は無音のまま記録します。",
+};
+
+/**
+ * 音声があるか（バーが跳ねる・止まる）を音源の切り替えの右に小さく出す。
+ * レベルの購読はこの部品だけで行う。無音のときの案内は補足（title）に回す。
+ */
+function SignalIndicator({ backend, kind }: { backend: Backend; kind: SourceKind }) {
   const store = useStreamStore(backend);
   const levels = useStreamValue(store, (v) => v.inputLevels);
   const lastSoundAt = useRef<number | null>(null);
   const firstLevelAt = useRef<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // 音源を切り替えたら測り直す。
+  useEffect(() => {
+    lastSoundAt.current = null;
+    firstLevelAt.current = null;
+  }, [kind]);
   // レベルが届かなくなっても表示を進める（無音へ切り替える）。
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 250);
@@ -201,14 +217,18 @@ function SignalIndicator({ backend }: { backend: Backend }) {
     if (hasSignal(levels)) lastSoundAt.current = at;
   }
   const state = signalState(lastSoundAt.current, firstLevelAt.current, Math.max(now, at));
-  const level = Math.max(0, ...levels);
+  let level = 0;
+  for (const value of levels) level = Math.max(level, value);
   const bars = [0.55, 1, 0.75, 0.9, 0.6];
+  const source = kind === "mic" ? "マイク" : "PC の音";
+  const hint = state === "silent" ? SILENT_HINT[kind] : undefined;
   return (
     <div
       className={[styles.signal, styles[`signal-${state}`]].join(" ")}
       role="status"
       aria-live="polite"
-      aria-label={`PC の音: ${SIGNAL_TEXT[state]}`}
+      aria-label={`${source}: ${SIGNAL_TEXT[state]}${hint ? `。${hint}` : ""}`}
+      title={hint}
     >
       <span className={styles.bars} aria-hidden="true">
         {bars.map((weight, i) => (
@@ -221,12 +241,7 @@ function SignalIndicator({ backend }: { backend: Backend }) {
           />
         ))}
       </span>
-      <span className={styles.signalText}>
-        <span className={styles.signalTitle}>{SIGNAL_TEXT[state]}</span>
-        {state === "silent" && (
-          <span className={styles.signalSub}>取り込みたい音声を再生してください。録音中の無音は無音のまま記録します。</span>
-        )}
-      </span>
+      <span className={styles.signalTitle}>{SIGNAL_TEXT[state]}</span>
     </div>
   );
 }

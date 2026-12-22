@@ -34,8 +34,8 @@
 .sectionTitle {
   padding: 8px 6px 2px;
   font-size: var(--type-meta-size);
-  font-weight: 600;
-  color: var(--text-muted);
+  font-weight: 700;
+  color: var(--heading-color);
 }
 
 .list > div:first-child .sectionTitle {

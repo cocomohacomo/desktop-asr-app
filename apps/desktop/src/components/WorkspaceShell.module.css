@@ -63,8 +63,8 @@
 .navHeading {
   margin: 0 0 4px;
   font-size: var(--type-meta-size);
-  font-weight: 600;
-  color: var(--text-secondary);
+  font-weight: 700;
+  color: var(--heading-color);
 }
 
 .navItem {

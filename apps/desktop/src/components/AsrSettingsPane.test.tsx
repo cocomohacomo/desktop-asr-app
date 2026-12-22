@@ -50,9 +50,9 @@ describe("AsrSettingsPane", () => {
     }
   });
 
-  it("範囲は大分類（この PC・アプリ共通）にまとめ、項目のバッジは出さない", () => {
+  it("範囲は大分類（このパソコンの好み・アプリ共通）にまとめ、項目のバッジは出さない", () => {
     const html = render(true);
-    for (const label of ["この PC", "アプリ共通"]) {
+    for (const label of ["このパソコンの好み", "アプリ共通"]) {
       expect(html).toContain(`>${label}</h2>`);
     }
     expect(html).not.toMatch(/_badge-(pc|app|project)_/);

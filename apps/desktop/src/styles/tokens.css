@@ -25,6 +25,10 @@
   --accent: #4F46E5;
   --accent-strong: #4338CA;
   --accent-soft: #EEF2FF;
+  /* 見出しの配色（本文と別の色・帯で、どの階層でも本文と見分ける）。 */
+  --heading-color: var(--accent-strong);
+  --heading-band: var(--accent-soft);
+  --heading-bar: var(--accent);
   --accent-ring: rgba(79, 70, 229, 0.18);
   --accent-contrast: #FFFFFF;
   --space-1: 4px;
