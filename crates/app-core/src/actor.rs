@@ -2292,6 +2292,17 @@ impl Actor {
             )];
         }
         let mut events = Vec::new();
+        if let Some(pending) = self.pending_recovery.as_mut()
+            && let Err(error) = self.core.restore_recovery_context(&mut pending.plan)
+        {
+            self.pending_recovery = None;
+            return vec![restart_recovery_notice(
+                "asrRecoveryFailed",
+                format!(
+                    "ASRジャーナルの読み取りを中止しました: {error}。元ジャーナルは保持しています。"
+                ),
+            )];
+        }
         let mut processed = 0_usize;
         loop {
             let next = if let Some(pending) = self.pending_recovery.as_mut() {

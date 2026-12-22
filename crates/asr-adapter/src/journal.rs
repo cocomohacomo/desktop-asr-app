@@ -97,34 +97,53 @@ impl OwnedJournalReader {
         self.snapshot_applied_sequence
     }
 
+    /// Return the next validated record that the snapshot has already applied, in order.
+    ///
+    /// Call this until it returns `None` before the first [`Self::next_record`], which skips
+    /// whatever is left of the applied range.
+    pub fn next_applied_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        if self.previous_sequence < self.snapshot_applied_sequence {
+            self.read_next()
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Return the next validated record after the supplied snapshot cursor.
     ///
     /// Records at or below the cursor are consumed and skipped. At most one decoded record
     /// is retained by this reader at a time.
     pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
-        while self.previous_sequence < self.last_sequence {
-            let (record, next_offset) = read_record(
-                &mut self.file,
-                self.next_offset,
-                self.previous_sequence,
-                false,
-            )?
-            .ok_or(JournalError::ChangedAfterValidation {
-                offset: self.next_offset,
-            })?;
-            if record.generation != self.owner.generation {
-                return Err(JournalError::InvalidHeader {
-                    offset: self.next_offset,
-                    reason: "record generation does not match durable journal owner",
-                });
-            }
-            self.previous_sequence = record.sequence;
-            self.next_offset = next_offset;
+        while let Some(record) = self.read_next()? {
             if record.sequence > self.snapshot_applied_sequence {
                 return Ok(Some(record));
             }
         }
         Ok(None)
+    }
+
+    fn read_next(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        if self.previous_sequence >= self.last_sequence {
+            return Ok(None);
+        }
+        let (record, next_offset) = read_record(
+            &mut self.file,
+            self.next_offset,
+            self.previous_sequence,
+            false,
+        )?
+        .ok_or(JournalError::ChangedAfterValidation {
+            offset: self.next_offset,
+        })?;
+        if record.generation != self.owner.generation {
+            return Err(JournalError::InvalidHeader {
+                offset: self.next_offset,
+                reason: "record generation does not match durable journal owner",
+            });
+        }
+        self.previous_sequence = record.sequence;
+        self.next_offset = next_offset;
+        Ok(Some(record))
     }
 }
 

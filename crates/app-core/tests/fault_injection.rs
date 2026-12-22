@@ -800,37 +800,42 @@ fn 文字起こしを止めると本文が残り_開き直しても続きから�
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 認識の途中で落ちたときに残るファイル（保存済みの .vdoc と認識ジャーナル）だけから、
-/// 確定していた本文を戻せる。書く側と探す側の場所が食い違うと候補が出ない。
+/// この瞬間に落ちたときのディスクの写し（保存済みの .vdoc と認識ジャーナル）を作り、.vdoc の場所を返す。
 #[cfg(unix)]
-#[test]
-fn 認識の途中で落ちても_次の起動で中断した認識を見つけて復旧できる() {
-    let dir = dir("crash-and-recover");
-    let (handle, rx) = saved_project(&dir, Arc::new(ResumeFactory::default()));
-    start_when_ready(&handle);
-    wait_for_named(&rx, "前半", |e| {
-        matches!(e, CoreEvent::FinalCommitted { .. })
-    });
-
-    // この瞬間に落ちたときのディスクの写し。
+fn crashed_copy(dir: &Path) -> PathBuf {
     let crashed = dir.join("crashed");
     let events = crashed.join("appdata/asr/events");
     std::fs::create_dir_all(&events).unwrap();
-    let target = crashed.join("project.vdoc");
-    std::fs::copy(dir.join("project.vdoc"), &target).unwrap();
+    std::fs::copy(dir.join("project.vdoc"), crashed.join("project.vdoc")).unwrap();
     for entry in std::fs::read_dir(dir.join("appdata/asr/events")).unwrap() {
         let path = entry.unwrap().path();
         std::fs::copy(&path, events.join(path.file_name().unwrap())).unwrap();
     }
-    stop_whole_file(&handle);
-    drop(handle);
-    assert_eq!(vdoc::open(&target).unwrap().document.segments(), []);
+    crashed.join("project.vdoc")
+}
 
+/// 落ちる前に届いていた結果を、写しのジャーナルの続きに書く。
+#[cfg(unix)]
+fn append_to_journal(target: &Path, events: &[AsrEvent]) {
+    let project_id = vdoc::open(target).unwrap().meta.project_id.to_string();
+    let directory = target.with_file_name("appdata").join("asr/events");
+    let found = asr_adapter::discover_owned_journals_for_project(&directory, &project_id).unwrap();
+    assert_eq!(found.len(), 1);
+    let mut journal =
+        asr_adapter::DurableEventJournal::open_owned(&found[0].path, &found[0].owner).unwrap();
+    for event in events {
+        journal.append(found[0].owner.generation, event).unwrap();
+    }
+}
+
+/// 写しを開いて「復旧する」まで行い、保存された本文と話者の名前を返す。
+#[cfg(unix)]
+fn recover(target: &Path) -> Vec<(String, String)> {
     let handle = CoreHandle::spawn(empty_core());
     let rx = subscribe(&handle);
     handle.attach(
         Services {
-            data_dir: Some(crashed.join("appdata")),
+            data_dir: Some(target.with_file_name("appdata")),
             ..Services::default()
         },
         EngineAvailability::Unavailable("試験".into()),
@@ -855,20 +860,116 @@ fn 認識の途中で落ちても_次の起動で中断した認識を見つけ�
         }),
         CommandResult::Accepted
     );
-    wait_for_named(
-        &rx,
-        "asrRecoveryCompleted",
-        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrRecoveryCompleted"),
-    );
-    let recovered = vdoc::open(&target).unwrap();
-    let texts: Vec<_> = recovered
+    wait_for_named(&rx, "asrRecoveryCompleted", |e| match e {
+        CoreEvent::Notice { code, message, .. } => {
+            assert_ne!(code, "asrRecoveryFailed", "{message}");
+            code == "asrRecoveryCompleted"
+        }
+        _ => false,
+    });
+    drop(handle);
+    let saved = vdoc::open(target).unwrap();
+    let name = |id| saved.speakers.iter().find(|s| Some(s.id) == id);
+    saved
         .document
         .segments()
         .iter()
-        .map(|s| s.text())
-        .collect();
-    assert_eq!(texts, ["前半"]);
+        .map(|s| {
+            let speaker = name(s.chars()[0].speaker).map_or("", |s| s.name.as_str());
+            (s.text().to_owned(), speaker.to_owned())
+        })
+        .collect()
+}
+
+/// `spk_{speaker}` の、`at` 秒からの 1 秒の発話。
+#[cfg(unix)]
+fn spoken(text: &str, at: f64, speaker: u32) -> AsrEvent {
+    AsrEvent {
+        speaker: Some(format!("spk_{speaker}")),
+        t0_unix: at,
+        t1_unix: at + 1.0,
+        ..final_event(text, (at, at + 1.0))
+    }
+}
+
+#[cfg(unix)]
+fn rows(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(text, speaker)| ((*text).to_owned(), (*speaker).to_owned()))
+        .collect()
+}
+
+/// 認識の途中で落ちたときに残るファイルだけから、確定していた本文を話者ごとに戻せる。
+/// 書く側と探す側の場所が食い違うと候補が出ず、2 人目の話者を断ると復旧が止まる。
+#[cfg(unix)]
+#[test]
+fn 認識の途中で落ちても_次の起動で複数の話者の本文を復旧できる() {
+    let dir = dir("crash-and-recover");
+    let (handle, rx) = saved_project(&dir, Arc::new(ResumeFactory::default()));
+    start_when_ready(&handle);
+    wait_for_named(&rx, "前半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+    let target = crashed_copy(&dir);
+    stop_whole_file(&handle);
     drop(handle);
+    assert_eq!(vdoc::open(&target).unwrap().document.segments(), []);
+
+    append_to_journal(
+        &target,
+        &[
+            spoken("二人目", 2.0, 1),
+            spoken("一人目", 3.0, 0),
+            spoken("三人目", 4.0, 2),
+        ],
+    );
+    assert_eq!(
+        recover(&target),
+        rows(&[
+            ("前半", "話者1"),
+            ("二人目", "話者2"),
+            ("一人目", "話者1"),
+            ("三人目", "話者3"),
+        ])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 途中で保存した後に落ちると、話者 ID と正文化の相手の対応は .vdoc に無い。
+/// 反映済みの記録から戻さないと、続きの話者が決まらない。
+#[cfg(unix)]
+#[test]
+fn 認識の途中で保存した後に落ちても_同じ話者の続きとして復旧できる() {
+    let dir = dir("save-crash-and-recover");
+    let (handle, rx) = saved_project(&dir, Arc::new(ResumeFactory::default()));
+    start_when_ready(&handle);
+    wait_for_named(&rx, "前半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+    assert_eq!(handle.execute(Command::Save), CommandResult::Accepted);
+    wait_for_saved(&rx);
+    let target = crashed_copy(&dir);
+    stop_whole_file(&handle);
+    drop(handle);
+    assert_eq!(vdoc::open(&target).unwrap().document.segments().len(), 1);
+
+    append_to_journal(
+        &target,
+        &[
+            AsrEvent::new(EventKind::Normalized, "前半。"),
+            spoken("一人目", 2.0, 0),
+            spoken("二人目", 3.0, 1),
+        ],
+    );
+    assert_eq!(
+        recover(&target),
+        rows(&[
+            ("前半。", "話者1"),
+            ("一人目", "話者1"),
+            ("二人目", "話者2"),
+        ])
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

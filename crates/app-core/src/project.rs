@@ -7,6 +7,7 @@
 //!   `UnsavedChanges` で拒否する。利用者が確認したら `discardUnsaved` で送り直す。
 //! - 録音中は保存しない（録音の音声はジャーナルで保全している。止めてから保存する）。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use asr_adapter::{AsrEvent, Delivery, EventKind};
@@ -70,6 +71,8 @@ pub struct JournalRecoveryPlan {
     starting_cursor: u64,
     terminal_record: bool,
     boundary_verified: bool,
+    /// 反映済みの Final のうち、本文のどの話者か決められなかった話者 ID。まだ調べていなければ `None`。
+    unplaced_labels: Option<HashSet<String>>,
 }
 
 impl JournalRecoveryPlan {
@@ -83,6 +86,16 @@ impl JournalRecoveryPlan {
 
     fn has_terminal_record(&self) -> bool {
         self.terminal_record
+    }
+
+    /// 初めて現れた話者 ID に、新しい話者を作ってよいか。
+    /// 保存前に使われていたのに相手が分からない ID に作ると、同じ人が 2 人に分かれる。
+    fn is_new_speaker(&self, label: &str) -> bool {
+        self.starting_cursor == 0
+            || self
+                .unplaced_labels
+                .as_ref()
+                .is_some_and(|unplaced| !unplaced.contains(label))
     }
 
     pub fn next_record(&mut self) -> vdoc::VdocResult<Option<asr_adapter::JournalRecord>> {
@@ -526,6 +539,7 @@ impl Core {
             starting_cursor: cursor,
             terminal_record,
             boundary_verified: true,
+            unplaced_labels: None,
         })
     }
 
@@ -605,6 +619,7 @@ impl Core {
             starting_cursor,
             terminal_record,
             boundary_verified: false,
+            unplaced_labels: None,
         })
     }
 
@@ -826,6 +841,38 @@ impl Core {
         Ok((Some(event), final_has_text, record.sequence))
     }
 
+    /// 保存前に反映済みの記録から、話者 ID と文の段の対応を戻す。続きを反映する前に呼ぶ。
+    ///
+    /// 対応はメモリにしか無いので、途中で保存した後に落ちると、続きの話者も正文化の相手も分からない。
+    pub fn restore_recovery_context(
+        &mut self,
+        plan: &mut JournalRecoveryPlan,
+    ) -> vdoc::VdocResult<()> {
+        if plan.unplaced_labels.is_some() {
+            return Ok(());
+        }
+        // 同じ ID でも、前の認識の話者とは別の人かもしれない。
+        self.recognition.forget_session_speakers();
+        let mut unplaced = HashSet::new();
+        let mut chunk = 0;
+        while let Some(record) = plan
+            .reader
+            .next_applied_record()
+            .map_err(|error| recovery_journal_error(&error))?
+        {
+            let Some(event) = record.event.filter(|event| {
+                event.kind == EventKind::Final && !crate::text_stage::clean(&event.text).is_empty()
+            }) else {
+                continue;
+            };
+            if !self.restore_applied_final(&event, &mut chunk) {
+                unplaced.extend(event.speaker);
+            }
+        }
+        plan.unplaced_labels = Some(unplaced);
+        Ok(())
+    }
+
     pub fn apply_recovered_journal_record(
         &mut self,
         plan: &JournalRecoveryPlan,
@@ -847,39 +894,36 @@ impl Core {
             .ok_or_else(|| reject("Restart recovery job ID is invalid."))?;
         let speaker_map_before = self.recognition.speakers.clone();
         if event.kind == EventKind::Final
-            && let (Some(label), Some(name)) =
-                (event.speaker.as_deref(), event.speaker_name.as_deref())
+            && let Some(label) = event.speaker.as_deref()
             && !self
                 .recognition
                 .speakers
                 .iter()
                 .any(|(known, _)| known == label)
         {
-            let mut matching_speakers = self.speakers.iter().filter(|speaker| speaker.name == name);
-            match (matching_speakers.next(), matching_speakers.next()) {
+            // 声紋で識別した話者は、名前がただ 1 人に一致すれば保存済みの話者に合わせる。
+            let mut matching = self
+                .speakers
+                .iter()
+                .filter(|speaker| Some(speaker.name.as_str()) == event.speaker_name.as_deref());
+            match (matching.next(), matching.next()) {
                 (Some(existing), None) => self
                     .recognition
                     .speakers
                     .push((label.to_owned(), existing.id)),
-                _ if !self.speakers.is_empty() => {
+                (Some(_), Some(_)) => {
                     return Err(reject(
                         "Restart recovery cannot safely map a speaker label to a unique persisted speaker.",
                     ));
                 }
-                _ => {}
+                // 認識中と同じく、反映するときに新しい話者を作る。
+                (None, _) if self.speakers.is_empty() || plan.is_new_speaker(label) => {}
+                (None, _) => {
+                    return Err(reject(
+                        "Restart recovery cannot safely reconstruct the previous speaker mapping.",
+                    ));
+                }
             }
-        } else if event.kind == EventKind::Final
-            && event.speaker.is_some()
-            && !self.speakers.is_empty()
-            && !self
-                .recognition
-                .speakers
-                .iter()
-                .any(|(known, _)| Some(known.as_str()) == event.speaker.as_deref())
-        {
-            return Err(reject(
-                "Restart recovery cannot safely reconstruct the previous speaker mapping.",
-            ));
         }
         self.recognition.job = Some(crate::recognition::ActiveJob {
             id: job_id,
@@ -975,7 +1019,7 @@ impl Core {
     }
 
     fn new_content_epoch(&mut self) -> Id16 {
-        let mut used = std::collections::HashSet::<Id16>::new();
+        let mut used = HashSet::<Id16>::new();
         if let Ok(Some(epoch)) = self.project.preserved.content_epoch() {
             used.insert(epoch);
         }
