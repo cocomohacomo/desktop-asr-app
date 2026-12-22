@@ -51,6 +51,7 @@
 | P0-07 S-02・S-04 保存先の異常 | P0 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows・内蔵ドライブ | 5c7664c（使用中を「権限なし」と案内していた） | S-01・03・05〜07、L-01〜03 は NOT RUN（USB・ネットワーク・長時間） |
 | 起動直後の録音元の選択 | P1 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows | 6d73860（一覧が届かず押せないことがあった） | — |
 | 停止・頭出しの時刻の表示 | P2 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows | 6d73860・101d1b1（止まっている間の位置を送る） | — |
+| 最初の文字起こしの停止・再開 | P1 | PASS | 89b7e03（Release run 51148710836 の持ち運び ZIP `B530024B…744A`） | Windows | 89b7e03（途中で止められなかった） | — |
 | ED-DEVICE-01/05/06/12 編集・IME | P1 | PASS | 348949b | Windows・Microsoft IME | — | 次の Release で再確認 |
 | ED-DEVICE-02 変換中に Final が届く | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・Microsoft IME・ループバック | S3-002（変換を始めた時点の版で書く） | — |
 | ED-DEVICE-13 変更履歴・編集者名 | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows | 7b754e8（決めた名前だけを渡す） | 改行を含む本文の 1 セル・名前を入れて再起動・別ログイン名は前回から未完了 |
