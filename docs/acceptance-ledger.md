@@ -10,7 +10,11 @@
 - 重さ（P0/P1）の `FAIL` または `是正済み・再試験待ち` が 1 件でも残っていれば、**出荷不可**。
 - CI の成功・UI プレビューの確認は、実機の `PASS` の代わりにならない（下の「自動検査」と分けて書く）。
 
-## 現在の判定（2026-12-20）
+## 現在の判定（2026-12-23）
+
+**出荷不可**（P0/P1 の FAIL は 0 件。BLOCKED / NOT RUN の P1 が残る）。2026-12-23 に `b4fcfe1` と、不具合 3 件を是正した `5c7664c`（どちらも PR 156 のブランチ）の Release を実機で試した。詳細は `cursor-remaining-verification-2026-12-19.md` §4 の同日のセッション。
+
+### 前回（2026-12-20）
 
 **出荷不可。** 2026-12-19 21:46–22:20 JST に `bf83387` の Release（run 50482277629）の成果物で再試験し、DIST-DEVICE-01・04、WIN-DEVICE-04（元に戻すで「保存済み」に戻る）が PASS になった。前回 PASS の AUD-DEVICE-01（5 分）・04・05、WIN-DEVICE-01・02、ED-DEVICE-02・13 も同じ成果物で PASS。P0/P1 の FAIL と是正済み・再試験待ちは 0 件。残る理由は次のとおり。
 
@@ -33,8 +37,8 @@
 | ID | 重さ | 状態 | 試験 SHA | 環境 | 是正 | 次の操作 |
 |---|---|---|---|---|---|---|
 | AUD-DEVICE-01 30 分録音の停止 | P0 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・内蔵マイク | 7b754e8（デバイスを開く待ち 10 秒・片付け 3 秒）、S1-001（終了処理の待ちに期限、停止が長引いたら状態欄で知らせる） | 今回は依頼どおり 5 分（30 分は 81325d4 で PASS）。録音中に既定のマイクが変わると `recordingDeviceLost` で止まる（AUD-DEVICE-02 の範囲。下の備考） |
-| AUD-DEVICE-04 強制終了後の復旧 | P0 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・ループバック | 7b754e8（音声を付けた後に文書全体を送り直す）、S1-005（検査時と長さが違う録音は開かない） | — |
-| AUD-DEVICE-05 PC の音（ループバック） | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・ループバック | 7b754e8（同上。48 kHz が 16 kHz とみなされ 3 倍に伸びていた）、S1-003（無音の埋めが壁時計を越えない・停止後は埋めない） | ヘッドホン切替・Bluetooth 通話は未実施 |
+| AUD-DEVICE-04 強制終了後の復旧 | P0 | PASS | b4fcfe1（Release run 51106912426 の持ち運び ZIP `F698DC78…EE11`） | Windows・ループバック | 7b754e8（音声を付けた後に文書全体を送り直す）、S1-005（検査時と長さが違う録音は開かない） | 文字起こしは音声と別の文書に戻る。まとめて戻すかは要判断 |
+| AUD-DEVICE-05 PC の音（ループバック） | P1 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows・ループバック | 7b754e8（同上。48 kHz が 16 kHz とみなされ 3 倍に伸びていた）、S1-003（無音の埋めが壁時計を越えない・停止後は埋めない） | 今回は約 11 秒（`b4fcfe1` で約 32 秒、一時停止あり）。ヘッドホン切替・Bluetooth 通話は未実施 |
 | WIN-DEVICE-01 ミニウィンドウ | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows | 7b754e8（ウィンドウを作るコマンドを非同期に） | ミニウィンドウを開いたままだと、主ウィンドウの本文で IME の入力が届かなかった（下の備考。要確認） |
 | WIN-DEVICE-02 録音中の時間表示 | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・マイク・ループバック | 7b754e8（AUD-DEVICE-04 と同じ原因） | タスクバーの赤い帯・バッチの進み具合は未確認 |
 | WIN-DEVICE-03 ホットワード・通知 | P1 | 既知の制約（差出人の表示） | 348949b | Windows・インストール版 | — | 題と本文は出る。差出人の表示は OS の版とショートカットの登録に依る |
@@ -42,7 +46,11 @@
 | DIST-DEVICE-01 インストーラー | P0 | PASS | bf83387（NSIS `1F522931…BA9`） | Windows・ユーザー単位のインストール（`/S`） | 7b754e8（かな漢字表を Release で作る）、S4-001（ZIP・MSI・NSIS を展開して同梱物を照合）、6611d3a・c12773d（Release の失敗） | 名前が「VDoc Studio」になり、旧「Desktop ASR」と別のフォルダに入って両方が残る（下の備考） |
 | DIST-DEVICE-02 上書きインストール | P1 | PASS | 4399364 → 348949b | Windows | — | 次の Release で再確認 |
 | DIST-DEVICE-03 アンインストール | P1 | PASS | 4399364 | Windows | — | 次の Release で再確認 |
-| DIST-DEVICE-04 持ち運び ZIP | P1 | PASS | bf83387（ZIP `3FA4DB03…7632`） | Windows | 7b754e8・S4-001・6611d3a・c12773d | — |
+| DIST-DEVICE-04 持ち運び ZIP | P1 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows | 7b754e8・S4-001・6611d3a・c12773d | — |
+| P0-07 K-01・K-06 編集の復旧 | P0 | PASS | b4fcfe1（Release run 51106912426 の持ち運び ZIP `F698DC78…EE11`） | Windows・内蔵ドライブ | — | K-02〜05・07・08、R-02・03 は NOT RUN |
+| P0-07 S-02・S-04 保存先の異常 | P0 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows・内蔵ドライブ | 5c7664c（使用中を「権限なし」と案内していた） | S-01・03・05〜07、L-01〜03 は NOT RUN（USB・ネットワーク・長時間） |
+| 起動直後の録音元の選択 | P1 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows | 6d73860（一覧が届かず押せないことがあった） | — |
+| 停止・頭出しの時刻の表示 | P2 | PASS | 5c7664c（Release run 51126234694 の持ち運び ZIP `8723A9F1…0A34`） | Windows | 6d73860・101d1b1（止まっている間の位置を送る） | — |
 | ED-DEVICE-01/05/06/12 編集・IME | P1 | PASS | 348949b | Windows・Microsoft IME | — | 次の Release で再確認 |
 | ED-DEVICE-02 変換中に Final が届く | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows・Microsoft IME・ループバック | S3-002（変換を始めた時点の版で書く） | — |
 | ED-DEVICE-13 変更履歴・編集者名 | P1 | PASS | bf83387（Release run 50482277629 の持ち運び ZIP `3FA4DB03…7632`） | Windows | 7b754e8（決めた名前だけを渡す） | 改行を含む本文の 1 セル・名前を入れて再起動・別ログイン名は前回から未完了 |
