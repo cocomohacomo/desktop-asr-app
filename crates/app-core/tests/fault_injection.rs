@@ -701,6 +701,14 @@ fn asr_status(handle: &CoreHandle) -> contract::AsrStatus {
     }
 }
 
+#[cfg(unix)]
+fn assert_no_recovery_notice(event: &CoreEvent) {
+    assert!(
+        !matches!(event, CoreEvent::Notice { code, .. } if code.starts_with("asrRecovery")),
+        "終わった認識の警告が出た: {event:?}"
+    );
+}
+
 /// 画面が知る Job で、実行中の文字起こしを止める。
 #[cfg(unix)]
 fn stop_whole_file(handle: &CoreHandle) {
@@ -745,9 +753,17 @@ fn 文字起こしを止めると本文が残り_開き直しても続きから�
         }),
         CommandResult::Accepted
     );
-    wait_for_named(&rx, "opened project", |e| {
-        matches!(e, CoreEvent::ProjectChanged { .. })
+    // 開くと復旧の候補を検査する。終わった認識は候補にも警告にもしない（知らせは候補と同時に届く）。
+    let inspected = wait_for_named(&rx, "recovery inspection", |e| {
+        assert_no_recovery_notice(e);
+        matches!(e, CoreEvent::AsrRecoveryCandidatesChanged { .. })
     });
+    assert!(
+        matches!(&inspected, CoreEvent::AsrRecoveryCandidatesChanged { candidates } if candidates.is_empty())
+    );
+    while let Ok(event) = rx.recv_timeout(Duration::from_millis(200)) {
+        assert_no_recovery_notice(&event);
+    }
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !asr_status(&handle).resumable {
         assert!(
@@ -780,6 +796,78 @@ fn 文字起こしを止めると本文が残り_開き直しても続きから�
         reject_code(&handle.execute(Command::StartRecognition)),
         Some(RejectCode::Locked)
     );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 認識の途中で落ちたときに残るファイル（保存済みの .vdoc と認識ジャーナル）だけから、
+/// 確定していた本文を戻せる。書く側と探す側の場所が食い違うと候補が出ない。
+#[cfg(unix)]
+#[test]
+fn 認識の途中で落ちても_次の起動で中断した認識を見つけて復旧できる() {
+    let dir = dir("crash-and-recover");
+    let (handle, rx) = saved_project(&dir, Arc::new(ResumeFactory::default()));
+    start_when_ready(&handle);
+    wait_for_named(&rx, "前半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+
+    // この瞬間に落ちたときのディスクの写し。
+    let crashed = dir.join("crashed");
+    let events = crashed.join("appdata/asr/events");
+    std::fs::create_dir_all(&events).unwrap();
+    let target = crashed.join("project.vdoc");
+    std::fs::copy(dir.join("project.vdoc"), &target).unwrap();
+    for entry in std::fs::read_dir(dir.join("appdata/asr/events")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, events.join(path.file_name().unwrap())).unwrap();
+    }
+    stop_whole_file(&handle);
+    drop(handle);
+    assert!(vdoc::open(&target).unwrap().document.segments().is_empty());
+
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    handle.attach(
+        Services {
+            data_dir: Some(crashed.join("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Unavailable("試験".into()),
+    );
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: target.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    let CoreEvent::AsrRecoveryCandidatesChanged { candidates } = wait_for_named(
+        &rx,
+        "recovery candidate",
+        |e| matches!(e, CoreEvent::AsrRecoveryCandidatesChanged { candidates } if !candidates.is_empty()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        handle.execute(Command::RecoverAsrJournal {
+            journal_id: candidates[0].journal_id.clone(),
+        }),
+        CommandResult::Accepted
+    );
+    wait_for_named(
+        &rx,
+        "asrRecoveryCompleted",
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrRecoveryCompleted"),
+    );
+    let recovered = vdoc::open(&target).unwrap();
+    let texts: Vec<_> = recovered
+        .document
+        .segments()
+        .iter()
+        .map(|s| s.text())
+        .collect();
+    assert_eq!(texts, ["前半"]);
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }

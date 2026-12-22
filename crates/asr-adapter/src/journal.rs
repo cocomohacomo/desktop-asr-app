@@ -931,7 +931,15 @@ pub fn discover_owned_journals_for_project(
     if !valid_owner_id(project_id) {
         return Err(JournalError::InvalidOwner);
     }
-    Ok(discover_owned_journals(directory)?
+    // 名前から別のプロジェクトのものと分かるファイルは読まない。1 つ壊れていても、
+    // ほかのプロジェクトの検査・復旧を止めない。
+    let others = |path: &Path| {
+        path.file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('-'))
+            .is_some_and(|(id, _)| valid_owner_id(id) && id != project_id)
+    };
+    Ok(discover_journals(directory.as_ref(), others)?
         .into_iter()
         .filter(|candidate| candidate.owner.project_id == project_id)
         .collect())
@@ -966,7 +974,13 @@ pub fn inspect_owned_journals_for_project<S: std::hash::BuildHasher>(
 pub fn discover_owned_journals(
     directory: impl AsRef<Path>,
 ) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
-    let directory = directory.as_ref();
+    discover_journals(directory.as_ref(), |_| false)
+}
+
+fn discover_journals(
+    directory: &Path,
+    skip: impl Fn(&Path) -> bool,
+) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -982,6 +996,7 @@ pub fn discover_owned_journals(
                 .path()
                 .extension()
                 .is_none_or(|extension| extension != "journal")
+            || skip(&entry.path())
         {
             continue;
         }
@@ -1534,6 +1549,25 @@ mod owner_tests {
         assert_eq!(std::fs::read(&second).unwrap(), second_before);
         assert!(discover_owned_journals_for_project(&directory, "invalid").is_err());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// ほかのプロジェクトの壊れた記録が、このプロジェクトの検査を止めない。自分のものなら止める。
+    #[test]
+    fn project_scoped_discovery_is_not_blocked_by_another_projects_broken_journal() {
+        let directory = std::env::temp_dir().join(format!(
+            "desktop-asr-journal-isolation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("aaaaaaaaaaaaaaaa-job-1.journal"), b"").unwrap();
+        assert!(
+            discover_owned_journals_for_project(&directory, "bbbbbbbbbbbbbbbb")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(discover_owned_journals_for_project(&directory, "aaaaaaaaaaaaaaaa").is_err());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

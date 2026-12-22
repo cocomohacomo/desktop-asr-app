@@ -1163,6 +1163,7 @@ impl Actor {
             Message::AsrRecoveryInspection(project_id, revision, events) => {
                 if self.core.project_state().project_id().to_string() == project_id
                     && self.core.revision() == revision
+                    && !self.core.recognition_busy()
                 {
                     self.broadcast(&events);
                 }
@@ -2112,7 +2113,11 @@ impl Actor {
                 "復旧には、書き込み可能で未変更かつ録音・認識・保存中でないプロジェクトが必要です。".into(),
             );
         }
-        let Some(directory) = self.maintenance.asr_dir() else {
+        let Some(directory) = self
+            .maintenance
+            .asr_dir()
+            .map(|dir| engine::journal_dir(&dir))
+        else {
             return reject(
                 RejectCode::FileAccess,
                 "ASRジャーナルの保存場所を利用できません。".into(),
