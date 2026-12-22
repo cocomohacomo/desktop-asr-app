@@ -68,6 +68,17 @@ impl Microphone for Mic {
             fail: Arc::clone(&self.fail),
         }))
     }
+
+    fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {
+        Ok(vec![audio::InputDevice {
+            id: "mic".into(),
+            name: "試験用マイク".into(),
+            is_default: true,
+            channels: Some(2),
+            sample_rate: Some(RATE),
+            loopback: false,
+        }])
+    }
 }
 
 type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
@@ -196,6 +207,40 @@ fn setup(name: &str) -> Setup {
         fail,
         dir,
     }
+}
+
+/// 一覧の知らせのうち、デバイスの数とエラー。
+fn next_devices(rx: &Receiver<CoreEvent>) -> (usize, Option<String>) {
+    match wait_for(rx, |e| matches!(e, CoreEvent::InputDevicesChanged { .. })) {
+        CoreEvent::InputDevicesChanged { devices } => (devices.devices.len(), devices.error),
+        _ => unreachable!(),
+    }
+}
+
+/// 画面は、イベントの購読や音声機能の取り付けが済む前に一覧を求めることがある。
+#[test]
+fn input_devices_requested_early_still_reach_the_screen() {
+    let handle = CoreHandle::spawn(empty_core());
+    assert_eq!(
+        handle.execute(Command::RequestInputDevices),
+        CommandResult::Accepted
+    );
+    // 購読より先に求めた一覧も、購読した時点で届く（まだ音声機能が無いのでエラー）。
+    let rx = subscribe(&handle);
+    assert!(next_devices(&rx).1.is_some());
+    // 音声機能が付いたら取り直して届く。
+    handle.attach(
+        Services {
+            microphone: Some(Arc::new(Mic {
+                fail: Arc::new(AtomicBool::new(false)),
+            })),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    assert_eq!(next_devices(&rx), (1, None));
+    // 後から購読した画面（ミニウィンドウなど）にも届く。
+    assert_eq!(next_devices(&subscribe(&handle)), (1, None));
 }
 
 #[test]

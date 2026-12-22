@@ -1027,6 +1027,9 @@ struct Actor {
     reopen: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// 録音前の入力レベルの確認（A4）。
     level_test: Option<level_test::LevelTest>,
+    /// 入力デバイスの一覧を求められたことがある。購読や音声機能の取り付けより先に求められても、
+    /// 後から届けられるように覚えておく。
+    input_devices_requested: bool,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
     /// 終了の処理で依存スレッドを待つ期限（`Shutdown` を受けたときに決める）。
@@ -1083,6 +1086,7 @@ impl Actor {
             recorder: None,
             reopen: None,
             level_test: None,
+            input_devices_requested: false,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),
@@ -1170,6 +1174,10 @@ impl Actor {
             Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
                 events.push(self.recent_event());
+                // 画面は購読の登録が済む前に一覧を求めることがある。その結果は届いていないので、ここで渡す。
+                if self.input_devices_requested {
+                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                }
                 let subscribed = deliver(&mut sink, &events);
                 if subscribed {
                     self.sinks.push((id, sink));
@@ -1191,8 +1199,10 @@ impl Actor {
             Message::Playback(report) => {
                 let events = match report {
                     PlayerReport::Position(position) => {
-                        self.core.playback_position(position);
-                        self.stream(&position_event(position));
+                        // 止めた後に遅れて届いた位置は出さない（停止・頭出しの表示を上書きしない）。
+                        if self.core.playback_position(position) {
+                            self.stream(&position_event(position));
+                        }
                         Vec::new()
                     }
                     PlayerReport::Ended => self.core.playback_ended(),
@@ -1233,6 +1243,10 @@ impl Actor {
                 // アプリ管理 DB を開いたので、最近開いたプロジェクトを読み直す。
                 events.push(self.recent_event());
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
+                // 取り付けの前に求められた一覧は「録音機能がありません」になっているので、取り直す。
+                if self.input_devices_requested {
+                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                }
                 self.broadcast(&events);
             }
             Message::ProjectSearch(found) => {
@@ -2404,6 +2418,7 @@ impl Actor {
             Command::ImportAudio { path } => self.import_audio(path),
             Command::ExportAudio { path } => self.export_audio(path),
             Command::RequestInputDevices => {
+                self.input_devices_requested = true;
                 let list = self.input_device_list();
                 (
                     CommandResult::Accepted,
@@ -2516,6 +2531,7 @@ impl Actor {
                     return unavailable("再生機能がありません（再生デバイスがありません）。");
                 }
                 let outcome = self.core.set_playback_mode(*mode);
+                self.show_resting_position();
                 self.finish_playback(outcome)
             }
             Command::SetLoop { mode } => {
@@ -2532,6 +2548,7 @@ impl Actor {
             }
             Command::Seek { position } => {
                 let outcome = self.core.seek(*position);
+                self.show_resting_position();
                 self.finish_playback(outcome)
             }
             Command::SetRate { rate } => {
@@ -3000,6 +3017,14 @@ impl Actor {
         events
     }
 
+    /// 止まっているあいだは再生器が位置を知らせないので、次に鳴らし始める位置を画面へ伝える
+    /// （停止で戻した位置・一時停止中の頭出し）。
+    fn show_resting_position(&mut self) {
+        if let Some(position) = self.core.resting_position() {
+            self.stream(&position_event(position));
+        }
+    }
+
     fn stream(&mut self, event: &StreamEvent) {
         self.streams.retain_mut(|(_, sink)| {
             catch_unwind(AssertUnwindSafe(|| sink(event))).unwrap_or(false)
@@ -3224,6 +3249,7 @@ impl CoreHandle {
             recorder: None,
             reopen: None,
             level_test: None,
+            input_devices_requested: false,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),

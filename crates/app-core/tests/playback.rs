@@ -327,6 +327,35 @@ fn segment_loop_follows_the_caret() {
     assert_eq!(sink.heard.lock().unwrap().len(), stopped);
 }
 
+/// 止まっているあいだも、画面の時刻と再生位置の線は「次に鳴らし始める位置」を指す。
+#[test]
+fn stop_and_seek_while_stopped_move_the_shown_position() {
+    let Setup { handle, stream, .. } = setup("resting");
+    let mode = |mode| handle.execute(Command::SetPlaybackMode { mode });
+    assert_eq!(mode(PlaybackMode::Playing), CommandResult::Accepted);
+    let seen = positions(&stream, Duration::from_millis(300));
+    assert!(seen.iter().any(|p| *p > 0), "{seen:?}");
+    // 停止すると先頭へ戻り、遅れて届いた位置で上書きされない。
+    assert_eq!(mode(PlaybackMode::Stop), CommandResult::Accepted);
+    let seen = positions(&stream, Duration::from_millis(200));
+    assert_eq!(seen.last(), Some(&0), "{seen:?}");
+    // 停止中・一時停止中の頭出しも見える。
+    assert_eq!(
+        handle.execute(Command::Seek {
+            position: contract::SamplePos(32_000)
+        }),
+        CommandResult::Accepted
+    );
+    assert_eq!(
+        positions(&stream, Duration::from_millis(100)).last(),
+        Some(&32_000)
+    );
+    assert_eq!(mode(PlaybackMode::Playing), CommandResult::Accepted);
+    assert_eq!(mode(PlaybackMode::Paused), CommandResult::Accepted);
+    let paused = positions(&stream, Duration::from_millis(100));
+    assert!(paused.last().is_some_and(|p| *p >= 32_000), "{paused:?}");
+}
+
 #[test]
 fn rate_and_volume_are_validated_and_applied() {
     let Setup {
