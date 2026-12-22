@@ -2531,7 +2531,7 @@ impl Actor {
                     return unavailable("再生機能がありません（再生デバイスがありません）。");
                 }
                 let outcome = self.core.set_playback_mode(*mode);
-                self.show_resting_position();
+                self.show_resting_position(&outcome.0);
                 self.finish_playback(outcome)
             }
             Command::SetLoop { mode } => {
@@ -2548,7 +2548,7 @@ impl Actor {
             }
             Command::Seek { position } => {
                 let outcome = self.core.seek(*position);
-                self.show_resting_position();
+                self.show_resting_position(&outcome.0);
                 self.finish_playback(outcome)
             }
             Command::SetRate { rate } => {
@@ -3019,7 +3019,11 @@ impl Actor {
 
     /// 止まっているあいだは再生器が位置を知らせないので、次に鳴らし始める位置を画面へ伝える
     /// （停止で戻した位置・一時停止中の頭出し）。
-    fn show_resting_position(&mut self) {
+    fn show_resting_position(&mut self, result: &CommandResult) {
+        // 断った操作では位置は変わっていない。
+        if *result != CommandResult::Accepted {
+            return;
+        }
         if let Some(position) = self.core.resting_position() {
             self.stream(&position_event(position));
         }
