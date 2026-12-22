@@ -206,6 +206,7 @@ fn route(gate: &Gate, poster: &EventPoster<Item>, event: AsrEvent) {
     if !gate.accepts(&event) {
         return;
     }
+    let event = gate.on_audio_timeline(event);
     if event.kind == EventKind::Partial {
         if gate.put_partial(event) {
             poster.post(Item::PartialReady);
@@ -240,12 +241,28 @@ struct Gate {
     stream: Arc<AtomicU64>,
     /// この番号より前のストリームのイベントは捨てる。
     accepted_from: AtomicU64,
+    /// セッションの 0 秒が音声の何秒目か（音声の途中から始めたとき）。
+    /// このストリーム番号以降のイベントの時刻に足す。
+    origin: Mutex<(u64, f64)>,
     partial: Mutex<Option<AsrEvent>>,
 }
 
 impl Gate {
     fn accepts(&self, event: &AsrEvent) -> bool {
         event.stream >= self.accepted_from.load(Ordering::Acquire)
+    }
+
+    fn set_origin(&self, stream: u64, seconds: f64) {
+        *self.origin.lock().unwrap_or_else(PoisonError::into_inner) = (stream, seconds);
+    }
+
+    /// イベントの時刻を音声全体の時間軸へ直す。
+    fn on_audio_timeline(&self, mut event: AsrEvent) -> AsrEvent {
+        let (from, seconds) = *self.origin.lock().unwrap_or_else(PoisonError::into_inner);
+        if seconds > 0.0 && event.stream >= from {
+            event.shift(seconds);
+        }
+        event
     }
 
     fn take_partial(&self) -> Option<AsrEvent> {
@@ -343,6 +360,7 @@ impl LiveEngine {
             stream: Arc::new(AtomicU64::new(0)),
             // 暖機（ストリーム0）のイベントは配送しない。
             accepted_from: AtomicU64::new(1),
+            origin: Mutex::new((0, 0.0)),
             partial: Mutex::new(None),
         });
         let pump_gate = Arc::clone(&gate);
@@ -602,6 +620,15 @@ impl LiveEngine {
 
     /// 新しい会議: [`Self::cancel`] と同じく捨て、話者・時間軸（0 から）・文字起こしも捨てる。
     pub fn new_session(&self) -> Result<()> {
+        self.new_session_at(0.0)
+    }
+
+    /// [`Self::new_session`] と同じ。以後のイベントの時刻は `seconds` から始まる
+    /// （音声の途中から渡すとき、音声全体の時間軸で受け取る）。
+    pub fn new_session_at(&self, seconds: f64) -> Result<()> {
+        // 番号は今より必ず大きい。前のセッションのイベントは配送されないので、先に替えてよい。
+        let next = self.gate.stream.load(Ordering::Acquire) + 1;
+        self.gate.set_origin(next, seconds);
         self.invalidate(Engine::new_session)
     }
 
@@ -965,6 +992,7 @@ mod tests {
         Gate {
             stream: Arc::new(AtomicU64::new(1)),
             accepted_from: AtomicU64::new(1),
+            origin: Mutex::new((0, 0.0)),
             partial: Mutex::new(None),
         }
     }
@@ -1028,6 +1056,32 @@ mod tests {
         });
         assert!(matches!(result, Err(AsrError::Create(_))));
         assert_eq!(Arc::strong_count(&owned), 1);
+    }
+
+    #[test]
+    fn times_are_shifted_only_from_the_session_started_midway() {
+        let gate = gate();
+        gate.set_origin(2, 60.0);
+        let timed = |stream| AsrEvent {
+            t0: 0.5,
+            t1: 2.0,
+            speech_t0: 0.75,
+            speech_t1: 1.75,
+            char_times: vec![0.75, 1.25],
+            ..event(stream, 1)
+        };
+        let old = gate.on_audio_timeline(timed(1));
+        assert_eq!(
+            (old.t0, old.speech_t1),
+            (0.5, 1.75),
+            "前のセッションはずらさない"
+        );
+        let new = gate.on_audio_timeline(timed(2));
+        assert_eq!(
+            (new.t0, new.t1, new.speech_t0, new.speech_t1),
+            (60.5, 62.0, 60.75, 61.75)
+        );
+        assert_eq!(new.char_times, [60.75, 61.25]);
     }
 
     #[test]

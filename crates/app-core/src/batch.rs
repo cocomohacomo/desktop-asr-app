@@ -520,6 +520,10 @@ fn feed_governed(
         }
     };
     match input {
+        // 一括処理は毎回新しい文書で最初から始める。
+        RecognitionInput::Continued { .. } => {
+            return Err("一括処理は音声の途中から始められません。".into());
+        }
         RecognitionInput::Samples(samples) => {
             let mut done = 0u64;
             for piece in samples.chunks(asr_adapter::SAMPLE_RATE) {

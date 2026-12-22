@@ -1456,6 +1456,17 @@ impl Actor {
     }
 
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        let events = self.end_job(job, error, resume_catchup);
+        self.broadcast(&events);
+    }
+
+    /// Job を終え、耐久ジャーナルの終了境界を保存し始める。
+    fn end_job(
+        &mut self,
+        job: JobId,
+        error: Option<String>,
+        resume_catchup: bool,
+    ) -> Vec<CoreEvent> {
         let cancelled = self
             .core
             .current_job_for_journal()
@@ -1516,7 +1527,7 @@ impl Actor {
                 events.extend(self.start_catchup());
             }
         }
-        self.broadcast(&events);
+        events
     }
 
     /// Drain every durable semantic record, then append the terminal boundary.
@@ -2599,18 +2610,8 @@ impl Actor {
                     .current_job()
                     .is_some_and(|job| job.id.to_string() == job_id.0);
                 if owns_active_job {
-                    let mut pending_journal_job = None;
-                    if self
-                        .pending_start
-                        .as_ref()
-                        .is_some_and(|pending| pending.job.to_string() == job_id.0)
-                    {
-                        if let Some(pending) = self.pending_start.take() {
-                            pending.signal.accept_events.store(false, Ordering::Release);
-                            pending.signal.failed.store(true, Ordering::Release);
-                            pending_journal_job = Some(pending.job);
-                        }
-                    }
+                    // 開始前の保存中（`pending_start`）なら供給はまだ無い。保存が終わったときに
+                    // `finish_pending_recognition_start` が取り消しとして終わらせる。
                     // Cancel the recognizer before releasing the feeder. The Recognizer
                     // contract guarantees cancel() is non-blocking and suppresses later
                     // callbacks; stopping the feeder first could let its final drain race
@@ -2620,9 +2621,6 @@ impl Actor {
                         self.feeding.as_ref(),
                     ) {
                         eprintln!("app-core: 認識の取り消しに失敗: {error}");
-                    }
-                    if let Some(job) = pending_journal_job {
-                        self.close_event_journal(job);
                     }
                 }
                 let (result, more) = self.core.cancel_job(job_id);
@@ -2849,6 +2847,16 @@ impl Actor {
             self.pending_start = Some(pending);
             return Vec::new();
         }
+        // 保存中に止められた: 何も渡さずに終える。保存済みの Active の復旧情報も Cancelled にする
+        // （残すと、次の起動で中断した認識として復旧を勧めてしまう）。
+        if durability_confirmed
+            && self
+                .core
+                .current_job_for_journal()
+                .is_some_and(|job| job.id == pending.job && job.cancelling)
+        {
+            return self.end_job(pending.job, None, true);
+        }
         let job_matches = self
             .core
             .current_job()
@@ -3050,8 +3058,15 @@ fn feed(
     finalize_on_stop: &AtomicBool,
 ) -> Result<(), String> {
     const STEP: usize = asr_adapter::SAMPLE_RATE;
-    recognizer.new_session()?;
+    let input = if let RecognitionInput::Continued { seconds, rest } = input {
+        recognizer.new_session_at(*seconds)?;
+        rest.as_ref()
+    } else {
+        recognizer.new_session()?;
+        input
+    };
     let fed = match input {
+        RecognitionInput::Continued { .. } => Err("音声の続きの指定が重なっています。".into()),
         RecognitionInput::Samples(samples) => {
             let mut result = Ok(());
             for piece in samples.chunks(STEP) {

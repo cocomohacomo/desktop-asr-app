@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::common::{Progress, SamplePos};
+use crate::common::{Id16, Progress, SamplePos};
 use crate::event::FeatureKey;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -108,6 +108,14 @@ pub struct AsrStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
     pub progress: Progress,
+    /// 音声ファイル全体の文字起こし中だけ入る。`CancelJob` で止める対象。
+    /// 録音中の認識・再認識（`RecognitionLock.jobId` で止める）では入らない。
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<Id16>,
+    /// 途中で止めた文字起こしがあり、`StartRecognition` で続きから始まる。
+    #[serde(default)]
+    pub resumable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -200,6 +208,8 @@ impl StatusView {
                 state: AsrState::Idle,
                 stage: None,
                 progress: Progress::None,
+                job_id: None,
+                resumable: false,
             },
             speaker: SpeakerStatus {
                 state: SpeakerState::Off,

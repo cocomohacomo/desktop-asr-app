@@ -56,6 +56,9 @@ import {
   type InputDeviceState,
 } from "./inputDevices.ts";
 
+/** 音声ファイル全体の文字起こしの Job（Mock では同時に 1 つ）。 */
+const WHOLE_FILE_JOB = "mock-whole-file";
+
 interface HistoryEntry {
   document: DocumentView;
   label: string;
@@ -493,6 +496,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             state: "running",
             stage: "認識中",
             progress: { kind: "indeterminate" },
+            resumable: false,
           },
           save: { state: "dirty", lastSavedAt: status.save.lastSavedAt },
         };
@@ -768,6 +772,31 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         if (locked) return locked;
       }
 
+      if (command.type === "CancelJob" && command.jobId === status.asr.jobId) {
+        const setAsr = (asr: StatusView["asr"]) => {
+          status = { ...status, asr };
+        };
+        setAsr({ ...status.asr, state: "cancelling", stage: "中止しています" });
+        emitAll([{ type: "StatusChanged", status: structuredClone(status) }]);
+        setTimeout(() => {
+          setAsr({
+            state: "idle",
+            progress: { kind: "none" },
+            resumable: document.segments.length > 0,
+          });
+          emitAll([
+            { type: "StatusChanged", status: structuredClone(status) },
+            {
+              type: "Notice",
+              level: "info",
+              code: "recognitionStopped",
+              message: "文字起こしを停止しました（Mock）。",
+            },
+          ]);
+        }, 400);
+        return { status: "accepted" };
+      }
+
       const recognitionResult = handleRecognitionCommand(
         command,
         recognitionBundle,
@@ -827,6 +856,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             state: "running",
             stage: "認識中",
             progress: { kind: "indeterminate" },
+            jobId: WHOLE_FILE_JOB,
+            resumable: false,
           },
           engines: { ...status.engines, live: "preparing" },
         };

@@ -29,6 +29,14 @@ const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
 pub trait Recognizer: Send + Sync {
     /// 新しい会議として時間軸を 0 から始める（以前のイベントは届かなくなる）。
     fn new_session(&self) -> Result<(), String>;
+    /// [`Self::new_session`] と同じだが、以後のイベントの時刻は `seconds` から始まる
+    /// （止めた文字起こしの続きで、音声の途中から渡すとき）。
+    fn new_session_at(&self, seconds: f64) -> Result<(), String> {
+        if seconds > 0.0 {
+            return Err("この認識器は音声の途中からの認識に対応していません。".into());
+        }
+        self.new_session()
+    }
     /// 16 kHz mono の PCM を渡す。未処理が上限を超えていれば減るまで待つ（ファイルの認識向け）。
     fn feed(&self, samples: Vec<f32>) -> Result<(), String>;
     /// 時刻のそろった多チャンネルの 16 kHz PCM（`channels` チャンネルのインターリーブ）を渡す。
@@ -145,6 +153,10 @@ pub fn mix_down(interleaved: &[f32], channels: u16) -> Vec<f32> {
 impl Recognizer for asr_adapter::LiveEngine {
     fn new_session(&self) -> Result<(), String> {
         asr_adapter::LiveEngine::new_session(self).map_err(|e| e.to_string())
+    }
+
+    fn new_session_at(&self, seconds: f64) -> Result<(), String> {
+        asr_adapter::LiveEngine::new_session_at(self, seconds).map_err(|e| e.to_string())
     }
 
     fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
@@ -310,6 +322,10 @@ pub struct RecognitionState {
     generation: Generation,
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
     pub(crate) speakers: Vec<(String, SpeakerId)>,
+    /// `speakers` のうち、そのセッションでしか通じない話者ID（声紋で識別した話者は含まない）。
+    session_labels: Vec<String>,
+    /// 実行中の Job が音声ファイル全体の文字起こし（録音中の認識・再認識ではない）か。
+    whole_file: bool,
     partial_shown: bool,
     /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
@@ -319,6 +335,14 @@ impl RecognitionState {
     /// ライブラリの話者ID との対応を忘れる（別の文書になった）。
     pub(crate) fn clear_speaker_map(&mut self) {
         self.speakers.clear();
+        self.session_labels.clear();
+    }
+
+    /// 新しいセッションでは意味が変わる話者ID との対応だけを忘れる（同じ文書の続き）。
+    /// 忘れないと、止める前の話者に別の人の発話が付く。
+    fn forget_session_speakers(&mut self) {
+        let labels = std::mem::take(&mut self.session_labels);
+        self.speakers.retain(|(label, _)| !labels.contains(label));
     }
 }
 
@@ -330,6 +354,8 @@ impl Default for RecognitionState {
             job: None,
             generation: Generation::INITIAL,
             speakers: Vec::new(),
+            session_labels: Vec::new(),
+            whole_file: false,
             partial_shown: false,
             rerecognition: None,
         }
@@ -352,6 +378,11 @@ pub enum RecognitionInput {
         source: AudioSource,
         start: u64,
         end: u64,
+    },
+    /// 止めた文字起こしの続き。`seconds` から後ろの音声を渡し、時刻は音声全体の軸で受け取る。
+    Continued {
+        seconds: f64,
+        rest: Box<RecognitionInput>,
     },
 }
 
@@ -495,24 +526,74 @@ impl Core {
                 "認識する音声がありません。先に音声を取り込んでください。",
             ));
         };
-        if !self.document().segments().is_empty() {
+        let input = if self.document().segments().is_empty() {
+            audio.asr_samples.clone().map_or_else(
+                || RecognitionInput::File(audio.source.clone()),
+                RecognitionInput::Samples,
+            )
+        } else if let Some(from) = self.resume_position() {
+            Self::rest_of_audio(audio, from)
+        } else {
             // 認識済みの区間をやり直すのは Chunk 単位の再認識（P3-02）で行う。
             return Err(CommandResult::rejected(
                 RejectCode::Locked,
                 "この音声は認識済みです。やり直す区間を選んで再認識してください。",
             ));
-        }
-        let input = audio.asr_samples.clone().map_or_else(
-            || RecognitionInput::File(audio.source.clone()),
-            RecognitionInput::Samples,
-        );
+        };
+        self.recognition.forget_session_speakers();
         let job = self.new_job();
+        self.recognition.whole_file = true;
         Ok((job, input, vec![self.status_event()]))
+    }
+
+    /// 途中で止めた文字起こしの続きを始める位置（音声のフレーム）。続きが無ければ `None`。
+    ///
+    /// 止めたことは .vdoc の復旧情報（直近の認識が `Cancelled`）で分かるので、開き直しても続けられる。
+    pub(crate) fn resume_position(&self) -> Option<u64> {
+        if self.recognition.job.is_some()
+            || self.recording.is_some()
+            || self.document().segments().is_empty()
+        {
+            return None;
+        }
+        let frames = self.recognition.audio.as_ref()?.frames;
+        let from = self.document().chunks().last()?.range.end().0;
+        let bindings = self.project_state().journal_recovery_bindings().ok()?;
+        let stopped = bindings.last()?.lifecycle == vdoc::RecoveryLifecycle::Cancelled;
+        (stopped && from < frames).then_some(from)
+    }
+
+    /// `from` から終わりまでの音声。
+    fn rest_of_audio(audio: &AudioTrack, from: u64) -> RecognitionInput {
+        // メモリ上の 16 kHz mono は原本と同じ時間軸。
+        let samples = audio.asr_samples.as_ref().and_then(|samples| {
+            let rest = samples.get(usize::try_from(from).ok()?..)?;
+            Some(RecognitionInput::Samples(rest.into()))
+        });
+        let rest = samples.unwrap_or_else(|| RecognitionInput::FileRange {
+            source: audio.source.clone(),
+            start: from,
+            end: audio.frames,
+        });
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = from as f64 / f64::from(audio.sample_rate);
+        RecognitionInput::Continued {
+            seconds,
+            rest: Box::new(rest),
+        }
+    }
+
+    /// 画面から止められる文字起こし（音声ファイル全体）の Job。
+    pub(crate) fn whole_file_job(&self) -> Option<Id16> {
+        self.recognition
+            .job
+            .filter(|_| self.recognition.whole_file)
+            .map(|job| Id16(job.id.to_string()))
     }
 
     /// 空の文書で始め直す（話者・Undo 履歴も捨てる）。
     pub(crate) fn start_new_document(&mut self, rate: SampleRate) -> Vec<CoreEvent> {
-        self.recognition.speakers.clear();
+        self.recognition.clear_speaker_map();
         self.reset_playback();
         let mut events = self.reset(TranscriptDocument::empty(rate), Vec::new());
         events.push(self.playback_event());
@@ -541,6 +622,7 @@ impl Core {
             cancelling: false,
         };
         self.recognition.job = Some(job);
+        self.recognition.whole_file = false;
         job
     }
 
@@ -575,8 +657,22 @@ impl Core {
             return self.finish_rerecognition(error);
         }
         let mut events = self.clear_partial();
+        let stopped =
+            self.recognition.whole_file && self.recognition.job.is_some_and(|j| j.cancelling);
         self.recognition.job = None;
         events.push(self.status_event());
+        if stopped && error.is_none() {
+            events.push(CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "recognitionStopped".into(),
+                message: if self.document().segments().is_empty() {
+                    "文字起こしを停止しました。もう一度始めると、最初から文字起こしします。"
+                } else {
+                    "文字起こしを停止しました。ここまでの文字は残ります。もう一度始めると、続きから文字起こしします。"
+                }
+                .into(),
+            });
+        }
         if let Some(message) = error {
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Error,
@@ -690,8 +786,19 @@ impl Core {
         }
         let taken: Vec<SpeakerId> = self.speakers().iter().map(|s| s.id).collect();
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
-        let number = self.recognition.speakers.len() + 1;
+        // 続きから始めたときは、止める前の話者と同じ名前にしない。
+        let mut number = self.recognition.speakers.len() + 1;
+        while self
+            .speakers()
+            .iter()
+            .any(|s| s.name == format!("話者{number}"))
+        {
+            number += 1;
+        }
         self.recognition.speakers.push((label.to_owned(), id));
+        if name.is_none() {
+            self.recognition.session_labels.push(label.to_owned());
+        }
         self.add_speaker(SpeakerEntry {
             id,
             name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
