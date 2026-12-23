@@ -299,8 +299,10 @@ struct Counters {
 const STALL: Duration = Duration::from_millis(50);
 /// 終了時に配送し終えるのを待つ上限（最後の封じ込め。超えても捨てない, GPT-ROBUST-002）。
 const SHUTDOWN_DRAIN_LIMIT: Duration = Duration::from_secs(10);
-/// Bound queued PCM/control commands independently of the sample-count budget.
-const COMMAND_QUEUE_CAPACITY: usize = 64;
+/// 音声と操作のキューの件数の上限。録音は 10 ms ずつ届くので、音声の長さの上限
+/// （[`FeedPolicy::max_queued_samples`]、既定 60 秒）より先に件数で詰まらない大きさにする。
+/// 小さいと、録音の開始時にエンジンが新しい会議を始めている間の音声を渡せない。
+const COMMAND_QUEUE_CAPACITY: usize = 8_192;
 
 #[cfg(test)]
 static FAIL_NEXT_WORKER_SPAWN: AtomicBool = AtomicBool::new(false);
@@ -998,6 +1000,13 @@ mod tests {
     }
 
     /// ROBUST-003: スレッドを作れないときは panic せずエラーを返し、渡した処理は走らない。
+    /// 録音は 10 ms ずつ届く。長さの上限まで溜められないと、エンジンが忙しい間の音声を渡せない。
+    #[test]
+    fn command_queue_holds_the_whole_audio_budget_in_10ms_packets() {
+        let packets = FeedPolicy::default().max_queued_samples / (SAMPLE_RATE / 100);
+        assert!(COMMAND_QUEUE_CAPACITY > packets, "{packets}");
+    }
+
     #[test]
     fn worker_spawn_failure_is_an_error_not_a_panic() {
         let ran = Arc::new(AtomicBool::new(false));
