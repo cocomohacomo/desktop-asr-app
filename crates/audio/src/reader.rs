@@ -1033,7 +1033,7 @@ mod tests {
                     let n = reader.read_at(start as u64, 64, &mut out).unwrap();
                     assert_eq!(n, 64.min(frames - start), "{blocks}: {start}");
                     assert_eq!(out, whole[start * 2..(start + n) * 2], "{blocks}: {start}");
-                    assert!(reader.damaged().is_empty());
+                    assert_eq!(reader.damaged(), []);
                 }
             }
             std::fs::remove_file(path).unwrap();
