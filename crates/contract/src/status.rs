@@ -113,7 +113,7 @@ pub struct AsrStatus {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<Id16>,
-    /// 途中で止めた文字起こしがあり、`StartRecognition` で続きから始まる。
+    /// 途中で終わった（止めた・落ちた後に復旧した）文字起こしがあり、`StartRecognition` で続きから始まる。
     #[serde(default)]
     pub resumable: bool,
 }

@@ -40,7 +40,7 @@ struct Paths {
 }
 
 fn paths(work: &Path) -> Paths {
-    let journal = work.join("asr").join("owned.journal");
+    let journal = work.join("asr").join("events").join("owned.journal");
     Paths {
         project: work.join("project.vdoc"),
         owner: std::fs::read_to_string(work.join("owner-path"))
@@ -93,7 +93,7 @@ fn content(project: &Path) -> String {
 
 /// 親: Active の binding を持つ保存済みプロジェクトと、所有された ASR journal を作る。
 fn fixture(work: &Path) -> String {
-    std::fs::create_dir_all(work.join("asr")).unwrap();
+    std::fs::create_dir_all(work.join("asr").join("events")).unwrap();
     let p = paths(work);
     let mut core = empty_core();
     let wav = work.join("audio.wav");

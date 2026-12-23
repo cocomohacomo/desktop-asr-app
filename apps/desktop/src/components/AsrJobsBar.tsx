@@ -41,7 +41,10 @@ function contextText(lock: RecognitionLock): string {
  * 前回中断した認識の復旧候補（復旧して続きを反映）。どちらも無いときは出さない。
  */
 export function AsrJobsBar({ locks, candidates, rate, readOnly, onCommand }: AsrJobsBarProps) {
-  const interrupted = candidates.filter((c) => c.lifecycle === "interrupted");
+  // `active` は、認識中のままアプリが落ちた記録（まだ一度も復旧を始めていない）。
+  const interrupted = candidates.filter(
+    (c) => c.lifecycle === "active" || c.lifecycle === "interrupted",
+  );
   const [pendingRecovery, setPendingRecovery] = useState<AsrRecoveryCandidateView | null>(null);
   if (locks.length === 0 && interrupted.length === 0) return null;
   return (

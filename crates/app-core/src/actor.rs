@@ -1163,6 +1163,7 @@ impl Actor {
             Message::AsrRecoveryInspection(project_id, revision, events) => {
                 if self.core.project_state().project_id().to_string() == project_id
                     && self.core.revision() == revision
+                    && !self.core.recognition_busy()
                 {
                     self.broadcast(&events);
                 }
@@ -2112,7 +2113,11 @@ impl Actor {
                 "復旧には、書き込み可能で未変更かつ録音・認識・保存中でないプロジェクトが必要です。".into(),
             );
         }
-        let Some(directory) = self.maintenance.asr_dir() else {
+        let Some(directory) = self
+            .maintenance
+            .asr_dir()
+            .map(|dir| engine::journal_dir(&dir))
+        else {
             return reject(
                 RejectCode::FileAccess,
                 "ASRジャーナルの保存場所を利用できません。".into(),
@@ -2287,6 +2292,17 @@ impl Actor {
             )];
         }
         let mut events = Vec::new();
+        if let Some(pending) = self.pending_recovery.as_mut()
+            && let Err(error) = self.core.restore_recovery_context(&mut pending.plan)
+        {
+            self.pending_recovery = None;
+            return vec![restart_recovery_notice(
+                "asrRecoveryFailed",
+                format!(
+                    "ASRジャーナルの読み取りを中止しました: {error}。元ジャーナルは保持しています。"
+                ),
+            )];
+        }
         let mut processed = 0_usize;
         loop {
             let next = if let Some(pending) = self.pending_recovery.as_mut() {
@@ -2406,10 +2422,11 @@ impl Actor {
             Ok(()) => {
                 self.pending_recovery = None;
                 self.inspect_startup_asr_recovery();
-                vec![restart_recovery_completed(
-                    "asrRecoveryCompleted",
-                    "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".into(),
-                )]
+                let mut message = "ASRジャーナルの再適用と最終スナップショットの永続化・再検証が完了しました。元ジャーナルは保全のため保持しています。".to_owned();
+                if self.core.resume_position().is_some() {
+                    message.push_str("残りの音声は「続きから文字起こし」で文字にできます。");
+                }
+                vec![restart_recovery_completed("asrRecoveryCompleted", message)]
             }
             Err(reason) => {
                 self.pending_recovery = None;

@@ -86,6 +86,11 @@ pub(super) struct ActiveJournal {
     signal: JournalFailureSignal,
 }
 
+/// 認識イベントのジャーナルを置く場所。書く側と、検査・復旧で読む側が同じ場所を使う。
+pub(super) fn journal_dir(asr_dir: &Path) -> PathBuf {
+    asr_dir.join("events")
+}
+
 impl ActiveJournal {
     pub(super) fn open(
         asr_dir: &Path,
@@ -96,7 +101,7 @@ impl ActiveJournal {
         signal: JournalFailureSignal,
     ) -> Result<Self, JournalError> {
         let owner = JournalOwner::new(project_id, job.to_string(), generation)?;
-        let events_dir = asr_dir.join("events");
+        let events_dir = journal_dir(asr_dir);
         std::fs::create_dir_all(&events_dir).map_err(JournalError::Io)?;
         let path = events_dir.join(format!("{project_id}-{job}-{generation:016x}.journal"));
         let journal = DurableEventJournal::open_owned(path, &owner)?;

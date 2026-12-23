@@ -340,7 +340,7 @@ impl RecognitionState {
 
     /// 新しいセッションでは意味が変わる話者ID との対応だけを忘れる（同じ文書の続き）。
     /// 忘れないと、止める前の話者に別の人の発話が付く。
-    fn forget_session_speakers(&mut self) {
+    pub(crate) fn forget_session_speakers(&mut self) {
         let labels = std::mem::take(&mut self.session_labels);
         self.speakers.retain(|(label, _)| !labels.contains(label));
     }
@@ -449,7 +449,59 @@ fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
         .collect()
 }
 
+/// Final の Chunk の区間（パディング込み）。前の Chunk と重なる分は除く。残らなければ `None`。
+fn chunk_range(
+    event: &AsrEvent,
+    (rate, total): (u32, u64),
+    previous_end: u64,
+) -> Option<SampleRange> {
+    let start = to_sample(event.t0, rate, total).max(previous_end);
+    let end = to_sample(event.t1, rate, total).max(to_sample(event.speech_t1, rate, total));
+    SampleRange::new(start, end)
+}
+
 impl Core {
+    /// 保存済みの本文から、反映済みの Final が作った Segment を探し、話者 ID と文の段の対応を戻す。
+    /// `from` は探し始める Chunk で、見つけた次の位置へ進める。話者 ID が決まらなければ `false`。
+    ///
+    /// Final は届いた順に 1 つずつ Chunk を作り、終わりの位置は前の Chunk に左右されない。
+    pub(crate) fn restore_applied_final(&mut self, event: &AsrEvent, from: &mut usize) -> bool {
+        let label = self.allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref());
+        let document = self.document();
+        let found = self.timeline().and_then(|timeline| {
+            let expected = chunk_range(event, timeline, 0)?;
+            let offset = document.chunks().get(*from..)?.iter().position(|c| {
+                c.range.end() == expected.end() && c.range.start() >= expected.start()
+            })?;
+            let range = document.chunks()[*from + offset].range;
+            let segment = document
+                .segments()
+                .iter()
+                .find(|s| s.range().start() >= range.start() && s.range().end() <= range.end())?;
+            Some((*from + offset + 1, Arc::clone(segment)))
+        });
+        let Some((next, segment)) = found else {
+            return label.is_none();
+        };
+        *from = next;
+        self.text_stage
+            .record_final(event, segment.id(), segment.text());
+        let Some(label) = label else {
+            return true;
+        };
+        if self.recognition.speakers.iter().any(|(l, _)| l == label) {
+            return true;
+        }
+        let Some(speaker) = segment.chars().iter().find_map(|c| c.speaker) else {
+            return false;
+        };
+        self.recognition.speakers.push((label.to_owned(), speaker));
+        if event.speaker_name.is_none() {
+            self.recognition.session_labels.push(label.to_owned());
+        }
+        true
+    }
+
     /// 文書の音声の読み出し元（保存後は .vdoc 内の位置）。
     pub fn audio_source(&self) -> Option<&AudioSource> {
         self.recognition.audio.as_ref().map(|a| &a.source)
@@ -546,9 +598,11 @@ impl Core {
         Ok((job, input, vec![self.status_event()]))
     }
 
-    /// 途中で止めた文字起こしの続きを始める位置（音声のフレーム）。続きが無ければ `None`。
+    /// 途中で終わった文字起こしの続きを始める位置（音声のフレーム）。続きが無ければ `None`。
     ///
-    /// 止めたことは .vdoc の復旧情報（直近の認識が `Cancelled`）で分かるので、開き直しても続けられる。
+    /// 途中で終わったことは .vdoc の復旧情報（直近の認識）で分かるので、開き直しても続けられる。
+    /// 止めた認識（`Cancelled`）と、落ちた後に記録をすべて反映した認識（`Interrupted`）が当たる。
+    /// 反映が残っている間は、先に復旧しないと本文が前後するので続きにしない。
     pub(crate) fn resume_position(&self) -> Option<u64> {
         if self.recognition.job.is_some()
             || self.recording.is_some()
@@ -559,8 +613,18 @@ impl Core {
         let frames = self.recognition.audio.as_ref()?.frames;
         let from = self.document().chunks().last()?.range.end().0;
         let bindings = self.project_state().journal_recovery_bindings().ok()?;
-        let stopped = bindings.last()?.lifecycle == vdoc::RecoveryLifecycle::Cancelled;
-        (stopped && from < frames).then_some(from)
+        let last = bindings.last()?;
+        let unfinished = match last.lifecycle {
+            vdoc::RecoveryLifecycle::Cancelled => true,
+            vdoc::RecoveryLifecycle::Interrupted => {
+                let applied = self
+                    .project_state()
+                    .applied_event_sequence(&last.journal_id);
+                applied.ok() == last.terminal_sequence
+            }
+            vdoc::RecoveryLifecycle::Active | vdoc::RecoveryLifecycle::Completed => false,
+        };
+        (unfinished && from < frames).then_some(from)
     }
 
     /// `from` から終わりまでの音声。
@@ -832,10 +896,7 @@ impl Core {
         // Chunk: パディング込みの区間。前の Chunk と重ならないようにする。
         let document = self.document();
         let previous_end = document.chunks().last().map_or(0, |c| c.range.end().0);
-        let chunk_start = to_sample(event.t0, rate, total).max(previous_end);
-        let chunk_end =
-            to_sample(event.t1, rate, total).max(to_sample(event.speech_t1, rate, total));
-        let Some(chunk_range) = SampleRange::new(chunk_start, chunk_end) else {
+        let Some(chunk_range) = chunk_range(event, (rate, total), previous_end) else {
             // 前の発話と完全に重なる・音声の外: 時間を決められない Segment は作らない。
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,

@@ -97,34 +97,53 @@ impl OwnedJournalReader {
         self.snapshot_applied_sequence
     }
 
+    /// Return the next validated record that the snapshot has already applied, in order.
+    ///
+    /// Call this until it returns `None` before the first [`Self::next_record`], which skips
+    /// whatever is left of the applied range.
+    pub fn next_applied_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        if self.previous_sequence < self.snapshot_applied_sequence {
+            self.read_next()
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Return the next validated record after the supplied snapshot cursor.
     ///
     /// Records at or below the cursor are consumed and skipped. At most one decoded record
     /// is retained by this reader at a time.
     pub fn next_record(&mut self) -> Result<Option<JournalRecord>, JournalError> {
-        while self.previous_sequence < self.last_sequence {
-            let (record, next_offset) = read_record(
-                &mut self.file,
-                self.next_offset,
-                self.previous_sequence,
-                false,
-            )?
-            .ok_or(JournalError::ChangedAfterValidation {
-                offset: self.next_offset,
-            })?;
-            if record.generation != self.owner.generation {
-                return Err(JournalError::InvalidHeader {
-                    offset: self.next_offset,
-                    reason: "record generation does not match durable journal owner",
-                });
-            }
-            self.previous_sequence = record.sequence;
-            self.next_offset = next_offset;
+        while let Some(record) = self.read_next()? {
             if record.sequence > self.snapshot_applied_sequence {
                 return Ok(Some(record));
             }
         }
         Ok(None)
+    }
+
+    fn read_next(&mut self) -> Result<Option<JournalRecord>, JournalError> {
+        if self.previous_sequence >= self.last_sequence {
+            return Ok(None);
+        }
+        let (record, next_offset) = read_record(
+            &mut self.file,
+            self.next_offset,
+            self.previous_sequence,
+            false,
+        )?
+        .ok_or(JournalError::ChangedAfterValidation {
+            offset: self.next_offset,
+        })?;
+        if record.generation != self.owner.generation {
+            return Err(JournalError::InvalidHeader {
+                offset: self.next_offset,
+                reason: "record generation does not match durable journal owner",
+            });
+        }
+        self.previous_sequence = record.sequence;
+        self.next_offset = next_offset;
+        Ok(Some(record))
     }
 }
 
@@ -931,7 +950,15 @@ pub fn discover_owned_journals_for_project(
     if !valid_owner_id(project_id) {
         return Err(JournalError::InvalidOwner);
     }
-    Ok(discover_owned_journals(directory)?
+    // 名前から別のプロジェクトのものと分かるファイルは読まない。1 つ壊れていても、
+    // ほかのプロジェクトの検査・復旧を止めない。
+    let others = |path: &Path| {
+        path.file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('-'))
+            .is_some_and(|(id, _)| valid_owner_id(id) && id != project_id)
+    };
+    Ok(discover_journals(directory.as_ref(), others)?
         .into_iter()
         .filter(|candidate| candidate.owner.project_id == project_id)
         .collect())
@@ -966,7 +993,13 @@ pub fn inspect_owned_journals_for_project<S: std::hash::BuildHasher>(
 pub fn discover_owned_journals(
     directory: impl AsRef<Path>,
 ) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
-    let directory = directory.as_ref();
+    discover_journals(directory.as_ref(), |_| false)
+}
+
+fn discover_journals(
+    directory: &Path,
+    skip: impl Fn(&Path) -> bool,
+) -> Result<Vec<OwnedJournalCandidate>, JournalError> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -982,6 +1015,7 @@ pub fn discover_owned_journals(
                 .path()
                 .extension()
                 .is_none_or(|extension| extension != "journal")
+            || skip(&entry.path())
         {
             continue;
         }
@@ -1534,6 +1568,22 @@ mod owner_tests {
         assert_eq!(std::fs::read(&second).unwrap(), second_before);
         assert!(discover_owned_journals_for_project(&directory, "invalid").is_err());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// ほかのプロジェクトの壊れた記録が、このプロジェクトの検査を止めない。自分のものなら止める。
+    #[test]
+    fn project_scoped_discovery_is_not_blocked_by_another_projects_broken_journal() {
+        let directory = std::env::temp_dir().join(format!(
+            "desktop-asr-journal-isolation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("aaaaaaaaaaaaaaaa-job-1.journal"), b"").unwrap();
+        let others = discover_owned_journals_for_project(&directory, "bbbbbbbbbbbbbbbb").unwrap();
+        assert_eq!(others.len(), 0);
+        assert!(discover_owned_journals_for_project(&directory, "aaaaaaaaaaaaaaaa").is_err());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

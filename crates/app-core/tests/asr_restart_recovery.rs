@@ -86,7 +86,7 @@ fn active_journal_fixture_with_options(
     sequence_gap: bool,
 ) -> ActiveJournalFixture {
     let data_dir = temp_dir(label);
-    let asr_dir = data_dir.join("asr");
+    let asr_dir = data_dir.join("asr").join("events");
     std::fs::create_dir_all(&asr_dir).unwrap();
     let project_path = data_dir.join("project.vdoc");
     let journal_path = asr_dir.join("owned.journal");

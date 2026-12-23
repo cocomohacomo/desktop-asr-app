@@ -215,8 +215,17 @@ impl Actor {
     }
 
     /// Schedule a read-only startup journal inspection away from the actor thread.
+    #[allow(clippy::too_many_lines)] // One immutable project snapshot feeds the worker.
     pub(super) fn inspect_startup_asr_recovery(&self) {
-        let Some(directory) = self.maintenance.asr_dir() else {
+        if self.core.recognition_busy() {
+            // 今書いているジャーナルを「中断した認識」と取り違えない。
+            return;
+        }
+        let Some(directory) = self
+            .maintenance
+            .asr_dir()
+            .map(|dir| super::engine::journal_dir(&dir))
+        else {
             let _ = self.sender.send(Message::AsrRecoveryInspection(
                 self.core.project_state().project_id().to_string(),
                 self.core.revision(),
@@ -644,6 +653,31 @@ fn classify_journal_error(error: &asr_adapter::JournalError) -> RecoveryCandidat
     }
 }
 
+/// 終わった認識の記録がすべて文書へ反映済みか。
+///
+/// 反映済みなら、その後の編集で文書の世代が進んでいても、ジャーナルが手元に無くても
+/// （別の PC で開いたなど）、戻すものは無い。
+fn fully_applied(
+    binding: &vdoc::JournalRecoveryBinding,
+    cursors: &std::collections::HashMap<String, u64>,
+) -> bool {
+    let (Some(terminal), Some(applied)) = (
+        binding.terminal_sequence,
+        cursors.get(&binding.journal_id).copied(),
+    ) else {
+        return false;
+    };
+    match binding.lifecycle {
+        // 終了境界そのものは本文を持たないので、その直前まで反映していればよい。
+        vdoc::RecoveryLifecycle::Completed | vdoc::RecoveryLifecycle::Cancelled => {
+            applied.checked_add(1) == Some(terminal)
+        }
+        // 中断の境界は最後の記録の位置（終了境界が無いことが多い）。
+        vdoc::RecoveryLifecycle::Interrupted => applied == terminal,
+        vdoc::RecoveryLifecycle::Active => false,
+    }
+}
+
 fn classify_recovery_candidate(
     candidate: &asr_adapter::OwnedJournalCandidate,
     project_id: &str,
@@ -667,6 +701,9 @@ fn classify_recovery_candidate(
         || candidate.session_id.as_deref() != Some(binding.session_id.as_str())
     {
         return RecoveryCandidateOutcome::OwnerMismatch;
+    }
+    if fully_applied(binding, cursors) {
+        return RecoveryCandidateOutcome::AlreadyApplied;
     }
     if binding.content_epoch.as_deref().is_none()
         || binding.content_epoch.as_deref() != content_epoch
@@ -791,7 +828,7 @@ fn inspect_asr_recovery_candidates(
     }
 
     for binding in bindings {
-        if !seen.contains(&binding.journal_id) {
+        if !seen.contains(&binding.journal_id) && !fully_applied(binding, cursors) {
             *outcomes
                 .entry(RecoveryCandidateOutcome::UnknownLegacyOwnership)
                 .or_default() += 1;
@@ -1215,11 +1252,52 @@ mod startup_recovery_inspection_tests {
         fs::remove_file(&fixture.journal_path).unwrap();
         fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
 
-        let events = fixture.inspect(0).unwrap();
+        let mut binding = fixture.binding();
+        binding.lifecycle = RecoveryLifecycle::Active;
+        binding.terminal_sequence = None;
+        let events = inspect_asr_recovery_candidates(
+            &fixture.directory,
+            PROJECT_ID,
+            Some(CONTENT_EPOCH),
+            &[binding],
+            &HashMap::from([(fixture.journal_id.clone(), 0)]),
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(
             notice_code(&events).as_deref(),
             Some("asrRecoveryReviewRequired")
         );
+    }
+
+    /// 終わりまで反映済みなら、後で編集しても（世代が進んでも）、止めた認識でも、
+    /// ジャーナルが手元に無くても、知らせない。
+    #[test]
+    fn fully_applied_recognition_is_silent_after_edits_and_without_its_journal() {
+        for lifecycle in [RecoveryLifecycle::Completed, RecoveryLifecycle::Cancelled] {
+            let fixture = Fixture::new(&format!("applied-{lifecycle:?}"), true, true);
+            let mut binding = fixture.binding();
+            binding.lifecycle = lifecycle;
+            let inspect = |applied| {
+                notice_code(
+                    &inspect_asr_recovery_candidates(
+                        &fixture.directory,
+                        PROJECT_ID,
+                        Some("bbbbbbbbbbbbbbbb"),
+                        std::slice::from_ref(&binding),
+                        &HashMap::from([(fixture.journal_id.clone(), applied)]),
+                        &HashSet::new(),
+                    )
+                    .unwrap(),
+                )
+            };
+            assert_eq!(inspect(1), None, "{lifecycle:?}");
+            assert!(inspect(0).is_some(), "反映が足りなければ知らせる");
+            fs::remove_file(&fixture.journal_path).unwrap();
+            fs::remove_file(fixture.journal_path.with_extension("owner")).unwrap();
+            assert_eq!(inspect(1), None, "{lifecycle:?} ジャーナルなし");
+            assert!(inspect(0).is_some(), "反映が足りなければ知らせる");
+        }
     }
 
     #[test]
@@ -1333,7 +1411,7 @@ mod restart_recovery_save_failure_tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&data_dir);
-        let asr_dir = data_dir.join("asr");
+        let asr_dir = data_dir.join("asr").join("events");
         std::fs::create_dir_all(&asr_dir).unwrap();
         let project_path = data_dir.join("project.vdoc");
         let journal_path = asr_dir.join("owned.journal");
