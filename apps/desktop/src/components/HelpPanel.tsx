@@ -79,7 +79,7 @@ export function HelpPanel() {
       <section>
         <h3 className={styles.heading}>動作の目安</h3>
         <ul className={styles.list}>
-          <li>Windows 10 / 11（64 ビット）、メモリ 8 GB 以上。Core i5 クラスの事務用 PC で動きます。</li>
+          <li>Windows 10（64 ビット。Windows 11 は未確認）、メモリ 8 GB 以上。Core i5 クラスの事務用 PC で動きます。</li>
           <li>
             文字起こしの速さは PC により異なります。Core i5-10310U（4 コア）の計測では、1 時間の音声がおよそ 7〜8 分（話者の識別を含む）。録音しながらの文字起こしは、話してから数秒で本文に出ます。
           </li>

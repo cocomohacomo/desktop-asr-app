@@ -1,6 +1,6 @@
 # アプリに同梱する ASR のモデル（ASR 一式のルートからの相対パス）。同梱する一覧と、成果物で必ず
 # 揃っているべきものの正本（S4-001）。stage-asr.ps1 / stage-asr.sh / stage-asr-windows.sh が写し、
-# check-asr-bundle.mjs がステージ・ZIP・MSI・NSIS のそれぞれで照合する。
+# check-asr-bundle.mjs がステージ・ZIP・NSIS のそれぞれで照合する。
 #   行頭 !  必須（写す。無ければ成果物として不合格）
 #   行頭 =  必須の確認だけ（写さない。別の手順が置くもの）
 #   印なし  任意（あれば写す）
