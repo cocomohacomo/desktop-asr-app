@@ -51,7 +51,7 @@ export function idleStatus(): StatusView {
   return {
     recording: { state: "idle", persistence: "ok" },
     engines: { live: "ready", offline: "released" },
-    asr: { state: "idle", progress: { kind: "none" } },
+    asr: { state: "idle", progress: { kind: "none" }, resumable: false },
     speaker: { state: "off" },
     save: { state: "saved" },
     batch: { running: 0, queued: 0, progress: { kind: "none" } },
@@ -264,6 +264,7 @@ function recording(): Scenario {
         state: "running",
         stage: "認識中",
         progress: { kind: "indeterminate" },
+        resumable: false,
       },
       save: { state: "dirty" },
     },
@@ -355,6 +356,7 @@ function rerecognition(): Scenario {
         state: "running",
         stage: "再認識中",
         progress: { kind: "indeterminate" },
+        resumable: false,
       },
     },
   };

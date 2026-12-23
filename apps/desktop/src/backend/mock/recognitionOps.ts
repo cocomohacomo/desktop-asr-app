@@ -83,10 +83,12 @@ function emitLocks(
               : "running",
             stage: "再認識中",
             progress: { kind: "indeterminate" },
+            resumable: false,
           }
         : {
             state: "idle",
             progress: { kind: "none" },
+            resumable: false,
           },
   };
   mutators.setStatus(status);

@@ -16,7 +16,7 @@ const view = (selected: string | null, loopbackSupported = true): InputDevicesVi
   loopbackSupported,
 });
 
-const render = (v: InputDevicesView) =>
+const render = (v: InputDevicesView | null) =>
   renderToStaticMarkup(
     <RecordingSourcePicker inputDevices={v} onCommand={async () => ({ status: "accepted" })} />,
   );
@@ -37,5 +37,11 @@ describe("RecordingSourcePicker", () => {
   it("ループバックを取れない OS では PC の音を押せない", () => {
     const html = render(view(null, false));
     expect(html).toMatch(/disabled=""[^>]*title="この OS では/);
+  });
+
+  it("一覧が届くまでは「この OS では取れない」と言わない", () => {
+    const html = render(null);
+    expect(html).toContain('title="音源を確認しています"');
+    expect(html).not.toContain("この OS では");
   });
 });

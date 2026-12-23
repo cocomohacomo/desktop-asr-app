@@ -35,8 +35,18 @@ export function requiredEntries(text) {
     .map((line) => line.slice(1).split("|"));
 }
 
-/** A manifest entry must be a regular file below the ASR root, never a symlink. */
-function isRegularFileBelow(dir, entry) {
+/** 実フォルダで、シンボリックリンクでない通常ファイルを 1 つ以上含むか。 */
+function hasRegularFile(dir) {
+  return readdirSync(dir, { withFileTypes: true }).some(
+    (entry) => entry.isFile() || (entry.isDirectory() && hasRegularFile(join(dir, entry.name))),
+  );
+}
+
+/**
+ * A required entry must be a regular file, or a real directory holding at least one regular file
+ * (models/campplus_split, models/seibunka), below the ASR root. Never a symlink.
+ */
+function isPresentBelow(dir, entry) {
   const root = resolve(dir);
   const path = resolve(root, ...entry.split(/[\\/]+/));
   const rel = relative(root, path);
@@ -53,15 +63,16 @@ function isRegularFileBelow(dir, entry) {
       return false;
     }
     if (info.isSymbolicLink()) return false;
-    if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false;
+    if (index === parts.length - 1) return info.isFile() || (info.isDirectory() && hasRegularFile(current));
+    if (!info.isDirectory()) return false;
   }
-  return true;
+  return false;
 }
 
 /** 足りない必須の項目（表示用の文字列）。Symlinkやroot外へのパスは存在扱いしない。 */
 export function missingEntries(dir, entries) {
   return entries
-    .filter((alternatives) => !alternatives.some((entry) => isRegularFileBelow(dir, entry)))
+    .filter((alternatives) => !alternatives.some((entry) => isPresentBelow(dir, entry)))
     .map((alternatives) => alternatives.join(" または "));
 }
 

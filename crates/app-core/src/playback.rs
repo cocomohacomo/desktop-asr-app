@@ -232,6 +232,19 @@ impl Core {
         span.clamp(self.playback.cue.or(caret).unwrap_or(span.start))
     }
 
+    /// 止まっているときの、次に鳴らし始める位置（再生中・再生できないときは `None`）。
+    pub(crate) fn resting_position(&self) -> Option<u64> {
+        if self.playback.mode == PlaybackMode::Playing {
+            return None;
+        }
+        // ループの範囲がまだ決まらないときは、音声全体で考える。
+        let span = self
+            .loop_span(self.playback.loop_mode)
+            .or_else(|_| self.loop_span(LoopMode::Off))
+            .ok()?;
+        Some(self.start_position(span))
+    }
+
     pub fn set_playback_mode(&mut self, mode: PlaybackMode) -> Outcome {
         let current = self.playback.mode;
         match mode {
@@ -428,11 +441,13 @@ impl Core {
         self.accepted(Vec::new())
     }
 
-    /// 再生器が知らせた位置（一時停止で保つ）。
-    pub(crate) fn playback_position(&mut self, position: u64) {
-        if self.playback.mode == PlaybackMode::Playing {
+    /// 再生器が知らせた位置（一時停止で保つ）。再生中でなければ使わず `false`。
+    pub(crate) fn playback_position(&mut self, position: u64) -> bool {
+        let playing = self.playback.mode == PlaybackMode::Playing;
+        if playing {
             self.playback.position = Some(position);
         }
+        playing
     }
 
     pub fn set_playback_rate(&mut self, rate: f32) -> Outcome {

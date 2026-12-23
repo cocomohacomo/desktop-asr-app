@@ -596,6 +596,29 @@ fn check_unchanged(target: &Path, expected: Option<FileStamp>) -> VdocResult<()>
     }
 }
 
+/// `temp` で `target` を置き換える。
+///
+/// Windows は、置き換え先を他のプログラムが開いているときも「アクセスが拒否されました」(5) を返し、
+/// 権限が無いときと区別できない。削除の権利で開いてみて、共有違反 (32) ならそちらを返す。
+fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
+    let result = std::fs::rename(temp, target);
+    #[cfg(windows)]
+    if let Err(error) = &result
+        && error.kind() == io::ErrorKind::PermissionDenied
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        // 開くだけで、ファイルは変えない（共有は既定の読み・書き・削除すべて可）。
+        if let Err(probe) = OpenOptions::new().access_mode(DELETE).open(target)
+            && probe.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+        {
+            return Err(probe);
+        }
+    }
+    result
+}
+
 /// 保存の原子的置き換え境界。テストでは各境界に障害を注入する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SaveStage {
@@ -654,7 +677,7 @@ fn save_with_stage_hook(
     check_unchanged(target, snapshot.expected).map_err(cleanup)?;
     stage_hook(SaveStage::BeforeReplace)
         .map_err(|e| cleanup(VdocError::io("保存先置き換え前の障害", &e)))?;
-    crate::storage_error::retry_transient(|| std::fs::rename(&temp, target))
+    crate::storage_error::retry_transient(|| replace_file(&temp, target))
         .map_err(|e| cleanup(VdocError::io("保存先を置き換えられません", &e)))?;
     // rename が成功した時点で保存先は新しい内容になっている。ここから先の失敗を
     // Err として返すと、呼び出し側が旧 stamp のままになり次回保存が Conflict する。
@@ -758,6 +781,42 @@ mod crash_boundary_tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    /// Windows: 他のアプリが開いているための失敗を「権限なし」と案内しない（P0-07 S-04）。
+    #[cfg(windows)]
+    #[test]
+    fn a_target_held_by_another_program_is_busy_not_denied() {
+        use crate::storage_error::StorageProblem;
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = test_dir("held");
+        let target = dir.join("held.vdoc");
+        let first = save(&target, &snapshot("前", None)).unwrap();
+        let stamp = first.project.stamp;
+        let before = std::fs::read(&target).unwrap();
+
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&target)
+            .unwrap();
+        let held = save(&target, &snapshot("後", Some(stamp))).unwrap_err();
+        assert_eq!(held.storage, Some(StorageProblem::Busy), "{held}");
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+        drop(holder);
+
+        // 読み取り専用は、これまでどおり権限の問題として伝える。
+        let writable = std::fs::metadata(&target).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&target, read_only).unwrap();
+        let denied = save(&target, &snapshot("後", Some(stamp)));
+        std::fs::set_permissions(&target, writable).unwrap();
+        assert_eq!(denied.unwrap_err().storage, Some(StorageProblem::Denied));
+
+        save(&target, &snapshot("後", Some(stamp))).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

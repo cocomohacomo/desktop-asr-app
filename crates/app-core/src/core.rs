@@ -466,7 +466,9 @@ impl Core {
                 .into(),
             );
             status.asr.progress = Progress::Indeterminate;
+            status.asr.job_id = self.whole_file_job();
         }
+        status.asr.resumable = self.resume_position().is_some();
         self.recording_status(&mut status);
         status.save = self.save_status();
         status

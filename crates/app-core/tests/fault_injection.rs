@@ -567,6 +567,255 @@ fn cancellation_drains_accepted_callback_before_persisting_cancelled_binding() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 最初の会議では Final を 1 つ出して取り消しまで供給を止め、続きの会議では終わりに Final を 1 つ出す認識器。
+#[cfg(unix)]
+struct ResumeRecognizer {
+    sink: Mutex<Sink>,
+    /// 会議を始めた位置（秒）。
+    sessions: Arc<Mutex<Vec<f64>>>,
+    /// 今の会議に渡された長さ（サンプル）。
+    fed: Arc<AtomicUsize>,
+    cancelled: (Mutex<bool>, Condvar),
+}
+
+#[cfg(unix)]
+impl ResumeRecognizer {
+    fn emit(&self, text: &str) {
+        let origin = *self.sessions.lock().unwrap().last().unwrap();
+        let mut event = final_event(text, (origin, origin + 2.0));
+        event.speaker = Some("spk_0".into());
+        (self.sink.lock().unwrap())(Delivery::Event(event));
+    }
+}
+
+#[cfg(unix)]
+impl Recognizer for ResumeRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        self.new_session_at(0.0)
+    }
+    fn new_session_at(&self, seconds: f64) -> Result<(), String> {
+        self.sessions.lock().unwrap().push(seconds);
+        self.fed.store(0, Ordering::Release);
+        Ok(())
+    }
+    fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.fed.fetch_add(samples.len(), Ordering::AcqRel);
+        if self.sessions.lock().unwrap().len() == 1 {
+            self.emit("前半");
+            let (cancelled, wake) = &self.cancelled;
+            let guard = cancelled.lock().unwrap();
+            let (guard, _) = wake
+                .wait_timeout_while(guard, Duration::from_secs(10), |cancelled| !*cancelled)
+                .unwrap();
+            assert!(*guard, "取り消されない");
+        }
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        self.emit("後半");
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        *self.cancelled.0.lock().unwrap() = true;
+        self.cancelled.1.notify_all();
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct ResumeFactory {
+    sessions: Arc<Mutex<Vec<f64>>>,
+    fed: Arc<AtomicUsize>,
+}
+
+#[cfg(unix)]
+impl EngineFactory for ResumeFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+    fn create(&self, _: &EngineConfig, mut sink: Sink) -> Result<Arc<dyn Recognizer>, String> {
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        Ok(Arc::new(ResumeRecognizer {
+            sink: Mutex::new(sink),
+            sessions: Arc::clone(&self.sessions),
+            fed: Arc::clone(&self.fed),
+            cancelled: (Mutex::new(false), Condvar::new()),
+        }))
+    }
+}
+
+/// 10 秒の音声を取り込んで保存した状態。
+#[cfg(unix)]
+fn saved_project(dir: &Path, factory: Arc<ResumeFactory>) -> (CoreHandle, Receiver<CoreEvent>) {
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    handle.attach(
+        Services {
+            engines: Some(factory as Arc<dyn EngineFactory>),
+            loader: Some(Arc::new(Loader)),
+            data_dir: Some(dir.join("appdata")),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let accepted = |command| assert_eq!(handle.execute(command), CommandResult::Accepted);
+    accepted(Command::ImportAudio { path: wav(dir) });
+    accepted(Command::SaveAs {
+        path: dir.join("project.vdoc").to_str().unwrap().into(),
+    });
+    wait_for_saved(&rx);
+    (handle, rx)
+}
+
+#[cfg(unix)]
+fn wait_for_saved(rx: &Receiver<CoreEvent>) {
+    wait_for_named(
+        rx,
+        "saved",
+        |event| matches!(event, CoreEvent::Notice { code, .. } if code == "saved"),
+    );
+}
+
+#[cfg(unix)]
+fn start_when_ready(handle: &CoreHandle) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を始められない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 画面へ渡している今の認識の状態。
+#[cfg(unix)]
+fn asr_status(handle: &CoreHandle) -> contract::AsrStatus {
+    match wait_for_named(&subscribe(handle), "status", |e| {
+        matches!(e, CoreEvent::StatusChanged { .. })
+    }) {
+        CoreEvent::StatusChanged { status } => status.asr,
+        _ => unreachable!(),
+    }
+}
+
+/// 画面が知る Job で、実行中の文字起こしを止める。
+#[cfg(unix)]
+fn stop_whole_file(handle: &CoreHandle) {
+    let asr = asr_status(handle);
+    assert_eq!(asr.state, AsrState::Running);
+    assert!(!asr.resumable, "実行中は続きを始められない");
+    let job_id = asr.job_id.expect("止める対象が画面に出る");
+    assert_eq!(
+        handle.execute(Command::CancelJob { job_id }),
+        CommandResult::Accepted
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn 文字起こしを止めると本文が残り_開き直しても続きから始められる() {
+    let dir = dir("stop-and-resume");
+    let target = dir.join("project.vdoc");
+    let factory = Arc::new(ResumeFactory::default());
+    let (handle, rx) = saved_project(&dir, Arc::clone(&factory));
+
+    start_when_ready(&handle);
+    wait_for_named(&rx, "前半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+    stop_whole_file(&handle);
+    wait_for_named(
+        &rx,
+        "recognitionStopped",
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recognitionStopped"),
+    );
+    wait_for_saved(&rx);
+    let asr = asr_status(&handle);
+    assert_eq!(asr.state, AsrState::Idle);
+    assert_eq!(asr.job_id, None);
+    assert!(asr.resumable);
+
+    assert_eq!(
+        handle.execute(Command::OpenProject {
+            path: target.to_str().unwrap().into(),
+            discard_unsaved: None,
+        }),
+        CommandResult::Accepted
+    );
+    wait_for_named(&rx, "opened project", |e| {
+        matches!(e, CoreEvent::ProjectChanged { .. })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !asr_status(&handle).resumable {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "開き直すと続けられない"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    start_when_ready(&handle);
+    wait_for_named(&rx, "後半", |e| {
+        matches!(e, CoreEvent::FinalCommitted { .. })
+    });
+    wait_for_saved(&rx);
+
+    // 前半の 2 秒の後ろだけを、音声全体の時刻で認識する。
+    assert_eq!(*factory.sessions.lock().unwrap(), [0.0, 2.0]);
+    assert_eq!(factory.fed.load(Ordering::Acquire), RATE as usize * 8);
+    let saved = vdoc::open(&target).unwrap();
+    let texts: Vec<_> = saved.document.segments().iter().map(|s| s.text()).collect();
+    assert_eq!(texts, ["前半", "後半"]);
+    let second = saved.document.segments()[1].range();
+    assert_eq!(second.start().0, u64::from(RATE) * 2);
+    // 会議ごとの話者 ID は同じでも別の人かもしれないので、分けておく。
+    let names: Vec<_> = saved.speakers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["話者1", "話者2"]);
+    // 終わりまで認識したら、もう続きは無い。
+    assert!(!asr_status(&handle).resumable);
+    assert_eq!(
+        reject_code(&handle.execute(Command::StartRecognition)),
+        Some(RejectCode::Locked)
+    );
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn 開始前の保存中に止めても認識が終わり_中断として残らない() {
+    let dir = dir("stop-while-saving");
+    let factory = Arc::new(ResumeFactory::default());
+    let (handle, rx) = saved_project(&dir, factory);
+
+    start_when_ready(&handle);
+    stop_whole_file(&handle);
+    wait_for_named(
+        &rx,
+        "recognitionStopped",
+        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recognitionStopped"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let saved = vdoc::open(&dir.join("project.vdoc")).unwrap();
+        let bindings = saved.preserved.journal_recovery_bindings().unwrap();
+        if bindings.len() == 1 && bindings[0].lifecycle == vdoc::RecoveryLifecycle::Cancelled {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "取り消しが保存されない: {bindings:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(asr_status(&handle).state, AsrState::Idle);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 作るたびに落ちる認識器を返すエンジン生成（作った回数を数える）。
 #[cfg(unix)]
 #[derive(Default)]

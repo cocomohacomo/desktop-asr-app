@@ -59,6 +59,7 @@ const NOTICE_TITLES: Record<string, string> = {
   reRecognitionDone: "再認識が終わりました",
   reRecognitionFailed: "再認識に失敗しました",
   reRecognitionRejected: "再認識できません",
+  recognitionStopped: "文字起こしを停止しました",
   recordingDeviceLost: "録音デバイスが外れました",
   dictionaryCsvImported: "CSV から辞書に取り込みました",
   dictionaryTermsTransferred: "辞書の語を移動・コピーしました",

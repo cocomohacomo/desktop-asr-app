@@ -87,7 +87,9 @@ export function RecordingSourcePicker({
     };
   }, [metering, selected, kind]);
 
-  const loopbackHint = supported
+  const loopbackHint = !inputDevices
+    ? "音源を確認しています"
+    : supported
     ? outputs.length === 0
       ? "出力デバイスが見つかりません"
       : "スピーカーやヘッドホンに流れている音（会議アプリ・動画など）を取り込みます"

@@ -7,6 +7,7 @@
 | 機能 | 契約 | UI |
 |---|---|---|
 | 中断された認識の復旧 | `RefreshAsrRecoveryCandidates`・`RecoverAsrJournal`・`AsrRecoveryCandidatesChanged` | プロジェクトを開くと候補を確かめ、中断（`interrupted`）があれば編集画面の上に帯を出す。「復旧する」で反映 |
+| 最初の文字起こしの停止と再開 | `CancelJob`（`AsrStatus.jobId`）・`StartRecognition`（`AsrStatus.resumable`） | 文字起こし中は「文字起こし」ボタンが停止ボタンになる。止めるまでの本文は残り、もう一度押すと続きから始まる（開き直した後も可） |
 | 再認識の取り消し | `CancelJob`（`RecognitionLock.jobId`） | 再認識中は編集画面の上に帯（範囲・文脈の有無・発話数・進み具合）と「取り消す」。コマンドメニューにも「再認識を取り消す」 |
 | 区間ごとの再認識 | `RequestReRecognition`（`chunkIds`） | コマンドメニュー「区間ごと再認識（前後の区間を文脈に）」。選んだ発話の属する区間を前後の区間を文脈にして作り直す |
 

@@ -1027,6 +1027,9 @@ struct Actor {
     reopen: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// 録音前の入力レベルの確認（A4）。
     level_test: Option<level_test::LevelTest>,
+    /// 入力デバイスの一覧を求められたことがある。購読や音声機能の取り付けより先に求められても、
+    /// 後から届けられるように覚えておく。
+    input_devices_requested: bool,
     /// A stopped recorder must finish and enqueue Stopped before shutdown drains actor messages.
     recording_stops: Vec<JoinHandle<()>>,
     /// 終了の処理で依存スレッドを待つ期限（`Shutdown` を受けたときに決める）。
@@ -1083,6 +1086,7 @@ impl Actor {
             recorder: None,
             reopen: None,
             level_test: None,
+            input_devices_requested: false,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),
@@ -1170,6 +1174,10 @@ impl Actor {
             Message::Subscribe(id, mut sink, reply) => {
                 let mut events = self.core.snapshot_events();
                 events.push(self.recent_event());
+                // 画面は購読の登録が済む前に一覧を求めることがある。その結果は届いていないので、ここで渡す。
+                if self.input_devices_requested {
+                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                }
                 let subscribed = deliver(&mut sink, &events);
                 if subscribed {
                     self.sinks.push((id, sink));
@@ -1191,8 +1199,10 @@ impl Actor {
             Message::Playback(report) => {
                 let events = match report {
                     PlayerReport::Position(position) => {
-                        self.core.playback_position(position);
-                        self.stream(&position_event(position));
+                        // 止めた後に遅れて届いた位置は出さない（停止・頭出しの表示を上書きしない）。
+                        if self.core.playback_position(position) {
+                            self.stream(&position_event(position));
+                        }
                         Vec::new()
                     }
                     PlayerReport::Ended => self.core.playback_ended(),
@@ -1233,6 +1243,10 @@ impl Actor {
                 // アプリ管理 DB を開いたので、最近開いたプロジェクトを読み直す。
                 events.push(self.recent_event());
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
+                // 取り付けの前に求められた一覧は「録音機能がありません」になっているので、取り直す。
+                if self.input_devices_requested {
+                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                }
                 self.broadcast(&events);
             }
             Message::ProjectSearch(found) => {
@@ -1442,6 +1456,17 @@ impl Actor {
     }
 
     fn job_finished(&mut self, job: JobId, error: Option<String>, resume_catchup: bool) {
+        let events = self.end_job(job, error, resume_catchup);
+        self.broadcast(&events);
+    }
+
+    /// Job を終え、耐久ジャーナルの終了境界を保存し始める。
+    fn end_job(
+        &mut self,
+        job: JobId,
+        error: Option<String>,
+        resume_catchup: bool,
+    ) -> Vec<CoreEvent> {
         let cancelled = self
             .core
             .current_job_for_journal()
@@ -1502,7 +1527,7 @@ impl Actor {
                 events.extend(self.start_catchup());
             }
         }
-        self.broadcast(&events);
+        events
     }
 
     /// Drain every durable semantic record, then append the terminal boundary.
@@ -2404,6 +2429,7 @@ impl Actor {
             Command::ImportAudio { path } => self.import_audio(path),
             Command::ExportAudio { path } => self.export_audio(path),
             Command::RequestInputDevices => {
+                self.input_devices_requested = true;
                 let list = self.input_device_list();
                 (
                     CommandResult::Accepted,
@@ -2516,6 +2542,7 @@ impl Actor {
                     return unavailable("再生機能がありません（再生デバイスがありません）。");
                 }
                 let outcome = self.core.set_playback_mode(*mode);
+                self.show_resting_position(&outcome.0);
                 self.finish_playback(outcome)
             }
             Command::SetLoop { mode } => {
@@ -2532,6 +2559,7 @@ impl Actor {
             }
             Command::Seek { position } => {
                 let outcome = self.core.seek(*position);
+                self.show_resting_position(&outcome.0);
                 self.finish_playback(outcome)
             }
             Command::SetRate { rate } => {
@@ -2582,18 +2610,8 @@ impl Actor {
                     .current_job()
                     .is_some_and(|job| job.id.to_string() == job_id.0);
                 if owns_active_job {
-                    let mut pending_journal_job = None;
-                    if self
-                        .pending_start
-                        .as_ref()
-                        .is_some_and(|pending| pending.job.to_string() == job_id.0)
-                    {
-                        if let Some(pending) = self.pending_start.take() {
-                            pending.signal.accept_events.store(false, Ordering::Release);
-                            pending.signal.failed.store(true, Ordering::Release);
-                            pending_journal_job = Some(pending.job);
-                        }
-                    }
+                    // 開始前の保存中（`pending_start`）なら供給はまだ無い。保存が終わったときに
+                    // `finish_pending_recognition_start` が取り消しとして終わらせる。
                     // Cancel the recognizer before releasing the feeder. The Recognizer
                     // contract guarantees cancel() is non-blocking and suppresses later
                     // callbacks; stopping the feeder first could let its final drain race
@@ -2603,9 +2621,6 @@ impl Actor {
                         self.feeding.as_ref(),
                     ) {
                         eprintln!("app-core: 認識の取り消しに失敗: {error}");
-                    }
-                    if let Some(job) = pending_journal_job {
-                        self.close_event_journal(job);
                     }
                 }
                 let (result, more) = self.core.cancel_job(job_id);
@@ -2832,6 +2847,16 @@ impl Actor {
             self.pending_start = Some(pending);
             return Vec::new();
         }
+        // 保存中に止められた: 何も渡さずに終える。保存済みの Active の復旧情報も Cancelled にする
+        // （残すと、次の起動で中断した認識として復旧を勧めてしまう）。
+        if durability_confirmed
+            && self
+                .core
+                .current_job_for_journal()
+                .is_some_and(|job| job.id == pending.job && job.cancelling)
+        {
+            return self.end_job(pending.job, None, true);
+        }
         let job_matches = self
             .core
             .current_job()
@@ -3000,6 +3025,18 @@ impl Actor {
         events
     }
 
+    /// 止まっているあいだは再生器が位置を知らせないので、次に鳴らし始める位置を画面へ伝える
+    /// （停止で戻した位置・一時停止中の頭出し）。
+    fn show_resting_position(&mut self, result: &CommandResult) {
+        // 断った操作では位置は変わっていない。
+        if *result != CommandResult::Accepted {
+            return;
+        }
+        if let Some(position) = self.core.resting_position() {
+            self.stream(&position_event(position));
+        }
+    }
+
     fn stream(&mut self, event: &StreamEvent) {
         self.streams.retain_mut(|(_, sink)| {
             catch_unwind(AssertUnwindSafe(|| sink(event))).unwrap_or(false)
@@ -3021,8 +3058,15 @@ fn feed(
     finalize_on_stop: &AtomicBool,
 ) -> Result<(), String> {
     const STEP: usize = asr_adapter::SAMPLE_RATE;
-    recognizer.new_session()?;
+    let input = if let RecognitionInput::Continued { seconds, rest } = input {
+        recognizer.new_session_at(*seconds)?;
+        rest.as_ref()
+    } else {
+        recognizer.new_session()?;
+        input
+    };
     let fed = match input {
+        RecognitionInput::Continued { .. } => Err("音声の続きの指定が重なっています。".into()),
         RecognitionInput::Samples(samples) => {
             let mut result = Ok(());
             for piece in samples.chunks(STEP) {
@@ -3224,6 +3268,7 @@ impl CoreHandle {
             recorder: None,
             reopen: None,
             level_test: None,
+            input_devices_requested: false,
             recording_stops: Vec::new(),
             shutdown_deadline: None,
             unfinished: ShutdownUnfinished::default(),

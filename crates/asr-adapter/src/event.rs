@@ -143,6 +143,22 @@ impl AsrEvent {
         }
     }
 
+    /// セッション軸の時刻を `seconds` だけ後ろへずらす（音声の途中から認識を始めたとき、
+    /// 音声全体の時間軸へ直す）。`lost_head_sec` や処理時間は長さなので変えない。
+    pub(crate) fn shift(&mut self, seconds: f64) {
+        for time in [
+            &mut self.t0,
+            &mut self.t1,
+            &mut self.speech_t0,
+            &mut self.speech_t1,
+        ]
+        .into_iter()
+        .chain(&mut self.char_times)
+        {
+            *time += seconds;
+        }
+    }
+
     /// コールバック中に有効なイベントを写す。
     ///
     /// ネイティブの値は信用しない（GPT-FFI-001）: 文字ごとの時刻は NULL・0 以下・

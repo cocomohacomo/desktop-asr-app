@@ -6,7 +6,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Captions, Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
+import { Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
@@ -34,6 +34,7 @@ import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
 import { EXPORT_FORMATS, buildExport, clipboardText, speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
+import { RecognitionButton } from "../components/RecognitionButton.tsx";
 import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
@@ -313,7 +314,10 @@ export function MainEditor({
   const recording = recordingState === "recording" || paused;
   const hasContent = (session.document?.segments.length ?? 0) > 0;
   const saving = session.status?.save.state === "saving";
-  const asrRunning = session.status?.asr.state === "running";
+  // 停止・取り消しの途中も、終わるまでは次の認識・録音を始められない。
+  const asrRunning =
+    session.status?.asr.state === "running" ||
+    session.status?.asr.state === "cancelling";
   const engineUnavailable = session.status?.engines.live === "error";
   const readOnly = Boolean(session.project?.readOnly);
   const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
@@ -388,14 +392,11 @@ export function MainEditor({
           onClick={() => void backend.openRecorderWindow?.()}
         />
       )}
-      <IconButton
-        icon={Captions}
-        label={
-          recognitionDisabledReason ??
-          `文字起こし（${keysLabel(bindings, "startRecognition")}）`
-        }
-        disabled={recognitionDisabledReason !== undefined}
-        onClick={() => void session.run({ type: "StartRecognition" })}
+      <RecognitionButton
+        asr={session.status?.asr}
+        disabledReason={recognitionDisabledReason}
+        startKeys={keysLabel(bindings, "startRecognition")}
+        onCommand={session.run}
       />
       <PlaybackControls
         playback={session.playback}

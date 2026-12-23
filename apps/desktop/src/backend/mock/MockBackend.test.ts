@@ -1,5 +1,5 @@
-import type { CoreEvent } from "@desktop-asr/contract";
-import { describe, expect, it } from "vitest";
+import type { CoreEvent, StatusView } from "@desktop-asr/contract";
+import { describe, expect, it, vi } from "vitest";
 import { createMockBackend } from "./MockBackend.ts";
 
 function nextTick(): Promise<void> {
@@ -52,6 +52,24 @@ describe("MockBackend", () => {
     await expect(
       backend.invoke({ type: "StartRecognition" }),
     ).resolves.toEqual({ status: "accepted" });
+  });
+
+  it("最初の文字起こしを jobId で止められ、続きから始められる", async () => {
+    const backend = createMockBackend("editing");
+    let asr: StatusView["asr"] | undefined;
+    backend.subscribe((e) => {
+      if (e.type === "StatusChanged") asr = e.status.asr;
+    });
+    await backend.invoke({ type: "StartRecognition" });
+    const jobId = asr?.jobId;
+    expect(jobId).toBeDefined();
+    await expect(
+      backend.invoke({ type: "CancelJob", jobId: jobId! }),
+    ).resolves.toEqual({ status: "accepted" });
+    expect(asr?.state).toBe("cancelling");
+    await vi.waitFor(() => expect(asr?.state).toBe("idle"));
+    expect(asr?.jobId).toBeUndefined();
+    expect(asr?.resumable).toBe(true);
   });
 
   it("recoveries シナリオで残った録音が一覧される", async () => {
