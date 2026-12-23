@@ -371,6 +371,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   /** 同名のファイルがあるときの上書き確認（OS のダイアログは自分で確かめる）。 */
   const [overwritePath, setOverwritePath] = useState<string | null>(null);
   const chooseImportSave = async () => {
+    if (importBatch) {
+      const folder = await askPath("batchOutput");
+      if (!folder) return;
+      setImportSaveFallback(false);
+      setImportSavePath(folder);
+      return;
+    }
     const name = importInspection?.fileName ?? "無題";
     const picked = await backend.choosePaths?.(
       PATH_KINDS.saveAs,
