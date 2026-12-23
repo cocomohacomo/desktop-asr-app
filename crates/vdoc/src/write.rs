@@ -132,9 +132,19 @@ impl<W: Write> Write for Hashing<'_, W> {
 struct Writer {
     zip: ZipWriter<BufWriter<File>>,
     entries: Vec<ManifestEntry>,
+    /// ここまでの大きさがこれ未満なら、前のファイルのエントリを圧縮済みのまま写す（[`copy_entry`]）。
+    raw_copy_limit: u64,
 }
 
+/// 圧縮で増える分とヘッダーの余裕を見て、4 GB より手前に置く。
+const RAW_COPY_LIMIT: u64 = 3 << 30;
+
 impl Writer {
+    /// 書いたエントリの展開後の合計が `limit` 未満か。
+    fn fits_before(&self, limit: u64) -> bool {
+        self.entries.iter().map(|e| e.size).sum::<u64>() < limit
+    }
+
     fn put(
         &mut self,
         name: &str,
@@ -385,6 +395,39 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
     })
 }
 
+/// 前のファイルのエントリを写す。
+///
+/// ふだんは圧縮済みのまま写す。ZIP の 4 GB より後ろへ圧縮済みのまま写すと、zip クレート（7.3.0）が
+/// 大きさ 0 の ZIP64 の欄を残し、読み直しの検査で保存が失敗する。その範囲では展開して書き直す。
+fn copy_entry(
+    w: &mut Writer,
+    old: &mut ZipArchive<io::BufReader<File>>,
+    index: usize,
+    entry: ManifestEntry,
+) -> VdocResult<()> {
+    if w.fits_before(w.raw_copy_limit) {
+        let raw = old.by_index_raw(index).map_err(zip_error)?;
+        w.zip.raw_copy_file(raw).map_err(zip_error)?;
+        w.entries.push(entry);
+        return Ok(());
+    }
+    let mut source = old.by_index(index).map_err(zip_error)?;
+    let sha256 = w.put_entry(&entry.path, entry.compression, entry.required, |out| {
+        io::copy(&mut source, out)
+            .map(drop)
+            .map_err(io_error("元のファイルの中身を写せません"))
+    })?;
+    if sha256 != entry.sha256 {
+        return fail(
+            VdocErrorKind::Corrupt,
+            format!("元のファイルの {} が壊れています。", entry.path),
+        );
+    }
+    // 未知の項目も含めて、元の Manifest の記録を残す。
+    *w.entries.last_mut().expect("直前で書いた") = entry;
+    Ok(())
+}
+
 /// このアプリが知らないエントリを、前のファイルからそのまま写す。
 fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
     if preserved.unknown_entries.is_empty() {
@@ -406,9 +449,7 @@ fn copy_unknown(w: &mut Writer, preserved: &Preserved) -> VdocResult<()> {
                     format!("元のファイルに {} がありません。", entry.path),
                 );
             };
-            let raw = old.by_index_raw(index).map_err(zip_error)?;
-            w.zip.raw_copy_file(raw).map_err(zip_error)?;
-            w.entries.push(entry.clone());
+            copy_entry(w, &mut old, index, entry.clone())?;
         }
     }
     Ok(())
@@ -450,15 +491,16 @@ fn write_blobs(
             _ => Compression::Deflated,
         };
         let size = raw.size();
-        w.zip.raw_copy_file(raw).map_err(zip_error)?;
-        w.entries.push(ManifestEntry {
+        drop(raw);
+        let entry = ManifestEntry {
             path: name,
             size,
             sha256: sha.to_owned(),
             compression,
             required: false,
             extra: serde_json::Map::new(),
-        });
+        };
+        copy_entry(w, archive, index, entry)?;
     }
     Ok(())
 }
@@ -470,6 +512,7 @@ fn write_container(
     let mut w = Writer {
         zip: ZipWriter::new(BufWriter::new(file)),
         entries: Vec::new(),
+        raw_copy_limit: RAW_COPY_LIMIT,
     };
     let rate = snapshot.document.sample_rate().hertz();
 
@@ -1126,5 +1169,58 @@ mod export_wav_tests {
         export_wav(&AudioSource::file(&written), &mut again).unwrap();
         assert_eq!(again, large);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    fn writer(path: &Path, raw_copy_limit: u64) -> Writer {
+        Writer {
+            zip: ZipWriter::new(BufWriter::new(File::create(path).unwrap())),
+            entries: Vec::new(),
+            raw_copy_limit,
+        }
+    }
+
+    /// 展開して書き直しても、圧縮済みのまま写しても、中身と Manifest の記録は同じ。
+    #[test]
+    fn 前のファイルのエントリをどちらの写し方でも同じ中身で写す() {
+        let path = |name: &str| {
+            std::env::temp_dir().join(format!("vdoc-copy-{}-{name}.zip", std::process::id()))
+        };
+        let old = path("old");
+        let mut w = writer(&old, RAW_COPY_LIMIT);
+        w.bytes("a.json", false, b"{\"x\":true}").unwrap();
+        w.entries[0].extra.insert("future".into(), true.into());
+        let entry = w.entries[0].clone();
+        w.zip.finish().unwrap().into_inner().unwrap();
+
+        for limit in [0, RAW_COPY_LIMIT] {
+            let new = path(&format!("new-{limit}"));
+            let open =
+                |p: &Path| ZipArchive::new(io::BufReader::new(File::open(p).unwrap())).unwrap();
+            let mut w = writer(&new, limit);
+            copy_entry(&mut w, &mut open(&old), 0, entry.clone()).unwrap();
+            if limit == 0 {
+                let mut wrong = entry.clone();
+                wrong.path = "b.json".into();
+                wrong.sha256 = "0".repeat(64);
+                let error = copy_entry(&mut w, &mut open(&old), 0, wrong).unwrap_err();
+                assert_eq!(error.kind, VdocErrorKind::Corrupt);
+            }
+            assert_eq!(w.entries[0], entry);
+            w.zip.finish().unwrap().into_inner().unwrap();
+            let mut text = String::new();
+            let mut archive = open(&new);
+            let mut copied = archive.by_name("a.json").unwrap();
+            assert_eq!(copied.size(), entry.size);
+            copied.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "{\"x\":true}");
+            drop(copied);
+            std::fs::remove_file(&new).unwrap();
+        }
+        std::fs::remove_file(&old).unwrap();
     }
 }

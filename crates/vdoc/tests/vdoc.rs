@@ -812,6 +812,32 @@ fn 保存ごとにrevisionを記録し同じ中身は共有する() {
     assert_eq!(std::fs::read(&target).unwrap(), before);
 }
 
+/// 4 GB を超える音声が入った文書の 2 回目以降の保存（実機の 3 時間 15 分の文字起こしで失敗した）。
+///
+/// `cargo test --release -p vdoc --test vdoc -- --ignored`
+#[test]
+#[ignore = "空き容量を約 13 GB 使う"]
+fn 音声が4gbを超えても保存履歴を引き継いで続けて保存できる() {
+    let dir = dir("over-4gb");
+    let (wav, target) = (dir.join("in.wav"), dir.join("p.vdoc"));
+    let size = (1u64 << 32) + (1 << 20);
+    File::create(&wav).unwrap().set_len(size).unwrap();
+    save(&target, &snapshot(Some(original(&wav)))).unwrap();
+
+    let mut opened = open(&target).unwrap();
+    for (n, name) in [(1, "鈴木"), (2, "田中"), (3, "高橋")] {
+        let parent = opened.history.current;
+        opened = resave(&opened, name, parent, revision_id(n));
+    }
+    assert_eq!(opened.history.revisions.len(), 4);
+    assert_eq!(opened.audio.as_ref().unwrap().slice.len, size);
+    assert_eq!(
+        load_revision(&target, revision_id(0)).unwrap().speakers,
+        speakers()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn revisionは最大10件で戻した基点と親を残し参照切れを作らない() {
     let (_dir, target) = saved("prune");
