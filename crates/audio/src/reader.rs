@@ -15,7 +15,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{
-    FORMAT_ID_ADTS, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3,
+    FORMAT_ID_ADTS, FORMAT_ID_MKV, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3,
 };
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -111,7 +111,12 @@ impl AudioReader for JournalAudio {
 
 /// 音声ファイルを読む（WAV・FLAC・MP3・AAC・Ogg Vorbis 等）。
 pub struct FileAudio {
-    format: Box<dyn FormatReader>,
+    /// 開き直している間だけ `None`（開き直しに失敗すると `None` のまま）。
+    format: Option<Box<dyn FormatReader>>,
+    /// Matroska（mkv・webm）だけが持つ、最後に読んだパケットの先頭の次の位置。
+    /// シークせず、ここからパケットを読み飛ばして移る。
+    skipped: Option<u64>,
+    extension: Option<String>,
     decoder: Box<dyn AudioDecoder>,
     track: u32,
     time_base: Option<TimeBase>,
@@ -256,6 +261,7 @@ impl FileAudio {
             .filter(|c| *c > 0)
             .ok_or_else(|| AudioError::Format("チャンネル数が不明です。".into()))?;
         let (id, time_base, known) = (track.id, track.time_base, track.num_frames);
+        let matroska = format.format_info().format == FORMAT_ID_MKV;
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| decode_error("この形式はデコードできません", &e))?;
@@ -265,7 +271,9 @@ impl FileAudio {
             None => count_frames(format.as_mut(), id, time_base, rate)?,
         };
         let mut audio = Self {
-            format,
+            format: Some(format),
+            skipped: matroska.then_some(0),
+            extension: extension.map(str::to_owned),
             decoder,
             track: id,
             time_base,
@@ -277,7 +285,8 @@ impl FileAudio {
             pending: Vec::new(),
             pending_start: 0,
             scratch: Vec::new(),
-            ended: false,
+            // 長さを数えた後は、読み手が終わりにいる。
+            ended: known.is_none(),
         };
         if known.is_none() {
             audio.seek(0)?;
@@ -290,7 +299,30 @@ impl FileAudio {
         ts_to_frame(ts, self.time_base, self.rate)
     }
 
-    fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
+    fn reader(&mut self) -> Result<&mut Box<dyn FormatReader>, AudioError> {
+        self.format
+            .as_mut()
+            .ok_or_else(|| AudioError::Format("音声を開き直せませんでした。".into()))
+    }
+
+    /// 同じ音声を先頭から開き直す。
+    fn reopen(&mut self) -> Result<(), AudioError> {
+        self.reader()?;
+        let Some(format) = self.format.take() else {
+            return Ok(());
+        };
+        let mut stream = format.into_inner();
+        stream
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| AudioError::io("音声をシークできません", &e))?;
+        self.format = Some(
+            probe_format(Box::new(stream), self.extension.as_deref())
+                .map_err(|e| decode_error("音声をシークできません", &e))?,
+        );
+        Ok(())
+    }
+
+    fn seek_format(&mut self, frame: u64) -> Result<(), AudioError> {
         let ts = match self.time_base {
             Some(tb) => {
                 let ticks = u128::from(frame) * u128::from(tb.denom.get())
@@ -299,27 +331,69 @@ impl FileAudio {
             }
             None => i64::try_from(frame).unwrap_or(i64::MAX),
         };
-        self.format
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Timestamp {
-                    ts: Timestamp::new(ts),
-                    track_id: self.track,
-                },
-            )
-            .map_err(|e| decode_error("音声をシークできません", &e))?;
+        let to = SeekTo::Timestamp {
+            ts: Timestamp::new(ts),
+            track_id: self.track,
+        };
+        self.reader()?
+            .seek(SeekMode::Accurate, to)
+            .map(drop)
+            .map_err(|e| decode_error("音声をシークできません", &e))
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
+        if let Some(skipped) = self.skipped {
+            return self.skip_to(frame, skipped);
+        }
+        // symphonia の MP4 は、終わりまで読んだ後にシークすると続きを読めない。
+        if self.ended {
+            self.reopen()?;
+        }
+        self.seek_format(frame)?;
+        self.restart();
+        Ok(())
+    }
+
+    /// パケットを読み飛ばして `frame` の少し手前へ移る（Matroska）。
+    ///
+    /// symphonia の Matroska のシークは、終わりまで読んだ後は失敗し、索引がクラスターの途中を
+    /// 指すファイル（ffmpeg が書く動画など）ではパケットの時刻がずれるので使わない。
+    fn skip_to(&mut self, frame: u64, mut skipped: u64) -> Result<(), AudioError> {
+        // 手前から読み始めて、デコーダーを慣らす。余りは読み出しで捨てる。
+        let target = frame.saturating_sub(u64::from(self.rate));
+        if self.ended || skipped > target {
+            self.reopen()?;
+            skipped = 0;
+        }
+        self.restart();
+        while skipped < target {
+            match self.reader()?.next_packet() {
+                Ok(Some(packet)) if packet.track_id == self.track => {
+                    skipped = self.ts_to_frame(packet.pts) + 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(e) if is_end_of_file(&e) => break,
+                Err(e) => return Err(decode_error("音声をシークできません", &e)),
+            }
+        }
+        self.skipped = Some(skipped);
+        Ok(())
+    }
+
+    /// 移った先から読み始める。
+    fn restart(&mut self) {
         self.decoder.reset();
         self.pending.clear();
         // シーク後の最初のパケットの位置で正しい先頭が決まる。
         self.pending_start = u64::MAX;
         self.ended = false;
-        Ok(())
     }
 
     /// 次のパケットをデコードして `pending` に足す。終わりなら `false`。
     fn decode_next(&mut self) -> Result<bool, AudioError> {
         loop {
-            let packet = match self.format.next_packet() {
+            let packet = match self.reader()?.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => return Ok(false),
                 Err(SymphoniaError::ResetRequired) => {
@@ -334,6 +408,7 @@ impl FileAudio {
                 continue;
             }
             let at = self.ts_to_frame(packet.pts);
+            self.skipped = self.skipped.map(|_| at + 1);
             match self.decoder.decode(&packet) {
                 Ok(buffer) => {
                     self.scratch.clear();
@@ -349,7 +424,12 @@ impl FileAudio {
             let expected = self
                 .pending_start
                 .saturating_add((self.pending.len() / channels) as u64);
-            if self.pending_start == u64::MAX || self.pending.is_empty() || at != expected {
+            // 時刻の目盛りが粗い形式（Matroska は 1 ms）では、続きのパケットの時刻も丸めでずれる。
+            let rounding = 2 * ts_to_frame(Timestamp::new(1), self.time_base, self.rate);
+            let continues = self.pending_start != u64::MAX
+                && (at == expected
+                    || (self.skipped.is_some() && at.abs_diff(expected) <= rounding));
+            if !continues {
                 self.pending.clear();
                 self.pending_start = at;
             }
@@ -853,6 +933,54 @@ mod tests {
         bytes.extend(good.repeat(50));
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(read_to_end(&path), (103 * 1152, 103 * 1152));
+    }
+
+    /// `start` からの 0.5 秒を読み、最も強い 100 Hz 刻みの高さを返す。
+    fn tone_at(audio: &mut FileAudio, start: u64) -> u32 {
+        let samples = read(audio, start, 8_000);
+        assert_eq!(samples.len(), 8_000, "{start}");
+        let power = |hz: u32| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, v) in samples.iter().enumerate() {
+                let phase = std::f64::consts::TAU * f64::from(hz) * i as f64 / 16_000.0;
+                re += f64::from(*v) * phase.cos();
+                im += f64::from(*v) * phase.sin();
+            }
+            re.hypot(im)
+        };
+        (1..=9)
+            .map(|k| k * 100)
+            .max_by(|a, b| power(*a).total_cmp(&power(*b)))
+            .unwrap()
+    }
+
+    /// 動画の音声（ffmpeg で作成）。k 秒目の音の高さは 200 + 100k Hz で、読めた場所が分かる。
+    /// 長さが分からない mkv も、終わりまで読んだ後の mp4 も、好きな位置へ移って読める。
+    #[test]
+    fn video_files_can_be_read_from_any_position() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for name in ["tone.mkv", "tone.m4a"] {
+            let path = fixtures.join(name);
+            assert!(probe_file(&path).is_ok(), "{name}");
+            let (frames, read) = read_to_end(&path);
+            assert!(frames.abs_diff(96_000) < 2_048, "{name}: {frames}");
+            assert!(read.abs_diff(frames) <= 1_024, "{name}: {read}");
+
+            let mut audio = FileAudio::open(&path).unwrap();
+            for second in [4u32, 1, 3, 0, 5, 2] {
+                let start = u64::from(second) * 16_000 + 4_000;
+                assert_eq!(
+                    tone_at(&mut audio, start),
+                    200 + 100 * second,
+                    "{name} {second}"
+                );
+            }
+            let mut out = Vec::new();
+            while audio.read_at(frames - 1, 4_096, &mut out).unwrap() > 0
+                && audio.read_at(frames + 48_000, 1, &mut out).unwrap() > 0
+            {}
+            assert_eq!(tone_at(&mut audio, 20_000), 300, "{name}: 終わりの後");
+        }
     }
 
     #[test]
