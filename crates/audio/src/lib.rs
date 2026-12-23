@@ -19,6 +19,7 @@ mod player;
 mod reader;
 mod recorder;
 mod resample;
+mod rf64;
 mod source_adapters;
 
 #[cfg(feature = "device")]

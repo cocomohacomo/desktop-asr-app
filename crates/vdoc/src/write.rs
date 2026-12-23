@@ -245,28 +245,40 @@ fn wav_format_fields(rate: u32, channels: u16) -> VdocResult<(u32, u16)> {
     Ok((byte_rate, block_align))
 }
 
-/// 録音を 32 bit float の WAV で書く。書いたフレーム数を返す。
-fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
-    let mut reader = audio::open_source(source)
-        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
-    let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
+/// 32 bit float の WAV のヘッダー（`data` の大きさまで）を作る。
+///
+/// WAV は大きさを 32 ビットで持つので、`riff_limit`（本番では 4 GB）に収まらない録音は、
+/// 64 ビットの大きさを `ds64` に持つ RF64（EBU Tech 3306）にする。収まる録音は今までどおり WAV。
+fn wav_header(rate: u32, channels: u16, frames: u64, riff_limit: u32) -> VdocResult<Vec<u8>> {
+    const DS64_LEN: u32 = 28;
     let (byte_rate, block_align) = wav_format_fields(rate, channels)?;
-    let block = u32::from(channels) * 4;
+    // `RIFF` の大きさに入る、音声より前の部分: WAVE・fmt・fact・data の見出し。
+    let before_data: u64 = 4 + 26 + 12 + 8;
+    let too_long = || VdocError::new(VdocErrorKind::Io, "録音の大きさが上限を超えています。");
     let data = frames
-        .checked_mul(u64::from(block))
-        .and_then(|d| u32::try_from(d).ok())
-        .filter(|d| d.checked_add(4 + 26 + 12 + 8).is_some());
-    let Some(data) = data else {
-        return fail(
-            VdocErrorKind::Io,
-            "録音が長すぎて WAV（4 GB まで）に入りません。",
-        );
-    };
-    let frames32 = u32::try_from(frames).unwrap_or(u32::MAX);
-    let mut header = Vec::with_capacity(58);
-    header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(&(4 + 26 + 12 + 8 + data).to_le_bytes());
-    header.extend_from_slice(b"WAVEfmt ");
+        .checked_mul(u64::from(block_align))
+        .ok_or_else(too_long)?;
+    let riff = data.checked_add(before_data).ok_or_else(too_long)?;
+    let small = u32::try_from(riff).ok().filter(|r| *r <= riff_limit);
+    let mut header = Vec::with_capacity(94);
+    if let Some(riff) = small {
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&riff.to_le_bytes());
+        header.extend_from_slice(b"WAVE");
+    } else {
+        let riff = riff
+            .checked_add(8 + u64::from(DS64_LEN))
+            .ok_or_else(too_long)?;
+        header.extend_from_slice(b"RF64");
+        header.extend_from_slice(&u32::MAX.to_le_bytes());
+        header.extend_from_slice(b"WAVEds64");
+        header.extend_from_slice(&DS64_LEN.to_le_bytes());
+        header.extend_from_slice(&riff.to_le_bytes());
+        header.extend_from_slice(&data.to_le_bytes());
+        header.extend_from_slice(&frames.to_le_bytes());
+        header.extend_from_slice(&0u32.to_le_bytes()); // ほかに 4 GB を超えるチャンクは無い
+    }
+    header.extend_from_slice(b"fmt ");
     header.extend_from_slice(&18u32.to_le_bytes());
     header.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
     header.extend_from_slice(&channels.to_le_bytes());
@@ -277,9 +289,27 @@ fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16,
     header.extend_from_slice(&0u16.to_le_bytes());
     header.extend_from_slice(b"fact");
     header.extend_from_slice(&4u32.to_le_bytes());
-    header.extend_from_slice(&frames32.to_le_bytes());
+    header.extend_from_slice(&u32::try_from(frames).unwrap_or(u32::MAX).to_le_bytes());
     header.extend_from_slice(b"data");
-    header.extend_from_slice(&data.to_le_bytes());
+    let data32 = small.and(u32::try_from(data).ok()).unwrap_or(u32::MAX);
+    header.extend_from_slice(&data32.to_le_bytes());
+    Ok(header)
+}
+
+/// 録音を 32 bit float の WAV（4 GB を超えるなら RF64）で書く。書いたフレーム数を返す。
+fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
+    write_wav_within(source, out, u32::MAX)
+}
+
+fn write_wav_within(
+    source: &AudioSource,
+    out: &mut dyn Write,
+    riff_limit: u32,
+) -> VdocResult<(u32, u16, u64)> {
+    let mut reader = audio::open_source(source)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+    let (rate, channels, frames) = (reader.sample_rate(), reader.channels(), reader.frames());
+    let header = wav_header(rate, channels, frames, riff_limit)?;
     let failed = io_error("録音を書き込めません");
     out.write_all(&header).map_err(&failed)?;
     let (mut position, mut pcm, mut bytes) = (0u64, Vec::new(), Vec::new());
@@ -302,7 +332,7 @@ fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16,
 }
 
 /// 音声を WAV として書き出す（W1-2, `ExportAudio`）。原本が WAV ならバイト単位でそのまま写し、
-/// それ以外（圧縮音声・録音ジャーナル）は 32 bit float の WAV に直す。
+/// それ以外（圧縮音声・録音ジャーナル）は 32 bit float の WAV（4 GB を超えるなら RF64）に直す。
 pub fn export_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
     if source
         .extension()
@@ -623,7 +653,15 @@ fn save_with_stage_hook(
         let _ = std::fs::remove_file(&temp);
         e
     };
-    let (file, manifest, history) = write_container(file, snapshot).map_err(cleanup)?;
+    let (file, manifest, history) = write_container(file, snapshot).map_err(|e| {
+        let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
+        cleanup(match crate::storage_error::single_file_limit(written) {
+            Some(reason) if e.kind == VdocErrorKind::Io => {
+                VdocError::new(VdocErrorKind::Io, reason)
+            }
+            _ => e,
+        })
+    })?;
     file.sync_all()
         .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
     drop(file);
@@ -689,6 +727,32 @@ mod wav_format_tests {
     #[test]
     fn wav_format_fields_calculates_valid_stereo_float_format() {
         assert_eq!(wav_format_fields(48_000, 2).unwrap(), (384_000, 8));
+    }
+
+    #[test]
+    fn header_stays_riff_up_to_4gb_and_becomes_rf64_beyond() {
+        // 48 kHz ステレオで約 3 時間 6 分。RIFF の大きさ（音声 + 50 バイト）が 32 ビットに収まる最後。
+        let last = u64::from(u32::MAX - 50) / 8;
+        let riff = wav_header(48_000, 2, last, u32::MAX).unwrap();
+        assert_eq!(riff.len(), 58);
+        assert_eq!(&riff[..4], b"RIFF");
+        let data = u32::try_from(last * 8).unwrap();
+        assert_eq!(riff[4..8], (data + 50).to_le_bytes());
+        assert_eq!(riff[54..58], data.to_le_bytes());
+
+        let rf64 = wav_header(48_000, 2, last + 1, u32::MAX).unwrap();
+        assert_eq!(rf64.len(), 94);
+        assert_eq!(&rf64[..4], b"RF64");
+        assert_eq!(rf64[4..8], u32::MAX.to_le_bytes());
+        assert_eq!(&rf64[12..16], b"ds64");
+        // 全体の大きさは、先頭の 8 バイトを除いたファイルの長さ。
+        let bytes = (last + 1) * 8;
+        assert_eq!(rf64[20..28], (bytes + 94 - 8).to_le_bytes());
+        assert_eq!(rf64[28..36], bytes.to_le_bytes());
+        assert_eq!(rf64[36..44], (last + 1).to_le_bytes());
+        assert_eq!(rf64[90..94], u32::MAX.to_le_bytes());
+
+        assert!(wav_header(48_000, 2, u64::MAX / 8, u32::MAX).is_err());
     }
 
     #[test]
@@ -969,6 +1033,39 @@ mod export_wav_tests {
         #[allow(clippy::cast_possible_truncation)] // 試験: 16 bit の値を戻すだけ
         let decoded: Vec<i16> = read.iter().map(|v| (v * 32768.0).round() as i16).collect();
         assert_eq!(decoded, original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 上限を超える録音はrf64で書き_どの位置からも同じ値を読める() {
+        let dir = scratch("rf64");
+        let path = dir.join("a.wav");
+        std::fs::write(&path, pcm16_wav(16_000, &samples())).unwrap();
+        let source = AudioSource::file(&path);
+        // 上限を小さくして、短い録音で 4 GB を超えたときの経路を通す。
+        let (mut small, mut large) = (Vec::new(), Vec::new());
+        write_wav_within(&source, &mut small, u32::MAX).unwrap();
+        write_wav_within(&source, &mut large, 1_000).unwrap();
+        assert_eq!((&small[..4], &large[..4]), (&b"RIFF"[..], &b"RF64"[..]));
+        assert_eq!(small[58..], large[94..]);
+
+        let written = dir.join("large.wav");
+        std::fs::write(&written, &large).unwrap();
+        let mut expected = audio::open_source(&source).unwrap();
+        let mut actual = audio::open_audio(&written).unwrap();
+        assert_eq!(actual.frames(), expected.frames());
+        for start in [0, 777, 1_599] {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            assert_eq!(
+                actual.read_at(start, 300, &mut a).unwrap(),
+                expected.read_at(start, 300, &mut b).unwrap()
+            );
+            assert_eq!(a, b);
+        }
+        // もう一度書き出しても、RF64 のまま同じバイト列になる。
+        let mut again = Vec::new();
+        export_wav(&AudioSource::file(&written), &mut again).unwrap();
+        assert_eq!(again, large);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

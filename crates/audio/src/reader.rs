@@ -3,6 +3,7 @@
 //! 音声全体をメモリに載せず、要求された位置の周辺だけを読む。
 //! - [`JournalAudio`] は録音ジャーナル。ブロックの索引を作り、必要なブロックだけ読む。
 //! - [`FileAudio`] は取り込んだ音声ファイル（symphonia）。続きの位置なら順に、離れた位置ならシークして読む。
+//! - 4 GB を超える WAV（RF64）は `rf64` で読む。
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -18,6 +19,7 @@ use symphonia::core::units::{TimeBase, Timestamp};
 
 use crate::AudioError;
 use crate::journal::{BlockIndex, JournalFormat, index_blocks, read_block_at};
+use crate::rf64::{self, Rf64Audio};
 
 /// 位置を指定して読める音声。
 pub trait AudioReader: Send {
@@ -373,6 +375,18 @@ fn count_frames(
     }
 }
 
+/// 音声ファイルの中身を、形式に合う読み手で開く。
+pub(crate) fn open_media(
+    mut media: Box<dyn MediaSource>,
+    extension: Option<&str>,
+) -> Result<Box<dyn AudioReader>, AudioError> {
+    if rf64::is_rf64(media.as_mut())? {
+        Ok(Box::new(Rf64Audio::open(media)?))
+    } else {
+        Ok(Box::new(FileAudio::from_media(media, extension)?))
+    }
+}
+
 /// 読み取り用に開く（拡張子 `.jrn` は録音ジャーナル）。
 pub fn open_audio(path: &Path) -> Result<Box<dyn AudioReader>, AudioError> {
     if path
@@ -381,7 +395,8 @@ pub fn open_audio(path: &Path) -> Result<Box<dyn AudioReader>, AudioError> {
     {
         Ok(Box::new(JournalAudio::open(path)?))
     } else {
-        Ok(Box::new(FileAudio::open(path)?))
+        let file = File::open(path).map_err(|e| AudioError::io("音声ファイルを開けません", &e))?;
+        open_media(Box::new(file), path.extension().and_then(|e| e.to_str()))
     }
 }
 
@@ -510,10 +525,7 @@ pub fn open_source(source: &AudioSource) -> Result<Box<dyn AudioReader>, AudioEr
         slice,
         position: 0,
     };
-    Ok(Box::new(FileAudio::from_media(
-        Box::new(media),
-        source.extension(),
-    )?))
+    open_media(Box::new(media), source.extension())
 }
 
 /// 先頭から順に読む（取り込み時の ASR 供給・ハッシュ計算用）。
@@ -558,7 +570,7 @@ pub fn probe_file(path: &Path) -> Result<AudioProbe, ProbeError> {
     let file = File::open(path)
         .map_err(|e| ProbeError::Unreadable(format!("音声ファイルを開けません: {e}")))?;
     let extension = path.extension().and_then(|e| e.to_str());
-    let mut audio = FileAudio::from_media(Box::new(file), extension).map_err(|e| match e {
+    let mut audio = open_media(Box::new(file), extension).map_err(|e| match e {
         AudioError::Io { message, .. } => ProbeError::Unreadable(message),
         AudioError::Format(message) | AudioError::Device(message) => {
             ProbeError::Unsupported(message)

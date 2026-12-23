@@ -58,10 +58,11 @@ pub(super) fn write_replacing(
         std::fs::rename(&temp, path).map_err(|e| format!("書き出し先に置けません: {e}"))?;
         Ok(len)
     })();
-    if result.is_err() {
+    result.map_err(|error| {
+        let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
         let _ = std::fs::remove_file(&temp);
-    }
-    result
+        crate::storage_error::single_file_limit(written).map_or(error, Into::into)
+    })
 }
 
 impl Actor {
