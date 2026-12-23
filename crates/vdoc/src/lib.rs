@@ -3,6 +3,7 @@
 //! - ZIP 互換コンテナ。最上位の `manifest.json` に形式のバージョン、作成・更新したアプリ、
 //!   エントリごとのサイズと SHA-256 を持つ（[`Manifest`]）。
 //! - 原本音声は `audio/original.<ext>` に無圧縮（Stored）で、バイト列を変えずに入れる。
+//!   アプリで録った音は 24 bit の FLAC にして入れる（表せない音だけ 32 bit float の WAV）。
 //!   読むときはコンテナ内の位置（[`audio::ByteSlice`]）を直接読む（全体を展開しない）。
 //! - JSON は Deflate。Major.Minor で版を管理し、未対応の Major は開かない。
 //! - 読み込みはパス・重複・件数・サイズ・圧縮率・CRC・チェックサム・JSON の深さ・参照整合性を
@@ -20,6 +21,7 @@ mod changes;
 mod content_epoch;
 mod convert;
 mod error;
+mod flac;
 mod history;
 mod limits;
 mod metadata;

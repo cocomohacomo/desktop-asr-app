@@ -30,6 +30,7 @@ use zip::{CompressionMethod, ZipArchive};
 use crate::Speaker;
 use crate::convert::to_files;
 use crate::error::{VdocError, VdocErrorKind, VdocResult, fail};
+use crate::flac::Encoded;
 use crate::history::{self, DOCUMENT_FILES, History, REVISIONS, RevisionPlan, blob_name};
 use crate::limits::Limits;
 use crate::model::{
@@ -54,7 +55,7 @@ pub enum AudioPayload {
         frames: u64,
         original_name: Option<String>,
     },
-    /// 録音（ジャーナル）を 32 bit float の WAV にして入れる。
+    /// 録音（ジャーナル）を 24 bit の FLAC にして入れる。表せない音なら 32 bit float の WAV にする。
     Recording { source: AudioSource },
 }
 
@@ -185,6 +186,14 @@ impl Writer {
             extra: serde_json::Map::new(),
         });
         Ok(sha256)
+    }
+
+    /// 直前に書いたエントリを捨て、その場所から書き直せるようにする。
+    /// 続けて、捨てたものより大きいエントリを書くこと（ファイルは切り詰めない）。
+    fn discard_last(&mut self) -> VdocResult<()> {
+        self.zip.abort_file().map_err(zip_error)?;
+        self.entries.pop();
+        Ok(())
     }
 
     fn bytes(&mut self, name: &str, required: bool, bytes: &[u8]) -> VdocResult<String> {
@@ -377,21 +386,33 @@ fn write_audio(w: &mut Writer, payload: &AudioPayload) -> VdocResult<AudioMeta> 
                 original_name: original_name.clone(),
             }
         }
-        AudioPayload::Recording { source } => {
-            let entry = audio_entry_name("wav");
-            let mut format = (0, 0, 0);
-            w.put(&entry, Compression::Stored, |out| {
-                format = write_wav(source, out)?;
-                Ok(())
-            })?;
-            AudioMeta {
-                entry,
-                sample_rate: format.0,
-                channels: format.1,
-                frames: format.2,
-                original_name: None,
-            }
-        }
+        AudioPayload::Recording { source } => write_recording(w, source)?,
+    })
+}
+
+/// 録音を FLAC で書く。FLAC で表せない音なら、書きかけを捨てて WAV（4 GB を超えるなら RF64）で書く。
+fn write_recording(w: &mut Writer, source: &AudioSource) -> VdocResult<AudioMeta> {
+    let mut reader = audio::open_source(source)
+        .map_err(|e| VdocError::new(VdocErrorKind::Io, format!("録音を読めません: {e}")))?;
+    let mut entry = audio_entry_name("flac");
+    let mut encoded = Encoded::Unsupported;
+    w.put(&entry, Compression::Stored, |out| {
+        encoded = crate::flac::write(reader.as_mut(), out)?;
+        Ok(())
+    })?;
+    if encoded == Encoded::Unsupported {
+        w.discard_last()?;
+        entry = audio_entry_name("wav");
+        w.put(&entry, Compression::Stored, |out| {
+            write_wav(source, out).map(drop)
+        })?;
+    }
+    Ok(AudioMeta {
+        entry,
+        sample_rate: reader.sample_rate(),
+        channels: reader.channels(),
+        frames: reader.frames(),
+        original_name: None,
     })
 }
 

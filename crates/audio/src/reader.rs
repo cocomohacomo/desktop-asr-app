@@ -15,7 +15,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::{Error as SymphoniaError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{
-    FORMAT_ID_ADTS, FORMAT_ID_MKV, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3,
+    FORMAT_ID_ADTS, FORMAT_ID_FLAC, FORMAT_ID_MKV, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3,
 };
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -149,6 +149,8 @@ pub struct FileAudio {
     ended: bool,
     before: Before,
     damaged: Vec<(u64, u64)>,
+    /// 最後に読んだパケットの先頭。
+    last_packet: u64,
 }
 
 impl std::fmt::Debug for FileAudio {
@@ -306,6 +308,7 @@ impl FileAudio {
             ended: known.is_none(),
             before: Before::Start,
             damaged: Vec::new(),
+            last_packet: 0,
         };
         if known.is_none() {
             audio.seek(0)?;
@@ -349,6 +352,37 @@ impl FileAudio {
         })
     }
 
+    fn is_flac(&self) -> bool {
+        self.format
+            .as_ref()
+            .is_some_and(|format| format.format_info().format == FORMAT_ID_FLAC)
+    }
+
+    /// FLAC で `frame` か、その少し手前へ移る。余りは読み出しで捨てる。
+    fn seek_flac(&mut self, frame: u64) -> Result<(), AudioError> {
+        // symphonia 0.6 の FLAC のシークは、探索の 1 回目がフレームの先頭ちょうどに当たると、前に読んだ
+        // フレームの番号を忘れない。それより小さい番号のフレームは読み飛ばされ、音が大きく抜ける。
+        // 後ろへ戻るときは、先に先頭のフレームを読んで番号を 0 に戻しておく。
+        let back = frame < self.last_packet;
+        let direct = (!back || self.seek_format(0).is_ok()) && {
+            if back {
+                let _ = self.reader()?.next_packet();
+            }
+            self.seek_format(frame).is_ok()
+        };
+        if direct {
+            return Ok(());
+        }
+        // 最後のフレームが大きい（約 8 KB を超える）と、その近くへのシークがファイルの終わりに当たって
+        // 失敗する。開き直して手前へ移る。
+        self.reopen()?;
+        let target = frame.saturating_sub(u64::from(self.rate));
+        if target > 0 {
+            self.seek_format(target)?;
+        }
+        Ok(())
+    }
+
     /// `frame` へ移る。音声がその前で終わっていれば `false`。
     fn seek_format(&mut self, frame: u64) -> Result<bool, AudioError> {
         let ts = match self.time_base {
@@ -386,7 +420,12 @@ impl FileAudio {
         if self.ended {
             self.reopen()?;
         }
-        let found = self.seek_format(frame)?;
+        let found = if self.is_flac() {
+            self.seek_flac(frame)?;
+            true
+        } else {
+            self.seek_format(frame)?
+        };
         self.restart();
         Ok(found)
     }
@@ -481,6 +520,7 @@ impl FileAudio {
             }
             let at = self.ts_to_frame(packet.pts);
             self.skipped = self.skipped.map(|_| at + 1);
+            self.last_packet = at;
             match self.decoder.decode(&packet) {
                 Ok(buffer) => {
                     self.scratch.clear();
@@ -941,6 +981,64 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// ブロック長 4096・24 bit・ステレオの、圧縮の効かない FLAC（1 フレーム約 24 KB）。
+    fn incompressible_flac(frames: usize) -> (std::path::PathBuf, Vec<f32>) {
+        let mut state = 0x1234_5678_u32;
+        let samples: Vec<i32> = (0..frames * 2)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.cast_signed() >> 8
+            })
+            .collect();
+        let path =
+            std::env::temp_dir().join(format!("audio-flac-{}-{frames}.flac", std::process::id()));
+        let mut writer = flac_codec::encode::FlacSampleWriter::new(
+            std::fs::File::create(&path).unwrap(),
+            flac_codec::encode::Options::default()
+                .no_seektable()
+                .no_padding(),
+            48_000,
+            24_u32,
+            2,
+            None,
+        )
+        .unwrap();
+        writer.write(&samples).unwrap();
+        writer.finalize().unwrap();
+        let mut reader = open_audio(&path).unwrap();
+        let read = read_all(reader.as_mut()).unwrap();
+        assert_eq!(read.len(), samples.len());
+        (path, read)
+    }
+
+    #[test]
+    fn flacはフレームの大きさや前に読んだ場所によらずどこへでも移れる() {
+        // フレームの大きさがそろい、ファイルの真ん中がフレームの先頭に当たりうる長さも含む。
+        for blocks in [1, 2, 3, 16, 31, 32] {
+            let frames = blocks * 4_096;
+            let (path, whole) = incompressible_flac(frames);
+            let mut reader = open_audio(&path).unwrap();
+            for step in (0..frames).step_by(2_048) {
+                for start in [step, frames - 1 - step] {
+                    // 終わりまで読んだ状態から戻る。
+                    let mut out = Vec::new();
+                    reader
+                        .read_at((frames - 100) as u64, 100, &mut out)
+                        .unwrap();
+                    assert_eq!(out, whole[(frames - 100) * 2..]);
+                    out.clear();
+                    let n = reader.read_at(start as u64, 64, &mut out).unwrap();
+                    assert_eq!(n, 64.min(frames - start), "{blocks}: {start}");
+                    assert_eq!(out, whole[start * 2..(start + n) * 2], "{blocks}: {start}");
+                    assert!(reader.damaged().is_empty());
+                }
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
     use crate::journal::JournalWriter;
 
     fn temp(name: &str) -> PathBuf {

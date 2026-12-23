@@ -250,40 +250,61 @@ fn 開いているvdocの音声から保存し直せて古いハンドルは古�
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
 
-#[test]
-fn 録音はwavにして入れる() {
-    let dir = dir("recording");
+/// `pcm`（ステレオ）を録音ファイルに書いて保存し、保存先・保存した音声・読み直した全体を返す。
+fn save_recording(dir: &Path, pcm: &[f32]) -> (PathBuf, vdoc::AudioEntry, Vec<f32>) {
     let journal = dir.join("r.jrn");
-    let mut writer = JournalWriter::create(
-        &journal,
-        JournalFormat {
-            sample_rate: RATE,
-            channels: 2,
-        },
-        0,
-    )
-    .unwrap();
-    #[allow(clippy::cast_precision_loss)]
-    let pcm: Vec<f32> = (0..96_000).map(|i| (i % 100) as f32 / 100.0).collect();
-    writer.append(&pcm);
+    let format = JournalFormat {
+        sample_rate: RATE,
+        channels: 2,
+    };
+    let mut writer = JournalWriter::create(&journal, format, 0).unwrap();
+    writer.append(pcm);
     writer.persist().unwrap();
     writer.finish().unwrap();
-
     let target = dir.join("rec.vdoc");
-    let outcome = save(
-        &target,
-        &snapshot(Some(AudioPayload::Recording {
-            source: AudioSource::file(&journal),
-        })),
-    )
-    .unwrap();
-    let audio = outcome.project.audio.unwrap();
-    assert_eq!(audio.meta.entry, "audio/original.wav");
-    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 48_000));
+    let payload = AudioPayload::Recording {
+        source: AudioSource::file(&journal),
+    };
+    save(&target, &snapshot(Some(payload))).unwrap();
+    let audio = open(&target).unwrap().audio.unwrap();
     let mut reader = audio::open_source(&audio.source(&target)).unwrap();
-    let mut out = Vec::new();
-    reader.read_at(1_000, 3, &mut out).unwrap();
-    assert_eq!(out, pcm[2_000..2_006]);
+    let read = audio::read_all(reader.as_mut()).unwrap();
+    (target, audio, read)
+}
+
+#[test]
+fn 録音はflacに圧縮して入れる() {
+    let dir = dir("recording");
+    // 16 bit のデバイスの値。24 bit で正確に表せるので、読み直した値は完全に一致する。
+    let pcm: Vec<f32> = (0..96_000_i32)
+        .map(|i| f32::from(i16::try_from(i * 37 % 20_000 - 10_000).unwrap()) / 32_768.0)
+        .collect();
+    let (target, audio, read) = save_recording(&dir, &pcm);
+    assert_eq!(audio.meta.entry, "audio/original.flac");
+    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 48_000));
+    assert_eq!(read, pcm);
+    assert!(audio.slice.len < 96_000 * 4 / 2, "{}", audio.slice.len);
+
+    // 書き出しは 32 bit float の WAV。
+    let wav = dir.join("out.wav");
+    let mut file = std::fs::File::create(&wav).unwrap();
+    vdoc::export_wav(&audio.source(&target), &mut file).unwrap();
+    drop(file);
+    let mut reader = audio::open_audio(&wav).unwrap();
+    assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
+}
+
+#[test]
+fn flacで表せない録音はwavで値を変えずに入れる() {
+    let dir = dir("recording-loud");
+    #[allow(clippy::cast_precision_loss)]
+    let mut pcm: Vec<f32> = (0..1_200_000).map(|i| (i % 100) as f32 / 100.0).collect();
+    // 圧縮がかなり進んでから見つかる。
+    pcm[1_199_000] = 1.25;
+    let (_, audio, read) = save_recording(&dir, &pcm);
+    assert_eq!(audio.meta.entry, "audio/original.wav");
+    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 600_000));
+    assert_eq!(read, pcm);
 }
 
 #[test]
