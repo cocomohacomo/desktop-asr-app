@@ -8,10 +8,15 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::{
+    FORMAT_ID_ADTS, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3,
+};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
@@ -27,8 +32,13 @@ pub trait AudioReader: Send {
     fn channels(&self) -> u16;
     /// 全体のフレーム数。
     fn frames(&self) -> u64;
+    /// 長さがファイルに書かれておらず、数えて決めたか（MP3・AAC の一部など）。
+    /// 以前の版は推定した長さを使っていたので、記録と違っても同じ音声のことがある。
+    fn length_counted(&self) -> bool {
+        false
+    }
     /// `start` から最大 `max` フレームを `out` へ追記する（インターリーブ）。読めたフレーム数を返す。
-    /// 末尾より後ろなら 0。
+    /// 末尾より後ろなら 0。途中に読めない所があれば、その長さの無音を返す（後ろの位置をずらさない）。
     fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError>;
 }
 
@@ -108,6 +118,10 @@ pub struct FileAudio {
     rate: u32,
     channels: u16,
     frames: u64,
+    /// 長さが書かれていないので数えた。
+    counted: bool,
+    /// 1 つでもデコードできた（以後の「対応していない」は、壊れたパケットの読み違い）。
+    decoded: bool,
     /// デコード済みでまだ渡していない音声と、その先頭のフレーム位置。
     pending: Vec<f32>,
     pending_start: u64,
@@ -123,6 +137,82 @@ impl std::fmt::Debug for FileAudio {
             .field("frames", &self.frames)
             .finish_non_exhaustive()
     }
+}
+
+/// 長さの推定をさせないために、必要な間だけ大きさを隠す読み出し元。
+///
+/// symphonia は長さの書かれていない MP3・AAC（ADTS）の長さを、始めの方のビットレートから推定する。
+/// 可変ビットレートでは大きく外れ、短ければ末尾が失われる。大きさが分からなければ推定しない。
+struct Measured {
+    media: Box<dyn MediaSource>,
+    hide_length: Arc<AtomicBool>,
+}
+
+impl Read for Measured {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.media.read(buf)
+    }
+}
+
+impl Seek for Measured {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.media.seek(pos)
+    }
+}
+
+impl MediaSource for Measured {
+    fn is_seekable(&self) -> bool {
+        self.media.is_seekable()
+    }
+    fn byte_len(&self) -> Option<u64> {
+        if self.hide_length.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.media.byte_len()
+    }
+}
+
+/// 形式を判別する。長さは、ファイルに書かれているときだけ入る（推定値は入らない）。
+fn probe_format(
+    media: Box<dyn MediaSource>,
+    extension: Option<&str>,
+) -> Result<Box<dyn FormatReader>, SymphoniaError> {
+    let mut hint = Hint::new();
+    if let Some(ext) = extension {
+        hint.with_extension(ext);
+    }
+    let probe = |stream| {
+        symphonia::default::get_probe().probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+    };
+    let hide_length = Arc::new(AtomicBool::new(false));
+    let media = Measured {
+        media,
+        hide_length: Arc::clone(&hide_length),
+    };
+    let format = probe(MediaSourceStream::new(
+        Box::new(media),
+        MediaSourceStreamOptions::default(),
+    ))?;
+    let estimates = [FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_ADTS]
+        .contains(&format.format_info().format);
+    if !estimates {
+        return Ok(format);
+    }
+    let mut stream = format.into_inner();
+    stream.seek(SeekFrom::Start(0))?;
+    hide_length.store(true, Ordering::Relaxed);
+    let format = probe(stream);
+    hide_length.store(false, Ordering::Relaxed);
+    format
+}
+
+fn is_end_of_file(error: &SymphoniaError) -> bool {
+    matches!(error, SymphoniaError::IoError(e) if e.kind() == io::ErrorKind::UnexpectedEof)
 }
 
 fn decode_error(context: &str, e: &SymphoniaError) -> AudioError {
@@ -144,18 +234,7 @@ impl FileAudio {
         media: Box<dyn MediaSource>,
         extension: Option<&str>,
     ) -> Result<Self, AudioError> {
-        let stream = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        if let Some(ext) = extension {
-            hint.with_extension(ext);
-        }
-        let mut format = symphonia::default::get_probe()
-            .probe(
-                &hint,
-                stream,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
+        let mut format = probe_format(media, extension)
             .map_err(|e| decode_error("音声の形式を判別できません", &e))?;
         let track = format
             .default_track(TrackType::Audio)
@@ -193,6 +272,8 @@ impl FileAudio {
             rate,
             channels,
             frames,
+            counted: known.is_none(),
+            decoded: false,
             pending: Vec::new(),
             pending_start: 0,
             scratch: Vec::new(),
@@ -245,6 +326,8 @@ impl FileAudio {
                     self.decoder.reset();
                     continue;
                 }
+                // 長さの書かれていない音声は、書きかけの最後のパケットの前で終わる（数えたときと同じ）。
+                Err(e) if self.counted && is_end_of_file(&e) => return Ok(false),
                 Err(e) => return Err(decode_error("音声を読めません", &e)),
             };
             if packet.track_id != self.track {
@@ -255,9 +338,11 @@ impl FileAudio {
                 Ok(buffer) => {
                     self.scratch.clear();
                     buffer.copy_to_vec_interleaved(&mut self.scratch);
+                    self.decoded = true;
                 }
-                // 壊れたパケットは飛ばす（無音にはしない: 位置は次のパケットで合わせる）。
-                Err(SymphoniaError::DecodeError(_)) => continue,
+                // 壊れたパケットは飛ばす（位置は次のパケットで合わせ、間は `read_at` が無音で埋める）。
+                Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
+                Err(SymphoniaError::Unsupported(_)) if self.decoded => continue,
                 Err(e) => return Err(decode_error("音声をデコードできません", &e)),
             }
             let channels = usize::from(self.channels);
@@ -288,6 +373,10 @@ impl AudioReader for FileAudio {
 
     fn frames(&self) -> u64 {
         self.frames
+    }
+
+    fn length_counted(&self) -> bool {
+        self.counted
     }
 
     fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError> {
@@ -325,8 +414,26 @@ impl AudioReader for FileAudio {
                 self.pending_start += (offset + take) as u64;
                 continue;
             }
+            // 読めた音声が要求より後ろから始まる: 間は壊れて読めなかった所。無音で埋めて先へ進む。
+            // 埋めないと、ここで音声が終わったように見え、残りが失われる。
+            if !self.pending.is_empty() && start + (read as u64) < self.pending_start {
+                let gap = usize::try_from(self.pending_start - (start + read as u64))
+                    .unwrap_or(usize::MAX)
+                    .min(max - read);
+                out.resize(out.len() + gap * channels, 0.0);
+                read += gap;
+                continue;
+            }
             if self.ended || !self.decode_next()? {
                 self.ended = true;
+                if self.counted {
+                    // 数えた長さには、途中で切れた最後のパケットも入る。長さをそろえる。
+                    let rest = usize::try_from(self.frames.saturating_sub(start + read as u64))
+                        .unwrap_or(usize::MAX)
+                        .min(max - read);
+                    out.resize(out.len() + rest * channels, 0.0);
+                    read += rest;
+                }
                 break;
             }
             // 要求より前で終わるパケットは捨てる。
@@ -370,6 +477,8 @@ fn count_frames(
             }
             Ok(Some(_)) => {}
             Ok(None) => return Ok(end),
+            // 最後のパケットが途中で切れている: 読める所までを長さとする。
+            Err(e) if is_end_of_file(&e) => return Ok(end),
             Err(e) => return Err(decode_error("音声の長さを調べられません", &e)),
         }
     }
@@ -690,6 +799,60 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let _ = probe_file(&path);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// 44.1 kHz モノラルの MP3 のフレーム（中身は無音、1152 サンプル）。長さの見出し（Xing）は付けない。
+    fn mp3_frame(bitrate_index: u8, kbps: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; 144_000 * kbps / 44_100];
+        bytes[..4].copy_from_slice(&[0xFF, 0xFB, bitrate_index << 4, 0xC0]);
+        bytes
+    }
+
+    fn read_to_end(path: &Path) -> (u64, u64) {
+        let mut audio = FileAudio::open(path).unwrap();
+        let (mut position, mut out) = (0, Vec::new());
+        loop {
+            let n = audio.read_at(position, 44_100, &mut out).unwrap();
+            if n == 0 {
+                return (audio.frames(), position);
+            }
+            position += n as u64;
+        }
+    }
+
+    /// ビットレートが途中で変わると、始めの方から推定した長さは外れる。短ければ末尾が失われる。
+    #[test]
+    fn mp3_without_a_length_header_is_read_to_the_end() {
+        let (high, low) = (mp3_frame(14, 320), mp3_frame(1, 32));
+        for (name, first, rest) in [("short.mp3", &high, &low), ("long.mp3", &low, &high)] {
+            let path = temp(name);
+            let mut bytes = first.repeat(20);
+            bytes.extend(rest.repeat(200));
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(read_to_end(&path), (220 * 1152, 220 * 1152), "{name}");
+            assert!(FileAudio::open(&path).unwrap().length_counted());
+            assert!(probe_file(&path).is_ok(), "{name}");
+            // 最後のフレームが途中で切れていても、その前までは読める。
+            std::fs::write(&path, &bytes[..bytes.len() - 10]).unwrap();
+            let (frames, read) = read_to_end(&path);
+            assert_eq!(frames, read, "{name}");
+            assert!(frames >= 219 * 1152, "{name}: {frames}");
+        }
+    }
+
+    /// 途中の壊れた所は無音にして、その後ろを同じ位置で読む（そこで終わりにしない）。
+    #[test]
+    fn audio_after_a_damaged_packet_is_still_read() {
+        let path = temp("damaged.mp3");
+        let good = mp3_frame(9, 128);
+        let mut damaged = good.clone();
+        // 見出しは正しいが、サイド情報が範囲外の値（big_values）でデコードできない。
+        damaged[6..21].fill(0xFF);
+        let mut bytes = good.repeat(50);
+        bytes.extend(damaged.repeat(3));
+        bytes.extend(good.repeat(50));
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_to_end(&path), (103 * 1152, 103 * 1152));
     }
 
     #[test]

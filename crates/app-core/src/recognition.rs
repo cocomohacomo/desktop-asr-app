@@ -286,6 +286,24 @@ impl AudioTrack {
         })
     }
 
+    /// 保存した記録の音声を開く。長さが記録と違えば `None`（別の音声か、壊れている）。
+    ///
+    /// 長さの書かれていない MP3・AAC は、以前の版では推定した長さで記録されている。数えた長さが違っても
+    /// 同じ音声なので開き、長い方を使う（末尾まで扱え、記録済みの区間も音声の外に出ない）。
+    pub(crate) fn open_recorded(source: AudioSource, frames: u64) -> Result<Option<Self>, String> {
+        let reader = audio::open_source(&source).map_err(|e| e.to_string())?;
+        if reader.frames() != frames && !reader.length_counted() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            source,
+            sample_rate: reader.sample_rate(),
+            channels: reader.channels(),
+            frames: reader.frames().max(frames),
+            asr_samples: None,
+        }))
+    }
+
     pub fn info(&self) -> AudioInfo {
         AudioInfo {
             sample_rate: self.sample_rate,
@@ -778,20 +796,27 @@ impl Core {
             }
             // 話者の振り直しは後続で反映する。
             Delivery::Event(_) => Vec::new(),
-            Delivery::InputLost { samples, reason } => vec![Self::asr_input_lost(samples, &reason)],
+            Delivery::InputLost { samples, reason } => vec![self.asr_input_lost(samples, &reason)],
         }
     }
 
-    /// 音声の一部を認識に渡せなかった。音声そのものは残っているので再認識で補える。
-    pub(crate) fn asr_input_lost(samples: u64, reason: &str) -> CoreEvent {
+    /// 音声の一部を認識に渡せなかった。音声そのものは残っているので再認識で補える
+    /// （録音なら終わった後に自動で行う。音声ファイルの文字起こしは利用者が範囲を選ぶ）。
+    fn asr_input_lost(&self, samples: u64, reason: &str) -> CoreEvent {
         #[allow(clippy::cast_precision_loss)]
         let seconds = samples as f64 / asr_adapter::SAMPLE_RATE as f64;
         CoreEvent::Notice {
             level: NoticeLevel::Warning,
             code: "asrInputLost".into(),
-            message: format!(
-                "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
-            ),
+            message: if self.recognition.whole_file {
+                format!(
+                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。その区間は文字になっていません。範囲を指定して再認識してください。"
+                )
+            } else {
+                format!(
+                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
+                )
+            },
         }
     }
 
@@ -1005,6 +1030,54 @@ mod tests {
                 None
             ]
         );
+    }
+
+    /// ビットレートが途中で下がる、長さの書かれていない MP3（中身は無音）。symphonia の推定は短すぎる。
+    fn vbr_mp3_without_length() -> (std::path::PathBuf, u64) {
+        // 44.1 kHz モノラルのフレーム: 320 kbps（索引 14）と 32 kbps（索引 1）。
+        let frame = |index: u8, kbps: usize| {
+            let mut bytes = vec![0u8; 144_000 * kbps / 44_100];
+            bytes[..4].copy_from_slice(&[0xFF, 0xFB, index << 4, 0xC0]);
+            bytes
+        };
+        let mut bytes = frame(14, 320).repeat(20);
+        bytes.extend(frame(1, 32).repeat(200));
+        let path = std::env::temp_dir().join(format!("app-core-vbr-{}.mp3", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        (path, 220 * 1152)
+    }
+
+    /// 以前の版が推定した長さで保存した文書も開け、末尾まで扱える。
+    #[test]
+    fn a_recorded_length_that_was_an_estimate_still_opens_with_the_whole_audio() {
+        let (path, frames) = vbr_mp3_without_length();
+        let open = |recorded| AudioTrack::open_recorded(AudioSource::file(&path), recorded);
+        assert_eq!(
+            AudioTrack::open(&path.to_string_lossy()).unwrap().frames,
+            frames
+        );
+        assert_eq!(open(frames / 2).unwrap().unwrap().frames, frames);
+        // 記録済みの区間が音声の外に出ないよう、長い記録は縮めない。
+        assert_eq!(open(frames + 10).unwrap().unwrap().frames, frames + 10);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 長さの書かれた音声が記録と違うなら、同じ音声ではない。
+    #[test]
+    fn a_different_length_of_a_measured_audio_is_not_accepted() {
+        let path = std::env::temp_dir().join(format!("app-core-len-{}.jrn", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let mut writer = audio::JournalWriter::create(&path, format, 0).unwrap();
+        writer.append(&[0.1; 160]);
+        writer.finish().unwrap();
+        let open = |recorded| AudioTrack::open_recorded(AudioSource::file(&path), recorded);
+        assert!(open(160).unwrap().is_some());
+        assert!(open(161).unwrap().is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

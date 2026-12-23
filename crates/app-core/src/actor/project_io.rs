@@ -43,11 +43,11 @@ fn prepare_open(
     let track = match &opened.audio {
         None => None,
         Some(entry) => {
-            match AudioTrack::open_source(local_audio(cache, entry, &opened.path, &mut notices)) {
-                Ok(track)
+            let source = local_audio(cache, entry, &opened.path, &mut notices);
+            match AudioTrack::open_recorded(source, entry.meta.frames) {
+                Ok(Some(track))
                     if track.sample_rate == entry.meta.sample_rate
-                        && track.channels == entry.meta.channels
-                        && track.frames == entry.meta.frames =>
+                        && track.channels == entry.meta.channels =>
                 {
                     Some(track)
                 }
