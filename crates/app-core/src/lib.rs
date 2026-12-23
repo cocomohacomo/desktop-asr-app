@@ -28,6 +28,7 @@ mod dictionary_csv;
 mod edit_journal;
 mod enroll_quality;
 mod fault;
+mod feeding;
 mod import_check;
 mod input_device;
 mod key_bindings;

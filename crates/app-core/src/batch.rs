@@ -490,7 +490,6 @@ fn feed_governed(
     governor: &Governor,
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
-    recognizer.new_session()?;
     // 縮退中に供給した音声の長さ（実時間と比べる）。
     let mut paced = Duration::ZERO;
     let mut pace_from = Instant::now();
@@ -519,50 +518,7 @@ fn feed_governed(
             std::thread::sleep(POLL.min(Duration::from_millis(50)));
         }
     };
-    match input {
-        // 一括処理は毎回新しい文書で最初から始める。
-        RecognitionInput::Continued { .. } => {
-            return Err("一括処理は音声の途中から始められません。".into());
-        }
-        RecognitionInput::Samples(samples) => {
-            let mut done = 0u64;
-            for piece in samples.chunks(asr_adapter::SAMPLE_RATE) {
-                #[allow(clippy::cast_precision_loss)]
-                let seconds =
-                    Duration::from_secs_f64(piece.len() as f64 / asr_adapter::SAMPLE_RATE as f64);
-                if !gate(seconds) {
-                    return Ok(());
-                }
-                recognizer.feed(piece.to_vec())?;
-                done += piece.len() as u64;
-                progress(done);
-            }
-        }
-        RecognitionInput::File(source) | RecognitionInput::FileRange { source, .. } => {
-            let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
-            let rate = reader.sample_rate();
-            let mut feeder =
-                crate::recognition::FileFeeder::new(recognizer, rate, reader.channels())?;
-            let (mut position, mut raw) = (0u64, Vec::new());
-            loop {
-                if !gate(Duration::from_secs(1)) {
-                    return Ok(());
-                }
-                raw.clear();
-                let n = reader
-                    .read_at(position, rate as usize, &mut raw)
-                    .map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                position += n as u64;
-                feeder.feed(recognizer, &raw)?;
-                progress(position);
-            }
-            feeder.finish(recognizer)?;
-        }
-    }
-    Ok(())
+    crate::feeding::supply(recognizer, input, &mut gate, progress)
 }
 
 impl Core {

@@ -814,9 +814,9 @@ pub fn restore_mode(meta: &EditJournalMeta) -> EditRestore {
 /// 新しいプロジェクトにするときの音声（開けなければ音声なし）。
 pub fn open_audio(meta: &EditJournalMeta) -> Option<AudioTrack> {
     let audio = meta.audio.as_ref()?;
-    AudioTrack::open_source(audio.source())
+    AudioTrack::open_recorded(audio.source(), audio.frames)
         .ok()
-        .filter(|t| t.frames == audio.frames)
+        .flatten()
 }
 
 /// R22-A: 書き込みのどの段で落ちても、最後の正常な世代が残る（EJ-01〜05, 07）。

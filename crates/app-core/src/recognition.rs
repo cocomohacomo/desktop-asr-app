@@ -97,44 +97,6 @@ pub trait Recognizer: Send + Sync {
     }
 }
 
-/// 音声ファイルの読み出しを 16 kHz へ変換して認識器へ渡す。認識器がチャンネルを分けて
-/// 扱えて、2 チャンネル以上なら分けたまま、そうでなければ mono に混ぜて渡す。
-pub(crate) struct FileFeeder(audio::Converter);
-
-impl FileFeeder {
-    pub(crate) fn new(
-        recognizer: &dyn Recognizer,
-        rate: u32,
-        channels: u16,
-    ) -> Result<Self, String> {
-        audio::Converter::new(rate, channels, recognizer.keeps_channels())
-            .map(Self)
-            .map_err(|e| e.to_string())
-    }
-
-    /// `raw`（インターリーブ）を変換して渡す。
-    pub(crate) fn feed(&mut self, recognizer: &dyn Recognizer, raw: &[f32]) -> Result<(), String> {
-        let mut pcm = Vec::new();
-        self.0.process(raw, &mut pcm).map_err(|e| e.to_string())?;
-        self.deliver(recognizer, pcm)
-    }
-
-    /// 残りを出し切って渡す。
-    pub(crate) fn finish(&mut self, recognizer: &dyn Recognizer) -> Result<(), String> {
-        let mut pcm = Vec::new();
-        self.0.finish(&mut pcm).map_err(|e| e.to_string())?;
-        self.deliver(recognizer, pcm)
-    }
-
-    fn deliver(&self, recognizer: &dyn Recognizer, pcm: Vec<f32>) -> Result<(), String> {
-        match self.0.output_channels() {
-            _ if pcm.is_empty() => Ok(()),
-            1 => recognizer.feed(pcm),
-            channels => recognizer.feed_channels(pcm, channels),
-        }
-    }
-}
-
 /// インターリーブの多チャンネルを平均して mono にする。
 #[must_use]
 pub fn mix_down(interleaved: &[f32], channels: u16) -> Vec<f32> {
@@ -235,7 +197,7 @@ pub struct AudioTrack {
     pub sample_rate: u32,
     pub channels: u16,
     pub frames: u64,
-    /// 認識の入力（16 kHz mono）をメモリに持つ場合。無ければ `source` から読む。
+    /// 認識の入力（16 kHz mono）をメモリに持つ場合（元の音声も 16 kHz のときだけ）。無ければ `source` から読む。
     pub asr_samples: Option<Arc<[f32]>>,
 }
 
@@ -268,21 +230,35 @@ impl AudioTrack {
         })
     }
 
-    /// 任意の形式の PCM（インターリーブ）から作る。認識の入力は 16 kHz mono へ変換する。
-    pub fn from_pcm(
-        path: impl Into<String>,
-        sample_rate: u32,
-        channels: u16,
-        interleaved: &[f32],
-    ) -> Result<Self, String> {
-        let asr =
-            audio::to_target_rate(interleaved, sample_rate, channels).map_err(|e| e.to_string())?;
-        Ok(Self {
-            source: AudioSource::file(path.into()),
-            sample_rate,
-            channels,
-            frames: (interleaved.len() / usize::from(channels)) as u64,
-            asr_samples: Some(asr.into()),
+    /// 保存した記録の音声を開く。長さが記録と違えば `None`（別の音声か、壊れている）。
+    ///
+    /// 長さの書かれていない MP3・AAC は、以前の版では推定した長さで記録されている。数えた長さが違っても
+    /// 同じ音声なので開き、長い方を使う（末尾まで扱え、記録済みの区間も音声の外に出ない）。
+    pub(crate) fn open_recorded(source: AudioSource, frames: u64) -> Result<Option<Self>, String> {
+        let reader = audio::open_source(&source).map_err(|e| e.to_string())?;
+        if reader.frames() != frames && !reader.length_counted() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            source,
+            sample_rate: reader.sample_rate(),
+            channels: reader.channels(),
+            frames: reader.frames().max(frames),
+            asr_samples: None,
+        }))
+    }
+
+    /// 音声の `[start, end)`（元の音声のフレーム）を認識の入力にする。
+    pub(crate) fn input_range(&self, start: u64, end: u64) -> RecognitionInput {
+        // メモリ上の 16 kHz mono は元の音声と同じ時間軸。
+        let samples = self.asr_samples.as_ref().and_then(|samples| {
+            let range = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
+            Some(RecognitionInput::Samples(samples.get(range)?.into()))
+        });
+        samples.unwrap_or_else(|| RecognitionInput::FileRange {
+            source: self.source.clone(),
+            start,
+            end,
         })
     }
 
@@ -629,21 +605,11 @@ impl Core {
 
     /// `from` から終わりまでの音声。
     fn rest_of_audio(audio: &AudioTrack, from: u64) -> RecognitionInput {
-        // メモリ上の 16 kHz mono は原本と同じ時間軸。
-        let samples = audio.asr_samples.as_ref().and_then(|samples| {
-            let rest = samples.get(usize::try_from(from).ok()?..)?;
-            Some(RecognitionInput::Samples(rest.into()))
-        });
-        let rest = samples.unwrap_or_else(|| RecognitionInput::FileRange {
-            source: audio.source.clone(),
-            start: from,
-            end: audio.frames,
-        });
         #[allow(clippy::cast_precision_loss)]
         let seconds = from as f64 / f64::from(audio.sample_rate);
         RecognitionInput::Continued {
             seconds,
-            rest: Box::new(rest),
+            rest: Box::new(audio.input_range(from, audio.frames)),
         }
     }
 
@@ -778,20 +744,27 @@ impl Core {
             }
             // 話者の振り直しは後続で反映する。
             Delivery::Event(_) => Vec::new(),
-            Delivery::InputLost { samples, reason } => vec![Self::asr_input_lost(samples, &reason)],
+            Delivery::InputLost { samples, reason } => vec![self.asr_input_lost(samples, &reason)],
         }
     }
 
-    /// 音声の一部を認識に渡せなかった。音声そのものは残っているので再認識で補える。
-    pub(crate) fn asr_input_lost(samples: u64, reason: &str) -> CoreEvent {
+    /// 音声の一部を認識に渡せなかった。音声そのものは残っているので再認識で補える
+    /// （録音なら終わった後に自動で行う。音声ファイルの文字起こしは利用者が範囲を選ぶ）。
+    fn asr_input_lost(&self, samples: u64, reason: &str) -> CoreEvent {
         #[allow(clippy::cast_precision_loss)]
         let seconds = samples as f64 / asr_adapter::SAMPLE_RATE as f64;
         CoreEvent::Notice {
             level: NoticeLevel::Warning,
             code: "asrInputLost".into(),
-            message: format!(
-                "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
-            ),
+            message: if self.recognition.whole_file {
+                format!(
+                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。その区間は文字になっていません。範囲を指定して再認識してください。"
+                )
+            } else {
+                format!(
+                    "約 {seconds:.1} 秒分の音声を認識に渡せませんでした（{reason}）。音声は録音されています。録音の後でその区間を自動で再認識します。"
+                )
+            },
         }
     }
 
@@ -1007,72 +980,57 @@ mod tests {
         );
     }
 
+    /// ビットレートが途中で下がる、長さの書かれていない MP3（中身は無音）。symphonia の推定は短すぎる。
+    fn vbr_mp3_without_length() -> (std::path::PathBuf, u64) {
+        // 44.1 kHz モノラルのフレーム: 320 kbps（索引 14）と 32 kbps（索引 1）。
+        let frame = |index: u8, kbps: usize| {
+            let mut bytes = vec![0u8; 144_000 * kbps / 44_100];
+            bytes[..4].copy_from_slice(&[0xFF, 0xFB, index << 4, 0xC0]);
+            bytes
+        };
+        let mut bytes = frame(14, 320).repeat(20);
+        bytes.extend(frame(1, 32).repeat(200));
+        let path = std::env::temp_dir().join(format!("app-core-vbr-{}.mp3", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        (path, 220 * 1152)
+    }
+
+    /// 以前の版が推定した長さで保存した文書も開け、末尾まで扱える。
+    #[test]
+    fn a_recorded_length_that_was_an_estimate_still_opens_with_the_whole_audio() {
+        let (path, frames) = vbr_mp3_without_length();
+        let open = |recorded| AudioTrack::open_recorded(AudioSource::file(&path), recorded);
+        assert_eq!(
+            AudioTrack::open(&path.to_string_lossy()).unwrap().frames,
+            frames
+        );
+        assert_eq!(open(frames / 2).unwrap().unwrap().frames, frames);
+        // 記録済みの区間が音声の外に出ないよう、長い記録は縮めない。
+        assert_eq!(open(frames + 10).unwrap().unwrap().frames, frames + 10);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 長さの書かれた音声が記録と違うなら、同じ音声ではない。
+    #[test]
+    fn a_different_length_of_a_measured_audio_is_not_accepted() {
+        let path = std::env::temp_dir().join(format!("app-core-len-{}.jrn", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let format = audio::JournalFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let mut writer = audio::JournalWriter::create(&path, format, 0).unwrap();
+        writer.append(&[0.1; 160]);
+        writer.finish().unwrap();
+        let open = |recorded| AudioTrack::open_recorded(AudioSource::file(&path), recorded);
+        assert!(open(160).unwrap().is_some());
+        assert!(open(161).unwrap().is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn alignment_without_times_is_all_none() {
         let graphemes = text::graphemes("はい");
         assert_eq!(align(&graphemes, &[], &[]), vec![None, None]);
-    }
-}
-
-#[cfg(test)]
-mod feeder_tests {
-    use super::{FileFeeder, Recognizer, mix_down};
-    use std::sync::Mutex;
-
-    /// 渡された（チャンネル数, 値の数）を記録する。
-    struct Seen {
-        keeps: bool,
-        calls: Mutex<Vec<(u16, usize)>>,
-    }
-
-    impl Recognizer for Seen {
-        fn new_session(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
-            self.calls.lock().unwrap().push((1, samples.len()));
-            Ok(())
-        }
-        fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((channels, interleaved.len()));
-            Ok(())
-        }
-        fn keeps_channels(&self) -> bool {
-            self.keeps
-        }
-        fn finish(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn cancel(&self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    fn fed(keeps: bool, channels: u16) -> Vec<(u16, usize)> {
-        let seen = Seen {
-            keeps,
-            calls: Mutex::new(Vec::new()),
-        };
-        let mut feeder = FileFeeder::new(&seen, 16_000, channels).unwrap();
-        let raw = vec![0.1f32; 1_600 * usize::from(channels)];
-        feeder.feed(&seen, &raw).unwrap();
-        feeder.finish(&seen).unwrap();
-        seen.calls.into_inner().unwrap()
-    }
-
-    #[test]
-    fn チャンネルを分ける認識器には多チャンネルのまま渡す() {
-        assert_eq!(fed(true, 2), vec![(2, 3_200)]);
-        // mix の認識器・1 チャンネルの音声は今まで通り mono。
-        assert_eq!(fed(false, 2), vec![(1, 1_600)]);
-        assert_eq!(fed(true, 1), vec![(1, 1_600)]);
-    }
-
-    #[test]
-    fn 既定の多チャンネル供給は平均して_mono_にする() {
-        assert_eq!(mix_down(&[0.2, 0.4, 1.0, 0.0], 2), vec![0.3, 0.5]);
     }
 }
