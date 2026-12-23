@@ -1,10 +1,10 @@
-//! 録音を 24 bit の FLAC に圧縮する（ADR-0003 V-4）。
+//! 録音を 16 bit の FLAC に圧縮する（ADR-0003 V-4）。
 //!
 //! 全体で 1 本の続いた FLAC（固定ブロック長）を、先頭から順に書く。FLAC のフレームは互いに独立なので、
 //! 数百ブロックずつ読んで複数のスレッドで圧縮し、フレーム番号を通し番号に直してつなぐ。
 //! 圧縮したものはその場で復号し、圧縮前の値と一致することを確かめてから書く。
 //!
-//! 24 bit で表せない値（±1.0 を超える・NaN）や FLAC で表せない形式の録音は [`Encoded::Unsupported`]
+//! 16 bit で表せない値（±1.0 を超える・NaN）や FLAC で表せない形式の録音は [`Encoded::Unsupported`]
 //! を返し、呼び出し側が 32 bit float の WAV で残す。
 
 use std::cell::RefCell;
@@ -22,12 +22,12 @@ use crate::{VdocError, VdocErrorKind, VdocResult};
 ///
 /// 圧縮が全く効かなくても 1 フレームが 8 KB を超えない長さにする。symphonia 0.6 は、最後のフレームが
 /// これより大きいと末尾の近くへ頭出しできない（前のアプリで開いたときのため。今の読み手は避けている）。
-const BLOCK_SAMPLES: usize = 2_304;
+const BLOCK_SAMPLES: usize = 3_456;
 /// 1 つのスレッドがまとめて受け持つブロック数。符号化器の番号は 0 から始まるので、
 /// 番号が 1 バイトに収まる 128 未満にする（[`renumber`]）。
 const BLOCKS_PER_TASK: usize = 100;
-const BITS: u32 = 24;
-const SCALE: f64 = 8_388_608.0;
+const BITS: u32 = 16;
+const SCALE: f64 = 32_768.0;
 /// STREAMINFO に書けるフレーム数（36 ビット）とレート（20 ビット）。
 const MAX_FRAMES: u64 = (1 << 36) - 1;
 const MAX_RATE: u32 = (1 << 20) - 1;
@@ -130,7 +130,7 @@ fn header(rate: u32, channels: u8, frames: u64) -> Vec<u8> {
     out
 }
 
-/// 24 bit の整数にする。表せない値なら `None`。
+/// 16 bit の整数にする。表せない値なら `None`。
 #[allow(clippy::cast_possible_truncation)]
 fn quantize(sample: f32) -> Option<i32> {
     // 1.0 ちょうどは整数の形式を変換した音で普通に現れる。1 目盛り下の最大値にする。
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn 長さと形式が違っても_24_bit_に丸めた値がそのまま読める() {
+    fn 長さと形式が違っても_16_bit_に丸めた値がそのまま読める() {
         let stereo = block_len(2) * BLOCKS_PER_TASK;
         for (rate, channels, frames) in [
             (48_000, 2, stereo * 3 + 1),

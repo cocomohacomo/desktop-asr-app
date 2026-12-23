@@ -55,7 +55,7 @@ pub enum AudioPayload {
         frames: u64,
         original_name: Option<String>,
     },
-    /// 録音（ジャーナル）を 24 bit の FLAC にして入れる。表せない音なら 32 bit float の WAV にする。
+    /// 録音（ジャーナル）を 16 bit の FLAC にして入れる。表せない音なら 32 bit float の WAV にする。
     Recording { source: AudioSource },
 }
 

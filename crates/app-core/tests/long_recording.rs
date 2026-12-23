@@ -1,4 +1,4 @@
-//! 4 GB を超える録音（48 kHz ステレオで約 3 時間 6 分から）を、録音から書き出しまで通す。
+//! 4 GB を超える録音（16 kHz ステレオの録音ファイルで約 9 時間 19 分から）を、録音から書き出しまで通す。
 //!
 //! 空き容量を約 18 GB 使うので通常は実行しない:
 //! `cargo test --release -p app-core --test long_recording -- --ignored`
@@ -16,18 +16,19 @@ use contract::{AsrState, Command, CommandResult, CoreEvent, RecordingState};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
-const HERTZ: u32 = 48_000;
+/// 録音に残るレートと同じにして、変換なしで値を照合する。
+const HERTZ: u32 = 16_000;
 const RATE: usize = HERTZ as usize;
-/// 3 時間 10 分。
-const SECONDS: usize = 3 * 3_600 + 10 * 60;
+/// 9 時間 30 分。
+const SECONDS: usize = 9 * 3_600 + 30 * 60;
 const FRAMES: u64 = (SECONDS * RATE) as u64;
 /// 音の繰り返しの長さ（1 秒と割り切れない長さにして、位置のずれを見つける）。
-const PERIOD: usize = 47_981;
+const PERIOD: usize = 31_981;
 
 /// フレーム `frame` の左右の値。
 #[allow(clippy::cast_precision_loss)]
 fn value(frame: usize) -> [f32; 2] {
-    let v = (frame % PERIOD) as f32 / 65_536.0;
+    let v = (frame % PERIOD) as f32 / 32_768.0;
     [v, -v]
 }
 
