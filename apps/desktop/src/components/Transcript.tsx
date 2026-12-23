@@ -17,6 +17,7 @@ import {
   type CSSProperties,
   type ClipboardEvent,
   type KeyboardEvent,
+  type RefObject,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -268,7 +269,10 @@ function SegmentText({
   onActivate,
   onJoin,
   crossSelect,
+  drafts,
 }: {
+  /** 未確定の入力を確定する関数の置き場（発話の id ごと）。 */
+  drafts: Map<string, () => Promise<boolean>>;
   crossSelect: CrossSelect;
   /** 先頭の Backspace・末尾の Delete で隣と結合する。未確定の入力があれば text に渡す。 */
   onJoin: (segment: SegmentView, direction: -1 | 1, text: string | null) => void;
@@ -323,6 +327,31 @@ function SegmentText({
     }
     paintTextRuns(host, segment, runs, suggestionsRef.current);
   }, [segment, runs]);
+
+  /** 未確定の入力を確定する。変わっていなければ何もしない。 */
+  const commitDraft = async () => {
+    const host = ref.current;
+    if (!host) return true;
+    const next = editablePlainText(host);
+    if (next === segment.text) {
+      dirty.current = false;
+      onDirtyRef.current(segment.id, false);
+      return true;
+    }
+    pending.current = next;
+    const ok = await onCommitRef.current(segment, next);
+    if (!ok) pending.current = null;
+    return ok;
+  };
+  const commitDraftRef = useRef(commitDraft);
+  commitDraftRef.current = commitDraft;
+  useEffect(() => {
+    const commit = () => commitDraftRef.current();
+    drafts.set(segment.id, commit);
+    return () => {
+      if (drafts.get(segment.id) === commit) drafts.delete(segment.id);
+    };
+  }, [drafts, segment.id]);
 
   const moveCaret = (step: -1 | 1) => {
     const host = ref.current;
@@ -406,16 +435,7 @@ function SegmentText({
         });
         if (action.type === "commit") {
           event.preventDefault();
-          const next = editablePlainText(host);
-          if (next === segment.text) {
-            dirty.current = false;
-            onDirtyRef.current(segment.id, false);
-            return;
-          }
-          pending.current = next;
-          void onCommitRef.current(segment, next).then((ok) => {
-            if (!ok) pending.current = null;
-          });
+          void commitDraft();
           return;
         }
         if (action.type === "restore") {
@@ -482,6 +502,8 @@ export interface TranscriptProps {
   banner?: ReactNode;
   /** 確定していない下書きの有無が変わった。 */
   onEditingChange?: (editing: boolean) => void;
+  /** 未確定の入力をすべて確定する関数を渡す（元に戻すの前に使う）。断られたら false。 */
+  commitDraftsRef?: RefObject<(() => Promise<boolean>) | null>;
   /** 段落頭の名前（Ctrl・Shift＋クリック）で選んだ発話（ショートカットの対象, 親が持つ）。 */
   selectedSegments?: ReadonlySet<string>;
   onSelectedSegmentsChange?: (next: Set<string>) => void;
@@ -517,6 +539,7 @@ export function Transcript({
   title,
   banner,
   onEditingChange,
+  commitDraftsRef,
   selectedSegments = NO_SELECTION,
   onSelectedSegmentsChange,
   onRenameParagraph,
@@ -618,6 +641,24 @@ export function Transcript({
   };
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
+  const drafts = useRef(new Map<string, () => Promise<boolean>>()).current;
+  useEffect(() => {
+    if (!commitDraftsRef) return undefined;
+    commitDraftsRef.current = async () => {
+      for (const id of [...dirtyIds.current]) {
+        const commit = drafts.get(id);
+        const revision = docRef.current?.docRevision ?? 0;
+        if (!commit) continue;
+        if (!(await commit())) return false;
+        // 次の確定と「元に戻す」は、この確定が文書に入ってから送る。
+        if (dirtyIds.current.has(id)) await documentAtLeast(revision + 1);
+      }
+      return true;
+    };
+    return () => {
+      commitDraftsRef.current = null;
+    };
+  });
 
   // 発話がアクティブになったら（キャレットが別の発話へ移ったら）、その発話を表示範囲の中央へ送る。
   // マウスを押しているあいだ（範囲選択のドラッグ中）は動かさず、離したときに選択が無ければ送る。
@@ -1444,6 +1485,7 @@ export function Transcript({
                       suggestions={suggestionUi.current}
                       caretGoal={caretGoal}
                       crossSelect={crossSelection.select}
+                      drafts={drafts}
                       onCommit={(current, text) => commitText(current, text)}
                       onDirty={noteDirty}
                       onJoin={(current, direction, text) =>

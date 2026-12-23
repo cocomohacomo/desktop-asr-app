@@ -117,9 +117,18 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (now && predicate(now)) resolve(now);
       else statusWaiters.current.push({ predicate, resolve });
     });
+  /** 本文の未確定の入力を確定する関数（編集画面が出ているときだけ入る）。 */
+  const commitDraftsRef = useRef<(() => Promise<boolean>) | null>(null);
+  /** 未確定の入力を確定してから進む（入力したまま保存・終了・移動しても失わない）。断られたら進まない。 */
+  const afterDrafts = (next: () => void) => {
+    void (commitDraftsRef.current?.() ?? Promise.resolve(true)).then((ok) => {
+      if (ok) next();
+    });
+  };
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
-    return backend.onCloseRequested(() => {
+    return backend.onCloseRequested(async () => {
+      await commitDraftsRef.current?.();
       const reasons = closeBlockers(closeState.current.status, closeState.current.batch);
       if (reasons.length === 0) void backend.confirmClose?.();
       else setCloseReasons(reasons);
@@ -564,10 +573,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           backend={backend}
           session={session}
           versionNote={versionNote}
-          onSave={() => void onSave()}
-          onSaveAs={onSaveAs}
-          onGoHome={() => setScreen("home")}
-          onOpenLibraries={(tab) => openLibraries(tab, "editor")}
+          onSave={() => afterDrafts(onSave)}
+          commitDraftsRef={commitDraftsRef}
+          onSaveAs={() => afterDrafts(onSaveAs)}
+          onGoHome={() => afterDrafts(() => setScreen("home"))}
+          onOpenLibraries={(tab) => afterDrafts(() => openLibraries(tab, "editor"))}
           askPath={(kind) => askPath(kind)}
           askExportPath={askExportPath}
           leftovers={session.leftovers}

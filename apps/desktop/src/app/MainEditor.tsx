@@ -7,7 +7,7 @@ import type {
   RecoveryView,
 } from "@desktop-asr/contract";
 import { Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
@@ -114,6 +114,8 @@ export interface MainEditorProps {
   asrSettingsRequest?: number;
   /** 録音を始める（内容のある文書なら、保存の確認をしてから新しい文書で始める）。 */
   onStartRecording?: () => void;
+  /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
+  commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
 }
 
 /**
@@ -133,6 +135,7 @@ export function MainEditor({
   recoveries,
   asrSettingsRequest = 0,
   onStartRecording,
+  commitDraftsRef,
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
@@ -287,6 +290,11 @@ export function MainEditor({
     [session.keyBindings],
   );
   const [editingDraft, setEditingDraft] = useState(false);
+  /** 元に戻す。未確定の入力があれば先に確定し、その入力から戻す（やり直しで復元できる）。 */
+  const undo = async () => {
+    if (commitDraftsRef.current && !(await commitDraftsRef.current())) return;
+    await session.run({ type: "Undo" });
+  };
   const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
   const previousSave = useRef<SaveSnapshot | undefined>(undefined);
   const saveState = session.status?.save.state;
@@ -909,7 +917,7 @@ export function MainEditor({
         onSave();
         return;
       case "undo":
-        void session.run({ type: "Undo" });
+        void undo();
         return;
       case "redo":
         void session.run({ type: "Redo" });
@@ -1110,7 +1118,7 @@ export function MainEditor({
           projectTitle={session.project?.metadata?.title ?? null}
           onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
-          canUndo={session.canUndo}
+          canUndo={session.canUndo || editingDraft}
           canRedo={session.canRedo}
           undoLabel={session.undoLabel}
           redoLabel={session.redoLabel}
@@ -1121,7 +1129,7 @@ export function MainEditor({
           onSave={onSave}
           onSaveAs={onSaveAs}
           onExport={session.document ? () => setExportOpen(true) : undefined}
-          onUndo={() => void session.run({ type: "Undo" })}
+          onUndo={() => void undo()}
           onRedo={() => void session.run({ type: "Redo" })}
           onGoHome={onGoHome}
           onToggleSearch={() => (find.open ? closeFind(false) : openFind())}
@@ -1235,6 +1243,7 @@ export function MainEditor({
               followSegmentId={session.followSegmentId}
               onUserScrollTranscript={session.clearFollowSegment}
               onEditingChange={setEditingDraft}
+              commitDraftsRef={commitDraftsRef}
               selectedSegments={selectedSegments}
               onSelectedSegmentsChange={setSelectedSegments}
               onRenameParagraph={renameParagraph}
