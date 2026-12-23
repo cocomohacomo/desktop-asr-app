@@ -77,6 +77,19 @@ pub fn retry_transient<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T
 /// やり直しの間隔（合計 210 ms）。
 pub const RETRY_DELAYS_MS: [u64; 3] = [10, 40, 160];
 
+/// 1 つのファイルを 4 GB までしか置けない保存先（FAT32 の USB メモリなど）で書けなくなったときの案内。
+///
+/// Windows はこのときも「空き容量が足りません」(112) を返すので、書けた大きさで見分ける。
+/// `written` は失敗したファイルに書けていた大きさ。
+pub fn single_file_limit(written: u64) -> Option<&'static str> {
+    const LIMIT: u64 = 1 << 32;
+    // 書き込みはまとめて行うので、限界の少し手前で止まる。
+    (LIMIT - (2 << 20)..LIMIT).contains(&written).then_some(
+        "保存先に 4 GB を超えるファイルを置けません。FAT32 形式の USB メモリなどは 1 つのファイルが 4 GB までです。\
+         NTFS か exFAT 形式の保存先を選んでください",
+    )
+}
+
 /// 分類した説明（種類の文言と OS の説明）。
 pub fn describe(error: &io::Error) -> String {
     format!("{}（{error}）", StorageProblem::of(error).label())
@@ -114,6 +127,19 @@ mod tests {
         });
         assert!(busy.is_err());
         assert_eq!(calls, RETRY_DELAYS_MS.len() + 1);
+    }
+
+    #[test]
+    fn only_a_file_cut_just_below_4gb_is_the_single_file_limit() {
+        for (written, limited) in [
+            (0, false),
+            ((1 << 32) - (3 << 20), false),
+            ((1 << 32) - (1 << 20), true),
+            ((1 << 32) - 1, true),
+            (1 << 32, false),
+        ] {
+            assert_eq!(single_file_limit(written).is_some(), limited, "{written}");
+        }
     }
 
     #[test]

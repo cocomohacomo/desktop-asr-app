@@ -16,7 +16,7 @@
 |---|---|---|---|
 | `manifest.json` | Deflate | ○ | 形式名・版・`createdBy`/`updatedBy`（アプリ名と版）・`createdAt`/`updatedAt`（UTC ISO 8601）・`entries`（他の全エントリの `path`・展開後の `size`・`sha256`・`compression`・`required`） |
 | `project.json` | Deflate | ○ | `projectId`（Id16）、`title`、`sampleRate`（文書の時間軸）、`audio`（`entry`・`sampleRate`・`channels`・`frames`・`originalName`） |
-| `audio/original.<ext>` | **Stored** | 音声があれば○ | 原本音声のバイト列（取り込んだファイルをそのまま。録音は 32 bit float の WAV） |
+| `audio/original.<ext>` | **Stored** | 音声があれば○ | 原本音声のバイト列（取り込んだファイルをそのまま。録音は 32 bit float の WAV。4 GB を超えるときは RF64） |
 | `chunks/chunks.json` | Deflate | ○ | Chunk（`id`・`start`・`end`、開始順） |
 | `transcript/transcript.json` | Deflate | ○ | Segment（本文順。`id`・`start`・`end`・`precision`（`segment`/`chunk`）・`language`・`edited`・`text`・`speakers`（書記素位置の `from`・`len`・`speaker`、先頭から隙間なく全文字を覆う）） |
 | `transcript/alignment.json` | Deflate | ○ | 文字時刻（`segmentId` ごとに書記素 `index`・`start`・任意の `end`）。時刻の無い文字は載せない（推測しない, 16.34.6） |
@@ -103,7 +103,7 @@
 | V-1 | 失敗した保存の一時ファイル | 消す（強制終了で残ったものは §7 で回収する）。中身はメモリ上の文書と元のファイルから作ったもので、それらは残っている。元の .vdoc・録音ジャーナル・取り込んだ音声は消さない | 16.34.16 |
 | V-2 | 知らない項目の保持範囲 | Manifest と各 JSON の最上位の知らない項目、Manifest に載った知らないエントリを残す。Segment など要素の中の知らない項目は残さない（編集で要素を作り直すため） | 16.34.4 |
 | V-3 | Manifest に無いエントリ | 安全でないとして拒否する（チェックサムで守れない中身を受け入れない） | 16.34.4, 16.34.17 |
-| V-4 | 録音の原本形式 | 32 bit float の WAV（ジャーナルの値をそのまま）。4 GB を超える録音は保存できない（RF64 は後続） | 16.18.1 |
+| V-4 | 録音の原本形式 | 32 bit float の WAV（ジャーナルの値をそのまま）。4 GB を超える録音は、WAV を 64 ビットの大きさに広げた RF64（EBU Tech 3306）にする。エントリ名は `audio/original.wav` のまま、版も 1.7 のまま（4 GB までの録音のバイト列は変わらない）。RF64 を読めない前のアプリは、この文書を「音声を読めません」として開かず、変更もしない | 16.18.1 |
 | V-5 | 取り込み・録音開始とプロジェクト | 音声 1 件につき .vdoc 1 件として、新しいプロジェクトを始める。未保存の変更があれば `UnsavedChanges` で拒否し、破棄の確認は `NewProject { discardUnsaved }` で行う | 3章, 4.5 |
 | V-6 | 保存先の外部更新の検出 | 大きさと更新時刻で比べる（チェックサムは読み込み時に検査済み）。共有フォルダでのロック・所有者の検証は後続 | 16.34.14 |
 | V-7 | Revision の差分の単位 | ファイル単位（変わらないファイルは中身を共有、変わったファイルは全体を持つ）。各 Revision を単独で復元でき、枝刈りで基点が壊れない。Segment 単位の差分と定期スナップショットの間隔は、長時間の文書でのベンチマーク後に決める | 16.34.7 |
