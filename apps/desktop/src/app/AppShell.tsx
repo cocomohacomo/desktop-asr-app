@@ -42,7 +42,7 @@ type PromptKind =
       suggested?: string;
       filter?: { label: string; extensions: readonly string[] } | null;
     }
-  | { type: "passphrase" }
+  | { type: "passphrase"; purpose: "backup" | "restore" }
   | null;
 
 type Screen = "home" | "editor" | "libraries" | "batch";
@@ -117,9 +117,18 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (now && predicate(now)) resolve(now);
       else statusWaiters.current.push({ predicate, resolve });
     });
+  /** 本文の未確定の入力を確定する関数（編集画面が出ているときだけ入る）。 */
+  const commitDraftsRef = useRef<(() => Promise<boolean>) | null>(null);
+  /** 未確定の入力を確定してから進む（入力したまま保存・終了・移動しても失わない）。断られたら進まない。 */
+  const afterDrafts = (next: () => void) => {
+    void (commitDraftsRef.current?.() ?? Promise.resolve(true)).then((ok) => {
+      if (ok) next();
+    });
+  };
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
-    return backend.onCloseRequested(() => {
+    return backend.onCloseRequested(async () => {
+      await commitDraftsRef.current?.();
       const reasons = closeBlockers(closeState.current.status, closeState.current.batch);
       if (reasons.length === 0) void backend.confirmClose?.();
       else setCloseReasons(reasons);
@@ -371,6 +380,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   /** 同名のファイルがあるときの上書き確認（OS のダイアログは自分で確かめる）。 */
   const [overwritePath, setOverwritePath] = useState<string | null>(null);
   const chooseImportSave = async () => {
+    if (importBatch) {
+      const folder = await askPath("batchOutput");
+      if (!folder) return;
+      setImportSaveFallback(false);
+      setImportSavePath(folder);
+      return;
+    }
     const name = importInspection?.fileName ?? "無題";
     const picked = await backend.choosePaths?.(
       PATH_KINDS.saveAs,
@@ -557,10 +573,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           backend={backend}
           session={session}
           versionNote={versionNote}
-          onSave={() => void onSave()}
-          onSaveAs={onSaveAs}
-          onGoHome={() => setScreen("home")}
-          onOpenLibraries={(tab) => openLibraries(tab, "editor")}
+          onSave={() => afterDrafts(onSave)}
+          commitDraftsRef={commitDraftsRef}
+          onSaveAs={() => afterDrafts(onSaveAs)}
+          onGoHome={() => afterDrafts(() => setScreen("home"))}
+          onOpenLibraries={(tab) => afterDrafts(() => openLibraries(tab, "editor"))}
           askPath={(kind) => askPath(kind)}
           askExportPath={askExportPath}
           leftovers={session.leftovers}
@@ -590,7 +607,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           nav={workspaceNav}
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
-          askPassphrase={() => askPrompt({ type: "passphrase" })}
+          askPassphrase={(purpose) => askPrompt({ type: "passphrase", purpose })}
           backend={backend}
           status={session.status}
           keyBindings={session.keyBindings}
@@ -661,7 +678,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           title="アプリを終了しますか？"
           body={
             closeBusy
-              ? "保存しています。終わったら閉じます…"
+              ? "文字起こしの残りと保存を済ませています。終わったら閉じます…"
               : [...closeReasons, ...(closeError ? [closeError] : [])].join("\n")
           }
           confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
@@ -729,11 +746,15 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       {prompt && promptResolver && prompt.type === "passphrase" && (
         <PromptDialog
           title="声紋バックアップのパスフレーズ"
-          body="8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+          body={
+            prompt.purpose === "restore"
+              ? "このバックアップを作ったときのパスフレーズを入力してください。"
+              : "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+          }
           label="パスフレーズ"
           allowEmpty
           initialValue=""
-          confirmLabel="バックアップ"
+          confirmLabel={prompt.purpose === "restore" ? "復元" : "バックアップ"}
           onCancel={() => {
             promptResolver(null);
             setPromptResolver(null);

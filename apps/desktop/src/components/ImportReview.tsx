@@ -6,6 +6,7 @@ import {
   VERDICT_LABEL,
   canImport,
   formatBytes,
+  sourceFolder,
   suggestedProjectName,
 } from "../app/importFlow.ts";
 import { META_LINE_MAX } from "../app/projectMetadata.ts";
@@ -68,10 +69,12 @@ export function ImportReview({
   const verdictClass =
     inspection === null ? styles.badgeInfo : ready ? styles.badgeOk : styles.badgeError;
   const rate = inspection?.sampleRate ?? null;
+  const first = paths[0];
+  const inSourceFolder =
+    first !== undefined && (single ? sourceFolder(savePath ?? "") : savePath) === sourceFolder(first);
   const titleTooLong = [...title].length > META_LINE_MAX;
   // 選んだら確認が見えるところまで送る（カードの下に出るので、画面の外になりやすい）。
   const ref = useRef<HTMLElement>(null);
-  const first = paths[0];
   useEffect(() => {
     ref.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [first, paths.length]);
@@ -156,7 +159,7 @@ export function ImportReview({
       </dl>
       <div className={styles.row}>
         <Button onClick={onChooseSave}>{single ? "別の保存先を選ぶ" : "別のフォルダを選ぶ"}</Button>
-        {savePath && (
+        {savePath && (saveFallback || inSourceFolder) && (
           <span className={`${styles.badge} ${styles.badgeOk}`}>
             {saveFallback ? "一時フォルダ" : "ファイルと同じフォルダ"}
           </span>

@@ -17,6 +17,7 @@ import {
   type CSSProperties,
   type ClipboardEvent,
   type KeyboardEvent,
+  type RefObject,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -254,6 +255,23 @@ function adoptCrossSelection(host: HTMLElement, select: CrossSelect) {
 }
 
 /**
+ * 未確定の入力を確定する関数を置き場へ入れ、外す関数を返す。
+ * どちらも発話が消えるまで残る。部品の中で作ると、発話が現れたときの文書全体を抱え込み、
+ * 発話が増えるほどメモリを使う（3 時間の文字起こしで数百 MB）ので、部品の外で作る。
+ */
+function registerDraft(
+  drafts: Map<string, () => Promise<boolean>>,
+  segmentId: string,
+  latest: RefObject<() => Promise<boolean>>,
+): () => void {
+  const commit = () => latest.current();
+  drafts.set(segmentId, commit);
+  return () => {
+    if (drafts.get(segmentId) === commit) drafts.delete(segmentId);
+  };
+}
+
+/**
  * 発話本文。クリックでその位置にキャレットを置き、ドラッグで範囲を選ぶ。
  * Enter で確定、Esc で編集開始時の本文へ戻す。操作ボタンは出さない。
  */
@@ -268,7 +286,10 @@ function SegmentText({
   onActivate,
   onJoin,
   crossSelect,
+  drafts,
 }: {
+  /** 未確定の入力を確定する関数の置き場（発話の id ごと）。 */
+  drafts: Map<string, () => Promise<boolean>>;
   crossSelect: CrossSelect;
   /** 先頭の Backspace・末尾の Delete で隣と結合する。未確定の入力があれば text に渡す。 */
   onJoin: (segment: SegmentView, direction: -1 | 1, text: string | null) => void;
@@ -323,6 +344,28 @@ function SegmentText({
     }
     paintTextRuns(host, segment, runs, suggestionsRef.current);
   }, [segment, runs]);
+
+  /** 未確定の入力を確定する。変わっていなければ何もしない。 */
+  const commitDraft = async () => {
+    const host = ref.current;
+    if (!host) return true;
+    const next = editablePlainText(host);
+    if (next === segment.text) {
+      dirty.current = false;
+      onDirtyRef.current(segment.id, false);
+      return true;
+    }
+    pending.current = next;
+    const ok = await onCommitRef.current(segment, next);
+    if (!ok) pending.current = null;
+    return ok;
+  };
+  const commitDraftRef = useRef(commitDraft);
+  commitDraftRef.current = commitDraft;
+  useEffect(
+    () => registerDraft(drafts, segment.id, commitDraftRef),
+    [drafts, segment.id],
+  );
 
   const moveCaret = (step: -1 | 1) => {
     const host = ref.current;
@@ -406,16 +449,7 @@ function SegmentText({
         });
         if (action.type === "commit") {
           event.preventDefault();
-          const next = editablePlainText(host);
-          if (next === segment.text) {
-            dirty.current = false;
-            onDirtyRef.current(segment.id, false);
-            return;
-          }
-          pending.current = next;
-          void onCommitRef.current(segment, next).then((ok) => {
-            if (!ok) pending.current = null;
-          });
+          void commitDraft();
           return;
         }
         if (action.type === "restore") {
@@ -482,6 +516,8 @@ export interface TranscriptProps {
   banner?: ReactNode;
   /** 確定していない下書きの有無が変わった。 */
   onEditingChange?: (editing: boolean) => void;
+  /** 未確定の入力をすべて確定する関数を渡す（元に戻すの前に使う）。断られたら false。 */
+  commitDraftsRef?: RefObject<(() => Promise<boolean>) | null>;
   /** 段落頭の名前（Ctrl・Shift＋クリック）で選んだ発話（ショートカットの対象, 親が持つ）。 */
   selectedSegments?: ReadonlySet<string>;
   onSelectedSegmentsChange?: (next: Set<string>) => void;
@@ -517,6 +553,7 @@ export function Transcript({
   title,
   banner,
   onEditingChange,
+  commitDraftsRef,
   selectedSegments = NO_SELECTION,
   onSelectedSegmentsChange,
   onRenameParagraph,
@@ -597,6 +634,8 @@ export function Transcript({
     nextIdBefore: string | null;
     textLengthBefore: number;
   } | null>(null);
+  /** 選択の置き換えが文書に届くまでに打たれた文字（待っていなければ null）。 */
+  const typedAhead = useRef<string | null>(null);
   const dirtyIds = useRef(new Set<string>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment, onEditNote });
@@ -616,6 +655,24 @@ export function Transcript({
   };
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
+  const drafts = useRef(new Map<string, () => Promise<boolean>>()).current;
+  useEffect(() => {
+    if (!commitDraftsRef) return undefined;
+    commitDraftsRef.current = async () => {
+      for (const id of [...dirtyIds.current]) {
+        const commit = drafts.get(id);
+        const revision = docRef.current?.docRevision ?? 0;
+        if (!commit) continue;
+        if (!(await commit())) return false;
+        // 次の確定と「元に戻す」は、この確定が文書に入ってから送る。
+        if (dirtyIds.current.has(id)) await documentAtLeast(revision + 1);
+      }
+      return true;
+    };
+    return () => {
+      commitDraftsRef.current = null;
+    };
+  });
 
   // 発話がアクティブになったら（キャレットが別の発話へ移ったら）、その発話を表示範囲の中央へ送る。
   // マウスを押しているあいだ（範囲選択のドラッグ中）は動かさず、離したときに選択が無ければ送る。
@@ -708,8 +765,12 @@ export function Transcript({
     );
     if (!host) return;
     pendingCaret.current = null;
+    const typed = typedAhead.current;
+    typedAhead.current = null;
+    if (typed !== null) crossSelection.exit();
     if (pending.kind === "after") placeCaret(host, "start");
     else placeCaretAt(host, pending.codeUnit);
+    if (typed) host.ownerDocument.execCommand("insertText", false, typed);
   }, [document]);
 
   // 話者の変更などで発話が別の段落へ移ると、その要素は作り直されてフォーカスが外れる。
@@ -818,6 +879,25 @@ export function Transcript({
     const ids = new Set(segmentsInSpan(document.segments, range));
     if (document.segments.some((s) => ids.has(s.id) && s.locked)) return false;
     clearAutoReplaceHints();
+    // 文書が更新されると DOM の選択は別の範囲を指す。結果を待たずに外し、続きの入力が
+    // その範囲を消さないようにする。続きは溜めておき、置き換えた文字の後ろへ入れる。
+    const selection = window.getSelection();
+    const selected =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
+    selection?.removeAllRanges();
+    const first = document.segments.find((s) => s.id === range.start.segmentId);
+    const token = {};
+    typedAhead.current = "";
+    pendingCaret.current = {
+      token,
+      kind: "offset",
+      segmentId: range.start.segmentId,
+      codeUnit:
+        graphemes(first?.text ?? "").slice(0, range.start.offset).join("").length +
+        text.replaceAll(/\r?\n/g, "").length,
+      nextIdBefore: null,
+      textLengthBefore: -1,
+    };
     const result = await latest.current.onCommand({
       type: "CommitSegmentEdit",
       // 範囲を取った時点の版（IME の変換中に届いた更新の上に、ずれた位置で書かない, S3-002）。
@@ -825,7 +905,19 @@ export function Transcript({
       baseDocRevision: baseRevision ?? document.docRevision,
       ops: [spanEditOp(range, text)],
     });
-    if (result.status !== "rejected") window.getSelection()?.removeAllRanges();
+    if (result.status === "rejected") {
+      if (pendingCaret.current?.token === token) pendingCaret.current = null;
+      typedAhead.current = null;
+      if (selected) selection?.addRange(selected);
+      return true;
+    }
+    // 発話ごと消えて置く先が無いときは、待つのをやめる。
+    await documentAtLeast(document.docRevision + 1);
+    if (pendingCaret.current?.token === token) {
+      pendingCaret.current = null;
+      typedAhead.current = null;
+      crossSelection.exit();
+    }
     return true;
   };
 
@@ -1154,6 +1246,13 @@ export function Transcript({
     if (event.key !== "Backspace" && event.key !== "Delete" && !printable) {
       return;
     }
+    if (typedAhead.current !== null) {
+      event.preventDefault();
+      typedAhead.current = printable
+        ? typedAhead.current + event.key
+        : typedAhead.current.slice(0, -1);
+      return;
+    }
     if (!currentSelectionSpan()) return;
     event.preventDefault();
     void editSelection(printable ? event.key : "");
@@ -1400,6 +1499,7 @@ export function Transcript({
                       suggestions={suggestionUi.current}
                       caretGoal={caretGoal}
                       crossSelect={crossSelection.select}
+                      drafts={drafts}
                       onCommit={(current, text) => commitText(current, text)}
                       onDirty={noteDirty}
                       onJoin={(current, direction, text) =>
