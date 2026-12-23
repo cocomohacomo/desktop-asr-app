@@ -21,9 +21,7 @@ use editing::DocumentChange;
 use asr_adapter::AsrEvent;
 
 use crate::core::{Core, reject_code};
-use crate::recognition::{
-    EngineAvailability, RecognitionInput, StartedJob, final_chars, to_sample,
-};
+use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
 
 /// 前・対象・後の各区間の最短の長さ（秒）。短ければ隣の音声区間へ広げる（16.2, ADR-0002 I-11）。
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
@@ -217,29 +215,18 @@ impl Core {
                 "再認識する音声がありません。",
             ));
         };
-        let (source, rate, frames) = (audio.source.clone(), audio.sample_rate, audio.frames);
-        let samples = audio.asr_samples.clone();
-        let min_len = u64::from(rate) * u64::from(MIN_CONTEXT_SECONDS);
-        let plan = plan_recognition_moving(self.document(), frames, target, min_len, moved)
+        let min_len = u64::from(audio.sample_rate) * u64::from(MIN_CONTEXT_SECONDS);
+        let plan = plan_recognition_moving(self.document(), audio.frames, target, min_len, moved)
             .map_err(|e| {
-                let code = if e.kind == ErrorKind::InvalidRange {
-                    RejectCode::NoValidTime
-                } else {
-                    reject_code(e.kind)
-                };
-                rejected(code, e.message)
-            })?;
-        let input = plan.window.input_range();
-        let (start, end) = (input.start().0, input.end().0);
-        let slice = samples.and_then(|samples| {
-            let range = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
-            samples.get(range).map(Into::into)
-        });
-        // メモリ上の 16 kHz mono（取り込みの時間軸と同じ）なら、その区間だけを渡す。
-        let input = match slice {
-            Some(samples) => RecognitionInput::Samples(samples),
-            None => RecognitionInput::FileRange { source, start, end },
-        };
+            let code = if e.kind == ErrorKind::InvalidRange {
+                RejectCode::NoValidTime
+            } else {
+                reject_code(e.kind)
+            };
+            rejected(code, e.message)
+        })?;
+        let range = plan.window.input_range();
+        let input = audio.input_range(range.start().0, range.end().0);
         let job = self.new_job();
         self.recognition.rerecognition = Some(ReRecognition {
             plan,

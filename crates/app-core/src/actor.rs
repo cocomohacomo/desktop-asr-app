@@ -3074,34 +3074,8 @@ fn feed(
     stop: &AtomicBool,
     finalize_on_stop: &AtomicBool,
 ) -> Result<(), String> {
-    const STEP: usize = asr_adapter::SAMPLE_RATE;
-    let input = if let RecognitionInput::Continued { seconds, rest } = input {
-        recognizer.new_session_at(*seconds)?;
-        rest.as_ref()
-    } else {
-        recognizer.new_session()?;
-        input
-    };
-    let fed = match input {
-        RecognitionInput::Continued { .. } => Err("音声の続きの指定が重なっています。".into()),
-        RecognitionInput::Samples(samples) => {
-            let mut result = Ok(());
-            for piece in samples.chunks(STEP) {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Err(error) = recognizer.feed(piece.to_vec()) {
-                    result = Err(error);
-                    break;
-                }
-            }
-            result
-        }
-        RecognitionInput::File(source) => feed_file(recognizer, source, 0, u64::MAX, stop),
-        RecognitionInput::FileRange { source, start, end } => {
-            feed_file(recognizer, source, *start, *end, stop)
-        }
-    };
+    let mut proceed = |_| !stop.load(Ordering::Acquire);
+    let fed = crate::feeding::supply(recognizer, input, &mut proceed, &|_| {});
     if stop.load(Ordering::Acquire) {
         if finalize_on_stop.load(Ordering::Acquire) {
             // Shutdown is not an explicit cancellation. Flush samples already accepted
@@ -3123,37 +3097,6 @@ fn audio_cache_failed(reason: &str) -> CoreEvent {
             "{reason}。音声は .vdoc から直接読みます（保存先との接続が切れると音声を読めなくなります）。"
         ),
     }
-}
-
-/// 音声ファイルの `start..end`（原本のフレーム）を 16 kHz へ変換しながら供給する。
-fn feed_file(
-    recognizer: &dyn Recognizer,
-    source: &audio::AudioSource,
-    start: u64,
-    end: u64,
-    stop: &AtomicBool,
-) -> Result<(), String> {
-    let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
-    let mut feeder =
-        crate::recognition::FileFeeder::new(recognizer, reader.sample_rate(), reader.channels())?;
-    let frames = u64::from(reader.sample_rate());
-    let (mut position, mut raw) = (start, Vec::new());
-    while position < end {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        raw.clear();
-        let want = usize::try_from(frames.min(end - position)).unwrap_or(usize::MAX);
-        let n = reader
-            .read_at(position, want, &mut raw)
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        position += n as u64;
-        feeder.feed(recognizer, &raw)?;
-    }
-    feeder.finish(recognizer)
 }
 
 /// 認識器の呼び出しを panic から守る。落ちたらアクターへ知らせ（作り直す）、失敗として返す。
