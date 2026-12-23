@@ -53,6 +53,39 @@ describe("saveThenClose", () => {
     expect(f.sent).toEqual(["StopRecording", "Save"]);
   });
 
+  it("録音の最後の文字起こしが終わってから保存する", async () => {
+    const running = (save: StatusView["save"]["state"]): StatusView => ({
+      ...withState("idle", save),
+      asr: { state: "running", progress: { kind: "indeterminate" }, resumable: false },
+    });
+    const f = fake(withState("recording", "dirty"), { status: "accepted" }, [
+      running("dirty"),
+      withState("idle", "dirty"),
+      withState("idle", "saving"),
+      // 保存の直後に再認識が始まった: 待って保存し直す。
+      running("saved"),
+      withState("idle", "dirty"),
+      withState("idle", "saving"),
+      withState("idle", "saved"),
+    ]);
+    await expect(saveThenClose(f.deps)).resolves.toEqual({ ok: true });
+    expect(f.sent).toEqual(["StopRecording", "Save", "Save"]);
+  });
+
+  it("文字起こしが上限までに終わらなければ、そこまでを保存して閉じる", async () => {
+    const status: StatusView = {
+      ...withState("idle", "saved"),
+      asr: { state: "running", progress: { kind: "indeterminate" }, resumable: false },
+    };
+    const f = fake(status, { status: "accepted" }, []);
+    const waitFor = (pred: (s: StatusView) => boolean) =>
+      pred(status) ? Promise.resolve(status) : new Promise<StatusView>(() => {});
+    await expect(saveThenClose({ ...f.deps, waitFor, finishLimitMs: 5 })).resolves.toEqual({
+      ok: true,
+    });
+    expect(f.sent).toEqual(["Save"]);
+  });
+
   it("保存に失敗したら閉じない", async () => {
     const f = fake(withState("idle", "dirty"), { status: "accepted" }, [
       withState("idle", "saving"),
