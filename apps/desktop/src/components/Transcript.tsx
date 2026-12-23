@@ -255,6 +255,23 @@ function adoptCrossSelection(host: HTMLElement, select: CrossSelect) {
 }
 
 /**
+ * 未確定の入力を確定する関数を置き場へ入れ、外す関数を返す。
+ * どちらも発話が消えるまで残る。部品の中で作ると、発話が現れたときの文書全体を抱え込み、
+ * 発話が増えるほどメモリを使う（3 時間の文字起こしで数百 MB）ので、部品の外で作る。
+ */
+function registerDraft(
+  drafts: Map<string, () => Promise<boolean>>,
+  segmentId: string,
+  latest: RefObject<() => Promise<boolean>>,
+): () => void {
+  const commit = () => latest.current();
+  drafts.set(segmentId, commit);
+  return () => {
+    if (drafts.get(segmentId) === commit) drafts.delete(segmentId);
+  };
+}
+
+/**
  * 発話本文。クリックでその位置にキャレットを置き、ドラッグで範囲を選ぶ。
  * Enter で確定、Esc で編集開始時の本文へ戻す。操作ボタンは出さない。
  */
@@ -345,13 +362,10 @@ function SegmentText({
   };
   const commitDraftRef = useRef(commitDraft);
   commitDraftRef.current = commitDraft;
-  useEffect(() => {
-    const commit = () => commitDraftRef.current();
-    drafts.set(segment.id, commit);
-    return () => {
-      if (drafts.get(segment.id) === commit) drafts.delete(segment.id);
-    };
-  }, [drafts, segment.id]);
+  useEffect(
+    () => registerDraft(drafts, segment.id, commitDraftRef),
+    [drafts, segment.id],
+  );
 
   const moveCaret = (step: -1 | 1) => {
     const host = ref.current;
