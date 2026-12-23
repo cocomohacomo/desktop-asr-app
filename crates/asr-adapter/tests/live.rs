@@ -144,3 +144,30 @@ fn controls_run_on_the_engine_thread() {
     engine.new_session().unwrap();
     engine.shutdown(false);
 }
+
+/// 取り消しと行き違いに供給の途中の音声が届いても、次のセッションの時刻は指定した位置から始まる。
+#[test]
+#[ignore = "ASRライブラリとモデルが必要"]
+fn a_session_after_a_late_feed_starts_at_the_given_time() {
+    let f = fixture();
+    let (engine, log) = spawn(&f, EngineOptions::live(&f.root));
+    engine.new_session_at(10.0).unwrap();
+    engine.feed(&f.audio).unwrap();
+    engine.finish().unwrap();
+    let expected: Vec<f64> = finals(&log).iter().map(|e| e.speech_t0).collect();
+    assert_ne!(expected.len(), 0);
+
+    engine.feed(&f.audio).unwrap();
+    engine.cancel().unwrap();
+    engine.feed(&f.audio[..SAMPLE_RATE]).unwrap();
+    let before = finals(&log).len();
+    engine.new_session_at(10.0).unwrap();
+    engine.feed(&f.audio).unwrap();
+    engine.finish().unwrap();
+    engine.shutdown(false);
+    let times: Vec<f64> = finals(&log)[before..].iter().map(|e| e.speech_t0).collect();
+    assert_eq!(times.len(), expected.len());
+    for (time, expected) in times.iter().zip(&expected) {
+        assert!((time - expected).abs() < 0.1, "{times:?} != {expected}");
+    }
+}

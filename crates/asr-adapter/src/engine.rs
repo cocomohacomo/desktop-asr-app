@@ -220,8 +220,13 @@ impl Engine {
         .map(drop)
     }
 
-    /// 新しい会議: 話者・時間軸（0 から）・セッションの文字起こしを捨てる。モデルは保つ。
+    /// 新しい会議: 渡し済みの音声・話者・時間軸（0 から）・セッションの文字起こしを捨てる。
+    /// モデルは保つ。
+    ///
+    /// 先に [`Self::reset`] でストリームを閉じる。開いたまま話者だけ捨てると、ライブラリは
+    /// 時間軸を 0 に戻さない（取り消しの直後に供給の途中の音声が 1 回届くと、開いたままになる）。
     pub fn new_session(&mut self) -> Result<()> {
+        self.reset()?;
         // SAFETY: raw は有効。
         check!(self, "asr_engine_reset_diarization", unsafe {
             (self.api.asr_engine_reset_diarization)(self.raw)
