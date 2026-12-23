@@ -37,6 +37,10 @@ pub trait AudioReader: Send {
     fn length_counted(&self) -> bool {
         false
     }
+    /// これまでに読んだ中で、壊れて読めなかった所（先頭フレーム, フレーム数）。読んだ順。
+    fn damaged(&self) -> &[(u64, u64)] {
+        &[]
+    }
     /// `start` から最大 `max` フレームを `out` へ追記する（インターリーブ）。読めたフレーム数を返す。
     /// 末尾より後ろなら 0。途中に読めない所があれば、その長さの無音を返す（後ろの位置をずらさない）。
     fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError>;
@@ -109,6 +113,17 @@ impl AudioReader for JournalAudio {
     }
 }
 
+/// 次に渡す音声の直前にあったもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// 開いた・シークした（ここからのずれは形式によるもので、破損ではない）。
+    Start,
+    /// 渡した音声。
+    Audio,
+    /// デコードできずに飛ばしたパケット。
+    Damage,
+}
+
 /// 音声ファイルを読む（WAV・FLAC・MP3・AAC・Ogg Vorbis 等）。
 pub struct FileAudio {
     format: Box<dyn FormatReader>,
@@ -127,6 +142,8 @@ pub struct FileAudio {
     pending_start: u64,
     scratch: Vec<f32>,
     ended: bool,
+    before: Before,
+    damaged: Vec<(u64, u64)>,
 }
 
 impl std::fmt::Debug for FileAudio {
@@ -278,6 +295,8 @@ impl FileAudio {
             pending_start: 0,
             scratch: Vec::new(),
             ended: false,
+            before: Before::Start,
+            damaged: Vec::new(),
         };
         if known.is_none() {
             audio.seek(0)?;
@@ -313,7 +332,24 @@ impl FileAudio {
         // シーク後の最初のパケットの位置で正しい先頭が決まる。
         self.pending_start = u64::MAX;
         self.ended = false;
+        self.before = Before::Start;
         Ok(())
+    }
+
+    /// `at` から `len` フレームが読めない。破損によるものなら、今回の読み出しに入る `now` フレームを記録する。
+    ///
+    /// 壊れたパケットを飛ばしたときのほか、壊れたページごと読み手が捨てて位置が飛んだときも当たる。
+    /// ごく短い飛び（時刻の刻みの丸め）は破損としない。
+    fn note_missing(&mut self, at: u64, len: u64, now: u64) {
+        if let Some((start, known)) = self.damaged.last_mut()
+            && *start + *known == at
+        {
+            *known += now;
+        } else if self.before == Before::Damage
+            || (self.before == Before::Audio && len >= u64::from(self.rate) / 50)
+        {
+            self.damaged.push((at, now));
+        }
     }
 
     /// 次のパケットをデコードして `pending` に足す。終わりなら `false`。
@@ -341,8 +377,14 @@ impl FileAudio {
                     self.decoded = true;
                 }
                 // 壊れたパケットは飛ばす（位置は次のパケットで合わせ、間は `read_at` が無音で埋める）。
-                Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
-                Err(SymphoniaError::Unsupported(_)) if self.decoded => continue,
+                Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => {
+                    self.before = Before::Damage;
+                    continue;
+                }
+                Err(SymphoniaError::Unsupported(_)) if self.decoded => {
+                    self.before = Before::Damage;
+                    continue;
+                }
                 Err(e) => return Err(decode_error("音声をデコードできません", &e)),
             }
             let channels = usize::from(self.channels);
@@ -379,6 +421,10 @@ impl AudioReader for FileAudio {
         self.counted
     }
 
+    fn damaged(&self) -> &[(u64, u64)] {
+        &self.damaged
+    }
+
     fn read_at(&mut self, start: u64, max: usize, out: &mut Vec<f32>) -> Result<usize, AudioError> {
         let channels = usize::from(self.channels);
         if start >= self.frames || max == 0 {
@@ -408,6 +454,7 @@ impl AudioReader for FileAudio {
                 let take = available.min(max - read);
                 out.extend_from_slice(&self.pending[offset * channels..(offset + take) * channels]);
                 read += take;
+                self.before = Before::Audio;
                 // 渡した分より前は捨てる（バッファを小さく保つ）。
                 let drop = (offset + take) * channels;
                 self.pending.drain(..drop);
@@ -417,15 +464,23 @@ impl AudioReader for FileAudio {
             // 読めた音声が要求より後ろから始まる: 間は壊れて読めなかった所。無音で埋めて先へ進む。
             // 埋めないと、ここで音声が終わったように見え、残りが失われる。
             if !self.pending.is_empty() && start + (read as u64) < self.pending_start {
-                let gap = usize::try_from(self.pending_start - (start + read as u64))
+                let at = start + read as u64;
+                let missing = self.pending_start - at;
+                let gap = usize::try_from(missing)
                     .unwrap_or(usize::MAX)
                     .min(max - read);
+                self.note_missing(at, missing, gap as u64);
                 out.resize(out.len() + gap * channels, 0.0);
                 read += gap;
                 continue;
             }
             if self.ended || !self.decode_next()? {
                 self.ended = true;
+                let at = start + read as u64;
+                if self.before == Before::Damage && at < self.frames {
+                    self.note_missing(at, self.frames - at, self.frames - at);
+                    self.before = Before::Audio;
+                }
                 if self.counted {
                     // 数えた長さには、途中で切れた最後のパケットも入る。長さをそろえる。
                     let rest = usize::try_from(self.frames.saturating_sub(start + read as u64))
@@ -853,6 +908,23 @@ mod tests {
         bytes.extend(good.repeat(50));
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(read_to_end(&path), (103 * 1152, 103 * 1152));
+        // 読めなかった所は、読む単位によらず 1 か所として分かる。
+        for step in [1_000, 44_100, 1 << 20] {
+            let mut audio = FileAudio::open(&path).unwrap();
+            let (mut position, mut out) = (0, Vec::new());
+            loop {
+                let n = audio.read_at(position, step, &mut out).unwrap();
+                if n == 0 {
+                    break;
+                }
+                position += n as u64;
+            }
+            assert_eq!(audio.damaged(), [(50 * 1152, 3 * 1152)], "{step}");
+        }
+        // 壊れた所より後ろだけを読むなら、何も無い。
+        let mut audio = FileAudio::open(&path).unwrap();
+        read(&mut audio, 60 * 1152, 5_000);
+        assert_eq!(audio.damaged(), []);
     }
 
     #[test]

@@ -133,6 +133,11 @@ const GUIDES: Record<string, NoticeGuide> = {
     preserved: "音声は録音されています。",
     next: "録音の後でその区間を自動で再認識します。結果を確かめてください。",
   },
+  audioDamaged: {
+    impact: "壊れて読めない所の発話は、文字になっていません。",
+    preserved: "音声ファイルは変えていません。それ以外の部分は文字起こししています。",
+    next: "元の録音やコピーがあれば、壊れていないファイルを取り込んで文字起こしし直してください。",
+  },
   engineConfigFailed: {
     impact: "認識の設定を反映できませんでした。",
     preserved: "前に動いた設定があれば、その設定で認識を続けます。",
