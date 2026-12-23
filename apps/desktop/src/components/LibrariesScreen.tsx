@@ -11,6 +11,7 @@ import type {
   BackupsView,
   KeyBinding,
   StatusView,
+  VoiceprintBackupView,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
 import { formatDateTime } from "../app/format.ts";
@@ -138,7 +139,8 @@ export interface LibrariesScreenProps {
   askPath: (
     kind: "exportSettings" | "importSettings",
   ) => Promise<string | null>;
-  askPassphrase: () => Promise<string | null>;
+  /** 声紋のバックアップを作る・戻すときのパスフレーズ。やめたら null。 */
+  askPassphrase: (purpose: "backup" | "restore") => Promise<string | null>;
   /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
   /** エンジンの状態（設定の「エンジン」に出す）。 */
   status?: StatusView | null;
@@ -277,6 +279,17 @@ export function LibrariesScreen({
   };
 
   const profiles = voiceprints?.profiles ?? [];
+  /** 声紋をバックアップから戻す。パスフレーズ付きは、先にパスフレーズを尋ねる（空のままなら理由が知らせに出る）。 */
+  const restoreVoiceprints = async (backup: VoiceprintBackupView) => {
+    const passphrase = backup.kind === "passphrase" ? await askPassphrase("restore") : "";
+    if (passphrase === null) return;
+    await onCommand({
+      type: "RestoreVoiceprints",
+      backupId: backup.id,
+      path: null,
+      passphrase: passphrase || null,
+    });
+  };
   const commonDicts = dictionaries.filter((d) => d.common);
   const selected = dictionaries.find((d) => d.id === selectedDict);
   const terms =
@@ -344,7 +357,7 @@ export function LibrariesScreen({
               <Button
                 className={ws.cardAction}
                 onClick={() => {
-                  void askPassphrase().then((passphrase) => {
+                  void askPassphrase("backup").then((passphrase) => {
                     if (passphrase === null) return;
                     void onCommand({
                       type: "BackupVoiceprints",
@@ -431,14 +444,7 @@ export function LibrariesScreen({
                     · {backup.profiles} 人
                   </span>
                   <Button
-                    onClick={() =>
-                      void onCommand({
-                        type: "RestoreVoiceprints",
-                        backupId: backup.id,
-                        path: null,
-                        passphrase: null,
-                      })
-                    }
+                    onClick={() => void restoreVoiceprints(backup)}
                   >
                     復元
                   </Button>

@@ -42,7 +42,7 @@ type PromptKind =
       suggested?: string;
       filter?: { label: string; extensions: readonly string[] } | null;
     }
-  | { type: "passphrase" }
+  | { type: "passphrase"; purpose: "backup" | "restore" }
   | null;
 
 type Screen = "home" | "editor" | "libraries" | "batch";
@@ -597,7 +597,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           nav={workspaceNav}
           onReturnToEditor={returnToEditor}
           askPath={(kind) => askPath(kind)}
-          askPassphrase={() => askPrompt({ type: "passphrase" })}
+          askPassphrase={(purpose) => askPrompt({ type: "passphrase", purpose })}
           backend={backend}
           status={session.status}
           keyBindings={session.keyBindings}
@@ -668,7 +668,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           title="アプリを終了しますか？"
           body={
             closeBusy
-              ? "保存しています。終わったら閉じます…"
+              ? "文字起こしの残りと保存を済ませています。終わったら閉じます…"
               : [...closeReasons, ...(closeError ? [closeError] : [])].join("\n")
           }
           confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
@@ -736,11 +736,15 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       {prompt && promptResolver && prompt.type === "passphrase" && (
         <PromptDialog
           title="声紋バックアップのパスフレーズ"
-          body="8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+          body={
+            prompt.purpose === "restore"
+              ? "このバックアップを作ったときのパスフレーズを入力してください。"
+              : "8 文字以上のパスフレーズを入力するか、空欄で端末鍵バックアップにします。"
+          }
           label="パスフレーズ"
           allowEmpty
           initialValue=""
-          confirmLabel="バックアップ"
+          confirmLabel={prompt.purpose === "restore" ? "復元" : "バックアップ"}
           onCancel={() => {
             promptResolver(null);
             setPromptResolver(null);
