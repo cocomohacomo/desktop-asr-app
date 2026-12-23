@@ -228,6 +228,8 @@ enum Message {
     JobFinished(JobId, Option<String>),
     /// 認識の後にライブラリが報告した入力の扱い（A3）。
     InputModeUsed(Option<String>),
+    /// 認識に渡した音声ファイルに、壊れて読めない所があった。
+    AudioDamaged(crate::feeding::Damage),
     /// 入力レベル（チャンネル別の dBFS）。録音中と確認中に届く。
     InputLevel(Vec<f32>),
     /// 入力レベルの確認が自分で終わった（理由つきなら失敗）。
@@ -280,6 +282,7 @@ impl Message {
             self,
             Message::JobFinished(..)
                 | Message::InputModeUsed(_)
+                | Message::AudioDamaged(_)
                 | Message::EnginePanicked(_)
                 | Message::Recording(_)
                 | Message::Attach(..)
@@ -1410,6 +1413,10 @@ impl Actor {
             }
             Message::InputModeUsed(used) => {
                 let events = self.core.set_input_mode_used(used);
+                self.broadcast(&events);
+            }
+            Message::AudioDamaged(damage) => {
+                let events: Vec<CoreEvent> = damage.notice(None).into_iter().collect();
                 self.broadcast(&events);
             }
             Message::EnginePanicked(generation) => self.engine_panicked(generation),
@@ -2973,7 +2980,16 @@ impl Actor {
                     .accept_events
                     .store(true, Ordering::Release);
                 let result = guarded(&sender, generation, || {
-                    let result = feed(recognizer.as_ref(), &input, &stop, &finalize_on_stop);
+                    let damaged = |damage| {
+                        let _ = sender.send(Message::AudioDamaged(damage));
+                    };
+                    let result = feed(
+                        recognizer.as_ref(),
+                        &input,
+                        &stop,
+                        &finalize_on_stop,
+                        &damaged,
+                    );
                     if signal_for_worker.failed.load(Ordering::Acquire) {
                         let _ = recognizer.finish();
                         Err("認識イベントの耐久ジャーナルに書き込めず、認識を停止しました。".into())
@@ -3073,9 +3089,14 @@ fn feed(
     input: &RecognitionInput,
     stop: &AtomicBool,
     finalize_on_stop: &AtomicBool,
+    damaged: &dyn Fn(crate::feeding::Damage),
 ) -> Result<(), String> {
     let mut proceed = |_| !stop.load(Ordering::Acquire);
-    let fed = crate::feeding::supply(recognizer, input, &mut proceed, &|_| {});
+    let fed = crate::feeding::supply(recognizer, input, &mut proceed, &|_| {}).map(|damage| {
+        if damage.message().is_some() {
+            damaged(damage);
+        }
+    });
     if stop.load(Ordering::Acquire) {
         if finalize_on_stop.load(Ordering::Acquire) {
             // Shutdown is not an explicit cancellation. Flush samples already accepted
@@ -4756,7 +4777,7 @@ mod feeder_stop_tests {
         let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2].into());
         let finalize = AtomicBool::new(finalize_on_stop);
 
-        feed(&recognizer, &input, &stop, &finalize).unwrap();
+        feed(&recognizer, &input, &stop, &finalize, &|_| {}).unwrap();
         (
             recognizer.feeds.load(Ordering::Relaxed),
             recognizer.finishes.load(Ordering::Relaxed),

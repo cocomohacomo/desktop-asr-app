@@ -55,6 +55,16 @@ fn write_wav(path: &Path, seconds: u32, seed: u16) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// 44.1 kHz モノラルの MP3（中身は無音）。約 1.3 秒の所の 3 フレームが壊れている。
+fn write_damaged_mp3(path: &Path) {
+    let mut good = vec![0u8; 144_000 * 128 / 44_100];
+    good[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+    let mut damaged = good.clone();
+    damaged[6..21].fill(0xFF);
+    let bytes = [good.repeat(50), damaged.repeat(3), good.repeat(200)].concat();
+    std::fs::write(path, bytes).unwrap();
+}
+
 /// 偽の認識器: 供給した量を数え、確定で 1 つの Final を出す。
 struct FakeRecognizer {
     sink: Mutex<Box<dyn FnMut(Delivery) + Send>>,
@@ -305,6 +315,39 @@ fn ファイルごとに_vdoc_を作り_既存のファイルを上書きしな�
     );
     drop(app);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 壊れた所は無音として最後まで処理し、そのことを画面の認識でも一括処理でも知らせる。
+#[test]
+fn 音声の壊れた所を知らせる() {
+    let dir = dir("damaged");
+    let input = dir.join("会議.mp3");
+    write_damaged_mp3(&input);
+    let app = start(&dir.join("data"), Arc::new(Factory::default()));
+
+    assert_eq!(enqueue(&app, &[&input], &dir), CommandResult::Accepted);
+    let (level, message) = notice(&app.events, "audioDamaged");
+    assert_eq!(level, NoticeLevel::Warning);
+    assert!(
+        message.starts_with("「会議.mp3」: ")
+            && message.contains("1 か所")
+            && message.contains("0:01"),
+        "{message}"
+    );
+    let (_, finished) = notice(&app.events, "batchFinished");
+    assert!(finished.contains("完了 1 件"), "{finished}");
+
+    let accepted = |command| assert_eq!(app.handle.execute(command), CommandResult::Accepted);
+    accepted(Command::ImportAudio {
+        path: path_text(&input),
+    });
+    accepted(Command::SaveAs {
+        path: path_text(&dir.join("画面.vdoc")),
+    });
+    notice(&app.events, "saved");
+    accepted(Command::StartRecognition);
+    let (_, message) = notice(&app.events, "audioDamaged");
+    assert!(message.starts_with("音声ファイルに壊れて"), "{message}");
 }
 
 #[test]

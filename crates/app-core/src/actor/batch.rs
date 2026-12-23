@@ -404,7 +404,9 @@ impl Actor {
             .map(|j| j.input_name())
             .unwrap_or_default();
         let written = match outcome {
-            JobOutcome::Completed(_) => Ok(Vec::new()),
+            JobOutcome::Completed(_, damage) => {
+                Ok(damage.notice(Some(&name)).into_iter().collect())
+            }
             JobOutcome::Failed(message) => db
                 .set_state(id, JobState::Failed, Some(message))
                 .map(|()| {

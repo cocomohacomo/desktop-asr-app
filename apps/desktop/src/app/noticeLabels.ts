@@ -35,6 +35,7 @@ const NOTICE_TITLES: Record<string, string> = {
   asrInputLost: "認識が追いつかず区間を取りこぼしました",
   asrLostHead: "認識の先頭を取りこぼしました",
   asrUnavailable: "認識を使えません",
+  audioDamaged: "音声に壊れて読めない所があります",
   audioCacheFailed: "音声の準備に失敗しました",
   backupCreated: "バックアップを作りました",
   backupFailed: "バックアップに失敗しました",

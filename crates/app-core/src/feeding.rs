@@ -5,19 +5,83 @@
 use std::time::Duration;
 
 use audio::AudioSource;
+use contract::{CoreEvent, NoticeLevel};
 
 use crate::recognition::{RecognitionInput, Recognizer};
+
+/// 渡した音声の中の、壊れて読めなかった所（無音として渡した）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Damage {
+    /// 元の音声のサンプルレート。
+    rate: u32,
+    /// （先頭フレーム, フレーム数）。前から順。
+    ranges: Vec<(u64, u64)>,
+}
+
+impl Damage {
+    /// 利用者への説明。壊れた所が無ければ `None`。
+    pub(crate) fn message(&self) -> Option<String> {
+        const SHOWN: usize = 5;
+        let rate = u64::from(self.rate.max(1));
+        // 1 秒以内に続く所は、同じ破損として 1 か所に数える。
+        let mut places: Vec<(u64, u64)> = Vec::new();
+        for &(start, len) in &self.ranges {
+            match places.last_mut() {
+                Some((_, end)) if start <= *end + rate => *end = start + len,
+                _ => places.push((start, start + len)),
+            }
+        }
+        if places.is_empty() {
+            return None;
+        }
+        let shown: Vec<String> = places
+            .iter()
+            .take(SHOWN)
+            .map(|(start, _)| clock(start / rate))
+            .collect();
+        let more = if places.len() > SHOWN { " ほか" } else { "" };
+        let total: u64 = self.ranges.iter().map(|(_, len)| len).sum();
+        #[allow(clippy::cast_precision_loss)] // 表示用
+        let seconds = (total as f64 / rate as f64).max(0.1);
+        Some(format!(
+            "音声ファイルに壊れて読めない所が {} か所（計 約 {seconds:.1} 秒）あり、無音として扱いました（位置: {}{more}）。その部分の発話は文字になっていません。",
+            places.len(),
+            shown.join("、"),
+        ))
+    }
+
+    /// 画面への知らせ。`name` は一括処理の入力のファイル名。
+    pub(crate) fn notice(&self, name: Option<&str>) -> Option<CoreEvent> {
+        let message = self.message()?;
+        Some(CoreEvent::Notice {
+            level: NoticeLevel::Warning,
+            code: "audioDamaged".into(),
+            message: name.map_or(message.clone(), |name| format!("「{name}」: {message}")),
+        })
+    }
+}
+
+/// 再生位置の表示と同じ書き方（1:02:03、2:03）。
+fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
 
 /// 新しいセッションを始め、`input` を約 1 秒ずつ終わりまで渡す（確定は待たない）。
 ///
 /// 渡す前に毎回、次に渡す長さで `proceed` を呼び、`false` ならそこで止める（取り消し・一括処理の
 /// 速さの制限）。渡すたびに、`input` の先頭から何フレーム渡したかを `progress` で知らせる。
+/// 渡した中に壊れて読めない所があれば返す（途中で止めたときも、そこまでの分を返す）。
 pub(crate) fn supply(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
-) -> Result<(), String> {
+) -> Result<Damage, String> {
     let input = if let RecognitionInput::Continued { seconds, rest } = input {
         recognizer.new_session_at(*seconds)?;
         rest.as_ref()
@@ -39,7 +103,7 @@ pub(crate) fn supply(
                 done += piece.len() as u64;
                 progress(done);
             }
-            Ok(())
+            Ok(Damage::default())
         }
         RecognitionInput::File(source) => {
             supply_file(recognizer, source, (0, u64::MAX), proceed, progress)
@@ -57,14 +121,16 @@ fn supply_file(
     (start, end): (u64, u64),
     proceed: &mut dyn FnMut(Duration) -> bool,
     progress: &dyn Fn(u64),
-) -> Result<(), String> {
+) -> Result<Damage, String> {
     let mut reader = audio::open_source(source).map_err(|e| e.to_string())?;
     let rate = reader.sample_rate();
     let mut feeder = FileFeeder::new(recognizer, rate, reader.channels())?;
     let (mut position, mut raw) = (start, Vec::new());
+    let mut stopped = false;
     while position < end {
         if !proceed(Duration::from_secs(1)) {
-            return Ok(());
+            stopped = true;
+            break;
         }
         raw.clear();
         let want = usize::try_from(u64::from(rate).min(end - position)).unwrap_or(usize::MAX);
@@ -78,7 +144,13 @@ fn supply_file(
         feeder.feed(recognizer, &raw)?;
         progress(position - start);
     }
-    feeder.finish(recognizer)
+    if !stopped {
+        feeder.finish(recognizer)?;
+    }
+    Ok(Damage {
+        rate,
+        ranges: reader.damaged().to_vec(),
+    })
 }
 
 /// 音声ファイルの読み出しを 16 kHz へ変換して認識器へ渡す。認識器がチャンネルを分けて
@@ -176,6 +248,22 @@ mod tests {
     #[test]
     fn 既定の多チャンネル供給は平均して_mono_にする() {
         assert_eq!(mix_down(&[0.2, 0.4, 1.0, 0.0], 2), vec![0.3, 0.5]);
+    }
+
+    #[test]
+    fn 壊れた所の説明は_近い所をまとめて位置を示す() {
+        let damage = |ranges: &[(u64, u64)]| Damage {
+            rate: 10,
+            ranges: ranges.to_vec(),
+        };
+        assert_eq!(damage(&[]).message(), None);
+        let message = damage(&[(500, 10), (515, 5), (36_610, 5)])
+            .message()
+            .unwrap();
+        assert!(message.contains("2 か所（計 約 2.0 秒）"), "{message}");
+        assert!(message.contains("位置: 0:50、1:01:01）"), "{message}");
+        let many: Vec<(u64, u64)> = (0..7).map(|i| (i * 100, 1)).collect();
+        assert!(damage(&many).message().unwrap().contains("0:40 ほか）"));
     }
 
     /// 16 ビットの WAV を書く（44.1 kHz ステレオなど）。

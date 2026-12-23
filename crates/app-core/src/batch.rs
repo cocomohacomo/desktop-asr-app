@@ -17,6 +17,7 @@ use contract::{BatchThrottle, CommandResult};
 use domain::{SampleRate, TranscriptDocument};
 
 use crate::core::Core;
+use crate::feeding::Damage;
 use crate::recognition::{AudioTrack, EngineAvailability, RecognitionInput, Recognizer};
 use crate::settings::EngineConfig;
 
@@ -99,8 +100,8 @@ pub(crate) struct BatchProgress {
 /// Job の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobOutcome {
-    /// 公開して完了を記録した（公開先）。
-    Completed(String),
+    /// 公開して完了を記録した（公開先と、入力の壊れて読めなかった所）。
+    Completed(String, Damage),
     Failed(String),
     NeedsInput(String),
     /// 止める合図で止めた（状態はアクターが理由に応じて書く）。
@@ -238,7 +239,7 @@ pub(crate) struct JobContext {
 enum Fed {
     Asr(Box<Delivery>),
     Progress(u64),
-    Finished(Result<(), String>),
+    Finished(Result<Damage, String>),
 }
 
 /// Job を処理する（呼んだスレッドで最後まで）。
@@ -296,7 +297,7 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
     let outcome = recognize(ctx, &db, &recognizer, ready, track, (&tx, &rx), total);
     // 残すのは、正常に終わり、止める合図が無く、次の Job があるときだけ。
     // 捨てるとモデルの解放を待つが、このスレッドは Job 専用なので待ってよい。
-    let keep = matches!(outcome, Ok(JobOutcome::Completed(_)))
+    let keep = matches!(outcome, Ok(JobOutcome::Completed(..)))
         && !ctx.stop.load(Ordering::Acquire)
         && db.jobs().is_ok_and(|jobs| {
             jobs.iter()
@@ -389,12 +390,11 @@ fn recognize(
                         let _ = progress.send(Fed::Progress(done));
                     },
                 );
-                let result = result.and_then(|()| {
-                    if stop.load(Ordering::Acquire) {
-                        Ok(())
-                    } else {
-                        recognizer.finish()
+                let result = result.and_then(|damage| {
+                    if !stop.load(Ordering::Acquire) {
+                        recognizer.finish()?;
                     }
+                    Ok(damage)
                 });
                 let _ = tx.send(Fed::Finished(result));
             })
@@ -437,10 +437,10 @@ fn recognize(
             core.apply_delivery(*delivery);
         }
     }
-    core.finish_job(active.id, finished.clone().err());
-    finished.map_err(|e| format!("認識に失敗しました: {e}"))?;
+    core.finish_job(active.id, finished.as_ref().err().cloned());
+    let damage = finished.map_err(|e| format!("認識に失敗しました: {e}"))?;
 
-    save_and_publish(ctx, db, &mut core, total)
+    save_and_publish(ctx, db, &mut core, total, damage)
 }
 
 fn save_and_publish(
@@ -448,6 +448,7 @@ fn save_and_publish(
     db: &JobDb,
     core: &mut Core,
     total: u64,
+    damage: Damage,
 ) -> Result<JobOutcome, String> {
     let job = &ctx.job;
     (ctx.report)(BatchProgress {
@@ -479,6 +480,7 @@ fn save_and_publish(
     let published = batch::publish(db, &job.id, &staging, None).map_err(|e| e.0)?;
     Ok(JobOutcome::Completed(
         published.path.to_string_lossy().into_owned(),
+        damage,
     ))
 }
 
@@ -489,7 +491,7 @@ fn feed_governed(
     stop: &AtomicBool,
     governor: &Governor,
     progress: &dyn Fn(u64),
-) -> Result<(), String> {
+) -> Result<Damage, String> {
     // 縮退中に供給した音声の長さ（実時間と比べる）。
     let mut paced = Duration::ZERO;
     let mut pace_from = Instant::now();
