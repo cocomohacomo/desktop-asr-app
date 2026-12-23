@@ -20,7 +20,8 @@ use contract::{Command, CommandResult, CoreEvent, RecordingState};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
-const RATE: u32 = 48_000;
+/// 録音に残るレートと同じにして、変換なしで 1 サンプルずつ照合する。
+const RATE: u32 = 16_000;
 const CHANNELS: u16 = 2;
 const CHUNK: usize = 480;
 

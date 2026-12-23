@@ -21,6 +21,16 @@ fn recording_stop_spawn_permitted() -> std::io::Result<()> {
     crate::fault::point("recording.stop_spawn").map_err(std::io::Error::other)
 }
 
+/// 録音を残すサンプルレート（ADR-0003 V-4）。音声認識の入力と同じ。
+const RECORDING_RATE: u32 = audio::TARGET_RATE;
+
+/// 音源を録音の形式にする。左右のチャンネルは分けたままにし、これより低いレートは上げない。
+fn to_recording_format(source: Box<dyn audio::Source>) -> Result<Box<dyn audio::Source>, String> {
+    let rate = source.sample_rate().min(RECORDING_RATE);
+    let channels = source.channels();
+    audio::Conform::wrap(source, rate, channels).map_err(|e| e.to_string())
+}
+
 impl Actor {
     /// 認識器があれば、新しい時間軸で供給を始める。
     fn recording_recognizer(&self) -> Option<Arc<dyn Recognizer>> {
@@ -46,7 +56,7 @@ impl Actor {
         }
         // 入力レベルの確認中なら止めてから同じデバイスを開く。
         let mut test_events = self.end_level_test_events();
-        let source = match self.open_input() {
+        let source = match self.open_input().and_then(to_recording_format) {
             Ok(source) => source,
             Err(message) => {
                 let (result, _) = unavailable(&message);

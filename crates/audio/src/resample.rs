@@ -191,12 +191,17 @@ pub struct ChannelResampler {
 
 impl ChannelResampler {
     pub fn new(rate: u32, channels: u16) -> Result<Self, AudioError> {
+        Self::with_target(rate, channels, TARGET_RATE)
+    }
+
+    /// 出力を `target` Hz にする（録音ファイルの形式へ合わせる）。
+    pub fn with_target(rate: u32, channels: u16, target: u32) -> Result<Self, AudioError> {
         if channels == 0 {
             return Err(AudioError::Format("0 チャンネルは扱えません。".into()));
         }
         Ok(Self {
             channels: (0..channels)
-                .map(|_| StreamResampler::new(rate, 1))
+                .map(|_| StreamResampler::with_target(rate, 1, target))
                 .collect::<Result<_, _>>()?,
             split: Vec::new(),
             outputs: vec![Vec::new(); usize::from(channels)],

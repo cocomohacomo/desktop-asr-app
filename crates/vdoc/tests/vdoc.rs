@@ -250,40 +250,61 @@ fn 開いているvdocの音声から保存し直せて古いハンドルは古�
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
 
-#[test]
-fn 録音はwavにして入れる() {
-    let dir = dir("recording");
+/// `pcm`（ステレオ）を録音ファイルに書いて保存し、保存先・保存した音声・読み直した全体を返す。
+fn save_recording(dir: &Path, pcm: &[f32]) -> (PathBuf, vdoc::AudioEntry, Vec<f32>) {
     let journal = dir.join("r.jrn");
-    let mut writer = JournalWriter::create(
-        &journal,
-        JournalFormat {
-            sample_rate: RATE,
-            channels: 2,
-        },
-        0,
-    )
-    .unwrap();
-    #[allow(clippy::cast_precision_loss)]
-    let pcm: Vec<f32> = (0..96_000).map(|i| (i % 100) as f32 / 100.0).collect();
-    writer.append(&pcm);
+    let format = JournalFormat {
+        sample_rate: RATE,
+        channels: 2,
+    };
+    let mut writer = JournalWriter::create(&journal, format, 0).unwrap();
+    writer.append(pcm);
     writer.persist().unwrap();
     writer.finish().unwrap();
-
     let target = dir.join("rec.vdoc");
-    let outcome = save(
-        &target,
-        &snapshot(Some(AudioPayload::Recording {
-            source: AudioSource::file(&journal),
-        })),
-    )
-    .unwrap();
-    let audio = outcome.project.audio.unwrap();
-    assert_eq!(audio.meta.entry, "audio/original.wav");
-    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 48_000));
+    let payload = AudioPayload::Recording {
+        source: AudioSource::file(&journal),
+    };
+    save(&target, &snapshot(Some(payload))).unwrap();
+    let audio = open(&target).unwrap().audio.unwrap();
     let mut reader = audio::open_source(&audio.source(&target)).unwrap();
-    let mut out = Vec::new();
-    reader.read_at(1_000, 3, &mut out).unwrap();
-    assert_eq!(out, pcm[2_000..2_006]);
+    let read = audio::read_all(reader.as_mut()).unwrap();
+    (target, audio, read)
+}
+
+#[test]
+fn 録音はflacに圧縮して入れる() {
+    let dir = dir("recording");
+    // 16 bit のデバイスの値。16 bit で正確に表せるので、読み直した値は完全に一致する。
+    let pcm: Vec<f32> = (0..96_000_i32)
+        .map(|i| f32::from(i16::try_from(i * 37 % 20_000 - 10_000).unwrap()) / 32_768.0)
+        .collect();
+    let (target, audio, read) = save_recording(&dir, &pcm);
+    assert_eq!(audio.meta.entry, "audio/original.flac");
+    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 48_000));
+    assert_eq!(read, pcm);
+    assert!(audio.slice.len < 96_000 * 4 / 2, "{}", audio.slice.len);
+
+    // 書き出しは 32 bit float の WAV。
+    let wav = dir.join("out.wav");
+    let mut file = std::fs::File::create(&wav).unwrap();
+    vdoc::export_wav(&audio.source(&target), &mut file).unwrap();
+    drop(file);
+    let mut reader = audio::open_audio(&wav).unwrap();
+    assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
+}
+
+#[test]
+fn flacで表せない録音はwavで値を変えずに入れる() {
+    let dir = dir("recording-loud");
+    #[allow(clippy::cast_precision_loss)]
+    let mut pcm: Vec<f32> = (0..1_200_000).map(|i| (i % 100) as f32 / 100.0).collect();
+    // 圧縮がかなり進んでから見つかる。
+    pcm[1_199_000] = 1.25;
+    let (_, audio, read) = save_recording(&dir, &pcm);
+    assert_eq!(audio.meta.entry, "audio/original.wav");
+    assert_eq!((audio.meta.channels, audio.meta.frames), (2, 600_000));
+    assert_eq!(read, pcm);
 }
 
 #[test]
@@ -999,21 +1020,47 @@ fn バックアップは検証して作り変わらなければ作らず最大10
     assert_eq!(store.list(other), Vec::<vdoc::BackupInfo>::new());
 }
 
+fn create_backup(store: &BackupStore, target: &Path, id: Id16) -> vdoc::BackupInfo {
+    match store.create(target, id).unwrap() {
+        BackupOutcome::Created { info, .. } => info,
+        BackupOutcome::Unchanged(_) => panic!("作る"),
+    }
+}
+
+/// `dir` の、拡張子ごとのファイルの数（`.audio`・`.part`・`.vdoc`・`.json`）。
+fn backup_files(dir: &Path) -> [usize; 4] {
+    ["audio", "part", "vdoc", "json"].map(|ext| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some(ext.as_ref()))
+            .count()
+    })
+}
+
+fn flip_middle(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn バックアップは検査してから復元し元のファイルを別名で残す() {
     let (dir, target) = saved("restore");
     let store = BackupStore::open(&dir.join("backups")).unwrap();
     let first = open(&target).unwrap();
     let id = first.meta.project_id;
-    let BackupOutcome::Created { info, .. } = store.create(&target, id).unwrap() else {
-        panic!("作る");
-    };
-    let backup_bytes = std::fs::read(store.path_of(&info)).unwrap();
+    let original = std::fs::read(&target).unwrap();
+    let info = create_backup(&store, &target, id);
     resave(&first, "鈴木", Some(revision_id(0)), revision_id(1));
     let newer = std::fs::read(&target).unwrap();
 
     let outcome = store.restore(&info, &target).unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), backup_bytes);
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        original,
+        "元とバイト単位で同じ"
+    );
     let kept = outcome.kept.unwrap();
     assert_eq!(kept.file_name().unwrap(), "p (復元前).vdoc");
     assert_eq!(std::fs::read(&kept).unwrap(), newer);
@@ -1021,24 +1068,161 @@ fn バックアップは検査してから復元し元のファイルを別名�
     assert_eq!(vdoc::find_leftovers(&dir), Vec::<PathBuf>::new());
 
     // 壊れたバックアップは復元しない（復元先は変えない）。
-    let mut broken = backup_bytes.clone();
-    let at = broken.len() / 2;
-    broken[at] ^= 0xff;
-    std::fs::write(store.path_of(&info), &broken).unwrap();
-    let before = std::fs::read(&target).unwrap();
+    flip_middle(&store.path_of(&info));
     assert_eq!(
         store.verify(&info).unwrap_err().kind,
         VdocErrorKind::Corrupt
     );
+    for path in [dir.join("new.vdoc"), target.clone()] {
+        assert_eq!(
+            store.restore(&info, &path).unwrap_err().kind,
+            VdocErrorKind::Corrupt
+        );
+    }
+    assert!(!dir.join("new.vdoc").exists());
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert_eq!(vdoc::find_leftovers(&dir), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn バックアップの音声は世代の間で1つだけ持ち壊れたら元から直す() {
+    let (dir, target) = saved("backup-shared");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let first = open(&target).unwrap();
+    let id = first.meta.project_id;
+    let original = std::fs::read(&target).unwrap();
+    let a = create_backup(&store, &target, id);
+    let audio = store.audio_path(&a).unwrap();
+    let folder = audio.parent().unwrap().to_path_buf();
     assert_eq!(
-        store
-            .restore(&info, &dir.join("new.vdoc"))
-            .unwrap_err()
-            .kind,
+        std::fs::metadata(&audio).unwrap().len(),
+        first.audio.as_ref().unwrap().slice.len
+    );
+
+    let second = resave(&first, "鈴木", Some(revision_id(0)), revision_id(1));
+    let b = create_backup(&store, &target, id);
+    assert_eq!(store.audio_path(&b), Some(audio.clone()));
+    assert_eq!(backup_files(&folder), [1, 2, 0, 2]);
+
+    // 音声が壊れても、元の .vdoc に同じ音声があれば復元できる。
+    flip_middle(&audio);
+    assert!(store.verify(&a).is_err());
+    let copy = dir.join("copy.vdoc");
+    store.restore(&a, &copy).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), original);
+    // 次のバックアップで直り、前の世代も元どおり検査に通る。
+    let third = resave(&second, "高橋", Some(revision_id(1)), revision_id(2));
+    let c = create_backup(&store, &target, id);
+    for info in [&a, &b, &c] {
+        store.verify(info).unwrap();
+    }
+    // 音声のファイルが無くなったら、文書が変わっていなくても作り直す。
+    std::fs::remove_file(&audio).unwrap();
+    create_backup(&store, &target, id);
+    store.verify(&a).unwrap();
+
+    // 元の .vdoc の音声も壊れていれば復元せず、元が壊れたままのバックアップもしない。
+    flip_middle(&audio);
+    std::fs::remove_file(&copy).unwrap();
+    let at = usize::try_from(third.audio.as_ref().unwrap().slice.offset).unwrap() + 100;
+    let mut bytes = std::fs::read(&target).unwrap();
+    bytes[at] ^= 0xff;
+    std::fs::write(&target, bytes).unwrap();
+    assert_eq!(
+        store.restore(&a, &copy).unwrap_err().kind,
         VdocErrorKind::Corrupt
     );
-    assert!(!dir.join("new.vdoc").exists());
-    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert!(!copy.exists());
+    let count = store.list(id).len();
+    assert!(store.create(&target, id).is_err());
+    assert_eq!(store.list(id).len(), count);
+}
+
+#[test]
+fn 使う世代が無くなった音声は消す() {
+    let (dir, target) = saved("backup-replaced");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let id = open(&target).unwrap().meta.project_id;
+    let old = store
+        .audio_path(&create_backup(&store, &target, id))
+        .unwrap();
+    // 同じプロジェクトで音声が替わった（録音に置き換えた）。
+    let journal = dir.join("r.jrn");
+    let format = JournalFormat {
+        sample_rate: RATE,
+        channels: 1,
+    };
+    let mut writer = JournalWriter::create(&journal, format, 0).unwrap();
+    writer.append(&vec![0.25; 60_000]);
+    writer.persist().unwrap();
+    writer.finish().unwrap();
+    for n in 0..MAX_BACKUPS {
+        assert!(old.exists(), "{n}: まだ使う世代がある");
+        let payload = AudioPayload::Recording {
+            source: AudioSource::file(&journal),
+        };
+        let mut snap = snapshot(Some(payload));
+        snap.meta.title = Some(format!("{n}"));
+        save(&target, &snap).unwrap();
+        let info = create_backup(&store, &target, id);
+        assert_ne!(store.audio_path(&info), Some(old.clone()));
+    }
+    assert!(!old.exists());
+    assert_eq!(
+        backup_files(old.parent().unwrap()),
+        [1, MAX_BACKUPS, 0, MAX_BACKUPS]
+    );
+}
+
+#[test]
+fn 前の版の完全な複製は1つずつ音声を共有する形に直す() {
+    let (dir, target) = saved("backup-compact");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let mut opened = open(&target).unwrap();
+    let id = opened.meta.project_id;
+    // 前の版の置き方（完全な複製と、音声の項目の無い記録）にする。
+    let mut old = Vec::new();
+    for n in 1..=3 {
+        let mut info = create_backup(&store, &target, id);
+        let bytes = std::fs::read(&target).unwrap();
+        let part = store.path_of(&info);
+        std::fs::remove_file(&part).unwrap();
+        std::fs::remove_file(store.audio_path(&info).unwrap()).unwrap();
+        info.audio = None;
+        std::fs::write(store.path_of(&info), &bytes).unwrap();
+        std::fs::write(
+            part.with_extension("json"),
+            serde_json::to_vec(&info).unwrap(),
+        )
+        .unwrap();
+        old.push((info, bytes));
+        opened = resave(
+            &opened,
+            &format!("話者{n}"),
+            Some(revision_id(n - 1)),
+            revision_id(n),
+        );
+    }
+    let folder = store.path_of(&old[0].0).parent().unwrap().to_path_buf();
+    assert_eq!(backup_files(&folder), [0, 0, 3, 3]);
+    assert_eq!(store.list(id).len(), 3, "前の版の世代も一覧に出る");
+    let out = dir.join("out.vdoc");
+    store.restore(&old[0].0, &out).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), old[0].1);
+
+    // 壊れた世代は消さずに残す。
+    flip_middle(&store.path_of(&old[1].0));
+    assert!(store.compact(id).unwrap());
+    assert_eq!(backup_files(&folder), [1, 1, 2, 3], "新しいものから");
+    assert!(store.compact(id).unwrap());
+    assert!(!store.compact(id).unwrap());
+    assert_eq!(backup_files(&folder), [1, 2, 1, 3]);
+    // 直す前に読んだ一覧の世代でも復元でき、元の複製と同じになる。
+    for (info, bytes) in [&old[0], &old[2]] {
+        std::fs::remove_file(&out).unwrap();
+        store.restore(info, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), *bytes);
+    }
 }
 
 // ---- 残った一時ファイルの回収（AT-012） ----

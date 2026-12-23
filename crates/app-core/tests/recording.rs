@@ -16,7 +16,12 @@ use contract::{
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
+/// デバイスのレート。
 const RATE: u32 = 48_000;
+/// 録音に残るレート。
+const RECORDED: u32 = 16_000;
+/// 1 秒分がほぼ書けた位置。変換器に残る最後の数十ミリ秒は、止めたときに書かれる。
+const ALMOST_ALL: u64 = 15_000;
 
 /// 1 秒分の 48 kHz ステレオを返し、その後は止めるまで（または `fail` まで）待ち続ける音源。
 struct Scripted {
@@ -284,19 +289,16 @@ fn records_persists_recognizes_and_stops() {
     );
     // 1 秒分が永続化されるまで待つ。
     let status = status_where(&rx, |s| {
-        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+        s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
-    assert_eq!(
-        status.recording.captured_until.map(|p| p.0),
-        Some(u64::from(RATE))
-    );
+    assert!(status.recording.captured_until >= status.recording.persisted_until);
     assert_eq!(status.recording.persistence, PersistenceState::Ok);
 
     assert_eq!(
         handle.execute(Command::StopRecording),
         CommandResult::Accepted
     );
-    // Final は録音の時間軸（48 kHz）で文書に入る。
+    // Final は録音の時間軸（16 kHz）で文書に入る。
     wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
     status_where(&rx, |s| {
         s.recording.state == RecordingState::Idle && s.asr.state == AsrState::Idle
@@ -314,7 +316,7 @@ fn records_persists_recognizes_and_stops() {
         .find(|p| p.extension().is_some_and(|x| x == "jrn"))
         .unwrap();
     let recovered = audio::recover(&journal).unwrap();
-    assert_eq!(recovered.frames, u64::from(RATE));
+    assert_eq!(recovered.frames, u64::from(RECORDED));
     assert_eq!(recovered.format.channels, 2);
     // 使っている間は占有印があり、終了で外す（未保存の録音は次の起動で復旧候補になる）。
     let marker = journal.with_extension("active.json");
@@ -329,7 +331,7 @@ fn final_times_use_the_recording_rate() {
     let (tx, view_rx) = mpsc::channel();
     handle.execute(Command::StartRecording);
     status_where(&rx, |s| {
-        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+        s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
     wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
@@ -342,9 +344,9 @@ fn final_times_use_the_recording_rate() {
     };
     let segment = &document.segments[0];
     assert_eq!(segment.text, "録音のテスト");
-    assert_eq!((segment.start.0, segment.end.0), (24_000, 43_200));
+    assert_eq!((segment.start.0, segment.end.0), (8_000, 14_400));
     let audio = document.audio.expect("音声の情報");
-    assert_eq!((audio.sample_rate, audio.channels), (RATE, 2));
+    assert_eq!((audio.sample_rate, audio.channels), (RECORDED, 2));
 }
 
 #[test]
@@ -354,7 +356,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
     } = setup("lost");
     handle.execute(Command::StartRecording);
     status_where(&rx, |s| {
-        s.recording.captured_until.map(|p| p.0) == Some(u64::from(RATE))
+        s.recording.captured_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     fail.store(true, Ordering::Release);
     wait_for(
@@ -378,7 +380,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
     );
     let status = status_where(&rx, |s| {
         s.recording.state == RecordingState::Recording
-            && s.recording.captured_until.map(|p| p.0) > Some(u64::from(RATE) * 3 / 2)
+            && s.recording.captured_until.map(|p| p.0) > Some(u64::from(RECORDED) * 3 / 2)
     });
     assert_eq!(status.recording.auto_resume, None);
     handle.execute(Command::StopRecording);
@@ -404,7 +406,7 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
     );
     // 認識に渡せなくても録音は 1 秒分すべて永続化される。
     status_where(&rx, |s| {
-        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+        s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
     status_where(&rx, |s| s.recording.state == RecordingState::Idle);
@@ -427,7 +429,10 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|x| x == "jrn"))
         .unwrap();
-    assert_eq!(audio::recover(&journal).unwrap().frames, u64::from(RATE));
+    assert_eq!(
+        audio::recover(&journal).unwrap().frames,
+        u64::from(RECORDED)
+    );
 }
 
 #[test]
@@ -492,7 +497,7 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
         CommandResult::Accepted
     );
     status_where(&rx, |s| {
-        s.recording.persisted_until.map(|p| p.0) == Some(u64::from(RATE))
+        s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     assert_eq!(
         handle.execute(Command::PauseRecording),
@@ -500,10 +505,7 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
     );
     let paused = status_where(&rx, |s| s.recording.state == RecordingState::Paused);
     // 一時停止中も録音の扱い（取り込み・認識・二重録音は受けない）。録った分は残る。
-    assert_eq!(
-        paused.recording.captured_until.map(|p| p.0),
-        Some(u64::from(RATE))
-    );
+    assert!(paused.recording.captured_until.map(|p| p.0) >= Some(ALMOST_ALL));
     assert_eq!(
         reject_code(&handle.execute(Command::StartRecording)),
         Some(RejectCode::Locked)

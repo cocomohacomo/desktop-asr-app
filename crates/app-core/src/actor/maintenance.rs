@@ -259,6 +259,13 @@ impl Actor {
             .name("vdoc-backup".into())
             .spawn(move || {
                 let result = store.create(&path, project);
+                // 前の版の完全な複製は、自動のときに 1 つずつまとめる（利用者の指示は待たせない）。
+                if !manual
+                    && result.is_ok()
+                    && let Err(e) = store.compact(project)
+                {
+                    eprintln!("desktop-asr: 前のバックアップをまとめられません: {e}");
+                }
                 let _ = sender.send(Message::BackedUp(Box::new(result)));
             });
         let mut events = vec![self.core.backups_event()];
