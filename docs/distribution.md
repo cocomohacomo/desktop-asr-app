@@ -6,14 +6,15 @@
 
 - インストーラーは `VDoc Studio_<版>_x64-setup.exe` などの名前になり、既定のインストール先も `VDoc Studio` になる。
   旧名「Desktop ASR」で入れた版は別のアプリとして残るので、先にアンインストールしてから入れる（データは識別子が同じなので引き継がれる）。
-- `.vdoc` をインストーラー（NSIS・MSI）で関連付ける。ダブルクリックで開き、起動中なら今のウィンドウで開く（未保存なら確認する）。
+- 配るのは NSIS のインストーラーと持ち運び版（ZIP）。MSI は配らない（2026-12-23 に決定。実機で試していないため）。
+- `.vdoc` をインストーラーで関連付ける。ダブルクリックで開き、起動中なら今のウィンドウで開く（未保存なら確認する）。
   持ち運び版（ZIP）は関連付けない（PC に何も書かない方針）。必要なら利用者が「プログラムから開く」で選ぶ。
 
 ## 動作の目安（配布ページに載せる）
 
 | 項目 | 目安 |
 |---|---|
-| OS | Windows 10 / 11（64 ビット）。画面の表示に WebView2（Windows 11 と更新済みの Windows 10 には入っている。インストーラーは無ければ入れる） |
+| OS | Windows 10（64 ビット）。Windows 11 は未確認（実機で試していない）。画面の表示に WebView2（Windows 11 と更新済みの Windows 10 には入っている。インストーラーは無ければ入れる） |
 | CPU・メモリ | Core i5 クラス・メモリ 8 GB 以上（目標機 i5-10310U・7.8 GB で受け入れ試験） |
 | 文字起こしの速さ | 1 時間の音声がおよそ 7〜8 分（i5-10310U、話者の識別込み、ライブラリの計測 RTF 約 0.11〜0.13）。4 コアの新しい PC ではもっと速い |
 | 録音しながら | 話してから数秒で本文に出る（確定の遅れ p90 約 2.2 秒） |
@@ -62,7 +63,7 @@ ASR 一式は sherpa-embed-asr の Windows 配布フォルダ（`bin\` と `mode
 `apps/desktop/src-tauri/asr/` の同じ階層に置く（アプリはこのフォルダの DLL を先に探す, `asr-adapter` の `open_library`）。
 
 - Windows の上で: sherpa-embed-asr の `scripts\windows\pack_distro.ps1` → `tools\package\stage-asr.ps1 -Dist <dist\sherpa-embed-asr>`
-  （最後に `asr_bundle_check.exe` で確かめる）→ `pnpm --filter desktop tauri build --config src-tauri/tauri.asr.conf.json`（.msi と NSIS）
+  （最後に `asr_bundle_check.exe` で確かめる）→ `pnpm --filter desktop tauri build --bundles nsis --config src-tauri/tauri.asr.conf.json`
 - Linux からのクロス（NSIS だけ）: sherpa-embed-asr の `SHERPA_ONNX_WIN_VERSION=1.13.8 scripts/pack_distro_windows_cross.sh --out <dir>`
   → `tools/package/stage-asr-windows.sh <dir>` → `pnpm tauri build --target x86_64-pc-windows-gnu --bundles nsis --config src-tauri/tauri.asr.conf.json`
   （`mingw-w64`・`mingw-w64-tools`・`nsis`・`rsync`・`zip` と Rust の `x86_64-pc-windows-gnu` が要る）

@@ -14,6 +14,7 @@ VDoc Studio（インストール不要版）
   自動更新はしません（外部へ送信しないため）。
 
 注意
+  - 動作を確かめたのは Windows 10（64 ビット）です。Windows 11 では未確認です。
   - 画面の表示に Microsoft Edge WebView2 ランタイムを使います。Windows 11 と更新済みの Windows 10 には入っています。
     起動しないときは Microsoft の「WebView2 Runtime」を入れてください。
   - 署名していない版では、初めての起動で Windows SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
