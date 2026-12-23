@@ -210,7 +210,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       | { type: "RestoreBackup"; backupId: string }
       | { type: "RecoverLeftover"; leftoverId: string }
       | { type: "ApplyRecovery"; recoveryId: string },
-  ) => runWithUnsavedConfirm(command, session.run, askUnsaved);
+  ) =>
+    runWithUnsavedConfirm(
+      command,
+      // 断られた理由は編集画面では状態バーに出る。ほかの画面には出る所がないので知らせる。
+      screen === "editor" ? session.run : runReported,
+      askUnsaved,
+    );
 
   /** 名前を付けて保存の初期のファイル名。 */
   const suggestedName = () => {
