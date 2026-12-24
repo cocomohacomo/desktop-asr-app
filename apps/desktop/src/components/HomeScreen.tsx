@@ -28,6 +28,8 @@ import { IconButton } from "./IconButton.tsx";
 import { LeftoverBanner } from "./LeftoverBanner.tsx";
 import { ProjectCare } from "./ProjectCare.tsx";
 import { RecoveryBanner } from "./RecoveryBanner.tsx";
+import { StartupStatus } from "./StartupStatus.tsx";
+import type { StartupPhase } from "../app/startupPhase.ts";
 import styles from "./HomeScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 import {
@@ -54,6 +56,8 @@ export interface HomeScreenProps {
   onRecoverLeftover: (leftoverId: string) => void;
   onApplyRecovery: (recoveryId: string) => void;
   nav: WorkspaceNavHandlers;
+  /** 起動の途中（コアの準備中・音声認識の準備中）。済んだら null。 */
+  startup?: StartupPhase | null;
 }
 
 const STATE_BADGE: Record<
@@ -90,6 +94,7 @@ export function HomeScreen({
   onRecoverLeftover,
   onApplyRecovery,
   nav,
+  startup = null,
 }: HomeScreenProps) {
   const [filter, setFilter] = useState("");
   const query = filter.trim();
@@ -111,12 +116,16 @@ export function HomeScreen({
   const textHits =
     searchable && projectSearch?.query === query ? projectSearch.results : null;
 
+  // コアの準備が済むまでは、一覧が空なのか読み込み中なのか分からない。
+  const loading = startup === "core";
+
   return (
     <WorkspaceShell
       active="home"
       nav={nav}
       title="ホーム"
       description="新しいプロジェクトを始めるか、続きから開きます。"
+      actions={<StartupStatus phase={startup} />}
     >
       <HomeNewProject {...newProject} onCommand={onCommand} />
 
@@ -174,7 +183,7 @@ export function HomeScreen({
           </div>
           {!editing && recoveries.length === 0 && leftovers.length === 0 && (
             <p className={styles.empty}>
-              未保存のプロジェクト・復旧データはありません。異常終了したときは、残った録音や編集がここに出ます。
+              {loading ? "調べています…" : "未保存のプロジェクト・復旧データはありません。異常終了したときは、残った録音や編集がここに出ます。"}
             </p>
           )}
         </section>
@@ -203,7 +212,9 @@ export function HomeScreen({
             </div>
             {recentProjects.length === 0 ? (
               <p className={styles.empty}>
-                まだありません。開いたり保存したりしたプロジェクトがここに並びます。
+                {loading
+                  ? "読み込んでいます…"
+                  : "まだありません。開いたり保存したりしたプロジェクトがここに並びます。"}
               </p>
             ) : (
               <div className={styles.recent}>

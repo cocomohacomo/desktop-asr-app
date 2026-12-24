@@ -4,6 +4,7 @@ mod about;
 mod applog;
 mod export_file;
 mod launch_files;
+mod startup;
 mod window_ui;
 
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use app_core::{
     Core, CoreHandle, EngineAvailability, EngineConfig, EngineFactory, FileLoader, Microphone,
-    Recognizer, Services, VoiceprintService,
+    Prepared, Recognizer, Services, VoiceprintService,
 };
 use asr_adapter::{
     DiarizationBackend, EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
@@ -64,6 +65,7 @@ fn keep_subscription(result: tauri::Result<()>) -> bool {
     }
 }
 
+/// 登録が済むのは待たない: 主のスレッドで動くので、コアが起動の準備中だと画面が固まる。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 fn subscribe_events(
@@ -72,7 +74,7 @@ fn subscribe_events(
 ) -> Result<u64, String> {
     state
         .0
-        .subscribe_tracked(Box::new(move |event| {
+        .subscribe_posted(Box::new(move |event| {
             keep_subscription(on_event.send(event.clone()))
         }))
         .ok_or_else(|| "イベント購読を登録できません。".into())
@@ -671,16 +673,20 @@ impl app_core::Sealer for LibrarySealer {
     }
 }
 
-/// ASR 以外の部品: 音声の取り込み、マイク、再生（出力デバイスが無ければ再生なし）。
-fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
-    let player = audio::DeviceOutput::open_default()
+/// 再生器の報告の受け口。
+type PlaybackSink = Box<dyn FnMut(audio::PlayerReport) + Send + 'static>;
+
+/// 再生（出力デバイスが無ければ再生なし）。
+fn open_player(sink: PlaybackSink) -> Option<audio::Player> {
+    audio::DeviceOutput::open_default()
         .map_err(|e| e.to_string())
-        .and_then(|output| {
-            audio::Player::start(Box::new(output), handle.playback_sink())
-                .map_err(|e| e.to_string())
-        })
+        .and_then(|output| audio::Player::start(Box::new(output), sink).map_err(|e| e.to_string()))
         .inspect_err(|e| applog::log(&format!("再生を使えません: {e}")))
-        .ok();
+        .ok()
+}
+
+/// ASR 以外の部品: 音声の取り込み、マイク、再生。
+fn devices(player: Option<audio::Player>, data_dir: Option<PathBuf>) -> Services {
     Services {
         loader: Some(Arc::new(FileLoader)),
         microphone: Some(Arc::new(DefaultMicrophone)),
@@ -691,22 +697,57 @@ fn devices(handle: &CoreHandle, data_dir: Option<PathBuf>) -> Services {
     }
 }
 
-/// コアを作り、ASR が使えればライブエンジンを裏で起動して取り付ける。
-/// 起動したコアと、音声認識の状態（使えるなら `Ok((版, モデルの場所))`、使えなければ理由）。
+/// 音声認識の状態（使えるなら `Ok((版, モデルの場所))`、使えなければ理由）。
 type AsrOutcome = Result<(String, PathBuf), String>;
 
-fn start_core(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHandle, AsrOutcome) {
-    let (handle, asr) = start_core_inner(data_dir, bundled);
+/// コアを起動する。ライブラリの読み込みと装置を開くのはコアのスレッドで行い、待たずに戻る
+/// （その間に主のスレッドがウェブビューを作る）。画面の操作・購読は準備が済んでから順に処理する。
+/// 音声認識の状態は、分かったときに `on_asr` へ渡す。
+fn start_core(
+    data_dir: Option<PathBuf>,
+    bundled: Vec<PathBuf>,
+    on_asr: impl FnOnce(AsrOutcome) + Send + 'static,
+) -> CoreHandle {
+    let handle = CoreHandle::spawn(empty_core());
+    let playback = handle.playback_sink();
+    handle.prepare(move || {
+        // 音声の出力先を開くのとライブラリの読み込みは、互いに待たない。
+        let (player, asr) = std::thread::scope(|scope| {
+            let player = scope.spawn(|| open_player(playback));
+            let asr = load_asr(&bundled);
+            (player.join().unwrap_or_default(), asr)
+        });
+        startup::mark("音声認識のライブラリと再生の装置");
+        let (prepared, outcome) = prepare_core(asr, devices(player, data_dir), &bundled);
+        startup::mark("コア");
+        on_asr(outcome);
+        prepared
+    });
     let mut seen = Vec::new();
-    handle.subscribe(Box::new(move |event| {
+    handle.subscribe_posted(Box::new(move |event| {
         applog::event(event, &mut seen);
+        startup::engine_event(event);
         true
     }));
-    (handle, asr)
+    handle
 }
 
-fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHandle, AsrOutcome) {
-    match load_asr(bundled) {
+fn empty_core() -> Core {
+    let rate = domain::SampleRate::new(RATE_HZ).expect("0 ではない");
+    Core::new(
+        domain::TranscriptDocument::empty(rate),
+        Vec::new(),
+        Box::new(domain::RandomIdSource),
+    )
+}
+
+/// コアに取り付ける部品をまとめる。ASR が使えれば、エンジンはコアが裏で起動する。
+fn prepare_core(
+    asr: Result<(Library, PathBuf), String>,
+    devices: Services,
+    bundled: &[PathBuf],
+) -> (Prepared, AsrOutcome) {
+    match asr {
         Ok((library, root)) => {
             let outcome = Ok((library.info().version.clone(), root.clone()));
             applog::log(&format!(
@@ -715,11 +756,6 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHand
                 library.info().diarization_available,
                 root.display()
             ));
-            let document = domain::TranscriptDocument::empty(
-                domain::SampleRate::new(RATE_HZ).expect("0 ではない"),
-            );
-            let core = Core::new(document, Vec::new(), Box::new(domain::RandomIdSource));
-            let handle = CoreHandle::spawn(core);
             let mut options = EngineOptions::live(&root);
             options.voiceprint_store = voiceprint_store();
             let voiceprints = voiceprints(&library, &options);
@@ -734,16 +770,17 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHand
                 });
             // エンジンはコアが ASR 設定（英語認識・正文化・辞書・話者識別）を読んでから作る。
             let engines = LiveEngines::new(library, options, &root, usable);
-            handle.attach(
-                Services {
+            let prepared = Prepared {
+                core: empty_core(),
+                services: Services {
                     engines: Some(Arc::new(engines)),
                     voiceprints,
                     sealer,
-                    ..devices(&handle, data_dir)
+                    ..devices
                 },
-                EngineAvailability::Preparing,
-            );
-            (handle, outcome)
+                engine: EngineAvailability::Preparing,
+            };
+            (prepared, outcome)
         }
         Err(reason) => {
             applog::log(&format!(
@@ -755,15 +792,14 @@ fn start_core_inner(data_dir: Option<PathBuf>, bundled: &[PathBuf]) -> (CoreHand
                     .join(", ")
             ));
             // ASR が無くても編集の骨格は動かせるよう、見本文書で起動する。
-            let (document, speakers) = app_core::demo::document();
-            let core = Core::new(document, speakers, Box::new(domain::RandomIdSource));
-            let handle = CoreHandle::spawn(core);
             // 音声認識が無くても、取り込み・録音（ジャーナルへの保全）・再生はできる。
-            handle.attach(
-                devices(&handle, data_dir),
-                EngineAvailability::Unavailable(reason.clone()),
-            );
-            (handle, Err(reason))
+            let (document, speakers) = app_core::demo::document();
+            let prepared = Prepared {
+                core: Core::new(document, speakers, Box::new(domain::RandomIdSource)),
+                services: devices,
+                engine: EngineAvailability::Unavailable(reason.clone()),
+            };
+            (prepared, Err(reason))
         }
     }
 }
@@ -777,7 +813,7 @@ fn subscribe_stream(
 ) -> Result<u64, String> {
     state
         .0
-        .subscribe_stream_tracked(Box::new(move |event| {
+        .subscribe_stream_posted(Box::new(move |event| {
             keep_subscription(on_event.send(event.clone()))
         }))
         .ok_or_else(|| "ストリーム購読を登録できません。".into())
@@ -799,7 +835,17 @@ fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<
     if let Some(dir) = portable {
         builder = builder.data_directory(dir.join("webview"));
     }
-    builder.build()?;
+    // 起動中の窓を出せる OS では、中身を読み終えるまで主の画面を隠しておく（白い画面を見せない）。
+    if startup::HIDE_UNTIL_LOADED {
+        builder = builder.visible(false);
+    }
+    builder
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                startup::page_loaded(&window);
+            }
+        })
+        .build()?;
     Ok(())
 }
 
@@ -808,6 +854,7 @@ fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<
 /// # Panics
 /// Tauri の起動に失敗した場合。
 pub fn run() {
+    startup::begin();
     tauri::Builder::default()
         // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
         // （同じデータ領域・未保存の編集の記録を 2 つの実行で取り合わない）。
@@ -828,11 +875,8 @@ pub fn run() {
                 std::env::args(),
                 &cwd,
             )));
+            startup::show_splash(app.handle());
             let portable = portable_root();
-            open_main_window(app, portable.as_deref())?;
-            app.manage(window_ui::WebviewData(
-                portable.as_ref().map(|dir| dir.join("webview")),
-            ));
             let data_dir = data_dir(app.path().app_local_data_dir().ok());
             applog::init(data_dir.as_deref());
             applog::log(&format!(
@@ -849,31 +893,23 @@ pub fn run() {
             }
             let resource_dir = app.path().resource_dir().ok();
             let bundled = bundled_asr_dirs(resource_dir.clone());
-            let (core, asr) = start_core(data_dir, &bundled);
+            let about = about::AboutState::new(
+                about::app_notice_dirs(resource_dir.as_deref()),
+                // 認識は使えなくても、同梱の asr フォルダにライセンスがあれば見せる。
+                bundled.iter().map(|dir| dir.join("licenses")).collect(),
+            );
+            app.manage(about.clone());
+            // コアの準備は裏で進め、主のスレッドはすぐに画面を作り始める。
+            let core = start_core(data_dir, bundled, move |asr| about.set_asr(asr));
             app.manage(CoreState(Arc::new(core)));
-            let mut notice_dirs: Vec<(&'static str, PathBuf)> =
-                about::app_notice_dirs(resource_dir.as_deref())
-                    .into_iter()
-                    .map(|dir| ("app", dir))
-                    .collect();
-            let (asr_version, asr_problem) = match asr {
-                Ok((version, root)) => {
-                    notice_dirs.push(("asr", root.join("licenses")));
-                    (Some(version), None)
-                }
-                Err(reason) => {
-                    // 認識は使えなくても、同梱の asr フォルダにライセンスがあれば見せる。
-                    notice_dirs.extend(bundled.iter().map(|dir| ("asr", dir.join("licenses"))));
-                    (None, Some(reason))
-                }
-            };
-            app.manage(about::AboutState {
-                asr_version,
-                asr_problem,
-                notice_dirs,
-            });
+            app.manage(window_ui::WebviewData(
+                portable.as_ref().map(|dir| dir.join("webview")),
+            ));
             app.manage(export_file::ExportGrants::default());
             app.manage(window_ui::CloseGuard::default());
+            // 画面はコアの状態を使うので、すべて用意してから作る。
+            open_main_window(app, portable.as_deref())?;
+            startup::mark("画面の枠");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -4,9 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VDoc Studio</title>
+    <!-- 画面のコードを読み終えるまでの表示。React が #root を描くと消える。録音のミニウィンドウ（低い窓）では出さない。 -->
+    <style>
+      .boot { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px;
+        background: #f3f4f6; color: #1c1f24; font: 14px "Noto Sans JP", "Yu Gothic UI", sans-serif; }
+      .boot b { font-size: 20px; }
+      .boot i { display: block; width: 240px; height: 4px; overflow: hidden; background: #dfe3e8; }
+      .boot i::after { content: ""; display: block; width: 30%; height: 100%; background: #4f46e5;
+        animation: boot 1.4s linear infinite; }
+      @keyframes boot { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+      @media (prefers-color-scheme: dark) { .boot { background: #17191c; color: #e8eaed; } }
+      @media (prefers-reduced-motion: reduce) { .boot i::after { animation: none; } }
+      @media (max-height: 240px) { .boot { display: none; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot" role="status"><b>VDoc Studio</b><span>起動しています…</span><i aria-hidden="true"></i></div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

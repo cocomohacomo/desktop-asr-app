@@ -207,6 +207,19 @@ const ASR_WAKE_MAX_ITEMS: usize = 256;
 /// 1 回の [`Message::AsrWake`] で反映に使う時間の目安。
 const ASR_WAKE_MAX_TIME: Duration = Duration::from_millis(20);
 
+/// 起動の準備でできたもの（[`CoreHandle::prepare`]）。
+pub struct Prepared {
+    pub core: Core,
+    pub services: Services,
+    pub engine: EngineAvailability,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared").finish_non_exhaustive()
+    }
+}
+
 enum Message {
     Execute(Command, Sender<CommandResult>),
     #[cfg(test)]
@@ -217,6 +230,8 @@ enum Message {
     UnsubscribeStream(u64, Sender<()>),
     Playback(PlayerReport),
     Attach(Box<Services>, EngineAvailability),
+    /// 起動の準備（[`CoreHandle::prepare`]）。最初に処理し、後の操作は終わるまで待つ。
+    Prepare(Box<dyn FnOnce() -> Prepared + Send>),
     /// 認識器の報告（アクターが作った認識器なら世代つき）。
     /// ASR のレーン（[`AsrLane`]）に配送がある（未処理の知らせは常に高々 1 件）。
     AsrWake,
@@ -286,6 +301,7 @@ impl Message {
                 | Message::EnginePanicked(_)
                 | Message::Recording(_)
                 | Message::Attach(..)
+                | Message::Prepare(_)
                 | Message::Shutdown
         )
     }
@@ -1233,6 +1249,15 @@ impl Actor {
                     PlayerReport::Failed(message) => self.core.playback_failed(&message),
                 };
                 self.broadcast(&events);
+            }
+            Message::Prepare(job) => {
+                let Prepared {
+                    core,
+                    services,
+                    engine,
+                } = job();
+                self.core = core;
+                return self.handle(Message::Attach(Box::new(services), engine));
             }
             Message::Attach(mut services, engine) => {
                 let voiceprints = std::mem::take(&mut services.voiceprints);
@@ -3388,6 +3413,25 @@ impl CoreHandle {
         result.recv().ok()?.then_some(id)
     }
 
+    /// [`Self::subscribe_tracked`] と同じだが、登録が済むのを待たない（アクターが起動の準備中でも、
+    /// 呼び出し元の画面のスレッドを止めない）。アクターが止まっていれば `None`。
+    pub fn subscribe_posted(&self, sink: EventSink) -> Option<u64> {
+        let id = self.next_subscription_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, _) = mpsc::channel();
+        self.sender.send(Message::Subscribe(id, sink, reply)).ok()?;
+        Some(id)
+    }
+
+    /// [`Self::subscribe_posted`] の高頻度ストリーム版。
+    pub fn subscribe_stream_posted(&self, sink: StreamSink) -> Option<u64> {
+        let id = self.next_subscription_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, _) = mpsc::channel();
+        self.sender
+            .send(Message::SubscribeStream(id, sink, reply))
+            .ok()?;
+        Some(id)
+    }
+
     /// Remove an event sink and wait until the actor has applied the removal.
     pub fn unsubscribe(&self, id: u64) {
         let (reply, result) = mpsc::channel();
@@ -3401,6 +3445,15 @@ impl CoreHandle {
         let _ = self
             .sender
             .send(Message::Attach(Box::new(services), engine));
+    }
+
+    /// 時間のかかる起動の準備（ライブラリの読み込み・装置を開く）をアクターのスレッドで行い、
+    /// できた文書と部品で始める。呼び出しは待たない。
+    ///
+    /// 起動した直後、ほかの操作より先に 1 回だけ呼ぶ。この後に届いた操作・購読は、
+    /// 準備が終わってから届いた順に処理するので、準備の途中の状態は見えない。
+    pub fn prepare(&self, job: impl FnOnce() -> Prepared + Send + 'static) {
+        let _ = self.sender.send(Message::Prepare(Box::new(job)));
     }
 
     /// 高頻度ストリーム（再生位置・録音の境界）を購読する。

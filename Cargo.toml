@@ -19,6 +19,7 @@ editing = { path = "crates/editing" }
 contract = { path = "crates/contract" }
 app-core = { path = "crates/app-core" }
 events = { path = "crates/events" }
+startup-splash = { path = "crates/startup-splash" }
 asr-adapter = { path = "crates/asr-adapter" }
 audio = { path = "crates/audio", default-features = false }
 vdoc = { path = "crates/vdoc" }

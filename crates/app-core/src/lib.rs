@@ -54,7 +54,7 @@ mod voiceprint_backup;
 
 pub use actor::{
     AsrMailboxStats, AsrPipelineStats, AudioLoader, CoreHandle, EngineFactory, EventSink,
-    FileLoader, Microphone, Services, StreamSink,
+    FileLoader, Microphone, Prepared, Services, StreamSink,
 };
 pub use backup::{BackupState, DEFAULT_BACKUP_MINUTES, Leftover, valid_backup_minutes};
 pub use batch::{RESUME_BACKLOG_SEC, WAIT_BACKLOG_SEC};
