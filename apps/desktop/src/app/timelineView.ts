@@ -226,8 +226,18 @@ export function timelineBoundaries(
       max: chunks[i + 1]!.end,
     });
   });
-  const chunkAt = (position: number) =>
-    chunks.find((c) => c.start <= position && position < c.end);
+  // チャンクは時刻順で重ならないので二分探索する。先頭から探すと、発話数×チャンク数の時間がかかる。
+  const chunkAt = (position: number) => {
+    let lo = 0;
+    let hi = chunks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (chunks[mid]!.end <= position) lo = mid + 1;
+      else hi = mid;
+    }
+    const chunk = chunks[lo];
+    return chunk && chunk.start <= position ? chunk : undefined;
+  };
   segments.slice(0, -1).forEach((segment, i) => {
     const next = segments[i + 1]!;
     if (segment.timePrecision === "chunk" || next.timePrecision === "chunk") return;

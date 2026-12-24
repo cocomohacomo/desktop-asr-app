@@ -9,6 +9,7 @@ import type {
 } from "@desktop-asr/contract";
 import { createPortal } from "react-dom";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -24,7 +25,12 @@ import {
 import { graphemeLength, graphemeOffsetFromCodeUnit, graphemes } from "../app/textOffsets.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import { centerSegment } from "../app/centerSegment.ts";
-import { buildParagraphs, segmentSpeakerKey } from "../app/paragraphs.ts";
+import {
+  buildParagraphs,
+  reuseParagraphs,
+  segmentSpeakerKey,
+  type Paragraph,
+} from "../app/paragraphs.ts";
 import { SpeakerNameEditor } from "./SpeakerNameEditor.tsx";
 import {
   paragraphTail,
@@ -490,6 +496,288 @@ function SegmentText({
   );
 }
 
+/** 段落・発話の部品から呼ぶ本文の操作。 */
+interface TranscriptActions {
+  commitText: (segment: SegmentView, text: string) => Promise<boolean>;
+  join: (segment: SegmentView, direction: -1 | 1, text: string | null) => void;
+  noteDirty: (segmentId: string, dirty: boolean) => void;
+  activate: (segmentId: string) => void;
+  editNote: (segmentId: string) => void;
+  selectParagraph: (segmentIds: readonly string[], event: MouseEvent) => void;
+  startNameEdit: (paragraphId: string) => void;
+  renameParagraph: (
+    segmentIds: string[],
+    original: string | null | "mixed",
+    name: string,
+  ) => void;
+  finishNameEdit: (firstSegmentId: string | undefined) => void;
+}
+
+/**
+ * 呼ぶたびに最新の処理へ取り次ぐ、変わらない操作の組。
+ * 部品の中で作ると最初の文書を抱え込むので、部品の外で作る（registerDraft と同じ）。
+ */
+function stableActions(
+  latest: RefObject<TranscriptActions | null>,
+): TranscriptActions {
+  return {
+    commitText: async (...args) => (await latest.current?.commitText(...args)) ?? false,
+    join: (...args) => latest.current?.join(...args),
+    noteDirty: (...args) => latest.current?.noteDirty(...args),
+    activate: (...args) => latest.current?.activate(...args),
+    editNote: (...args) => latest.current?.editNote(...args),
+    selectParagraph: (...args) => latest.current?.selectParagraph(...args),
+    startNameEdit: (...args) => latest.current?.startNameEdit(...args),
+    renameParagraph: (...args) => latest.current?.renameParagraph(...args),
+    finishNameEdit: (...args) => latest.current?.finishNameEdit(...args),
+  };
+}
+
+/** 発話 1 つ。発話の内容と見た目に関わる値が変わったときだけ描き直す。 */
+const TranscriptSegment = memo(function TranscriptSegment({
+  segment,
+  names,
+  spaced,
+  isSelected,
+  isCurrent,
+  showReplaced,
+  readOnly,
+  silentGone,
+  suggestionUi,
+  caretGoal,
+  crossSelect,
+  drafts,
+  actions,
+}: {
+  segment: SegmentView;
+  names: ReadonlyMap<string, string>;
+  spaced: boolean;
+  isSelected: boolean;
+  isCurrent: boolean;
+  showReplaced: boolean;
+  readOnly: boolean;
+  silentGone: ReadonlySet<string>;
+  suggestionUi: SuggestionUi;
+  caretGoal: CaretGoal;
+  crossSelect: CrossSelect;
+  drafts: Map<string, () => Promise<boolean>>;
+  actions: TranscriptActions;
+}) {
+  const classes = [
+    styles.segment,
+    spaced ? styles.spaced : "",
+    segment.locked ? styles.locked : "",
+    segment.editProtected ? styles.protected : "",
+    showReplaced ? styles.replaced : "",
+    isSelected ? styles.selected : "",
+    isCurrent ? styles.current : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const suggestions = segment.suggestions.filter(
+    (item) => !silentGone.has(item.id),
+  );
+  // 覚えておかずに毎回作る: キャレットが外れたときの描き直し（SegmentText の効果）がこれを合図にする。
+  const textRuns = markedTextRuns(segment, names, suggestions);
+  return (
+    <span
+      id={`segment-${segment.id}`}
+      className={classes}
+      data-segment={segment.id}
+    >
+      <SegmentText
+        segment={segment}
+        runs={textRuns}
+        editable={!readOnly && !segment.locked}
+        suggestions={suggestionUi}
+        caretGoal={caretGoal}
+        crossSelect={crossSelect}
+        drafts={drafts}
+        onCommit={actions.commitText}
+        onDirty={actions.noteDirty}
+        onJoin={actions.join}
+        onActivate={actions.activate}
+      />
+      {segment.reviewed && (
+        <span
+          className={styles.reviewedMark}
+          title="校正済み（Ctrl+Enter で外す）"
+          aria-label="校正済み"
+          {...{ [NON_TEXT_ATTR]: "" }}
+        >
+          ✓
+        </span>
+      )}
+      {segment.note && (
+        <button
+          type="button"
+          className={styles.noteMark}
+          tabIndex={-1}
+          title={`メモ: ${segment.note}（押すと直せます。Alt+N）`}
+          aria-label={`メモ: ${segment.note}`}
+          {...{ [NON_TEXT_ATTR]: "" }}
+          onClick={() => actions.editNote(segment.id)}
+        >
+          ※
+        </button>
+      )}
+      {segment.locked && (
+        <span
+          className={styles.lockReason}
+          {...{ [NON_TEXT_ATTR]: "" }}
+        >
+          再認識でロック
+        </span>
+      )}
+    </span>
+  );
+});
+
+/** 段落 1 つ（見出し・話者名・発話）。 */
+const TranscriptParagraph = memo(function TranscriptParagraph({
+  paragraph,
+  names,
+  speakers,
+  colors,
+  showSpeakers,
+  readOnly,
+  editingName,
+  selected,
+  currentSegmentId,
+  hiddenAutoReplace,
+  silentGone,
+  suggestionUi,
+  caretGoal,
+  crossSelect,
+  drafts,
+  actions,
+}: {
+  paragraph: Paragraph;
+  names: ReadonlyMap<string, string>;
+  speakers: DocumentView["speakers"];
+  colors: ReturnType<typeof speakerColorIndex>;
+  showSpeakers: boolean;
+  readOnly: boolean;
+  /** 名前欄を開いている。 */
+  editingName: boolean;
+  selected: ReadonlySet<string>;
+  /** キャレットのある発話（この段落に無ければ null）。 */
+  currentSegmentId: string | null;
+  hiddenAutoReplace: ReadonlySet<string>;
+  silentGone: ReadonlySet<string>;
+  suggestionUi: SuggestionUi;
+  caretGoal: CaretGoal;
+  crossSelect: CrossSelect;
+  drafts: Map<string, () => Promise<boolean>>;
+  actions: TranscriptActions;
+}) {
+  const ids = paragraph.segments.map((segment) => segment.id);
+  const paragraphSelected = ids.every((id) => selected.has(id));
+  return (
+    <div
+      className={[
+        styles.paragraph,
+        editingName ? styles.paragraphEditing : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-paragraph={paragraph.id}
+    >
+      {paragraph.heading && (
+        <button
+          type="button"
+          className={styles.heading}
+          tabIndex={-1}
+          title="見出し（押すと直せます。Alt+N）"
+          {...{ [NON_TEXT_ATTR]: "" }}
+          onClick={() => actions.editNote(paragraph.segments[0]!.id)}
+        >
+          {paragraph.heading}
+        </button>
+      )}
+      {showSpeakers && editingName && (
+        <span className={styles.speakerLabel} {...{ [NON_TEXT_ATTR]: "" }}>
+          <SpeakerNameEditor
+            initial={
+              typeof paragraph.speakerId === "string" &&
+              paragraph.speakerId !== "mixed"
+                ? paragraph.label
+                : ""
+            }
+            speakers={speakers}
+            colors={colors}
+            onCommit={(name) => {
+              actions.renameParagraph(ids, paragraph.speakerId, name);
+              actions.finishNameEdit(ids[0]);
+            }}
+            onCancel={() => actions.finishNameEdit(ids[0])}
+          />
+        </span>
+      )}
+      {showSpeakers && !editingName && (
+        <button
+          type="button"
+          title={
+            readOnly
+              ? undefined
+              : "押すと名前を直せます（F2）。Ctrl・Shift で発話を選ぶ"
+          }
+          className={styles.speakerLabel}
+          tabIndex={-1}
+          aria-pressed={paragraphSelected}
+          aria-label={`${paragraph.label} の段落を選択`}
+          {...{ [NON_TEXT_ATTR]: "" }}
+          onClick={(e) => {
+            actions.selectParagraph(ids, e);
+            if (!readOnly && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+              actions.startNameEdit(paragraph.id);
+            }
+          }}
+        >
+          <span
+            className={styles.speaker}
+            style={
+              typeof paragraph.speakerId === "string" &&
+              colors.has(paragraph.speakerId)
+                ? {
+                    color: `var(--speaker-${colors.get(paragraph.speakerId)})`,
+                  }
+                : undefined
+            }
+          >
+            {paragraph.label}
+          </span>
+          <span className={styles.speakerSep} aria-hidden>
+            {" : "}
+          </span>
+        </button>
+      )}
+      <div className={styles.paragraphText}>
+        {paragraph.segments.map((segment, index) => (
+          <TranscriptSegment
+            key={segment.id}
+            segment={segment}
+            names={names}
+            spaced={Boolean(paragraph.spaceBefore[index])}
+            isSelected={selected.has(segment.id)}
+            isCurrent={segment.id === currentSegmentId}
+            showReplaced={
+              Boolean(segment.autoReplaced) && !hiddenAutoReplace.has(segment.id)
+            }
+            readOnly={readOnly}
+            silentGone={silentGone}
+            suggestionUi={suggestionUi}
+            caretGoal={caretGoal}
+            crossSelect={crossSelect}
+            drafts={drafts}
+            actions={actions}
+          />
+        ))}
+      </div>
+    </div>
+  );
+});
+
 export interface TranscriptProps {
   document: DocumentView | null;
   partial: PartialView | null;
@@ -560,7 +848,6 @@ export function Transcript({
   nameEditRequest,
   showSpeakers = true,
 }: TranscriptProps) {
-  const rate = document?.audio?.sampleRate ?? 16_000;
   const names = useMemo(
     () =>
       new Map((document?.speakers ?? []).map((s) => [s.id, s.name] as const)),
@@ -573,8 +860,8 @@ export function Transcript({
   const setSelected = (next: Set<string>) => onSelectedSegmentsChange?.(next);
   /** 名前欄を編集中の段落。 */
   const [editingParagraph, setEditingParagraph] = useState<string | null>(null);
-  const renameRef = useRef(onRenameParagraph);
-  renameRef.current = onRenameParagraph;
+  const actionHandlers = useRef<TranscriptActions | null>(null);
+  const [actions] = useState(() => stableActions(actionHandlers));
   const [currentSegmentId, setCurrentSegmentId] = useState<string | null>(
     null,
   );
@@ -1115,8 +1402,6 @@ export function Transcript({
       });
     }
   };
-  const joinRef = useRef(joinSegment);
-  joinRef.current = joinSegment;
 
   const mergeSelection = () => {
     if (!document || readOnly) return;
@@ -1351,8 +1636,6 @@ export function Transcript({
       }
     });
   };
-  const finishRef = useRef(finishNameEdit);
-  finishRef.current = finishNameEdit;
 
   const selectParagraph = (segmentIds: readonly string[], event: MouseEvent) => {
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
@@ -1374,198 +1657,57 @@ export function Transcript({
     () => speakerColorIndex(document?.speakers ?? []),
     [document?.speakers],
   );
-  // Keep the expensive segment element tree stable when only unrelated document metadata changes.
-  // Event handlers read the current revision and callbacks through scalar dependencies/refs.
   const documentRevision = document?.docRevision;
-  const segmentList = useMemo(
-    () =>
-      buildParagraphs(segments, names).map((paragraph) => {
-        const colors = speakerColors;
-        const ids = paragraph.segments.map((segment) => segment.id);
-        const paragraphSelected = ids.every((id) => selected.has(id));
-        return (
-          <div
-            key={paragraph.id}
-            className={[
-              styles.paragraph,
-              editingParagraph === paragraph.id ? styles.paragraphEditing : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            data-paragraph={paragraph.id}
-          >
-            {paragraph.heading && (
-              <button
-                type="button"
-                className={styles.heading}
-                tabIndex={-1}
-                title="見出し（押すと直せます。Alt+N）"
-                {...{ [NON_TEXT_ATTR]: "" }}
-                onClick={() => latest.current.onEditNote?.(paragraph.segments[0]!.id)}
-              >
-                {paragraph.heading}
-              </button>
-            )}
-            {showSpeakers && editingParagraph === paragraph.id && (
-              <span className={styles.speakerLabel} {...{ [NON_TEXT_ATTR]: "" }}>
-                <SpeakerNameEditor
-                  initial={
-                    typeof paragraph.speakerId === "string" &&
-                    paragraph.speakerId !== "mixed"
-                      ? paragraph.label
-                      : ""
-                  }
-                  speakers={speakerList}
-                  colors={colors}
-                  onCommit={(name) => {
-                    renameRef.current?.(ids, paragraph.speakerId, name);
-                    finishRef.current(ids[0]);
-                  }}
-                  onCancel={() => finishRef.current(ids[0])}
-                />
-              </span>
-            )}
-            {showSpeakers && editingParagraph !== paragraph.id && (
-              <button
-                type="button"
-                title={
-                  readOnly
-                    ? undefined
-                    : "押すと名前を直せます（F2）。Ctrl・Shift で発話を選ぶ"
-                }
-                className={styles.speakerLabel}
-                tabIndex={-1}
-                aria-pressed={paragraphSelected}
-                aria-label={`${paragraph.label} の段落を選択`}
-                {...{ [NON_TEXT_ATTR]: "" }}
-                onClick={(e) => {
-                  selectParagraph(ids, e);
-                  if (!readOnly && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
-                    setEditingParagraph(paragraph.id);
-                  }
-                }}
-              >
-                <span
-                  className={styles.speaker}
-                  style={
-                    typeof paragraph.speakerId === "string" &&
-                    colors.has(paragraph.speakerId)
-                      ? {
-                          color: `var(--speaker-${colors.get(paragraph.speakerId)})`,
-                        }
-                      : undefined
-                  }
-                >
-                  {paragraph.label}
-                </span>
-                <span className={styles.speakerSep} aria-hidden>
-                  {" : "}
-                </span>
-              </button>
-            )}
-            <div className={styles.paragraphText}>
-              {paragraph.segments.map((segment, index) => {
-                const isSelected = selected.has(segment.id);
-                const isCurrent = segment.id === currentSegmentId;
-                const showReplaced =
-                  Boolean(segment.autoReplaced) &&
-                  !hiddenAutoReplace.has(segment.id);
-                const classes = [
-                  styles.segment,
-                  paragraph.spaceBefore[index] ? styles.spaced : "",
-                  segment.locked ? styles.locked : "",
-                  segment.editProtected ? styles.protected : "",
-                  showReplaced ? styles.replaced : "",
-                  isSelected ? styles.selected : "",
-                  isCurrent ? styles.current : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-                const suggestions = segment.suggestions.filter(
-                  (item) => !silentGone.has(item.id),
-                );
-                const textRuns = markedTextRuns(segment, names, suggestions);
-                return (
-                  <span
-                    id={`segment-${segment.id}`}
-                    key={segment.id}
-                    className={classes}
-                    data-segment={segment.id}
-                  >
-                    <SegmentText
-                      segment={segment}
-                      runs={textRuns}
-                      editable={!readOnly && !segment.locked}
-                      suggestions={suggestionUi.current}
-                      caretGoal={caretGoal}
-                      crossSelect={crossSelection.select}
-                      drafts={drafts}
-                      onCommit={(current, text) => commitText(current, text)}
-                      onDirty={noteDirty}
-                      onJoin={(current, direction, text) =>
-                        void joinRef.current(current, direction, text)
-                      }
-                      onActivate={(segmentId) => {
-                        setCurrentSegmentId(segmentId);
-                        latest.current.onActiveSegment?.(segmentId);
-                        centerActiveRef.current(segmentId);
-                      }}
-                    />
-                    {segment.reviewed && (
-                      <span
-                        className={styles.reviewedMark}
-                        title="校正済み（Ctrl+Enter で外す）"
-                        aria-label="校正済み"
-                        {...{ [NON_TEXT_ATTR]: "" }}
-                      >
-                        ✓
-                      </span>
-                    )}
-                    {segment.note && (
-                      <button
-                        type="button"
-                        className={styles.noteMark}
-                        tabIndex={-1}
-                        title={`メモ: ${segment.note}（押すと直せます。Alt+N）`}
-                        aria-label={`メモ: ${segment.note}`}
-                        {...{ [NON_TEXT_ATTR]: "" }}
-                        onClick={() => latest.current.onEditNote?.(segment.id)}
-                      >
-                        ※
-                      </button>
-                    )}
-                    {segment.locked && (
-                      <span
-                        className={styles.lockReason}
-                        {...{ [NON_TEXT_ATTR]: "" }}
-                      >
-                        再認識でロック
-                      </span>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        );
-      }),
-    [
-      segments,
-      documentRevision,
-      selected,
-      currentSegmentId,
-      caretGoal,
-      hiddenAutoReplace,
-      silentGone,
-      showSpeakers,
-      names,
-      speakerColors,
-      readOnly,
-      rate,
-      editingParagraph,
-      speakerList,
-    ],
+  // 段落・発話の部品へ渡す操作。中身は描画ごとに最新へ差し替え、関数そのものは変えない
+  // （変えると、文書が更新されるたびに全部の発話が描き直しになる）。
+  actionHandlers.current = {
+    commitText,
+    join: (segment, direction, text) => void joinSegment(segment, direction, text),
+    noteDirty,
+    activate: (segmentId) => {
+      setCurrentSegmentId(segmentId);
+      latest.current.onActiveSegment?.(segmentId);
+      centerActive(segmentId);
+    },
+    editNote: (segmentId) => latest.current.onEditNote?.(segmentId),
+    selectParagraph,
+    startNameEdit: setEditingParagraph,
+    renameParagraph: (segmentIds, original, name) =>
+      onRenameParagraph?.(segmentIds, original, name),
+    finishNameEdit,
+  };
+  const paragraphsRef = useRef<readonly Paragraph[]>([]);
+  const paragraphs = useMemo(
+    () => reuseParagraphs(paragraphsRef.current, buildParagraphs(segments, names)),
+    [segments, names],
   );
+  paragraphsRef.current = paragraphs;
+  const segmentList = paragraphs.map((paragraph) => (
+    <TranscriptParagraph
+      key={paragraph.id}
+      paragraph={paragraph}
+      names={names}
+      speakers={speakerList}
+      colors={speakerColors}
+      showSpeakers={showSpeakers}
+      readOnly={readOnly}
+      editingName={editingParagraph === paragraph.id}
+      selected={selected}
+      currentSegmentId={
+        currentSegmentId !== null &&
+        paragraph.segments.some((segment) => segment.id === currentSegmentId)
+          ? currentSegmentId
+          : null
+      }
+      hiddenAutoReplace={hiddenAutoReplace}
+      silentGone={silentGone}
+      suggestionUi={suggestionUi.current}
+      caretGoal={caretGoal}
+      crossSelect={crossSelection.select}
+      drafts={drafts}
+      actions={actions}
+    />
+  ));
 
   const applySuggestion = (segmentId: string, suggestionId: string) => {
     if (documentRevision === undefined) return;

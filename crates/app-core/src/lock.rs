@@ -394,18 +394,7 @@ fn query_process_start_identity(pid: u32) -> Option<String> {
 
 #[cfg(windows)]
 fn query_process_start_identity(pid: u32) -> Option<String> {
-    let script =
-        format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks");
-    let output = background_command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(script)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!value.is_empty()).then_some(value)
+    os_process::start_ticks(pid).map(|ticks| ticks.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -440,6 +429,13 @@ fn background_command(program: &str) -> std::process::Command {
 }
 
 /// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
+#[cfg(windows)]
+pub(crate) fn process_alive(pid: u32) -> Option<bool> {
+    os_process::is_running(pid)
+}
+
+/// 同じ PC のプロセスが生きているか。確かめられなければ `None`。
+#[cfg(not(windows))]
 pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
@@ -450,16 +446,6 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
             Err(_) => None,
         };
-    }
-    if cfg!(windows) {
-        let output = background_command("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        return Some(String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")));
     }
     // macOS など: ps で存在を確認する。kill -0 は EPERM と ESRCH を
     // 同じ非ゼロ終了として扱うため、権限不足を「死亡」と誤認しない。

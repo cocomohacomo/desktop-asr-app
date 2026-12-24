@@ -64,3 +64,25 @@ export function buildParagraphs(
   }
   return paragraphs;
 }
+
+/**
+ * 作り直した段落のうち、前と中身の同じものを前のものへ置き換える。
+ * 文書が更新されても、変わっていない段落を描き直さずに済ませるため（発話の同一性は applyPatch が保つ）。
+ */
+export function reuseParagraphs(
+  previous: readonly Paragraph[],
+  next: Paragraph[],
+): Paragraph[] {
+  if (previous.length === 0) return next;
+  const before = new Map(previous.map((paragraph) => [paragraph.id, paragraph]));
+  return next.map((paragraph) => {
+    const old = before.get(paragraph.id);
+    // spaceBefore・heading・speakerId は発話から決まる。label は話者名の一覧にもよる。
+    return old &&
+      old.label === paragraph.label &&
+      old.segments.length === paragraph.segments.length &&
+      old.segments.every((segment, i) => segment === paragraph.segments[i])
+      ? old
+      : paragraph;
+  });
+}

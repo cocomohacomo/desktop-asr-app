@@ -281,3 +281,43 @@ describe("目盛りの細分化", () => {
     expect(formatTick(3661, 60)).toBe("1:01:01");
   });
 });
+
+describe("発話境界のあるチャンク", () => {
+  const chunks = [
+    { id: "a", start: 0, end: 100 },
+    { id: "b", start: 100, end: 200 },
+    { id: "c", start: 250, end: 300 },
+  ];
+  const keys = (segments: { id: string; start: number; end: number }[]) =>
+    timelineBoundaries(chunks, segments)
+      .filter((b) => b.kind === "segment")
+      .map((b) => [b.id, b.max]);
+
+  it("同じチャンクで続く発話のあいだだけを境界にする", () => {
+    expect(
+      keys([
+        { id: "1", start: 0, end: 40 },
+        { id: "2", start: 50, end: 100 },
+        { id: "3", start: 100, end: 150 },
+        { id: "4", start: 160, end: 200 },
+        { id: "5", start: 260, end: 270 },
+        { id: "6", start: 280, end: 310 },
+      ]),
+    ).toEqual([
+      ["1", 100],
+      ["3", 200],
+      ["5", 300],
+    ]);
+  });
+
+  it("チャンクの隙間と範囲の外にある発話は境界にしない", () => {
+    expect(
+      keys([
+        { id: "1", start: 210, end: 220 },
+        { id: "2", start: 230, end: 240 },
+        { id: "3", start: 310, end: 320 },
+        { id: "4", start: 330, end: 340 },
+      ]),
+    ).toEqual([]);
+  });
+});

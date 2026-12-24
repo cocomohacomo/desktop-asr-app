@@ -24,6 +24,7 @@ import { PICKER_META, pickerInitialPath, type PickerKind } from "./pathKinds.ts"
 import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
+import { startupPhase } from "./startupPhase.ts";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
@@ -501,6 +502,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           recentProjects={session.recentProjects}
+          startup={startupPhase(session.status)}
           projectSearch={session.projectSearch}
           onCommand={async (command) => {
             if (

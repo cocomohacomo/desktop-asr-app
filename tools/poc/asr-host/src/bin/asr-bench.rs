@@ -147,6 +147,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
             turn: None,
             feed: variant.feed,
             warmup: variant.warmup.then(|| warm.to_vec()),
+            before_create: None,
         },
         move |delivery| {
             let mut c = sink.lock().expect("集計");

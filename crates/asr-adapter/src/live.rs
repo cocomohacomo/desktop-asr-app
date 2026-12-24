@@ -113,6 +113,9 @@ pub struct LiveConfig {
     pub feed: FeedPolicy,
     /// 生成直後に流す暖機用の音声（16 kHz mono）。暖機のイベントは配送しない。
     pub warmup: Option<Vec<f32>>,
+    /// モデルを読み込む前に、エンジンのスレッドで呼ぶ（起動中に画面の準備を先にするための待ち）。
+    /// 必ず戻ること。待っている間に届いた音声は、準備前と同じく溜めておく。
+    pub before_create: Option<fn()>,
 }
 
 /// 配送スレッドからハンドラへ届くもの。
@@ -549,6 +552,9 @@ impl LiveEngine {
                     buffer_channels: 1,
                     buffer_epoch: 0,
                 };
+                if let Some(wait) = config.before_create {
+                    wait();
+                }
                 worker.run(&library, &config.options, config.warmup.as_deref());
                 stopped.store(true, Ordering::Release);
                 // `run` がエンジンを破棄した後で、次の番にする。

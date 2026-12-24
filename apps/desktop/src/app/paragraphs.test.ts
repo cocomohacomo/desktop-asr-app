@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildParagraphs,
   needsSpaceBetween,
+  reuseParagraphs,
   segmentSpeakerKey,
 } from "./paragraphs.ts";
 
@@ -97,5 +98,33 @@ describe("paragraphs", () => {
       names,
     );
     expect(p!.spaceBefore).toEqual([false, true, false]);
+  });
+});
+
+describe("reuseParagraphs（変わらない段落は同じものを使い続ける）", () => {
+  const a1 = seg("s1", "おはよう", [[0, 4, "a"]]);
+  const a2 = seg("s2", "ございます", [[0, 5, "a"]]);
+  const b1 = seg("s3", "はい", [[0, 2, "b"]]);
+
+  it("変わった発話を含む段落だけが新しくなる", () => {
+    const before = buildParagraphs([a1, a2, b1], names);
+    const edited = { ...a2, text: "ございます。" };
+    const after = reuseParagraphs(before, buildParagraphs([a1, edited, b1], names));
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[0]!.segments[1]).toBe(edited);
+    expect(after[1]).toBe(before[1]);
+  });
+
+  it("発話が増えた段落・名前が変わった段落は使い回さない", () => {
+    const before = buildParagraphs([a1, b1], names);
+    const grown = reuseParagraphs(before, buildParagraphs([a1, a2, b1], names));
+    expect(grown[0]).not.toBe(before[0]);
+    expect(grown[1]).toBe(before[1]);
+    const renamed = reuseParagraphs(
+      before,
+      buildParagraphs([a1, b1], new Map([["a", "田中"], ["b", "鈴木"]])),
+    );
+    expect(renamed[0]).toBe(before[0]);
+    expect(renamed[1]!.label).toBe("鈴木");
   });
 });
