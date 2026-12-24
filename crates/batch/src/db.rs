@@ -162,6 +162,21 @@ impl JobDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// 次に処理する Job（投入順で最初の、待機・中断の Job）。
+    ///
+    /// アクターは手が空くたびに確かめるので、終わった Job まで読まない。
+    pub fn next_runnable(&self) -> BatchResult<Option<Job>> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM jobs WHERE state IN ('{}', '{}') ORDER BY seq LIMIT 1",
+                JobState::Queued.as_str(),
+                JobState::Interrupted.as_str()
+            ))?
+            .query_row([], read_job)
+            .optional()?)
+    }
+
     pub fn job(&self, id: &str) -> BatchResult<Option<Job>> {
         Ok(self
             .conn

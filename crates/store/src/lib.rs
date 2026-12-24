@@ -8,7 +8,7 @@
 //! - 辞書の語は ASR ライブラリの用語辞書の形（用語・読み・別名・重み）で持つ（ライブラリの
 //!   docs/DICTIONARY.md）。エンジンへは [`engine_dictionary_json`] で 1 つのファイルにして渡す。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -247,14 +247,25 @@ pub struct TransferSummary {
     pub replaced: usize,
 }
 
+/// 用語から位置を引く表（同じ用語が複数あれば最初のもの）。取り込む語ごとに全体を探さないため。
+fn term_positions(terms: &[Term]) -> HashMap<String, usize> {
+    let mut positions = HashMap::with_capacity(terms.len());
+    for (at, term) in terms.iter().enumerate() {
+        positions.entry(term.term.clone()).or_insert(at);
+    }
+    positions
+}
+
 /// `incoming` の語を `terms` に合わせる。同じ用語は置き換え（位置はそのまま）、無ければ後ろへ足す。
 pub fn merge_terms(terms: &mut Vec<Term>, incoming: Vec<Term>) -> TransferSummary {
     let mut summary = TransferSummary::default();
+    let mut positions = term_positions(terms);
     for term in incoming {
-        if let Some(slot) = terms.iter_mut().find(|t| t.term == term.term) {
-            *slot = term;
+        if let Some(&at) = positions.get(&term.term) {
+            terms[at] = term;
             summary.replaced += 1;
         } else {
+            positions.insert(term.term.clone(), terms.len());
             terms.push(term);
             summary.added += 1;
         }
@@ -713,8 +724,10 @@ impl Store {
             };
             let mut terms = Self::terms_in(&tx, &id)?;
             let mut changed = false;
+            let mut positions = term_positions(&terms);
             for imported in &dictionary.terms {
-                if let Some(existing) = terms.iter_mut().find(|t| t.term == imported.term) {
+                if let Some(&at) = positions.get(&imported.term) {
+                    let existing = &mut terms[at];
                     let before = existing.clone();
                     for alias in &imported.aliases {
                         if !existing.aliases.contains(alias) {
@@ -732,6 +745,7 @@ impl Store {
                         changed = true;
                     }
                 } else {
+                    positions.insert(imported.term.clone(), terms.len());
                     terms.push(imported.clone());
                     summary.added_terms += 1;
                     changed = true;

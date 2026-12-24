@@ -2,6 +2,7 @@
 //!
 //! どの操作も、結果が不変条件を満たさない場合は失敗を返し、入力文書を変更しない。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use domain::position::{locate, locate_range};
@@ -132,5 +133,80 @@ pub fn replace(
             ErrorKind::NoTargetSegment,
             "選択範囲の発話がすべて削除されるため、入力文字の所属先発話がありません。",
         )),
+    }
+}
+
+/// 離れた発話の置換をまとめて適用する（「すべて置換」）。
+///
+/// [`replace`]・[`delete`] を文書全体へ 1 つずつ適用すると、操作のたびに全発話の索引を作り直すので、
+/// 発話数 × 操作数の時間がかかる。1 つの操作は 1 つの発話しか変えないので、発話ごとに
+/// その発話だけの文書へ適用し、最後に 1 回だけ全体へ戻す。結果は 1 つずつ適用したときと同じ。
+#[derive(Debug)]
+pub struct SegmentReplacements<'a> {
+    document: &'a TranscriptDocument,
+    /// 触れた発話（文書順の位置）と、その発話だけを持つ文書（本文が無くなれば発話は 0 個）。
+    touched: HashMap<usize, TranscriptDocument>,
+}
+
+impl<'a> SegmentReplacements<'a> {
+    pub fn new(document: &'a TranscriptDocument) -> Self {
+        Self {
+            document,
+            touched: HashMap::new(),
+        }
+    }
+
+    /// `range` を `input` で置き換える（`None` なら消す）。位置は、それまでの操作を適用した本文のもの。
+    /// 1 つの発話の中の範囲だけを受け付ける。
+    pub fn apply(&mut self, range: TextRange, input: Option<&str>) -> DomainResult<()> {
+        if range.start.segment != range.end.segment {
+            return Err(DomainError::new(
+                ErrorKind::InvalidRange,
+                "置換は発話の中の範囲で指定してください",
+            ));
+        }
+        let id = range.start.segment;
+        let Some(index) = self.document.index_of(id) else {
+            return Err(DomainError::new(
+                ErrorKind::UnknownSegment,
+                format!("発話がありません: {id}"),
+            ));
+        };
+        let edited = {
+            let alone;
+            let current = if let Some(touched) = self.touched.get(&index) {
+                touched
+            } else {
+                alone = TranscriptDocument::new(
+                    self.document.sample_rate(),
+                    self.document.chunks_of(id),
+                    vec![Arc::clone(&self.document.segments()[index])],
+                    Vec::new(),
+                )?;
+                &alone
+            };
+            match input {
+                Some(input) => replace(current, range, input)?,
+                None => delete(current, range)?,
+            }
+        };
+        self.touched.insert(index, edited.document);
+        Ok(())
+    }
+
+    /// すべての操作を適用した文書。
+    pub fn finish(self) -> DomainResult<TranscriptDocument> {
+        let segments = self
+            .document
+            .segments()
+            .iter()
+            .enumerate()
+            .flat_map(|(index, segment)| match self.touched.get(&index) {
+                Some(edited) => edited.segments(),
+                None => std::slice::from_ref(segment),
+            })
+            .cloned()
+            .collect();
+        self.document.with_segments(segments)
     }
 }

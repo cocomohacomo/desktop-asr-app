@@ -261,11 +261,7 @@ impl Actor {
         ) else {
             return Vec::new();
         };
-        let Some(job) = db
-            .jobs()
-            .ok()
-            .and_then(|jobs| jobs.into_iter().find(|j| j.state.runnable()))
-        else {
+        let Some(job) = db.next_runnable().ok().flatten() else {
             self.batch.engines.clear_in_background();
             return Vec::new();
         };

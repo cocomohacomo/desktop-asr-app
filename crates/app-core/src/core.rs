@@ -1,6 +1,6 @@
 //! コマンド処理と文書状態の保持。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use contract::{
     AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode,
@@ -11,7 +11,7 @@ use domain::{
     ChunkId, DomainError, DomainResult, ErrorKind, IdSource, SegmentId, SpeakerId, TextPosition,
     TextRange, TranscriptDocument,
 };
-use editing::{DocumentChange, EditSession, UndoHistory};
+use editing::{DocumentChange, EditSession, SegmentReplacements, UndoHistory};
 
 use crate::projector::{Overlay, Projector};
 use crate::recognition::RecognitionState;
@@ -155,17 +155,15 @@ fn range(value: &TextSpan) -> DomainResult<TextRange> {
     ))
 }
 
-/// 本文内の一括置換。操作ごとに 1 発話の中の範囲であることを確かめ、発話が変わるたびに
-/// 新しい編集セッションで続ける（未確定の変更を他の発話へ広げない規則は各発話の中で保つ）。
+/// 本文内の一括置換。操作ごとに 1 発話の中の範囲であることを確かめ、順に適用する。
 fn apply_replace_ops(
     document: &TranscriptDocument,
     ops: &[TextOp],
 ) -> DomainResult<TranscriptDocument> {
-    let mut working = document.clone();
-    let mut session: Option<EditSession> = None;
+    let mut replacements = SegmentReplacements::new(document);
     for op in ops {
         let (r, text) = match op {
-            TextOp::Replace { range, text } => (range, Some(text)),
+            TextOp::Replace { range, text } => (range, Some(text.as_str())),
             TextOp::Delete { range } => (range, None),
             TextOp::Insert { .. } => {
                 return Err(DomainError::new(
@@ -174,29 +172,9 @@ fn apply_replace_ops(
                 ));
             }
         };
-        if r.start.segment_id != r.end.segment_id {
-            return Err(DomainError::new(
-                ErrorKind::InvalidRange,
-                "置換は発話の中の範囲で指定してください",
-            ));
-        }
-        let start = position(&r.start)?;
-        let same = session
-            .as_ref()
-            .is_some_and(|s| !s.has_changes() || s.scope().contains(&start.segment));
-        if !same {
-            if let Some(done) = session.take() {
-                working = done.working().clone();
-            }
-            session = Some(EditSession::begin(&working, start));
-        }
-        let current = session.as_mut().expect("編集セッションを始めた");
-        match text {
-            Some(text) => current.replace(range(r)?, text)?,
-            None => current.delete(range(r)?)?,
-        };
+        replacements.apply(range(r)?, text)?;
     }
-    Ok(session.map_or(working, |s| s.working().clone()))
+    replacements.finish()
 }
 
 /// 未確定編集の操作列を1つの編集セッションで適用する（対象範囲の制限 ADR-0002 I-8 を含む）。
@@ -871,23 +849,18 @@ impl Core {
             } else {
                 (&block.before, &block.after)
             };
-            let after_text = |id| {
-                after
-                    .iter()
-                    .find(|s| s.id() == id)
-                    .map(|s| s.text().to_owned())
-            };
+            // 一括の操作では 1 つの範囲に全発話が入るので、ID で引く（総当たりにしない）。
+            let texts: HashMap<SegmentId, &str> =
+                after.iter().map(|s| (s.id(), s.text())).collect();
+            let known: HashSet<SegmentId> = before.iter().map(|s| s.id()).collect();
             for segment in before {
                 segments.push(vdoc::SegmentChangeRecord {
                     segment_id: segment.id().to_string(),
                     before: Some(segment.text().to_owned()),
-                    after: after_text(segment.id()),
+                    after: texts.get(&segment.id()).map(|&text| text.to_owned()),
                 });
             }
-            for segment in after
-                .iter()
-                .filter(|s| !before.iter().any(|b| b.id() == s.id()))
-            {
+            for segment in after.iter().filter(|s| !known.contains(&s.id())) {
                 segments.push(vdoc::SegmentChangeRecord {
                     segment_id: segment.id().to_string(),
                     before: None,

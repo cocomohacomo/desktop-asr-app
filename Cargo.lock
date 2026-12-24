@@ -1077,6 +1077,7 @@ name = "editing"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "rand",
 ]
 
 [[package]]
