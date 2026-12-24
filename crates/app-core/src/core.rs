@@ -13,7 +13,7 @@ use domain::{
 };
 use editing::{DocumentChange, EditSession, UndoHistory};
 
-use crate::projection;
+use crate::projector::{Overlay, Projector};
 use crate::recognition::RecognitionState;
 use crate::speakers::SpeakerOp;
 
@@ -39,6 +39,8 @@ pub struct Core {
     pub(crate) history: UndoHistory<Vec<SpeakerOp>>,
     pub(crate) speakers: Vec<SpeakerEntry>,
     view: DocumentView,
+    /// 直前の射影（変わった発話だけ作り直すため）。
+    projector: Projector,
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
     pub(crate) recording: Option<crate::recording::RecordingSession>,
@@ -240,14 +242,21 @@ impl Core {
     ) -> Self {
         let revision = 1;
         let project = crate::project::ProjectState::new(ids.new_id(&|_| false));
-        let view = projection::document_view(&document, revision, &speaker_views(&speakers));
-        Self {
+        let mut core = Self {
             recent: VecDeque::from([(revision, document.clone())]),
             document,
             revision,
             history: UndoHistory::default(),
             speakers,
-            view,
+            projector: Projector::default(),
+            view: DocumentView {
+                doc_revision: revision,
+                audio: None,
+                chunks: Vec::new(),
+                segments: Vec::new(),
+                speakers: Vec::new(),
+                locks: Vec::new(),
+            },
             ids,
             recognition: RecognitionState::default(),
             recording: None,
@@ -274,7 +283,9 @@ impl Core {
             },
             text_stage: crate::text_stage::TextStage::default(),
             recovery: crate::recovery::RecoveryState::default(),
-        }
+        };
+        core.view = core.project();
+        core
     }
 
     pub fn speakers(&self) -> &[SpeakerEntry] {
@@ -315,16 +326,44 @@ impl Core {
         self.commit(document)
     }
 
-    fn project(&self) -> DocumentView {
-        let mut view = projection::document_view(
+    fn project(&mut self) -> DocumentView {
+        let mut projector = std::mem::take(&mut self.projector);
+        let (chunks, segments) = projector.project(&self.document, |segment| Overlay {
+            locked: self.is_locked_segment(segment.id()),
+            ..self.text_stage.overlay(segment)
+        });
+        self.projector = projector;
+        let mut view = DocumentView {
+            doc_revision: self.revision,
+            audio: self.audio_info(),
+            chunks,
+            segments,
+            speakers: speaker_views(&self.speakers),
+            locks: Vec::new(),
+        };
+        // 使い回した射影が、全体を作り直したものと違わないこと（試験でいつも確かめる）。
+        #[cfg(debug_assertions)]
+        self.assert_projection(&view);
+        self.project_locks(&mut view);
+        view
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_projection(&self, view: &DocumentView) {
+        let mut full = crate::projection::document_view(
             &self.document,
             self.revision,
             &speaker_views(&self.speakers),
         );
-        view.audio = self.audio_info();
-        self.project_locks(&mut view);
-        self.text_stage.project(&self.document, &mut view);
-        view
+        full.audio = self.audio_info();
+        for (shown, segment) in full.segments.iter_mut().zip(self.document.segments()) {
+            let shown = std::sync::Arc::make_mut(shown);
+            let overlay = self.text_stage.overlay(segment);
+            shown.locked = self.is_locked_segment(segment.id());
+            shown.auto_replaced = overlay.auto_replaced;
+            shown.suggestions = overlay.suggestions;
+        }
+        assert_eq!(*view, full, "差分で求めた射影が全体の射影と違います");
     }
 
     /// 音声（録音中なら録音）の情報が射影と食い違っていれば、射影を直して文書全体を送り直す。
@@ -921,7 +960,7 @@ impl Core {
             self.recent.pop_front();
         }
         let view = self.project();
-        let event = match projection::diff(&self.view, &view) {
+        let event = match crate::projection::diff(&self.view, &view) {
             Some(patch) => CoreEvent::DocumentPatch { patch },
             None => CoreEvent::DocumentSnapshot {
                 document: view.clone(),

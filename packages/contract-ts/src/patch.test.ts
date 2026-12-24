@@ -51,6 +51,30 @@ describe("applyPatch", () => {
     expect(next?.segments.map((s) => s.id)).toEqual(["c"]);
   });
 
+  it("変わったChunkの範囲だけを置き換える", () => {
+    const chunk = (id: string, start: number) => ({
+      id,
+      start,
+      end: start + 10,
+      state: "recognized" as const,
+      representativeSpeaker: { kind: "unknown" as const },
+    });
+    const chunks = [chunk("c1", 0), chunk("c2", 10), chunk("c3", 20)];
+    const patch = {
+      baseRevision: 5,
+      docRevision: 6,
+      segmentBlocks: [],
+      chunkBlock: { at: 1, remove: 1, insert: [chunk("x", 10), chunk("y", 15)] },
+    };
+    const next = applyPatch({ ...base, chunks }, patch);
+    expect(next?.chunks.map((c) => c.id)).toEqual(["c1", "x", "y", "c3"]);
+    // 送られてこなければ手元のものを使い続ける。範囲が合わなければ再同期する。
+    expect(
+      applyPatch({ ...base, chunks }, { ...patch, chunkBlock: undefined })?.chunks,
+    ).toBe(chunks);
+    expect(applyPatch(base, patch)).toBeNull();
+  });
+
   it("版が連続しない・前提が合わない場合は null（再同期する）", () => {
     expect(
       applyPatch(base, { baseRevision: 4, docRevision: 6, segmentBlocks: [] }),

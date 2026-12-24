@@ -1015,14 +1015,7 @@ fn journaled_final_and_cursor_are_committed_in_the_same_vdoc_snapshot() {
             .iter()
             .any(|event| matches!(event, CoreEvent::FinalCommitted { .. }))
     );
-    assert!(events.iter().any(|event| matches!(
-        event,
-        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        CoreEvent::ProjectChanged { project } if project.dirty
-    )));
+    assert_eq!(core.status().save.state, SaveState::Dirty);
     assert_eq!(texts(&core), vec!["永続化対象"]);
     assert_eq!(
         core.project_state()
@@ -1304,14 +1297,9 @@ fn ignored_journaled_event_still_persists_cursor_and_marks_project_dirty() {
         1
     );
     assert!(core.project_state().is_dirty());
-    assert!(events.iter().any(|event| matches!(
-        event,
-        CoreEvent::StatusChanged { status } if status.save.state == SaveState::Dirty
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        CoreEvent::ProjectChanged { project } if project.dirty
-    )));
+    // 取り込みで既に未保存。画面に見えるものは変わらないので、何も送らない。
+    assert_eq!(core.status().save.state, SaveState::Dirty);
+    assert_eq!(events, Vec::<CoreEvent>::new());
 
     let target = dir.join("ignored-event.vdoc");
     let (request, _) = core.begin_save(target.to_str()).unwrap();
@@ -1694,4 +1682,36 @@ fn a_final_after_saving_shows_unsaved() {
     save_now(&mut core, dir.join("p.vdoc").to_str());
     let events = core.apply_delivery(Delivery::Event(final_event("二つ目", (1.0, 2.0))));
     assert_shows_unsaved(&events);
+}
+
+/// 記録つきの反映は、画面に見える状態が変わったとき（保存済み→未保存）だけ、1 度だけ知らせる。
+#[test]
+fn journaled_events_notify_the_shown_state_once_when_it_changes() {
+    let dir = dir("journaled-notify");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, 3 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    let (job, _, _) = core.start_recognition().unwrap();
+    save_now(&mut core, dir.join("p.vdoc").to_str());
+
+    let journal_id = "0123456789abcdef0123456789abcdef";
+    let mut apply = |sequence, event| {
+        core.apply_journaled_event(journal_id, job.generation.0, sequence, event)
+            .unwrap()
+            .1
+    };
+    let first = apply(1, AsrEvent::new(EventKind::Speaker, "speaker"));
+    assert_shows_unsaved(&first);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(
+        apply(2, AsrEvent::new(EventKind::Metrics, "")),
+        Vec::<CoreEvent>::new()
+    );
+    let last = apply(3, final_event("一つ目", (0.0, 1.0)));
+    assert!(!last.iter().any(|event| matches!(
+        event,
+        CoreEvent::StatusChanged { .. } | CoreEvent::ProjectChanged { .. }
+    )));
 }

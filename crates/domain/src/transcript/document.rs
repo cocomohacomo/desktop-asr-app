@@ -1,6 +1,7 @@
 //! 本文・Chunk構造の不変スナップショット。
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Chunk, LineageRecord, RepresentativeSpeaker, Segment};
@@ -192,6 +193,11 @@ impl TranscriptDocument {
     /// を呼ぶと O(Chunk 数 × Segment 数) の走査と一時 Vec が要るので、射影はこちらを使う。
     /// 結果は両者と同じ（Segment は文書順に見るので、話者の出現順も同じ）。
     pub fn chunk_summaries(&self) -> Vec<ChunkSummary> {
+        self.chunk_summaries_in(0..self.chunks.len())
+    }
+
+    /// 時間順の `part` 番目の Chunk だけの要約。
+    pub fn chunk_summaries_in(&self, part: Range<usize>) -> Vec<ChunkSummary> {
         #[derive(Default)]
         struct Acc {
             has_segments: bool,
@@ -199,14 +205,19 @@ impl TranscriptDocument {
             has_unassigned: bool,
         }
         let mut acc: Vec<Acc> = std::iter::repeat_with(Acc::default)
-            .take(self.chunks.len())
+            .take(part.len())
             .collect();
+        let chunks = &self.chunks[part];
+        let (Some(from), Some(to)) = (chunks.first(), chunks.last()) else {
+            return Vec::new();
+        };
         for segment in &self.segments {
             let range = segment.range();
-            let first = self
-                .chunks
-                .partition_point(|chunk| chunk.range.end() <= range.start());
-            for (offset, chunk) in self.chunks[first..].iter().enumerate() {
+            if range.end() <= from.range.start() || to.range.end() <= range.start() {
+                continue;
+            }
+            let first = chunks.partition_point(|chunk| chunk.range.end() <= range.start());
+            for (offset, chunk) in chunks[first..].iter().enumerate() {
                 if chunk.range.start() >= range.end() {
                     break;
                 }

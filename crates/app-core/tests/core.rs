@@ -114,7 +114,7 @@ fn 本文編集の確定は1つの差分とundo単位になる() {
     };
     assert_eq!(patch.segment_blocks.len(), 1);
     assert_eq!(patch.segment_blocks[0].remove_ids, [sid(2)]);
-    assert!(patch.chunks.is_none());
+    assert!(patch.chunk_block.is_none());
     assert!(
         matches!(&events[1], CoreEvent::UndoStateChanged { can_undo: true, undo_label: Some(l), .. } if l == "本文編集")
     );
