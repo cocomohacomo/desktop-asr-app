@@ -438,6 +438,9 @@ pub struct LiveEngine {
     gate: Arc<Gate>,
     counters: Arc<Counters>,
     cancel_epoch: Arc<AtomicU64>,
+    /// 今のセッションの世代。取り消すと `cancel_epoch` だけが進むので、供給側が取り消しに気付く前に
+    /// 渡した音声は、次のセッションが始まるまで古い世代として捨てられる。
+    session_epoch: AtomicU64,
     stopped: Arc<AtomicBool>,
     max_queued: u64,
     /// オプション `input_mode` が mix 以外（auto・separate）: チャンネルを分けて渡す意味がある。
@@ -570,6 +573,7 @@ impl LiveEngine {
             gate,
             counters,
             cancel_epoch,
+            session_epoch: AtomicU64::new(0),
             stopped,
             max_queued: config.feed.max_queued_samples.max(1) as u64,
             keeps_channels,
@@ -607,11 +611,13 @@ impl LiveEngine {
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         let frames = n / u64::from(channels);
+        // 空きを待つ前の世代で渡す（待っている間に取り消されたら捨てる）。
+        let epoch = self.session_epoch.load(Ordering::Acquire);
         self.reserve_queue(n, channels, true)?;
         self.counters
             .queued_frames
             .fetch_add(frames, Ordering::AcqRel);
-        self.enqueue_reserved(samples, channels, n, frames, true)
+        self.enqueue_reserved(epoch, samples, channels, (n, frames), true)
     }
 
     /// 待たずに渡す（録音向け）。上限を超えるなら渡さずに [`AsrError::Backlog`] を返す。
@@ -634,6 +640,7 @@ impl LiveEngine {
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         let frames = n / u64::from(channels);
+        let epoch = self.session_epoch.load(Ordering::Acquire);
         if let Err(error) = self.reserve_queue(n, channels, false) {
             if matches!(&error, AsrError::Backlog { .. }) {
                 self.counters.skipped.fetch_add(frames, Ordering::AcqRel);
@@ -643,7 +650,7 @@ impl LiveEngine {
         self.counters
             .queued_frames
             .fetch_add(frames, Ordering::AcqRel);
-        self.enqueue_reserved(samples, channels, n, frames, false)
+        self.enqueue_reserved(epoch, samples, channels, (n, frames), false)
     }
 
     /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
@@ -680,13 +687,12 @@ impl LiveEngine {
 
     fn enqueue_reserved(
         &self,
+        epoch: u64,
         samples: Vec<f32>,
         channels: u16,
-        n: u64,
-        frames: u64,
+        (n, frames): (u64, u64),
         wait_for_slot: bool,
     ) -> Result<()> {
-        let epoch = self.cancel_epoch.load(Ordering::Acquire);
         let command = Command::Pcm {
             epoch,
             channels,
@@ -766,9 +772,11 @@ impl LiveEngine {
 
     /// 停止・取り消し: 呼んだ時点から、今のストリームのイベントと未供給の音声を捨てる。
     /// ネイティブ側の停止（キュー済み Final の処理）は裏で行い、ここでは待たない。
-    /// 話者と時間軸は保つ（同じ会議の続き）。
+    ///
+    /// 次の [`Self::new_session`] までに渡された音声も捨てる。供給側は取り消しに気付く前に
+    /// もう 1 回渡すことがあり、認識すると、捨てた区間の先の発話だけが本文に入ってしまう。
     pub fn cancel(&self) -> Result<()> {
-        self.invalidate(Engine::reset)
+        self.invalidate(Engine::reset).map(|_| ())
     }
 
     /// 新しい会議: [`Self::cancel`] と同じく捨て、話者・時間軸（0 から）・文字起こしも捨てる。
@@ -791,7 +799,7 @@ impl LiveEngine {
             }
             change
         };
-        self.invalidate(move |engine| {
+        let epoch = self.invalidate(move |engine| {
             if let Some(next) = next_mode {
                 // ストリームを閉じてから替え、その後で話者を捨てる（前の扱いの話者を残さない）。
                 if let Err(e) = engine.reset().and_then(|()| engine.set_input_mode(&next)) {
@@ -800,7 +808,9 @@ impl LiveEngine {
                 }
             }
             engine.new_session()
-        })
+        })?;
+        self.session_epoch.fetch_max(epoch, Ordering::AcqRel);
+        Ok(())
     }
 
     /// 次の [`Self::new_session`] だけ、多チャンネル入力の扱いを `mode`（統計の
@@ -818,13 +828,14 @@ impl LiveEngine {
             .next = Some(mode.to_owned());
     }
 
+    /// 今のストリームを終わらせ、新しい世代を返す。
     fn invalidate(
         &self,
         stop: impl FnOnce(&mut Engine) -> Result<()> + Send + 'static,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let next = self.gate.stream.load(Ordering::Acquire) + 1;
         self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
-        self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
+        let epoch = self.cancel_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         drop(self.gate.take_partials());
         let stream = Arc::clone(&self.gate.stream);
         let call: Call = Box::new(move |engine| {
@@ -836,7 +847,8 @@ impl LiveEngine {
         });
         self.commands
             .send(Command::Call(call))
-            .map_err(|_| AsrError::Stopped)
+            .map_err(|_| AsrError::Stopped)?;
+        Ok(epoch)
     }
 
     pub fn set_partials(&self, cadence: PartialCadence) -> Result<()> {
@@ -1187,6 +1199,62 @@ mod tests {
             partial: Mutex::default(),
             relabels: Mutex::default(),
         }
+    }
+
+    /// エンジンの代わりに、届いた命令を試験で受け取る。
+    fn engine_without_a_worker(max_queued: u64) -> (LiveEngine, Receiver<Command>) {
+        let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
+        let engine = LiveEngine {
+            commands,
+            worker: None,
+            pump: None,
+            gate: Arc::new(gate()),
+            counters: Arc::new(Counters::default()),
+            cancel_epoch: Arc::new(AtomicU64::new(0)),
+            session_epoch: AtomicU64::new(0),
+            stopped: Arc::new(AtomicBool::new(false)),
+            max_queued,
+            keeps_channels: false,
+            input_mode: Arc::new(Mutex::new(InputMode {
+                configured: "mix".into(),
+                applied: "mix".into(),
+                next: None,
+            })),
+        };
+        (engine, receiver)
+    }
+
+    /// 取り消しと行き違いに渡された音声を認識すると、捨てた区間を飛ばした先が「続き」になる。
+    #[test]
+    fn audio_fed_around_a_cancel_is_stale_until_the_next_session() {
+        let (engine, receiver) = engine_without_a_worker(160);
+        // 届いた音声が、今も有効な世代か（`Worker::accept` と同じ比べ方）。
+        let fresh = || loop {
+            if let Command::Pcm { epoch, .. } = receiver.recv().unwrap() {
+                return epoch >= engine.cancel_epoch.load(Ordering::Acquire);
+            }
+        };
+        engine.new_session().unwrap();
+        engine.feed(&[0.0; 160]).unwrap();
+        assert!(fresh());
+        // 空きを待っている間に取り消され、取り消しで空いた所へ入る。
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| engine.feed(&[0.0; 160]));
+            thread::sleep(Duration::from_millis(30));
+            assert!(!waiting.is_finished(), "空きを待つ");
+            engine.cancel().unwrap();
+            engine.counters.queued.store(0, Ordering::Release);
+            waiting.join().unwrap().unwrap();
+        });
+        assert!(!fresh());
+        // 供給側が取り消しに気付く前に、もう 1 回渡す。
+        engine.counters.queued.store(0, Ordering::Release);
+        engine.feed(&[0.0; 160]).unwrap();
+        assert!(!fresh());
+        engine.counters.queued.store(0, Ordering::Release);
+        engine.new_session_at(2.0).unwrap();
+        engine.feed(&[0.0; 160]).unwrap();
+        assert!(fresh());
     }
 
     #[test]
