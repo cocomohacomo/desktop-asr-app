@@ -381,7 +381,7 @@ impl Actor {
                 Some((delivery, None))
             };
             if let Some((delivery, receipt)) = delivery {
-                super::send_asr(&sender, Some(generation), delivery, receipt, &metrics);
+                super::asr_lane::send_asr(&sender, Some(generation), delivery, receipt, &metrics);
             }
         });
         // 前のエンジンを先に止める。解放は裏で進むので、2 つのモデルを同時に持たないよう、

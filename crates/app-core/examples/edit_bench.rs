@@ -76,6 +76,7 @@ fn document(segment_count: u32) -> (domain::TranscriptDocument, u32) {
     (doc(chunks, segments), chunk_count)
 }
 
+#[allow(clippy::too_many_lines)] // 操作ごとの計測を順に並べる
 fn bench(segment_count: u32) {
     let (document, chunk_count) = document(segment_count);
     let started = Instant::now();

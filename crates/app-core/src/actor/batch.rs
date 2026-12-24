@@ -462,7 +462,7 @@ impl Actor {
             let outcome = running
                 .handle
                 .take()
-                .and_then(|handle| super::join_worker_result_within(handle, deadline));
+                .and_then(|handle| super::shutdown::join_worker_result_within(handle, deadline));
             if let Some(outcome) = outcome {
                 self.record_outcome(&running.id, &outcome, running.reason);
             } else {
