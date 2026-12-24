@@ -56,6 +56,10 @@ pub trait Recognizer: Send + Sync {
     fn input_mode_used(&self) -> Option<String> {
         None
     }
+    /// 次の `new_session` だけ、多チャンネル入力の扱いを `mode`（[`Self::input_mode_used`] の値）にする。
+    fn set_next_input_mode(&self, mode: &str) {
+        let _ = mode;
+    }
     /// 録音から多チャンネル（インターリーブ）を渡す。待ち方は [`Self::feed_live`] と同じ。
     fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.feed_live(mix_down(&interleaved, channels))
@@ -140,6 +144,10 @@ impl Recognizer for asr_adapter::LiveEngine {
     fn input_mode_used(&self) -> Option<String> {
         let stats = self.call(|engine| engine.stats()).ok()?;
         stats.get("input_mode_used")?.as_str().map(str::to_owned)
+    }
+
+    fn set_next_input_mode(&self, mode: &str) {
+        asr_adapter::LiveEngine::set_next_input_mode(self, mode);
     }
 
     fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
@@ -298,6 +306,8 @@ pub struct ActiveJob {
 pub struct RecognitionState {
     pub engine: EngineAvailability,
     pub audio: Option<AudioTrack>,
+    /// `audio` の認識でライブラリが選んだ入力の扱い（この音声をまだ認識していなければ無い）。
+    pub(crate) audio_input_mode: Option<String>,
     pub job: Option<ActiveJob>,
     generation: Generation,
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
@@ -356,6 +366,7 @@ impl Default for RecognitionState {
         Self {
             engine: EngineAvailability::Unavailable("ASRライブラリが設定されていません。".into()),
             audio: None,
+            audio_input_mode: None,
             job: None,
             generation: Generation::INITIAL,
             speakers: Vec::new(),

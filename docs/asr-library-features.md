@@ -1,10 +1,10 @@
 # ASR ライブラリ（sherpa-embed-asr 0.20.0）の機能とアプリでの使い方
 
-- 日付: 2026-12-08（ライブラリ `0b1f308` を取り込み。前回は `8018d76`、間に 215 コミット）
+- 日付: 2026-12-24（ライブラリ `1fd1a05` を取り込み。前回は 2026-12-08 の `0b1f308`。§1 は前回の更新、§1.1 が今回）
 - 正本はライブラリの `include/sherpa_embed_asr/asr_c_api.h` と `docs/LIBRARY.md`。アプリはこの C の窓口を
   `crates/asr-adapter/src/sys.rs` で実行時に読み込む（107 関数のうち 56 を使う）。
 
-## 1. 今回の更新でアプリに関係するもの
+## 1. 前回の更新（2026-12-08、`0b1f308`）でアプリに関係するもの
 
 | 変更 | 内容 | アプリの対応 |
 |---|---|---|
@@ -20,6 +20,18 @@
 構造体の互換: 欄は末尾にだけ足される。アプリはネイティブの `asr_event_struct_size()` が写し（256）以上であることを
 読み込み時に確かめ、古いライブラリ（248）は「互換でない」として使わない（配布物は必ず組で作り直す）。
 
+## 1.1 今回の更新（2026-12-24、`1fd1a05`）でアプリに関係するもの
+
+版は 0.20.0 のまま、C の窓口と構造体は変わらない。
+
+| 変更 | 内容 | アプリの対応 |
+|---|---|---|
+| `input_mode` をストリームの間で替えられる（`asr_engine_set_options`） | 自動判定は話し声が約 1 秒に満たないと mix になる | 認識モードが自動のとき、再認識には同じ音声の全体で決まった扱い（`input_mode_used`）を使う。次の認識では自動へ戻す |
+| `relabel_changed_only=1` | 話者の付け直しを、変わった区間だけ送る（既定は約 30 秒ごとにセッションの全区間） | 有効にする。アプリの絞り込み（`RelabelFilter`）は残す（声紋の名前だけが変わった区間などを除く） |
+| CORRECTION・NORMALIZED の `channel` | 別チャンネルの確定が同じ時刻でも区別できる | 正文・補正候補を確定に結びつけるキーにチャンネルを含める |
+| 話者分離 | 3 人の会議が 2 人になる・1 人が何人にも割れるのを減らした（ライブラリの `docs/DIAR_OVERCOUNT.md`） | そのまま恩恵 |
+| Windows | 日本語名のフォルダで起動しない、System32 の古い `onnxruntime.dll` を読む、メディア機能の無い Windows で DLL を読めない、を直した | そのまま恩恵（同梱するファイルは同じ） |
+
 ## 2. 機能の一覧（C の窓口）
 
 | 分野 | 関数 | アプリ |
@@ -27,7 +39,7 @@
 | 版・構造体 | `asr_version`・`asr_event_struct_size`・`asr_config_struct_size`・`asr_error_name`・`asr_engine_last_error(_code)` | 使う（読み込み時の照合・エラー） |
 | エンジンの作成 | `asr_config_init_sized`・`asr_engine_create_sized`・`asr_engine_is_ready`・`asr_engine_init_warnings`・`asr_options_dump`・`asr_bundle_check` | 使う（`_sized` 系）。`create`/`create_ex`/`init_defaults`/`init_low_mem` は旧形 |
 | 音声の供給 | `asr_engine_push_pcm`・`flush`・`drain`・`pending_sec`・`reset`・`reset_diarization`・`set_options`・`rtf`・`stats_json` | 使う。複数チャンネルの録音・ファイルは混ぜずに `push_pcm_interleaved` で渡す（待ち行列の上限は 8 チャンネルまで時間の長さで同じ）。`push_pcm_channels` は同じ機能の別の形なので未使用 |
-| イベント | PARTIAL・FINAL・SPEAKER・TURN・OVERLAP・RELABEL・CORRECTION・NORMALIZED・METRICS・ERROR・LLM_CONTEXT | 部分（チャンネルごと）・確定・話者・付け直し（RELABEL）・補正候補・正文化を使う。RELABEL は毎回全区間が届くので、話者の変わった分だけを記録・反映する |
+| イベント | PARTIAL・FINAL・SPEAKER・TURN・OVERLAP・RELABEL・CORRECTION・NORMALIZED・METRICS・ERROR・LLM_CONTEXT | 部分（チャンネルごと）・確定・話者・付け直し（RELABEL）・補正候補・正文化を使う。RELABEL は話者の変わった分だけを受け取り（`relabel_changed_only=1`）、記録・反映する |
 | 話者 | `rename_speaker`・`speakers_json`・`diarization_available` | 使う。`relabel(_speakers)`・`label/reject/unlabel/merge_speaker`・`move_segment`・`label_requests_json`・`set_soft_cap`・`speaker_count` は未使用（話者の付け替えはアプリの文書側で行う） |
 | 声紋（エンジン） | `voiceprint_available`・`voiceprint_reload`・`voiceprint_profiles` | 使う。`suggest/save/delete`・`enroll_speaker` は未使用（登録は下のストアで行う） |
 | 声紋ストア | `asr_voiceprint_db_*`（開く・一覧・登録・ファイルから登録・削除・名前・有効/無効・状態） | 使う（話者ライブラリの画面） |

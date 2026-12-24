@@ -67,11 +67,33 @@ impl Core {
     /// 認識の後に、ライブラリが選んだ入力の扱いを受け取る（変われば認識設定を送り直す）。
     pub fn set_input_mode_used(&mut self, used: Option<String>) -> Vec<CoreEvent> {
         let used = used.filter(|m| !m.is_empty());
+        self.remember_input_mode(used.as_deref());
         if used.is_none() || used == self.settings.input_mode_used {
             return Vec::new();
         }
         self.settings.input_mode_used = used;
         vec![self.asr_settings_event()]
+    }
+
+    /// 今の音声に決まった入力の扱いを覚える。短い範囲の再認識と、判定の前に止めたかもしれない
+    /// 認識の値は使わない（統計には前の音声の値が残る）。
+    fn remember_input_mode(&mut self, used: Option<&str>) {
+        let recognition = &mut self.recognition;
+        if recognition.rerecognition.is_none()
+            && recognition.job.is_some_and(|job| !job.cancelling)
+            && recognition.audio.as_ref().is_some_and(|a| a.channels > 1)
+        {
+            recognition.audio_input_mode = used.map(str::to_owned);
+        }
+    }
+
+    /// 始める再認識に使う入力の扱い。自動判定は短い範囲では話し声が足りず mix になるので、
+    /// 同じ音声の全体で決まった扱いを使う。自動でない・まだ決まっていなければ無い。
+    pub(crate) fn rerecognition_input_mode(&self) -> Option<String> {
+        self.recognition.rerecognition.as_ref()?;
+        (self.effective_recognition_mode() == contract::RecognitionMode::Auto)
+            .then(|| self.recognition.audio_input_mode.clone())
+            .flatten()
     }
 }
 

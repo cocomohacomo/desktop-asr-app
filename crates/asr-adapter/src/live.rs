@@ -263,7 +263,7 @@ struct Gate {
 
 /// 話者の付け直し（RELABEL）から、前と変わらない区間を除く。
 ///
-/// ライブラリは約 30 秒ごとと最後に、セッションの全区間を送る。そのまま配ると、長い録音では
+/// ライブラリの既定は約 30 秒ごとと最後に、セッションの全区間を送る。そのまま配ると、長い録音では
 /// 変わらない区間の記録（1 件ごとにディスクへ同期する）が時間の 2 乗で増える。
 #[derive(Debug, Default)]
 struct RelabelFilter {
@@ -397,6 +397,26 @@ pub struct LiveEngine {
     max_queued: u64,
     /// オプション `input_mode` が mix 以外（auto・separate）: チャンネルを分けて渡す意味がある。
     keeps_channels: bool,
+    input_mode: Arc<Mutex<InputMode>>,
+}
+
+/// 多チャンネル入力の扱い（[`LiveEngine::set_next_input_mode`]）。
+#[derive(Debug)]
+struct InputMode {
+    /// 作成時の設定。
+    configured: String,
+    /// エンジンに今入っている値。
+    applied: String,
+    /// 次のセッションだけの指定。
+    next: Option<String>,
+}
+
+impl InputMode {
+    /// 次のセッションの扱いを決める。エンジンの値を替える必要があれば返す。
+    fn take_change(&mut self) -> Option<String> {
+        let wanted = self.next.take().unwrap_or_else(|| self.configured.clone());
+        (wanted != self.applied).then_some(wanted)
+    }
 }
 
 impl std::fmt::Debug for LiveEngine {
@@ -443,11 +463,18 @@ impl LiveEngine {
             item_payload_bytes,
         )
         .map_err(|e| AsrError::Create(format!("配送スレッドを起動できません: {e}")))?;
-        let keeps_channels = config
+        let configured = config
             .options
             .extra
             .iter()
-            .any(|(key, value)| key == "input_mode" && value != "mix");
+            .rfind(|(key, _)| key == "input_mode")
+            .map_or_else(|| "mix".to_owned(), |(_, value)| value.clone());
+        let keeps_channels = configured != "mix";
+        let input_mode = Arc::new(Mutex::new(InputMode {
+            applied: configured.clone(),
+            configured,
+            next: None,
+        }));
         let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
         let counters = Arc::new(Counters::default());
         let cancel_epoch = Arc::new(AtomicU64::new(0));
@@ -487,6 +514,7 @@ impl LiveEngine {
             stopped,
             max_queued: config.feed.max_queued_samples.max(1) as u64,
             keeps_channels,
+            input_mode,
         })
     }
 
@@ -695,10 +723,46 @@ impl LiveEngine {
         // 番号は今より必ず大きい。前のセッションのイベントは配送されないので、先に替えてよい。
         let next = self.gate.stream.load(Ordering::Acquire) + 1;
         self.gate.set_origin(next, seconds);
-        self.invalidate(Engine::new_session)
+        let input_mode = Arc::clone(&self.input_mode);
+        let next_mode = {
+            let mut mode = input_mode.lock().unwrap_or_else(PoisonError::into_inner);
+            let change = mode.take_change();
+            if let Some(change) = &change {
+                mode.applied.clone_from(change);
+            }
+            change
+        };
+        self.invalidate(move |engine| {
+            if let Some(next) = next_mode {
+                // ストリームを閉じてから替え、その後で話者を捨てる（前の扱いの話者を残さない）。
+                if let Err(e) = engine.reset().and_then(|()| engine.set_input_mode(&next)) {
+                    // 古いライブラリは途中で替えられない。今までの扱いのまま認識する。
+                    eprintln!("asr-adapter: 入力の扱いを {next} に替えられません: {e}");
+                }
+            }
+            engine.new_session()
+        })
     }
 
-    fn invalidate(&self, stop: fn(&mut Engine) -> Result<()>) -> Result<()> {
+    /// 次の [`Self::new_session`] だけ、多チャンネル入力の扱いを `mode`（統計の
+    /// `input_mode_used` の値）にする。その次からは作成時の設定に戻る。
+    ///
+    /// `auto` は話し声が約 1 秒に満たないと判定できず mix になるので、短い範囲の再認識では
+    /// 前に決まった扱いを指定する。分けずに渡す設定（mix）では何もしない。
+    pub fn set_next_input_mode(&self, mode: &str) {
+        if !self.keeps_channels || mode.is_empty() {
+            return;
+        }
+        self.input_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next = Some(mode.to_owned());
+    }
+
+    fn invalidate(
+        &self,
+        stop: impl FnOnce(&mut Engine) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
         let next = self.gate.stream.load(Ordering::Acquire) + 1;
         self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
         self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
@@ -1064,6 +1128,29 @@ mod tests {
             partial: Mutex::default(),
             relabels: Mutex::default(),
         }
+    }
+
+    #[test]
+    fn next_input_mode_lasts_one_session() {
+        let mut mode = InputMode {
+            configured: "auto".into(),
+            applied: "auto".into(),
+            next: None,
+        };
+        let mut start = |next: Option<&str>| {
+            mode.next = next.map(str::to_owned);
+            let change = mode.take_change();
+            if let Some(change) = &change {
+                mode.applied.clone_from(change);
+            }
+            change
+        };
+        assert_eq!(start(None), None);
+        assert_eq!(start(Some("separate")).as_deref(), Some("separate"));
+        // 続けて同じ扱いなら替えない。指定が無ければ作成時の設定へ戻す。
+        assert_eq!(start(Some("separate")), None);
+        assert_eq!(start(None).as_deref(), Some("auto"));
+        assert_eq!(start(None), None);
     }
 
     /// ROBUST-003: スレッドを作れないときは panic せずエラーを返し、渡した処理は走らない。

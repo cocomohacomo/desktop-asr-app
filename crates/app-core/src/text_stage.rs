@@ -21,12 +21,13 @@ use editing::DocumentChange;
 
 use crate::core::Core;
 
-/// 確定を指すキー（ストリーム番号と確定の時刻）。
-type FinalKey = (u64, u64, u64);
+/// 確定を指すキー（ストリーム番号・チャンネル・確定の時刻）。別のチャンネルの発話は時刻が同じことがある。
+type FinalKey = (u64, i32, u64, u64);
 
 fn key(event: &AsrEvent) -> FinalKey {
     (
         event.stream,
+        event.channel,
         event.t0_unix.to_bits(),
         event.t1_unix.to_bits(),
     )
@@ -613,6 +614,19 @@ mod tests {
             }
         );
         assert!(diff("同じ", "同じ").is_none());
+    }
+
+    #[test]
+    fn finals_of_two_channels_at_the_same_time_are_different() {
+        let final_of = |channel| AsrEvent {
+            stream: 1,
+            channel,
+            t0_unix: 10.0,
+            t1_unix: 12.0,
+            ..AsrEvent::new(asr_adapter::EventKind::Final, "はい")
+        };
+        assert_ne!(key(&final_of(0)), key(&final_of(1)));
+        assert_eq!(key(&final_of(1)), key(&final_of(1)));
     }
 
     #[test]

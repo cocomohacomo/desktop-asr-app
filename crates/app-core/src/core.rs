@@ -230,6 +230,7 @@ impl Core {
         // 音声が替わったら、前の録音の書けていない末尾は今の文書のものではない。
         self.audio_tail = None;
         self.recognition.audio = track;
+        self.recognition.audio_input_mode = None;
     }
 
     pub fn new(

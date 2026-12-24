@@ -236,6 +236,17 @@ impl Engine {
         Ok(())
     }
 
+    /// 多チャンネル入力の扱い（`mix`・`separate`・`array`・`auto`）を替える。ストリームの間
+    /// （[`Self::reset`]・確定の後）だけで、途中は失敗する。
+    pub fn set_input_mode(&mut self, mode: &str) -> Result<()> {
+        let text = cstring(&format!("input_mode={mode}"))?;
+        // SAFETY: raw と text は有効。
+        check!(self, "asr_engine_set_options", unsafe {
+            (self.api.asr_engine_set_options)(self.raw, text.as_ptr())
+        })
+        .map(drop)
+    }
+
     pub fn set_partials(&mut self, cadence: &PartialCadence) -> Result<()> {
         let text = cstring(&cadence.to_options_string())?;
         // SAFETY: raw と text は有効。

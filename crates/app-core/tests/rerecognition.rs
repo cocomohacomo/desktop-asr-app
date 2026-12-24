@@ -372,6 +372,100 @@ fn chunk境界の移動は短すぎる_隣が無い_動いていないものを�
 
 type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
 
+/// 決まった入力の扱いを答え、`new_session` ごとに受けた指定を記録する認識器。
+struct Moded {
+    used: Mutex<&'static str>,
+    next: Mutex<Option<String>>,
+    sessions: Mutex<Vec<Option<String>>>,
+    echo: Echo,
+}
+
+impl Recognizer for Moded {
+    fn new_session(&self) -> Result<(), String> {
+        let next = self.next.lock().unwrap().take();
+        self.sessions.lock().unwrap().push(next);
+        self.echo.new_session()
+    }
+    fn feed(&self, samples: Vec<f32>) -> Result<(), String> {
+        self.echo.feed(samples)
+    }
+    fn input_mode_used(&self) -> Option<String> {
+        Some((*self.used.lock().unwrap()).into())
+    }
+    fn set_next_input_mode(&self, mode: &str) {
+        *self.next.lock().unwrap() = Some(mode.into());
+    }
+    fn finish(&self) -> Result<(), String> {
+        self.echo.finish()
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 自動判定は短い範囲では話し声が足りない。音声全体で決まった入力の扱いを再認識に使う。
+#[test]
+fn 再認識は音声全体で決まった入力の扱いを使う() {
+    let mut core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    core.set_engine(EngineAvailability::Ready);
+    let mut track = AudioTrack::from_16k_mono("/tmp/a.wav", vec![0.0; RATE as usize * 4].into());
+    track.channels = 2;
+    core.import_audio(track);
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let recognizer = Arc::new(Moded {
+        used: Mutex::new("separate"),
+        next: Mutex::default(),
+        sessions: Mutex::default(),
+        echo: Echo {
+            fed: Mutex::new(0),
+            sink: Mutex::new(Some(Box::new(handle.asr_sink()))),
+        },
+    });
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    let idle = |e: &CoreEvent| {
+        matches!(e, CoreEvent::StatusChanged { status }
+            if status.asr.state == contract::AsrState::Idle)
+    };
+    assert_eq!(
+        handle.execute(Command::StartRecognition),
+        CommandResult::Accepted
+    );
+    wait_for(&rx, |e| matches!(e, CoreEvent::FinalCommitted { .. }));
+    wait_for(&rx, idle);
+    // 再認識の間に答える扱い（短くて判定できなかった mix）は、音声の扱いとして覚えない。
+    *recognizer.used.lock().unwrap() = "mix";
+    for _ in 0..2 {
+        assert_eq!(
+            handle.execute(Command::ReRecognizeRange {
+                from: contract::SamplePos(SEC),
+                to: contract::SamplePos(2 * SEC),
+            }),
+            CommandResult::Accepted
+        );
+        wait_for(
+            &rx,
+            |e| matches!(e, CoreEvent::Notice { code, .. } if code == "reRecognitionDone"),
+        );
+    }
+    let separate = Some("separate".to_owned());
+    assert_eq!(
+        *recognizer.sessions.lock().unwrap(),
+        [None, separate.clone(), separate]
+    );
+}
+
 /// 受け取ったサンプル数を記録し、`finish` で 1 つの Final を返す認識器。
 struct Echo {
     fed: Mutex<usize>,
