@@ -312,7 +312,7 @@ impl LiveEngines {
             let dir = self.english.clone()?;
             options.languages = vec![("en".into(), dir)];
         }
-        // 認識モード・主言語（UX-07）。多チャンネルの供給はまだ無いので、mono の入力では mix と同じ。
+        // 認識モード・主言語（UX-07）。1 チャンネルの入力では mix と同じ。
         options
             .extra
             .push(("input_mode".into(), input_mode(config.mode).into()));

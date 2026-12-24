@@ -853,6 +853,7 @@ impl Core {
         }
         // 同じ ID でも、前の認識の話者とは別の人かもしれない。
         self.recognition.forget_session_speakers();
+        self.recognition.start_lanes(0);
         let mut unplaced = HashSet::new();
         let mut chunk = 0;
         while let Some(record) = plan
@@ -860,15 +861,21 @@ impl Core {
             .next_applied_record()
             .map_err(|error| recovery_journal_error(&error))?
         {
-            let Some(event) = record.event.filter(|event| {
-                event.kind == EventKind::Final && !crate::text_stage::clean(&event.text).is_empty()
-            }) else {
+            let Some(event) = record.event else {
                 continue;
             };
+            if event.kind == EventKind::Relabel {
+                self.recognition.spoken.replay(&event);
+                continue;
+            }
+            if event.kind != EventKind::Final || crate::text_stage::clean(&event.text).is_empty() {
+                continue;
+            }
             if !self.restore_applied_final(&event, &mut chunk) {
                 unplaced.extend(event.speaker);
             }
         }
+        unplaced.extend(self.restore_speaker_labels());
         plan.unplaced_labels = Some(unplaced);
         Ok(())
     }
@@ -882,9 +889,17 @@ impl Core {
         let terminal_sequence = self.validate_recovery_binding(plan)?;
         let (event, final_has_text, record_sequence) =
             self.validate_recovery_record(plan, record, terminal_sequence)?;
-        let Some(event) = event else {
+        let Some(mut event) = event else {
             return Ok((false, Vec::new()));
         };
+        if event.kind == EventKind::Relabel
+            && event.speaker.as_deref().is_some_and(|label| {
+                self.recognition.speaker_of(label).is_none() && !plan.is_new_speaker(label)
+            })
+        {
+            // 相手の分からない話者へは付け直さない（確定時の話者のまま残す）。
+            event.speaker = None;
+        }
         let reject = |message: &str| VdocError::new(VdocErrorKind::Conflict, message);
         let mut next_preserved = self.project.preserved.clone();
         if !next_preserved.advance_applied_event_cursor(&binding.journal_id, record_sequence)? {
@@ -1830,6 +1845,164 @@ mod cancelled_terminal_snapshot_tests {
             last_sequence
         );
         drop(plan);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn write_silence(path: &std::path::Path, seconds: u32) {
+        let bytes = 16_000 * 2 * seconds;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 0, 1, 0]);
+        wav.extend_from_slice(&16_000_u32.to_le_bytes());
+        wav.extend_from_slice(&32_000_u32.to_le_bytes());
+        wav.extend_from_slice(&[2, 0, 16, 0]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 0);
+        std::fs::write(path, wav).unwrap();
+    }
+
+    /// 同時発話（別チャンネルの発話に完全に重なる Final）と話者の付け直しは、認識中に反映しても、
+    /// どの記録まで保存してから復旧しても、同じ本文と話者になる。
+    #[test]
+    #[allow(clippy::too_many_lines)] // 認識中の反映と、保存位置ごとの復旧を同じ記録で比べる
+    fn overlapping_finals_and_relabels_survive_recovery_at_every_cursor() {
+        use asr_adapter::{AsrEvent, Delivery, DurableEventJournal, EventKind, JournalOwner};
+
+        let spoken = |channel, label: &str, text: &str, t0: f64, t1: f64| AsrEvent {
+            channel,
+            t0,
+            t1,
+            speech_t0: t0,
+            speech_t1: t1,
+            speaker: Some(label.into()),
+            ..AsrEvent::new(EventKind::Final, text)
+        };
+        let relabel = |label: &str, turn_index, t0: f64, t1: f64| AsrEvent {
+            t0,
+            t1,
+            speaker: Some(label.into()),
+            turn_index,
+            speaker_count: 2,
+            ..AsrEvent::new(EventKind::Relabel, "")
+        };
+        let events = [
+            spoken(0, "spk_0", "長い話", 1.0, 6.0),
+            spoken(1, "spk_1", "相づち", 2.0, 3.0),
+            spoken(0, "spk_2", "続きの話", 6.0, 8.0),
+            relabel("spk_1", 0, 2.0, 3.0),
+            relabel("spk_0", 1, 6.0, 8.0),
+            spoken(1, "spk_1", "返事", 7.0, 9.0),
+        ];
+        let directory =
+            std::env::temp_dir().join(format!("app-core-overlap-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let wav = directory.join("silence.wav");
+        write_silence(&wav, 10);
+        let start = || {
+            let mut core = core();
+            core.set_engine(crate::EngineAvailability::Ready);
+            let samples = vec![0.0_f32; 16_000 * 10];
+            core.import_audio(crate::AudioTrack::from_16k_mono(
+                wav.to_str().unwrap(),
+                samples.into(),
+            ));
+            core
+        };
+        let result = |core: &Core| -> Vec<(String, u64, Option<String>)> {
+            core.document()
+                .segments()
+                .iter()
+                .map(|s| {
+                    let id = s.chars()[0].speaker;
+                    let name = core.speakers().iter().find(|e| Some(e.id) == id);
+                    (
+                        s.text().to_owned(),
+                        s.range().start().0,
+                        name.map(|e| e.name.clone()),
+                    )
+                })
+                .collect()
+        };
+
+        let mut live = start();
+        live.start_recognition().unwrap();
+        for event in &events {
+            live.apply_delivery(Delivery::Event(event.clone()));
+        }
+        let expected = result(&live);
+        let texts: Vec<&str> = expected.iter().map(|(text, ..)| text.as_str()).collect();
+        assert_eq!(texts, ["長い話", "相づち", "続きの話", "返事"]);
+        assert_eq!(expected[0].2, expected[2].2);
+        assert_eq!(expected[1].2, expected[3].2);
+        assert_ne!(expected[0].2, expected[1].2);
+        assert_eq!(live.speakers().len(), 2, "使われなくなった話者は残さない");
+
+        for saved in 0..=events.len() {
+            let mut core = start();
+            let project_id = core.project_state().project_id().to_string();
+            let epoch = core.ensure_content_epoch().unwrap();
+            let path = directory.join(format!("owned-{saved}.journal"));
+            let owner = JournalOwner::new(project_id.clone(), "job0000000000001", 7).unwrap();
+            let mut journal = DurableEventJournal::open_owned(&path, &owner).unwrap();
+            for event in &events {
+                journal.append(7, event).unwrap();
+            }
+            let active = vdoc::JournalRecoveryBinding::new(vdoc::JournalRecoveryBindingInput {
+                journal_id: journal.journal_id().unwrap().to_owned(),
+                project_id,
+                job_id: "job0000000000001".into(),
+                generation: 7,
+                session_id: journal.session_id().unwrap().to_owned(),
+                document_revision: "cccccccccccccccc".into(),
+                lifecycle: vdoc::RecoveryLifecycle::Active,
+                replay_policy: vdoc::RecoveryReplayPolicy::AppendOnly,
+                terminal_sequence: None,
+            })
+            .unwrap()
+            .with_content_epoch(epoch);
+            drop(journal);
+            core.upsert_journal_recovery_binding(active.clone())
+                .unwrap();
+            save_initial_project(&mut core, &directory.join(format!("{saved}.vdoc")));
+            let reader = asr_adapter::open_owned_journal_reader(&path, &owner, 0).unwrap();
+            let mut plan = core
+                .stage_interrupted_journal_plan(&active, reader)
+                .unwrap();
+            plan.boundary_verified = true;
+            core.restore_recovery_context(&mut plan).unwrap();
+            for _ in 0..saved {
+                let record = plan.next_record().unwrap().unwrap();
+                core.apply_recovered_journal_record(&plan, record).unwrap();
+            }
+            // ここまで保存した文書を開き直した: 対応はメモリに残っていない。
+            let sequence = core
+                .project_state()
+                .applied_event_sequence(&active.journal_id)
+                .unwrap();
+            plan.reader = asr_adapter::open_owned_journal_reader(&path, &owner, sequence).unwrap();
+            plan.starting_cursor = sequence;
+            plan.unplaced_labels = None;
+            core.recognition.speakers.clear();
+            core.restore_recovery_context(&mut plan).unwrap();
+            while let Some(record) = plan.next_record().unwrap() {
+                core.apply_recovered_journal_record(&plan, record).unwrap();
+            }
+            let recovered = result(&core);
+            let same = |rows: &[(String, u64, Option<String>)]| {
+                let rows: Vec<_> = rows.iter().map(|(t, at, _)| (t.clone(), *at)).collect();
+                rows
+            };
+            assert_eq!(same(&recovered), same(&expected), "saved={saved}");
+            assert_eq!(recovered[0].2, recovered[2].2, "saved={saved}");
+            assert_eq!(recovered[1].2, recovered[3].2, "saved={saved}");
+            assert_ne!(recovered[0].2, recovered[1].2, "saved={saved}");
+            assert_eq!(core.speakers().len(), 2, "saved={saved}");
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 

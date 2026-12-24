@@ -26,8 +26,8 @@
 |---|---|---|
 | 版・構造体 | `asr_version`・`asr_event_struct_size`・`asr_config_struct_size`・`asr_error_name`・`asr_engine_last_error(_code)` | 使う（読み込み時の照合・エラー） |
 | エンジンの作成 | `asr_config_init_sized`・`asr_engine_create_sized`・`asr_engine_is_ready`・`asr_engine_init_warnings`・`asr_options_dump`・`asr_bundle_check` | 使う（`_sized` 系）。`create`/`create_ex`/`init_defaults`/`init_low_mem` は旧形 |
-| 音声の供給 | `asr_engine_push_pcm`・`flush`・`drain`・`pending_sec`・`reset`・`reset_diarization`・`set_options`・`rtf`・`stats_json` | 使う（モノラル）。`push_pcm_channels`/`_interleaved`（複数チャンネル）は未使用 |
-| イベント | PARTIAL・FINAL・SPEAKER・TURN・OVERLAP・RELABEL・CORRECTION・NORMALIZED・METRICS・ERROR・LLM_CONTEXT | 部分・確定・話者・補正候補・正文化を使う |
+| 音声の供給 | `asr_engine_push_pcm`・`flush`・`drain`・`pending_sec`・`reset`・`reset_diarization`・`set_options`・`rtf`・`stats_json` | 使う。複数チャンネルの録音・ファイルは混ぜずに `push_pcm_interleaved` で渡す（待ち行列の上限は 8 チャンネルまで時間の長さで同じ）。`push_pcm_channels` は同じ機能の別の形なので未使用 |
+| イベント | PARTIAL・FINAL・SPEAKER・TURN・OVERLAP・RELABEL・CORRECTION・NORMALIZED・METRICS・ERROR・LLM_CONTEXT | 部分（チャンネルごと）・確定・話者・付け直し（RELABEL）・補正候補・正文化を使う。RELABEL は毎回全区間が届くので、話者の変わった分だけを記録・反映する |
 | 話者 | `rename_speaker`・`speakers_json`・`diarization_available` | 使う。`relabel(_speakers)`・`label/reject/unlabel/merge_speaker`・`move_segment`・`label_requests_json`・`set_soft_cap`・`speaker_count` は未使用（話者の付け替えはアプリの文書側で行う） |
 | 声紋（エンジン） | `voiceprint_available`・`voiceprint_reload`・`voiceprint_profiles` | 使う。`suggest/save/delete`・`enroll_speaker` は未使用（登録は下のストアで行う） |
 | 声紋ストア | `asr_voiceprint_db_*`（開く・一覧・登録・ファイルから登録・削除・名前・有効/無効・状態） | 使う（話者ライブラリの画面） |
@@ -44,5 +44,5 @@
 ## 3. 今後の候補（必要になったら）
 
 1. Windows で WMA・Ogg を取り込むなら、取り込みを `asr_audio_reader_*` に替える（OS のデコーダを使えて、ブロックごとに読む）。
-2. 2 ch 以上の会議録音を話者ごとに分けるなら `push_pcm_channels` と `input_mode=separate`（`mix_cancelled` を避ける）。
+2. 1 本のマイクを 2 人で使うチャンネルを分けるなら `channel_diarization` を設定に出す（今は `separate` のとき 1 チャンネル＝1 話者）。
 3. `stats_json` の `span_head_lost`・`vad_zero_padded` を診断ログに出す（取りこぼしの調査用）。

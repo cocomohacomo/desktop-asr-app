@@ -77,6 +77,85 @@ fn recognizes_imported_audio_into_the_document() {
     assert!(finals > 0);
 }
 
+/// チャンネルごとに別の人が同時に話している音声（2 ch 以上）で、確定した発話がすべて、
+/// 開始の順に文書へ入る。`ASR_AUDIO_MULTI` に発話が重なる多チャンネルの wav を指定する。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn simultaneous_channels_all_reach_the_document() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let handle = CoreHandle::spawn(Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    ));
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let mut options = EngineOptions::live(PathBuf::from(env("ASR_ROOT")));
+    options.extra.push(("input_mode".into(), "separate".into()));
+    let config = LiveConfig {
+        options,
+        ..LiveConfig::default()
+    };
+    let engine =
+        LiveEngine::spawn(&library, config, handle.asr_sink()).expect("エンジンのスレッド");
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::new(engine)),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    for command in [
+        Command::ImportAudio {
+            path: env("ASR_AUDIO_MULTI"),
+        },
+        Command::StartRecognition,
+    ] {
+        assert_eq!(handle.execute(command), CommandResult::Accepted);
+    }
+
+    let mut finals = Vec::new();
+    loop {
+        match rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("イベントが届かない")
+        {
+            CoreEvent::FinalCommitted { segment_ids, .. } => finals.extend(segment_ids),
+            CoreEvent::Notice { code, message, .. } => {
+                assert_ne!(code, "asrFinalNoTime", "{message}");
+            }
+            CoreEvent::StatusChanged { status }
+                if status.asr.state == AsrState::Idle && !finals.is_empty() =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let document = loop {
+        if let CoreEvent::DocumentSnapshot { document } =
+            rx.recv_timeout(Duration::from_secs(5)).expect("文書")
+        {
+            break document;
+        }
+    };
+    let spans: Vec<(u64, u64)> = document
+        .segments
+        .iter()
+        .map(|s| (s.start.0, s.end.0))
+        .collect();
+    assert_eq!(spans.len(), finals.len());
+    assert!(spans.is_sorted_by_key(|(start, _)| *start), "{spans:?}");
+    assert!(
+        spans.windows(2).any(|w| w[1].0 < w[0].1),
+        "発話の重なる音声を指定する: {spans:?}"
+    );
+}
+
 /// 音声ファイルを実時間の速さで返す音源（マイクの代わり）。
 struct Paced {
     samples: Vec<f32>,

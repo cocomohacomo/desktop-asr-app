@@ -186,6 +186,225 @@ fn chunks_do_not_overlap_and_missing_speech_falls_back_to_chunk() {
     assert_eq!(segment.range(), second.range);
 }
 
+fn on_channel(channel: i32, speaker: &str, event: AsrEvent) -> AsrEvent {
+    AsrEvent {
+        channel,
+        speaker: Some(speaker.into()),
+        ..event
+    }
+}
+
+fn texts(core: &Core) -> Vec<&str> {
+    core.document()
+        .segments()
+        .iter()
+        .map(|s| s.text())
+        .collect()
+}
+
+/// 別のチャンネルの同時発話は、届いた順にかかわらず、それぞれの時刻のまま開始の順に並ぶ。
+#[test]
+fn simultaneous_channels_keep_their_own_time_and_start_order() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    for event in [
+        on_channel(1, "ch_1", final_event("相づち", (2.5, 4.0), (3.0, 3.5))),
+        on_channel(0, "ch_0", final_event("長い話", (0.5, 6.5), (1.0, 6.0))),
+        on_channel(1, "ch_1", final_event("返事", (4.5, 5.5), (4.8, 5.2))),
+        on_channel(0, "ch_0", final_event("次の話", (6.5, 8.0), (6.6, 7.9))),
+    ] {
+        let events = core.apply_delivery(Delivery::Event(event));
+        assert!(
+            matches!(events.last(), Some(CoreEvent::FinalCommitted { .. })),
+            "{events:?}"
+        );
+    }
+    assert_eq!(texts(&core), ["長い話", "相づち", "返事", "次の話"]);
+    let document = core.document();
+    let starts: Vec<u64> = document
+        .segments()
+        .iter()
+        .map(|s| s.range().start().0)
+        .collect();
+    assert_eq!(starts, [16_000, 48_000, 76_800, 105_600]);
+    assert!(
+        document
+            .chunks()
+            .windows(2)
+            .all(|w| w[0].range.end() <= w[1].range.start())
+    );
+}
+
+/// 先に届いた発話の手前にだけある短い発話も、時間を失わない（隙間に Chunk を作る）。
+#[test]
+fn a_late_final_before_the_known_chunks_gets_its_own_chunk() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(on_channel(
+        1,
+        "ch_1",
+        final_event("後の話", (5.0, 7.0), (5.2, 6.8)),
+    )));
+    core.apply_delivery(Delivery::Event(on_channel(
+        0,
+        "ch_0",
+        final_event("先の話", (1.0, 3.0), (1.2, 2.8)),
+    )));
+    assert_eq!(texts(&core), ["先の話", "後の話"]);
+    assert_eq!(core.document().chunks().len(), 2);
+}
+
+/// 同時発話の Final が間に入った後でも、前の発話の正文化は元に戻せる。
+#[test]
+fn automatic_text_can_be_undone_after_a_final_was_inserted_before_it() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    let late = on_channel(1, "ch_1", final_event("はい", (3.0, 4.0), (3.0, 4.0)));
+    core.apply_delivery(Delivery::Event(late.clone()));
+    core.apply_delivery(Delivery::Event(AsrEvent {
+        kind: EventKind::Normalized,
+        text: "はい。".into(),
+        ..late
+    }));
+    assert_eq!(texts(&core), ["はい。"]);
+    core.apply_delivery(Delivery::Event(on_channel(
+        0,
+        "ch_0",
+        final_event("長い話", (1.0, 5.0), (1.0, 5.0)),
+    )));
+    assert_eq!(texts(&core), ["長い話", "はい。"]);
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["長い話", "はい"]);
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["長い話", "はい。"]);
+}
+
+#[test]
+fn partials_are_shown_per_channel() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    let partial = |channel, text: &str| {
+        Delivery::Partial(AsrEvent {
+            channel,
+            ..AsrEvent::new(EventKind::Partial, text)
+        })
+    };
+    let shown = |events: &[CoreEvent]| match events.first() {
+        Some(CoreEvent::PartialUpdated { partial }) => {
+            Some((partial.text.clone(), partial.others.clone()))
+        }
+        _ => None,
+    };
+    core.apply_delivery(partial(1, "はい"));
+    let events = core.apply_delivery(partial(0, "それで"));
+    assert_eq!(shown(&events), Some(("それで".into(), vec!["はい".into()])));
+    // 片方が確定しても、話し続けているほうの途中結果は残る。
+    let events = core.apply_delivery(Delivery::Event(on_channel(
+        1,
+        "ch_1",
+        final_event("はい。", (1.0, 2.0), (1.0, 2.0)),
+    )));
+    assert_eq!(shown(&events), Some(("それで".into(), vec![])));
+    let events = core.apply_delivery(partial(0, ""));
+    assert!(matches!(&events[..], [CoreEvent::PartialCleared { .. }]));
+}
+
+fn relabel(speaker: &str, (index, count): (i32, i32), t: (f64, f64)) -> Delivery {
+    Delivery::Event(AsrEvent {
+        t0: t.0,
+        t1: t.1,
+        speaker: Some(speaker.into()),
+        turn_index: index,
+        speaker_count: count,
+        ..AsrEvent::new(EventKind::Relabel, "")
+    })
+}
+
+fn speaker_names(core: &Core) -> Vec<String> {
+    core.document()
+        .segments()
+        .iter()
+        .map(|s| {
+            let id = s.chars()[0].speaker.unwrap();
+            let entry = core.speakers().iter().find(|e| e.id == id).unwrap();
+            entry.name.clone()
+        })
+        .collect()
+}
+
+/// 付け直しはまとまりの最後で 1 回の Undo 単位として反映し、使われなくなった話者も外す。
+#[test]
+fn relabels_fix_speakers_as_one_undo_step() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    for (label, text, t) in [
+        ("spk_0", "一", (0.0, 1.0)),
+        ("spk_1", "二", (1.0, 2.0)),
+        ("spk_1", "三", (2.0, 3.0)),
+    ] {
+        core.apply_delivery(Delivery::Event(on_channel(
+            0,
+            label,
+            final_event(text, t, t),
+        )));
+    }
+    assert_eq!(speaker_names(&core), ["話者1", "話者2", "話者2"]);
+    assert!(
+        core.apply_delivery(relabel("spk_0", (0, 2), (1.0, 2.0)))
+            .is_empty()
+    );
+    core.apply_delivery(relabel("spk_0", (1, 2), (2.0, 3.0)));
+    assert_eq!(speaker_names(&core), ["話者1", "話者1", "話者1"]);
+    assert_eq!(core.speakers().len(), 1);
+
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(speaker_names(&core), ["話者1", "話者2", "話者2"]);
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    assert_eq!(speaker_names(&core), ["話者1", "話者1", "話者1"]);
+}
+
+/// 確認済みの発話と、利用者が話者を変えた発話は付け直さない。
+#[test]
+fn relabels_leave_reviewed_and_reassigned_segments_alone() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    for (label, text, t) in [
+        ("spk_0", "一", (0.0, 1.0)),
+        ("spk_1", "二", (1.0, 2.0)),
+        ("spk_1", "三", (2.0, 3.0)),
+    ] {
+        core.apply_delivery(Delivery::Event(on_channel(
+            0,
+            label,
+            final_event(text, t, t),
+        )));
+    }
+    let id = |i: usize| Id16(core.document().segments()[i].id().to_string());
+    let (second, third) = (id(1), id(2));
+    let reviewed = Command::SetSegmentsReviewed {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![second],
+        reviewed: true,
+    };
+    assert_eq!(core.execute(&reviewed).0, CommandResult::Accepted);
+    let (result, _) = core.execute(&Command::CreateSpeaker {
+        name: "田中".into(),
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    let tanaka = core.speakers().last().unwrap().id;
+    let assign = Command::AssignSpeaker {
+        base_doc_revision: core.revision(),
+        target: contract::AssignSpeakerTarget::Segments {
+            segment_ids: vec![third],
+        },
+        speaker_id: Some(Id16(tanaka.to_string())),
+    };
+    assert_eq!(core.execute(&assign).0, CommandResult::Accepted);
+
+    core.apply_delivery(relabel("spk_0", (0, 1), (1.0, 3.0)));
+    assert_eq!(speaker_names(&core), ["話者1", "話者2", "田中"]);
+}
+
 #[test]
 fn final_without_time_is_reported_not_committed() {
     let mut core = ready_core();

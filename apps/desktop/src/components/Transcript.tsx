@@ -1681,6 +1681,9 @@ export function Transcript({
             )}
             <div className={styles.paragraphText}>
               <PartialText text={partial.text} rate={partialRate} />
+              {partial.others.map((text, i) => (
+                <PartialText key={i} text={text} rate={partialRate} />
+              ))}
             </div>
           </div>
         )}

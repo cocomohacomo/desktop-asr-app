@@ -8,4 +8,8 @@ export type PartialView = { jobId: Id16, generation: number, anchorAfterSegmentI
 /**
  * 最新Partialのみ（古いものはコアで集約済み）。
  */
-text: string, };
+text: string, 
+/**
+ * 同時に話しているほかの入力チャンネルの最新Partial（チャンネル順。無ければ空）。
+ */
+others: Array<string>, };

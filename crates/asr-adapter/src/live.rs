@@ -10,11 +10,14 @@
 //! - `feed` は待たない（録音を ASR の確定処理で止めない）。遅れは [`FeedStats::queued_samples`] で見る。
 //! - エンジン呼び出しはすべて1本のスレッドで行う（ライブラリは同時呼び出しを保証していない）。
 //! - 細かく届いた PCM はまとめて push する（呼び出し回数を減らす）。遅れたときほど大きくまとめて追いつく。
-//! - Partial は最新値だけを配送する（古い Partial を溜めて UI を遅らせない）。Final 等は順序どおり全件。
+//! - Partial はチャンネルごとに最新値だけを配送する（古い Partial を溜めて UI を遅らせない）。
+//!   Final 等は順序どおり全件。
+//! - 話者の付け直し（RELABEL）は、前と変わった区間だけを配送する（[`RelabelFilter`]）。
 //! - 配送待ちには上限がある（MEM-002）。超えたらコールバックを待たせ、Final は捨てない。
 //! - [`LiveEngine::cancel`] は呼んだ時点で以後の配送を止め（世代の無効化）、ネイティブの停止は裏で待つ。
 
 use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -40,7 +43,8 @@ pub struct FeedPolicy {
     pub min_push_samples: usize,
     /// 1回の push の上限（追いつくときもこの単位で区切り、操作コマンドを待たせすぎない）。
     pub max_push_samples: usize,
-    /// まだ push していない音声の上限（メモリを無制限に使わない）。超えると
+    /// まだ push していない音声の上限（チャンネルあたりのサンプル数 = 時間の長さ。メモリを
+    /// 無制限に使わないよう、[`FULL_BUDGET_CHANNELS`] を超えるチャンネル数では時間が短くなる）。超えると
     /// [`LiveEngine::feed_owned`] は減るまで待ち、[`LiveEngine::try_feed_owned`] は渡さずに断る。
     pub max_queued_samples: usize,
 }
@@ -56,6 +60,9 @@ impl Default for FeedPolicy {
         }
     }
 }
+
+/// 待ち行列の上限を時間どおりに使えるチャンネル数（既定の 60 秒で約 31 MB）。
+const FULL_BUDGET_CHANNELS: u64 = 8;
 
 /// ライブエンジンの設定。
 #[derive(Debug, Clone, Default)]
@@ -96,7 +103,7 @@ pub struct FeedStats {
     pub push_stalls: u64,
     /// ライブラリのワーカーに積まれた未処理音声（秒）。
     pub engine_pending_sec: f64,
-    /// 上限を超えたため受け取らなかったサンプル数（[`LiveEngine::try_feed_owned`]）。
+    /// 上限を超えたため受け取らなかった長さ（チャンネルあたりのサンプル数。[`LiveEngine::try_feed_owned`]）。
     pub skipped_samples: u64,
     /// push が失敗して認識されなかったサンプル数。
     pub failed_samples: u64,
@@ -206,6 +213,9 @@ fn route(gate: &Gate, poster: &EventPoster<Item>, event: AsrEvent) {
     if !gate.accepts(&event) {
         return;
     }
+    if event.kind == EventKind::Relabel && !gate.relabel_changed(&event) {
+        return;
+    }
     let event = gate.on_audio_timeline(event);
     if event.kind == EventKind::Partial {
         if gate.put_partial(event) {
@@ -225,8 +235,10 @@ fn deliver(gate: &Gate, item: Item, handler: &mut impl FnMut(Delivery)) {
             }
         }
         Item::PartialReady => {
-            if let Some(event) = gate.take_partial().filter(|e| gate.accepts(e)) {
-                handler(Delivery::Partial(event));
+            for event in gate.take_partials() {
+                if gate.accepts(&event) {
+                    handler(Delivery::Partial(event));
+                }
             }
         }
         Item::Ready(info) => handler(Delivery::Ready(info)),
@@ -244,10 +256,59 @@ struct Gate {
     /// セッションの 0 秒が音声の何秒目か（音声の途中から始めたとき）。
     /// このストリーム番号以降のイベントの時刻に足す。
     origin: Mutex<(u64, f64)>,
-    partial: Mutex<Option<AsrEvent>>,
+    /// チャンネルごとの最新の Partial（1 チャンネル・mix では 0 番だけ）。
+    partial: Mutex<BTreeMap<i32, AsrEvent>>,
+    relabels: Mutex<RelabelFilter>,
+}
+
+/// 話者の付け直し（RELABEL）から、前と変わらない区間を除く。
+///
+/// ライブラリは約 30 秒ごとと最後に、セッションの全区間を送る。そのまま配ると、長い録音では
+/// 変わらない区間の記録（1 件ごとにディスクへ同期する）が時間の 2 乗で増える。
+#[derive(Debug, Default)]
+struct RelabelFilter {
+    stream: u64,
+    /// 区間（ミリ秒）→ 最後に配った話者。無ければ確定のときの話者のまま。
+    labels: HashMap<(i64, i64), String>,
+    /// 今のまとまりで配った区間がある。
+    delivered: bool,
+}
+
+impl RelabelFilter {
+    /// 配るか。変わった区間のあるまとまりでは、終わりが分かるように最後の 1 件も配る。
+    fn accepts(&mut self, event: &AsrEvent) -> bool {
+        if event.stream != self.stream {
+            *self = Self {
+                stream: event.stream,
+                ..Self::default()
+            };
+        }
+        if event.turn_index <= 0 {
+            self.delivered = false;
+        }
+        #[allow(clippy::cast_possible_truncation)] // 飽和変換で足りる
+        let ms = |seconds: f64| (seconds * 1000.0).round() as i64;
+        let key = (ms(event.t0), ms(event.t1));
+        let before = self.labels.get(&key).or(event.other_speaker.as_ref());
+        if before != event.speaker.as_ref() {
+            if let Some(speaker) = &event.speaker {
+                self.labels.insert(key, speaker.clone());
+            }
+            self.delivered = true;
+            return true;
+        }
+        self.delivered && event.turn_index + 1 >= event.speaker_count
+    }
 }
 
 impl Gate {
+    fn relabel_changed(&self, event: &AsrEvent) -> bool {
+        self.relabels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .accepts(event)
+    }
+
     fn accepts(&self, event: &AsrEvent) -> bool {
         event.stream >= self.accepted_from.load(Ordering::Acquire)
     }
@@ -265,20 +326,19 @@ impl Gate {
         event
     }
 
-    fn take_partial(&self) -> Option<AsrEvent> {
-        self.partial
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+    /// 溜まっている Partial（チャンネル順）。
+    fn take_partials(&self) -> Vec<AsrEvent> {
+        std::mem::take(&mut *self.partial.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_values()
+            .collect()
     }
 
-    /// 最新値を置く。スロットが空だった（通知が必要）なら true。
+    /// そのチャンネルの最新値を置く。どのチャンネルも空だった（通知が必要）なら true。
     fn put_partial(&self, event: AsrEvent) -> bool {
-        self.partial
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(event)
-            .is_none()
+        let mut slots = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+        let empty = slots.is_empty();
+        slots.insert(event.channel, event);
+        empty
     }
 }
 
@@ -363,7 +423,8 @@ impl LiveEngine {
             // 暖機（ストリーム0）のイベントは配送しない。
             accepted_from: AtomicU64::new(1),
             origin: Mutex::new((0, 0.0)),
-            partial: Mutex::new(None),
+            partial: Mutex::default(),
+            relabels: Mutex::default(),
         });
         let pump_gate = Arc::clone(&gate);
         let pump = EventPump::new_with_size(
@@ -459,7 +520,7 @@ impl LiveEngine {
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         let frames = n / u64::from(channels);
-        self.reserve_queue(n, true)?;
+        self.reserve_queue(n, channels, true)?;
         self.counters
             .queued_frames
             .fetch_add(frames, Ordering::AcqRel);
@@ -486,9 +547,9 @@ impl LiveEngine {
         let n =
             u64::try_from(samples.len()).map_err(|_| AsrError::Backlog { samples: u64::MAX })?;
         let frames = n / u64::from(channels);
-        if let Err(error) = self.reserve_queue(n, false) {
+        if let Err(error) = self.reserve_queue(n, channels, false) {
             if matches!(&error, AsrError::Backlog { .. }) {
-                self.counters.skipped.fetch_add(n, Ordering::AcqRel);
+                self.counters.skipped.fetch_add(frames, Ordering::AcqRel);
             }
             return Err(error);
         }
@@ -499,8 +560,11 @@ impl LiveEngine {
     }
 
     /// Atomically reserve queue capacity so concurrent producers cannot exceed the limit.
-    fn reserve_queue(&self, n: u64, wait: bool) -> Result<()> {
-        if n > self.max_queued {
+    ///
+    /// 上限は時間の長さ。値の数で比べると、ステレオでは半分の時間で溢れて認識が欠ける。
+    fn reserve_queue(&self, n: u64, channels: u16, wait: bool) -> Result<()> {
+        let max_queued = self.max_queued * u64::from(channels).min(FULL_BUDGET_CHANNELS);
+        if n > max_queued {
             return Err(AsrError::Backlog { samples: n });
         }
         loop {
@@ -511,7 +575,7 @@ impl LiveEngine {
             let Some(next) = queued.checked_add(n) else {
                 return Err(AsrError::Backlog { samples: n });
             };
-            if next <= self.max_queued
+            if next <= max_queued
                 && self
                     .counters
                     .queued
@@ -557,7 +621,7 @@ impl LiveEngine {
                 self.counters
                     .queued_frames
                     .fetch_sub(frames, Ordering::AcqRel);
-                self.counters.skipped.fetch_add(n, Ordering::AcqRel);
+                self.counters.skipped.fetch_add(frames, Ordering::AcqRel);
                 Err(AsrError::Backlog { samples: n })
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
@@ -638,7 +702,7 @@ impl LiveEngine {
         let next = self.gate.stream.load(Ordering::Acquire) + 1;
         self.gate.accepted_from.fetch_max(next, Ordering::AcqRel);
         self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
-        drop(self.gate.take_partial());
+        drop(self.gate.take_partials());
         let stream = Arc::clone(&self.gate.stream);
         let call: Call = Box::new(move |engine| {
             if let Err(e) = stop(engine) {
@@ -824,7 +888,9 @@ impl Worker {
                     self.accept(&mut engine, epoch, channels, samples);
                     // 続けて届いている PCM はまとめる（遅れているときほど大きく）。
                     let mut pending = None;
-                    while self.buffer.len() < self.feed.max_push_samples {
+                    while self.buffer.len()
+                        < self.feed.max_push_samples * usize::from(self.buffer_channels.max(1))
+                    {
                         match self.receiver.try_recv() {
                             Ok(Command::Pcm {
                                 epoch,
@@ -995,7 +1061,8 @@ mod tests {
             stream: Arc::new(AtomicU64::new(1)),
             accepted_from: AtomicU64::new(1),
             origin: Mutex::new((0, 0.0)),
-            partial: Mutex::new(None),
+            partial: Mutex::default(),
+            relabels: Mutex::default(),
         }
     }
 
@@ -1096,11 +1163,61 @@ mod tests {
     #[test]
     fn partial_slot_keeps_only_the_latest_and_notifies_once() {
         let gate = gate();
+        let taken =
+            |gate: &Gate| -> Vec<u64> { gate.take_partials().iter().map(|e| e.seq).collect() };
         assert!(gate.put_partial(event(1, 1)));
         assert!(!gate.put_partial(event(1, 2)), "通知済みなら再通知しない");
-        assert_eq!(gate.take_partial().map(|e| e.seq), Some(2));
-        assert!(gate.take_partial().is_none());
+        assert_eq!(taken(&gate), [2]);
+        assert_eq!(taken(&gate), [0; 0]);
         assert!(gate.put_partial(event(1, 3)), "取り出した後は再び通知する");
+    }
+
+    #[test]
+    fn partials_of_simultaneous_channels_do_not_replace_each_other() {
+        let gate = gate();
+        let on = |channel, seq| AsrEvent {
+            channel,
+            ..event(1, seq)
+        };
+        assert!(gate.put_partial(on(1, 1)));
+        assert!(!gate.put_partial(on(0, 2)));
+        assert!(!gate.put_partial(on(1, 3)));
+        let taken: Vec<(i32, u64)> = gate
+            .take_partials()
+            .iter()
+            .map(|e| (e.channel, e.seq))
+            .collect();
+        assert_eq!(taken, [(0, 2), (1, 3)]);
+    }
+
+    /// 付け直しは毎回全区間が届く。変わった区間と、そのまとまりの最後だけを配る。
+    #[test]
+    fn unchanged_relabels_are_not_delivered() {
+        let gate = gate();
+        // (番号, 新しい話者) の 3 区間のまとまり。確定のときの話者はすべて spk_0。
+        let batch = |stream: u64, speakers: [&str; 3]| -> Vec<i32> {
+            (0i32..3)
+                .zip(speakers)
+                .filter(|(index, speaker)| {
+                    gate.relabel_changed(&AsrEvent {
+                        kind: EventKind::Relabel,
+                        t0: f64::from(*index),
+                        t1: f64::from(*index) + 0.9,
+                        speaker: Some((*speaker).to_owned()),
+                        other_speaker: Some("spk_0".into()),
+                        turn_index: *index,
+                        speaker_count: 3,
+                        ..event(stream, 1)
+                    })
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        assert_eq!(batch(1, ["spk_0", "spk_0", "spk_0"]), [0; 0]);
+        assert_eq!(batch(1, ["spk_1", "spk_0", "spk_0"]), [0, 2]);
+        assert_eq!(batch(1, ["spk_1", "spk_0", "spk_0"]), [0; 0], "前と同じ");
+        assert_eq!(batch(1, ["spk_0", "spk_0", "spk_1"]), [0, 2], "元へ戻る");
+        assert_eq!(batch(2, ["spk_0", "spk_0", "spk_0"]), [0; 0], "別の会議");
     }
 
     /// AT-004: Partial が大量に来ても、配送は最新の Partial だけに間引かれ、Final は全件・順序どおり届く。
