@@ -144,6 +144,7 @@ fn run(library: &Library, variant: &Variant, audio: &[f32], realtime: bool, warm
         library,
         LiveConfig {
             options: variant.options.clone(),
+            turn: None,
             feed: variant.feed,
             warmup: variant.warmup.then(|| warm.to_vec()),
         },
