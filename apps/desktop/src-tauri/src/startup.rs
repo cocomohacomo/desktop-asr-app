@@ -6,7 +6,7 @@
 //! 起動に失敗したときは、プロセスと一緒に小さな窓も消える。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use contract::{CoreEvent, LiveEngineState};
@@ -20,9 +20,14 @@ pub const HIDE_UNTIL_LOADED: bool = cfg!(windows);
 /// 中身を読み終えた知らせが来なくても、主の画面を出すまでの時間。
 const SHOW_ANYWAY: Duration = Duration::from_secs(20);
 
+/// 画面の知らせが来なくても、音声認識のモデルを読み込み始めるまでの時間。
+const PAGE_WAIT: Duration = Duration::from_secs(5);
+
 static STARTED: OnceLock<Instant> = OnceLock::new();
 static SPLASH: Mutex<Option<startup_splash::Splash>> = Mutex::new(None);
 static SHOWN: AtomicBool = AtomicBool::new(false);
+/// 主の画面の中身を読み終えた（`wait_for_page` が待つ）。
+static PAGE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 static ENGINE_READY: AtomicBool = AtomicBool::new(false);
 
 /// 時間を測り始める。
@@ -65,6 +70,18 @@ pub fn show_splash(app: &AppHandle) {
 /// 主の画面の中身を読み終えた。
 pub fn page_loaded(window: &WebviewWindow) {
     reveal(window, "画面");
+    let (loaded, changed) = &PAGE;
+    *loaded.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    changed.notify_all();
+}
+
+/// 画面が出るまで待つ。来ないときも [`PAGE_WAIT`] で戻る。画面が出た後はすぐ戻る。
+pub fn wait_for_page() {
+    let (loaded, changed) = &PAGE;
+    let loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = changed
+        .wait_timeout_while(loaded, PAGE_WAIT, |loaded| !*loaded)
+        .unwrap_or_else(PoisonError::into_inner);
 }
 
 /// 主の画面を出し、起動中の窓を閉じる（最初の 1 回だけ）。

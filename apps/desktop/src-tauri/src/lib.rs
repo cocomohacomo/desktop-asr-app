@@ -332,6 +332,8 @@ impl LiveEngines {
         let config = LiveConfig {
             options,
             warmup,
+            // モデルの読み込みは CPU を使い切るので、起動時は画面が出てから始める。
+            before_create: Some(startup::wait_for_page),
             ..LiveConfig::default()
         };
         LiveEngine::spawn(&self.library, config, sink)
