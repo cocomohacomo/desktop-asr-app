@@ -30,7 +30,7 @@ pub use journal::{
     open_owned_journal_reader,
 };
 pub use library::{DecodedAudio, Library, LibraryInfo, NativeSamples};
-pub use live::{Delivery, FeedPolicy, FeedStats, LiveConfig, LiveEngine, SAMPLE_RATE};
+pub use live::{Delivery, EngineTurn, FeedPolicy, FeedStats, LiveConfig, LiveEngine, SAMPLE_RATE};
 pub use options::{DiarizationBackend, EngineOptions, PartialCadence, transducer_missing};
 pub use voiceprint::{
     VoiceprintDetail, VoiceprintProfile, VoiceprintSample, VoiceprintStore, VoiceprintStoreOptions,

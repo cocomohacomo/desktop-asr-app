@@ -384,7 +384,8 @@ impl Actor {
                 super::send_asr(&sender, Some(generation), delivery, receipt, &metrics);
             }
         });
-        // 前のエンジンを先に止める（2 つのモデルを同時に持たない）。
+        // 前のエンジンを先に止める。解放は裏で進むので、2 つのモデルを同時に持たないよう、
+        // 部品の側が前の解放を待ってから読み込む（`asr_adapter::EngineTurn`）。
         self.set_recognizer(None);
         match factory.create(&config, sink) {
             Ok(recognizer) => {

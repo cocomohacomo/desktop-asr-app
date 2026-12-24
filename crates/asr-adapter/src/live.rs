@@ -20,7 +20,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -64,10 +64,52 @@ impl Default for FeedPolicy {
 /// 待ち行列の上限を時間どおりに使えるチャンネル数（既定の 60 秒で約 31 MB）。
 const FULL_BUDGET_CHANNELS: u64 = 8;
 
+/// 前のエンジンの破棄を待つ上限。超えたら待たずに読み込む（認識できないよりよい）。
+const TURN_LIMIT: Duration = Duration::from_secs(30);
+
+/// 作り直すエンジンの順番。同じ順番に並ぶエンジンは、前のものがモデルを解放してから
+/// 読み込む（2 つ分のモデルを同時に持つと、最大メモリが約 300 MB 増える）。
+#[derive(Debug, Clone, Default)]
+pub struct EngineTurn(Arc<Mutex<Option<Receiver<()>>>>);
+
+impl EngineTurn {
+    /// 列の最後に並ぶ。
+    fn join(&self) -> Turn {
+        let (done, next) = mpsc::channel();
+        let previous = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(next);
+        Turn {
+            previous,
+            _done: done,
+        }
+    }
+}
+
+/// 列の 1 つ分。落とすと次の番になる。
+struct Turn {
+    previous: Option<Receiver<()>>,
+    _done: Sender<()>,
+}
+
+impl Turn {
+    /// 前のエンジンが破棄されるまで待つ。上限を超えたら `false`。
+    fn wait(&mut self, limit: Duration) -> bool {
+        // 何も送られない。前の番が落ちると `Disconnected` で戻る。
+        self.previous.take().is_none_or(|previous| {
+            previous.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout)
+        })
+    }
+}
+
 /// ライブエンジンの設定。
 #[derive(Debug, Clone, Default)]
 pub struct LiveConfig {
     pub options: EngineOptions,
+    /// 同じ順番に並ぶ前のエンジンが破棄されるまで、モデルを読み込まない（[`EngineTurn`]）。
+    pub turn: Option<EngineTurn>,
     pub feed: FeedPolicy,
     /// 生成直後に流す暖機用の音声（16 kHz mono）。暖機のイベントは配送しない。
     pub warmup: Option<Vec<f32>>,
@@ -486,7 +528,16 @@ impl LiveEngine {
             let counters = Arc::clone(&counters);
             let cancel_epoch = Arc::clone(&cancel_epoch);
             let stopped = Arc::clone(&stopped);
+            // 並ぶのは呼び出し側のスレッドで（作った順に番が来る）。
+            let mut turn = config.turn.as_ref().map(EngineTurn::join);
             spawn_worker(move || {
+                if let Some(turn) = &mut turn
+                    && !turn.wait(TURN_LIMIT)
+                {
+                    eprintln!(
+                        "asr-adapter: 前のエンジンの破棄が終わらないので、待たずに読み込みます"
+                    );
+                }
                 let worker = Worker {
                     receiver,
                     poster,
@@ -500,6 +551,8 @@ impl LiveEngine {
                 };
                 worker.run(&library, &config.options, config.warmup.as_deref());
                 stopped.store(true, Ordering::Release);
+                // `run` がエンジンを破棄した後で、次の番にする。
+                drop(turn);
             })
         };
         // 失敗したら、ここで pump を落として配送スレッドを止める（Drop が止めて待つ）。
@@ -1128,6 +1181,24 @@ mod tests {
             partial: Mutex::default(),
             relabels: Mutex::default(),
         }
+    }
+
+    #[test]
+    fn engines_in_a_turn_load_one_after_another() {
+        let turn = EngineTurn::default();
+        let mut first = turn.join();
+        let mut second = turn.join();
+        let mut third = turn.clone().join();
+        assert!(first.wait(Duration::ZERO), "最初は待たない");
+        assert!(!second.wait(Duration::ZERO), "前がまだ生きている");
+        let waiting = thread::spawn(move || third.wait(Duration::from_secs(30)));
+        drop(first);
+        thread::sleep(Duration::from_millis(20));
+        assert!(!waiting.is_finished(), "直前のエンジンを待つ");
+        drop(second);
+        assert!(waiting.join().unwrap());
+        // 前がもう破棄されていれば、すぐに番が来る。
+        assert!(turn.join().wait(Duration::ZERO));
     }
 
     #[test]
