@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use app_core::{AudioTrack, Core, CoreHandle, EngineAvailability, FileLoader, Services};
 use asr_adapter::{AsrEvent, Delivery, EventKind};
-use contract::{Command, CommandResult, CoreEvent, RejectCode, SaveState, TextOp, TextPos};
+use contract::{Command, CommandResult, CoreEvent, Id16, RejectCode, SaveState, TextOp, TextPos};
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
 
@@ -1650,4 +1650,48 @@ fn failure_before_replace_is_a_typed_save_failure_that_leaves_the_target_untouch
     assert_eq!(core.status().save.state, SaveState::Saving);
     assert!(core.status().save.failure.is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 最後に届いた保存状態が「未保存」（UI は最後の `StatusChanged`・`ProjectChanged` を表示する）。
+fn assert_shows_unsaved(events: &[CoreEvent]) {
+    let state = events.iter().rev().find_map(|e| match e {
+        CoreEvent::StatusChanged { status } => Some(status.save.state),
+        _ => None,
+    });
+    assert_eq!(state, Some(SaveState::Dirty));
+    let dirty = events.iter().rev().find_map(|e| match e {
+        CoreEvent::ProjectChanged { project } => Some(project.dirty),
+        _ => None,
+    });
+    assert_eq!(dirty, Some(true));
+}
+
+/// 再認識は結果をロックの解除の後に反映するので、解除の時の「保存済み」のままにしない。
+#[test]
+fn re_recognition_of_a_saved_project_shows_unsaved() {
+    let dir = dir("rerecognition-unsaved");
+    let mut core = recognized(&dir);
+    save_now(&mut core, dir.join("p.vdoc").to_str());
+    let chunk = Id16(core.document().chunks()[0].id.to_string());
+    let (job, _, _) = core.request_rerecognition(&[chunk]).unwrap();
+    core.apply_delivery(Delivery::Event(final_event("こんばんは", (0.0, 1.0))));
+    let events = core.finish_job(job.id, None);
+    assert_eq!(texts(&core)[0], "こんばんは");
+    assert_shows_unsaved(&events);
+}
+
+/// 保存の後に届いた確定の結果も、届いた時に「未保存」を知らせる。
+#[test]
+fn a_final_after_saving_shows_unsaved() {
+    let dir = dir("final-unsaved");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, 2 * RATE);
+    let mut core = empty_core();
+    core.set_engine(EngineAvailability::Ready);
+    core.import_audio(AudioTrack::open(wav.to_str().unwrap()).unwrap());
+    core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(final_event("一つ目", (0.0, 1.0))));
+    save_now(&mut core, dir.join("p.vdoc").to_str());
+    let events = core.apply_delivery(Delivery::Event(final_event("二つ目", (1.0, 2.0))));
+    assert_shows_unsaved(&events);
 }

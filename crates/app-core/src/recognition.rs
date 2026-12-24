@@ -800,7 +800,7 @@ impl Core {
             return Vec::new();
         }
         if self.recognition.rerecognition.is_some() {
-            return self.finish_rerecognition(error);
+            return self.with_save_state_events(|core| core.finish_rerecognition(error));
         }
         let mut events = self.clear_partial();
         let stopped =
@@ -831,6 +831,10 @@ impl Core {
 
     /// Adapter から届いたものを反映する。
     pub fn apply_delivery(&mut self, delivery: Delivery) -> Vec<CoreEvent> {
+        self.with_save_state_events(|core| core.apply_delivery_inner(delivery))
+    }
+
+    fn apply_delivery_inner(&mut self, delivery: Delivery) -> Vec<CoreEvent> {
         match delivery {
             Delivery::Ready(info) => {
                 self.recognition.engine = EngineAvailability::Ready;

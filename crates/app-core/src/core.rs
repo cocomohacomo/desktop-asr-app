@@ -507,6 +507,21 @@ impl Core {
         (result, events)
     }
 
+    /// コマンド以外（認識の結果・Job の終了）による変更で保存状態が変わったら、最後に知らせる。
+    /// 途中の `StatusChanged` は変更前の保存状態を運ぶことがある（再認識はロックを外してから反映する）。
+    pub(crate) fn with_save_state_events(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Vec<CoreEvent>,
+    ) -> Vec<CoreEvent> {
+        let save_before = self.save_status().state;
+        let mut events = change(self);
+        if self.save_status().state != save_before {
+            events.push(self.status_event());
+            events.push(self.project_event());
+        }
+        events
+    }
+
     #[allow(clippy::too_many_lines)] // コマンドの振り分け
     fn execute_command(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         if let Some(rejected) = self.read_only_rejection(command) {
