@@ -11,7 +11,8 @@ use audio::{Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, SourceSlo
 use contract::{Command, CommandResult, CoreEvent, SamplePos, StreamEvent};
 
 use super::level_test::prepare_source;
-use super::{Actor, Message, guarded, unavailable};
+use super::recognition::guarded;
+use super::{Actor, Message, unavailable};
 use crate::Recognizer;
 use crate::recording::RecordingStart;
 
@@ -124,7 +125,7 @@ impl Actor {
                 if !lost_reported {
                     lost_reported = true;
                     let lost = Delivery::InputLost { samples, reason };
-                    super::send_asr(&lost_sender, None, lost, None, &lost_metrics);
+                    super::asr_lane::send_asr(&lost_sender, None, lost, None, &lost_metrics);
                 }
             }),
         };

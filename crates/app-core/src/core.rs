@@ -1,6 +1,6 @@
 //! コマンド処理と文書状態の保持。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use contract::{
     AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode,
@@ -11,9 +11,9 @@ use domain::{
     ChunkId, DomainError, DomainResult, ErrorKind, IdSource, SegmentId, SpeakerId, TextPosition,
     TextRange, TranscriptDocument,
 };
-use editing::{DocumentChange, EditSession, UndoHistory};
+use editing::{DocumentChange, EditSession, SegmentReplacements, UndoHistory};
 
-use crate::projection;
+use crate::projector::{Overlay, Projector};
 use crate::recognition::RecognitionState;
 use crate::speakers::SpeakerOp;
 
@@ -39,6 +39,8 @@ pub struct Core {
     pub(crate) history: UndoHistory<Vec<SpeakerOp>>,
     pub(crate) speakers: Vec<SpeakerEntry>,
     view: DocumentView,
+    /// 直前の射影（変わった発話だけ作り直すため）。
+    projector: Projector,
     pub(crate) ids: Box<dyn IdSource + Send>,
     pub(crate) recognition: RecognitionState,
     pub(crate) recording: Option<crate::recording::RecordingSession>,
@@ -153,17 +155,15 @@ fn range(value: &TextSpan) -> DomainResult<TextRange> {
     ))
 }
 
-/// 本文内の一括置換。操作ごとに 1 発話の中の範囲であることを確かめ、発話が変わるたびに
-/// 新しい編集セッションで続ける（未確定の変更を他の発話へ広げない規則は各発話の中で保つ）。
+/// 本文内の一括置換。操作ごとに 1 発話の中の範囲であることを確かめ、順に適用する。
 fn apply_replace_ops(
     document: &TranscriptDocument,
     ops: &[TextOp],
 ) -> DomainResult<TranscriptDocument> {
-    let mut working = document.clone();
-    let mut session: Option<EditSession> = None;
+    let mut replacements = SegmentReplacements::new(document);
     for op in ops {
         let (r, text) = match op {
-            TextOp::Replace { range, text } => (range, Some(text)),
+            TextOp::Replace { range, text } => (range, Some(text.as_str())),
             TextOp::Delete { range } => (range, None),
             TextOp::Insert { .. } => {
                 return Err(DomainError::new(
@@ -172,29 +172,9 @@ fn apply_replace_ops(
                 ));
             }
         };
-        if r.start.segment_id != r.end.segment_id {
-            return Err(DomainError::new(
-                ErrorKind::InvalidRange,
-                "置換は発話の中の範囲で指定してください",
-            ));
-        }
-        let start = position(&r.start)?;
-        let same = session
-            .as_ref()
-            .is_some_and(|s| !s.has_changes() || s.scope().contains(&start.segment));
-        if !same {
-            if let Some(done) = session.take() {
-                working = done.working().clone();
-            }
-            session = Some(EditSession::begin(&working, start));
-        }
-        let current = session.as_mut().expect("編集セッションを始めた");
-        match text {
-            Some(text) => current.replace(range(r)?, text)?,
-            None => current.delete(range(r)?)?,
-        };
+        replacements.apply(range(r)?, text)?;
     }
-    Ok(session.map_or(working, |s| s.working().clone()))
+    replacements.finish()
 }
 
 /// 未確定編集の操作列を1つの編集セッションで適用する（対象範囲の制限 ADR-0002 I-8 を含む）。
@@ -240,14 +220,21 @@ impl Core {
     ) -> Self {
         let revision = 1;
         let project = crate::project::ProjectState::new(ids.new_id(&|_| false));
-        let view = projection::document_view(&document, revision, &speaker_views(&speakers));
-        Self {
+        let mut core = Self {
             recent: VecDeque::from([(revision, document.clone())]),
             document,
             revision,
             history: UndoHistory::default(),
             speakers,
-            view,
+            projector: Projector::default(),
+            view: DocumentView {
+                doc_revision: revision,
+                audio: None,
+                chunks: Vec::new(),
+                segments: Vec::new(),
+                speakers: Vec::new(),
+                locks: Vec::new(),
+            },
             ids,
             recognition: RecognitionState::default(),
             recording: None,
@@ -274,7 +261,9 @@ impl Core {
             },
             text_stage: crate::text_stage::TextStage::default(),
             recovery: crate::recovery::RecoveryState::default(),
-        }
+        };
+        core.view = core.project();
+        core
     }
 
     pub fn speakers(&self) -> &[SpeakerEntry] {
@@ -315,16 +304,44 @@ impl Core {
         self.commit(document)
     }
 
-    fn project(&self) -> DocumentView {
-        let mut view = projection::document_view(
+    fn project(&mut self) -> DocumentView {
+        let mut projector = std::mem::take(&mut self.projector);
+        let (chunks, segments) = projector.project(&self.document, |segment| Overlay {
+            locked: self.is_locked_segment(segment.id()),
+            ..self.text_stage.overlay(segment)
+        });
+        self.projector = projector;
+        let mut view = DocumentView {
+            doc_revision: self.revision,
+            audio: self.audio_info(),
+            chunks,
+            segments,
+            speakers: speaker_views(&self.speakers),
+            locks: Vec::new(),
+        };
+        // 使い回した射影が、全体を作り直したものと違わないこと（試験でいつも確かめる）。
+        #[cfg(debug_assertions)]
+        self.assert_projection(&view);
+        self.project_locks(&mut view);
+        view
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_projection(&self, view: &DocumentView) {
+        let mut full = crate::projection::document_view(
             &self.document,
             self.revision,
             &speaker_views(&self.speakers),
         );
-        view.audio = self.audio_info();
-        self.project_locks(&mut view);
-        self.text_stage.project(&self.document, &mut view);
-        view
+        full.audio = self.audio_info();
+        for (shown, segment) in full.segments.iter_mut().zip(self.document.segments()) {
+            let shown = std::sync::Arc::make_mut(shown);
+            let overlay = self.text_stage.overlay(segment);
+            shown.locked = self.is_locked_segment(segment.id());
+            shown.auto_replaced = overlay.auto_replaced;
+            shown.suggestions = overlay.suggestions;
+        }
+        assert_eq!(*view, full, "差分で求めた射影が全体の射影と違います");
     }
 
     /// 音声（録音中なら録音）の情報が射影と食い違っていれば、射影を直して文書全体を送り直す。
@@ -832,23 +849,18 @@ impl Core {
             } else {
                 (&block.before, &block.after)
             };
-            let after_text = |id| {
-                after
-                    .iter()
-                    .find(|s| s.id() == id)
-                    .map(|s| s.text().to_owned())
-            };
+            // 一括の操作では 1 つの範囲に全発話が入るので、ID で引く（総当たりにしない）。
+            let texts: HashMap<SegmentId, &str> =
+                after.iter().map(|s| (s.id(), s.text())).collect();
+            let known: HashSet<SegmentId> = before.iter().map(|s| s.id()).collect();
             for segment in before {
                 segments.push(vdoc::SegmentChangeRecord {
                     segment_id: segment.id().to_string(),
                     before: Some(segment.text().to_owned()),
-                    after: after_text(segment.id()),
+                    after: texts.get(&segment.id()).map(|&text| text.to_owned()),
                 });
             }
-            for segment in after
-                .iter()
-                .filter(|s| !before.iter().any(|b| b.id() == s.id()))
-            {
+            for segment in after.iter().filter(|s| !known.contains(&s.id())) {
                 segments.push(vdoc::SegmentChangeRecord {
                     segment_id: segment.id().to_string(),
                     before: None,
@@ -921,7 +933,7 @@ impl Core {
             self.recent.pop_front();
         }
         let view = self.project();
-        let event = match projection::diff(&self.view, &view) {
+        let event = match crate::projection::diff(&self.view, &view) {
             Some(patch) => CoreEvent::DocumentPatch { patch },
             None => CoreEvent::DocumentSnapshot {
                 document: view.clone(),

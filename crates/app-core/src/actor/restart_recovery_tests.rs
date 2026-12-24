@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use contract::{Command, CommandResult, CoreEvent, ProjectMetadataView, RecoveryKind};
 
-use super::{CoreHandle, SHUTDOWN_SCALE_MS, Services};
+use super::shutdown::SHUTDOWN_SCALE_MS;
+use super::{CoreHandle, Services};
 use crate::core::Core;
 use crate::edit_journal as journal;
 use crate::recognition::EngineAvailability;

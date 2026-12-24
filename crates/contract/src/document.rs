@@ -1,5 +1,7 @@
 //! 文書の表示用射影（§4.2, ui-state-contract §3.1〜3.4）。
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -15,9 +17,9 @@ pub struct DocumentView {
     pub doc_revision: u64,
     pub audio: Option<AudioInfo>,
     /// 時間順。
-    pub chunks: Vec<ChunkView>,
-    /// 本文順。
-    pub segments: Vec<SegmentView>,
+    pub chunks: Vec<Arc<ChunkView>>,
+    /// 本文順。変わっていない発話は前の版と同じものを共有する（1 件の変更で全体を写さない）。
+    pub segments: Vec<Arc<SegmentView>>,
     pub speakers: Vec<SpeakerView>,
     /// 再認識中の対象（編集・再生禁止）。
     pub locks: Vec<RecognitionLock>,
@@ -235,14 +237,25 @@ pub struct DocumentPatch {
     pub doc_revision: u64,
     /// 本文順で連続するSegment群の置き換え。配列の順に適用する。
     pub segment_blocks: Vec<SegmentBlockPatch>,
-    /// 変更後のChunk全体（時間順）。Chunk数は Segment より十分少ないため全体を送る。
+    /// 変わったChunkの範囲。認識中は確定のたびにChunkが 1 つ増えるので、全体は送らない。
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chunks: Option<Vec<ChunkView>>,
+    pub chunk_block: Option<ChunkBlockPatch>,
     /// 変更後の話者一覧全体。
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speakers: Option<Vec<SpeakerView>>,
+}
+
+/// 時間順のChunkの `at` 番目から `remove` 件を、`insert` で置き換える。
+///
+/// 変わった最初から最後までの 1 つの範囲で表す（離れた 2 か所の変更なら、間の変わらないChunkも入る）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkBlockPatch {
+    pub at: u32,
+    pub remove: u32,
+    pub insert: Vec<Arc<ChunkView>>,
 }
 
 /// `afterId` の直後（`null` なら先頭）にある `removeIds` のSegmentを、`insert` で置き換える。
@@ -251,5 +264,5 @@ pub struct DocumentPatch {
 pub struct SegmentBlockPatch {
     pub after_id: Option<Id16>,
     pub remove_ids: Vec<Id16>,
-    pub insert: Vec<SegmentView>,
+    pub insert: Vec<Arc<SegmentView>>,
 }

@@ -7,5 +7,5 @@ pub mod undo;
 
 pub use change::{DocumentChange, SegmentBlockChange};
 pub use session::EditSession;
-pub use text_edit::{delete, insert, replace};
+pub use text_edit::{SegmentReplacements, delete, insert, replace};
 pub use undo::{HeapSize, UndoEntry, UndoHistory};

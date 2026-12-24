@@ -297,3 +297,32 @@ fn 使っている最中でも複製でき_複製を確かめられる() {
 fn rusqlite_free_empty(path: &std::path::Path) {
     std::fs::write(path, b"").unwrap();
 }
+
+#[test]
+fn 語の取り込みは同じ用語を最後の値で置き換え無い語を順に足す() {
+    let term = |term: &str, reading: &str| Term {
+        term: term.into(),
+        reading: Some(reading.into()),
+        aliases: Vec::new(),
+        boost: None,
+        category: None,
+    };
+    let mut terms = vec![term("甲", "コウ"), term("乙", "オツ")];
+    let summary = store::merge_terms(
+        &mut terms,
+        vec![
+            term("丙", "ヘイ"),
+            term("甲", "カブト"),
+            term("丙", "ヒノエ"),
+        ],
+    );
+    assert_eq!((summary.added, summary.replaced), (1, 2));
+    assert_eq!(
+        terms,
+        [
+            term("甲", "カブト"),
+            term("乙", "オツ"),
+            term("丙", "ヒノエ")
+        ]
+    );
+}

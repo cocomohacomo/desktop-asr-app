@@ -47,7 +47,7 @@ fn text_event(kind: EventKind, text: &str, at: f64) -> AsrEvent {
 }
 
 fn segment(core: &Core, index: usize) -> SegmentView {
-    core.view().segments[index].clone()
+    SegmentView::clone(&core.view().segments[index])
 }
 
 fn edit(core: &mut Core, index: usize, from: u32, to: u32, text: &str) {

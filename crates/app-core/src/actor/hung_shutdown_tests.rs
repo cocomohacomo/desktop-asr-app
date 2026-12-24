@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use audio::{Source, SourceRead};
 use contract::{Command, CommandResult, CoreEvent, RecordingState};
 
-use super::{CoreHandle, Microphone, SHUTDOWN_SCALE_MS, Services};
+use super::shutdown::SHUTDOWN_SCALE_MS;
+use super::{CoreHandle, Microphone, Services};
 use crate::core::Core;
 use crate::recognition::{EngineAvailability, Recognizer};
 

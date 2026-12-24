@@ -264,6 +264,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.44.0: 差分の軽量化。`DocumentPatch` の `chunks`（変更後の Chunk 全体）を `chunkBlock { at, remove, insert }`（時間順の `at` 番目から `remove` 件を `insert` で置き換える）に替えた。文字起こし中は確定のたびに Chunk が 1 つ増えるため、全体を送ると長い音声で 1 回に数百 KB になっていた。認識の記録のうち画面に見えるものが変わらないもの（話者・計測・本文と同じ正文）では、`DocumentPatch`・`StatusChanged`・`ProjectChanged` を送らない（版も進めない）。
+
 契約 v0.9.0（P7, ADR-0005）: 一覧は `DictionariesChanged { dictionaries: [{ id, name, common, termCount }] }`（共通辞書 `id = "common"` が先。購読開始時にも届く）。操作は `CreateDictionary { name }`・`RenameDictionary { dictionaryId, name }`・`DeleteDictionary { dictionaryId }`（共通辞書は `InvalidSetting`）・`SetDictionaryTerms { dictionaryId, terms }`（全体を置き換える。1 語でも規則に合わなければ何も変えず `InvalidSetting` と理由）・`RequestDictionaryTerms { dictionaryId }`（答えは `DictionaryTerms { dictionaryId, terms }`）。語は `{ term, reading, aliases, boost }`: 用語・別名は 64 文字まで、読みはひらがな・カタカナ、別名は 16 個まで、重みは 0 より大きく 10 以下（無ければ長さから決まる）、同じ辞書に同じ用語は 1 つ。無い辞書は `UnknownItem`。辞書の中身が変わるとエンジンを作り直して反映する（`AsrSettingsChanged.settings.engine`、APP-15）。契約 v0.10.0: プロジェクトで使う追加辞書を `SetProjectDictionaries { dictionaryIds }`（優先する順。共通辞書は常に使うので含めると `InvalidSetting`、重複も `InvalidSetting`、無い辞書は `UnknownItem`）で選ぶ。選択は .vdoc に参照（ID と名前）として保存し、辞書の本体は入れない。エンジンへは共通辞書、選んだ追加辞書の順にまとめて渡し、同じ用語は先のものが勝つ。表示は `AsrSettingsChanged.settings.projectDictionaries`（`{ id, name, available }`）。この PC に無い辞書（別の PC で作ったプロジェクトなど）は `available = false` で使われないが、選び直しても参照は残せる。
 
 ### APP-14 Settings（P1）

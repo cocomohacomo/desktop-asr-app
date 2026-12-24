@@ -27,11 +27,17 @@ export function applyPatch(
     }
     segments.splice(start, block.removeIds.length, ...block.insert);
   }
+  let chunks = view.chunks;
+  if (patch.chunkBlock) {
+    const { at, remove, insert } = patch.chunkBlock;
+    if (at + remove > chunks.length) return null;
+    chunks = [...chunks.slice(0, at), ...insert, ...chunks.slice(at + remove)];
+  }
   return {
     ...view,
     docRevision: patch.docRevision,
     segments,
-    chunks: patch.chunks ?? view.chunks,
+    chunks,
     speakers: patch.speakers ?? view.speakers,
   };
 }

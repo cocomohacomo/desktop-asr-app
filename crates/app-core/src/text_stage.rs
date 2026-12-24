@@ -13,13 +13,12 @@
 use std::collections::HashMap;
 
 use asr_adapter::{AsrEvent, EventKind};
-use contract::{
-    AutoReplaced, AutoReplacedKind, CoreEvent, DocumentView, SuggestionKind, SuggestionView,
-};
-use domain::{SegmentId, TranscriptChar, TranscriptDocument, text};
+use contract::{AutoReplaced, AutoReplacedKind, CoreEvent, SuggestionKind, SuggestionView};
+use domain::{Segment, SegmentId, TranscriptChar, text};
 use editing::DocumentChange;
 
 use crate::core::Core;
+use crate::projector::Overlay;
 
 /// 確定を指すキー（ストリーム番号・チャンネル・確定の時刻）。別のチャンネルの発話は時刻が同じことがある。
 type FinalKey = (u64, i32, u64, u64);
@@ -86,6 +85,12 @@ impl TextStage {
         );
     }
 
+    fn has_suggestions(&self, segment: SegmentId) -> bool {
+        self.segments
+            .get(&segment)
+            .is_some_and(|entry| !entry.pending.is_empty())
+    }
+
     fn next(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -150,26 +155,26 @@ impl TextStage {
         }
     }
 
-    /// 射影へ自動置き換えの印と提案を入れる。
-    pub(crate) fn project(&self, document: &TranscriptDocument, view: &mut DocumentView) {
-        // 印・提案の無い発話がほとんど。何も無ければ全体を見ない（GPT-REV-005）。
+    /// 発話の射影に重ねる、自動置き換えの印と提案。
+    pub(crate) fn overlay(&self, segment: &Segment) -> Overlay {
+        // 印・提案の無い発話がほとんど。何も無ければ発話ごとに調べない（GPT-REV-005）。
         if self.segments.is_empty() {
-            return;
+            return Overlay::default();
         }
-        // 射影は文書の発話から同じ順に 1 対 1 で作る（`projection::document_view`）ので、
-        // 並べて見れば ID の表を作らなくてよい。
-        debug_assert_eq!(view.segments.len(), document.segments().len());
-        for (segment_view, segment) in view.segments.iter_mut().zip(document.segments()) {
-            let Some(entry) = self.segments.get(&segment.id()) else {
-                continue;
-            };
-            debug_assert_eq!(segment_view.id.0, segment.id().to_string());
-            let current = segment.text();
+        let Some(entry) = self.segments.get(&segment.id()) else {
+            return Overlay::default();
+        };
+        if entry.auto.is_none() && entry.pending.is_empty() {
+            return Overlay::default();
+        }
+        let current = segment.text();
+        Overlay {
+            locked: false,
             // 印は、置き換えた文のままで利用者が編集していない間だけ出す（U1）。
-            if !segment.is_edited() && current == entry.machine {
-                segment_view.auto_replaced.clone_from(&entry.auto);
-            }
-            segment_view.suggestions = entry
+            auto_replaced: (!segment.is_edited() && current == entry.machine)
+                .then(|| entry.auto.clone())
+                .flatten(),
+            suggestions: entry
                 .pending
                 .iter()
                 .filter_map(|p| {
@@ -187,7 +192,7 @@ impl TextStage {
                         replacement: p.replacement.clone(),
                     })
                 })
-                .collect();
+                .collect(),
         }
     }
 }
@@ -356,6 +361,7 @@ impl Core {
         match event.kind {
             EventKind::Normalized => {
                 let normalized = clean(&event.text);
+                let had_suggestions = self.text_stage.has_suggestions(segment_id);
                 // 出し直し（補正の後など）は前の正文・同音語の提案を置き換える。
                 if let Some(entry) = self.text_stage.segments.get_mut(&segment_id) {
                     entry.pending.retain(|p| {
@@ -407,7 +413,10 @@ impl Core {
                         );
                     }
                 }
-                if events.is_empty() {
+                // 本文が正文のままで提案も無い（ほとんどの発話）なら、画面に変わるものは無い。
+                if events.is_empty()
+                    && (had_suggestions || self.text_stage.has_suggestions(segment_id))
+                {
                     events.push(self.refresh_view());
                 }
                 events

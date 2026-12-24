@@ -1,10 +1,13 @@
 //! ドメインの文書 → 画面向けの表示用射影（契約 §4.2）と、その差分（`DocumentPatch`）。
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
 
 use contract::{
-    ChunkState, ChunkView, DocumentPatch, DocumentView, Id16, RepresentativeSpeakerView, SamplePos,
-    SegmentBlockPatch, SegmentView, SpeakerSpanView, SpeakerView, TimePrecisionView,
+    ChunkBlockPatch, ChunkState, ChunkView, DocumentPatch, DocumentView, Id16,
+    RepresentativeSpeakerView, SamplePos, SegmentBlockPatch, SegmentView, SpeakerSpanView,
+    SpeakerView, TimePrecisionView,
 };
 use domain::{
     Chunk, RepresentativeSpeaker, SamplePosition, Segment, TimePrecision, TranscriptDocument,
@@ -31,7 +34,7 @@ fn offset(value: usize) -> u32 {
     u32::try_from(value).expect("1つの発話の書記素数は u32 に収まる")
 }
 
-/// 文書全体の射影。
+/// 文書全体の射影（差分で求める [`crate::projector::Projector`] の基準）。
 pub fn document_view(
     document: &TranscriptDocument,
     revision: u64,
@@ -40,23 +43,26 @@ pub fn document_view(
     DocumentView {
         doc_revision: revision,
         audio: None,
-        chunks: chunk_views(document),
+        chunks: chunk_views(document, 0..document.chunks().len())
+            .into_iter()
+            .map(Arc::new)
+            .collect(),
         segments: document
             .segments()
             .iter()
-            .map(|s| segment_view(document, s))
+            .map(|s| Arc::new(segment_view(document, s)))
             .collect(),
         speakers: speakers.to_vec(),
         locks: Vec::new(),
     }
 }
 
-/// Chunk の射影。Segment は一度だけ走査する（GPT-PERF-002A, [`TranscriptDocument::chunk_summaries`]）。
-pub fn chunk_views(document: &TranscriptDocument) -> Vec<ChunkView> {
-    document
-        .chunks()
+/// 時間順の `part` 番目の Chunk の射影。Segment は一度だけ走査する
+/// （GPT-PERF-002A, [`TranscriptDocument::chunk_summaries_in`]）。
+pub fn chunk_views(document: &TranscriptDocument, part: Range<usize>) -> Vec<ChunkView> {
+    document.chunks()[part.clone()]
         .iter()
-        .zip(document.chunk_summaries())
+        .zip(document.chunk_summaries_in(part))
         .map(|(c, summary)| ChunkView {
             id: id(c.id),
             start: sample_pos(c.range.start()),
@@ -88,6 +94,14 @@ fn intersecting_chunks<'a>(chunks: &'a [Chunk], segment: &Segment) -> &'a [Chunk
     &chunks[first..last.max(first)]
 }
 
+/// 発話と時間範囲が交差する Chunk の ID（時間順）。
+pub fn chunk_ids(document: &TranscriptDocument, segment: &Segment) -> Vec<Id16> {
+    intersecting_chunks(document.chunks(), segment)
+        .iter()
+        .map(|c| id(c.id))
+        .collect()
+}
+
 pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> SegmentView {
     SegmentView {
         id: id(segment.id()),
@@ -98,10 +112,7 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
             TimePrecision::Segment => TimePrecisionView::Segment,
             TimePrecision::ChunkFallback => TimePrecisionView::Chunk,
         },
-        chunk_ids: intersecting_chunks(document.chunks(), segment)
-            .iter()
-            .map(|c| id(c.id))
-            .collect(),
+        chunk_ids: chunk_ids(document, segment),
         speaker_spans: segment
             .speaker_spans()
             .into_iter()
@@ -122,6 +133,41 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
     }
 }
 
+/// 共有しているもの（`Arc` が同じ）は中身を比べずに同じとする。
+fn same<T: PartialEq>(before: &Arc<T>, after: &Arc<T>) -> bool {
+    Arc::ptr_eq(before, after) || before == after
+}
+
+/// 並びの共通の先頭と末尾の長さ（重ならない）。
+fn common_ends<T: PartialEq>(before: &[Arc<T>], after: &[Arc<T>]) -> (usize, usize) {
+    let prefix = before
+        .iter()
+        .zip(after)
+        .take_while(|(b, a)| same(b, a))
+        .count();
+    let suffix = before[prefix..]
+        .iter()
+        .rev()
+        .zip(after[prefix..].iter().rev())
+        .take_while(|(b, a)| same(b, a))
+        .count();
+    (prefix, suffix)
+}
+
+fn chunk_block(before: &[Arc<ChunkView>], after: &[Arc<ChunkView>]) -> Option<ChunkBlockPatch> {
+    let (prefix, suffix) = common_ends(before, after);
+    let (removed, inserted) = (prefix..before.len() - suffix, prefix..after.len() - suffix);
+    if removed.is_empty() && inserted.is_empty() {
+        return None;
+    }
+    let count = |n: usize| u32::try_from(n).expect("Chunk の数は u32 に収まる");
+    Some(ChunkBlockPatch {
+        at: count(prefix),
+        remove: count(removed.len()),
+        insert: after[inserted].to_vec(),
+    })
+}
+
 /// 2つの射影の差分。`before` と `after` で変わっていないSegmentは順序が保たれていること
 /// （文書操作は順序を入れ替えない）。入れ替わっている場合は `None`（全体を送り直す）。
 pub fn diff(before: &DocumentView, after: &DocumentView) -> Option<DocumentPatch> {
@@ -130,24 +176,14 @@ pub fn diff(before: &DocumentView, after: &DocumentView) -> Option<DocumentPatch
     // 1 回の操作で変わるのは文書の一部なので、残りの比較は変わった辺りだけになる。
     // 1 つの射影の中で発話の ID は重ならないので、外した発話が残りと対応することはなく、
     // 結果は全体を比べたときと同じ。
-    let prefix = all_before
-        .iter()
-        .zip(all_after.iter())
-        .take_while(|(b, a)| b == a)
-        .count();
-    let suffix = all_before[prefix..]
-        .iter()
-        .rev()
-        .zip(all_after[prefix..].iter().rev())
-        .take_while(|(b, a)| b == a)
-        .count();
+    let (prefix, suffix) = common_ends(all_before, all_after);
     let b = &all_before[prefix..all_before.len() - suffix];
     let a = &all_after[prefix..all_after.len() - suffix];
 
-    let after_by_id: HashMap<&Id16, &SegmentView> = a.iter().map(|s| (&s.id, s)).collect();
+    let after_by_id: HashMap<&Id16, &Arc<SegmentView>> = a.iter().map(|s| (&s.id, s)).collect();
     let unchanged: HashSet<&Id16> = b
         .iter()
-        .filter(|s| after_by_id.get(&s.id).is_some_and(|a| *a == *s))
+        .filter(|s| after_by_id.get(&s.id).is_some_and(|a| same(a, s)))
         .map(|s| &s.id)
         .collect();
 
@@ -183,7 +219,7 @@ pub fn diff(before: &DocumentView, after: &DocumentView) -> Option<DocumentPatch
         base_revision: before.doc_revision,
         doc_revision: after.doc_revision,
         segment_blocks: blocks,
-        chunks: (before.chunks != after.chunks).then(|| after.chunks.clone()),
+        chunk_block: chunk_block(&before.chunks, &after.chunks),
         speakers: (before.speakers != after.speakers).then(|| after.speakers.clone()),
     })
 }
@@ -210,10 +246,19 @@ pub fn apply_patch(view: &DocumentView, patch: &DocumentPatch) -> Option<Documen
         }
         segments.splice(start..end, block.insert.iter().cloned());
     }
+    let mut chunks = view.chunks.clone();
+    if let Some(block) = &patch.chunk_block {
+        let start = usize::try_from(block.at).ok()?;
+        let end = start.checked_add(usize::try_from(block.remove).ok()?)?;
+        if end > chunks.len() {
+            return None;
+        }
+        chunks.splice(start..end, block.insert.iter().cloned());
+    }
     Some(DocumentView {
         doc_revision: patch.doc_revision,
         segments,
-        chunks: patch.chunks.clone().unwrap_or_else(|| view.chunks.clone()),
+        chunks,
         speakers: patch
             .speakers
             .clone()
@@ -229,7 +274,7 @@ mod diff_tests {
 
     /// 先頭・末尾を外す前の `diff`（GPT-REV-005 の前の実装）。結果が変わらないことの基準。
     fn diff_reference(before: &DocumentView, after: &DocumentView) -> Option<DocumentPatch> {
-        let after_by_id: HashMap<&Id16, &SegmentView> =
+        let after_by_id: HashMap<&Id16, &Arc<SegmentView>> =
             after.segments.iter().map(|s| (&s.id, s)).collect();
         let unchanged: HashSet<&Id16> = before
             .segments
@@ -269,13 +314,13 @@ mod diff_tests {
             base_revision: before.doc_revision,
             doc_revision: after.doc_revision,
             segment_blocks: blocks,
-            chunks: (before.chunks != after.chunks).then(|| after.chunks.clone()),
+            chunk_block: chunk_block(&before.chunks, &after.chunks),
             speakers: (before.speakers != after.speakers).then(|| after.speakers.clone()),
         })
     }
 
-    fn segment(id: u32, text: &str) -> SegmentView {
-        SegmentView {
+    fn segment(id: u32, text: &str) -> Arc<SegmentView> {
+        Arc::new(SegmentView {
             id: Id16(format!("s{id:015}")),
             text: text.into(),
             start: SamplePos(u64::from(id) * 10),
@@ -291,10 +336,10 @@ mod diff_tests {
             reviewed: false,
             heading: None,
             note: None,
-        }
+        })
     }
 
-    fn view(revision: u64, segments: Vec<SegmentView>) -> DocumentView {
+    fn view(revision: u64, segments: Vec<Arc<SegmentView>>) -> DocumentView {
         DocumentView {
             doc_revision: revision,
             audio: None,
@@ -313,13 +358,13 @@ mod diff_tests {
         let mut next_id = 1000;
         for round in 0..400 {
             let len = rng.random_range(0..40);
-            let before: Vec<SegmentView> = (0..len).map(|n| segment(n, "本文")).collect();
+            let before: Vec<Arc<SegmentView>> = (0..len).map(|n| segment(n, "本文")).collect();
             let mut after = before.clone();
             for _ in 0..rng.random_range(0..5) {
                 match rng.random_range(0..4) {
                     0 if !after.is_empty() => {
                         let at = rng.random_range(0..after.len());
-                        after[at].text.push('改');
+                        Arc::make_mut(&mut after[at]).text.push('改');
                     }
                     1 => {
                         let at = rng.random_range(0..=after.len());

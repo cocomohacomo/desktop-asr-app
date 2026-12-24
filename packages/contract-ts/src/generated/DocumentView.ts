@@ -18,7 +18,7 @@ docRevision: number, audio: AudioInfo | null,
  */
 chunks: Array<ChunkView>, 
 /**
- * 本文順。
+ * 本文順。変わっていない発話は前の版と同じものを共有する（1 件の変更で全体を写さない）。
  */
 segments: Array<SegmentView>, speakers: Array<SpeakerView>, 
 /**
