@@ -319,6 +319,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.42.0: 音声ファイル全体の文字起こしの停止と再開。`AsrStatus` に `jobId`（全体の文字起こし中だけ入る。`CancelJob` で止める対象。録音中の認識・再認識では入らない）と `resumable`（止めた文字起こしの続きがある）を追加。止めると確定済みの本文は残り、確定していない途中の発話は捨てる（通知 `recognitionStopped`）。`resumable` のとき `StartRecognition` は最後の確定区間の後ろから始め、時刻は音声全体の時間軸のまま続ける。止めたことは .vdoc の復旧情報（直近の認識が `cancelled`）で判断するので、開き直しても続けられる。続きでは話者の識別をやり直すため、声紋で識別した話者以外は、止める前と同じ人でも別の話者として付くことがある（話者の統合で直す）。最後まで認識した文書の `StartRecognition` は今まで通り `Locked`。
 
+契約 v0.43.0: 同時発話の途中結果。`PartialView` に `others`（同時に話しているほかの入力チャンネルの最新の途中結果、チャンネル順。無ければ空）を追加。`text` は番号の一番小さいチャンネルのもの。1 つのチャンネルが確定してもほかの途中結果が残っていれば、`PartialCleared` ではなく残りの `PartialUpdated` が届く。チャンネルを分けた認識の Final は、時間の重なる発話も別々の Segment として開始の順に入る（末尾とは限らない）。話者の付け直しは「話者の自動修正」という 1 回の Undo 単位で届き、利用者が変えた話者と確認済みの発話は変えない。
+
 契約 v0.9.0（P7, ADR-0005）: 状態は `AsrSettingsChanged { settings }`（購読開始時にも届く）。`settings` は `english`・`englishUnavailable`（英語モデルが無いなどの理由。あれば有効にできず `FeatureUnavailable`）・`normalize`・`hotwords`・`rejectedHotwords`（モデルが書けない文字を含むため使われない語）・`engine`・`hotwordsApply`・`storageProblem`（設定を保存できない理由。あれば変更はアプリを閉じると失われる）。`engine` と `hotwordsApply` は `applied` / `waitingForIdle`（録音・認識が終わってから反映）/ `applying`（エンジンの作り直し・モデルの読み込み中）/ `failed { reason }`（前の設定のまま。英語モデルが読めないなら英語なしで動く）。操作は `SetAsrSettings { english?, normalize? }`（変える項目だけ）と `SetHotwords { terms }`（一覧を置き換える。200 語・各 64 文字まで、`:`・改行・タブ・前後の空白・重複は `InvalidSetting`）。英語認識・正文化・辞書はエンジンの作り直しで反映するので「次の録音・認識から」、ホットワードは認識中でも「次の確定から」と表示する。変更は自動で保存する。
 
 

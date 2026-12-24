@@ -2,13 +2,16 @@
 //!
 //! - ASR は [`Recognizer`] の背後に置く（製品は `asr_adapter::LiveEngine`、試験は Mock）。
 //!   ネイティブの型は Adapter の外へ出ず、ここでは写し取った [`AsrEvent`] だけを扱う。
-//! - Final は届いた順に Chunk と Segment として文書の末尾へ加える（Undo の対象にしない）。
+//! - Final は届いた順に Chunk と Segment として文書へ加える（Undo の対象にしない）。
 //!   Chunk はパディング込みの区間、Segment は発話そのものの区間（asr-performance-plan §4.4）。
+//! - チャンネルを分けた認識（`separate`・`array`）では、同時に話した発話が別々の Final になり、時間が
+//!   重なる・前後して届く。Segment はそれぞれの区間のまま開始の順に並べ、Chunk は重ねない。
 //! - 文字時刻は `raw_text` の文字ごとに届く。表示本文の書記素と一致する文字だけに付け、
 //!   句読点・正規化で変わった文字は時刻なしにする（比例配分しない。基本仕様 §16.34.6）。
 //! - Job を取り消した後に届いたイベントは反映しない（世代の無効化）。
 
 use audio::AudioSource;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats};
@@ -21,6 +24,7 @@ use domain::{
 };
 
 use crate::core::{Core, SpeakerEntry};
+use crate::speaker_fix::SpokenFinals;
 
 /// これ以上欠けたら知らせる（秒）。
 const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
@@ -302,12 +306,37 @@ pub struct RecognitionState {
     session_labels: Vec<String>,
     /// 実行中の Job が音声ファイル全体の文字起こし（録音中の認識・再認識ではない）か。
     whole_file: bool,
-    partial_shown: bool,
+    /// 表示中の Partial（入力チャンネルごと）。
+    partials: BTreeMap<i32, String>,
+    /// 今の認識で反映した Final（話者の付け直しと、同時発話の並びに使う）。
+    pub(crate) spoken: SpokenFinals,
+    /// チャンネルごとの、反映した Final の終わり（同じチャンネルの発話は重ならない）。
+    lanes: BTreeMap<i32, u64>,
+    /// 今の認識を始めた位置（まだ Final の無いチャンネルの `lanes` の代わり）。
+    lane_floor: u64,
     /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
 }
 
 impl RecognitionState {
+    pub(crate) fn speaker_of(&self, label: &str) -> Option<SpeakerId> {
+        self.speakers
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, id)| *id)
+    }
+
+    /// 新しい認識を `from`（音声のフレーム）から始める。
+    pub(crate) fn start_lanes(&mut self, from: u64) {
+        self.spoken = SpokenFinals::default();
+        self.lanes.clear();
+        self.lane_floor = from;
+    }
+
+    fn lane_end(&self, channel: i32) -> u64 {
+        self.lanes.get(&channel).copied().unwrap_or(self.lane_floor)
+    }
+
     /// ライブラリの話者ID との対応を忘れる（別の文書になった）。
     pub(crate) fn clear_speaker_map(&mut self) {
         self.speakers.clear();
@@ -332,7 +361,10 @@ impl Default for RecognitionState {
             speakers: Vec::new(),
             session_labels: Vec::new(),
             whole_file: false,
-            partial_shown: false,
+            partials: BTreeMap::new(),
+            spoken: SpokenFinals::default(),
+            lanes: BTreeMap::new(),
+            lane_floor: 0,
             rerecognition: None,
         }
     }
@@ -425,57 +457,124 @@ fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
         .collect()
 }
 
-/// Final の Chunk の区間（パディング込み）。前の Chunk と重なる分は除く。残らなければ `None`。
-fn chunk_range(
+/// Final の区間（パディング込み）と、その内側の発話そのものの区間。
+///
+/// 同じチャンネルの前の Final（`lane_end` まで）と重なる分は除く。残らなければ `None`。
+/// 発話の区間を決められなければパディング込みの区間で代替する。
+fn final_ranges(
     event: &AsrEvent,
     (rate, total): (u32, u64),
-    previous_end: u64,
-) -> Option<SampleRange> {
-    let start = to_sample(event.t0, rate, total).max(previous_end);
-    let end = to_sample(event.t1, rate, total).max(to_sample(event.speech_t1, rate, total));
-    SampleRange::new(start, end)
+    lane_end: u64,
+) -> Option<(SampleRange, SampleRange, TimePrecision)> {
+    let at = |seconds| to_sample(seconds, rate, total);
+    let start = at(event.t0).max(lane_end);
+    let end = at(event.t1).max(at(event.speech_t1));
+    let padded = SampleRange::new(start, end)?;
+    let clamp = |s: u64| s.clamp(start, end);
+    Some(
+        match SampleRange::new(clamp(at(event.speech_t0)), clamp(at(event.speech_t1))) {
+            Some(speech) => (padded, speech, TimePrecision::Segment),
+            None => (padded, padded, TimePrecision::ChunkFallback),
+        },
+    )
+}
+
+/// Final のために加える Chunk。Chunk どうしは重ねられないので、`padded` のうち
+/// 最後の Chunk より後ろの部分だけにする（同時発話で先に届いた Final の Chunk に収まるなら無い）。
+/// それでも発話 `speech` がどの Chunk にも掛からなければ、その隙間にも加える。
+fn new_chunks(chunks: &[Chunk], padded: SampleRange, speech: SampleRange) -> Vec<SampleRange> {
+    let covered = chunks.last().map_or(0, |c| c.range.end().0);
+    let mut added: Vec<SampleRange> =
+        SampleRange::new(padded.start().0.max(covered), padded.end().0)
+            .into_iter()
+            .collect();
+    let touched = chunks
+        .iter()
+        .map(|c| c.range)
+        .chain(added.iter().copied())
+        .any(|range| range.intersects(&speech));
+    if !touched {
+        let next = chunks.partition_point(|c| c.range.end() <= speech.start());
+        let before = next.checked_sub(1).map_or(0, |i| chunks[i].range.end().0);
+        let after = chunks.get(next).map_or(u64::MAX, |c| c.range.start().0);
+        added.extend(SampleRange::new(
+            padded.start().0.max(before),
+            padded.end().0.min(after),
+        ));
+    }
+    added
 }
 
 impl Core {
-    /// 保存済みの本文から、反映済みの Final が作った Segment を探し、話者 ID と文の段の対応を戻す。
-    /// `from` は探し始める Chunk で、見つけた次の位置へ進める。話者 ID が決まらなければ `false`。
+    /// 保存済みの本文から、反映済みの Final が作った Segment を探し、文の段との対応と発話の記録を戻す。
+    /// `from` は探し始める Chunk で、見つけた次の位置へ進める。話者 ID があるのに見つからなければ `false`。
     ///
-    /// Final は届いた順に 1 つずつ Chunk を作り、終わりの位置は前の Chunk に左右されない。
+    /// Final は、同じ区間の Segment か、終わりの位置が同じ Chunk の中の Segment になっている
+    /// （Chunk の終わりは前の Chunk に左右されない。同時発話で他の Final の Chunk に収まるものは
+    /// 自分の Chunk を持たないので、区間で探す）。
     pub(crate) fn restore_applied_final(&mut self, event: &AsrEvent, from: &mut usize) -> bool {
-        let label = self.allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref());
+        let unlabeled = self
+            .allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref())
+            .is_none();
         let document = self.document();
-        let found = self.timeline().and_then(|timeline| {
-            let expected = chunk_range(event, timeline, 0)?;
-            let offset = document.chunks().get(*from..)?.iter().position(|c| {
-                c.range.end() == expected.end() && c.range.start() >= expected.start()
-            })?;
-            let range = document.chunks()[*from + offset].range;
-            let segment = document
-                .segments()
-                .iter()
-                .find(|s| s.range().start() >= range.start() && s.range().end() <= range.end())?;
-            Some((*from + offset + 1, Arc::clone(segment)))
-        });
-        let Some((next, segment)) = found else {
-            return label.is_none();
+        let Some((padded, range, _)) = self.timeline().and_then(|timeline| {
+            final_ranges(event, timeline, self.recognition.lane_end(event.channel))
+        }) else {
+            return unlabeled;
         };
-        *from = next;
+        let chunks = document.chunks().get(*from..).unwrap_or_default();
+        let chunk = chunks
+            .iter()
+            .position(|c| c.range.end() == padded.end() && c.range.start() >= padded.start());
+        let segment = document
+            .segments()
+            .iter()
+            .find(|s| s.range() == range && self.recognition.spoken.channel_of(s.id()).is_none())
+            .or_else(|| {
+                let range = chunks[chunk?].range;
+                document
+                    .segments()
+                    .iter()
+                    .find(|s| s.range().start() >= range.start() && s.range().end() <= range.end())
+            })
+            .cloned();
+        if let Some(offset) = chunk {
+            *from += offset + 1;
+        }
+        let Some(segment) = segment else {
+            return unlabeled;
+        };
         self.text_stage
             .record_final(event, segment.id(), segment.text());
-        let Some(label) = label else {
-            return true;
-        };
-        if self.recognition.speakers.iter().any(|(l, _)| l == label) {
-            return true;
-        }
-        let Some(speaker) = segment.chars().iter().find_map(|c| c.speaker) else {
-            return false;
-        };
-        self.recognition.speakers.push((label.to_owned(), speaker));
-        if event.speaker_name.is_none() {
-            self.recognition.session_labels.push(label.to_owned());
-        }
+        self.record_spoken(event, segment.id(), padded);
         true
+    }
+
+    /// 戻した発話の記録（付け直しの後の話者 ID）と本文の話者から、話者 ID の対応を戻す。
+    /// 決められない話者 ID を返す。
+    pub(crate) fn restore_speaker_labels(&mut self) -> Vec<String> {
+        let mut unplaced = Vec::new();
+        for spoken in self.recognition.spoken.finals.clone() {
+            let Some(label) = spoken.label else {
+                continue;
+            };
+            if self.recognition.speaker_of(&label).is_some() {
+                continue;
+            }
+            let speaker = self
+                .document()
+                .segment(spoken.segment)
+                .and_then(|s| s.chars().iter().find_map(|c| c.speaker));
+            let Some(speaker) = speaker else {
+                unplaced.push(label);
+                continue;
+            };
+            if !spoken.named {
+                self.recognition.session_labels.push(label.clone());
+            }
+            self.recognition.speakers.push((label, speaker));
+        }
+        unplaced
     }
 
     /// 文書の音声の読み出し元（保存後は .vdoc 内の位置）。
@@ -653,6 +752,12 @@ impl Core {
         };
         self.recognition.job = Some(job);
         self.recognition.whole_file = false;
+        let from = self
+            .document()
+            .chunks()
+            .last()
+            .map_or(0, |c| c.range.end().0);
+        self.recognition.start_lanes(from);
         job
     }
 
@@ -742,7 +847,9 @@ impl Core {
             {
                 self.apply_text_event(&event)
             }
-            // 話者の振り直しは後続で反映する。
+            Delivery::Event(event) if event.kind == EventKind::Relabel => {
+                self.apply_relabel(&event)
+            }
             Delivery::Event(_) => Vec::new(),
             Delivery::InputLost { samples, reason } => vec![self.asr_input_lost(samples, &reason)],
         }
@@ -788,10 +895,18 @@ impl Core {
         }
         // 空の Partial は「途中結果なし」（発話の確定直後など）。
         if event.text.trim().is_empty() {
-            return self.clear_partial();
+            return self.clear_channel_partial(event.channel);
         }
-        self.recognition.partial_shown = true;
-        vec![CoreEvent::PartialUpdated {
+        self.recognition
+            .partials
+            .insert(event.channel, event.text.clone());
+        self.partial_event(job).into_iter().collect()
+    }
+
+    /// 表示中の Partial。無ければ `None`。
+    fn partial_event(&self, job: ActiveJob) -> Option<CoreEvent> {
+        let mut texts = self.recognition.partials.values().cloned();
+        Some(CoreEvent::PartialUpdated {
             partial: PartialView {
                 job_id: Id16(job.id.to_string()),
                 generation: job.generation.0,
@@ -800,14 +915,32 @@ impl Core {
                     .segments()
                     .last()
                     .map(|s| Id16(s.id().to_string())),
-                text: event.text.clone(),
+                text: texts.next()?,
+                others: texts.collect(),
             },
-        }]
+        })
+    }
+
+    /// 1 つのチャンネルの Partial を消す（ほかのチャンネルの途中結果は残す）。
+    fn clear_channel_partial(&mut self, channel: i32) -> Vec<CoreEvent> {
+        let Some(job) = self.recognition.job else {
+            return Vec::new();
+        };
+        if self.recognition.partials.remove(&channel).is_none() {
+            return Vec::new();
+        }
+        vec![
+            self.partial_event(job)
+                .unwrap_or_else(|| CoreEvent::PartialCleared {
+                    job_id: Id16(job.id.to_string()),
+                }),
+        ]
     }
 
     fn clear_partial(&mut self) -> Vec<CoreEvent> {
+        let shown = !std::mem::take(&mut self.recognition.partials).is_empty();
         match self.recognition.job {
-            Some(job) if std::mem::take(&mut self.recognition.partial_shown) => {
+            Some(job) if shown => {
                 vec![CoreEvent::PartialCleared {
                     job_id: Id16(job.id.to_string()),
                 }]
@@ -816,10 +949,14 @@ impl Core {
         }
     }
 
-    fn speaker_for(&mut self, label: Option<&str>, name: Option<&str>) -> Option<SpeakerId> {
+    pub(crate) fn speaker_for(
+        &mut self,
+        label: Option<&str>,
+        name: Option<&str>,
+    ) -> Option<SpeakerId> {
         let label = label?;
-        if let Some((_, id)) = self.recognition.speakers.iter().find(|(l, _)| l == label) {
-            return Some(*id);
+        if let Some(id) = self.recognition.speaker_of(label) {
+            return Some(id);
         }
         let taken: Vec<SpeakerId> = self.speakers().iter().map(|s| s.id).collect();
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
@@ -844,6 +981,35 @@ impl Core {
         Some(id)
     }
 
+    /// Final を文書のどこに入れるか。開始時刻の順にする。並べ替えるのは、今の認識で別のチャンネルから
+    /// 先に届いた発話とだけ（同じチャンネルの発話と、利用者が作った並びは越えない）。
+    fn final_position(&self, channel: i32, range: SampleRange) -> usize {
+        let segments = self.document().segments();
+        let later = segments
+            .iter()
+            .rev()
+            .take_while(|s| {
+                s.range().start() > range.start()
+                    && self
+                        .recognition
+                        .spoken
+                        .channel_of(s.id())
+                        .is_some_and(|other| other != channel)
+            })
+            .count();
+        segments.len() - later
+    }
+
+    fn record_spoken(&mut self, event: &AsrEvent, segment: SegmentId, padded: SampleRange) {
+        let label = self
+            .allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref())
+            .map(str::to_owned);
+        self.recognition
+            .spoken
+            .record(event, segment, label.as_deref());
+        self.recognition.lanes.insert(event.channel, padded.end().0);
+    }
+
     fn apply_final(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
         if self.current_job().is_none() {
             return Vec::new();
@@ -861,16 +1027,14 @@ impl Core {
             .filter(|c| !text::is_line_break(*c))
             .collect();
         let body = body.trim();
-        let mut events = self.clear_partial();
+        let mut events = self.clear_channel_partial(event.channel);
         if body.is_empty() || total == 0 {
             return events;
         }
 
-        // Chunk: パディング込みの区間。前の Chunk と重ならないようにする。
-        let document = self.document();
-        let previous_end = document.chunks().last().map_or(0, |c| c.range.end().0);
-        let Some(chunk_range) = chunk_range(event, (rate, total), previous_end) else {
-            // 前の発話と完全に重なる・音声の外: 時間を決められない Segment は作らない。
+        let lane_end = self.recognition.lane_end(event.channel);
+        let Some((padded, range, precision)) = final_ranges(event, (rate, total), lane_end) else {
+            // 同じチャンネルの前の発話と完全に重なる・音声の外: 時間を決められない Segment は作らない。
             events.push(CoreEvent::Notice {
                 level: NoticeLevel::Warning,
                 code: "asrFinalNoTime".into(),
@@ -878,26 +1042,25 @@ impl Core {
             });
             return events;
         };
-        // Segment: 発話そのものの区間（Chunk の内側）。決められなければ Chunk の区間で代替する。
-        let clamp = |s: u64| s.clamp(chunk_range.start().0, chunk_range.end().0);
-        let (range, precision) = match SampleRange::new(
-            clamp(to_sample(event.speech_t0, rate, total)),
-            clamp(to_sample(event.speech_t1, rate, total)),
-        ) {
-            Some(r) => (r, TimePrecision::Segment),
-            None => (chunk_range, TimePrecision::ChunkFallback),
-        };
-
         let label = self.allowed_speaker(event.speaker.as_deref(), event.speaker_status.as_deref());
         let speaker = self.speaker_for(label, event.speaker_name.as_deref());
         let chars = final_chars(event, body, (rate, 0, total), speaker);
 
         let document = self.document().clone();
-        let chunk_id = ChunkId(self.ids.new_id(&|id| document.is_id_taken(id)));
-        let segment_id = SegmentId(
-            self.ids
-                .new_id(&|id| document.is_id_taken(id) || id == chunk_id.0),
-        );
+        let mut chunks = document.chunks().to_vec();
+        for range in new_chunks(document.chunks(), padded, range) {
+            let id = self.ids.new_id(&|id| {
+                document.is_id_taken(id) || chunks.iter().any(|c| c.id == ChunkId(id))
+            });
+            chunks.push(Chunk {
+                id: ChunkId(id),
+                range,
+            });
+        }
+        let segment_id =
+            SegmentId(self.ids.new_id(&|id| {
+                document.is_id_taken(id) || chunks.iter().any(|c| c.id == ChunkId(id))
+            }));
         let segment =
             match Segment::new(segment_id, range, chars, precision, event.language.clone()) {
                 Ok(s) => s,
@@ -910,16 +1073,12 @@ impl Core {
                     return events;
                 }
             };
-        let mut chunks = document.chunks().to_vec();
-        chunks.push(Chunk {
-            id: chunk_id,
-            range: chunk_range,
-        });
         let mut segments = document.segments().to_vec();
-        segments.push(Arc::new(segment));
+        segments.insert(self.final_position(event.channel, range), Arc::new(segment));
         match document.with_parts(chunks, segments, document.lineage().to_vec()) {
             Ok(next) => {
                 self.text_stage.record_final(event, segment_id, body);
+                self.record_spoken(event, segment_id, padded);
                 events.extend(self.commit_external(next));
                 events.push(CoreEvent::FinalCommitted {
                     doc_revision: self.revision(),

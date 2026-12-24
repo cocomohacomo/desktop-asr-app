@@ -61,7 +61,7 @@ const recording = (state: StatusView["recording"]["state"]): StatusView => ({
 
 describe("latestLine", () => {
   it("Partial があればそれを確定前として出す", () => {
-    const partial = { jobId: "j", generation: 1, anchorAfterSegmentId: null, text: " 今日は " };
+    const partial = { jobId: "j", generation: 1, anchorAfterSegmentId: null, text: " 今日は ", others: [] };
     expect(latestLine(doc([["前の文。", RATE]]), partial)).toEqual({ text: "今日は", pending: true });
   });
 

@@ -219,7 +219,7 @@ impl Core {
         self.record_speaker_ops("話者の役割の変更", op)
     }
 
-    fn labels_of(&self, id: SpeakerId) -> Vec<String> {
+    pub(crate) fn labels_of(&self, id: SpeakerId) -> Vec<String> {
         self.recognition
             .speakers
             .iter()

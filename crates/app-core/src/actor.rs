@@ -384,7 +384,7 @@ impl Default for AsrLaneLimits {
 ///   溢れている間に届く Final は 1 つの範囲に収まる。範囲が分かれるのは、間に本文を持つ配送
 ///   （ジャーナルの無い経路・制御の知らせ）やエンジンの世代の変わり目が入ったときだけなので、
 ///   レーンの要素の数は本文を持つ配送の数 + 世代の数で抑えられる。
-/// - Partial は直前の Partial を置き換え、溢れているときは捨てる（明示的な間引き）。
+/// - Partial は直前の Partial（同じチャンネル）を置き換え、溢れているときは捨てる（明示的な間引き）。
 /// - 投入側（`EventPump` の配送スレッド）は待たない。Actor が `EventPump` の排出を待つ間も
 ///   デッドロックしない。
 /// - 上限を超えて本文を持つのは、ジャーナルの無い経路（再認識・制御の知らせ）だけ。
@@ -685,6 +685,14 @@ impl QueuedAsr {
         matches!(self.delivery.as_deref(), Some(Delivery::Partial(_)))
     }
 
+    /// Partial の入力チャンネル。
+    fn partial_channel(&self) -> Option<i32> {
+        match self.delivery.as_deref() {
+            Some(Delivery::Partial(event)) => Some(event.channel),
+            _ => None,
+        }
+    }
+
     /// 後の Partial に置き換えられた・溢れて捨てた Partial。
     fn mark_coalesced(&mut self) {
         self.metrics
@@ -892,14 +900,26 @@ fn send_asr(
     }
     let mut dropped = None;
     if queued.is_partial() {
-        let replaces_last = matches!(
-            lane.items.back(),
-            Some(LaneItem::Resident(last))
-                if last.is_partial() && last.generation == queued.generation
-        );
-        if replaces_last {
-            let Some(LaneItem::Resident(mut last)) = lane.items.pop_back() else {
-                unreachable!("直前の Partial")
+        // 末尾に続く Partial のうち、同じチャンネルのものを置き換える。
+        let channel = queued.partial_channel();
+        let replaced = lane
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .map_while(|(at, item)| match item {
+                LaneItem::Resident(last)
+                    if last.is_partial() && last.generation == queued.generation =>
+                {
+                    Some((at, last.partial_channel()))
+                }
+                _ => None,
+            })
+            .find(|(_, other)| *other == channel)
+            .map(|(at, _)| at);
+        if let Some(at) = replaced {
+            let Some(LaneItem::Resident(mut last)) = lane.items.remove(at) else {
+                unreachable!("置き換える Partial")
             };
             lane.resident -= 1;
             lane.resident_bytes -= last.bytes;
@@ -4350,6 +4370,24 @@ mod asr_lane_tests {
             vec![Some("p2".into()), Some("f".into()), Some("p4".into())]
         );
         assert_eq!(metrics.snapshot().pending, 0);
+    }
+
+    /// 同時に話しているチャンネルの Partial は、互いに置き換えない。
+    #[test]
+    fn partials_are_coalesced_per_channel() {
+        let (sender, _receiver) = mpsc::channel();
+        let metrics = Arc::new(AsrMailboxMetrics::default());
+        let on = |channel, text: &str| {
+            Delivery::Partial(AsrEvent {
+                channel,
+                ..AsrEvent::new(EventKind::Partial, text)
+            })
+        };
+        for d in [on(0, "a1"), on(1, "b1"), on(0, "a2"), on(1, "b2")] {
+            send_asr(&sender, Some(1), d, None, &metrics);
+        }
+        assert_eq!(metrics.snapshot().resident, 2);
+        assert_eq!(texts(&metrics), vec![Some("a2".into()), Some("b2".into())]);
     }
 
     /// 上限を超えても、ジャーナルの無い Final と制御の知らせは捨てない（有限な経路）。

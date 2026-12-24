@@ -319,6 +319,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
               generation: partialGeneration,
               anchorAfterSegmentId: anchor,
               text: `認識中の文言${dots}`,
+              others: [],
             },
           },
         ]);

@@ -207,6 +207,7 @@ impl DocumentChange {
                 None if n == 0 => 0,
                 None => return None,
             };
+            let start = block_start(current, expected, start, start);
             let Some(actual) = current.get(start..start + expected.len()) else {
                 return Some(conflict("変更対象の発話が見つかりません。"));
             };
@@ -250,6 +251,7 @@ impl DocumentChange {
                 },
                 None => 0,
             };
+            let start = block_start(&segments, expected, start, 0);
             let Some(actual) = segments.get(start..start + expected.len()) else {
                 return conflict("変更対象の発話が見つかりません。");
             };
@@ -314,6 +316,27 @@ impl DocumentChange {
             ))
         })
     }
+}
+
+/// 置き換える範囲の先頭。普段は位置決めの発話の直後（`start`）。同時発話の Final は開始時刻の順に
+/// 間へ入るので、そこに無ければ `from` より後ろで対象そのもの（同じ `Arc`）を探す。
+fn block_start(
+    current: &[Arc<Segment>],
+    expected: &[Arc<Segment>],
+    start: usize,
+    from: usize,
+) -> usize {
+    let Some(first) = expected.first() else {
+        return start;
+    };
+    if current.get(start).is_some_and(|s| Arc::ptr_eq(s, first)) {
+        return start;
+    }
+    current
+        .iter()
+        .skip(from)
+        .position(|s| Arc::ptr_eq(s, first))
+        .map_or(start, |at| at + from)
 }
 
 fn conflict<T>(message: impl Into<String>) -> DomainResult<T> {

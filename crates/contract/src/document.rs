@@ -217,6 +217,8 @@ pub struct PartialView {
     pub anchor_after_segment_id: Option<Id16>,
     /// 最新Partialのみ（古いものはコアで集約済み）。
     pub text: String,
+    /// 同時に話しているほかの入力チャンネルの最新Partial（チャンネル順。無ければ空）。
+    pub others: Vec<String>,
 }
 
 /// 1つのUndo単位に対応する文書の差分。部分状態を送らない。

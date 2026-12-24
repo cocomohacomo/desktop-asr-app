@@ -45,6 +45,7 @@ mod rerecognition;
 pub mod resources;
 mod settings;
 mod settings_file;
+mod speaker_fix;
 mod speakers;
 pub(crate) use vdoc::storage_error;
 mod text_stage;

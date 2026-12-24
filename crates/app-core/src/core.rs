@@ -364,6 +364,21 @@ impl Core {
         })
     }
 
+    /// 認識による本文と話者一覧の変更を、1 つの Undo 単位として記録して確定する。
+    pub(crate) fn commit_with_speakers(
+        &mut self,
+        label: &str,
+        change: DocumentChange,
+        ops: Vec<SpeakerOp>,
+        document: TranscriptDocument,
+    ) -> Vec<CoreEvent> {
+        self.with_history_op(|core| {
+            core.apply_speaker_ops(&ops);
+            core.history.record_with(label, change, ops);
+            core.commit(document)
+        })
+    }
+
     /// 本文だけの操作を Undo 単位として記録する（空の変更は記録しない）。
     fn record(&mut self, label: &str, change: DocumentChange) {
         if !change.is_empty() {
