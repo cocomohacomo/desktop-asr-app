@@ -267,21 +267,6 @@ impl TranscriptDocument {
     }
 }
 
-#[cfg(test)]
-mod clone_index_tests {
-    use super::*;
-
-    #[test]
-    fn cloning_document_shares_immutable_indexes() {
-        let document = TranscriptDocument::empty(SampleRate::new(16_000).unwrap());
-        let cloned = document.clone();
-
-        assert!(Arc::ptr_eq(&document.index, &cloned.index));
-        assert!(Arc::ptr_eq(&document.chunk_index, &cloned.chunk_index));
-        assert!(Arc::ptr_eq(&document.lineage_ids, &cloned.lineage_ids));
-    }
-}
-
 /// Chunk の要約（[`TranscriptDocument::chunk_summaries`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkSummary {
@@ -295,5 +280,20 @@ fn representative(speakers: Vec<SpeakerId>, has_unassigned: bool) -> Representat
         n if n >= 2 => RepresentativeSpeaker::Mixed(speakers),
         1 if !has_unassigned => RepresentativeSpeaker::Uniform(speakers[0]),
         _ => RepresentativeSpeaker::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod clone_index_tests {
+    use super::*;
+
+    #[test]
+    fn cloning_document_shares_immutable_indexes() {
+        let document = TranscriptDocument::empty(SampleRate::new(16_000).unwrap());
+        let cloned = document.clone();
+
+        assert!(Arc::ptr_eq(&document.index, &cloned.index));
+        assert!(Arc::ptr_eq(&document.chunk_index, &cloned.chunk_index));
+        assert!(Arc::ptr_eq(&document.lineage_ids, &cloned.lineage_ids));
     }
 }
