@@ -2993,6 +2993,7 @@ impl Actor {
         let generation = self.engine.generation();
         let recognizer_on_spawn_failure = Arc::clone(&recognizer);
         let signal_for_worker = (*journal_signal).clone();
+        let input_mode = self.core.rerecognition_input_mode();
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
@@ -3003,6 +3004,9 @@ impl Actor {
                     let damaged = |damage| {
                         let _ = sender.send(Message::AudioDamaged(damage));
                     };
+                    if let Some(mode) = &input_mode {
+                        recognizer.set_next_input_mode(mode);
+                    }
                     let result = feed(
                         recognizer.as_ref(),
                         &input,

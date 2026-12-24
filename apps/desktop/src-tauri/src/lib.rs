@@ -312,6 +312,10 @@ impl LiveEngines {
             let dir = self.english.clone()?;
             options.languages = vec![("en".into(), dir)];
         }
+        // 話者の付け直しは変わった区間だけ受け取る（既定は約 30 秒ごとにセッションの全区間）。
+        options
+            .extra
+            .push(("relabel_changed_only".into(), "1".into()));
         // 認識モード・主言語（UX-07）。1 チャンネルの入力では mix と同じ。
         options
             .extra

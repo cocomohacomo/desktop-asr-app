@@ -156,6 +156,46 @@ fn simultaneous_channels_all_reach_the_document() {
     );
 }
 
+/// 自動判定に足りない短い範囲も、前に決まった入力の扱いで認識し、次からは自動に戻る。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+fn short_range_uses_the_known_input_mode() {
+    use app_core::Recognizer as _;
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let mut options = EngineOptions::live(PathBuf::from(env("ASR_ROOT")));
+    options.extra.push(("input_mode".into(), "auto".into()));
+    let config = LiveConfig {
+        options,
+        ..LiveConfig::default()
+    };
+    let engine = LiveEngine::spawn(&library, config, |_| {}).expect("エンジンのスレッド");
+    let mut reader =
+        audio::open_source(&audio::AudioSource::file(env("ASR_AUDIO_MULTI"))).expect("音声");
+    let (channels, mut samples) = (reader.channels(), Vec::new());
+    assert_eq!(reader.sample_rate(), 16_000);
+    reader.read_at(0, 16_000 * 20, &mut samples).expect("音声");
+    let run = |seconds: f64, mode: Option<&str>| {
+        if let Some(mode) = mode {
+            engine.set_next_input_mode(mode);
+        }
+        engine.new_session().unwrap();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames = (seconds * 16_000.0) as usize;
+        for piece in samples[..frames * usize::from(channels)].chunks(16_000) {
+            engine.feed_channels(piece.to_vec(), channels).unwrap();
+        }
+        engine.finish().unwrap();
+        engine.input_mode_used().unwrap()
+    };
+    let whole = run(20.0, None);
+    assert_ne!(whole, "mix", "チャンネルごとに別の人が話す音声を指定する");
+    assert_eq!(run(0.8, None), "mix", "短い範囲は自動では決まらない");
+    assert_eq!(run(0.8, Some(&whole)), whole);
+    assert_eq!(run(20.0, None), whole);
+    assert_eq!(run(0.8, None), "mix", "指定は 1 回だけ");
+}
+
 /// 音声ファイルを実時間の速さで返す音源（マイクの代わり）。
 struct Paced {
     samples: Vec<f32>,
