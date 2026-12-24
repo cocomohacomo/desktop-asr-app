@@ -102,7 +102,11 @@ fn cancel_stops_delivery_at_once_and_the_engine_continues() {
         "cancel は待たない"
     );
     let delivered_at_cancel = log.lock().unwrap().len();
-    // 取り消し後の音声は新しいストリームで認識される。
+    // 取り消しと行き違いの音声は認識せず、次のセッションから新しいストリームで認識する。
+    engine.feed(&f.audio).unwrap();
+    engine.finish().unwrap();
+    assert_eq!(finals(&log).len(), 0, "取り消した後の音声を認識した");
+    engine.new_session().unwrap();
     engine.feed(&f.audio).unwrap();
     engine.finish().unwrap();
     engine.shutdown(false);
