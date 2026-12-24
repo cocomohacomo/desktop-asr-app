@@ -349,10 +349,8 @@ fn relabels_fix_speakers_as_one_undo_step() {
         )));
     }
     assert_eq!(speaker_names(&core), ["話者1", "話者2", "話者2"]);
-    assert!(
-        core.apply_delivery(relabel("spk_0", (0, 2), (1.0, 2.0)))
-            .is_empty()
-    );
+    let events = core.apply_delivery(relabel("spk_0", (0, 2), (1.0, 2.0)));
+    assert_eq!(events, [], "まとまりの途中では反映しない");
     core.apply_delivery(relabel("spk_0", (1, 2), (2.0, 3.0)));
     assert_eq!(speaker_names(&core), ["話者1", "話者1", "話者1"]);
     assert_eq!(core.speakers().len(), 1);
