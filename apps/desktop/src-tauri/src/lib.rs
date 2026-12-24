@@ -16,7 +16,7 @@ use app_core::{
     Prepared, Recognizer, Services, VoiceprintService,
 };
 use asr_adapter::{
-    DiarizationBackend, EngineOptions, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
+    DiarizationBackend, EngineOptions, EngineTurn, Library, LiveConfig, LiveEngine, SAMPLE_RATE,
 };
 use contract::{Command, CommandResult, CoreEvent, StreamEvent};
 use tauri::ipc::Channel;
@@ -144,6 +144,8 @@ struct LiveEngines {
     voiceprints: bool,
     /// Reuse one sysinfo instance and throttle refreshes across Actor messages.
     memory_sampler: Mutex<MemorySampler>,
+    /// 設定を替えて作り直すとき、前のエンジンの解放を待つ（一括処理用のエンジンは並ばない）。
+    live_turn: EngineTurn,
 }
 
 impl LiveEngines {
@@ -167,6 +169,7 @@ impl LiveEngines {
             english,
             voiceprints,
             memory_sampler: Mutex::new(MemorySampler::new()),
+            live_turn: EngineTurn::default(),
         }
     }
 }
@@ -268,6 +271,7 @@ impl EngineFactory for LiveEngines {
             self.options.clone(),
             config,
             Some(vec![0.0; SAMPLE_RATE]),
+            Some(self.live_turn.clone()),
             sink,
         )
     }
@@ -287,7 +291,7 @@ impl EngineFactory for LiveEngines {
             partials: preset.partials,
             ..self.options.clone()
         };
-        self.spawn(options, config, None, sink)
+        self.spawn(options, config, None, None, sink)
     }
 }
 
@@ -297,6 +301,7 @@ impl LiveEngines {
         mut options: EngineOptions,
         config: &EngineConfig,
         warmup: Option<Vec<f32>>,
+        turn: Option<EngineTurn>,
         sink: Box<dyn FnMut(asr_adapter::Delivery) + Send>,
     ) -> Result<Arc<dyn Recognizer>, String> {
         options.seibunka = Some(config.normalize);
@@ -331,6 +336,7 @@ impl LiveEngines {
             .map_err(|e| format!("エンジンの設定が正しくありません: {e}"))?;
         let config = LiveConfig {
             options,
+            turn,
             warmup,
             // モデルの読み込みは CPU を使い切るので、起動時は画面が出てから始める。
             before_create: Some(startup::wait_for_page),
