@@ -33,6 +33,7 @@ const NOTICE_TITLES: Record<string, string> = {
   asrFinalNoTime: "時刻のない認識結果",
   asrFinalRejected: "認識結果を反映できません",
   asrInputLost: "認識が追いつかず区間を取りこぼしました",
+  asrStartNotSaved: "文字起こしを始められませんでした",
   asrLostHead: "認識の先頭を取りこぼしました",
   asrUnavailable: "認識を使えません",
   audioDamaged: "音声に壊れて読めない所があります",

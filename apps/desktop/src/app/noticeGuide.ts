@@ -122,6 +122,12 @@ const GUIDES: Record<string, NoticeGuide> = {
     next: "認識設定を確かめてから、文字起こしをやり直してください。",
     action: "openAsrSettings",
   },
+  asrStartNotSaved: {
+    impact: "文字起こしは始まっていません。",
+    preserved: "取り込んだ音声は変わりません。",
+    next: "保存先の空き容量・書き込み権限・接続を確かめるか、この PC の中のフォルダーへ別名で保存してから、もう一度始めてください。",
+    action: "saveAs",
+  },
   asrUnavailable: {
     impact: "音声認識を使えません。",
     preserved: "録音・編集・保存はそのまま使えます。",
