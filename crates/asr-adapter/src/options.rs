@@ -35,6 +35,9 @@ pub struct EngineOptions {
     /// `modified_beam_search` で認識する（`asr_beam_search`）。認識中のホットワード差し替え
     /// （`asr_engine_set_hotwords`）が効くのはこの方式のときだけ。
     pub beam_search: Option<bool>,
+    /// 話が途切れないとき、この長さ（秒）を超えたら静かな所で区切って確定する（`early_commit_sec`。
+    /// 静かな所がなければ 1.5 倍で区切る）。
+    pub early_commit_sec: Option<u32>,
     /// 話者分離を有効にする（`AsrConfig.enable_diarization`）。
     pub diarization: bool,
     pub diarization_backend: Option<DiarizationBackend>,
@@ -83,6 +86,13 @@ impl PartialCadence {
     }
 }
 
+/// 続けて話す音声を区切る長さ（秒）。ライブラリの既定は 8。
+///
+/// 区切るたびに切れ目の語が欠けたり重なったりする。12 にすると切れ目が 3〜4 割減り、続けて話す音声の
+/// 誤りが減る（docs/performance.md「続けて話す音声の区切り」）。途切れない話の確定は最大 18 秒後になるが、
+/// 途中結果はその間も出る。間のある話はどちらでも同じ所で区切れる。
+const EARLY_COMMIT_SEC: u32 = 12;
+
 impl EngineOptions {
     /// ライブ認識の推奨設定（計測の結果。docs/asr-performance-plan.md §12）。
     ///
@@ -97,6 +107,7 @@ impl EngineOptions {
             parallel_workers: Some(3),
             asr_pool_threads: Some(1),
             beam_search: Some(true),
+            early_commit_sec: Some(EARLY_COMMIT_SEC),
             partials: PartialCadence {
                 emit_partials: Some(true),
                 ..PartialCadence::default()
@@ -117,6 +128,7 @@ impl EngineOptions {
             parallel_workers: Some(3),
             asr_pool_threads: Some(1),
             beam_search: Some(true),
+            early_commit_sec: Some(EARLY_COMMIT_SEC),
             partials: PartialCadence {
                 emit_partials: Some(false),
                 ..PartialCadence::default()
@@ -138,6 +150,7 @@ impl EngineOptions {
         out.opt("parallel_workers", self.parallel_workers);
         out.opt("asr_pool_threads", self.asr_pool_threads);
         out.opt_bool("asr_beam_search", self.beam_search);
+        out.opt("early_commit_sec", self.early_commit_sec);
         if let Some(backend) = self.diarization_backend {
             out.raw(
                 "diarization_backend",
@@ -382,11 +395,11 @@ mod tests {
     fn presets_use_one_pool_thread_and_worker_finalization() {
         assert_eq!(
             EngineOptions::live("/r").to_options_string().unwrap(),
-            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;emit_partials=1"
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;early_commit_sec=12;emit_partials=1"
         );
         assert_eq!(
             EngineOptions::offline("/r").to_options_string().unwrap(),
-            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;emit_partials=0"
+            "root=/r;num_threads_asr=1;parallel_workers=3;asr_pool_threads=1;asr_beam_search=1;early_commit_sec=12;emit_partials=0"
         );
     }
 
