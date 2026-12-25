@@ -87,11 +87,23 @@ pub struct ProjectSnapshot {
 pub enum SaveDurability {
     /// The containing directory was successfully synchronized.
     Confirmed,
-    /// ファイル本体は同期し、名前の置き換えも終わった。フォルダの同期だけが、
-    /// この OS では通常の権限でできない（Windows の `FlushFileBuffers` が拒否される）。
+    /// ファイル本体は同期し、名前の置き換えも終わった。フォルダの同期だけを、OS か保存先が
+    /// 受け付けない（Windows の `FlushFileBuffers` が拒否される。共有フォルダーなど）。
     DirectorySyncUnavailable(String),
     /// The replacement happened, but directory-entry durability could not be confirmed.
     Unconfirmed(String),
+}
+
+impl SaveDurability {
+    /// 認識・復旧の境界として使える保存か。
+    ///
+    /// 中身の同期・読み直しての照合・置き換えは終わっている。フォルダの同期を受け付けない
+    /// 保存先（共有フォルダーなど）も認める。拒むと、そこでは文字起こしを始められない。
+    /// その保存先では、直後の電源断で名前の置き換えが戻り、前の版のファイルになることがある。
+    /// 同期を試みて入出力の失敗が返った [`Self::Unconfirmed`] は認めない。
+    pub fn is_usable_boundary(&self) -> bool {
+        !matches!(self, Self::Unconfirmed(_))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -650,14 +662,16 @@ fn sync_dir(_target: &Path) -> std::io::Result<()> {
     ))
 }
 
-/// 通常権限ではフォルダを同期できない OS の拒否か。ファイル本体の失敗とは分ける。
+/// フォルダの同期を OS か保存先が受け付けない、という拒否か。ファイル本体の失敗とは分ける。
+/// 1 = 機能が無い、5 = 拒否、50 = 要求に対応していない、87 = 引数が正しくない
+/// （ファイルサーバーが、フォルダへの同期の要求そのものを断ったとき）。
 fn directory_sync_unavailable(error: &io::Error) -> bool {
     #[cfg(windows)]
     {
         matches!(
             error.kind(),
             io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-        ) || matches!(error.raw_os_error(), Some(1 | 5))
+        ) || matches!(error.raw_os_error(), Some(1 | 5 | 50 | 87))
     }
     #[cfg(not(windows))]
     {
@@ -1014,6 +1028,20 @@ mod crash_boundary_tests {
                 "{stage:?} must leave the previous generation readable"
             );
             let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+
+    /// 実際の共有フォルダー（CI の Windows が作る）で、フォルダの同期の結果を確かめる。
+    #[cfg(windows)]
+    #[test]
+    fn 共有フォルダーのフォルダの同期は入出力の失敗にならない() {
+        let Some(share) = std::env::var_os("DESKTOP_ASR_TEST_SHARE") else {
+            return;
+        };
+        let result = sync_dir(&Path::new(&share).join("target.vdoc"));
+        eprintln!("共有フォルダーの同期: {result:?}");
+        if let Err(error) = result {
+            assert!(directory_sync_unavailable(&error), "{error:?}");
         }
     }
 

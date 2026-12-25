@@ -41,6 +41,8 @@ mod recognition;
 mod recording;
 #[cfg(test)]
 mod restart_recovery_tests;
+#[cfg(test)]
+mod save_durability_tests;
 mod shutdown;
 mod voiceprints;
 
@@ -578,6 +580,10 @@ impl Actor {
                     &result,
                     Ok(outcome) if matches!(&outcome.durability, vdoc::SaveDurability::Confirmed)
                 );
+                let usable_boundary = matches!(
+                    &result,
+                    Ok(outcome) if outcome.durability.is_usable_boundary()
+                );
                 let mut events = Vec::new();
                 let cached = match cached {
                     Some(Ok(source)) => Some(source),
@@ -622,13 +628,10 @@ impl Actor {
                     events.extend(self.finish_recovery_save(token, boundary, verification));
                 }
                 if let SavePurpose::RecognitionStart(token) = purpose {
-                    events
-                        .extend(self.finish_pending_recognition_start(token, durability_confirmed));
+                    events.extend(self.finish_pending_recognition_start(token, usable_boundary));
                 }
                 if let SavePurpose::RecognitionTerminal(token) = purpose {
-                    events.extend(
-                        self.finish_pending_recognition_terminal(token, durability_confirmed),
-                    );
+                    events.extend(self.finish_pending_recognition_terminal(token, usable_boundary));
                 } else if let Some(token) = self
                     .pending_terminal
                     .as_ref()
