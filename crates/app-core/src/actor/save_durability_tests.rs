@@ -219,7 +219,7 @@ fn フォルダの同期が入出力の失敗なら始めず_保存先の見直�
     assert!(codes.contains(&"asrStartNotSaved"), "{notices:?}");
     assert!(!codes.contains(&"asrFailed"), "{notices:?}");
     let saved = vdoc::open(&target).unwrap();
-    assert!(saved.document.segments().is_empty());
+    assert_eq!(saved.document.segments(), []);
     let _ = std::fs::remove_dir_all(root);
 }
 
