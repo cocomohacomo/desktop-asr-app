@@ -327,6 +327,9 @@ export function MainEditor({
     session.status?.asr.state === "running" ||
     session.status?.asr.state === "cancelling";
   const engineUnavailable = session.status?.engines.live === "error";
+  const engineUnavailableReason =
+    session.status?.issues.find((i) => i.code === "asrUnavailable")?.message ??
+    "認識エンジンが使えません";
   const readOnly = Boolean(session.project?.readOnly);
   const projectName = `${session.project?.name ?? "無題"}${versionNote}`;
   const hasAudio = Boolean(session.document?.audio);
@@ -344,7 +347,7 @@ export function MainEditor({
   const recognitionDisabledReason = readOnly
     ? (session.project?.readOnly ?? "読み取り専用です")
     : engineUnavailable
-      ? "認識エンジンが使えません"
+      ? engineUnavailableReason
       : asrRunning
         ? "認識中です"
         : recording
@@ -985,7 +988,9 @@ export function MainEditor({
         return;
       }
       case "startRecognition":
-        if (!hasAudio || asrRunning || engineUnavailable || saving || recording) {
+        if (!hasAudio || asrRunning || saving || recording) return;
+        if (engineUnavailable) {
+          session.notify(engineUnavailableReason);
           return;
         }
         void session.run({ type: "StartRecognition" });

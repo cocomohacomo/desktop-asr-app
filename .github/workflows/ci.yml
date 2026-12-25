@@ -61,9 +61,22 @@ jobs:
         shell: bash
         run: bash tools/check-no-network.sh
       - run: cargo clippy --workspace --all-targets --all-features --locked
+      # 共有フォルダー（SMB）に保存したプロジェクトの試験で使う（DESKTOP_ASR_TEST_SHARE）
+      - if: runner.os == 'Windows'
+        name: Create a network share for tests
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'asr-share'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          New-SmbShare -Name asrtest -Path $dir -FullAccess ([Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null
+          Set-Content '\\localhost\asrtest\probe.txt' 'ok'
+          'DESKTOP_ASR_TEST_SHARE=\\localhost\asrtest' >> $env:GITHUB_ENV
       # 生成済みの TypeScript 型が契約と一致することも検査する（crates/contract のテスト）
       # 実機（音声デバイス・ASRモデル）が必要なテストは #[ignore] とし、CIでは実行しない
       - run: cargo test --workspace --all-features --locked
+      - if: runner.os == 'Windows'
+        name: Network share tests (show results)
+        run: cargo test -p vdoc -p app-core --all-features --locked --lib -- 共有フォルダー --nocapture
 
   frontend:
     runs-on: ubuntu-latest

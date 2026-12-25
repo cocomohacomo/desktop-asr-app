@@ -265,7 +265,7 @@ impl Actor {
     pub(super) fn finish_pending_recognition_start(
         &mut self,
         token: u64,
-        durability_confirmed: bool,
+        saved: bool,
     ) -> Vec<CoreEvent> {
         let Some(pending) = self.pending_start.take() else {
             return Vec::new();
@@ -276,7 +276,7 @@ impl Actor {
         }
         // 保存中に止められた: 何も渡さずに終える。保存済みの Active の復旧情報も Cancelled にする
         // （残すと、次の起動で中断した認識として復旧を勧めてしまう）。
-        if durability_confirmed
+        if saved
             && self
                 .core
                 .current_job_for_journal()
@@ -326,21 +326,33 @@ impl Actor {
             && job_matches
             && journal_matches
             && binding_matches;
-        if !durability_confirmed || !identity_matches {
+        if !saved || !identity_matches {
             pending.signal.accept_events.store(false, Ordering::Release);
             pending.signal.failed.store(true, Ordering::Release);
             pending.signal.stop.store(true, Ordering::Release);
             pending.recognizer.drain_events();
             self.close_event_journal(pending.job);
-            if !durability_confirmed {
+            if !saved {
                 self.core.mark_changed();
             }
-            let reason = if durability_confirmed {
-                "保存完了時に認識開始対象が変わっていたため、認識は開始していません。"
-            } else {
-                "認識開始前の .vdoc 保存の永続化を確認できませんでした。認識は開始していません。"
-            };
-            return self.core.finish_job(pending.job, Some(reason.into()));
+            if saved {
+                return self.core.finish_job(
+                    pending.job,
+                    Some(
+                        "保存完了時に認識開始対象が変わっていたため、認識は開始していません。"
+                            .into(),
+                    ),
+                );
+            }
+            // 認識の失敗ではなく保存の失敗。認識設定ではなく保存先を見直すよう案内する。
+            let mut events = self.core.finish_job(pending.job, None);
+            events.push(CoreEvent::Notice {
+                level: contract::NoticeLevel::Error,
+                code: "asrStartNotSaved".into(),
+                message: "文字起こしを始める前の保存を確かめられなかったため、始めていません。"
+                    .into(),
+            });
+            return events;
         }
         let signal = pending.signal.clone();
         self.spawn_recognition_feeder(
@@ -675,7 +687,7 @@ impl Actor {
     pub(super) fn finish_pending_recognition_terminal(
         &mut self,
         token: u64,
-        durability_confirmed: bool,
+        saved: bool,
     ) -> Vec<CoreEvent> {
         let Some(pending) = self.pending_terminal.take() else {
             return Vec::new();
@@ -684,7 +696,7 @@ impl Actor {
             self.pending_terminal = Some(pending);
             return Vec::new();
         }
-        let mut events = if durability_confirmed {
+        let mut events = if saved {
             Vec::new()
         } else {
             self.rollback_pending_recognition_terminal_state(&pending)

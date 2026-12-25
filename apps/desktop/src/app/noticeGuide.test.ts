@@ -39,6 +39,7 @@ describe("noticeGuide", () => {
   it("主要なエラーは次の操作をボタンで持つ（C1）", () => {
     expect(noticeGuide("saveFailed", "error")?.action).toBe("saveAs");
     expect(noticeGuide("asrFailed", "error")?.action).toBe("openAsrSettings");
+    expect(noticeGuide("asrStartNotSaved", "error")?.action).toBe("saveAs");
     expect(noticeGuide("recordingDeviceLost", "error")?.action).toBe(
       "openSettings",
     );

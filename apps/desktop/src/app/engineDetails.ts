@@ -41,6 +41,9 @@ const FEATURE_REMEDIES: Record<FeatureKey, string> = {
   dictionaryLive: "録音・認識が終わると反映します。",
 };
 
+/** 録音・ファイルの文字起こしと再認識は、同じエンジンで行う（一括処理だけが別のエンジンを使う）。 */
+const LIVE_LABEL = "音声認識（録音・ファイル・再認識）";
+
 function liveRow(
   status: StatusView,
   settings: AsrSettingsView | null,
@@ -50,24 +53,25 @@ function liveRow(
   switch (status.engines.live) {
     case "preparing":
       return {
-        label: "リアルタイム認識",
+        label: LIVE_LABEL,
         stateLabel: "準備中",
         detail: "モデルを読み込んでいます。",
         tone: "busy",
       };
     case "error":
       return {
-        label: "リアルタイム認識",
+        label: LIVE_LABEL,
         stateLabel: "使えません",
         detail:
           failed ??
+          status.issues.find((i) => i.code === "asrUnavailable")?.message ??
           "認識エンジンを起動できません。録音・編集・保存は使えます。",
         remedy: "認識設定を見直すか、アプリを再起動してください。",
         tone: "limited",
       };
     case "ready":
       return {
-        label: "リアルタイム認識",
+        label: LIVE_LABEL,
         stateLabel: "使えます",
         detail: failed
           ? `新しい設定を反映できず、前の設定で動いています: ${failed}`
@@ -78,16 +82,15 @@ function liveRow(
   }
 }
 
-function offlineRow(status: StatusView): EngineDetailRow {
-  const label = "再認識・ファイル認識";
+/**
+ * 別に読み込んだエンジンの状態。読み込んでいなければ出さない（StatusBar と同じ）。
+ * 「未読み込み」と並べると、ファイルの文字起こしが使えないように見える。
+ */
+function offlineRow(status: StatusView): EngineDetailRow | null {
+  const label = "再認識エンジン";
   switch (status.engines.offline) {
     case "released":
-      return {
-        label,
-        stateLabel: "待機（未読み込み）",
-        detail: "メモリを空けるため、使うときに読み込みます。",
-        tone: "idle",
-      };
+      return null;
     case "loading":
       return { label, stateLabel: "読み込み中", tone: "busy" };
     case "ready":
@@ -103,7 +106,7 @@ function offlineRow(status: StatusView): EngineDetailRow {
 }
 
 /**
- * 認識エンジン（リアルタイム・再認識）と、制限中の機能を理由・解除条件つきで並べる。
+ * 認識エンジンの状態と、制限中の機能を理由・解除条件つきで並べる。
  * 制限はメモリ不足（`limitedByMemory`）、機能の状態（`unavailable`）、英語モデル、声紋ストアから集める。
  */
 export function engineDetails(
@@ -113,7 +116,9 @@ export function engineDetails(
   voiceprints: VoiceprintLibraryView | null | undefined,
 ): EngineDetailRow[] {
   if (!status) return [];
-  const rows = [liveRow(status, settings), offlineRow(status)];
+  const rows = [liveRow(status, settings)];
+  const offline = offlineRow(status);
+  if (offline) rows.push(offline);
   const seen = new Set<string>();
   const limited = (label: string, detail: string, remedy: string) => {
     if (seen.has(label)) return;
