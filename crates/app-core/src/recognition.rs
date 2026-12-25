@@ -25,6 +25,7 @@ use domain::{
 
 use crate::core::{Core, SpeakerEntry};
 use crate::speaker_fix::SpokenFinals;
+use crate::text_match::unchanged;
 
 /// これ以上欠けたら知らせる（秒）。
 const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
@@ -449,22 +450,19 @@ pub(crate) fn final_chars(
 
 /// 表示本文の書記素に、`raw_text` の文字時刻を対応づける。
 ///
-/// 同じ文字が近く（先読み3文字以内）にあればその時刻を使い、なければ時刻なし。
+/// 句読点・数字の書き換えなどで変わった文字は時刻なし。変わっていない文字は、
+/// 前にどれだけ長い書き換え（二千二十五年→2025年）があっても時刻を保つ。
 fn align(graphemes: &[&str], raw: &[char], times: &[u64]) -> Vec<Option<u64>> {
-    const LOOKAHEAD: usize = 3;
-    let mut next = 0;
-    graphemes
-        .iter()
-        .map(|g| {
-            let mut chars = g.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else {
-                return None;
-            };
-            let end = (next + LOOKAHEAD).min(raw.len());
-            let found = (next..end).find(|&k| raw[k] == c)?;
-            next = found + 1;
-            times.get(found).copied()
-        })
+    if times.is_empty() {
+        return vec![None; graphemes.len()];
+    }
+    let same = |raw: &char, grapheme: &&str| {
+        let mut chars = grapheme.chars();
+        chars.next() == Some(*raw) && chars.next().is_none()
+    };
+    unchanged(raw, graphemes, same)
+        .into_iter()
+        .map(|at| times.get(at?).copied())
         .collect()
 }
 
@@ -1200,6 +1198,15 @@ mod tests {
         assert!(open(160).unwrap().is_some());
         assert!(open(161).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 長い数字の書き換えの後ろの文字も時刻を失わない。
+    #[test]
+    fn times_survive_a_long_rewrite_before_them() {
+        let raw: Vec<char> = "二千二十五年三月".chars().collect();
+        let times: Vec<u64> = (1..=8).map(|n| n * 10).collect();
+        let aligned = align(&text::graphemes("2025年3月"), &raw, &times);
+        assert_eq!(aligned, [None, None, None, None, Some(60), None, Some(80)]);
     }
 
     #[test]
