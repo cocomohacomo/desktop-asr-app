@@ -284,7 +284,7 @@ export function handleEditCommand(
         patch: {
           baseRevision,
           docRevision: baseRevision + 1,
-          chunks,
+          chunkBlock: { at: 0, remove: document.chunks.length, insert: chunks },
           segmentBlocks: [
             {
               afterId,

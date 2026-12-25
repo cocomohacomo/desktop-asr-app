@@ -8,6 +8,8 @@
 //! - 認識器は 1 つ（ライブ用）を共有するので、録音中・ほかの認識中は始めない。
 //!   新しいセッションで認識するため、話者は既存の話者へ対応づけず未割り当てにする（ADR-0002 I-13）。
 
+use std::sync::Arc;
+
 use contract::{
     CommandResult, ContextSlotView, CoreEvent, Id16, NoticeLevel, Progress, RecognitionLock,
     RecognitionLockState, RecognitionWindowView, RejectCode, SamplePos, SampleSpan,
@@ -15,7 +17,7 @@ use contract::{
 use domain::recognition::{
     ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition_moving,
 };
-use domain::{ChunkId, ErrorKind, SampleRange, TimePrecision, text};
+use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, text};
 use editing::DocumentChange;
 
 use asr_adapter::AsrEvent;
@@ -271,21 +273,29 @@ impl Core {
         }
     }
 
-    /// ロック中の Segment・Chunk を射影へ反映する。
+    /// 再認識の対象（ロック中）の発話か。
+    pub(crate) fn is_locked_segment(&self, id: SegmentId) -> bool {
+        self.recognition
+            .rerecognition
+            .as_ref()
+            .is_some_and(|r| r.plan.segments.contains(&id))
+    }
+
+    /// ロック中の Chunk を射影へ反映する（発話は [`Self::is_locked_segment`]）。
     pub(crate) fn project_locks(&self, view: &mut contract::DocumentView) {
         view.locks = self.recognition_lock().into_iter().collect();
         let Some(rerecognition) = &self.recognition.rerecognition else {
             return;
         };
-        let plan = &rerecognition.plan;
-        let segments: Vec<String> = plan.segments.iter().map(ToString::to_string).collect();
-        let chunks: Vec<String> = plan.chunks.iter().map(ToString::to_string).collect();
-        for segment in &mut view.segments {
-            segment.locked = segments.contains(&segment.id.0);
-        }
+        let chunks: Vec<String> = rerecognition
+            .plan
+            .chunks
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         for chunk in &mut view.chunks {
             if chunks.contains(&chunk.id.0) {
-                chunk.state = contract::ChunkState::Recognizing;
+                Arc::make_mut(chunk).state = contract::ChunkState::Recognizing;
             }
         }
     }

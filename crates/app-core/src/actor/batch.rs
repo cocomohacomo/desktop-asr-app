@@ -261,11 +261,7 @@ impl Actor {
         ) else {
             return Vec::new();
         };
-        let Some(job) = db
-            .jobs()
-            .ok()
-            .and_then(|jobs| jobs.into_iter().find(|j| j.state.runnable()))
-        else {
+        let Some(job) = db.next_runnable().ok().flatten() else {
             self.batch.engines.clear_in_background();
             return Vec::new();
         };
@@ -466,7 +462,7 @@ impl Actor {
             let outcome = running
                 .handle
                 .take()
-                .and_then(|handle| super::join_worker_result_within(handle, deadline));
+                .and_then(|handle| super::shutdown::join_worker_result_within(handle, deadline));
             if let Some(outcome) = outcome {
                 self.record_outcome(&running.id, &outcome, running.reason);
             } else {

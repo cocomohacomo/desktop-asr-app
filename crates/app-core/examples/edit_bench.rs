@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use app_core::Core;
-use contract::{AssignSpeakerTarget, Command, CommandResult, Id16, TextOp, TextPos};
+use contract::{AssignSpeakerTarget, Command, CommandResult, Id16, TextOp, TextPos, TextSpan};
 use domain::testing::{SequentialIdSource, aligned, chunk, doc};
 
 /// 測る前に捨てる回数（キャッシュ・割り当ての立ち上がりを除く）。
@@ -76,6 +76,7 @@ fn document(segment_count: u32) -> (domain::TranscriptDocument, u32) {
     (doc(chunks, segments), chunk_count)
 }
 
+#[allow(clippy::too_many_lines)] // 操作ごとの計測を順に並べる
 fn bench(segment_count: u32) {
     let (document, chunk_count) = document(segment_count);
     let started = Instant::now();
@@ -154,6 +155,39 @@ fn bench(segment_count: u32) {
         ));
     }
 
+    // 全発話の一括置換（検索と置換の「すべて置換」）。1 回が重いので 3 回の最短だけを見る。
+    let replace_all = (0..3)
+        .map(|n| {
+            let ops = core
+                .document()
+                .segments()
+                .iter()
+                .map(|s| TextOp::Replace {
+                    range: TextSpan {
+                        start: TextPos {
+                            segment_id: id(s.id()),
+                            offset: 1,
+                        },
+                        end: TextPos {
+                            segment_id: id(s.id()),
+                            offset: 2,
+                        },
+                    },
+                    text: if n % 2 == 0 { "雨" } else { "日" }.into(),
+                })
+                .collect();
+            let base_doc_revision = core.revision();
+            run(
+                &mut core,
+                &Command::ReplaceInSegments {
+                    base_doc_revision,
+                    ops,
+                },
+            )
+        })
+        .min()
+        .unwrap_or_default();
+
     let mut snapshot = Vec::new();
     for _ in 0..WARMUP + 20 {
         snapshot.push(run(&mut core, &Command::GetDocumentSnapshot));
@@ -166,6 +200,7 @@ fn bench(segment_count: u32) {
     println!("  発話の分割          {}", stats(split));
     println!("  発話の結合          {}", stats(merge));
     println!("  話者の割り当て      {}", stats(speaker));
+    println!("  全発話の一括置換    {replace_all:.3?}（1 回）");
     println!("  文書全体の取得      {}", stats(snapshot));
 }
 

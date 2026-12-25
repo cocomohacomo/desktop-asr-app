@@ -2,7 +2,7 @@
 
 use domain::testing::{aligned, chunk, doc, range, s, seg, sp, standard, texts, with_speakers};
 use domain::{ErrorKind, SpeakerSpan, TextPosition, TextRange};
-use editing::{delete, insert, replace};
+use editing::{SegmentReplacements, delete, insert, replace};
 
 fn at(segment: u32, offset: usize) -> TextPosition {
     TextPosition::new(s(segment), offset)
@@ -243,4 +243,66 @@ fn 文字編集したsegmentは編集済みになる() {
     assert!(!edited.segments()[1].is_edited());
     let deleted = delete(&d, span((1, 4), (2, 1))).unwrap().document;
     assert!(deleted.segments()[..2].iter().all(|x| x.is_edited()));
+}
+
+#[test]
+fn まとめた置換は1つずつ適用したときと同じ文書になる() {
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+    const WORDS: [Option<&str>; 5] = [
+        None,
+        Some("雨"),
+        Some("か\u{3099}き"),
+        Some(""),
+        Some("長い語"),
+    ];
+
+    let mut rng = StdRng::seed_from_u64(20_261_225);
+    let (mut accepted, mut rejected) = (0, 0);
+    for _ in 0..500 {
+        let base = doc(
+            vec![chunk(1, 0, 200), chunk(2, 200, 400)],
+            (0..4)
+                .map(|n| {
+                    let start = u64::from(n) * 100;
+                    aligned(n + 1, start, start + 100, "今日は晴れ", Some(sp('a')))
+                })
+                .collect(),
+        );
+        let mut expected = Ok(base.clone());
+        let mut batch = SegmentReplacements::new(&base);
+        let mut actual = Ok(());
+        for _ in 0..rng.random_range(1..8) {
+            // 無い発話・範囲の外・本文を全部消す操作も混ぜる。
+            let (id, from) = (rng.random_range(1..=5), rng.random_range(0..5));
+            let range = span((id, from), (id, rng.random_range(0..=6)));
+            let input = WORDS[rng.random_range(0..WORDS.len())];
+            expected = expected.and_then(|d| {
+                match input {
+                    Some(input) => replace(&d, range, input),
+                    None => delete(&d, range),
+                }
+                .map(|r| r.document)
+            });
+            actual = actual.and_then(|()| batch.apply(range, input));
+        }
+        match (expected, actual.and_then(|()| batch.finish())) {
+            (Ok(expected), Ok(actual)) => {
+                assert_eq!(expected.segments(), actual.segments());
+                assert_eq!(expected.chunks(), actual.chunks());
+                // 触れていない発話は同じ実体のまま（差分に入れない）。
+                for edited in actual.segments().iter().filter(|s| !s.is_edited()) {
+                    let original = base.segment(edited.id()).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(edited, original));
+                }
+                accepted += 1;
+            }
+            (Err(expected), Err(actual)) => {
+                assert_eq!(expected.kind, actual.kind);
+                rejected += 1;
+            }
+            (expected, actual) => panic!("{expected:?} / {actual:?}"),
+        }
+    }
+    assert!(accepted > 50 && rejected > 50, "{accepted} / {rejected}");
 }

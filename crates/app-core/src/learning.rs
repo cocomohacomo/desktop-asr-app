@@ -7,6 +7,8 @@
 //! - ひらがなを含む修正（送り仮名・助詞の直し）、1 文字の語、すでに辞書・ホットワードに
 //!   ある語は候補にしない。
 
+use std::collections::{HashMap, HashSet};
+
 use contract::{CoreEvent, Id16};
 use domain::TranscriptDocument;
 use store::{COMMON_DICTIONARY, MAX_TEXT_CHARS};
@@ -83,12 +85,13 @@ impl Core {
             return Vec::new();
         }
         let mut events = Vec::new();
-        let mut seen: Vec<&Id16> = Vec::new();
+        let mut seen: HashSet<&Id16> = HashSet::new();
+        // 一括置換では同じ候補が発話の数だけ出る。辞書を読むのは候補ごとに 1 回にする。
+        let mut known: HashMap<(String, String), bool> = HashMap::new();
         for id in segment_ids {
-            if seen.contains(&id) {
+            if !seen.insert(id) {
                 continue;
             }
-            seen.push(id);
             let Some(segment_id) = domain::SegmentId::parse(&id.0) else {
                 continue;
             };
@@ -98,9 +101,14 @@ impl Core {
             ) else {
                 continue;
             };
-            if let Some((term, wrong)) = suggest(old.text(), new.text())
-                && !self.knows_term(&term, &wrong)
-            {
+            let Some(candidate) = suggest(old.text(), new.text()) else {
+                continue;
+            };
+            let is_known = *known
+                .entry(candidate.clone())
+                .or_insert_with(|| self.knows_term(&candidate.0, &candidate.1));
+            if !is_known {
+                let (term, wrong) = candidate;
                 events.push(CoreEvent::TermSuggested {
                     segment_id: id.clone(),
                     term,

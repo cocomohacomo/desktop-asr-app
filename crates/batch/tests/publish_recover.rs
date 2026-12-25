@@ -292,3 +292,21 @@ fn 状態と投入順を保つ() {
     assert_eq!(db.jobs().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+#[test]
+fn 次の_job_は待機か中断のうち投入が最も早いもの() {
+    let s = setup("next-runnable");
+    let mut db = JobDb::open(&s.db_path).unwrap();
+    assert_eq!(db.next_runnable().unwrap(), None);
+    let ids: Vec<String> = (0..4).map(|_| s.enqueue(&mut db)).collect();
+    db.set_state(&ids[0], JobState::Failed, Some("読めません"))
+        .unwrap();
+    db.start(&ids[1]).unwrap();
+    db.set_state(&ids[2], JobState::Interrupted, None).unwrap();
+    let next = |db: &JobDb| db.next_runnable().unwrap().map(|job| job.id);
+    assert_eq!(next(&db).as_deref(), Some(ids[2].as_str()));
+    db.set_state(&ids[2], JobState::Cancelled, None).unwrap();
+    assert_eq!(next(&db).as_deref(), Some(ids[3].as_str()));
+    db.start(&ids[3]).unwrap();
+    assert_eq!(next(&db), None);
+}

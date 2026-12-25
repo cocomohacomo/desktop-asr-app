@@ -12,6 +12,7 @@ domain.workspace = true
 
 [dev-dependencies]
 domain = { workspace = true, features = ["test-support"] }
+rand.workspace = true
 
 [lints]
 workspace = true

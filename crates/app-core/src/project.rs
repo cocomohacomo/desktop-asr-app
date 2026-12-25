@@ -426,6 +426,7 @@ impl Core {
         }
 
         let edits_before = self.project.edits;
+        let shown_before = self.shown_state();
         // apply_final intentionally ignores ordinary callbacks once cancellation starts.
         // This path is narrower: the durable receipt proves the callback was accepted
         // before cancellation, so temporarily expose the still-owned job while applying it.
@@ -448,9 +449,30 @@ impl Core {
         if self.project.edits == edits_before {
             self.mark_changed();
         }
-        events.push(self.status_event());
-        events.push(self.project_event());
+        self.settle_shown_state(&shown_before, &mut events);
         Ok((true, events))
+    }
+
+    fn shown_state(&self) -> [CoreEvent; 2] {
+        [self.status_event(), self.project_event()]
+    }
+
+    /// 記録 1 件の反映の終わりに、変わっていれば今の状態とプロジェクトの情報を 1 度だけ知らせる。
+    ///
+    /// 話者・計測など、画面に何も変わらない記録が 1 発話に何件も届く。そのたびに送ると、
+    /// 受けた画面が全体を描き直す。
+    fn settle_shown_state(&self, before: &[CoreEvent; 2], events: &mut Vec<CoreEvent>) {
+        let sent = events.len();
+        events.retain(|event| {
+            !matches!(
+                event,
+                CoreEvent::StatusChanged { .. } | CoreEvent::ProjectChanged { .. }
+            )
+        });
+        let shown = self.shown_state();
+        if events.len() < sent || shown != *before {
+            events.extend(shown);
+        }
     }
 
     /// Open a restart plan only for the exact persisted binding and semantic content epoch.
@@ -946,6 +968,7 @@ impl Core {
             cancelling: false,
         });
         let edits_before = self.project.edits;
+        let shown_before = self.shown_state();
         let document_revision_before = self.document_revision();
         let speakers_before = self.speakers.clone();
         let mut events = self.apply_delivery(Delivery::Event(event));
@@ -964,8 +987,7 @@ impl Core {
         if self.project.edits == edits_before {
             self.mark_changed();
         }
-        events.push(self.status_event());
-        events.push(self.project_event());
+        self.settle_shown_state(&shown_before, &mut events);
         Ok((true, events))
     }
 

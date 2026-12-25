@@ -38,6 +38,7 @@ mod playback;
 mod project;
 mod project_metadata;
 pub mod projection;
+mod projector;
 mod recognition;
 mod recording;
 mod recovery;

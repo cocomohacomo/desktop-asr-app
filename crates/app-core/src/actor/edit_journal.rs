@@ -188,14 +188,16 @@ impl JournalState {
         let Some(writer) = self.writer.take() else {
             return EditJournalWriterWait::NoWriter;
         };
-        match super::join_worker_outcome_within(writer, deadline) {
-            super::WorkerOutcome::Finished(result) => EditJournalWriterWait::Finished(result),
+        match super::shutdown::join_worker_outcome_within(writer, deadline) {
+            super::shutdown::WorkerOutcome::Finished(result) => {
+                EditJournalWriterWait::Finished(result)
+            }
             // panic した書き手はもう書かない。失敗として扱い、終了時に書き直させる
             // （期限切れと同じに扱うと、書けていない世代を記録済みと見なしてしまう）。
-            super::WorkerOutcome::Panicked => {
+            super::shutdown::WorkerOutcome::Panicked => {
                 EditJournalWriterWait::Finished(Err("編集の記録スレッドが異常終了しました".into()))
             }
-            super::WorkerOutcome::TimedOut => EditJournalWriterWait::TimedOut,
+            super::shutdown::WorkerOutcome::TimedOut => EditJournalWriterWait::TimedOut,
         }
     }
 }
