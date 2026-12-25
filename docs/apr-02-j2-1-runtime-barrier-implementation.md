@@ -13,14 +13,14 @@ This change implements the pre-recognition-start persistence barrier. It does no
 5. Insert the binding into Core preserved metadata.
 6. Start the existing project snapshot save worker with `SavePurpose::RecognitionStart(token)`.
 7. Keep semantic ASR events gated while the save is pending.
-8. On the matching save completion, require `SaveDurability::Confirmed` and revalidate the pending token, project path/ID, Core revision, job/generation, engine generation, active journal/session, and binding.
+8. On the matching save completion, require `SaveDurability::is_usable_boundary` and revalidate the pending token, project path/ID, Core revision, job/generation, engine generation, active journal/session, and binding.
 9. Only then start the audio feeder and release the semantic event gate.
 
 Ordinary saves retain their existing save-completion behavior. Rerecognition without journal events remains on the existing path.
 
 ## Failure and cancellation behavior
 
-- Save errors, `Unconfirmed`, or `DirectorySyncUnavailable` never start the feeder.
+- Save errors or `Unconfirmed` never start the feeder. `DirectorySyncUnavailable` does (2026-12-25, see "Platform durability").
 - Stale completion tokens never start the feeder.
 - Project/job/engine/journal/binding identity mismatch never starts the feeder.
 - Pending cancellation and shutdown close the journal handle only after the recognizer callback queue is drained; journal and owner files are retained.
@@ -29,7 +29,11 @@ Ordinary saves retain their existing save-completion behavior. Rerecognition wit
 
 ## Platform durability
 
-The barrier deliberately accepts only `SaveDurability::Confirmed`. In particular, Windows `DirectorySyncUnavailable` is not treated as confirmed durability. If the platform cannot flush the containing directory, full journal-backed recognition remains fail-closed rather than silently weakening the guarantee. A Windows durability implementation/acceptance test remains a release prerequisite.
+2026-12-25 変更: `DirectorySyncUnavailable`（ファイル本体の同期・読み直しての照合・置き換えは終わり、フォルダの同期だけを OS か保存先が受け付けない）でも認識を始める。以前は `Confirmed` だけを認めたため、共有フォルダーに保存したプロジェクトでは文字起こしが一切できなかった。終了の境界と、起動後の復旧の 2 回の保存も同じ扱い（`SaveDurability::is_usable_boundary`）。
+
+- 失いうるもの: 保存の直後にその PC かファイルサーバーの電源が落ちると、名前の置き換えが戻り、.vdoc が 1 つ前の版になることがある。そのときは自動の復旧の対象にならず、文字起こしをやり直す。元の音声ファイルは変えない。アプリだけの異常終了では起きない。
+- 認識イベントのジャーナルは 1 件ごとにファイルを同期するので、この変更の影響を受けない。
+- 同期を試みて入出力の失敗が返った `Unconfirmed` では、これまでどおり始めない（通知は `asrStartNotSaved`）。
 
 ## Cursor UI integration
 

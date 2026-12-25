@@ -93,7 +93,7 @@ The first backend orchestration slice is now implemented on `feat/j5-restart-rec
 - Sequential replay is bounded to 128 records per actor turn and mutating commands are gated while recovery is pending.
 - Initial full-journal validation remains synchronous on the actor thread. Profile large journals before production merge; move validation to a worker only if measured mailbox latency is material.
 - Actor integration coverage now includes success, dirty-project rejection, replay semantic failure, boundary-save failure, final-save failure, duplicate recovery invocation, and stale project-open completion.
-- Recovery remains fail-closed unless the containing directory entry is confirmed durable. The Windows directory-flush path now requests write access as required by `FlushFileBuffers`; the Windows CI integration tests verify whether this removes the platform limitation.
+- (2026-12-25: `DirectorySyncUnavailable` is now accepted; see apr-02-j2-1 "Platform durability".) Recovery remains fail-closed unless the containing directory entry is confirmed durable. The Windows directory-flush path now requests write access as required by `FlushFileBuffers`; the Windows CI integration tests verify whether this removes the platform limitation.
 - Latest `main` is reconciled into the branch; the J3/J4/J5 series is now one PR against `main`, preserving Cursor-owned UI files.
 - Require final rustfmt, Clippy, Linux/Windows Rust tests, and Frontend CI on the current reconciled head.
 

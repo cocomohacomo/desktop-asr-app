@@ -540,6 +540,8 @@ impl Actor {
                 let result = crate::fault::point("project.save_write")
                     .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
                     .and_then(|()| vdoc::save(&request.target, &request.snapshot));
+                #[cfg(test)]
+                let result = super::save_durability_tests::inject(&request.target, result);
                 // 保存した音声の手元の写し（既にあれば大きさを見るだけ）。
                 let cached = match (&result, &cache) {
                     (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
