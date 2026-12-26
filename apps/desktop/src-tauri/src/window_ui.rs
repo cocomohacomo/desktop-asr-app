@@ -13,6 +13,8 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
+use crate::hung_page;
+
 /// 主のウィンドウ。
 pub const MAIN: &str = "main";
 /// 録音のミニウィンドウ。
@@ -31,6 +33,14 @@ pub const CLOSE_REQUESTED: &str = "app-close-requested";
 pub struct CloseGuard {
     active: AtomicBool,
     confirmed: AtomicBool,
+}
+
+impl CloseGuard {
+    /// 画面を作り直す: 新しい画面が引き受けるまでは、起動した直後と同じに扱う。
+    pub fn reset(&self) {
+        self.active.store(false, Ordering::Release);
+        self.confirmed.store(false, Ordering::Release);
+    }
 }
 
 /// 画面が閉じる前の確認を引き受ける・やめる。
@@ -64,6 +74,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             if guard.active.load(Ordering::Acquire) && !guard.confirmed.load(Ordering::Acquire) {
                 api.prevent_close();
                 let _ = app.emit_to(MAIN, CLOSE_REQUESTED, ());
+                // 画面が固まっていて受け取れないときは、本体が確認する。
+                hung_page::close_requested(app);
             }
         }
         WindowEvent::Destroyed => {

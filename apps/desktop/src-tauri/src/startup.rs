@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::{applog, window_ui};
 
 /// 主の画面を、中身を読み終えるまで隠しておくか（起動中の窓を出せる OS だけ）。
-pub const HIDE_UNTIL_LOADED: bool = cfg!(windows);
+const HIDE_UNTIL_LOADED: bool = cfg!(windows);
 
 /// 中身を読み終えた知らせが来なくても、主の画面を出すまでの時間。
 const SHOW_ANYWAY: Duration = Duration::from_secs(20);
@@ -82,6 +82,11 @@ pub fn wait_for_page() {
     let _ = changed
         .wait_timeout_while(loaded, PAGE_WAIT, |loaded| !*loaded)
         .unwrap_or_else(PoisonError::into_inner);
+}
+
+/// 主の画面を隠して作るか。いちど出した後に作り直す画面は隠さない（[`reveal`] は最初の 1 回だけ）。
+pub fn hide_until_loaded() -> bool {
+    HIDE_UNTIL_LOADED && !SHOWN.load(Ordering::Acquire)
 }
 
 /// 主の画面を出し、起動中の窓を閉じる（最初の 1 回だけ）。

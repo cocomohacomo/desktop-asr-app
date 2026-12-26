@@ -67,6 +67,8 @@ export function createTauriBackend(): Backend {
       let active = true;
       let unlisten: (() => void) | undefined;
       void listen("app-close-requested", () => {
+        // 受け取ったことを先に返す（返事が無いと、本体が「画面が応答していません」を出す）。
+        void Promise.resolve(invoke("close_request_received")).catch(() => {});
         if (active) handler();
       })
         .then(async (fn) => {

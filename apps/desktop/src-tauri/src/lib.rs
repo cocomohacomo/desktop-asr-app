@@ -3,6 +3,7 @@
 mod about;
 mod applog;
 mod export_file;
+mod hung_page;
 mod launch_files;
 #[cfg(target_os = "linux")]
 mod linux_render;
@@ -837,16 +838,17 @@ fn unsubscribe_stream(state: State<'_, CoreState>, subscription_id: u64) {
 
 /// 主のウィンドウを開く（設定は tauri.conf.json、`create: false` にしてここで作る）。
 /// 持ち運び版では 画面（`WebView2`）の利用者データも `data/webview` に置き、PC に残さない。
-fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<()> {
+/// 画面が固まって作り直すときも、同じ作り方をする（`hung_page`）。
+fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
-    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-    if let Some(dir) = portable {
-        builder = builder.data_directory(dir.join("webview"));
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
+    if let Some(dir) = &app.state::<window_ui::WebviewData>().0 {
+        builder = builder.data_directory(dir.clone());
     }
     // 起動中の窓を出せる OS では、中身を読み終えるまで主の画面を隠しておく（白い画面を見せない）。
-    if startup::HIDE_UNTIL_LOADED {
+    if startup::hide_until_loaded() {
         builder = builder.visible(false);
     }
     builder
@@ -913,6 +915,8 @@ pub fn run() {
             app.manage(about.clone());
             // コアの準備は裏で進め、主のスレッドはすぐに画面を作り始める。
             let core = start_core(data_dir, bundled, move |asr| about.set_asr(asr));
+            app.manage(hung_page::HungPage::default());
+            hung_page::watch_recording(app.handle(), &core);
             app.manage(CoreState(Arc::new(core)));
             app.manage(window_ui::WebviewData(
                 portable.as_ref().map(|dir| dir.join("webview")),
@@ -920,7 +924,7 @@ pub fn run() {
             app.manage(export_file::ExportGrants::default());
             app.manage(window_ui::CloseGuard::default());
             // 画面はコアの状態を使うので、すべて用意してから作る。
-            open_main_window(app, portable.as_deref())?;
+            open_main_window(app.handle())?;
             startup::mark("画面の枠");
             Ok(())
         })
@@ -945,12 +949,23 @@ pub fn run() {
             window_ui::notify,
             window_ui::set_close_guard,
             window_ui::confirm_close,
+            hung_page::close_request_received,
             launch_files::take_launch_files
         ])
         .on_window_event(window_ui::on_window_event)
         .build(tauri::generate_context!())
         .expect("アプリを起動できません")
         .run(|app, event| {
+            // 固まった画面を作り直す間は、ウィンドウが無くなっても終わらせない。
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = &event
+                && app
+                    .try_state::<hung_page::HungPage>()
+                    .is_some_and(|page| page.reopening())
+            {
+                api.prevent_exit();
+            }
             // 終了時にコアを明示的に止める（録音の末尾・未保存の編集の記録・バックアップ・ロックの解放）。
             // Tauri は終了時に管理中の状態を破棄しないので、CoreHandle の Drop は呼ばれない。
             if let tauri::RunEvent::Exit = event

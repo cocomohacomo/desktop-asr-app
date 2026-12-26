@@ -28,5 +28,9 @@ tauri-plugin-dialog = "2"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
 tauri-plugin-notification = "2"
 
+# 固まった画面用プロセスを終わらせるために使う（版は tauri が使うものと同じ）。
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "=3.1.0", default-features = false }
+
 [lints]
 workspace = true

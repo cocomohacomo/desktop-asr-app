@@ -51,3 +51,17 @@ describe("onOpenFiles（REV5-003）", () => {
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("onCloseRequested", () => {
+  it("確認を出す前に、閉じる操作を受け取ったことを本体へ返す", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockReset();
+    const order: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      order.push(command);
+    });
+    createTauriBackend().onCloseRequested!(() => order.push("handler"));
+    emit!();
+    expect(order).toEqual(["close_request_received", "handler"]);
+  });
+});

@@ -34,6 +34,12 @@ pub fn prepare() {
     eprintln!("desktop-asr: 画面の描画を CPU に切り替えられません（{error}）");
 }
 
+/// 固まった画面用プロセスを終わらせる（ウィンドウを閉じても、回り続けるプロセスは残ることがある）。
+pub fn end_page_process(window: &tauri::WebviewWindow) {
+    use webkit2gtk::WebViewExt;
+    let _ = window.with_webview(|webview| webview.inner().terminate_web_process());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
