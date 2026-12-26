@@ -86,4 +86,4 @@ $start = @{ FilePath = $exe; WorkingDirectory = $app }
 if ($Document) { $start.ArgumentList = '"{0}"' -f (Resolve-Path -LiteralPath $Document).ProviderPath }
 Start-Process @start
 $version = Read-Info $info
-if ($version) { Write-Host "起動しました ($($version.commit.Substring(0, 7)))" }
+if ($version -and $running.Count -eq 0) { Write-Host "起動しました ($($version.commit.Substring(0, 7)))" }
