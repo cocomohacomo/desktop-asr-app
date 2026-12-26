@@ -8,7 +8,8 @@ export interface SpeakerNameEditorProps {
   speakers: readonly SpeakerView[];
   colors: ReadonlyMap<string, number>;
   onCommit: (name: string) => void;
-  onCancel: () => void;
+  /** 取り消し。escaped は Esc で閉じたとき true（外へ出ただけなら false）。 */
+  onCancel: (escaped: boolean) => void;
 }
 
 /**
@@ -38,10 +39,10 @@ export function SpeakerNameEditor({
     done.current = true;
     onCommit(name);
   };
-  const cancel = () => {
+  const cancel = (escaped: boolean) => {
     if (done.current) return;
     done.current = true;
-    onCancel();
+    onCancel(escaped);
   };
 
   return (
@@ -57,7 +58,7 @@ export function SpeakerNameEditor({
           setValue(event.target.value);
           setActive(-1);
         }}
-        onBlur={cancel}
+        onBlur={() => cancel(false)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           const key = event.key;
@@ -86,7 +87,7 @@ export function SpeakerNameEditor({
           if (key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            cancel();
+            cancel(true);
           }
         }}
       />

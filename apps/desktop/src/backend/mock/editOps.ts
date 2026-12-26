@@ -126,7 +126,11 @@ function crossSegmentEdit(
   });
   const insert: SegmentView[] = [];
   if (firstText !== "") insert.push(edited(targets[0]!, firstText));
-  if (tail !== "") insert.push(edited(targets.at(-1)!, tail));
+  if (tail !== "") {
+    // 段落の境目ごと消したら前につながる。段落の先頭が消えたら、残りが先頭を継ぐ。
+    const paragraph = firstText === "" ? targets[0]!.paragraph : undefined;
+    insert.push({ ...edited(targets.at(-1)!, tail), paragraph });
+  }
   const baseRevision = document.docRevision;
   const afterId = from > 0 ? document.segments[from - 1]!.id : null;
   const segments = [
@@ -178,6 +182,121 @@ function splitChunkAt(
   return { chunks: next };
 }
 
+/** 発話を offset（書記素）で 2 つに分ける。コアと同じく両側に新しい ID を付ける。 */
+function splitAt(
+  document: DocumentView,
+  segment: SegmentView,
+  offset: number,
+  mutators: EditMutators,
+): { chunks: ChunkView[]; left: SegmentView; right: SegmentView } {
+  const parts = graphemes(segment.text);
+  const mid = Math.floor((segment.start + segment.end) / 2);
+  // 話者の区間は分けた位置で切る（左右それぞれの位置に詰め直す）。
+  const sliceSpans = (from: number, to: number) => {
+    const out = segment.speakerSpans
+      .map((span) => ({
+        from: Math.max(span.from, from) - from,
+        to: Math.min(span.to, to) - from,
+        speakerId: span.speakerId,
+      }))
+      .filter((span) => span.to > span.from);
+    return out.length > 0
+      ? out
+      : [{ from: 0, to: to - from, speakerId: segment.speakerSpans[0]?.speakerId ?? null }];
+  };
+  const chunks = splitChunkAt(document.chunks, mid)?.chunks ?? document.chunks;
+  const chunkIdsFor = (start: number, end: number) =>
+    chunks
+      .filter((chunk) => chunk.start < end && start < chunk.end)
+      .map((chunk) => chunk.id);
+  const half = { ...segment, suggestions: [], autoReplaced: undefined, editProtected: true };
+  return {
+    chunks,
+    left: {
+      ...half,
+      id: newSegmentId(mutators),
+      text: joinGraphemes(parts.slice(0, offset)),
+      end: mid,
+      chunkIds: chunkIdsFor(segment.start, mid),
+      speakerSpans: sliceSpans(0, offset),
+    },
+    right: {
+      ...half,
+      id: newSegmentId(mutators),
+      text: joinGraphemes(parts.slice(offset)),
+      start: mid,
+      chunkIds: chunkIdsFor(mid, segment.end),
+      speakerSpans: sliceSpans(offset, parts.length),
+      heading: undefined,
+      note: undefined,
+      paragraph: undefined,
+    },
+  };
+}
+
+function newSegmentId(mutators: EditMutators): string {
+  const next = id("s", mutators.nextSegmentSerial());
+  mutators.bumpSegmentSerial();
+  return next;
+}
+
+function withSpeaker(segment: SegmentView, speakerId: string | null): SegmentView {
+  const to = graphemes(segment.text).length;
+  return { ...segment, speakerSpans: [{ from: 0, to, speakerId }] };
+}
+
+/** 発話の並びを置き換えて、変わった範囲だけを更新として届ける。 */
+function commitSegments(
+  mutators: EditMutators,
+  label: string,
+  segments: SegmentView[],
+  chunks?: ChunkView[],
+): void {
+  const document = mutators.getDocument();
+  const before = document.segments;
+  let head = 0;
+  while (head < before.length && before[head] === segments[head]) head += 1;
+  let tail = 0;
+  while (
+    tail < before.length - head &&
+    tail < segments.length - head &&
+    before[before.length - 1 - tail] === segments[segments.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  const baseRevision = document.docRevision;
+  const docRevision = baseRevision + 1;
+  mutators.pushHistory(label);
+  mutators.setDocument({
+    ...document,
+    chunks: chunks ?? document.chunks,
+    segments,
+    docRevision,
+  });
+  mutators.markDirty();
+  mutators.emitAll([
+    {
+      type: "DocumentPatch",
+      patch: {
+        baseRevision,
+        docRevision,
+        ...(chunks
+          ? { chunkBlock: { at: 0, remove: document.chunks.length, insert: chunks } }
+          : {}),
+        segmentBlocks: [
+          {
+            afterId: before[head - 1]?.id ?? null,
+            removeIds: before.slice(head, before.length - tail).map((s) => s.id),
+            insert: segments.slice(head, segments.length - tail),
+          },
+        ],
+      },
+    },
+    mutators.undoEvent(),
+    { type: "StatusChanged", status: structuredClone(mutators.getStatus()) },
+  ]);
+}
+
 export function handleEditCommand(
   command: Command,
   mutators: EditMutators,
@@ -190,7 +309,7 @@ export function handleEditCommand(
   ) {
     return crossSegmentEdit(command, mutators);
   }
-  if (command.type === "SplitSegment") {
+  if (command.type === "SplitSegment" || command.type === "BreakParagraph") {
     const document = mutators.getDocument();
     const stale = rejectStale(command.baseDocRevision, document.docRevision);
     if (stale) return stale;
@@ -212,94 +331,60 @@ export function handleEditCommand(
         message: "再認識中のため操作できません。",
       };
     }
-    const parts = graphemes(segment.text);
-    if (command.at.offset <= 0 || command.at.offset >= parts.length) {
-      return {
-        status: "rejected",
-        code: "SplitAtEdge",
-        message: "発話の端では分割できません。",
-      };
+    const breaks = command.type === "BreakParagraph";
+    const speakers = breaks ? command.speakers : undefined;
+    const offset = command.at.offset;
+    let chunks = document.chunks;
+    let parts: SegmentView[];
+    if (breaks && offset === 0) {
+      parts = [segment];
+    } else {
+      const length = graphemes(segment.text).length;
+      if (offset <= 0 || offset >= length) {
+        return {
+          status: "rejected",
+          code: "SplitAtEdge",
+          message: "発話の端では分割できません。",
+        };
+      }
+      const split = splitAt(document, segment, offset, mutators);
+      chunks = split.chunks;
+      parts = [split.left, split.right];
+      if (speakers) parts[0] = withSpeaker(split.left, speakers.before);
     }
-    const leftText = joinGraphemes(parts.slice(0, command.at.offset));
-    const rightText = joinGraphemes(parts.slice(command.at.offset));
-    const mid = Math.floor((segment.start + segment.end) / 2);
-    // 話者の区間は分けた位置で切る（左右それぞれの位置に詰め直す）。
-    const cut = command.at.offset;
-    const sliceSpans = (from: number, to: number) => {
-      const out = segment.speakerSpans
-        .map((span) => ({
-          from: Math.max(span.from, from) - from,
-          to: Math.min(span.to, to) - from,
-          speakerId: span.speakerId,
-        }))
-        .filter((span) => span.to > span.from);
-      return out.length > 0
-        ? out
-        : [{ from: 0, to: to - from, speakerId: segment.speakerSpans[0]?.speakerId ?? null }];
-    };
-    const chunkSplit = splitChunkAt(document.chunks, mid);
-    const chunks = chunkSplit?.chunks ?? document.chunks;
-    const chunkIdsFor = (start: number, end: number) =>
-      chunks
-        .filter((chunk) => chunk.start < end && start < chunk.end)
-        .map((chunk) => chunk.id);
-    const left: SegmentView = {
-      ...segment,
-      text: leftText,
-      end: mid,
-      chunkIds: chunkIdsFor(segment.start, mid),
-      speakerSpans: sliceSpans(0, cut),
-      suggestions: [],
-      autoReplaced: undefined,
-      editProtected: true,
-    };
-    const rightId = id("s", mutators.nextSegmentSerial());
-    mutators.bumpSegmentSerial();
-    const right: SegmentView = {
-      ...segment,
-      id: rightId,
-      text: rightText,
-      start: mid,
-      chunkIds: chunkIdsFor(mid, segment.end),
-      speakerSpans: sliceSpans(cut, parts.length),
-      suggestions: [],
-      autoReplaced: undefined,
-      editProtected: true,
-    };
-    const baseRevision = document.docRevision;
-    const afterId = index > 0 ? document.segments[index - 1]!.id : null;
-    const segments = [...document.segments];
-    segments.splice(index, 1, left, right);
-    mutators.pushHistory("発話分割");
-    mutators.setDocument({
-      ...document,
-      chunks,
-      segments,
-      docRevision: baseRevision + 1,
-    });
-    mutators.markDirty();
-    mutators.emitAll([
-      {
-        type: "DocumentPatch",
-        patch: {
-          baseRevision,
-          docRevision: baseRevision + 1,
-          chunkBlock: { at: 0, remove: document.chunks.length, insert: chunks },
-          segmentBlocks: [
-            {
-              afterId,
-              removeIds: [segment.id],
-              insert: [left, right],
-            },
-          ],
-        },
-      },
-      mutators.undoEvent(),
-      {
-        type: "StatusChanged",
-        status: structuredClone(mutators.getStatus()),
-      },
-    ]);
+    const after = parts.length - 1;
+    parts[after] = speakers
+      ? withSpeaker(parts[after]!, speakers.after)
+      : breaks
+        ? { ...parts[after]!, paragraph: true }
+        : parts[after]!;
+    const following = new Set(speakers?.following ?? []);
+    const segments = document.segments.flatMap((s, i) =>
+      i === index
+        ? parts
+        : following.has(s.id)
+          ? [withSpeaker(s, speakers!.after)]
+          : [s],
+    );
+    commitSegments(mutators, breaks ? "改段落" : "発話分割", segments, chunks);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "JoinParagraph") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const targets = new Set(command.segmentIds);
+    const first = command.segmentIds[0];
+    commitSegments(
+      mutators,
+      "段落をつなげる",
+      document.segments.map((s) => {
+        if (!targets.has(s.id)) return s;
+        const next = withSpeaker(s, command.speakerId);
+        return s.id === first ? { ...next, paragraph: undefined } : next;
+      }),
+    );
     return { status: "accepted" };
   }
 
@@ -348,6 +433,7 @@ export function handleEditCommand(
     const text = targets.map((s) => s.text).join("");
     const merged: SegmentView = {
       ...first,
+      id: newSegmentId(mutators),
       text,
       end: targets.at(-1)!.end,
       chunkIds: [...new Set(targets.flatMap((s) => s.chunkIds))],

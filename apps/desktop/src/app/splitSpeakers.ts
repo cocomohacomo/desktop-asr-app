@@ -34,7 +34,8 @@ export function dominantSpeaker(
   return best;
 }
 
-type Seg = Pick<SegmentView, "id" | "speakerSpans">;
+type Seg = Pick<SegmentView, "id" | "speakerSpans"> &
+  Partial<Pick<SegmentView, "heading" | "paragraph">>;
 
 /** いまの話者と違う話者の見当（無ければ undefined）。 */
 export function otherSpeakerGuess(
@@ -84,12 +85,14 @@ export function planSplitSpeakers(
   return { left, right: other, guessed: true };
 }
 
-/** index の発話より後ろで、同じ段落（同じ話者が続く範囲）に入る発話の id。 */
+/** index の発話より後ろで、同じ段落（同じ話者が続き、見出し・改段落の印の無い範囲）に入る発話の id。 */
 export function paragraphTail(segments: readonly Seg[], index: number): string[] {
   const key = segments[index] ? segmentSpeakerKey(segments[index]) : undefined;
   const out: string[] = [];
   for (let i = index + 1; i < segments.length; i += 1) {
-    if (segmentSpeakerKey(segments[i]!) !== key) break;
+    const next = segments[i]!;
+    if (key === "mixed" || segmentSpeakerKey(next) !== key) break;
+    if (next.heading || next.paragraph) break;
     out.push(segments[i]!.id);
   }
   return out;

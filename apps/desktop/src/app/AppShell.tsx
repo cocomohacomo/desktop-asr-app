@@ -1,3 +1,4 @@
+import { isBrowserKey } from "./keyboardShortcuts.ts";
 import {
   CONTRACT_VERSION,
   type Command,
@@ -126,6 +127,15 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (ok) next();
     });
   };
+  // 読み込み直しや印刷など、ブラウザの部品のキーで画面を失わないようにする（編集画面は自前で止める）。
+  useEffect(() => {
+    if (screen === "editor") return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isBrowserKey(event)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [screen]);
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
     return backend.onCloseRequested(async () => {

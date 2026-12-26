@@ -280,16 +280,6 @@ fn ドメインの拒否理由を契約のコードで返す() {
             RejectCode::MergeNotAdjacent,
         ),
         (
-            Command::CommitSegmentEdit {
-                base_doc_revision: 1,
-                ops: vec![TextOp::Replace {
-                    range: span((1, 0), (2, 3)),
-                    text: "新".into(),
-                }],
-            },
-            RejectCode::NoTargetSegment,
-        ),
-        (
             // 未確定編集の対象外Segmentへの編集（ADR-0002 I-8）
             Command::CommitSegmentEdit {
                 base_doc_revision: 1,
@@ -626,4 +616,64 @@ fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件
         record_changes: None,
     });
     assert_eq!(code(&result), Some(RejectCode::InvalidSetting));
+}
+
+#[test]
+fn 改段落と段落の結合は1回の元に戻すで戻る() {
+    let document = doc(
+        vec![chunk(1, 0, 48_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('a'))),
+            aligned(3, 32_000, 48_000, "ijkl", Some(sp('b'))),
+        ],
+    );
+    let mut core = Core::new(
+        document,
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let id = |c: char| Some(Id16(c.to_string().repeat(16)));
+    let speaker_of =
+        |core: &Core, i: usize| core.view().segments[i].speaker_spans[0].speaker_id.clone();
+    // Enter: 話者はそのまま、後ろの発話に段落の印。
+    let command = Command::BreakParagraph {
+        base_doc_revision: 1,
+        at: pos(1, 2),
+        speakers: None,
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(texts(core.view()), "ab|cd|efgh|ijkl");
+    assert!(core.view().segments[1].paragraph);
+    assert_eq!(speaker_of(&core, 1), id('a'));
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(texts(core.view()), "abcd|efgh|ijkl");
+    // Shift+Enter: 分割と、後ろの発話・段落の残りの話者を 1 回で変える。
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(1, 2),
+        speakers: Some(contract::BreakSpeakers {
+            before: id('a'),
+            after: id('b'),
+            following: vec![sid(2)],
+        }),
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(speaker_of(&core, 0), id('a'));
+    assert_eq!(speaker_of(&core, 1), id('b'));
+    assert_eq!(speaker_of(&core, 2), id('b'));
+    assert!(!core.view().segments[1].paragraph);
+    core.execute(&Command::Undo);
+    assert_eq!(texts(core.view()), "abcd|efgh|ijkl");
+    assert_eq!(speaker_of(&core, 1), id('a'));
+    // Backspace: 段落の話者をそろえる。
+    let command = Command::JoinParagraph {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![sid(3)],
+        speaker_id: id('a'),
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(speaker_of(&core, 2), id('a'));
+    core.execute(&Command::Undo);
+    assert_eq!(speaker_of(&core, 2), id('b'));
 }

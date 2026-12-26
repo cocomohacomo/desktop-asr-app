@@ -2,6 +2,8 @@ import { ExportDialog, type ExportChoice } from "../components/ExportDialog.tsx"
 import { downloadBytes } from "./download.ts";
 import type {
   ChangeRecordView,
+  Command,
+  CommandResult,
   LeftoverView,
   RecordingState,
   RecoveryView,
@@ -45,8 +47,8 @@ import { SpeakerManager } from "../components/SpeakerManager.tsx";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
 import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
 import { primarySpeakerLabel } from "./speakerText.ts";
-import { findMatches, stepMatch } from "./findInText.ts";
-import { segmentSpeakerKey } from "./paragraphs.ts";
+import { findMatches, matchFrom, matchParts, stepMatch, type TextMatch } from "./findInText.ts";
+import { buildParagraphs, segmentSpeakerKey } from "./paragraphs.ts";
 import {
   planSpeakerRename,
   type SpeakerChange,
@@ -60,7 +62,12 @@ import {
   nextLoopMode,
   segmentAt,
 } from "./playbackMode.ts";
-import { Transcript } from "../components/Transcript.tsx";
+import {
+  Transcript,
+  type BodySelection,
+  type HistoryDirection,
+  type TranscriptApi,
+} from "../components/Transcript.tsx";
 import { loadTimelineZoom } from "./timelineView.ts";
 import {
   editorStateLabel,
@@ -79,7 +86,9 @@ import { decideEditKey } from "./editKeyPolicy.ts";
 import {
   keysLabel,
   resolveBindings,
+  isBrowserKey,
   isCleanSegmentTarget,
+  isRedoableTarget,
   isCommandCombo,
   isTypingTarget,
   shortcutActionFromEvent,
@@ -117,6 +126,9 @@ export interface MainEditorProps {
   /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
 }
+
+/** 段落の分かれ目だけが要る所で使う（話者名は見ない）。 */
+const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
  * APP-01〜07 Main Editor（v3.0: ヘッダー・縦タイムライン・引出線・段落の本文・ステータスバー）。
@@ -167,7 +179,7 @@ export function MainEditor({
     segmentIds: string[];
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
-  const savedRange = useRef<Range | null>(null);
+  const savedRange = useRef<BodySelection | null>(null);
   const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
   /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
   const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
@@ -290,10 +302,18 @@ export function MainEditor({
     [session.keyBindings],
   );
   const [editingDraft, setEditingDraft] = useState(false);
-  /** 元に戻す。未確定の入力があれば先に確定し、その入力から戻す（やり直しで復元できる）。 */
-  const undo = async () => {
-    if (commitDraftsRef.current && !(await commitDraftsRef.current())) return;
-    await session.run({ type: "Undo" });
+  /** 本文の選択・履歴の操作（Transcript が渡す）。 */
+  const textApi = useRef<TranscriptApi | null>(null);
+  const runHistory = (direction: HistoryDirection) => textApi.current?.history(direction);
+  /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
+  const runOnText = async (
+    command: Extract<Command, { baseDocRevision: number }>,
+  ): Promise<CommandResult> => {
+    if (commitDraftsRef.current && !(await commitDraftsRef.current())) {
+      return { status: "rejected", code: "PendingEdit", message: "入力を文書に入れられませんでした" };
+    }
+    const baseDocRevision = latestDocument.current?.docRevision ?? command.baseDocRevision;
+    return session.run({ ...command, baseDocRevision });
   };
   const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
   const previousSave = useRef<SaveSnapshot | undefined>(undefined);
@@ -434,7 +454,7 @@ export function MainEditor({
       ? "saving"
       : session.status?.save.state === "failed"
         ? "failed"
-        : session.status?.save.state === "dirty"
+        : session.status?.save.state === "dirty" || editingDraft
           ? "dirty"
           : "saved";
   const segments = session.document?.segments ?? [];
@@ -489,7 +509,7 @@ export function MainEditor({
   const assignSpeaker = (segmentIds: string[], speakerId: string | null) => {
     const doc = latestDocument.current;
     if (!doc || readOnly || saving || segmentIds.length === 0) return;
-    void session.run({
+    void runOnText({
       type: "AssignSpeaker",
       baseDocRevision: doc.docRevision,
       target: { kind: "segments", segmentIds },
@@ -522,13 +542,25 @@ export function MainEditor({
     else if (change.type === "rename") {
       void session.run({ type: "RenameSpeaker", speakerId: change.speakerId, name: change.name });
     } else {
-      void session.run({
+      void runOnText({
         type: "MergeSpeakers",
         baseDocRevision: doc.docRevision,
         sourceId: change.sourceId,
         targetId: change.targetId,
       });
     }
+  };
+  /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
+  const leftAt = useRef<BodySelection | null>(null);
+  const leaveText = () => {
+    leftAt.current = textApi.current?.selection() ?? null;
+  };
+  const returnToText = (segmentId: string | null) => {
+    const selection = leftAt.current;
+    leftAt.current = null;
+    if (selection && (!segmentId || selection.focus.segmentId === segmentId)) {
+      queueMicrotask(() => textApi.current?.select(selection));
+    } else if (segmentId) queueMicrotask(() => jumpToSegment(segmentId));
   };
   /** 確認のあと本文へ戻る（段落の先頭の発話へキャレット）。 */
   const backToText = (segmentId: string | undefined) => {
@@ -570,7 +602,7 @@ export function MainEditor({
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-    savedRange.current = range?.cloneRange() ?? null;
+    savedRange.current = textApi.current?.selection() ?? null;
     let rect = range?.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
       const host = activeSegmentId
@@ -600,9 +632,10 @@ export function MainEditor({
     queueMicrotask(() => restoreRange(range));
   };
 
+  const paragraphs = useMemo(() => buildParagraphs(segments, NO_NAMES), [segments]);
   const findMatchesList = useMemo(
-    () => findMatches(segments, find.query),
-    [find.query, segments],
+    () => (find.open ? findMatches(paragraphs, find.query) : []),
+    [find.open, find.query, paragraphs],
   );
   const findResults = useMemo(() => {
     if (!findList) return [];
@@ -614,84 +647,132 @@ export function MainEditor({
       return {
         time: seg ? formatShort(seg.start, rate) : "",
         before: graphemeSlice(text, Math.max(0, m.from - 12), m.from),
-        hit: graphemeSlice(text, m.from, m.to),
-        after: graphemeSlice(text, m.to, m.to + 24),
+        hit: matchParts(m)
+          .map((part) => (byId.get(part.segmentId)?.text ?? "").slice(part.from, part.to))
+          .join(""),
+        after: m.rest ? "" : graphemeSlice(text, m.to, m.to + 24),
       };
     });
   }, [findList, findMatchesList, segments, session.document?.audio?.sampleRate]);
-  /** 検索バーを開く前の本文の選択（一致を選ばずに閉じたら戻す）。 */
-  const findSavedRange = useRef<Range | null>(null);
-  const restoreRange = (range: Range | null) => {
-    if (!range) return;
-    const host = (
-      range.startContainer instanceof Element
-        ? range.startContainer
-        : range.startContainer.parentElement
-    )?.closest<HTMLElement>("[data-segment-text]");
-    if (!host?.isConnected) return;
-    host.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
+  /** 検索を始めた所の本文の選択（一致を選ばずに閉じたら戻す。最初の一致はここから探す）。 */
+  const findOrigin = useRef<BodySelection | null>(null);
+  const restoreRange = (selection: BodySelection | null) => {
+    if (selection) textApi.current?.select(selection);
   };
-  const showMatch = (index: number) => {
-    const match = findMatchesList[index];
-    setFind((f) => ({ ...f, index }));
-    if (!match) return;
+  const segmentOrder = useMemo(() => segments.map((s) => s.id), [segments]);
+  const selectionOf = (match: TextMatch): BodySelection => {
+    const last = matchParts(match).at(-1)!;
+    return {
+      anchor: { segmentId: match.segmentId, codeUnit: match.from },
+      focus: { segmentId: last.segmentId, codeUnit: last.to },
+    };
+  };
+  /** 選択の、本文で前にある方の端。 */
+  const startOf = ({ anchor, focus }: BodySelection) => {
+    const a = segmentOrder.indexOf(anchor.segmentId);
+    const f = segmentOrder.indexOf(focus.segmentId);
+    return a < f || (a === f && anchor.codeUnit <= focus.codeUnit) ? anchor : focus;
+  };
+  /** 一致が見えていなければ、本文の中央へ送る。 */
+  const revealMatch = (match: TextMatch) => {
+    const body = window.document.querySelector("[data-transcript-body]")?.getBoundingClientRect();
+    const rect = matchRange(match)?.getBoundingClientRect();
+    if (body && rect && rect.top >= body.top && rect.bottom <= body.bottom) return;
     window.document
       .getElementById(`segment-${match.segmentId}`)
       ?.scrollIntoView({ block: "center" });
   };
+  const showMatch = (index: number) => {
+    setFind((f) => ({ ...f, index }));
+    const match = findMatchesList[index];
+    if (match) revealMatch(match);
+  };
+  // 検索語が変わったら、検索を始めた所から見て最初の一致を「いまの一致」にする。
+  // 置換で一致が減ったら、続きの一致を見せる。
+  useEffect(() => {
+    if (!find.open || findMatchesList.length === 0) return;
+    if (find.index < 0 || find.index >= findMatchesList.length) {
+      const origin = findOrigin.current;
+      const index =
+        find.index < 0 && origin ? matchFrom(findMatchesList, segmentOrder, startOf(origin)) : 0;
+      setFind((f) => ({ ...f, index }));
+      return;
+    }
+    // 本文を直している間は画面を動かさない。
+    if (window.document.activeElement?.closest("[role=search]")) {
+      revealMatch(findMatchesList[find.index]!);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [find.open, find.index, findMatchesList]);
   const stepFind = (direction: 1 | -1) => {
     if (find.query === "") {
       openFind();
       return;
     }
+    // 閉じていても続きを探せる。
+    const matches = find.open ? findMatchesList : findMatches(paragraphs, find.query);
     if (!find.open) setFind((f) => ({ ...f, open: true }));
-    const next = stepMatch(
-      findMatchesList,
-      find.index,
-      direction,
-      segments.map((s) => s.id),
-      activeSegmentId,
-    );
-    if (next >= 0) showMatch(next);
-  };
-  const openFind = () => {
-    const current = window.getSelection();
-    if (current && current.rangeCount > 0 && !find.open) {
-      findSavedRange.current = current.getRangeAt(0).cloneRange();
+    const inBody = window.document.activeElement?.closest("[data-transcript-body]");
+    const caret = inBody ? textApi.current?.selection() : null;
+    if (!caret) {
+      const next = stepMatch(matches, find.index, direction, segmentOrder, activeSegmentId);
+      if (next >= 0) showMatch(next);
+      return;
     }
-    const selected = current?.toString() ?? "";
-    const query =
-      selected && !selected.includes("\n") && selected.length <= 100
-        ? selected
-        : find.query;
-    setFind({ open: true, query, index: -1 });
-    queueMicrotask(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
-    });
+    // 本文から F3: キャレットの次・前の一致を本文で選ぶ。
+    const start = startOf(caret);
+    const collapsed =
+      caret.anchor.segmentId === caret.focus.segmentId &&
+      caret.anchor.codeUnit === caret.focus.codeUnit;
+    let next = matchFrom(matches, segmentOrder, start, direction);
+    const hit = matches[next];
+    if (
+      direction === 1 &&
+      !collapsed &&
+      hit?.segmentId === start.segmentId &&
+      hit.from === start.codeUnit
+    ) {
+      next = (next + 1) % matches.length;
+    }
+    const match = matches[next];
+    if (!match) return;
+    setFind((f) => ({ ...f, index: next }));
+    textApi.current?.select(selectionOf(match));
+  };
+  /** 検索・置換の欄へフォーカスを移す依頼（描き終わってから移す）。 */
+  const [findFocus, setFindFocus] = useState<{ field: "find" | "replace" } | null>(null);
+  useEffect(() => {
+    if (!findFocus) return;
+    const replaceInput = window.document.querySelector<HTMLInputElement>("[data-replace-input]");
+    const target =
+      findFocus.field === "replace" && replaceInput && !replaceInput.disabled
+        ? replaceInput
+        : findInputRef.current;
+    target?.focus();
+    target?.select();
+  }, [findFocus]);
+  /**
+   * 検索バーを開く。開いているときも、本文で選んでいる文字を検索欄に入れる。
+   * 置換なら、検索する文字が決まっていれば置換後の欄へ移る。
+   */
+  const openFind = (withReplace = false) => {
+    // 検索バーの中で押したときは、入れてある文字を変えない。
+    const inBar = window.document.activeElement?.closest("[role=search]");
+    const selected = inBar ? null : textApi.current?.selection();
+    if (selected) findOrigin.current = selected;
+    const text = selected && selected.text.length <= 200 ? selected.text : "";
+    const query = text || find.query;
+    setFind((f) => ({ open: true, query, index: inBar ? f.index : -1 }));
+    if (withReplace) setReplace((r) => ({ ...r, open: true }));
+    setFindFocus({ field: withReplace && query !== "" ? "replace" : "find" });
   };
   const closeFind = (select: boolean) => {
     const match = findMatchesList[find.index];
-    const saved = findSavedRange.current;
-    findSavedRange.current = null;
+    const origin = findOrigin.current;
+    findOrigin.current = null;
     setFind((f) => ({ ...f, open: false }));
-    if (!select || !match) {
-      restoreRange(saved);
-      return;
-    }
-    const range = matchRange(match);
-    const host = window.document.querySelector<HTMLElement>(
-      `[data-segment-text="${CSS.escape(match.segmentId)}"]`,
-    );
-    if (!range || !host) return;
-    host.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    setActiveSegmentId(match.segmentId);
+    if (select && match) textApi.current?.select(selectionOf(match));
+    else restoreRange(origin);
   };
 
   /** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
@@ -731,8 +812,7 @@ export function MainEditor({
     if (!doc || readOnly || saving || ids.length === 0) return;
     const targets = doc.segments.filter((s) => ids.includes(s.id));
     const reviewed = !targets.every((s) => s.reviewed);
-    void session
-      .run({ type: "SetSegmentsReviewed", baseDocRevision: doc.docRevision, segmentIds: ids, reviewed })
+    void runOnText({ type: "SetSegmentsReviewed", baseDocRevision: doc.docRevision, segmentIds: ids, reviewed })
       .then((result) => {
         // 印をつけたら次の未校正へ進む（範囲選択のときは最後の発話の次）。
         if (result.status !== "rejected" && reviewed && ids.length === 1) {
@@ -744,14 +824,14 @@ export function MainEditor({
     const doc = latestDocument.current;
     setNoteFor(null);
     if (!doc) return;
-    void session.run({
+    void runOnText({
       type: "SetSegmentNote",
       baseDocRevision: doc.docRevision,
       segmentId,
       heading: heading.trim() || null,
       note: note.trim() || null,
     });
-    queueMicrotask(() => jumpToSegment(segmentId));
+    returnToText(segmentId);
   };
   const copyAll = () => {
     const doc = latestDocument.current;
@@ -764,16 +844,6 @@ export function MainEditor({
     );
   };
   const replaceBlocked = readOnly ? "読み取り専用です" : saving ? "保存中です" : null;
-  const openReplace = () => {
-    setReplace((r) => ({ ...r, open: true }));
-    if (!find.open) openFind();
-    // 検索語があれば置換の欄へ、無ければ検索の欄へ（描き終わってから）。
-    window.setTimeout(() => {
-      if (findInputRef.current?.value) {
-        window.document.querySelector<HTMLInputElement>("[data-replace-input]")?.focus();
-      } else findInputRef.current?.focus();
-    }, 0);
-  };
   /** 置き換える前に、置換後の語を辞書へ（誤記を別名に）足す。 */
   const registerReplacement = async () => {
     if (!replace.register || replace.text.trim() === "" || find.query.trim() === "") return;
@@ -791,9 +861,11 @@ export function MainEditor({
     const doc = latestDocument.current;
     if (!doc || replaceBlocked) return false;
     const locked = new Set(doc.segments.filter((s) => s.locked).map((s) => s.id));
-    let usable = matches.filter((m) => !locked.has(m.segmentId));
+    const free = (m: TextMatch, blocked: ReadonlySet<string>) =>
+      matchParts(m).every((part) => !blocked.has(part.segmentId));
+    let usable = matches.filter((m) => free(m, locked));
     const emptied = new Set(emptiedSegments(doc.segments, usable, replace.text));
-    usable = usable.filter((m) => !emptied.has(m.segmentId));
+    usable = usable.filter((m) => free(m, emptied));
     const skipped = matches.length - usable.length;
     const ops = replaceOps(doc.segments, usable, replace.text);
     if (ops.length === 0) {
@@ -804,10 +876,22 @@ export function MainEditor({
     const base = latestDocument.current?.docRevision ?? doc.docRevision;
     const result = await session.run({ type: "ReplaceInSegments", baseDocRevision: base, ops });
     if (result.status === "rejected") return false;
+    // 続けて Enter を押しても、置き換えた後の本文の一致に対して行う。
+    for (let i = 0; i < 50 && latestDocument.current?.docRevision === base; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");
     return true;
   };
+  const replacing = useRef(false);
   const replaceOne = async () => {
+    if (replacing.current) return;
+    replacing.current = true;
+    await replaceCurrent().finally(() => {
+      replacing.current = false;
+    });
+  };
+  const replaceCurrent = async () => {
     const match = findMatchesList[find.index];
     if (!match) {
       stepFind(1);
@@ -815,9 +899,9 @@ export function MainEditor({
     }
     const at = find.index;
     if (!(await commitReplace([match]))) return;
-    // 置換後の語に検索語が含まれるときは、同じ所に留まらないよう次へ。
-    const stay = !replace.text.includes(find.query);
-    setFind((f) => ({ ...f, index: stay ? at : at + 1 }));
+    // 置換後の語に検索語が含まれるときは、置き換えた語をもう一度選ばないよう次へ。
+    const again = findMatches([{ segments: [{ id: "", text: replace.text }] }], find.query).length;
+    setFind((f) => ({ ...f, index: at + again }));
   };
   const replaceAll = async () => {
     const count = findMatchesList.length;
@@ -920,10 +1004,10 @@ export function MainEditor({
         onSave();
         return;
       case "undo":
-        void undo();
+        runHistory("undo");
         return;
       case "redo":
-        void session.run({ type: "Redo" });
+        runHistory("redo");
         return;
       case "home":
         onGoHome();
@@ -949,14 +1033,17 @@ export function MainEditor({
         return;
       case "editNote": {
         const id = targetSegmentIds()[0] ?? activeSegmentId;
-        if (id && !readOnly) setNoteFor(id);
+        if (id && !readOnly) {
+          leaveText();
+          setNoteFor(id);
+        }
         return;
       }
       case "copyAll":
         copyAll();
         return;
       case "replaceInText":
-        openReplace();
+        openFind(true);
         return;
       case "toggleTheme":
         toggleThemeMode();
@@ -1011,6 +1098,7 @@ export function MainEditor({
         goPrevReview();
         return;
       case "focusBoundary":
+        leaveText();
         timelineApi.current?.focusNearestBoundary();
         return;
       case "findInText":
@@ -1065,13 +1153,22 @@ export function MainEditor({
       inField: false,
       typing,
       cleanSegment: isCleanSegmentTarget(event.target),
+      redoable: isRedoableTarget(event.target),
       commandCombo: isCommandCombo(event),
       readOnly: false,
       shortcut: shortcutActionFromEvent(event, bindings),
       atStart: false,
       atEnd: false,
     });
-    if (decision.type !== "shortcut") return;
+    if (decision.type !== "shortcut") {
+      if (isBrowserKey(event)) event.preventDefault();
+      // 本文にいるときの Esc でも検索バーを閉じる（キャレットはそのまま）。
+      else if (event.key === "Escape" && !event.isComposing && find.open && !caretMenu) {
+        findOrigin.current = null;
+        setFind((f) => ({ ...f, open: false }));
+      }
+      return;
+    }
     event.preventDefault();
     runShortcut(decision.action);
   };
@@ -1134,8 +1231,8 @@ export function MainEditor({
           onSave={onSave}
           onSaveAs={onSaveAs}
           onExport={session.document ? () => setExportOpen(true) : undefined}
-          onUndo={() => void undo()}
-          onRedo={() => void session.run({ type: "Redo" })}
+          onUndo={() => runHistory("undo")}
+          onRedo={() => runHistory("redo")}
           onGoHome={onGoHome}
           onToggleSearch={() => (find.open ? closeFind(false) : openFind())}
           onCopyAll={session.document ? copyAll : undefined}
@@ -1176,7 +1273,10 @@ export function MainEditor({
               results={findResults}
               onPick={showMatch}
               replaceOpen={replace.open}
-              onToggleReplace={() => setReplace((r) => ({ ...r, open: !r.open }))}
+              onToggleReplace={() => {
+                if (replace.open) setReplace((r) => ({ ...r, open: false }));
+                else openFind(true);
+              }}
               replacement={replace.text}
               onReplacement={(text) => setReplace((r) => ({ ...r, text }))}
               registerTerm={replace.register}
@@ -1216,7 +1316,7 @@ export function MainEditor({
             onMoveSegmentBoundary={async (segmentId, to) => {
               const doc = latestDocument.current ?? session.document;
               if (!doc) return "文書がありません";
-              const result = await session.run({
+              const result = await runOnText({
                 type: "MoveSegmentBoundary",
                 baseDocRevision: doc.docRevision,
                 segmentId,
@@ -1227,7 +1327,7 @@ export function MainEditor({
                 : null;
             }}
             onExitBoundary={() => {
-              if (activeSegmentId) jumpToSegment(activeSegmentId);
+              returnToText(activeSegmentId);
             }}
           />
           <LeaderLines
@@ -1249,6 +1349,7 @@ export function MainEditor({
               onUserScrollTranscript={session.clearFollowSegment}
               onEditingChange={setEditingDraft}
               commitDraftsRef={commitDraftsRef}
+              apiRef={textApi}
               selectedSegments={selectedSegments}
               onSelectedSegmentsChange={setSelectedSegments}
               onRenameParagraph={renameParagraph}
@@ -1431,17 +1532,12 @@ export function MainEditor({
                     copyAll();
                     return;
                   }
-                  const all = document.segments;
                   let list = targets;
                   if (targets.length === 1) {
-                    // キャレットだけなら、その段落（同じ話者が続くところ）。
-                    const label = (s: (typeof all)[number]) => primarySpeakerLabel(s, names);
-                    const at = all.findIndex((s) => s.id === targets[0]!.id);
-                    let lo = at;
-                    let hi = at;
-                    while (lo > 0 && label(all[lo - 1]!) === label(all[at]!)) lo -= 1;
-                    while (hi < all.length - 1 && label(all[hi + 1]!) === label(all[at]!)) hi += 1;
-                    list = all.slice(lo, hi + 1);
+                    // キャレットだけなら、その段落。
+                    list =
+                      paragraphs.find((p) => p.segments.some((x) => x.id === targets[0]!.id))
+                        ?.segments ?? targets;
                   }
                   const text = toSpeakerText(speakerBlocks(list, names), rate);
                   void navigator.clipboard?.writeText(text).then(
@@ -1471,7 +1567,7 @@ export function MainEditor({
                 })()}
                 onApplySuggestion={(segmentId, suggestionId) => {
                   closeCaretMenu();
-                  void session.run({
+                  void runOnText({
                     type: "ApplySuggestion",
                     baseDocRevision: latestDocument.current?.docRevision ?? document.docRevision,
                     segmentId,
@@ -1516,7 +1612,7 @@ export function MainEditor({
               onSave={(heading, note) => saveNote(segment.id, heading, note)}
               onCancel={() => {
                 setNoteFor(null);
-                queueMicrotask(() => jumpToSegment(segment.id));
+                returnToText(segment.id);
               }}
             />
           );
@@ -1537,7 +1633,7 @@ export function MainEditor({
               const ids = confirmMerge;
               setConfirmMerge(null);
               resumeText();
-              void session.run({
+              void runOnText({
                 type: "MergeSegments",
                 baseDocRevision: latestDocument.current?.docRevision ?? 0,
                 segmentIds: ids,

@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-react";
 import { useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
-import type { TextMatch } from "../app/findInText.ts";
+import { matchParts, type TextMatch } from "../app/findInText.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
 
@@ -49,12 +49,15 @@ const MAX_LIST = 200;
 
 /** 本文要素の中の一致の Range。 */
 export function matchRange(match: TextMatch): Range | null {
-  const host = window.document.querySelector(
-    `[${SEGMENT_TEXT_ATTR}="${CSS.escape(match.segmentId)}"]`,
-  );
-  if (!host) return null;
-  const start = domPointIn(host, match.from);
-  const end = domPointIn(host, match.to);
+  const parts = matchParts(match);
+  const last = parts.at(-1)!;
+  const hostOf = (segmentId: string) =>
+    window.document.querySelector(`[${SEGMENT_TEXT_ATTR}="${CSS.escape(segmentId)}"]`);
+  const from = hostOf(match.segmentId);
+  const to = hostOf(last.segmentId);
+  if (!from || !to) return null;
+  const start = domPointIn(from, match.from);
+  const end = domPointIn(to, last.to);
   const range = window.document.createRange();
   range.setStart(start.node, start.offset);
   range.setEnd(end.node, end.offset);
@@ -134,6 +137,7 @@ export function FindBar({
       <input
         ref={inputRef}
         className={styles.input}
+        data-find-input
         value={query}
         placeholder="本文内を検索"
         aria-label="検索する文字"
@@ -206,7 +210,7 @@ export function FindBar({
             } else if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
-              onClose(false);
+              onClose(true);
             }
           }}
         />

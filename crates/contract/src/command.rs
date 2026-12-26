@@ -64,6 +64,30 @@ pub enum Command {
         base_doc_revision: u64,
         at: TextPos,
     },
+    /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
+    /// 発話の先頭（offset 0）なら分割せず、その発話から新しい段落にする。1 つの Undo 単位。
+    /// `speakers` があれば、段落の印の代わりに前後の話者を変えて段落を分ける（Shift+Enter）。
+    /// 分割できない位置の扱いは `SplitSegment` と同じ。
+    #[serde(rename_all = "camelCase")]
+    BreakParagraph {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        at: TextPos,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speakers: Option<BreakSpeakers>,
+    },
+    /// 段落（`segmentIds`、文書順）を前の段落へつなげる（段落の先頭の Backspace・末尾の Delete）。
+    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。発話は結合しない。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    JoinParagraph {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+        speaker_id: Option<Id16>,
+    },
     #[serde(rename_all = "camelCase")]
     MergeSegments {
         #[ts(type = "number")]
@@ -730,6 +754,18 @@ pub enum TextOp {
         range: TextSpan,
         text: String,
     },
+}
+
+/// 段落を区切るときに変える話者（`BreakParagraph`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakSpeakers {
+    /// 区切りの前に残る部分の話者（発話を分割したときだけ使う）。
+    pub before: Option<Id16>,
+    /// 区切りの後ろの発話の話者。
+    pub after: Option<Id16>,
+    /// `after` にそろえる、続きの発話（段落の残り）。
+    pub following: Vec<Id16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -1,4 +1,4 @@
-import type { CoreEvent } from "@desktop-asr/contract";
+import type { CoreEvent, DocumentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import { timelineBoundaries } from "../../app/timelineView.ts";
 import { createMockBackend } from "./MockBackend.ts";
@@ -47,6 +47,44 @@ describe("MockBackend APP-04 split/merge/assign", () => {
         segmentIds: ids,
       }),
     ).resolves.toEqual({ status: "accepted" });
+  });
+
+  it("BreakParagraph と JoinParagraph は 1 回の元に戻すで戻る", async () => {
+    const backend = createMockBackend("editing");
+    let document: DocumentView | undefined;
+    backend.subscribe((e) => {
+      if (e.type === "DocumentSnapshot") document = e.document;
+    });
+    const latest = async () => {
+      await backend.invoke({ type: "GetDocumentSnapshot" });
+      await nextTick();
+      return document!;
+    };
+    const before = await latest();
+    const first = before.segments[0]!;
+    await backend.invoke({
+      type: "BreakParagraph",
+      baseDocRevision: before.docRevision,
+      at: { segmentId: first.id, offset: 2 },
+    });
+    const broken = await latest();
+    const [left, right] = broken.segments;
+    expect(left!.text + right!.text).toBe(first.text);
+    expect([left!.id, right!.id]).not.toContain(first.id);
+    expect([left!.paragraph, right!.paragraph]).toEqual([undefined, true]);
+    await backend.invoke({
+      type: "JoinParagraph",
+      baseDocRevision: broken.docRevision,
+      segmentIds: [right!.id],
+      speakerId: null,
+    });
+    const joined = await latest();
+    expect(joined.segments[1]!.paragraph).toBeUndefined();
+    expect(joined.segments[1]!.speakerSpans[0]!.speakerId).toBeNull();
+    await backend.invoke({ type: "Undo" });
+    expect((await latest()).segments[1]!.paragraph).toBe(true);
+    await backend.invoke({ type: "Undo" });
+    expect((await latest()).segments[0]!.text).toBe(first.text);
   });
 
   it("MoveSegmentBoundary で隣り合う発話の境界の時刻だけを動かす（W1-3）", async () => {

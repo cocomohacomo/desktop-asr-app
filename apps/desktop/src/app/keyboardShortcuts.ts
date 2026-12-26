@@ -251,15 +251,15 @@ export const FIXED_SHORTCUTS: readonly {
   category: ShortcutCategory;
 }[] = [
   { keys: "クリック（本文）", label: "キャレットを置く", category: "編集" },
-  { keys: "Enter（本文）", label: "発話確定", category: "編集" },
+  { keys: "Enter（本文）", label: "改段落（話者はそのまま。入力は自動で確定）", category: "編集" },
   {
-    keys: "Esc（編集中）",
-    label: "確定前の入力を破棄 / メニュー・検索バーを閉じる",
+    keys: "Esc",
+    label: "発話をまたぐ選択を解除 / メニュー・検索バーを閉じる（入力は消えない）",
     category: "編集",
   },
   {
     keys: "Shift+Enter（本文・範囲なし）",
-    label: "キャレット位置で区切って改段落（後ろは別の話者。発話の先頭・末尾ではその境目で）",
+    label: "改段落して後ろを別の話者にする（名前欄で Esc なら取り消し）",
     category: "編集",
   },
   {
@@ -270,8 +270,8 @@ export const FIXED_SHORTCUTS: readonly {
   { keys: "Shift+↑↓（本文）", label: "文字範囲選択（発話をまたいで伸ばせる）", category: "編集" },
   { keys: "Ctrl+A（本文）", label: "本文の全文を選択", category: "編集" },
   {
-    keys: "Backspace（発話の先頭）/ Delete（末尾）",
-    label: "隣の発話と結合（話者は前側）",
+    keys: "Backspace（段落の先頭）/ Delete（末尾）",
+    label: "前後の段落とつなげる（話者は前側）",
     category: "編集",
   },
   {
@@ -318,7 +318,7 @@ const RESERVED: Record<string, string> = {
   "ctrl+q": "終了",
   "alt+f4": "ウィンドウを閉じる",
   "alt+tab": "ウィンドウの切り替え",
-  enter: "発話確定",
+  enter: "改段落",
   escape: "取り消し",
   tab: "フォーカス移動",
   "shift+tab": "フォーカス移動",
@@ -484,6 +484,23 @@ export function isCleanSegmentTarget(target: EventTarget | null): boolean {
   if (!el || typeof el.closest !== "function") return false;
   const segment = el.closest("[data-segment]");
   return Boolean(segment && !segment.hasAttribute("data-dirty"));
+}
+
+/** 本文で打った文字を、ブラウザの取り消しで戻した直後か（SegmentText が付ける印）。 */
+export function isRedoableTarget(target: EventTarget | null): boolean {
+  const el = target as { closest?: (s: string) => Element | null } | null;
+  return Boolean(el?.closest?.("[data-redoable]"));
+}
+
+const BROWSER_KEYS = new Set([
+  "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
+  "ctrl+shift+g", "ctrl+p", "ctrl+u", "ctrl+j", "f7", "alt+←", "alt+→",
+]);
+
+/** ブラウザの部品が自分の機能に使うキー（読み込み直し・印刷・ページ内検索など）。アプリでは止める。 */
+export function isBrowserKey(event: KeyEventLike): boolean {
+  const combo = comboFromEvent(event);
+  return combo !== null && BROWSER_KEYS.has(norm(combo));
 }
 
 /** 入力中でも効かせてよい組み合わせ（Ctrl・Alt 付き、またはファンクションキー）。 */

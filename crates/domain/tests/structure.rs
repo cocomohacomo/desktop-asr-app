@@ -1,8 +1,8 @@
 //! 16.21.7, 16.22.3, 6.5 / AT-007, AT-008: 構造編集。
 
 use domain::structure::{
-    assign_speaker, assign_speaker_to_span_at, group_contiguous, merge_chunks, merge_segments,
-    move_segment_boundary, split_segment,
+    assign_speaker, assign_speaker_to_span_at, break_paragraph, group_contiguous, join_paragraph,
+    merge_chunks, merge_segments, move_segment_boundary, split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -497,4 +497,39 @@ fn w1_3_文字時刻のない発話は範囲の中ならどこでも動かせ編
     assert_eq!(result.document.segments()[0].range(), range(0, 1));
     assert!(result.document.segments()[0].is_edited());
     assert!(!result.document.segments()[1].is_edited());
+}
+
+#[test]
+fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結合で外れる() {
+    let d = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('b'))),
+        ],
+    );
+    // 発話の途中: 分割して後ろに印を付ける。話者はそのまま。
+    let mut ids = SequentialIdSource::default();
+    let (split, right) = break_paragraph(&d, at(1, 2), &mut ids).unwrap();
+    assert_eq!(texts(&split), "ab|cd|efgh");
+    assert_eq!(split.segments()[1].id(), right);
+    assert!(!split.segments()[0].marks().paragraph);
+    assert!(split.segments()[1].marks().paragraph);
+    assert_eq!(
+        split.segments()[1].speaker_spans()[0].speaker,
+        Some(sp('a'))
+    );
+    // 発話の先頭: 分割しない。
+    let (marked, target) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
+    assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", s(2)));
+    assert!(marked.segments()[1].marks().paragraph);
+    // つなげる: 印を外し話者をそろえる。発話と時刻は変えない。
+    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a'))).unwrap();
+    assert_eq!(texts(&joined), "abcd|efgh");
+    assert!(joined.segments()[1].marks().is_empty());
+    assert_eq!(
+        joined.segments()[1].speaker_spans()[0].speaker,
+        Some(sp('a'))
+    );
+    assert_eq!(joined.segments()[1].range(), d.segments()[1].range());
 }

@@ -17,6 +17,8 @@ export interface SpeakerBlock {
   end: number;
   /** この段落の前に置く見出し。 */
   heading?: string;
+  /** 話者が同じでも、ここから新しい段落。 */
+  paragraph?: boolean;
   /** 段落の中の発話のメモ。 */
   notes?: string[];
 }
@@ -28,7 +30,7 @@ export interface PartialSpan {
 }
 
 type Seg = Pick<SegmentView, "id" | "text" | "start" | "end" | "speakerSpans"> &
-  Partial<Pick<SegmentView, "heading" | "note">>;
+  Partial<Pick<SegmentView, "heading" | "note" | "paragraph">>;
 
 /** 発話ごとの話者の断片（範囲があれば、その中だけ）。 */
 function pieces(
@@ -65,6 +67,7 @@ function pieces(
     }
     // 見出しは発話の最初の断片に、メモは最後の断片に付ける（部分の範囲の中だけ）。
     if (out.length > first) {
+      if (segment.paragraph && lo === 0) out[first]!.paragraph = true;
       if (segment.heading && lo === 0) out[first]!.heading = segment.heading;
       if (segment.note && hi === Infinity) out[out.length - 1]!.notes = [segment.note];
     }
@@ -73,7 +76,7 @@ function pieces(
 }
 
 /**
- * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出しのある発話からは新しい段落。
+ * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出し・改段落の印のある発話からは新しい段落。
  * `join` が false なら発話（話者の断片）ごとに段落にする。
  */
 export function speakerBlocks(
@@ -85,7 +88,7 @@ export function speakerBlocks(
   const blocks: SpeakerBlock[] = [];
   for (const piece of pieces(segments, names, span)) {
     const last = blocks.at(-1);
-    if (join && last && last.speaker === piece.speaker && !piece.heading) {
+    if (join && last && last.speaker === piece.speaker && !piece.heading && !piece.paragraph) {
       last.text += piece.text;
       last.end = Math.max(last.end, piece.end);
       if (piece.notes) last.notes = [...(last.notes ?? []), ...piece.notes];

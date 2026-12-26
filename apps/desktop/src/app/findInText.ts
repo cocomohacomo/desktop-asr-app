@@ -1,11 +1,25 @@
+import { needsSpaceBetween } from "./paragraphs.ts";
+
+/** 1 つの発話の中の範囲（UTF-16 位置）。 */
+export interface TextPart {
+  segmentId: string;
+  from: number;
+  to: number;
+}
+
 /**
  * 本文内の検索（Ctrl+F・F3 / Shift+F3、v3.0 §5.6）。
  * 大文字・小文字と全角・半角の英数字は区別しない。位置は発話の中の UTF-16 位置。
  */
-export interface TextMatch {
-  segmentId: string;
-  from: number;
-  to: number;
+export interface TextMatch extends TextPart {
+  /** 段落の中で次の発話へ続く一致の、続きの部分。 */
+  rest?: TextPart[];
+}
+
+/** 一致の部分（発話ごと）。 */
+export function matchParts(match: TextMatch): TextPart[] {
+  const { rest = [], ...first } = match;
+  return [first, ...rest];
 }
 
 /** 比べるための形（長さを変えない変換だけ: 全角英数記号 → 半角、小文字化）。 */
@@ -23,25 +37,71 @@ function fold(text: string): string {
   return out;
 }
 
-/** 本文のすべての一致（重ならないもの、出てくる順）。上限を超えたら打ち切る。 */
+type Seg = { id: string; text: string };
+
+/** 段落の発話を画面と同じ 1 つの文章につなげ、文章の中の位置を発話の位置に戻せるようにする。 */
+function joinParagraph(segments: readonly Seg[]) {
+  let text = "";
+  const starts: number[] = [];
+  segments.forEach((segment, i) => {
+    if (i > 0 && needsSpaceBetween(segments[i - 1]!.text, segment.text)) text += " ";
+    starts.push(text.length);
+    text += segment.text;
+  });
+  const partsOf = (from: number, to: number): TextPart[] =>
+    segments.flatMap((segment, i) => {
+      const start = starts[i]!;
+      const a = Math.max(from, start) - start;
+      const b = Math.min(to, start + segment.text.length) - start;
+      return b > a ? [{ segmentId: segment.id, from: a, to: b }] : [];
+    });
+  return { text, partsOf };
+}
+
+/**
+ * 本文のすべての一致（重ならないもの、出てくる順）。上限を超えたら打ち切る。
+ * 発話の境目は画面では見えないので、段落の中では境目をまたぐ一致も見つける。
+ */
 export function findMatches(
-  segments: readonly { id: string; text: string }[],
+  paragraphs: readonly { segments: readonly Seg[] }[],
   query: string,
   limit = 5000,
 ): TextMatch[] {
   const needle = fold(query);
   if (needle.length === 0) return [];
   const out: TextMatch[] = [];
-  for (const segment of segments) {
-    const hay = fold(segment.text);
+  for (const paragraph of paragraphs) {
+    const { text, partsOf } = joinParagraph(paragraph.segments);
+    const hay = fold(text);
     let at = hay.indexOf(needle);
     while (at >= 0) {
-      out.push({ segmentId: segment.id, from: at, to: at + needle.length });
+      const [first, ...rest] = partsOf(at, at + needle.length);
+      if (first) out.push(rest.length > 0 ? { ...first, rest } : first);
       if (out.length >= limit) return out;
       at = hay.indexOf(needle, at + needle.length);
     }
   }
   return out;
+}
+
+/** 位置（発話と UTF-16 位置）から見て次（1、その位置で始まる一致を含む）・前（-1）の一致の添字。端では回る。 */
+export function matchFrom(
+  matches: readonly TextMatch[],
+  order: readonly string[],
+  point: { segmentId: string; codeUnit: number },
+  direction: 1 | -1 = 1,
+): number {
+  if (matches.length === 0) return -1;
+  const position = new Map(order.map((id, i) => [id, i] as const));
+  const at = position.get(point.segmentId);
+  if (at === undefined) return direction === 1 ? 0 : matches.length - 1;
+  const after = (m: TextMatch) => {
+    const i = position.get(m.segmentId) ?? -1;
+    return i > at || (i === at && m.from >= point.codeUnit);
+  };
+  const next = matches.findIndex(after);
+  if (direction === 1) return next >= 0 ? next : 0;
+  return next < 0 ? matches.length - 1 : (next - 1 + matches.length) % matches.length;
 }
 
 /**

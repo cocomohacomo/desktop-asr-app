@@ -204,16 +204,41 @@ fn 異なる話者のspanは削除後も統合せず同じ話者のspanは統合
 }
 
 #[test]
-fn 置換で挿入先segmentがなくなる場合は操作全体を確定しない() {
+fn 発話を丸ごと含む置換は先頭のsegmentに残す() {
     let d = standard();
     // 1 つのSegmentの全文の置換は、そのSegmentに残す（時間範囲はそのSegmentのもの）。
     let whole = replace(&d, span((1, 0), (1, 5)), "新しい文").unwrap();
     assert_eq!(texts(&whole.document), "新しい文|今日は|晴れです");
     assert_eq!(whole.document.segments()[0].id(), d.segments()[0].id());
-    // 複数のSegmentがすべて空になる置換は確定しない。
-    let error = replace(&d, span((1, 0), (2, 3)), "新しい文").unwrap_err();
-    assert_eq!(error.kind, ErrorKind::NoTargetSegment);
-    assert_eq!(texts(&d), "こんにちは|今日は|晴れです");
+    // 複数のSegmentを丸ごと選んで打ったときも、先頭のSegmentに残す。
+    let both = replace(&d, span((1, 0), (2, 3)), "新しい文").unwrap();
+    assert_eq!(texts(&both.document), "新しい文|晴れです");
+    assert_eq!(both.document.segments()[0].id(), d.segments()[0].id());
+    assert_eq!(both.document.segments()[0].range(), d.segments()[0].range());
+    assert_eq!(both.caret, Some(at(1, 4)));
+}
+
+#[test]
+fn 段落の境目を含む削除は段落をつなげ段落の頭が消えたら次へ移す() {
+    let flags = |d: &domain::TranscriptDocument| {
+        d.segments()
+            .iter()
+            .map(|s| s.marks().paragraph)
+            .collect::<Vec<_>>()
+    };
+    let d = domain::structure::set_paragraph(&standard(), s(2), true).unwrap();
+    // 境目をまたいで消す: 1 つの段落になる。
+    let joined = delete(&d, span((1, 2), (2, 1))).unwrap().document;
+    assert_eq!(texts(&joined), "こん|日は|晴れです");
+    assert_eq!(flags(&joined), [false, false, false]);
+    // 段落の先頭の発話だけを消す: 次の発話が段落の先頭になる。
+    let head = delete(&d, span((2, 0), (2, 3))).unwrap().document;
+    assert_eq!(flags(&head), [false, true]);
+    // 段落の終わりを消す: 次の段落はそのまま。
+    let tail = delete(&d, span((1, 2), (1, 5))).unwrap().document;
+    assert_eq!(flags(&tail), [false, true, false]);
+    let whole = delete(&d, span((1, 0), (1, 5))).unwrap().document;
+    assert_eq!(flags(&whole), [true, false]);
 }
 
 #[test]

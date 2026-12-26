@@ -621,6 +621,46 @@ impl Core {
             } => self.edit(*base_doc_revision, "発話分割", |doc, ids| {
                 Ok(structure::split_segment(doc, position(at)?, ids)?.document)
             }),
+            Command::BreakParagraph {
+                base_doc_revision,
+                at,
+                speakers,
+            } => self.edit(*base_doc_revision, "改段落", |doc, ids| {
+                let at = position(at)?;
+                let Some(speakers) = speakers else {
+                    return Ok(structure::break_paragraph(doc, at, ids)?.0);
+                };
+                let (mut doc, after) = if at.offset == 0 {
+                    (doc.clone(), at.segment)
+                } else {
+                    let before = speakers.before.as_ref().map(speaker_id).transpose()?;
+                    let split = structure::split_segment(doc, at, ids)?;
+                    let right = split.caret.map_or(at.segment, |c| c.segment);
+                    let index = split.document.index_of(right).unwrap_or_default();
+                    let left = split.document.segments()[index.saturating_sub(1)].id();
+                    let doc = structure::assign_speaker(&split.document, &[left], before)?;
+                    (doc.document, right)
+                };
+                let mut targets = vec![after];
+                for id in &speakers.following {
+                    targets.push(segment_id(id)?);
+                }
+                let speaker = speakers.after.as_ref().map(speaker_id).transpose()?;
+                doc = structure::assign_speaker(&doc, &targets, speaker)?.document;
+                Ok(doc)
+            }),
+            Command::JoinParagraph {
+                base_doc_revision,
+                segment_ids,
+                speaker_id: speaker,
+            } => self.edit(*base_doc_revision, "段落をつなげる", |doc, _| {
+                let targets = segment_ids
+                    .iter()
+                    .map(segment_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                let speaker = speaker.as_ref().map(speaker_id).transpose()?;
+                structure::join_paragraph(doc, &targets, speaker)
+            }),
             Command::MergeSegments {
                 base_doc_revision,
                 segment_ids,

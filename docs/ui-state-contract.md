@@ -128,7 +128,7 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 
 | 状態 | 値 | 備考 |
 |---|---|---|
-| 未確定編集バッファ | 対象Segment集合、編集中テキスト、キャレット | Enter で `CommitSegmentEdit`、Esc で破棄。対象外Segmentへのキャレット移動を抑止（16.22.1） |
+| 打っている途中の文字 | 対象Segment、編集中テキスト、キャレット | 発話を離れたとき・保存や構造の操作の前に自動で `CommitSegmentEdit`。Enter は `BreakParagraph`、Esc では消さない（16.22.1） |
 | 本文選択 | キャレット / 文字範囲 / Segment選択（単数・複数） | 3種類は別状態。Segment選択中に本文クリックで解除（16.21.5） |
 | 波形同期 | `synced` / `independent` | 波形の直接操作で independent。明示操作でのみ synced に戻す（16.23.3, 16.28） |
 | 波形表示 | ズーム、表示時間範囲、`merged` / `perChannel` | モノラルでは perChannel を出さない（16.23.2） |
@@ -264,6 +264,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.45.0: 改段落。`BreakParagraph { baseDocRevision, at, speakers? }` は `at` で段落を区切る（発話の途中なら分割し、offset 0 なら分割せずにその発話から新しい段落にする）。`speakers { before, after, following }` を付けると、印の代わりに前後の話者を変えて区切る（Shift+Enter）。`JoinParagraph { baseDocRevision, segmentIds, speakerId }` は段落を前の段落へつなげる（印を外し、話者をそろえる。発話は結合しない）。どちらも 1 回の Undo で戻る。`SegmentView.paragraph` は、話者が同じでもその発話から新しい段落にする印で、.vdoc に保存する（無ければ省く）。段落の境目を含む削除では印を外し、段落の先頭の発話が消えたときは次の発話へ移す。
+
 契約 v0.44.0: 差分の軽量化。`DocumentPatch` の `chunks`（変更後の Chunk 全体）を `chunkBlock { at, remove, insert }`（時間順の `at` 番目から `remove` 件を `insert` で置き換える）に替えた。文字起こし中は確定のたびに Chunk が 1 つ増えるため、全体を送ると長い音声で 1 回に数百 KB になっていた。認識の記録のうち画面に見えるものが変わらないもの（話者・計測・本文と同じ正文）では、`DocumentPatch`・`StatusChanged`・`ProjectChanged` を送らない（版も進めない）。
 
 契約 v0.9.0（P7, ADR-0005）: 一覧は `DictionariesChanged { dictionaries: [{ id, name, common, termCount }] }`（共通辞書 `id = "common"` が先。購読開始時にも届く）。操作は `CreateDictionary { name }`・`RenameDictionary { dictionaryId, name }`・`DeleteDictionary { dictionaryId }`（共通辞書は `InvalidSetting`）・`SetDictionaryTerms { dictionaryId, terms }`（全体を置き換える。1 語でも規則に合わなければ何も変えず `InvalidSetting` と理由）・`RequestDictionaryTerms { dictionaryId }`（答えは `DictionaryTerms { dictionaryId, terms }`）。語は `{ term, reading, aliases, boost }`: 用語・別名は 64 文字まで、読みはひらがな・カタカナ、別名は 16 個まで、重みは 0 より大きく 10 以下（無ければ長さから決まる）、同じ辞書に同じ用語は 1 つ。無い辞書は `UnknownItem`。辞書の中身が変わるとエンジンを作り直して反映する（`AsrSettingsChanged.settings.engine`、APP-15）。契約 v0.10.0: プロジェクトで使う追加辞書を `SetProjectDictionaries { dictionaryIds }`（優先する順。共通辞書は常に使うので含めると `InvalidSetting`、重複も `InvalidSetting`、無い辞書は `UnknownItem`）で選ぶ。選択は .vdoc に参照（ID と名前）として保存し、辞書の本体は入れない。エンジンへは共通辞書、選んだ追加辞書の順にまとめて渡し、同じ用語は先のものが勝つ。表示は `AsrSettingsChanged.settings.projectDictionaries`（`{ id, name, available }`）。この PC に無い辞書（別の PC で作ったプロジェクトなど）は `available = false` で使われないが、選び直しても参照は残せる。
@@ -366,7 +368,7 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 | `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
 | `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
 | `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |
-| `PendingEdit` | 未確定編集中の別Segment移動・編集 | Enterで確定かEscで取り消し | 16.22.1 |
+| `PendingEdit` | 未確定編集中の別Segment移動・編集 | 1 つの範囲の操作に分けて送り直す | 16.22.1 |
 | `InvariantViolation` | 上記以外の整合性違反 | 操作は適用されず元の状態のまま | 16.35.3 |
 | `MemoryLimited` | メモリ不足で制限中の機能 | この環境では録音停止中のみ利用可能、等 | 16.37.4 |
 | `FeatureUnavailable` | 利用不可の機能（例: 封印不可の声紋） | 理由を表示（`FeatureState.unavailable.reason`） | 16.37.3 |

@@ -7,7 +7,7 @@ export interface EditorStateInput {
   recording: boolean;
   /** 再認識のロックが 1 つ以上ある。 */
   locked: boolean;
-  /** 確定していない下書きがある。 */
+  /** まだ文書に入れていない入力がある。 */
   editing: boolean;
   playing: boolean;
 }
@@ -18,7 +18,7 @@ export function editorStateLabel(state: EditorStateInput): string {
   if (state.recording) return "録音中 · 確定済みの本文は編集できます";
   if (state.locked) return "対象区間をロック中 · 対象外は編集・再生できます";
   if (state.editing) {
-    return `${state.playing ? "再生中" : "再生停止中"} · 編集内容は未確定`;
+    return `${state.playing ? "再生中" : "再生停止中"} · 編集中`;
   }
   return state.playing ? "再生中 · 本文は編集できます" : "再生停止中";
 }

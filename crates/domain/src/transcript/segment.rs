@@ -96,6 +96,8 @@ pub struct SegmentMarks {
     pub heading: Option<String>,
     /// 発話に付けるメモ（要調査など。改行あり）。
     pub note: Option<String>,
+    /// 前の発話と話者が同じでも、この発話から新しい段落にする（Enter で区切った所）。
+    pub paragraph: bool,
 }
 
 impl SegmentMarks {
@@ -128,12 +130,13 @@ impl SegmentMarks {
             reviewed: self.reviewed,
             heading,
             note,
+            paragraph: self.paragraph,
         })
     }
 
     /// 印が何も無い。
     pub fn is_empty(&self) -> bool {
-        !self.reviewed && self.heading.is_none() && self.note.is_none()
+        !self.reviewed && self.heading.is_none() && self.note.is_none() && !self.paragraph
     }
 }
 

@@ -1,7 +1,6 @@
-//! 未確定の本文編集（16.21.1, 16.22.1, ADR-0002 I-8）。
+//! 未確定の本文編集（16.21.1, 16.22.1, ADR-0002 I-8）。1 回の `CommitSegmentEdit` の中で使う。
 //!
-//! - 編集は作業用コピーにだけ適用し、Enter（[`EditSession::commit`]）で確定、Esc（破棄）で編集開始時点へ戻る。
-//! - フォーカス移動・再生等で暗黙に確定しない（明示的な `commit` 以外で確定しない）。
+//! - 編集は作業用コピーにだけ適用し、[`EditSession::commit`] で確定する。確定しなければ文書は変わらない。
 //! - 未確定の変更がある間、編集対象外のSegmentへのキャレット移動・編集を抑止する。
 //! - 確定は1つのUndo単位。編集中に届いた変更範囲外の更新（ASRのFinal等）を保持したまま適用する。
 
@@ -26,8 +25,7 @@ pub struct EditSession {
     caret: Option<TextPosition>,
 }
 
-const PENDING_MESSAGE: &str =
-    "未確定の編集があります。Enterで確定するか、Escで取り消してください。";
+const PENDING_MESSAGE: &str = "ほかの発話の編集が途中です。編集を分けて行ってください。";
 
 impl EditSession {
     pub fn begin(document: &TranscriptDocument, caret: TextPosition) -> Self {

@@ -44,8 +44,9 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
   switch (context) {
     case "text":
       return [
-        ...fixed("Shift+Enter", "ここで区切って改段落（別の話者）"),
-        ...fixed("Backspace / Delete（端）", "前 / 次の発話と結合"),
+        ...fixed("Enter", "改段落（話者はそのまま）"),
+        ...fixed("Shift+Enter", "改段落して別の話者にする"),
+        ...fixed("Backspace / Delete（段落の端）", "前 / 次の段落とつなげる"),
         ...k("commandMenu", "コマンドメニュー（話者・提案・操作）"),
         ...fixed("Alt+1〜9 / Alt+0", "話者を割り当て / 未割当"),
         ...k("renameSpeaker", "段落の話者名を直す"),

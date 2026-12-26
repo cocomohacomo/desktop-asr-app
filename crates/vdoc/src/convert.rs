@@ -78,6 +78,7 @@ pub(crate) fn to_files(document: &TranscriptDocument, speakers: &[Speaker]) -> D
                     reviewed: s.marks().reviewed,
                     heading: s.marks().heading.clone(),
                     note: s.marks().note.clone(),
+                    paragraph: s.marks().paragraph,
                 })
                 .collect(),
             extra: serde_json::Map::new(),
@@ -240,10 +241,12 @@ fn segment_of(
         reviewed: dto.reviewed,
         heading: dto.heading.clone(),
         note: dto.note.clone(),
+        paragraph: dto.paragraph,
     }
     .normalized()
     .unwrap_or(SegmentMarks {
         reviewed: dto.reviewed,
+        paragraph: dto.paragraph,
         ..SegmentMarks::default()
     });
     Ok(segment.mark_edited(dto.edited).with_marks(marks))

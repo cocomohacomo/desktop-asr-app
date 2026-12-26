@@ -35,6 +35,7 @@ pub struct AudioInfo {
 
 /// Segment（本文の発話単位）。確定Segmentは必ず有効な時間範囲と1件以上のChunkを持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[allow(clippy::struct_excessive_bools)] // 発話の印をそのまま UI へ渡す
 #[serde(rename_all = "camelCase")]
 pub struct SegmentView {
     pub id: Id16,
@@ -71,6 +72,10 @@ pub struct SegmentView {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 前の発話と話者が同じでも、この発話から新しい段落（`BreakParagraph`）。偽なら送らない。
+    #[ts(as = "Option<bool>", optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paragraph: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

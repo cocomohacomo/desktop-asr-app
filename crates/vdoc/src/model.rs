@@ -230,6 +230,9 @@ pub(crate) struct SegmentDto {
     /// 発話のメモ。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 話者が同じでも、この発話から新しい段落にする。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paragraph: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

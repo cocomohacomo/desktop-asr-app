@@ -17,7 +17,7 @@ describe("editorStateLabel（pen.dev APP-01〜06 のフッター）", () => {
   it.each([
     [idle, "再生停止中"],
     [{ ...idle, playing: true }, "再生中 · 本文は編集できます"],
-    [{ ...idle, editing: true }, "再生停止中 · 編集内容は未確定"],
+    [{ ...idle, editing: true }, "再生停止中 · 編集中"],
     [
       { ...idle, recording: true, editing: true },
       "録音中 · 確定済みの本文は編集できます",

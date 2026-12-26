@@ -453,7 +453,77 @@ fn merged_marks(sources: &[&Arc<Segment>]) -> SegmentMarks {
         reviewed: sources.iter().all(|s| s.marks().reviewed),
         heading,
         note: (!notes.is_empty()).then(|| notes.join("\n")),
+        paragraph: sources.first().is_some_and(|s| s.marks().paragraph),
     }
+}
+
+/// 発話 `target` から新しい段落にする印を付ける・外す（本文・時刻・話者は変えない）。
+pub fn set_paragraph(
+    document: &TranscriptDocument,
+    target: SegmentId,
+    paragraph: bool,
+) -> DomainResult<TranscriptDocument> {
+    let Some(index) = document.index_of(target) else {
+        return fail(
+            ErrorKind::UnknownSegment,
+            format!("発話がありません: {target}"),
+        );
+    };
+    let segment = &document.segments()[index];
+    if segment.marks().paragraph == paragraph {
+        return Ok(document.clone());
+    }
+    let marks = SegmentMarks {
+        paragraph,
+        ..segment.marks().clone()
+    };
+    let mut segments = document.segments().to_vec();
+    segments[index] = Arc::new(segment.as_ref().clone().with_marks(marks));
+    document.with_segments(segments)
+}
+
+/// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
+/// 先頭（offset 0）なら分割せず、その発話から新しい段落にする。後ろ側の発話の ID を返す。
+pub fn break_paragraph(
+    document: &TranscriptDocument,
+    at: TextPosition,
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, SegmentId)> {
+    if at.offset == 0 {
+        return Ok((set_paragraph(document, at.segment, true)?, at.segment));
+    }
+    let split = split_segment(document, at, ids)?;
+    let right = split
+        .caret
+        .expect("分割の結果は後ろの発話の先頭を指す")
+        .segment;
+    Ok((set_paragraph(&split.document, right, true)?, right))
+}
+
+/// 段落（`targets`、文書順）を前の段落へつなげる: 先頭の段落の印を外し、全体の話者をそろえる。
+/// 発話は結合しない（時刻と字幕の単位を保つ）。
+pub fn join_paragraph(
+    document: &TranscriptDocument,
+    targets: &[SegmentId],
+    speaker: Option<SpeakerId>,
+) -> DomainResult<TranscriptDocument> {
+    let Some(&first) = targets.first() else {
+        return Ok(document.clone());
+    };
+    let changed: Vec<SegmentId> = targets
+        .iter()
+        .copied()
+        .filter(|&id| {
+            document.index_of(id).is_none_or(|i| {
+                document.segments()[i]
+                    .chars()
+                    .iter()
+                    .any(|c| c.speaker != speaker)
+            })
+        })
+        .collect();
+    let joined = set_paragraph(document, first, false)?;
+    Ok(assign_speaker(&joined, &changed, speaker)?.document)
 }
 
 /// 発話の確認済みの印をまとめて変える（本文・時刻・話者は変えない）。変わらない発話はそのまま。
@@ -499,6 +569,7 @@ pub fn set_note(
         reviewed: segment.marks().reviewed,
         heading,
         note,
+        paragraph: segment.marks().paragraph,
     }
     .normalized()?;
     if &marks == segment.marks() {

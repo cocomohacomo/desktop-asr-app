@@ -1169,6 +1169,8 @@ impl Core {
         let blocked = match command {
             Command::CommitSegmentEdit { .. }
             | Command::SplitSegment { .. }
+            | Command::BreakParagraph { .. }
+            | Command::JoinParagraph { .. }
             | Command::MergeSegments { .. }
             | Command::MoveSegmentBoundary { .. }
             | Command::SetSegmentsReviewed { .. }

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use domain::position::{locate, locate_range};
 use domain::text;
 use domain::{
-    DomainError, DomainResult, EditResult, ErrorKind, TextPosition, TextRange, TranscriptChar,
-    TranscriptDocument,
+    DomainError, DomainResult, EditResult, ErrorKind, SegmentMarks, TextPosition, TextRange,
+    TranscriptChar, TranscriptDocument,
 };
 
 /// キャレット位置へ文字列を挿入する。改行は除去し、挿入位置のSegmentへ所属させる。
@@ -52,6 +52,7 @@ pub fn insert(
 /// 文字範囲を削除する。Segmentをまたいでもよい。
 ///
 /// 削除文字の時刻・話者のみ除去し、空になったSegmentは削除する。隣接Segmentは自動統合しない。
+/// 改段落の印は、範囲に含まれる段落の境目では外し、段落の先頭が消えたときは残りの先頭へ移す。
 pub fn delete(document: &TranscriptDocument, range: TextRange) -> DomainResult<EditResult> {
     let (first, last) = locate_range(document, range)?;
     if range.start == range.end {
@@ -83,6 +84,23 @@ pub fn delete(document: &TranscriptDocument, range: TextRange) -> DomainResult<E
         last_survives |= i == last;
     }
 
+    // 消した範囲のすぐ後ろのSegment。段落の境目ごと消したら前につながり、段落の頭が消えたら頭を継ぐ。
+    let next = first + usize::from(first_survives);
+    if (first != last && last_survives) || !first_survives {
+        let paragraph = !first_survives && document.segments()[first].marks().paragraph;
+        if let Some(segment) = segments.get_mut(next) {
+            let marks = segment.marks();
+            let wanted = paragraph || (!last_survives && marks.paragraph);
+            if marks.paragraph != wanted {
+                let marks = SegmentMarks {
+                    paragraph: wanted,
+                    ..marks.clone()
+                };
+                *segment = Arc::new(segment.as_ref().clone().with_marks(marks));
+            }
+        }
+    }
+
     // 先頭Segmentが残れば削除開始位置、なければ末尾Segmentの先頭。どちらもなければ挿入先なし。
     let caret = if first_survives {
         Some(range.start)
@@ -99,7 +117,7 @@ pub fn delete(document: &TranscriptDocument, range: TextRange) -> DomainResult<E
 
 /// 範囲を文字列で置き換える（選択中の入力・貼り付け）。削除と挿入は一体で成功・失敗する。
 ///
-/// 範囲内のSegmentがすべて空になり挿入先がない場合は、操作全体を確定しない（ADR-0002 I-1）。
+/// 範囲内のSegmentがすべて空になるときは、入力を先頭のSegmentに残す（時間範囲はそのSegmentのもの）。
 pub fn replace(
     document: &TranscriptDocument,
     range: TextRange,
@@ -127,13 +145,19 @@ pub fn replace(
         });
     }
     let deleted = delete(document, range)?;
-    match deleted.caret {
-        Some(caret) => insert(&deleted.document, caret, input),
-        None => Err(DomainError::new(
-            ErrorKind::NoTargetSegment,
-            "選択範囲の発話がすべて削除されるため、入力文字の所属先発話がありません。",
-        )),
+    if let Some(caret) = deleted.caret {
+        return insert(&deleted.document, caret, input);
     }
+    // 残る発話が無い: 先に入力を入れてから元の範囲を消すと、先頭のSegmentに入力だけが残る。
+    let inserted = insert(document, range.start, input)?;
+    let Some(after) = inserted.caret else {
+        return Ok(inserted);
+    };
+    let rest = delete(&inserted.document, TextRange::new(after, range.end))?;
+    Ok(EditResult {
+        document: rest.document,
+        caret: Some(after),
+    })
 }
 
 /// 離れた発話の置換をまとめて適用する（「すべて置換」）。

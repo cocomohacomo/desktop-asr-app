@@ -72,6 +72,18 @@ describe("paragraphs", () => {
     ]);
   });
 
+  it("改段落の印のある発話から、同じ話者でも新しい段落にする", () => {
+    const list = buildParagraphs(
+      [
+        seg("1", "あ", [[0, 1, "a"]]),
+        { ...seg("2", "い", [[0, 1, "a"]]), paragraph: true },
+        seg("3", "う", [[0, 1, "a"]]),
+      ],
+      names,
+    );
+    expect(list.map((p) => p.segments.map((s) => s.id))).toEqual([["1"], ["2", "3"]]);
+  });
+
   it("未割当どうしはつなげ、複数話者のセグメントは単独の段落にする", () => {
     const list = buildParagraphs(
       [

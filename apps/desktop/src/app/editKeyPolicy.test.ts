@@ -258,17 +258,58 @@ describe("先頭の Backspace・末尾の Delete", () => {
     atStart: true,
     atEnd: false,
   };
-  it("隣の発話と結合する", () => {
-    expect(decideEditKey(base)).toEqual({ type: "join", direction: -1 });
+  it("境目の向こうを消す（Ctrl なら 1 語）", () => {
+    expect(decideEditKey(base)).toEqual({ type: "join", direction: -1, word: false });
+    expect(decideEditKey({ ...base, ctrlKey: true })).toEqual({
+      type: "join",
+      direction: -1,
+      word: true,
+    });
     expect(
       decideEditKey({ ...base, key: "Delete", atStart: false, atEnd: true }),
-    ).toEqual({ type: "join", direction: 1 });
+    ).toEqual({ type: "join", direction: 1, word: false });
   });
   it("途中・範囲あり・変換中・読み取り専用では結合しない", () => {
     expect(decideEditKey({ ...base, atStart: false })).toEqual({ type: "ignore" });
     expect(decideEditKey({ ...base, hasRange: true })).toEqual({ type: "ignore" });
     expect(decideEditKey({ ...base, composing: true })).toEqual({ type: "ignore" });
     expect(decideEditKey({ ...base, readOnly: true })).toEqual({ type: "ignore" });
-    expect(decideEditKey({ ...base, ctrlKey: true })).toEqual({ type: "ignore" });
+  });
+});
+
+describe("改段落とキャレットの移動", () => {
+  it("Enter は改段落、Esc は入力を消さない", () => {
+    expect(decideEditKey(input({ key: "Enter" }))).toEqual({ type: "break" });
+    expect(decideEditKey(input({ key: "Enter", composing: true }))).toEqual({ type: "ignore" });
+    expect(decideEditKey(input({ key: "Enter", ctrlKey: true }))).toEqual({ type: "ignore" });
+    expect(decideEditKey(input({ key: "Escape" }))).toEqual({ type: "ignore" });
+  });
+  it("Home/End・Ctrl+矢印・PageUp/Down は Shift で選択を伸ばす", () => {
+    const move = (key: string, patch: Partial<EditKeyInput> = {}) =>
+      decideEditKey(input({ key, ...patch }));
+    expect(move("Home")).toEqual({ type: "move", move: "lineStart", extend: false });
+    expect(move("End", { shiftKey: true })).toEqual({ type: "move", move: "lineEnd", extend: true });
+    expect(move("End", { ctrlKey: true })).toEqual({ type: "move", move: "docEnd", extend: false });
+    expect(move("ArrowRight", { ctrlKey: true, atEnd: true })).toEqual({
+      type: "move",
+      move: "wordRight",
+      extend: false,
+    });
+    expect(move("PageDown")).toEqual({ type: "move", move: "pageDown", extend: false });
+    expect(move("Home", { altKey: true })).toEqual({ type: "ignore" });
+  });
+});
+
+describe("元に戻す・やり直しの渡し先", () => {
+  const key = (shortcut: "undo" | "redo", patch: Partial<EditKeyInput>) =>
+    decideEditKey(
+      input({ surface: "window", typing: true, commandCombo: true, shortcut, ...patch }),
+    ).type;
+  it("打っている途中はブラウザ、文書に入った後は文書の履歴", () => {
+    expect(key("undo", { cleanSegment: false })).toBe("ignore");
+    expect(key("undo", { cleanSegment: true })).toBe("shortcut");
+    expect(key("redo", { cleanSegment: true })).toBe("shortcut");
+    expect(key("redo", { cleanSegment: true, redoable: true })).toBe("ignore");
+    expect(key("undo", { cleanSegment: true, redoable: true })).toBe("shortcut");
   });
 });

@@ -137,11 +137,6 @@
 }
 
 /* 未確定の編集（Enter で確定）。 */
-.editing .text {
-  text-decoration: underline dotted var(--focus-ring);
-  text-underline-offset: 3px;
-}
-
 .locked .text {
   opacity: 0.6;
 }

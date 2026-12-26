@@ -752,6 +752,8 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
+        command.type === "BreakParagraph" ||
+        command.type === "JoinParagraph" ||
         command.type === "MergeSegments" ||
         command.type === "MoveSegmentBoundary" ||
         command.type === "SetSegmentsReviewed" ||

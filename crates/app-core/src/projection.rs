@@ -130,6 +130,7 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
         reviewed: segment.marks().reviewed,
         heading: segment.marks().heading.clone(),
         note: segment.marks().note.clone(),
+        paragraph: segment.marks().paragraph,
     }
 }
 
@@ -336,6 +337,7 @@ mod diff_tests {
             reviewed: false,
             heading: None,
             note: None,
+            paragraph: false,
         })
     }
 

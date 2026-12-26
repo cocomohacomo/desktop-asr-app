@@ -72,6 +72,7 @@ fn document() -> TranscriptDocument {
                 reviewed: true,
                 heading: Some("議題".into()),
                 note: Some("要確認\n2 行目".into()),
+                paragraph: true,
             }),
     );
     TranscriptDocument::new(
