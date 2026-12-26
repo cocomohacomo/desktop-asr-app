@@ -4,6 +4,9 @@
 //! 再生対象の切り替え・シーク・停止では、出力に溜まった音声を捨ててから新しい音声を送る
 //! （古い音声が鳴り続けない）。速度の変更は溜まっている分（約 0.1 秒）の後に効く。
 //! 音量は出力側で掛けるので即時に効く。
+//!
+//! 出力を失ったとき（既定のデバイスが変わった・外れた）は、鳴らしていれば止めて知らせる。
+//! 開き直すのは次に鳴らすときで、その時点の既定のデバイスを使う。止まっている間に失っても知らせない。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -35,6 +38,11 @@ pub trait OutputSink: Send {
     /// デバイスを使えなくなった理由。
     fn failure(&self) -> Option<String> {
         None
+    }
+    /// 使えなくなった出力を開き直す。音量は引き継ぐ。
+    /// レート・チャンネル数・`played_frames` は変わることがある。
+    fn reopen(&mut self) -> Result<(), AudioError> {
+        Ok(())
     }
 }
 
@@ -210,7 +218,7 @@ impl Player {
         })
     }
 
-    /// 出力のサンプルレートとチャンネル数。
+    /// 起動したときの出力のサンプルレートとチャンネル数。
     pub fn output_format(&self) -> (u32, u16) {
         self.format
     }
@@ -314,12 +322,11 @@ impl Worker {
                 MailboxEvent::Timeout => {}
                 MailboxEvent::Closed => break,
             }
-            if let Some(message) = self.sink.failure() {
+            if (self.playing || self.draining)
+                && let Some(message) = self.sink.failure()
+            {
                 self.halt();
                 (self.on_report)(PlayerReport::Failed(message));
-                // 出力を失ったので、以後の操作を受け付けない。
-                mailbox.close();
-                break;
             }
             if self.playing {
                 self.fill();
@@ -332,6 +339,15 @@ impl Worker {
     fn apply(&mut self, control: Control) {
         match control {
             Control::Play(reader, range, at) => {
+                if self.sink.failure().is_some() {
+                    let reopened = self.sink.reopen();
+                    // 前の出力のフレーム番号は、開き直した出力では使えない。
+                    self.halt();
+                    if let Err(e) = reopened {
+                        (self.on_report)(PlayerReport::Failed(e.to_string()));
+                        return;
+                    }
+                }
                 self.restart_output();
                 let (rate, channels) = (self.sink.sample_rate(), self.sink.channels());
                 match Renderer::new(reader, rate, channels, range) {
@@ -506,6 +522,10 @@ mod tests {
         queue: VecDeque<f32>,
         heard: Vec<f32>,
         volume: f32,
+        failure: Option<String>,
+        /// 開き直せないデバイス（抜かれたまま）。
+        gone: bool,
+        reopened: usize,
     }
 
     impl FakeSink {
@@ -515,6 +535,9 @@ mod tests {
                     queue: VecDeque::new(),
                     heard: Vec::new(),
                     volume: 1.0,
+                    failure: None,
+                    gone: false,
+                    reopened: 0,
                 })),
                 played: Arc::default(),
             };
@@ -523,7 +546,11 @@ mod tests {
                 loop {
                     thread::sleep(Duration::from_millis(1));
                     let mut s = clock.state.lock().unwrap();
-                    let n = s.queue.len().min(16);
+                    let n = if s.failure.is_some() {
+                        0
+                    } else {
+                        s.queue.len().min(16)
+                    };
                     let volume = s.volume;
                     let frames: Vec<f32> = s.queue.drain(..n).map(|x| x * volume).collect();
                     s.heard.extend(frames);
@@ -558,6 +585,20 @@ mod tests {
         }
         fn set_volume(&mut self, volume: f32) {
             self.state.lock().unwrap().volume = volume;
+        }
+        fn failure(&self) -> Option<String> {
+            self.state.lock().unwrap().failure.clone()
+        }
+        fn reopen(&mut self) -> Result<(), AudioError> {
+            let mut s = self.state.lock().unwrap();
+            if s.gone {
+                return Err(AudioError::Device("デバイスが無い".into()));
+            }
+            s.failure = None;
+            s.reopened += 1;
+            // 新しい出力は 0 から数え直す。
+            self.played.store(0, Ordering::Release);
+            Ok(())
         }
     }
 
@@ -624,6 +665,77 @@ mod tests {
             "{positions:?}"
         );
         assert!(positions.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    fn once(start: u64, end: u64) -> PlayRange {
+        PlayRange {
+            start,
+            end,
+            looping: false,
+        }
+    }
+
+    /// `Ended` までに知らせた位置。
+    fn until_ended(rx: &mpsc::Receiver<PlayerReport>) -> Vec<u64> {
+        let mut positions = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                PlayerReport::Position(p) => positions.push(p),
+                PlayerReport::Ended => return positions,
+                PlayerReport::Failed(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn losing_the_output_while_stopped_is_silent_and_the_next_play_reopens_it() {
+        let (player, sink, rx) = player();
+        player.play(Box::new(Ramp(100_000)), once(0, 1_600));
+        until_ended(&rx);
+        sink.state.lock().unwrap().failure = Some("既定のデバイスが変わった".into());
+        player.stop();
+        player.set_volume(0.5);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        sink.state.lock().unwrap().heard.clear();
+        player.play(Box::new(Ramp(100_000)), once(1_000, 2_600));
+        let positions = until_ended(&rx);
+        assert!(
+            positions.iter().all(|p| (1_000..2_600).contains(p)),
+            "{positions:?}"
+        );
+        let s = sink.state.lock().unwrap();
+        let expected: Vec<f32> = (1_000..2_600).map(|i| i as f32 * 0.5).collect();
+        assert_eq!((s.heard.as_slice(), s.reopened), (expected.as_slice(), 1));
+    }
+
+    #[test]
+    fn losing_the_output_while_playing_stops_once_and_play_works_again() {
+        let (player, sink, rx) = player();
+        player.play(Box::new(Ramp(1_000_000)), once(0, 1_000_000));
+        thread::sleep(Duration::from_millis(60));
+        {
+            let mut s = sink.state.lock().unwrap();
+            s.failure = Some("抜かれた".into());
+            s.gone = true;
+        }
+        let failed = |message: &str| {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    PlayerReport::Position(_) => {}
+                    other => break assert_eq!(other, PlayerReport::Failed(message.into())),
+                }
+            }
+        };
+        failed("抜かれた");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        // 出力がまだ無ければ、鳴らすたびに理由を知らせる。戻れば鳴る。
+        player.play(Box::new(Ramp(100_000)), once(0, 1_600));
+        failed(&AudioError::Device("デバイスが無い".into()).to_string());
+        sink.state.lock().unwrap().gone = false;
+        player.play(Box::new(Ramp(100_000)), once(0, 1_600));
+        until_ended(&rx);
     }
 
     #[test]

@@ -139,6 +139,13 @@ impl OutputSink for DeviceOutput {
     fn failure(&self) -> Option<String> {
         self.shared.failure.lock().ok().and_then(|f| f.clone())
     }
+
+    fn reopen(&mut self) -> Result<(), AudioError> {
+        let volume = f32::from_bits(self.shared.volume.load(Ordering::Acquire));
+        *self = Self::open_default()?;
+        self.set_volume(volume);
+        Ok(())
+    }
 }
 
 type Opened = (cpal::Stream, rtrb::Producer<f32>, u32, u16);
