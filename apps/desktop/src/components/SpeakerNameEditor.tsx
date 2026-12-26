@@ -7,6 +7,8 @@ export interface SpeakerNameEditorProps {
   initial: string;
   speakers: readonly SpeakerView[];
   colors: ReadonlyMap<string, number>;
+  /** 欄が開くまでに打たれた文字を受け取る（無ければ空）。 */
+  takeTyped?: () => string;
   onCommit: (name: string) => void;
   /** 取り消し。escaped は Esc で閉じたとき true（外へ出ただけなら false）。 */
   onCancel: (escaped: boolean) => void;
@@ -20,6 +22,7 @@ export function SpeakerNameEditor({
   initial,
   speakers,
   colors,
+  takeTyped,
   onCommit,
   onCancel,
 }: SpeakerNameEditorProps) {
@@ -29,9 +32,20 @@ export function SpeakerNameEditor({
   const done = useRef(false);
   const candidates = speakerCandidates(speakers, value === initial ? "" : value);
 
+  /** 開くまでに打たれた文字を入れた（選び直すと、続きの入力で消える）。 */
+  const started = useRef(false);
+
   useEffect(() => {
+    if (started.current) return;
+    const typed = takeTyped?.() ?? "";
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
+    if (typed === "") return;
+    started.current = true;
+    // 打ったのと同じに入れる（描き直しを待つと、続きの入力と順番が前後する）。
+    window.document.execCommand("insertText", false, typed);
+    // 開いたときに 1 度だけ。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const commit = (name: string) => {

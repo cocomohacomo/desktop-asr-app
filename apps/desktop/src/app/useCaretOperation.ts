@@ -46,8 +46,8 @@ export function useCaretOperation({
   restorePoints: (points: BodySelection) => void;
   /** 待つ間に Enter が打たれていた: 改段落して、残りの文字を続ける。 */
   onTypedBreak: (rest: string) => void;
-  /** 区切った段落の名前欄を開く。 */
-  onNameEdit: (edit: NonNullable<OpResult["nameEdit"]>, caret: SegmentPoint) => void;
+  /** 区切った段落の名前欄を開く。開かなければ false。 */
+  onNameEdit: (edit: NonNullable<OpResult["nameEdit"]>) => boolean;
   /** 発話をまたぐ選択への変換が確定した。 */
   onComposed: (text: string, started: StartedSpan) => void;
 }) {
@@ -55,6 +55,8 @@ export function useCaretOperation({
   /** 隠し欄で変換している間は true。終わったら compositionDone を呼ぶ。 */
   const proxyComposing = useRef(false);
   const compositionDone = useRef<(() => void) | null>(null);
+  /** 名前欄が開くのを待っている（その間の入力も隠し欄に溜める）。 */
+  const nameOpening = useRef(false);
 
   /**
    * 文書の構造を変える操作を行い、終わったらキャレットを置く。
@@ -66,6 +68,7 @@ export function useCaretOperation({
     if (holding.current || !proxy) return;
     const saved = selectionPoints();
     holding.current = true;
+    nameOpening.current = false;
     crossSelection.exit();
     proxy.value = typed;
     proxy.focus({ preventScroll: true });
@@ -81,13 +84,14 @@ export function useCaretOperation({
       holding.current = false;
     }
     const text = proxy.value;
+    // 名前欄が開くまでに打たれた文字は隠し欄に残し、名前欄が takeTyped で受け取る。
+    if (result?.nameEdit && window.document.activeElement === proxy && !text.includes("\n")) {
+      nameOpening.current = onNameEdit(result.nameEdit);
+      if (nameOpening.current) return;
+    }
     proxy.value = "";
     // 待つ間にほかの所へ移っていたら、キャレットを奪わない。
     if (window.document.activeElement !== proxy && text === "") return;
-    if (result?.nameEdit && text === "") {
-      onNameEdit(result.nameEdit, result);
-      return;
-    }
     const host = result && textHost(result.segmentId);
     if (result && host) placeCaretAt(host, result.codeUnit, result.after);
     else if (saved) restorePoints(saved);
@@ -99,6 +103,15 @@ export function useCaretOperation({
     if (rest.length > 0) onTypedBreak(rest.join("\n"));
   };
 
+  /** 隠し欄に溜まっている文字を取り出す。 */
+  const takeTyped = () => {
+    nameOpening.current = false;
+    const proxy = imeRef.current;
+    const text = proxy?.value ?? "";
+    if (proxy) proxy.value = "";
+    return text;
+  };
+
   /** 変換を始めたときの選択範囲と、そのときの文書の版。 */
   const imeSpanRef = useRef<StartedSpan | null>(null);
   const finishIme = (text: string) => {
@@ -107,7 +120,8 @@ export function useCaretOperation({
     const proxy = imeRef.current;
     if (proxy) proxy.value = "";
     if (started && text !== "") onComposed(text, started);
-    bodyRef.current?.focus({ preventScroll: true });
+    // ほかの所（名前欄など）へ移るために変換が終わったのなら、フォーカスを奪わない。
+    if (window.document.activeElement === proxy) bodyRef.current?.focus({ preventScroll: true });
   };
 
   /** 変換の入力を隠し欄で受け始める。 */
@@ -126,17 +140,22 @@ export function useCaretOperation({
       proxyComposing.current = false;
       compositionDone.current?.();
       compositionDone.current = null;
-      if (!holding.current) finishIme(e.currentTarget.value);
+      if (!holding.current && !nameOpening.current) finishIme(e.currentTarget.value);
     },
     onInput: (e) => {
-      if (!holding.current && !(e.nativeEvent as InputEvent).isComposing) {
+      if (
+        !holding.current &&
+        !nameOpening.current &&
+        !(e.nativeEvent as InputEvent).isComposing
+      ) {
         finishIme(e.currentTarget.value);
       }
     },
     onBlur: () => {
+      nameOpening.current = false;
       imeSpanRef.current = null;
     },
   };
 
-  return { withCaret, startComposition, imeRef, proxyProps };
+  return { withCaret, startComposition, takeTyped, imeRef, proxyProps };
 }

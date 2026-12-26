@@ -38,16 +38,13 @@ export function useNameEditing({
   );
 
   /** 見当で決めた話者は、名前欄を開いてすぐ直せるようにする（Enter でそのまま、打てば変更）。 */
-  const openNameEditorFor = (edit: NonNullable<OpResult["nameEdit"]>, caret: SegmentPoint) => {
+  const openNameEditorFor = (edit: NonNullable<OpResult["nameEdit"]>): boolean => {
     const paragraphId = textHost(edit.segmentId)?.closest<HTMLElement>("[data-paragraph]")
       ?.dataset.paragraph;
-    if (showSpeakersRef.current && paragraphId) {
-      justBroken.current = { paragraphId, revision: edit.revision, back: edit.back };
-      setEditingParagraph(paragraphId);
-      return;
-    }
-    const host = textHost(caret.segmentId);
-    if (host) placeCaretAt(host, caret.codeUnit, caret.after);
+    if (!showSpeakersRef.current || !paragraphId) return false;
+    justBroken.current = { paragraphId, revision: edit.revision, back: edit.back };
+    setEditingParagraph(paragraphId);
+    return true;
   };
 
   useEffect(() => {

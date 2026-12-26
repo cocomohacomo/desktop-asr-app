@@ -212,7 +212,7 @@ export function Transcript({
     textHost,
     restorePoints,
     onTypedBreak: (rest) => editing.breakAtCaret(rest),
-    onNameEdit: (edit, point) => nameEditing.openNameEditorFor(edit, point),
+    onNameEdit: (edit) => nameEditing.openNameEditorFor(edit),
     onComposed: (text, started) => editing.editSelection(text, started),
   });
   const context: BodyEditContext = {
@@ -335,6 +335,7 @@ export function Transcript({
       onRenameParagraph?.(segmentIds, guessed ? "mixed" : original, name);
     },
     finishNameEdit: nameEditing.finishNameEdit,
+    takeTypedName: caret.takeTyped,
   };
   const paragraphsRef = useRef<readonly Paragraph[]>([]);
   const paragraphs = useMemo(

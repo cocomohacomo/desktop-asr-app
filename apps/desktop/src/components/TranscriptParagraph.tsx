@@ -37,6 +37,8 @@ export interface TranscriptActions {
   ) => void;
   /** 名前欄を閉じる。revert は Esc（区切ったばかりの段落なら、区切りごと取り消す）。 */
   finishNameEdit: (firstSegmentId: string | undefined, revert?: boolean) => void;
+  /** 名前欄が開くまでに打たれた文字を受け取る。 */
+  takeTypedName: () => string;
 }
 
 /**
@@ -59,6 +61,7 @@ export function stableActions(
     startNameEdit: (...args) => latest.current?.startNameEdit(...args),
     renameParagraph: (...args) => latest.current?.renameParagraph(...args),
     finishNameEdit: (...args) => latest.current?.finishNameEdit(...args),
+    takeTypedName: () => latest.current?.takeTypedName() ?? "",
   };
 }
 
@@ -242,6 +245,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
               actions.renameParagraph(ids, paragraph.speakerId, name);
               actions.finishNameEdit(ids[0]);
             }}
+            takeTyped={actions.takeTypedName}
             onCancel={(escaped) => actions.finishNameEdit(ids[0], escaped)}
           />
         </span>
