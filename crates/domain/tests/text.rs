@@ -55,15 +55,14 @@ fn is_stable_sequence_は隣接クラスタが結合する並びを検出する(
 }
 
 #[test]
-fn strip_line_breaks_は改行コードだけを除去する() {
-    assert_eq!(text::strip_line_breaks("a\r\nb\nc\rd"), "abcd");
+fn 改行で行に分け空の行を除く() {
+    assert_eq!(text::lines("a\r\nb\n\nc\rd\n"), ["a", "b", "c", "d"]);
     assert_eq!(
-        text::strip_line_breaks("a\u{2028}b\u{2029}c\u{0085}d"),
-        "abcd"
+        text::lines("a\u{2028}b\u{2029}c\u{0085}d"),
+        ["a", "b", "c", "d"]
     );
-    assert_eq!(text::strip_line_breaks("改行なし"), "改行なし");
-    assert_eq!(
-        text::strip_line_breaks("\t タブと空白は残す"),
-        "\t タブと空白は残す"
-    );
+    assert_eq!(text::lines("改行なし"), ["改行なし"]);
+    assert_eq!(text::lines("a\n \u{3000}\n b"), ["a", " b"]);
+    assert_eq!(text::lines(" "), [" "]); // 1 行だけなら空白も本文
+    assert!(text::lines("\r\n\n").is_empty());
 }

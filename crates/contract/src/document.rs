@@ -76,6 +76,10 @@ pub struct SegmentView {
     #[ts(as = "Option<bool>", optional)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paragraph: bool,
+    /// 発話の途中で新しい段落が始まる位置（書記素、昇順。0 は含まない）。空なら送らない。
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paragraph_starts: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -10,7 +10,17 @@ import type {
   StatusView,
   TextOp,
 } from "@desktop-asr/contract";
-import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
+import type { MarkedText } from "./textOps.ts";
+import {
+  applyMarkedOps,
+  graphemes,
+  insertedUnits,
+  joinGraphemes,
+  markedUnits,
+  spliceUnits,
+  startsField,
+  unmarked,
+} from "./textOps.ts";
 import { id } from "./scenarios.ts";
 import { handleSpeakerCommand } from "./speakerOps.ts";
 
@@ -39,13 +49,13 @@ function rejectStale(base: number, current: number): CommandResult | null {
 }
 
 /** TextOp が触る Segment の ID。 */
-function opSegmentIds(ops: TextOp[]): Set<string> {
+export function opSegmentIds(ops: readonly TextOp[]): Set<string> {
   return new Set(
-    ops.flatMap((op) =>
-      op.kind === "insert"
-        ? [op.at.segmentId]
-        : [op.range.start.segmentId, op.range.end.segmentId],
-    ),
+    ops.flatMap((op) => {
+      if (op.kind === "insert") return [op.at.segmentId];
+      if (op.kind === "paragraphs") return [op.segmentId];
+      return [op.range.start.segmentId, op.range.end.segmentId];
+    }),
   );
 }
 
@@ -69,7 +79,7 @@ function crossSegmentEdit(
     };
   }
   const op = command.ops[0];
-  if (command.ops.length !== 1 || !op || op.kind === "insert") {
+  if (command.ops.length !== 1 || !op || op.kind === "insert" || op.kind === "paragraphs") {
     return {
       status: "rejected",
       code: "PendingEdit",
@@ -97,8 +107,8 @@ function crossSegmentEdit(
       message: "再認識中のため操作できません。",
     };
   }
-  const first = graphemes(targets[0]!.text);
-  const last = graphemes(targets.at(-1)!.text);
+  const first = markedUnits(targets[0]!.text, targets[0]!.paragraphStarts);
+  const last = markedUnits(targets.at(-1)!.text, targets.at(-1)!.paragraphStarts);
   if (op.range.start.offset > first.length || op.range.end.offset > last.length) {
     return {
       status: "rejected",
@@ -106,13 +116,23 @@ function crossSegmentEdit(
       message: "範囲が本文の外です。",
     };
   }
-  const head = joinGraphemes(first.slice(0, op.range.start.offset));
-  const inserted = op.kind === "replace" ? op.text.replaceAll("\n", "") : "";
-  const tail = joinGraphemes(last.slice(op.range.end.offset));
-  const firstText = head + inserted;
-  const edited = (segment: SegmentView, text: string): SegmentView => ({
+  const kept = spliceUnits(
+    first,
+    op.range.start.offset,
+    first.length,
+    op.kind === "replace" ? insertedUnits(op.text) : [],
+  );
+  const tail = last.slice(op.range.end.offset);
+  // 消した範囲が段落の頭から始まり、入力も無ければ、残りの文字が頭を継ぐ。
+  const lostHead =
+    kept.length === op.range.start.offset &&
+    (op.range.start.offset === 0
+      ? Boolean(targets[0]!.paragraph)
+      : Boolean(first[op.range.start.offset]?.start));
+  const edited = (segment: SegmentView, { text, starts }: MarkedText): SegmentView => ({
     ...segment,
     text,
+    paragraphStarts: startsField(starts),
     editProtected: true,
     autoReplaced: undefined,
     suggestions: [],
@@ -125,18 +145,29 @@ function crossSegmentEdit(
     ],
   });
   const insert: SegmentView[] = [];
-  if (firstText !== "") insert.push(edited(targets[0]!, firstText));
-  if (tail !== "") {
-    // 段落の境目ごと消したら前につながる。段落の先頭が消えたら、残りが先頭を継ぐ。
-    const paragraph = firstText === "" ? targets[0]!.paragraph : undefined;
-    insert.push({ ...edited(targets.at(-1)!, tail), paragraph });
+  const rest = document.segments.slice(to + 1);
+  if (kept.length > 0) insert.push(edited(targets[0]!, unmarked(kept)));
+  if (tail.length > 0) {
+    // 段落の境目ごと消したら前につながる。範囲の終わりが段落の境目なら、そのまま残る。
+    const remaining = unmarked(tail);
+    const start = op.range.end.offset > 0 && remaining.head;
+    insert.push({
+      ...edited(targets.at(-1)!, remaining),
+      paragraph: lostHead || start ? true : undefined,
+    });
+  }
+  const removeIds = targets.map((s) => s.id);
+  if (lostHead && tail.length === 0 && rest[0] && !rest[0].paragraph) {
+    removeIds.push(rest[0].id);
+    rest[0] = { ...rest[0], paragraph: true };
+    insert.push(rest.shift()!);
   }
   const baseRevision = document.docRevision;
   const afterId = from > 0 ? document.segments[from - 1]!.id : null;
   const segments = [
     ...document.segments.slice(0, from),
     ...insert,
-    ...document.segments.slice(to + 1),
+    ...rest,
   ];
   mutators.pushHistory("本文編集");
   mutators.setDocument({ ...document, segments, docRevision: baseRevision + 1 });
@@ -148,7 +179,7 @@ function crossSegmentEdit(
         baseRevision,
         docRevision: baseRevision + 1,
         segmentBlocks: [
-          { afterId, removeIds: targets.map((s) => s.id), insert },
+          { afterId, removeIds, insert },
         ],
       },
     },
@@ -209,6 +240,7 @@ function splitAt(
     chunks
       .filter((chunk) => chunk.start < end && start < chunk.end)
       .map((chunk) => chunk.id);
+  const starts = segment.paragraphStarts ?? [];
   const half = { ...segment, suggestions: [], autoReplaced: undefined, editProtected: true };
   return {
     chunks,
@@ -219,6 +251,7 @@ function splitAt(
       end: mid,
       chunkIds: chunkIdsFor(segment.start, mid),
       speakerSpans: sliceSpans(0, offset),
+      paragraphStarts: startsField(starts.filter((at) => at < offset)),
     },
     right: {
       ...half,
@@ -229,7 +262,10 @@ function splitAt(
       speakerSpans: sliceSpans(offset, parts.length),
       heading: undefined,
       note: undefined,
-      paragraph: undefined,
+      paragraph: starts.includes(offset) ? true : undefined,
+      paragraphStarts: startsField(
+        starts.filter((at) => at > offset).map((at) => at - offset),
+      ),
     },
   };
 }
@@ -431,10 +467,17 @@ export function handleEditCommand(
     }
     const first = targets[0]!;
     const text = targets.map((s) => s.text).join("");
+    let length = 0;
+    const starts = targets.flatMap((s) => {
+      const from = length;
+      length += graphemes(s.text).length;
+      return (s.paragraphStarts ?? []).map((at) => from + at);
+    });
     const merged: SegmentView = {
       ...first,
       id: newSegmentId(mutators),
       text,
+      paragraphStarts: startsField(starts),
       end: targets.at(-1)!.end,
       chunkIds: [...new Set(targets.flatMap((s) => s.chunkIds))],
       speakerSpans: [
@@ -693,7 +736,7 @@ export function handleEditCommand(
     }
     const bySegment = new Map<string, typeof command.ops>();
     for (const op of command.ops) {
-      if (op.kind === "insert" || op.range.start.segmentId !== op.range.end.segmentId) {
+      if (op.kind === "insert" || op.kind === "paragraphs" || op.range.start.segmentId !== op.range.end.segmentId) {
         return { status: "rejected", code: "InvariantViolation", message: "置換は発話の中の範囲で指定してください。" };
       }
       const list = bySegment.get(op.range.start.segmentId) ?? [];
@@ -710,15 +753,18 @@ export function handleEditCommand(
       if (segment.locked) {
         return { status: "rejected", code: "Locked", message: "再認識中のため操作できません。" };
       }
-      const text = applyTextOps(segment.text, segment.id, ops);
-      if (text === null) {
+      const next = applyMarkedOps(segment.text, segment.paragraphStarts, segment.id, ops);
+      if (next === null) {
         return { status: "rejected", code: "InvariantViolation", message: "置換の範囲が本文と合いません。" };
       }
+      const { text } = next;
       if (text.trim() === "") continue;
       const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
       segments.push({
         ...segment,
         text,
+        paragraph: segment.paragraph || next.head ? true : undefined,
+        paragraphStarts: startsField(next.starts),
         editProtected: true,
         autoReplaced: undefined,
         suggestions: [],

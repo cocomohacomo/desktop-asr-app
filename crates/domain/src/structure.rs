@@ -56,6 +56,7 @@ pub fn split_segment(
     .mark_edited(segment.is_edited())
     .with_marks(SegmentMarks {
         reviewed: segment.marks().reviewed,
+        paragraph: right_chars[0].paragraph,
         ..SegmentMarks::default()
     });
 
@@ -443,6 +444,7 @@ fn new_id(document: &TranscriptDocument, ids: &mut dyn IdSource, reserved: &[Id1
 }
 
 /// 結合した発話の印: 全部が確認済みなら確認済み、見出しは最初のもの、メモはつなぐ。
+/// 段落は先頭の発話のもの（つなぎ目の段落の印は外れる。発話の途中の印は文字と一緒に残る）。
 fn merged_marks(sources: &[&Arc<Segment>]) -> SegmentMarks {
     let heading = sources.iter().find_map(|s| s.marks().heading.clone());
     let notes: Vec<&str> = sources
@@ -483,21 +485,57 @@ pub fn set_paragraph(
 }
 
 /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
-/// 先頭（offset 0）なら分割せず、その発話から新しい段落にする。後ろ側の発話の ID を返す。
+/// 先頭（offset 0）なら分割せず、その発話から新しい段落にする。
+/// 時刻を決められず分割できない位置では、発話を分けずに後ろの文字へ段落の印を付ける
+/// （時刻を推測しない, ADR-0002 I-2・I-14）。新しい段落の先頭の位置を返す。
 pub fn break_paragraph(
     document: &TranscriptDocument,
     at: TextPosition,
     ids: &mut dyn IdSource,
-) -> DomainResult<(TranscriptDocument, SegmentId)> {
+) -> DomainResult<(TranscriptDocument, TextPosition)> {
     if at.offset == 0 {
-        return Ok((set_paragraph(document, at.segment, true)?, at.segment));
+        return Ok((set_paragraph(document, at.segment, true)?, at));
     }
-    let split = split_segment(document, at, ids)?;
-    let right = split
-        .caret
-        .expect("分割の結果は後ろの発話の先頭を指す")
-        .segment;
-    Ok((set_paragraph(&split.document, right, true)?, right))
+    let split = match split_segment(document, at, ids) {
+        Err(e) if e.kind == ErrorKind::SplitTimeUndetermined => {
+            let (_, segment) = locate(document, at)?;
+            let mut starts = segment.paragraph_starts();
+            starts.push(at.offset);
+            return Ok((set_paragraph_starts(document, at.segment, &starts)?, at));
+        }
+        split => split?,
+    };
+    let right = split.caret.expect("分割の結果は後ろの発話の先頭を指す");
+    Ok((set_paragraph(&split.document, right.segment, true)?, right))
+}
+
+/// 発話の途中の段落の始まり（書記素の位置）を `starts` に差し替える（本文・時刻・話者は変えない）。
+/// 発話の中でない位置は受け付けない。
+pub fn set_paragraph_starts(
+    document: &TranscriptDocument,
+    target: SegmentId,
+    starts: &[usize],
+) -> DomainResult<TranscriptDocument> {
+    let Some(index) = document.index_of(target) else {
+        return fail(
+            ErrorKind::UnknownSegment,
+            format!("発話がありません: {target}"),
+        );
+    };
+    let segment = &document.segments()[index];
+    if let Some(bad) = starts.iter().find(|&&at| at == 0 || at >= segment.len()) {
+        return fail(
+            ErrorKind::InvalidPosition,
+            format!("段落の始まりが発話の中にありません: {bad}"),
+        );
+    }
+    let next = segment.as_ref().clone().with_paragraph_starts(starts);
+    if &next == segment.as_ref() {
+        return Ok(document.clone());
+    }
+    let mut segments = document.segments().to_vec();
+    segments[index] = Arc::new(next);
+    document.with_segments(segments)
 }
 
 /// 段落（`targets`、文書順）を前の段落へつなげる: 先頭の段落の印を外し、全体の話者をそろえる。

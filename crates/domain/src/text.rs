@@ -29,13 +29,20 @@ pub fn is_stable_sequence<S: AsRef<str>>(clusters: &[S]) -> bool {
     clusters.iter().all(|c| resplit.next() == Some(c.as_ref())) && resplit.next().is_none()
 }
 
-/// 改行コードとして除去する文字（16.21.1: 貼り付けの複数行は改行を除去して単一行で挿入）。
+/// 改行コードとして扱う文字（16.21.1: 発話の本文には残さず、貼り付けでは行ごとの段落にする）。
 /// CR, LF, NEL(U+0085), LINE SEPARATOR(U+2028), PARAGRAPH SEPARATOR(U+2029)。
 pub fn is_line_break(c: char) -> bool {
     matches!(c, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
-/// 改行コードだけを除去する。それ以外の文字は変更しない。
-pub fn strip_line_breaks(text: &str) -> String {
-    text.chars().filter(|&c| !is_line_break(c)).collect()
+/// 改行で行に分け、空の行を除く（複数行なら空白だけの行も除く）。
+pub fn lines(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text
+        .split(is_line_break)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() < 2 {
+        return lines;
+    }
+    lines.into_iter().filter(|l| !l.trim().is_empty()).collect()
 }

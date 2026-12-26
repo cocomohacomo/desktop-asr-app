@@ -57,4 +57,8 @@ note?: string,
 /**
  * 前の発話と話者が同じでも、この発話から新しい段落（`BreakParagraph`）。偽なら送らない。
  */
-paragraph?: boolean, };
+paragraph?: boolean, 
+/**
+ * 発話の途中で新しい段落が始まる位置（書記素、昇順。0 は含まない）。空なら送らない。
+ */
+paragraphStarts?: Array<number>, };

@@ -1,4 +1,4 @@
-//! .vdoc 内の JSON の形（版 1.5）。名前は camelCase。
+//! .vdoc 内の JSON の形（版 1.8）。名前は camelCase。
 //!
 //! 各ファイルの最上位と Manifest は、知らない項目を `extra` に残し、保存し直しても消さない
 //! （16.34.4）。Segment など要素の中の知らない項目は編集で作り直すため保持しない。
@@ -17,7 +17,8 @@ pub const FORMAT_MAJOR: u32 = 1;
 /// 1.5: ASR 再起動復旧の意味的な内容世代（`project.json` の `asrContentEpoch`）を追加。
 /// 1.6: 発話単位の変更履歴（`history/changes.json`）と、発話の校正済み・見出し・メモを追加。
 /// 1.7: プロジェクトのメタ情報（`project.json` の `metadata`）を追加。
-pub const FORMAT_MINOR: u32 = 7;
+/// 1.8: 発話の途中の段落の始まり（`transcript.json` の `paragraphStarts`）を追加。
+pub const FORMAT_MINOR: u32 = 8;
 
 pub(crate) const MANIFEST: &str = "manifest.json";
 pub(crate) const PROJECT: &str = "project.json";
@@ -233,6 +234,9 @@ pub(crate) struct SegmentDto {
     /// 話者が同じでも、この発話から新しい段落にする。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paragraph: bool,
+    /// 発話の途中で新しい段落が始まる位置（書記素、昇順）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paragraph_starts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

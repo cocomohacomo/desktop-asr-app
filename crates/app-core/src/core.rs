@@ -125,6 +125,7 @@ fn edited_segments(ops: &[TextOp]) -> Vec<Id16> {
             TextOp::Delete { range } | TextOp::Replace { range, .. } => {
                 vec![range.start.segment_id.clone(), range.end.segment_id.clone()]
             }
+            TextOp::Paragraphs { .. } => Vec::new(),
         })
         .collect()
 }
@@ -165,7 +166,7 @@ fn apply_replace_ops(
         let (r, text) = match op {
             TextOp::Replace { range, text } => (range, Some(text.as_str())),
             TextOp::Delete { range } => (range, None),
-            TextOp::Insert { .. } => {
+            TextOp::Insert { .. } | TextOp::Paragraphs { .. } => {
                 return Err(DomainError::new(
                     ErrorKind::InvalidRange,
                     "置換は発話の中の範囲で指定してください",
@@ -183,10 +184,11 @@ fn apply_text_ops(
     ops: &[TextOp],
 ) -> DomainResult<TranscriptDocument> {
     let first = match &ops[0] {
-        TextOp::Insert { at, .. } => at,
-        TextOp::Delete { range } | TextOp::Replace { range, .. } => &range.start,
+        TextOp::Insert { at, .. } => position(at)?,
+        TextOp::Delete { range } | TextOp::Replace { range, .. } => position(&range.start)?,
+        TextOp::Paragraphs { segment_id: id, .. } => TextPosition::new(segment_id(id)?, 0),
     };
-    let mut session = EditSession::begin(document, position(first)?);
+    let mut session = EditSession::begin(document, first);
     for op in ops {
         match op {
             TextOp::Insert { at, text } => {
@@ -198,6 +200,13 @@ fn apply_text_ops(
             }
             TextOp::Replace { range: r, text } => {
                 session.replace(range(r)?, text)?;
+            }
+            TextOp::Paragraphs {
+                segment_id: id,
+                starts,
+            } => {
+                let starts: Vec<usize> = starts.iter().map(|&at| at as usize).collect();
+                session.set_paragraph_starts(segment_id(id)?, &starts)?;
             }
         }
     }
@@ -554,10 +563,14 @@ impl Core {
                     return (CommandResult::Accepted, Vec::new());
                 }
                 let before = self.document.clone();
+                let only_paragraphs = ops.iter().all(|op| matches!(op, TextOp::Paragraphs { .. }));
+                let label = if only_paragraphs {
+                    "段落をつなげる"
+                } else {
+                    "本文編集"
+                };
                 let (result, mut events) =
-                    self.edit(*base_doc_revision, "本文編集", |doc, _| {
-                        apply_text_ops(doc, ops)
-                    });
+                    self.edit(*base_doc_revision, label, |doc, _| apply_text_ops(doc, ops));
                 if result == CommandResult::Accepted {
                     events.extend(self.term_suggestions(&before, &edited_segments(ops)));
                 }

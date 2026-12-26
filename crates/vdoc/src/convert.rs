@@ -79,6 +79,7 @@ pub(crate) fn to_files(document: &TranscriptDocument, speakers: &[Speaker]) -> D
                     heading: s.marks().heading.clone(),
                     note: s.marks().note.clone(),
                     paragraph: s.marks().paragraph,
+                    paragraph_starts: s.paragraph_starts(),
                 })
                 .collect(),
             extra: serde_json::Map::new(),
@@ -249,7 +250,10 @@ fn segment_of(
         paragraph: dto.paragraph,
         ..SegmentMarks::default()
     });
-    Ok(segment.mark_edited(dto.edited).with_marks(marks))
+    Ok(segment
+        .mark_edited(dto.edited)
+        .with_marks(marks)
+        .with_paragraph_starts(&dto.paragraph_starts))
 }
 
 /// JSON → 文書。参照と範囲が整っていなければ拒否する。

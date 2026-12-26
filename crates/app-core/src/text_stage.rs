@@ -232,6 +232,7 @@ fn diff(before: &str, after: &str) -> Option<Diff> {
 
 /// `chars` の文を `replacement` に替える。変わらない文字の時刻と話者は保ち、
 /// 新しい文字は時刻なし・前の文字（文頭なら後ろの文字）の話者にする。
+/// 段落の始まりは、その文字が替わっても替わった所の先頭に残す。
 pub(crate) fn rewritten(chars: &[TranscriptChar], replacement: &str) -> Vec<TranscriptChar> {
     let graphemes = text::graphemes(replacement);
     let kept = unchanged(chars, &graphemes, |c, g| c.text == **g);
@@ -241,15 +242,42 @@ pub(crate) fn rewritten(chars: &[TranscriptChar], replacement: &str) -> Vec<Tran
         .next()
         .or(Some(&0))
         .and_then(|&at| chars.get(at)?.speaker);
-    graphemes
+    let mut out: Vec<TranscriptChar> = graphemes
         .into_iter()
-        .zip(kept)
+        .zip(&kept)
         .map(|(grapheme, at)| {
             if let Some(c) = at.and_then(|at| chars.get(at)) {
                 speaker = c.speaker;
                 return c.clone();
             }
             TranscriptChar::new(grapheme).with_speaker(speaker)
+        })
+        .collect();
+    let starts = (0..chars.len()).filter(|&i| chars[i].paragraph);
+    for at in moved_starts(starts, &kept) {
+        out[at].paragraph = true;
+    }
+    out
+}
+
+/// 前の本文の段落の始まり `starts` が、`kept`（[`unchanged`] の対応）の先のどこに当たるか。
+/// 始まりの文字が残っていればその文字、替わっていれば、その前の残っている文字の次。
+/// どちらも無ければ場所を決められないので含めない。
+pub(crate) fn moved_starts(
+    starts: impl Iterator<Item = usize>,
+    kept: &[Option<usize>],
+) -> Vec<usize> {
+    starts
+        .filter_map(|start| {
+            kept.iter()
+                .position(|at| *at == Some(start))
+                .or_else(|| {
+                    let before = kept
+                        .iter()
+                        .rposition(|at| at.is_some_and(|at| at < start))?;
+                    Some(before + 1)
+                })
+                .filter(|at| *at < kept.len())
         })
         .collect()
 }
@@ -641,6 +669,29 @@ mod tests {
             }
         );
         assert!(diff("同じ", "同じ").is_none());
+    }
+
+    #[test]
+    fn 書き換えても段落の始まりが残る() {
+        let layout = |before: &str, after: &str| {
+            let mut mark = false;
+            let mut chars = Vec::new();
+            for g in text::graphemes(before) {
+                if g == "¶" {
+                    mark = true;
+                } else {
+                    chars.push(TranscriptChar::new(g).with_paragraph(std::mem::take(&mut mark)));
+                }
+            }
+            let marked = rewritten(&chars, after)
+                .into_iter()
+                .flat_map(|c| [if c.paragraph { "¶" } else { "" }.to_owned(), c.text]);
+            marked.collect::<String>()
+        };
+        assert_eq!(layout("今日は¶晴れ", "今日は、晴れ。"), "今日は、¶晴れ。");
+        // 始まりの文字が替わったら、替わった所の先頭。
+        assert_eq!(layout("予算は¶三億円", "予算は3億円"), "予算は¶3億円");
+        assert_eq!(layout("今日は¶晴れ", "今日は"), "今日は");
     }
 
     #[test]

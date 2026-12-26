@@ -2,7 +2,8 @@
 
 use domain::structure::{
     assign_speaker, assign_speaker_to_span_at, break_paragraph, group_contiguous, join_paragraph,
-    merge_chunks, merge_segments, move_segment_boundary, split_segment,
+    merge_chunks, merge_segments, move_segment_boundary, set_paragraph, set_paragraph_starts,
+    split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -512,7 +513,7 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
     let mut ids = SequentialIdSource::default();
     let (split, right) = break_paragraph(&d, at(1, 2), &mut ids).unwrap();
     assert_eq!(texts(&split), "ab|cd|efgh");
-    assert_eq!(split.segments()[1].id(), right);
+    assert_eq!((split.segments()[1].id(), 0), (right.segment, right.offset));
     assert!(!split.segments()[0].marks().paragraph);
     assert!(split.segments()[1].marks().paragraph);
     assert_eq!(
@@ -521,7 +522,7 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
     );
     // 発話の先頭: 分割しない。
     let (marked, target) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
-    assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", s(2)));
+    assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", at(2, 0)));
     assert!(marked.segments()[1].marks().paragraph);
     // つなげる: 印を外し話者をそろえる。発話と時刻は変えない。
     let joined = join_paragraph(&marked, &[s(2)], Some(sp('a'))).unwrap();
@@ -532,4 +533,69 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
         Some(sp('a'))
     );
     assert_eq!(joined.segments()[1].range(), d.segments()[1].range());
+}
+
+#[test]
+fn 時刻の無い位置の改段落は発話を分けずに文字へ印を付ける() {
+    let d = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            seg(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('a'))),
+        ],
+    );
+    let mut ids = SequentialIdSource::default();
+    let (marked, caret) = break_paragraph(&d, at(1, 2), &mut ids).unwrap();
+    assert_eq!((texts(&marked).as_str(), caret), ("abcd|efgh", at(1, 2)));
+    assert_eq!(marked.segments()[0].paragraph_starts(), [2]);
+    assert_eq!(marked.segments()[0].range(), d.segments()[0].range());
+    assert!(marked.lineage().is_empty());
+    let (twice, _) = break_paragraph(&marked, at(1, 3), &mut ids).unwrap();
+    assert_eq!(twice.segments()[0].paragraph_starts(), [2, 3]);
+    // 末尾では区切れない。
+    assert_eq!(
+        break_paragraph(&d, at(1, 4), &mut ids).unwrap_err().kind,
+        ErrorKind::SplitAtEdge
+    );
+    // 印だけを外す。発話の中でない位置は断る。
+    let joined = set_paragraph_starts(&twice, s(1), &[3]).unwrap();
+    assert_eq!(joined.segments()[0].paragraph_starts(), [3]);
+    for bad in [0, 4] {
+        assert_eq!(
+            set_paragraph_starts(&d, s(1), &[bad]).unwrap_err().kind,
+            ErrorKind::InvalidPosition
+        );
+    }
+    // 話者を変えても残る。
+    let assigned = assign_speaker(&twice, &[s(1)], None).unwrap().document;
+    assert_eq!(assigned.segments()[0].paragraph_starts(), [2, 3]);
+}
+
+#[test]
+fn 発話の途中の段落の印は分割と結合に付いて動く() {
+    let d = doc(
+        vec![chunk(1, 0, 32_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", None),
+            aligned(2, 16_000, 32_000, "efgh", None),
+        ],
+    );
+    let d = set_paragraph_starts(&d, s(1), &[2]).unwrap();
+    let d = set_paragraph_starts(&d, s(2), &[1, 3]).unwrap();
+    let mut ids = SequentialIdSource::default();
+    // 段落の頭で分けると、後ろの発話の印になる。
+    let split = split_segment(&d, at(1, 2), &mut ids).unwrap().document;
+    assert!(split.segments()[0].paragraph_starts().is_empty());
+    assert!(split.segments()[1].marks().paragraph);
+    assert!(split.segments()[1].paragraph_starts().is_empty());
+    let split = split_segment(&d, at(2, 2), &mut ids).unwrap().document;
+    assert_eq!(split.segments()[1].paragraph_starts(), [1]);
+    assert_eq!(split.segments()[2].paragraph_starts(), [1]);
+    assert!(!split.segments()[2].marks().paragraph);
+    // 結合: つなぎ目の印は外れ、途中の印は残る。
+    let d = set_paragraph(&d, s(2), true).unwrap();
+    let merged = merge_segments(&d, &[s(1), s(2)], &mut ids)
+        .unwrap()
+        .document;
+    assert_eq!(merged.segments()[0].paragraph_starts(), [2, 5, 7]);
 }

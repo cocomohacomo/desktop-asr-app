@@ -96,6 +96,18 @@ impl EditSession {
         self.apply(result)
     }
 
+    /// 発話の途中の段落の始まりを差し替える（本文は変えない）。
+    pub fn set_paragraph_starts(
+        &mut self,
+        segment: SegmentId,
+        starts: &[usize],
+    ) -> DomainResult<EditResult> {
+        let caret = self.caret;
+        let result = domain::structure::set_paragraph_starts(&self.working, segment, starts)
+            .map(|document| EditResult { document, caret });
+        self.apply(result)
+    }
+
     /// 未確定の変更を `current`（編集中に他の更新が入った可能性のある最新文書）へ確定する。
     /// 戻り値の変更をUndo履歴へ1単位として記録する。
     pub fn commit(

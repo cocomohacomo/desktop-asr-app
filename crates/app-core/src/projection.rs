@@ -131,6 +131,7 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
         heading: segment.marks().heading.clone(),
         note: segment.marks().note.clone(),
         paragraph: segment.marks().paragraph,
+        paragraph_starts: segment.paragraph_starts().into_iter().map(offset).collect(),
     }
 }
 
@@ -338,6 +339,7 @@ mod diff_tests {
             heading: None,
             note: None,
             paragraph: false,
+            paragraph_starts: Vec::new(),
         })
     }
 

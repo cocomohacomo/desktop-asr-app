@@ -17,14 +17,15 @@ use contract::{
 use domain::recognition::{
     ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition_moving,
 };
-use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, text};
+use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, TranscriptDocument, text};
 use editing::DocumentChange;
 
 use asr_adapter::{AsrEvent, EventKind};
 
 use crate::core::{Core, reject_code};
 use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
-use crate::text_stage::{clean, key, rewritten};
+use crate::text_match::unchanged;
+use crate::text_stage::{clean, key, moved_starts, rewritten};
 
 /// 前・対象・後の各区間の最短の長さ（秒）。短ければ隣の音声区間へ広げる（16.2, ADR-0002 I-11）。
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
@@ -395,8 +396,9 @@ impl Core {
             texts,
         } = rerecognition;
         let rate = self.document().sample_rate().hertz();
-        let results = recognized(&finals, &texts, rate, plan.window.input_range());
+        let mut results = recognized(&finals, &texts, rate, plan.window.input_range());
         let current = self.document().clone();
+        carry_paragraphs(&current, &plan, &mut results);
         let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
             Ok(next) => next,
             Err(e) => {
@@ -477,6 +479,49 @@ impl Core {
             }
         }
         events
+    }
+}
+
+/// 置き換える発話の段落の始まりを、再認識の結果の同じ文字へ移す（時刻は使わない）。
+/// 先頭の段落の始まりは、結果の先頭に残す。
+fn carry_paragraphs(
+    document: &TranscriptDocument,
+    plan: &RecognitionPlan,
+    results: &mut [RecognizedSegment],
+) {
+    let mut before: Vec<&str> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    for segment in document
+        .segments()
+        .iter()
+        .filter(|s| plan.segments.contains(&s.id()))
+    {
+        let from = before.len();
+        if segment.marks().paragraph {
+            starts.push(from);
+        }
+        starts.extend(segment.paragraph_starts().iter().map(|at| from + at));
+        before.extend(segment.chars().iter().map(|c| c.text.as_str()));
+    }
+    if starts.is_empty() {
+        return;
+    }
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    let after: Vec<&str> = results
+        .iter()
+        .flat_map(|r| r.chars.iter().map(|c| c.text.as_str()))
+        .collect();
+    let kept = unchanged(&before, &after, |a, b| a == b);
+    let head = starts.first() == Some(&0);
+    let mut moved = moved_starts(starts.into_iter().filter(|&at| at > 0), &kept);
+    if head {
+        moved.push(0);
+    }
+    let mut chars: Vec<_> = results.iter_mut().flat_map(|r| &mut r.chars).collect();
+    for at in moved {
+        if let Some(c) = chars.get_mut(at) {
+            c.paragraph = true;
+        }
     }
 }
 

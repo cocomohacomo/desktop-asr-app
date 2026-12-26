@@ -32,6 +32,9 @@ pub struct TranscriptChar {
     pub text: String,
     pub alignment: Option<CharAlignment>,
     pub speaker: Option<SpeakerId>,
+    /// この文字から新しい段落にする（時刻が無く発話を分けられない所の改段落, ADR-0002 I-14）。
+    /// 発話の先頭の文字では持たず、[`SegmentMarks::paragraph`] にする。
+    pub paragraph: bool,
 }
 
 impl TranscriptChar {
@@ -40,6 +43,7 @@ impl TranscriptChar {
             text: text.into(),
             alignment: None,
             speaker: None,
+            paragraph: false,
         }
     }
 
@@ -52,6 +56,12 @@ impl TranscriptChar {
     #[must_use]
     pub fn with_speaker(mut self, speaker: Option<SpeakerId>) -> Self {
         self.speaker = speaker;
+        self
+    }
+
+    #[must_use]
+    pub fn with_paragraph(mut self, paragraph: bool) -> Self {
+        self.paragraph = paragraph;
         self
     }
 }
@@ -160,7 +170,7 @@ impl Segment {
     pub fn new(
         id: SegmentId,
         range: SampleRange,
-        chars: Vec<TranscriptChar>,
+        mut chars: Vec<TranscriptChar>,
         precision: TimePrecision,
         language: Option<String>,
     ) -> DomainResult<Self> {
@@ -187,6 +197,11 @@ impl Segment {
             );
         }
         let text = texts.concat();
+        // 先頭の文字の印は、発話の印にそろえる（同じ区切りを 2 通りに持たない）。
+        let marks = SegmentMarks {
+            paragraph: std::mem::take(&mut chars[0].paragraph),
+            ..SegmentMarks::default()
+        };
         Ok(Self {
             id,
             range,
@@ -195,7 +210,7 @@ impl Segment {
             language,
             text,
             edited: false,
-            marks: SegmentMarks::default(),
+            marks,
         })
     }
 
@@ -275,6 +290,23 @@ impl Segment {
         self
     }
 
+    /// 発話の途中で新しい段落が始まる位置（書記素、昇順。先頭は [`SegmentMarks::paragraph`]）。
+    pub fn paragraph_starts(&self) -> Vec<usize> {
+        (0..self.chars.len())
+            .filter(|&i| self.chars[i].paragraph)
+            .collect()
+    }
+
+    /// 発話の途中の段落の始まりを `starts` に差し替えたSegment（本文・時刻・話者・印は保つ）。
+    /// 発話の中（先頭と末尾を除く）でない位置は無視する。
+    #[must_use]
+    pub fn with_paragraph_starts(mut self, starts: &[usize]) -> Self {
+        for (i, c) in self.chars.iter_mut().enumerate().skip(1) {
+            c.paragraph = starts.contains(&i);
+        }
+        self
+    }
+
     /// 書記素クラスタ数。
     pub fn len(&self) -> usize {
         self.chars.len()
@@ -302,6 +334,7 @@ impl Segment {
     }
 
     /// 文字だけを差し替えたSegment（ID・範囲・精度・言語・編集済みの印は維持）。
+    /// 段落の印のある文字が先頭になれば、発話の段落の印にする。
     pub fn with_chars(&self, chars: Vec<TranscriptChar>) -> DomainResult<Self> {
         Self::new(
             self.id,
@@ -310,7 +343,13 @@ impl Segment {
             self.precision,
             self.language.clone(),
         )
-        .map(|s| s.mark_edited(self.edited).with_marks(self.marks.clone()))
+        .map(|s| {
+            let marks = SegmentMarks {
+                paragraph: self.marks.paragraph || s.marks.paragraph,
+                ..self.marks.clone()
+            };
+            s.mark_edited(self.edited).with_marks(marks)
+        })
     }
 }
 

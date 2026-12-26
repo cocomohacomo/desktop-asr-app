@@ -73,7 +73,8 @@ fn document() -> TranscriptDocument {
                 heading: Some("議題".into()),
                 note: Some("要確認\n2 行目".into()),
                 paragraph: true,
-            }),
+            })
+            .with_paragraph_starts(&[2, 4]),
     );
     TranscriptDocument::new(
         rate(),
@@ -176,7 +177,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.7");
+    assert_eq!(opened.manifest.format_version, "1.8");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -524,7 +525,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
         project["futureField"] = serde_json::json!({"a": 1});
         set_json(list, "project.json", &project);
         let mut manifest = json(list, "manifest.json");
-        manifest["formatVersion"] = "1.7".into();
+        manifest["formatVersion"] = "1.9".into();
         manifest["signedBy"] = "someone".into();
         set_json(list, "manifest.json", &manifest);
         add_entry(list, "processing/future.json", b"{\"x\":true}");
@@ -540,7 +541,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
     assert_eq!(
         json(&list, "manifest.json")["formatVersion"],
-        "1.7",
+        "1.9",
         "saving a newer compatible Minor must not downgrade its format marker"
     );
     assert_eq!(json(&list, "processing/future.json")["x"], true);
@@ -1418,4 +1419,27 @@ fn 変更履歴を保存して開き直しても残り_つながりを検証で�
     let opened = vdoc::open(&empty).unwrap();
     assert!(opened.changes.is_empty());
     assert!(opened.manifest.entry("history/changes.json").is_none());
+}
+
+#[test]
+fn 段落の始まりの無い古い文書も範囲外の印も本文はそのまま開く() {
+    let starts = |value: Option<serde_json::Value>| {
+        let opened = tampered("paragraphs", |list| {
+            let mut t = json(list, "transcript/transcript.json");
+            let segment = t["segments"][1].as_object_mut().unwrap();
+            match value {
+                Some(value) => segment.insert("paragraphStarts".into(), value),
+                None => segment.remove("paragraphStarts"),
+            };
+            set_json(list, "transcript/transcript.json", &t);
+            fix_manifest(list);
+        })
+        .unwrap();
+        let segment = &opened.document.segments()[1];
+        assert_eq!(segment.text(), "こんにちは");
+        assert!(segment.marks().paragraph);
+        segment.paragraph_starts()
+    };
+    assert!(starts(None).is_empty());
+    assert_eq!(starts(Some(serde_json::json!([0, 3, 5, 99]))), [3]);
 }

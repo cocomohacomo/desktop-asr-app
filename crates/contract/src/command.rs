@@ -66,8 +66,9 @@ pub enum Command {
     },
     /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
     /// 発話の先頭（offset 0）なら分割せず、その発話から新しい段落にする。1 つの Undo 単位。
+    /// 時刻が無く分割できない位置では、発話を分けずに `SegmentView.paragraphStarts` へ加える。
     /// `speakers` があれば、段落の印の代わりに前後の話者を変えて段落を分ける（Shift+Enter）。
-    /// 分割できない位置の扱いは `SplitSegment` と同じ。
+    /// このときの分割できない位置の扱いは `SplitSegment` と同じ。
     #[serde(rename_all = "camelCase")]
     BreakParagraph {
         #[ts(type = "number")]
@@ -741,7 +742,8 @@ pub struct TextSpan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TextOp {
-    /// 改行は除去される。話者は直前文字（先頭なら直後文字）から継承する。
+    /// 話者は直前文字（先頭なら直後文字）から継承する。
+    /// 改行は本文に残さず、2 行目からの各行を新しい段落にする（空の行は除く）。
     Insert {
         at: TextPos,
         text: String,
@@ -753,6 +755,14 @@ pub enum TextOp {
     Replace {
         range: TextSpan,
         text: String,
+    },
+    /// 発話の途中の段落の始まり（書記素、0 と末尾は不可）を `starts` に差し替える。本文は変えない。
+    /// 段落の境目では前の段落の終わりと次の段落の先頭が同じ位置になるため、本文の操作の後に
+    /// どちら側を変えたかを伝えるのに使う。1 つ減らせば段落がつながる。
+    #[serde(rename_all = "camelCase")]
+    Paragraphs {
+        segment_id: Id16,
+        starts: Vec<u32>,
     },
 }
 

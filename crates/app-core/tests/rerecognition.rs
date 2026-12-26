@@ -641,3 +641,37 @@ fn 再認識の本文にも正文化と同音語の候補が入る() {
     assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
     assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
 }
+
+#[test]
+fn 再認識しても段落の始まりは同じ文字に残る() {
+    let mut core = recognized_core();
+    let ids: Vec<Id16> = core.view().segments.iter().map(|s| s.id.clone()).collect();
+    let break_at = |segment: usize, offset| Command::BreakParagraph {
+        base_doc_revision: 0,
+        at: TextPos {
+            segment_id: ids[segment].clone(),
+            offset,
+        },
+        speakers: None,
+    };
+    // 元0 | ¶元1 | 元¶2 | 元3
+    for (segment, offset) in [(1, 0), (2, 1)] {
+        let mut command = break_at(segment, offset);
+        if let Command::BreakParagraph {
+            base_doc_revision, ..
+        } = &mut command
+        {
+            *base_doc_revision = core.revision();
+        }
+        assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    }
+    let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    core.apply_delivery(Delivery::Event(final_event("元0、元1", (0.0, 4.0))));
+    core.apply_delivery(Delivery::Event(final_event("元2。", (4.0, 6.0))));
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["元0、元1", "元2。", "元3"]);
+    let segments = core.document().segments();
+    assert_eq!(segments[0].paragraph_starts(), [3]);
+    assert_eq!(segments[1].paragraph_starts(), [1]);
+    assert!(segments.iter().all(|s| !s.marks().paragraph));
+}

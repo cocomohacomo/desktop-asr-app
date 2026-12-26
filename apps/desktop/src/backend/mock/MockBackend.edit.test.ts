@@ -1,4 +1,4 @@
-import type { CoreEvent, DocumentView } from "@desktop-asr/contract";
+import type { CoreEvent, DocumentView, TextOp } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import { timelineBoundaries } from "../../app/timelineView.ts";
 import { createMockBackend } from "./MockBackend.ts";
@@ -85,6 +85,53 @@ describe("MockBackend APP-04 split/merge/assign", () => {
     expect((await latest()).segments[1]!.paragraph).toBe(true);
     await backend.invoke({ type: "Undo" });
     expect((await latest()).segments[0]!.text).toBe(first.text);
+  });
+
+  it("発話の途中の段落の始まりは、発話をまたぐ削除・分割・結合に付いて動く", async () => {
+    const backend = createMockBackend("editing");
+    let document: DocumentView | undefined;
+    backend.subscribe((e) => {
+      if (e.type === "DocumentSnapshot") document = e.document;
+    });
+    const latest = async () => {
+      await backend.invoke({ type: "GetDocumentSnapshot" });
+      await nextTick();
+      return document!;
+    };
+    const [first, second] = (await latest()).segments;
+    const commit = async (ops: TextOp[]) =>
+      expect(
+        await backend.invoke({
+          type: "CommitSegmentEdit",
+          baseDocRevision: (await latest()).docRevision,
+          ops,
+        }),
+      ).toEqual({ status: "accepted" });
+    const at = (segmentId: string, offset: number) => ({ segmentId, offset });
+    await commit([{ kind: "insert", at: at(first!.id, 1), text: "一\n二\n三" }]);
+    expect((await latest()).segments[0]!.paragraphStarts).toEqual([2, 3]);
+    // 段落の頭から次の発話の途中まで消す: 残りが頭を継ぐ。
+    await commit([
+      { kind: "delete", range: { start: at(first!.id, 3), end: at(second!.id, 1) } },
+    ]);
+    const cut = await latest();
+    expect(cut.segments[0]!.paragraphStarts).toEqual([2]);
+    expect(cut.segments[1]!.paragraph).toBe(true);
+    await backend.invoke({
+      type: "MergeSegments",
+      baseDocRevision: cut.docRevision,
+      segmentIds: cut.segments.slice(0, 2).map((s) => s.id),
+    });
+    const merged = await latest();
+    expect(merged.segments[0]!.paragraphStarts).toEqual([2]);
+    await backend.invoke({
+      type: "SplitSegment",
+      baseDocRevision: merged.docRevision,
+      at: at(merged.segments[0]!.id, 2),
+    });
+    const split = await latest();
+    expect(split.segments[0]!.paragraphStarts).toBeUndefined();
+    expect(split.segments[1]!.paragraph).toBe(true);
   });
 
   it("MoveSegmentBoundary で隣り合う発話の境界の時刻だけを動かす（W1-3）", async () => {

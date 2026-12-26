@@ -677,3 +677,75 @@ fn 改段落と段落の結合は1回の元に戻すで戻る() {
     core.execute(&Command::Undo);
     assert_eq!(speaker_of(&core, 2), id('b'));
 }
+
+#[test]
+fn 時刻の無い位置でも改段落でき段落の始まりだけを差し替えられる() {
+    let starts = |core: &Core| core.view().segments[0].paragraph_starts.clone();
+    let mut core = core();
+    let original = texts(core.view());
+    let command = Command::BreakParagraph {
+        base_doc_revision: 1,
+        at: pos(1, 2),
+        speakers: None,
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(
+        (texts(core.view()), starts(&core)),
+        (original.clone(), vec![2])
+    );
+    // 本文の操作の後に、どちら側へ打ったかを伝える（前の段落の終わりに X）。
+    let paragraphs = |starts: &[u32]| TextOp::Paragraphs {
+        segment_id: sid(1),
+        starts: starts.to_vec(),
+    };
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![insert(1, 2, "X"), paragraphs(&[3])],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(starts(&core), [3]);
+    // 印だけを外す（段落をつなげる）。1 回ずつ元に戻る。
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![paragraphs(&[])],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert!(starts(&core).is_empty());
+    core.execute(&Command::Undo);
+    assert_eq!(starts(&core), [3]);
+    core.execute(&Command::Undo);
+    assert_eq!(
+        (texts(core.view()), starts(&core)),
+        (original.clone(), vec![2])
+    );
+    core.execute(&Command::Undo);
+    assert!(starts(&core).is_empty());
+    core.execute(&Command::Redo);
+    assert_eq!(starts(&core), [2]);
+    // 複数行の貼り付けは 1 回で元に戻る。
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![insert(1, 1, "A\r\n\r\nB")],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(starts(&core), [2, 4]);
+    core.execute(&Command::Undo);
+    assert_eq!((texts(core.view()), starts(&core)), (original, vec![2]));
+    // 話者を変える改段落は、今までどおり時刻の無い位置では断る。
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(1, 1),
+        speakers: Some(contract::BreakSpeakers {
+            before: None,
+            after: None,
+            following: Vec::new(),
+        }),
+    };
+    assert!(matches!(
+        core.execute(&command).0,
+        CommandResult::Rejected {
+            code: RejectCode::SplitTimeUndetermined,
+            ..
+        }
+    ));
+}

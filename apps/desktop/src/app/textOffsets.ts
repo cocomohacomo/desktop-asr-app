@@ -59,3 +59,14 @@ export function graphemeSlice(
 ): string {
   return graphemes(text).slice(start, end).join("");
 }
+
+/** 改行で行に分け、空の行を除く（複数行なら空白だけの行も除く）。コアの `text::lines` と同じ。 */
+export function textLines(text: string): string[] {
+  const lines = text.split(/[\r\n\u0085\u2028\u2029]/).filter((line) => line !== "");
+  return lines.length < 2 ? lines : lines.filter((line) => line.trim() !== "");
+}
+
+/** 書記素の位置を UTF-16 位置に変える。 */
+export function codeUnitFromGrapheme(text: string, offset: number): number {
+  return graphemeSlice(text, 0, offset).length;
+}

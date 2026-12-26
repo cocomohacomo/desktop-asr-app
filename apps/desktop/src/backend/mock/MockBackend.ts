@@ -20,7 +20,7 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
-import { handleEditCommand } from "./editOps.ts";
+import { handleEditCommand, opSegmentIds } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
@@ -49,7 +49,7 @@ import {
   initialSettingsBundle,
   settingsSnapshotEvents,
 } from "./settingsOps.ts";
-import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
+import { applyMarkedOps, graphemes, startsField } from "./textOps.ts";
 import { amplitudeDbfs } from "../../app/inputLevel.ts";
 import {
   handleInputDeviceCommand,
@@ -1010,12 +1010,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             message: "保存が終わるまで編集できません。",
           };
         }
-        const segmentIds = new Set(
-          command.ops.flatMap((op) => {
-            if (op.kind === "insert") return [op.at.segmentId];
-            return [op.range.start.segmentId, op.range.end.segmentId];
-          }),
-        );
+        const segmentIds = opSegmentIds(command.ops);
         if (segmentIds.size !== 1) {
           return {
             status: "rejected",
@@ -1027,19 +1022,30 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return patchSegment(
           segmentId,
           (segment) => {
-            const text = applyTextOps(segment.text, segmentId, command.ops);
-            if (text === null) return null;
+            const next = applyMarkedOps(
+              segment.text,
+              segment.paragraphStarts,
+              segmentId,
+              command.ops,
+            );
+            if (next === null) return null;
+            const { text } = next;
+            const starts = { paragraphStarts: startsField(next.starts) };
+            // 印だけの変更は、本文を直したことにしない。
+            if (text === segment.text) return { ...segment, ...starts };
             const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
             return {
               ...segment,
               text,
+              ...starts,
+              paragraph: segment.paragraph || next.head ? true : undefined,
               editProtected: true,
               autoReplaced: undefined,
               suggestions: [],
               speakerSpans: speakerSpansForText(text, speakerId),
             };
           },
-          "本文編集",
+          command.ops.every((op) => op.kind === "paragraphs") ? "段落をつなげる" : "本文編集",
         );
       }
 
@@ -1066,15 +1072,21 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             ) {
               return null;
             }
-            const text = joinGraphemes([
-              ...parts.slice(0, suggestion.from),
-              ...graphemes(suggestion.replacement),
-              ...parts.slice(suggestion.to),
+            const at = (offset: number) => ({ segmentId: segment.id, offset });
+            const next = applyMarkedOps(segment.text, segment.paragraphStarts, segment.id, [
+              {
+                kind: "replace",
+                range: { start: at(suggestion.from), end: at(suggestion.to) },
+                text: suggestion.replacement,
+              },
             ]);
+            if (next === null) return null;
+            const { text } = next;
             const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
             return {
               ...segment,
               text,
+              paragraphStarts: startsField(next.starts),
               editProtected: true,
               autoReplaced: undefined,
               suggestions: [],
