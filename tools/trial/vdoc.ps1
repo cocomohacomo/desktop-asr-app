@@ -27,15 +27,19 @@ function Invoke-Gh([string[]]$arguments) {
   $ErrorActionPreference = 'Continue'
   try { $out = & $gh @arguments 2>&1 } finally { $ErrorActionPreference = $before }
   if ($LASTEXITCODE -ne 0) { throw ($out | Out-String).Trim() }
-  $out
+  # 標準エラーの知らせは除く。
+  $out | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }
 }
 
 function Update-App {
   $now = Read-Info $info
-  $line = Invoke-Gh @('run', 'list', '-R', $repo, '--workflow', 'trial.yml', '--branch', $branch,
-    '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha', '--jq', '.[] | "\(.databaseId) \(.headSha)"')
-  if (-not $line) { throw '取り込める版がまだありません' }
-  $id, $commit = "$line".Trim() -split ' '
+  # 引数に " を入れない（Windows PowerShell 5.1 は外部コマンドへ正しく渡せない）。
+  $json = Invoke-Gh @('run', 'list', '-R', $repo, '--workflow', 'trial.yml', '--branch', $branch,
+    '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha')
+  $run = $json | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Select-Object -First 1
+  if (-not $run) { throw '取り込める版がまだありません' }
+  $id = $run.databaseId
+  $commit = $run.headSha
   if ($now -and $now.commit -eq $commit) {
     Write-Host "最新の版です ($($commit.Substring(0, 7)))"
     return
