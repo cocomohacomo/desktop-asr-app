@@ -549,7 +549,7 @@ fn 時刻の無い位置の改段落は発話を分けずに文字へ印を付�
     assert_eq!((texts(&marked).as_str(), caret), ("abcd|efgh", at(1, 2)));
     assert_eq!(marked.segments()[0].paragraph_starts(), [2]);
     assert_eq!(marked.segments()[0].range(), d.segments()[0].range());
-    assert!(marked.lineage().is_empty());
+    assert_eq!(marked.lineage(), []);
     let (twice, _) = break_paragraph(&marked, at(1, 3), &mut ids).unwrap();
     assert_eq!(twice.segments()[0].paragraph_starts(), [2, 3]);
     // 末尾では区切れない。
@@ -585,9 +585,9 @@ fn 発話の途中の段落の印は分割と結合に付いて動く() {
     let mut ids = SequentialIdSource::default();
     // 段落の頭で分けると、後ろの発話の印になる。
     let split = split_segment(&d, at(1, 2), &mut ids).unwrap().document;
-    assert!(split.segments()[0].paragraph_starts().is_empty());
+    assert_eq!(split.segments()[0].paragraph_starts(), [] as [usize; 0]);
     assert!(split.segments()[1].marks().paragraph);
-    assert!(split.segments()[1].paragraph_starts().is_empty());
+    assert_eq!(split.segments()[1].paragraph_starts(), [] as [usize; 0]);
     let split = split_segment(&d, at(2, 2), &mut ids).unwrap().document;
     assert_eq!(split.segments()[1].paragraph_starts(), [1]);
     assert_eq!(split.segments()[2].paragraph_starts(), [1]);

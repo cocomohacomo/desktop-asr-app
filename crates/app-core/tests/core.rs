@@ -710,7 +710,7 @@ fn 時刻の無い位置でも改段落でき段落の始まりだけを差し�
         ops: vec![paragraphs(&[])],
     };
     assert_eq!(core.execute(&command).0, CommandResult::Accepted);
-    assert!(starts(&core).is_empty());
+    assert_eq!(starts(&core), [] as [u32; 0]);
     core.execute(&Command::Undo);
     assert_eq!(starts(&core), [3]);
     core.execute(&Command::Undo);
@@ -719,7 +719,7 @@ fn 時刻の無い位置でも改段落でき段落の始まりだけを差し�
         (original.clone(), vec![2])
     );
     core.execute(&Command::Undo);
-    assert!(starts(&core).is_empty());
+    assert_eq!(starts(&core), [] as [u32; 0]);
     core.execute(&Command::Redo);
     assert_eq!(starts(&core), [2]);
     // 複数行の貼り付けは 1 回で元に戻る。

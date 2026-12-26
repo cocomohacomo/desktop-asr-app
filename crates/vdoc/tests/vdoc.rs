@@ -1440,6 +1440,6 @@ fn 段落の始まりの無い古い文書も範囲外の印も本文はその�
         assert!(segment.marks().paragraph);
         segment.paragraph_starts()
     };
-    assert!(starts(None).is_empty());
+    assert_eq!(starts(None), [] as [usize; 0]);
     assert_eq!(starts(Some(serde_json::json!([0, 3, 5, 99]))), [3]);
 }

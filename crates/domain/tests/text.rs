@@ -64,5 +64,5 @@ fn 改行で行に分け空の行を除く() {
     assert_eq!(text::lines("改行なし"), ["改行なし"]);
     assert_eq!(text::lines("a\n \u{3000}\n b"), ["a", " b"]);
     assert_eq!(text::lines(" "), [" "]); // 1 行だけなら空白も本文
-    assert!(text::lines("\r\n\n").is_empty());
+    assert_eq!(text::lines("\r\n\n"), [] as [&str; 0]);
 }
