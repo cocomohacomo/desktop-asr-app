@@ -32,7 +32,7 @@ pub struct TranscriptChar {
     pub text: String,
     pub alignment: Option<CharAlignment>,
     pub speaker: Option<SpeakerId>,
-    /// この文字から新しい段落にする（時刻が無く発話を分けられない所の改段落, ADR-0002 I-14）。
+    /// この文字から新しい段落にする（時刻が無く発話を分けられない所の改段落, ADR-0002 I-15）。
     /// 発話の先頭の文字では持たず、[`SegmentMarks::paragraph`] にする。
     pub paragraph: bool,
 }

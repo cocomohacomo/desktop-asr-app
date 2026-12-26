@@ -264,6 +264,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.46.0: 発話の途中から始まる段落（ADR-0002 I-15）。`SegmentView.paragraphStarts` は発話の途中で新しい段落が始まる文字の位置（書記素、1 以上で昇順。無ければ省く）。`BreakParagraph` は、時刻が無く発話を分けられない位置では発話を分けずにこの印を付ける（`speakers` を付けたときは今までどおり `SplitTimeUndetermined` で拒否）。`CommitSegmentEdit` の `ops` に `{ kind: "paragraphs", segmentId, starts }` を足した。発話の途中の段落の始まりを `starts` に差し替える（前の段落の終わりと次の段落の先頭は文字の位置が同じなので、どちらに打ったかを伝えるのにも使う）。この操作だけなら「段落をつなげる」として履歴に残る。`insert`・`replace` の文字に改行があれば行ごとの段落にする（空の行は除く）。`ReplaceInSegments` では `paragraphs` を受け付けない。字幕と CSV の書き出しは段落の印を見ない。
+
 契約 v0.45.0: 改段落。`BreakParagraph { baseDocRevision, at, speakers? }` は `at` で段落を区切る（発話の途中なら分割し、offset 0 なら分割せずにその発話から新しい段落にする）。`speakers { before, after, following }` を付けると、印の代わりに前後の話者を変えて区切る（Shift+Enter）。`JoinParagraph { baseDocRevision, segmentIds, speakerId }` は段落を前の段落へつなげる（印を外し、話者をそろえる。発話は結合しない）。どちらも 1 回の Undo で戻る。`SegmentView.paragraph` は、話者が同じでもその発話から新しい段落にする印で、.vdoc に保存する（無ければ省く）。段落の境目を含む削除では印を外し、段落の先頭の発話が消えたときは次の発話へ移す。
 
 契約 v0.44.0: 差分の軽量化。`DocumentPatch` の `chunks`（変更後の Chunk 全体）を `chunkBlock { at, remove, insert }`（時間順の `at` 番目から `remove` 件を `insert` で置き換える）に替えた。文字起こし中は確定のたびに Chunk が 1 つ増えるため、全体を送ると長い音声で 1 回に数百 KB になっていた。認識の記録のうち画面に見えるものが変わらないもの（話者・計測・本文と同じ正文）では、`DocumentPatch`・`StatusChanged`・`ProjectChanged` を送らない（版も進めない）。

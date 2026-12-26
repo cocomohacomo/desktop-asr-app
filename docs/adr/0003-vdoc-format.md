@@ -9,7 +9,7 @@
 ## 1. コンテナと版
 
 - ZIP 互換コンテナ。エントリはすべて最上位からの相対パス（`/` 区切り）で、フォルダのエントリは置かない。
-- 形式名 `vdoc`、版は `Major.Minor`（現行 **1.7**。1.1 は 1.0 に保存履歴を、1.2 はプロジェクトの ASR 設定（`project.json` の `asrSettings`, ADR-0005 §5・§6）を、1.3〜1.5 は ASR の復旧情報を、1.6 は発話単位の変更履歴を、1.7 はメタ情報（`project.json` の `metadata`）を足したもの。古い版のファイルも開ける）。Major が違えば開かない（`UnsupportedVersion`）。新しい Minor は開き、知らない項目・エントリを残す。
+- 形式名 `vdoc`、版は `Major.Minor`（現行 **1.8**。1.1 は 1.0 に保存履歴を、1.2 はプロジェクトの ASR 設定（`project.json` の `asrSettings`, ADR-0005 §5・§6）を、1.3〜1.5 は ASR の復旧情報を、1.6 は発話単位の変更履歴を、1.7 はメタ情報（`project.json` の `metadata`）を、1.8 は発話の途中の段落の始まり（`transcript.json` の発話の `paragraphStarts`、ADR-0002 I-15）を足したもの。古い版のファイルも開ける）。Major が違えば開かない（`UnsupportedVersion`）。新しい Minor は開き、知らない項目・エントリを残す。
 - 版 1.0 のエントリ:
 
 | エントリ | 圧縮 | 必須 | 内容 |
