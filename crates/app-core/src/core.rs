@@ -142,7 +142,7 @@ fn speaker_id(value: &Id16) -> DomainResult<SpeakerId> {
     SpeakerId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
-fn position(value: &TextPos) -> DomainResult<TextPosition> {
+pub(crate) fn position(value: &TextPos) -> DomainResult<TextPosition> {
     Ok(TextPosition::new(
         segment_id(&value.segment_id)?,
         value.offset as usize,
@@ -407,7 +407,7 @@ impl Core {
     }
 
     /// 本文だけの操作を Undo 単位として記録する（空の変更は記録しない）。
-    fn record(&mut self, label: &str, change: DocumentChange) {
+    pub(crate) fn record(&mut self, label: &str, change: DocumentChange) {
         if !change.is_empty() {
             self.history.record_with(label, change, Vec::new());
         }
@@ -491,7 +491,12 @@ impl Core {
                 LiveEngineState::Error
             }
         };
-        if let Some(job) = self.recognition.job {
+        // 分けた発話の再認識は、操作を妨げないので状態には出さない（Chunk の表示だけで知らせる）。
+        if let Some(job) = self
+            .recognition
+            .job
+            .filter(|_| !self.recognition.text.is_background())
+        {
             status.asr.state = if job.cancelling {
                 AsrState::Cancelling
             } else {
@@ -500,7 +505,9 @@ impl Core {
             status.asr.stage = Some(
                 if job.cancelling {
                     "中止しています"
-                } else if self.recognition.rerecognition.is_some() {
+                } else if self.recognition.rerecognition.is_some()
+                    || self.recognition.text.is_running()
+                {
                     "再認識中"
                 } else {
                     "認識中"
@@ -631,14 +638,14 @@ impl Core {
             Command::SplitSegment {
                 base_doc_revision,
                 at,
-            } => self.edit(*base_doc_revision, "発話分割", |doc, ids| {
+            } => self.edit_splitting(*base_doc_revision, "発話分割", |doc, ids| {
                 Ok(structure::split_segment(doc, position(at)?, ids)?.document)
             }),
             Command::BreakParagraph {
                 base_doc_revision,
                 at,
                 speakers,
-            } => self.edit(*base_doc_revision, "改段落", |doc, ids| {
+            } => self.edit_splitting(*base_doc_revision, "改段落", |doc, ids| {
                 let at = position(at)?;
                 let Some(speakers) = speakers else {
                     return Ok(structure::break_paragraph(doc, at, ids)?.0);
@@ -666,13 +673,13 @@ impl Core {
                 base_doc_revision,
                 segment_ids,
                 speaker_id: speaker,
-            } => self.edit(*base_doc_revision, "段落をつなげる", |doc, _| {
+            } => self.edit(*base_doc_revision, "段落をつなげる", |doc, ids| {
                 let targets = segment_ids
                     .iter()
                     .map(segment_id)
                     .collect::<DomainResult<Vec<_>>>()?;
                 let speaker = speaker.as_ref().map(speaker_id).transpose()?;
-                structure::join_paragraph(doc, &targets, speaker)
+                structure::join_paragraph(doc, &targets, speaker, ids)
             }),
             Command::MergeSegments {
                 base_doc_revision,
@@ -823,6 +830,24 @@ impl Core {
         self.edit_inner(base, label, Vec::new(), operation)
     }
 
+    /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。
+    fn edit_splitting(
+        &mut self,
+        base: u64,
+        label: &str,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        let before = self.document.clone();
+        let outcome = self.edit(base, label, operation);
+        if outcome.0 == CommandResult::Accepted {
+            self.queue_split_recognition(&before);
+        }
+        outcome
+    }
+
     /// 本文の操作と話者一覧の変更を 1 つの Undo 単位として確定する（話者の統合）。
     pub(crate) fn edit_with_speakers(
         &mut self,
@@ -872,7 +897,13 @@ impl Core {
                 "再認識中の範囲は編集できません。再認識が終わってから行ってください。",
             );
         }
-        match change.apply_to(&self.document) {
+        let applied = change.apply_to(&self.document).or_else(|e| {
+            if self.restore_replaced_text(&change) {
+                return change.apply_to(&self.document);
+            }
+            Err(e)
+        });
+        match applied {
             Ok(document) => self.with_history_op(|core| {
                 core.log_change(label, &change, false);
                 if ops.is_empty() {

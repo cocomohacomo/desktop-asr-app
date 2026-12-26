@@ -17,7 +17,7 @@ import {
   LibrariesScreen,
   type LibraryTab,
 } from "../components/LibrariesScreen.tsx";
-import { NoticeStack } from "../components/NoticeStack.tsx";
+import { NoticeBadge, NoticeStack, type NoticeHandlers } from "../components/NoticeStack.tsx";
 import { acceptTermSuggestion } from "./termSuggestion.ts";
 import { FilePickerDialog } from "../components/FilePickerDialog.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
@@ -503,6 +503,21 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       ? `（契約不一致 UI ${CONTRACT_VERSION} / コア ${session.coreVersion}）`
       : "";
 
+  const noticeHandlers: NoticeHandlers = {
+    onDismiss: session.dismissNotice,
+    onAction: (action, notice) => {
+      session.dismissNotice(notice.id);
+      if (action === "saveAs") onSaveAs();
+      else if (action === "openSettings") openLibraries("settings", screen);
+      else {
+        if (session.document) setScreen("editor");
+        setAsrSettingsRequest((n) => n + 1);
+      }
+    },
+    onAcceptTerm: (notice) =>
+      acceptTermSuggestion(notice, session.dictionaries, session.run, session.dismissNotice),
+  };
+
   return (
     <>
       {screen === "home" && (
@@ -593,6 +608,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           versionNote={versionNote}
           onSave={() => afterDrafts(onSave)}
           commitDraftsRef={commitDraftsRef}
+          noticeBadge={<NoticeBadge notices={session.notices} {...noticeHandlers} />}
           onSaveAs={() => afterDrafts(onSaveAs)}
           onGoHome={() => afterDrafts(() => setScreen("home"))}
           onOpenLibraries={(tab) => afterDrafts(() => openLibraries(tab, "editor"))}
@@ -658,25 +674,12 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       <NoticeStack
         notices={session.notices}
-        onDismiss={session.dismissNotice}
-        onAction={(action, notice) => {
-          session.dismissNotice(notice.id);
-          if (action === "saveAs") onSaveAs();
-          else if (action === "openSettings") openLibraries("settings", screen);
-          else {
-            if (session.document) setScreen("editor");
-            setAsrSettingsRequest((n) => n + 1);
-          }
-        }}
-        onAcceptTerm={(notice) =>
-          acceptTermSuggestion(
-            notice,
-            session.dictionaries,
-            session.run,
-            session.dismissNotice,
-          )
-        }
+        onFade={session.fadeNotice}
+        {...noticeHandlers}
       />
+      {screen !== "editor" && (
+        <NoticeBadge notices={session.notices} standalone {...noticeHandlers} />
+      )}
 
       {overwritePath && (
         <ConfirmDialog

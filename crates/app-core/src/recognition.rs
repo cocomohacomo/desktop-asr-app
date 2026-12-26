@@ -327,6 +327,8 @@ pub struct RecognitionState {
     lane_floor: u64,
     /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
+    /// 発話の文字だけを差し替える再認識（分けた発話・選んだ範囲）。
+    pub(crate) text: crate::text_recognition::TextRecognitions,
 }
 
 impl RecognitionState {
@@ -352,6 +354,7 @@ impl RecognitionState {
     pub(crate) fn clear_speaker_map(&mut self) {
         self.speakers.clear();
         self.session_labels.clear();
+        self.text.clear();
     }
 
     /// 新しいセッションでは意味が変わる話者ID との対応だけを忘れる（同じ文書の続き）。
@@ -378,6 +381,7 @@ impl Default for RecognitionState {
             lanes: BTreeMap::new(),
             lane_floor: 0,
             rerecognition: None,
+            text: crate::text_recognition::TextRecognitions::default(),
         }
     }
 }
@@ -800,6 +804,9 @@ impl Core {
         if self.recognition.rerecognition.is_some() {
             return self.with_save_state_events(|core| core.finish_rerecognition(error));
         }
+        if self.recognition.text.is_running() {
+            return self.with_save_state_events(|core| core.finish_text_recognition(error));
+        }
         let mut events = self.clear_partial();
         let stopped =
             self.recognition.whole_file && self.recognition.job.is_some_and(|j| j.cancelling);
@@ -903,7 +910,7 @@ impl Core {
             return Vec::new();
         };
         // 再認識の途中結果は見せない（正常完了まで確定データにも表示にも出さない, 7章）。
-        if self.recognition.rerecognition.is_some() {
+        if self.recognition.rerecognition.is_some() || self.recognition.text.is_running() {
             return Vec::new();
         }
         // 空の Partial は「途中結果なし」（発話の確定直後など）。
@@ -1029,6 +1036,9 @@ impl Core {
         }
         if let Some(rerecognition) = &mut self.recognition.rerecognition {
             rerecognition.finals.push(event.clone());
+            return Vec::new();
+        }
+        if self.recognition.text.keep_final(event) {
             return Vec::new();
         }
         let Some((rate, total)) = self.timeline() else {

@@ -105,3 +105,11 @@ export function speakerCandidates(
   );
   return [...prefix, ...inner].slice(0, limit);
 }
+
+/** 名前を打たずに作る話者の名前（使っていない「話者 n」）。 */
+export function newSpeakerName(speakers: readonly Pick<SpeakerView, "name">[]): string {
+  const used = new Set(speakers.map((s) => s.name.replace(/\s/g, "")));
+  let n = 1;
+  while (used.has(`話者${n}`)) n += 1;
+  return `話者 ${n}`;
+}

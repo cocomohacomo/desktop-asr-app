@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planSpeakerRename, speakerCandidates } from "./speakerRename.ts";
+import { planSpeakerRename, newSpeakerName, speakerCandidates } from "./speakerRename.ts";
 
 const speakers = [
   { id: "a", name: "田中" },
@@ -63,5 +63,12 @@ describe("名前欄での話者変更", () => {
     ];
     expect(speakerCandidates(list, "田").map((s) => s.name)).toEqual(["田中", "田村", "山田"]);
     expect(speakerCandidates(list, "").length).toBe(3);
+  });
+});
+
+describe("newSpeakerName", () => {
+  it("使っていない番号の名前を出す", () => {
+    expect(newSpeakerName([])).toBe("話者 1");
+    expect(newSpeakerName([{ name: "話者1" }, { name: "話者 2" }, { name: "佐藤" }])).toBe("話者 3");
   });
 });

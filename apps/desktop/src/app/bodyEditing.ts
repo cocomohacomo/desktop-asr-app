@@ -303,5 +303,33 @@ export function bodyEditing({
     return at && { segmentId: at.segment.id, offset: at.offset };
   };
 
-  return { caretPosition, editSelection, breakAtCaret, splitAtCaret, runHistory };
+  /** 選んだ文字だけを認識し直す（選択はそのまま残す）。文字を選んでいなければ false。 */
+  const reRecognizeSelection = (): boolean => {
+    const points = selectionPoints();
+    if (!points || window.getSelection()?.isCollapsed !== false) return false;
+    if (readOnly) return true;
+    void withCaret(async () => {
+      if (!(await flushDrafts())) return null;
+      const doc = docRef.current;
+      const span = doc && selectionSpan(doc.segments, points.anchor, points.focus);
+      if (!doc || !span) return null;
+      await send({
+        type: "ReRecognizeSelection",
+        baseDocRevision: doc.docRevision,
+        from: span.start,
+        to: span.end,
+      });
+      return null;
+    });
+    return true;
+  };
+
+  return {
+    caretPosition,
+    editSelection,
+    breakAtCaret,
+    splitAtCaret,
+    reRecognizeSelection,
+    runHistory,
+  };
 }

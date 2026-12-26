@@ -24,6 +24,7 @@ export type ShortcutAction =
   | "prevSegmentPlay"
   | "nextSegmentPlay"
   | "startRecognition"
+  | "reRecognizeSelection"
   | "renameSpeaker"
   | "commandMenu"
   | "nextReview"
@@ -228,6 +229,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "境界を調整（近くのチャンク境界を選ぶ）",
     category: "再生・認識",
     defaults: ["Alt+B"],
+  },
+  {
+    action: "reRecognizeSelection",
+    label: "選んだ文字を再認識",
+    category: "再生・認識",
+    defaults: ["Alt+R"],
   },
   {
     action: "startRecognition",

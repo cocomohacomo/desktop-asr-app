@@ -769,6 +769,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       if (
         command.type === "RequestReRecognition" ||
         command.type === "ReRecognizeRange" ||
+        command.type === "ReRecognizeSelection" ||
         command.type === "MoveChunkBoundary" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||

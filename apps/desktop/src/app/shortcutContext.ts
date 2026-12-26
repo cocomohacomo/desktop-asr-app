@@ -81,8 +81,9 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "range":
       return [
+        ...k("reRecognizeSelection", "選んだ文字を再認識"),
         ...fixed("Shift+Enter", "選択範囲の発話を結合"),
-        ...k("commandMenu", "コマンドメニュー（結合・話者・再認識）"),
+        ...k("commandMenu", "コマンドメニュー（右クリックでも開く）"),
         ...fixed("Alt+1〜9 / Alt+0", "範囲の発話に話者を割り当て / 未割当"),
         ...fixed("Shift+←→↑↓", "範囲を伸ばす・縮める"),
         ...fixed("Ctrl+C / Ctrl+X", "コピー / 切り取り"),

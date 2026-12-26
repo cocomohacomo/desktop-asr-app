@@ -32,11 +32,20 @@ describe("changedPoint（元に戻した後のキャレット）", () => {
     });
   });
   it("話者や印だけの変更は本文の変更にしない。同じなら null", () => {
-    expect(changedPoint([a, b], [a, { ...b }])).toEqual({
+    expect(changedPoint([a, b], [a, { ...b, paragraph: true }])).toEqual({
       segmentId: "b",
       codeUnit: 0,
       textChanged: false,
     });
     expect(changedPoint([a, b], [a, b])).toBeNull();
+  });
+  it("同じチャンクの前の発話が差し替わっていても、つなぎ目へ置く", () => {
+    const split = [a, seg("l", "はじ"), seg("r", "めます")];
+    expect(changedPoint(split, [{ ...a }, b])).toEqual({
+      segmentId: "b",
+      codeUnit: 2,
+      textChanged: true,
+    });
+    expect(changedPoint([a, b], [{ ...a }, b])).toBeNull();
   });
 });

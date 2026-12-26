@@ -45,6 +45,7 @@ import { useInputGuard } from "../app/useInputGuard.ts";
 import { useNameEditing } from "../app/useNameEditing.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
 import type { CaretGoal } from "../app/verticalCaret.ts";
+import { BREAK_SPEAKER_ATTR } from "./paintTextRuns.ts";
 import { SuggestionPopover, useSuggestionPopover } from "./SuggestionPopover.tsx";
 import {
   TranscriptParagraph,
@@ -66,6 +67,8 @@ export interface TranscriptApi {
   restore: (selection: BodySelection) => void;
   /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
   caretPosition: () => Promise<TextPos | null>;
+  /** 選んだ文字を認識し直す。文字を選んでいなければ false。 */
+  reRecognizeSelection: () => boolean;
 }
 
 export interface TranscriptProps {
@@ -80,6 +83,8 @@ export interface TranscriptProps {
   /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
   followSegmentId?: string | null;
   onUserScrollTranscript?: () => void;
+  /** 選んだ文字の上の右クリック。 */
+  onSelectionMenu?: (at: { x: number; y: number }) => void;
   onActiveSegment?: (segmentId: string | null) => void;
   /** 見出し・メモを直す（見出し・※ を押したとき）。 */
   onEditNote?: (segmentId: string) => void;
@@ -126,6 +131,7 @@ export function Transcript({
   focusSegmentId = null,
   followSegmentId = null,
   onUserScrollTranscript,
+  onSelectionMenu,
   onEditNote,
   onActiveSegment,
   onCommand,
@@ -197,7 +203,7 @@ export function Transcript({
   useEffect(() => {
     if (!followSegmentId) return;
     // 本文を直している間は、認識の追従で画面を動かさない。
-    if (hostOf(window.document.activeElement)) return;
+    if (bodyRef.current?.contains(window.document.activeElement)) return;
     const el = window.document.getElementById(`segment-${followSegmentId}`);
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
@@ -256,6 +262,7 @@ export function Transcript({
       },
       restore: restorePoints,
       caretPosition: editing.caretPosition,
+      reRecognizeSelection: editing.reRecognizeSelection,
       select: (selection) => {
         crossSelection.exit();
         restorePoints(selection);
@@ -433,7 +440,23 @@ export function Transcript({
         }}
         onKeyDownCapture={keys.onStructureKeyDown}
         onMouseUp={keys.onBodyMouseUp}
-        onMouseDownCapture={crossSelection.onMouseDownCapture}
+        onContextMenu={(event) => {
+          // 文字を選んで右クリック: その範囲への操作を出す（選んでいなければ OS のメニュー）。
+          if (!onSelectionMenu || window.getSelection()?.isCollapsed !== false) return;
+          if (!hostOf(event.target as Node)) return;
+          event.preventDefault();
+          onSelectionMenu({ x: event.clientX, y: event.clientY });
+        }}
+        onMouseDownCapture={(event) => {
+          crossSelection.onMouseDownCapture(event);
+          const label = (event.target as Element).closest(`[${BREAK_SPEAKER_ATTR}]`);
+          const paragraph = label?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
+          if (!paragraph || event.button !== 0) return;
+          // 発話の途中から始まる段落の話者名: 本文に入らず、段落の話者を選ぶ。
+          event.preventDefault();
+          event.stopPropagation();
+          if (!readOnly) nameEditing.startNameEdit(paragraph);
+        }}
         onKeyDown={keys.onBodyKeyDown}
         onPaste={clipboard.onBodyPaste}
         onCut={clipboard.onBodyCut}

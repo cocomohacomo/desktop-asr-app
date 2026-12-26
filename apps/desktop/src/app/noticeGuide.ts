@@ -330,6 +330,11 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
   },
 };
 
+/** 影響と次の操作を持つ知らせか。 */
+export function hasNoticeGuide(code: string): boolean {
+  return Object.hasOwn(GUIDES, code);
+}
+
 /** 知らせの説明。情報（info）や対応表に無い警告は `null`、無いエラーは汎用の説明。 */
 export function noticeGuide(
   code: string,

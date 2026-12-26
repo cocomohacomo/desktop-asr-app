@@ -23,6 +23,7 @@ export interface CommandMenuProps {
     proofread?: string;
     note?: string;
     copyAll?: string;
+    reRecognize?: string;
   };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
@@ -32,6 +33,10 @@ export interface CommandMenuProps {
   onTogglePlayback: () => void;
   onVoiceprint: () => void;
   onMerge: () => void;
+  /** 選んだ文字を認識し直す（文字を選んで開いたときだけ）。 */
+  onReRecognizeSelection?: () => void;
+  /** 選んだ文字のコピー・切り取り（文字を選んで開いたときだけ）。 */
+  onClipboard?: (action: "copy" | "cut") => void;
   onReRecognize: () => void;
   /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
   onReRecognizeChunks: () => void;
@@ -110,6 +115,40 @@ export function CommandMenu(props: CommandMenuProps) {
   const editBlock = readOnly ? "読み取り専用です" : noTarget;
 
   const items: Item[] = [];
+  const noAudio = document.audio ? false : "音声がありません";
+  const { onClipboard, onReRecognizeSelection } = props;
+  if (onReRecognizeSelection) {
+    items.push({
+      key: "rerecognize-selection",
+      section: "選んだ文字",
+      label: "選んだ文字を再認識",
+      text: "再認識 選択 範囲",
+      hint: props.keys.reRecognize,
+      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
+      run: onReRecognizeSelection,
+    });
+  }
+  if (onClipboard) {
+    items.push(
+      {
+        key: "copy-selection",
+        section: "選んだ文字",
+        label: "コピー",
+        text: "コピー copy",
+        hint: "Ctrl+C",
+        run: () => onClipboard("copy"),
+      },
+      {
+        key: "cut-selection",
+        section: "選んだ文字",
+        label: "切り取り",
+        text: "切り取り カット cut",
+        hint: "Ctrl+X",
+        disabled: editBlock,
+        run: () => onClipboard("cut"),
+      },
+    );
+  }
   // 提案
   targets
     .flatMap((segment) => segment.suggestions.map((suggestion) => ({ segment, suggestion })))
@@ -193,7 +232,6 @@ export function CommandMenu(props: CommandMenuProps) {
     },
   );
   // 発話
-  const noAudio = document.audio ? false : "音声がありません";
   items.push(
     {
       key: "play",

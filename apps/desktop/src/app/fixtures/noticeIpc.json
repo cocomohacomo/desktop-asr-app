@@ -327,171 +327,171 @@
       "type": "Notice"
     },
     {
-      "code": "playbackTargetRemoved",
-      "level": "warning",
-      "message": "playbackTargetRemoved の詳細",
-      "type": "Notice"
-    },
-    {
       "code": "reRecognitionCancelled",
-      "level": "error",
+      "level": "warning",
       "message": "reRecognitionCancelled の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionDone",
-      "level": "info",
+      "level": "error",
       "message": "reRecognitionDone の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionFailed",
-      "level": "warning",
+      "level": "info",
       "message": "reRecognitionFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "reRecognitionRejected",
-      "level": "error",
+      "level": "warning",
       "message": "reRecognitionRejected の詳細",
       "type": "Notice"
     },
     {
       "code": "readOnly",
-      "level": "info",
+      "level": "error",
       "message": "readOnly の詳細",
       "type": "Notice"
     },
     {
       "code": "recognitionStopped",
-      "level": "warning",
+      "level": "info",
       "message": "recognitionStopped の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingAutoResumed",
-      "level": "error",
+      "level": "warning",
       "message": "recordingAutoResumed の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceChanged",
-      "level": "info",
+      "level": "error",
       "message": "recordingDeviceChanged の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceLost",
-      "level": "warning",
+      "level": "info",
       "message": "recordingDeviceLost の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingDeviceRestored",
-      "level": "error",
+      "level": "warning",
       "message": "recordingDeviceRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingGapMetadataUnreadable",
-      "level": "info",
+      "level": "error",
       "message": "recordingGapMetadataUnreadable の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingGaps",
-      "level": "warning",
+      "level": "info",
       "message": "recordingGaps の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingOverrun",
-      "level": "error",
+      "level": "warning",
       "message": "recordingOverrun の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingPersistFailed",
-      "level": "info",
+      "level": "error",
       "message": "recordingPersistFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingPersistRecovered",
-      "level": "warning",
+      "level": "info",
       "message": "recordingPersistRecovered の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingSpilled",
-      "level": "error",
+      "level": "warning",
       "message": "recordingSpilled の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingTailWritten",
-      "level": "info",
+      "level": "error",
       "message": "recordingTailWritten の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingUnsaved",
-      "level": "warning",
+      "level": "info",
       "message": "recordingUnsaved の詳細",
       "type": "Notice"
     },
     {
       "code": "recordingUnsavedLimit",
-      "level": "error",
+      "level": "warning",
       "message": "recordingUnsavedLimit の詳細",
       "type": "Notice"
     },
     {
       "code": "recoveryOpened",
-      "level": "info",
+      "level": "error",
       "message": "recoveryOpened の詳細",
       "type": "Notice"
     },
     {
       "code": "revisionRestored",
-      "level": "warning",
+      "level": "info",
       "message": "revisionRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "saveFailed",
-      "level": "error",
+      "level": "warning",
       "message": "saveFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "saved",
-      "level": "info",
+      "level": "error",
       "message": "saved の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsExported",
-      "level": "warning",
+      "level": "info",
       "message": "settingsExported の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsImported",
-      "level": "error",
+      "level": "warning",
       "message": "settingsImported の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsNotSaved",
-      "level": "info",
+      "level": "error",
       "message": "settingsNotSaved の詳細",
       "type": "Notice"
     },
     {
       "code": "settingsUnavailable",
-      "level": "warning",
+      "level": "info",
       "message": "settingsUnavailable の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "splitRecognitionFailed",
+      "level": "warning",
+      "message": "splitRecognitionFailed の詳細",
       "type": "Notice"
     },
     {

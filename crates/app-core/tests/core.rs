@@ -337,10 +337,7 @@ fn 構造編集と話者変更の差分も往復できる() {
         },
         Command::MergeChunks {
             base_doc_revision: 2,
-            chunk_ids: vec![
-                Id16(domain::testing::c(1).to_string()),
-                Id16(domain::testing::c(2).to_string()),
-            ],
+            chunk_ids: Vec::new(), // 発話と一緒に分かれるので、行う直前に入れる
         },
         Command::AssignSpeaker {
             base_doc_revision: 3,
@@ -351,8 +348,11 @@ fn 構造編集と話者変更の差分も往復できる() {
         Command::Undo,
         Command::Redo,
     ];
-    for command in &commands {
-        let (result, events) = core.execute(command);
+    for mut command in commands {
+        if let Command::MergeChunks { chunk_ids, .. } = &mut command {
+            *chunk_ids = view.chunks.iter().map(|c| c.id.clone()).collect();
+        }
+        let (result, events) = core.execute(&command);
         assert_eq!(result, CommandResult::Accepted, "{command:?}");
         view = replay(view, &events);
         assert_eq!(&view, core.view(), "{command:?}");

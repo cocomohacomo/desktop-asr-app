@@ -1,6 +1,6 @@
 import type { SpeakerView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
-import { speakerCandidates } from "../app/speakerRename.ts";
+import { newSpeakerName, speakerCandidates } from "../app/speakerRename.ts";
 import styles from "./SpeakerNameEditor.module.css";
 
 export interface SpeakerNameEditorProps {
@@ -15,7 +15,7 @@ export interface SpeakerNameEditorProps {
 }
 
 /**
- * 段落頭の名前欄（v3.0 §3.2）。打つと話者の候補を出す。
+ * 段落頭の話者の選択（v3.0 §3.2）。候補・新しい話者・未割当の一覧をいつも出し、打って絞り込む・名付ける。
  * ↑↓ で候補、Enter で確定（候補を選んでいればその話者）、Tab は候補を補って確定、Esc・外へ出たら取り消し。
  */
 export function SpeakerNameEditor({
@@ -30,20 +30,39 @@ export function SpeakerNameEditor({
   const [active, setActive] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const done = useRef(false);
-  const candidates = speakerCandidates(speakers, value === initial ? "" : value);
+  /** 欄を押すまで、画面のキーボードは出さない（一覧から選ぶだけなら要らない）。 */
+  const [typing, setTyping] = useState(false);
+  const typed = value === initial ? "" : value.trim();
+  const candidates = speakerCandidates(speakers, typed);
+  const created = typed || newSpeakerName(speakers);
+  const known = speakers.some((s) => s.name.trim() === created);
+  const options: { key: string; label: string; name: string; color: number | null }[] = [
+    ...candidates.map((s) => ({
+      key: s.id,
+      label: s.name,
+      name: s.name,
+      color: colors.get(s.id) ?? null,
+    })),
+    ...(known
+      ? []
+      : [{ key: "new", label: `新しい話者「${created}」`, name: created, color: null }]),
+    ...(typed === "" && initial !== ""
+      ? [{ key: "none", label: "未割当にする", name: "", color: null }]
+      : []),
+  ];
 
   /** 開くまでに打たれた文字を入れた（選び直すと、続きの入力で消える）。 */
   const started = useRef(false);
 
   useEffect(() => {
     if (started.current) return;
-    const typed = takeTyped?.() ?? "";
+    const early = takeTyped?.() ?? "";
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
-    if (typed === "") return;
+    if (early === "") return;
     started.current = true;
     // 打ったのと同じに入れる（描き直しを待つと、続きの入力と順番が前後する）。
-    window.document.execCommand("insertText", false, typed);
+    window.document.execCommand("insertText", false, early);
     // 開いたときに 1 度だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -65,6 +84,8 @@ export function SpeakerNameEditor({
         ref={inputRef}
         className={styles.input}
         value={value}
+        inputMode={typing ? "text" : "none"}
+        onPointerDown={() => setTyping(true)}
         aria-label="話者名（Enter で確定、Esc で取り消し）"
         aria-autocomplete="list"
         style={{ width: `${Math.max(4, [...value].length + 1.5)}em` }}
@@ -79,7 +100,7 @@ export function SpeakerNameEditor({
           if (key === "ArrowDown" || key === "ArrowUp") {
             event.preventDefault();
             event.stopPropagation();
-            const n = candidates.length;
+            const n = options.length;
             if (n === 0) return;
             setActive((i) =>
               key === "ArrowDown" ? (i + 1) % n : i <= 0 ? n - 1 : i - 1,
@@ -91,7 +112,7 @@ export function SpeakerNameEditor({
             event.stopPropagation();
             const picked =
               active >= 0
-                ? candidates[active]
+                ? options[active]
                 : key === "Tab" && candidates.length === 1 && value !== initial
                   ? candidates[0]
                   : undefined;
@@ -108,33 +129,31 @@ export function SpeakerNameEditor({
       <span className={styles.sep} aria-hidden="true">
         {" : "}
       </span>
-      {candidates.length > 0 && (
-        <span className={styles.list} role="listbox" aria-label="話者の候補">
-          {candidates.map((speaker, index) => (
+      <span className={styles.list} role="listbox" aria-label="話者の候補">
+        {options.map((option, index) => (
+          <span
+            key={option.key}
+            role="option"
+            aria-selected={index === active}
+            className={styles.option}
+            data-active={index === active}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              commit(option.name);
+            }}
+          >
             <span
-              key={speaker.id}
-              role="option"
-              aria-selected={index === active}
-              className={styles.option}
-              data-active={index === active}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                commit(speaker.name);
-              }}
-            >
-              <span
-                className={styles.swatch}
-                style={{ background: `var(--speaker-${colors.get(speaker.id) ?? "none"})` }}
-                aria-hidden="true"
-              />
-              {speaker.name}
-            </span>
-          ))}
-          <span className={styles.hint}>
-            Enter で確定 · 新しい名前も可 · 空欄で未割当 · Esc で取消
+              className={styles.swatch}
+              style={{ background: `var(--speaker-${option.color ?? "none"})` }}
+              aria-hidden="true"
+            />
+            {option.label}
           </span>
+        ))}
+        <span className={styles.hint}>
+          Enter で確定 · 新しい名前も可 · 空欄で未割当 · Esc で取消
         </span>
-      )}
+      </span>
     </span>
   );
 }

@@ -298,6 +298,8 @@ struct Actor {
     lost_input: Option<LostRanges>,
     /// このプロセスが使っている録音ファイルの占有印。
     active_markers: Vec<PathBuf>,
+    /// 裏の再認識が終わるのを待っている操作（[`Self::yields_to`]）。
+    yielded: Vec<(Command, Sender<CommandResult>)>,
     /// 録音の後で再認識する区間。
     catchup: std::collections::VecDeque<(u64, u64)>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
@@ -361,6 +363,7 @@ impl Actor {
             tail_retrying: false,
             lost_input: None,
             active_markers: Vec::new(),
+            yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
@@ -409,6 +412,10 @@ impl Actor {
             Message::TestArmFault(point, nth, reply) => {
                 crate::fault::arm(point, nth);
                 let _ = reply.send(());
+            }
+            Message::Execute(command, reply) if self.yields_to(&command) => {
+                self.yield_text_recognition();
+                self.yielded.push((command, reply));
             }
             Message::Execute(command, reply) => {
                 if self.pending_recovery.is_some()
@@ -700,7 +707,12 @@ impl Actor {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
             }
-            Message::JobFinished(job, error) => self.job_finished(job, error, true),
+            Message::JobFinished(job, error) => {
+                self.job_finished(job, error, true);
+                for (command, reply) in std::mem::take(&mut self.yielded) {
+                    self.handle(Message::Execute(command, reply));
+                }
+            }
             Message::InputLevel(channels) => {
                 self.stream(&StreamEvent::InputLevel { channels });
             }
@@ -757,6 +769,7 @@ impl Actor {
                 return false;
             }
         }
+        self.continue_text_recognition();
         true
     }
 
@@ -888,6 +901,14 @@ impl Actor {
             Command::ReRecognizeRange { from, to } => {
                 self.start_recognition(|core| core.rerecognize_range(*from, *to), false)
             }
+            Command::ReRecognizeSelection {
+                base_doc_revision,
+                from,
+                to,
+            } => self.start_recognition(
+                |core| core.rerecognize_selection(*base_doc_revision, from, to),
+                false,
+            ),
             Command::ApplyRecovery {
                 recovery_id,
                 discard_unsaved,
@@ -1123,6 +1144,7 @@ impl CoreHandle {
             tail_retrying: false,
             lost_input: None,
             active_markers: Vec::new(),
+            yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),

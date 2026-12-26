@@ -253,6 +253,7 @@
 }
 
 .breakSpeaker {
+  cursor: pointer;
   position: absolute;
   top: 100%;
   right: 100%;

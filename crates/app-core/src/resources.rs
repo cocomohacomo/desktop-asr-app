@@ -80,6 +80,7 @@ impl Core {
     fn remember_input_mode(&mut self, used: Option<&str>) {
         let recognition = &mut self.recognition;
         if recognition.rerecognition.is_none()
+            && !recognition.text.is_running()
             && recognition.job.is_some_and(|job| !job.cancelling)
             && recognition.audio.as_ref().is_some_and(|a| a.channels > 1)
         {
@@ -90,8 +91,9 @@ impl Core {
     /// 始める再認識に使う入力の扱い。自動判定は短い範囲では話し声が足りず mix になるので、
     /// 同じ音声の全体で決まった扱いを使う。自動でない・まだ決まっていなければ無い。
     pub(crate) fn rerecognition_input_mode(&self) -> Option<String> {
-        self.recognition.rerecognition.as_ref()?;
-        (self.effective_recognition_mode() == contract::RecognitionMode::Auto)
+        let partial =
+            self.recognition.rerecognition.is_some() || self.recognition.text.is_running();
+        (partial && self.effective_recognition_mode() == contract::RecognitionMode::Auto)
             .then(|| self.recognition.audio_input_mode.clone())
             .flatten()
     }

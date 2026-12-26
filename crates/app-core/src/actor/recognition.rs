@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, PoisonError};
 use std::thread;
 
-use contract::{CommandResult, CoreEvent, RejectCode};
+use contract::{Command, CommandResult, CoreEvent, RejectCode};
 use domain::JobId;
 
 use super::{Actor, Message, SavePurpose, engine, unavailable};
@@ -92,6 +92,68 @@ impl Actor {
             );
         }
         self.spawn_recognition_feeder(job, input, recognizer, &journal_signal, events)
+    }
+
+    /// 裏の再認識（分けた発話）が動いていて、`command` に認識器か別の文書が要るか。
+    pub(super) fn yields_to(&self, command: &Command) -> bool {
+        self.core.recognition.text.is_background()
+            && matches!(
+                command,
+                Command::StartRecognition
+                    | Command::RequestReRecognition { .. }
+                    | Command::MergeChunks { .. }
+                    | Command::ReRecognizeRange { .. }
+                    | Command::ReRecognizeSelection { .. }
+                    | Command::MoveChunkBoundary { .. }
+                    | Command::StartRecording
+                    | Command::NewProject { .. }
+                    | Command::CloseProject { .. }
+                    | Command::OpenProject { .. }
+                    | Command::ApplyRecovery { .. }
+                    | Command::RecoverAsrJournal { .. }
+                    | Command::RecoverLeftover { .. }
+                    | Command::RestoreRevision { .. }
+                    | Command::RestoreBackup { .. }
+                    | Command::RestoreVoiceprints { .. }
+            )
+    }
+
+    /// 裏の再認識を止める。操作は、供給が終わってから（`Message::JobFinished`）行う。
+    pub(super) fn yield_text_recognition(&mut self) {
+        if let Err(error) = cancel_recognizer_and_stop_feeder(
+            self.services.recognizer.as_deref(),
+            self.feeding.as_ref(),
+        ) {
+            eprintln!("app-core: 再認識を止められません: {error}");
+        }
+        self.core.yield_text_recognition();
+    }
+
+    /// 認識器が空いていて、文字を差し替える再認識が残っていれば、次を始める。
+    pub(super) fn continue_text_recognition(&mut self) {
+        if !self.core.recognition.text.has_next()
+            || !self.yielded.is_empty()
+            || self.core.recognition_busy()
+            || self.pending_start.is_some()
+            || self.pending_recovery.is_some()
+        {
+            return;
+        }
+        let (result, mut events) = self.start_recognition(
+            |core| {
+                core.start_text_recognition().ok_or_else(|| {
+                    CommandResult::rejected(
+                        RejectCode::NoTargetSegment,
+                        "再認識する発話がありません。",
+                    )
+                })
+            },
+            false,
+        );
+        if result != CommandResult::Accepted {
+            events.extend(self.core.abandon_selection());
+        }
+        self.broadcast(&events);
     }
 
     fn recognition_start_target(

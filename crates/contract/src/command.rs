@@ -378,6 +378,16 @@ pub enum Command {
         from: SamplePos,
         to: SamplePos,
     },
+    /// 本文で選んだ `[from, to)` の文字に当たる音を認識し直し、その文字だけを差し替える
+    /// （ADR-0002 I-18）。発話 ID・時間・話者・Chunk と、選んでいない文字は変えない。
+    #[serde(rename_all = "camelCase")]
+    ReRecognizeSelection {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: TextPos,
+        to: TextPos,
+    },
 
     // ---- 再生（再生・一時停止・停止と、ループ「なし・発話・A-B」は別の軸）
     /// `Playing`: 一時停止の位置・頭出しの位置（`Seek`）・キャレットの発話の先頭の順で決めた

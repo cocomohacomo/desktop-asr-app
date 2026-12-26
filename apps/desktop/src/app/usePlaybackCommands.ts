@@ -133,14 +133,14 @@ export function usePlaybackCommands({
     const next = Math.round((session.playback?.volume ?? 1) * 20 + step) / 20;
     void session.run({ type: "SetVolume", volume: Math.min(1, Math.max(0, next)) });
   };
-  // 打ち込むあいだは再生を止める（設定「編集と再生」）。
+  // 設定（「編集と再生」）で選んだときだけ、打ち込むあいだ再生を止める。
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const stopPlaybackRef = useRef(stopPlayback);
   stopPlaybackRef.current = stopPlayback;
   useEffect(() => {
     const onBeforeInput = (event: Event) => {
-      if (spaceHeld.current || !playingRef.current || !getUiPrefs().assist.pauseWhileTyping) return;
+      if (spaceHeld.current || !playingRef.current || !getUiPrefs().assist.pauseOnTyping) return;
       const target = event.target as Element | null;
       if (!target?.closest?.("[data-segment-text]")) return;
       stopPlaybackRef.current();

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::error::{DomainResult, ErrorKind, fail};
 use crate::ids::{ChunkId, Id16, IdSource, SegmentId, SpeakerId};
 use crate::position::{EditResult, TextPosition, locate};
-use crate::timeline::SampleRange;
+use crate::timeline::{SamplePosition, SampleRange};
 use crate::transcript::{
     Chunk, LineageKind, LineageRecord, Segment, SegmentMarks, TimePrecision, TranscriptChar,
     TranscriptDocument,
@@ -15,8 +15,9 @@ use crate::transcript::{
 
 /// キャレット位置でSegmentを分割する。両側に新しいIDを発行し、系譜を記録する。
 ///
-/// 時間範囲は、Segment精度なら右側先頭文字の文字時刻を境界とし、決定できない場合は分割しない
-/// （ADR-0002 I-2, I-3）。Chunk精度のSegmentは両側が元の範囲を共有する（16.31, I-4）。
+/// 時間範囲は、Segment精度なら右側先頭文字の文字時刻を境界とし、無ければ近くの時刻のある文字を使う。
+/// 使える文字時刻が無い場合は分割しない（ADR-0002 I-2, I-3, I-16）。Chunk精度のSegmentは両側が元の範囲を共有する（16.31, I-4）。
+/// 境界がChunkの内側なら、Chunkも同じ位置で分ける（I-16）。
 pub fn split_segment(
     document: &TranscriptDocument,
     position: TextPosition,
@@ -31,7 +32,29 @@ pub fn split_segment(
     }
 
     let (left_chars, right_chars) = segment.chars().split_at(position.offset);
-    let (left_range, right_range) = split_ranges(&segment, left_chars, right_chars)?;
+    let mut left_chars = left_chars.to_vec();
+    let (left_range, right_range) = if segment.precision() == TimePrecision::ChunkFallback {
+        (segment.range(), segment.range())
+    } else {
+        let boundary = split_time(&segment, &left_chars, right_chars);
+        let ranges = boundary.and_then(|at| {
+            Some((
+                SampleRange::from_positions(segment.range().start(), at)?,
+                SampleRange::from_positions(at, segment.range().end())?,
+            ))
+        });
+        let Some(ranges) = ranges else {
+            return fail(
+                ErrorKind::SplitTimeUndetermined,
+                "分割位置の近くに音声時刻のある文字がないため分割できません（時刻を推測しない）。",
+            );
+        };
+        // 境界にした文字が左に残るなら、その文字の音は右にあるので時刻を外す。
+        for c in &mut left_chars {
+            c.alignment = c.alignment.filter(|a| a.start < ranges.1.start());
+        }
+        ranges
+    };
 
     let left_id = SegmentId(new_id(document, ids, &[]));
     let right_id = SegmentId(new_id(document, ids, &[left_id.0]));
@@ -39,7 +62,7 @@ pub fn split_segment(
     let left = Segment::new(
         left_id,
         left_range,
-        left_chars.to_vec(),
+        left_chars,
         segment.precision(),
         language.clone(),
     )?
@@ -62,14 +85,19 @@ pub fn split_segment(
 
     let mut segments = document.segments().to_vec();
     segments.splice(index..=index, [Arc::new(left), Arc::new(right)]);
-    let mut lineage = document.lineage().to_vec();
-    lineage.push(Arc::new(LineageRecord {
+    let mut chunks = document.chunks().to_vec();
+    let mut record = LineageRecord {
         kind: LineageKind::SegmentSplit,
         source_ids: vec![segment.id().0],
         result_ids: vec![left_id.0, right_id.0],
-    }));
+    };
+    if segment.precision() == TimePrecision::Segment {
+        cut_chunk(document, &mut chunks, right_range.start(), ids, &mut record);
+    }
+    let mut lineage = document.lineage().to_vec();
+    lineage.push(Arc::new(record));
 
-    let doc = document.with_parts(document.chunks().to_vec(), segments, lineage)?;
+    let doc = document.with_parts(chunks, segments, lineage)?;
     Ok(EditResult {
         document: doc,
         caret: Some(TextPosition::new(right_id, 0)),
@@ -80,6 +108,7 @@ pub fn split_segment(
 ///
 /// 文字・文字時刻・話者は文字順に統合し、時間範囲は元Segmentの最小開始〜最大終了とする（16.22 #16）。
 /// 新しいIDを発行し、系譜を記録する。精度・言語の扱いは ADR-0002 I-5。
+/// 発話の分割と一緒に分けたChunkの境界が間にあれば、それも結合する（認識が作った境界は残す, I-16）。
 pub fn merge_segments(
     document: &TranscriptDocument,
     segment_ids: &[SegmentId],
@@ -148,11 +177,103 @@ pub fn merge_segments(
         result_ids: vec![merged_id.0],
     }));
 
-    let doc = document.with_parts(document.chunks().to_vec(), segments, lineage)?;
+    let mut doc = document.with_parts(document.chunks().to_vec(), segments, lineage)?;
+    for at in sources
+        .windows(2)
+        .filter_map(|pair| split_boundary(document, pair[0], pair[1]))
+    {
+        doc = merge_chunks_at(&doc, at, ids)?;
+    }
     Ok(EditResult {
         document: doc,
         caret: Some(TextPosition::new(merged_id, sources[0].len())),
     })
+}
+
+/// `at` で接する2つのChunkを結合する。
+fn merge_chunks_at(
+    document: &TranscriptDocument,
+    at: SamplePosition,
+    ids: &mut dyn IdSource,
+) -> DomainResult<TranscriptDocument> {
+    let touching: Vec<ChunkId> = document
+        .chunks()
+        .iter()
+        .filter(|c| c.range.end() == at || c.range.start() == at)
+        .map(|c| c.id)
+        .collect();
+    merge_chunks(document, &touching, ids)
+}
+
+/// `at` を内側に含むChunkを `at` で2つに分ける。元のIDと新しいIDを系譜 `record` の最後に並べる
+/// （系譜の種類は増やさない。Chunkの分は、元が最後の1つ、結果が最後の2つ）。
+/// `at` がChunkの端・外なら何もしない。
+fn cut_chunk(
+    document: &TranscriptDocument,
+    chunks: &mut Vec<Chunk>,
+    at: SamplePosition,
+    ids: &mut dyn IdSource,
+    record: &mut LineageRecord,
+) -> bool {
+    let found = chunks
+        .iter()
+        .position(|c| c.range.start() < at && at < c.range.end());
+    let Some(index) = found else { return false };
+    let source = chunks[index];
+    let (Some(left), Some(right)) = (
+        SampleRange::from_positions(source.range.start(), at),
+        SampleRange::from_positions(at, source.range.end()),
+    ) else {
+        return false;
+    };
+    record.source_ids.push(source.id.0);
+    let halves = [left, right].map(|range| {
+        let id = new_id(document, ids, &record.result_ids);
+        record.result_ids.push(id);
+        Chunk {
+            id: ChunkId(id),
+            range,
+        }
+    });
+    chunks.splice(index..=index, halves);
+    true
+}
+
+/// 発話の分割で作った発話・Chunkの、分ける前のID（分けたものでなければ自分）。
+fn split_origin(document: &TranscriptDocument, id: Id16) -> Id16 {
+    let mut id = id;
+    // 系譜は古い順に並ぶので、新しいほうから1回たどればよい。
+    // 結果は [発話, 発話]・[発話, 発話, Chunk, Chunk]・[Chunk, Chunk] のどれかで、元はその半分。
+    for record in document.lineage().iter().rev() {
+        if record.kind != LineageKind::SegmentSplit {
+            continue;
+        }
+        let source = record
+            .result_ids
+            .iter()
+            .position(|&result| result == id)
+            .and_then(|at| record.source_ids.get(at / 2));
+        id = source.copied().unwrap_or(id);
+    }
+    id
+}
+
+/// `left` と `right` の間にある、発話の分割と一緒に作ったChunkの境界。無ければ `None`。
+fn split_boundary(
+    document: &TranscriptDocument,
+    left: &Segment,
+    right: &Segment,
+) -> Option<SamplePosition> {
+    let at = |segment: &Segment| {
+        document
+            .chunks()
+            .iter()
+            .find(|c| c.range.contains(segment.range().start()))
+    };
+    let (before, after) = (at(left)?, at(right)?);
+    (before.range.end() == after.range.start()
+        && split_origin(document, before.id.0) == split_origin(document, after.id.0))
+    .then_some(after.range.start())
 }
 
 /// 選択Segmentを、文書順で連続するグループに分ける（16.22 #13: 非連続の間を暗黙に結合しない）。
@@ -336,7 +457,7 @@ pub fn merge_chunks(
 pub fn move_segment_boundary(
     document: &TranscriptDocument,
     segment_id: SegmentId,
-    to: crate::timeline::SamplePosition,
+    to: SamplePosition,
 ) -> DomainResult<EditResult> {
     let Some(index) = document.index_of(segment_id) else {
         return fail(
@@ -405,37 +526,33 @@ pub fn move_segment_boundary(
     })
 }
 
-fn split_ranges(
+/// 分割位置の時刻の境界。右側先頭文字の時刻を使い、無ければ（打ち足した文字・句読点・書き換えた数字など）
+/// いちばん近い、時刻のある文字の時刻を使う（同じ近さなら後ろ）。境界の前後で文字時刻の順序が
+/// 矛盾しない位置だけを使い、どこにも無ければ `None`（時刻を作り出さない）。
+fn split_time(
     segment: &Segment,
     left: &[TranscriptChar],
     right: &[TranscriptChar],
-) -> DomainResult<(SampleRange, SampleRange)> {
-    if segment.precision() == TimePrecision::ChunkFallback {
-        return Ok((segment.range(), segment.range()));
-    }
-    let undetermined = || {
-        fail(
-            ErrorKind::SplitTimeUndetermined,
-            "分割位置の音声時刻を既存の文字時刻から決定できないため分割できません（時刻を推測しない）。",
-        )
-    };
-
-    let Some(boundary) = right[0].alignment.map(|a| a.start) else {
-        return undetermined();
-    };
-    // 文字時刻の順序が分割位置と矛盾する場合も確定しない。
-    let consistent = left
-        .iter()
-        .all(|c| c.alignment.is_none_or(|a| a.start < boundary))
-        && right
-            .iter()
-            .all(|c| c.alignment.is_none_or(|a| a.start >= boundary));
-    match (
-        SampleRange::from_positions(segment.range().start(), boundary),
-        SampleRange::from_positions(boundary, segment.range().end()),
-    ) {
-        (Some(l), Some(r)) if consistent => Ok((l, r)),
-        _ => undetermined(),
+) -> Option<SamplePosition> {
+    let time = |c: &TranscriptChar| c.alignment.map(|a| a.start);
+    let range = segment.range();
+    let inside = |at: SamplePosition| range.start() < at && at < range.end();
+    let last_left = left.iter().filter_map(time).max();
+    let first_right = right.iter().filter_map(time).min();
+    let after = right.iter().enumerate().find_map(|(i, c)| {
+        let at = time(c)?;
+        let ordered = Some(at) > last_left && Some(at) == first_right;
+        (inside(at) && ordered).then_some((i, at))
+    });
+    let before = left.iter().rev().enumerate().find_map(|(i, c)| {
+        let at = time(c)?;
+        let ordered = Some(at) == last_left && first_right.is_none_or(|right| at <= right);
+        (inside(at) && ordered).then_some((i + 1, at))
+    });
+    match (before, after) {
+        (Some((near, at)), Some((far, _))) if near < far => Some(at),
+        (_, Some((_, at))) | (Some((_, at)), None) => Some(at),
+        (None, None) => None,
     }
 }
 
@@ -485,7 +602,7 @@ pub fn set_paragraph(
 }
 
 /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
-/// 先頭（offset 0）なら分割せず、その発話から新しい段落にする。
+/// 先頭（offset 0）なら分割せず、その発話から新しい段落にする（前の発話と同じChunkなら、Chunkは分ける）。
 /// 時刻を決められず分割できない位置では、発話を分けずに後ろの文字へ段落の印を付ける
 /// （時刻を推測しない, ADR-0002 I-2・I-15）。新しい段落の先頭の位置を返す。
 pub fn break_paragraph(
@@ -494,7 +611,8 @@ pub fn break_paragraph(
     ids: &mut dyn IdSource,
 ) -> DomainResult<(TranscriptDocument, TextPosition)> {
     if at.offset == 0 {
-        return Ok((set_paragraph(document, at.segment, true)?, at));
+        let marked = set_paragraph(document, at.segment, true)?;
+        return Ok((cut_chunk_before(&marked, at.segment, ids)?, at));
     }
     let split = match split_segment(document, at, ids) {
         Err(e) if e.kind == ErrorKind::SplitTimeUndetermined => {
@@ -507,6 +625,40 @@ pub fn break_paragraph(
     };
     let right = split.caret.expect("分割の結果は後ろの発話の先頭を指す");
     Ok((set_paragraph(&split.document, right.segment, true)?, right))
+}
+
+/// 発話 `target` と前の発話が1つのChunkにあれば、`target` の始まりでChunkを分ける。
+fn cut_chunk_before(
+    document: &TranscriptDocument,
+    target: SegmentId,
+    ids: &mut dyn IdSource,
+) -> DomainResult<TranscriptDocument> {
+    let Some(index) = document.index_of(target).filter(|&i| i > 0) else {
+        return Ok(document.clone());
+    };
+    let (before, segment) = (&document.segments()[index - 1], &document.segments()[index]);
+    let at = segment.range().start();
+    if segment.precision() != TimePrecision::Segment
+        || before.precision() != TimePrecision::Segment
+        || before.range().end() > at
+    {
+        return Ok(document.clone());
+    }
+    let mut chunks = document.chunks().to_vec();
+    let mut record = LineageRecord {
+        kind: LineageKind::SegmentSplit,
+        source_ids: Vec::new(),
+        result_ids: Vec::new(),
+    };
+    let shared = chunks
+        .iter()
+        .any(|c| c.range.contains(before.range().start()) && c.range.contains(at));
+    if !shared || !cut_chunk(document, &mut chunks, at, ids, &mut record) {
+        return Ok(document.clone());
+    }
+    let mut lineage = document.lineage().to_vec();
+    lineage.push(Arc::new(record));
+    document.with_parts(chunks, document.segments().to_vec(), lineage)
 }
 
 /// 発話の途中の段落の始まり（書記素の位置）を `starts` に差し替える（本文・時刻・話者は変えない）。
@@ -539,11 +691,13 @@ pub fn set_paragraph_starts(
 }
 
 /// 段落（`targets`、文書順）を前の段落へつなげる: 先頭の段落の印を外し、全体の話者をそろえる。
-/// 発話は結合しない（時刻と字幕の単位を保つ）。
+/// 発話は結合しない（時刻と字幕の単位を保つ）。ただし、改段落で発話とChunkを一緒に分けた境目なら、
+/// 分けた発話とChunkを1つに戻す（I-16）。
 pub fn join_paragraph(
     document: &TranscriptDocument,
     targets: &[SegmentId],
     speaker: Option<SpeakerId>,
+    ids: &mut dyn IdSource,
 ) -> DomainResult<TranscriptDocument> {
     let Some(&first) = targets.first() else {
         return Ok(document.clone());
@@ -561,7 +715,22 @@ pub fn join_paragraph(
         })
         .collect();
     let joined = set_paragraph(document, first, false)?;
-    Ok(assign_speaker(&joined, &changed, speaker)?.document)
+    let joined = assign_speaker(&joined, &changed, speaker)?.document;
+    let previous = joined
+        .index_of(first)
+        .and_then(|i| i.checked_sub(1))
+        .map(|i| &joined.segments()[i]);
+    let (Some(before), Some(after)) = (previous, joined.segment(first)) else {
+        return Ok(joined);
+    };
+    let Some(boundary) = split_boundary(&joined, before, after) else {
+        return Ok(joined);
+    };
+    if split_origin(&joined, before.id().0) == split_origin(&joined, first.0) {
+        return Ok(merge_segments(&joined, &[before.id(), first], ids)?.document);
+    }
+    // もともと別の発話なら、改段落で分けたChunkだけを戻す。
+    merge_chunks_at(&joined, boundary, ids)
 }
 
 /// 発話の確認済みの印をまとめて変える（本文・時刻・話者は変えない）。変わらない発話はそのまま。

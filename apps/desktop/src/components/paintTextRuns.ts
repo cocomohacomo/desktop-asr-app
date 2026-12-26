@@ -4,6 +4,9 @@ import { BREAK_ATTR, NON_TEXT_ATTR, domPointIn, pointFromDom } from "../app/docu
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
 import styles from "./Transcript.module.css";
 
+/** 発話の途中の段落の話者名（押すと、その段落の話者を選べる）。 */
+export const BREAK_SPEAKER_ATTR = "data-break-speaker";
+
 /** 候補の印にポインターを置いた・離れたときの処理。 */
 export interface SuggestionUi {
   show: (segmentId: string, element: HTMLElement) => void;
@@ -28,6 +31,7 @@ function paragraphBreak(doc: Document, speaker: string | null): HTMLElement {
   if (speaker) {
     const label = doc.createElement("span");
     label.className = styles.breakSpeaker ?? "";
+    label.setAttribute(BREAK_SPEAKER_ATTR, "");
     label.textContent = `${speaker} : `;
     gap.append(label);
   }

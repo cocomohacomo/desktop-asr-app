@@ -115,7 +115,10 @@ impl SpokenFinals {
 impl Core {
     /// 付け直しの 1 件。まとまりの最後が届いたら、変わった分をまとめて反映する。
     pub(crate) fn apply_relabel(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
-        if self.current_job().is_none() || self.recognition.rerecognition.is_some() {
+        if self.current_job().is_none()
+            || self.recognition.rerecognition.is_some()
+            || self.recognition.text.is_running()
+        {
             return Vec::new();
         }
         let changes = self.recognition.spoken.accept(event);

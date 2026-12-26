@@ -465,7 +465,7 @@ fn rate_and_volume_are_validated_and_applied() {
 }
 
 #[test]
-fn removing_the_playing_segment_stops_playback() {
+fn removing_the_playing_segment_keeps_playback() {
     let Setup {
         handle,
         events,
@@ -514,10 +514,10 @@ fn removing_the_playing_segment_stops_playback() {
         CommandResult::Accepted
     );
     let state = playback_state(&events);
-    assert_eq!((state.mode, state.segment_id), (PlaybackMode::Stop, None));
-    wait_for(
-        &events,
-        |e| matches!(e, CoreEvent::Notice { code, .. } if code == "playbackTargetRemoved"),
+    // 編集では再生を止めない。
+    assert_eq!(
+        (state.mode, state.segment_id),
+        (PlaybackMode::Playing, None)
     );
     // 無いSegmentは対象にできない。
     assert_eq!(

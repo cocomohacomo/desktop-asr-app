@@ -32,6 +32,7 @@ import type { Backend } from "../backend/index.ts";
 import {
   appendNotice,
   noticeFromPayload,
+  fadeNotice,
   removeNotice,
 } from "./noticeQueue.ts";
 import { PartialDisplayBuffer } from "./partialDisplay.ts";
@@ -45,6 +46,8 @@ export interface NoticeItem {
   /** TermSuggested 用。承諾で AddDictionaryTerm。 */
   term?: string;
   wrong?: string;
+  /** 浮かべる時間が過ぎ、件数にだけ残っている。 */
+  faded?: boolean;
 }
 
 export interface ChangeHistoryState {
@@ -98,6 +101,8 @@ export interface DocumentSession {
   coreVersion: string | null;
   lastResult: CommandResult | null;
   dismissNotice: (id: number) => void;
+  /** 浮かべる時間が過ぎた。 */
+  fadeNotice: (id: number) => void;
   /** UI だけの短い知らせ（コピーした・書き出した など）。 */
   notify: (message: string, level?: "info" | "warning" | "error") => void;
   clearFollowSegment: () => void;
@@ -344,6 +349,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     },
     [],
   );
+  const onNoticeFaded = useCallback((id: number) => {
+    setNotices((current) => fadeNotice(current, id));
+  }, []);
   const dismissNotice = useCallback((id: number) => {
     setNotices((current) => removeNotice(current, id));
   }, []);
@@ -385,6 +393,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     coreVersion,
     lastResult,
     dismissNotice,
+    fadeNotice: onNoticeFaded,
     asrRecoveryCandidates,
     clearFollowSegment,
     run,

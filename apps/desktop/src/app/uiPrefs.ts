@@ -27,7 +27,7 @@ export interface CopyPrefs {
 
 export interface AssistPrefs {
   /** 本文に打ち込みはじめたら再生を止める。 */
-  pauseWhileTyping: boolean;
+  pauseOnTyping: boolean;
   /** 再生を再開するときに戻す秒数（0 で戻さない）。 */
   rewindSec: number;
   /** 聞き直しの速さ（速さの切り替えキーで 1.0× と行き来する）。 */
@@ -66,7 +66,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   bodyFont: "noto",
   bodySize: 17,
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
-  assist: { pauseWhileTyping: true, rewindSec: 2, slowRate: 0.75 },
+  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
   focusMode: false,
 };
@@ -141,7 +141,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       notes: bool(c.notes, d.copy.notes),
     },
     assist: {
-      pauseWhileTyping: bool(a.pauseWhileTyping, d.assist.pauseWhileTyping),
+      pauseOnTyping: bool(a.pauseOnTyping, d.assist.pauseOnTyping),
       rewindSec: num(a.rewindSec, 0, 10, d.assist.rewindSec),
       slowRate: num(a.slowRate, 0.25, 1, d.assist.slowRate),
     },

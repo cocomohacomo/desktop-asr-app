@@ -1,6 +1,8 @@
 //! アプリセッション内のUndo/Redo履歴（9.1, 16.29）。
 
-use domain::{DomainError, DomainResult, ErrorKind, TranscriptDocument};
+use std::sync::Arc;
+
+use domain::{DomainError, DomainResult, ErrorKind, Segment, TranscriptDocument};
 
 use crate::change::DocumentChange;
 
@@ -46,7 +48,7 @@ impl<T: HeapSize> HeapSize for Vec<T> {
 /// Undo/Redoの1単位。extra は文書の外で同じ操作に含まれる変更（話者一覧など）。
 #[derive(Debug, Clone)]
 pub struct UndoEntry<X = ()> {
-    /// 履歴の中で一意な番号（[`UndoHistory::position`] に使う）。
+    /// 履歴の中で一意な番号（[`UndoHistory::position`] に使う）。中身を差し替えたら振り直す。
     id: u64,
     pub label: String,
     pub change: DocumentChange,
@@ -122,6 +124,40 @@ impl<X: HeapSize> UndoHistory<X> {
 
     pub fn peek_redo(&self) -> Option<&UndoEntry<X>> {
         self.redo.last()
+    }
+
+    /// 発話 `old` を作った単位の中で、`old` を `new`（同じID）に差し替える。改段落の後に届く再認識の
+    /// 結果のように、後から決まる中身を元の操作と1回で戻せるようにする。
+    ///
+    /// `old` を作った単位が残っていない、またはその後の単位（やり直しを含む）がその発話を変えていれば
+    /// 何もせず `false`（呼び出し側は別の単位として記録する）。
+    pub fn amend_segment(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) -> bool {
+        debug_assert_eq!(old.id(), new.id());
+        let id = old.id();
+        let Some(index) = self
+            .undo
+            .iter()
+            .rposition(|e| e.change.segments_after().any(|s| s == id))
+        else {
+            return false;
+        };
+        let later = |e: &UndoEntry<X>| {
+            e.change
+                .segments_before()
+                .chain(e.change.segments_after())
+                .any(|s| s == id)
+        };
+        if self.undo[index + 1..].iter().chain(&self.redo).any(later)
+            || !self.undo[index].change.replace_after(old, new)
+        {
+            return false;
+        }
+        // 文書が変わったので、この単位から後の位置はどれも前と違う位置になる。
+        for entry in self.undo[index..].iter_mut().chain(&mut self.redo) {
+            entry.id = self.next_id;
+            self.next_id += 1;
+        }
+        true
     }
 
     /// 文書の変更と文書外の変更を1単位で記録する。新しい操作はRedoスタックを破棄する。

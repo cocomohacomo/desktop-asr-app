@@ -1,6 +1,26 @@
 import type { SegmentView } from "@desktop-asr/contract";
 
-type Seg = Pick<SegmentView, "id" | "text">;
+type Seg = Pick<SegmentView, "id" | "text"> &
+  Partial<
+    Pick<
+      SegmentView,
+      "speakerSpans" | "paragraph" | "paragraphStarts" | "heading" | "note" | "reviewed"
+    >
+  >;
+
+/** 本文は同じで、話者・段落・見出し・メモ・校正の印が変わったか（掛かるチャンクだけの違いは数えない）。 */
+function marksChanged(before: Seg, after: Seg): boolean {
+  const marks = (s: Seg) =>
+    JSON.stringify([
+      s.speakerSpans,
+      s.paragraph ?? false,
+      s.paragraphStarts ?? [],
+      s.heading ?? "",
+      s.note ?? "",
+      s.reviewed ?? false,
+    ]);
+  return before !== after && marks(before) !== marks(after);
+}
 
 /** 前から続く同じ文字数（サロゲートペアの途中では切らない）。 */
 function commonPrefix(a: string, b: string): number {
@@ -14,15 +34,25 @@ function commonPrefix(a: string, b: string): number {
 /**
  * 元に戻す・やり直しの後にキャレットを置く所: 変わった部分の終わり（発話と UTF-16 位置）。
  * 本文が同じで話者などだけが変わったときは、その発話の先頭。何も変わっていなければ null。
- * 文書の差分は変わっていない発話のオブジェクトを保つので、同じものは読み飛ばす。
+ * 分割を戻すとチャンクも戻り、同じチャンクの発話が前の方から差し替わる。そこは変わった所に数えない。
  */
 export function changedPoint(
   before: readonly Seg[],
   after: readonly Seg[],
 ): { segmentId: string; codeUnit: number; textChanged: boolean } | null {
   let i = 0;
-  while (i < before.length && i < after.length && before[i] === after[i]) i += 1;
-  if (i >= before.length && i >= after.length) return null;
+  let marked = -1;
+  while (i < before.length && i < after.length) {
+    const [a, b] = [before[i]!, after[i]!];
+    if (a.id !== b.id || a.text !== b.text) break;
+    if (marked < 0 && marksChanged(a, b)) marked = i;
+    i += 1;
+  }
+  if (i >= before.length && i >= after.length) {
+    return marked < 0
+      ? null
+      : { segmentId: after[marked]!.id, codeUnit: 0, textChanged: false };
+  }
   const now = after[i];
   const old = before[i];
   if (!now) {

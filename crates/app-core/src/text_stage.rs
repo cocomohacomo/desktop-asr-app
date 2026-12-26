@@ -393,6 +393,9 @@ impl Core {
         {
             return Vec::new();
         }
+        if self.recognition.text.keep_text_event(event) {
+            return Vec::new();
+        }
         let Some(&segment_id) = self.text_stage.finals.get(&key(event)) else {
             return Vec::new();
         };

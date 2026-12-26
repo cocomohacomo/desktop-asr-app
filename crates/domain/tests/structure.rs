@@ -39,8 +39,16 @@ fn segment分割は文字時刻から境界を決め新idと系譜を記録す�
         panic!("系譜は1件")
     };
     assert_eq!(lineage.kind, LineageKind::SegmentSplit);
-    assert_eq!(lineage.source_ids, [s(1).0]);
-    assert_eq!(lineage.result_ids, [left.id().0, right.id().0]);
+    // Chunk も同じ位置で分かれ、元と結果が発話の後に並ぶ。
+    let chunks = result.document.chunks();
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].range, range(0, 8_000));
+    assert_eq!(chunks[1].range, range(8_000, 16_000));
+    assert_eq!(lineage.source_ids, [s(1).0, c(1).0]);
+    assert_eq!(
+        lineage.result_ids,
+        [left.id().0, right.id().0, chunks[0].id.0, chunks[1].id.0]
+    );
 }
 
 #[test]
@@ -55,14 +63,33 @@ fn at008_分割位置の時刻を導出できない場合は分割せず元の�
 }
 
 #[test]
-fn 分割位置の直後の文字に時刻がない場合も分割しない() {
-    let mut chars: Vec<TranscriptChar> = aligned(1, 0, 16_000, "abcd", None).chars().to_vec();
-    chars.insert(2, TranscriptChar::new("X")); // 追加文字（時刻なし）
-    let segment =
-        Segment::new(s(1), range(0, 16_000), chars, TimePrecision::Segment, None).unwrap();
-    let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
-    let error = split_segment(&d, at(1, 2), &mut SequentialIdSource::default()).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
+fn 分割位置の直後の文字に時刻がなければ近くの時刻のある文字で分ける() {
+    let split = |untimed: &[usize], offset: usize| {
+        // 文字時刻 0,2000,4000,…,14000。
+        let mut chars = aligned(1, 0, 16_000, "abcdefgh", None).chars().to_vec();
+        for &i in untimed {
+            chars[i].alignment = None;
+        }
+        let segment =
+            Segment::new(s(1), range(0, 16_000), chars, TimePrecision::Segment, None).unwrap();
+        let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
+        let split = split_segment(&d, at(1, offset), &mut SequentialIdSource::default())?;
+        let document = split.document;
+        assert_eq!(
+            document.chunks()[1].range.start(),
+            document.segments()[1].range().start()
+        );
+        Ok::<_, domain::DomainError>((texts(&document), document.chunks()[1].range.start().0))
+    };
+    let at = |text: &str, time| (text.to_owned(), time);
+    // 本文はキャレットの位置で分け、音だけを近い文字で分ける（同じ近さなら後ろ）。
+    assert_eq!(split(&[4], 4).unwrap(), at("abcd|efgh", 10_000));
+    assert_eq!(split(&[4, 5], 4).unwrap(), at("abcd|efgh", 6_000));
+    assert_eq!(split(&[4, 5, 6, 7], 4).unwrap(), at("abcd|efgh", 6_000));
+    assert_eq!(
+        split(&[1, 2, 3, 4, 5, 6, 7], 4).unwrap_err().kind,
+        ErrorKind::SplitTimeUndetermined
+    );
 }
 
 #[test]
@@ -525,7 +552,7 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
     assert_eq!((texts(&marked).as_str(), target), ("abcd|efgh", at(2, 0)));
     assert!(marked.segments()[1].marks().paragraph);
     // つなげる: 印を外し話者をそろえる。発話と時刻は変えない。
-    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a'))).unwrap();
+    let joined = join_paragraph(&marked, &[s(2)], Some(sp('a')), &mut ids).unwrap();
     assert_eq!(texts(&joined), "abcd|efgh");
     assert!(joined.segments()[1].marks().is_empty());
     assert_eq!(
@@ -598,4 +625,62 @@ fn 発話の途中の段落の印は分割と結合に付いて動く() {
         .unwrap()
         .document;
     assert_eq!(merged.segments()[0].paragraph_starts(), [2, 5, 7]);
+}
+
+fn chunk_ranges(document: &domain::TranscriptDocument) -> Vec<(u64, u64)> {
+    document
+        .chunks()
+        .iter()
+        .map(|c| (c.range.start().0, c.range.end().0))
+        .collect()
+}
+
+#[test]
+fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻る() {
+    let d = doc(
+        vec![chunk(1, 0, 4000), chunk(2, 4000, 8000)],
+        vec![
+            aligned(1, 0, 4000, "あいうえ", None),
+            aligned(2, 4000, 8000, "かきくけ", None),
+        ],
+    );
+    let mut ids = SequentialIdSource::default();
+    let (split, right) = break_paragraph(&d, at(1, 2), &mut ids).unwrap();
+    assert_eq!(
+        chunk_ranges(&split),
+        [(0, 2000), (2000, 4000), (4000, 8000)]
+    );
+    // 右側をもう一度分けても、作った境目だけを順に戻せる。
+    let (twice, last) =
+        break_paragraph(&split, TextPosition::new(right.segment, 1), &mut ids).unwrap();
+    assert_eq!(
+        chunk_ranges(&twice),
+        [(0, 2000), (2000, 3000), (3000, 4000), (4000, 8000)]
+    );
+    let once = join_paragraph(&twice, &[last.segment], None, &mut ids).unwrap();
+    assert_eq!(chunk_ranges(&once), chunk_ranges(&split));
+    assert_eq!(texts(&once), "あい|うえ|かきくけ");
+    let all: Vec<_> = twice.segments().iter().map(|s| s.id()).collect();
+    let merged = merge_segments(&twice, &all, &mut ids).unwrap().document;
+    // 認識が作った境界（4000）は残す。
+    assert_eq!(chunk_ranges(&merged), chunk_ranges(&d));
+    assert_eq!(texts(&merged), "あいうえかきくけ");
+}
+
+#[test]
+fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげるとchunkだけ戻る() {
+    let d = doc(
+        vec![chunk(1, 0, 8000)],
+        vec![
+            aligned(1, 0, 3000, "あいう", None),
+            aligned(2, 4000, 8000, "かきくけ", None),
+        ],
+    );
+    let mut ids = SequentialIdSource::default();
+    let (marked, caret) = break_paragraph(&d, at(2, 0), &mut ids).unwrap();
+    assert_eq!(caret, at(2, 0));
+    assert_eq!(chunk_ranges(&marked), [(0, 4000), (4000, 8000)]);
+    let joined = join_paragraph(&marked, &[s(2)], None, &mut ids).unwrap();
+    assert_eq!(chunk_ranges(&joined), [(0, 8000)]);
+    assert_eq!(texts(&joined), "あいう|かきくけ");
 }

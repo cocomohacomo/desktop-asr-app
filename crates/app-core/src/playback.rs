@@ -525,36 +525,33 @@ impl Core {
         self.accepted(vec![PlaybackAction::Volume(volume)])
     }
 
-    /// 文書が変わった後: 発話ループの対象が消えたら止め、範囲が変わったら差し替える。
+    /// 文書が変わった後: 発話ループの対象が替わったら鳴っている所の発話へ移し、範囲が変わったら差し替える。
     pub fn playback_after_change(&mut self) -> (Vec<CoreEvent>, Vec<PlaybackAction>) {
         let Some(segment) = self.playback.segment else {
             return (Vec::new(), Vec::new());
         };
         let looping_segment = self.playback.mode == PlaybackMode::Playing
             && self.playback.loop_mode == LoopMode::Segment;
+        let mut events = Vec::new();
         if self.document().segment(segment).is_none() {
-            self.playback.segment = None;
-            if !looping_segment {
-                return (vec![self.playback_event()], Vec::new());
-            }
-            self.stop_playback_state();
-            return (
-                vec![
-                    self.playback_event(),
-                    CoreEvent::Notice {
-                        level: NoticeLevel::Info,
-                        code: "playbackTargetRemoved".into(),
-                        message: "再生中の発話がなくなったため、再生を止めました。".into(),
-                    },
-                ],
-                vec![PlaybackAction::Stop],
-            );
+            // 改段落・結合で発話が替わったら、鳴っている所の発話を続けてくり返す。
+            // 発話の文字がすべて消えていても、編集では再生を止めない（鳴らす範囲はそのまま）。
+            let at = self.playback.position.or(self.playback.cue);
+            let at = at.or(self.playback.span.map(|span| span.start));
+            self.playback.segment = at.and_then(|at| {
+                let at = domain::SamplePosition(at);
+                let segments = self.document().segments();
+                Some(segments.iter().find(|s| s.range().contains(at))?.id())
+            });
+            events.push(self.playback_event());
         }
         if !looping_segment {
-            return (Vec::new(), Vec::new());
+            return (events, Vec::new());
         }
-        let Some(range) = self.document().segment(segment).map(|s| s.range()) else {
-            return (Vec::new(), Vec::new());
+        let target = self.playback.segment;
+        let target = target.and_then(|id| self.document().segment(id));
+        let Some(range) = target.map(|s| s.range()) else {
+            return (events, Vec::new());
         };
         let span = Span {
             start: range.start().0,
@@ -562,11 +559,11 @@ impl Core {
             looping: true,
         };
         if self.playback.span == Some(span) {
-            return (Vec::new(), Vec::new());
+            return (events, Vec::new());
         }
         self.playback.span = Some(span);
         (
-            Vec::new(),
+            events,
             vec![PlaybackAction::SetRange {
                 range: span,
                 restart: false,

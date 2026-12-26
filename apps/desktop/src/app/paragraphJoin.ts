@@ -49,7 +49,6 @@ export function paragraphJoin({
     if (!first) return null;
     const ids = chosen.map((s) => s.id);
     const index = doc.segments.indexOf(first);
-    const chunkIds = chunkIdsOf(doc, chosen);
     const merged = await send({
       type: "MergeSegments",
       baseDocRevision: doc.docRevision,
@@ -58,6 +57,8 @@ export function paragraphJoin({
     if (merged.status === "rejected") return null;
     const after = await waitChanged(doc, ids);
     const target = after?.segments[index];
+    // Enter で一緒に分けたチャンクは、発話の結合で元の 1 つに戻っている。残る境目だけをつなげる。
+    const chunkIds = after && target ? chunkIdsOf(after, [target]) : [];
     if (after && chunkIds.length >= 2) {
       await send({
         type: "MergeChunks",
@@ -142,7 +143,12 @@ export function paragraphJoin({
         speakerId: front.speakerId,
       });
       if (result.status === "rejected") return null;
-      await waitChanged(doc, back.segments.map((s) => s.id));
+      const after = await waitChanged(doc, back.segments.map((s) => s.id));
+      if (after && !after.segments.some((s) => s.id === first.id)) {
+        // Enter で分けた発話が 1 つに戻った: つなぎ目だった所へ。
+        const joined = after.segments[doc.segments.indexOf(last)];
+        return joined ? { segmentId: joined.id, codeUnit: last.text.length } : null;
+      }
       return direction < 0
         ? { segmentId: first.id, codeUnit: 0 }
         : { segmentId: last.id, codeUnit: last.text.length };

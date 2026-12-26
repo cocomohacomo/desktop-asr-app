@@ -434,9 +434,9 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           desc="本文に文字を打ちはじめたら一時停止します。"
           control={
             <Toggle
-              checked={prefs.assist.pauseWhileTyping}
+              checked={prefs.assist.pauseOnTyping}
               label="打ち込むあいだは再生を止める"
-              onChange={(pauseWhileTyping) => updateUiPrefs({ assist: { pauseWhileTyping } })}
+              onChange={(pauseOnTyping) => updateUiPrefs({ assist: { pauseOnTyping } })}
             />
           }
         />

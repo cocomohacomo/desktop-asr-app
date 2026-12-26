@@ -266,6 +266,10 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.49.0: 分割とチャンクの連動・選択範囲の再認識（ADR-0002 I-16〜I-18）。`SplitSegment`・`BreakParagraph` は境界に掛かるチャンクも分け、両側を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。失敗は `splitRecognitionFailed`）。時刻の無い文字では近くの時刻で分け、`SplitTimeUndetermined` は使える時刻がひとつも無いときだけ。`JoinParagraph`・`MergeSegments` は一緒に分けたチャンクも戻す（分けた発話が 1 つに戻ると ID は新しくなる）。`ReRecognizeSelection { baseDocRevision, from, to }` は選んだ文字だけを認識し直す。発話ループの対象が編集で無くなっても再生を止めず、鳴っている所の発話を続ける（`playbackTargetRemoved` は廃止）。
+
+知らせの表示: 右下に浮かべ、知らせるだけのものは 5 秒、確認が必要なものは 12 秒で消える（ポインターを置いている間は消えない）。確認が必要なもの（エラー・警告、影響と次の操作の説明があるもの、辞書の追加候補など判断の要るもの）はステータスバーの件数に残り、押すと内容と次の操作を開ける。閉じるか、直ったと届くまで残る。
+
 契約 v0.46.0: 発話の途中から始まる段落（ADR-0002 I-15）。`SegmentView.paragraphStarts` は発話の途中で新しい段落が始まる文字の位置（書記素、1 以上で昇順。無ければ省く）。`BreakParagraph` は、時刻が無く発話を分けられない位置では発話を分けずにこの印を付ける（`speakers` を付けたときは今までどおり `SplitTimeUndetermined` で拒否）。`CommitSegmentEdit` の `ops` に `{ kind: "paragraphs", segmentId, starts }` を足した。発話の途中の段落の始まりを `starts` に差し替える（前の段落の終わりと次の段落の先頭は文字の位置が同じなので、どちらに打ったかを伝えるのにも使う）。この操作だけなら「段落をつなげる」として履歴に残る。`insert`・`replace` の文字に改行があれば行ごとの段落にする（空の行は除く）。`ReplaceInSegments` では `paragraphs` を受け付けない。字幕と CSV の書き出しは段落の印を見ない。
 
 契約 v0.45.0: 改段落。`BreakParagraph { baseDocRevision, at, speakers? }` は `at` で段落を区切る（発話の途中なら分割し、offset 0 なら分割せずにその発話から新しい段落にする）。`speakers { before, after, following }` を付けると、印の代わりに前後の話者を変えて区切る（Shift+Enter）。`JoinParagraph { baseDocRevision, segmentIds, speakerId }` は段落を前の段落へつなげる（印を外し、話者をそろえる。発話は結合しない）。どちらも 1 回の Undo で戻る。`SegmentView.paragraph` は、話者が同じでもその発話から新しい段落にする印で、.vdoc に保存する（無ければ省く）。段落の境目を含む削除では印を外し、段落の先頭の発話が消えたときは次の発話へ移す。
@@ -370,7 +374,7 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 | `NoValidTime` | ループ再生 | このSegmentは有効な音声時間がないため再生できない | 16.22 #18 |
 | `NoTargetSegment` | 全Segmentを選択して入力 | 入力先のSegmentがない（ADR-0002 I-1） | 16.21.2 |
 | `SplitAtEdge` | 先頭・末尾での分割 | 先頭・末尾では分割できない | 16.22 #14 |
-| `SplitTimeUndetermined` | 文字時刻のない位置での分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
+| `SplitTimeUndetermined` | 使える文字時刻がひとつも無い発話の分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
 | `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
 | `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
 | `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |

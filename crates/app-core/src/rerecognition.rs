@@ -312,6 +312,13 @@ impl Core {
     /// ロック中の Chunk を射影へ反映する（発話は [`Self::is_locked_segment`]）。
     pub(crate) fn project_locks(&self, view: &mut contract::DocumentView) {
         view.locks = self.recognition_lock().into_iter().collect();
+        if let Some(range) = self.text_recognition_range() {
+            for chunk in &mut view.chunks {
+                if chunk.start.0 < range.end().0 && range.start().0 < chunk.end.0 {
+                    Arc::make_mut(chunk).state = contract::ChunkState::Recognizing;
+                }
+            }
+        }
         let Some(rerecognition) = &self.recognition.rerecognition else {
             return;
         };
@@ -443,7 +450,7 @@ impl Core {
     /// 再認識でできた発話（`ids`）に、同音語・補正の提案を付ける。
     ///
     /// 提案は本文の上の位置で届くので、本文がその文のままの発話にだけ付ける。
-    fn suggest_for_rerecognized(
+    pub(crate) fn suggest_for_rerecognized(
         &mut self,
         finals: &[AsrEvent],
         texts: &[AsrEvent],
@@ -527,7 +534,7 @@ fn carry_paragraphs(
 
 /// Final を原本音声の時間軸の Segment にする（セッションの 0 秒 = 入力範囲の先頭）。
 /// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。
-fn recognized(
+pub(crate) fn recognized(
     finals: &[AsrEvent],
     texts: &[AsrEvent],
     rate: u32,

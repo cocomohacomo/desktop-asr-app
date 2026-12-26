@@ -1,0 +1,380 @@
+//! 分けた発話・選んだ範囲の再認識（ADR-0002 I-16〜I-18）。
+
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use app_core::{
+    AudioTrack, Core, CoreHandle, EngineAvailability, RecognitionInput, Recognizer, Services,
+};
+use asr_adapter::{AsrEvent, Delivery, EventKind};
+use contract::{
+    AsrState, Command, CommandResult, CoreEvent, Id16, RejectCode, SamplePos, TextOp, TextPos,
+};
+use domain::testing::SequentialIdSource;
+use domain::{JobId, SampleRate, TranscriptDocument};
+
+const RATE: u32 = 16_000;
+
+/// 文字ごとの時刻が 0.2 秒おきに付く Final（`start` 秒から）。
+fn spoken(text: &str, start: f64) -> AsrEvent {
+    let count = text.chars().count();
+    let at = |i: usize| start + 0.2 * f64::from(u32::try_from(i).unwrap());
+    AsrEvent {
+        t0: start,
+        t1: at(count),
+        speech_t0: start,
+        speech_t1: at(count),
+        raw_text: Some(text.into()),
+        char_times: (0..count).map(at).collect(),
+        ..AsrEvent::new(EventKind::Final, text)
+    }
+}
+
+/// 0 秒から「あいうえおかきくけこ」、2 秒から「さしすせそたちつてと」（1 文字 0.2 秒）。
+fn core() -> Core {
+    let mut core = Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    core.set_engine(EngineAvailability::Ready);
+    let samples = vec![0.0_f32; RATE as usize * 4];
+    core.import_audio(AudioTrack::from_16k_mono("/tmp/a.wav", samples.into()));
+    let (job, _, _) = core.start_recognition().unwrap();
+    core.apply_delivery(Delivery::Event(spoken("あいうえおかきくけこ", 0.0)));
+    core.apply_delivery(Delivery::Event(spoken("さしすせそたちつてと", 2.0)));
+    core.finish_job(job.id, None);
+    core
+}
+
+fn texts(core: &Core) -> Vec<String> {
+    core.document()
+        .segments()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect()
+}
+
+fn pos(core: &Core, segment: usize, offset: u32) -> TextPos {
+    TextPos {
+        segment_id: Id16(core.document().segments()[segment].id().to_string()),
+        offset,
+    }
+}
+
+fn enter(core: &mut Core, segment: usize, offset: u32) {
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(core, segment, offset),
+        speakers: None,
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+}
+
+fn insert(core: &mut Core, base: u64, at: TextPos, text: &str) -> CommandResult {
+    core.execute(&Command::CommitSegmentEdit {
+        base_doc_revision: base,
+        ops: vec![TextOp::Insert {
+            at,
+            text: text.into(),
+        }],
+    })
+    .0
+}
+
+/// 次の再認識を始める。聞かせる長さ（ミリ秒）を返す。
+fn start(core: &mut Core) -> Option<(JobId, usize)> {
+    let (job, input, _) = core.start_text_recognition()?;
+    let RecognitionInput::Samples(samples) = input else {
+        panic!("{input:?}")
+    };
+    Some((job.id, samples.len() * 1000 / RATE as usize))
+}
+
+fn finish(core: &mut Core, job: JobId, result: &str) -> Vec<CoreEvent> {
+    core.apply_delivery(Delivery::Event(spoken(result, 0.0)));
+    core.finish_job(job, None)
+}
+
+fn undo(core: &mut Core) {
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+}
+
+#[test]
+fn 改段落の両側をchunkごとに認識し直し_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    enter(&mut core, 0, 4);
+    assert_eq!(core.document().chunks().len(), 3);
+    let ids: Vec<_> = core.document().segments().iter().map(|s| s.id()).collect();
+
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 800);
+    // 操作を妨げない: 状態は待機のまま、発話はロックしない。
+    assert_eq!(core.status().asr.state, AsrState::Idle);
+    assert!(core.view().segments.iter().all(|s| !s.locked));
+    assert_eq!(start(&mut core), None);
+    finish(&mut core, job, "アイウエ。");
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 1200);
+    finish(&mut core, job, "オカキクケコ");
+    assert_eq!(start(&mut core), None);
+
+    assert_eq!(texts(&core), ["アイウエ。", "オカキクケコ", &before[1]]);
+    // 発話は同じもののまま（キャレットが動かない）。時刻は原本の時間軸。
+    let segments = core.document().segments();
+    assert_eq!(ids, segments.iter().map(|s| s.id()).collect::<Vec<_>>());
+    assert!(!segments[1].is_edited());
+    assert!(segments[1].marks().paragraph);
+    let second = segments[1].chars()[1].alignment.unwrap().start.0;
+    assert_eq!(second, u64::from(RATE));
+
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks().len(), 2);
+    assert_eq!(core.execute(&Command::Redo).0, CommandResult::Accepted);
+    assert_eq!(texts(&core)[0], "アイウエ。");
+}
+
+#[test]
+fn 手で直した発話と確認済みの発話は認識し直さない() {
+    let mut core = core();
+    let (at, base) = (pos(&core, 0, 0), core.revision());
+    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+    enter(&mut core, 0, 5);
+    // チャンクは分かれる。
+    assert_eq!(core.document().chunks().len(), 3);
+    assert_eq!(start(&mut core), None);
+    let command = Command::SetSegmentsReviewed {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![pos(&core, 2, 0).segment_id],
+        reviewed: true,
+    };
+    core.execute(&command);
+    enter(&mut core, 2, 5);
+    assert_eq!(start(&mut core), None);
+}
+
+#[test]
+fn 待つ間に直した_戻した_また分けた発話の結果は使わない() {
+    let mut core = core();
+    enter(&mut core, 0, 4);
+    // 左を認識している間に、左へ打つ。
+    let (job, _) = start(&mut core).unwrap();
+    let (at, base) = (pos(&core, 0, 4), core.revision());
+    assert_eq!(insert(&mut core, base, at, "ん"), CommandResult::Accepted);
+    finish(&mut core, job, "アイウエ");
+    assert_eq!(texts(&core)[0], "あいうえん");
+    // 右を認識している間に、右をもう一度分ける。続きは新しい発話だけ。
+    let (job, _) = start(&mut core).unwrap();
+    enter(&mut core, 1, 3);
+    finish(&mut core, job, "オカキクケコ");
+    assert_eq!(texts(&core)[1..3], ["おかき", "くけこ"]);
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 600);
+    // 認識している間に元に戻す。
+    undo(&mut core);
+    finish(&mut core, job, "オカキ");
+    assert_eq!(texts(&core)[1], "おかきくけこ");
+    assert_eq!(start(&mut core), None);
+    // 空の結果・失敗では元の文字を残す。
+    enter(&mut core, 2, 5);
+    let (job, _) = start(&mut core).unwrap();
+    core.finish_job(job, None);
+    let (job, _) = start(&mut core).unwrap();
+    core.finish_job(job, Some("壊れた".into()));
+    assert_eq!(texts(&core)[2..], ["さしすせそ", "たちつてと"]);
+}
+
+#[test]
+fn 結果と行き違った入力は_打った文字を優先する() {
+    let mut core = core();
+    enter(&mut core, 0, 4);
+    let (at, base) = (pos(&core, 0, 4), core.revision());
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "アイウエ");
+    // 画面はまだ前の版。その版へ打った文字を断らない。
+    assert_eq!(insert(&mut core, base, at, "ん"), CommandResult::Accepted);
+    assert_eq!(texts(&core)[0], "あいうえん");
+    undo(&mut core);
+    undo(&mut core);
+    assert_eq!(texts(&core)[0], "あいうえおかきくけこ");
+}
+
+#[test]
+fn 時刻の無い文字の前でも近くの文字でchunkを分ける() {
+    let mut core = core();
+    let (job, _, _) = core
+        .rerecognize_range(SamplePos(0), SamplePos(u64::from(RATE) * 2))
+        .unwrap();
+    let mut event = spoken("あいう三かきくけこ", 0.0);
+    event.text = "あいう3かきくけこ".into();
+    core.apply_delivery(Delivery::Event(event));
+    core.finish_job(job.id, None);
+    let chunks = core.document().chunks().len();
+    enter(&mut core, 0, 3);
+    assert_eq!(texts(&core)[..2], ["あいう", "3かきくけこ"]);
+    assert_eq!(core.document().chunks().len(), chunks + 1);
+    assert!(start(&mut core).is_some());
+}
+
+fn select(
+    core: &mut Core,
+    from: (usize, u32),
+    to: (usize, u32),
+) -> Result<(JobId, usize), CommandResult> {
+    let (from, to) = (pos(core, from.0, from.1), pos(core, to.0, to.1));
+    let (job, input, _) = core.rerecognize_selection(core.revision(), &from, &to)?;
+    let RecognitionInput::Samples(samples) = input else {
+        panic!("{input:?}")
+    };
+    Ok((job.id, samples.len() * 1000 / RATE as usize))
+}
+
+#[test]
+fn 選んだ文字だけを認識し直す() {
+    let mut core = core();
+    let before = texts(&core);
+    // 「うえ」（0.4〜0.8 秒）。前後 1.5 秒を足して聞かせる（先頭は音声の始まりまで）。
+    let (job, length) = select(&mut core, (0, 2), (0, 4)).unwrap();
+    assert_eq!(length, 2300);
+    assert_eq!(core.status().asr.state, AsrState::Running);
+    // 前後の聞こえ方が変わっても、選んだ所だけを使う。
+    finish(&mut core, job, "あイ上江おカキクケコさ");
+    assert_eq!(texts(&core), ["あい上江おかきくけこ", &before[1]]);
+    assert_eq!(core.status().asr.state, AsrState::Idle);
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+
+    // 隣の文字が違って聞こえたら、時刻で切る。
+    let (job, _) = select(&mut core, (0, 2), (0, 4)).unwrap();
+    finish(&mut core, job, "アイ上江オカキクケコさ");
+    assert_eq!(texts(&core)[0], "あい上江おかきくけこ");
+    undo(&mut core);
+    // 空の選択は断る。
+    assert_eq!(
+        select(&mut core, (0, 2), (0, 2)).unwrap_err(),
+        CommandResult::rejected(
+            RejectCode::NoTargetSegment,
+            "再認識する文字を選んでください。"
+        )
+    );
+}
+
+#[test]
+fn 発話をまたぐ選択は全部そろってから1回で反映する() {
+    let mut core = core();
+    let before = texts(&core);
+    // 手で直した文字も、選んだ範囲なら置き換える。外の文字は残す。
+    let (at, base) = (pos(&core, 0, 0), core.revision());
+    insert(&mut core, base, at, "◎");
+    let (job, _) = select(&mut core, (0, 9), (1, 2)).unwrap();
+    // 1.6〜2.0 秒に前後を足した 0.1〜3.5 秒。「けこ」は 1.5 秒から。
+    core.apply_delivery(Delivery::Event(spoken("きくKKさしす", 1.1)));
+    core.finish_job(job, None);
+    assert_eq!(texts(&core)[0], format!("◎{}", before[0]));
+    let (job, _) = start(&mut core).unwrap();
+    core.apply_delivery(Delivery::Event(spoken("けこSSすせ", 1.1)));
+    core.finish_job(job, None);
+    assert_eq!(texts(&core), ["◎あいうえおかきくKK", "SSすせそたちつてと"]);
+    undo(&mut core);
+    assert_eq!(texts(&core)[1], before[1]);
+    assert_eq!(texts(&core)[0], format!("◎{}", before[0]));
+}
+
+#[test]
+fn くり返し再生中に改段落しても再生は止まらず_鳴っている側をくり返す() {
+    let mut core = core();
+    let target = pos(&core, 0, 0).segment_id;
+    core.set_loop_segment(&target);
+    core.set_loop(contract::LoopMode::Segment);
+    core.set_playback_mode(contract::PlaybackMode::Playing);
+    enter(&mut core, 0, 4);
+    let (_, actions) = core.playback_after_change();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    let view = core.playback_view();
+    assert_eq!(view.mode, contract::PlaybackMode::Playing);
+    assert_eq!(view.segment_id, Some(pos(&core, 0, 0).segment_id));
+}
+
+type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
+
+/// `open` を開けるまで `finish` で待つ認識器。
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+    cancelled: Mutex<usize>,
+    sink: Mutex<DeliverySink>,
+}
+
+impl Recognizer for Gate {
+    fn new_session(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn finish(&self) -> Result<(), String> {
+        let cancelled = *self.cancelled.lock().unwrap();
+        let open = self.open.lock().unwrap();
+        let _open = self
+            .opened
+            .wait_while(open, |open| {
+                !*open && *self.cancelled.lock().unwrap() == cancelled
+            })
+            .unwrap();
+        if *self.cancelled.lock().unwrap() == cancelled {
+            (self.sink.lock().unwrap())(Delivery::Event(spoken("新しい文", 0.0)));
+        }
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        *self.cancelled.lock().unwrap() += 1;
+        self.opened.notify_all();
+        Ok(())
+    }
+}
+
+#[test]
+fn アクターは改段落の後に自動で始め_利用者の再認識には順番を譲る() {
+    let core = core();
+    let (at, base) = (pos(&core, 0, 4), core.revision());
+    let other = Id16(core.document().chunks()[1].id.to_string());
+    let handle = CoreHandle::spawn(core);
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let recognizer = Arc::new(Gate {
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+        cancelled: Mutex::new(0),
+        sink: Mutex::new(Box::new(handle.asr_sink())),
+    });
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    let command = Command::BreakParagraph {
+        base_doc_revision: base,
+        at,
+        speakers: None,
+    };
+    assert_eq!(handle.execute(command), CommandResult::Accepted);
+    // 裏の再認識が動いている間も、本人の再認識は断られず先に行われる。
+    let command = Command::RequestReRecognition {
+        chunk_ids: vec![other],
+    };
+    assert_eq!(handle.execute(command), CommandResult::Accepted);
+    assert_eq!(*recognizer.cancelled.lock().unwrap(), 1);
+    *recognizer.open.lock().unwrap() = true;
+    recognizer.opened.notify_all();
+    // 本人の再認識（前のチャンクになった右側も作り直す）が先で、残った左側がその後に続く。
+    let wait = |pred: fn(&CoreEvent) -> bool| {
+        while !pred(&rx.recv_timeout(Duration::from_secs(5)).unwrap()) {}
+    };
+    wait(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "reRecognitionDone"));
+    wait(|e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 1));
+}

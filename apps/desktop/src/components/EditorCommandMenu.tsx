@@ -28,6 +28,8 @@ export function EditorCommandMenu({
   playback,
   exporting,
   onClose,
+  onReRecognizeSelection,
+  onClipboard,
   onLeave,
   runOnText,
   onToggleProofread,
@@ -44,7 +46,7 @@ export function EditorCommandMenu({
 }: {
   document: DocumentView;
   /** 出す位置と、対象の発話。 */
-  at: { x: number; y: number; segmentIds: string[] };
+  at: { x: number; y: number; segmentIds: string[]; ranged: boolean };
   session: Pick<DocumentSession, "run" | "recognitionLocks">;
   bindings: Bindings;
   paragraphs: readonly Paragraph[];
@@ -56,6 +58,10 @@ export function EditorCommandMenu({
   exporting: ReturnType<typeof exportCommands>;
   /** 閉じて本文の選択に戻す。 */
   onClose: () => void;
+  /** 閉じて、選んでいた文字を認識し直す。 */
+  onReRecognizeSelection: () => void;
+  /** 閉じて、選んでいた文字をコピー・切り取る。 */
+  onClipboard: (action: "copy" | "cut") => void;
   /** 閉じて、本文に戻らずに別の画面へ進む。 */
   onLeave: () => void;
   runOnText: (command: Extract<Command, { baseDocRevision: number }>) => Promise<CommandResult>;
@@ -113,6 +119,7 @@ export function EditorCommandMenu({
           proofread: bindings.toggleProofread[0] ?? "",
           note: bindings.editNote[0] ?? "",
           copyAll: bindings.copyAll[0] ?? "",
+          reRecognize: bindings.reRecognizeSelection[0] ?? "",
         }}
         onToggleProofread={() => {
           onClose();
@@ -167,6 +174,7 @@ export function EditorCommandMenu({
           onLeave();
           onMerge([...ids]);
         }}
+        {...(at.ranged ? { onReRecognizeSelection, onClipboard } : {})}
         onReRecognize={() => {
           const first = targets[0];
           const last = targets.at(-1);

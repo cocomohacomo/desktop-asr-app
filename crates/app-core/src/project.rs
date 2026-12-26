@@ -1192,6 +1192,7 @@ impl Core {
             | Command::StartRecognition
             | Command::RequestReRecognition { .. }
             | Command::ReRecognizeRange { .. }
+            | Command::ReRecognizeSelection { .. }
             | Command::MoveChunkBoundary { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }

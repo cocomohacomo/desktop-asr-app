@@ -8,7 +8,9 @@ import fixture from "./fixtures/noticeIpc.json";
 import { noticeTitle } from "./noticeLabels.ts";
 import {
   appendNotice,
+  floatingNotices,
   MAX_NOTICES,
+  needsAttention,
   noticeFromPayload,
   removeNotice,
 } from "./noticeQueue.ts";
@@ -55,11 +57,21 @@ describe("Notice: コア → IPC → 画面", () => {
   });
 
   it("届いた順を保ち、上限を超えた古いものから消える", () => {
-    const notices = receive(known.slice(0, 8));
+    const events = known.slice(0, 8);
+    const received = receive(events);
+    // 浮かべるのは新しい 5 件まで。確認が必要なものは、浮かべなくなっても残る。
+    const notices = floatingNotices(received);
     expect(notices).toHaveLength(MAX_NOTICES);
-    expect(notices.map((n) => n.code)).toEqual(
-      known.slice(3, 8).map((e) => e.code),
+    expect(received.filter(needsAttention)).toHaveLength(events.filter(needsAttention).length);
+    const plain = receive(
+      Array.from({ length: 8 }, (_, i) => ({
+        type: "Notice" as const,
+        level: "info" as const,
+        code: "saved",
+        message: `${i}`,
+      })),
     );
+    expect(plain.map((n) => n.message)).toEqual(["3", "4", "5", "6", "7"]);
     const html = render(notices);
     const positions = notices.map((n) => html.indexOf(noticeTitle(n.code)));
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);

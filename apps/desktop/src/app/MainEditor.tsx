@@ -6,7 +6,7 @@ import type {
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
@@ -71,6 +71,8 @@ import { useSpeakerCommands } from "./useSpeakerCommands.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
 
 export interface MainEditorProps {
+  /** 確認が必要な知らせの件数（ステータスバーに出す）。 */
+  noticeBadge?: ReactNode;
   backend: Backend;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
   askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
@@ -113,6 +115,7 @@ export function MainEditor({
   asrSettingsRequest = 0,
   onStartRecording,
   commitDraftsRef,
+  noticeBadge,
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
@@ -142,6 +145,8 @@ export function MainEditor({
     x: number;
     y: number;
     segmentIds: string[];
+    /** 文字を選んで開いた。 */
+    ranged: boolean;
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<BodySelection | null>(null);
@@ -347,7 +352,7 @@ export function MainEditor({
   const backToText = (segmentId: string | undefined) => {
     if (segmentId) goTo(segmentId);
   };
-  const openCaretMenu = () => {
+  const openCaretMenu = (at?: { x: number; y: number }) => {
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
@@ -360,9 +365,10 @@ export function MainEditor({
       rect = host?.getBoundingClientRect() ?? new DOMRect(240, 120, 0, 0);
     }
     setCaretMenu({
-      x: rect.left,
-      y: rect.bottom,
+      x: at?.x ?? rect.left,
+      y: at?.y ?? rect.bottom,
       segmentIds: targetSegmentIds(),
+      ranged: savedRange.current !== null && selection?.isCollapsed === false,
     });
   };
 
@@ -379,6 +385,12 @@ export function MainEditor({
   const closeCaretMenu = () => {
     setCaretMenu(null);
     resumeText();
+  };
+
+  const reRecognizeSelection = () => {
+    if (!textApi.current?.reRecognizeSelection()) {
+      session.notify("再認識したい文字を本文で選んでください");
+    }
   };
 
   const saveNote = (segmentId: string, heading: string, note: string) => {
@@ -479,6 +491,9 @@ export function MainEditor({
         void playback.playFromSegment(next.id);
         return;
       }
+      case "reRecognizeSelection":
+        reRecognizeSelection();
+        return;
       case "startRecognition":
         if (!hasAudio || asrRunning || saving || recording) return;
         if (engineUnavailable) {
@@ -718,7 +733,7 @@ export function MainEditor({
             onCommand={session.run}
             readOnly={saving || readOnly}
             focusSegmentId={focusSegmentId}
-            followSegmentId={session.followSegmentId}
+            followSegmentId={asrRunning || recording ? session.followSegmentId : null}
             onUserScrollTranscript={session.clearFollowSegment}
             onEditingChange={setEditingDraft}
             commitDraftsRef={commitDraftsRef}
@@ -740,6 +755,7 @@ export function MainEditor({
                 />
               )
             }
+            onSelectionMenu={openCaretMenu}
             banner={
               saveBanner.banner && (
                 <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
@@ -797,6 +813,7 @@ export function MainEditor({
           recordingNote={recordingNote}
           onAction={runNoticeAction}
         >
+          {noticeBadge}
           <EditorStatusItems
             store={stream}
             sampleRate={session.document?.audio?.sampleRate ?? 16_000}
@@ -826,6 +843,14 @@ export function MainEditor({
             playback={playback}
             exporting={exporting}
             onClose={closeCaretMenu}
+            onReRecognizeSelection={() => {
+              closeCaretMenu();
+              queueMicrotask(reRecognizeSelection);
+            }}
+            onClipboard={(action) => {
+              closeCaretMenu();
+              queueMicrotask(() => window.document.execCommand(action));
+            }}
             onLeave={() => setCaretMenu(null)}
             runOnText={runOnText}
             onToggleProofread={proofreading.toggleProofread}
