@@ -130,11 +130,11 @@ fn edited_segments(ops: &[TextOp]) -> Vec<Id16> {
         .collect()
 }
 
-fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
+pub(crate) fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
     SegmentId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
-fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
+pub(crate) fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
     ChunkId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
@@ -803,6 +803,17 @@ impl Core {
             | Command::TransferDictionaryTerms { .. }
             | Command::ImportDictionaryCsv { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
+            Command::MoveChunkBoundary {
+                base_doc_revision,
+                chunk_id: target,
+                edge,
+                to,
+            } => self.move_chunk_boundary(*base_doc_revision, target, *edge, *to),
+            Command::JoinIntoChunk {
+                base_doc_revision,
+                segment_ids,
+            } => self.join_into_chunk(*base_doc_revision, segment_ids),
+            Command::LocateText { at } => self.locate_text(at),
             Command::GetChangeHistory { segment_id } => (
                 CommandResult::Accepted,
                 vec![self.change_history_event(segment_id.as_ref())],
@@ -818,7 +829,7 @@ impl Core {
     ///
     /// 基準の版より後に届いた変更（ASRのFinal等）は、操作の対象と重ならなければ保持される。
     /// 重なる場合は `StaleRevision` で拒否する（16.29.4）。
-    fn edit(
+    pub(crate) fn edit(
         &mut self,
         base: u64,
         label: &str,

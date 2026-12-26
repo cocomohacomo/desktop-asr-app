@@ -1,4 +1,5 @@
 import type {
+  ChunkEdge,
   RecognitionLock,
   SegmentView,
   SpeakerView,
@@ -210,6 +211,66 @@ interface Span {
   end: number;
 }
 
+/** 動かした後のチャンクの最短の長さ（秒）。これより短いと認識し直せない。 */
+const MIN_CHUNK_SECONDS = 0.5;
+
+/** チャンクの端と、動かせる範囲（両端を含む）。 */
+export interface ChunkEdgeRange {
+  chunkId: string;
+  edge: ChunkEdge;
+  at: number;
+  limits: readonly [number, number];
+}
+
+/**
+ * `chunks[index]` の始まり・終わりを動かせる範囲。隣のチャンクと接していれば共通の境界を、離れていれば
+ * 隣のチャンクか音声の端まで動かせる。縮む側に、チャンクの最短の長さと発話の時間を残す。
+ */
+export function chunkEdgeRange(
+  chunks: readonly Span[],
+  segments: readonly Span[],
+  index: number,
+  edge: ChunkEdge,
+  rate: number,
+  total: number,
+): ChunkEdgeRange | null {
+  const chunk = chunks[index];
+  if (!chunk) return null;
+  const at = chunk[edge];
+  const before = chunks[index - 1];
+  const after = chunks[index + 1];
+  const left = edge === "end" ? chunk : before?.end === at ? before : undefined;
+  const right = edge === "start" ? chunk : after?.start === at ? after : undefined;
+  const shortest = Math.round(rate * MIN_CHUNK_SECONDS);
+  const inside = (span: Span) => (s: Span) => span.start <= s.start && s.start < span.end;
+  const last = left && segments.findLast(inside(left));
+  const first = right && segments.find(inside(right));
+  const min = left
+    ? Math.max(left.start + shortest, last ? last.start + 1 : 0)
+    : (before?.end ?? 0);
+  const max = right
+    ? Math.min(right.end - shortest, first ? first.end - 1 : Infinity)
+    : (after?.start ?? Math.max(total, at));
+  return { chunkId: chunk.id, edge, at, limits: [Math.min(min, at), Math.max(max, at)] };
+}
+
+/** その位置を含むチャンクの番号。無ければ、いちばん近いもの（チャンクが無ければ -1）。 */
+export function chunkIndexAt(chunks: readonly Span[], position: number): number {
+  let best = -1;
+  let distance = Infinity;
+  chunks.forEach((chunk, i) => {
+    const away = Math.max(chunk.start - position, position - chunk.end + 1, 0);
+    if (away < distance) [best, distance] = [i, away];
+  });
+  return best;
+}
+
+/** キーで端を動かす 1 回分（サンプル）。50 ms から、押し続けると速くなる。 */
+export function chunkEdgeStep(rate: number, repeats: number): number {
+  const factor = repeats < 6 ? 1 : repeats < 16 ? 2 : repeats < 30 ? 4 : 8;
+  return Math.round(rate * 0.05) * factor;
+}
+
 /** 動かせる境界を時刻順に並べる（同じ時刻ならチャンク境界が先）。 */
 export function timelineBoundaries(
   chunks: readonly Span[],
@@ -217,13 +278,15 @@ export function timelineBoundaries(
 ): TimelineBoundary[] {
   const result: TimelineBoundary[] = [];
   chunks.slice(0, -1).forEach((chunk, i) => {
+    const next = chunks[i + 1]!;
     result.push({
       key: `chunk:${chunk.id}`,
       kind: "chunk",
       id: chunk.id,
       at: chunk.end,
       min: chunk.start,
-      max: chunks[i + 1]!.end,
+      // 離れたチャンクなら、終わりだけを次の始まりまで動かせる。
+      max: chunk.end === next.start ? next.end : next.start,
     });
   });
   // チャンクは時刻順で重ならないので二分探索する。先頭から探すと、発話数×チャンク数の時間がかかる。

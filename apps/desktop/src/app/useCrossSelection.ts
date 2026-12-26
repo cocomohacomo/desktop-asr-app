@@ -13,10 +13,9 @@ import {
   segmentHosts,
   separated,
   textPointNear,
-  type DomPoint,
-} from "./bodyCaret.ts";
+  type DomPoint, revealCaret } from "./bodyCaret.ts";
 import { caretMove } from "./editKeyPolicy.ts";
-import { verticalTarget, type CaretGoal } from "./verticalCaret.ts";
+import { moveCaretVertically, verticalTarget, type CaretGoal } from "./verticalCaret.ts";
 
 const WAS_EDITABLE = "data-was-editable";
 
@@ -280,6 +279,10 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
       const host = hostOf(node);
       host?.focus({ preventScroll: true });
       selection.collapse(node, offset);
+      if (host && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        goal.current.x = null;
+        moveCaretVertically(host, toStart ? -1 : 1, false, goal.current);
+      }
       return true;
     },
     [exit],
@@ -319,8 +322,7 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
       event.preventDefault();
       if (next) {
         select(anchor, next);
-        const el = next.node instanceof Element ? next.node : next.node.parentElement;
-        el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        revealCaret(body);
       }
       return true;
     },

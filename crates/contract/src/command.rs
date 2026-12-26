@@ -363,14 +363,32 @@ pub enum Command {
     RequestReRecognition {
         chunk_ids: Vec<Id16>,
     },
-    /// 既存の Chunk 境界（`chunkId` の終わりと、隣の Chunk の始まり）を `to` へ動かして、
-    /// 前・2 つの Chunk を再認識する（6.5, 16.23.6。仮境界の確定）。境界の仮の位置は UI が持つ。
-    /// 隣に接した Chunk が無ければ `ChunksNotAdjacent`、動かした後の Chunk が 1 秒より短ければ
-    /// `NoValidTime`、ロック中は `Locked`。
+    /// Chunk `chunkId` の始まりか終わりを `to` へ動かし、変わった発話を裏で再認識する
+    /// （6.5, 16.23.6, ADR-0002 I-19）。隣の Chunk と接していれば共通の境界を動かす。
+    /// 発話 ID は変わらず、境界を越えた文字は隣の発話へ移る。境界の仮の位置は UI が持つ。
+    /// 隣の Chunk・音声の範囲の外、縮んだ Chunk が 0.5 秒より短くなる位置、発話の時間が無くなる
+    /// 位置なら `NoValidTime`、再認識中の範囲なら `Locked`。
     #[serde(rename_all = "camelCase")]
     MoveChunkBoundary {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
         chunk_id: Id16,
+        edge: ChunkEdge,
         to: SamplePos,
+    },
+    /// 文書順で続く発話と、それらに掛かる Chunk をそれぞれ 1 つに結合し、裏で再認識する
+    /// （ADR-0002 I-20）。Chunk が 2 つ以上でなければ拒否する。
+    #[serde(rename_all = "camelCase")]
+    JoinIntoChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+    },
+    /// 本文の文字 `at` が鳴り始める位置を問い合わせる。答えは `TextLocated`。
+    LocateText {
+        at: TextPos,
     },
     /// 波形で指定した `[from, to)` を対象にした Chunk 分割（仮境界の確定）と再認識（6.5, 16.2）。
     /// 前・対象・後の 3 つの Chunk に作り直す。短い区間は隣へ広げる。
@@ -812,6 +830,14 @@ pub enum PlaybackMode {
     Stop,
     Playing,
     Paused,
+}
+
+/// Chunk の端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChunkEdge {
+    Start,
+    End,
 }
 
 /// ループのしかた（再生・一時停止とは別）。

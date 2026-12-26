@@ -1,8 +1,17 @@
-import { NON_TEXT_ATTR, SEGMENT_TEXT_ATTR } from "./documentSelection.ts";
+import { revealCaret } from "./bodyCaret.ts";
+import {
+  BREAK_ATTR,
+  NON_TEXT_ATTR,
+  SEGMENT_TEXT_ATTR,
+  pointFromDom,
+} from "./documentSelection.ts";
+import { graphemes } from "./textOffsets.ts";
 
 /** 上下キーで覚えておく横位置。短い行を越えても元の桁へ戻す。 */
 export interface CaretGoal {
   x: number | null;
+  /** 折り返しの行の終わりに置いた位置。次の行の先頭と同じ文字の位置なので、見分けるために覚える。 */
+  lineEnd?: CaretPoint | null;
 }
 
 export interface LineRect {
@@ -23,6 +32,8 @@ interface Box {
 
 export interface GlyphBox {
   offset: number;
+  /** 文字の長さ（UTF-16。既定 1）。 */
+  length?: number;
   left: number;
   right: number;
   top: number;
@@ -82,13 +93,13 @@ export function caretOnLine<T extends GlyphBox>(
   const first = glyphs[0]!;
   if (x <= first.left) return { item: first, offset: first.offset };
   const last = glyphs[glyphs.length - 1]!;
-  if (x >= last.right) return { item: last, offset: last.offset + 1 };
+  if (x >= last.right) return { item: last, offset: last.offset + (last.length ?? 1) };
   for (const glyph of glyphs) {
     if (x <= (glyph.left + glyph.right) / 2) {
       return { item: glyph, offset: glyph.offset };
     }
   }
-  return { item: last, offset: last.offset + 1 };
+  return { item: last, offset: last.offset + (last.length ?? 1) };
 }
 
 export interface CaretPoint {
@@ -98,6 +109,17 @@ export interface CaretPoint {
 
 interface Glyph extends GlyphBox {
   node: Text;
+  length: number;
+  /** 発話の中の位置（UTF-16）。 */
+  at: number;
+  /** すぐ前に、発話の途中の段落の境目がある。 */
+  breakBefore: boolean;
+}
+
+interface LineTarget {
+  glyphs: Glyph[];
+  /** 行の最後の文字の後で折り返して、同じ発話が次の行へ続く。 */
+  wraps: boolean;
 }
 
 /**
@@ -111,17 +133,24 @@ export function moveCaretVertically(
   extend: boolean,
   goal: CaretGoal,
 ): void {
-  const view = host.ownerDocument.defaultView;
-  const selection = view?.getSelection();
+  const selection = host.ownerDocument.getSelection();
   if (!selection?.focusNode || !host.contains(selection.focusNode)) return;
+  if (!extend && !selection.isCollapsed) {
+    // 範囲があれば、動く向きの端から動かす。
+    if (direction < 0) selection.collapseToStart();
+    else selection.collapseToEnd();
+  }
+  const { focusNode, focusOffset } = selection;
+  if (!focusNode) return;
   const anchor: CaretPoint | null =
     extend && selection.anchorNode
       ? { node: selection.anchorNode, offset: selection.anchorOffset }
       : null;
-  const line = targetLine(host, selection.focusNode, selection.focusOffset, direction, goal);
+  const line = targetLine(host, focusNode, focusOffset, direction, goal);
   if (!line) return;
-  if (line.host !== host) line.host.scrollIntoView({ block: "nearest" });
-  placeOnGlyphs(line.host, line.glyphs, goal.x ?? 0, anchor);
+  placeOnGlyphs(host, line, goal, anchor);
+  const body = host.closest<HTMLElement>("[data-transcript-body]");
+  if (body) revealCaret(body);
 }
 
 /**
@@ -136,15 +165,15 @@ export function verticalTarget(
   goal: CaretGoal,
 ): CaretPoint | null {
   const line = targetLine(host, focusNode, focusOffset, direction, goal);
-  if (!line) return null;
-  const hit = caretOnLine(line.glyphs, goal.x ?? 0);
+  const hit = line && caretOnLine(line.glyphs, goal.x ?? 0);
   if (!hit) return null;
-  const max = hit.item.node.length;
-  return {
-    node: hit.item.node,
-    offset: Math.max(0, Math.min(hit.offset, max)),
-  };
+  const point = { node: hit.item.node, offset: hit.offset };
+  goal.lineEnd = line.wraps && isEndOf(line, hit) ? point : null;
+  return point;
 }
+
+const isEndOf = (line: LineTarget, hit: { item: Glyph; offset: number }) =>
+  hit.item === line.glyphs.at(-1) && hit.offset > hit.item.offset;
 
 function targetLine(
   host: HTMLElement,
@@ -152,9 +181,9 @@ function targetLine(
   focusOffset: number,
   direction: -1 | 1,
   goal: CaretGoal,
-): { host: HTMLElement; glyphs: Glyph[] } | null {
+): LineTarget | null {
   const groups = lineGroups(host);
-  const located = locateCaret(groups, focusNode, focusOffset);
+  const located = locateCaret(groups, host, { node: focusNode, offset: focusOffset }, goal);
   if (goal.x == null) goal.x = located?.x ?? host.getBoundingClientRect().left;
   const hosts = segmentHosts(host);
   const own = hosts.indexOf(host);
@@ -210,7 +239,11 @@ function targetLine(
   for (let index = target.index - 1; collect(index); index -= 1);
   for (let index = target.index + 1; collect(index); index += 1);
   glyphs.sort((a, b) => a.left - b.left);
-  return { host: hostOf(glyphs[0]) ?? hosts[target.index]!, glyphs };
+  const last = glyphs.at(-1)!;
+  const next = groupsOf(hostOf(last) ?? host)
+    .flatMap((group) => group.glyphs)
+    .find((glyph) => glyph.at >= last.at + last.length);
+  return { glyphs, wraps: Boolean(next && !next.breakBefore) };
 }
 
 function hostOf(glyph: Glyph | undefined): HTMLElement | null {
@@ -246,102 +279,119 @@ function lineGroups(host: HTMLElement): { glyphs: Glyph[] }[] {
 
 function collectGlyphs(host: HTMLElement): Glyph[] {
   const doc = host.ownerDocument;
-  const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   const glyphs: Glyph[] = [];
-  let current = walker.nextNode();
-  while (current) {
-    const node = current as Text;
-    current = walker.nextNode();
-    if (inNonText(node) || node.length === 0) continue;
-    for (let offset = 0; offset < node.length; offset += 1) {
-      const range = doc.createRange();
-      range.setStart(node, offset);
-      range.setEnd(node, offset + 1);
-      const rect = range.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      glyphs.push({
-        node,
-        offset,
-        left: rect.left,
-        right: rect.right,
-        top: rect.top,
-        bottom: rect.bottom,
-      });
+  const range = doc.createRange();
+  let at = 0;
+  let breakBefore = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Element) {
+      if (node.hasAttribute(BREAK_ATTR)) breakBefore = true;
+      continue;
     }
+    if (!(node instanceof Text) || inNonText(node)) continue;
+    let offset = 0;
+    for (const { length } of graphemes(node.data)) {
+      range.setStart(node, offset);
+      range.setEnd(node, offset + length);
+      const rects = range.getClientRects();
+      const rect = rects[rects.length - 1];
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const { left, right, top, bottom } = rect;
+        glyphs.push({ node, offset, length, at: at + offset, breakBefore, left, right, top, bottom });
+        breakBefore = false;
+      }
+      offset += length;
+    }
+    at += node.length;
   }
   return glyphs;
 }
 
+/** キャレットのある行と横位置。文字の間に見えない文字（行末の空白など）があれば、近い文字で決める。 */
 function locateCaret(
   groups: readonly { glyphs: Glyph[] }[],
-  node: Node,
-  offset: number,
+  host: HTMLElement,
+  caret: CaretPoint,
+  goal: CaretGoal,
 ): { index: number; x: number } | null {
-  for (let index = 0; index < groups.length; index += 1) {
-    for (const glyph of groups[index]!.glyphs) {
-      if (glyph.node !== node) continue;
-      if (glyph.offset === offset) return { index, x: glyph.left };
-      if (glyph.offset + 1 === offset) return { index, x: glyph.right };
+  const point = pointFromDom(caret.node, caret.offset);
+  if (!point) return null;
+  let before: { index: number; glyph: Glyph } | null = null;
+  let after: { index: number; glyph: Glyph } | null = null;
+  groups.forEach(({ glyphs }, index) => {
+    for (const glyph of glyphs) {
+      if (glyph.at < point.codeUnit) before = { index, glyph };
+      else after ??= { index, glyph };
     }
+  });
+  const left = before as { index: number; glyph: Glyph } | null;
+  const right = after as { index: number; glyph: Glyph } | null;
+  const atEnd =
+    left &&
+    (!right ||
+      (left.index !== right.index &&
+        (right.glyph.breakBefore ? !point.after : showsAtLineEnd(host, caret, left.glyph, goal))));
+  if (atEnd) return { index: left.index, x: left.glyph.right };
+  return right && { index: right.index, x: right.glyph.left };
+}
+
+/**
+ * 折り返しの所のキャレットが、前の行の終わりに出ているか（次の行の先頭と同じ文字の位置）。
+ * End キーやクリックで置いたときの見え方は、行の終わりまで伸ばしてみて動かなければ分かる。
+ */
+function showsAtLineEnd(
+  host: HTMLElement,
+  caret: CaretPoint,
+  last: Glyph,
+  goal: CaretGoal,
+): boolean {
+  const { lineEnd } = goal;
+  if (goal.x !== null && lineEnd?.node === caret.node && lineEnd.offset === caret.offset) return true;
+  const selection = host.ownerDocument.getSelection();
+  if (!host.isContentEditable || !selection?.anchorNode || !selection.focusNode) return false;
+  const { anchorNode, anchorOffset, isCollapsed } = selection;
+  const place = () => {
+    const now = pointFromDom(selection.focusNode!, selection.focusOffset);
+    return now && `${now.segmentId}:${now.codeUnit}`;
+  };
+  const from = place();
+  selection.modify("extend", "forward", "lineboundary");
+  const stays = place() === from;
+  // 見え方ごと元に戻す（動く先が無ければ、このまま残る）。
+  if (!stays) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, caret.node, caret.offset);
+  } else if (isCollapsed) {
+    selection.collapse(last.node, last.offset);
+    selection.modify("move", "forward", "lineboundary");
   }
-  return null;
+  return stays;
 }
 
 function placeOnGlyphs(
   host: HTMLElement,
-  glyphs: readonly Glyph[],
-  x: number,
+  line: LineTarget,
+  goal: CaretGoal,
   anchor: CaretPoint | null,
 ): void {
-  const hit = caretOnLine(glyphs, x);
+  const hit = caretOnLine(line.glyphs, goal.x ?? 0);
+  const selection = host.ownerDocument.getSelection();
+  if (!hit || !selection) return;
   // 行が複数の発話にまたがるときは、当たった文字の発話へ置く。
-  const owner = (hit && hostOf(hit.item)) ?? host;
-  owner.focus({ preventScroll: true });
-  if (!hit) {
-    placeEdge(owner, "end");
-    return;
+  (hostOf(hit.item) ?? host).focus({ preventScroll: true });
+  // 折り返しの行の終わりは、そのまま置くと次の行の先頭に出る。最後の文字の前から行の端へ送る。
+  const wrapped = line.wraps && isEndOf(line, hit);
+  const { node } = hit.item;
+  const offset = wrapped ? hit.item.offset : hit.offset;
+  if (anchor?.node.isConnected) {
+    selection.setBaseAndExtent(anchor.node, anchor.offset, node, offset);
+  } else {
+    selection.collapse(node, offset);
   }
-  const doc = host.ownerDocument;
-  const range = doc.createRange();
-  const max = hit.item.node.length;
-  range.setStart(hit.item.node, Math.max(0, Math.min(hit.offset, max)));
-  range.collapse(true);
-  applyCaret(doc, range, anchor);
+  if (wrapped) selection.modify(anchor ? "extend" : "move", "forward", "lineboundary");
+  goal.lineEnd = wrapped ? { node, offset: hit.offset } : null;
 }
 
 function inNonText(node: Node): boolean {
-  const el = node instanceof Element ? node : node.parentElement;
-  return Boolean(el?.closest(`[${NON_TEXT_ATTR}]`));
-}
-
-function applyCaret(doc: Document, range: Range, anchor: CaretPoint | null): void {
-  const selection = doc.defaultView?.getSelection();
-  if (!selection) return;
-  if (anchor?.node.isConnected) {
-    selection.setBaseAndExtent(
-      anchor.node,
-      anchor.offset,
-      range.startContainer,
-      range.startOffset,
-    );
-  } else {
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-  const target =
-    range.startContainer instanceof Element
-      ? range.startContainer
-      : range.startContainer.parentElement;
-  target?.scrollIntoView({ block: "nearest", inline: "nearest" });
-}
-
-function placeEdge(host: HTMLElement, at: "start" | "end"): void {
-  const selection = host.ownerDocument.defaultView?.getSelection();
-  if (!selection) return;
-  const range = host.ownerDocument.createRange();
-  range.selectNodeContents(host);
-  range.collapse(at === "start");
-  host.focus({ preventScroll: true });
-  selection.removeAllRanges();
-  selection.addRange(range);
+  return Boolean(node.parentElement?.closest(`[${NON_TEXT_ATTR}]`));
 }

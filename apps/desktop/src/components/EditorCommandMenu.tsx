@@ -58,8 +58,8 @@ export function EditorCommandMenu({
   exporting: ReturnType<typeof exportCommands>;
   /** 閉じて本文の選択に戻す。 */
   onClose: () => void;
-  /** 閉じて、選んでいた文字を認識し直す。 */
-  onReRecognizeSelection: () => void;
+  /** 閉じて、選んでいた範囲を認識し直す（`textOnly` ならチャンクを結合しない）。 */
+  onReRecognizeSelection: (textOnly: boolean) => void;
   /** 閉じて、選んでいた文字をコピー・切り取る。 */
   onClipboard: (action: "copy" | "cut") => void;
   /** 閉じて、本文に戻らずに別の画面へ進む。 */

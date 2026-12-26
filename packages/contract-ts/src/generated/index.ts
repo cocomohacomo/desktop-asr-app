@@ -23,6 +23,7 @@ export type { BatchView } from "./BatchView";
 export type { BreakSpeakers } from "./BreakSpeakers";
 export type { ChangeRecordView } from "./ChangeRecordView";
 export type { ChunkBlockPatch } from "./ChunkBlockPatch";
+export type { ChunkEdge } from "./ChunkEdge";
 export type { ChunkState } from "./ChunkState";
 export type { ChunkView } from "./ChunkView";
 export type { Command } from "./Command";
@@ -106,4 +107,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.49.0";
+export const CONTRACT_VERSION = "0.50.0";

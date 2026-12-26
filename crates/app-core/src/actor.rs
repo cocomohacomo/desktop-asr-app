@@ -924,9 +924,6 @@ impl Actor {
                 self.delete_edit_recovery(recovery_id)
             }
             Command::DeleteRecovery { recovery_id } => self.delete_recording_recovery(recovery_id),
-            Command::MoveChunkBoundary { chunk_id, to } => {
-                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to), false)
-            }
             Command::StartRecording => {
                 let outcome = self.start_recording();
                 self.stop_after(outcome)

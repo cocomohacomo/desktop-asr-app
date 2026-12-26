@@ -8,8 +8,8 @@ import { proofPercent } from "./useProofreading.ts";
 import { useStreamValue, type StreamStore } from "./useStreamVisuals.ts";
 
 /**
- * 再生中の発話を本文で示す（`data-playing`）。キャレットは動かさず、発話が画面の外へ出たら
- * 見える所まで寄せる（打ち込みの邪魔をしない）。描き直しを避けて DOM の印だけを付け替える。
+ * 再生中の発話を本文で示す（`data-playing`）。キャレットも画面の位置も動かさない（見たい所は利用者が
+ * 動かす）。描き直しを避けて DOM の印だけを付け替える。
  */
 export function PlayingHighlight({
   store,
@@ -28,11 +28,6 @@ export function PlayingHighlight({
       `[data-segment="${CSS.escape(id)}"]`,
     );
     els.forEach((el) => el.setAttribute("data-playing", ""));
-    // 本文を打ち込んでいるあいだは画面を動かさない（キャレットの所に留まる）。
-    const typing = Boolean(
-      (window.document.activeElement as HTMLElement | null)?.closest?.("[contenteditable='true']"),
-    );
-    els[0]?.scrollIntoView?.({ block: typing ? "nearest" : "center", behavior: "smooth" });
     return () => els.forEach((el) => el.removeAttribute("data-playing"));
   }, [id]);
   return null;

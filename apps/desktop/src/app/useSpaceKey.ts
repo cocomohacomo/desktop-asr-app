@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { hostOf } from "./bodyCaret.ts";
 import { selectionPoints, type BodySelection } from "./documentSelection.ts";
 import { isTypingTarget, type Bindings } from "./keyboardShortcuts.ts";
+import { POPUPS } from "./useCaretKeeper.ts";
 import { MODIFIERS, SpaceKey, isUnknownKey, usesSpace } from "./spaceKey.ts";
 
 /** 日本語入力が入れる空白を、Space を離した後も止める時間（ミリ秒）。 */
@@ -13,8 +14,6 @@ export const SPACE_HELD_EVENT = "spaceheldchange";
 const MARK_MS = 250;
 
 const BLANK = /^\s+$/;
-
-const POPUPS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], dialog';
 
 /** 本文の発話か、入力欄・ダイアログ・メニュー以外の所。 */
 function usableTarget(target: EventTarget | null): boolean {
@@ -32,19 +31,22 @@ function usableTarget(target: EventTarget | null): boolean {
 export function useSpaceKey({
   bindings,
   onCombo,
+  onRelease,
   restore,
   heldRef,
 }: {
   bindings: Bindings;
   /** `Space` か `Space+…`。 */
   onCombo: (combo: string, repeat: boolean) => void;
+  /** Space と、組み合わせたキーを離した。 */
+  onRelease: () => void;
   /** 本文の選択を戻す。 */
   restore: (selection: BodySelection) => void;
   /** Space の操作の途中（この間に入る空白は、本文の入力として扱わない）。 */
   heldRef: RefObject<boolean>;
 }) {
-  const latest = useRef({ bindings, onCombo, restore });
-  latest.current = { bindings, onCombo, restore };
+  const latest = useRef({ bindings, onCombo, onRelease, restore });
+  latest.current = { bindings, onCombo, onRelease, restore };
 
   useEffect(() => {
     const space = new SpaceKey();
@@ -52,7 +54,7 @@ export function useSpaceKey({
     let release = 0;
     let marking = 0;
     /** 直前の keydown が、日本語入力が受けたキー名の無いもの（変換中・修飾キー付きを除く）。 */
-    let unknownAt: number | null = null;
+    let unknown: { at: number; shifted: boolean } | null = null;
     /** 押している修飾キー。キー名の無い keydown には、修飾キーの印も付かない。 */
     const modifiers = new Set<string>();
     /** 空白が本文に入る前に止めた。 */
@@ -90,6 +92,20 @@ export function useSpaceKey({
       if (held) heldRef.current = true;
       else release = window.setTimeout(() => (heldRef.current = false), LATE_INPUT_MS);
     };
+    /** 本文のキャレットに空白を入れる（Shift+Space）。 */
+    const insertBlank = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !active.isContentEditable) return;
+      const held = heldRef.current;
+      heldRef.current = false;
+      document.execCommand("insertText", false, " ");
+      heldRef.current = held;
+    };
+    const letGo = () => {
+      setHeld(false);
+      unpark();
+      latest.current.onRelease();
+    };
     const stop = (event: Event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -102,9 +118,15 @@ export function useSpaceKey({
       const modified = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
       if (!modified && !isUnknownKey(event) && !MODIFIERS.has(event.key)) modifiers.clear();
       blocked = false;
-      unknownAt =
-        isUnknownKey(event) && usable && !modified && modifiers.size === 0 && !event.isComposing && !space.active
-          ? event.timeStamp
+      const shifted = modifiers.has("Shift");
+      unknown =
+        isUnknownKey(event) &&
+        usable &&
+        !modified &&
+        modifiers.size === Number(shifted) &&
+        !event.isComposing &&
+        !space.active
+          ? { at: event.timeStamp, shifted }
           : null;
       const result = space.keyDown(event, usable);
       if (result.type === "pass") {
@@ -112,10 +134,16 @@ export function useSpaceKey({
         if (!space.active) unpark();
         return;
       }
+      if (result.type === "blank") {
+        letGo();
+        insertBlank();
+        return;
+      }
       stop(event);
       if (result.type === "hold") {
         setHeld(true);
-        park();
+        // Shift+Space は空白にもなるので、キャレットを発話に置いたままにする。
+        if (!result.shifted) park();
       } else if (result.type === "combo") {
         latest.current.onCombo(result.combo, result.repeat);
       }
@@ -125,18 +153,15 @@ export function useSpaceKey({
       const result = space.keyUp(event);
       if (result.type === "pass") return;
       stop(event);
-      if (!space.active) {
-        setHeld(false);
-        unpark();
-      }
+      if (!space.active) letGo();
+      if (result.type === "blank") insertBlank();
       if (result.type === "combo") latest.current.onCombo(result.combo, false);
     };
     const onLeave = () => {
       modifiers.clear();
       if (!space.active) return;
       space.reset();
-      setHeld(false);
-      unpark();
+      letGo();
     };
     // 前後の発話へ移る操作で発話にフォーカスが入ったら、押している間はまた枠へ移す。
     const onFocusIn = () => {
@@ -144,13 +169,13 @@ export function useSpaceKey({
     };
     // 日本語入力は、keydown を止めても空白を入れることがある。
     const onBeforeInput = (event: InputEvent) => {
-      const asked = unknownAt;
-      unknownAt = null;
+      const asked = unknown;
+      unknown = null;
       if (!event.data || !BLANK.test(event.data)) return;
-      if (asked !== null && space.imeBlank(asked).type === "hold") {
+      if (asked && space.imeBlank(asked.at, asked.shifted).type === "hold") {
         setHeld(true);
         // 日本語入力の処理が終わってから移す。すぐ離したら移さない。
-        window.setTimeout(() => space.active && park(), 0);
+        if (!asked.shifted) window.setTimeout(() => space.active && park(), 0);
       }
       if (!heldRef.current) return;
       stop(event);

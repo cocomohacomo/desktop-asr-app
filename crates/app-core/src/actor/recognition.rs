@@ -104,7 +104,6 @@ impl Actor {
                     | Command::MergeChunks { .. }
                     | Command::ReRecognizeRange { .. }
                     | Command::ReRecognizeSelection { .. }
-                    | Command::MoveChunkBoundary { .. }
                     | Command::StartRecording
                     | Command::NewProject { .. }
                     | Command::CloseProject { .. }

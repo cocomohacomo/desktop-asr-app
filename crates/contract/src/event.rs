@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::TextPos;
 use crate::command::{LoopMode, PlaybackMode};
 use crate::common::{Id16, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
@@ -116,6 +117,12 @@ pub enum CoreEvent {
     ProjectSearchResults {
         query: String,
         results: Vec<ProjectSearchResult>,
+    },
+    /// 本文の文字が鳴り始める位置（`LocateText` への答え）。文字に時刻が無ければ、手前で時刻のある
+    /// 文字の位置（無ければ発話の始まり）。発話の末尾なら次の発話の始まり、最後の発話なら終わり。
+    TextLocated {
+        at: TextPos,
+        position: SamplePos,
     },
     /// 発話単位の変更履歴（`GetChangeHistory` への答え。新しい順）。
     #[serde(rename_all = "camelCase")]

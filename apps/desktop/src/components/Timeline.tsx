@@ -1,6 +1,6 @@
 import type {
+  ChunkEdge,
   DocumentView,
-  PlaybackView,
   RecognitionLock,
 } from "@desktop-asr/contract";
 import { Minus, MoveVertical, Plus } from "lucide-react";
@@ -17,6 +17,7 @@ import {
 import type React from "react";
 import { flushSync } from "react-dom";
 import { formatShort } from "../app/format.ts";
+import { type CaretTimeStore, useCaretPosition } from "../app/caretTime.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import {
   adjacentBoundary,
@@ -26,6 +27,10 @@ import {
   nudgeBoundary,
   bandColor,
   boundaryLockedBy,
+  chunkEdgeRange,
+  chunkEdgeStep,
+  chunkIndexAt,
+  type ChunkEdgeRange,
   formatDelta,
   formatPrecise,
   nearestBoundary,
@@ -56,8 +61,9 @@ const TIMELINE_MIN_WIDTH = 88;
 
 export interface TimelineProps {
   document: DocumentView | null;
-  playback: PlaybackView | null;
   store: StreamStore;
+  /** カーソル直後の文字が鳴り始める位置。 */
+  caretTime: CaretTimeStore;
   zoom: number;
   onZoomChange: (zoom: number) => void;
   activeSegmentId: string | null;
@@ -71,7 +77,7 @@ export interface TimelineProps {
   readOnly: boolean;
   recognitionLocks: readonly RecognitionLock[];
   /** チャンク境界を動かして前後を再認識する。拒否されたら理由を返す。 */
-  onMoveBoundary: (chunkId: string, to: number) => Promise<string | null>;
+  onMoveBoundary: (chunkId: string, edge: ChunkEdge, to: number) => Promise<string | null>;
   /** 発話境界（同じチャンクの隣り合う発話のあいだ）の時刻を直す（W1-3）。拒否されたら理由を返す。 */
   onMoveSegmentBoundary: (segmentId: string, to: number) => Promise<string | null>;
   /** 境界から本文へ戻る（Esc）。 */
@@ -79,9 +85,19 @@ export interface TimelineProps {
   apiRef?: RefObject<TimelineApi | null>;
 }
 
-/** 外から呼ぶ操作（ショートカットの Alt+B）。 */
+/** 外から呼ぶ操作（ショートカット）。 */
 export interface TimelineApi {
   focusNearestBoundary: () => void;
+  /** カーソルのあるチャンクの始まり・終わりを仮に動かす。離すまで決めない。 */
+  nudgeChunkEdge: (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => void;
+  /** 仮に動かした端を決めて再認識する・やめる。 */
+  commitChunkEdge: () => void;
+  cancelChunkEdge: () => void;
+}
+
+/** キーで仮に動かしているチャンクの端。 */
+interface EdgeDraft extends ChunkEdgeRange {
+  to: number;
 }
 
 interface BoundaryDraft {
@@ -104,8 +120,8 @@ export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
  */
 export function Timeline({
   document,
-  playback,
   store,
+  caretTime,
   zoom,
   onZoomChange,
   activeSegmentId,
@@ -303,7 +319,7 @@ export function Timeline({
     setBoundaryError(null);
     const problem =
       boundary.kind === "chunk"
-        ? await onMoveBoundary(boundary.id, draft.to)
+        ? await onMoveBoundary(boundary.id, "end", draft.to)
         : await onMoveSegmentBoundary(boundary.id, draft.to);
     if (problem) setBoundaryError(problem);
     else setDraft(null);
@@ -434,6 +450,56 @@ export function Timeline({
     window.addEventListener("mouseup", up);
   };
 
+  // Space+↑↓（終わり）・Shift+Space+↑↓（始まり）: 押している間は仮に動かし、Space を離したら決める。
+  // キーは描き直しより速く続くことがあるので、今の値は ref に持つ。
+  const edgeRef = useRef<EdgeDraft | null>(null);
+  const [edgeDraft, setEdgeDraft] = useState<EdgeDraft | null>(null);
+  const showEdge = (next: EdgeDraft | null) => {
+    edgeRef.current = next;
+    setEdgeDraft(next);
+  };
+  const nudgeChunkEdge = (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => {
+    if (readOnly) return setBoundaryError("読み取り専用です");
+    let current = edgeRef.current;
+    if (current && current.edge !== edge) {
+      void commitChunkEdge();
+      current = null;
+    }
+    if (!current) {
+      const active = segments.find((s) => s.id === activeSegmentId);
+      const index = chunkIndexAt(chunks, caretTime.get() ?? active?.start ?? 0);
+      const range = chunkEdgeRange(chunks, segments, index, edge, rate, totalSamples);
+      if (!range) return setBoundaryError("動かせるチャンクがありません");
+      current = { ...range, to: range.at };
+    }
+    repeats.current = repeat ? repeats.current + 1 : 0;
+    const [min, max] = current.limits;
+    const to = current.to + direction * chunkEdgeStep(rate, repeats.current);
+    setBoundaryError(null);
+    showEdge({ ...current, to: Math.min(max, Math.max(min, to)) });
+    const el = scrollRef.current;
+    const y = toY(to);
+    if (el && (y < el.scrollTop + 24 || y > el.scrollTop + el.clientHeight - 24)) {
+      el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+    }
+  };
+  const commitChunkEdge = async () => {
+    const moved = edgeRef.current;
+    if (!moved) return;
+    edgeRef.current = null;
+    const problem =
+      moved.to === moved.at ? null : await onMoveBoundary(moved.chunkId, moved.edge, moved.to);
+    if (problem) setBoundaryError(problem);
+    // 結果を待つ間に次の端を動かし始めていたら、その表示を残す。
+    if (!edgeRef.current) setEdgeDraft(null);
+  };
+  // 動かせなかった理由は、しばらくしたら消す（境界を選んでいる間は残す）。
+  useEffect(() => {
+    if (!boundaryError || focused) return;
+    const timer = window.setTimeout(() => setBoundaryError(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [boundaryError, focused]);
+
   // Alt+B（ショートカットから呼ぶ）: 今の発話（無ければ再生位置）にいちばん近い境界へ。
   // チャンク境界を優先する（無ければ発話境界）。←→ で発話境界にも移れる。
   const focusNearest = () => {
@@ -447,7 +513,12 @@ export function Timeline({
     else setBoundaryError("動かせる境界がありません");
   };
   if (apiRef) {
-    apiRef.current = { focusNearestBoundary: focusNearest };
+    apiRef.current = {
+      focusNearestBoundary: focusNearest,
+      nudgeChunkEdge,
+      commitChunkEdge: () => void commitChunkEdge(),
+      cancelChunkEdge: () => showEdge(null),
+    };
   }
 
   // 本文に合わせて大きく飛ぶこともあるので、表示範囲の高さ分は前後に余分に描いておく。
@@ -466,7 +537,7 @@ export function Timeline({
     ticks.push({ t: i * fine, major: i % perMajor === 0 });
   }
   // 狭いウィンドウでは帯の幅だけにする（境界を動かしているあいだは広げる）。
-  const compact = narrow && focused === null && draft === null;
+  const compact = narrow && focused === null && draft === null && edgeDraft === null;
   // 時刻の数字の幅（最も長い目盛りの文字数から）。帯は右に寄せ、数字と帯のあいだを詰める。
   const labelWidth = formatTick(totalSamples / rate, step).length * 6 + 8;
   const width = Math.max(TIMELINE_MIN_WIDTH, labelWidth + 31);
@@ -619,15 +690,40 @@ export function Timeline({
               {formatDelta(draft.to - draft.original, rate)}
             </span>
           )}
-          <Playhead
-            store={store}
-            toY={toY}
-            following={playback?.mode === "playing"}
-            scrollRef={scrollRef}
-          />
+          {edgeDraft && (
+            <>
+              <div className={styles.edgeLine} style={{ top: toY(edgeDraft.to) }} aria-hidden="true" />
+              <span className={styles.draftTime} style={{ top: toY(edgeDraft.to) }}>
+                {formatPrecise(edgeDraft.to, rate)}
+                <br />
+                {formatDelta(edgeDraft.to - edgeDraft.at, rate)}
+              </span>
+            </>
+          )}
+          <CaretLine store={caretTime} toY={toY} rate={rate} />
+          <Playhead store={store} toY={toY} />
         </div>
       </div>
-      {(boundaryError || focusedBoundary) && (
+      {edgeDraft && (
+        <div className={styles.guide} role="status" aria-live="polite">
+          <p className={styles.guideHead}>
+            <span className={styles.guideChunk}>
+              チャンクの{edgeDraft.edge === "start" ? "開始" : "終了"}
+            </span>
+            <span className={styles.guideTime}>{formatPrecise(edgeDraft.to, rate)}</span>
+            <span className={styles.guideDelta}>{formatDelta(edgeDraft.to - edgeDraft.at, rate)}</span>
+          </p>
+          <dl className={styles.guideKeys}>
+            <dt>↑ ↓</dt>
+            <dd>前 / 後ろへ 50 ms ずつ（押し続けると速く）</dd>
+            <dt>離す</dt>
+            <dd>確定して再認識</dd>
+            <dt>Esc</dt>
+            <dd>やめる</dd>
+          </dl>
+        </div>
+      )}
+      {!edgeDraft && (boundaryError || focusedBoundary) && (
         <BoundaryGuide
           boundary={focusedBoundary}
           draft={draft?.key === focusedBoundary?.key ? draft : null}
@@ -715,29 +811,39 @@ const Bands = memo(function Bands({
   );
 });
 
-/** 再生位置の横線。再生中に表示範囲から出たら追いかける。 */
+/** カーソル直後の文字が鳴り始める位置の横線。 */
+function CaretLine({
+  store,
+  toY,
+  rate,
+}: {
+  store: CaretTimeStore;
+  toY: (samples: number) => number;
+  rate: number;
+}) {
+  const position = useCaretPosition(store);
+  if (position === null) return null;
+  return (
+    <div
+      className={styles.caretLine}
+      style={{ top: toY(position) }}
+      data-caret-line={formatPrecise(position, rate)}
+      aria-hidden="true"
+    />
+  );
+}
+
+/** 再生位置の横線。画面は動かさない（見たい所は利用者が動かす）。 */
 function Playhead({
   store,
   toY,
-  following,
-  scrollRef,
 }: {
   store: StreamStore;
   toY: (samples: number) => number;
-  following: boolean;
-  scrollRef: RefObject<HTMLDivElement | null>;
 }) {
   const position = useStreamValue(store, (v) => v.playbackPosition);
-  const y = toY(position);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !following) return;
-    if (y < el.scrollTop || y > el.scrollTop + el.clientHeight - 24) {
-      el.scrollTop = Math.max(0, y - el.clientHeight / 3);
-    }
-  }, [y, following, scrollRef]);
   return (
-    <div className={styles.playhead} style={{ top: y }} aria-hidden="true" />
+    <div className={styles.playhead} style={{ top: toY(position) }} aria-hidden="true" />
   );
 }
 

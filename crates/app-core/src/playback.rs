@@ -335,6 +335,37 @@ impl Core {
         }])
     }
 
+    /// `LocateText` に答える。
+    pub(crate) fn locate_text(&self, at: &TextPos) -> crate::core::Outcome {
+        let document = self.document();
+        let Some(index) = SegmentId::parse(&at.segment_id.0).and_then(|id| document.index_of(id))
+        else {
+            return (
+                CommandResult::rejected(RejectCode::NoTargetSegment, "発話が見つかりません。"),
+                Vec::new(),
+            );
+        };
+        let segment = &document.segments()[index];
+        let offset = at.offset as usize;
+        let position = if offset < segment.len() {
+            self.text_position(segment.id(), offset)
+        } else {
+            document
+                .segments()
+                .get(index + 1)
+                .map_or(segment.range().end().0, |next| {
+                    self.text_position(next.id(), 0)
+                })
+        };
+        (
+            CommandResult::Accepted,
+            vec![CoreEvent::TextLocated {
+                at: at.clone(),
+                position: SamplePos(position),
+            }],
+        )
+    }
+
     /// 発話の `offset` 文字目の音の位置。時刻の無い文字は、手前で時刻のある文字の位置
     /// （無ければ発話の先頭。推測しない）。末尾の後ろには文字が無いので発話の先頭。
     fn text_position(&self, segment: SegmentId, offset: usize) -> u64 {

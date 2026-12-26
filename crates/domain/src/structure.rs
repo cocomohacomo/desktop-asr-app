@@ -9,8 +9,8 @@ use crate::ids::{ChunkId, Id16, IdSource, SegmentId, SpeakerId};
 use crate::position::{EditResult, TextPosition, locate};
 use crate::timeline::{SamplePosition, SampleRange};
 use crate::transcript::{
-    Chunk, LineageKind, LineageRecord, Segment, SegmentMarks, TimePrecision, TranscriptChar,
-    TranscriptDocument,
+    CharAlignment, Chunk, LineageKind, LineageRecord, Segment, SegmentMarks, TimePrecision,
+    TranscriptChar, TranscriptDocument,
 };
 
 /// キャレット位置でSegmentを分割する。両側に新しいIDを発行し、系譜を記録する。
@@ -421,13 +421,20 @@ pub fn merge_chunks(
             "隣接していないチャンクは結合できません。",
         );
     }
+    replace_with_one_chunk(document, &targets, ids)
+}
 
+/// 時刻順のChunk `targets`（1つ以上）を、間の隙間も含む1つのChunkにする。
+fn replace_with_one_chunk(
+    document: &TranscriptDocument,
+    targets: &[Chunk],
+    ids: &mut dyn IdSource,
+) -> DomainResult<TranscriptDocument> {
     let merged_id = ChunkId(new_id(document, ids, &[]));
-    let range = SampleRange::from_positions(
-        targets[0].range.start(),
-        targets[targets.len() - 1].range.end(),
-    )
-    .expect("接している範囲の結合は有効");
+    let range = targets
+        .iter()
+        .skip(1)
+        .fold(targets[0].range, |all, c| all.hull(&c.range));
     let mut chunks: Vec<Chunk> = document
         .chunks()
         .iter()
@@ -446,6 +453,272 @@ pub fn merge_chunks(
         result_ids: vec![merged_id.0],
     }));
     document.with_parts(chunks, document.segments().to_vec(), lineage)
+}
+
+/// 文書順で連続する発話 `segment_ids` を1つに結合し、それらに掛かるChunkも、間の無音ごと
+/// 1つにする（ADR-0002 I-20）。Chunkが2つ以上でなければ結合しない。結合した発話のIDも返す。
+pub fn join_into_chunk(
+    document: &TranscriptDocument,
+    segment_ids: &[SegmentId],
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, SegmentId)> {
+    let Some(&first) = segment_ids.first() else {
+        return fail(ErrorKind::MergeTooFew, "結合する発話を選んでください。");
+    };
+    let touched = |document: &TranscriptDocument, range: SampleRange| -> Vec<Chunk> {
+        document
+            .chunks()
+            .iter()
+            .filter(|c| c.range.intersects(&range))
+            .copied()
+            .collect()
+    };
+    let (joined, id) = if segment_ids.iter().all(|&id| id == first) {
+        (document.clone(), first)
+    } else {
+        let merged = merge_segments(document, segment_ids, ids)?;
+        let id = merged.caret.map_or(first, |caret| caret.segment);
+        (merged.document, id)
+    };
+    let Some(segment) = joined.segment(id) else {
+        return fail(ErrorKind::UnknownSegment, format!("発話がありません: {id}"));
+    };
+    let range = segment.range();
+    if touched(document, range).len() < 2 {
+        return fail(
+            ErrorKind::MergeTooFew,
+            "結合には2つ以上のチャンクが必要です。",
+        );
+    }
+    let targets = touched(&joined, range);
+    // 発話の分割で作った境界だけなら、発話の結合で1つに戻っている。
+    if targets.len() < 2 {
+        return Ok((joined, id));
+    }
+    Ok((replace_with_one_chunk(&joined, &targets, ids)?, id))
+}
+
+/// Chunkの端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkEdge {
+    Start,
+    End,
+}
+
+/// Chunk `chunk_id` の端を `to` へ動かし、端に接する発話の時間と文字も合わせる（ADR-0002 I-19）。
+/// 変わった発話のIDも返す（どれもIDは変わらない）。
+///
+/// - 隣のChunkと接していれば共通の境界を動かす。離れていれば、隣のChunkか音声 `[0, frames)` の端まで。
+/// - 広がった側の端の発話は `to` まで延ばす。縮んだ側の発話が `to` をまたげば、`to` より向こうの文字を
+///   隣の発話へ移す（隣が接していなければ文字は残す）。どちらの発話にも1文字は残す。
+/// - 端の発話どうしが時間で重なるときは、Chunkだけを動かす。
+/// - 縮んだChunkが `min_len` より短くなる位置、発話が無くなる位置には動かせない。
+pub fn move_chunk_edge(
+    document: &TranscriptDocument,
+    chunk_id: ChunkId,
+    edge: ChunkEdge,
+    to: SamplePosition,
+    frames: u64,
+    min_len: u64,
+) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
+    let chunks = document.chunks();
+    let Some(index) = chunks.iter().position(|c| c.id == chunk_id) else {
+        return fail(
+            ErrorKind::UnknownChunk,
+            format!("チャンクがありません: {chunk_id}"),
+        );
+    };
+    let chunk = chunks[index];
+    // 境界 `at` の前後にあるChunk（離れている側は無い）と、動かせる範囲。
+    let (at, left, right) = match edge {
+        ChunkEdge::Start => {
+            let before = index.checked_sub(1);
+            let touching = before.filter(|&i| chunks[i].range.end() == chunk.range.start());
+            (chunk.range.start(), touching, Some(index))
+        }
+        ChunkEdge::End => {
+            let touching = chunks
+                .get(index + 1)
+                .filter(|next| next.range.start() == chunk.range.end());
+            (chunk.range.end(), Some(index), touching.map(|_| index + 1))
+        }
+    };
+    let low = match left {
+        Some(i) => chunks[i].range.start().0,
+        None => index.checked_sub(1).map_or(0, |i| chunks[i].range.end().0),
+    };
+    let high = match right {
+        Some(i) => chunks[i].range.end().0,
+        None => chunks
+            .get(index + 1)
+            .map_or(frames.max(at.0), |c| c.range.start().0),
+    };
+    let earlier = to < at;
+    let shrunk = if earlier { left } else { right };
+    let left_over = if earlier {
+        to.0.saturating_sub(low)
+    } else {
+        high.saturating_sub(to.0)
+    };
+    if to == at {
+        return fail(ErrorKind::NoValidTime, "境界が動いていません。");
+    }
+    if to.0 < low || to.0 > high {
+        return fail(
+            ErrorKind::NoValidTime,
+            "境界は隣のチャンクと音声の範囲の中に置いてください。",
+        );
+    }
+    if shrunk.is_some() && left_over < min_len.max(1) {
+        return fail(ErrorKind::NoValidTime, "動かした後のチャンクが短すぎます。");
+    }
+
+    let moved = with_edge(chunks, left, right, to)?;
+
+    let mut segments = document.segments().to_vec();
+    let starts_in = |chunk: Option<usize>, last: bool| {
+        let range = chunks[chunk?].range;
+        let inside = |s: &Arc<Segment>| range.contains(s.range().start());
+        if last {
+            segments.iter().rposition(inside)
+        } else {
+            segments.iter().position(inside)
+        }
+    };
+    let before = starts_in(left, true);
+    let after = starts_in(right, false);
+    let apart = before.is_none_or(|i| segments[i].range().end() <= at)
+        && match (before, after) {
+            (Some(before), Some(after)) => before + 1 == after,
+            _ => true,
+        };
+    let mut changed = Vec::new();
+    if apart {
+        let (before, after) = (
+            before.map(|i| (i, Arc::clone(&segments[i]))),
+            after.map(|i| (i, Arc::clone(&segments[i]))),
+        );
+        let (new_before, new_after) = move_text(
+            before.as_ref().map(|(_, s)| &**s),
+            after.as_ref().map(|(_, s)| &**s),
+            to,
+            earlier,
+        )?;
+        for (old, new) in [(before, new_before), (after, new_after)] {
+            if let (Some((i, old)), Some(new)) = (old, new)
+                && *old != new
+            {
+                changed.push(new.id());
+                segments[i] = Arc::new(new);
+            }
+        }
+    }
+    let document = document.with_parts(moved, segments, document.lineage().to_vec())?;
+    Ok((document, changed))
+}
+
+/// Chunk `left` の終わりと `right` の始まりを `to` にした一覧。
+fn with_edge(
+    chunks: &[Chunk],
+    left: Option<usize>,
+    right: Option<usize>,
+    to: SamplePosition,
+) -> DomainResult<Vec<Chunk>> {
+    let mut moved = chunks.to_vec();
+    for (side, start, end) in [(left, None, Some(to)), (right, Some(to), None)] {
+        let Some(i) = side else { continue };
+        let range = moved[i].range;
+        let range =
+            SampleRange::from_positions(start.unwrap_or(range.start()), end.unwrap_or(range.end()));
+        let Some(range) = range else {
+            return fail(ErrorKind::NoValidTime, "境界の位置が不正です。");
+        };
+        moved[i].range = range;
+    }
+    Ok(moved)
+}
+
+/// 境界を `to` へ動かしたときの、前後の発話（[`move_chunk_edge`]）。
+fn move_text(
+    before: Option<&Segment>,
+    after: Option<&Segment>,
+    to: SamplePosition,
+    earlier: bool,
+) -> DomainResult<(Option<Segment>, Option<Segment>)> {
+    let from = |segment: &Segment| segment.chars().to_vec();
+    // `to` 以降に始まる最初の文字。
+    let first_after = |chars: &[TranscriptChar]| {
+        chars
+            .iter()
+            .position(|c| c.alignment.is_some_and(|a| a.start >= to))
+    };
+    let mut head = before.map(from);
+    let mut tail = after.map(from);
+    if let (Some(head), Some(tail)) = (&mut head, &mut tail) {
+        if earlier {
+            if let Some(cut) = first_after(head) {
+                let speaker = tail[0].speaker;
+                let moving = head.split_off(cut.max(1));
+                tail.splice(..0, moving.into_iter().map(|c| received(c, speaker)));
+            }
+        } else if tail
+            .iter()
+            .any(|c| c.alignment.is_some_and(|a| a.start < to))
+        {
+            let cut = first_after(tail).unwrap_or(tail.len() - 1);
+            let speaker = head[head.len() - 1].speaker;
+            head.extend(tail.drain(..cut).map(|c| received(c, speaker)));
+        }
+    }
+    let rebuild = |segment: &Segment, chars: Vec<TranscriptChar>, range: Option<SampleRange>| {
+        let Some(range) = range else {
+            return fail(
+                ErrorKind::NoValidTime,
+                "発話の時間が無くなる位置には境界を置けません。",
+            );
+        };
+        let last = SamplePosition(range.end().0 - 1);
+        let chars = chars
+            .into_iter()
+            .map(|c| {
+                let alignment = c
+                    .alignment
+                    .map(|a| CharAlignment::at(a.start.clamp(range.start(), last).0));
+                c.with_alignment(alignment)
+            })
+            .collect();
+        segment.with_range(range).with_chars(chars)
+    };
+    let new_before = before
+        .zip(head)
+        .map(|(segment, chars)| {
+            let range = segment.range();
+            let end = if earlier { range.end().min(to) } else { to };
+            rebuild(
+                segment,
+                chars,
+                SampleRange::from_positions(range.start(), end),
+            )
+        })
+        .transpose()?;
+    let new_after = after
+        .zip(tail)
+        .map(|(segment, chars)| {
+            let range = segment.range();
+            let start = if earlier { to } else { range.start().max(to) };
+            rebuild(
+                segment,
+                chars,
+                SampleRange::from_positions(start, range.end()),
+            )
+        })
+        .transpose()?;
+    Ok((new_before, new_after))
+}
+
+/// 隣の発話から移ってきた文字: 受け取る側の話者にし、段落の印は外す。
+fn received(c: TranscriptChar, speaker: Option<SpeakerId>) -> TranscriptChar {
+    c.with_speaker(speaker).with_paragraph(false)
 }
 
 /// 発話 `segment_id` と、文書順で次の発話との境界（前の終わり・後の始まり）を `to` へ動かす（W1-3）。

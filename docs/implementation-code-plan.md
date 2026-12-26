@@ -196,7 +196,7 @@ interface PartialView {               // 本文末尾等の挿入先に仮表示
 | プロジェクト | `NewProject`, `OpenProject`, `Save`, `CloseProject`, `ImportAudio`, `RestoreRevision` |
 | 録音・認識 | `StartRecording`, `StopRecording`, `StartRecognition`, `CancelJob`, `RequestReRecognition(chunkIds)` |
 | 本文編集 | `CommitSegmentEdit { baseDocRevision, ops: TextOp[] }`（Enter時に1回送る。書記素オフセット基準） |
-| 構造編集 | `SplitSegment`, `MergeSegments`, `MoveChunkBoundary`, `ReRecognizeRange`, `MergeChunks`（Chunk の仮境界は UI が持つ） |
+| 構造編集 | `SplitSegment`, `MergeSegments`, `MoveChunkBoundary`, `JoinIntoChunk`, `ReRecognizeRange`, `MergeChunks`（Chunk の仮境界は UI が持つ） |
 | 話者 | `AssignSpeaker`, `RenameSpeaker`, `MergeSpeakers`, `RegisterVoiceprint` |
 | 再生 | `SetPlaybackMode('stop' | 'segmentLoop')`, `SetLoopSegment(segmentId)`, `Seek(samplePos)`, `SetRate`, `SetVolume` |
 | Undo | `Undo`, `Redo` |

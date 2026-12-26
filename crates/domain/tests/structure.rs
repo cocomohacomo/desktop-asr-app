@@ -1,9 +1,9 @@
 //! 16.21.7, 16.22.3, 6.5 / AT-007, AT-008: 構造編集。
 
 use domain::structure::{
-    assign_speaker, assign_speaker_to_span_at, break_paragraph, group_contiguous, join_paragraph,
-    merge_chunks, merge_segments, move_segment_boundary, set_paragraph, set_paragraph_starts,
-    split_segment,
+    ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, group_contiguous,
+    join_into_chunk, join_paragraph, merge_chunks, merge_segments, move_chunk_edge,
+    move_segment_boundary, set_paragraph, set_paragraph_starts, split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -683,4 +683,93 @@ fn 発話の先頭の改段落は同じchunkの発話の間を分け_つなげ�
     let joined = join_paragraph(&marked, &[s(2)], None, &mut ids).unwrap();
     assert_eq!(chunk_ranges(&joined), [(0, 8000)]);
     assert_eq!(texts(&joined), "あいう|かきくけ");
+}
+
+/// 0〜16000 と 24000〜40000 のChunk（間は無音）。文字の間隔は 4000。
+fn with_gap() -> domain::TranscriptDocument {
+    doc(
+        vec![chunk(1, 0, 16_000), chunk(2, 24_000, 40_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 24_000, 40_000, "efgh", Some(sp('b'))),
+        ],
+    )
+}
+
+#[test]
+fn chunkの端は離れた隣まで動かせて文字を失わない() {
+    let d = with_gap();
+    let edge = |chunk, edge, to| {
+        move_chunk_edge(
+            &d,
+            c(chunk),
+            edge,
+            domain::SamplePosition(to),
+            48_000,
+            8_000,
+        )
+    };
+    // 無音へ広げる: 発話もそこから始まる。
+    let (moved, changed) = edge(2, ChunkEdge::Start, 20_000).unwrap();
+    assert_eq!(moved.chunks()[1].range, range(20_000, 40_000));
+    assert_eq!(moved.segments()[1].range(), range(20_000, 40_000));
+    assert_eq!(changed, [s(2)]);
+    // 縮める: 移す先が無いので文字は残し、時刻を中に収める。
+    let (moved, _) = edge(2, ChunkEdge::Start, 30_000).unwrap();
+    assert_eq!(texts(&moved), "abcd|efgh");
+    let first = moved.segments()[1].chars()[0].alignment.unwrap();
+    assert_eq!(first.start.0, 30_000);
+    assert!(edge(2, ChunkEdge::End, 48_000).is_ok());
+    for (chunk, side, to) in [
+        (2, ChunkEdge::Start, 15_000),
+        (2, ChunkEdge::Start, 33_000),
+        (2, ChunkEdge::End, 48_001),
+        (1, ChunkEdge::End, 7_000),
+        (1, ChunkEdge::End, 16_000),
+    ] {
+        assert_eq!(
+            edge(chunk, side, to).unwrap_err().kind,
+            ErrorKind::NoValidTime
+        );
+    }
+}
+
+#[test]
+fn 接した境界を動かすと越えた文字が隣の発話へ移り話者も隣に合わせる() {
+    let d = doc(
+        vec![chunk(1, 0, 16_000), chunk(2, 16_000, 32_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('b'))),
+        ],
+    );
+    let to = |to| {
+        let to = domain::SamplePosition(to);
+        move_chunk_edge(&d, c(1), ChunkEdge::End, to, 32_000, 8_000).unwrap()
+    };
+    let (later, changed) = to(21_000);
+    assert_eq!(texts(&later), "abcdef|gh");
+    assert_eq!(changed, [s(1), s(2)]);
+    assert_eq!(later.segments()[0].range(), range(0, 21_000));
+    assert_eq!(later.segments()[1].range(), range(21_000, 32_000));
+    assert!(
+        later.segments()[0]
+            .chars()
+            .iter()
+            .all(|x| x.speaker == Some(sp('a')))
+    );
+    assert_eq!(texts(&to(8_000).0), "ab|cdefgh");
+}
+
+#[test]
+fn 離れたchunkも間の無音ごと1つに結合する() {
+    let d = with_gap();
+    let mut ids = SequentialIdSource::default();
+    let (joined, id) = join_into_chunk(&d, &[s(1), s(2)], &mut ids).unwrap();
+    assert_eq!(texts(&joined), "abcdefgh");
+    assert_eq!(joined.segments()[0].id(), id);
+    assert_eq!(joined.chunks().len(), 1);
+    assert_eq!(joined.chunks()[0].range, range(0, 40_000));
+    let error = join_into_chunk(&d, &[s(1)], &mut ids).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::MergeTooFew);
 }

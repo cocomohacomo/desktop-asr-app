@@ -68,6 +68,7 @@ import { useSpaceKey } from "./useSpaceKey.ts";
 import { usePlaybackCommands } from "./usePlaybackCommands.ts";
 import { useProofreading } from "./useProofreading.ts";
 import { useSpeakerCommands } from "./useSpeakerCommands.ts";
+import { useCaretTime } from "./caretTime.ts";
 import { useStreamStore } from "./useStreamVisuals.ts";
 
 export interface MainEditorProps {
@@ -119,6 +120,7 @@ export function MainEditor({
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
+  const caretTime = useCaretTime(backend, session.document);
   // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
@@ -387,8 +389,8 @@ export function MainEditor({
     resumeText();
   };
 
-  const reRecognizeSelection = () => {
-    if (!textApi.current?.reRecognizeSelection()) {
+  const reRecognizeSelection = (textOnly = false) => {
+    if (!textApi.current?.reRecognizeSelection(textOnly)) {
       session.notify("再認識したい文字を本文で選んでください");
     }
   };
@@ -406,7 +408,7 @@ export function MainEditor({
     });
     returnToText(segmentId);
   };
-  const runShortcut = (action: ShortcutAction) => {
+  const runShortcut = (action: ShortcutAction, repeat = false) => {
     switch (action) {
       case "save":
         onSave();
@@ -491,6 +493,14 @@ export function MainEditor({
         void playback.playFromSegment(next.id);
         return;
       }
+      case "chunkStartEarlier":
+      case "chunkStartLater":
+        timelineApi.current?.nudgeChunkEdge("start", action === "chunkStartEarlier" ? -1 : 1, repeat);
+        return;
+      case "chunkEndEarlier":
+      case "chunkEndLater":
+        timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
+        return;
       case "reRecognizeSelection":
         reRecognizeSelection();
         return;
@@ -547,9 +557,11 @@ export function MainEditor({
     heldRef: spaceHeld,
     restore: (selection) => textApi.current?.restore(selection),
     onCombo: (combo, repeat) => {
+      if (combo === "Space+Escape") return timelineApi.current?.cancelChunkEdge();
       const action = shortcutActionOf(combo, bindings);
-      if (action !== "none" && (!repeat || REPEATABLE.has(action))) runShortcut(action);
+      if (action !== "none" && (!repeat || REPEATABLE.has(action))) runShortcut(action, repeat);
     },
+    onRelease: () => timelineApi.current?.commitChunkEdge(),
   });
 
   commandsRef.current = (event: KeyboardEvent) => {
@@ -677,8 +689,8 @@ export function MainEditor({
           <PlayingHighlight store={stream} segments={segments} active={playing} />
           <Timeline
             document={session.document}
-            playback={session.playback}
             store={stream}
+            caretTime={caretTime}
             zoom={timelineZoom}
             onZoomChange={setTimelineZoom}
             activeSegmentId={activeSegmentId}
@@ -691,10 +703,12 @@ export function MainEditor({
             apiRef={timelineApi}
             readOnly={saving || readOnly}
             recognitionLocks={session.recognitionLocks}
-            onMoveBoundary={async (chunkId, to) => {
-              const result = await session.run({
+            onMoveBoundary={async (chunkId, edge, to) => {
+              const result = await runOnText({
                 type: "MoveChunkBoundary",
+                baseDocRevision: latestDocument.current?.docRevision ?? 0,
                 chunkId,
+                edge,
                 to: Math.round(to),
               });
               return result.status === "rejected"
@@ -843,9 +857,9 @@ export function MainEditor({
             playback={playback}
             exporting={exporting}
             onClose={closeCaretMenu}
-            onReRecognizeSelection={() => {
+            onReRecognizeSelection={(textOnly) => {
               closeCaretMenu();
-              queueMicrotask(reRecognizeSelection);
+              queueMicrotask(() => reRecognizeSelection(textOnly));
             }}
             onClipboard={(action) => {
               closeCaretMenu();

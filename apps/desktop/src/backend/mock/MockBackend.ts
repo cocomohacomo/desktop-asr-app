@@ -50,6 +50,7 @@ import {
   settingsSnapshotEvents,
 } from "./settingsOps.ts";
 import { applyMarkedOps, graphemes, startsField } from "./textOps.ts";
+import { chunkEdgeRange } from "../../app/timelineView.ts";
 import { amplitudeDbfs } from "../../app/inputLevel.ts";
 import {
   handleInputDeviceCommand,
@@ -771,6 +772,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "ReRecognizeRange" ||
         command.type === "ReRecognizeSelection" ||
         command.type === "MoveChunkBoundary" ||
+        command.type === "JoinIntoChunk" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
@@ -898,29 +900,83 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      if (command.type === "MoveChunkBoundary") {
-        const index = document.chunks.findIndex(
-          (c) => c.id === command.chunkId,
-        );
-        const chunk = index >= 0 ? document.chunks[index] : undefined;
-        const next = index >= 0 ? document.chunks[index + 1] : undefined;
-        if (!chunk || !next) {
+      if (command.type === "LocateText") {
+        const { at } = command;
+        const index = document.segments.findIndex((s) => s.id === at.segmentId);
+        const segment = document.segments[index];
+        if (!segment) {
+          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+        }
+        // Mock は文字の時刻を持たないので、等間隔とみなす。
+        const length = graphemes(segment.text).length;
+        const position =
+          at.offset < length
+            ? segment.start + Math.round(((segment.end - segment.start) * at.offset) / length)
+            : (document.segments[index + 1]?.start ?? segment.end);
+        emitAll([{ type: "TextLocated", at, position }]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "JoinIntoChunk") {
+        const chosen = document.segments.filter((s) => command.segmentIds.includes(s.id));
+        const chunkIds = new Set(chosen.flatMap((s) => s.chunkIds));
+        if (chunkIds.size < 2) {
           return {
             status: "rejected",
-            code: "ChunksNotAdjacent",
-            message: "動かせる境界がありません。",
+            code: "InvariantViolation",
+            message: "結合には2つ以上のチャンクが必要です。",
           };
         }
-        if (command.to <= chunk.start + RATE || command.to >= next.end - RATE) {
+        const merged = await this.invoke({ ...command, type: "MergeSegments" });
+        if (merged.status === "rejected") return merged;
+        const [first, ...rest] = document.chunks.filter((c) => chunkIds.has(c.id));
+        const joined = { ...first!, end: rest.at(-1)!.end };
+        const gone = new Set(rest.map((c) => c.id));
+        document = {
+          ...document,
+          chunks: document.chunks.flatMap((c) =>
+            c.id === joined.id ? [joined] : gone.has(c.id) ? [] : [c],
+          ),
+          segments: document.segments.map((s) =>
+            s.chunkIds.some((id) => gone.has(id))
+              ? { ...s, chunkIds: [...new Set(s.chunkIds.map((id) => (gone.has(id) ? joined.id : id)))] }
+              : s,
+          ),
+          docRevision: document.docRevision + 1,
+        };
+        emitAll([{ type: "DocumentSnapshot", document: cloneDocument(document) }]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "MoveChunkBoundary") {
+        // コアと同じ範囲で動かす。文字は移さない。
+        const index = document.chunks.findIndex((c) => c.id === command.chunkId);
+        const total = document.audio?.totalSamples ?? 0;
+        const range = chunkEdgeRange(
+          document.chunks,
+          document.segments,
+          index,
+          command.edge,
+          RATE,
+          total,
+        );
+        if (!range || command.to < range.limits[0] || command.to > range.limits[1]) {
           return {
             status: "rejected",
             code: "NoValidTime",
-            message: "境界は 1 秒以上の余裕が必要です。",
+            message: "境界は隣のチャンクと音声の範囲の中に置いてください。",
           };
         }
-        const chunks = [...document.chunks];
-        chunks[index] = { ...chunk, end: command.to };
-        chunks[index + 1] = { ...next, start: command.to };
+        const chunks = document.chunks.map((c, i) => {
+          if (i === index) return { ...c, [command.edge]: command.to };
+          if (command.edge === "end" && i === index + 1 && c.start === range.at) {
+            return { ...c, start: command.to };
+          }
+          if (command.edge === "start" && i === index - 1 && c.end === range.at) {
+            return { ...c, end: command.to };
+          }
+          return c;
+        });
         document = {
           ...document,
           chunks,

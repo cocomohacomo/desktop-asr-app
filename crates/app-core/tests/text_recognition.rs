@@ -1,4 +1,4 @@
-//! 分けた発話・選んだ範囲の再認識（ADR-0002 I-16〜I-18）。
+//! 分けた発話・選んだ範囲の再認識（ADR-0002 I-16〜I-20）。
 
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -9,7 +9,8 @@ use app_core::{
 };
 use asr_adapter::{AsrEvent, Delivery, EventKind};
 use contract::{
-    AsrState, Command, CommandResult, CoreEvent, Id16, RejectCode, SamplePos, TextOp, TextPos,
+    AsrState, ChunkEdge, Command, CommandResult, CoreEvent, Id16, RejectCode, SamplePos, TextOp,
+    TextPos,
 };
 use domain::testing::SequentialIdSource;
 use domain::{JobId, SampleRate, TranscriptDocument};
@@ -345,6 +346,117 @@ impl Recognizer for Gate {
         self.opened.notify_all();
         Ok(())
     }
+}
+
+fn move_edge(core: &mut Core, chunk: usize, edge: ChunkEdge, millis: u64) -> CommandResult {
+    let command = Command::MoveChunkBoundary {
+        base_doc_revision: core.revision(),
+        chunk_id: Id16(core.document().chunks()[chunk].id.to_string()),
+        edge,
+        to: SamplePos(millis * u64::from(RATE) / 1000),
+    };
+    core.execute(&command).0
+}
+
+#[test]
+fn chunkの境界を動かすと文字が移り_両側を認識し直し_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    let ids: Vec<_> = core.document().segments().iter().map(|s| s.id()).collect();
+    // 手で直した発話も、利用者が頼んだ再認識なので対象にする。
+    let (base, at) = (core.revision(), pos(&core, 0, 0));
+    assert_eq!(insert(&mut core, base, at, "え"), CommandResult::Accepted);
+
+    // 後ろのチャンクの始まりは、前のチャンクの終わりと同じ境界。
+    let moved = move_edge(&mut core, 1, ChunkEdge::Start, 1600);
+    assert_eq!(moved, CommandResult::Accepted);
+    assert_eq!(
+        texts(&core),
+        ["えあいうえおかきく", "けこさしすせそたちつてと"]
+    );
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 1600);
+    finish(&mut core, job, "アイウエオカキク");
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 2400);
+    finish(&mut core, job, "ケコサシスセソタチツテト");
+    assert_eq!(start(&mut core), None);
+    assert_eq!(
+        texts(&core),
+        ["アイウエオカキク", "ケコサシスセソタチツテト"]
+    );
+    assert!(core.document().segments().iter().map(|s| s.id()).eq(ids));
+
+    undo(&mut core);
+    assert_eq!(
+        texts(&core),
+        [format!("え{}", before[0]), before[1].clone()]
+    );
+    assert_eq!(
+        core.document().chunks()[1].range.start().0,
+        u64::from(RATE) * 2
+    );
+
+    // 0.5 秒より短くなる位置・音声の外には動かせない。
+    for (chunk, edge, millis) in [
+        (0, ChunkEdge::End, 400),
+        (1, ChunkEdge::Start, 3700),
+        (1, ChunkEdge::End, 4100),
+    ] {
+        let result = move_edge(&mut core, chunk, edge, millis);
+        assert!(matches!(
+            result,
+            CommandResult::Rejected {
+                code: RejectCode::NoValidTime,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn 続く発話を1つのchunkに結合して認識し直し_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    let segment_ids: Vec<Id16> = (0..2).map(|i| pos(&core, i, 0).segment_id).collect();
+    let join = |core: &mut Core, segment_ids: Vec<Id16>| {
+        core.execute(&Command::JoinIntoChunk {
+            base_doc_revision: core.revision(),
+            segment_ids,
+        })
+        .0
+    };
+    assert_ne!(
+        join(&mut core, segment_ids[..1].to_vec()),
+        CommandResult::Accepted
+    );
+    assert_eq!(join(&mut core, segment_ids), CommandResult::Accepted);
+    assert_eq!(core.document().chunks().len(), 1);
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 4000);
+    finish(&mut core, job, "まとめて聞いた文");
+    assert_eq!(texts(&core), ["まとめて聞いた文"]);
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(core.document().chunks().len(), 2);
+}
+
+#[test]
+fn 文字の鳴り始めを答える() {
+    let mut core = core();
+    let mut at = |segment, offset| {
+        let at = pos(&core, segment, offset);
+        let (_, events) = core.execute(&Command::LocateText { at });
+        match events.as_slice() {
+            [CoreEvent::TextLocated { position, .. }] => position.0 * 10 / u64::from(RATE),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(at(0, 3), 6);
+    assert_eq!(at(1, 0), 20);
+    // 発話の末尾は次の発話の始まり、最後の発話なら終わり。
+    assert_eq!(at(0, 10), 20);
+    assert_eq!(at(1, 10), 40);
 }
 
 #[test]

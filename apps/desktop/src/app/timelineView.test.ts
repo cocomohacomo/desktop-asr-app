@@ -25,6 +25,8 @@ import {
   adjacentBoundary,
   boundaryKeyAction,
   fineBoundaryStep,
+  chunkEdgeRange,
+  chunkIndexAt,
   nudgeBoundary,
   timelineBoundaries,
   visibleRange,
@@ -319,5 +321,30 @@ describe("発話境界のあるチャンク", () => {
         { id: "4", start: 330, end: 340 },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("キーで動かすチャンクの端", () => {
+  const rate = 10;
+  const span = (id: string, start: number, end: number) => ({ id, start, end });
+  // a と b は接し、c は離れている。
+  const chunks = [span("a", 0, 100), span("b", 100, 200), span("c", 250, 300)];
+  const segments = [span("s1", 10, 100), span("s2", 110, 190), span("s3", 250, 300)];
+  const limits = (index: number, edge: "start" | "end") =>
+    chunkEdgeRange(chunks, segments, index, edge, rate, 400)?.limits;
+
+  it("接していれば共通の境界、離れていれば隣か音声の端まで動かせる", () => {
+    expect(limits(0, "end")).toEqual([11, 189]);
+    expect(limits(1, "start")).toEqual(limits(0, "end"));
+    expect(limits(1, "end")).toEqual([111, 250]);
+    expect(limits(2, "start")).toEqual([200, 295]);
+    expect(limits(2, "end")).toEqual([255, 400]);
+    expect(limits(0, "start")).toEqual([0, 95]);
+  });
+
+  it("位置を含む、無ければ近いチャンクを選ぶ", () => {
+    expect(chunkIndexAt(chunks, 100)).toBe(1);
+    expect(chunkIndexAt(chunks, 240)).toBe(2);
+    expect(chunkIndexAt([], 0)).toBe(-1);
   });
 });

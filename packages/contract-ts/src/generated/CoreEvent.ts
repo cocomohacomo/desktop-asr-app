@@ -23,13 +23,15 @@ import type { ProjectView } from "./ProjectView";
 import type { RecentProjectView } from "./RecentProjectView";
 import type { RecognitionLock } from "./RecognitionLock";
 import type { RecoveryView } from "./RecoveryView";
+import type { SamplePos } from "./SamplePos";
 import type { StatusView } from "./StatusView";
+import type { TextPos } from "./TextPos";
 import type { VoiceprintLibraryView } from "./VoiceprintLibraryView";
 
 /**
  * 文書・状態イベント。配送順は保証される。
  */
-export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "PlaybackStateChanged", playback: PlaybackView, } | { "type": "VoiceprintsChanged", voiceprints: VoiceprintLibraryView, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "AsrRecoveryCandidatesChanged", candidates: Array<AsrRecoveryCandidateView>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, } | { "type": "ProjectChanged", project: ProjectView, } | { "type": "InputDevicesChanged", devices: InputDevicesView, } | { "type": "AudioInspected", inspection: AudioInspectionView, } | { "type": "RecentProjectsChanged", projects: Array<RecentProjectView>, } | { "type": "ProjectSearchResults", query: string, results: Array<ProjectSearchResult>, } | { "type": "ChangeHistory", 
+export type CoreEvent = { "type": "DocumentSnapshot", document: DocumentView, } | { "type": "DocumentPatch", patch: DocumentPatch, } | { "type": "PartialUpdated", partial: PartialView, } | { "type": "PartialCleared", jobId: Id16, } | { "type": "FinalCommitted", docRevision: number, segmentIds: Array<Id16>, } | { "type": "StatusChanged", status: StatusView, } | { "type": "RecognitionLockChanged", locks: Array<RecognitionLock>, } | { "type": "PlaybackStateChanged", playback: PlaybackView, } | { "type": "VoiceprintsChanged", voiceprints: VoiceprintLibraryView, } | { "type": "UndoStateChanged", canUndo: boolean, canRedo: boolean, undoLabel: string | null, redoLabel: string | null, } | { "type": "FeatureStates", features: Array<FeatureEntry>, } | { "type": "AsrRecoveryCandidatesChanged", candidates: Array<AsrRecoveryCandidateView>, } | { "type": "Notice", level: NoticeLevel, code: string, message: string, } | { "type": "ProjectChanged", project: ProjectView, } | { "type": "InputDevicesChanged", devices: InputDevicesView, } | { "type": "AudioInspected", inspection: AudioInspectionView, } | { "type": "RecentProjectsChanged", projects: Array<RecentProjectView>, } | { "type": "ProjectSearchResults", query: string, results: Array<ProjectSearchResult>, } | { "type": "TextLocated", at: TextPos, position: SamplePos, } | { "type": "ChangeHistory", 
 /**
  * 絞った発話（無ければ全体）。
  */

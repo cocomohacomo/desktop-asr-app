@@ -207,7 +207,7 @@ Mock: `editing`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。キー操作: 波形で Shift+←→ で前後のチャンク境界にフォーカス、境界で Shift+↑↓ で仮境界を動かす（表示倍率の粒度、押し続けで段階的に加速、隣のチャンクの中に収める）。再認識でロック中の区間に接する境界は動かせない。確定（Shift+Enter、Enter も可）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。キー操作: 波形で Shift+←→ で前後のチャンク境界にフォーカス、境界で Shift+↑↓ で仮境界を動かす（表示倍率の粒度、押し続けで段階的に加速、隣のチャンクの中に収める）。再認識でロック中の区間に接する境界は動かせない。確定（Shift+Enter、Enter も可）: 既存の境界を動かす `MoveChunkBoundary { chunkId, edge, to }`（v0.50.0。通常の編集で、ロックしない）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
 | `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
 | `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
 | 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
@@ -265,6 +265,8 @@ Mock: `saving`。
 ### APP-13 Dictionary Library（P1）
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
+
+契約 v0.50.0: チャンクの端の移動・結合と再認識・カーソルの時刻（ADR-0002 I-19・I-20）。`MoveChunkBoundary { baseDocRevision, chunkId, edge: start | end, to }` は端を動かし、変わった発話を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。音声認識が使えなければ境界だけを動かし `boundaryNotRecognized`）。`JoinIntoChunk { baseDocRevision, segmentIds }` は選んだ発話とチャンクを 1 つにして再認識する。どちらも結果を含めて 1 回の Undo で戻る。`LocateText { at }` には `TextLocated { at, position }` で応える（時刻の無い文字は手前の時刻のある文字、発話の末尾は次の発話の始まり）。画面は再生位置を追わない。
 
 契約 v0.49.0: 分割とチャンクの連動・選択範囲の再認識（ADR-0002 I-16〜I-18）。`SplitSegment`・`BreakParagraph` は境界に掛かるチャンクも分け、両側を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。失敗は `splitRecognitionFailed`）。時刻の無い文字では近くの時刻で分け、`SplitTimeUndetermined` は使える時刻がひとつも無いときだけ。`JoinParagraph`・`MergeSegments` は一緒に分けたチャンクも戻す（分けた発話が 1 つに戻ると ID は新しくなる）。`ReRecognizeSelection { baseDocRevision, from, to }` は選んだ文字だけを認識し直す。発話ループの対象が編集で無くなっても再生を止めず、鳴っている所の発話を続ける（`playbackTargetRemoved` は廃止）。
 

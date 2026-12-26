@@ -58,9 +58,9 @@ export function ShortcutSettings({
   };
 
   // 割り当て中に Space を押している（別のキーと組み合わせるか、離したら Space だけ）。
-  const spaceDown = useRef(false);
+  const spaceDown = useRef<"Space" | "Shift+Space" | null>(null);
   const startCapture = (action: ShortcutAction, add: boolean) => {
-    spaceDown.current = false;
+    spaceDown.current = null;
     setProblem(null);
     setAdding(add);
     setCapturing(action);
@@ -100,18 +100,22 @@ export function ShortcutSettings({
         return;
       }
       const plain = comboFromEvent(event.nativeEvent);
-      if (plain === "Space") {
-        spaceDown.current = true;
+      if (plain === "Space" || plain === "Shift+Space") {
+        spaceDown.current ??= plain;
         return;
       }
-      assign(action, spaceDown.current ? spaceCombo(event.nativeEvent) : plain);
+      const held = spaceDown.current;
+      const combo = held && spaceCombo(event.nativeEvent);
+      const shift = combo && /[↑↓]$/.test(combo) && (held === "Shift+Space" || event.shiftKey);
+      assign(action, held ? (shift ? `Shift+${combo}` : combo) : plain);
     };
   const onCaptureUp =
     (action: ShortcutAction) => (event: KeyboardEvent<HTMLButtonElement>) => {
       event.preventDefault();
       if (event.code !== "Space" || !spaceDown.current) return;
-      spaceDown.current = false;
-      assign(action, "Space");
+      const held = spaceDown.current;
+      spaceDown.current = null;
+      if (held === "Space") assign(action, "Space");
     };
 
   const q = query.trim().toLowerCase();

@@ -127,6 +127,37 @@
   pointer-events: none;
 }
 
+/* カーソル直後の文字の開始位置。再生位置（青）と見分けられる細い線と、左端の印。 */
+.caretLine {
+  position: absolute;
+  right: 0;
+  left: var(--tl-label, 40px);
+  height: 0;
+  border-top: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.caretLine::before {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  border: 4px solid transparent;
+  border-left: 6px solid var(--accent);
+  content: "";
+}
+
+/* キーで仮に動かしているチャンクの端。 */
+.edgeLine {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  border-top: 2px solid var(--state-warning);
+  pointer-events: none;
+  z-index: 3;
+}
+
 /* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
 .boundary {
   position: absolute;
@@ -247,6 +278,7 @@
   left: 3px;
 }
 
+.compact .caretLine,
 .compact .playhead {
   left: 0;
 }

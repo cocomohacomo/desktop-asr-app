@@ -44,8 +44,10 @@ const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
   ["togglePlayback", "止めた所から再開 / 一時停止"],
   ["seekBack", "3 秒戻る"],
   ["seekForward", "3 秒進む"],
-  ["prevSegmentPlay", "前の発話を再生"],
-  ["nextSegmentPlay", "次の発話を再生"],
+  ["chunkEndEarlier", "チャンクの終了を前へ"],
+  ["chunkEndLater", "チャンクの終了を後ろへ"],
+  ["chunkStartEarlier", "チャンクの開始を前へ"],
+  ["chunkStartLater", "チャンクの開始を後ろへ"],
   ["slower", "0.1 倍遅く"],
   ["faster", "0.1 倍速く"],
   ["slowPlayback", "聞き直しの速さ / 1.0×"],
@@ -72,7 +74,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...k("renameSpeaker", "段落の話者名を直す"),
         ...k("loopFromCaret", "ここから発話をくり返し再生 / 停止"),
         ...k("playFromCaret", "ここから続けて再生 / 停止"),
-        ...fixed("Space を押したまま", "再生のキーを表示"),
+        ...fixed("Space を押したまま", "再生とチャンク境界のキーを表示"),
         ...fixed("Shift+Space", "空白を入力"),
         ...k("nextReview", "次の要確認箇所"),
         ...k("focusBoundary", "近くの境界を動かす"),
@@ -81,7 +83,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "range":
       return [
-        ...k("reRecognizeSelection", "選んだ文字を再認識"),
+        ...k("reRecognizeSelection", "選んだ文字を再認識（複数のチャンクなら1つに結合）"),
         ...fixed("Shift+Enter", "選択範囲の発話を結合"),
         ...k("commandMenu", "コマンドメニュー（右クリックでも開く）"),
         ...fixed("Alt+1〜9 / Alt+0", "範囲の発話に話者を割り当て / 未割当"),
@@ -125,7 +127,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "space":
       return SPACE_HINTS.flatMap(([action, label]) => {
-        const keys = bindings[action].filter((key) => /^space\+/i.test(key));
+        const keys = bindings[action].filter((key) => /^(shift\+)?space\+/i.test(key));
         return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
       });
     case "general":

@@ -60,6 +60,25 @@ export function rightOf(
   );
 }
 
+/**
+ * 範囲の再認識で 1 つに結合する発話。1 文字も入っていない両端の発話は除く。
+ * 発話かチャンクが 1 つなら空（結合しない）。
+ */
+export function joinedByRecognition(
+  doc: Pick<DocumentView, "segments">,
+  { start, end }: BodySpan,
+): SegmentView[] {
+  const ids = new Set(segmentsInSpan(doc.segments, { start, end }));
+  const chosen = doc.segments.filter(
+    (s) =>
+      ids.has(s.id) &&
+      !(s.id === end.segmentId && end.offset === 0) &&
+      !(s.id === start.segmentId && start.offset === graphemeLength(s.text)),
+  );
+  const chunks = new Set(chosen.flatMap((s) => s.chunkIds));
+  return chosen.length > 1 && chunks.size > 1 ? chosen : [];
+}
+
 /** キャレットの位置の、空の範囲。 */
 function caretSpan(segments: readonly SegmentView[], point: SegmentPoint): BodySpan | null {
   const text = segments.find((s) => s.id === point.segmentId)?.text ?? "";
@@ -309,7 +328,11 @@ export function bodyEditing({
   };
 
   /** 選んだ文字だけを認識し直す（選択はそのまま残す）。文字を選んでいなければ false。 */
-  const reRecognizeSelection = (): boolean => {
+  /**
+   * 選んだ範囲を認識し直す。発話とチャンクが 2 つ以上なら、それぞれ 1 つに結合して全体を認識し直す。
+   * `textOnly` なら結合せず、選んだ文字だけにする。
+   */
+  const reRecognizeSelection = (textOnly = false): boolean => {
     const points = selectionPoints();
     if (!points || window.getSelection()?.isCollapsed !== false) return false;
     if (readOnly) return true;
@@ -318,6 +341,21 @@ export function bodyEditing({
       const doc = docRef.current;
       const span = doc && selectionSpan(doc.segments, points.anchor, points.focus);
       if (!doc || !span) return null;
+      const joined = textOnly ? [] : joinedByRecognition(doc, span);
+      if (joined.length > 0) {
+        const index = doc.segments.indexOf(joined[0]!);
+        const result = await send({
+          type: "JoinIntoChunk",
+          baseDocRevision: doc.docRevision,
+          segmentIds: joined.map((s) => s.id),
+        });
+        if (result.status === "rejected") return null;
+        const merged = (await waitChanged(doc, joined.map((s) => s.id)))?.segments[index];
+        // 選んだ範囲の始まりへ。結果が届いても、文字の並びに合わせて残る。
+        const at = graphemeSlice(joined[0]!.text, 0, span.start.offset).length;
+        const codeUnit = joined[0]!.id === span.start.segmentId ? at : 0;
+        return merged ? { segmentId: merged.id, codeUnit } : null;
+      }
       await send({
         type: "ReRecognizeSelection",
         baseDocRevision: doc.docRevision,

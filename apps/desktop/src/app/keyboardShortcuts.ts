@@ -23,6 +23,10 @@ export type ShortcutAction =
   | "setLoopB"
   | "prevSegmentPlay"
   | "nextSegmentPlay"
+  | "chunkStartEarlier"
+  | "chunkStartLater"
+  | "chunkEndEarlier"
+  | "chunkEndLater"
   | "startRecognition"
   | "reRecognizeSelection"
   | "renameSpeaker"
@@ -186,13 +190,37 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     action: "prevSegmentPlay",
     label: "前の発話へ移って再生",
     category: "再生・認識",
-    defaults: ["Space+↑", "Alt+↑"],
+    defaults: ["Alt+↑"],
   },
   {
     action: "nextSegmentPlay",
     label: "次の発話へ移って再生",
     category: "再生・認識",
-    defaults: ["Space+↓", "Alt+↓"],
+    defaults: ["Alt+↓"],
+  },
+  {
+    action: "chunkStartEarlier",
+    label: "チャンクの開始を前へ動かして再認識",
+    category: "再生・認識",
+    defaults: ["Shift+Space+↑"],
+  },
+  {
+    action: "chunkStartLater",
+    label: "チャンクの開始を後ろへ動かして再認識",
+    category: "再生・認識",
+    defaults: ["Shift+Space+↓"],
+  },
+  {
+    action: "chunkEndEarlier",
+    label: "チャンクの終了を前へ動かして再認識",
+    category: "再生・認識",
+    defaults: ["Space+↑"],
+  },
+  {
+    action: "chunkEndLater",
+    label: "チャンクの終了を後ろへ動かして再認識",
+    category: "再生・認識",
+    defaults: ["Space+↓"],
   },
   {
     action: "slowPlayback",
@@ -232,7 +260,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   },
   {
     action: "reRecognizeSelection",
-    label: "選んだ文字を再認識",
+    label: "選んだ文字を再認識（複数のチャンクなら1つに結合）",
     category: "再生・認識",
     defaults: ["Alt+R"],
   },
@@ -473,7 +501,7 @@ export function bindingProblem(
     return `${combo} は OS 標準の「${reserved}」に使うため割り当てられません。`;
   const parts = key.split("+");
   const hasMod =
-    parts.includes("ctrl") || parts.includes("alt") || (parts[0] === "space" && parts.length > 1);
+    parts.includes("ctrl") || parts.includes("alt") || /^(shift\+)?space\+/.test(key);
   const base = parts[parts.length - 1] ?? "";
   if (!hasMod && base.length === 1) {
     return `${combo} は文字の入力に使うため、Ctrl・Alt・Space のどれかと組み合わせてください。`;
@@ -563,6 +591,7 @@ export function isBrowserKey(event: KeyEventLike): boolean {
 
 /** 押し続けている間、くり返してよい操作。 */
 export const REPEATABLE: ReadonlySet<ShortcutAction> = new Set([
+  "chunkStartEarlier", "chunkStartLater", "chunkEndEarlier", "chunkEndLater",
   "seekBack", "seekForward", "slower", "faster", "volumeUp", "volumeDown",
 ]);
 

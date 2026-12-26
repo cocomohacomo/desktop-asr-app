@@ -34,7 +34,7 @@ export interface CommandMenuProps {
   onVoiceprint: () => void;
   onMerge: () => void;
   /** 選んだ文字を認識し直す（文字を選んで開いたときだけ）。 */
-  onReRecognizeSelection?: () => void;
+  onReRecognizeSelection?: (textOnly: boolean) => void;
   /** 選んだ文字のコピー・切り取り（文字を選んで開いたときだけ）。 */
   onClipboard?: (action: "copy" | "cut") => void;
   onReRecognize: () => void;
@@ -118,14 +118,28 @@ export function CommandMenu(props: CommandMenuProps) {
   const noAudio = document.audio ? false : "音声がありません";
   const { onClipboard, onReRecognizeSelection } = props;
   if (onReRecognizeSelection) {
+    const blocked = editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false);
+    const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
+    const joins = count > 1 && chunks > 1;
+    if (joins) {
+      items.push({
+        key: "join-chunks",
+        section: "選んだ文字",
+        label: `${chunks} つのチャンクを 1 つに結合して再認識`,
+        text: "再認識 結合 チャンク 選択 範囲",
+        hint: props.keys.reRecognize,
+        disabled: blocked,
+        run: () => onReRecognizeSelection(false),
+      });
+    }
     items.push({
       key: "rerecognize-selection",
       section: "選んだ文字",
-      label: "選んだ文字を再認識",
+      label: joins ? "選んだ文字だけを再認識" : "選んだ文字を再認識",
       text: "再認識 選択 範囲",
-      hint: props.keys.reRecognize,
-      disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
-      run: onReRecognizeSelection,
+      ...(joins ? {} : { hint: props.keys.reRecognize }),
+      disabled: blocked,
+      run: () => onReRecognizeSelection(true),
     });
   }
   if (onClipboard) {

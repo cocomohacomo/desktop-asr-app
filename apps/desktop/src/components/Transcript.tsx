@@ -41,6 +41,7 @@ import { useCaretOperation } from "../app/useCaretOperation.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
 import { useDocumentUpdates } from "../app/useDocumentUpdates.ts";
 import { useDrafts } from "../app/useDrafts.ts";
+import { useCaretKeeper } from "../app/useCaretKeeper.ts";
 import { useInputGuard } from "../app/useInputGuard.ts";
 import { useNameEditing } from "../app/useNameEditing.ts";
 import { useTypewriter } from "../app/useTypewriter.ts";
@@ -68,7 +69,7 @@ export interface TranscriptApi {
   /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
   caretPosition: () => Promise<TextPos | null>;
   /** 選んだ文字を認識し直す。文字を選んでいなければ false。 */
-  reRecognizeSelection: () => boolean;
+  reRecognizeSelection: (textOnly?: boolean) => boolean;
 }
 
 export interface TranscriptProps {
@@ -216,6 +217,7 @@ export function Transcript({
     readOnly,
     holding,
   });
+  useCaretKeeper({ bodyRef, document, holding, restore: restorePoints });
   useInputGuard(bodyRef, (text) => editing.editSelection(text));
 
   const caret = useCaretOperation({

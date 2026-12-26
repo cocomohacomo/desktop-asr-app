@@ -75,9 +75,32 @@ describe("Space の単押しと組み合わせ", () => {
     const keys = new SpaceKey();
     expect(keys.keyDown(space(0, { isComposing: true }), true).type).toBe("pass");
     expect(keys.keyDown(space(0), false).type).toBe("pass");
-    expect(keys.keyDown(space(0, { shiftKey: true }), true).type).toBe("pass");
     expect(keys.keyDown(space(0, { ctrlKey: true }), true).type).toBe("pass");
     expect(keys.keyUp(space(50)).type).toBe("pass");
+  });
+
+  it("Shift+Space は離したとき・次の文字の前に空白になり、↑↓ と組み合わせたら入らない", () => {
+    const shift = { shiftKey: true };
+    const up = (at: number, more = {}) => ev("ArrowUp", "ArrowUp", at, more);
+    const keys = new SpaceKey();
+    expect(keys.keyDown(space(0, shift), true)).toEqual({ type: "hold", shifted: true });
+    expect(keys.keyUp(space(900, shift))).toEqual({ type: "blank", pass: false });
+
+    keys.keyDown(space(1000, shift), true);
+    expect(keys.keyDown(ev("a", "KeyA", 1050), true)).toEqual({ type: "blank", pass: true });
+    expect(keys.keyUp(space(1080)).type).toBe("pass");
+
+    keys.keyDown(space(2000, shift), true);
+    // Shift を先に離しても、始まりの操作のまま。
+    expect(keys.keyDown(up(2050), true)).toMatchObject({ combo: "Shift+Space+↑" });
+    keys.keyUp(up(2100));
+    expect(keys.keyUp(space(2150)).type).toBe("swallow");
+
+    // Space を先に押して、後から Shift を足してもよい。
+    keys.keyDown(space(3000), true);
+    expect(keys.keyDown(up(3050, shift), true)).toMatchObject({ combo: "Shift+Space+↑" });
+    keys.keyUp(up(3100));
+    expect(keys.keyDown(up(3150), true)).toMatchObject({ combo: "Space+↑" });
   });
 
   it("別の窓へ移ったら忘れ、戻った後のくり返しで始めない", () => {
@@ -106,7 +129,8 @@ describe("Space の割り当て", () => {
     expect(of("Space+Enter")).toBe("playFromCaret");
     expect(of("Space+P")).toBe("togglePlayback");
     expect(of("Space+←")).toBe("seekBack");
-    expect(of("Space+↓")).toBe("nextSegmentPlay");
+    expect(of("Space+↓")).toBe("chunkEndLater");
+    expect(of("Shift+Space+↑")).toBe("chunkStartEarlier");
     expect(of("Space+.")).toBe("faster");
     expect(of("Space+K")).toBe("none");
     expect(bindingProblem(bindings, "save", "Space+K")).toBeNull();
@@ -122,7 +146,7 @@ describe("Space の割り当て", () => {
     const bindings = resolveBindings();
     expect(usesSpace(bindings)).toBe(true);
     const without = Object.fromEntries(
-      Object.entries(bindings).map(([a, keys]) => [a, keys.filter((k) => !/^Space/.test(k))]),
+      Object.entries(bindings).map(([a, keys]) => [a, keys.filter((k) => !/^(Shift\+)?Space/.test(k))]),
     ) as typeof bindings;
     expect(usesSpace(without)).toBe(false);
   });
