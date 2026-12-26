@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { hostOf } from "./bodyCaret.ts";
 import { selectionPoints, type BodySelection } from "./documentSelection.ts";
 import { isTypingTarget, type Bindings } from "./keyboardShortcuts.ts";
-import { SpaceKey, isUnknownKey, usesSpace } from "./spaceKey.ts";
+import { MODIFIERS, SpaceKey, isUnknownKey, usesSpace } from "./spaceKey.ts";
 
 /** 日本語入力が入れる空白を、Space を離した後も止める時間（ミリ秒）。 */
 const LATE_INPUT_MS = 150;
@@ -53,6 +53,8 @@ export function useSpaceKey({
     let marking = 0;
     /** 直前の keydown が、日本語入力が受けたキー名の無いもの（変換中・修飾キー付きを除く）。 */
     let unknownAt: number | null = null;
+    /** 押している修飾キー。キー名の無い keydown には、修飾キーの印も付かない。 */
+    const modifiers = new Set<string>();
     /** 空白が本文に入る前に止めた。 */
     let blocked = false;
 
@@ -94,11 +96,14 @@ export function useSpaceKey({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (MODIFIERS.has(event.key)) modifiers.add(event.key);
       const usable = usableTarget(event.target) && usesSpace(latest.current.bindings);
+      // 離したことが届かなかった修飾キーは、印の付くキーが来たときに忘れる。
       const modified = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+      if (!modified && !isUnknownKey(event) && !MODIFIERS.has(event.key)) modifiers.clear();
       blocked = false;
       unknownAt =
-        isUnknownKey(event) && usable && !modified && !event.isComposing && !space.active
+        isUnknownKey(event) && usable && !modified && modifiers.size === 0 && !event.isComposing && !space.active
           ? event.timeStamp
           : null;
       const result = space.keyDown(event, usable);
@@ -116,6 +121,7 @@ export function useSpaceKey({
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
+      modifiers.delete(event.key);
       const result = space.keyUp(event);
       if (result.type === "pass") return;
       stop(event);
@@ -126,6 +132,7 @@ export function useSpaceKey({
       if (result.type === "combo") latest.current.onCombo(result.combo, false);
     };
     const onLeave = () => {
+      modifiers.clear();
       if (!space.active) return;
       space.reset();
       setHeld(false);

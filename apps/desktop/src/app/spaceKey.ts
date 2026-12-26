@@ -35,7 +35,7 @@ export type SpaceKeyResult =
 const PASS: SpaceKeyResult = { type: "pass" };
 const SWALLOW: SpaceKeyResult = { type: "swallow" };
 
-const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph", "CapsLock"]);
+export const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph", "CapsLock"]);
 
 /** 日本語入力がオンだと key が "Process" になるので、配列で変わらないキーは code でも読む。 */
 const BY_CODE: Record<string, string> = {
