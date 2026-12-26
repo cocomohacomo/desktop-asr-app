@@ -9,6 +9,7 @@ import type {
 import type { RefObject } from "react";
 import { changedPoint } from "./changedPoint.ts";
 import {
+  pointFromDom,
   segmentsInSpan,
   selectionPoints,
   selectionSpan,
@@ -292,5 +293,15 @@ export function bodyEditing({
     });
   };
 
-  return { editSelection, breakAtCaret, splitAtCaret, runHistory };
+  /** キャレット（範囲選択ならその始まり）の、打った文字を文書に入れた後の位置。本文に無ければ null。 */
+  const caretPosition = async (): Promise<TextPos | null> => {
+    const points = selectionPoints();
+    if (!points) return null;
+    const range = window.getSelection()!.getRangeAt(0);
+    const start = pointFromDom(range.startContainer, range.startOffset) ?? points.focus;
+    const at = await caretInDocument(start);
+    return at && { segmentId: at.segment.id, offset: at.offset };
+  };
+
+  return { caretPosition, editSelection, breakAtCaret, splitAtCaret, runHistory };
 }

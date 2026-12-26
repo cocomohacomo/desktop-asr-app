@@ -8,6 +8,7 @@ import {
   shortcutHints,
   type ShortcutContext,
 } from "../app/shortcutContext.ts";
+import { SPACE_HELD_EVENT } from "../app/useSpaceKey.ts";
 import { Button } from "./Button.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
@@ -40,9 +41,11 @@ export function ShortcutBar({ bindings, overrides, onCommand, onClose }: Shortcu
     };
     document.addEventListener("focusin", update);
     document.addEventListener("selectionchange", update);
+    document.addEventListener(SPACE_HELD_EVENT, update);
     return () => {
       document.removeEventListener("focusin", update);
       document.removeEventListener("selectionchange", update);
+      document.removeEventListener(SPACE_HELD_EVENT, update);
     };
   }, []);
 

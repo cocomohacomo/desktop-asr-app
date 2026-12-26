@@ -398,6 +398,14 @@ pub enum Command {
     SetLoopSegment {
         segment_id: Id16,
     },
+    /// 本文の文字の位置の音から鳴らす（Space）。ループは `loopMode` にし、`Segment` なら終わりまで
+    /// 鳴らした後は発話の先頭からくり返す。その文字に時刻が無ければ、同じ発話の手前で時刻のある
+    /// 文字から、発話の末尾なら発話の先頭から鳴らす。
+    #[serde(rename_all = "camelCase")]
+    PlayFromText {
+        at: TextPos,
+        loop_mode: LoopMode,
+    },
     /// 再生中は位置を移し、止まっている・一時停止中は次に鳴らす位置にする（ループの中に収める）。
     Seek {
         position: SamplePos,

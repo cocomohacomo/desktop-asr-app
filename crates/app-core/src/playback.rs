@@ -12,7 +12,7 @@
 //! - 録音中は再生しない（録音中の音声範囲は確定していないため, 16.22.4 #22 の簡略化）。
 use contract::{
     CommandResult, CoreEvent, Id16, LoopMode, NoticeLevel, PlaybackMode, PlaybackView, RejectCode,
-    SamplePos, StreamEvent,
+    SamplePos, StreamEvent, TextPos,
 };
 use domain::{SampleRange, SegmentId};
 
@@ -298,6 +298,59 @@ impl Core {
                 }])
             }
         }
+    }
+
+    /// 本文の文字の位置の音から鳴らす。再生中でも、その位置から鳴らし直す。
+    pub fn play_from_text(&mut self, at: &TextPos, mode: LoopMode) -> Outcome {
+        let Some(segment) =
+            SegmentId::parse(&at.segment_id.0).filter(|s| self.document().segment(*s).is_some())
+        else {
+            return rejected(RejectCode::NoTargetSegment, "発話が見つかりません。");
+        };
+        let source = match self.playable_source() {
+            Ok(source) => source,
+            Err(outcome) => return outcome,
+        };
+        if let Err(outcome) = self.segment_range(segment) {
+            return outcome;
+        }
+        let before = self.playback.segment.replace(segment);
+        let span = match self.loop_span(mode) {
+            Ok(span) => span,
+            Err(outcome) => {
+                self.playback.segment = before;
+                return outcome;
+            }
+        };
+        let position = span.clamp(self.text_position(segment, at.offset as usize));
+        self.playback.loop_mode = mode;
+        self.playback.mode = PlaybackMode::Playing;
+        self.playback.span = Some(span);
+        self.playback.position = Some(position);
+        self.playback.cue = None;
+        self.accepted(vec![PlaybackAction::Play {
+            source,
+            range: span,
+            at: position,
+        }])
+    }
+
+    /// 発話の `offset` 文字目の音の位置。時刻の無い文字は、手前で時刻のある文字の位置
+    /// （無ければ発話の先頭。推測しない）。末尾の後ろには文字が無いので発話の先頭。
+    fn text_position(&self, segment: SegmentId, offset: usize) -> u64 {
+        let Some(segment) = self.document().segment(segment) else {
+            return 0;
+        };
+        let range = segment.range();
+        segment
+            .chars()
+            .get(..=offset)
+            .and_then(|chars| chars.iter().rev().find_map(|c| c.alignment))
+            .map_or(range.start().0, |a| {
+                a.start
+                    .0
+                    .clamp(range.start().0, range.end().0.saturating_sub(1))
+            })
     }
 
     /// 再生中なら、鳴らす範囲を `span` に差し替える（今の位置が外れるなら範囲の先頭から）。

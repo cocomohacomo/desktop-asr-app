@@ -648,6 +648,27 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      if (command.type === "PlayFromText") {
+        const segment = document.segments.find((s) => s.id === command.at.segmentId);
+        const before = playback;
+        playback = { ...playback, segmentId: command.at.segmentId };
+        const span = segment && loopSpan(command.loopMode);
+        if (!segment || !span) {
+          playback = before;
+          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+        }
+        // 文字ごとの時刻は持たないので、文字の位置で割り振る。
+        const { length } = graphemes(segment.text);
+        const offset = command.at.offset < length ? command.at.offset : 0;
+        const at = segment.start + ((segment.end - segment.start) * offset) / length;
+        playbackPosition = Math.min(Math.max(Math.round(at), span.start), span.end - 1);
+        const was = playback.mode;
+        playback = { ...playback, mode: "playing", cue: null, loopMode: command.loopMode };
+        if (was !== "playing") startPlaybackStreams();
+        emitPlayback();
+        return { status: "accepted" };
+      }
+
       if (command.type === "Seek") {
         const span =
           playback.mode === "playing"

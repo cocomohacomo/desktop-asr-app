@@ -1,5 +1,5 @@
 import type { Command, CommandResult, KeyBinding } from "@desktop-asr/contract";
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   FIXED_SHORTCUTS,
   SHORTCUT_ACTIONS,
@@ -11,6 +11,7 @@ import {
   type ShortcutAction,
   type ShortcutCategory,
 } from "../app/keyboardShortcuts.ts";
+import { spaceCombo } from "../app/spaceKey.ts";
 import { Button } from "./Button.tsx";
 import styles from "./ShortcutSettings.module.css";
 
@@ -56,6 +57,33 @@ export function ShortcutSettings({
     setProblem(result.status === "rejected" ? result.message : null);
   };
 
+  // 割り当て中に Space を押している（別のキーと組み合わせるか、離したら Space だけ）。
+  const spaceDown = useRef(false);
+  const startCapture = (action: ShortcutAction, add: boolean) => {
+    spaceDown.current = false;
+    setProblem(null);
+    setAdding(add);
+    setCapturing(action);
+  };
+
+  const assign = (action: ShortcutAction, combo: string | null) => {
+    if (!combo) return;
+    const reason = bindingProblem(bindings, action, combo);
+    if (reason) {
+      setProblem(reason);
+      return;
+    }
+    setCapturing(null);
+    const current = bindings[action];
+    if (adding && current.some((k) => k.toLowerCase() === combo.toLowerCase())) {
+      return;
+    }
+    void save({
+      ...bindings,
+      [action]: adding ? [...current, combo] : [combo],
+    });
+  };
+
   const onCapture =
     (action: ShortcutAction) => (event: KeyboardEvent<HTMLButtonElement>) => {
       // 割り当て中のキーはアプリの操作に使わない。
@@ -71,25 +99,19 @@ export function ShortcutSettings({
         setProblem(null);
         return;
       }
-      const combo = comboFromEvent(event.nativeEvent);
-      if (!combo) return;
-      const reason = bindingProblem(bindings, action, combo);
-      if (reason) {
-        setProblem(reason);
+      const plain = comboFromEvent(event.nativeEvent);
+      if (plain === "Space") {
+        spaceDown.current = true;
         return;
       }
-      setCapturing(null);
-      const current = bindings[action];
-      if (
-        adding &&
-        current.some((k) => k.toLowerCase() === combo.toLowerCase())
-      ) {
-        return;
-      }
-      void save({
-        ...bindings,
-        [action]: adding ? [...current, combo] : [combo],
-      });
+      assign(action, spaceDown.current ? spaceCombo(event.nativeEvent) : plain);
+    };
+  const onCaptureUp =
+    (action: ShortcutAction) => (event: KeyboardEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      if (event.code !== "Space" || !spaceDown.current) return;
+      spaceDown.current = false;
+      assign(action, "Space");
     };
 
   const q = query.trim().toLowerCase();
@@ -187,6 +209,7 @@ export function ShortcutSettings({
                         className={styles.capture}
                         autoFocus
                         onKeyDown={onCapture(def.action)}
+                        onKeyUp={onCaptureUp(def.action)}
                         onBlur={() => setCapturing(null)}
                       >
                         キーを押してください（Esc で取消）
@@ -201,20 +224,12 @@ export function ShortcutSettings({
                               : undefined
                           }
                           aria-label={`${def.label}にキーを追加`}
-                          onClick={() => {
-                            setProblem(null);
-                            setAdding(true);
-                            setCapturing(def.action);
-                          }}
+                          onClick={() => startCapture(def.action, true)}
                         >
                           追加
                         </Button>
                         <Button
-                          onClick={() => {
-                            setProblem(null);
-                            setAdding(false);
-                            setCapturing(def.action);
-                          }}
+                          onClick={() => startCapture(def.action, false)}
                           aria-label={`${def.label}のキーを変更`}
                         >
                           変更

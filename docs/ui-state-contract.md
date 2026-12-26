@@ -173,9 +173,11 @@ Mock: `recording`, `partialStorm`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Header / Playback` | 3 秒戻る・再生/一時停止・3 秒進む・停止、ループ（なし / 発話 / A-B）と A・B の点、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート）。再生中の発話は本文で印を付けて見える所へ寄せるが、キャレットは動かさない | `SetPlaybackMode`（`stop` / `playing` / `paused`）, `SetLoop`, `SetLoopPoints`, `Seek`, `SetRate`, `SetVolume` |
+| `Header / Playback` | 3 秒戻る・再生/一時停止・3 秒進む・停止、ループ（なし / 発話 / A-B）と A・B の点、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート）。再生中の発話は本文で印を付けて見える所へ寄せるが、キャレットは動かさない | `SetPlaybackMode`（`stop` / `playing` / `paused`）, `SetLoop`, `SetLoopPoints`, `PlayFromText`, `Seek`, `SetRate`, `SetVolume` |
 | `Editor / Transcript` | 再生中Segmentの識別表示 | キャレットが別Segmentへ移動 → `SetLoopSegment`（同一Segment内では送らない） |
 | `Editor / Waveform` | 再生ヘッド（Stream `PlaybackPosition`）。独立状態では範囲外を示す控えめな表示 | `Seek` |
+
+契約 v0.48.0: `PlayFromText { at, loopMode }` は、本文の文字の位置の音から鳴らす（Space・Space+Enter）。`loopMode` が `segment` なら終わりまで鳴らした後は発話の先頭からくり返す。文字に時刻が無ければ、同じ発話の手前で時刻のある文字から（無ければ発話の先頭から）、発話の末尾なら発話の先頭から鳴らす。UI は打った文字を文書に入れてから送る。
 
 拒否: `NoValidTime`（時間範囲が無効なSegment。隣のSegmentへ自動で移らない）、`Locked`（再認識対象）。
 

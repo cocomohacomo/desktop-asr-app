@@ -4,7 +4,7 @@ import type { Bindings, ShortcutAction } from "./keyboardShortcuts.ts";
  * ショートカットの表示（画面下, v3.0）で出す、いまフォーカスのある場所でよく使うキー。
  * 場所は `data-shortcut-context`（メニュー・名前欄・検索バー）、境界のつまみ、本文から決める。
  */
-export type ShortcutContext = "text" | "range" | "name" | "boundary" | "find" | "menu" | "general";
+export type ShortcutContext = "text" | "range" | "name" | "boundary" | "find" | "menu" | "space" | "general";
 
 export const CONTEXT_LABEL: Record<ShortcutContext, string> = {
   text: "本文",
@@ -13,6 +13,7 @@ export const CONTEXT_LABEL: Record<ShortcutContext, string> = {
   boundary: "タイムラインの境界",
   find: "本文内の検索",
   menu: "コマンドメニュー",
+  space: "Space を押している間",
   general: "編集画面",
 };
 
@@ -21,6 +22,7 @@ export function shortcutContextOf(
   active: Element | null,
   selection: Pick<Selection, "isCollapsed" | "rangeCount"> | null,
 ): ShortcutContext {
+  if (active?.ownerDocument.documentElement.hasAttribute("data-space-held")) return "space";
   const marked = active?.closest<HTMLElement>("[data-shortcut-context]")?.dataset
     .shortcutContext;
   if (marked === "name" || marked === "find" || marked === "menu") return marked;
@@ -36,6 +38,24 @@ export interface ShortcutHint {
   label: string;
 }
 
+/** Space を押している間に出すキー。 */
+const SPACE_HINTS: readonly (readonly [ShortcutAction, string])[] = [
+  ["playFromCaret", "ここから続けて再生 / 停止"],
+  ["togglePlayback", "止めた所から再開 / 一時停止"],
+  ["seekBack", "3 秒戻る"],
+  ["seekForward", "3 秒進む"],
+  ["prevSegmentPlay", "前の発話を再生"],
+  ["nextSegmentPlay", "次の発話を再生"],
+  ["slower", "0.1 倍遅く"],
+  ["faster", "0.1 倍速く"],
+  ["slowPlayback", "聞き直しの速さ / 1.0×"],
+  ["cyclePlaybackMode", "ループを切り替え"],
+  ["setLoopA", "A を置く"],
+  ["setLoopB", "B を置く"],
+  ["volumeUp", "音量を上げる"],
+  ["volumeDown", "音量を下げる"],
+];
+
 /** 場所ごとのよく使うキー。変更できる操作は今の割り当てを引く（割り当てが無ければ出さない）。 */
 export function shortcutHints(context: ShortcutContext, bindings: Bindings): ShortcutHint[] {
   const k = (action: ShortcutAction, label: string): ShortcutHint[] =>
@@ -50,11 +70,10 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...k("commandMenu", "コマンドメニュー（話者・提案・操作）"),
         ...fixed("Alt+1〜9 / Alt+0", "話者を割り当て / 未割当"),
         ...k("renameSpeaker", "段落の話者名を直す"),
-        ...k("togglePlayback", "ここから再生 / 停止"),
-        ...k("prevSegmentPlay", "前の発話を再生"),
-        ...k("nextSegmentPlay", "次の発話を再生"),
-        ...k("seekBack", "3 秒戻る"),
-        ...k("seekForward", "3 秒進む"),
+        ...k("loopFromCaret", "ここから発話をくり返し再生 / 停止"),
+        ...k("playFromCaret", "ここから続けて再生 / 停止"),
+        ...fixed("Space を押したまま", "再生のキーを表示"),
+        ...fixed("Shift+Space", "空白を入力"),
         ...k("nextReview", "次の要確認箇所"),
         ...k("focusBoundary", "近くの境界を動かす"),
         ...k("findInText", "本文内を検索"),
@@ -85,7 +104,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Enter", "確定（チャンク境界は前後を再認識）"),
         ...fixed("Esc", "取消（もう一度で本文へ）"),
         ...fixed("Ctrl+= / Ctrl+- / Ctrl+0", "拡大 / 縮小 / 元に戻す"),
-        ...k("togglePlayback", "再生 / 停止"),
+        ...k("loopFromCaret", "発話をくり返し再生 / 停止"),
       ];
     case "find":
       return [
@@ -103,12 +122,17 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("Alt+1〜9 / Alt+0", "話者を割り当て"),
         ...fixed("Esc", "閉じて本文へ"),
       ];
+    case "space":
+      return SPACE_HINTS.flatMap(([action, label]) => {
+        const keys = bindings[action].filter((key) => /^space\+/i.test(key));
+        return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
+      });
     case "general":
       return [
         ...k("save", "保存"),
         ...k("undo", "元に戻す"),
         ...k("redo", "やり直す"),
-        ...k("togglePlayback", "再生 / 停止"),
+        ...k("loopFromCaret", "発話をくり返し再生 / 停止"),
         ...k("findInText", "本文内を検索"),
         ...k("searchHistory", "検索履歴"),
         ...k("home", "ワークスペース"),

@@ -13,6 +13,8 @@ export type ShortcutAction =
   | "undo"
   | "redo"
   | "home"
+  | "loopFromCaret"
+  | "playFromCaret"
   | "togglePlayback"
   | "cyclePlaybackMode"
   | "seekBack"
@@ -40,6 +42,10 @@ export type ShortcutAction =
   | "replaceInText"
   | "copyAll"
   | "slowPlayback"
+  | "slower"
+  | "faster"
+  | "volumeUp"
+  | "volumeDown"
   | "toggleTheme"
   | "focusMode";
 
@@ -128,58 +134,94 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["F2"],
   },
   {
-    action: "togglePlayback",
-    label: "再生 / 一時停止（キャレットの発話から。再開は少し戻す。Space は入力中以外）",
+    action: "loopFromCaret",
+    label: "カーソル位置の音から発話をくり返し再生 / 停止",
     category: "再生・認識",
-    defaults: ["Alt+P", "Space"],
+    defaults: ["Space"],
+  },
+  {
+    action: "playFromCaret",
+    label: "カーソル位置の音から続けて再生（くり返さない）/ 停止",
+    category: "再生・認識",
+    defaults: ["Space+Enter"],
+  },
+  {
+    action: "togglePlayback",
+    label: "止めた所から再開 / 一時停止（再開は少し戻す）",
+    category: "再生・認識",
+    defaults: ["Space+P", "Alt+P"],
   },
   {
     action: "cyclePlaybackMode",
     label: "ループを切り替え（なし → 発話 → A-B）",
     category: "再生・認識",
-    defaults: ["Alt+L"],
+    defaults: ["Space+L", "Alt+L"],
   },
   {
     action: "seekBack",
     label: "3 秒戻る",
     category: "再生・認識",
-    defaults: ["Ctrl+["],
+    defaults: ["Space+←", "Ctrl+["],
   },
   {
     action: "seekForward",
     label: "3 秒進む",
     category: "再生・認識",
-    defaults: ["Ctrl+]"],
+    defaults: ["Space+→", "Ctrl+]"],
   },
   {
     action: "setLoopA",
     label: "A-B ループの A を今の位置に置く",
     category: "再生・認識",
-    defaults: ["Alt+["],
+    defaults: ["Space+[", "Alt+["],
   },
   {
     action: "setLoopB",
     label: "A-B ループの B を今の位置に置く",
     category: "再生・認識",
-    defaults: ["Alt+]"],
+    defaults: ["Space+]", "Alt+]"],
   },
   {
     action: "prevSegmentPlay",
     label: "前の発話へ移って再生",
     category: "再生・認識",
-    defaults: ["Alt+↑"],
+    defaults: ["Space+↑", "Alt+↑"],
   },
   {
     action: "nextSegmentPlay",
     label: "次の発話へ移って再生",
     category: "再生・認識",
-    defaults: ["Alt+↓"],
+    defaults: ["Space+↓", "Alt+↓"],
   },
   {
     action: "slowPlayback",
     label: "聞き直しの速さに切り替え / 1.0× に戻す",
     category: "再生・認識",
-    defaults: ["Ctrl+Shift+Space"],
+    defaults: ["Space+/", "Ctrl+Shift+Space"],
+  },
+  {
+    action: "slower",
+    label: "再生を 0.1 倍遅くする",
+    category: "再生・認識",
+    defaults: ["Space+,"],
+  },
+  {
+    action: "faster",
+    label: "再生を 0.1 倍速くする",
+    category: "再生・認識",
+    defaults: ["Space+."],
+  },
+  {
+    action: "volumeUp",
+    label: "音量を 5% 上げる",
+    category: "再生・認識",
+    defaults: ["Space+PageUp"],
+  },
+  {
+    action: "volumeDown",
+    label: "音量を 5% 下げる",
+    category: "再生・認識",
+    defaults: ["Space+PageDown"],
   },
   {
     action: "focusBoundary",
@@ -299,6 +341,7 @@ export const FIXED_SHORTCUTS: readonly {
     label: "確定して前後を再認識 / 取消（もう一度で本文へ）",
     category: "再生・認識",
   },
+  { keys: "Shift+Space（本文）", label: "空白を入力する", category: "編集" },
   { keys: "Tab", label: "フォーカス移動", category: "表示" },
   {
     keys: "Ctrl+ホイール / Ctrl+= / Ctrl+- / Ctrl+0",
@@ -422,10 +465,11 @@ export function bindingProblem(
   if (reserved)
     return `${combo} は OS 標準の「${reserved}」に使うため割り当てられません。`;
   const parts = key.split("+");
-  const hasMod = parts.includes("ctrl") || parts.includes("alt");
+  const hasMod =
+    parts.includes("ctrl") || parts.includes("alt") || (parts[0] === "space" && parts.length > 1);
   const base = parts[parts.length - 1] ?? "";
   if (!hasMod && base.length === 1) {
-    return `${combo} は文字の入力に使うため、Ctrl か Alt と組み合わせてください。`;
+    return `${combo} は文字の入力に使うため、Ctrl・Alt・Space のどれかと組み合わせてください。`;
   }
   for (const def of SHORTCUT_ACTIONS) {
     if (def.action === action) continue;
@@ -444,7 +488,14 @@ export function shortcutActionFromEvent(
   event: KeyEventLike,
   bindings: Bindings = resolveBindings(),
 ): ShortcutAction | "none" {
-  const combo = comboFromEvent(event);
+  return shortcutActionOf(comboFromEvent(event), bindings);
+}
+
+/** キーの表記（`Ctrl+S`・`Space+L` など）に割り当てた操作。 */
+export function shortcutActionOf(
+  combo: string | null,
+  bindings: Bindings,
+): ShortcutAction | "none" {
   if (!combo) return "none";
   const key = norm(combo);
   for (const def of SHORTCUT_ACTIONS) {
@@ -502,6 +553,11 @@ export function isBrowserKey(event: KeyEventLike): boolean {
   const combo = comboFromEvent(event);
   return combo !== null && BROWSER_KEYS.has(norm(combo));
 }
+
+/** 押し続けている間、くり返してよい操作。 */
+export const REPEATABLE: ReadonlySet<ShortcutAction> = new Set([
+  "seekBack", "seekForward", "slower", "faster", "volumeUp", "volumeDown",
+]);
 
 /** 入力中でも効かせてよい組み合わせ（Ctrl・Alt 付き、またはファンクションキー）。 */
 export function isCommandCombo(event: KeyEventLike): boolean {

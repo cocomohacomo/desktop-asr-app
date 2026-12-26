@@ -930,6 +930,13 @@ impl Actor {
                 let outcome = self.core.set_loop_segment(segment_id);
                 self.finish_playback(outcome)
             }
+            Command::PlayFromText { at, loop_mode } => {
+                if self.services.player.is_none() {
+                    return unavailable("再生機能がありません（再生デバイスがありません）。");
+                }
+                let outcome = self.core.play_from_text(at, *loop_mode);
+                self.finish_playback(outcome)
+            }
             Command::Seek { position } => {
                 let outcome = self.core.seek(*position);
                 self.show_resting_position(&outcome.0);

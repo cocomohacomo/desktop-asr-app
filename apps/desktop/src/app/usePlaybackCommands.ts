@@ -1,5 +1,5 @@
-import type { SegmentView } from "@desktop-asr/contract";
-import { useEffect, useRef } from "react";
+import type { LoopMode, SegmentView, TextPos } from "@desktop-asr/contract";
+import { useEffect, useRef, type RefObject } from "react";
 import { hasLoopPoints, nextLoopMode } from "./playbackMode.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
@@ -11,11 +11,17 @@ export function usePlaybackCommands({
   stream,
   segments,
   activeSegmentId,
+  caretPosition,
+  spaceHeld,
 }: {
   session: DocumentSession;
   stream: StreamStore;
   segments: readonly SegmentView[];
   activeSegmentId: string | null;
+  /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
+  caretPosition: () => Promise<TextPos | null>;
+  /** Space で再生を操作している途中（この間の入力では再生を止めない）。 */
+  spaceHeld: RefObject<boolean>;
 }) {
   const hasAudio = Boolean(session.document?.audio);
   const playing = session.playback?.mode === "playing";
@@ -52,6 +58,26 @@ export function usePlaybackCommands({
     }
     const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
     if (result.status === "rejected") session.notify(result.message);
+  };
+  /** カーソル位置の音から鳴らす。`segment` なら 2 周目からは発話の先頭からくり返す。 */
+  const playFromCaret = async (loopMode: LoopMode) => {
+    if (!hasAudio) return;
+    const segmentId = activeSegmentId ?? segments[0]?.id;
+    const at = (await caretPosition()) ?? (segmentId ? { segmentId, offset: 0 } : null);
+    if (!at) return;
+    const result = await session.run({ type: "PlayFromText", at, loopMode });
+    if (result.status === "rejected") session.notify(result.message);
+  };
+  /** Space: カーソル位置から発話をくり返す / 止める。 */
+  const toggleLoopFromCaret = () => {
+    if (playing) stopPlayback();
+    else void playFromCaret("segment");
+  };
+  /** Space+Enter: カーソル位置から続けて鳴らす / 止める。くり返している間なら、そのまま先へ続ける。 */
+  const togglePlayFromCaret = () => {
+    if (!playing) void playFromCaret("off");
+    else if (session.playback?.loopMode === "off") stopPlayback();
+    else void session.run({ type: "SetLoop", mode: "off" });
   };
   const togglePlay = (segmentId: string | null = activeSegmentId) => {
     if (playing) stopPlayback();
@@ -99,6 +125,14 @@ export function usePlaybackCommands({
     void session.run({ type: "SetRate", rate: next });
     session.notify(next === 1 ? "等速で再生します" : `${next} 倍速で再生します`);
   };
+  const stepRate = (step: -1 | 1) => {
+    const next = Math.round((session.playback?.rate ?? 1) * 10 + step) / 10;
+    void session.run({ type: "SetRate", rate: Math.min(5, Math.max(0.5, next)) });
+  };
+  const stepVolume = (step: -1 | 1) => {
+    const next = Math.round((session.playback?.volume ?? 1) * 20 + step) / 20;
+    void session.run({ type: "SetVolume", volume: Math.min(1, Math.max(0, next)) });
+  };
   // 打ち込むあいだは再生を止める（設定「編集と再生」）。
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -106,7 +140,7 @@ export function usePlaybackCommands({
   stopPlaybackRef.current = stopPlayback;
   useEffect(() => {
     const onBeforeInput = (event: Event) => {
-      if (!playingRef.current || !getUiPrefs().assist.pauseWhileTyping) return;
+      if (spaceHeld.current || !playingRef.current || !getUiPrefs().assist.pauseWhileTyping) return;
       const target = event.target as Element | null;
       if (!target?.closest?.("[data-segment-text]")) return;
       stopPlaybackRef.current();
@@ -117,7 +151,7 @@ export function usePlaybackCommands({
       window.removeEventListener("beforeinput", onBeforeInput, true);
       window.removeEventListener("compositionstart", onBeforeInput, true);
     };
-  }, []);
+  }, [spaceHeld]);
 
   const cycleLoopMode = () => {
     const next = nextLoopMode(session.playback?.loopMode ?? "off", hasLoopPoints(session.playback));
@@ -129,10 +163,14 @@ export function usePlaybackCommands({
   return {
     playing,
     playFromSegment,
+    toggleLoopFromCaret,
+    togglePlayFromCaret,
     togglePlay,
     seekBy,
     setLoopPoint,
     toggleSlowPlayback,
+    stepRate,
+    stepVolume,
     cycleLoopMode,
   };
 }

@@ -3,6 +3,7 @@ import type {
   CommandResult,
   DocumentView,
   PartialView,
+  TextPos,
 } from "@desktop-asr/contract";
 import {
   useEffect,
@@ -61,6 +62,10 @@ export interface TranscriptApi {
   selection: () => (BodySelection & { text: string }) | null;
   /** 選択を置いて本文にフォーカスを移す。 */
   select: (selection: BodySelection) => void;
+  /** 選択・キャレットだけを戻す（画面は動かさない）。 */
+  restore: (selection: BodySelection) => void;
+  /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
+  caretPosition: () => Promise<TextPos | null>;
 }
 
 export interface TranscriptProps {
@@ -249,6 +254,8 @@ export function Transcript({
         }
         return { ...points, text: singleLine(hostTexts(root).map((n) => n.data).join("")) };
       },
+      restore: restorePoints,
+      caretPosition: editing.caretPosition,
       select: (selection) => {
         crossSelection.exit();
         restorePoints(selection);

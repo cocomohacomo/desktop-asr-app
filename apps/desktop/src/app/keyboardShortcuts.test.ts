@@ -62,7 +62,7 @@ describe("keyboardShortcuts", () => {
         shiftKey: false,
         altKey: false,
       }),
-    ).toBe("togglePlayback");
+    ).toBe("loopFromCaret");
     expect(
       shortcutActionFromEvent({
         key: "1",

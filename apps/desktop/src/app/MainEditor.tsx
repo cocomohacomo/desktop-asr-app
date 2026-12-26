@@ -52,7 +52,10 @@ import {
   isRedoableTarget,
   isCommandCombo,
   isTypingTarget,
+  REPEATABLE,
+  comboFromEvent,
   shortcutActionFromEvent,
+  shortcutActionOf,
   speakerDigitFromEvent,
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
@@ -61,6 +64,7 @@ import { exportCommands, type AskExportPath } from "./exportCommands.ts";
 import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
 import { SaveBannerView, useSaveBanner } from "./SaveBanner.tsx";
 import { useFindReplace } from "./useFindReplace.ts";
+import { useSpaceKey } from "./useSpaceKey.ts";
 import { usePlaybackCommands } from "./usePlaybackCommands.ts";
 import { useProofreading } from "./useProofreading.ts";
 import { useSpeakerCommands } from "./useSpeakerCommands.ts";
@@ -296,7 +300,15 @@ export function MainEditor({
     pendingRename,
     closeRename,
   } = useSpeakerCommands({ latestDocument, locked, run: session.run, runOnText });
-  const playback = usePlaybackCommands({ session, stream, segments, activeSegmentId });
+  const spaceHeld = useRef(false);
+  const playback = usePlaybackCommands({
+    session,
+    stream,
+    segments,
+    activeSegmentId,
+    caretPosition: () => textApi.current?.caretPosition() ?? Promise.resolve(null),
+    spaceHeld,
+  });
   const { playing } = playback;
   const proofreading = useProofreading({
     segments,
@@ -395,6 +407,20 @@ export function MainEditor({
         return;
       case "home":
         onGoHome();
+        return;
+      case "loopFromCaret":
+        playback.toggleLoopFromCaret();
+        return;
+      case "playFromCaret":
+        playback.togglePlayFromCaret();
+        return;
+      case "slower":
+      case "faster":
+        playback.stepRate(action === "slower" ? -1 : 1);
+        return;
+      case "volumeUp":
+      case "volumeDown":
+        playback.stepVolume(action === "volumeDown" ? -1 : 1);
         return;
       case "togglePlayback":
         playback.togglePlay();
@@ -501,8 +527,20 @@ export function MainEditor({
     }
   };
 
+  useSpaceKey({
+    bindings,
+    heldRef: spaceHeld,
+    restore: (selection) => textApi.current?.restore(selection),
+    onCombo: (combo, repeat) => {
+      const action = shortcutActionOf(combo, bindings);
+      if (action !== "none" && (!repeat || REPEATABLE.has(action))) runShortcut(action);
+    },
+  });
+
   commandsRef.current = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
+    // Space は useSpaceKey が扱う。ここへ届くのは、ダイアログのボタンや入力欄の Space。
+    if (comboFromEvent(event) === "Space") return;
     const typing = isTypingTarget(event.target);
     // Alt+0〜9: 話者の割り当て（話者メニューに出る番号）。
     const digit = speakerDigitFromEvent(event);

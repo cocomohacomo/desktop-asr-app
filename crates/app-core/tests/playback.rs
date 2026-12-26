@@ -18,7 +18,7 @@ use asr_adapter::{AsrEvent, Delivery, EventKind};
 use audio::{OutputSink, Player};
 use contract::{
     Command, CommandResult, CoreEvent, Id16, LoopMode, PlaybackMode, PlaybackView, RejectCode,
-    StreamEvent,
+    StreamEvent, TextPos,
 };
 use domain::testing::SequentialIdSource;
 use domain::{SampleRate, TranscriptDocument};
@@ -65,12 +65,17 @@ impl Recognizer for TwoUtterances {
     }
     fn finish(&self) -> Result<(), String> {
         if let Some(sink) = self.0.lock().unwrap().as_mut() {
-            for (text, t0, t1) in [("一つ目", 0.5, 1.0), ("二つ目", 1.25, 1.75)] {
+            for (text, t0, t1, char_times) in [
+                ("一つ目", 0.5, 1.0, vec![]),
+                ("二つ目", 1.25, 1.75, vec![1.25, 1.45, 1.6]),
+            ] {
                 sink(Delivery::Event(AsrEvent {
                     t0,
                     t1,
                     speech_t0: t0,
                     speech_t1: t1,
+                    raw_text: Some(text.into()),
+                    char_times,
                     ..AsrEvent::new(EventKind::Final, text)
                 }));
             }
@@ -325,6 +330,68 @@ fn segment_loop_follows_the_caret() {
     let stopped = sink.heard.lock().unwrap().len();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(sink.heard.lock().unwrap().len(), stopped);
+}
+
+/// Space: 本文の文字の位置から鳴らし始め、2 周目からは発話の先頭からくり返す。
+#[test]
+fn play_from_text_starts_at_the_char_and_loops_the_segment() {
+    let Setup {
+        handle,
+        events,
+        sink,
+        segments,
+        ..
+    } = setup("from-text");
+    let play = |segment: &Id16, offset, loop_mode| {
+        handle.execute(Command::PlayFromText {
+            at: TextPos {
+                segment_id: segment.clone(),
+                offset,
+            },
+            loop_mode,
+        })
+    };
+    // 1.6 秒 = 25600 の「目」から、1.25〜1.75 秒の発話を回る。
+    assert_eq!(
+        play(&segments[1], 2, LoopMode::Segment),
+        CommandResult::Accepted
+    );
+    let playback = playback_state(&events);
+    assert_eq!(playback.mode, PlaybackMode::Playing);
+    assert_eq!(playback.loop_mode, LoopMode::Segment);
+    assert_eq!(playback.segment_id, Some(segments[1].clone()));
+    std::thread::sleep(Duration::from_millis(500));
+    let heard: Vec<u64> = sink
+        .heard
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|v| frame_of(*v))
+        .collect();
+    assert_eq!(heard[0], 25_600);
+    let second = heard.iter().position(|f| *f == 20_000).expect("2 周目");
+    assert_eq!(second, 28_000 - 25_600);
+    assert!(heard.iter().all(|f| (20_000..28_000).contains(f)));
+
+    // 再生中でも鳴らし直す。時刻の無い発話・発話の末尾は、発話の先頭から。
+    for (segment, offset, start) in [(0, 2, 8_000), (1, 3, 20_000)] {
+        let before = sink.heard.lock().unwrap().len();
+        assert_eq!(
+            play(&segments[segment], offset, LoopMode::Off),
+            CommandResult::Accepted
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        let heard = sink.heard.lock().unwrap();
+        assert!(
+            heard[before..].iter().any(|v| frame_of(*v) == start),
+            "{start} から"
+        );
+    }
+    let missing = Id16("0000000000000000".into());
+    assert_eq!(
+        reject_code(&play(&missing, 0, LoopMode::Segment)),
+        Some(RejectCode::NoTargetSegment)
+    );
 }
 
 /// 止まっているあいだも、画面の時刻と再生位置の線は「次に鳴らし始める位置」を指す。
