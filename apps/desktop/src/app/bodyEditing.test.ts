@@ -1,7 +1,7 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import { rightOf } from "./bodyEditing.ts";
-import { chunkIdsOf } from "./paragraphJoin.ts";
+import { areAdjacent, chunkIdsOf } from "./paragraphJoin.ts";
 
 const doc = (...segments: [id: string, text: string][]) => ({
   segments: segments.map(([id, text]) => ({ id, text }) as SegmentView),
@@ -37,5 +37,14 @@ describe("chunkIdsOf（発話が掛かるチャンク）", () => {
       "c1",
       "c2",
     ]);
+  });
+});
+
+describe("areAdjacent（結合できる選び方か）", () => {
+  it("続いている発話だけを結合できる", () => {
+    const { segments } = doc(["a", ""], ["b", ""], ["c", ""]);
+    expect(areAdjacent(segments, new Set(["c", "b"]))).toBe(true);
+    expect(areAdjacent(segments, new Set(["a", "c"]))).toBe(false);
+    expect(areAdjacent(segments, new Set())).toBe(false);
   });
 });

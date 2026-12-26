@@ -1,5 +1,6 @@
 import type { DocumentView } from "@desktop-asr/contract";
 import { useMemo, useState, type ReactNode } from "react";
+import { areAdjacent } from "../app/paragraphJoin.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
@@ -316,7 +317,9 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: `選んだ ${count} 件を 1 つの発話に結合…`,
       text: "結合",
-      disabled: editBlock,
+      disabled:
+        editBlock ||
+        (areAdjacent(document.segments, ids) ? false : "続いている発話だけ結合できます"),
       run: props.onMerge,
     });
   }

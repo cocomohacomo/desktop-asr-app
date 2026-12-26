@@ -22,6 +22,16 @@ export function chunkIdsOf(
     .map((chunk) => chunk.id);
 }
 
+/** 選んだ発話が文書の中で続いているか（離れた発話は結合できない）。 */
+export function areAdjacent(
+  segments: readonly Pick<SegmentView, "id">[],
+  ids: ReadonlySet<string>,
+): boolean {
+  const first = segments.findIndex((s) => ids.has(s.id));
+  const last = segments.findLastIndex((s) => ids.has(s.id));
+  return first >= 0 && segments.slice(first, last + 1).every((s) => ids.has(s.id));
+}
+
 /** 段落・発話をつなげる操作。 */
 export function paragraphJoin({
   names,
