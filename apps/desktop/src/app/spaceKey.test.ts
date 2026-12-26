@@ -32,6 +32,23 @@ describe("Space の単押しと組み合わせ", () => {
     expect(keys.keyUp(space(TAP_MS + 1)).type).toBe("swallow");
   });
 
+  it("日本語入力が受けた Space（キー名なし）も、空白が入る所で Space とみなす", () => {
+    const unknown = (at: number) => ev("Unidentified", "Unidentified", at);
+    const keys = new SpaceKey();
+    expect(keys.keyDown(unknown(0), true).type).toBe("pass");
+    expect(keys.imeBlank(0).type).toBe("hold");
+    expect(keys.keyUp(space(80))).toEqual({ type: "combo", combo: "Space", repeat: false });
+    // 押したままのくり返しは、キー名なしでも repeat の無い Space でも、単押しに数えない。
+    keys.imeBlank(1000);
+    expect(keys.keyDown(unknown(1500), true).type).toBe("swallow");
+    expect(keys.keyDown(space(1530), true).type).toBe("swallow");
+    expect(keys.keyUp(space(1600)).type).toBe("swallow");
+    // 組み合わせ。
+    keys.imeBlank(2000);
+    expect(keys.keyDown(ev("l", "KeyL", 2050), true)).toMatchObject({ combo: "Space+L" });
+    expect(keys.keyUp(space(2100)).type).toBe("swallow");
+  });
+
   it("組み合わせたら、離すときに単押しにしない", () => {
     const keys = new SpaceKey();
     keys.keyDown(space(0), true);

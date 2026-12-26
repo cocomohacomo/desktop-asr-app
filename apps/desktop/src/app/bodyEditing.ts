@@ -38,6 +38,8 @@ export interface BodyEditContext {
   /** 打った文字をすべて文書に入れる。断られたら false。 */
   flushDrafts: () => Promise<boolean>;
   send: (command: Command) => Promise<CommandResult>;
+  /** Enter などで分けた発話と、分けた所（UTF-16）。元に戻す・やり直しでキャレットを置く。 */
+  splits: RefObject<Map<string, number>>;
   /** 本文を書き換える直前。 */
   onEdit: () => void;
 }
@@ -79,6 +81,7 @@ export function bodyEditing({
   withCaret,
   flushDrafts,
   send,
+  splits,
   onEdit,
 }: BodyEditContext) {
   /**
@@ -188,6 +191,7 @@ export function bodyEditing({
         const after = await waitChanged(doc, [segment.id]);
         // 時刻が無く発話を分けられない位置では、同じ発話の途中から新しい段落になる。
         if (after?.segments.some((s) => s.id === segment.id)) return { ...stay, after: true };
+        splits.current.set(segment.id, point.codeUnit);
         const right = rightOf(doc, after, segment.text.slice(point.codeUnit), at.index);
         return right ? { segmentId: right.id, codeUnit: 0 } : null;
       }
@@ -250,6 +254,7 @@ export function bodyEditing({
         );
         if (result.status === "rejected") return null;
         const after = await waitChanged(doc, [segment.id]);
+        splits.current.set(segment.id, point.codeUnit);
         const right = rightOf(doc, after, segment.text.slice(point.codeUnit), index);
         return done(right, Boolean(plan?.guessed), after?.docRevision ?? 0);
       }
@@ -286,7 +291,7 @@ export function bodyEditing({
       if (!before || result.status === "rejected") return null;
       const after = await waitDocument((doc) => doc.docRevision !== before.docRevision);
       if (back) return back;
-      const point = after && changedPoint(before.segments, after.segments);
+      const point = after && changedPoint(before.segments, after.segments, splits.current);
       // 話者や印だけが変わったときは、その発話の中のキャレットを動かさない。
       if (!point || (!point.textChanged && point.segmentId === caret?.segmentId)) return null;
       return { ...point, center: true };

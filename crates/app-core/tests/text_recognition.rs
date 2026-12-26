@@ -284,6 +284,17 @@ fn 発話をまたぐ選択は全部そろってから1回で反映する() {
 }
 
 #[test]
+fn 分けた境目の語が両側に聞こえても_元にあった側だけに残す() {
+    let mut core = core();
+    enter(&mut core, 0, 4);
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "アイウえ。");
+    let (job, _) = start(&mut core).unwrap();
+    finish(&mut core, job, "ウえ、おカきくけこ");
+    assert_eq!(texts(&core)[..2], ["アイウえ。", "おカきくけこ"]);
+}
+
+#[test]
 fn くり返し再生中に改段落しても再生は止まらず_鳴っている側をくり返す() {
     let mut core = core();
     let target = pos(&core, 0, 0).segment_id;

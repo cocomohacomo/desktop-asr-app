@@ -29,6 +29,8 @@ use crate::text_stage::{key, moved_starts};
 
 /// 分けた発話の音がこれより短ければ認識し直さない（ミリ秒。音が足りず、文字が欠けやすい）。
 const MIN_MILLISECONDS: u64 = 500;
+/// 境目の向こうの語が重なったとみなす長さの上限（文字）。
+const MAX_ECHO_CHARS: usize = 12;
 /// 選んだ範囲の前後に足して聞かせる音（ミリ秒）。結果のうち足した分の文字は使わない。
 const CONTEXT_MILLISECONDS: u64 = 1500;
 /// 差し替える前の発話を覚えておく数（[`Core::restore_replaced_text`]）。
@@ -223,6 +225,73 @@ fn heard_part(
         matched.min(timed.unwrap_or(heard.len()))
     };
     start..end.max(start)
+}
+
+/// 分けた発話を認識した `heard` から、境目の向こうの発話の語が重ねて聞こえた分を除いた範囲。
+///
+/// 分ける時刻は文字の始まりのおよその位置なので、境目の語が両側に出ることがある。元の本文に無く、
+/// 隣の発話の端と 2 文字以上同じなら重なりとみなす（句読点は数えない）。
+fn without_echo(
+    document: &TranscriptDocument,
+    segment: &Segment,
+    heard: &[TranscriptChar],
+) -> Range<usize> {
+    fn plain(chars: &[TranscriptChar]) -> Vec<&str> {
+        chars
+            .iter()
+            .map(|c| c.text.as_str())
+            .filter(|c| c.chars().any(char::is_alphanumeric))
+            .collect()
+    }
+    let all = 0..heard.len();
+    let Some(index) = document.index_of(segment.id()) else {
+        return all;
+    };
+    let (own, new) = (plain(segment.chars()), plain(heard));
+    let segments = document.segments();
+    // 句読点を除いた `count` 文字ぶんを、端から数えた元の文字数にする。
+    let width = |count: usize, reverse: bool| {
+        let mut left = count;
+        let is_word = |c: &TranscriptChar| c.text.chars().any(char::is_alphanumeric);
+        let taken = |c: &&TranscriptChar| {
+            let take = left > 0 || !is_word(c);
+            left -= usize::from(left > 0 && is_word(c));
+            take
+        };
+        if reverse {
+            heard.iter().rev().take_while(taken).count()
+        } else {
+            heard.iter().take_while(taken).count()
+        }
+    };
+    let longest = |near: usize| near.min(new.len().saturating_sub(1)).min(MAX_ECHO_CHARS);
+    let mut part = all;
+    if let Some(before) = index
+        .checked_sub(1)
+        .map(|i| &segments[i])
+        .filter(|s| s.range().end() == segment.range().start())
+    {
+        let near = plain(before.chars());
+        if let Some(count) = (2..=longest(near.len())).rev().find(|&count| {
+            let echo = &near[near.len() - count..];
+            new.starts_with(echo) && !own.starts_with(echo)
+        }) {
+            part.start = width(count, false);
+        }
+    }
+    if let Some(after) = segments
+        .get(index + 1)
+        .filter(|s| s.range().start() == segment.range().end())
+    {
+        let near = plain(after.chars());
+        if let Some(count) = (2..=longest(near.len())).rev().find(|&count| {
+            let echo = &near[..count];
+            new.ends_with(echo) && !own.ends_with(echo)
+        }) {
+            part.end = heard.len() - width(count, true);
+        }
+    }
+    part.start.min(part.end)..part.end
 }
 
 /// 文字 `range` を `chars` に差し替えた発話。話者と段落の始まりは、同じ文字へ移す。
@@ -572,7 +641,7 @@ impl Core {
         results.sort_by_key(|r| (r.range.start(), r.range.end()));
         let heard: Vec<TranscriptChar> = results.into_iter().flat_map(|r| r.chars).collect();
         let part = if background && whole {
-            0..heard.len()
+            without_echo(self.document(), &now, &heard)
         } else {
             let sound = sound_of_chars(&target.segment, &target.chars)?;
             heard_part(self.document(), target, sound, &heard)

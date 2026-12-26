@@ -39,6 +39,8 @@ function commonPrefix(a: string, b: string): number {
 export function changedPoint(
   before: readonly Seg[],
   after: readonly Seg[],
+  /** 分けた発話と、分けた所。再認識で前半の文字が変わっていても、つなぎ目が分かる。 */
+  splits: ReadonlyMap<string, number> = new Map(),
 ): { segmentId: string; codeUnit: number; textChanged: boolean } | null {
   let i = 0;
   let marked = -1;
@@ -63,6 +65,15 @@ export function changedPoint(
   }
   if (!old) return { segmentId: now.id, codeUnit: now.text.length, textChanged: true };
   if (now.id !== old.id && now.text !== old.text) {
+    const joined = splits.get(now.id);
+    if (joined !== undefined) {
+      return { segmentId: now.id, codeUnit: Math.min(joined, now.text.length), textChanged: true };
+    }
+    // 分割をやり直した: 後ろの先頭。
+    const right = after[i + 1];
+    if (splits.has(old.id) && right && before.every((s) => s.id !== right.id)) {
+      return { segmentId: right.id, codeUnit: 0, textChanged: true };
+    }
     // 分割を戻した（つながった）・結合を戻した（分かれた）: つなぎ目。
     if (now.text.startsWith(old.text)) {
       return { segmentId: now.id, codeUnit: old.text.length, textChanged: true };

@@ -8,6 +8,7 @@ import {
   type SaveBanner,
   type SaveSnapshot,
 } from "./editorState.ts";
+import { FADE_AFTER_MS } from "./noticeQueue.ts";
 import styles from "./MainEditor.module.css";
 
 /** 保存の状態が変わるたびに、本文の上に出す案内を決める。 */
@@ -31,6 +32,12 @@ export function useSaveBanner(status: StatusView | null) {
     );
     previousSave.current = next;
   }, [saveState, lastSavedAt, status?.save.failure?.message]);
+  // 済んだ知らせは、ほかの知らせと同じ時間で消す。失敗は閉じるまで残す。
+  useEffect(() => {
+    if (saveBanner?.kind !== "saved") return undefined;
+    const timer = window.setTimeout(() => setSaveBanner(null), FADE_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [saveBanner]);
   return { banner: saveBanner, close: () => setSaveBanner(null) };
 }
 

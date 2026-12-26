@@ -168,6 +168,8 @@ export function Transcript({
   const crossSelection = useCrossSelection(bodyRef);
   /** 文書の操作の結果を待っている（その間の入力は隠し欄に溜める）。 */
   const holding = useRef(false);
+  /** 分けた発話と、分けた所。 */
+  const splits = useRef(new Map<string, number>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment, onEditNote });
   latest.current = { onCommand, onActiveSegment, onEditNote };
@@ -237,6 +239,7 @@ export function Transcript({
     withCaret: caret.withCaret,
     flushDrafts: drafts.flushDrafts,
     send,
+    splits,
     onEdit: clearAutoReplaceHints,
   };
   const editing = bodyEditing(context);

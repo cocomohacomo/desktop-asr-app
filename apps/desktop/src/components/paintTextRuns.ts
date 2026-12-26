@@ -1,6 +1,7 @@
 import type { SegmentView } from "@desktop-asr/contract";
-import { sameBody } from "../app/bodyCaret.ts";
+import { editablePlainText, sameBody } from "../app/bodyCaret.ts";
 import { BREAK_ATTR, NON_TEXT_ATTR, domPointIn, pointFromDom } from "../app/documentSelection.ts";
+import { movedOffset } from "../app/movedOffset.ts";
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
 import styles from "./Transcript.module.css";
 
@@ -94,7 +95,7 @@ export function paintTextRuns(
   });
   // 確定した直後は、画面の文字がそのまま文書の文字になる。
   if (matchesRuns(host, next)) return;
-  // 作り直すときは、中にあった選択・キャレットを同じ文字の位置へ戻す。
+  // 作り直すときは、中にあった選択・キャレットを同じ文字の位置へ戻す（文字数が変わっていれば合わせる）。
   const selection = doc.getSelection();
   const edge = (node: Node | null, offset: number) =>
     node && host.contains(node) ? pointFromDom(node, offset) : null;
@@ -104,9 +105,15 @@ export function paintTextRuns(
     anchor: { node: selection.anchorNode, offset: selection.anchorOffset },
     focus: { node: selection.focusNode, offset: selection.focusOffset },
   };
+  const before = editablePlainText(host);
+  const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+  const endsAt = (node: Node | null, offset: number) =>
+    range !== null && node === range.endContainer && offset === range.endOffset;
+  const anchorEnds = endsAt(outer?.anchor.node ?? null, outer?.anchor.offset ?? 0);
+  const focusEnds = endsAt(outer?.focus.node ?? null, outer?.focus.offset ?? 0);
   host.replaceChildren(...next);
   if (!selection || !outer || (!anchor && !focus)) return;
-  const a = anchor ? domPointIn(host, anchor.codeUnit, anchor.after) : outer.anchor;
-  const f = focus ? domPointIn(host, focus.codeUnit, focus.after) : outer.focus;
+  const a = anchor ? domPointIn(host, movedOffset(before, segment.text, anchor.codeUnit, anchorEnds), anchor.after) : outer.anchor;
+  const f = focus ? domPointIn(host, movedOffset(before, segment.text, focus.codeUnit, focusEnds), focus.after) : outer.focus;
   if (a.node && f.node) selection.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 }

@@ -48,4 +48,10 @@ describe("changedPoint（元に戻した後のキャレット）", () => {
     });
     expect(changedPoint([a, b], [{ ...a }, b])).toBeNull();
   });
+  it("再認識で前半の文字が変わった後でも、分けた所へ置く", () => {
+    const splits = new Map([["b", 2]]);
+    const split = [a, seg("l", "ハジ。"), seg("r", "メます")];
+    expect(changedPoint(split, [a, b], splits)).toMatchObject({ segmentId: "b", codeUnit: 2 });
+    expect(changedPoint([a, b], split, splits)).toMatchObject({ segmentId: "r", codeUnit: 0 });
+  });
 });

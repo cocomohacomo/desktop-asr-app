@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { hostOf } from "./bodyCaret.ts";
 import { selectionPoints, type BodySelection } from "./documentSelection.ts";
 import { isTypingTarget, type Bindings } from "./keyboardShortcuts.ts";
-import { SpaceKey, usesSpace } from "./spaceKey.ts";
+import { SpaceKey, isUnknownKey, usesSpace } from "./spaceKey.ts";
 
 /** 日本語入力が入れる空白を、Space を離した後も止める時間（ミリ秒）。 */
 const LATE_INPUT_MS = 150;
@@ -51,6 +51,10 @@ export function useSpaceKey({
     let parked: { body: HTMLElement; selection: BodySelection | null } | null = null;
     let release = 0;
     let marking = 0;
+    /** 直前の keydown が、日本語入力が受けたキー名の無いもの（変換中・修飾キー付きを除く）。 */
+    let unknownAt: number | null = null;
+    /** 空白が本文に入る前に止めた。 */
+    let blocked = false;
 
     const mark = (on: boolean) => {
       window.clearTimeout(marking);
@@ -91,6 +95,12 @@ export function useSpaceKey({
 
     const onKeyDown = (event: KeyboardEvent) => {
       const usable = usableTarget(event.target) && usesSpace(latest.current.bindings);
+      const modified = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+      blocked = false;
+      unknownAt =
+        isUnknownKey(event) && usable && !modified && !event.isComposing && !space.active
+          ? event.timeStamp
+          : null;
       const result = space.keyDown(event, usable);
       if (result.type === "pass") {
         // 離したことが届かないまま次のキーが来た: 打つ前にキャレットを戻す。
@@ -127,10 +137,22 @@ export function useSpaceKey({
     };
     // 日本語入力は、keydown を止めても空白を入れることがある。
     const onBeforeInput = (event: InputEvent) => {
-      if (heldRef.current && event.data && BLANK.test(event.data)) stop(event);
+      const asked = unknownAt;
+      unknownAt = null;
+      if (!event.data || !BLANK.test(event.data)) return;
+      if (asked !== null && space.imeBlank(asked).type === "hold") {
+        setHeld(true);
+        // 日本語入力の処理が終わってから移す。すぐ離したら移さない。
+        window.setTimeout(() => space.active && park(), 0);
+      }
+      if (!heldRef.current) return;
+      stop(event);
+      blocked = event.defaultPrevented;
     };
     const onCompositionEnd = (event: CompositionEvent) => {
-      if (!heldRef.current || !event.data || !BLANK.test(event.data)) return;
+      const inserted = !blocked;
+      blocked = false;
+      if (!inserted || !heldRef.current || !event.data || !BLANK.test(event.data)) return;
       if (!hostOf(event.target as Node)) return;
       window.getSelection()?.modify("extend", "backward", "character");
       document.execCommand("delete");
