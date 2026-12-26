@@ -4,6 +4,8 @@ mod about;
 mod applog;
 mod export_file;
 mod launch_files;
+#[cfg(target_os = "linux")]
+mod linux_render;
 mod startup;
 mod window_ui;
 
@@ -862,6 +864,8 @@ fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<
 /// # Panics
 /// Tauri の起動に失敗した場合。
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    linux_render::prepare();
     startup::begin();
     tauri::Builder::default()
         // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
