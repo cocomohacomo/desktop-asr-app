@@ -583,3 +583,61 @@ fn chunk結合は結合と再認識を1つのundo単位にする() {
     core.set_engine(EngineAvailability::Unavailable("試験".into()));
     assert!(!core.merge_rerecognizes());
 }
+
+/// `event` の Final への正文化。`choices` は同音語の候補（文字の位置, 長さ, 文）。
+fn normalized(event: &AsrEvent, text: &str, choices: Option<&str>) -> Delivery {
+    Delivery::Event(AsrEvent {
+        kind: EventKind::Normalized,
+        text: text.into(),
+        correction_options: choices.map(str::to_owned),
+        ..event.clone()
+    })
+}
+
+/// 全体の文字起こしと同じく、再認識の本文も正文化の後の文になり、同音語の候補が付く。
+#[test]
+fn 再認識の本文にも正文化と同音語の候補が入る() {
+    let mut core = recognized_core();
+    let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    let at = |event: AsrEvent, unix: f64| AsrEvent {
+        t0_unix: unix,
+        t1_unix: unix + 1.0,
+        ..event
+    };
+    let first = at(
+        AsrEvent {
+            raw_text: Some("あのきしゃが来た".into()),
+            char_times: (0..8).map(|n| 0.2 + f64::from(n) * 0.1).collect(),
+            ..final_event("あの、きしゃが来た", (0.0, 3.0))
+        },
+        100.0,
+    );
+    let second = at(final_event("新B", (3.0, 6.0)), 103.0);
+    for event in [&first, &second] {
+        core.apply_delivery(Delivery::Event(event.clone()));
+    }
+    let choices = r#"{"choices":[{"at":0,"len":3,"options":[{"text":"記者"},{"text":"汽車"}]}]}"#;
+    let events = core.apply_delivery(normalized(&first, "きしゃが来た。", Some(choices)));
+    assert!(events.is_empty(), "完了まで見せない: {events:?}");
+
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["きしゃが来た。", "新B", "元3"]);
+    // 残った文字は時刻を保つ（文末の「。」だけ時刻なし）。
+    let segment = &core.document().segments()[0];
+    let timed: Vec<bool> = segment
+        .chars()
+        .iter()
+        .map(|c| c.alignment.is_some())
+        .collect();
+    assert_eq!(timed, [true, true, true, true, true, true, false]);
+    let shown: Vec<String> = core.view().segments[0]
+        .suggestions
+        .iter()
+        .map(|s| s.replacement.clone())
+        .collect();
+    assert_eq!(shown, ["記者", "汽車"]);
+
+    // 正文化も含めて 1 回の Undo で戻る。
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
+}

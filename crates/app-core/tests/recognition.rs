@@ -279,6 +279,30 @@ fn automatic_text_can_be_undone_after_a_final_was_inserted_before_it() {
     assert_eq!(texts(&core), ["長い話", "はい。"]);
 }
 
+/// 正文化が本文を替えたときも、同音語の候補がその場で画面に届き、離れた文字の時刻も残る。
+#[test]
+fn homophones_reach_the_view_together_with_the_replaced_text() {
+    let mut core = ready_core();
+    core.start_recognition().unwrap();
+    let spoken = AsrEvent {
+        raw_text: Some("あのきしゃが来た".into()),
+        char_times: (0..8).map(|n| 1.2 + f64::from(n) * 0.1).collect(),
+        ..final_event("あの、きしゃが来た", (1.0, 3.0), (1.0, 3.0))
+    };
+    core.apply_delivery(Delivery::Event(spoken.clone()));
+    let choices = r#"{"choices":[{"at":0,"len":3,"options":[{"text":"記者"},{"text":"汽車"}]}]}"#;
+    core.apply_delivery(Delivery::Event(AsrEvent {
+        kind: EventKind::Normalized,
+        text: "きしゃが来た。".into(),
+        correction_options: Some(choices.into()),
+        ..spoken
+    }));
+    assert_eq!(texts(&core), ["きしゃが来た。"]);
+    assert_eq!(core.view().segments[0].suggestions.len(), 2);
+    let timed = core.document().segments()[0].chars().iter();
+    assert_eq!(timed.filter(|c| c.alignment.is_some()).count(), 6);
+}
+
 #[test]
 fn partials_are_shown_per_channel() {
     let mut core = ready_core();

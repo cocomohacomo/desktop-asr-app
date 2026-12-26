@@ -240,7 +240,12 @@ export function Timeline({
     () => timelineBoundaries(chunks, segments),
     [chunks, segments],
   );
-  const boundaryOf = (key: string) => boundaries.find((b) => b.key === key);
+  // 描いている境界ごとに引くので、長い文書でも全件を探さないように表にしておく。
+  const boundaryByKey = useMemo(
+    () => new Map(boundaries.map((b) => [b.key, b] as const)),
+    [boundaries],
+  );
+  const boundaryOf = (key: string) => boundaryByKey.get(key);
   const [draft, setDraft] = useState<BoundaryDraft | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const narrow = useNarrowWindow();

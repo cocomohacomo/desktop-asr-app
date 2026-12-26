@@ -49,6 +49,7 @@ mod settings_file;
 mod speaker_fix;
 mod speakers;
 pub(crate) use vdoc::storage_error;
+mod text_match;
 mod text_stage;
 mod voiceprint;
 mod voiceprint_backup;

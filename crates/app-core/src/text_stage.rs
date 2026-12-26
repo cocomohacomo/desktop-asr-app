@@ -4,10 +4,11 @@
 //! 別のイベントで届ける。どの確定のものかは、確定と同じ `t0_unix` / `t1_unix`（同じストリーム）で分かる。
 //!
 //! - 利用者が編集していない Segment で、本文が機械の出した文のままなら置き換える（1 回 = 1 Undo 単位）。
-//!   変わった範囲だけを置き換え、変わらない文字の時刻と話者は残す。
+//!   変わらない文字の時刻と話者は残す。
 //! - 編集済み・本文が変わっている Segment、採用されていない補正、同音語の候補は提案にする。
 //!   提案は本文の変化に追従して位置を求め直し、求められなくなったら出さない。
-//! - 再認識の対象（ロック中）の Segment には何もしない。
+//! - 再認識の対象（ロック中）の Segment には何もしない。再認識の結果への分は、再認識の完了まで
+//!   預けて一緒に反映する（[`crate::rerecognition`]）。
 //! - 提案は文書に保存しない（開き直すと消える）。
 
 use std::collections::HashMap;
@@ -19,11 +20,12 @@ use editing::DocumentChange;
 
 use crate::core::Core;
 use crate::projector::Overlay;
+use crate::text_match::unchanged;
 
 /// 確定を指すキー（ストリーム番号・チャンネル・確定の時刻）。別のチャンネルの発話は時刻が同じことがある。
-type FinalKey = (u64, i32, u64, u64);
+pub(crate) type FinalKey = (u64, i32, u64, u64);
 
-fn key(event: &AsrEvent) -> FinalKey {
+pub(crate) fn key(event: &AsrEvent) -> FinalKey {
     (
         event.stream,
         event.channel,
@@ -228,6 +230,30 @@ fn diff(before: &str, after: &str) -> Option<Diff> {
     })
 }
 
+/// `chars` の文を `replacement` に替える。変わらない文字の時刻と話者は保ち、
+/// 新しい文字は時刻なし・前の文字（文頭なら後ろの文字）の話者にする。
+pub(crate) fn rewritten(chars: &[TranscriptChar], replacement: &str) -> Vec<TranscriptChar> {
+    let graphemes = text::graphemes(replacement);
+    let kept = unchanged(chars, &graphemes, |c, g| c.text == **g);
+    let mut speaker = kept
+        .iter()
+        .flatten()
+        .next()
+        .or(Some(&0))
+        .and_then(|&at| chars.get(at)?.speaker);
+    graphemes
+        .into_iter()
+        .zip(kept)
+        .map(|(grapheme, at)| {
+            if let Some(c) = at.and_then(|at| chars.get(at)) {
+                speaker = c.speaker;
+                return c.clone();
+            }
+            TranscriptChar::new(grapheme).with_speaker(speaker)
+        })
+        .collect()
+}
+
 /// 提案の範囲を今の本文の上で求める。作ったときの本文と同じなら同じ位置。
 /// 違えば、前の部分が同じならそのまま、そうでなければ対象の文字列が 1 か所だけある場所。
 fn resolve(pending: &Pending, current: &str) -> Option<(usize, usize)> {
@@ -334,6 +360,11 @@ impl Core {
     /// 正文化・補正のイベントを反映する。
     #[allow(clippy::too_many_lines)] // 正文・採用された補正・提案の 3 つを 1 か所で判断する
     pub(crate) fn apply_text_event(&mut self, event: &AsrEvent) -> Vec<CoreEvent> {
+        if let Some(rerecognition) = &mut self.recognition.rerecognition
+            && rerecognition.keep_text_event(event)
+        {
+            return Vec::new();
+        }
         let Some(&segment_id) = self.text_stage.finals.get(&key(event)) else {
             return Vec::new();
         };
@@ -414,9 +445,8 @@ impl Core {
                     }
                 }
                 // 本文が正文のままで提案も無い（ほとんどの発話）なら、画面に変わるものは無い。
-                if events.is_empty()
-                    && (had_suggestions || self.text_stage.has_suggestions(segment_id))
-                {
+                // 本文を替えた知らせは提案を加える前のものなので、提案があれば改めて知らせる。
+                if had_suggestions || self.text_stage.has_suggestions(segment_id) {
                     events.push(self.refresh_view());
                 }
                 events
@@ -485,22 +515,10 @@ impl Core {
         let Some(segment) = before.segment(segment_id) else {
             return Vec::new();
         };
-        let Some(change) = diff(segment.text(), replacement) else {
+        if segment.text() == replacement {
             return Vec::new();
-        };
-        // 変わった範囲だけ差し替える（残る文字の時刻と話者は保つ。新しい文字は時刻なし・前の文字の話者）。
-        let mut chars = segment.chars().to_vec();
-        let inherited = chars
-            .get(change.from.saturating_sub(1))
-            .or_else(|| chars.get(change.to))
-            .and_then(|c| c.speaker);
-        chars.splice(
-            change.from..change.to,
-            text::graphemes(&change.replacement)
-                .into_iter()
-                .map(|g| TranscriptChar::new(g).with_speaker(inherited)),
-        );
-        let Ok(replaced) = segment.with_chars(chars) else {
+        }
+        let Ok(replaced) = segment.with_chars(rewritten(segment.chars(), replacement)) else {
             return Vec::new();
         };
         let mut segments = before.segments().to_vec();

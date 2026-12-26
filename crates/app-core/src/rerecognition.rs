@@ -4,7 +4,7 @@
 //!   （`domain::recognition::plan_recognition`）、その範囲の音声だけを認識器へ渡す。
 //! - 実行中は範囲の Segment・Chunk をロックし、編集・Undo・再生を拒否する。範囲外は使える。
 //! - 途中の Partial・Final は文書へ反映しない。正常に終わったときだけ一括で置き換え、
-//!   1 つの Undo 単位にする。失敗・取り消しでは開始前の本文・Chunk・話者・時刻をそのまま残す。
+//!   1 つの Undo 単位にする。本文は、全体の文字起こしと同じく正文化・採用された補正の後の文にする。失敗・取り消しでは開始前の本文・Chunk・話者・時刻をそのまま残す。
 //! - 認識器は 1 つ（ライブ用）を共有するので、録音中・ほかの認識中は始めない。
 //!   新しいセッションで認識するため、話者は既存の話者へ対応づけず未割り当てにする（ADR-0002 I-13）。
 
@@ -20,10 +20,11 @@ use domain::recognition::{
 use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, text};
 use editing::DocumentChange;
 
-use asr_adapter::AsrEvent;
+use asr_adapter::{AsrEvent, EventKind};
 
 use crate::core::{Core, reject_code};
 use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
+use crate::text_stage::{clean, key, rewritten};
 
 /// 前・対象・後の各区間の最短の長さ（秒）。短ければ隣の音声区間へ広げる（16.2, ADR-0002 I-11）。
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
@@ -36,6 +37,31 @@ pub struct ReRecognition {
     pub label: &'static str,
     /// 届いた Final（完了まで文書へ反映しない）。
     pub finals: Vec<AsrEvent>,
+    /// `finals` への正文化・補正（届いた順）。
+    pub texts: Vec<AsrEvent>,
+}
+
+impl ReRecognition {
+    /// この再認識の Final への正文化・補正なら預かる。
+    pub(crate) fn keep_text_event(&mut self, event: &AsrEvent) -> bool {
+        let ours = self.finals.iter().any(|f| key(f) == key(event));
+        if ours {
+            self.texts.push(event.clone());
+        }
+        ours
+    }
+}
+
+/// 本文を置き換える正文化・補正の文（提案だけのものは `None`）。
+fn settled_text(event: &AsrEvent) -> Option<String> {
+    let settles = match event.kind {
+        EventKind::Normalized => true,
+        EventKind::Correction => event.correction_applied,
+        _ => false,
+    };
+    settles
+        .then(|| clean(&event.text))
+        .filter(|text| !text.is_empty())
 }
 
 fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
@@ -234,6 +260,7 @@ impl Core {
             plan,
             label,
             finals: Vec::new(),
+            texts: Vec::new(),
         });
         let events = vec![self.status_event(), self.lock_event(), self.refresh_view()];
         Ok((job, input, events))
@@ -365,9 +392,10 @@ impl Core {
             plan,
             label,
             finals,
+            texts,
         } = rerecognition;
         let rate = self.document().sample_rate().hertz();
-        let results = recognized(&finals, rate, plan.window.input_range());
+        let results = recognized(&finals, &texts, rate, plan.window.input_range());
         let current = self.document().clone();
         let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
             Ok(next) => next,
@@ -395,6 +423,7 @@ impl Core {
         let count = segment_ids.len();
         let mut events = vec![self.status_event(), self.lock_event()];
         events.extend(self.commit_recorded(label, change, next));
+        events.extend(self.suggest_for_rerecognized(&finals, &texts, &segment_ids));
         events.push(CoreEvent::FinalCommitted {
             doc_revision: self.revision(),
             segment_ids,
@@ -408,8 +437,57 @@ impl Core {
     }
 }
 
+impl Core {
+    /// 再認識でできた発話（`ids`）に、同音語・補正の提案を付ける。
+    ///
+    /// 提案は本文の上の位置で届くので、本文がその文のままの発話にだけ付ける。
+    fn suggest_for_rerecognized(
+        &mut self,
+        finals: &[AsrEvent],
+        texts: &[AsrEvent],
+        ids: &[Id16],
+    ) -> Vec<CoreEvent> {
+        let mut free: Vec<(SegmentId, String)> = ids
+            .iter()
+            .filter_map(|id| {
+                let segment = self.document().segment(SegmentId::parse(&id.0)?)?;
+                Some((segment.id(), segment.text().to_owned()))
+            })
+            .collect();
+        // Segment は開始の順に並ぶので、同じ文が 2 つあっても順に当てる。
+        let mut finals: Vec<&AsrEvent> = finals.iter().collect();
+        finals.sort_by(|a, b| a.speech_t0.total_cmp(&b.speech_t0));
+        let mut events = Vec::new();
+        for event in finals {
+            let ours = || texts.iter().filter(|t| key(t) == key(event));
+            let settled = ours().filter_map(settled_text).next_back();
+            let body = settled.unwrap_or_else(|| clean(&event.text));
+            let Some(at) = free.iter().position(|(_, text)| *text == body) else {
+                continue;
+            };
+            let (segment, _) = free.remove(at);
+            self.text_stage.record_final(event, segment, &body);
+            // 本文は最後の文になっているので、前の文へ戻す出し直しは渡さない。
+            let last = ours().rfind(|t| t.kind == EventKind::Normalized);
+            let last = last.filter(|t| clean(&t.text) == body);
+            let offered =
+                ours().filter(|t| t.kind == EventKind::Correction && !t.correction_applied);
+            for text in last.into_iter().chain(offered) {
+                events.extend(self.apply_text_event(text));
+            }
+        }
+        events
+    }
+}
+
 /// Final を原本音声の時間軸の Segment にする（セッションの 0 秒 = 入力範囲の先頭）。
-fn recognized(finals: &[AsrEvent], rate: u32, input: SampleRange) -> Vec<RecognizedSegment> {
+/// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。
+fn recognized(
+    finals: &[AsrEvent],
+    texts: &[AsrEvent],
+    rate: u32,
+    input: SampleRange,
+) -> Vec<RecognizedSegment> {
     let (offset, length) = (input.start().0, input.len());
     let at = |seconds: f64| offset + to_sample(seconds, rate, length);
     finals
@@ -424,6 +502,12 @@ fn recognized(finals: &[AsrEvent], rate: u32, input: SampleRange) -> Vec<Recogni
             if body.is_empty() {
                 return None;
             }
+            let mut chars = final_chars(event, body, (rate, offset, length), None);
+            for text in texts.iter().filter(|t| key(t) == key(event)) {
+                if let Some(text) = settled_text(text) {
+                    chars = rewritten(&chars, &text);
+                }
+            }
             let outer = SampleRange::new(at(event.t0), at(event.t1.max(event.speech_t1)))?;
             let clamp = |s: u64| s.clamp(outer.start().0, outer.end().0);
             let (range, precision) =
@@ -433,7 +517,7 @@ fn recognized(finals: &[AsrEvent], rate: u32, input: SampleRange) -> Vec<Recogni
                 };
             Some(RecognizedSegment {
                 range,
-                chars: final_chars(event, body, (rate, offset, length), None),
+                chars,
                 precision,
                 language: event.language.clone(),
             })
