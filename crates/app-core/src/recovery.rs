@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use contract::{CommandResult, CoreEvent, RecoveryView, RejectCode};
 
 use crate::core::{Core, Outcome, reject};
+use crate::edit_journal::EditRecovery;
 use crate::lock::{self, Owner};
 use crate::recognition::AudioTrack;
 
@@ -34,6 +35,8 @@ pub struct RecoveryState {
     items: Vec<Recovery>,
     /// 残っていた未保存の編集（16.26.3）。
     pub(crate) edits: Vec<crate::edit_journal::EditRecovery>,
+    /// 組にできたが音声を開けなかった編集（録音と別々に出し、文字だけでも戻せるようにする）。
+    split: Vec<String>,
     /// 最後に記録した（プロジェクト ID, 変更回数）。
     pub(crate) journaled: Option<(domain::Id16, u64)>,
     /// 保存で .vdoc に入り、もう要らなくなった録音ファイル（アクターが消す）。
@@ -367,6 +370,57 @@ fn view(item: &Recovery) -> RecoveryView {
     }
 }
 
+/// 記録に録音ファイルの名前が無い（古い版の）とき、録音の終わりから記録までに許す遅れ。
+/// 記録は最大 5 秒ごとなので、その 2 回分。
+const LINK_SLACK_MS: u64 = 10_000;
+
+/// 編集の記録と録音ファイルが、同じ録音から来たものか。
+///
+/// 録音は必ず新しい文書を先頭から始めるので、同じ録音なら時間軸はそのまま合う。
+/// サンプルレートが違う・文字が録音の長さを超えるものは組にしない（時刻がずれるため）。
+fn same_recording(edit: &EditRecovery, item: &Recovery) -> bool {
+    let (Ok(meta), Ok(info)) = (&edit.meta, &item.info) else {
+        return false;
+    };
+    if meta.vdoc_path.is_some()
+        || info.frames == 0
+        || edit.timeline.sample_rate != info.format.sample_rate
+        || edit.timeline.text_end > info.frames
+    {
+        return false;
+    }
+    let is_journal = |path: &&PathBuf| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(JOURNAL_EXTENSION))
+    };
+    if let Some(path) = &meta.recording {
+        return path.file_name() == item.path.file_name();
+    }
+    if let Some(audio) = &meta.audio {
+        // 録音を止めた後の記録（まだ保存していない音声は録音ファイルから読んでいる）。
+        return Some(&audio.path)
+            .filter(is_journal)
+            .is_some_and(|path| path.file_name() == item.path.file_name());
+    }
+    // 古い記録: 音声が無いのに時刻つきの文字があるのは録音中の文書だけ。記録した日時が
+    // その録音の間なら、同じ録音から来たもの（録音は同時に 1 つしかできない）。
+    let length_ms = info.frames.saturating_mul(1000) / u64::from(info.format.sample_rate);
+    edit.timeline.text_end > 0
+        && info.created_ms > 0
+        && iso8601(info.created_ms) <= meta.saved_at
+        && meta.saved_at <= iso8601(info.created_ms + length_ms + LINK_SLACK_MS)
+}
+
+/// 組にした録音と編集を、1 件として見せる。
+fn linked_view(edit: &EditRecovery, item: &Recovery) -> RecoveryView {
+    RecoveryView {
+        id: edit.id.clone(),
+        kind: Some(contract::RecoveryKind::RecordingWithEdits),
+        title: edit.meta.as_ref().ok().and_then(|m| m.title.clone()),
+        ..view(item)
+    }
+}
+
 /// UNIX ミリ秒 → ISO 8601（UTC）。
 fn iso8601(ms: u64) -> String {
     let secs = ms / 1000;
@@ -392,15 +446,102 @@ fn iso8601(ms: u64) -> String {
 
 impl Core {
     pub(crate) fn recoveries_event(&self) -> CoreEvent {
-        CoreEvent::RecoveriesChanged {
-            recoveries: self
-                .recovery
-                .items
+        let state = &self.recovery;
+        let linked: Vec<(&EditRecovery, &Recovery)> = state
+            .edits
+            .iter()
+            .filter_map(|edit| Some((edit, self.linked_recording(&edit.id)?)))
+            .collect();
+        let recordings = state
+            .items
+            .iter()
+            .filter(|item| linked.iter().all(|(_, used)| used.id != item.id))
+            .map(view);
+        let edits = state.edits.iter().map(|edit| {
+            linked
                 .iter()
-                .map(view)
-                .chain(self.recovery.edits.iter().map(crate::edit_journal::view))
-                .collect(),
+                .find(|(used, _)| used.id == edit.id)
+                .map_or_else(
+                    || crate::edit_journal::view(edit),
+                    |(edit, item)| linked_view(edit, item),
+                )
+        });
+        CoreEvent::RecoveriesChanged {
+            recoveries: recordings.chain(edits).collect(),
         }
+    }
+
+    /// 編集の記録と同じ録音から来た録音ファイル。無い・決められないときは `None`。
+    pub(crate) fn linked_recording(&self, edit_id: &str) -> Option<&Recovery> {
+        let state = &self.recovery;
+        let edit = state.edits.iter().find(|edit| edit.id == edit_id)?;
+        if state.split.iter().any(|id| id == edit_id) {
+            return None;
+        }
+        let mut found = state.items.iter().filter(|item| same_recording(edit, item));
+        let item = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        // 復旧して保存しないまま落ちると、同じ録音の記録が 2 つになる。新しい方を組にする。
+        let saved_at = |edit: &EditRecovery| {
+            let meta = edit.meta.as_ref().ok()?;
+            Some((meta.saved_at.clone(), meta.seq, edit.id.clone()))
+        };
+        let newest = state
+            .edits
+            .iter()
+            .filter(|other| same_recording(other, item))
+            .max_by_key(|other| saved_at(other))?;
+        (newest.id == edit.id).then_some(item)
+    }
+
+    /// 組の音声を開けなかった: 録音と編集を別々に出す。
+    pub(crate) fn split_recovery(&mut self, edit_id: &str) -> Vec<CoreEvent> {
+        self.recovery.split.push(edit_id.to_owned());
+        vec![self.recoveries_event()]
+    }
+
+    /// 残った録音の欠落の知らせと、履歴に残す説明。
+    fn recovered_recording_notes(item: &Recovery) -> (Option<CoreEvent>, String) {
+        let path = &item.path;
+        // Validate gap metadata against the exact recovered PCM prefix. A sidecar
+        // from another generation or a truncated journal must not claim gaps beyond EOF.
+        let unreadable = |error: &dyn std::fmt::Display| CoreEvent::Notice {
+            level: contract::NoticeLevel::Error,
+            code: "recordingGapMetadataUnreadable".into(),
+            message: format!(
+                "録音の音声は保持していますが、入力欠落情報を読み取れません。欠落位置を正確に確認できないため、完全な録音として扱わないでください（{error}）。"
+            ),
+        };
+        match &item.info {
+            Ok(info) => (
+                match audio::read_gaps_within_frames(path, info.frames) {
+                    Ok(gaps) => crate::recording::gaps_notice(&gaps, info.format.sample_rate),
+                    Err(error) => Some(unreadable(&error)),
+                },
+                format!(
+                    "録音の復旧: {}（{} フレーム、捨てた末尾 {} バイト）",
+                    path.display(),
+                    info.frames,
+                    info.discarded_bytes
+                ),
+            ),
+            Err(error) => (Some(unreadable(error)), String::new()),
+        }
+    }
+
+    /// 編集の記録に続けて、組の録音も戻した（[`Core::apply_edit_recovery`] の後）。
+    pub(crate) fn linked_recording_applied(&mut self, item: &Recovery) -> Vec<CoreEvent> {
+        let (gaps, note) = Self::recovered_recording_notes(item);
+        self.project.pending_note = Some(match self.project.pending_note.take() {
+            Some(edits) => format!("{edits}\n{note}"),
+            None => note,
+        });
+        self.recovery.items.retain(|r| r.id != item.id);
+        let mut events = vec![self.recoveries_event()];
+        events.extend(gaps);
+        events
     }
 
     /// 起動時の検査の結果。
@@ -462,50 +603,13 @@ impl Core {
         self.set_audio(None);
         self.start_new_project(None);
         let mut events = self.start_new_document(rate);
-        let path = track.source.path.clone();
-        let rate_hz = track.sample_rate;
         self.set_audio(Some(track));
         events.extend(self.audio_snapshot());
-        // Validate gap metadata against the exact recovered PCM prefix. A sidecar
-        // from another generation or a truncated journal must not claim gaps beyond EOF.
-        let gaps_result = self
-            .recovery
-            .items
-            .iter()
-            .find(|recovery| recovery.id == id)
-            .and_then(|recovery| recovery.info.as_ref().ok())
-            .map_or_else(
-                || {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "recovered audio frame count is unavailable",
-                    ))
-                },
-                |info| audio::read_gaps_within_frames(&path, info.frames),
-            );
-        let gaps = match gaps_result {
-            Ok(gaps) => crate::recording::gaps_notice(&gaps, rate_hz),
-            Err(error) => Some(CoreEvent::Notice {
-                level: contract::NoticeLevel::Error,
-                code: "recordingGapMetadataUnreadable".into(),
-                message: format!(
-                    "録音の音声は保持していますが、入力欠落情報を読み取れません。欠落位置を正確に確認できないため、完全な録音として扱わないでください（{error}）。"
-                ),
-            }),
-        };
-        if let Some(Ok(info)) = self
-            .recovery
-            .items
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| &r.info)
-        {
-            self.project.pending_note = Some(format!(
-                "録音の復旧: {}（{} フレーム、捨てた末尾 {} バイト）",
-                path.display(),
-                info.frames,
-                info.discarded_bytes
-            ));
+        let mut gaps = None;
+        if let Some(item) = self.recovery.items.iter().find(|r| r.id == id) {
+            let (notice, note) = Self::recovered_recording_notes(item);
+            gaps = notice;
+            self.project.pending_note = Some(note);
         }
         // 保存していない（復旧した音声はまだ .vdoc に無い）。
         self.mark_changed();
@@ -527,6 +631,9 @@ impl Core {
     /// 今回は一覧から外す（ファイルは残す）。
     pub fn hide_recovery(&mut self, id: &str) -> Outcome {
         let before = self.recovery.items.len() + self.recovery.edits.len();
+        if let Some(recording) = self.linked_recording(id).map(|item| item.id.clone()) {
+            self.recovery.items.retain(|r| r.id != recording);
+        }
         self.recovery.items.retain(|r| r.id != id);
         self.recovery.edits.retain(|r| r.id != id);
         if self.recovery.items.len() + self.recovery.edits.len() == before {

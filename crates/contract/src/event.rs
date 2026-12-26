@@ -518,6 +518,8 @@ pub enum RecoveryKind {
     Recording,
     /// 未保存の編集（本文・話者・構造, 16.26.3）。
     Edits,
+    /// 同じ録音から来た音声と未保存の編集。1 つの文書として戻す（v0.47.0）。
+    RecordingWithEdits,
 }
 
 /// 異常終了で残った録音・未保存の編集。

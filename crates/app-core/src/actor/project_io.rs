@@ -411,6 +411,29 @@ impl Actor {
         }
     }
 
+    /// 残っていた録音ファイルを消す（利用者が確かめてから）。
+    pub(super) fn delete_recording_recovery(
+        &mut self,
+        id: &str,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let path = match self.core.deletable_recovery(id) {
+            Ok(path) => path,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        match std::fs::remove_file(&path)
+            .and_then(|()| super::remove_if_exists(&audio::gaps_path(&path)))
+        {
+            Ok(()) => (CommandResult::Accepted, self.core.recovery_deleted(id)),
+            Err(e) => (
+                CommandResult::rejected(
+                    RejectCode::FileAccess,
+                    format!("録音ファイルを消せません: {e}"),
+                ),
+                Vec::new(),
+            ),
+        }
+    }
+
     /// 残っていた録音を新しいプロジェクトとして開く。
     pub(super) fn apply_recovery(
         &mut self,

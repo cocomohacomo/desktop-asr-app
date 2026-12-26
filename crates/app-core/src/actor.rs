@@ -34,6 +34,8 @@ mod engine;
 #[cfg(test)]
 mod hung_shutdown_tests;
 mod level_test;
+#[cfg(test)]
+mod linked_recovery_tests;
 mod maintenance;
 mod project_io;
 mod recent;
@@ -900,27 +902,7 @@ impl Actor {
             Command::DeleteRecovery { recovery_id } if self.core.is_edit_recovery(recovery_id) => {
                 self.delete_edit_recovery(recovery_id)
             }
-            Command::DeleteRecovery { recovery_id } => {
-                let path = match self.core.deletable_recovery(recovery_id) {
-                    Ok(path) => path,
-                    Err(rejected) => return (rejected, Vec::new()),
-                };
-                match std::fs::remove_file(&path)
-                    .and_then(|()| remove_if_exists(&audio::gaps_path(&path)))
-                {
-                    Ok(()) => (
-                        CommandResult::Accepted,
-                        self.core.recovery_deleted(recovery_id),
-                    ),
-                    Err(e) => (
-                        CommandResult::rejected(
-                            RejectCode::FileAccess,
-                            format!("録音ファイルを消せません: {e}"),
-                        ),
-                        Vec::new(),
-                    ),
-                }
-            }
+            Command::DeleteRecovery { recovery_id } => self.delete_recording_recovery(recovery_id),
             Command::MoveChunkBoundary { chunk_id, to } => {
                 self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to), false)
             }

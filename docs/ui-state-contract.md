@@ -344,6 +344,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.20.0（ADR-0009）: `RecoveriesChanged` に未保存の編集も入る。`RecoveryView.kind`（`recording`・`edits`。無ければ録音）、編集のときは `projectPath`（元の .vdoc）・`title`・`createdAt`（最後に記録した日時）・`frames`（音声の長さ）。操作は録音と同じ `ApplyRecovery`・`DiscardRecoveryLater`・`DeleteRecovery`。戻すと Notice `editsRecovered`（元の .vdoc に重ねたか、新しいプロジェクトにしたかを文で示す）。
 
+契約 v0.47.0: 同じ録音から来た音声と未保存の編集は 1 件にまとめる（`RecoveryView.kind` = `recordingWithEdits`。`frames`・`sampleRate`・`channels`・`createdAt`・`path` は録音のもの）。`ApplyRecovery` で音声と文字がそろった 1 つの未保存の文書として開き、保存が終わるまで両方のファイルを残す。`DiscardRecoveryLater`・`DeleteRecovery` は両方に効く（消すのは利用者が選んだときだけ）。片方しか無い・対応を決められない・時間軸が合わないときは、今までどおり別々に出す。音声を開けなければ `FileAccess` で断り、別々の項目に戻す。
+
 契約 v0.21.0: `RevisionView.note`（復旧したものを保存した版の注記。保存履歴の一覧に出す）。
 
 契約 v0.22.0（APP-08）: `RecentProjectsChanged { projects }`（最近開いたプロジェクト。新しい順・最大 20 件。購読開始時・開く・保存・外す・調べ直しで届く）。

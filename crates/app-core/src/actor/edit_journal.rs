@@ -8,6 +8,7 @@ use contract::{CommandResult, CoreEvent, RejectCode};
 
 use super::{Actor, Message};
 use crate::edit_journal::{self as journal, EditRestore};
+use crate::recognition::AudioTrack;
 
 /// Retry a shutdown persistence operation with bounded backoff. The caller retains
 /// the source snapshot while this blocks, so a transient storage failure cannot turn into
@@ -530,6 +531,11 @@ impl Actor {
                 );
             }
         };
+        // 同じ録音の音声があれば、1 つの文書として戻す。
+        let recording = self.core.linked_recording(id).cloned();
+        if let Some(item) = recording {
+            return self.apply_linked_recovery(id, path, recovered, &item);
+        }
         let restore = journal::restore_mode(&meta);
         let mut events: Vec<CoreEvent> = Vec::new();
         let track = match &restore {
@@ -554,7 +560,60 @@ impl Actor {
         (result, events)
     }
 
-    /// 編集の記録を消す（利用者が確かめてから）。
+    /// 録音とその編集の記録を、1 つの新しい文書として戻す。どちらのファイルも保存が
+    /// 終わるまで残す。音声を開けないときは文書を変えず、別々に戻せるようにする。
+    fn apply_linked_recovery(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        recovered: vdoc::OpenedProject,
+        item: &crate::recovery::Recovery,
+    ) -> crate::core::Outcome {
+        let expected = item.info.as_ref().map_or(0, |info| info.frames);
+        let opened = AudioTrack::open_source(audio::AudioSource::file(&item.path))
+            .map_err(|e| e.to_string())
+            .and_then(|track| {
+                if track.frames == expected {
+                    Ok(track)
+                } else {
+                    Err(format!(
+                        "長さが検査したときと違います（検査 {expected}・今 {} フレーム）",
+                        track.frames
+                    ))
+                }
+            });
+        let track = match opened {
+            Ok(track) => track,
+            Err(e) => {
+                return (
+                    CommandResult::rejected(
+                        RejectCode::FileAccess,
+                        format!(
+                            "録音ファイルを開けません: {e}。録音と編集を別々に表示します。ファイルはそのまま残しています。"
+                        ),
+                    ),
+                    self.core.split_recovery(id),
+                );
+            }
+        };
+        let (result, mut events) =
+            self.core
+                .apply_edit_recovery(id, recovered, &EditRestore::AsNew, Some(track));
+        if result == CommandResult::Accepted {
+            for event in &mut events {
+                if let CoreEvent::Notice { code, message, .. } = event
+                    && code == "editsRecovered"
+                {
+                    *message = "残っていた録音と文字を、1 つの文書として開きました。保存すると、録音ファイルと編集の記録は片付けます。".into();
+                }
+            }
+            events.extend(self.core.linked_recording_applied(item));
+            self.journal.applied.push(path);
+        }
+        (result, events)
+    }
+
+    /// 編集の記録を消す（利用者が確かめてから）。録音と組なら、録音ファイルも消す。
     pub(super) fn delete_edit_recovery(&mut self, id: &str) -> crate::core::Outcome {
         let Some(path) = self.core.deletable_edit_recovery(id) else {
             return (
@@ -562,8 +621,19 @@ impl Actor {
                 Vec::new(),
             );
         };
+        // 編集を先に消す: 途中で失敗しても、音声は録音だけの項目として残る。
+        let recording = self.core.linked_recording(id).map(|item| item.id.clone());
         match journal::remove(&path) {
-            Ok(()) => (CommandResult::Accepted, self.core.edit_recovery_deleted(id)),
+            Ok(()) => {
+                let events = self.core.edit_recovery_deleted(id);
+                match recording {
+                    Some(recording) => {
+                        let (result, more) = self.delete_recording_recovery(&recording);
+                        (result, events.into_iter().chain(more).collect())
+                    }
+                    None => (CommandResult::Accepted, events),
+                }
+            }
             Err(e) => (
                 CommandResult::rejected(
                     RejectCode::FileAccess,

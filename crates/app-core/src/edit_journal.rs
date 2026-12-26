@@ -50,6 +50,9 @@ pub struct EditJournalMeta {
     pub base_revision: Option<String>,
     /// 音声の読み出し元。
     pub audio: Option<JournalAudio>,
+    /// 録音中の文書なら、その録音ファイル（音声はまだ文書に付いていない）。古い記録には無い。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<PathBuf>,
     /// Hash of the exact snapshot paired with this metadata (legacy journals omit it).
     #[serde(default)]
     pub snapshot_sha256: Option<String>,
@@ -128,6 +131,16 @@ pub struct EditRecovery {
     pub path: PathBuf,
     /// 情報。読めなければ理由。
     pub meta: Result<EditJournalMeta, String>,
+    /// 記録した文書の時間軸（記録を読めなければ 0）。
+    pub timeline: Timeline,
+}
+
+/// 記録した文書の時間軸。録音と組にしてよいかを確かめるために使う。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timeline {
+    pub sample_rate: u32,
+    /// 最後の発話の終わり（サンプル。発話が無ければ 0）。
+    pub text_end: u64,
 }
 
 /// 記録の隣の情報の場所。
@@ -505,23 +518,28 @@ pub(crate) fn scan_until(dir: &Path, skip: &str, stop: &dyn Fn() -> bool) -> Vec
         .take_while(|_| !stop())
         .enumerate()
         .map(|(n, path)| {
-            let primary = inspect(&path);
+            let primary = inspect_pair(&path);
             if primary.is_err() {
                 let backup = backup_path(&path);
                 if backup.exists()
-                    && let Ok(meta) = inspect(&backup)
+                    && let Ok((meta, timeline)) = inspect_pair(&backup)
                 {
                     return EditRecovery {
                         id: format!("edit-{n}"),
                         path: backup,
                         meta: Ok(meta),
+                        timeline,
                     };
                 }
             }
+            let timeline = primary
+                .as_ref()
+                .map_or_else(|_| Timeline::default(), |(_, timeline)| *timeline);
             EditRecovery {
                 id: format!("edit-{n}"),
-                meta: primary,
+                meta: primary.map(|(meta, _)| meta),
                 path,
+                timeline,
             }
         })
         // 同じ PC でまだ動いている実行（アプリを 2 つ開いている）の記録は、残ったものではない。
@@ -537,6 +555,10 @@ pub(crate) fn scan_until(dir: &Path, skip: &str, stop: &dyn Fn() -> bool) -> Vec
 }
 
 pub(crate) fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
+    inspect_pair(path).map(|(meta, _)| meta)
+}
+
+fn inspect_pair(path: &Path) -> Result<(EditJournalMeta, Timeline), String> {
     let meta: EditJournalMeta = std::fs::read(meta_path(path))
         .map_err(|e| format!("記録の情報を読めません: {e}"))
         .and_then(|b| {
@@ -545,13 +567,23 @@ pub(crate) fn inspect(path: &Path) -> Result<EditJournalMeta, String> {
     if meta.version != VERSION {
         return Err(format!("記録の版（{}）に対応していません。", meta.version));
     }
-    vdoc::open(path).map_err(|e| format!("記録を開けません: {}", e.message))?;
+    let opened = vdoc::open(path).map_err(|e| format!("記録を開けません: {}", e.message))?;
+    let document = &opened.document;
+    let timeline = Timeline {
+        sample_rate: document.sample_rate().hertz(),
+        text_end: document
+            .segments()
+            .iter()
+            .map(|segment| segment.range().end().0)
+            .max()
+            .unwrap_or(0),
+    };
     if let Some(expected) = &meta.snapshot_sha256
         && hash_file(path)?.ne(expected)
     {
         return Err("記録の情報とスナップショットが一致しません。".into());
     }
-    Ok(meta)
+    Ok((meta, timeline))
 }
 
 pub(crate) fn view(item: &EditRecovery) -> RecoveryView {
@@ -636,6 +668,7 @@ impl Core {
                 extension: track.source.extension.clone(),
                 frames: track.frames,
             }),
+            recording: self.recording().map(|session| PathBuf::from(&session.path)),
             snapshot_sha256: None,
         };
         let snapshot = ProjectSnapshot {
