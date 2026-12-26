@@ -64,7 +64,6 @@ import {
 } from "./playbackMode.ts";
 import {
   Transcript,
-  type BodySelection,
   type HistoryDirection,
   type TranscriptApi,
 } from "../components/Transcript.tsx";
@@ -77,6 +76,7 @@ import {
   type SaveSnapshot,
 } from "./editorState.ts";
 import { formatClock, formatShort } from "./format.ts";
+import type { BodySelection } from "./documentSelection.ts";
 import { graphemeSlice } from "./textOffsets.ts";
 import type { NoticeAction } from "./noticeGuide.ts";
 import { ShortcutBindingsContext } from "./shortcutHints.tsx";

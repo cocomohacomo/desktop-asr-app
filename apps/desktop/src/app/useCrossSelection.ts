@@ -364,3 +364,6 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
     isCross: () => cross.current,
   };
 }
+
+/** 発話をまたぐ選択を置く関数。 */
+export type CrossSelect = ReturnType<typeof useCrossSelection>["select"];

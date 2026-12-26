@@ -7,6 +7,12 @@ export interface SegmentPoint {
   codeUnit: number;
 }
 
+/** 本文の選択（発話をまたいでもよい）。DOM ではなく発話と文字の位置で持つので、描き直しても戻せる。 */
+export interface BodySelection {
+  anchor: SegmentPoint;
+  focus: SegmentPoint;
+}
+
 /**
  * 文書全体の選択（Segment をまたいでよい）を、書記素オフセットの TextSpan にする。
  * 向きは文書順にそろえる。空の選択・書記素の途中・不明な Segment は null。
