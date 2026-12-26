@@ -218,10 +218,17 @@
 
 
 .empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
   margin: var(--space-6) 20px 0;
   font-family: var(--type-ui);
   font-size: var(--type-ui-size);
   color: var(--text-secondary);
+}
+
+.empty p {
+  margin: 0;
 }
 
 .banner {

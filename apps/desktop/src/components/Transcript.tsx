@@ -81,6 +81,8 @@ export interface TranscriptProps {
   onCommand: (command: Command) => Promise<CommandResult>;
   /** 本文の上に出す案内（保存中・保存の結果）。 */
   banner?: ReactNode;
+  /** 本文がまだ無いときに出すもの。 */
+  empty?: ReactNode;
   /** まだ文書に入れていない入力の有無が変わった。 */
   onEditingChange?: (editing: boolean) => void;
   /** 入力をすべて文書に入れる関数を渡す（保存や構造の操作の前に使う）。断られたら false。 */
@@ -123,6 +125,7 @@ export function Transcript({
   onActiveSegment,
   onCommand,
   banner,
+  empty,
   onEditingChange,
   commitDraftsRef,
   apiRef,
@@ -459,13 +462,7 @@ export function Transcript({
             </div>
           </div>
         )}
-        {document && document.segments.length === 0 && !partial && (
-          <p className={styles.empty}>
-            {document.audio
-              ? "まだ文字起こししていません。上の「文字起こし」で始めます。"
-              : "音声がありません。ホームの「音声から作成」か、上の録音で始めます。"}
-          </p>
-        )}
+        {document && document.segments.length === 0 && !partial && empty}
       </div>
       <SuggestionPopover
         popover={suggestions}

@@ -52,7 +52,7 @@ export function EditorHeaderControls({
   sampleRate: number;
   bindings: Bindings;
   run: (command: Command) => Promise<CommandResult>;
-  onStartRecording: (() => void) | undefined;
+  onStartRecording: () => void;
   /** 録音のミニウィンドウを開く（使えなければ出さない）。 */
   onOpenMiniWindow: (() => void) | undefined;
   onTogglePlay: () => void;
@@ -78,8 +78,7 @@ export function EditorHeaderControls({
         disabled={readOnly || (!recording && (asrRunning || saving))}
         onClick={() => {
           if (recording) void run({ type: "StopRecording" });
-          else if (onStartRecording) onStartRecording();
-          else void run({ type: "StartRecording" });
+          else onStartRecording();
         }}
       />
       {recording && (

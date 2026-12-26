@@ -28,6 +28,7 @@ import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
 import { FindBar } from "../components/FindBar.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
+import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
 import { EditorHeaderControls } from "../components/EditorHeaderControls.tsx";
 import { SpeakerManager } from "../components/SpeakerManager.tsx";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
@@ -544,6 +545,9 @@ export function MainEditor({
     runShortcut(decision.action);
   };
 
+  const startRecording =
+    onStartRecording ?? (() => void session.run({ type: "StartRecording" }));
+
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
       <div className={styles.shell}>
@@ -576,7 +580,7 @@ export function MainEditor({
               sampleRate={session.document?.audio?.sampleRate ?? 16_000}
               bindings={bindings}
               run={session.run}
-              onStartRecording={onStartRecording}
+              onStartRecording={startRecording}
               onOpenMiniWindow={
                 backend.openRecorderWindow && (() => void backend.openRecorderWindow?.())
               }
@@ -687,6 +691,17 @@ export function MainEditor({
             nameEditRequest={nameEditRequest}
             showSpeakers={showSpeakers}
             onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
+            empty={
+              !recording && (
+                <EmptyTranscript
+                  hasAudio={hasAudio}
+                  recordDisabled={readOnly || asrRunning || saving}
+                  recognitionDisabledReason={recognitionDisabledReason}
+                  onRecord={startRecording}
+                  onRecognize={() => void session.run({ type: "StartRecognition" })}
+                />
+              )
+            }
             banner={
               saveBanner.banner && (
                 <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
