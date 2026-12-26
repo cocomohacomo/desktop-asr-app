@@ -1,5 +1,5 @@
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
-import { memo, type MouseEvent, type RefObject } from "react";
+import { memo, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import type { CaretMove } from "../app/bodyCaret.ts";
 import { NON_TEXT_ATTR } from "../app/documentSelection.ts";
 import type { Paragraph } from "../app/paragraphs.ts";
@@ -15,8 +15,14 @@ import styles from "./Transcript.module.css";
 
 /** 段落・発話の部品から呼ぶ本文の操作。 */
 export interface TranscriptActions {
-  commitText: (segment: SegmentView, text: string) => Promise<boolean>;
+  commitText: (
+    segment: SegmentView,
+    text: string,
+    starts: readonly number[],
+  ) => Promise<boolean>;
   breakAtCaret: () => void;
+  /** 複数行を、キャレット・選択の所へ行ごとの段落として入れる。 */
+  insertLines: (text: string) => void;
   join: (host: HTMLElement, direction: -1 | 1, word: boolean) => void;
   move: (move: CaretMove, extend: boolean) => void;
   noteDirty: (segmentId: string, dirty: boolean) => void;
@@ -43,6 +49,7 @@ export function stableActions(
   return {
     commitText: async (...args) => (await latest.current?.commitText(...args)) ?? false,
     breakAtCaret: () => latest.current?.breakAtCaret(),
+    insertLines: (text) => latest.current?.insertLines(text),
     join: (...args) => latest.current?.join(...args),
     move: (...args) => latest.current?.move(...args),
     noteDirty: (...args) => latest.current?.noteDirty(...args),
@@ -118,6 +125,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
         onCommit={actions.commitText}
         onDirty={actions.noteDirty}
         onBreak={actions.breakAtCaret}
+        onPasteLines={actions.insertLines}
         onJoin={actions.join}
         onMove={actions.move}
         onActivate={actions.activate}
@@ -276,7 +284,16 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           </span>
         </button>
       )}
-      <div className={styles.paragraphText}>
+      <div
+        className={styles.paragraphText}
+        style={
+          colors.has(paragraph.speakerId ?? "")
+            ? ({
+                "--paragraph-speaker": `var(--speaker-${colors.get(paragraph.speakerId ?? "")})`,
+              } as CSSProperties)
+            : undefined
+        }
+      >
         {paragraph.segments.map((segment, index) => (
           <TranscriptSegment
             key={segment.id}

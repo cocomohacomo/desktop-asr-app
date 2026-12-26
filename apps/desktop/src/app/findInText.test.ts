@@ -57,3 +57,19 @@ describe("段落の中で発話をまたぐ一致", () => {
     expect(matchFrom(m, order, { segmentId: "a", codeUnit: 0 }, -1)).toBe(1);
   });
 });
+
+describe("発話の途中から始まる段落", () => {
+  it("段落の境目はまたがず、位置は発話の中の位置で返す", () => {
+    const paragraphs = [
+      { segments: [{ id: "a", text: "👨‍👩‍👧会議会議", paragraphStarts: [3] }, { id: "b", text: "会" }] },
+    ];
+    const at = "👨‍👩‍👧".length;
+    expect(findMatches(paragraphs, "会議")).toEqual([
+      { segmentId: "a", from: at, to: at + 2 },
+      { segmentId: "a", from: at + 2, to: at + 4 },
+    ]);
+    expect(findMatches(paragraphs, "議会")).toEqual([
+      { segmentId: "a", from: at + 3, to: at + 4, rest: [{ segmentId: "b", from: 0, to: 1 }] },
+    ]);
+  });
+});

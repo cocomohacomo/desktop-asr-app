@@ -7,18 +7,18 @@ import type {
   TextPos,
 } from "@desktop-asr/contract";
 import type { RefObject } from "react";
-import { singleLine } from "./bodyText.ts";
 import { changedPoint } from "./changedPoint.ts";
 import {
   segmentsInSpan,
   selectionPoints,
   selectionSpan,
-  spanEditOp,
+  spanEditOps,
+  type BodySpan,
   type SegmentPoint,
 } from "./documentSelection.ts";
 import { paragraphOf, segmentSpeakerKey } from "./paragraphs.ts";
 import { paragraphTail, planParagraphBreak, planSplitSpeakers } from "./splitSpeakers.ts";
-import { graphemeLength, graphemeOffsetFromCodeUnit, graphemeSlice } from "./textOffsets.ts";
+import { graphemeLength, graphemeOffsetFromCodeUnit, graphemeSlice, textLines } from "./textOffsets.ts";
 import type { StartedSpan, WithCaret } from "./useCaretOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 import type { DocumentUpdates } from "./useDocumentUpdates.ts";
@@ -57,6 +57,15 @@ export function rightOf(
   );
 }
 
+/** キャレットの位置の、空の範囲。 */
+function caretSpan(segments: readonly SegmentView[], point: SegmentPoint): BodySpan | null {
+  const text = segments.find((s) => s.id === point.segmentId)?.text ?? "";
+  const offset = graphemeOffsetFromCodeUnit(text, point.codeUnit);
+  if (offset === null) return null;
+  const at = { segmentId: point.segmentId, offset };
+  return { start: at, end: at, startAfter: point.after, endAfter: point.after };
+}
+
 /** 選択の書き換え・改段落・元に戻す。どれも文書へ送り、結果の所へキャレットを置く。 */
 export function bodyEditing({
   document,
@@ -71,7 +80,10 @@ export function bodyEditing({
   send,
   onEdit,
 }: BodyEditContext) {
-  /** 選択を text に置き換える（空なら消す）。span は変換を始めたときの範囲と版。 */
+  /**
+   * 選択を text に置き換える（空なら消す。複数行なら行ごとの段落）。選択が無ければキャレットへ入れる。
+   * started は変換を始めたときの範囲と版。
+   */
   const editSelection = (
     text: string,
     started?: StartedSpan | null,
@@ -80,13 +92,16 @@ export function bodyEditing({
     if (!document || readOnly) return;
     const points = started ? null : selectionPoints();
     if (!started && !points) return;
-    const line = singleLine(text);
+    const line = textLines(text).join("");
     void withCaret(async () => {
       if (!(await flushDrafts())) return null;
       const doc = docRef.current;
       const range =
         started?.span ??
-        (doc && points ? selectionSpan(doc.segments, points.anchor, points.focus) : null);
+        (doc && points
+          ? (selectionSpan(doc.segments, points.anchor, points.focus) ??
+            caretSpan(doc.segments, points.focus))
+          : null);
       if (!doc || !range) return null;
       const ids = segmentsInSpan(doc.segments, range);
       const inside = new Set(ids);
@@ -96,20 +111,24 @@ export function bodyEditing({
       const start = doc.segments.findIndex((s) => s.id === range.start.segmentId);
       const next = doc.segments[start + ids.length]?.id;
       const previous = doc.segments[start - 1];
+      // 版が進んでいたら、段落の始まりの位置は合わせられないので、範囲だけを送る。
+      const current = !started || started.revision === doc.docRevision;
+      const ops = spanEditOps(current ? doc.segments : [], range, text);
+      if (ops.length === 0) return null;
       onEdit();
       const result = await send({
         type: "CommitSegmentEdit",
         // 範囲を取った時点の版（IME の変換中に届いた更新の上に、ずれた位置で書かない, S3-002）。
         // コアはこの版に対して編集し、最新の文書へ重ねる（重ならなければ拒否する）。
         baseDocRevision: started?.revision ?? doc.docRevision,
-        ops: [spanEditOp(range, line)],
+        ops,
       });
       if (result.status === "rejected") return null;
       const after = await waitChanged(doc, ids);
       const has = (id: string | undefined) =>
         id !== undefined && Boolean(after?.segments.some((s) => s.id === id));
       if (has(range.start.segmentId)) {
-        return { segmentId: range.start.segmentId, codeUnit: at + line.length };
+        return { segmentId: range.start.segmentId, codeUnit: at + line.length, after: line === "" && range.startAfter };
       }
       // 先頭の発話ごと消えたら、続きの先頭（無ければ前の終わり）へ。
       if (has(range.end.segmentId)) {
@@ -154,6 +173,10 @@ export function bodyEditing({
       const stay = { segmentId: segment.id, codeUnit: point.codeUnit };
       const { all, index, paragraph } = paragraphOf(doc, segment.id, names);
       const place = paragraph?.segments.findIndex((s) => s.id === segment.id) ?? 0;
+      if (segment.paragraphStarts?.includes(offset)) {
+        // もう段落の境目: 段落の終わりなら次の段落へ移るだけ。
+        return { ...stay, after: true };
+      }
       if (offset > 0 && offset < length) {
         const result = await send({
           type: "BreakParagraph",
@@ -162,6 +185,8 @@ export function bodyEditing({
         });
         if (result.status === "rejected") return null;
         const after = await waitChanged(doc, [segment.id]);
+        // 時刻が無く発話を分けられない位置では、同じ発話の途中から新しい段落になる。
+        if (after?.segments.some((s) => s.id === segment.id)) return { ...stay, after: true };
         const right = rightOf(doc, after, segment.text.slice(point.codeUnit), at.index);
         return right ? { segmentId: right.id, codeUnit: 0 } : null;
       }

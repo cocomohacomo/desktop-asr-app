@@ -94,3 +94,17 @@ describe("suggestion marks", () => {
     ]);
   });
 });
+
+describe("発話の途中から始まる段落", () => {
+  it("段落の始まりで断片を分ける（先頭の印は無視する）", () => {
+    const runs = markedTextRuns(
+      { text: "abcd", speakerSpans: [], paragraphStarts: [2] },
+      new Map(),
+      [],
+    );
+    expect(runs).toEqual([
+      { text: "ab", speaker: null, suggestions: [] },
+      { text: "cd", speaker: null, suggestions: [], start: true },
+    ]);
+  });
+});

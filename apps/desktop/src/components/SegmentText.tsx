@@ -7,14 +7,17 @@ import {
   type RefObject,
 } from "react";
 import {
+  breakSide,
   editablePlainText,
-  hostOf,
+  hostBody,
   hostTexts,
   placeCaretAt,
+  sameBody,
   segmentHosts,
+  separated,
   type CaretMove,
 } from "../app/bodyCaret.ts";
-import { pastedText } from "../app/bodyText.ts";
+import { pastedLines } from "../app/bodyText.ts";
 import { SEGMENT_TEXT_ATTR, pointFromDom } from "../app/documentSelection.ts";
 import { decideEditKey, keyInput } from "../app/editKeyPolicy.ts";
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
@@ -64,17 +67,13 @@ function extendAcrossEdge(
   return true;
 }
 
-/** 上下キーで伸ばした選択が別の発話に届いたら、本文側の選択に切り替える。 */
+/** 上下キーで伸ばした選択が別の発話か段落に届いたら、本文側の選択に切り替える。 */
 function adoptCrossSelection(host: HTMLElement, select: CrossSelect) {
   const selection = host.ownerDocument.getSelection();
   if (!selection?.anchorNode || !selection.focusNode) return;
-  const a = selection.anchorNode;
-  const f = selection.focusNode;
-  if (hostOf(a) === hostOf(f)) return;
-  select(
-    { node: a, offset: selection.anchorOffset },
-    { node: f, offset: selection.focusOffset },
-  );
+  const anchor = { node: selection.anchorNode, offset: selection.anchorOffset };
+  const focus = { node: selection.focusNode, offset: selection.focusOffset };
+  if (separated(anchor, focus)) select(anchor, focus);
 }
 
 /**
@@ -121,6 +120,7 @@ export function SegmentText({
   onDirty,
   onActivate,
   onBreak,
+  onPasteLines,
   onJoin,
   onMove,
   crossSelect,
@@ -131,6 +131,8 @@ export function SegmentText({
   crossSelect: CrossSelect;
   /** Enter: キャレットの位置で改段落する。 */
   onBreak: () => void;
+  /** 複数行の貼り付け。 */
+  onPasteLines: (text: string) => void;
   /** 先頭の Backspace・末尾の Delete: 境目の向こうを消す・段落をつなげる。 */
   onJoin: (host: HTMLElement, direction: -1 | 1, word: boolean) => void;
   /** Home/End・Ctrl+矢印・PageUp/Down。 */
@@ -140,7 +142,11 @@ export function SegmentText({
   editable: boolean;
   suggestions: SuggestionUi;
   caretGoal: CaretGoal;
-  onCommit: (segment: SegmentView, text: string) => Promise<boolean>;
+  onCommit: (
+    segment: SegmentView,
+    text: string,
+    starts: readonly number[],
+  ) => Promise<boolean>;
   onDirty: (segmentId: string, dirty: boolean) => void;
   onActivate: (segmentId: string) => void;
 }) {
@@ -172,7 +178,7 @@ export function SegmentText({
     if (pending.current !== null && segment.text !== pending.current) return;
     pending.current = null;
     // 確定を待つ間に続きが打たれていたら、画面の文字を残す。
-    if (dirty.current && editablePlainText(host) !== segment.text) return;
+    if (dirty.current && !sameBody(host, segment)) return;
     setDirty(false);
     paintTextRuns(host, segment, runs, suggestionsRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -183,13 +189,13 @@ export function SegmentText({
     for (let round = 0; round < 5; round += 1) {
       const host = ref.current;
       if (!host) return true;
-      const next = editablePlainText(host);
-      if (next === segmentRef.current.text) {
+      if (sameBody(host, segmentRef.current)) {
         setDirty(false);
         return true;
       }
-      pending.current = next;
-      if (!(await onCommitRef.current(segmentRef.current, next))) {
+      const { text, starts } = hostBody(host);
+      pending.current = text;
+      if (!(await onCommitRef.current(segmentRef.current, text, starts))) {
         pending.current = null;
         return false;
       }
@@ -214,9 +220,14 @@ export function SegmentText({
     };
   }, [segment.id]);
 
-  const crossEdge = (step: -1 | 1) => {
+  const crossEdge = (step: -1 | 1, inner: number | null) => {
     const host = ref.current;
     if (!host) return false;
+    // 発話の途中の段落の境目: 向こう側の段落の端へ。
+    if (inner !== null) {
+      placeCaretAt(host, inner, step > 0);
+      return true;
+    }
     const root = host.closest("section");
     const nodes = (root ? segmentHosts(root) : []).filter((node) => node.isContentEditable);
     const index = nodes.indexOf(host);
@@ -246,7 +257,7 @@ export function SegmentText({
       onFocus={() => onActivate(segment.id)}
       onInput={(event) => {
         const host = event.currentTarget;
-        const changed = editablePlainText(host) !== segment.text;
+        const changed = !sameBody(host, segment);
         // 打った文字だけを取り消して元に戻った状態では、やり直しもブラウザに任せる。
         const type = (event.nativeEvent as InputEvent).inputType;
         if (type === "historyUndo") host.dataset.redoable = "";
@@ -261,12 +272,16 @@ export function SegmentText({
         // 発話をまたぐ選択の間は本文側で受ける。
         if (!event.currentTarget.isContentEditable) return;
         event.preventDefault();
-        const text = pastedText(event);
-        if (text === "") return;
+        const lines = pastedLines(event);
+        if (lines.length === 0) return;
+        if (lines.length > 1) {
+          onPasteLines(lines.join("\n"));
+          return;
+        }
         event.currentTarget.ownerDocument.execCommand(
           "insertText",
           false,
-          text,
+          lines[0],
         );
       }}
       onKeyDown={(event) => {
@@ -281,6 +296,7 @@ export function SegmentText({
         const inThis =
           point?.segmentId === segment.id && collapsed;
         const length = editablePlainText(host).length;
+        const side = inThis && point ? breakSide(host, point) : null;
         const action = decideEditKey({
           surface: "segment",
           ...keyInput(event, event.nativeEvent.isComposing),
@@ -290,8 +306,8 @@ export function SegmentText({
           typing: true,
           readOnly: !editable,
           shortcut: "none",
-          atStart: Boolean(inThis && point?.codeUnit === 0),
-          atEnd: Boolean(inThis && point?.codeUnit === length),
+          atStart: side === "start" || Boolean(inThis && point?.codeUnit === 0),
+          atEnd: side === "end" || Boolean(inThis && point?.codeUnit === length),
           keyCode: event.keyCode,
         });
         if (action.type === "break") {
@@ -326,7 +342,7 @@ export function SegmentText({
           return;
         }
         if (action.type === "cross-segment") {
-          if (crossEdge(action.step)) event.preventDefault();
+          if (crossEdge(action.step, side && point ? point.codeUnit : null)) event.preventDefault();
         }
       }}
     />

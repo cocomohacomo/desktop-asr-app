@@ -1,13 +1,15 @@
 import type { DocumentView, SegmentView } from "@desktop-asr/contract";
-import { editablePlainText, placeCaret, segmentHosts } from "./bodyCaret.ts";
+import { breakSide, editablePlainText, placeCaret, segmentHosts } from "./bodyCaret.ts";
 import type { BodyEditContext } from "./bodyEditing.ts";
 import {
   SEGMENT_TEXT_ATTR,
+  paragraphsOp,
   segmentsInSpan,
   selectionPoints,
   selectionSpan,
 } from "./documentSelection.ts";
 import { paragraphOf } from "./paragraphs.ts";
+import { graphemeOffsetFromCodeUnit } from "./textOffsets.ts";
 
 /** 発話が掛かるチャンク（2 つ以上なら発話の結合に続けてチャンクも結合する）。 */
 export function chunkIdsOf(
@@ -57,12 +59,33 @@ export function paragraphJoin({
   };
 
   /**
-   * 発話の先頭の Backspace（-1）・末尾の Delete（1）。
+   * 発話か段落の先頭の Backspace（-1）・末尾の Delete（1）。
+   * 発話の途中の段落の境目なら、その印だけを外す。
    * 同じ段落の中なら境目の向こうの文字を消す（1 行に続いて見える文なので）。
    * 段落の境目なら、後ろの段落を前の段落へつなげる（話者は前側。元に戻すで戻せる）。
    */
   const joinAt = (host: HTMLElement, direction: -1 | 1, word: boolean) => {
     if (readOnly || holding.current) return;
+    const caret = selectionPoints()?.focus;
+    if (caret && breakSide(host, caret) === (direction < 0 ? "start" : "end")) {
+      void withCaret(async () => {
+        if (!(await flushDrafts())) return null;
+        const doc = docRef.current;
+        const segment = doc?.segments.find((s) => s.id === caret.segmentId);
+        const offset = graphemeOffsetFromCodeUnit(segment?.text ?? "", caret.codeUnit);
+        const starts = segment?.paragraphStarts ?? [];
+        if (!doc || !segment || offset === null || !starts.includes(offset)) return null;
+        const result = await send({
+          type: "CommitSegmentEdit",
+          baseDocRevision: doc.docRevision,
+          ops: [paragraphsOp(segment.id, starts.filter((at) => at !== offset))],
+        });
+        if (result.status === "rejected") return null;
+        await waitChanged(doc, [segment.id]);
+        return { segmentId: segment.id, codeUnit: caret.codeUnit };
+      });
+      return;
+    }
     const paragraphEl = host.closest("[data-paragraph]");
     const near = paragraphEl ? segmentHosts(paragraphEl) : [];
     const step = direction < 0 ? "backward" : "forward";

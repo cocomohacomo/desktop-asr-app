@@ -30,7 +30,7 @@ export interface PartialSpan {
 }
 
 type Seg = Pick<SegmentView, "id" | "text" | "start" | "end" | "speakerSpans"> &
-  Partial<Pick<SegmentView, "heading" | "note" | "paragraph">>;
+  Partial<Pick<SegmentView, "heading" | "note" | "paragraph" | "paragraphStarts">>;
 
 /** 発話ごとの話者の断片（範囲があれば、その中だけ）。 */
 function pieces(
@@ -55,12 +55,17 @@ function pieces(
       const length = graphemes(part.text).length;
       const a = Math.max(lo, cursor);
       const b = Math.min(hi, cursor + length);
-      if (b > a) {
+      // 発話の途中から始まる段落でも分ける（時刻は発話のもの）。
+      const starts = (segment.paragraphStarts ?? []).filter((at) => at >= a && at < b);
+      for (const [i, from] of [...new Set([a, ...starts])].entries()) {
+        const to = Math.min(b, starts.find((at) => at > from) ?? b);
+        if (to <= from) continue;
         out.push({
           speaker: part.speaker ?? "未割当",
-          text: graphemeSlice(part.text, a - cursor, b - cursor),
+          text: graphemeSlice(part.text, from - cursor, to - cursor),
           start: segment.start,
           end: segment.end,
+          ...(i > 0 || (from > lo && starts.includes(from)) ? { paragraph: true } : {}),
         });
       }
       cursor += length;
@@ -76,7 +81,7 @@ function pieces(
 }
 
 /**
- * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出し・改段落の印のある発話からは新しい段落。
+ * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出し・改段落の印のある所からは新しい段落。
  * `join` が false なら発話（話者の断片）ごとに段落にする。
  */
 export function speakerBlocks(

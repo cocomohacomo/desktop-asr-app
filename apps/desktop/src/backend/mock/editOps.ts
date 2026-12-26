@@ -78,8 +78,13 @@ function crossSegmentEdit(
       message: "保存が終わるまで編集できません。",
     };
   }
-  const op = command.ops[0];
-  if (command.ops.length !== 1 || !op || op.kind === "insert" || op.kind === "paragraphs") {
+  // 段落の始まりの差し替え（あれば）は、範囲の操作の前に送られる。
+  const op = command.ops.at(-1);
+  const marks = new Map<string, number[]>();
+  for (const mark of command.ops.slice(0, -1)) {
+    if (mark.kind === "paragraphs") marks.set(mark.segmentId, mark.starts);
+  }
+  if (command.ops.length !== marks.size + 1 || !op || op.kind === "insert" || op.kind === "paragraphs") {
     return {
       status: "rejected",
       code: "PendingEdit",
@@ -99,7 +104,9 @@ function crossSegmentEdit(
       message: "対象の発話がありません。",
     };
   }
-  const targets = document.segments.slice(from, to + 1);
+  const targets = document.segments
+    .slice(from, to + 1)
+    .map((s) => (marks.has(s.id) ? { ...s, paragraphStarts: marks.get(s.id)! } : s));
   if (targets.some((s) => s.locked)) {
     return {
       status: "rejected",

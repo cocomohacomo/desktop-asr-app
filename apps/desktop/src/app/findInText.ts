@@ -1,4 +1,5 @@
 import { needsSpaceBetween } from "./paragraphs.ts";
+import { codeUnitFromGrapheme } from "./textOffsets.ts";
 
 /** 1 つの発話の中の範囲（UTF-16 位置）。 */
 export interface TextPart {
@@ -37,10 +38,30 @@ function fold(text: string): string {
   return out;
 }
 
-type Seg = { id: string; text: string };
+type Seg = { id: string; text: string; paragraphStarts?: number[] };
+
+/** 段落の中の、発話の一部（from は発話の中の UTF-16 位置）。 */
+interface Piece {
+  segmentId: string;
+  from: number;
+  text: string;
+}
+
+/** 段落の発話を、発話の途中から始まる段落でさらに分ける。 */
+function splitAtStarts(segments: readonly Seg[]): Piece[][] {
+  const out: Piece[][] = [[]];
+  for (const { id, text, paragraphStarts = [] } of segments) {
+    const cuts = [0, ...paragraphStarts.map((at) => codeUnitFromGrapheme(text, at)), text.length];
+    for (let i = 0; i + 1 < cuts.length; i += 1) {
+      if (i > 0) out.push([]);
+      out.at(-1)!.push({ segmentId: id, from: cuts[i]!, text: text.slice(cuts[i], cuts[i + 1]) });
+    }
+  }
+  return out;
+}
 
 /** 段落の発話を画面と同じ 1 つの文章につなげ、文章の中の位置を発話の位置に戻せるようにする。 */
-function joinParagraph(segments: readonly Seg[]) {
+function joinParagraph(segments: readonly Piece[]) {
   let text = "";
   const starts: number[] = [];
   segments.forEach((segment, i) => {
@@ -53,7 +74,9 @@ function joinParagraph(segments: readonly Seg[]) {
       const start = starts[i]!;
       const a = Math.max(from, start) - start;
       const b = Math.min(to, start + segment.text.length) - start;
-      return b > a ? [{ segmentId: segment.id, from: a, to: b }] : [];
+      return b > a
+        ? [{ segmentId: segment.segmentId, from: segment.from + a, to: segment.from + b }]
+        : [];
     });
   return { text, partsOf };
 }
@@ -70,8 +93,8 @@ export function findMatches(
   const needle = fold(query);
   if (needle.length === 0) return [];
   const out: TextMatch[] = [];
-  for (const paragraph of paragraphs) {
-    const { text, partsOf } = joinParagraph(paragraph.segments);
+  for (const pieces of paragraphs.flatMap((p) => splitAtStarts(p.segments))) {
+    const { text, partsOf } = joinParagraph(pieces);
     const hay = fold(text);
     let at = hay.indexOf(needle);
     while (at >= 0) {

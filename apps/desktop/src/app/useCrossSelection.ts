@@ -11,6 +11,7 @@ import {
   hostTexts,
   moveCaret,
   segmentHosts,
+  separated,
   textPointNear,
   type DomPoint,
 } from "./bodyCaret.ts";
@@ -62,7 +63,7 @@ export function stepPoint(
  * 発話をまたぐ範囲選択（UX-04）。
  *
  * 発話ごとに編集欄が分かれていると、ブラウザは選択を 1 つの編集欄に閉じ込める。
- * 選択が別の発話へ伸びたときだけ、全発話を一時的に編集不可にして本文（body）に
+ * 選択が別の発話（か、発話の途中から始まる別の段落）へ伸びたときだけ、全発話を一時的に編集不可にして本文（body）に
  * フォーカスを移し、普通の文章として選択を伸ばす。入力・削除・貼り付け・変換は
  * 本文側の処理（Transcript の onBodyKeyDown・隠し欄）が 1 操作で置き換える。
  * クリック・矢印キー（Shift なし）・選択が空になったら編集欄に戻す。
@@ -102,12 +103,12 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bodyRef]);
 
-  /** 選択を [anchor, focus] にして、発話をまたぐなら本文側の選択に切り替える。 */
+  /** 選択を [anchor, focus] にして、発話か段落をまたぐなら本文側の選択に切り替える。 */
   const select = useCallback(
     (anchor: Point, focus: Point) => {
       const selection = bodyRef.current?.ownerDocument.getSelection();
       if (!selection) return;
-      if (hostOf(anchor.node) !== hostOf(focus.node)) enter();
+      if (separated(anchor, focus)) enter();
       try {
         selection.setBaseAndExtent(
           anchor.node,
@@ -164,8 +165,8 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
       }
       if (!anchor) return;
       const host = hostOf(point.node);
-      // 同じ発話の中なら、ブラウザの Shift+クリックに任せる。
-      if (!wasCross && host === hostOf(anchor.node)) return;
+      // 同じ発話の同じ段落の中なら、ブラウザの Shift+クリックに任せる。
+      if (!wasCross && !separated(anchor, point)) return;
       event.preventDefault();
       if (host === hostOf(anchor.node)) host?.focus({ preventScroll: true });
       select(anchor, point);
@@ -185,7 +186,7 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
       if (!anchor) return false;
       const point = textPointNear(body, x, y);
       if (!point) return false;
-      if (!cross.current && hostOf(point.node) === hostOf(anchor.node)) return false;
+      if (!cross.current && !separated(anchor, point)) return false;
       select(anchor, point);
       return true;
     };
@@ -236,12 +237,10 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
       }
       const a = hostOf(selection.anchorNode);
       const f = hostOf(selection.focusNode);
-      if (a && f && a !== f && body.contains(a) && body.contains(f)) {
-        select(
-          { node: selection.anchorNode, offset: selection.anchorOffset },
-          { node: selection.focusNode, offset: selection.focusOffset },
-        );
-      }
+      if (!a || !f || !body.contains(a) || !body.contains(f)) return;
+      const anchor = { node: selection.anchorNode, offset: selection.anchorOffset };
+      const focus = { node: selection.focusNode, offset: selection.focusOffset };
+      if (separated(anchor, focus)) select(anchor, focus);
     };
     doc.addEventListener("mousemove", onMove);
     doc.addEventListener("mouseup", onUp);

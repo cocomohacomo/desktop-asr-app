@@ -254,6 +254,30 @@
 }
 
 
+/* 発話の途中から始まる段落: 段落のあいだと同じだけ空け、左の名前の列に話者名を出す。 */
+.paragraphBreak {
+  display: block;
+  position: relative;
+  height: calc((var(--line-height) - 1) * 1em);
+  user-select: none;
+}
+
+.breakSpeaker {
+  position: absolute;
+  top: 100%;
+  right: 100%;
+  max-width: 14em;
+  overflow: hidden;
+  color: var(--paragraph-speaker, var(--text-primary));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.noGutter .breakSpeaker {
+  display: none;
+}
+
 .inlineSpeaker {
   display: inline-block;
   margin: 0 0.35em 0 0;

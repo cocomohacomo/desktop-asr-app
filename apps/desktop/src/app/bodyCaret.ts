@@ -1,4 +1,12 @@
-import { NON_TEXT_ATTR, SEGMENT_TEXT_ATTR, domPointIn } from "./documentSelection.ts";
+import {
+  NON_TEXT_ATTR,
+  SEGMENT_TEXT_ATTR,
+  domPointIn,
+  hostBreaks,
+  pointFromDom,
+  type SegmentPoint,
+} from "./documentSelection.ts";
+import { graphemeOffsetFromCodeUnit } from "./textOffsets.ts";
 
 /**
  * 本文のキャレットの移動（Home/End・Ctrl+矢印・PageUp/Down など）。
@@ -55,11 +63,48 @@ export function editablePlainText(host: HTMLElement): string {
     .replaceAll(/\r?\n/g, "");
 }
 
-/** 本文の UTF-16 位置に、折りたたんだキャレットを置く。 */
-export function placeCaretAt(host: HTMLElement, codeUnit: number): void {
+/** 画面の本文と、発話の途中で段落が始まる位置（書記素）。 */
+export function hostBody(host: HTMLElement): { text: string; starts: number[] } {
+  const text = editablePlainText(host);
+  const starts = hostBreaks(host).flatMap(({ at }) => graphemeOffsetFromCodeUnit(text, at) ?? []);
+  return { text, starts };
+}
+
+/** 画面の本文と段落の境目が、文書の発話と同じか。 */
+export function sameBody(
+  host: HTMLElement,
+  segment: { text: string; paragraphStarts?: number[] },
+): boolean {
+  const { text, starts } = hostBody(host);
+  return text === segment.text && starts.join() === (segment.paragraphStarts ?? []).join();
+}
+
+/** キャレットのある、発話の途中の段落の境目の側（前の段落の終わり・後ろの段落の先頭）。 */
+export function breakSide(host: HTMLElement, point: SegmentPoint): "end" | "start" | null {
+  if (!hostBreaks(host).some(({ at }) => at === point.codeUnit)) return null;
+  return point.after ? "start" : "end";
+}
+
+/** 2 つの位置のあいだに、発話か段落の境目があるか（ブラウザの編集に任せられない）。 */
+export function separated(a: DomPoint, b: DomPoint): boolean {
+  const host = hostOf(a.node);
+  if (host !== hostOf(b.node)) return true;
+  const breaks = host ? hostBreaks(host) : [];
+  if (breaks.length === 0) return false;
+  const paragraph = (point: DomPoint) => {
+    const at = pointFromDom(point.node, point.offset);
+    return at
+      ? breaks.filter((b) => b.at < at.codeUnit || (b.at === at.codeUnit && at.after)).length
+      : 0;
+  };
+  return paragraph(a) !== paragraph(b);
+}
+
+/** 本文の UTF-16 位置に、折りたたんだキャレットを置く（`after` は段落の境目の後ろ側）。 */
+export function placeCaretAt(host: HTMLElement, codeUnit: number, after = false): void {
   const selection = host.ownerDocument.getSelection();
   if (!selection) return;
-  const point = domPointIn(host, codeUnit);
+  const point = domPointIn(host, codeUnit, after);
   host.focus({ preventScroll: true });
   selection.collapse(point.node, point.offset);
 }
@@ -77,6 +122,29 @@ export function wordBoundary(text: string, at: number, direction: -1 | 1): numbe
   }
   if (direction > 0) return starts.find((i) => i > at) ?? text.length;
   return starts.findLast((i) => i < at) ?? 0;
+}
+
+/**
+ * [`wordBoundary`] を段落の境目（`breaks`、文字の位置）で止める。
+ * `after` は境目の後ろの段落の先頭にいる・置くこと。
+ */
+export function wordStep(
+  text: string,
+  breaks: readonly number[],
+  from: { at: number; after: boolean },
+  direction: -1 | 1,
+): { at: number; after: boolean } | null {
+  const next = wordBoundary(text, from.at, direction);
+  if (next === null) return null;
+  if (direction > 0) {
+    const stop = breaks.find((b) => b > from.at || (b === from.at && !from.after));
+    if (stop === undefined || next < stop) return { at: next, after: false };
+    // 段落の終わりで 1 度止まり、次に押すと次の段落の先頭へ。
+    return { at: stop, after: stop === from.at };
+  }
+  const stop = breaks.findLast((b) => b < from.at || (b === from.at && from.after));
+  if (stop === undefined || next > stop) return { at: next, after: false };
+  return { at: stop, after: stop !== from.at };
 }
 
 /** キャレット（折りたたんだ選択）の画面上の位置。 */
@@ -183,14 +251,12 @@ function toWord(host: HTMLElement, selection: Selection, direction: -1 | 1): voi
     total += text.length;
   }
   const own = hosts.indexOf(host);
-  const before = host.ownerDocument.createRange();
-  before.setStart(host, 0);
-  before.setEnd(selection.focusNode, selection.focusOffset);
-  const inside = [...before.cloneContents().childNodes];
-  const fragment = host.ownerDocument.createElement("span");
-  fragment.append(...inside);
-  const at = starts[own]! + editablePlainText(fragment).length;
-  const next = wordBoundary(texts.join(""), at, direction);
+  const point = pointFromDom(selection.focusNode, selection.focusOffset);
+  if (!point) return;
+  const breaks = hosts.flatMap((el, i) => hostBreaks(el).map(({ at }) => starts[i]! + at));
+  const from = { at: starts[own]! + point.codeUnit, after: Boolean(point.after) };
+  const step = wordStep(texts.join(""), breaks, from, direction);
+  const next = step?.at ?? null;
   if (next === null) {
     const sibling =
       direction > 0 ? paragraph.nextElementSibling : paragraph.previousElementSibling;
@@ -208,7 +274,7 @@ function toWord(host: HTMLElement, selection: Selection, direction: -1 | 1): voi
     index += 1;
   }
   const target = hosts[index]!;
-  if (target.isContentEditable) placeCaretAt(target, next - starts[index]!);
+  if (target.isContentEditable) placeCaretAt(target, next - starts[index]!, step?.after);
 }
 
 function toPage(

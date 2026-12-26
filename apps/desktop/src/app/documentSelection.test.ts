@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { applyMarkedOps } from "../backend/mock/textOps.ts";
 import {
   edgeCrossingStep,
   extendStep,
   segmentsInSpan,
   selectionSpan,
   spanEditOp,
-  spanText,
+  spanEditOps,
   startsComposition,
   suppressesStructureEdit,
 } from "./documentSelection.ts";
@@ -65,7 +66,7 @@ describe("spanEditOp / segmentsInSpan", () => {
     expect(spanEditOp(range, "X\nY")).toEqual({
       kind: "replace",
       range,
-      text: "XY",
+      text: "X\nY",
     });
   });
   it("範囲内の発話を文書順に返す", () => {
@@ -73,14 +74,56 @@ describe("spanEditOp / segmentsInSpan", () => {
   });
 });
 
-describe("spanText", () => {
-  it("本文だけを発話ごとに改行でつなぐ", () => {
-    expect(
-      spanText(segments, {
-        start: { segmentId: "a", offset: 3 },
-        end: { segmentId: "c", offset: 1 },
-      }),
-    ).toBe("ちは\n👨‍👩‍👧です\nお");
+describe("spanEditOps（発話の途中の段落の境目を含む編集）", () => {
+  // ab¶cd と ef¶gh。
+  const marked = [
+    { id: "s", text: "abcd", paragraphStarts: [2] },
+    { id: "t", text: "efgh", paragraphStarts: [2] },
+  ];
+  type P = [segmentId: string, codeUnit: number, after?: boolean];
+  const point = ([segmentId, codeUnit, after]: P) => ({ segmentId, codeUnit, after });
+  /** 選択して text に替えた結果（段落の先頭は ¶、発話の境目は |）。 */
+  const edit = (from: P, to: P, text: string) => {
+    const range = selectionSpan(marked, point(from), point(to)) ?? {
+      start: { segmentId: from[0], offset: from[1] },
+      end: { segmentId: from[0], offset: from[1] },
+      startAfter: from[2],
+      endAfter: from[2],
+    };
+    const ops = spanEditOps(marked, range, text);
+    expect(range.start.segmentId).toBe(range.end.segmentId);
+    const next = applyMarkedOps("abcd", [2], "s", ops)!;
+    return [...next.text].map((c, i) => (next.starts.includes(i) ? `¶${c}` : c)).join("");
+  };
+
+  it("前の段落の終わりから・後ろの段落の先頭まで選んだら、境目も消える", () => {
+    expect(edit(["s", 2], ["s", 3], "")).toBe("abd");
+    expect(edit(["s", 1], ["s", 2, true], "")).toBe("acd");
+    expect(edit(["s", 2], ["s", 2, true], "")).toBe("abcd");
+    expect(edit(["s", 2], ["s", 2, true], "X")).toBe("abXcd");
+    expect(edit(["s", 3], ["s", 1], "X")).toBe("aXd");
+  });
+
+  it("段落の中だけを選んだら、境目は残る", () => {
+    expect(edit(["s", 1], ["s", 2], "")).toBe("a¶cd");
+    expect(edit(["s", 2, true], ["s", 3], "")).toBe("ab¶d");
+    expect(edit(["s", 2, true], ["s", 3], "X")).toBe("ab¶Xd");
+  });
+
+  it("キャレットへの複数行は行ごとの段落になり、境目は元の側に残る", () => {
+    expect(edit(["s", 1], ["s", 1], "X\r\n\r\nY\n")).toBe("aX¶Yb¶cd");
+    expect(edit(["s", 2], ["s", 2], "X\nYZ")).toBe("abX¶YZ¶cd");
+    expect(edit(["s", 2, true], ["s", 2, true], "X\nY")).toBe("ab¶X¶Ycd");
+    expect(edit(["s", 2], ["s", 2], "\n")).toBe("ab¶cd");
+  });
+
+  it("発話をまたぐ範囲でも、印を先に外して 1 回で送る", () => {
+    const range = selectionSpan(marked, point(["s", 2]), point(["t", 2, true]))!;
+    expect(spanEditOps(marked, range, "")).toEqual([
+      { kind: "paragraphs", segmentId: "s", starts: [] },
+      { kind: "paragraphs", segmentId: "t", starts: [] },
+      { kind: "delete", range: { start: range.start, end: range.end } },
+    ]);
   });
 });
 

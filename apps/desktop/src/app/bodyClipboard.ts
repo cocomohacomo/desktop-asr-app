@@ -1,7 +1,6 @@
 import type { DocumentView, TextSpan } from "@desktop-asr/contract";
 import type { ClipboardEvent } from "react";
-import { BODY_TEXT_TYPE, pastedText, selectedText } from "./bodyText.ts";
-import { paragraphOf } from "./paragraphs.ts";
+import { BODY_TEXT_TYPE, pastedLines, selectedText } from "./bodyText.ts";
 import { speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
@@ -25,20 +24,21 @@ export function bodyClipboard({
   const onBodyPaste = (event: ClipboardEvent<HTMLDivElement>) => {
     if (readOnly || !crossSelection.isCross()) return;
     event.preventDefault();
-    editSelection(pastedText(event));
+    editSelection(pastedLines(event).join("\n"));
   };
 
   /**
-   * 発話をまたぐ選択の文字。同じ段落の中なら選んだ文字だけ、
+   * 発話か段落をまたぐ選択の文字。同じ段落の中なら選んだ文字だけ、
    * 段落をまたぐなら話者ごとの段落にする（「話者: 本文」）。
    */
   const writeSelection = (event: ClipboardEvent<HTMLDivElement>): boolean => {
     const range = currentSelectionSpan();
-    if (!range || !document || range.start.segmentId === range.end.segmentId) return false;
-    event.preventDefault();
-    const { paragraph } = paragraphOf(document, range.start.segmentId, names);
+    if (!range || !document) return false;
     const plain = selectedText(document.segments, range);
-    const same = paragraph?.segments.some((s) => s.id === range.end.segmentId);
+    const same = !plain.includes("\n");
+    // 1 つの発話の、1 つの段落の中ならブラウザに任せる。
+    if (same && range.start.segmentId === range.end.segmentId) return false;
+    event.preventDefault();
     const rate = document.audio?.sampleRate ?? 16_000;
     event.clipboardData.setData(
       "text/plain",
@@ -52,8 +52,9 @@ export function bodyClipboard({
     writeSelection(event);
   };
   const onBodyCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (!crossSelection.isCross() || readOnly) return;
-    if (writeSelection(event)) editSelection("");
+    if (readOnly || !writeSelection(event)) return;
+    if (crossSelection.isCross()) editSelection("");
+    else window.document.execCommand("delete");
   };
 
   return { onBodyPaste, onBodyCopy, onBodyCut };

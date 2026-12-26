@@ -47,7 +47,7 @@ export function useNameEditing({
       return;
     }
     const host = textHost(caret.segmentId);
-    if (host) placeCaretAt(host, caret.codeUnit);
+    if (host) placeCaretAt(host, caret.codeUnit, caret.after);
   };
 
   useEffect(() => {
@@ -80,7 +80,7 @@ export function useNameEditing({
       const first = textHost(firstSegmentId);
       const back = caret && textHost(caret.segmentId);
       if (back && back.closest("[data-paragraph]") === first?.closest("[data-paragraph]")) {
-        placeCaretAt(back, caret.codeUnit);
+        placeCaretAt(back, caret.codeUnit, caret.after);
       } else if (first) placeCaret(first, "start");
     });
   };

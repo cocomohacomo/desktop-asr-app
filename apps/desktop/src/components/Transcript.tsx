@@ -25,6 +25,7 @@ import { bodyKeys } from "../app/bodyKeys.ts";
 import { singleLine } from "../app/bodyText.ts";
 import { centerSegment } from "../app/centerSegment.ts";
 import {
+  BREAK_ATTR,
   SEGMENT_TEXT_ATTR,
   selectionPoints,
   type BodySelection,
@@ -199,7 +200,7 @@ export function Transcript({
     readOnly,
     holding,
   });
-  useInputGuard(bodyRef);
+  useInputGuard(bodyRef, (text) => editing.editSelection(text));
 
   const caret = useCaretOperation({
     bodyRef,
@@ -238,9 +239,11 @@ export function Transcript({
             textHost(p.segmentId)?.closest("[data-paragraph]"),
           ),
         );
-        if (paragraphs.size > 1) return { ...points, text: "" };
         const root = window.document.createElement("div");
         root.append(window.getSelection()!.getRangeAt(0).cloneContents());
+        if (paragraphs.size > 1 || root.querySelector(`[${BREAK_ATTR}]`)) {
+          return { ...points, text: "" };
+        }
         return { ...points, text: singleLine(hostTexts(root).map((n) => n.data).join("")) };
       },
       select: (selection) => {
@@ -311,6 +314,7 @@ export function Transcript({
   actionHandlers.current = {
     commitText: drafts.commitText,
     breakAtCaret: () => editing.breakAtCaret(),
+    insertLines: (text) => editing.editSelection(text),
     join: joinAt,
     move: keys.moveInBody,
     noteDirty: drafts.noteDirty,

@@ -6,11 +6,13 @@ import {
   moveCaret,
   placeCaret,
   segmentHosts,
+  textPointNear,
   type CaretMove,
 } from "./bodyCaret.ts";
 import {
   SEGMENT_TEXT_ATTR,
   extendStep,
+  paragraphTexts,
   selectionPoints,
   selectionSpan,
   startsComposition,
@@ -223,7 +225,11 @@ export function bodyKeys({
   const onBodyMouseUp = (event: MouseEvent) => {
     if (event.button !== 0 || event.detail !== 3) return;
     const paragraph = hostOf(event.target as Node)?.closest("[data-paragraph]");
-    const texts = paragraph ? segmentHosts(paragraph).flatMap(hostTexts) : [];
+    const groups = paragraph ? paragraphTexts(segmentHosts(paragraph)) : [];
+    // 発話の途中から始まる段落があれば、押した所の段落だけにする。
+    const body = bodyRef.current;
+    const pressed = body && textPointNear(body, event.clientX, event.clientY);
+    const texts = groups.find((group) => group.some((n) => n === pressed?.node)) ?? groups.flat();
     const first = texts[0];
     const last = texts.at(-1);
     if (first && last) {

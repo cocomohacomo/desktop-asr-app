@@ -1,6 +1,6 @@
 import type { SegmentView } from "@desktop-asr/contract";
-import { editablePlainText } from "../app/bodyCaret.ts";
-import { NON_TEXT_ATTR, domPointIn, pointFromDom } from "../app/documentSelection.ts";
+import { sameBody } from "../app/bodyCaret.ts";
+import { BREAK_ATTR, NON_TEXT_ATTR, domPointIn, pointFromDom } from "../app/documentSelection.ts";
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
 import styles from "./Transcript.module.css";
 
@@ -18,7 +18,23 @@ function matchesRuns(host: HTMLElement, expected: readonly HTMLElement[]): boole
   );
 }
 
-/** 発話の文字（話者名・候補の印を含む）を本文要素に描く。 */
+/** 発話の途中の段落の境目（余白と、新しい段落の話者名）。 */
+function paragraphBreak(doc: Document, speaker: string | null): HTMLElement {
+  const gap = doc.createElement("span");
+  gap.className = styles.paragraphBreak ?? "";
+  gap.setAttribute(BREAK_ATTR, "");
+  gap.setAttribute(NON_TEXT_ATTR, "");
+  gap.contentEditable = "false";
+  if (speaker) {
+    const label = doc.createElement("span");
+    label.className = styles.breakSpeaker ?? "";
+    label.textContent = `${speaker} : `;
+    gap.append(label);
+  }
+  return gap;
+}
+
+/** 発話の文字（話者名・候補の印・段落の境目を含む）を本文要素に描く。 */
 export function paintTextRuns(
   host: HTMLElement,
   segment: SegmentView,
@@ -32,21 +48,24 @@ export function paintTextRuns(
     runs.map((run) => [
       run.text,
       run.speaker,
+      run.start,
       run.suggestions.map((item) => item.id),
     ]),
   ]);
-  if (host.dataset.painted === key && editablePlainText(host) === segment.text) {
+  if (host.dataset.painted === key && sameBody(host, segment)) {
     return;
   }
   host.dataset.painted = key;
   const doc = host.ownerDocument;
   const next: HTMLElement[] = [];
+  const mixed = segment.speakerSpans.length > 1;
   runs.forEach((run, index) => {
+    if (run.start) next.push(paragraphBreak(doc, mixed ? null : run.speaker));
     const wrap = doc.createElement("span");
     if (
       run.speaker &&
-      segment.speakerSpans.length > 1 &&
-      runs[index - 1]?.speaker !== run.speaker
+      mixed &&
+      (run.start || runs[index - 1]?.speaker !== run.speaker)
     ) {
       const label = doc.createElement("span");
       label.className = styles.inlineSpeaker ?? "";
@@ -83,7 +102,7 @@ export function paintTextRuns(
   };
   host.replaceChildren(...next);
   if (!selection || !outer || (!anchor && !focus)) return;
-  const a = anchor ? domPointIn(host, anchor.codeUnit) : outer.anchor;
-  const f = focus ? domPointIn(host, focus.codeUnit) : outer.focus;
+  const a = anchor ? domPointIn(host, anchor.codeUnit, anchor.after) : outer.anchor;
+  const f = focus ? domPointIn(host, focus.codeUnit, focus.after) : outer.focus;
   if (a.node && f.node) selection.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 }

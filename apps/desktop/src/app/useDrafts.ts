@@ -1,6 +1,6 @@
 import type { Command, CommandResult, SegmentView } from "@desktop-asr/contract";
 import { useEffect, useRef, type RefObject } from "react";
-import { minimalSegmentOps } from "./textDiff.ts";
+import { draftOps } from "./textDiff.ts";
 import type { DocumentUpdates } from "./useDocumentUpdates.ts";
 
 /** 発話ごとの、未確定の入力を文書に入れる関数の置き場。 */
@@ -53,12 +53,12 @@ export function useDrafts({
     }
   };
 
-  const commitText = async (shown: SegmentView, text: string) => {
+  const commitText = async (shown: SegmentView, text: string, starts: readonly number[]) => {
     const doc = docRef.current;
     const segment = doc?.segments.find((s) => s.id === shown.id);
     if (!doc || !segment) return true;
     // 全文置換は文字ごとの時刻・話者を失うので、いまの本文との差分だけを送る。
-    const ops = minimalSegmentOps(segment.id, segment.text, text);
+    const ops = draftOps(segment, text, starts);
     if (ops.length === 0) return true;
     const result = await send({
       type: "CommitSegmentEdit",

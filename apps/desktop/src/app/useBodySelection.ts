@@ -37,13 +37,13 @@ export function useBodySelection({
       return;
     }
     if (!anchorHost) {
-      placeCaretAt(focusHost, points.focus.codeUnit);
+      placeCaretAt(focusHost, points.focus.codeUnit, points.focus.after);
       return;
     }
     if (anchorHost === focusHost) focusHost.focus({ preventScroll: true });
     crossSelection.select(
-      domPointIn(anchorHost, points.anchor.codeUnit),
-      domPointIn(focusHost, points.focus.codeUnit),
+      domPointIn(anchorHost, points.anchor.codeUnit, points.anchor.after),
+      domPointIn(focusHost, points.focus.codeUnit, points.focus.after),
     );
   };
 
@@ -85,7 +85,7 @@ export function useBodySelection({
     if (lost.isConnected || !point) return;
     if (active && active !== window.document.body) return;
     const host = textHost(point.segmentId);
-    if (host) placeCaretAt(host, point.codeUnit);
+    if (host) placeCaretAt(host, point.codeUnit, point.after);
   });
 
   // 保存中は編集できない。終わったら、元の選択・キャレットで続きを打てるようにする。

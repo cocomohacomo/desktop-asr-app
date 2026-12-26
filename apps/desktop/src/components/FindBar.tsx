@@ -56,7 +56,7 @@ export function matchRange(match: TextMatch): Range | null {
   const from = hostOf(match.segmentId);
   const to = hostOf(last.segmentId);
   if (!from || !to) return null;
-  const start = domPointIn(from, match.from);
+  const start = domPointIn(from, match.from, true);
   const end = domPointIn(to, last.to);
   const range = window.document.createRange();
   range.setStart(start.node, start.offset);

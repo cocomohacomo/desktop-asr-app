@@ -1,9 +1,9 @@
-import type { TextSpan } from "@desktop-asr/contract";
 import { useRef, type RefObject, type TextareaHTMLAttributes } from "react";
 import { placeCaretAt, revealCaret } from "./bodyCaret.ts";
 import {
   selectionPoints,
   type BodySelection,
+  type BodySpan,
   type SegmentPoint,
 } from "./documentSelection.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
@@ -18,7 +18,7 @@ export interface OpResult extends SegmentPoint {
 
 /** 変換を始めたときの選択範囲と、そのときの文書の版。 */
 export interface StartedSpan {
-  span: TextSpan;
+  span: BodySpan;
   revision: number;
 }
 
@@ -89,7 +89,7 @@ export function useCaretOperation({
       return;
     }
     const host = result && textHost(result.segmentId);
-    if (result && host) placeCaretAt(host, result.codeUnit);
+    if (result && host) placeCaretAt(host, result.codeUnit, result.after);
     else if (saved) restorePoints(saved);
     else bodyRef.current?.focus({ preventScroll: true });
     if (bodyRef.current) revealCaret(bodyRef.current, result?.center);

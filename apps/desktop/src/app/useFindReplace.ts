@@ -69,7 +69,7 @@ export function useFindReplace({
   const selectionOf = (match: TextMatch): BodySelection => {
     const last = matchParts(match).at(-1)!;
     return {
-      anchor: { segmentId: match.segmentId, codeUnit: match.from },
+      anchor: { segmentId: match.segmentId, codeUnit: match.from, after: true },
       focus: { segmentId: last.segmentId, codeUnit: last.to },
     };
   };
