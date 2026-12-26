@@ -570,9 +570,8 @@ impl Actor {
         item: &crate::recovery::Recovery,
     ) -> crate::core::Outcome {
         let expected = item.info.as_ref().map_or(0, |info| info.frames);
-        let opened = AudioTrack::open_source(audio::AudioSource::file(&item.path))
-            .map_err(|e| e.to_string())
-            .and_then(|track| {
+        let opened =
+            AudioTrack::open_source(audio::AudioSource::file(&item.path)).and_then(|track| {
                 if track.frames == expected {
                     Ok(track)
                 } else {

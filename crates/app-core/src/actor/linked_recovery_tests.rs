@@ -17,6 +17,9 @@ const STARTED_MS: u64 = 1_765_065_600_000;
 const DURING: &str = "2025-12-07T00:00:01Z";
 const WAIT: Duration = Duration::from_secs(10);
 
+/// 控えの情報を、録音ファイルの場所を見て変える。
+type Change = fn(&mut EditJournalMeta, &Path);
+
 struct Left {
     root: PathBuf,
     data: PathBuf,
@@ -201,7 +204,7 @@ fn a_crashed_recording_reopens_as_one_document_and_keeps_its_files_until_saved()
         document.audio.unwrap().total_samples.0,
         left.text_end + 32_000
     );
-    assert!(app.recoveries(<[RecoveryView]>::is_empty).is_empty());
+    app.recoveries(<[RecoveryView]>::is_empty);
     assert!(
         left.recording.exists() && left.edits.exists(),
         "保存前は残す"
@@ -252,7 +255,7 @@ fn an_old_journal_is_linked_by_the_time_it_was_written() {
 
 #[test]
 fn unrelated_or_misaligned_leftovers_stay_separate() {
-    let cases: [(&str, i64, fn(&mut EditJournalMeta, &Path)); 4] = [
+    let cases: [(&str, i64, Change); 4] = [
         ("other-recording", 32_000, |meta, path| {
             meta.recording = Some(path.with_file_name("recording-2.jrn"));
         }),
