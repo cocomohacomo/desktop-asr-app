@@ -104,9 +104,3 @@ export function useStreamValue<T>(
 ): T {
   return useSyncExternalStore(store.subscribe, () => select(store.get()));
 }
-
-/** 全部を読む（テスト・小さな画面向け）。 */
-export function useStreamVisuals(backend: Backend): StreamVisuals {
-  const store = useStreamStore(backend);
-  return useStreamValue(store, (v) => v);
-}

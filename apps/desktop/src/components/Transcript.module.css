@@ -22,15 +22,6 @@
   color: var(--state-final);
 }
 
-
-
-
-
-
-
-
-
-
 /* 段落: 名前の幅だけ 2 行目以降を字下げする（名前の列と本文の列）。 */
 .paragraph {
   display: grid;
@@ -100,7 +91,6 @@
   margin-inline-start: 0.3em;
 }
 
-
 .selected,
 .current {
   background: var(--bg-selected);
@@ -135,15 +125,10 @@
   color: var(--state-partial);
 }
 
-
-
 .text:focus,
 .text:focus-visible {
   outline: none;
 }
-
-
-
 
 .suggestionMark {
   position: relative;
@@ -216,7 +201,6 @@
   color: var(--text-secondary);
 }
 
-
 .empty {
   display: grid;
   justify-items: start;
@@ -259,7 +243,6 @@
   align-items: center;
   gap: 8px;
 }
-
 
 /* 発話の途中から始まる段落: 段落のあいだと同じだけ空け、左の名前の列に話者名を出す。 */
 .paragraphBreak {
