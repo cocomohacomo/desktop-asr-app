@@ -64,6 +64,7 @@ import { exportCommands, type AskExportPath } from "./exportCommands.ts";
 import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
 import { SaveBannerView, useSaveBanner } from "./SaveBanner.tsx";
 import { useFindReplace } from "./useFindReplace.ts";
+import { openModal } from "./useModalFocus.ts";
 import { useSpaceKey } from "./useSpaceKey.ts";
 import { usePlaybackCommands } from "./usePlaybackCommands.ts";
 import { useProofreading } from "./useProofreading.ts";
@@ -218,11 +219,14 @@ export function MainEditor({
   /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
   const runOnText = async (
     command: Extract<Command, { baseDocRevision: number }>,
+    /** 入力を文書に入れ終え、送る直前。 */
+    onSend?: () => void,
   ): Promise<CommandResult> => {
     if (commitDraftsRef.current && !(await commitDraftsRef.current())) {
       return { status: "rejected", code: "PendingEdit", message: "入力を文書に入れられませんでした" };
     }
     const baseDocRevision = latestDocument.current?.docRevision ?? command.baseDocRevision;
+    onSend?.();
     return session.run({ ...command, baseDocRevision });
   };
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
@@ -528,7 +532,6 @@ export function MainEditor({
         proofreading.goPrevReview();
         return;
       case "focusBoundary":
-        leaveText();
         timelineApi.current?.focusNearestBoundary();
         return;
       case "findInText":
@@ -568,6 +571,11 @@ export function MainEditor({
     if (event.defaultPrevented) return;
     // Space は useSpaceKey が扱う。ここへ届くのは、ダイアログのボタンや入力欄の Space。
     if (comboFromEvent(event) === "Space") return;
+    // ダイアログが開いている間は、後ろの文書を操作しない。
+    if (openModal()) {
+      if (isBrowserKey(event)) event.preventDefault();
+      return;
+    }
     const typing = isTypingTarget(event.target);
     // Alt+0〜9: 話者の割り当て（話者メニューに出る番号）。
     const digit = speakerDigitFromEvent(event);
@@ -704,13 +712,20 @@ export function MainEditor({
             readOnly={saving || readOnly}
             recognitionLocks={session.recognitionLocks}
             onMoveBoundary={async (chunkId, edge, to) => {
-              const result = await runOnText({
-                type: "MoveChunkBoundary",
-                baseDocRevision: latestDocument.current?.docRevision ?? 0,
-                chunkId,
-                edge,
-                to: Math.round(to),
-              });
+              let caret: { forget: () => void } | undefined;
+              const result = await runOnText(
+                {
+                  type: "MoveChunkBoundary",
+                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                  chunkId,
+                  edge,
+                  to: Math.round(to),
+                },
+                () => {
+                  caret = textApi.current?.rememberForUndo();
+                },
+              );
+              if (result.status === "rejected") caret?.forget();
               return result.status === "rejected"
                 ? result.message || "境界を動かせません"
                 : null;
@@ -728,6 +743,7 @@ export function MainEditor({
                 ? result.message || "境界を動かせません"
                 : null;
             }}
+            onEnterBoundary={leaveText}
             onExitBoundary={() => {
               returnToText(activeSegmentId);
             }}

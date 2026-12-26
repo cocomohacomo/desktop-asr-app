@@ -29,6 +29,7 @@ import { startupPhase } from "./startupPhase.ts";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
+import { useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
 import { saveThenClose } from "./closeFlow.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
@@ -83,6 +84,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   // ミニウィンドウなど編集画面の外から録音が始まったら、本文が見える編集画面へ移る。
   const recordingState = session.status?.recording.state ?? "idle";
   const previousRecording = useRef(recordingState);
+  useModalFocus();
   useEffect(() => {
     const was = previousRecording.current;
     previousRecording.current = recordingState;

@@ -32,6 +32,9 @@ export function PromptDialog({
     <div className={styles.backdrop} role="presentation">
       <div
         className={styles.dialog}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="prompt-title"
@@ -52,7 +55,6 @@ export function PromptDialog({
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && canConfirm) submit();
-              if (e.key === "Escape") onCancel();
             }}
           />
         </label>

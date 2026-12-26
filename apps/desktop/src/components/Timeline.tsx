@@ -82,6 +82,8 @@ export interface TimelineProps {
   onMoveSegmentBoundary: (segmentId: string, to: number) => Promise<string | null>;
   /** 境界から本文へ戻る（Esc）。 */
   onExitBoundary: () => void;
+  /** 本文から境界へ移る直前。 */
+  onEnterBoundary: () => void;
   apiRef?: RefObject<TimelineApi | null>;
 }
 
@@ -134,6 +136,7 @@ export function Timeline({
   onMoveBoundary,
   onMoveSegmentBoundary,
   onExitBoundary,
+  onEnterBoundary,
   apiRef,
 }: TimelineProps) {
   const ownScrollRef = useRef<HTMLDivElement>(null);
@@ -284,6 +287,7 @@ export function Timeline({
     const boundary = boundaryOf(key);
     const el = scrollRef.current;
     if (!boundary) return;
+    if (focused === null) onEnterBoundary();
     setFocused(key);
     pendingFocus.current = key;
     if (el) {

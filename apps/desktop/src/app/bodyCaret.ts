@@ -312,6 +312,19 @@ function toDocumentEdge(body: HTMLElement, direction: -1 | 1): void {
   body.scrollTop = direction > 0 ? body.scrollHeight : 0;
 }
 
+/**
+ * 選択を動く端にたたむ。折り返しの行の終わりは次の行の先頭と同じ位置なので、
+ * 行の終わりに出ていたら（行の端まで伸ばしても動かない）、そこに出たままにする。
+ */
+function collapseToFocus(selection: Selection, node: Node, offset: number): void {
+  selection.modify("extend", "forward", "lineboundary");
+  const atLineEnd = selection.focusNode === node && selection.focusOffset === offset;
+  selection.collapse(node, offset);
+  if (!atLineEnd) return;
+  selection.modify("move", "backward", "character");
+  selection.modify("move", "forward", "lineboundary");
+}
+
 /** 選択の動く端からキャレットを動かす（折りたたんだ選択になる）。 */
 export function moveCaret(
   body: HTMLElement,
@@ -323,7 +336,7 @@ export function moveCaret(
   if (!selection?.focusNode || !host) return;
   const { focusNode, focusOffset } = selection;
   host.focus({ preventScroll: true });
-  selection.collapse(focusNode, focusOffset);
+  if (!selection.isCollapsed) collapseToFocus(selection, focusNode, focusOffset);
   if (move === "pageUp" || move === "pageDown") {
     toPage(body, selection, move === "pageUp" ? -1 : 1, goal);
     return;

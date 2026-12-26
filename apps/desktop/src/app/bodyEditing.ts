@@ -20,6 +20,7 @@ import {
 import { paragraphOf, segmentSpeakerKey } from "./paragraphs.ts";
 import { paragraphTail, planParagraphBreak, planSplitSpeakers } from "./splitSpeakers.ts";
 import { graphemeLength, graphemeOffsetFromCodeUnit, graphemeSlice, textLines } from "./textOffsets.ts";
+import { rememberCaret, takeCaret, type UndoCaret } from "./undoCarets.ts";
 import type { StartedSpan, WithCaret } from "./useCaretOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 import type { DocumentUpdates } from "./useDocumentUpdates.ts";
@@ -40,6 +41,8 @@ export interface BodyEditContext {
   send: (command: Command) => Promise<CommandResult>;
   /** Enter などで分けた発話と、分けた所（UTF-16）。元に戻す・やり直しでキャレットを置く。 */
   splits: RefObject<Map<string, number>>;
+  /** 境界の移動・再認識の前の選択。元に戻したら、そこへ戻す。 */
+  undoCarets: RefObject<UndoCaret[]>;
   /** 本文を書き換える直前。 */
   onEdit: () => void;
 }
@@ -101,6 +104,7 @@ export function bodyEditing({
   flushDrafts,
   send,
   splits,
+  undoCarets,
   onEdit,
 }: BodyEditContext) {
   /**
@@ -310,6 +314,8 @@ export function bodyEditing({
       if (!before || result.status === "rejected") return null;
       const after = await waitDocument((doc) => doc.docRevision !== before.docRevision);
       if (back) return back;
+      const selection = after && takeCaret(undoCarets.current, after.segments);
+      if (selection) return { ...selection.focus, selection, center: true };
       const point = after && changedPoint(before.segments, after.segments, splits.current);
       // 話者や印だけが変わったときは、その発話の中のキャレットを動かさない。
       if (!point || (!point.textChanged && point.segmentId === caret?.segmentId)) return null;
@@ -327,7 +333,6 @@ export function bodyEditing({
     return at && { segmentId: at.segment.id, offset: at.offset };
   };
 
-  /** 選んだ文字だけを認識し直す（選択はそのまま残す）。文字を選んでいなければ false。 */
   /**
    * 選んだ範囲を認識し直す。発話とチャンクが 2 つ以上なら、それぞれ 1 つに結合して全体を認識し直す。
    * `textOnly` なら結合せず、選んだ文字だけにする。
@@ -350,18 +355,22 @@ export function bodyEditing({
           segmentIds: joined.map((s) => s.id),
         });
         if (result.status === "rejected") return null;
+        rememberCaret(undoCarets.current, { segments: doc.segments, selection: points });
         const merged = (await waitChanged(doc, joined.map((s) => s.id)))?.segments[index];
         // 選んだ範囲の始まりへ。結果が届いても、文字の並びに合わせて残る。
         const at = graphemeSlice(joined[0]!.text, 0, span.start.offset).length;
         const codeUnit = joined[0]!.id === span.start.segmentId ? at : 0;
         return merged ? { segmentId: merged.id, codeUnit } : null;
       }
-      await send({
+      const result = await send({
         type: "ReRecognizeSelection",
         baseDocRevision: doc.docRevision,
         from: span.start,
         to: span.end,
       });
+      if (result.status !== "rejected") {
+        rememberCaret(undoCarets.current, { segments: doc.segments, selection: points });
+      }
       return null;
     });
     return true;

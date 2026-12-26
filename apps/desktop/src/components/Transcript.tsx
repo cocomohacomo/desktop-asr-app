@@ -36,6 +36,7 @@ import { paragraphJoin } from "../app/paragraphJoin.ts";
 import { buildParagraphs, reuseParagraphs, type Paragraph } from "../app/paragraphs.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
+import { rememberCaret, type UndoCaret } from "../app/undoCarets.ts";
 import { useBodySelection } from "../app/useBodySelection.ts";
 import { useCaretOperation } from "../app/useCaretOperation.ts";
 import { useCrossSelection } from "../app/useCrossSelection.ts";
@@ -68,6 +69,8 @@ export interface TranscriptApi {
   restore: (selection: BodySelection) => void;
   /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
   caretPosition: () => Promise<TextPos | null>;
+  /** いまの選択を覚え、次の操作を元に戻したときにそこへ戻す。断られたら `forget`。 */
+  rememberForUndo: () => { forget: () => void };
   /** 選んだ文字を認識し直す。文字を選んでいなければ false。 */
   reRecognizeSelection: (textOnly?: boolean) => boolean;
 }
@@ -171,6 +174,7 @@ export function Transcript({
   const holding = useRef(false);
   /** 分けた発話と、分けた所。 */
   const splits = useRef(new Map<string, number>());
+  const undoCarets = useRef<UndoCaret[]>([]);
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment, onEditNote });
   latest.current = { onCommand, onActiveSegment, onEditNote };
@@ -242,6 +246,7 @@ export function Transcript({
     flushDrafts: drafts.flushDrafts,
     send,
     splits,
+    undoCarets,
     onEdit: clearAutoReplaceHints,
   };
   const editing = bodyEditing(context);
@@ -267,6 +272,19 @@ export function Transcript({
       },
       restore: restorePoints,
       caretPosition: editing.caretPosition,
+      rememberForUndo: () => {
+        // 境界へフォーカスを移すと、選択が消える環境がある。
+        const last = lastCaret.current;
+        const points = selectionPoints() ?? (last && { anchor: last, focus: last });
+        const doc = updates.docRef.current;
+        const caret = points && doc && { segments: doc.segments, selection: points };
+        if (caret) rememberCaret(undoCarets.current, caret);
+        return {
+          forget: () => {
+            undoCarets.current = undoCarets.current.filter((c) => c !== caret);
+          },
+        };
+      },
       reRecognizeSelection: editing.reRecognizeSelection,
       select: (selection) => {
         crossSelection.exit();

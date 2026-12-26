@@ -12,6 +12,8 @@ import type { CrossSelection } from "./useCrossSelection.ts";
 export interface OpResult extends SegmentPoint {
   /** 画面の外なら中央へ送る。 */
   center?: boolean;
+  /** 位置の代わりに戻す選択。 */
+  selection?: BodySelection;
   /** 区切った段落の名前欄を開く（revision は区切った後の版、back は元のキャレット）。 */
   nameEdit?: { segmentId: string; revision: number; back: SegmentPoint };
 }
@@ -93,7 +95,8 @@ export function useCaretOperation({
     // 待つ間にほかの所へ移っていたら、キャレットを奪わない。
     if (window.document.activeElement !== proxy && text === "") return;
     const host = result && textHost(result.segmentId);
-    if (result && host) placeCaretAt(host, result.codeUnit, result.after);
+    if (result?.selection) restorePoints(result.selection);
+    else if (result && host) placeCaretAt(host, result.codeUnit, result.after);
     else if (saved) restorePoints(saved);
     else bodyRef.current?.focus({ preventScroll: true });
     if (bodyRef.current) revealCaret(bodyRef.current, result?.center);
