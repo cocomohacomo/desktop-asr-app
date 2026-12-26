@@ -1,4 +1,4 @@
-import type { SegmentView } from "@desktop-asr/contract";
+import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { primarySpeakerLabel } from "./speakerText.ts";
 
 /**
@@ -85,4 +85,15 @@ export function reuseParagraphs(
       ? old
       : paragraph;
   });
+}
+
+/** 文書の段落の並びと、その発話の入っている段落。 */
+export function paragraphOf(
+  doc: DocumentView,
+  segmentId: string,
+  names: ReadonlyMap<string, string>,
+) {
+  const all = buildParagraphs(doc.segments, names);
+  const index = all.findIndex((p) => p.segments.some((s) => s.id === segmentId));
+  return { all, index, paragraph: all[index] };
 }

@@ -43,6 +43,15 @@ export interface EditKeyInput {
   keyCode?: number;
 }
 
+/** キーイベントから、判断に使う値を取り出す。 */
+export function keyInput(
+  event: Pick<EditKeyInput, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+  composing: boolean,
+) {
+  const { key, shiftKey, altKey, ctrlKey, metaKey } = event;
+  return { key, shiftKey, altKey, ctrlKey, metaKey, composing };
+}
+
 export type EditKeyAction =
   | { type: "ignore" }
   | { type: "split" }

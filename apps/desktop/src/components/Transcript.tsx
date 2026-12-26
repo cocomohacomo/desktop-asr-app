@@ -1,136 +1,57 @@
 import type {
-  BreakSpeakers,
-  CommandResult,
   Command,
+  CommandResult,
   DocumentView,
   PartialView,
-  SegmentView,
-  SuggestionView,
-  TextPos,
-  TextSpan,
 } from "@desktop-asr/contract";
-import { createPortal } from "react-dom";
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
-  type ClipboardEvent,
-  type KeyboardEvent,
-  type RefObject,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
-import { graphemeLength, graphemeOffsetFromCodeUnit, graphemes } from "../app/textOffsets.ts";
+import { hostOf, hostTexts, placeCaret, revealCaret } from "../app/bodyCaret.ts";
+import { bodyClipboard } from "../app/bodyClipboard.ts";
+import {
+  bodyEditing,
+  type BodyEditContext,
+  type HistoryDirection,
+} from "../app/bodyEditing.ts";
+import { bodyKeys } from "../app/bodyKeys.ts";
+import { singleLine } from "../app/bodyText.ts";
 import { centerSegment } from "../app/centerSegment.ts";
 import {
-  editablePlainText,
-  hostOf,
-  hostTexts,
-  moveCaret,
-  placeCaret,
-  placeCaretAt,
-  revealCaret,
-  segmentHosts,
-  type CaretMove,
-} from "../app/bodyCaret.ts";
-import { BODY_TEXT_TYPE, pastedText, selectedText, singleLine } from "../app/bodyText.ts";
-import { changedPoint } from "../app/changedPoint.ts";
-import {
-  buildParagraphs,
-  reuseParagraphs,
-  segmentSpeakerKey,
-  type Paragraph,
-} from "../app/paragraphs.ts";
+  SEGMENT_TEXT_ATTR,
+  selectionPoints,
+  type BodySelection,
+} from "../app/documentSelection.ts";
+import { DEFAULT_LINE_HEIGHT } from "../app/lineHeight.ts";
+import { paragraphJoin } from "../app/paragraphJoin.ts";
+import { buildParagraphs, reuseParagraphs, type Paragraph } from "../app/paragraphs.ts";
+import { speakerColorIndex } from "../app/timelineView.ts";
+import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
+import { useBodySelection } from "../app/useBodySelection.ts";
+import { useCaretOperation } from "../app/useCaretOperation.ts";
+import { useCrossSelection } from "../app/useCrossSelection.ts";
+import { useDocumentUpdates } from "../app/useDocumentUpdates.ts";
+import { useDrafts } from "../app/useDrafts.ts";
+import { useInputGuard } from "../app/useInputGuard.ts";
+import { useNameEditing } from "../app/useNameEditing.ts";
+import { useTypewriter } from "../app/useTypewriter.ts";
+import type { CaretGoal } from "../app/verticalCaret.ts";
+import { SuggestionPopover, useSuggestionPopover } from "./SuggestionPopover.tsx";
 import {
   TranscriptParagraph,
   stableActions,
   type TranscriptActions,
 } from "./TranscriptParagraph.tsx";
-import {
-  paragraphTail,
-  planParagraphBreak,
-  planSplitSpeakers,
-} from "../app/splitSpeakers.ts";
-import { speakerColorIndex } from "../app/timelineView.ts";
-import { useCrossSelection } from "../app/useCrossSelection.ts";
-import { decideEditKey } from "../app/editKeyPolicy.ts";
-import {
-  SEGMENT_TEXT_ATTR,
-  domPointIn,
-  pointFromDom,
-  segmentsInSpan,
-  selectionSpan,
-  spanEditOp,
-  extendStep,
-  startsComposition,
-  type BodySelection,
-  type SegmentPoint,
-} from "../app/documentSelection.ts";
-import { minimalSegmentOps } from "../app/textDiff.ts";
-import { DEFAULT_LINE_HEIGHT } from "../app/lineHeight.ts";
-import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
-import type { CaretGoal } from "../app/verticalCaret.ts";
-import { useTypewriter } from "../app/useTypewriter.ts";
-import { speakerBlocks, toSpeakerText } from "../app/transcriptExport.ts";
 import styles from "./Transcript.module.css";
 
-const SUGGESTION_KIND: Record<SuggestionView["kind"], string> = {
-  normalized: "正文化",
-  correction: "補正",
-  homophone: "同音異義",
-};
-
-function isFormField(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLSelectElement
-  );
-}
-
-/** 本文以外にあるフォーカスを、方向の側の本文へ移す。 */
-function moveFocusToText(
-  root: HTMLElement,
-  target: EventTarget | null,
-  direction: -1 | 1,
-) {
-  const nodes = segmentHosts(root).filter((node) => node.isContentEditable);
-  const first = nodes[0];
-  if (!first) return;
-  const article =
-    target instanceof Element ? target.closest("[data-segment]") : null;
-  const own = article?.querySelector<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`);
-  const index = own ? nodes.indexOf(own) : -1;
-  if (index < 0) {
-    placeCaret(first, "start");
-    return;
-  }
-  if (direction < 0) {
-    const previous = nodes[index - 1];
-    placeCaret(previous ?? own ?? first, previous ? "end" : "start");
-    return;
-  }
-  placeCaret(own ?? first, "start");
-}
-
-/** 構造を変える操作の結果: キャレットを置く所。 */
-interface OpResult extends SegmentPoint {
-  /** 画面の外なら中央へ送る。 */
-  center?: boolean;
-  /** 区切った段落の名前欄を開く（revision は区切った後の版、back は元のキャレット）。 */
-  nameEdit?: { segmentId: string; revision: number; back: SegmentPoint };
-}
-
 const REJECTED: CommandResult = { status: "rejected", code: "PendingEdit", message: "" };
-
-function commandKey(event: KeyboardEvent): boolean {
-  return event.ctrlKey || event.metaKey || event.altKey;
-}
-
-export type HistoryDirection = "undo" | "redo";
 
 export interface TranscriptApi {
   /** 元に戻す・やり直し。変わった所へキャレットを移す。 */
@@ -157,12 +78,6 @@ export interface TranscriptProps {
   /** 見出し・メモを直す（見出し・※ を押したとき）。 */
   onEditNote?: (segmentId: string) => void;
   onCommand: (command: Command) => Promise<CommandResult>;
-  /** 見出しの右の操作（録音・再生・速度・音量）。 */
-  headerActions?: ReactNode;
-  /** 下の帯の左（再生位置・再生状態）。 */
-  footerStart?: ReactNode;
-  /** 見出し（保存中は「保存中は編集不可」を添える）。 */
-  title?: string;
   /** 本文の上に出す案内（保存中・保存の結果）。 */
   banner?: ReactNode;
   /** まだ文書に入れていない入力の有無が変わった。 */
@@ -188,7 +103,12 @@ export interface TranscriptProps {
 
 const NO_SELECTION: ReadonlySet<string> = new Set();
 
-/** Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。 */
+/**
+ * Editor / Transcript（APP-04 編集・分割・結合・話者・提案）。
+ * 本文の操作は役割ごとに分けてある: 確定（useDrafts）、選択とキャレット（useBodySelection・
+ * useCaretOperation）、改段落と履歴（bodyEditing）、結合（paragraphJoin）、キー（bodyKeys）、
+ * 貼り付け（bodyClipboard）。ここではそれらをつなぎ、段落を並べる。
+ */
 export function Transcript({
   document,
   partial,
@@ -201,14 +121,11 @@ export function Transcript({
   onEditNote,
   onActiveSegment,
   onCommand,
-  headerActions,
-  footerStart,
-  title,
   banner,
   onEditingChange,
   commitDraftsRef,
   apiRef,
-  selectedSegments = NO_SELECTION,
+  selectedSegments: selected = NO_SELECTION,
   onSelectedSegmentsChange,
   onRenameParagraph,
   nameEditRequest,
@@ -222,10 +139,8 @@ export function Transcript({
   const [hiddenAutoReplace, setHiddenAutoReplace] = useState<Set<string>>(
     () => new Set(),
   );
-  const selected = selectedSegments;
+  const clearAutoReplaceHints = () => setHiddenAutoReplace(new Set());
   const setSelected = (next: Set<string>) => onSelectedSegmentsChange?.(next);
-  /** 名前欄を編集中の段落。 */
-  const [editingParagraph, setEditingParagraph] = useState<string | null>(null);
   const actionHandlers = useRef<TranscriptActions | null>(null);
   const [actions] = useState(() => stableActions(actionHandlers));
   const [currentSegmentId, setCurrentSegmentId] = useState<string | null>(
@@ -233,111 +148,22 @@ export function Transcript({
   );
   const caretGoal = useRef<CaretGoal>({ x: null }).current;
   const [silentGone, setSilentGone] = useState<Set<string>>(() => new Set());
-  const [openSuggestion, setOpenSuggestion] = useState<{
-    segmentId: string;
-    top: number;
-    left: number;
-  } | null>(null);
-  const suggestionHideTimer = useRef<number | null>(null);
-  const suggestionUi = useRef({
-    show: (_segmentId: string, _element: HTMLElement) => {},
-    hide: () => {},
-    cancelHide: () => {},
-  });
-  suggestionUi.current.show = (segmentId, element) => {
-    if (suggestionHideTimer.current !== null) {
-      window.clearTimeout(suggestionHideTimer.current);
-      suggestionHideTimer.current = null;
-    }
-    const rect = element.getBoundingClientRect();
-    const width = 220;
-    const left = Math.max(
-      8,
-      Math.min(rect.left, window.innerWidth - width - 8),
-    );
-    const estimated = 80;
-    const below = rect.bottom + 4;
-    const top =
-      below + estimated > window.innerHeight && rect.top > estimated
-        ? Math.max(8, rect.top - estimated)
-        : below;
-    setOpenSuggestion({ segmentId, top, left });
-  };
-  suggestionUi.current.hide = () => {
-    if (suggestionHideTimer.current !== null) {
-      window.clearTimeout(suggestionHideTimer.current);
-    }
-    suggestionHideTimer.current = window.setTimeout(() => {
-      setOpenSuggestion(null);
-    }, 160);
-  };
-  suggestionUi.current.cancelHide = () => {
-    if (suggestionHideTimer.current !== null) {
-      window.clearTimeout(suggestionHideTimer.current);
-      suggestionHideTimer.current = null;
-    }
-  };
+  const suggestions = useSuggestionPopover();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const crossSelection = useCrossSelection(bodyRef);
   /** 文書の操作の結果を待っている（その間の入力は隠し欄に溜める）。 */
   const holding = useRef(false);
-  const dirtyIds = useRef(new Set<string>());
   // 親から毎回新しく渡る関数は ref に置き、メモした本文の一覧からも最新を呼ぶ。
   const latest = useRef({ onCommand, onActiveSegment, onEditNote });
   latest.current = { onCommand, onActiveSegment, onEditNote };
-  const docRef = useRef(document);
-  docRef.current = document;
-  const showSpeakersRef = useRef(showSpeakers);
-  showSpeakersRef.current = showSpeakers;
-  /** 描き終わった文書を待つ処理。コマンドの結果は文書の更新で届き、発話の要素はその後にできる。 */
-  const waiters = useRef(new Set<(doc: DocumentView | null) => void>()).current;
-  useLayoutEffect(() => {
-    for (const check of [...waiters]) check(document);
-  }, [document, waiters]);
-  const waitDocument = (ready: (doc: DocumentView) => boolean) =>
-    new Promise<DocumentView | null>((resolve) => {
-      const finish = () => {
-        window.clearTimeout(timer);
-        waiters.delete(check);
-        resolve(docRef.current);
-      };
-      const check = (doc: DocumentView | null) => {
-        if (doc && ready(doc)) finish();
-      };
-      const timer = window.setTimeout(finish, 1500);
-      waiters.add(check);
-      check(shownDocument.current);
-    });
-  const shownDocument = useRef(document);
-  useLayoutEffect(() => {
-    shownDocument.current = document;
-  });
-  /** ids のどれかが変わる（消える・中身が替わる）まで待つ。変わらない発話は同じオブジェクトのまま届く。 */
-  const waitChanged = (before: DocumentView, ids: readonly string[]) => {
-    const wanted = new Set(ids);
-    const old = before.segments.filter((s) => wanted.has(s.id));
-    return waitDocument((doc) => {
-      const now = new Set(doc.segments);
-      return old.some((s) => !now.has(s));
-    });
-  };
-  const onEditingChangeRef = useRef(onEditingChange);
-  onEditingChangeRef.current = onEditingChange;
-  const drafts = useRef(new Map<string, () => Promise<boolean>>()).current;
-  /** 打った文字をすべて文書に入れる。断られたら false。 */
-  const flushDrafts = async () => {
-    for (const id of [...dirtyIds.current]) {
-      const commit = drafts.get(id);
-      if (commit && !(await commit())) return false;
-    }
-    return true;
-  };
-  useEffect(() => {
-    if (!commitDraftsRef) return undefined;
-    commitDraftsRef.current = flushDrafts;
-    return () => {
-      commitDraftsRef.current = null;
-    };
+  const send = (command: Command) => latest.current.onCommand(command);
+  const updates = useDocumentUpdates(document);
+  const drafts = useDrafts({
+    updates,
+    send,
+    onEditingChange,
+    onCommitted: clearAutoReplaceHints,
+    commitDraftsRef,
   });
 
   useEffect(() => {
@@ -367,473 +193,43 @@ export function Transcript({
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [followSegmentId]);
 
-  // 話者の変更などで発話が別の段落へ移ると、その要素は作り直されてフォーカスが外れる。
-  // 直前のキャレット（発話と位置）を覚えておき、作り直された発話へ戻す。
-  const lastCaret = useRef<{ segmentId: string; codeUnit: number } | null>(null);
-  const lostHost = useRef<Element | null>(null);
-  useEffect(() => {
-    const root = bodyRef.current;
-    if (!root) return;
-    const onSelection = () => {
-      const selection = window.getSelection();
-      if (!selection?.focusNode || !selection.isCollapsed) return;
-      if (!root.contains(selection.focusNode)) return;
-      const point = pointFromDom(selection.focusNode, selection.focusOffset);
-      if (point) lastCaret.current = point;
-    };
-    const onFocusOut = (event: FocusEvent) => {
-      if (event.relatedTarget) return;
-      const target = event.target;
-      if (target instanceof Element && target.hasAttribute(SEGMENT_TEXT_ATTR)) {
-        lostHost.current = target;
-      }
-    };
-    window.document.addEventListener("selectionchange", onSelection);
-    root.addEventListener("focusout", onFocusOut);
-    return () => {
-      window.document.removeEventListener("selectionchange", onSelection);
-      root.removeEventListener("focusout", onFocusOut);
-    };
-  }, []);
-  useLayoutEffect(() => {
-    const lost = lostHost.current;
-    if (!lost) return;
-    lostHost.current = null;
-    if (holding.current) return;
-    const point = lastCaret.current;
-    const active = window.document.activeElement;
-    if (lost.isConnected || !point) return;
-    if (active && active !== window.document.body) return;
-    const host = bodyRef.current?.querySelector<HTMLElement>(
-      `[${SEGMENT_TEXT_ATTR}="${CSS.escape(point.segmentId)}"]`,
-    );
-    if (host) placeCaretAt(host, point.codeUnit);
+  const { textHost, restorePoints, lastCaret } = useBodySelection({
+    bodyRef,
+    crossSelection,
+    readOnly,
+    holding,
   });
+  useInputGuard(bodyRef);
 
-  // 保存中は編集できない。終わったら、元の選択・キャレットで続きを打てるようにする。
-  const beforeReadOnly = useRef<ReturnType<typeof selectionPoints>>(null);
-  useLayoutEffect(() => {
-    const focused = Boolean(
-      bodyRef.current?.contains(window.document.activeElement) &&
-        (hostOf(window.document.activeElement) || crossSelection.isCross()),
-    );
-    crossSelection.syncEditable(readOnly);
-    if (readOnly) {
-      beforeReadOnly.current = focused ? selectionPoints() : null;
-      return;
-    }
-    const points = beforeReadOnly.current;
-    beforeReadOnly.current = null;
-    const active = window.document.activeElement;
-    if (!points || (active && active !== window.document.body && !hostOf(active))) return;
-    if (!crossSelection.isCross()) restorePoints(points);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly]);
-
-  // ブラウザ標準の書式・改行・ドロップのうち、本文に合わないものを止める。
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return undefined;
-    const onBeforeInput = (event: InputEvent) => {
-      const host = hostOf(event.target as Node);
-      if (!host) return;
-      const type = event.inputType;
-      if (type.startsWith("format") || type === "insertParagraph" || type === "insertLineBreak") {
-        event.preventDefault();
-        return;
-      }
-      if (type !== "insertFromDrop") return;
-      event.preventDefault();
-      const text = singleLine(event.dataTransfer?.getData("text/plain") ?? "");
-      const target = event.getTargetRanges()[0];
-      if (target) {
-        host.focus({ preventScroll: true });
-        window.getSelection()?.collapse(target.startContainer, target.startOffset);
-      }
-      if (text) host.ownerDocument.execCommand("insertText", false, text);
-    };
-    body.addEventListener("beforeinput", onBeforeInput);
-    return () => body.removeEventListener("beforeinput", onBeforeInput);
-  }, []);
-
-  const clearAutoReplaceHints = () => {
-    setHiddenAutoReplace(new Set());
+  const caret = useCaretOperation({
+    bodyRef,
+    crossSelection,
+    holding,
+    textHost,
+    restorePoints,
+    onTypedBreak: (rest) => editing.breakAtCaret(rest),
+    onNameEdit: (edit, point) => nameEditing.openNameEditorFor(edit, point),
+    onComposed: (text, started) => editing.editSelection(text, started),
+  });
+  const context: BodyEditContext = {
+    document,
+    names,
+    readOnly,
+    bodyRef,
+    crossSelection,
+    updates,
+    holding,
+    withCaret: caret.withCaret,
+    flushDrafts: drafts.flushDrafts,
+    send,
+    onEdit: clearAutoReplaceHints,
   };
-
-  const noteDirty = (segmentId: string, isDirty: boolean) => {
-    const ids = dirtyIds.current;
-    if (isDirty) ids.add(segmentId);
-    else ids.delete(segmentId);
-    onEditingChangeRef.current?.(ids.size > 0);
-    const el = window.document.getElementById(`segment-${segmentId}`);
-    if (el) {
-      if (isDirty) el.dataset.dirty = "";
-      else delete el.dataset.dirty;
-    }
-  };
-
-  const commitText = async (shown: SegmentView, text: string) => {
-    const doc = docRef.current;
-    const segment = doc?.segments.find((s) => s.id === shown.id);
-    if (!doc || !segment) return true;
-    // 全文置換は文字ごとの時刻・話者を失うので、いまの本文との差分だけを送る。
-    const ops = minimalSegmentOps(segment.id, segment.text, text);
-    if (ops.length === 0) return true;
-    const result = await latest.current.onCommand({
-      type: "CommitSegmentEdit",
-      baseDocRevision: doc.docRevision,
-      ops,
-    });
-    if (result.status === "rejected") return false;
-    clearAutoReplaceHints();
-    await waitChanged(doc, [segment.id]);
-    return true;
-  };
-
-  /** いまの選択の両端（発話と UTF-16 位置）。本文の外なら null。 */
-  const selectionPoints = () => {
-    const selection = window.getSelection();
-    if (!selection?.anchorNode || !selection.focusNode) return null;
-    const anchor = pointFromDom(selection.anchorNode, selection.anchorOffset);
-    const focus = pointFromDom(selection.focusNode, selection.focusOffset);
-    return anchor && focus ? { anchor, focus } : null;
-  };
-
-  /**
-   * 表示中の本文で、Segment をまたいだ選択への削除・入力・貼り付け・切り取り（UX-04）。
-   * 1 つの TextOp にまとめて送るので、Undo は 1 単位。隣の Segment は自動で結合しない。
-   */
-  const currentSelectionSpan = () => {
-    const points = selectionPoints();
-    return document && points
-      ? selectionSpan(document.segments, points.anchor, points.focus)
-      : null;
-  };
-
-  const textHost = (segmentId: string) =>
-    bodyRef.current?.querySelector<HTMLElement>(
-      `[${SEGMENT_TEXT_ATTR}="${CSS.escape(segmentId)}"]`,
-    ) ?? null;
-
-  /** 選択（発話をまたいでもよい）を戻し、本文にフォーカスを置く。発話が無くなっていれば本文だけ。 */
-  const restorePoints = (points: BodySelection) => {
-    const anchorHost = textHost(points.anchor.segmentId);
-    const focusHost = textHost(points.focus.segmentId);
-    if (!focusHost) {
-      bodyRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    if (!anchorHost) {
-      placeCaretAt(focusHost, points.focus.codeUnit);
-      return;
-    }
-    if (anchorHost === focusHost) focusHost.focus({ preventScroll: true });
-    crossSelection.select(
-      domPointIn(anchorHost, points.anchor.codeUnit),
-      domPointIn(focusHost, points.focus.codeUnit),
-    );
-  };
-
-  const inSegmentText = (target: EventTarget | null) =>
-    target instanceof HTMLElement &&
-    Boolean(target.closest(`[${SEGMENT_TEXT_ATTR}]`));
-
-  /** 隠し欄で変換している間は true。終わったら compositionDone を呼ぶ。 */
-  const proxyComposing = useRef(false);
-  const compositionDone = useRef<(() => void) | null>(null);
-
-  /**
-   * 文書の構造を変える操作を行い、終わったらキャレットを置く。
-   * 待つ間に打たれた文字（変換も）は隠し欄に溜め、キャレットの所へ入れる。
-   * op がキャレットを返さなければ（何も変わらない・断られた）、元の選択に戻す。
-   */
-  const withCaret = async (op: () => Promise<OpResult | null>, typed = "") => {
-    const proxy = imeRef.current;
-    if (holding.current || !proxy) return;
-    const saved = selectionPoints();
-    holding.current = true;
-    crossSelection.exit();
-    proxy.value = typed;
-    proxy.focus({ preventScroll: true });
-    let result: OpResult | null = null;
-    try {
-      result = await op();
-      if (proxyComposing.current) {
-        await new Promise<void>((resolve) => {
-          compositionDone.current = resolve;
-        });
-      }
-    } finally {
-      holding.current = false;
-    }
-    const text = proxy.value;
-    proxy.value = "";
-    // 待つ間にほかの所へ移っていたら、キャレットを奪わない。
-    if (window.document.activeElement !== proxy && text === "") return;
-    if (result?.nameEdit && text === "") {
-      openNameEditorFor(result.nameEdit, result);
-      return;
-    }
-    const host = result && textHost(result.segmentId);
-    if (result && host) placeCaretAt(host, result.codeUnit);
-    else if (saved) restorePoints(saved);
-    else bodyRef.current?.focus({ preventScroll: true });
-    if (bodyRef.current) revealCaret(bodyRef.current, result?.center);
-    if (text === "") return;
-    const [line = "", ...rest] = text.split("\n");
-    if (line) window.document.execCommand("insertText", false, line);
-    if (rest.length > 0) breakAtCaret(rest.join("\n"));
-  };
-
-  /** 発話の書記素位置を、いまの本文の UTF-16 位置にする。 */
-  const codeUnitAt = (text: string, offset: number) =>
-    graphemes(text).slice(0, offset).join("").length;
-
-  /** 選択を text に置き換える（空なら消す）。span は変換を始めたときの範囲と版。 */
-  const editSelection = (
-    text: string,
-    started?: { span: TextSpan; revision: number } | null,
-    then?: () => void,
-  ) => {
-    if (!document || readOnly) return;
-    const points = started ? null : selectionPoints();
-    if (!started && !points) return;
-    const line = singleLine(text);
-    void withCaret(async () => {
-      if (!(await flushDrafts())) return null;
-      const doc = docRef.current;
-      const range =
-        started?.span ??
-        (doc && points ? selectionSpan(doc.segments, points.anchor, points.focus) : null);
-      if (!doc || !range) return null;
-      const ids = segmentsInSpan(doc.segments, range);
-      const inside = new Set(ids);
-      if (doc.segments.some((s) => inside.has(s.id) && s.locked)) return null;
-      const first = doc.segments.find((s) => s.id === range.start.segmentId);
-      const at = codeUnitAt(first?.text ?? "", range.start.offset);
-      const start = doc.segments.findIndex((s) => s.id === range.start.segmentId);
-      const next = doc.segments[start + ids.length]?.id;
-      const previous = doc.segments[start - 1];
-      clearAutoReplaceHints();
-      const result = await latest.current.onCommand({
-        type: "CommitSegmentEdit",
-        // 範囲を取った時点の版（IME の変換中に届いた更新の上に、ずれた位置で書かない, S3-002）。
-        // コアはこの版に対して編集し、最新の文書へ重ねる（重ならなければ拒否する）。
-        baseDocRevision: started?.revision ?? doc.docRevision,
-        ops: [spanEditOp(range, line)],
-      });
-      if (result.status === "rejected") return null;
-      const after = await waitChanged(doc, ids);
-      const has = (id: string | undefined) =>
-        id !== undefined && Boolean(after?.segments.some((s) => s.id === id));
-      if (has(range.start.segmentId)) {
-        return { segmentId: range.start.segmentId, codeUnit: at + line.length };
-      }
-      // 先頭の発話ごと消えたら、続きの先頭（無ければ前の終わり）へ。
-      if (has(range.end.segmentId)) {
-        return { segmentId: range.end.segmentId, codeUnit: line.length };
-      }
-      if (has(next)) return { segmentId: next!, codeUnit: 0 };
-      return previous ? { segmentId: previous.id, codeUnit: previous.text.length } : null;
-    }).then(then);
-  };
-
-  /** Segment をまたぐ選択への IME 入力を受ける隠し欄と、その間の選択範囲（UX-04）。 */
-  const imeRef = useRef<HTMLTextAreaElement>(null);
-  /** 変換を始めたときの選択範囲と、そのときの文書の版。 */
-  const imeSpanRef = useRef<{ span: TextSpan; revision: number } | null>(null);
-  const finishIme = (text: string) => {
-    const started = imeSpanRef.current;
-    imeSpanRef.current = null;
-    const proxy = imeRef.current;
-    if (proxy) proxy.value = "";
-    if (started && text !== "") void editSelection(text, started);
-    bodyRef.current?.focus({ preventScroll: true });
-  };
-
-  /** キャレットのある発話と位置（入力は文書に入れてから数える）。発話が消えたら隣の端。 */
-  const caretInDocument = async (point: SegmentPoint) => {
-    const before = docRef.current;
-    if (!before || !(await flushDrafts())) return null;
-    const doc = docRef.current;
-    const index = doc?.segments.findIndex((s) => s.id === point.segmentId) ?? -1;
-    if (doc && index >= 0) {
-      const segment = doc.segments[index]!;
-      const offset = graphemeOffsetFromCodeUnit(segment.text, point.codeUnit);
-      if (segment.locked || offset === null) return null;
-      return { doc, index, segment, offset, length: graphemeLength(segment.text) };
-    }
-    return null;
-  };
-
-  const paragraphOf = (doc: DocumentView, segmentId: string) => {
-    const all = buildParagraphs(doc.segments, names);
-    const index = all.findIndex((p) => p.segments.some((s) => s.id === segmentId));
-    return { all, index, paragraph: all[index] };
-  };
-
-  /** 分けた後ろ側の発話（ID は新しくなる）。 */
-  const rightOf = (before: DocumentView, after: DocumentView | null, text: string, index: number) => {
-    const known = new Set(before.segments.map((s) => s.id));
-    return (
-      after?.segments.find((s) => !known.has(s.id) && s.text === text) ??
-      after?.segments[index + 1]
-    );
-  };
-
-  /** Enter: 話者はそのままで改段落する。範囲があれば消してから。 */
-  const breakAtCaret = (typed = "") => {
-    if (readOnly || holding.current) return;
-    if (crossSelection.isCross()) {
-      editSelection("", null, () => breakAtCaret(typed));
-      return;
-    }
-    if (window.getSelection()?.isCollapsed === false) {
-      window.document.execCommand("delete");
-    }
-    const point = selectionPoints()?.focus;
-    if (!point) return;
-    void withCaret(async () => {
-      const at = await caretInDocument(point);
-      if (!at) return null;
-      const { doc, segment, offset, length } = at;
-      const stay = { segmentId: segment.id, codeUnit: point.codeUnit };
-      const { all, index, paragraph } = paragraphOf(doc, segment.id);
-      const place = paragraph?.segments.findIndex((s) => s.id === segment.id) ?? 0;
-      if (offset > 0 && offset < length) {
-        const result = await latest.current.onCommand({
-          type: "BreakParagraph",
-          baseDocRevision: doc.docRevision,
-          at: { segmentId: segment.id, offset },
-        });
-        if (result.status === "rejected") return null;
-        const after = await waitChanged(doc, [segment.id]);
-        const right = rightOf(doc, after, segment.text.slice(point.codeUnit), at.index);
-        return right ? { segmentId: right.id, codeUnit: 0 } : null;
-      }
-      // 発話の境目なら、後ろの発話から新しい段落。段落の終わりなら次の段落へ移るだけ。
-      const next = offset === 0 ? segment : paragraph?.segments[place + 1];
-      if (!next) {
-        const following = all[index + 1]?.segments[0];
-        return following ? { segmentId: following.id, codeUnit: 0 } : stay;
-      }
-      if (next === paragraph?.segments[0] || next.locked) return stay;
-      const result = await latest.current.onCommand({
-        type: "BreakParagraph",
-        baseDocRevision: doc.docRevision,
-        at: { segmentId: next.id, offset: 0 },
-      });
-      if (result.status === "rejected") return null;
-      await waitChanged(doc, [next.id]);
-      return { segmentId: next.id, codeUnit: 0 };
-    }, typed);
-  };
-
-  /** Shift+Enter: 改段落して、後ろを別の話者（見当）にする。名前欄を開いてすぐ直せるようにする。 */
-  const splitAtCaret = () => {
-    if (readOnly || holding.current) return;
-    const point = selectionPoints()?.focus;
-    if (!point) return;
-    void withCaret(async () => {
-      const at = await caretInDocument(point);
-      if (!at) return null;
-      const { doc, index, segment, offset, length } = at;
-      const speakerIds = doc.speakers.map((speaker) => speaker.id);
-      const send = (position: TextPos, speakers: BreakSpeakers | undefined) =>
-        latest.current.onCommand({
-          type: "BreakParagraph",
-          baseDocRevision: doc.docRevision,
-          at: position,
-          ...(speakers ? { speakers } : {}),
-        });
-      const done = (target: SegmentView | undefined, guessed: boolean, revision: number) =>
-        target
-          ? {
-              segmentId: target.id,
-              codeUnit: 0,
-              ...(guessed ? { nameEdit: { segmentId: target.id, revision, back: point } } : {}),
-            }
-          : null;
-      if (offset > 0 && offset < length) {
-        // 複数話者の発話は、左右それぞれの話者に分ける。
-        const plan = planSplitSpeakers(doc.segments, index, offset, length, speakerIds);
-        const result = await send(
-          { segmentId: segment.id, offset },
-          plan
-            ? {
-                before: plan.left,
-                after: plan.right,
-                // 同じ話者の段落を区切ったら、段落の残りも新しい段落へ移す。
-                following: plan.guessed ? paragraphTail(doc.segments, index) : [],
-              }
-            : undefined,
-        );
-        if (result.status === "rejected") return null;
-        const after = await waitChanged(doc, [segment.id]);
-        const right = rightOf(doc, after, segment.text.slice(point.codeUnit), index);
-        return done(right, Boolean(plan?.guessed), after?.docRevision ?? 0);
-      }
-      // 先頭・末尾では発話は分けず、その境目で段落を区切る（末尾なら次の発話から新しい段落）。
-      const target = doc.segments[offset === 0 ? index : index + 1];
-      const before = doc.segments[offset === 0 ? index - 1 : index];
-      if (!target || !before || segmentSpeakerKey(before) !== segmentSpeakerKey(target)) return null;
-      const plan = planParagraphBreak(doc.segments, doc.segments.indexOf(target), speakerIds);
-      const result = await send(
-        { segmentId: target.id, offset: 0 },
-        plan
-          ? { before: null, after: plan.speaker, following: plan.targets.slice(1) }
-          : undefined,
-      );
-      if (result.status === "rejected") return null;
-      const after = await waitChanged(doc, [target.id]);
-      return done(target, plan !== null, after?.docRevision ?? 0);
-    });
-  };
-
-  /** Shift+Enter で区切ったばかりの段落。名前欄の Esc で区切りごと取り消す。 */
-  const justBroken = useRef<{ paragraphId: string; revision: number; back: SegmentPoint } | null>(
-    null,
-  );
-
-  /** 見当で決めた話者は、名前欄を開いてすぐ直せるようにする（Enter でそのまま、打てば変更）。 */
-  const openNameEditorFor = (edit: NonNullable<OpResult["nameEdit"]>, caret: SegmentPoint) => {
-    const paragraphId = textHost(edit.segmentId)?.closest<HTMLElement>("[data-paragraph]")
-      ?.dataset.paragraph;
-    if (showSpeakersRef.current && paragraphId) {
-      justBroken.current = { paragraphId, revision: edit.revision, back: edit.back };
-      setEditingParagraph(paragraphId);
-      return;
-    }
-    const host = textHost(caret.segmentId);
-    if (host) placeCaretAt(host, caret.codeUnit);
-  };
-
-  /** 元に戻す・やり直し。打っている途中の文字を先に文書へ入れ、変わった所へキャレットを移す。 */
-  const runHistory = (direction: HistoryDirection, back?: SegmentPoint) => {
-    const caret = selectionPoints()?.focus;
-    // 文書の履歴へ移ったら、やり直しもブラウザではなく文書に任せる。
-    for (const el of bodyRef.current?.querySelectorAll<HTMLElement>("[data-redoable]") ?? []) {
-      delete el.dataset.redoable;
-    }
-    void withCaret(async () => {
-      if (!(await flushDrafts())) return null;
-      const before = docRef.current;
-      const result = await latest.current.onCommand({
-        type: direction === "undo" ? "Undo" : "Redo",
-      });
-      if (!before || result.status === "rejected") return null;
-      const after = await waitDocument((doc) => doc.docRevision !== before.docRevision);
-      if (back) return back;
-      const point = after && changedPoint(before.segments, after.segments);
-      // 話者や印だけが変わったときは、その発話の中のキャレットを動かさない。
-      if (!point || (!point.textChanged && point.segmentId === caret?.segmentId)) return null;
-      return { ...point, center: true };
-    });
-  };
+  const editing = bodyEditing(context);
+  const { joinAt, mergeSelection } = paragraphJoin(context);
   useEffect(() => {
     if (!apiRef) return undefined;
     apiRef.current = {
-      history: (direction) => runHistory(direction),
+      history: (direction) => editing.runHistory(direction),
       selection: () => {
         const points = selectionPoints();
         if (!points) return null;
@@ -858,341 +254,38 @@ export function Transcript({
     };
   });
 
-  /** 発話が掛かるチャンク（2 つ以上なら発話の結合に続けてチャンクも結合する）。 */
-  const chunkIdsOf = (doc: DocumentView, chosen: readonly SegmentView[]) =>
-    doc.chunks
-      .filter((chunk) => chosen.some((segment) => segment.chunkIds.includes(chunk.id)))
-      .sort((a, b) => a.start - b.start)
-      .map((chunk) => chunk.id);
-
-  /** 発話を 1 つに結合し、`at` 番目の発話の終わりだった所へキャレットを置く。 */
-  const mergeSegments = async (doc: DocumentView, chosen: readonly SegmentView[]) => {
-    const first = chosen[0];
-    if (!first) return null;
-    const ids = chosen.map((s) => s.id);
-    const index = doc.segments.indexOf(first);
-    const chunkIds = chunkIdsOf(doc, chosen);
-    const merged = await latest.current.onCommand({
-      type: "MergeSegments",
-      baseDocRevision: doc.docRevision,
-      segmentIds: ids,
-    });
-    if (merged.status === "rejected") return null;
-    const after = await waitChanged(doc, ids);
-    const target = after?.segments[index];
-    if (after && chunkIds.length >= 2) {
-      await latest.current.onCommand({
-        type: "MergeChunks",
-        baseDocRevision: after.docRevision,
-        chunkIds,
-      });
-    }
-    return target ? { segmentId: target.id, codeUnit: first.text.length } : null;
-  };
-
-  /**
-   * 発話の先頭の Backspace（-1）・末尾の Delete（1）。
-   * 同じ段落の中なら境目の向こうの文字を消す（1 行に続いて見える文なので）。
-   * 段落の境目なら、後ろの段落を前の段落へつなげる（話者は前側。元に戻すで戻せる）。
-   */
-  const joinAt = (host: HTMLElement, direction: -1 | 1, word: boolean) => {
-    if (readOnly || holding.current) return;
-    const paragraphEl = host.closest("[data-paragraph]");
-    const near = paragraphEl ? segmentHosts(paragraphEl) : [];
-    const step = direction < 0 ? "backward" : "forward";
-    for (let i = near.indexOf(host) + direction; near[i]; i += direction) {
-      const sibling = near[i]!;
-      if (!sibling.isContentEditable) return;
-      if (editablePlainText(sibling) === "") continue;
-      placeCaret(sibling, direction < 0 ? "end" : "start");
-      if (word) window.getSelection()?.modify("extend", step, "word");
-      window.document.execCommand(direction < 0 || word ? "delete" : "forwardDelete");
-      return;
-    }
-    const point = selectionPoints()?.focus;
-    const segmentId = host.getAttribute(SEGMENT_TEXT_ATTR);
-    if (!point || !segmentId) return;
-    const empty = editablePlainText(host) === "" && near.length === 1;
-    const hosts = bodyRef.current ? segmentHosts(bodyRef.current) : [];
-    const neighbor = hosts[hosts.indexOf(host) + direction]?.getAttribute(SEGMENT_TEXT_ATTR);
-    if (!neighbor) return;
-    void withCaret(async () => {
-      if (!(await flushDrafts())) return null;
-      const doc = docRef.current;
-      if (!doc) return null;
-      // 段落の文字をすべて消した後なら、空の段落が無くなって隣へ移るだけ。
-      if (empty || !doc.segments.some((s) => s.id === segmentId)) {
-        const other = doc.segments.find((s) => s.id === neighbor);
-        return other
-          ? { segmentId: other.id, codeUnit: direction < 0 ? other.text.length : 0 }
-          : null;
-      }
-      const { all, index } = paragraphOf(doc, segmentId);
-      const front = all[direction < 0 ? index - 1 : index];
-      const back = all[direction < 0 ? index : index + 1];
-      const last = front?.segments.at(-1);
-      const first = back?.segments[0];
-      if (!front || !back || !last || !first) return null;
-      if (front.speakerId === "mixed") return mergeSegments(doc, [last, first]);
-      // 見出しで分かれている同じ話者の段落は、見出しを消すまでつながらない。
-      if (front.speakerId === back.speakerId && !first.paragraph) return null;
-      const result = await latest.current.onCommand({
-        type: "JoinParagraph",
-        baseDocRevision: doc.docRevision,
-        segmentIds: back.segments.map((s) => s.id),
-        speakerId: front.speakerId,
-      });
-      if (result.status === "rejected") return null;
-      await waitChanged(doc, back.segments.map((s) => s.id));
-      return direction < 0
-        ? { segmentId: first.id, codeUnit: 0 }
-        : { segmentId: last.id, codeUnit: last.text.length };
-    });
-  };
-
-  /** 範囲を選んで Shift+Enter: 選んだ発話を 1 つに結合する。 */
-  const mergeSelection = () => {
-    if (readOnly) return;
-    const points = selectionPoints();
-    if (!points) return;
-    void withCaret(async () => {
-      if (!(await flushDrafts())) return null;
-      const doc = docRef.current;
-      const span = doc && selectionSpan(doc.segments, points.anchor, points.focus);
-      if (!doc || !span) return null;
-      const ids = new Set(segmentsInSpan(doc.segments, span));
-      if (ids.size < 2) return null;
-      return mergeSegments(doc, doc.segments.filter((s) => ids.has(s.id)));
-    });
-  };
-
-  /** 段落・文書を 1 つの文章としてキャレットを動かす。 */
-  const moveInBody = (move: CaretMove, extend: boolean) => {
-    const body = bodyRef.current;
-    const selection = window.getSelection();
-    if (!body || !selection?.anchorNode) return;
-    const anchor = { node: selection.anchorNode, offset: selection.anchorOffset };
-    moveCaret(body, move, caretGoal);
-    if (extend && selection.focusNode) {
-      crossSelection.select(anchor, {
-        node: selection.focusNode,
-        offset: selection.focusOffset,
-      });
-    }
-  };
-
-  const onStructureKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // 操作の結果を待つ間の隠し欄・名前欄のキーは、本文の操作にしない。
-    if (isFormField(event.target)) return;
-    const selection = window.getSelection();
-    const action = decideEditKey({
-      surface: "transcript-capture",
-      key: event.key,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      composing: event.nativeEvent.isComposing,
-      hasRange: Boolean(selection && !selection.isCollapsed),
-      inSegmentText: inSegmentText(event.target),
-      inField: isFormField(event.target),
-      typing: inSegmentText(event.target),
-      readOnly,
-      shortcut: "none",
-      atStart: false,
-      atEnd: false,
-      keyCode: event.keyCode,
-    });
-    if (action.type !== "split" && action.type !== "merge") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (action.type === "merge") mergeSelection();
-    else splitAtCaret();
-  };
-
-  const onBodyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (selectAllOnKey(event)) return;
-    if (crossSelection.collapseOnKey(event)) return;
-    if (crossSelection.extendOnKey(event)) return;
-    if (crossSelection.moveOnKey(event)) return;
-    const action = decideEditKey({
-      surface: "transcript-body",
-      key: event.key,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      composing: event.nativeEvent.isComposing,
-      hasRange: false,
-      inSegmentText: inSegmentText(event.target),
-      inField: isFormField(event.target),
-      typing: inSegmentText(event.target),
-      readOnly,
-      shortcut: "none",
-      atStart: false,
-      atEnd: false,
-      keyCode: event.keyCode,
-    });
-    if (action.type === "focus-text") {
-      event.preventDefault();
-      moveFocusToText(event.currentTarget, event.target, action.direction);
-      return;
-    }
-    if (readOnly || inSegmentText(event.target)) return;
-    if (event.target instanceof HTMLTextAreaElement) return;
-    if (event.target instanceof HTMLInputElement) return;
-    if (event.target instanceof HTMLSelectElement) return;
-    const step = event.shiftKey ? extendStep(event.key) : null;
-    const selection = window.getSelection();
-    if (
-      step &&
-      selection &&
-      selection.rangeCount > 0 &&
-      currentSelectionSpan()
-    ) {
-      // 表示中の本文の選択を Segment をまたいで伸ばす。
-      event.preventDefault();
-      selection.modify("extend", step.direction, step.granularity);
-      return;
-    }
-    if (startsComposition(event.nativeEvent)) {
-      // 変換の入力は隠し欄で受け、確定した文字で選択を 1 操作で置き換える。
-      const span = currentSelectionSpan();
-      const proxy = imeRef.current;
-      if (!span || !proxy || !document) return;
-      // 打っている途中の発話を含むときは、確定してから今の位置で範囲を取り直す。
-      imeSpanRef.current = { span, revision: document.docRevision };
-      proxy.focus({ preventScroll: true });
-      return;
-    }
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter" && !commandKey(event) && crossSelection.isCross()) {
-      event.preventDefault();
-      breakAtCaret();
-      return;
-    }
-    const printable =
-      event.key.length === 1 &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey;
-    // Shift+Delete は切り取り（ブラウザが cut を送る）。
-    const erase = event.key === "Backspace" || (event.key === "Delete" && !event.shiftKey);
-    if (!erase && !printable) return;
-    if (!currentSelectionSpan()) return;
-    event.preventDefault();
-    editSelection(printable ? event.key : "");
-  };
-
-  /** Ctrl+A（⌘A）: ページ全体ではなく本文の全文を選ぶ（発話をまたぐ選択になる）。 */
-  const selectAllOnKey = (event: KeyboardEvent<HTMLDivElement>): boolean => {
-    if (
-      event.key.toLowerCase() !== "a" ||
-      !(event.ctrlKey || event.metaKey) ||
-      event.altKey ||
-      event.shiftKey ||
-      event.nativeEvent.isComposing ||
-      isFormField(event.target) ||
-      event.target instanceof HTMLTextAreaElement ||
-      event.target instanceof HTMLInputElement
-    ) {
-      return false;
-    }
-    const body = event.currentTarget;
-    const texts = segmentHosts(body).flatMap(hostTexts);
-    const first = texts[0];
-    const last = texts.at(-1);
-    if (!first || !last) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    crossSelection.select(
-      { node: first, offset: 0 },
-      { node: last, offset: last.length },
-    );
-    return true;
-  };
-
-  /** トリプルクリック: 段落（同じ話者が続く範囲）を選ぶ。 */
-  const onBodyMouseUp = (event: MouseEvent) => {
-    if (event.button !== 0 || event.detail !== 3) return;
-    const paragraph = hostOf(event.target as Node)?.closest("[data-paragraph]");
-    const texts = paragraph ? segmentHosts(paragraph).flatMap(hostTexts) : [];
-    const first = texts[0];
-    const last = texts.at(-1);
-    if (first && last) {
-      crossSelection.select({ node: first, offset: 0 }, { node: last, offset: last.length });
-    }
-  };
-
-  const onBodyPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (readOnly || !crossSelection.isCross()) return;
-    event.preventDefault();
-    editSelection(pastedText(event));
-  };
-
-  /**
-   * 発話をまたぐ選択の文字。同じ段落の中なら選んだ文字だけ、
-   * 段落をまたぐなら話者ごとの段落にする（「話者: 本文」）。
-   */
-  const writeSelection = (event: ClipboardEvent<HTMLDivElement>): boolean => {
-    const range = currentSelectionSpan();
-    if (!range || !document || range.start.segmentId === range.end.segmentId) return false;
-    event.preventDefault();
-    const { paragraph } = paragraphOf(document, range.start.segmentId);
-    const plain = selectedText(document.segments, range);
-    const same = paragraph?.segments.some((s) => s.id === range.end.segmentId);
-    const rate = document.audio?.sampleRate ?? 16_000;
-    event.clipboardData.setData(
-      "text/plain",
-      same ? plain : toSpeakerText(speakerBlocks(document.segments, names, range), rate),
-    );
-    // このアプリの本文へ貼るときは、話者名を本文に混ぜない。
-    event.clipboardData.setData(BODY_TEXT_TYPE, plain);
-    return true;
-  };
-  const onBodyCopy = (event: ClipboardEvent<HTMLDivElement>) => {
-    writeSelection(event);
-  };
-  const onBodyCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (!crossSelection.isCross() || readOnly) return;
-    if (writeSelection(event)) editSelection("");
-  };
+  const nameEditing = useNameEditing({
+    readOnly,
+    showSpeakers,
+    request: nameEditRequest,
+    updates,
+    textHost,
+    lastCaret,
+    onClose: () => setSelected(new Set()),
+    onRevert: (back) => editing.runHistory("undo", back),
+  });
+  const keys = bodyKeys({
+    document,
+    readOnly,
+    bodyRef,
+    crossSelection,
+    caretGoal,
+    startComposition: caret.startComposition,
+    editSelection: editing.editSelection,
+    breakAtCaret: () => editing.breakAtCaret(),
+    splitAtCaret: editing.splitAtCaret,
+    mergeSelection,
+  });
+  const clipboard = bodyClipboard({
+    document,
+    names,
+    readOnly,
+    crossSelection,
+    currentSelectionSpan: keys.currentSelectionSpan,
+    editSelection: editing.editSelection,
+  });
 
   /** 段落頭の話者名を押して、その段落の発話を選ぶ。Ctrl・Shift で追加・解除。 */
-  useEffect(() => {
-    if (!nameEditRequest || readOnly) return;
-    const el = window.document.getElementById(`segment-${nameEditRequest.segmentId}`);
-    const paragraphId = el?.closest<HTMLElement>("[data-paragraph]")?.dataset.paragraph;
-    if (paragraphId) setEditingParagraph(paragraphId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nameEditRequest]);
-
-  /** 名前欄を閉じて、その段落の元のキャレット（無ければ段落の先頭）へ戻す。 */
-  const finishNameEdit = (firstSegmentId: string | undefined, revert = false) => {
-    const broken = justBroken.current;
-    justBroken.current = null;
-    setEditingParagraph(null);
-    setSelected(new Set());
-    if (
-      revert &&
-      broken?.paragraphId === editingParagraph &&
-      broken?.revision === docRef.current?.docRevision
-    ) {
-      runHistory("undo", broken?.back);
-      return;
-    }
-    if (!firstSegmentId) return;
-    const caret = lastCaret.current;
-    requestAnimationFrame(() => {
-      if (window.document.activeElement !== window.document.body) return;
-      const first = textHost(firstSegmentId);
-      const back = caret && textHost(caret.segmentId);
-      if (back && back.closest("[data-paragraph]") === first?.closest("[data-paragraph]")) {
-        placeCaretAt(back, caret.codeUnit);
-      } else if (first) placeCaret(first, "start");
-    });
-  };
-
   const selectParagraph = (segmentIds: readonly string[], event: MouseEvent) => {
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
     const next = new Set(multi ? selected : []);
@@ -1213,29 +306,28 @@ export function Transcript({
     () => speakerColorIndex(document?.speakers ?? []),
     [document?.speakers],
   );
-  const documentRevision = document?.docRevision;
   // 段落・発話の部品へ渡す操作。中身は描画ごとに最新へ差し替え、関数そのものは変えない
   // （変えると、文書が更新されるたびに全部の発話が描き直しになる）。
   actionHandlers.current = {
-    commitText,
-    breakAtCaret: () => breakAtCaret(),
+    commitText: drafts.commitText,
+    breakAtCaret: () => editing.breakAtCaret(),
     join: joinAt,
-    move: moveInBody,
-    noteDirty,
+    move: keys.moveInBody,
+    noteDirty: drafts.noteDirty,
     activate: (segmentId) => {
       setCurrentSegmentId(segmentId);
       latest.current.onActiveSegment?.(segmentId);
     },
     editNote: (segmentId) => latest.current.onEditNote?.(segmentId),
     selectParagraph,
-    startNameEdit: setEditingParagraph,
+    startNameEdit: nameEditing.startNameEdit,
     renameParagraph: (segmentIds, original, name) => {
       // 区切ったばかりの段落の名前は見当なので、「その話者の名前を変える」ではなく段落への割り当てにする。
-      const guessed = justBroken.current !== null;
+      const guessed = nameEditing.isGuessed();
       if (guessed && original !== "mixed" && names.get(original ?? "") === name.trim()) return;
       onRenameParagraph?.(segmentIds, guessed ? "mixed" : original, name);
     },
-    finishNameEdit,
+    finishNameEdit: nameEditing.finishNameEdit,
   };
   const paragraphsRef = useRef<readonly Paragraph[]>([]);
   const paragraphs = useMemo(
@@ -1252,7 +344,7 @@ export function Transcript({
       colors={speakerColors}
       showSpeakers={showSpeakers}
       readOnly={readOnly}
-      editingName={editingParagraph === paragraph.id}
+      editingName={nameEditing.editingParagraph === paragraph.id}
       selected={selected}
       currentSegmentId={
         currentSegmentId !== null &&
@@ -1262,75 +354,48 @@ export function Transcript({
       }
       hiddenAutoReplace={hiddenAutoReplace}
       silentGone={silentGone}
-      suggestionUi={suggestionUi.current}
+      suggestionUi={suggestions.ui}
       caretGoal={caretGoal}
       crossSelect={crossSelection.select}
-      drafts={drafts}
+      drafts={drafts.drafts}
       actions={actions}
     />
   ));
 
   const applySuggestion = (segmentId: string, suggestionId: string) => {
-    if (documentRevision === undefined) return;
+    if (!document) return;
     clearAutoReplaceHints();
-    setOpenSuggestion(null);
-    void flushDrafts()
+    suggestions.close();
+    void drafts
+      .flushDrafts()
       .then((ok) =>
         ok
-          ? latest.current.onCommand({
+          ? send({
               type: "ApplySuggestion",
-              baseDocRevision: docRef.current?.docRevision ?? documentRevision,
+              baseDocRevision: updates.docRef.current?.docRevision ?? document.docRevision,
               segmentId,
               suggestionId,
             })
           : REJECTED,
       )
-      .then((result) => {
-        if (result.status === "rejected" && result.code === "UnknownItem") {
-          setSilentGone((current) => new Set(current).add(suggestionId));
-        }
-      });
+      .then((result) => noteGone(result, suggestionId));
   };
   const dismissSuggestion = (segmentId: string, suggestionId: string) => {
     clearAutoReplaceHints();
-    setOpenSuggestion(null);
-    void latest.current
-      .onCommand({
-        type: "DismissSuggestion",
-        segmentId,
-        suggestionId,
-      })
-      .then((result) => {
-        if (result.status === "rejected" && result.code === "UnknownItem") {
-          setSilentGone((current) => new Set(current).add(suggestionId));
-        }
-      });
+    suggestions.close();
+    void send({ type: "DismissSuggestion", segmentId, suggestionId }).then((result) =>
+      noteGone(result, suggestionId),
+    );
   };
-  const openSegment = openSuggestion
-    ? (segments.find((segment) => segment.id === openSuggestion.segmentId) ??
-      null)
-    : null;
-  const openSuggestions =
-    openSegment?.suggestions.filter((item) => !silentGone.has(item.id)) ?? [];
-  useEffect(() => {
-    if (!openSuggestion) return;
-    const close = () => setOpenSuggestion(null);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", close);
-    };
-  }, [openSuggestion]);
+  /** もう無い候補だったら、印と小窓から消す。 */
+  const noteGone = (result: CommandResult, suggestionId: string) => {
+    if (result.status === "rejected" && result.code === "UnknownItem") {
+      setSilentGone((current) => new Set(current).add(suggestionId));
+    }
+  };
 
   return (
     <section className={styles.pane} aria-label="文字起こし">
-      {(title || headerActions) && (
-        <div className={styles.toolbar}>
-          <h2 className={styles.title}>{title ?? "文字起こし"}</h2>
-          {headerActions}
-        </div>
-      )}
       <div
         className={[
           styles.body,
@@ -1346,42 +411,26 @@ export function Transcript({
         onBlur={(event) => {
           // 発話を離れたら、打った文字を文書に入れる（ほかの発話・検索欄・別のウィンドウへ移ったとき）。
           const id = hostOf(event.target)?.getAttribute(SEGMENT_TEXT_ATTR);
-          if (id && dirtyIds.current.has(id)) void drafts.get(id)?.();
+          if (id) drafts.commitLeft(id);
           const next = event.relatedTarget;
           if (next instanceof Node && event.currentTarget.contains(next)) return;
           setCurrentSegmentId(null);
         }}
-        onKeyDownCapture={onStructureKeyDown}
-        onMouseUp={onBodyMouseUp}
+        onKeyDownCapture={keys.onStructureKeyDown}
+        onMouseUp={keys.onBodyMouseUp}
         onMouseDownCapture={crossSelection.onMouseDownCapture}
-        onKeyDown={onBodyKeyDown}
-        onPaste={onBodyPaste}
-        onCut={onBodyCut}
-        onCopy={onBodyCopy}
+        onKeyDown={keys.onBodyKeyDown}
+        onPaste={clipboard.onBodyPaste}
+        onCut={clipboard.onBodyCut}
+        onCopy={clipboard.onBodyCopy}
       >
         <textarea
-          ref={imeRef}
+          ref={caret.imeRef}
           className={styles.imeProxy}
           aria-hidden
           tabIndex={-1}
           data-testid="ime-proxy"
-          onCompositionStart={() => {
-            proxyComposing.current = true;
-          }}
-          onCompositionEnd={(e) => {
-            proxyComposing.current = false;
-            compositionDone.current?.();
-            compositionDone.current = null;
-            if (!holding.current) finishIme(e.currentTarget.value);
-          }}
-          onInput={(e) => {
-            if (!holding.current && !(e.nativeEvent as InputEvent).isComposing) {
-              finishIme(e.currentTarget.value);
-            }
-          }}
-          onBlur={() => {
-            imeSpanRef.current = null;
-          }}
+          {...caret.proxyProps}
         />
         {banner}
         {segmentList}
@@ -1414,53 +463,13 @@ export function Transcript({
           </p>
         )}
       </div>
-      {footerStart && <div className={styles.footer}>{footerStart}</div>}
-
-      {openSuggestion &&
-        openSegment &&
-        openSuggestions.length > 0 &&
-        createPortal(
-          <div
-            className={styles.suggestionPopover}
-            role="group"
-            aria-label="候補"
-            style={{ top: openSuggestion.top, left: openSuggestion.left }}
-            onMouseEnter={() => suggestionUi.current.cancelHide()}
-            onMouseLeave={() => suggestionUi.current.hide()}
-          >
-            {openSuggestions.map((suggestion) => (
-              <span key={suggestion.id} className={styles.suggestionRow}>
-                <button
-                  type="button"
-                  className={styles.suggestionChoice}
-                  disabled={
-                    documentRevision === undefined || openSegment.locked
-                  }
-                  onClick={() =>
-                    applySuggestion(openSegment.id, suggestion.id)
-                  }
-                >
-                  <span className={styles.suggestionKind}>
-                    {SUGGESTION_KIND[suggestion.kind]}
-                  </span>
-                  {suggestion.replacement}
-                </button>
-                <button
-                  type="button"
-                  className={styles.suggestionDismiss}
-                  disabled={!document || openSegment.locked}
-                  aria-label={`${SUGGESTION_KIND[suggestion.kind]}を取り下げ`}
-                  onClick={() =>
-                    dismissSuggestion(openSegment.id, suggestion.id)
-                  }
-                >
-                  取り下げ
-                </button>
-              </span>
-            ))}
-          </div>,
-          window.document.body,
-        )}
+      <SuggestionPopover
+        popover={suggestions}
+        segments={segments}
+        silentGone={silentGone}
+        onApply={applySuggestion}
+        onDismiss={dismissSuggestion}
+      />
     </section>
   );
 }

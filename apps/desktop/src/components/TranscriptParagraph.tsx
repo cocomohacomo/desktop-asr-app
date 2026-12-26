@@ -5,6 +5,7 @@ import { NON_TEXT_ATTR } from "../app/documentSelection.ts";
 import type { Paragraph } from "../app/paragraphs.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import type { speakerColorIndex } from "../app/timelineView.ts";
+import type { DraftCommits } from "../app/useDrafts.ts";
 import type { CrossSelect } from "../app/useCrossSelection.ts";
 import type { CaretGoal } from "../app/verticalCaret.ts";
 import type { SuggestionUi } from "./paintTextRuns.ts";
@@ -81,7 +82,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
   suggestionUi: SuggestionUi;
   caretGoal: CaretGoal;
   crossSelect: CrossSelect;
-  drafts: Map<string, () => Promise<boolean>>;
+  drafts: DraftCommits;
   actions: TranscriptActions;
 }) {
   const classes = [
@@ -191,7 +192,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
   suggestionUi: SuggestionUi;
   caretGoal: CaretGoal;
   crossSelect: CrossSelect;
-  drafts: Map<string, () => Promise<boolean>>;
+  drafts: DraftCommits;
   actions: TranscriptActions;
 }) {
   const ids = paragraph.segments.map((segment) => segment.id);

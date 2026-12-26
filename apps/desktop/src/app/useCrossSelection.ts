@@ -365,5 +365,7 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
   };
 }
 
+export type CrossSelection = ReturnType<typeof useCrossSelection>;
+
 /** 発話をまたぐ選択を置く関数。 */
-export type CrossSelect = ReturnType<typeof useCrossSelection>["select"];
+export type CrossSelect = CrossSelection["select"];

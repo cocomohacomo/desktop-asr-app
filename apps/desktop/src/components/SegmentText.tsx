@@ -16,9 +16,10 @@ import {
 } from "../app/bodyCaret.ts";
 import { pastedText } from "../app/bodyText.ts";
 import { SEGMENT_TEXT_ATTR, pointFromDom } from "../app/documentSelection.ts";
-import { decideEditKey } from "../app/editKeyPolicy.ts";
+import { decideEditKey, keyInput } from "../app/editKeyPolicy.ts";
 import type { markedTextRuns } from "../app/suggestionMarks.ts";
 import { graphemes } from "../app/textOffsets.ts";
+import type { DraftCommits } from "../app/useDrafts.ts";
 import type { CrossSelect } from "../app/useCrossSelection.ts";
 import { moveCaretVertically, type CaretGoal } from "../app/verticalCaret.ts";
 import { paintTextRuns, type SuggestionUi } from "./paintTextRuns.ts";
@@ -82,7 +83,7 @@ function adoptCrossSelection(host: HTMLElement, select: CrossSelect) {
  * 発話が増えるほどメモリを使う（3 時間の文字起こしで数百 MB）ので、部品の外で作る。
  */
 function registerDraft(
-  drafts: Map<string, () => Promise<boolean>>,
+  drafts: DraftCommits,
   segmentId: string,
   latest: RefObject<() => Promise<boolean>>,
 ): () => void {
@@ -126,7 +127,7 @@ export function SegmentText({
   drafts,
 }: {
   /** 未確定の入力を確定する関数の置き場（発話の id ごと）。 */
-  drafts: Map<string, () => Promise<boolean>>;
+  drafts: DraftCommits;
   crossSelect: CrossSelect;
   /** Enter: キャレットの位置で改段落する。 */
   onBreak: () => void;
@@ -282,12 +283,7 @@ export function SegmentText({
         const length = editablePlainText(host).length;
         const action = decideEditKey({
           surface: "segment",
-          key: event.key,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          composing: event.nativeEvent.isComposing,
+          ...keyInput(event, event.nativeEvent.isComposing),
           hasRange: !collapsed,
           inSegmentText: true,
           inField: false,

@@ -202,3 +202,12 @@ export function edgeCrossingStep(
   if (key === "ArrowRight" && atEnd) return 1;
   return null;
 }
+
+/** いまの選択の両端（発話と UTF-16 位置）。本文の外なら null。 */
+export function selectionPoints(): BodySelection | null {
+  const selection = window.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode) return null;
+  const anchor = pointFromDom(selection.anchorNode, selection.anchorOffset);
+  const focus = pointFromDom(selection.focusNode, selection.focusOffset);
+  return anchor && focus ? { anchor, focus } : null;
+}

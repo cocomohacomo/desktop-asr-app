@@ -62,11 +62,8 @@ import {
   nextLoopMode,
   segmentAt,
 } from "./playbackMode.ts";
-import {
-  Transcript,
-  type HistoryDirection,
-  type TranscriptApi,
-} from "../components/Transcript.tsx";
+import { Transcript, type TranscriptApi } from "../components/Transcript.tsx";
+import type { HistoryDirection } from "./bodyEditing.ts";
 import { loadTimelineZoom } from "./timelineView.ts";
 import {
   editorStateLabel,
@@ -82,7 +79,7 @@ import type { NoticeAction } from "./noticeGuide.ts";
 import { ShortcutBindingsContext } from "./shortcutHints.tsx";
 import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
-import { decideEditKey } from "./editKeyPolicy.ts";
+import { decideEditKey, keyInput } from "./editKeyPolicy.ts";
 import {
   keysLabel,
   resolveBindings,
@@ -1142,12 +1139,7 @@ export function MainEditor({
     }
     const decision = decideEditKey({
       surface: "window",
-      key: event.key,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      composing: event.isComposing,
+      ...keyInput(event, event.isComposing),
       hasRange: false,
       inSegmentText: false,
       inField: false,

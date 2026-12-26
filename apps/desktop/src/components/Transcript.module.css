@@ -9,24 +9,6 @@
   background: var(--bg-panel);
 }
 
-.toolbar {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--space-2);
-  height: 48px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.title {
-  flex: 1 1 auto;
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
 .body {
   position: relative;
   flex: 1 1 auto;
@@ -239,18 +221,6 @@
   margin: var(--space-6) 20px 0;
   font-family: var(--type-ui);
   font-size: var(--type-ui-size);
-  color: var(--text-secondary);
-}
-
-.footer {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  height: 40px;
-  padding: 0 14px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--type-meta-size);
   color: var(--text-secondary);
 }
 
