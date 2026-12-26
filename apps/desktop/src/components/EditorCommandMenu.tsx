@@ -1,0 +1,227 @@
+import type { Command, CommandResult, DocumentView, SegmentView } from "@desktop-asr/contract";
+import type { exportCommands } from "../app/exportCommands.ts";
+import type { Bindings } from "../app/keyboardShortcuts.ts";
+import { segmentSpeakerKey, type Paragraph } from "../app/paragraphs.ts";
+import { primarySpeakerLabel } from "../app/speakerText.ts";
+import type { DocumentSession } from "../app/useDocumentSession.ts";
+import type { usePlaybackCommands } from "../app/usePlaybackCommands.ts";
+import { voiceprintEnrollBlocker } from "../app/voiceprintEligibility.ts";
+import { CaretMenu } from "./CaretMenu.tsx";
+import { CommandMenu } from "./CommandMenu.tsx";
+
+/** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
+function currentSpeakerOf(segments: readonly SegmentView[]) {
+  const keys = new Set(segments.map((s) => segmentSpeakerKey(s)));
+  return keys.size === 1 ? [...keys][0]! : "mixed";
+}
+
+/** キャレットの位置のコマンドメニュー（Ctrl+Space）を、編集画面の操作につなぐ。 */
+export function EditorCommandMenu({
+  document,
+  at,
+  session,
+  bindings,
+  paragraphs,
+  activeSegmentId,
+  locked,
+  showSpeakers,
+  playback,
+  exporting,
+  onClose,
+  onLeave,
+  runOnText,
+  onToggleProofread,
+  onEditNote,
+  onShowHistory,
+  onAssign,
+  onCreate,
+  onRename,
+  onManageSpeakers,
+  onToggleShowSpeakers,
+  onVoiceprint,
+  onMerge,
+  onExport,
+}: {
+  document: DocumentView;
+  /** 出す位置と、対象の発話。 */
+  at: { x: number; y: number; segmentIds: string[] };
+  session: Pick<DocumentSession, "run" | "recognitionLocks">;
+  bindings: Bindings;
+  paragraphs: readonly Paragraph[];
+  activeSegmentId: string | null;
+  /** 読み取り専用・保存中で編集できない。 */
+  locked: boolean;
+  showSpeakers: boolean;
+  playback: ReturnType<typeof usePlaybackCommands>;
+  exporting: ReturnType<typeof exportCommands>;
+  /** 閉じて本文の選択に戻す。 */
+  onClose: () => void;
+  /** 閉じて、本文に戻らずに別の画面へ進む。 */
+  onLeave: () => void;
+  runOnText: (command: Extract<Command, { baseDocRevision: number }>) => Promise<CommandResult>;
+  onToggleProofread: (segmentIds: string[]) => void;
+  onEditNote: (segmentId: string) => void;
+  /** 変更履歴を開く（null なら全体）。 */
+  onShowHistory: (segmentId: string | null) => void;
+  onAssign: (segmentIds: string[], speakerId: string | null) => void;
+  onCreate: (segmentIds: string[], name: string) => void;
+  onRename: (segmentId: string) => void;
+  onManageSpeakers: () => void;
+  onToggleShowSpeakers: () => void;
+  onVoiceprint: (segmentId: string, displayName: string) => void;
+  onMerge: (segmentIds: string[]) => void;
+  onExport: () => void;
+}) {
+  const ids = at.segmentIds;
+  const targets = document.segments.filter((s) => ids.includes(s.id));
+  const single = targets.length === 1 ? targets[0]! : null;
+  const rate = document.audio?.sampleRate ?? 16_000;
+  const names = new Map(document.speakers.map((s) => [s.id, s.name] as const));
+  const current = currentSpeakerOf(targets);
+  const currentName =
+    current === "mixed"
+      ? "複数の話者"
+      : current === null
+        ? "未割当"
+        : (names.get(current) ?? "未割当");
+  return (
+    <CaretMenu
+      x={at.x}
+      y={at.y}
+      label={
+        targets.length === 0
+          ? "コマンド"
+          : `${targets.length > 1 ? `発話 ${targets.length} 件` : "この発話"} · ${currentName}`
+      }
+      onClose={onClose}
+    >
+      <CommandMenu
+        document={document}
+        segmentIds={ids}
+        currentSpeaker={current}
+        readOnly={locked}
+        playing={playback.playing}
+        showSpeakers={showSpeakers}
+        voiceprintBlocker={
+          single
+            ? voiceprintEnrollBlocker(single, rate, Boolean(document.audio), locked)
+            : "発話を 1 件だけ選んでください"
+        }
+        keys={{
+          playback: bindings.togglePlayback[0] ?? "",
+          rename: bindings.renameSpeaker[0] ?? "",
+          proofread: bindings.toggleProofread[0] ?? "",
+          note: bindings.editNote[0] ?? "",
+          copyAll: bindings.copyAll[0] ?? "",
+        }}
+        onToggleProofread={() => {
+          onClose();
+          onToggleProofread([...ids]);
+        }}
+        onEditNote={() => {
+          onLeave();
+          const id = ids[0] ?? activeSegmentId;
+          if (id) onEditNote(id);
+        }}
+        onShowHistory={() => {
+          onLeave();
+          const id = ids[0] ?? activeSegmentId;
+          if (id) onShowHistory(id);
+        }}
+        onShowAllHistory={() => {
+          onLeave();
+          onShowHistory(null);
+        }}
+        onAssign={(speakerId) => {
+          onAssign(ids, speakerId);
+          onClose();
+        }}
+        onCreate={(name) => {
+          onCreate(ids, name);
+          onClose();
+        }}
+        onRename={() => {
+          onLeave();
+          const id = ids[0] ?? activeSegmentId;
+          if (id) onRename(id);
+        }}
+        onManageSpeakers={() => {
+          onLeave();
+          onManageSpeakers();
+        }}
+        onToggleShowSpeakers={() => {
+          onToggleShowSpeakers();
+          onClose();
+        }}
+        onTogglePlayback={() => {
+          onClose();
+          playback.togglePlay(ids[0] ?? activeSegmentId);
+        }}
+        onVoiceprint={() => {
+          if (!single) return;
+          const name = primarySpeakerLabel(single, names);
+          onLeave();
+          onVoiceprint(single.id, name === "未割当" ? "新規話者" : name);
+        }}
+        onMerge={() => {
+          onLeave();
+          onMerge([...ids]);
+        }}
+        onReRecognize={() => {
+          const first = targets[0];
+          const last = targets.at(-1);
+          onClose();
+          if (!first || !last) return;
+          void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
+        }}
+        onCopyWithSpeakers={(scope) => {
+          onClose();
+          if (scope === "all") {
+            exporting.copyAll();
+            return;
+          }
+          let list = targets;
+          if (targets.length === 1) {
+            // キャレットだけなら、その段落。
+            list =
+              paragraphs.find((p) => p.segments.some((x) => x.id === targets[0]!.id))
+                ?.segments ?? targets;
+          }
+          exporting.copyWithSpeakers(document, list);
+        }}
+        onExport={() => {
+          onClose();
+          onExport();
+        }}
+        onReRecognizeChunks={() => {
+          onClose();
+          const chunkIds = [...new Set(targets.flatMap((t) => t.chunkIds))];
+          if (chunkIds.length === 0) return;
+          void session.run({ type: "RequestReRecognition", chunkIds });
+        }}
+        onCancelReRecognition={(() => {
+          const lock = session.recognitionLocks.find((l) =>
+            targets.some((t) => l.lockedSegmentIds.includes(t.id)),
+          );
+          if (!lock || lock.state === "cancelling") return undefined;
+          return () => {
+            onClose();
+            void session.run({ type: "CancelJob", jobId: lock.jobId });
+          };
+        })()}
+        onApplySuggestion={(segmentId, suggestionId) => {
+          onClose();
+          void runOnText({
+            type: "ApplySuggestion",
+            baseDocRevision: document.docRevision,
+            segmentId,
+            suggestionId,
+          });
+        }}
+        onDismissSuggestion={(segmentId, suggestionId) => {
+          void session.run({ type: "DismissSuggestion", segmentId, suggestionId });
+        }}
+      />
+    </CaretMenu>
+  );
+}
