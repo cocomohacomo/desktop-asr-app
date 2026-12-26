@@ -471,6 +471,7 @@ export function Transcript({
         popover={suggestions}
         segments={segments}
         silentGone={silentGone}
+        readOnly={readOnly}
         onApply={applySuggestion}
         onDismiss={dismissSuggestion}
       />

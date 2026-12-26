@@ -71,11 +71,50 @@ export function useSuggestionPopover(): SuggestionPopoverState {
   return { open, ui, hide, cancelHide, close: () => setOpen(null) };
 }
 
-/** 候補の小窓（採用・取り下げ）。 */
+/** 候補の行（採用・取り下げ）。 */
+export function SuggestionRows({
+  suggestions,
+  disabledReason,
+  onApply,
+  onDismiss,
+}: {
+  suggestions: readonly SuggestionView[];
+  /** 採用も取り下げもできない理由。 */
+  disabledReason: string | undefined;
+  onApply: (suggestionId: string) => void;
+  onDismiss: (suggestionId: string) => void;
+}) {
+  const disabled = disabledReason !== undefined;
+  return suggestions.map((suggestion) => (
+    <span key={suggestion.id} className={styles.suggestionRow} title={disabledReason}>
+      <button
+        type="button"
+        className={styles.suggestionChoice}
+        disabled={disabled}
+        onClick={() => onApply(suggestion.id)}
+      >
+        <span className={styles.suggestionKind}>{SUGGESTION_KIND[suggestion.kind]}</span>
+        {suggestion.replacement}
+      </button>
+      <button
+        type="button"
+        className={styles.suggestionDismiss}
+        disabled={disabled}
+        aria-label={`${SUGGESTION_KIND[suggestion.kind]}を取り下げ`}
+        onClick={() => onDismiss(suggestion.id)}
+      >
+        取り下げ
+      </button>
+    </span>
+  ));
+}
+
+/** 候補の小窓。 */
 export function SuggestionPopover({
   popover,
   segments,
   silentGone,
+  readOnly,
   onApply,
   onDismiss,
 }: {
@@ -83,6 +122,7 @@ export function SuggestionPopover({
   segments: readonly SegmentView[];
   /** もう無いと分かった候補。 */
   silentGone: ReadonlySet<string>;
+  readOnly: boolean;
   onApply: (segmentId: string, suggestionId: string) => void;
   onDismiss: (segmentId: string, suggestionId: string) => void;
 }) {
@@ -98,30 +138,18 @@ export function SuggestionPopover({
       onMouseEnter={() => popover.cancelHide()}
       onMouseLeave={() => popover.hide()}
     >
-      {suggestions.map((suggestion) => (
-        <span key={suggestion.id} className={styles.suggestionRow}>
-          <button
-            type="button"
-            className={styles.suggestionChoice}
-            disabled={segment.locked}
-            onClick={() => onApply(segment.id, suggestion.id)}
-          >
-            <span className={styles.suggestionKind}>
-              {SUGGESTION_KIND[suggestion.kind]}
-            </span>
-            {suggestion.replacement}
-          </button>
-          <button
-            type="button"
-            className={styles.suggestionDismiss}
-            disabled={segment.locked}
-            aria-label={`${SUGGESTION_KIND[suggestion.kind]}を取り下げ`}
-            onClick={() => onDismiss(segment.id, suggestion.id)}
-          >
-            取り下げ
-          </button>
-        </span>
-      ))}
+      <SuggestionRows
+        suggestions={suggestions}
+        disabledReason={
+          readOnly
+            ? "いまは編集できません"
+            : segment.locked
+              ? "再認識中のため編集できません"
+              : undefined
+        }
+        onApply={(id) => onApply(segment.id, id)}
+        onDismiss={(id) => onDismiss(segment.id, id)}
+      />
     </div>,
     window.document.body,
   );
