@@ -39,6 +39,9 @@ export type { EngineStatus } from "./EngineStatus";
 export type { FeatureEntry } from "./FeatureEntry";
 export type { FeatureKey } from "./FeatureKey";
 export type { FeatureState } from "./FeatureState";
+export type { FileOperation } from "./FileOperation";
+export type { FileProgressView } from "./FileProgressView";
+export type { FileStage } from "./FileStage";
 export type { Id16 } from "./Id16";
 export type { InputDeviceView } from "./InputDeviceView";
 export type { InputDevicesView } from "./InputDevicesView";
@@ -107,4 +110,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.52.0";
+export const CONTRACT_VERSION = "0.53.0";

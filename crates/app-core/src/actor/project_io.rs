@@ -5,11 +5,86 @@ use std::sync::mpsc::Sender;
 use std::thread::{self};
 
 use asr_adapter::{discover_owned_journals_for_project, inspect_owned_journal};
-use contract::{Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use contract::{
+    Command, CommandResult, CoreEvent, FileOperation, FileProgressView, FileStage, NoticeLevel,
+    Progress, RejectCode,
+};
+use vdoc::progress::{self, ProgressStage, ProgressStep};
 
 use super::{Actor, Message, SaveDone, SavePurpose, audio_cache_failed, unavailable};
 use crate::playback::PlaybackAction;
+use crate::project::SaveRequest;
 use crate::recognition::AudioTrack;
+
+/// 読み書きするスレッドから、進み具合をアクターへ送る。
+#[derive(Clone)]
+struct ProgressSender {
+    sender: Sender<Message>,
+    operation: FileOperation,
+    /// 開く世代・保存の番号。
+    id: u64,
+    name: String,
+}
+
+impl ProgressSender {
+    /// 測れない段階（割合なし）。
+    fn stage(&self, stage: FileStage) {
+        self.send(stage, Progress::Indeterminate);
+    }
+
+    fn send(&self, stage: FileStage, progress: Progress) {
+        let view = FileProgressView {
+            name: self.name.clone(),
+            stage,
+            progress,
+        };
+        self.tell(Some(Box::new(view)));
+    }
+
+    fn tell(&self, view: Option<Box<FileProgressView>>) {
+        let message = Message::FileProgress(self.operation, self.id, view);
+        let _ = self.sender.send(message);
+    }
+
+    /// `body` の読み書きを数えて知らせる。
+    fn watch<T>(self, body: impl FnOnce() -> T) -> T {
+        let stage = match self.operation {
+            FileOperation::Open => ProgressStage::Reading,
+            FileOperation::Save => ProgressStage::Writing,
+        };
+        let report = move |step: ProgressStep| {
+            let stage = match step.stage {
+                ProgressStage::Reading => FileStage::Reading,
+                ProgressStage::Writing => FileStage::Writing,
+                ProgressStage::Syncing => FileStage::Syncing,
+                ProgressStage::Verifying => FileStage::Verifying,
+                ProgressStage::Caching => FileStage::Caching,
+            };
+            let (done, total) = (step.done, step.total);
+            // ディスクへの書き出しの待ち時間は測れない。
+            let progress = match stage {
+                FileStage::Syncing => Progress::Indeterminate,
+                _ => Progress::Determinate { done, total },
+            };
+            self.send(stage, progress);
+        };
+        progress::watch(stage, report, body)
+    }
+}
+
+impl Drop for ProgressSender {
+    /// 読み書きのスレッドが異常終了したら、結果は届かないので表示だけ消す。
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.tell(None);
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
 
 /// 読み込んだ .vdoc・音声・知らせ。
 type Prepared = (vdoc::OpenedProject, Option<AudioTrack>, Vec<CoreEvent>);
@@ -22,6 +97,12 @@ pub(super) struct OpenDone {
     discard_unsaved: bool,
     prepared: Result<Prepared, CommandResult>,
     pub(super) reply: Sender<CommandResult>,
+}
+
+impl OpenDone {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// .vdoc を読み、音声を開いて記録と照らす（ファイルは変えない。どのスレッドでもよい）。
@@ -37,6 +118,10 @@ fn prepare_open(
             format!("{message}。ファイルは変更していません。"),
         )
     };
+    if cache.is_some() {
+        // 音声の写しを確かめる分（ファイルの大きさは、ほぼ音声の大きさ）。
+        progress::reserve(std::fs::metadata(path).map_or(0, |m| m.len()));
+    }
     let opened = vdoc::open(Path::new(path))
         .map_err(|e| unreadable(format!("開けません: {}", e.message)))?;
     let mut notices = Vec::new();
@@ -57,6 +142,37 @@ fn prepare_open(
         }
     };
     Ok((opened, track, notices))
+}
+
+/// 保存先へ書き、保存した音声の手元の写しを用意する。
+fn write_project(
+    request: &SaveRequest,
+    cache: Option<&crate::audio_cache::AudioCache>,
+) -> (
+    vdoc::VdocResult<vdoc::SaveOutcome>,
+    Option<Result<audio::AudioSource, String>>,
+) {
+    if let (Some(_), Some(audio)) = (cache, &request.snapshot.audio) {
+        progress::reserve(audio.work());
+    }
+    // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
+    let result = crate::fault::point("project.save_write")
+        .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
+        .and_then(|()| vdoc::save(&request.target, &request.snapshot));
+    #[cfg(test)]
+    let result = super::save_durability_tests::inject(&request.target, result);
+    // 保存した音声の手元の写し（既にあれば中身を確かめるだけ）。
+    let cached = match (&result, cache) {
+        (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
+            cache.ensure(
+                &entry.source(&outcome.project.path),
+                &entry.sha256,
+                &entry.extension,
+            )
+        }),
+        _ => None,
+    };
+    (result, cached)
 }
 
 /// 開いた .vdoc の音声の読み出し元: 手元の写し（作れなければ .vdoc の中を直接読み、知らせる）。
@@ -111,8 +227,17 @@ impl Actor {
         let cache = self.maintenance.audio_cache.clone();
         let sender = self.sender.clone();
         let path = path.to_owned();
+        let progress = ProgressSender {
+            sender: sender.clone(),
+            operation: FileOperation::Open,
+            id: generation,
+            name: file_name(Path::new(&path)),
+        };
         let task = move || {
-            let prepared = prepare_open(&path, cache.as_ref());
+            progress.stage(FileStage::Reading);
+            let watched = progress.clone();
+            let prepared = watched.watch(|| prepare_open(&path, cache.as_ref()));
+            progress.stage(FileStage::Preparing);
             let _ = sender.send(Message::Opened(Box::new(OpenDone {
                 generation,
                 edit_key,
@@ -553,6 +678,12 @@ impl Actor {
         let sender = self.sender.clone();
         let cache = self.maintenance.audio_cache.clone();
         let save_id = request.save_id;
+        let progress = ProgressSender {
+            sender: sender.clone(),
+            operation: FileOperation::Save,
+            id: save_id,
+            name: file_name(&request.target),
+        };
         let backup = self.yield_backup_to_save();
         #[cfg(test)]
         if self.queue_recovery_save_fault(save_id, purpose) {
@@ -562,25 +693,11 @@ impl Actor {
             .name("vdoc-save".into())
             .spawn(move || {
                 if let Some(backup) = backup {
+                    progress.stage(FileStage::Waiting);
                     let _ = backup.join();
                 }
-                // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
-                let result = crate::fault::point("project.save_write")
-                    .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
-                    .and_then(|()| vdoc::save(&request.target, &request.snapshot));
-                #[cfg(test)]
-                let result = super::save_durability_tests::inject(&request.target, result);
-                // 保存した音声の手元の写し（既にあれば大きさを見るだけ）。
-                let cached = match (&result, &cache) {
-                    (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
-                        cache.ensure(
-                            &entry.source(&outcome.project.path),
-                            &entry.sha256,
-                            &entry.extension,
-                        )
-                    }),
-                    _ => None,
-                };
+                progress.stage(FileStage::Writing);
+                let (result, cached) = progress.watch(|| write_project(&request, cache.as_ref()));
                 let _ = sender.send(Message::Saved(Box::new(SaveDone {
                     save_id,
                     result,
@@ -912,7 +1029,9 @@ mod open_tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
-    use contract::{Command, CommandResult, CoreEvent, RejectCode};
+    use contract::{
+        Command, CommandResult, CoreEvent, FileOperation, FileProgressView, Progress, RejectCode,
+    };
     use domain::testing::SequentialIdSource;
     use domain::{SampleRate, TranscriptDocument};
 
@@ -1052,6 +1171,74 @@ mod open_tests {
             "{result:?}"
         );
         assert_ne!(title_of(&rx), Some(slow));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 進み具合の知らせを順に集める。
+    fn progress_of(rx: &Receiver<CoreEvent>) -> Vec<(FileOperation, Option<FileProgressView>)> {
+        let mut steps = Vec::new();
+        while let Ok(event) = rx.recv_timeout(Duration::from_millis(200)) {
+            if let CoreEvent::FileProgressChanged {
+                operation,
+                progress,
+            } = event
+            {
+                steps.push((operation, progress));
+            }
+        }
+        steps
+    }
+
+    fn assert_steps(
+        steps: &[(FileOperation, Option<FileProgressView>)],
+        operation: FileOperation,
+        name: &str,
+    ) {
+        assert!(steps.iter().all(|(op, _)| *op == operation), "{steps:?}");
+        let (last, going) = steps.split_last().expect("進み具合が届く");
+        assert_eq!(last.1, None, "終わったら消す");
+        assert_ne!(going, []);
+        let mut before = 0;
+        for (_, view) in going {
+            let view = view.as_ref().expect("途中では消さない");
+            assert_eq!(view.name, name);
+            if let Progress::Determinate { done, total } = view.progress {
+                assert!(before <= done && done < total, "{steps:?}");
+                before = done;
+            }
+        }
+    }
+
+    /// 開く・保存の間は進み具合を知らせ、成功しても失敗しても最後に消す。
+    #[test]
+    fn open_and_save_report_progress_and_clear_it() {
+        let (dir, handle, rx) = setup("progress");
+        let path = project(&dir, "会議.vdoc", "会議");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        assert_eq!(open(&path), CommandResult::Accepted);
+        assert_steps(&progress_of(&rx), FileOperation::Open, "会議.vdoc");
+
+        assert_eq!(handle.execute(Command::Save), CommandResult::Accepted);
+        assert_steps(&progress_of(&rx), FileOperation::Save, "会議.vdoc");
+
+        let broken = dir.join("壊れた.vdoc");
+        std::fs::write(&broken, b"not a project").unwrap();
+        assert!(matches!(
+            open(&broken.to_string_lossy()),
+            CommandResult::Rejected { .. }
+        ));
+        assert_steps(&progress_of(&rx), FileOperation::Open, "壊れた.vdoc");
+
+        let panics = project(&dir, "open-panic.vdoc", "異常");
+        let _ = open(&panics);
+        let steps = progress_of(&rx);
+        assert_eq!(steps.last(), Some(&(FileOperation::Open, None)));
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
     }

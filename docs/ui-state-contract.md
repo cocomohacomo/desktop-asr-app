@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.53.0: 開く・保存の進み具合。`FileProgressChanged { operation: 'open' | 'save', progress }` を、利用者の `OpenProject`・`Save`・`SaveAs` の間に送る。`progress` は `FileProgressView { name, stage, progress }` で、割合は読み書き・検査したバイト数から数え、戻らず 100 にならない。バックアップの完了待ち・ディスクへの書き出し・画面へ出す準備は測れないので `indeterminate`。終わったら（失敗・拒否も）`null`。割合が変わったときだけ、100 ms 以上の間隔で送る。結果はこれまでどおり `CommandResult`・`StatusView.save`・`Notice` で届く。
+
 契約 v0.52.0: 選択範囲の切り出しと再認識（ADR-0002 I-21）。`ExtractChunk { baseDocRevision, from, to }` は選択を 1 つのチャンクに切り出し、その範囲だけを裏で再認識する（結果は `DocumentPatch` で届き、区切りと合わせて 1 回の Undo で戻る。音声認識が使えなければ区切りだけを変えて `boundaryNotRecognized`）。端の時刻を決められなければ `SplitTimeUndetermined` で何も変えない。選択がすでに 1 つのチャンクなら `ReRecognizeSelection` と同じ。`BreakParagraph` は、発話に時刻のある文字が無く段落の印だけを付けたとき `Notice` `paragraphOnly` を出す。
 
 契約 v0.51.0: キーの割り当てだけのファイル。`ExportKeyBindings { path }` は既定から変えた割り当てを JSON（`format = "desktop-asr-key-bindings"`, `version = 1`）へ書き、`ImportKeyBindings { path }` は今の変更と置き換える（`KeyBindingsChanged` と `Notice`: `keyBindingsExported`・`keyBindingsImported`。違う種類・新しい版・規則に合わない内容は `InvalidSetting` で何も変えない）。`ExportSettings` には入らない。設定のファイルは認識・ホットワード・保存とバックアップの間隔・変更履歴を記録するか・UI の表示の好み（`ExportSettings { path, display? }`、取り込むと `DisplaySettingsImported { display }`）だけにし、辞書は辞書ごとの CSV で出し入れする（以前の版のファイルの辞書は今も取り込む）。録音の入力機器・編集者名・声紋は入れない。

@@ -176,6 +176,12 @@ pub enum CoreEvent {
     BatchChanged {
         batch: BatchView,
     },
+    /// 利用者の「開く」「保存」の進み具合。終わったら（失敗・中止も）`progress` は `null`。
+    /// 結果は `CommandResult`・`StatusView.save`・`Notice` で届く。
+    FileProgressChanged {
+        operation: FileOperation,
+        progress: Option<FileProgressView>,
+    },
     /// アプリ管理 DB のバックアップ（置き場の状態・作成中・世代）。
     AppDbBackupsChanged {
         backups: AppDbBackupsView,
@@ -880,6 +886,41 @@ pub enum BatchStage {
     Recognizing,
     /// 保存・検証・公開。
     Saving,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileOperation {
+    Open,
+    Save,
+}
+
+/// .vdoc の読み書きの進み具合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressView {
+    /// ファイル名（フォルダーは含まない）。
+    pub name: String,
+    pub stage: FileStage,
+    /// 実測した分だけ（測れない段階は不定）。
+    pub progress: crate::common::Progress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileStage {
+    /// 先に動いている処理（自動バックアップ）が終わるのを待っている。
+    Waiting,
+    Reading,
+    Writing,
+    /// ディスクへの書き出しを待っている。
+    Syncing,
+    /// 書いた内容を読み直して確かめている。
+    Verifying,
+    /// 音声の手元の写しを用意している。
+    Caching,
+    /// 読み終えた内容を画面に出す準備をしている。
+    Preparing,
 }
 
 /// アプリ管理 DB のバックアップの 1 世代。

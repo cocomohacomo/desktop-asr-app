@@ -28,6 +28,17 @@
   color: var(--text-secondary);
 }
 
+/* 開いている・保存しているファイル。 */
+.fileName {
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .body {
   display: grid;
   grid-template-columns: 211px minmax(0, 1fr);

@@ -449,6 +449,7 @@ impl Container {
                 return corrupt(format!("{name} の大きさが宣言と違います。"));
             }
             hasher.update(&buffer[..n]);
+            crate::progress::advance(n as u64);
             if let Some(kept) = &mut kept {
                 kept.extend_from_slice(&buffer[..n]);
             }
@@ -595,6 +596,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
     let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
     check_manifest(&manifest, &container)?;
+    crate::progress::reserve(manifest.entries.iter().map(|e| e.size).sum());
 
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;

@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use asr_adapter::Delivery;
 use audio::{PlayRange, Player, PlayerReport, Recorder, RecorderEvent, Source};
-use contract::{Command, CommandResult, CoreEvent, PlaybackMode, RejectCode, StreamEvent};
+use contract::{
+    Command, CommandResult, CoreEvent, FileOperation, FileProgressView, PlaybackMode, RejectCode,
+    StreamEvent,
+};
 use domain::JobId;
 
 use crate::core::Core;
@@ -218,6 +221,8 @@ enum Message {
     ProjectSearch(Box<(String, Vec<contract::ProjectSearchResult>)>),
     /// 保存スレッドの結果。保存の結果と、音声の手元の写し（作れなければその理由）。
     Saved(Box<SaveDone>),
+    /// 開く・保存の進み具合（開く世代か保存の番号。古いものは捨てる）。
+    FileProgress(FileOperation, u64, Option<Box<FileProgressView>>),
     /// 別スレッドで読み込んだ .vdoc（応答はここで返す）。
     Opened(Box<project_io::OpenDone>),
     /// Read-only startup inspection of project-owned ASR journals.
@@ -454,8 +459,21 @@ impl Actor {
             }
             Message::Opened(done) => {
                 let reply = done.reply.clone();
-                let (result, events) = self.finish_open_project(*done);
+                let current = done.generation() == self.open_generation;
+                let (result, mut events) = self.finish_open_project(*done);
+                if current {
+                    events.push(file_progress(FileOperation::Open, None));
+                }
                 self.complete_command(result, events, &reply);
+            }
+            Message::FileProgress(operation, id, progress) => {
+                let current = match operation {
+                    FileOperation::Open => id == self.open_generation,
+                    FileOperation::Save => self.core.is_current_save(id),
+                };
+                if current {
+                    self.broadcast(&[file_progress(operation, progress.map(|view| *view))]);
+                }
             }
             Message::AsrRecoveryInspection(project_id, revision, events) => {
                 if self.core.project_state().project_id().to_string() == project_id
@@ -567,6 +585,8 @@ impl Actor {
                     cached,
                     purpose,
                 } = *done;
+                // 別のプロジェクトへ切り替えた後でも消す（新しい保存の分は、次の進み具合でまた出る）。
+                self.broadcast(&[file_progress(FileOperation::Save, None)]);
                 if !self.core.is_current_save(save_id) {
                     // Reject stale/duplicate completions before they can mutate the recovery plan.
                     return true;
@@ -1099,6 +1119,13 @@ impl Actor {
         if !events.is_empty() {
             self.sinks.retain_mut(|(_, sink)| deliver(sink, events));
         }
+    }
+}
+
+fn file_progress(operation: FileOperation, progress: Option<FileProgressView>) -> CoreEvent {
+    CoreEvent::FileProgressChanged {
+        operation,
+        progress,
     }
 }
 

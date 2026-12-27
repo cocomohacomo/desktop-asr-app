@@ -26,6 +26,7 @@ mod history;
 mod limits;
 mod metadata;
 mod model;
+pub mod progress;
 mod read;
 mod recovery;
 mod recovery_binding;

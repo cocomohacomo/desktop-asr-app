@@ -72,6 +72,7 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
+        vdoc::progress::stage(vdoc::progress::ProgressStage::Caching);
         let _process_guard = self
             .gate
             .lock()
@@ -176,6 +177,7 @@ impl AudioCache {
                     return Err("音声を手元へ写せません: ファイルが途中で終わっています".to_owned());
                 }
                 hasher.update(&buffer[..n]);
+                vdoc::progress::advance(n as u64);
                 output.write_all(&buffer[..n]).map_err(fail)?;
                 remaining -= n as u64;
             }
@@ -253,6 +255,7 @@ fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
             break;
         }
         hasher.update(&buffer[..n]);
+        vdoc::progress::advance(n as u64);
     }
     Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))
 }

@@ -17,7 +17,9 @@ import {
 } from "lucide-react";
 import { resolvedScheme } from "../app/appearance.ts";
 import { getUiPrefs as getPrefs, updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
+import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
 import { useHeaderLabels } from "../app/useHeaderLabels.ts";
+import { FileProgressLabel } from "./FileProgressLabel.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
@@ -45,6 +47,8 @@ export interface AppHeaderProps {
   /** プロジェクト情報（メタ情報）を開く。 */
   onShowInfo?: () => void;
   saveState: HeaderSaveState;
+  /** 開く・保存の進み具合（長くかかるときだけ、保存状態の所に出す）。 */
+  fileProgress?: FileProgress | null;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
@@ -85,6 +89,7 @@ export function AppHeader({
   projectTitle = null,
   onShowInfo,
   saveState,
+  fileProgress = null,
   canUndo,
   canRedo,
   undoLabel,
@@ -106,6 +111,7 @@ export function AppHeader({
   onCopyAll,
 }: AppHeaderProps) {
   const headerRef = useHeaderLabels();
+  const progress = useShownProgress(fileProgress);
   const prefs = useUiPrefs();
   const dark = resolvedScheme(prefs) === "dark";
   const copyHint = useShortcutHint("全文をコピー（内容は設定 › コピーと書き出し）", "copyAll");
@@ -154,8 +160,14 @@ export function AppHeader({
           className={`${styles.save} ${styles[saveState] ?? ""}`}
           role="status"
         >
-          <span className={styles.dot} aria-hidden="true" />
-          {SAVE_LABEL[saveState]}
+          {progress ? (
+            <FileProgressLabel progress={progress} />
+          ) : (
+            <>
+              <span className={styles.dot} aria-hidden="true" />
+              {SAVE_LABEL[saveState]}
+            </>
+          )}
         </span>
       </div>
       {controls && (

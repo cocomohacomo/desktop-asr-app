@@ -817,6 +817,7 @@ export function MainEditor({
           projectTitle={session.project?.metadata?.title ?? null}
           onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
+          fileProgress={session.fileProgress}
           canUndo={session.canUndo || editingDraft}
           canRedo={session.canRedo}
           undoLabel={session.undoLabel}

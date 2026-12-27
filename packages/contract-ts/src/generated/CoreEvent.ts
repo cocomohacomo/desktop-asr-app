@@ -11,6 +11,8 @@ import type { DictionaryView } from "./DictionaryView";
 import type { DocumentPatch } from "./DocumentPatch";
 import type { DocumentView } from "./DocumentView";
 import type { FeatureEntry } from "./FeatureEntry";
+import type { FileOperation } from "./FileOperation";
+import type { FileProgressView } from "./FileProgressView";
 import type { Id16 } from "./Id16";
 import type { InputDevicesView } from "./InputDevicesView";
 import type { KeyBinding } from "./KeyBinding";
@@ -47,4 +49,4 @@ verified: boolean, } | { "type": "BackupsChanged", backups: BackupsView, } | { "
 /**
  * 登録したカテゴリ（語が無くても残す分類。登録順）。語に付いたカテゴリは別に数える。
  */
-categories: Array<string>, } | { "type": "BatchChanged", batch: BatchView, } | { "type": "AppDbBackupsChanged", backups: AppDbBackupsView, } | { "type": "TermSuggested", segmentId: Id16, term: string, wrong: string, };
+categories: Array<string>, } | { "type": "BatchChanged", batch: BatchView, } | { "type": "FileProgressChanged", operation: FileOperation, progress: FileProgressView | null, } | { "type": "AppDbBackupsChanged", backups: AppDbBackupsView, } | { "type": "TermSuggested", segmentId: Id16, term: string, wrong: string, };

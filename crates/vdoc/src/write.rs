@@ -38,6 +38,7 @@ use crate::model::{
     LINEAGE, MANIFEST, Manifest, ManifestEntry, PROJECT, ProjectFile, ProjectMeta, SPEAKERS,
     TRANSCRIPT,
 };
+use crate::progress::{self, ProgressStage};
 use crate::read::{FileStamp, OpenedProject, Preserved, hex, open_with_limits};
 use crate::time::now_iso8601;
 use crate::{TEMP_PREFIX, audio_entry_name};
@@ -237,6 +238,17 @@ fn with_extra<T: Serialize>(
     json
 }
 
+/// 写した分を進み具合に数える。
+struct Counted<R>(R);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        progress::advance(n as u64);
+        Ok(n)
+    }
+}
+
 /// 読み出し元のバイト列をそのまま写す。
 fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
     let mut file = File::open(&source.path).map_err(io_error("音声を開けません"))?;
@@ -248,7 +260,7 @@ fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
             Box::new(file.take(slice.len))
         }
     };
-    io::copy(&mut reader, out).map_err(io_error("音声を書き込めません"))?;
+    io::copy(&mut Counted(&mut reader), out).map_err(io_error("音声を書き込めません"))?;
     Ok(())
 }
 
@@ -327,6 +339,25 @@ fn wav_header(rate: u32, channels: u16, frames: u64, riff_limit: u32) -> VdocRes
     Ok(header)
 }
 
+/// 録音の進み具合の単位: 16 bit で数えた大きさ。
+pub(crate) fn pcm16_bytes(frames: u64, channels: u16) -> u64 {
+    frames.saturating_mul(u64::from(channels) * 2)
+}
+
+impl AudioPayload {
+    /// この音声を書く仕事の大きさ（[`progress`] の単位。調べられなければ 0）。
+    pub fn work(&self) -> u64 {
+        match self {
+            Self::Original { source, .. } => source.slice.map_or_else(
+                || std::fs::metadata(&source.path).map_or(0, |m| m.len()),
+                |slice| slice.len,
+            ),
+            Self::Recording { source } => audio::open_source(source)
+                .map_or(0, |reader| pcm16_bytes(reader.frames(), reader.channels())),
+        }
+    }
+}
+
 /// 録音を 32 bit float の WAV（4 GB を超えるなら RF64）で書く。書いたフレーム数を返す。
 fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
     write_wav_within(source, out, u32::MAX)
@@ -358,6 +389,7 @@ fn write_wav_within(
         }
         out.write_all(&bytes).map_err(&failed)?;
         position += n as u64;
+        progress::advance(pcm16_bytes(n as u64, channels));
     }
     Ok((rate, channels, frames))
 }
@@ -743,6 +775,9 @@ fn save_with_stage_hook(
     mut stage_hook: impl FnMut(SaveStage) -> io::Result<()>,
 ) -> VdocResult<SaveOutcome> {
     check_unchanged(target, snapshot.expected)?;
+    // 音声を書く分と、読み直して確かめる分（大きさは書き終えたら分かるので、それまでは見積もり）。
+    let work = snapshot.audio.as_ref().map_or(0, AudioPayload::work);
+    progress::reserve(work.saturating_mul(2));
     let temp = temp_path(target);
     let file = OpenOptions::new()
         .read(true)
@@ -763,12 +798,15 @@ fn save_with_stage_hook(
             _ => e,
         })
     })?;
+    progress::stage(ProgressStage::Syncing);
     file.sync_all()
         .map_err(|e| cleanup(VdocError::io("ディスクへ書き出せません", &e)))?;
     drop(file);
     stage_hook(SaveStage::TempSynced)
         .map_err(|e| cleanup(VdocError::io("一時ファイル同期後の検証障害", &e)))?;
 
+    progress::stage(ProgressStage::Verifying);
+    progress::release(work);
     let mut project = open_with_limits(&temp, &Limits::default()).map_err(|e| {
         cleanup(VdocError::new(
             e.kind,

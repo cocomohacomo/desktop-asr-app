@@ -512,6 +512,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     },
     onBack: editingFile ? () => setScreen("editor") : undefined,
     editingName: session.project?.name ?? "無題",
+    fileProgress: session.fileProgress,
   };
 
   const newProject = () => {

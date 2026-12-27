@@ -29,6 +29,7 @@ import {
 } from "@desktop-asr/contract";
 import { importDisplaySettings } from "./displayPrefs.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { FileProgress } from "./fileProgress.ts";
 import type { Backend } from "../backend/index.ts";
 import {
   appendNotice,
@@ -87,6 +88,8 @@ export interface DocumentSession {
   inputDevices: InputDevicesView | null;
   /** キー割り当ての変更（既定から変えた操作だけ, UX-11）。 */
   keyBindings: KeyBinding[];
+  /** 開く・保存の途中だけ。 */
+  fileProgress: FileProgress | null;
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
@@ -139,6 +142,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [inputDevices, setInputDevices] = useState<InputDevicesView | null>(
     null,
   );
+  const [fileProgress, setFileProgress] = useState<FileProgress | null>(null);
   const [keyBindings, setKeyBindings] = useState<KeyBinding[]>([]);
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [asrRecoveryCandidates, setAsrRecoveryCandidates] = useState<
@@ -272,6 +276,15 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "KeyBindingsChanged":
           setKeyBindings(event.bindings);
           break;
+        case "FileProgressChanged": {
+          const { operation, progress } = event;
+          setFileProgress((current) =>
+            progress
+              ? { operation, ...progress }
+              : current?.operation === operation ? null : current,
+          );
+          break;
+        }
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
@@ -384,6 +397,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     audioInspection,
     inputDevices,
     keyBindings,
+    fileProgress,
     features,
     batch,
     recognitionLocks,
