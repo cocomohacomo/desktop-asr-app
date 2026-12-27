@@ -1,4 +1,4 @@
-//! 分けた発話・選んだ範囲の再認識（ADR-0002 I-16〜I-20）。
+//! 分けた発話・選んだ範囲の再認識（ADR-0002 I-16〜I-21）。
 
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -439,6 +439,128 @@ fn 続く発話を1つのchunkに結合して認識し直し_1回で元に戻せ
     undo(&mut core);
     assert_eq!(texts(&core), before);
     assert_eq!(core.document().chunks().len(), 2);
+}
+
+fn extract(core: &mut Core, from: (usize, u32), to: (usize, u32)) -> CommandResult {
+    let command = Command::ExtractChunk {
+        base_doc_revision: core.revision(),
+        from: pos(core, from.0, from.1),
+        to: pos(core, to.0, to.1),
+    };
+    core.execute(&command).0
+}
+
+/// Chunk の始まり（ミリ秒）。
+fn chunk_starts(core: &Core) -> Vec<u64> {
+    let chunks = core.document().chunks().iter();
+    chunks
+        .map(|c| c.range.start().0 * 1000 / u64::from(RATE))
+        .collect()
+}
+
+#[test]
+fn 選んだ範囲を1つのchunkに切り出し_その範囲だけを認識し直し_1回で元に戻せる() {
+    let mut core = core();
+    let before = texts(&core);
+    // 手で直した発話も対象にする。
+    let (base, at) = (core.revision(), pos(&core, 0, 0));
+    insert(&mut core, base, at, "え");
+    // 「うえ」（0.4〜0.8 秒）。0.5 秒より短くても、前後 1.5 秒を足して聞かせる。
+    assert_eq!(extract(&mut core, (0, 3), (0, 5)), CommandResult::Accepted);
+    assert_eq!(texts(&core)[..3], ["えあい", "うえ", "おかきくけこ"]);
+    assert_eq!(chunk_starts(&core), [0, 400, 800, 2000]);
+    // 段落は区切らない。
+    let segments = core.document().segments();
+    assert!(!segments[1].marks().paragraph && !segments[2].marks().paragraph);
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 2300);
+    finish(&mut core, job, "あイ上江おカキクケコさ");
+    // 外側は認識し直さない。
+    assert_eq!(start(&mut core), None);
+    assert_eq!(texts(&core)[..3], ["えあい", "上江", "おかきくけこ"]);
+    undo(&mut core);
+    assert_eq!(
+        texts(&core),
+        [format!("え{}", before[0]), before[1].clone()]
+    );
+    assert_eq!(chunk_starts(&core), [0, 2000]);
+
+    // 認識している間に元に戻したら、結果は使わない。
+    extract(&mut core, (0, 3), (0, 5));
+    let (job, _) = start(&mut core).unwrap();
+    undo(&mut core);
+    finish(&mut core, job, "あイ上江おカキクケコさ");
+    assert_eq!(texts(&core)[1], before[1]);
+    assert_eq!(chunk_starts(&core), [0, 2000]);
+    // 空の選択は断る。
+    assert_ne!(extract(&mut core, (0, 2), (0, 2)), CommandResult::Accepted);
+}
+
+#[test]
+fn 複数のchunkにまたがる選択は_選んだ所だけを1つに結合して切り出す() {
+    let mut core = core();
+    let before = texts(&core);
+    assert_eq!(extract(&mut core, (0, 8), (1, 2)), CommandResult::Accepted);
+    assert_eq!(
+        texts(&core),
+        ["あいうえおかきく", "けこさし", "すせそたちつてと"]
+    );
+    assert_eq!(chunk_starts(&core), [0, 1600, 2400]);
+    let (job, length) = start(&mut core).unwrap();
+    assert_eq!(length, 3800);
+    core.apply_delivery(Delivery::Event(spoken("おかきくKKSSすせそ", 0.7)));
+    core.finish_job(job, None);
+    assert_eq!(start(&mut core), None);
+    assert_eq!(texts(&core)[1], "KKSS");
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(chunk_starts(&core), [0, 2000]);
+
+    // 全体を選べば、全体が1つになる。
+    assert_eq!(extract(&mut core, (0, 0), (1, 10)), CommandResult::Accepted);
+    assert_eq!(chunk_starts(&core), [0]);
+    assert_eq!(texts(&core).len(), 1);
+}
+
+#[test]
+fn 発話がいくつもあるchunkから切り出しても_発話を保ち1回で元に戻せる() {
+    let mut core = core();
+    enter(&mut core, 0, 4);
+    let chunk_ids = core.document().chunks().iter();
+    let chunk_ids = chunk_ids.map(|c| Id16(c.id.to_string())).collect();
+    let merge = Command::MergeChunks {
+        base_doc_revision: core.revision(),
+        chunk_ids,
+    };
+    assert_eq!(core.execute(&merge).0, CommandResult::Accepted);
+    while let Some((job, _)) = start(&mut core) {
+        core.finish_job(job, None);
+    }
+    let before = texts(&core);
+    assert_eq!(chunk_starts(&core), [0]);
+
+    assert_eq!(extract(&mut core, (0, 2), (2, 2)), CommandResult::Accepted);
+    assert_eq!(
+        texts(&core),
+        ["あい", "うえ", "おかきくけこ", "さし", "すせそたちつてと"]
+    );
+    assert_eq!(chunk_starts(&core), [0, 400, 2400]);
+    for result in ["あいウエおかきくけこさ", "あいうえオカキクケコさしすせ"]
+    {
+        let (job, _) = start(&mut core).unwrap();
+        finish(&mut core, job, result);
+    }
+    assert_eq!(texts(&core)[1..3], ["ウエ", "オカキクケコ"]);
+    undo(&mut core);
+    assert_eq!(texts(&core), before);
+    assert_eq!(chunk_starts(&core), [0]);
+    // 残りの順番も、元に戻したら続けない。
+    assert_eq!(start(&mut core), None);
+
+    // 発話の境目なら、Chunk だけを分ける。
+    assert_eq!(extract(&mut core, (1, 0), (1, 6)), CommandResult::Accepted);
+    assert_eq!(texts(&core), before);
+    assert_eq!(chunk_starts(&core), [0, 800, 2000]);
 }
 
 #[test]

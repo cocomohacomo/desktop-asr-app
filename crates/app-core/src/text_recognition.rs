@@ -1,10 +1,12 @@
-//! 発話の文字だけを差し替える再認識（ADR-0002 I-17・I-18）。
+//! 発話の文字だけを差し替える再認識（ADR-0002 I-17〜I-21）。
 //!
 //! - 分けた発話: 改段落で発話と一緒に Chunk が分かれたら、両側をそれぞれの範囲の音だけで順に
 //!   認識し直す。操作を妨げないので状態には出さず、範囲もロックしない。利用者が手で直した発話・
 //!   確認済みの発話は対象にしない。利用者が始めた認識・録音には順番を譲る。
 //! - 境界を直した・1 つの Chunk にまとめた発話: 分けた発話と同じく裏で認識し直す。利用者が頼んだ
 //!   再認識なので、手で直した発話・確認済みの発話も対象にする。
+//! - 1 つの Chunk に切り出した範囲: 同じく裏で認識し直すが、短くても文字が欠けないよう、選んだ範囲と
+//!   同じく前後の音も聞かせ、切り出した分だけを使う（ADR-0002 I-21）。
 //! - 選んだ範囲: 本文で選んだ文字に当たる音を認識し直し、選んだ文字だけを差し替える。発話をまたげば
 //!   発話ごとに認識し、全部そろってから 1 回で反映する。
 //! - どちらも発話 ID・時間範囲・話者・印を変えない（キャレットと画面の表示位置が動かない）。
@@ -18,8 +20,8 @@ use contract::{
     ChunkEdge, CommandResult, CoreEvent, Id16, NoticeLevel, RejectCode, SamplePos, TextPos,
 };
 use domain::{
-    CharAlignment, DomainResult, IdSource, SamplePosition, SampleRange, Segment, SegmentId,
-    TimePrecision, TranscriptChar, TranscriptDocument, structure,
+    CharAlignment, ChunkId, DomainResult, IdSource, SamplePosition, SampleRange, Segment,
+    SegmentId, TimePrecision, TranscriptChar, TranscriptDocument, structure,
 };
 use editing::DocumentChange;
 
@@ -35,8 +37,6 @@ use crate::text_stage::{key, moved_starts};
 const MIN_MILLISECONDS: u64 = 500;
 /// 境目の向こうの語が重なったとみなす長さの上限（文字）。
 const MAX_ECHO_CHARS: usize = 12;
-/// 選んだ範囲の前後に足して聞かせる音（ミリ秒）。結果のうち足した分の文字は使わない。
-const CONTEXT_MILLISECONDS: u64 = 1500;
 /// 差し替える前の発話を覚えておく数（[`Core::restore_replaced_text`]）。
 const KEPT_REPLACED: usize = 64;
 
@@ -58,6 +58,8 @@ struct Waiting {
     segment: Arc<Segment>,
     /// 利用者が頼んだ（手で直した・確かめた文字も置き換える）。
     asked: bool,
+    /// 前後の音も聞かせる発話の Chunk（切り出した範囲）。元に戻して無くなったら認識しない。
+    extracted: Option<ChunkId>,
 }
 
 type Replaced = (Arc<Segment>, Arc<Segment>);
@@ -76,6 +78,8 @@ struct Target {
     input: SampleRange,
     /// 利用者が頼んだ（[`Waiting::asked`]。選んだ範囲はいつも真）。
     asked: bool,
+    /// [`Waiting::extracted`]
+    extracted: Option<ChunkId>,
 }
 
 #[derive(Debug)]
@@ -375,6 +379,7 @@ impl Core {
             .map(|s| Waiting {
                 segment: Arc::clone(s),
                 asked: false,
+                extracted: None,
             })
             .collect();
         self.recognition.text.waiting.extend(sides);
@@ -393,11 +398,16 @@ impl Core {
             ChunkEdge::Start => structure::ChunkEdge::Start,
             ChunkEdge::End => structure::ChunkEdge::End,
         };
-        self.edit_asking(base, "チャンク境界の変更・再認識", |doc, _| {
-            let min_len = u64::from(doc.sample_rate().hertz()) * MIN_MILLISECONDS / 1000;
-            let to = SamplePosition(to.0);
-            structure::move_chunk_edge(doc, chunk_id(chunk)?, edge, to, frames, min_len)
-        })
+        self.edit_asking(
+            base,
+            "チャンク境界の変更・再認識",
+            false,
+            |doc, _| {
+                let min_len = u64::from(doc.sample_rate().hertz()) * MIN_MILLISECONDS / 1000;
+                let to = SamplePosition(to.0);
+                structure::move_chunk_edge(doc, chunk_id(chunk)?, edge, to, frames, min_len)
+            },
+        )
     }
 
     /// 発話と Chunk をそれぞれ 1 つに結合し、再認識の順番に並べる。
@@ -405,6 +415,7 @@ impl Core {
         self.edit_asking(
             base,
             "1つのチャンクに結合・再認識",
+            false,
             |doc, ids| {
                 let targets = segments
                     .iter()
@@ -416,11 +427,35 @@ impl Core {
         )
     }
 
+    /// 本文で選んだ範囲を 1 つの Chunk に切り出し、再認識の順番に並べる。
+    pub(crate) fn extract_chunk(&mut self, base: u64, from: &TextPos, to: &TextPos) -> Outcome {
+        if self.recognition.audio.is_none() && self.recording.is_none() {
+            let message = "再認識する音声がありません。";
+            return crate::core::reject(RejectCode::FeatureUnavailable, message);
+        }
+        self.edit_asking(
+            base,
+            "1つのチャンクに切り出し・再認識",
+            true,
+            |doc, ids| structure::extract_chunk(doc, position(from)?, position(to)?, ids),
+        )
+    }
+
+    /// 選んだ範囲がすでに 1 つの Chunk で、切り出しても認識し直すだけになるか。
+    pub(crate) fn is_one_chunk(&self, base: u64, from: &TextPos, to: &TextPos) -> bool {
+        let (Ok(from), Ok(to)) = (position(from), position(to)) else {
+            return false;
+        };
+        base == self.revision() && structure::is_one_chunk(self.document(), from, to)
+    }
+
     /// 編集し、`operation` が返した発話を（手で直した発話も）再認識の順番に並べる。
+    /// `extracted` なら、返した発話は切り出した 1 つの Chunk のもので、前後の音も聞かせる。
     fn edit_asking(
         &mut self,
         base: u64,
         label: &str,
+        extracted: bool,
         operation: impl FnOnce(
             &TranscriptDocument,
             &mut dyn IdSource,
@@ -451,6 +486,10 @@ impl Core {
             .map(|segment| Waiting {
                 segment: Arc::clone(segment),
                 asked: true,
+                extracted: extracted
+                    .then(|| document.chunks().iter())
+                    .and_then(|mut all| all.find(|c| c.range.contains(segment.range().start())))
+                    .map(|chunk| chunk.id),
             })
             .collect::<Vec<_>>();
         self.recognition.text.waiting.extend(segments);
@@ -507,7 +546,6 @@ impl Core {
                 "再認識する発話がありません。",
             ));
         };
-        let context = u64::from(audio.sample_rate) * CONTEXT_MILLISECONDS / 1000;
         let mut rest = VecDeque::new();
         for index in first..=last {
             let segment = &document.segments()[index];
@@ -524,15 +562,12 @@ impl Core {
             let Some(sound) = sound_of_chars(segment, &chars) else {
                 continue;
             };
-            let input = SampleRange::new(
-                sound.start().0.saturating_sub(context),
-                (sound.end().0 + context).min(audio.frames),
-            );
-            rest.extend(input.map(|input| Target {
+            rest.extend(audio.with_context(sound).map(|input| Target {
                 segment: Arc::clone(segment),
                 chars,
                 input,
                 asked: true,
+                extracted: None,
             }));
         }
         self.recognition.text.selection = Some(Selection {
@@ -591,8 +626,18 @@ impl Core {
                 continue;
             };
             let rate = u64::from(self.document().sample_rate().hertz());
-            let input = sound_of(self.document(), &segment);
-            if input.len() * 1000 < rate * MIN_MILLISECONDS {
+            let input = match waiting.extracted {
+                Some(chunk) if self.document().chunk(chunk).is_none() => continue,
+                Some(_) => {
+                    let audio = self.recognition.audio.as_ref();
+                    let Some(input) = audio.and_then(|a| a.with_context(segment.range())) else {
+                        continue;
+                    };
+                    input
+                }
+                None => sound_of(self.document(), &segment),
+            };
+            if waiting.extracted.is_none() && input.len() * 1000 < rate * MIN_MILLISECONDS {
                 continue;
             }
             return Some(Target {
@@ -600,6 +645,7 @@ impl Core {
                 segment,
                 input,
                 asked: waiting.asked,
+                extracted: waiting.extracted,
             });
         }
         None
@@ -644,6 +690,7 @@ impl Core {
                 self.recognition.text.waiting.push_front(Waiting {
                     segment: running.target.segment,
                     asked: running.target.asked,
+                    extracted: running.target.extracted,
                 });
                 return vec![self.refresh_view()];
             }
@@ -732,11 +779,18 @@ impl Core {
         if !target.asked && !is_machine_text(&now) {
             return None;
         }
+        // 認識している間に切り出しを元に戻した。
+        if target
+            .extracted
+            .is_some_and(|chunk| self.document().chunk(chunk).is_none())
+        {
+            return None;
+        }
         let rate = self.document().sample_rate().hertz();
         let mut results = recognized(finals, texts, rate, target.input);
         results.sort_by_key(|r| (r.range.start(), r.range.end()));
         let heard: Vec<TranscriptChar> = results.into_iter().flat_map(|r| r.chars).collect();
-        let part = if background && whole {
+        let part = if background && whole && target.extracted.is_none() {
             without_echo(self.document(), &now, &heard)
         } else {
             let sound = sound_of_chars(&target.segment, &target.chars)?;

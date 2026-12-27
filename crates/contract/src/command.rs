@@ -386,6 +386,18 @@ pub enum Command {
         base_doc_revision: u64,
         segment_ids: Vec<Id16>,
     },
+    /// 本文で選んだ `[from, to)` を 1 つの Chunk に切り出し、その範囲だけを裏で再認識する
+    /// （ADR-0002 I-21）。端が発話の途中なら発話もそこで分け、段落・話者は変えない。複数の Chunk に
+    /// またがれば、選んだ発話と Chunk をそれぞれ 1 つに結合する。すでに 1 つの Chunk なら
+    /// `ReRecognizeSelection` と同じ。端の時刻を決められなければ拒否する。
+    #[serde(rename_all = "camelCase")]
+    ExtractChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: TextPos,
+        to: TextPos,
+    },
     /// 本文の文字 `at` が鳴り始める位置を問い合わせる。答えは `TextLocated`。
     LocateText {
         at: TextPos,

@@ -30,6 +30,7 @@ export type ShortcutAction =
   | "chunkEndEarlier"
   | "chunkEndLater"
   | "startRecognition"
+  | "recognizeAsChunk"
   | "reRecognizeSelection"
   | "renameSpeaker"
   | "commandMenu"
@@ -417,10 +418,16 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     defaults: ["Alt+B"],
   },
   {
-    action: "reRecognizeSelection",
-    label: "選んだ文字を再認識（複数のチャンクなら1つに結合）",
+    action: "recognizeAsChunk",
+    label: "選択範囲を1つのチャンクに切り出して再認識",
     category: "再生・認識",
     defaults: ["Alt+R"],
+  },
+  {
+    action: "reRecognizeSelection",
+    label: "選んだ文字を再認識（複数のチャンクなら丸ごと1つに結合）",
+    category: "再生・認識",
+    defaults: [],
   },
   {
     action: "startRecognition",
@@ -665,7 +672,10 @@ export function whenOf(action: ShortcutAction): ShortcutWhen {
   return DEFINITIONS.get(action)?.when ?? "editor";
 }
 
-/** 既定に、保存した変更を重ねる。知らない操作の変更は無視する。 */
+/**
+ * 既定に、保存した変更を重ねる。知らない操作の変更は無視する。
+ * 後から増えた操作の既定のキーを、利用者が別の操作に割り当てていれば、利用者の割り当てを残す。
+ */
 export function resolveBindings(
   overrides: readonly KeyBinding[] = [],
 ): Bindings {
@@ -682,6 +692,14 @@ export function resolveBindings(
       const problem = bindingProblem(out, action, key);
       return !problem || Boolean(problem.taken);
     });
+  }
+  const changed = new Set(overrides.map((o) => o.action));
+  for (const def of SHORTCUT_ACTIONS) {
+    if (changed.size === 0) break;
+    if (changed.has(def.action)) continue;
+    out[def.action] = out[def.action].filter(
+      (key) => !bindingProblem(out, def.action, key)?.taken?.some((other) => changed.has(other)),
+    );
   }
   return out;
 }

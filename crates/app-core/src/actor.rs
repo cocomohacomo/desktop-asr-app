@@ -910,6 +910,15 @@ impl Actor {
                 |core| core.rerecognize_selection(*base_doc_revision, from, to),
                 false,
             ),
+            // 区切りが変わらないので、選んだ範囲の再認識と同じ。
+            Command::ExtractChunk {
+                base_doc_revision,
+                from,
+                to,
+            } if self.core.is_one_chunk(*base_doc_revision, from, to) => self.start_recognition(
+                |core| core.rerecognize_selection(*base_doc_revision, from, to),
+                false,
+            ),
             Command::ApplyRecovery {
                 recovery_id,
                 discard_unsaved,

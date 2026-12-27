@@ -1,4 +1,5 @@
 // Segment 分割・結合・話者割当の Mock（APP-04）。
+import { extractedSegments } from "../../app/bodyEditing.ts";
 import { timelineBoundaries } from "../../app/timelineView.ts";
 import type {
   ChunkView,
@@ -410,6 +411,59 @@ export function handleEditCommand(
           : [s],
     );
     commitSegments(mutators, breaks ? "改段落" : "発話分割", segments, chunks);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ExtractChunk") {
+    const document = mutators.getDocument();
+    const stale = rejectStale(command.baseDocRevision, document.docRevision);
+    if (stale) return stale;
+    const { from, to } = command;
+    const extracted = extractedSegments(document, { start: from, end: to });
+    if (!extracted) return null;
+    // 後ろの端から分ける（前の発話の位置が変わらない）。
+    let { segments, chunks } = document;
+    const rest = segments.map((s) => s.id);
+    for (const point of [to, from]) {
+      const index = rest.indexOf(point.segmentId);
+      const segment = segments[index]!;
+      if (point.offset === 0 || point.offset === graphemes(segment.text).length) continue;
+      const split = splitAt({ ...document, chunks }, segment, point.offset, mutators);
+      chunks = split.chunks;
+      segments = segments.toSpliced(index, 1, split.left, split.right);
+    }
+    // またがるチャンクは、選んだ発話ごと 1 つにする。
+    const chosen = segments.slice(extracted.index, extracted.index + extracted.count);
+    const [start, end] = [chosen[0]!.start, chosen.at(-1)!.end];
+    const joins = (c: ChunkView) => c.start < end && start < c.end;
+    const joined = chunks.filter(joins);
+    if (joined.length > 1) {
+      const chunk = { ...joined[0]!, end: joined.at(-1)!.end };
+      chunks = chunks.filter((c) => c === joined[0] || !joins(c)).map((c) => (c === joined[0] ? chunk : c));
+      const text = chosen.map((s) => s.text).join("");
+      const merged: SegmentView = {
+        ...chosen[0]!,
+        id: newSegmentId(mutators),
+        text,
+        end,
+        speakerSpans: [
+          { from: 0, to: graphemes(text).length, speakerId: chosen[0]!.speakerSpans[0]?.speakerId ?? null },
+        ],
+        suggestions: [],
+      };
+      segments = segments.toSpliced(extracted.index, chosen.length, merged);
+    }
+    const chunkIds = (s: SegmentView) =>
+      chunks.filter((c) => c.start < s.end && s.start < c.end).map((c) => c.id);
+    commitSegments(
+      mutators,
+      "1つのチャンクに切り出し・再認識",
+      segments.map((s) => {
+        const next = chunkIds(s);
+        return next.join() === s.chunkIds.join() ? s : { ...s, chunkIds: next };
+      }),
+      chunks,
+    );
     return { status: "accepted" };
   }
 

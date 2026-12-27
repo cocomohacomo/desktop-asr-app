@@ -1,9 +1,9 @@
 //! 16.21.7, 16.22.3, 6.5 / AT-007, AT-008: 構造編集。
 
 use domain::structure::{
-    ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, group_contiguous,
-    join_into_chunk, join_paragraph, merge_chunks, merge_segments, move_chunk_edge,
-    move_segment_boundary, set_paragraph, set_paragraph_starts, split_segment,
+    ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, extract_chunk,
+    group_contiguous, is_one_chunk, join_into_chunk, join_paragraph, merge_chunks, merge_segments,
+    move_chunk_edge, move_segment_boundary, set_paragraph, set_paragraph_starts, split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -772,4 +772,49 @@ fn 離れたchunkも間の無音ごと1つに結合する() {
     assert_eq!(joined.chunks()[0].range, range(0, 40_000));
     let error = join_into_chunk(&d, &[s(1)], &mut ids).unwrap_err();
     assert_eq!(error.kind, ErrorKind::MergeTooFew);
+}
+
+#[test]
+fn 選択を1つのchunkに切り出すと離れたchunkも結合し_選択の外は残る() {
+    let d = with_gap();
+    let mut ids = SequentialIdSource::default();
+    let (cut, chosen) = extract_chunk(&d, at(1, 2), at(2, 2), &mut ids).unwrap();
+    assert_eq!(texts(&cut), "ab|cdef|gh");
+    assert_eq!(cut.segments()[1].id(), chosen[0]);
+    assert_eq!(cut.chunks().len(), 3);
+    assert_eq!(cut.chunks()[1].range, cut.segments()[1].range());
+    // 切り出した所は、もう1つのChunk。
+    let whole = |from, to| is_one_chunk(&cut, from, to);
+    let start = TextPosition::new(chosen[0], 0);
+    assert!(whole(start, TextPosition::new(chosen[0], 4)));
+    assert!(!whole(start, TextPosition::new(chosen[0], 3)));
+    // 前の発話の終わりから次の発話の先頭まで選んでも同じ。
+    let segments = cut.segments();
+    let (before, after) = (
+        TextPosition::new(segments[0].id(), 2),
+        TextPosition::new(segments[2].id(), 0),
+    );
+    assert!(whole(before, after));
+    let (same, _) = extract_chunk(&cut, before, after, &mut ids).unwrap();
+    assert_eq!(chunk_ranges(&same), chunk_ranges(&cut));
+}
+
+#[test]
+fn 端の時刻が分からない選択は切り出さない() {
+    let segment = Segment::from_text(
+        s(1),
+        range(0, 16_000),
+        "abcd",
+        None,
+        TimePrecision::ChunkFallback,
+        None,
+    )
+    .unwrap();
+    let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
+    let mut ids = SequentialIdSource::default();
+    let error = extract_chunk(&d, at(1, 1), at(1, 3), &mut ids).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
+    let error = extract_chunk(&d, at(1, 1), at(1, 1), &mut ids).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::MergeTooFew);
+    assert!(is_one_chunk(&d, at(1, 0), at(1, 4)));
 }

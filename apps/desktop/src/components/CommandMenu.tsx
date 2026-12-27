@@ -1,5 +1,6 @@
 import type { DocumentView } from "@desktop-asr/contract";
 import { useMemo, useState, type ReactNode } from "react";
+import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import { areAdjacent } from "../app/paragraphJoin.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
@@ -23,6 +24,7 @@ export interface CommandMenuProps {
     proofread?: string;
     note?: string;
     copyAll?: string;
+    recognizeAsChunk?: string;
     reRecognize?: string;
     /** `no` 番目の話者（0 は未割当）を割り当てるキー。 */
     speaker: (no: number) => string | undefined;
@@ -47,7 +49,7 @@ export interface CommandMenuProps {
   onVoiceprint: () => void;
   onMerge: () => void;
   /** 選んだ文字を認識し直す（文字を選んで開いたときだけ）。 */
-  onReRecognizeSelection?: (textOnly: boolean) => void;
+  onReRecognizeSelection?: (mode: SelectionRecognition) => void;
   /** 選んだ文字のコピー・切り取り（文字を選んで開いたときだけ）。 */
   onClipboard?: (action: "copy" | "cut") => void;
   onReRecognize: () => void;
@@ -134,25 +136,34 @@ export function CommandMenu(props: CommandMenuProps) {
     const blocked = editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false);
     const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
     const joins = count > 1 && chunks > 1;
+    items.push({
+      key: "recognize-as-chunk",
+      section: "選んだ文字",
+      label: "選択範囲を 1 つのチャンクに切り出して再認識",
+      text: "再認識 切り出し チャンク 分割 選択 範囲",
+      hint: props.keys.recognizeAsChunk,
+      disabled: blocked,
+      run: () => onReRecognizeSelection("chunk"),
+    });
     if (joins) {
       items.push({
         key: "join-chunks",
         section: "選んだ文字",
-        label: `${chunks} つのチャンクを 1 つに結合して再認識`,
+        label: `${chunks} つのチャンクを丸ごと 1 つに結合して再認識`,
         text: "再認識 結合 チャンク 選択 範囲",
         hint: props.keys.reRecognize,
         disabled: blocked,
-        run: () => onReRecognizeSelection(false),
+        run: () => onReRecognizeSelection("join"),
       });
     }
     items.push({
       key: "rerecognize-selection",
       section: "選んだ文字",
-      label: joins ? "選んだ文字だけを再認識" : "選んだ文字を再認識",
+      label: "選んだ文字だけを再認識",
       text: "再認識 選択 範囲",
       ...(joins ? {} : { hint: props.keys.reRecognize }),
       disabled: blocked,
-      run: () => onReRecognizeSelection(true),
+      run: () => onReRecognizeSelection("text"),
     });
   }
   if (onClipboard) {

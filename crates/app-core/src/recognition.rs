@@ -29,6 +29,8 @@ use crate::text_match::unchanged;
 
 /// これ以上欠けたら知らせる（秒）。
 const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
+/// 本文で選んだ範囲の前後に足して聞かせる音（ミリ秒）。結果のうち足した分の文字は使わない。
+const CONTEXT_MILLISECONDS: u64 = 1500;
 
 /// 認識器（ライブエンジン）。操作はすべて待たずに戻るか、短時間で戻ること。
 pub trait Recognizer: Send + Sync {
@@ -273,6 +275,15 @@ impl AudioTrack {
             start,
             end,
         })
+    }
+
+    /// `range` の前後に、聞かせるための音を足した範囲（音声の端まで）。
+    pub(crate) fn with_context(&self, range: SampleRange) -> Option<SampleRange> {
+        let context = u64::from(self.sample_rate) * CONTEXT_MILLISECONDS / 1000;
+        SampleRange::new(
+            range.start().0.saturating_sub(context),
+            (range.end().0 + context).min(self.frames),
+        )
     }
 
     pub fn info(&self) -> AudioInfo {

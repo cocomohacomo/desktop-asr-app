@@ -38,7 +38,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
 import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
 import { Transcript, type TranscriptApi } from "../components/Transcript.tsx";
-import type { HistoryDirection } from "./bodyEditing.ts";
+import type { HistoryDirection, SelectionRecognition } from "./bodyEditing.ts";
 import { loadTimelineZoom } from "./timelineView.ts";
 import type { BodySelection } from "./documentSelection.ts";
 import { graphemeSlice } from "./textOffsets.ts";
@@ -408,8 +408,8 @@ export function MainEditor({
     resumeText();
   };
 
-  const reRecognizeSelection = (textOnly = false) => {
-    if (!textApi.current?.reRecognizeSelection(textOnly)) {
+  const reRecognizeSelection = (mode: SelectionRecognition) => {
+    if (!textApi.current?.reRecognizeSelection(mode)) {
       session.notify("再認識したい文字を本文で選んでください");
     }
   };
@@ -704,8 +704,11 @@ export function MainEditor({
       case "chunkEndLater":
         timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
         return;
+      case "recognizeAsChunk":
+        reRecognizeSelection("chunk");
+        return;
       case "reRecognizeSelection":
-        reRecognizeSelection();
+        reRecognizeSelection("join");
         return;
       case "startRecognition":
         if (!hasAudio || asrRunning || saving || recording) return;
@@ -1058,9 +1061,9 @@ export function MainEditor({
             playback={playback}
             exporting={exporting}
             onClose={closeCaretMenu}
-            onReRecognizeSelection={(textOnly) => {
+            onReRecognizeSelection={(mode) => {
               closeCaretMenu();
-              queueMicrotask(() => reRecognizeSelection(textOnly));
+              queueMicrotask(() => reRecognizeSelection(mode));
             }}
             onClipboard={(action) => {
               closeCaretMenu();

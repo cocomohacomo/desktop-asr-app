@@ -1,4 +1,5 @@
 import type { Command, CommandResult, DocumentView, SegmentView } from "@desktop-asr/contract";
+import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import type { exportCommands } from "../app/exportCommands.ts";
 import { speakerKey, type Bindings } from "../app/keyboardShortcuts.ts";
 import { segmentSpeakerKey, type Paragraph } from "../app/paragraphs.ts";
@@ -59,8 +60,8 @@ export function EditorCommandMenu({
   exporting: ReturnType<typeof exportCommands>;
   /** 閉じて本文の選択に戻す。 */
   onClose: () => void;
-  /** 閉じて、選んでいた範囲を認識し直す（`textOnly` ならチャンクを結合しない）。 */
-  onReRecognizeSelection: (textOnly: boolean) => void;
+  /** 閉じて、選んでいた範囲を認識し直す。 */
+  onReRecognizeSelection: (mode: SelectionRecognition) => void;
   /** 閉じて、選んでいた文字をコピー・切り取る。 */
   onClipboard: (action: "copy" | "cut") => void;
   /** 閉じて、本文に戻らずに別の画面へ進む。 */
@@ -128,6 +129,7 @@ export function EditorCommandMenu({
           proofread: bindings.toggleProofread[0] ?? "",
           note: bindings.editNote[0] ?? "",
           copyAll: bindings.copyAll[0] ?? "",
+          recognizeAsChunk: bindings.recognizeAsChunk[0],
           reRecognize: bindings.reRecognizeSelection[0] ?? "",
           speaker: (no) => speakerKey(bindings, no),
           manage: bindings.manageSpeakers[0],

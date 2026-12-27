@@ -20,6 +20,7 @@ import { hostOf, hostTexts, placeCaret, revealCaret } from "../app/bodyCaret.ts"
 import { bodyClipboard } from "../app/bodyClipboard.ts";
 import {
   bodyEditing,
+  type SelectionRecognition,
   type BodyEditContext,
   type HistoryDirection,
 } from "../app/bodyEditing.ts";
@@ -78,8 +79,8 @@ export interface TranscriptApi {
   caretPosition: () => Promise<TextPos | null>;
   /** いまの選択を覚え、次の操作を元に戻したときにそこへ戻す。断られたら `forget`。 */
   rememberForUndo: () => { forget: () => void };
-  /** 選んだ文字を認識し直す。文字を選んでいなければ false。 */
-  reRecognizeSelection: (textOnly?: boolean) => boolean;
+  /** 選んだ範囲を認識し直す。文字を選んでいなければ false。 */
+  reRecognizeSelection: (mode: SelectionRecognition) => boolean;
 }
 
 export interface TranscriptProps {

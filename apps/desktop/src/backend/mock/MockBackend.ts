@@ -13,6 +13,7 @@ import {
   type StreamEvent,
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
+import { extractedSegments } from "../../app/bodyEditing.ts";
 import { MOCK_FILE_ROOTS, mockListDirectory, mockWriteFile } from "./mockFs.ts";
 import {
   advanceRunningBatch,
@@ -773,6 +774,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "ReRecognizeSelection" ||
         command.type === "MoveChunkBoundary" ||
         command.type === "JoinIntoChunk" ||
+        command.type === "ExtractChunk" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
@@ -915,6 +917,11 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             : (document.segments[index + 1]?.start ?? segment.end);
         emitAll([{ type: "TextLocated", at, position }]);
         return { status: "accepted" };
+      }
+
+      if (command.type === "ExtractChunk") {
+        const extracted = extractedSegments(document, { start: command.from, end: command.to });
+        if (!extracted) return this.invoke({ ...command, type: "ReRecognizeSelection" });
       }
 
       if (command.type === "JoinIntoChunk") {

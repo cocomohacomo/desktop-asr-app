@@ -1,6 +1,6 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
-import { rightOf } from "./bodyEditing.ts";
+import { extractedSegments, rightOf } from "./bodyEditing.ts";
 import { areAdjacent, chunkIdsOf } from "./paragraphJoin.ts";
 
 const doc = (...segments: [id: string, text: string][]) => ({
@@ -46,5 +46,33 @@ describe("areAdjacent（結合できる選び方か）", () => {
     expect(areAdjacent(segments, new Set(["c", "b"]))).toBe(true);
     expect(areAdjacent(segments, new Set(["a", "c"]))).toBe(false);
     expect(areAdjacent(segments, new Set())).toBe(false);
+  });
+});
+
+describe("extractedSegments（選択を切り出した後の発話）", () => {
+  const body = {
+    segments: [
+      { id: "a", text: "はいはい", chunkIds: ["c1"] },
+      { id: "b", text: "今日は晴れ", chunkIds: ["c1"] },
+      { id: "c", text: "明日は雨", chunkIds: ["c2"] },
+    ] as unknown as SegmentView[],
+  };
+  const span = (from: [string, number], to: [string, number]) => ({
+    start: { segmentId: from[0], offset: from[1] },
+    end: { segmentId: to[0], offset: to[1] },
+  });
+
+  it("発話の途中なら分けた後ろ側、発話の境目なら同じ発話から数える", () => {
+    expect(extractedSegments(body, span(["b", 2], ["b", 4]))).toEqual({ index: 2, count: 1 });
+    expect(extractedSegments(body, span(["b", 0], ["b", 5]))).toEqual({ index: 1, count: 1 });
+    expect(extractedSegments(body, span(["b", 2], ["c", 2]))).toEqual({ index: 2, count: 2 });
+    // 1 文字も入っていない両端の発話は数えない。
+    expect(extractedSegments(body, span(["a", 4], ["c", 0]))).toEqual({ index: 1, count: 1 });
+  });
+
+  it("すでに 1 つのチャンクなら null", () => {
+    expect(extractedSegments(body, span(["c", 0], ["c", 4]))).toBeNull();
+    expect(extractedSegments(body, span(["a", 0], ["b", 5]))).toBeNull();
+    expect(extractedSegments(body, span(["a", 0], ["c", 4]))).toEqual({ index: 0, count: 3 });
   });
 });

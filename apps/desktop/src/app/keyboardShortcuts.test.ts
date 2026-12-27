@@ -237,3 +237,26 @@ describe("段階 7 のキー", () => {
     expect(isCommandCombo(ev(" "))).toBe(false);
   });
 });
+
+describe("後から増えた既定のキー（Alt+R）", () => {
+  const altR = { key: "r", code: "KeyR", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+  const action = (overrides: Parameters<typeof resolveBindings>[0]) =>
+    shortcutActionFromEvent(altR, resolveBindings(overrides));
+
+  it("既定では選択範囲をチャンクに切り出し、選んだ文字の再認識にはキーが無い", () => {
+    expect(action([])).toBe("recognizeAsChunk");
+    expect(resolveBindings().reRecognizeSelection).toEqual([]);
+    // 選んだ文字の再認識を別のキーにしていた・外していた人にも、新しい既定が入る。
+    expect(action([{ action: "reRecognizeSelection", keys: ["Alt+E"] }])).toBe("recognizeAsChunk");
+    expect(action([{ action: "reRecognizeSelection", keys: [] }])).toBe("recognizeAsChunk");
+  });
+
+  it("利用者が Alt+R を割り当てた操作があれば、それを残して重ねない", () => {
+    for (const other of ["reRecognizeSelection", "nextReview"] as const) {
+      const bindings = resolveBindings([{ action: other, keys: ["Alt+R", "Alt+E"] }]);
+      expect(shortcutActionFromEvent(altR, bindings)).toBe(other);
+      expect(bindings.recognizeAsChunk).toEqual([]);
+      expect(clashingKeys(bindings, other)).toEqual([]);
+    }
+  });
+});

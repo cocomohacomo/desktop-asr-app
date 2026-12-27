@@ -96,25 +96,35 @@ impl Actor {
 
     /// 裏の再認識（分けた発話）が動いていて、`command` に認識器か別の文書が要るか。
     pub(super) fn yields_to(&self, command: &Command) -> bool {
-        self.core.recognition.text.is_background()
-            && matches!(
-                command,
-                Command::StartRecognition
-                    | Command::RequestReRecognition { .. }
-                    | Command::MergeChunks { .. }
-                    | Command::ReRecognizeRange { .. }
-                    | Command::ReRecognizeSelection { .. }
-                    | Command::StartRecording
-                    | Command::NewProject { .. }
-                    | Command::CloseProject { .. }
-                    | Command::OpenProject { .. }
-                    | Command::ApplyRecovery { .. }
-                    | Command::RecoverAsrJournal { .. }
-                    | Command::RecoverLeftover { .. }
-                    | Command::RestoreRevision { .. }
-                    | Command::RestoreBackup { .. }
-                    | Command::RestoreVoiceprints { .. }
-            )
+        if !self.core.recognition.text.is_background() {
+            return false;
+        }
+        if let Command::ExtractChunk {
+            base_doc_revision,
+            from,
+            to,
+        } = command
+        {
+            return self.core.is_one_chunk(*base_doc_revision, from, to);
+        }
+        matches!(
+            command,
+            Command::StartRecognition
+                | Command::RequestReRecognition { .. }
+                | Command::MergeChunks { .. }
+                | Command::ReRecognizeRange { .. }
+                | Command::ReRecognizeSelection { .. }
+                | Command::StartRecording
+                | Command::NewProject { .. }
+                | Command::CloseProject { .. }
+                | Command::OpenProject { .. }
+                | Command::ApplyRecovery { .. }
+                | Command::RecoverAsrJournal { .. }
+                | Command::RecoverLeftover { .. }
+                | Command::RestoreRevision { .. }
+                | Command::RestoreBackup { .. }
+                | Command::RestoreVoiceprints { .. }
+        )
     }
 
     /// 裏の再認識を止める。操作は、供給が終わってから（`Message::JobFinished`）行う。

@@ -498,6 +498,126 @@ pub fn join_into_chunk(
     Ok((replace_with_one_chunk(&joined, &targets, ids)?, id))
 }
 
+/// 選択 `from`〜`to` に文字が入っている発話の番号と、両端の文字の位置。1文字も入っていない
+/// 両端の発話は除く。選択が空なら `None`。
+fn selected_segments(
+    document: &TranscriptDocument,
+    from: TextPosition,
+    to: TextPosition,
+) -> DomainResult<Option<(usize, usize, usize, usize)>> {
+    let (mut first, segment) = locate(document, from)?;
+    let mut start = from.offset;
+    if start == segment.len() {
+        (first, start) = (first + 1, 0);
+    }
+    let (mut last, _) = locate(document, to)?;
+    let mut end = to.offset;
+    if end == 0 {
+        let Some(before) = last.checked_sub(1) else {
+            return Ok(None);
+        };
+        (last, end) = (before, document.segments()[before].len());
+    }
+    let empty = first > last || (first == last && start >= end);
+    Ok((!empty).then_some((first, start, last, end)))
+}
+
+/// 選択 `from`〜`to` が、すでにちょうど1つのChunkか（切り出しても区切りは変わらない）。
+pub fn is_one_chunk(document: &TranscriptDocument, from: TextPosition, to: TextPosition) -> bool {
+    let Ok(Some((first, 0, last, end))) = selected_segments(document, from, to) else {
+        return false;
+    };
+    let segments = document.segments();
+    if end != segments[last].len() {
+        return false;
+    }
+    let range = hull(&segments[first..=last]);
+    let mut touched = document
+        .chunks()
+        .iter()
+        .filter(|c| c.range.intersects(&range));
+    let (Some(chunk), None) = (touched.next(), touched.next()) else {
+        return false;
+    };
+    segments
+        .iter()
+        .enumerate()
+        .all(|(i, s)| (first..=last).contains(&i) || !s.range().intersects(&chunk.range))
+}
+
+fn hull(segments: &[Arc<Segment>]) -> SampleRange {
+    segments
+        .iter()
+        .skip(1)
+        .fold(segments[0].range(), |all, s| all.hull(&s.range()))
+}
+
+/// 本文で選んだ `from`〜`to` を1つのChunkに切り出す（ADR-0002 I-21）。切り出した発話のIDも返す。
+///
+/// - 選択の端が発話の途中なら、発話もそこで分ける（[`split_segment`]。段落の印は付けず、話者も変えない）。
+///   発話の境目なら、Chunkだけを分ける。
+/// - 選択が複数のChunkにまたがれば、選んだ発話とChunkをそれぞれ1つに結合する（[`join_into_chunk`]）。
+/// - 端の時刻を決められなければ何も変えない（時刻を推測しない）。
+/// - 選んだ発話は、中身が同じものも新しい `Arc` にする（この操作の Undo に含める）。
+pub fn extract_chunk(
+    document: &TranscriptDocument,
+    from: TextPosition,
+    to: TextPosition,
+    ids: &mut dyn IdSource,
+) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
+    let Some((first, start, last, end)) = selected_segments(document, from, to)? else {
+        return fail(ErrorKind::MergeTooFew, "切り出す文字を選んでください。");
+    };
+    let split = |document: &TranscriptDocument, at: TextPosition, ids: &mut dyn IdSource| {
+        let (_, segment) = locate(document, at)?;
+        let undetermined = || {
+            fail(
+                ErrorKind::SplitTimeUndetermined,
+                "選んだ範囲の端の近くに音声時刻のある文字がないため、チャンクに切り出せません。",
+            )
+        };
+        if segment.precision() == TimePrecision::ChunkFallback {
+            return undetermined();
+        }
+        match split_segment(document, at, ids) {
+            Err(e) if e.kind == ErrorKind::SplitTimeUndetermined => undetermined(),
+            done => done.map(|done| done.document),
+        }
+    };
+    let id = |document: &TranscriptDocument, index: usize| document.segments()[index].id();
+
+    // 後ろの端から分ける（前の発話の番号と文字の位置が変わらない）。
+    let mut doc = document.clone();
+    if end < document.segments()[last].len() {
+        doc = split(&doc, TextPosition::new(id(&doc, last), end), ids)?;
+    } else if last + 1 < document.segments().len() {
+        doc = cut_chunk_before(&doc, id(&doc, last + 1), ids)?;
+    }
+    let (first, last) = if start > 0 {
+        doc = split(&doc, TextPosition::new(id(&doc, first), start), ids)?;
+        (first + 1, last + 1)
+    } else {
+        doc = cut_chunk_before(&doc, id(&doc, first), ids)?;
+        (first, last)
+    };
+
+    let chosen: Vec<SegmentId> = doc.segments()[first..=last]
+        .iter()
+        .map(|s| s.id())
+        .collect();
+    let range = hull(&doc.segments()[first..=last]);
+    let touched = doc.chunks().iter().filter(|c| c.range.intersects(&range));
+    if touched.count() > 1 {
+        let (joined, id) = join_into_chunk(&doc, &chosen, ids)?;
+        return Ok((joined, vec![id]));
+    }
+    let mut segments = doc.segments().to_vec();
+    for segment in &mut segments[first..=last] {
+        *segment = Arc::new(segment.as_ref().clone());
+    }
+    Ok((doc.with_segments(segments)?, chosen))
+}
+
 /// Chunkの端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChunkEdge {

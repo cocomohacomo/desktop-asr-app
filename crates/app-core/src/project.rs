@@ -1195,6 +1195,7 @@ impl Core {
             | Command::ReRecognizeSelection { .. }
             | Command::MoveChunkBoundary { .. }
             | Command::JoinIntoChunk { .. }
+            | Command::ExtractChunk { .. }
             | Command::SetProjectAsrSetting { .. }
             | Command::SetProjectRecognitionMode { .. }
             | Command::SetProjectKnownSpeakers { .. }

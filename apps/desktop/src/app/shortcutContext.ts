@@ -92,7 +92,8 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "range":
       return [
-        ...k("reRecognizeSelection", "選んだ文字を再認識（複数のチャンクなら1つに結合）"),
+        ...k("recognizeAsChunk", "選択範囲を1つのチャンクに切り出して再認識"),
+        ...k("reRecognizeSelection", "選んだ文字を再認識"),
         ...k("mergeSelection", "選択範囲の発話を結合"),
         ...k("commandMenu", "コマンドメニュー（右クリックでも開く）"),
         ...speakers("範囲の発話に話者を割り当て / 未割当"),

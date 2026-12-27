@@ -82,6 +82,42 @@ export function joinedByRecognition(
   return chosen.length > 1 && chunks.size > 1 ? chosen : [];
 }
 
+/** 選んだ範囲の再認識のしかた。 */
+export type SelectionRecognition =
+  /** 選択を 1 つのチャンクに切り出す（またがるチャンクは結合する）。 */
+  | "chunk"
+  /** 発話とチャンクが 2 つ以上なら丸ごと 1 つに結合し、そうでなければ `text`。 */
+  | "join"
+  /** 区切りを変えず、選んだ文字だけ。 */
+  | "text";
+
+/**
+ * 選択を切り出すと、切り出した後の文書で何番目から何件の発話になるか（結合する前）。
+ * 選択がすでに 1 つのチャンクなら null（区切りは変わらない）。
+ */
+export function extractedSegments(
+  doc: Pick<DocumentView, "segments">,
+  { start, end }: BodySpan,
+): { index: number; count: number } | null {
+  const { segments } = doc;
+  let first = segments.findIndex((s) => s.id === start.segmentId);
+  let last = segments.findIndex((s) => s.id === end.segmentId);
+  if (first < 0 || last < 0) return null;
+  let from = start.offset;
+  if (from === graphemeLength(segments[first]!.text)) [first, from] = [first + 1, 0];
+  const endsBefore = end.offset === 0;
+  if (endsBefore) last -= 1;
+  const inside = segments.slice(first, last + 1);
+  if (inside.length === 0) return null;
+  const cut = !endsBefore && end.offset < graphemeLength(segments[last]!.text);
+  const chunks = new Set(inside.flatMap((s) => s.chunkIds));
+  const shared = segments.some(
+    (s, i) => (i < first || i > last) && s.chunkIds.some((id) => chunks.has(id)),
+  );
+  if (from === 0 && !cut && !shared && chunks.size < 2) return null;
+  return { index: from > 0 ? first + 1 : first, count: inside.length };
+}
+
 /** キャレットの位置の、空の範囲。 */
 function caretSpan(segments: readonly SegmentView[], point: SegmentPoint): BodySpan | null {
   const text = segments.find((s) => s.id === point.segmentId)?.text ?? "";
@@ -334,10 +370,9 @@ export function bodyEditing({
   };
 
   /**
-   * 選んだ範囲を認識し直す。発話とチャンクが 2 つ以上なら、それぞれ 1 つに結合して全体を認識し直す。
-   * `textOnly` なら結合せず、選んだ文字だけにする。
+   * 選んだ範囲を認識し直す（しかたは `SelectionRecognition`）。キャレットは選択の始まりに残す。
    */
-  const reRecognizeSelection = (textOnly = false): boolean => {
+  const reRecognizeSelection = (mode: SelectionRecognition): boolean => {
     const points = selectionPoints();
     if (!points || window.getSelection()?.isCollapsed !== false) return false;
     if (readOnly) return true;
@@ -346,7 +381,23 @@ export function bodyEditing({
       const doc = docRef.current;
       const span = doc && selectionSpan(doc.segments, points.anchor, points.focus);
       if (!doc || !span) return null;
-      const joined = textOnly ? [] : joinedByRecognition(doc, span);
+      const extracted = mode === "chunk" ? extractedSegments(doc, span) : null;
+      if (extracted !== null) {
+        const result = await send({
+          type: "ExtractChunk",
+          baseDocRevision: doc.docRevision,
+          from: span.start,
+          to: span.end,
+        });
+        if (result.status === "rejected") return null;
+        rememberCaret(undoCarets.current, { segments: doc.segments, selection: points });
+        const after = await waitChanged(doc, segmentsInSpan(doc.segments, span));
+        const target = after?.segments[extracted.index];
+        // 発話の境目で切り出したら、発話はそのままなので選択も残る。
+        if (!target || doc.segments.some((s) => s.id === target.id)) return null;
+        return { segmentId: target.id, codeUnit: 0 };
+      }
+      const joined = mode === "join" ? joinedByRecognition(doc, span) : [];
       if (joined.length > 0) {
         const index = doc.segments.indexOf(joined[0]!);
         const result = await send({
