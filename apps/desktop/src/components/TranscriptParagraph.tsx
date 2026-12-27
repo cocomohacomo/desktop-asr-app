@@ -3,6 +3,7 @@ import { memo, type CSSProperties, type MouseEvent, type RefObject } from "react
 import type { CaretMove } from "../app/bodyCaret.ts";
 import { NON_TEXT_ATTR } from "../app/documentSelection.ts";
 import { lineBlockStarts, type Paragraph } from "../app/paragraphs.ts";
+import { ROW_GROUP_ATTR } from "../app/rowGroups.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import type { speakerColorIndex } from "../app/timelineView.ts";
 import type { DraftCommits } from "../app/useDrafts.ts";
@@ -228,6 +229,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
         .join(" ")}
       data-paragraph={paragraph.id}
       style={linesStyle(paragraph.segments)}
+      {...(blocks.length > 1 ? {} : { [ROW_GROUP_ATTR]: "" })}
     >
       {paragraph.heading && (
         <button
@@ -318,6 +320,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
                 ? linesStyle(paragraph.segments.slice(start, blocks[block + 1]))
                 : undefined
             }
+            {...(blocks.length > 1 ? { [ROW_GROUP_ATTR]: "" } : {})}
           >
             {paragraph.segments.slice(start, blocks[block + 1]).map((segment, i) => (
               <TranscriptSegment

@@ -257,7 +257,8 @@ function segmentHosts(host: HTMLElement): HTMLElement[] {
   const root = host.closest("section") ?? host.ownerDocument.body;
   // 発話をまたぐ選択の間は一時的に編集不可（data-was-editable）になっている。
   return [...root.querySelectorAll<HTMLElement>(`[${SEGMENT_TEXT_ATTR}]`)].filter(
-    (node) => node.isContentEditable || node.hasAttribute("data-was-editable"),
+    // isContentEditable は読むたびに全体の見た目の計算を確かめるので、長い文書では属性で見る。
+    (node) => node.getAttribute("contenteditable") === "true" || node.hasAttribute("data-was-editable"),
   );
 }
 
