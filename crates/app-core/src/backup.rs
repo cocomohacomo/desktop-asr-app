@@ -35,7 +35,7 @@ fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
 pub struct BackupState {
     /// 置き場を使えない理由（`None` なら使える）。用意する前は「未設定」。
     unavailable: Option<String>,
-    interval_minutes: u32,
+    pub(crate) interval_minutes: u32,
     /// 作成中（利用者の指示なら `true`）。
     running: Option<bool>,
     /// 開いているプロジェクトの世代。
@@ -43,7 +43,7 @@ pub struct BackupState {
     /// 前回の自動バックアップの判断の時刻（周期の起点）。
     last_attempt: Instant,
     /// 自動保存の間隔（分）。無ければしない（10.2）。
-    autosave_minutes: Option<u32>,
+    pub(crate) autosave_minutes: Option<u32>,
     /// 前回の保存（自動・手動）の時刻（自動保存の起点）。
     pub(crate) last_save: Instant,
 }

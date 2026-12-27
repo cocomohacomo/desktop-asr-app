@@ -244,7 +244,7 @@ const LANGUAGES: [(&str, &str); 2] = [(MAIN_LANGUAGE, "日本語"), ("en", "英�
 
 /// 主言語にできない理由。主モデルは日本語だけなので、ほかの言語は追加モデル（英語認識）として
 /// 使い、主言語にはできない。
-fn language_unavailable(code: &str) -> Option<String> {
+pub(crate) fn language_unavailable(code: &str) -> Option<String> {
     match code {
         MAIN_LANGUAGE => None,
         "en" => Some(
@@ -684,7 +684,9 @@ impl Core {
                 term,
                 alias,
             } => self.add_dictionary_term(&dictionary_id, term, alias),
-            Command::ExportSettings { path } => self.export_settings(&path),
+            Command::ExportSettings { path, display } => {
+                self.export_settings(&path, display.as_deref())
+            }
             Command::ImportSettings { path } => self.import_settings(&path),
             Command::ExportKeyBindings { path } => self.export_key_bindings(&path),
             Command::ImportKeyBindings { path } => self.import_key_bindings(&path),

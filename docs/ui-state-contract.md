@@ -266,7 +266,7 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
-契約 v0.51.0: キーの割り当てだけのファイル。`ExportKeyBindings { path }` は既定から変えた割り当てを JSON（`format = "desktop-asr-key-bindings"`, `version = 1`）へ書き、`ImportKeyBindings { path }` は今の変更と置き換える（`KeyBindingsChanged` と `Notice`: `keyBindingsExported`・`keyBindingsImported`。違う種類・新しい版・規則に合わない内容は `InvalidSetting` で何も変えない）。`ExportSettings` には入らない。
+契約 v0.51.0: キーの割り当てだけのファイル。`ExportKeyBindings { path }` は既定から変えた割り当てを JSON（`format = "desktop-asr-key-bindings"`, `version = 1`）へ書き、`ImportKeyBindings { path }` は今の変更と置き換える（`KeyBindingsChanged` と `Notice`: `keyBindingsExported`・`keyBindingsImported`。違う種類・新しい版・規則に合わない内容は `InvalidSetting` で何も変えない）。`ExportSettings` には入らない。設定のファイルは認識・ホットワード・保存とバックアップの間隔・変更履歴を記録するか・UI の表示の好み（`ExportSettings { path, display? }`、取り込むと `DisplaySettingsImported { display }`）だけにし、辞書は辞書ごとの CSV で出し入れする（以前の版のファイルの辞書は今も取り込む）。録音の入力機器・編集者名・声紋は入れない。
 
 契約 v0.50.0: チャンクの端の移動・結合と再認識・カーソルの時刻（ADR-0002 I-19・I-20）。`MoveChunkBoundary { baseDocRevision, chunkId, edge: start | end, to }` は端を動かし、変わった発話を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。音声認識が使えなければ境界だけを動かし `boundaryNotRecognized`）。`JoinIntoChunk { baseDocRevision, segmentIds }` は選んだ発話とチャンクを 1 つにして再認識する。どちらも結果を含めて 1 回の Undo で戻る。`LocateText { at }` には `TextLocated { at, position }` で応える（時刻の無い文字は手前の時刻のある文字、発話の末尾は次の発話の始まり）。画面は再生位置を追わない。
 

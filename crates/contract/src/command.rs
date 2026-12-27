@@ -637,9 +637,15 @@ pub enum Command {
         dictionary_id: String,
         term: String,
     },
-    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定・キーの割り当ては含めない）。
+    /// アプリ共通の設定（認識・ホットワード・保存・変更履歴の記録）を JSON のファイルへ書き出す。
+    /// 辞書（CSV）とキーの割り当て（`ExportKeyBindings`）は別のファイルで、声紋・プロジェクトの設定・
+    /// 録音の入力機器・編集者名は入れない。`display` は UI が持つ表示の好みで、そのまま入れる。
     ExportSettings {
         path: String,
+        /// 表示の好み（JSON のオブジェクトの文字列）。
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
     },
     /// キーの割り当て（既定から変えたものだけ）を JSON のファイルへ書き出す。`ExportSettings` とは別のファイル。
     ExportKeyBindings {
@@ -657,7 +663,8 @@ pub enum Command {
         path: String,
     },
     /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
-    /// ホットワード・辞書の語は足す）。1 つでも規則に合わなければ何も変えない。
+    /// ホットワードと、以前の版で書き出したファイルにある辞書の語は足す）。1 つでも規則に合わなければ
+    /// 何も変えない。表示の好みがあれば `DisplaySettingsImported` で UI に渡す。
     ImportSettings {
         path: String,
     },

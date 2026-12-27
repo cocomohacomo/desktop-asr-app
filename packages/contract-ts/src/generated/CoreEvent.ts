@@ -43,7 +43,7 @@ total: number,
 /**
  * 記録のハッシュのつながりが正しい（途中の書き換え・削除が無い）。
  */
-verified: boolean, } | { "type": "BackupsChanged", backups: BackupsView, } | { "type": "LeftoversChanged", leftovers: Array<LeftoverView>, } | { "type": "RecoveriesChanged", recoveries: Array<RecoveryView>, } | { "type": "AsrSettingsChanged", settings: AsrSettingsView, } | { "type": "KeyBindingsChanged", bindings: Array<KeyBinding>, } | { "type": "DictionariesChanged", dictionaries: Array<DictionaryView>, } | { "type": "DictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, 
+verified: boolean, } | { "type": "BackupsChanged", backups: BackupsView, } | { "type": "LeftoversChanged", leftovers: Array<LeftoverView>, } | { "type": "RecoveriesChanged", recoveries: Array<RecoveryView>, } | { "type": "AsrSettingsChanged", settings: AsrSettingsView, } | { "type": "KeyBindingsChanged", bindings: Array<KeyBinding>, } | { "type": "DisplaySettingsImported", display: string, } | { "type": "DictionariesChanged", dictionaries: Array<DictionaryView>, } | { "type": "DictionaryTerms", dictionaryId: string, terms: Array<DictionaryTerm>, 
 /**
  * 登録したカテゴリ（語が無くても残す分類。登録順）。語に付いたカテゴリは別に数える。
  */

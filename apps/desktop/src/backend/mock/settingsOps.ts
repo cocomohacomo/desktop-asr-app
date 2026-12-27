@@ -886,6 +886,7 @@ export function handleSettingsCommand(
         code: "settingsImported",
         message: `設定を取り込みました: ${command.path}`,
       },
+      { type: "DisplaySettingsImported", display: '{"lineHeight":2,"ui":{"bodySize":20}}' },
       { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
       { type: "FeatureStates", features: structuredClone(bundle.features) },
     ]);

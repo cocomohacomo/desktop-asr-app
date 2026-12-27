@@ -155,6 +155,10 @@ pub enum CoreEvent {
     KeyBindingsChanged {
         bindings: Vec<crate::KeyBinding>,
     },
+    /// 取り込んだ設定のファイルにあった表示の好み（`ExportSettings` の `display`。UI が確かめて使う）。
+    DisplaySettingsImported {
+        display: String,
+    },
     /// 辞書の一覧（共通辞書が先）。
     DictionariesChanged {
         dictionaries: Vec<DictionaryView>,

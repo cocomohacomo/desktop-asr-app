@@ -27,8 +27,10 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "./Button.tsx";
+import { csvBytes, csvFileName } from "../app/dictionaryCsv.ts";
 import {
   DictionaryCreateDialog,
+  DictionaryCsvActions,
   DictionaryEditDialog,
   type CsvToImport,
 } from "./DictionaryDialogs.tsx";
@@ -41,7 +43,7 @@ import type { Backend } from "../backend/index.ts";
 import { loadLineHeight, saveLineHeight } from "../app/lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "../app/typewriter.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
-import { SHOW_SPEAKERS_KEY } from "../app/displayPrefs.ts";
+import { SHOW_SPEAKERS_KEY, useDisplayImported } from "../app/displayPrefs.ts";
 import { loadTimelineZoom, saveTimelineZoom } from "../app/timelineView.ts";
 import { keysLabel, resolveBindings } from "../app/keyboardShortcuts.ts";
 import styles from "./LibrariesScreen.module.css";
@@ -264,6 +266,23 @@ export function LibrariesScreen({
     () => (backend?.onFileDrop ? backend.onFileDrop.bind(backend) : undefined),
     [backend],
   );
+  /** 一覧から書き出す辞書（語の一覧が届くのを待っている）。 */
+  const [exporting, setExporting] = useState<{ id: string; name: string; before: unknown } | null>(
+    null,
+  );
+  const exportDictionary = (dict: DictionaryView) => {
+    // 届く語の一覧は 1 つの辞書の分だけなので、編集する辞書もそろえる。
+    setSelectedDict(dict.id);
+    setExporting({ id: dict.id, name: dict.name, before: dictionaryTerms });
+    void onCommand({ type: "RequestDictionaryTerms", dictionaryId: dict.id });
+  };
+  useEffect(() => {
+    if (!exporting || dictionaryTerms === exporting.before) return;
+    if (dictionaryTerms?.dictionaryId !== exporting.id) return;
+    setExporting(null);
+    void exportCsv(csvFileName(exporting.name), csvBytes(dictionaryTerms.terms));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exporting, dictionaryTerms]);
   const exportCsv = async (fileName: string, data: Uint8Array) => {
     if (backend?.writeFile && askExportPath) {
       const path = await askExportPath(fileName, { label: "CSV", extensions: ["csv"] });
@@ -557,7 +576,7 @@ export function LibrariesScreen({
               <h2 className={ws.panelTitle}>辞書一覧</h2>
               <span className={ws.spacer} />
               <span className={styles.hint}>
-                チェックした辞書を「辞書を有効化」で使います（共通辞書はいつも有効）
+                チェックした辞書を「辞書を有効化」で使います（共通辞書はいつも有効）。書き出し・取り込みは 1 つずつ CSV で行います
               </span>
             </div>
             <ul className={styles.list}>
@@ -603,6 +622,14 @@ export function LibrariesScreen({
                       <span className={styles.count}>{dict.termCount} 語</span>
                     </label>
                     <div className={styles.actions}>
+                      <DictionaryCsvActions
+                        dictionary={dict}
+                        onExport={() => exportDictionary(dict)}
+                        onCommand={(command) => {
+                          setSelectedDict(dict.id);
+                          return onCommand(command);
+                        }}
+                      />
                       <Button
                         onClick={() => {
                           setSelectedDict(dict.id);
@@ -687,6 +714,12 @@ function WorkspaceSettings(
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [showSpeakers, setShowSpeakers] = useState(() => loadPref(SHOW_SPEAKERS_KEY) !== "0");
   const [timelineZoom, setTimelineZoom] = useState(loadTimelineZoom);
+  useDisplayImported(() => {
+    setShowSpeakers(loadPref(SHOW_SPEAKERS_KEY) !== "0");
+    setTimelineZoom(loadTimelineZoom());
+    setPartialRate(loadPartialRate());
+    setLineHeight(loadLineHeight());
+  });
   return (
     <div className={styles.settingsPage}>
       <AsrSettingsPane

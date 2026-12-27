@@ -933,29 +933,71 @@ fn 設定を書き出して別の環境へ取り込む() {
     from.execute(&Command::SetHotwords {
         terms: vec!["落石".into(), "占星学".into()],
     });
-    let mut kube = term("クバネティス");
-    kube.aliases = vec!["クーバネティス".into()];
     from.execute(&Command::SetDictionaryTerms {
         dictionary_id: "common".into(),
-        terms: vec![kube],
+        terms: vec![term("クバネティス")],
     });
-    from.execute(&Command::CreateDictionary {
-        name: "医療".into(),
+    from.execute(&Command::SetRecognitionOptions {
+        mode: Some(contract::RecognitionMode::Separate),
+        primary_language: None,
     });
-    let medical = dictionary_ids(&mut from)[1].clone();
-    from.execute(&Command::SetDictionaryTerms {
-        dictionary_id: medical,
-        terms: vec![term("血圧")],
+    from.execute(&Command::SetChangeHistorySettings {
+        editor_name: Some("編集者".into()),
+        record_changes: Some(false),
     });
-    let (result, events) = from.execute(&Command::ExportSettings { path: path.clone() });
+    from.set_autosave_interval(Some(20));
+    from.set_backup_interval(50);
+    let export = |display: &str| Command::ExportSettings {
+        path: path.clone(),
+        display: Some(display.into()),
+    };
+    let (result, _) = from.execute(&export("[]"));
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, events) = from.execute(&export(r#"{"lineHeight":1.8}"#));
     assert_eq!(result, CommandResult::Accepted);
     assert!(matches!(&events[..], [CoreEvent::Notice { code, .. }] if code == "settingsExported"));
-    let written: serde_json::Value =
+    let mut written: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(written["format"], "desktop-asr-settings");
     assert_eq!(written["version"], 1);
     assert_eq!(written["asr"]["normalize"], false);
-    assert!(written.get("voiceprints").is_none(), "声紋は含めない");
+    for key in ["voiceprints", "dictionaries", "bindings"] {
+        assert!(written.get(key).is_none(), "{key} は別のファイル");
+    }
+    assert!(
+        !written.to_string().contains("編集者"),
+        "人の名前は入れない"
+    );
+
+    // 認識・保存・変更履歴・表示の設定が移る。
+    let mut other = empty_core();
+    let (result, events) = other.execute(&Command::ImportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(events.iter().any(
+        |e| matches!(e, CoreEvent::DisplaySettingsImported { display } if display == r#"{"lineHeight":1.8}"#)
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CoreEvent::BackupsChanged { backups }
+            if backups.interval_minutes == 50 && backups.autosave_minutes == Some(20)
+    )));
+    let settings = settings_in(&other.take_settings_changes()).unwrap();
+    assert_eq!(
+        settings.recognition_mode,
+        contract::RecognitionMode::Separate
+    );
+    assert!(!settings.record_changes);
+
+    // 以前の版のファイル（辞書も入っている）は、今も辞書ごと取り込める。
+    for key in ["save", "history", "display"] {
+        written.as_object_mut().unwrap().remove(key);
+    }
+    written["dictionaries"] = serde_json::json!([
+        {"name": "共通辞書", "common": true,
+         "terms": [{"term": "クバネティス", "aliases": ["クーバネティス"]}]},
+        {"name": "医療", "terms": [{"term": "血圧"}]},
+    ]);
+    std::fs::write(&file, written.to_string()).unwrap();
 
     // 取り込む側には先に別の語・ホットワードがある（消さずに合わせる）。
     let mut to = empty_core();
@@ -1027,6 +1069,10 @@ fn 設定を書き出して別の環境へ取り込む() {
             r#"{"format":"desktop-asr-settings","version":1,"hotwords":["a:b"]}"#,
             RejectCode::InvalidSetting,
         ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"asr":{"normalize":true},"save":{"backupMinutes":5}}"#,
+            RejectCode::InvalidSetting,
+        ),
     ] {
         std::fs::write(&bad, content).unwrap();
         let (result, _) = to.execute(&Command::ImportSettings {
@@ -1045,6 +1091,7 @@ fn 設定を書き出して別の環境へ取り込む() {
             .join("x.json")
             .to_string_lossy()
             .into_owned(),
+        display: None,
     });
     assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
 }

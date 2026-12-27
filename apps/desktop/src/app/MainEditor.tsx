@@ -20,7 +20,7 @@ import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { loadPref, savePref } from "./localPref.ts";
 import { saveTimelineZoom } from "./timelineView.ts";
-import { SHOW_SPEAKERS_KEY } from "./displayPrefs.ts";
+import { SHOW_SPEAKERS_KEY, useDisplayImported } from "./displayPrefs.ts";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
@@ -208,6 +208,12 @@ export function MainEditor({
   const [infoOpen, setInfoOpen] = useState(false);
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [lineHeight, setLineHeight] = useState(loadLineHeight);
+  useDisplayImported(() => {
+    setShowSpeakers(loadPref(SHOW_SPEAKERS_KEY) !== "0");
+    setTimelineZoom(loadTimelineZoom());
+    setPartialRate(loadPartialRate());
+    setLineHeight(loadLineHeight());
+  });
   const [recordingNote, setRecordingNote] = useState<string | null>(null);
   const recordingState = session.status?.recording.state ?? null;
   const previousRecording = useRef<RecordingState | null>(null);

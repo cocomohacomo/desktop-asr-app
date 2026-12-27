@@ -32,6 +32,98 @@ export interface DictionaryCreateDialogProps {
   onFileDrop?: (handler: (paths: string[]) => void) => () => void;
 }
 
+const CSV_ACCEPT = ".csv,.tsv,.txt,text/csv";
+
+/** 一覧の 1 行の「書き出し」「取り込み」（辞書 1 つを CSV で出し入れする）。 */
+export function DictionaryCsvActions({
+  dictionary,
+  onExport,
+  onCommand,
+}: {
+  dictionary: DictionaryView;
+  onExport: () => void;
+  onCommand: (command: Command) => Promise<CommandResult>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  /** 選んだ CSV（足すか置き換えるかを尋ねている）。 */
+  const [picked, setPicked] = useState<{ name: string; text: string } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const pick = async (file: File) => {
+    setProblem(null);
+    try {
+      setPicked({
+        name: file.name,
+        text: decodeCsvBytes(new Uint8Array(await file.arrayBuffer())),
+      });
+    } catch (error) {
+      setProblem((error as Error).message);
+    }
+  };
+  const importAs = async (replace: boolean) => {
+    if (!picked) return;
+    setPicked(null);
+    const result = await onCommand({
+      type: "ImportDictionaryCsv",
+      dictionaryId: dictionary.id,
+      source: { kind: "text", text: picked.text },
+      replace,
+    });
+    setProblem(result.status === "rejected" ? result.message : null);
+  };
+  if (picked) {
+    return (
+      <div className={styles.row} role="group" aria-label={`${dictionary.name}への取り込み`}>
+        <span className={styles.hint}>「{picked.name}」を取り込みます。</span>
+        <Button
+          variant="primary"
+          autoFocus
+          title="同じ用語は置き換え、無い語を足します"
+          onClick={() => void importAs(false)}
+        >
+          今の語に足す
+        </Button>
+        {dictionary.termCount > 0 && (
+          <Button onClick={() => void importAs(true)}>
+            今の {dictionary.termCount} 語を置き換える
+          </Button>
+        )}
+        <Button onClick={() => setPicked(null)}>やめる</Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      {problem && (
+        <span className={styles.problem} role="alert">
+          {problem}
+        </span>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept={CSV_ACCEPT}
+        hidden
+        aria-label={`${dictionary.name}に取り込む CSV`}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void pick(file);
+        }}
+      />
+      <Button
+        disabled={dictionary.termCount === 0}
+        aria-label={`${dictionary.name}を CSV に書き出す`}
+        onClick={onExport}
+      >
+        書き出し
+      </Button>
+      <Button aria-label={`${dictionary.name}に CSV を取り込む`} onClick={() => input.current?.click()}>
+        取り込み
+      </Button>
+    </>
+  );
+}
+
 /** CSV を選ぶ・ドロップする欄（作成・編集で共通）。読めたら `onSource` に渡す。 */
 function CsvPicker({
   onFile,
@@ -65,7 +157,7 @@ function CsvPicker({
       <input
         ref={input}
         type="file"
-        accept=".csv,.tsv,.txt,text/csv"
+        accept={CSV_ACCEPT}
         hidden
         onChange={(event) => {
           const file = event.target.files?.[0];

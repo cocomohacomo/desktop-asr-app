@@ -27,6 +27,7 @@ import {
   type VoiceprintLibraryView,
   type ProjectSearchResult,
 } from "@desktop-asr/contract";
+import { importDisplaySettings } from "./displayPrefs.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import {
@@ -264,6 +265,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
           break;
         case "InputDevicesChanged":
           setInputDevices(event.devices);
+          break;
+        case "DisplaySettingsImported":
+          importDisplaySettings(event.display);
           break;
         case "KeyBindingsChanged":
           setKeyBindings(event.bindings);

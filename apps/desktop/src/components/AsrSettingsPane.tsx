@@ -71,6 +71,7 @@ import { TIMELINE_ZOOM_PX_PER_SEC } from "../app/timelineView.ts";
 import type { Backend } from "../backend/index.ts";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
 import type { SettingsPathKind } from "../app/pathKinds.ts";
+import { exportDisplaySettings } from "../app/displayPrefs.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
@@ -731,7 +732,9 @@ function FileTransferRow({
   const [result, setResult] = useState<{ message: string; failed: boolean } | null>(null);
   const run = async (type: (typeof commands)[number], path: string, done: string) => {
     setPending(null);
-    const answer = await onCommand({ type, path });
+    const answer = await onCommand(
+      type === "ExportSettings" ? { type, path, display: exportDisplaySettings() } : { type, path },
+    );
     setResult(
       answer.status === "rejected"
         ? { message: answer.message, failed: true }
@@ -1218,11 +1221,20 @@ export function AsrSettingsPane({
       <Section category="data" defaultOpen={false}>
         <FileTransferRow
           label="設定の書き出し・取り込み"
-          desc="認識の設定・ホットワード・辞書をファイルに保存して、別の PC へ移せます。声紋は入りません。キーの割り当ては「キーボードショートカット」から別に書き出します。"
+          desc="認識・表示・編集・保存などの設定とホットワードをファイルに保存して、別の PC へ移せます。"
           kinds={["exportSettings", "importSettings"]}
           commands={["ExportSettings", "ImportSettings"]}
           askPath={askPath}
           onCommand={onCommand}
+        />
+        <Row
+          label="別に書き出すもの"
+          desc="キーの割り当ては「キーボードショートカット」、辞書は辞書ライブラリの一覧から 1 つずつ書き出します。録音の入力機器、編集者名、声紋はファイルに入りません。"
+          control={
+            onOpenLibrary && (
+              <Button onClick={() => onOpenLibrary("dictionaries")}>辞書ライブラリを開く</Button>
+            )
+          }
         />
         <Row
           label="アプリ管理 DB のバックアップ"
