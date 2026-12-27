@@ -1,4 +1,5 @@
 // 話者の作成・改名・統合・削除・役割の Mock（UX-05）。コアと同じ検証・拒否コードにそろえる。
+import { halfWidthDigits } from "../../app/speakerRename.ts";
 import type {
   Command,
   CommandResult,
@@ -45,12 +46,13 @@ function checkName(
   raw: string,
   except: string | null,
 ): string | CommandResult {
-  const name = raw.trim();
+  const typed = raw.trim();
+  const name = speakers.some((s) => s.name === typed) ? typed : halfWidthDigits(typed);
   if (!name) return invalid("話者名を入力してください。");
   if ([...name].length > MAX_NAME_CHARS) {
     return invalid(`話者名は ${MAX_NAME_CHARS} 文字までです。`);
   }
-  if (speakers.some((s) => s.id !== except && s.name === name)) {
+  if (speakers.some((s) => s.id !== except && halfWidthDigits(s.name) === halfWidthDigits(name))) {
     return invalid("同じ名前の話者がいます。別の名前にしてください。");
   }
   return name;

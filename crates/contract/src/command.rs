@@ -124,12 +124,12 @@ pub enum Command {
         target: AssignSpeakerTarget,
         speaker_id: Option<Id16>,
     },
-    /// 話者を作る（UX-05）。名前は前後の空白を除き、空・重複は拒否する。Undo の対象。
+    /// 話者を作る（UX-05）。名前は前後の空白を除いて全角の数字を半角にし、空・重複は拒否する。Undo の対象。
     #[serde(rename_all = "camelCase")]
     CreateSpeaker {
         name: String,
     },
-    /// 話者の表示名を変える（UX-05）。参照（本文の話者 span）は変わらない。Undo の対象。
+    /// 話者の表示名を変える（UX-05）。名前の扱いは `CreateSpeaker` と同じ。参照（本文の話者 span）は変わらない。Undo の対象。
     #[serde(rename_all = "camelCase")]
     RenameSpeaker {
         speaker_id: Id16,

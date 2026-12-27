@@ -993,11 +993,7 @@ impl Core {
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
         // 続きから始めたときは、止める前の話者と同じ名前にしない。
         let mut number = self.recognition.speakers.len() + 1;
-        while self
-            .speakers()
-            .iter()
-            .any(|s| s.name == format!("話者{number}"))
-        {
+        while crate::speakers::number_taken(self.speakers(), number) {
             number += 1;
         }
         self.recognition.speakers.push((label.to_owned(), id));

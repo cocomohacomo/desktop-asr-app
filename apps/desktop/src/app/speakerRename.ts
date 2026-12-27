@@ -32,6 +32,16 @@ export type SpeakerRenamePlan =
       all: SpeakerChange;
     };
 
+/** 全角の数字を半角にする（日本語入力のまま番号を打っても、自動の「話者1」とそろえる）。 */
+export function halfWidthDigits(name: string): string {
+  return name.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+}
+
+/** 比べるときの名前。大文字・小文字と、数字の全角・半角を区別しない。 */
+function nameKey(name: string): string {
+  return halfWidthDigits(name.trim()).toLowerCase();
+}
+
 /** 発話に話者が（一部でも）付いている。 */
 function hasSpeaker(segment: Pick<SegmentView, "speakerSpans">, id: string) {
   return segment.speakerSpans.some((span) => span.speakerId === id);
@@ -45,13 +55,14 @@ export function planSpeakerRename(input: {
   original: string | null | "mixed";
   name: string;
 }): SpeakerRenamePlan {
-  const name = input.name.trim();
+  const raw = input.name.trim();
+  // 今ある名前をそのまま選んだときは、書き換えない。
+  const exact = input.speakers.find((s) => s.name.trim() === raw);
+  const name = exact ? raw : halfWidthDigits(raw);
   const existing =
     name === ""
       ? null
-      : (input.speakers.find(
-          (s) => s.name.trim().toLowerCase() === name.toLowerCase(),
-        ) ?? null);
+      : (exact ?? input.speakers.find((s) => nameKey(s.name) === nameKey(name)) ?? null);
   const paragraph: SpeakerChange =
     name === ""
       ? { type: "assign", speakerId: null }
@@ -65,7 +76,7 @@ export function planSpeakerRename(input: {
   }
   if (existing?.id === original) {
     const current = input.speakers.find((s) => s.id === original);
-    // 大文字・小文字だけ違う → 改名として扱う。
+    // 大文字・小文字や数字の全角・半角だけ違う → 改名として扱う。
     return current && current.name !== name && name !== ""
       ? { kind: "apply", change: { type: "rename", speakerId: original, name } }
       : { kind: "none" };
@@ -97,19 +108,19 @@ export function speakerCandidates(
   query: string,
   limit = 8,
 ): Pick<SpeakerView, "id" | "name">[] {
-  const q = query.trim().toLowerCase();
+  const q = nameKey(query);
   if (q === "") return speakers.slice(0, limit);
-  const prefix = speakers.filter((s) => s.name.toLowerCase().startsWith(q));
+  const prefix = speakers.filter((s) => nameKey(s.name).startsWith(q));
   const inner = speakers.filter(
-    (s) => !s.name.toLowerCase().startsWith(q) && s.name.toLowerCase().includes(q),
+    (s) => !nameKey(s.name).startsWith(q) && nameKey(s.name).includes(q),
   );
   return [...prefix, ...inner].slice(0, limit);
 }
 
-/** 名前を打たずに作る話者の名前（使っていない「話者 n」）。 */
+/** 名前を打たずに作る話者の名前（使っていない「話者n」。認識が付ける名前と同じ書き方）。 */
 export function newSpeakerName(speakers: readonly Pick<SpeakerView, "name">[]): string {
-  const used = new Set(speakers.map((s) => s.name.replace(/\s/g, "")));
+  const used = new Set(speakers.map((s) => halfWidthDigits(s.name.replace(/\s/g, ""))));
   let n = 1;
   while (used.has(`話者${n}`)) n += 1;
-  return `話者 ${n}`;
+  return `話者${n}`;
 }

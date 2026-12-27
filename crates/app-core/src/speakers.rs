@@ -77,6 +77,30 @@ fn parse(value: &Id16) -> Option<SpeakerId> {
     SpeakerId::parse(&value.0)
 }
 
+/// 話者名の全角の数字を半角にする（日本語入力のまま番号を打っても、自動の「話者1」とそろえる）。
+pub(crate) fn half_width_digits(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + u8::try_from(c as u32 - '０' as u32).unwrap_or(0)),
+            _ => c,
+        })
+        .collect()
+}
+
+/// 使われている話者名か。数字の全角・半角は区別しない。
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || half_width_digits(a) == half_width_digits(b)
+}
+
+/// 自動で付ける「話者{number}」が、すでにあるか（「話者 １」のような書き方も同じとみなす）。
+pub(crate) fn number_taken(speakers: &[SpeakerEntry], number: usize) -> bool {
+    let name = format!("話者{number}");
+    speakers.iter().any(|s| {
+        let compact: String = s.name.chars().filter(|c| !c.is_whitespace()).collect();
+        half_width_digits(&compact) == name
+    })
+}
+
 impl Core {
     fn speaker_name(&self, raw: &str, except: Option<SpeakerId>) -> Result<String, CommandResult> {
         let name = raw.trim();
@@ -95,14 +119,18 @@ impl Core {
         if self
             .speakers
             .iter()
-            .any(|s| Some(s.id) != except && s.name == name)
+            .any(|s| Some(s.id) != except && same_name(&s.name, name))
         {
             return Err(CommandResult::rejected(
                 RejectCode::InvalidSetting,
                 "同じ名前の話者がいます。別の名前にしてください。",
             ));
         }
-        Ok(name.to_owned())
+        // 今の名前のままなら書き換えない。
+        if self.speakers.iter().any(|s| s.name == name) {
+            return Ok(name.to_owned());
+        }
+        Ok(half_width_digits(name))
     }
 
     pub(crate) fn create_speaker(&mut self, name: &str) -> Outcome {

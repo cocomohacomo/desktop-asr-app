@@ -1,6 +1,6 @@
 import type { SpeakerView } from "@desktop-asr/contract";
 import { useEffect, useRef, useState } from "react";
-import { newSpeakerName, speakerCandidates } from "../app/speakerRename.ts";
+import { halfWidthDigits, newSpeakerName, speakerCandidates } from "../app/speakerRename.ts";
 import styles from "./SpeakerNameEditor.module.css";
 
 export interface SpeakerNameEditorProps {
@@ -34,8 +34,8 @@ export function SpeakerNameEditor({
   const [typing, setTyping] = useState(false);
   const typed = value === initial ? "" : value.trim();
   const candidates = speakerCandidates(speakers, typed);
-  const created = typed || newSpeakerName(speakers);
-  const known = speakers.some((s) => s.name.trim() === created);
+  const created = halfWidthDigits(typed) || newSpeakerName(speakers);
+  const known = speakers.some((s) => halfWidthDigits(s.name.trim()) === created);
   const options: { key: string; label: string; name: string; color: number | null }[] = [
     ...candidates.map((s) => ({
       key: s.id,

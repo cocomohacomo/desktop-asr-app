@@ -66,9 +66,34 @@ describe("名前欄での話者変更", () => {
   });
 });
 
+describe("全角の番号", () => {
+  const list = [
+    { id: "a", name: "話者１" },
+    { id: "b", name: "話者2" },
+  ];
+  const typed = (name: string, original: string | null) =>
+    planSpeakerRename({ speakers: list, segments: [], paragraphIds: [], original, name });
+
+  it("新しい名前は半角にし、同じ番号の話者がいればその話者にする", () => {
+    expect(typed("話者３", null)).toEqual({
+      kind: "apply",
+      change: { type: "createAssign", name: "話者3" },
+    });
+    for (const [name, speakerId] of [["話者２", "b"], ["話者1", "a"], ["話者１", "a"]] as const) {
+      expect(typed(name, null)).toEqual({ kind: "apply", change: { type: "assign", speakerId } });
+    }
+    expect(speakerCandidates(list, "２").map((s) => s.id)).toEqual(["b"]);
+  });
+
+  it("今ある全角の名前は、そのまま確定しても書き換えない", () => {
+    expect(typed("話者１", "a")).toEqual({ kind: "none" });
+  });
+});
+
 describe("newSpeakerName", () => {
   it("使っていない番号の名前を出す", () => {
-    expect(newSpeakerName([])).toBe("話者 1");
-    expect(newSpeakerName([{ name: "話者1" }, { name: "話者 2" }, { name: "佐藤" }])).toBe("話者 3");
+    expect(newSpeakerName([])).toBe("話者1");
+    expect(newSpeakerName([{ name: "話者1" }, { name: "話者 2" }, { name: "佐藤" }])).toBe("話者3");
+    expect(newSpeakerName([{ name: "話者１" }, { name: "話者　２" }])).toBe("話者3");
   });
 });
