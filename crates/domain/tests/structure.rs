@@ -3,7 +3,8 @@
 use domain::structure::{
     ChunkEdge, assign_speaker, assign_speaker_to_span_at, break_paragraph, extract_chunk,
     group_contiguous, is_one_chunk, join_into_chunk, join_paragraph, merge_chunks, merge_segments,
-    move_chunk_edge, move_segment_boundary, set_paragraph, set_paragraph_starts, split_segment,
+    move_chunk_edge, move_segment_boundary, needs_estimated_split, set_paragraph,
+    set_paragraph_starts, split_segment,
 };
 use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
@@ -52,11 +53,8 @@ fn segment分割は文字時刻から境界を決め新idと系譜を記録す�
 }
 
 #[test]
-fn at008_分割位置の時刻を導出できない場合は分割せず元の状態を維持する() {
-    let d = doc(
-        vec![chunk(1, 0, 16_000)],
-        vec![seg(1, 0, 16_000, "abcd", None)],
-    ); // 文字時刻なし
+fn at008_音の長さが足りず分割位置を決められない場合は元の状態を維持する() {
+    let d = doc(vec![chunk(1, 0, 16_000)], vec![seg(1, 0, 1, "abcd", None)]);
     let error = split_segment(&d, at(1, 2), &mut SequentialIdSource::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
     assert_eq!(texts(&d), "abcd");
@@ -86,17 +84,60 @@ fn 分割位置の直後の文字に時刻がなければ近くの時刻のあ�
     assert_eq!(split(&[4], 4).unwrap(), at("abcd|efgh", 10_000));
     assert_eq!(split(&[4, 5], 4).unwrap(), at("abcd|efgh", 6_000));
     assert_eq!(split(&[4, 5, 6, 7], 4).unwrap(), at("abcd|efgh", 6_000));
-    assert_eq!(
-        split(&[1, 2, 3, 4, 5, 6, 7], 4).unwrap_err().kind,
-        ErrorKind::SplitTimeUndetermined
-    );
+    // 使える時刻がひとつも無ければ、文字の割合で分ける。
+    let all = [0, 1, 2, 3, 4, 5, 6, 7];
+    assert_eq!(split(&all[1..], 4).unwrap(), at("abcd|efgh", 8_000));
+    assert_eq!(split(&all, 2).unwrap(), at("ab|cdefgh", 4_000));
 }
 
 #[test]
-fn chunk精度のsegmentは分割後も同じchunk範囲を共有する() {
+fn 時刻のある文字が無い発話は_文字の長さの割合でchunkごと分ける() {
+    // 漢字はかなの2文字分、空白は数えない。
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![seg(1, 0, 16_000, "今日 はよい", None)],
+    );
+    assert!(needs_estimated_split(&d, at(1, 2)));
+    let mut ids = SequentialIdSource::default();
+    let cut = split_segment(&d, at(1, 2), &mut ids).unwrap().document;
+    assert_eq!(chunk_ranges(&cut).len(), 2);
+    assert_eq!(cut.segments()[1].range(), range(9_142, 16_000));
+    assert!(
+        cut.segments()
+            .iter()
+            .all(|s| s.chars().iter().all(|c| c.alignment.is_none()))
+    );
+    // 分けた後も、また分けられる。
+    let again = TextPosition::new(cut.segments()[1].id(), 2);
+    let cut = split_segment(&cut, again, &mut ids).unwrap().document;
+    assert_eq!(chunk_ranges(&cut).len(), 3);
+}
+
+#[test]
+fn 範囲を共有する発話は_見積もった位置の前後に合わせる() {
+    let shared = |n, text| {
+        let precision = TimePrecision::ChunkFallback;
+        let range = range(0, 16_000);
+        Arc::new(Segment::from_text(s(n), range, text, None, precision, None).unwrap())
+    };
+    let d = doc(
+        vec![chunk(1, 0, 16_000)],
+        vec![shared(1, "abcd"), shared(2, "efgh"), shared(3, "ijklmnop")],
+    );
+    let mut ids = SequentialIdSource::default();
+    let cut = split_segment(&d, at(2, 2), &mut ids).unwrap().document;
+    assert_eq!(texts(&cut), "abcd|ef|gh|ijklmnop");
+    let (before, after) = (range(0, 6_000), range(6_000, 16_000));
+    let ranges: Vec<_> = cut.segments().iter().map(|s| s.range()).collect();
+    assert_eq!(ranges, [before, before, after, after]);
+    assert_eq!(cut.chunks()[1].range, after);
+}
+
+#[test]
+fn 音の長さが足りないchunk精度のsegmentは分割後も同じchunk範囲を共有する() {
     let segment = Segment::from_text(
         s(1),
-        range(0, 16_000),
+        range(0, 1),
         "abcd",
         None,
         TimePrecision::ChunkFallback,
@@ -109,7 +150,7 @@ fn chunk精度のsegmentは分割後も同じchunk範囲を共有する() {
         .document;
     assert_eq!(result.segments().len(), 2);
     for x in result.segments() {
-        assert_eq!(x.range(), range(0, 16_000));
+        assert_eq!(x.range(), range(0, 1));
         assert_eq!(x.precision(), TimePrecision::ChunkFallback);
     }
 }
@@ -563,11 +604,11 @@ fn 改段落は話者を変えずに後ろの発話へ印を付け段落の結�
 }
 
 #[test]
-fn 時刻の無い位置の改段落は発話を分けずに文字へ印を付ける() {
+fn 音の長さが足りない発話の改段落は発話を分けずに文字へ印を付ける() {
     let d = doc(
         vec![chunk(1, 0, 32_000)],
         vec![
-            seg(1, 0, 16_000, "abcd", Some(sp('a'))),
+            seg(1, 0, 1, "abcd", Some(sp('a'))),
             aligned(2, 16_000, 32_000, "efgh", Some(sp('a'))),
         ],
     );
@@ -800,7 +841,7 @@ fn 選択を1つのchunkに切り出すと離れたchunkも結合し_選択の�
 }
 
 #[test]
-fn 端の時刻が分からない選択は切り出さない() {
+fn 端の時刻が分からない選択は_文字の割合で切り出す() {
     let segment = Segment::from_text(
         s(1),
         range(0, 16_000),
@@ -812,8 +853,11 @@ fn 端の時刻が分からない選択は切り出さない() {
     .unwrap();
     let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
     let mut ids = SequentialIdSource::default();
-    let error = extract_chunk(&d, at(1, 1), at(1, 3), &mut ids).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SplitTimeUndetermined);
+    let (cut, chosen) = extract_chunk(&d, at(1, 1), at(1, 3), &mut ids).unwrap();
+    assert_eq!(texts(&cut), "a|bc|d");
+    let middle = cut.segment(chosen[0]).unwrap().range();
+    assert_eq!(middle, range(4_000, 12_000));
+    assert_eq!(cut.chunks()[1].range, middle);
     let error = extract_chunk(&d, at(1, 1), at(1, 1), &mut ids).unwrap_err();
     assert_eq!(error.kind, ErrorKind::MergeTooFew);
     assert!(is_one_chunk(&d, at(1, 0), at(1, 4)));

@@ -77,6 +77,18 @@ pub(crate) fn reject(code: RejectCode, message: impl Into<String>) -> Outcome {
     (CommandResult::rejected(code, message), Vec::new())
 }
 
+/// 分けられたとき、位置が見積もりなら知らせる（ADR-0002 I-22）。
+pub(crate) fn notice_estimated(mut outcome: Outcome, estimated: bool) -> Outcome {
+    if estimated && outcome.0 == CommandResult::Accepted {
+        outcome.1.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "splitTimeEstimated".into(),
+            message: "音声時刻のある文字が無いので、文字の割合で位置を決めて分けました。音とずれているときは、チャンクの境界を動かして直せます。".into(),
+        });
+    }
+    outcome
+}
+
 fn reject_error(error: &DomainError) -> Outcome {
     reject(reject_code(error.kind), error.message.clone())
 }
@@ -638,9 +650,14 @@ impl Core {
             Command::SplitSegment {
                 base_doc_revision,
                 at,
-            } => self.edit_splitting(*base_doc_revision, "発話分割", |doc, ids| {
-                Ok(structure::split_segment(doc, position(at)?, ids)?.document)
-            }),
+            } => {
+                let estimated = self.estimates_split(&[at]);
+                let outcome =
+                    self.edit_splitting(*base_doc_revision, "発話分割", |doc, ids| {
+                        Ok(structure::split_segment(doc, position(at)?, ids)?.document)
+                    });
+                notice_estimated(outcome, estimated)
+            }
             Command::BreakParagraph {
                 base_doc_revision,
                 at,
@@ -834,6 +851,7 @@ impl Core {
     ) -> Outcome {
         let count = self.document.segments().len();
         let revision = self.revision;
+        let estimated = self.estimates_split(&[at]);
         let mut outcome = self.edit_splitting(base, "改段落", |doc, ids| {
             let at = position(at)?;
             let Some(speakers) = speakers else {
@@ -861,15 +879,23 @@ impl Core {
             let speaker = speakers.after.as_ref().map(speaker_id).transpose()?;
             Ok(structure::assign_speaker(&doc, &targets, speaker)?.document)
         });
-        // 使える時刻が無く、段落の印だけを付けた。
+        // 音の長さが足りず、段落の印だけを付けた。
         if at.offset > 0 && revision != self.revision && count == self.document.segments().len() {
             outcome.1.push(CoreEvent::Notice {
                 level: NoticeLevel::Info,
                 code: "paragraphOnly".into(),
-                message: "音声時刻のある文字が無い発話なので、段落だけを分けました（チャンクは分かれていません）。発話を再認識すると、チャンクも分けられます。".into(),
+                message: "音の長さが足りない発話なので、段落だけを分けました（チャンクは分かれていません）。".into(),
             });
+            return outcome;
         }
-        outcome
+        notice_estimated(outcome, estimated)
+    }
+
+    /// `at` のどれかで分けるとき、文字の割合で位置を見積もることになるか。
+    pub(crate) fn estimates_split(&self, at: &[&TextPos]) -> bool {
+        at.iter().any(|at| {
+            position(at).is_ok_and(|at| structure::needs_estimated_split(&self.document, at))
+        })
     }
 
     /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。

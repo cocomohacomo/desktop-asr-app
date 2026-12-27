@@ -266,13 +266,6 @@ fn ドメインの拒否理由を契約のコードで返す() {
             RejectCode::SplitAtEdge,
         ),
         (
-            Command::SplitSegment {
-                base_doc_revision: 1,
-                at: pos(1, 2),
-            },
-            RejectCode::SplitTimeUndetermined,
-        ),
-        (
             Command::MergeSegments {
                 base_doc_revision: 1,
                 segment_ids: vec![sid(1), sid(3)],
@@ -679,14 +672,17 @@ fn 改段落と段落の結合は1回の元に戻すで戻る() {
 }
 
 #[test]
-fn 時刻の無い位置でも改段落でき段落の始まりだけを差し替えられる() {
+fn 発話の途中の段落の始まりだけを差し替えられる() {
     let starts = |core: &Core| core.view().segments[0].paragraph_starts.clone();
     let mut core = core();
     let original = texts(core.view());
-    let command = Command::BreakParagraph {
+    let paragraphs = |starts: &[u32]| TextOp::Paragraphs {
+        segment_id: sid(1),
+        starts: starts.to_vec(),
+    };
+    let command = Command::CommitSegmentEdit {
         base_doc_revision: 1,
-        at: pos(1, 2),
-        speakers: None,
+        ops: vec![paragraphs(&[2])],
     };
     assert_eq!(core.execute(&command).0, CommandResult::Accepted);
     assert_eq!(
@@ -694,10 +690,6 @@ fn 時刻の無い位置でも改段落でき段落の始まりだけを差し�
         (original.clone(), vec![2])
     );
     // 本文の操作の後に、どちら側へ打ったかを伝える（前の段落の終わりに X）。
-    let paragraphs = |starts: &[u32]| TextOp::Paragraphs {
-        segment_id: sid(1),
-        starts: starts.to_vec(),
-    };
     let command = Command::CommitSegmentEdit {
         base_doc_revision: core.revision(),
         ops: vec![insert(1, 2, "X"), paragraphs(&[3])],
@@ -731,21 +723,4 @@ fn 時刻の無い位置でも改段落でき段落の始まりだけを差し�
     assert_eq!(starts(&core), [2, 4]);
     core.execute(&Command::Undo);
     assert_eq!((texts(core.view()), starts(&core)), (original, vec![2]));
-    // 話者を変える改段落は、今までどおり時刻の無い位置では断る。
-    let command = Command::BreakParagraph {
-        base_doc_revision: core.revision(),
-        at: pos(1, 1),
-        speakers: Some(contract::BreakSpeakers {
-            before: None,
-            after: None,
-            following: Vec::new(),
-        }),
-    };
-    assert!(matches!(
-        core.execute(&command).0,
-        CommandResult::Rejected {
-            code: RejectCode::SplitTimeUndetermined,
-            ..
-        }
-    ));
 }

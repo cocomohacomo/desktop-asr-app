@@ -63,6 +63,7 @@ const NOTICE_TITLES: Record<string, string> = {
   splitRecognitionFailed: "区切りを変えた発話を認識し直せませんでした",
   boundaryNotRecognized: "区切りだけを変えました",
   paragraphOnly: "段落だけを分けました",
+  splitTimeEstimated: "おおよその位置で分けました",
   recognitionStopped: "文字起こしを停止しました",
   recordingDeviceLost: "録音デバイスが外れました",
   dictionaryCsvImported: "CSV から辞書に取り込みました",

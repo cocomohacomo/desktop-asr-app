@@ -236,9 +236,9 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     next: "文の途中で分割してください。",
   },
   SplitTimeUndetermined: {
-    impact: "音声時刻のある文字が無いため、チャンクを分けられません。",
+    impact: "音の長さが足りないため、チャンクを分けられません。",
     preserved: NOTHING_CHANGED,
-    next: "発話を再認識すると分けられます。",
+    next: "前後の発話と結合してから分けてください。",
   },
   MergeNotAdjacent: {
     impact: "隣り合っていないため結合できません。",

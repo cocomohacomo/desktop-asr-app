@@ -433,12 +433,14 @@ impl Core {
             let message = "再認識する音声がありません。";
             return crate::core::reject(RejectCode::FeatureUnavailable, message);
         }
-        self.edit_asking(
+        let estimated = self.estimates_split(&[from, to]);
+        let outcome = self.edit_asking(
             base,
             "1つのチャンクに切り出し・再認識",
             true,
             |doc, ids| structure::extract_chunk(doc, position(from)?, position(to)?, ids),
-        )
+        );
+        crate::core::notice_estimated(outcome, estimated)
     }
 
     /// 選んだ範囲がすでに 1 つの Chunk で、切り出しても認識し直すだけになるか。

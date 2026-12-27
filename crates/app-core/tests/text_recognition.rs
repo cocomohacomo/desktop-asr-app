@@ -658,7 +658,7 @@ fn 発話の先頭で話者を分けても_同じchunkなら分けて認識し�
 }
 
 #[test]
-fn 時刻のある文字が無い発話では_分けられない理由を知らせる() {
+fn 時刻のある文字が無い発話も_文字の割合でchunkごと分ける() {
     let mut core = core();
     let (from, to) = (pos(&core, 0, 0), pos(&core, 0, 10));
     let edit = Command::CommitSegmentEdit {
@@ -673,22 +673,27 @@ fn 時刻のある文字が無い発話では_分けられない理由を知ら�
     };
     assert_eq!(core.execute(&edit).0, CommandResult::Accepted);
     assert_eq!(texts(&core)[0], "全部書き直した");
-    assert!(matches!(
-        split_speaker(&mut core, 0, 2).0,
-        CommandResult::Rejected {
-            code: RejectCode::SplitTimeUndetermined,
-            ..
-        }
-    ));
-    let (result, events) = core.execute(&Command::BreakParagraph {
-        base_doc_revision: core.revision(),
-        at: pos(&core, 0, 2),
-        speakers: None,
-    });
-    assert_eq!(result, CommandResult::Accepted);
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "paragraphOnly"))
-    );
+    for speakers in [true, false] {
+        let (result, events) = if speakers {
+            split_speaker(&mut core, 0, 2)
+        } else {
+            core.execute(&Command::BreakParagraph {
+                base_doc_revision: core.revision(),
+                at: pos(&core, 0, 2),
+                speakers: None,
+            })
+        };
+        assert_eq!(result, CommandResult::Accepted);
+        assert!(
+            events.iter().any(
+                |e| matches!(e, CoreEvent::Notice { code, .. } if code == "splitTimeEstimated")
+            )
+        );
+        assert_eq!(texts(&core)[..2], ["全部", "書き直した"]);
+        let starts = chunk_starts(&core);
+        assert_eq!(starts.len(), 3, "{starts:?}");
+        undo(&mut core);
+        assert_eq!(texts(&core)[0], "全部書き直した");
+        assert_eq!(chunk_starts(&core).len(), 2);
+    }
 }

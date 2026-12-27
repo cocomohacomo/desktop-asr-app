@@ -507,74 +507,80 @@
       "type": "Notice"
     },
     {
-      "code": "voiceprintAccessDenied",
+      "code": "splitTimeEstimated",
       "level": "warning",
+      "message": "splitTimeEstimated の詳細",
+      "type": "Notice"
+    },
+    {
+      "code": "voiceprintAccessDenied",
+      "level": "error",
       "message": "voiceprintAccessDenied の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBackedUp",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintBackedUp の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBackupFailed",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintBackupFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintBusy",
-      "level": "warning",
+      "level": "error",
       "message": "voiceprintBusy の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintEnrolled",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintEnrolled の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintFailed",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintModelMissing",
-      "level": "warning",
+      "level": "error",
       "message": "voiceprintModelMissing の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintNotFound",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintNotFound の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintQualityLow",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintQualityLow の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintReadFailed",
-      "level": "warning",
+      "level": "error",
       "message": "voiceprintReadFailed の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintRestored",
-      "level": "error",
+      "level": "info",
       "message": "voiceprintRestored の詳細",
       "type": "Notice"
     },
     {
       "code": "voiceprintTooShort",
-      "level": "info",
+      "level": "warning",
       "message": "voiceprintTooShort の詳細",
       "type": "Notice"
     }

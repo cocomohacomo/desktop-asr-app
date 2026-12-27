@@ -592,25 +592,24 @@ fn 再認識の本文にも正文化と同音語の候補が入る() {
 fn 再認識しても段落の始まりは同じ文字に残る() {
     let mut core = recognized_core();
     let ids: Vec<Id16> = core.view().segments.iter().map(|s| s.id.clone()).collect();
-    let break_at = |segment: usize, offset| Command::BreakParagraph {
-        base_doc_revision: 0,
+    // 元0 | ¶元1 | 元¶2 | 元3
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
         at: TextPos {
-            segment_id: ids[segment].clone(),
-            offset,
+            segment_id: ids[1].clone(),
+            offset: 0,
         },
         speakers: None,
     };
-    // 元0 | ¶元1 | 元¶2 | 元3
-    for (segment, offset) in [(1, 0), (2, 1)] {
-        let mut command = break_at(segment, offset);
-        if let Command::BreakParagraph {
-            base_doc_revision, ..
-        } = &mut command
-        {
-            *base_doc_revision = core.revision();
-        }
-        assert_eq!(core.execute(&command).0, CommandResult::Accepted);
-    }
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![contract::TextOp::Paragraphs {
+            segment_id: ids[2].clone(),
+            starts: vec![1],
+        }],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
     let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
     core.apply_delivery(Delivery::Event(final_event("元0、元1", (0.0, 4.0))));
     core.apply_delivery(Delivery::Event(final_event("元2。", (4.0, 6.0))));

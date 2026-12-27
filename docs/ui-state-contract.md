@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.54.0: 時刻のある文字が無い発話の分割（ADR-0002 I-22）。`SplitSegment`・`BreakParagraph`（`speakers` 付きも）・`ExtractChunk` は、使える文字時刻がひとつも無いとき、前後の文字の長さの割合で境界を見積もって発話と Chunk を分け、`Notice` `splitTimeEstimated`（info）を出す。文字の時刻は作らない。`SplitTimeUndetermined` と `paragraphOnly` は、音の長さが足りず見積もれないときだけになる。
+
 契約 v0.53.0: 開く・保存の進み具合。`FileProgressChanged { operation: 'open' | 'save', progress }` を、利用者の `OpenProject`・`Save`・`SaveAs` の間に送る。`progress` は `FileProgressView { name, stage, progress }` で、割合は読み書き・検査したバイト数から数え、戻らず 100 にならない。バックアップの完了待ち・ディスクへの書き出し・画面へ出す準備は測れないので `indeterminate`。終わったら（失敗・拒否も）`null`。割合が変わったときだけ、100 ms 以上の間隔で送る。結果はこれまでどおり `CommandResult`・`StatusView.save`・`Notice` で届く。
 
 契約 v0.52.0: 選択範囲の切り出しと再認識（ADR-0002 I-21）。`ExtractChunk { baseDocRevision, from, to }` は選択を 1 つのチャンクに切り出し、その範囲だけを裏で再認識する（結果は `DocumentPatch` で届き、区切りと合わせて 1 回の Undo で戻る。音声認識が使えなければ区切りだけを変えて `boundaryNotRecognized`）。端の時刻を決められなければ `SplitTimeUndetermined` で何も変えない。選択がすでに 1 つのチャンクなら `ReRecognizeSelection` と同じ。`BreakParagraph` は、発話に時刻のある文字が無く段落の印だけを付けたとき `Notice` `paragraphOnly` を出す。
@@ -382,7 +384,7 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 | `NoValidTime` | ループ再生 | このSegmentは有効な音声時間がないため再生できない | 16.22 #18 |
 | `NoTargetSegment` | 全Segmentを選択して入力 | 入力先のSegmentがない（ADR-0002 I-1） | 16.21.2 |
 | `SplitAtEdge` | 先頭・末尾での分割 | 先頭・末尾では分割できない | 16.22 #14 |
-| `SplitTimeUndetermined` | 使える文字時刻がひとつも無い発話の分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
+| `SplitTimeUndetermined` | 音の長さが足りない発話の分割 | 前後に音を残せないため分割できない | 16.21.7, ADR-0002 I-22 |
 | `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
 | `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
 | `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |

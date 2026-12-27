@@ -2,6 +2,7 @@
 //!
 //! どの操作も、結果が不変条件を満たさない場合は失敗を返し、入力文書を変更しない（全体ロールバック）。
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::error::{DomainResult, ErrorKind, fail};
@@ -16,8 +17,8 @@ use crate::transcript::{
 /// キャレット位置でSegmentを分割する。両側に新しいIDを発行し、系譜を記録する。
 ///
 /// 時間範囲は、Segment精度なら右側先頭文字の文字時刻を境界とし、無ければ近くの時刻のある文字を使う。
-/// 使える文字時刻が無い場合は分割しない（ADR-0002 I-2, I-3, I-16）。Chunk精度のSegmentで使える文字時刻が無ければ、
-/// 両側が元の範囲を共有する（16.31, I-4）。
+/// 使える文字時刻がひとつも無ければ、文字の割合で見積もった位置で分ける（ADR-0002 I-22）。
+/// 音の長さが足りず見積もれないときだけ、分割しない（Chunk精度なら両側が元の範囲を共有する, 16.31, I-4）。
 /// 境界がChunkの内側なら、Chunkも同じ位置で分ける（I-16）。
 pub fn split_segment(
     document: &TranscriptDocument,
@@ -34,7 +35,12 @@ pub fn split_segment(
 
     let (left_chars, right_chars) = segment.chars().split_at(position.offset);
     let (mut left_chars, mut right_chars) = (left_chars.to_vec(), right_chars.to_vec());
-    let boundary = split_time(&segment, &left_chars, &right_chars);
+    let measured = split_time(&segment, &left_chars, &right_chars);
+    let estimated = match measured {
+        Some(_) => None,
+        None => estimated_time(document, index, position.offset),
+    };
+    let boundary = measured.or(estimated.as_ref().map(|(at, _)| *at));
     let ranges = boundary.and_then(|at| {
         Some((
             SampleRange::from_positions(segment.range().start(), at)?,
@@ -58,7 +64,7 @@ pub fn split_segment(
         None => {
             return fail(
                 ErrorKind::SplitTimeUndetermined,
-                "この発話に音声時刻のある文字がないため、ここでは分けられません。発話を再認識すると分けられます。",
+                "この発話は音の長さが足りないため、ここでは分けられません。",
             );
         }
     };
@@ -92,6 +98,13 @@ pub fn split_segment(
     });
 
     let mut segments = document.segments().to_vec();
+    // 同じChunkの範囲を共有していた発話も、見積もった位置の前後に合わせる。
+    if let (Some(_), Some((_, shared))) = (&ranges, &estimated) {
+        for i in shared.clone().filter(|&i| i != index) {
+            let range = if i < index { left_range } else { right_range };
+            segments[i] = Arc::new(segments[i].with_range(range));
+        }
+    }
     segments.splice(index..=index, [Arc::new(left), Arc::new(right)]);
     let mut chunks = document.chunks().to_vec();
     let mut record = LineageRecord {
@@ -565,7 +578,7 @@ fn hull(segments: &[Arc<Segment>]) -> SampleRange {
 /// - 選択の端が発話の途中なら、発話もそこで分ける（[`split_segment`]。段落の印は付けず、話者も変えない）。
 ///   発話の境目なら、Chunkだけを分ける。
 /// - 選択が複数のChunkにまたがれば、選んだ発話とChunkをそれぞれ1つに結合する（[`join_into_chunk`]）。
-/// - 端の時刻を決められなければ何も変えない（時刻を推測しない）。
+/// - 端の近くに時刻のある文字が無ければ、文字の割合で見積もる（I-22）。音の長さが足りなければ何も変えない。
 /// - 選んだ発話は、中身が同じものも新しい `Arc` にする（この操作の Undo に含める）。
 pub fn extract_chunk(
     document: &TranscriptDocument,
@@ -581,7 +594,7 @@ pub fn extract_chunk(
         let undetermined = || {
             fail(
                 ErrorKind::SplitTimeUndetermined,
-                "選んだ範囲の端の近くに音声時刻のある文字がないため、チャンクに切り出せません。",
+                "選んだ範囲の音の長さが足りないため、チャンクに切り出せません。",
             )
         };
         let split = match split_segment(document, at, ids) {
@@ -931,7 +944,7 @@ pub fn move_segment_boundary(
 
 /// 分割位置の時刻の境界。右側先頭文字の時刻を使い、無ければ（打ち足した文字・句読点・書き換えた数字など）
 /// いちばん近い、時刻のある文字の時刻を使う（同じ近さなら後ろ）。境界の前後で文字時刻の順序が
-/// 矛盾しない位置だけを使い、どこにも無ければ `None`（時刻を作り出さない）。
+/// 矛盾しない位置だけを使い、どこにも無ければ `None`（[`estimated_time`] で見積もる）。
 fn split_time(
     segment: &Segment,
     left: &[TranscriptChar],
@@ -988,6 +1001,58 @@ fn nearest_time(
         .map(|(_, at)| at)
 }
 
+/// `position` で分けるとき、使える文字時刻がひとつも無く、位置を見積もることになるか。
+pub fn needs_estimated_split(document: &TranscriptDocument, position: TextPosition) -> bool {
+    let Ok((_, segment)) = locate(document, position) else {
+        return false;
+    };
+    if position.offset == 0 || position.offset >= segment.len() {
+        return false;
+    }
+    let (left, right) = segment.chars().split_at(position.offset);
+    split_time(&segment, left, right).is_none()
+}
+
+/// 使える文字時刻がひとつも無い発話の境界（I-22）: 範囲を前後の文字の長さの割合で分けた位置。
+/// Chunkの範囲を共有する発話（I-4）は、まとめて1つの範囲として割合を数え、その番号の範囲も返す。
+/// 文字の時刻は作らない。前後に音を残せなければ `None`。
+fn estimated_time(
+    document: &TranscriptDocument,
+    index: usize,
+    offset: usize,
+) -> Option<(SamplePosition, RangeInclusive<usize>)> {
+    let segments = document.segments();
+    let segment = &segments[index];
+    let range = segment.range();
+    let shares = |s: &&Arc<Segment>| {
+        segment.precision() == TimePrecision::ChunkFallback
+            && s.precision() == TimePrecision::ChunkFallback
+            && s.range() == range
+    };
+    let first = index - segments[..index].iter().rev().take_while(shares).count();
+    let last = index + segments[index + 1..].iter().take_while(shares).count();
+    let spoken = |chars: &[TranscriptChar]| chars.iter().map(spoken_length).sum::<u64>();
+    let all = |segments: &[Arc<Segment>]| segments.iter().map(|s| spoken(s.chars())).sum::<u64>();
+    let before = all(&segments[first..index]) + spoken(&segment.chars()[..offset]);
+    let total = all(&segments[first..=last]);
+    let length = range.end().0 - range.start().0;
+    if length < 2 {
+        return None;
+    }
+    let share = u128::from(length) * u128::from(before) / u128::from(total.max(1));
+    let at = u64::try_from(share).ok()?.clamp(1, length - 1);
+    Some((SamplePosition(range.start().0 + at), first..=last))
+}
+
+/// 声に出したときの長さの目安。漢字・数字は、かなの2文字分とみなす。空白は数えない。
+fn spoken_length(c: &TranscriptChar) -> u64 {
+    match c.text.chars().next() {
+        Some(c) if c.is_whitespace() => 0,
+        Some('\u{3400}'..='\u{9fff}' | '0'..='9' | '０'..='９') => 2,
+        _ => 1,
+    }
+}
+
 fn new_id(document: &TranscriptDocument, ids: &mut dyn IdSource, reserved: &[Id16]) -> Id16 {
     ids.new_id(&|id| document.is_id_taken(id) || reserved.contains(&id))
 }
@@ -1035,8 +1100,8 @@ pub fn set_paragraph(
 
 /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
 /// 先頭（offset 0）なら分割せず、その発話から新しい段落にする（前の発話と同じChunkなら、Chunkは分ける）。
-/// 時刻を決められず分割できない位置では、発話を分けずに後ろの文字へ段落の印を付ける
-/// （時刻を推測しない, ADR-0002 I-2・I-15）。新しい段落の先頭の位置を返す。
+/// 音の長さが足りず分割できない位置では、発話を分けずに後ろの文字へ段落の印を付ける
+/// （ADR-0002 I-15・I-22）。新しい段落の先頭の位置を返す。
 pub fn break_paragraph(
     document: &TranscriptDocument,
     at: TextPosition,
