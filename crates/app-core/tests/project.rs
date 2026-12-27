@@ -410,7 +410,11 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
     let share = dir.join("share");
     std::fs::create_dir_all(&share).unwrap();
     save_as(&share.join("会議.vdoc"));
-    std::fs::rename(&share, dir.join("share-moved")).unwrap();
+    // Windows では、裏のバックアップが .vdoc を読んでいる間はフォルダーを動かせない。
+    wait_until(
+        "バックアップが保存先を手放しません",
+        || std::fs::rename(&share, dir.join("share-moved")).is_ok(),
+    );
     std::fs::remove_file(&wav).unwrap();
     let local = dir.join("手元.vdoc");
     save_as(&local);
@@ -427,7 +431,10 @@ fn 共有先が切れても手元の写しから別の場所へ保存できる()
         }),
         CommandResult::Accepted
     );
-    std::fs::remove_dir_all(&share2).unwrap();
+    wait_until(
+        "バックアップが開いた文書を手放しません",
+        || std::fs::remove_dir_all(&share2).is_ok() || !share2.exists(),
+    );
     let local2 = dir.join("手元2.vdoc");
     save_as(&local2);
     assert_eq!(audio_frames(&local2), u64::from(RATE));
