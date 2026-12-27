@@ -139,7 +139,7 @@ export function CommandMenu(props: CommandMenuProps) {
     items.push({
       key: "recognize-as-chunk",
       section: "選んだ文字",
-      label: "選択範囲を 1 つのチャンクに切り出して再認識",
+      label: "1 つのチャンクに切り出して再認識",
       text: "再認識 切り出し チャンク 分割 選択 範囲",
       hint: props.keys.recognizeAsChunk,
       disabled: blocked,
