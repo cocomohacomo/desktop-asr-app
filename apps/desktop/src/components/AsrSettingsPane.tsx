@@ -37,6 +37,7 @@ import { createContext, Fragment, useContext, useState, type ReactNode } from "r
 import {
   BODY_SIZE_MAX,
   BODY_SIZE_MIN,
+  ICON_SIZES,
   DARK_THEMES,
   FONTS,
   LIGHT_THEMES,
@@ -46,6 +47,7 @@ import {
   useUiPrefs,
   type CopyTime,
   type FontId,
+  type IconSize,
   type ThemeMode,
 } from "../app/uiPrefs.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
@@ -418,6 +420,25 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
               />
               <span className={styles.unit}>px</span>
             </span>
+          }
+        />
+        <Row
+          label="アイコンの大きさ"
+          htmlFor="icon-size"
+          desc="編集画面の上部のボタンなど、画面のアイコン全体。録音のミニウィンドウは変わりません。"
+          control={
+            <select
+              id="icon-size"
+              className={styles.select}
+              value={prefs.iconSize}
+              onChange={(e) => updateUiPrefs({ iconSize: e.target.value as IconSize })}
+            >
+              {ICON_SIZES.map((size) => (
+                <option key={size.id} value={size.id}>
+                  {size.label}
+                </option>
+              ))}
+            </select>
           }
         />
         <Row

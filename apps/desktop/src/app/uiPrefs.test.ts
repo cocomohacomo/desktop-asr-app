@@ -27,6 +27,14 @@ describe("parseUiPrefs", () => {
     expect(prefs.subtitle.maxLines).toBe(3);
   });
 
+  it("アイコンの大きさは小が既定で、倍率を画面に渡す", () => {
+    const scale = (raw: string) => appearanceAttrs(parseUiPrefs(raw)).vars["--icon-scale"];
+    expect(scale("{}")).toBe("1");
+    expect(scale('{"iconSize":"medium"}')).toBe("1.25");
+    expect(scale('{"iconSize":"large"}')).toBe("1.5");
+    expect(scale('{"iconSize":"huge"}')).toBe("1");
+  });
+
   it("テーマは明るさに合わせて選ぶ", () => {
     const dark = appearanceAttrs({ ...DEFAULT_UI_PREFS, themeMode: "dark", darkTheme: "midnight" }, false);
     expect(dark).toMatchObject({ theme: "dark", palette: "midnight" });

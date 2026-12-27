@@ -1,4 +1,7 @@
 .widget {
+  /* 小窓の大きさは固定なので、アイコンの大きさの設定に合わせない。 */
+  --icon-scale: 1;
+  --icon-grow: 0px;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);

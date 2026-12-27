@@ -28,8 +28,8 @@
 }
 
 .zoomButton {
-  width: 26px;
-  height: 24px;
+  width: calc(26px + var(--icon-grow) / 2);
+  height: calc(24px + var(--icon-grow) / 2);
   border-color: var(--border-subtle);
   background: var(--bg-panel);
 }
@@ -270,8 +270,8 @@
 }
 
 .compact .zoomButton {
-  width: 20px;
-  height: 20px;
+  width: calc(20px + var(--icon-grow) / 2);
+  height: calc(20px + var(--icon-grow) / 2);
 }
 
 .compact .active {
@@ -319,6 +319,11 @@
   color: var(--text-secondary);
   font: inherit;
   cursor: pointer;
+}
+
+/* 幅の決まった欄で文字がはみ出すので、アイコンは大きくしない。 */
+.adjust > svg:first-child {
+  zoom: 1;
 }
 
 .adjust:hover:not(:disabled) {

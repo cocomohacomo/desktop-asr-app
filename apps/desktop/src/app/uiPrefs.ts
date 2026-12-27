@@ -10,6 +10,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
 export type DarkThemeId = "standard" | "midnight" | "contrast";
 export type FontId = "noto" | "yugothic" | "meiryo" | "bizud" | "mincho" | "bizudMincho";
+export type IconSize = "small" | "medium" | "large";
 export type CopyTime = "none" | "start" | "range";
 
 export interface CopyPrefs {
@@ -51,6 +52,8 @@ export interface UiPrefs {
   bodyFont: FontId;
   /** 本文の文字の大きさ（px）。 */
   bodySize: number;
+  /** 画面のアイコンの大きさ（録音の小窓は変えない）。 */
+  iconSize: IconSize;
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
@@ -65,6 +68,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   uiFont: "noto",
   bodyFont: "noto",
   bodySize: 17,
+  iconSize: "small",
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
@@ -73,6 +77,12 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 
 export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
+/** アイコンの大きさ。`scale` は「小」に対する倍率。 */
+export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
+  { id: "small", label: "小（標準）", scale: 1 },
+  { id: "medium", label: "中", scale: 1.25 },
+  { id: "large", label: "大", scale: 1.5 },
+];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
 
@@ -133,6 +143,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
     uiFont: oneOf(v.uiFont, fonts, d.uiFont),
     bodyFont: oneOf(v.bodyFont, fonts, d.bodyFont),
     bodySize: Math.round(num(v.bodySize, BODY_SIZE_MIN, BODY_SIZE_MAX, d.bodySize)),
+    iconSize: oneOf(v.iconSize, ICON_SIZES.map((s) => s.id), d.iconSize),
     copy: {
       speaker: bool(c.speaker, d.copy.speaker),
       time: oneOf(c.time, ["none", "start", "range"], d.copy.time),

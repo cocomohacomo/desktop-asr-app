@@ -9,6 +9,7 @@ const STEPS = [
   { labels: "main", title: "compact" },
   { labels: "none", title: "on" },
   { labels: "none", title: "off" },
+  { labels: "none", title: "compact" },
 ] as const;
 
 /** スマホの幅（2 段のヘッダー）では、アイコンだけにする。 */
@@ -35,7 +36,7 @@ export function useHeaderLabels(): RefObject<HTMLElement | null> {
       // 自分で変えた大きさの知らせでは測り直さない。
       if (sizes() === measured) return;
       const narrow = header.clientWidth <= NARROW;
-      for (const step of narrow ? STEPS.slice(-2) : STEPS) {
+      for (const step of narrow ? STEPS.slice(-3, -1) : STEPS) {
         apply(step);
         if (scroller.scrollWidth <= scroller.clientWidth) break;
       }

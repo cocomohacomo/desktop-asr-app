@@ -3,8 +3,8 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
+  width: calc(28px + var(--icon-grow));
+  height: calc(28px + var(--icon-grow));
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -52,8 +52,8 @@
   flex-direction: column;
   gap: 2px;
   width: auto;
-  min-width: 34px;
-  height: 36px;
+  min-width: calc(34px + var(--icon-grow));
+  height: calc(36px + var(--icon-grow));
   padding: 0 4px;
 }
 
