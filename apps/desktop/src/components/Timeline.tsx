@@ -371,7 +371,8 @@ export function Timeline({
         return;
       }
       case "commit":
-        void commitDraft();
+        // 押し続けても、結果を待つ間に同じ移動を重ねて送らない。
+        if (!event.repeat) void commitDraft();
         return;
       case "cancel":
         if (draft || boundaryError) cancelDraft();

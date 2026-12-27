@@ -293,8 +293,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   // 一度に開けるのは 1 件なので、複数なら最後のもの。
   const openPathRef = useRef<(path: string) => void>(() => {});
   openPathRef.current = (path: string) => {
-    void runGuarded({ type: "OpenProject", path }).then((result) => {
-      if (result.status === "accepted") setScreen("editor");
+    afterDrafts(() => {
+      void runGuarded({ type: "OpenProject", path }).then((result) => {
+        if (result.status === "accepted") setScreen("editor");
+      });
     });
   };
   useEffect(() => {
@@ -573,8 +575,8 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     onDismiss: session.dismissNotice,
     onAction: (action, notice) => {
       session.dismissNotice(notice.id);
-      if (action === "saveAs") onSaveAs();
-      else if (action === "openSettings") openLibraries("settings", screen);
+      if (action === "saveAs") afterDrafts(onSaveAs);
+      else if (action === "openSettings") afterDrafts(() => openLibraries("settings", screen));
       else {
         if (session.document) setScreen("editor");
         setAsrSettingsRequest((n) => n + 1);
@@ -679,7 +681,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
-          onStartRecording={startRecording}
+          onStartRecording={() => afterDrafts(startRecording)}
           onAppCommand={runAppCommand}
         />
       )}

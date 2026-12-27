@@ -210,11 +210,16 @@ export function useFindReplace({
       return false;
     }
     await registerReplacement();
-    const base = latestDocument.current?.docRevision ?? doc.docRevision;
-    const result = await session.run({ type: "ReplaceInSegments", baseDocRevision: base, ops });
+    const sent = latestDocument.current?.docRevision;
+    // 位置を数えた版に対して送る（辞書に足す間に届いた再認識の結果の上に、ずれた位置で書かない）。
+    const result = await session.run({
+      type: "ReplaceInSegments",
+      baseDocRevision: doc.docRevision,
+      ops,
+    });
     if (result.status === "rejected") return false;
     // 続けて Enter を押しても、置き換えた後の本文の一致に対して行う。
-    for (let i = 0; i < 50 && latestDocument.current?.docRevision === base; i += 1) {
+    for (let i = 0; i < 50 && latestDocument.current?.docRevision === sent; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");

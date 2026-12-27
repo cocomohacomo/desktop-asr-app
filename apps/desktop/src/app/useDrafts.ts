@@ -13,6 +13,7 @@ export function useDrafts({
   onEditingChange,
   onCommitted,
   commitDraftsRef,
+  readOnly,
 }: {
   updates: DocumentUpdates;
   send: (command: Command) => Promise<CommandResult>;
@@ -20,6 +21,8 @@ export function useDrafts({
   /** 本文の編集が文書に入った。 */
   onCommitted: () => void;
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null> | undefined;
+  /** 保存中などで、いまは文書へ入れられない。 */
+  readOnly: boolean;
 }) {
   const dirtyIds = useRef(new Set<string>());
   const onEditingChangeRef = useRef(onEditingChange);
@@ -75,6 +78,16 @@ export function useDrafts({
   const commitLeft = (segmentId: string) => {
     if (dirtyIds.current.has(segmentId)) void drafts.get(segmentId)?.();
   };
+
+  // 保存中に離れた発話の入力は断られて残っている。入れられるようになったら入れる。
+  useEffect(() => {
+    if (readOnly) return;
+    for (const id of dirtyIds.current) {
+      const el = window.document.getElementById(`segment-${id}`);
+      if (!el?.contains(window.document.activeElement)) commitLeft(id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readOnly]);
 
   return { drafts, flushDrafts, noteDirty, commitText, commitLeft };
 }

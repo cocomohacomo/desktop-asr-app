@@ -204,7 +204,7 @@ export function EditorCommandMenu({
         }}
         onCopyWithSpeakers={(scope) => {
           onClose();
-          if (scope === "all") exporting.copyAll();
+          if (scope === "all") void exporting.copyAll();
           else commands.copyWithSpeakers();
         }}
         onExport={() => {

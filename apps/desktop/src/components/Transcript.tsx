@@ -194,6 +194,7 @@ export function Transcript({
     onEditingChange,
     onCommitted: clearAutoReplaceHints,
     commitDraftsRef,
+    readOnly,
   });
 
   useEffect(() => {

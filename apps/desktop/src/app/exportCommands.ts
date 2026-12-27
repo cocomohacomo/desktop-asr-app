@@ -1,4 +1,5 @@
-import type { ChangeRecordView, DocumentView, SegmentView } from "@desktop-asr/contract";
+import type { ChangeRecordView, DocumentView } from "@desktop-asr/contract";
+import type { RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
 import type { ExportChoice } from "../components/ExportDialog.tsx";
 import { toChangeCsv } from "./changeHistory.ts";
@@ -27,10 +28,15 @@ export function exportCommands({
   backend,
   session,
   askExportPath,
+  latestDocument,
+  commitDrafts,
 }: {
   backend: Pick<Backend, "writeFile">;
-  session: Pick<DocumentSession, "document" | "project" | "run" | "notify">;
+  session: Pick<DocumentSession, "project" | "run" | "notify">;
   askExportPath: AskExportPath | undefined;
+  latestDocument: RefObject<DocumentView | null>;
+  /** 打っている途中の文字を文書へ入れる。 */
+  commitDrafts: () => Promise<unknown>;
 }) {
   /** 保存先を選んで書く（書けない Backend はブラウザのダウンロード）。 */
   const writeOut = async (
@@ -66,7 +72,7 @@ export function exportCommands({
 
   /** 文字起こしを形式に直して書き出す。 */
   const exportTranscript = async ({ format, options }: ExportChoice) => {
-    const doc = session.document;
+    const doc = await currentDocument();
     if (!doc) return;
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
     const title = session.project?.name ?? "無題";
@@ -95,8 +101,14 @@ export function exportCommands({
     );
   };
 
-  const copyAll = () => {
-    const doc = session.document;
+  /** 打っている途中の文字も含めた、いまの文書。 */
+  const currentDocument = async () => {
+    await commitDrafts();
+    return latestDocument.current;
+  };
+
+  const copyAll = async () => {
+    const doc = await currentDocument();
     if (!doc) return;
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
@@ -106,7 +118,11 @@ export function exportCommands({
   };
 
   /** 発話を「話者: 本文」でコピーする。 */
-  const copyWithSpeakers = (doc: DocumentView, segments: readonly SegmentView[]) => {
+  const copyWithSpeakers = async (segmentIds: readonly string[]) => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const wanted = new Set(segmentIds);
+    const segments = doc.segments.filter((s) => wanted.has(s.id));
     const rate = doc.audio?.sampleRate ?? 16_000;
     copyText(
       toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate),

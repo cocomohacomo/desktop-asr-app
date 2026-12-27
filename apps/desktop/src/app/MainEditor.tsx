@@ -105,6 +105,11 @@ export interface MainEditorProps {
 }
 
 /** 段落の分かれ目だけが要る所で使う（話者名は見ない）。 */
+const PENDING_EDIT: CommandResult = {
+  status: "rejected",
+  code: "PendingEdit",
+  message: "入力を文書に入れられませんでした",
+};
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
@@ -231,18 +236,30 @@ export function MainEditor({
   /** 本文の選択・履歴の操作（Transcript が渡す）。 */
   const textApi = useRef<TranscriptApi | null>(null);
   const runHistory = (direction: HistoryDirection) => textApi.current?.history(direction);
+  /** 打っている途中の文字を文書へ入れる。断られたら false。 */
+  const commitDrafts = async () => (await commitDraftsRef.current?.()) ?? true;
   /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
   const runOnText = async (
     command: Extract<Command, { baseDocRevision: number }>,
     /** 入力を文書に入れ終え、送る直前。 */
     onSend?: () => void,
   ): Promise<CommandResult> => {
-    if (commitDraftsRef.current && !(await commitDraftsRef.current())) {
-      return { status: "rejected", code: "PendingEdit", message: "入力を文書に入れられませんでした" };
-    }
+    if (!(await commitDrafts())) return PENDING_EDIT;
     const baseDocRevision = latestDocument.current?.docRevision ?? command.baseDocRevision;
     onSend?.();
     return session.run({ ...command, baseDocRevision });
+  };
+  /**
+   * 発話を編集できなくする・差し替える操作（認識・再認識・復旧）。打っている途中の文字を先に文書へ入れる
+   * （始まった後では入れられず、結果で発話が替わると失われる）。
+   */
+  const runAfterDrafts = async (command: Command): Promise<CommandResult> => {
+    const replaces =
+      command.type === "StartRecognition" ||
+      command.type === "ReRecognizeRange" ||
+      command.type === "RequestReRecognition" ||
+      command.type === "RecoverAsrJournal";
+    return replaces && !(await commitDrafts()) ? PENDING_EDIT : session.run(command);
   };
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
   const paused = recordingState === "paused";
@@ -355,7 +372,13 @@ export function MainEditor({
     textApi,
     replaceBlocked: readOnly ? "読み取り専用です" : saving ? "保存中です" : null,
   });
-  const exporting = exportCommands({ backend, session, askExportPath });
+  const exporting = exportCommands({
+    backend,
+    session,
+    askExportPath,
+    latestDocument,
+    commitDrafts,
+  });
   const saveBanner = useSaveBanner(session.status);
   /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
   const leftAt = useRef<BodySelection | null>(null);
@@ -444,7 +467,7 @@ export function MainEditor({
         document: doc,
         segmentIds,
         readOnly: locked,
-        session,
+        session: { run: runAfterDrafts, recognitionLocks: session.recognitionLocks },
         paragraphs,
         exporting,
       }),
@@ -667,7 +690,7 @@ export function MainEditor({
         return;
       }
       case "copyAll":
-        exporting.copyAll();
+        void exporting.copyAll();
         return;
       case "replaceInText":
         find.openFind(true);
@@ -716,7 +739,7 @@ export function MainEditor({
           session.notify(engineUnavailableReason);
           return;
         }
-        void session.run({ type: "StartRecognition" });
+        void runAfterDrafts({ type: "StartRecognition" });
         return;
       case "renameSpeaker": {
         const id = targetSegmentIds()[0] ?? activeSegmentId;
@@ -841,7 +864,7 @@ export function MainEditor({
               playback={session.playback}
               sampleRate={session.document?.audio?.sampleRate ?? 16_000}
               bindings={bindings}
-              run={session.run}
+              run={runAfterDrafts}
               onStartRecording={startRecording}
               onOpenMiniWindow={
                 backend.openRecorderWindow && (() => void backend.openRecorderWindow?.())
@@ -858,7 +881,7 @@ export function MainEditor({
           onRedo={() => runHistory("redo")}
           onGoHome={onGoHome}
           onToggleSearch={() => (find.open ? find.closeFind(false) : find.openFind())}
-          onCopyAll={session.document ? exporting.copyAll : undefined}
+          onCopyAll={session.document ? () => void exporting.copyAll() : undefined}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
@@ -879,7 +902,7 @@ export function MainEditor({
           candidates={session.asrRecoveryCandidates}
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
-          onCommand={session.run}
+          onCommand={runAfterDrafts}
         />
         <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
           {find.open && <FindBar {...find.barProps} />}
@@ -970,7 +993,7 @@ export function MainEditor({
                   recordDisabled={readOnly || asrRunning || saving}
                   recognitionDisabledReason={recognitionDisabledReason}
                   onRecord={startRecording}
-                  onRecognize={() => void session.run({ type: "StartRecognition" })}
+                  onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
                 />
               )
             }

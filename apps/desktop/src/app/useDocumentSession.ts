@@ -288,21 +288,18 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
-          setNotices((current) => [
-            // 同じ候補（置換で何か所も直したときなど）は 1 つにまとめる。
-            ...current
-              .filter((n) => !(n.code === "termSuggested" && n.term === event.term && n.wrong === event.wrong))
-              .slice(-4),
-            {
+          // 同じ候補（置換で何か所も直したときなど）は本文も同じなので、1 つにまとまる。
+          const { term, wrong } = event;
+          setNotices((current) =>
+            appendNotice(current, {
               id,
               level: "info",
               code: "termSuggested",
-              message:
-                `「${event.wrong}」→「${event.term}」を辞書に追加しますか？`,
-              term: event.term,
-              wrong: event.wrong,
-            },
-          ]);
+              message: `「${wrong}」→「${term}」を辞書に追加しますか？`,
+              term,
+              wrong,
+            }),
+          );
           break;
         }
         case "FinalCommitted": {

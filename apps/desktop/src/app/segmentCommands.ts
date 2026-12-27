@@ -71,7 +71,7 @@ export function segmentCommands({
       const only = targets.length === 1 ? targets[0]! : null;
       const paragraph =
         only && paragraphs.find((p) => p.segments.some((s) => s.id === only.id));
-      exporting.copyWithSpeakers(document, paragraph ? paragraph.segments : targets);
+      void exporting.copyWithSpeakers((paragraph ? paragraph.segments : targets).map((s) => s.id));
     },
   };
 }
