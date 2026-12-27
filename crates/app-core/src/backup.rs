@@ -71,6 +71,11 @@ impl BackupState {
         self.running.is_some()
     }
 
+    /// 自動のバックアップを作っている（利用者の指示ではない）。
+    pub fn is_automatic(&self) -> bool {
+        self.running == Some(false)
+    }
+
     pub fn interval(&self) -> Duration {
         Duration::from_secs(u64::from(self.interval_minutes) * 60)
     }
@@ -225,6 +230,13 @@ impl Core {
             && b.running.is_none()
             && self.project.path().is_some()
             && now.saturating_duration_since(b.last_attempt) >= b.interval()
+    }
+
+    /// 保存のために自動バックアップを止めた（後で作り直すので知らせない）。
+    pub fn backup_stopped(&mut self, items: Vec<BackupInfo>) -> Vec<CoreEvent> {
+        self.backups.running = None;
+        self.backups.items = items;
+        vec![self.backups_event()]
     }
 
     /// バックアップが終わった。`items` は終わった後の世代。

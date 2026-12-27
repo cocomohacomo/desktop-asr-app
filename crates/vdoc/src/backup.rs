@@ -21,6 +21,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use domain::Id16;
@@ -157,6 +158,21 @@ fn copy_new(input: impl Read, dest: &Path) -> io::Result<(u64, String)> {
         let _ = fs::remove_file(dest);
     }
     result
+}
+
+/// 止める合図が来たら、次の読み取りで失敗する。
+struct Stoppable<'a, R> {
+    input: R,
+    stop: &'a AtomicBool,
+}
+
+impl<R: Read> Read for Stoppable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::other("バックアップを中断しました"));
+        }
+        self.input.read(buf)
+    }
 }
 
 /// `input` を `dest`（新規）へ写して fsync する。失敗したら `dest` を残さない。
@@ -296,11 +312,16 @@ impl Read for WithoutAudio<'_> {
 }
 
 /// `file` の音声を、共有の音声として置く（あれば置き換える）。
-fn write_shared(file: &File, audio: &SharedAudio, dir: &Path) -> io::Result<()> {
+fn write_shared(file: &File, audio: &SharedAudio, dir: &Path, stop: &AtomicBool) -> io::Result<()> {
     let temp = temp_in(dir);
-    copy_plain(from(file, audio.offset)?.take(audio.len), &temp)?;
-    let same = File::open(&temp)
-        .and_then(|copy| same_bytes(copy, from(file, audio.offset)?.take(audio.len)));
+    let input = from(file, audio.offset)?.take(audio.len);
+    copy_plain(Stoppable { input, stop }, &temp)?;
+    let same = File::open(&temp).and_then(|input| {
+        same_bytes(
+            Stoppable { input, stop },
+            from(file, audio.offset)?.take(audio.len),
+        )
+    });
     let result = if matches!(same, Ok(true)) {
         fs::rename(&temp, shared_path(dir, &audio.sha256))
     } else {
@@ -476,6 +497,17 @@ impl BackupStore {
 
     /// `source`（プロジェクト `project` の .vdoc）のバックアップを作る。
     pub fn create(&self, source: &Path, project: Id16) -> VdocResult<BackupOutcome> {
+        self.create_until(source, project, &AtomicBool::new(false))
+    }
+
+    /// [`Self::create`] と同じ。`stop` を立てると途中でやめ、何も残さずに失敗する。
+    /// Windows の共有フォルダーでは、読んでいる間は .vdoc を置き換えられないので、保存の前に止める。
+    pub fn create_until(
+        &self,
+        source: &Path,
+        project: Id16,
+        stop: &AtomicBool,
+    ) -> VdocResult<BackupOutcome> {
         let stamp = FileStamp::of(source).map_err(io_error("元のファイルを読めません"))?;
         let modified_ms = stamp.modified.map(millis);
         let existing = self.list(project);
@@ -499,7 +531,7 @@ impl BackupStore {
         fs::create_dir_all(&dir).map_err(io_error("バックアップの置き場を作れません"))?;
         drop_stale_temps(&dir);
         let mut made_room = Vec::new();
-        let stored = self.store(&file, &opened, &dir, project, &mut made_room)?;
+        let stored = self.store(&file, &opened, &dir, project, &mut made_room, stop)?;
         let info = BackupInfo {
             id: format!(
                 "{:013}-{:08x}",
@@ -544,6 +576,11 @@ impl BackupStore {
     /// 直したら `true`。組み立てた全体が記録の SHA-256 と一致することを確かめてから、元の複製を消す。
     /// 容量が足りなければ、ほかの世代は消さずに失敗する。
     pub fn compact(&self, project: Id16) -> VdocResult<bool> {
+        self.compact_until(project, &AtomicBool::new(false))
+    }
+
+    /// [`Self::compact`] と同じ。`stop` を立てると途中でやめる（元の複製は残る）。
+    pub fn compact_until(&self, project: Id16, stop: &AtomicBool) -> VdocResult<bool> {
         let dir = self.project_dir(project);
         for old in self.list(project).into_iter().rev() {
             let full = dir.join(format!("{}.vdoc", old.id));
@@ -559,7 +596,7 @@ impl BackupStore {
             if opened.audio.is_none() {
                 continue;
             }
-            let stored = Self::write_parts(&file, &opened, &dir, |_, write| {
+            let stored = Self::write_parts(&file, &opened, &dir, stop, |_, write| {
                 write().map_err(|e| VdocError::io("バックアップをまとめられません", &e))
             })?;
             let info = BackupInfo {
@@ -606,9 +643,10 @@ impl BackupStore {
         dir: &Path,
         project: Id16,
         made_room: &mut Vec<BackupInfo>,
+        stop: &AtomicBool,
     ) -> VdocResult<Stored> {
         let sha256 = opened.audio.as_ref().map(|a| a.sha256.as_str());
-        Self::write_parts(file, opened, dir, |writes_audio, write| {
+        Self::write_parts(file, opened, dir, stop, |writes_audio, write| {
             loop {
                 let Err(e) = write() else {
                     return Ok(());
@@ -645,6 +683,7 @@ impl BackupStore {
         file: &File,
         opened: &OpenedProject,
         dir: &Path,
+        stop: &AtomicBool,
         mut attempt: impl FnMut(bool, &mut dyn FnMut() -> io::Result<()>) -> VdocResult<()>,
     ) -> VdocResult<Stored> {
         let audio = opened.audio.as_ref().map(|a| SharedAudio {
@@ -655,30 +694,34 @@ impl BackupStore {
         let temp = temp_in(dir);
         let result = (|| {
             let whole = from(file, 0)
-                .and_then(digest)
+                .and_then(|input| digest(Stoppable { input, stop }))
                 .map_err(io_error("元のファイルを読めません"))?;
             let Some(shared) = &audio else {
-                attempt(false, &mut || copy_plain(from(file, 0)?, &temp))?;
+                attempt(false, &mut || {
+                    let input = from(file, 0)?;
+                    copy_plain(Stoppable { input, stop }, &temp)
+                })?;
                 let same = File::open(&temp).and_then(|copy| same_bytes(copy, from(file, 0)?));
                 return Ok((matches!(same, Ok(true)), whole));
             };
             let blob = shared_path(dir, &shared.sha256);
             let existed = fs::metadata(&blob).is_ok_and(|m| m.len() == shared.len);
             if !existed {
-                attempt(true, &mut || write_shared(file, shared, dir))?;
+                attempt(true, &mut || write_shared(file, shared, dir, stop))?;
             }
             attempt(false, &mut || {
-                copy_plain(WithoutAudio::of(file, shared)?, &temp)
+                let input = WithoutAudio::of(file, shared)?;
+                copy_plain(Stoppable { input, stop }, &temp)
             })?;
             let reread = || {
                 assembled(&temp, shared, &blob, 0)
-                    .and_then(|copy| same_bytes(copy, from(file, 0)?))
+                    .and_then(|input| same_bytes(Stoppable { input, stop }, from(file, 0)?))
                     .unwrap_or(false)
             };
             let mut same = reread();
             if !same && existed {
                 // 前からある音声が壊れていた: 検査に通った元のファイルから書き直す。
-                attempt(true, &mut || write_shared(file, shared, dir))?;
+                attempt(true, &mut || write_shared(file, shared, dir, stop))?;
                 same = reread();
             }
             Ok((same, whole))

@@ -652,9 +652,7 @@ impl Actor {
                     events.extend(self.start_pending_recognition_terminal_save(token));
                 }
                 events.extend(self.refresh_backups());
-                if saved_ok {
-                    events.extend(self.start_first_backup());
-                }
+                events.extend(self.start_first_backup());
                 self.broadcast(&events);
             }
             Message::BackedUp(result) => {

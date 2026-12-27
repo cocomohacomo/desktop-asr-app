@@ -553,6 +553,7 @@ impl Actor {
         let sender = self.sender.clone();
         let cache = self.maintenance.audio_cache.clone();
         let save_id = request.save_id;
+        let backup = self.yield_backup_to_save();
         #[cfg(test)]
         if self.queue_recovery_save_fault(save_id, purpose) {
             return (CommandResult::Accepted, events);
@@ -560,6 +561,9 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
             .spawn(move || {
+                if let Some(backup) = backup {
+                    let _ = backup.join();
+                }
                 // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
                 let result = crate::fault::point("project.save_write")
                     .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))

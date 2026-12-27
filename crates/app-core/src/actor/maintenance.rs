@@ -9,6 +9,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -45,6 +47,10 @@ pub(super) struct Maintenance {
     pub store: Option<BackupStore>,
     /// バックアップを作っているスレッド（終了時に待つ）。
     backup_worker: Option<thread::JoinHandle<()>>,
+    /// 作っている自動バックアップを止める合図。
+    backup_stop: Arc<AtomicBool>,
+    /// 保存のために自動バックアップを止めた（保存が終わったら作り直す）。
+    backup_interrupted: bool,
     pending_dir: Option<PathBuf>,
     /// エンジンへ渡すファイルの置き場。
     asr_dir: Option<PathBuf>,
@@ -257,14 +263,17 @@ impl Actor {
             return (CommandResult::Accepted, events);
         };
         let sender = self.sender.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.maintenance.backup_stop = Arc::clone(&stop);
         let spawned = thread::Builder::new()
             .name("vdoc-backup".into())
             .spawn(move || {
-                let result = store.create(&path, project);
+                let result = store.create_until(&path, project, &stop);
                 // 前の版の完全な複製は、自動のときに 1 つずつまとめる（利用者の指示は待たせない）。
                 if !manual
                     && result.is_ok()
-                    && let Err(e) = store.compact(project)
+                    && let Err(e) = store.compact_until(project, &stop)
+                    && !stop.load(Ordering::Relaxed)
                 {
                     eprintln!("desktop-asr: 前のバックアップをまとめられません: {e}");
                 }
@@ -294,7 +303,21 @@ impl Actor {
             .store
             .as_ref()
             .map_or_else(Vec::new, |s| s.list(self.core.project_state().project_id()));
+        if self.maintenance.backup_interrupted && result.is_err() {
+            return self.core.backup_stopped(items);
+        }
         self.core.backup_finished(result, items)
+    }
+
+    /// 保存を始める前に、作っているバックアップが .vdoc を手放すのを待てるようにする。
+    /// Windows の共有フォルダーでは、読んでいる間は置き換えられない。自動のものは止め（保存で
+    /// 古くなる）、利用者が指示したものは終わるまで待つ。
+    pub(super) fn yield_backup_to_save(&mut self) -> Option<thread::JoinHandle<()>> {
+        if self.core.backup_state().is_automatic() {
+            self.maintenance.backup_stop.store(true, Ordering::Relaxed);
+            self.maintenance.backup_interrupted = true;
+        }
+        self.maintenance.backup_worker.take()
     }
 
     /// 周期の合図: 時期なら自動バックアップを始める。
@@ -306,23 +329,27 @@ impl Actor {
         if self.core.autosave_due(now) {
             events.extend(self.save(None).1);
         }
-        if self.core.backup_due(now) {
+        if self.core.backup_due(now) && !self.core.project_state().is_saving() {
             events.extend(self.start_backup(false).1);
         }
         events
     }
 
-    /// 開いた・保存したプロジェクトに世代がまだ無ければ、周期を待たずに作る。
+    /// 開いた・保存したプロジェクトに世代がまだ無ければ、周期を待たずに作る。保存のために止めた
+    /// ものも作り直す。
     /// 長い録音の最初の世代は音声の複製と検査に時間がかかり、終了時に作り始めると間に合わない。
     pub(super) fn start_first_backup(&mut self) -> Vec<CoreEvent> {
         let project = self.core.project_state();
+        if project.is_saving() || self.core.backup_state().is_running() {
+            return Vec::new();
+        }
         let missing = project.path().is_some()
             && self
                 .maintenance
                 .store
                 .as_ref()
                 .is_some_and(|store| store.list(project.project_id()).is_empty());
-        if missing && !self.core.backup_state().is_running() {
+        if std::mem::take(&mut self.maintenance.backup_interrupted) || missing {
             self.start_backup(false).1
         } else {
             Vec::new()

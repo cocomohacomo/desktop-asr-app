@@ -1141,6 +1141,22 @@ fn バックアップの音声は世代の間で1つだけ持ち壊れたら元�
 }
 
 #[test]
+fn 止めたバックアップは何も残さず_次は作れる() {
+    let (dir, target) = saved("backup-stopped");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let id = open(&target).unwrap().meta.project_id;
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(
+        store.create_until(&target, id, &stop).unwrap_err().kind,
+        VdocErrorKind::Io
+    );
+    let folder = dir.join("backups").join(id.as_str());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    let info = create_backup(&store, &target, id);
+    store.verify(&info).unwrap();
+}
+
+#[test]
 fn 使う世代が無くなった音声は消す() {
     let (dir, target) = saved("backup-replaced");
     let store = BackupStore::open(&dir.join("backups")).unwrap();
