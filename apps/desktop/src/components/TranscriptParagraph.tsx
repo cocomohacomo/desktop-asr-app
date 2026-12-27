@@ -2,7 +2,7 @@ import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { memo, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import type { CaretMove } from "../app/bodyCaret.ts";
 import { NON_TEXT_ATTR } from "../app/documentSelection.ts";
-import type { Paragraph } from "../app/paragraphs.ts";
+import { lineBlockStarts, type Paragraph } from "../app/paragraphs.ts";
 import { markedTextRuns } from "../app/suggestionMarks.ts";
 import type { speakerColorIndex } from "../app/timelineView.ts";
 import type { DraftCommits } from "../app/useDrafts.ts";
@@ -168,6 +168,14 @@ const TranscriptSegment = memo(function TranscriptSegment({
   );
 });
 
+/** 1 行に入る文字数の見当。まだ画面に出していない段落の高さを見積もるのに使う。 */
+const CHARS_PER_LINE = 45;
+
+function linesStyle(segments: readonly SegmentView[]): CSSProperties {
+  const chars = segments.reduce((sum, segment) => sum + segment.text.length, 0);
+  return { "--lines": Math.max(1, Math.ceil(chars / CHARS_PER_LINE)) } as CSSProperties;
+}
+
 /** 段落 1 つ（見出し・話者名・発話）。 */
 export const TranscriptParagraph = memo(function TranscriptParagraph({
   paragraph,
@@ -207,16 +215,19 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
   actions: TranscriptActions;
 }) {
   const ids = paragraph.segments.map((segment) => segment.id);
+  const blocks = lineBlockStarts(paragraph.segments);
   const paragraphSelected = ids.every((id) => selected.has(id));
   return (
     <div
       className={[
         styles.paragraph,
         editingName ? styles.paragraphEditing : "",
+        blocks.length > 1 ? styles.longParagraph : "",
       ]
         .filter(Boolean)
         .join(" ")}
       data-paragraph={paragraph.id}
+      style={linesStyle(paragraph.segments)}
     >
       {paragraph.heading && (
         <button
@@ -298,25 +309,37 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
             : undefined
         }
       >
-        {paragraph.segments.map((segment, index) => (
-          <TranscriptSegment
-            key={segment.id}
-            segment={segment}
-            names={names}
-            spaced={Boolean(paragraph.spaceBefore[index])}
-            isSelected={selected.has(segment.id)}
-            isCurrent={segment.id === currentSegmentId}
-            showReplaced={
-              Boolean(segment.autoReplaced) && !hiddenAutoReplace.has(segment.id)
+        {blocks.map((start, block) => (
+          <div
+            key={paragraph.segments[start]!.id}
+            className={blocks.length > 1 ? styles.lineBlock : undefined}
+            style={
+              blocks.length > 1
+                ? linesStyle(paragraph.segments.slice(start, blocks[block + 1]))
+                : undefined
             }
-            readOnly={readOnly}
-            silentGone={silentGone}
-            suggestionUi={suggestionUi}
-            caretGoal={caretGoal}
-            crossSelect={crossSelect}
-            drafts={drafts}
-            actions={actions}
-          />
+          >
+            {paragraph.segments.slice(start, blocks[block + 1]).map((segment, i) => (
+              <TranscriptSegment
+                key={segment.id}
+                segment={segment}
+                names={names}
+                spaced={i > 0 && Boolean(paragraph.spaceBefore[start + i])}
+                isSelected={selected.has(segment.id)}
+                isCurrent={segment.id === currentSegmentId}
+                showReplaced={
+                  Boolean(segment.autoReplaced) && !hiddenAutoReplace.has(segment.id)
+                }
+                readOnly={readOnly}
+                silentGone={silentGone}
+                suggestionUi={suggestionUi}
+                caretGoal={caretGoal}
+                crossSelect={crossSelect}
+                drafts={drafts}
+                actions={actions}
+              />
+            ))}
+          </div>
         ))}
       </div>
     </div>

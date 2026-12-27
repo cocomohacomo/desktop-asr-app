@@ -65,6 +65,36 @@ export function buildParagraphs(
   return paragraphs;
 }
 
+/** 長い段落を行のまとまりに分け始める発話の数。これより短い段落は 1 つのまま。 */
+const LONG_PARAGRAPH = 40;
+/** 長い段落の行のまとまり 1 つの、発話の数の目安。 */
+const LINE_BLOCK = 24;
+
+/** 文字列から決まる数（FNV-1a）。 */
+function hashOf(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * 段落の発話を行のまとまり（表示だけの改行）に分け、各まとまりの始まりの位置を返す。
+ *
+ * 話者の付いていない長い録音は全体が 1 つの段落になる。1 つの塊のままだと、発話が 1 つ増えるたびに
+ * ブラウザが段落のすべての行を組み直し、長くなるほど重くなって画面が止まる。
+ * 分ける位置は発話の ID だけで決める。前から数えて決めると、途中で発話が増減したときに後ろの
+ * まとまりがすべてずれて作り直され、キャレットのある発話からフォーカスが外れるため。
+ */
+export function lineBlockStarts(segments: readonly { id: string }[]): number[] {
+  const starts = [0];
+  for (let i = LONG_PARAGRAPH; i < segments.length; i += 1) {
+    if (hashOf(segments[i]!.id) % LINE_BLOCK === 0) starts.push(i);
+  }
+  return starts;
+}
+
 /**
  * 作り直した段落のうち、前と中身の同じものを前のものへ置き換える。
  * 文書が更新されても、変わっていない段落を描き直さずに済ませるため（発話の同一性は applyPatch が保つ）。

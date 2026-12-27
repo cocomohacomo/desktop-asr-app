@@ -2,6 +2,7 @@ import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import {
   buildParagraphs,
+  lineBlockStarts,
   needsSpaceBetween,
   reuseParagraphs,
   segmentSpeakerKey,
@@ -138,5 +139,29 @@ describe("reuseParagraphs（変わらない段落は同じものを使い続け�
     );
     expect(renamed[0]).toBe(before[0]);
     expect(renamed[1]!.label).toBe("鈴木");
+  });
+});
+
+describe("lineBlockStarts", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `seg-${i}` }));
+  const heads = (list: { id: string }[]) => lineBlockStarts(list).map((at) => list[at]!.id);
+
+  it("ふつうの長さの段落は分けない", () => {
+    expect(lineBlockStarts(ids(40))).toEqual([0]);
+  });
+
+  it("長い段落は、発話が後ろに増えても前のまとまりを変えない", () => {
+    const long = heads(ids(3000));
+    expect(long.length).toBeGreaterThan(80);
+    expect(long.length).toBeLessThan(180);
+    const longer = heads(ids(3100));
+    expect(longer.slice(0, long.length)).toEqual(long);
+  });
+
+  it("途中で発話が増減しても、ほかのまとまりはそのまま", () => {
+    const list = ids(1000);
+    const before = heads(list);
+    const added = [...list.slice(0, 500), { id: "new" }, ...list.slice(500)];
+    expect(heads(added).filter((id) => id !== "new")).toEqual(before);
   });
 });
