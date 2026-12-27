@@ -206,6 +206,7 @@ impl Actor {
                 );
             }
             outcome.1.extend(self.remember_recent(Path::new(path)));
+            outcome.1.extend(self.start_first_backup());
         } else if let crate::lock::Acquired::Owned(lock) = acquired
             && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
         {

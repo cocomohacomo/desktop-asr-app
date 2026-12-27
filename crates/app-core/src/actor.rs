@@ -652,6 +652,9 @@ impl Actor {
                     events.extend(self.start_pending_recognition_terminal_save(token));
                 }
                 events.extend(self.refresh_backups());
+                if saved_ok {
+                    events.extend(self.start_first_backup());
+                }
                 self.broadcast(&events);
             }
             Message::BackedUp(result) => {
@@ -1182,7 +1185,6 @@ impl CoreHandle {
                 // Final ASR events and the last audio tail are now reflected in Core/on-disk
                 // journals. Persist only after both have been reconciled.
                 actor.journal_on_exit();
-                actor.backup_on_exit();
                 actor.app_db_backup_on_exit();
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
@@ -1207,6 +1209,9 @@ impl CoreHandle {
                 };
                 release_shutdown_project_lock(&mut actor.held_lock, &actor.lock_owner, hold);
                 actor.timers.stop();
+                // 長い録音では時間がかかり、待つ上限を超えることがあるので、片付けの最後に作る
+                // （.vdoc は読むだけで、作っている間の置き換えにも耐えるので、ロックは要らない）。
+                actor.backup_on_exit();
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })

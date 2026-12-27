@@ -6,8 +6,9 @@
 //!   残りの間に音声を戻すと、元の .vdoc とバイト単位で同じになる。大きさと SHA-256 は戻した全体のもの。
 //! - 音声の無い .vdoc と、前の版のアプリが作った世代は `<ID>.vdoc`（完全な複製）。前の版の世代は
 //!   [`BackupStore::compact`] が 1 つずつ今の形へ直す。
-//! - 作成: 元を検査し（[`crate::open`]）→ 残りを一時ファイルへ写して fsync → 置き場から読み直して組み立てた
-//!   全体の SHA-256 が元と一致することを確かめる → 名前を付ける → 記録を書く。共有の音声が無い・壊れて
+//! - 作成: 元を検査し（[`crate::open`]） → 残りを一時ファイルへ写して fsync → 置き場から読み直して組み立てた
+//!   全体が元と 1 バイトも違わないことを確かめる → 名前を付ける → 記録を書く。SHA-256 は長い録音では
+//!   1 回に数秒かかるので、元の検査と記録のための 2 回だけにする。共有の音声が無い・壊れて
 //!   いるときは、検査に通った元のファイルから書き直す。検証に通ったものだけを有効な世代にする。
 //! - 世代は 1 プロジェクトにつき最大 [`MAX_BACKUPS`] 件。新しい世代の検証が済んでから古い世代を消す。
 //!   容量不足で書けないときだけ、最古の検証済み世代を先に消してやり直す（16.18.9）。
@@ -20,7 +21,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use domain::Id16;
 use serde::{Deserialize, Serialize};
@@ -158,6 +159,59 @@ fn copy_new(input: impl Read, dest: &Path) -> io::Result<(u64, String)> {
     result
 }
 
+/// `input` を `dest`（新規）へ写して fsync する。失敗したら `dest` を残さない。
+fn copy_plain(mut input: impl Read, dest: &Path) -> io::Result<()> {
+    let mut output = OpenOptions::new().write(true).create_new(true).open(dest)?;
+    let result = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    result
+}
+
+/// 2 つの中身が終わりまで同じか。
+fn same_bytes(a: impl Read, b: impl Read) -> io::Result<bool> {
+    const CHUNK: u64 = 1 << 20;
+    let (mut a, mut b) = (a, b);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    loop {
+        left.clear();
+        right.clear();
+        a.by_ref().take(CHUNK).read_to_end(&mut left)?;
+        b.by_ref().take(CHUNK).read_to_end(&mut right)?;
+        if left != right {
+            return Ok(false);
+        }
+        if left.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+/// 作っている途中で終了して残った一時ファイルを消す。ほかの実行が作っているものを消さないよう、
+/// 長く書かれていないものだけにする。
+fn drop_stale_temps(dir: &Path) {
+    const STALE: Duration = Duration::from_secs(60 * 60);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let old = || {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            modified.elapsed().ok().filter(|age| *age > STALE)
+        };
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(BACKUP_TEMP_PREFIX)
+            && old().is_some()
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// `path` の `offset` から `len` バイト。
 fn range(path: &Path, offset: u64, len: u64) -> io::Result<impl Read + use<>> {
     let mut file = File::open(path)?;
@@ -244,8 +298,10 @@ impl Read for WithoutAudio<'_> {
 /// `file` の音声を、共有の音声として置く（あれば置き換える）。
 fn write_shared(file: &File, audio: &SharedAudio, dir: &Path) -> io::Result<()> {
     let temp = temp_in(dir);
-    let (_, written) = copy_new(from(file, audio.offset)?.take(audio.len), &temp)?;
-    let result = if written == audio.sha256 {
+    copy_plain(from(file, audio.offset)?.take(audio.len), &temp)?;
+    let same = File::open(&temp)
+        .and_then(|copy| same_bytes(copy, from(file, audio.offset)?.take(audio.len)));
+    let result = if matches!(same, Ok(true)) {
         fs::rename(&temp, shared_path(dir, &audio.sha256))
     } else {
         Err(io::Error::other("元のファイルの音声を正しく読めません"))
@@ -441,6 +497,7 @@ impl BackupStore {
         }
         let dir = self.project_dir(project);
         fs::create_dir_all(&dir).map_err(io_error("バックアップの置き場を作れません"))?;
+        drop_stale_temps(&dir);
         let mut made_room = Vec::new();
         let stored = self.store(&file, &opened, &dir, project, &mut made_room)?;
         let info = BackupInfo {
@@ -600,10 +657,10 @@ impl BackupStore {
             let whole = from(file, 0)
                 .and_then(digest)
                 .map_err(io_error("元のファイルを読めません"))?;
-            let is_whole = |read: io::Result<(u64, String)>| read.is_ok_and(|r| r == whole);
             let Some(shared) = &audio else {
-                attempt(false, &mut || copy_new(from(file, 0)?, &temp).map(drop))?;
-                return Ok((is_whole(File::open(&temp).and_then(digest)), whole));
+                attempt(false, &mut || copy_plain(from(file, 0)?, &temp))?;
+                let same = File::open(&temp).and_then(|copy| same_bytes(copy, from(file, 0)?));
+                return Ok((matches!(same, Ok(true)), whole));
             };
             let blob = shared_path(dir, &shared.sha256);
             let existed = fs::metadata(&blob).is_ok_and(|m| m.len() == shared.len);
@@ -611,9 +668,13 @@ impl BackupStore {
                 attempt(true, &mut || write_shared(file, shared, dir))?;
             }
             attempt(false, &mut || {
-                copy_new(WithoutAudio::of(file, shared)?, &temp).map(drop)
+                copy_plain(WithoutAudio::of(file, shared)?, &temp)
             })?;
-            let reread = || is_whole(assembled(&temp, shared, &blob, 0).and_then(digest));
+            let reread = || {
+                assembled(&temp, shared, &blob, 0)
+                    .and_then(|copy| same_bytes(copy, from(file, 0)?))
+                    .unwrap_or(false)
+            };
             let mut same = reread();
             if !same && existed {
                 // 前からある音声が壊れていた: 検査に通った元のファイルから書き直す。
@@ -749,6 +810,39 @@ impl BackupStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 中身の比較は長さの違いと後ろの違いも見つける() {
+        let long = vec![7u8; (1 << 20) + 5];
+        let mut changed = long.clone();
+        *changed.last_mut().unwrap() = 8;
+        assert!(same_bytes(&long[..], &long[..]).unwrap());
+        assert!(!same_bytes(&long[..], &changed[..]).unwrap());
+        assert!(!same_bytes(&long[..], &long[..1 << 20]).unwrap());
+    }
+
+    #[test]
+    fn 残った一時ファイルは古いものだけ消す() {
+        let dir = std::env::temp_dir().join(format!("vdoc-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        for (name, time) in [
+            (".backup-old.tmp", old),
+            (".backup-new.tmp", SystemTime::now()),
+            ("a.json", old),
+        ] {
+            File::create(dir.join(name))
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        drop_stale_temps(&dir);
+        assert!(!dir.join(".backup-old.tmp").exists());
+        assert!(dir.join(".backup-new.tmp").exists());
+        assert!(dir.join("a.json").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn 記録の音声の名前と範囲を確かめる() {

@@ -43,6 +43,8 @@ fn unreadable(message: String) -> Outcome {
 #[derive(Debug, Default)]
 pub(super) struct Maintenance {
     pub store: Option<BackupStore>,
+    /// バックアップを作っているスレッド（終了時に待つ）。
+    backup_worker: Option<thread::JoinHandle<()>>,
     pending_dir: Option<PathBuf>,
     /// エンジンへ渡すファイルの置き場。
     asr_dir: Option<PathBuf>,
@@ -269,13 +271,16 @@ impl Actor {
                 let _ = sender.send(Message::BackedUp(Box::new(result)));
             });
         let mut events = vec![self.core.backups_event()];
-        if let Err(e) = spawned {
-            let error = vdoc::VdocError::new(
-                vdoc::VdocErrorKind::Io,
-                format!("バックアップを始められません: {e}"),
-            );
-            let items = self.core.backup_state().items().to_vec();
-            events = self.core.backup_finished(&Err(error), items);
+        match spawned {
+            Ok(worker) => self.maintenance.backup_worker = Some(worker),
+            Err(e) => {
+                let error = vdoc::VdocError::new(
+                    vdoc::VdocErrorKind::Io,
+                    format!("バックアップを始められません: {e}"),
+                );
+                let items = self.core.backup_state().items().to_vec();
+                events = self.core.backup_finished(&Err(error), items);
+            }
         }
         (CommandResult::Accepted, events)
     }
@@ -307,14 +312,34 @@ impl Actor {
         events
     }
 
-    /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら作らない）。
-    pub(super) fn backup_on_exit(&mut self) {
-        if self.maintenance.store.is_none() {
-            return;
+    /// 開いた・保存したプロジェクトに世代がまだ無ければ、周期を待たずに作る。
+    /// 長い録音の最初の世代は音声の複製と検査に時間がかかり、終了時に作り始めると間に合わない。
+    pub(super) fn start_first_backup(&mut self) -> Vec<CoreEvent> {
+        let project = self.core.project_state();
+        let missing = project.path().is_some()
+            && self
+                .maintenance
+                .store
+                .as_ref()
+                .is_some_and(|store| store.list(project.project_id()).is_empty());
+        if missing && !self.core.backup_state().is_running() {
+            self.start_backup(false).1
+        } else {
+            Vec::new()
         }
-        let Ok((path, project)) = self.core.begin_backup(false) else {
+    }
+
+    /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら終わるのを待ってから確かめる）。
+    /// 呼び出し側の待つ上限を超えると途中で終わるので、ほかの片付けを済ませてから呼ぶ。
+    pub(super) fn backup_on_exit(&mut self) {
+        if let Some(worker) = self.maintenance.backup_worker.take() {
+            let _ = worker.join();
+        }
+        let project = self.core.project_state();
+        let Some(path) = project.path().map(Path::to_path_buf) else {
             return;
         };
+        let project = project.project_id();
         if let Some(store) = &self.maintenance.store
             && let Err(e) = store.create(&path, project)
         {
