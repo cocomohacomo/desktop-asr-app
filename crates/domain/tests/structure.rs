@@ -818,3 +818,46 @@ fn 端の時刻が分からない選択は切り出さない() {
     assert_eq!(error.kind, ErrorKind::MergeTooFew);
     assert!(is_one_chunk(&d, at(1, 0), at(1, 4)));
 }
+
+#[test]
+fn 文字時刻が前後や重なりをしていても_どこでもchunkごと分けられる() {
+    // 認識器の文字時刻は、同じ値が続いたり少し戻ったりすることがある。
+    for times in [
+        [0, 0, 0, 6000, 6000, 5000, 9000, 9000],
+        [0, 8000, 7000, 6000, 5000, 4000, 3000, 2000],
+        [0, 4000, 2000, 8000, 6000, 12_000, 10_000, 14_000],
+        [0, 0, 0, 0, 0, 0, 0, 5000],
+    ] {
+        for offset in 1..8 {
+            let mut chars = aligned(1, 0, 16_000, "abcdefgh", None).chars().to_vec();
+            for (c, at) in chars.iter_mut().zip(times) {
+                c.alignment = Some(CharAlignment::at(at));
+            }
+            let segment =
+                Segment::new(s(1), range(0, 16_000), chars, TimePrecision::Segment, None).unwrap();
+            let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
+            let split = split_segment(&d, at(1, offset), &mut SequentialIdSource::default())
+                .unwrap()
+                .document;
+            assert_eq!(split.chunks().len(), 2, "{times:?} {offset}");
+            for (chunk, segment) in split.chunks().iter().zip(split.segments()) {
+                assert_eq!(chunk.range, segment.range());
+                let mut times = segment.chars().iter().filter_map(|c| c.alignment);
+                assert!(times.all(|a| chunk.range.contains(a.start)));
+            }
+        }
+    }
+}
+
+#[test]
+fn 前の発話と時間が重なっていても_発話の始まりでchunkを分ける() {
+    let d = doc(
+        vec![chunk(1, 0, 8000)],
+        vec![
+            aligned(1, 0, 5000, "あいう", None),
+            aligned(2, 4000, 8000, "かきくけ", None),
+        ],
+    );
+    let (cut, _) = break_paragraph(&d, at(2, 0), &mut SequentialIdSource::default()).unwrap();
+    assert_eq!(chunk_ranges(&cut), [(0, 4000), (4000, 8000)]);
+}

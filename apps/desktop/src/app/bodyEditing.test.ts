@@ -1,6 +1,6 @@
 import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
-import { extractedSegments, rightOf } from "./bodyEditing.ts";
+import { extractedSegments, rightOf, sharesChunkWithPrevious } from "./bodyEditing.ts";
 import { areAdjacent, chunkIdsOf } from "./paragraphJoin.ts";
 
 const doc = (...segments: [id: string, text: string][]) => ({
@@ -74,5 +74,14 @@ describe("extractedSegments（選択を切り出した後の発話）", () => {
     expect(extractedSegments(body, span(["c", 0], ["c", 4]))).toBeNull();
     expect(extractedSegments(body, span(["a", 0], ["b", 5]))).toBeNull();
     expect(extractedSegments(body, span(["a", 0], ["c", 4]))).toEqual({ index: 0, count: 3 });
+  });
+});
+
+describe("sharesChunkWithPrevious（段落の境目でもチャンクを分けられるか）", () => {
+  it("前の発話と同じチャンクに掛かるときだけ true", () => {
+    const segments = [["c1"], ["c1", "c2"], ["c2"], ["c3"]].map((chunkIds) => ({ chunkIds }));
+    expect(segments.map((_, i) => sharesChunkWithPrevious(segments, i))).toEqual([
+      false, true, true, false,
+    ]);
   });
 });

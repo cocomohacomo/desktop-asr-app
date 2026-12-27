@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use contract::{
-    AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode,
-    SpeakerView, StatusView, TextOp, TextPos, TextSpan,
+    AssignSpeakerTarget, BreakSpeakers, Command, CommandResult, CoreEvent, DocumentView, Id16,
+    NoticeLevel, RejectCode, SpeakerView, StatusView, TextOp, TextPos, TextSpan,
 };
 use domain::structure;
 use domain::{
@@ -645,30 +645,7 @@ impl Core {
                 base_doc_revision,
                 at,
                 speakers,
-            } => self.edit_splitting(*base_doc_revision, "改段落", |doc, ids| {
-                let at = position(at)?;
-                let Some(speakers) = speakers else {
-                    return Ok(structure::break_paragraph(doc, at, ids)?.0);
-                };
-                let (mut doc, after) = if at.offset == 0 {
-                    (doc.clone(), at.segment)
-                } else {
-                    let before = speakers.before.as_ref().map(speaker_id).transpose()?;
-                    let split = structure::split_segment(doc, at, ids)?;
-                    let right = split.caret.map_or(at.segment, |c| c.segment);
-                    let index = split.document.index_of(right).unwrap_or_default();
-                    let left = split.document.segments()[index.saturating_sub(1)].id();
-                    let doc = structure::assign_speaker(&split.document, &[left], before)?;
-                    (doc.document, right)
-                };
-                let mut targets = vec![after];
-                for id in &speakers.following {
-                    targets.push(segment_id(id)?);
-                }
-                let speaker = speakers.after.as_ref().map(speaker_id).transpose()?;
-                doc = structure::assign_speaker(&doc, &targets, speaker)?.document;
-                Ok(doc)
-            }),
+            } => self.break_paragraph(*base_doc_revision, at, speakers.as_ref()),
             Command::JoinParagraph {
                 base_doc_revision,
                 segment_ids,
@@ -846,6 +823,53 @@ impl Core {
         ) -> DomainResult<TranscriptDocument>,
     ) -> Outcome {
         self.edit_inner(base, label, Vec::new(), operation)
+    }
+
+    /// 改段落（`speakers` があれば前後の話者も変える）。
+    fn break_paragraph(
+        &mut self,
+        base: u64,
+        at: &TextPos,
+        speakers: Option<&BreakSpeakers>,
+    ) -> Outcome {
+        let count = self.document.segments().len();
+        let revision = self.revision;
+        let mut outcome = self.edit_splitting(base, "改段落", |doc, ids| {
+            let at = position(at)?;
+            let Some(speakers) = speakers else {
+                return Ok(structure::break_paragraph(doc, at, ids)?.0);
+            };
+            let (doc, after) = if at.offset == 0 {
+                // 前の発話と同じ Chunk なら、話者を変えるときも分ける。
+                (
+                    structure::cut_chunk_before(doc, at.segment, ids)?,
+                    at.segment,
+                )
+            } else {
+                let before = speakers.before.as_ref().map(speaker_id).transpose()?;
+                let split = structure::split_segment(doc, at, ids)?;
+                let right = split.caret.map_or(at.segment, |c| c.segment);
+                let index = split.document.index_of(right).unwrap_or_default();
+                let left = split.document.segments()[index.saturating_sub(1)].id();
+                let doc = structure::assign_speaker(&split.document, &[left], before)?;
+                (doc.document, right)
+            };
+            let mut targets = vec![after];
+            for id in &speakers.following {
+                targets.push(segment_id(id)?);
+            }
+            let speaker = speakers.after.as_ref().map(speaker_id).transpose()?;
+            Ok(structure::assign_speaker(&doc, &targets, speaker)?.document)
+        });
+        // 使える時刻が無く、段落の印だけを付けた。
+        if at.offset > 0 && revision != self.revision && count == self.document.segments().len() {
+            outcome.1.push(CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "paragraphOnly".into(),
+                message: "音声時刻のある文字が無い発話なので、段落だけを分けました（チャンクは分かれていません）。発話を再認識すると、チャンクも分けられます。".into(),
+            });
+        }
+        outcome
     }
 
     /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。

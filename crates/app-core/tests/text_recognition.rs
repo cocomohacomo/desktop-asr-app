@@ -623,3 +623,72 @@ fn アクターは改段落の後に自動で始め_利用者の再認識には�
     wait(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "reRecognitionDone"));
     wait(|e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 1));
 }
+
+/// Shift+Enter（後ろを別の話者にする改段落）。
+fn split_speaker(core: &mut Core, segment: usize, offset: u32) -> (CommandResult, Vec<CoreEvent>) {
+    core.execute(&Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(core, segment, offset),
+        speakers: Some(contract::BreakSpeakers {
+            before: None,
+            after: None,
+            following: Vec::new(),
+        }),
+    })
+}
+
+#[test]
+fn 発話の先頭で話者を分けても_同じchunkなら分けて認識し直す() {
+    let mut core = core();
+    let chunk_ids = core.document().chunks().iter();
+    let chunk_ids = chunk_ids.map(|c| Id16(c.id.to_string())).collect();
+    core.execute(&Command::MergeChunks {
+        base_doc_revision: core.revision(),
+        chunk_ids,
+    });
+    while let Some((job, _)) = start(&mut core) {
+        core.finish_job(job, None);
+    }
+    assert_eq!(chunk_starts(&core), [0]);
+    assert_eq!(split_speaker(&mut core, 1, 0).0, CommandResult::Accepted);
+    assert_eq!(chunk_starts(&core), [0, 2000]);
+    assert_eq!(start(&mut core).unwrap().1, 2000);
+    undo(&mut core);
+    assert_eq!(chunk_starts(&core), [0]);
+}
+
+#[test]
+fn 時刻のある文字が無い発話では_分けられない理由を知らせる() {
+    let mut core = core();
+    let (from, to) = (pos(&core, 0, 0), pos(&core, 0, 10));
+    let edit = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![TextOp::Replace {
+            range: contract::TextSpan {
+                start: from,
+                end: to,
+            },
+            text: "全部書き直した".into(),
+        }],
+    };
+    assert_eq!(core.execute(&edit).0, CommandResult::Accepted);
+    assert_eq!(texts(&core)[0], "全部書き直した");
+    assert!(matches!(
+        split_speaker(&mut core, 0, 2).0,
+        CommandResult::Rejected {
+            code: RejectCode::SplitTimeUndetermined,
+            ..
+        }
+    ));
+    let (result, events) = core.execute(&Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(&core, 0, 2),
+        speakers: None,
+    });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::Notice { code, .. } if code == "paragraphOnly"))
+    );
+}

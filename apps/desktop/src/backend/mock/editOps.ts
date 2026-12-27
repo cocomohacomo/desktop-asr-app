@@ -1,5 +1,5 @@
 // Segment 分割・結合・話者割当の Mock（APP-04）。
-import { extractedSegments } from "../../app/bodyEditing.ts";
+import { extractedSegments, sharesChunkWithPrevious } from "../../app/bodyEditing.ts";
 import { timelineBoundaries } from "../../app/timelineView.ts";
 import type {
   ChunkView,
@@ -222,6 +222,12 @@ function splitChunkAt(
 }
 
 /** 発話を offset（書記素）で 2 つに分ける。コアと同じく両側に新しい ID を付ける。 */
+/** 発話が掛かるチャンクを付け直す（変わらなければ同じもの）。 */
+function withChunkIds(segment: SegmentView, chunks: readonly ChunkView[]): SegmentView {
+  const next = chunks.filter((c) => c.start < segment.end && segment.start < c.end).map((c) => c.id);
+  return next.join() === segment.chunkIds.join() ? segment : { ...segment, chunkIds: next };
+}
+
 function splitAt(
   document: DocumentView,
   segment: SegmentView,
@@ -381,6 +387,10 @@ export function handleEditCommand(
     let chunks = document.chunks;
     let parts: SegmentView[];
     if (breaks && offset === 0) {
+      // 前の発話と同じチャンクなら、発話の始まりで分ける。
+      if (sharesChunkWithPrevious(document.segments, index)) {
+        chunks = splitChunkAt(chunks, segment.start)?.chunks ?? chunks;
+      }
       parts = [segment];
     } else {
       const length = graphemes(segment.text).length;
@@ -410,7 +420,12 @@ export function handleEditCommand(
           ? [withSpeaker(s, speakers!.after)]
           : [s],
     );
-    commitSegments(mutators, breaks ? "改段落" : "発話分割", segments, chunks);
+    commitSegments(
+      mutators,
+      breaks ? "改段落" : "発話分割",
+      chunks === document.chunks ? segments : segments.map((s) => withChunkIds(s, chunks)),
+      chunks,
+    );
     return { status: "accepted" };
   }
 
@@ -453,15 +468,10 @@ export function handleEditCommand(
       };
       segments = segments.toSpliced(extracted.index, chosen.length, merged);
     }
-    const chunkIds = (s: SegmentView) =>
-      chunks.filter((c) => c.start < s.end && s.start < c.end).map((c) => c.id);
     commitSegments(
       mutators,
       "1つのチャンクに切り出し・再認識",
-      segments.map((s) => {
-        const next = chunkIds(s);
-        return next.join() === s.chunkIds.join() ? s : { ...s, chunkIds: next };
-      }),
+      segments.map((s) => withChunkIds(s, chunks)),
       chunks,
     );
     return { status: "accepted" };

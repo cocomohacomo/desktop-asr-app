@@ -118,6 +118,15 @@ export function extractedSegments(
   return { index: from > 0 ? first + 1 : first, count: inside.length };
 }
 
+/** index の発話が、前の発話と同じチャンクに入っているか（段落の境目でも、チャンクは分けられる）。 */
+export function sharesChunkWithPrevious(
+  segments: readonly Pick<SegmentView, "chunkIds">[],
+  index: number,
+): boolean {
+  const before = segments[index - 1];
+  return Boolean(before && segments[index]?.chunkIds.some((id) => before.chunkIds.includes(id)));
+}
+
 /** キャレットの位置の、空の範囲。 */
 function caretSpan(segments: readonly SegmentView[], point: SegmentPoint): BodySpan | null {
   const text = segments.find((s) => s.id === point.segmentId)?.text ?? "";
@@ -255,12 +264,14 @@ export function bodyEditing({
         return right ? { segmentId: right.id, codeUnit: 0 } : null;
       }
       // 発話の境目なら、後ろの発話から新しい段落。段落の終わりなら次の段落へ移るだけ。
-      const next = offset === 0 ? segment : paragraph?.segments[place + 1];
-      if (!next) {
-        const following = all[index + 1]?.segments[0];
-        return following ? { segmentId: following.id, codeUnit: 0 } : stay;
+      // もう段落の境目でも、前後が同じチャンクなら、チャンクを分ける。
+      const next =
+        offset === 0 ? segment : (paragraph?.segments[place + 1] ?? all[index + 1]?.segments[0]);
+      if (!next) return stay;
+      const boundary = next === paragraph?.segments[0] || !paragraph?.segments.includes(next);
+      if (next.locked || (boundary && !sharesChunkWithPrevious(doc.segments, doc.segments.indexOf(next)))) {
+        return offset === 0 ? stay : { segmentId: next.id, codeUnit: 0 };
       }
-      if (next === paragraph?.segments[0] || next.locked) return stay;
       const result = await send({
         type: "BreakParagraph",
         baseDocRevision: doc.docRevision,
@@ -320,8 +331,16 @@ export function bodyEditing({
       // 先頭・末尾では発話は分けず、その境目で段落を区切る（末尾なら次の発話から新しい段落）。
       const target = doc.segments[offset === 0 ? index : index + 1];
       const before = doc.segments[offset === 0 ? index - 1 : index];
-      if (!target || !before || segmentSpeakerKey(before) !== segmentSpeakerKey(target)) return null;
-      const plan = planParagraphBreak(doc.segments, doc.segments.indexOf(target), speakerIds);
+      if (!target || !before || target.locked) return null;
+      const place = doc.segments.indexOf(target);
+      // もう別の話者なら、前後が同じチャンクのときだけチャンクを分ける。
+      if (
+        segmentSpeakerKey(before) !== segmentSpeakerKey(target) &&
+        !sharesChunkWithPrevious(doc.segments, place)
+      ) {
+        return { segmentId: target.id, codeUnit: 0 };
+      }
+      const plan = planParagraphBreak(doc.segments, place, speakerIds);
       const result = await breakAt(
         { segmentId: target.id, offset: 0 },
         plan
