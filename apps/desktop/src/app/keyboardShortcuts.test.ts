@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   bindingProblem,
   comboFromEvent,
-  FIXED_SHORTCUTS,
   isCommandCombo,
   isTypingTarget,
-  speakerDigitFromEvent,
+  assignKey,
+  clashingKeys,
+  SHORTCUT_ACTIONS,
+  shortcutActionOf,
+  speakerKeysLabel,
   overridesFrom,
   resolveBindings,
   shortcutActionFromEvent,
@@ -122,29 +125,78 @@ describe("keyboardShortcuts", () => {
     expect(overridesFrom(resolveBindings())).toEqual([]);
   });
 
-  it("本文の Shift+Enter の説明が分割と結合に一致する", () => {
-    expect(FIXED_SHORTCUTS).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          keys: "Shift+Enter（本文・範囲なし）",
-          label: "改段落して後ろを別の話者にする（名前欄で Esc なら取り消し）",
-        }),
-        expect.objectContaining({
-          keys: "Shift+Enter（範囲選択）",
-          label: "選択範囲のチャンクと発話を結合",
-        }),
-      ]),
-    );
+  it("既定の割り当てに、同時に効く操作どうしの重なりが無い", () => {
+    const bindings = resolveBindings();
+    for (const def of SHORTCUT_ACTIONS) {
+      expect([def.action, clashingKeys(bindings, def.action)]).toEqual([def.action, []]);
+    }
+    expect(new Set(SHORTCUT_ACTIONS.map((d) => d.action)).size).toBe(SHORTCUT_ACTIONS.length);
   });
 
-  it("OS 標準・文字入力・競合を拒否する", () => {
+  it("本文の Enter・Shift+Enter は、文字を選んでいるかで操作が変わる", () => {
     const bindings = resolveBindings();
-    expect(bindingProblem(bindings, "save", "Ctrl+C")).toMatch("OS 標準");
-    expect(bindingProblem(bindings, "save", "K")).toMatch("文字の入力");
-    expect(bindingProblem(bindings, "save", "Ctrl+Z")).toMatch("元に戻す");
-    expect(bindingProblem(bindings, "save", "Ctrl+S")).toBeNull();
-    expect(bindingProblem(bindings, "save", "Ctrl+K")).toBeNull();
-    expect(bindingProblem(bindings, "save", "F5")).toBeNull();
+    expect(shortcutActionOf("Enter", bindings, ["text", "caret"])).toBe("breakParagraph");
+    expect(shortcutActionOf("Enter", bindings, ["text", "range"])).toBe("breakParagraph");
+    expect(shortcutActionOf("Shift+Enter", bindings, ["text", "caret"])).toBe("splitSpeaker");
+    expect(shortcutActionOf("Shift+Enter", bindings, ["text", "range"])).toBe("mergeSelection");
+    expect(shortcutActionOf("Enter", bindings)).toBe("none");
+  });
+
+  it("OS 標準・文字入力・編集のキーを断る", () => {
+    const bindings = resolveBindings();
+    const why = (...args: [Parameters<typeof bindingProblem>[1], string]) =>
+      bindingProblem(bindings, ...args)?.message;
+    expect(why("save", "Ctrl+C")).toMatch("コピー");
+    expect(why("save", "K")).toMatch("文字の入力");
+    expect(why("save", "Shift+K")).toMatch("文字の入力");
+    expect(why("save", "Home")).toMatch("カーソルの移動");
+    expect(why("save", "Ctrl+Shift+←")).toMatch("カーソルの移動");
+    expect(why("save", "Enter")).toMatch("改段落");
+    expect(why("splitSpeaker", "Space+K")).toMatch("Space");
+    expect(why("save", "Ctrl+S")).toBeUndefined();
+    expect(why("save", "Ctrl+K")).toBeUndefined();
+    expect(why("save", "F5")).toBeUndefined();
+    expect(why("saveAs", "Space+S")).toBeUndefined();
+    expect(why("saveAs", "Ctrl+Shift++")).toMatch("拡大");
+    // 境界を選んでいる間は、文字だけのキーも使える。
+    expect(why("boundaryEarlier", "J")).toBeUndefined();
+    expect(why("boundaryNext", "Tab")).toBeUndefined();
+  });
+
+  it("使われているキーは相手を示し、付け替えられる", () => {
+    const bindings = resolveBindings();
+    const problem = bindingProblem(bindings, "saveAs", "ctrl+z");
+    expect(problem?.message).toMatch("元に戻す");
+    expect(problem?.taken).toEqual(["undo"]);
+    const next = assignKey(bindings, "saveAs", "Ctrl+Z", false, problem?.taken);
+    expect(next.undo).toEqual([]);
+    expect(shortcutActionOf("Ctrl+Z", next)).toBe("saveAs");
+    expect(bindings.undo).toEqual(["Ctrl+Z"]);
+    // Enter と Shift+Enter の入れ替え。
+    const enter = bindingProblem(bindings, "splitSpeaker", "Enter");
+    expect(enter?.taken).toEqual(["breakParagraph"]);
+    const swapped = assignKey(
+      assignKey(bindings, "splitSpeaker", "Enter", false, enter?.taken),
+      "breakParagraph",
+      "Shift+Enter",
+      false,
+      ["mergeSelection"],
+    );
+    expect(shortcutActionOf("Enter", swapped, ["text", "caret"])).toBe("splitSpeaker");
+    expect(shortcutActionOf("Shift+Enter", swapped, ["text", "caret"])).toBe("breakParagraph");
+  });
+
+  it("同時に効かない場所なら、同じキーを使える", () => {
+    const bindings = assignKey(resolveBindings(), "splitSpeaker", "Alt+Enter", false);
+    expect(bindingProblem(bindings, "mergeSelection", "Alt+Enter")).toBeNull();
+    expect(bindingProblem(bindings, "breakParagraph", "Alt+Enter")?.taken).toEqual(["splitSpeaker"]);
+    expect(bindingProblem(bindings, "save", "Alt+Enter")?.taken).toEqual(["splitSpeaker"]);
+  });
+
+  it("話者の割り当てのキーをまとめて表す", () => {
+    expect(speakerKeysLabel(resolveBindings())).toBe("Alt+1〜9 / Alt+0");
+    const changed = resolveBindings([{ action: "assignSpeaker1", keys: ["Space+1"] }]);
+    expect(speakerKeysLabel(changed)).toMatch(/^Space\+1 \/ Alt\+2/);
   });
 });
 
@@ -153,15 +205,9 @@ describe("段階 7 のキー", () => {
     expect(
       comboFromEvent({ key: "ß", code: "KeyS", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
     ).toBe("Alt+S");
-    expect(
-      speakerDigitFromEvent({ key: "¡", code: "Digit1", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
-    ).toBe(1);
-    expect(
-      speakerDigitFromEvent({ key: "0", code: "Digit0", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }),
-    ).toBe(0);
-    expect(
-      speakerDigitFromEvent({ key: "1", code: "Digit1", altKey: false, ctrlKey: true, metaKey: false, shiftKey: false }),
-    ).toBeNull();
+    const alt = { altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+    expect(shortcutActionFromEvent({ key: "¡", code: "Digit1", ...alt })).toBe("assignSpeaker1");
+    expect(shortcutActionFromEvent({ key: "0", code: "Digit0", ...alt })).toBe("unassignSpeaker");
   });
   it("既定のキーで操作が引ける", () => {
     const ev = (key: string, mods: Partial<Record<"ctrlKey" | "altKey" | "shiftKey", boolean>> = {}, code?: string) => ({

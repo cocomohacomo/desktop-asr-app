@@ -35,6 +35,7 @@ export interface EditKeyInput {
   /** Ctrl・Alt 付きかファンクションキー（入力中でも効かせてよい）。 */
   commandCombo?: boolean;
   readOnly: boolean;
+  /** その場所で効く操作。本文では改段落・話者を分ける・結合だけを見る。 */
   shortcut: ShortcutAction | "none";
   /** 折りたたまれたキャレットが本文の先頭。 */
   atStart: boolean;
@@ -56,7 +57,7 @@ export type EditKeyAction =
   | { type: "ignore" }
   | { type: "split" }
   | { type: "merge" }
-  /** Enter: 話者はそのままで改段落。 */
+  /** 話者はそのままで改段落。 */
   | { type: "break" }
   /** Home/End・Ctrl+矢印・PageUp/Down など。発話の端で止めずに動かす。 */
   | { type: "move"; move: CaretMove; extend: boolean }
@@ -146,16 +147,18 @@ export function decideEditKey(input: EditKeyInput): EditKeyAction {
   }
 
   if (input.surface === "transcript-capture") {
-    if (commandModifier(input) || !input.shiftKey || input.key !== "Enter") {
-      return { type: "ignore" };
+    switch (input.shortcut) {
+      case "breakParagraph":
+        return { type: "break" };
+      case "splitSpeaker":
+        return { type: "split" };
+      case "mergeSelection":
+        return { type: "merge" };
+      default:
+        return { type: "ignore" };
     }
-    return { type: input.hasRange ? "merge" : "split" };
   }
 
-  if (input.key === "Enter") {
-    if (input.shiftKey || commandModifier(input)) return { type: "ignore" };
-    return { type: "break" };
-  }
   const move = caretMove(input);
   if (move) return { type: "move", move, extend: input.shiftKey };
   if (input.key === "ArrowUp" || input.key === "ArrowDown") {

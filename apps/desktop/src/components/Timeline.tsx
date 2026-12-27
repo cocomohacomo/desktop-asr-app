@@ -5,6 +5,7 @@ import type {
 } from "@desktop-asr/contract";
 import { Minus, MoveVertical, Plus } from "lucide-react";
 import {
+  useContext,
   memo,
   useEffect,
   useLayoutEffect,
@@ -52,6 +53,7 @@ import {
   segmentAtTime,
   visibleRange,
 } from "../app/timelineView.ts";
+import { ShortcutBindingsContext, useShortcutHint } from "../app/shortcutHints.tsx";
 import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Timeline.module.css";
@@ -92,6 +94,8 @@ export interface TimelineApi {
   focusNearestBoundary: () => void;
   /** カーソルのあるチャンクの始まり・終わりを仮に動かす。離すまで決めない。 */
   nudgeChunkEdge: (edge: ChunkEdge, direction: -1 | 1, repeat: boolean) => void;
+  /** 1 段ずつ拡大（1）・縮小（-1）する。0 なら既定の拡大率に戻す。 */
+  zoomBy: (step: -1 | 0 | 1) => void;
   /** 仮に動かした端を決めて再認識する・やめる。 */
   commitChunkEdge: () => void;
   cancelChunkEdge: () => void;
@@ -118,7 +122,7 @@ export const TIMELINE_SCROLLED_EVENT = "timeline-scrolled";
 /**
  * 縦タイムライン（APP-01 v3.0, 波形ビューの代わり）。
  * 縦軸が時間で、セグメントを話者の色の帯で描く。話者と色の対応は本文への引出線で示す。
- * Ctrl+ホイール・Ctrl+= / Ctrl+- / Ctrl+0 で拡大・縮小・元に戻す。帯を押すと本文のその発話へ。
+ * Ctrl+ホイールとキー（MainEditor が呼ぶ）で拡大・縮小・元に戻す。帯を押すと本文のその発話へ。
  */
 export function Timeline({
   document,
@@ -139,6 +143,11 @@ export function Timeline({
   onEnterBoundary,
   apiRef,
 }: TimelineProps) {
+  const bindings = useContext(ShortcutBindingsContext);
+  const boundaryKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
+  const adjustHint = useShortcutHint("近くのチャンク境界を選んで、キーボードで動かす", "focusBoundary");
+  const zoomInHint = useShortcutHint("拡大", "zoomIn");
+  const zoomOutHint = useShortcutHint("縮小", "zoomOut");
   const ownScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = outerScrollRef ?? ownScrollRef;
   const [view, setView] = useState({ top: 0, height: 600 });
@@ -225,23 +234,6 @@ export function Timeline({
   }, []);
   const currentZoom = useRef(zoom);
   currentZoom.current = zoom;
-
-  // Ctrl+= / Ctrl+- / Ctrl+0（ブラウザの拡大ではなくタイムラインの拡大）。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      const key = event.key;
-      let next: number | null = null;
-      if (key === "=" || key === "+" || key === ";") next = currentZoom.current + 1;
-      else if (key === "-" || key === "_") next = currentZoom.current - 1;
-      else if (key === "0") next = TIMELINE_DEFAULT_ZOOM;
-      if (next === null) return;
-      event.preventDefault();
-      zoomRef.current(next);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   const jumpRef = useRef({ onJumpToSegment, onSeek });
   jumpRef.current = { onJumpToSegment, onSeek };
@@ -345,7 +337,7 @@ export function Timeline({
     event: React.KeyboardEvent<HTMLButtonElement>,
     key: string,
   ) => {
-    const action = boundaryKeyAction(event);
+    const action = boundaryKeyAction(event.nativeEvent, bindings);
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
@@ -520,6 +512,8 @@ export function Timeline({
     apiRef.current = {
       focusNearestBoundary: focusNearest,
       nudgeChunkEdge,
+      zoomBy: (step) =>
+        zoomRef.current(step === 0 ? TIMELINE_DEFAULT_ZOOM : currentZoom.current + step),
       commitChunkEdge: () => void commitChunkEdge(),
       cancelChunkEdge: () => showEdge(null),
     };
@@ -560,7 +554,7 @@ export function Timeline({
           className={styles.adjust}
           onClick={focusNearest}
           disabled={boundaries.length === 0}
-          title="近くのチャンク境界を選んで、キーボードで動かす（Alt+B）"
+          title={adjustHint}
         >
           <MoveVertical size={12} aria-hidden="true" />
           境界を調整
@@ -568,7 +562,7 @@ export function Timeline({
         <div className={styles.zoom}>
           <IconButton
             icon={Minus}
-            label="縮小（Ctrl+-。Ctrl+0 で元に戻す）"
+            label={zoomOutHint}
             size={14}
             className={styles.zoomButton}
             disabled={zoom <= 0}
@@ -576,7 +570,7 @@ export function Timeline({
           />
           <IconButton
             icon={Plus}
-            label="拡大（Ctrl+=。Ctrl+0 で元に戻す）"
+            label={zoomInHint}
             size={14}
             className={styles.zoomButton}
             disabled={zoom >= TIMELINE_ZOOM_PX_PER_SEC.length - 1}
@@ -668,10 +662,9 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  `${label} ${formatPrecise(at, rate)}（ドラッグか ↑↓ で動かし、Enter で確定）`
+                  `${label} ${formatPrecise(at, rate)}（ドラッグ${boundaryKeys && `か ${boundaryKeys} `}で動かし、${bindings.boundaryCommit[0] ?? "境界を調整"} で確定）`
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
-                aria-keyshortcuts="ArrowUp ArrowDown Shift+ArrowUp Shift+ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Enter Escape"
                 onFocus={() => setFocused(key)}
                 onBlur={(event) => {
                   const next = event.relatedTarget as HTMLElement | null;

@@ -1,7 +1,8 @@
 import type { Command, CommandResult, DocumentView, SegmentView } from "@desktop-asr/contract";
 import type { exportCommands } from "../app/exportCommands.ts";
-import type { Bindings } from "../app/keyboardShortcuts.ts";
+import { speakerKey, type Bindings } from "../app/keyboardShortcuts.ts";
 import { segmentSpeakerKey, type Paragraph } from "../app/paragraphs.ts";
+import { segmentCommands } from "../app/segmentCommands.ts";
 import { primarySpeakerLabel } from "../app/speakerText.ts";
 import type { DocumentSession } from "../app/useDocumentSession.ts";
 import type { usePlaybackCommands } from "../app/usePlaybackCommands.ts";
@@ -79,7 +80,15 @@ export function EditorCommandMenu({
   onExport: () => void;
 }) {
   const ids = at.segmentIds;
-  const targets = document.segments.filter((s) => ids.includes(s.id));
+  const commands = segmentCommands({
+    document,
+    segmentIds: ids,
+    readOnly: locked,
+    session,
+    paragraphs,
+    exporting,
+  });
+  const { targets, cancelReRecognition } = commands;
   const single = targets.length === 1 ? targets[0]! : null;
   const rate = document.audio?.sampleRate ?? 16_000;
   const names = new Map(document.speakers.map((s) => [s.id, s.name] as const));
@@ -120,6 +129,18 @@ export function EditorCommandMenu({
           note: bindings.editNote[0] ?? "",
           copyAll: bindings.copyAll[0] ?? "",
           reRecognize: bindings.reRecognizeSelection[0] ?? "",
+          speaker: (no) => speakerKey(bindings, no),
+          manage: bindings.manageSpeakers[0],
+          showSpeakers: bindings.toggleSpeakerNames[0],
+          voiceprint: bindings.enrollVoiceprint[0],
+          reRecognizeSegments: bindings.reRecognizeSegments[0],
+          reRecognizeChunks: bindings.reRecognizeChunks[0],
+          history: bindings.changeHistory[0],
+          historyAll: bindings.changeHistoryAll[0],
+          copySpeakers: bindings.copyWithSpeakers[0],
+          export: bindings.exportText[0],
+          cancel: bindings.cancelReRecognition[0],
+          merge: bindings.mergeSegments[0],
         }}
         onToggleProofread={() => {
           onClose();
@@ -176,26 +197,13 @@ export function EditorCommandMenu({
         }}
         {...(at.ranged ? { onReRecognizeSelection, onClipboard } : {})}
         onReRecognize={() => {
-          const first = targets[0];
-          const last = targets.at(-1);
           onClose();
-          if (!first || !last) return;
-          void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
+          commands.reRecognize();
         }}
         onCopyWithSpeakers={(scope) => {
           onClose();
-          if (scope === "all") {
-            exporting.copyAll();
-            return;
-          }
-          let list = targets;
-          if (targets.length === 1) {
-            // キャレットだけなら、その段落。
-            list =
-              paragraphs.find((p) => p.segments.some((x) => x.id === targets[0]!.id))
-                ?.segments ?? targets;
-          }
-          exporting.copyWithSpeakers(document, list);
+          if (scope === "all") exporting.copyAll();
+          else commands.copyWithSpeakers();
         }}
         onExport={() => {
           onClose();
@@ -203,20 +211,15 @@ export function EditorCommandMenu({
         }}
         onReRecognizeChunks={() => {
           onClose();
-          const chunkIds = [...new Set(targets.flatMap((t) => t.chunkIds))];
-          if (chunkIds.length === 0) return;
-          void session.run({ type: "RequestReRecognition", chunkIds });
+          commands.reRecognizeChunks();
         }}
-        onCancelReRecognition={(() => {
-          const lock = session.recognitionLocks.find((l) =>
-            targets.some((t) => l.lockedSegmentIds.includes(t.id)),
-          );
-          if (!lock || lock.state === "cancelling") return undefined;
-          return () => {
+        onCancelReRecognition={
+          cancelReRecognition &&
+          (() => {
             onClose();
-            void session.run({ type: "CancelJob", jobId: lock.jobId });
-          };
-        })()}
+            cancelReRecognition();
+          })
+        }
         onApplySuggestion={(segmentId, suggestionId) => {
           onClose();
           void runOnText({

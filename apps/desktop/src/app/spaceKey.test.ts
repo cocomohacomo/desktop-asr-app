@@ -134,12 +134,7 @@ describe("Space の割り当て", () => {
     expect(of("Space+.")).toBe("faster");
     expect(of("Space+K")).toBe("none");
     expect(bindingProblem(bindings, "save", "Space+K")).toBeNull();
-    expect(bindingProblem(bindings, "save", "Space+L")).toMatch("ループ");
-  });
-
-  it("既定のキーはどれも重ならない", () => {
-    const keys = Object.values(resolveBindings()).flat();
-    expect(new Set(keys).size).toBe(keys.length);
+    expect(bindingProblem(bindings, "save", "Space+L")?.message).toMatch("ループ");
   });
 
   it("Space の割り当てをすべて外すと、空白として入る", () => {

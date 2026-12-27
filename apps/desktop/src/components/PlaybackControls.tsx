@@ -32,13 +32,18 @@ export interface PlaybackControlsProps {
   /** 音声の標本化周波数（A・B の時刻の表示）。 */
   sampleRate: number;
   /** ショートカットの表示（例: 再生 → "Alt+P"）。 */
-  keys?: Partial<Record<"play" | "loop" | "back" | "forward" | "a" | "b", string>>;
+  keys?: Partial<
+    Record<
+      "play" | "loop" | "back" | "forward" | "a" | "b" | "stop" | "clear" | "off" | "segment" | "range",
+      string
+    >
+  >;
   disabled?: boolean;
 }
 
 const LOOP_ICON = { off: Repeat, segment: Repeat1, range: Repeat };
 
-function withKey(label: string, key: string | undefined) {
+export function withKey(label: string, key: string | undefined) {
   return key ? `${label}（${key}）` : label;
 }
 
@@ -90,7 +95,7 @@ export function PlaybackControls({
         />
         <IconButton
           icon={Square}
-          label="停止（位置を戻す）"
+          label={withKey("停止（位置を戻す）", keys.stop)}
           disabled={disabled || mode === "stop"}
           onClick={() => void onCommand({ type: "SetPlaybackMode", mode: "stop" })}
         />
@@ -112,7 +117,7 @@ export function PlaybackControls({
               aria-checked={loop === m}
               className={[styles.segment, loop === m ? styles.segmentOn : ""].join(" ")}
               disabled={disabled || unavailable}
-              title={unavailable ? "A と B を置くと選べます" : LOOP_LABEL[m]}
+              title={unavailable ? "A と B を置くと選べます" : withKey(LOOP_LABEL[m], keys[m])}
               onClick={() => setLoop(m)}
             >
               {m !== "off" && <Icon size={13} aria-hidden="true" />}
@@ -144,7 +149,7 @@ export function PlaybackControls({
         {(a !== null || b !== null) && (
           <IconButton
             icon={X}
-            label="A・B を消す"
+            label={withKey("A・B を消す", keys.clear)}
             disabled={disabled}
             onClick={() => void onCommand({ type: "SetLoopPoints", a: null, b: null })}
           />

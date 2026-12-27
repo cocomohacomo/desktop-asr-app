@@ -119,7 +119,6 @@ export function SegmentText({
   onCommit,
   onDirty,
   onActivate,
-  onBreak,
   onPasteLines,
   onJoin,
   onMove,
@@ -129,8 +128,6 @@ export function SegmentText({
   /** 未確定の入力を確定する関数の置き場（発話の id ごと）。 */
   drafts: DraftCommits;
   crossSelect: CrossSelect;
-  /** Enter: キャレットの位置で改段落する。 */
-  onBreak: () => void;
   /** 複数行の貼り付け。 */
   onPasteLines: (text: string) => void;
   /** 先頭の Backspace・末尾の Delete: 境目の向こうを消す・段落をつなげる。 */
@@ -310,11 +307,6 @@ export function SegmentText({
           atEnd: side === "end" || Boolean(inThis && point?.codeUnit === length),
           keyCode: event.keyCode,
         });
-        if (action.type === "break") {
-          event.preventDefault();
-          onBreak();
-          return;
-        }
         if (action.type === "move") {
           event.preventDefault();
           event.stopPropagation();

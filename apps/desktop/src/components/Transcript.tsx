@@ -6,6 +6,7 @@ import type {
   TextPos,
 } from "@desktop-asr/contract";
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -23,6 +24,7 @@ import {
   type HistoryDirection,
 } from "../app/bodyEditing.ts";
 import { bodyKeys } from "../app/bodyKeys.ts";
+import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { singleLine } from "../app/bodyText.ts";
 import { centerSegment } from "../app/centerSegment.ts";
 import {
@@ -117,7 +119,7 @@ export interface TranscriptProps {
     original: string | null | "mixed",
     name: string,
   ) => void;
-  /** その発話の段落の名前欄を開く（F2）。nonce が変わるたびに開く。 */
+  /** その発話の段落の名前欄を開く。nonce が変わるたびに開く。 */
   nameEditRequest?: { segmentId: string; nonce: number } | null;
   /** 段落頭に話者を出す（Ctrl+Space のメニューで切り替える）。 */
   showSpeakers?: boolean;
@@ -312,8 +314,10 @@ export function Transcript({
     onClose: () => setSelected(new Set()),
     onRevert: (back) => editing.runHistory("undo", back),
   });
+  const bindings = useContext(ShortcutBindingsContext);
   const keys = bodyKeys({
     document,
+    bindings,
     readOnly,
     bodyRef,
     crossSelection,
@@ -358,7 +362,6 @@ export function Transcript({
   // （変えると、文書が更新されるたびに全部の発話が描き直しになる）。
   actionHandlers.current = {
     commitText: drafts.commitText,
-    breakAtCaret: () => editing.breakAtCaret(),
     insertLines: (text) => editing.editSelection(text),
     join: joinAt,
     move: keys.moveInBody,

@@ -24,6 +24,19 @@ export interface CommandMenuProps {
     note?: string;
     copyAll?: string;
     reRecognize?: string;
+    /** `no` 番目の話者（0 は未割当）を割り当てるキー。 */
+    speaker: (no: number) => string | undefined;
+    manage?: string;
+    showSpeakers?: string;
+    voiceprint?: string;
+    reRecognizeSegments?: string;
+    reRecognizeChunks?: string;
+    history?: string;
+    historyAll?: string;
+    copySpeakers?: string;
+    export?: string;
+    cancel?: string;
+    merge?: string;
   };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
@@ -185,14 +198,14 @@ export function CommandMenu(props: CommandMenuProps) {
       });
     });
   // 話者
-  for (const speaker of document.speakers) {
+  for (const [index, speaker] of document.speakers.entries()) {
     const no = colors.get(speaker.id) ?? 0;
     items.push({
       key: `sp-${speaker.id}`,
       section: "話者を割り当て",
       label: speaker.name,
       text: `${speaker.name} 話者`,
-      hint: no >= 1 && no <= 9 ? `Alt+${no}` : undefined,
+      hint: props.keys.speaker(index + 1),
       swatch: no,
       current: props.currentSpeaker === speaker.id,
       disabled: editBlock,
@@ -204,7 +217,7 @@ export function CommandMenu(props: CommandMenuProps) {
     section: "話者を割り当て",
     label: "未割当",
     text: "未割当 話者",
-    hint: "Alt+0",
+    hint: props.keys.speaker(0),
     current: props.currentSpeaker === null,
     disabled: editBlock,
     run: () => props.onAssign(null),
@@ -235,6 +248,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "話者",
       label: "話者の管理（結合・改名・削除）…",
       text: "話者の管理 結合 改名 削除",
+      hint: props.keys.manage,
       run: props.onManageSpeakers,
     },
     {
@@ -242,6 +256,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "話者",
       label: props.showSpeakers ? "本文の話者名を隠す" : "本文に話者名を出す",
       text: "本文に話者を表示 隠す 出す",
+      hint: props.keys.showSpeakers,
       run: props.onToggleShowSpeakers,
     },
   );
@@ -261,6 +276,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "この発話で声紋を登録…",
       text: "声紋登録",
+      hint: props.keys.voiceprint,
       disabled: props.voiceprintBlocker ?? false,
       run: props.onVoiceprint,
     },
@@ -269,6 +285,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: count > 1 ? `選んだ ${count} 件を再認識` : "この発話を再認識",
       text: "再認識",
+      hint: props.keys.reRecognizeSegments,
       disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
       run: props.onReRecognize,
     },
@@ -277,6 +294,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "区間ごと再認識（前後の区間を文脈に）",
       text: "再認識 区間 文脈",
+      hint: props.keys.reRecognizeChunks,
       disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
       run: props.onReRecognizeChunks,
     },
@@ -312,6 +330,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "この発話の変更履歴…",
       text: "変更履歴 履歴 編集者 差分 誰が",
+      hint: props.keys.history,
       disabled: count === 0 ? noTarget : false,
       run: props.onShowHistory,
     });
@@ -322,6 +341,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "変更履歴（全体）…",
       text: "変更履歴 履歴 全体 編集者 CSV",
+      hint: props.keys.historyAll,
       run: props.onShowAllHistory,
     });
   }
@@ -331,6 +351,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: count > 1 ? `選んだ ${count} 件を話者つきでコピー` : "この段落を話者つきでコピー",
       text: "コピー 話者",
+      hint: props.keys.copySpeakers,
       disabled: noTarget,
       run: () => props.onCopyWithSpeakers("selection"),
     },
@@ -349,6 +370,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "書き出し…",
       text: "書き出し エクスポート 保存 字幕 Word CSV テキスト",
+      hint: props.keys.export,
       run: props.onExport,
     });
   }
@@ -358,6 +380,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "再認識を取り消す",
       text: "取消 再認識 キャンセル",
+      hint: props.keys.cancel,
       run: props.onCancelReRecognition,
     });
   }
@@ -369,6 +392,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: `選んだ ${count} 件を 1 つの発話に結合…`,
       text: "結合",
+      hint: props.keys.merge,
       disabled:
         editBlock ||
         (areAdjacent(document.segments, ids) ? false : "続いている発話だけ結合できます"),

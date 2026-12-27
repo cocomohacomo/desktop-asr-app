@@ -1,3 +1,9 @@
+import {
+  comboFromEvent,
+  shortcutActionOf,
+  type Bindings,
+  type BoundaryAction,
+} from "./keyboardShortcuts.ts";
 import type {
   ChunkEdge,
   RecognitionLock,
@@ -416,39 +422,27 @@ export type BoundaryKeyAction =
   | { type: "commit" }
   | { type: "cancel" };
 
-/**
- * - ↑↓: 境界を動かす（押し続けると速く）。Shift+↑↓ は 10 ms ずつ細かく。
- * - ←→・Tab / Shift+Tab: 前・次の境界へ。Shift+←→: 前・次のチャンク境界へ（発話境界を飛ばす）。
- * - Enter: 確定。Esc: 取消（動かしていなければ本文へ戻る）。
- */
-export function boundaryKeyAction(event: {
-  key: string;
-  shiftKey: boolean;
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-}): BoundaryKeyAction | null {
-  if (event.altKey || event.ctrlKey || event.metaKey) return null;
-  switch (event.key) {
-    case "ArrowUp":
-    case "ArrowDown":
-      return { type: "move", direction: event.key === "ArrowDown" ? 1 : -1, fine: event.shiftKey };
-    case "ArrowLeft":
-    case "ArrowRight":
-      return {
-        type: "go",
-        direction: event.key === "ArrowRight" ? "next" : "prev",
-        chunkOnly: event.shiftKey,
-      };
-    case "Tab":
-      return { type: "go", direction: event.shiftKey ? "prev" : "next", chunkOnly: false };
-    case "Enter":
-      return { type: "commit" };
-    case "Escape":
-      return { type: "cancel" };
-    default:
-      return null;
-  }
+const BOUNDARY_ACTIONS: Record<BoundaryAction, BoundaryKeyAction> = {
+  boundaryEarlier: { type: "move", direction: -1, fine: false },
+  boundaryLater: { type: "move", direction: 1, fine: false },
+  boundaryEarlierFine: { type: "move", direction: -1, fine: true },
+  boundaryLaterFine: { type: "move", direction: 1, fine: true },
+  boundaryPrev: { type: "go", direction: "prev", chunkOnly: false },
+  boundaryNext: { type: "go", direction: "next", chunkOnly: false },
+  boundaryPrevChunk: { type: "go", direction: "prev", chunkOnly: true },
+  boundaryNextChunk: { type: "go", direction: "next", chunkOnly: true },
+  boundaryCommit: { type: "commit" },
+};
+
+/** 境界を選んでいるときに割り当てたキー。Esc は取消（動かしていなければ本文へ戻る）で固定。 */
+export function boundaryKeyAction(
+  event: Parameters<typeof comboFromEvent>[0],
+  bindings: Bindings,
+): BoundaryKeyAction | null {
+  const combo = comboFromEvent(event);
+  if (combo === "Escape") return { type: "cancel" };
+  const action = shortcutActionOf(combo, bindings, ["boundary"]);
+  return action in BOUNDARY_ACTIONS ? BOUNDARY_ACTIONS[action as BoundaryAction] : null;
 }
 
 /** 細かく動かすときの 1 回分（10 ms）。 */

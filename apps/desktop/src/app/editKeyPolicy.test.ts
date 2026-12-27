@@ -30,6 +30,7 @@ describe("decideEditKey", () => {
           surface: "transcript-capture",
           shiftKey: true,
           hasRange: false,
+          shortcut: "splitSpeaker",
         }),
       ),
     ).toEqual({ type: "split" });
@@ -39,6 +40,7 @@ describe("decideEditKey", () => {
           surface: "transcript-capture",
           shiftKey: true,
           hasRange: true,
+          shortcut: "mergeSelection",
         }),
       ),
     ).toEqual({ type: "merge" });
@@ -50,6 +52,7 @@ describe("decideEditKey", () => {
         input({
           surface: "transcript-capture",
           shiftKey: true,
+          shortcut: "splitSpeaker",
           composing: true,
         }),
       ),
@@ -59,6 +62,7 @@ describe("decideEditKey", () => {
         input({
           surface: "transcript-capture",
           shiftKey: true,
+          shortcut: "splitSpeaker",
           keyCode: 229,
         }),
       ),
@@ -278,9 +282,13 @@ describe("先頭の Backspace・末尾の Delete", () => {
 });
 
 describe("改段落とキャレットの移動", () => {
-  it("Enter は改段落、Esc は入力を消さない", () => {
-    expect(decideEditKey(input({ key: "Enter" }))).toEqual({ type: "break" });
-    expect(decideEditKey(input({ key: "Enter", composing: true }))).toEqual({ type: "ignore" });
+  it("改段落に割り当てたキーで改段落、Esc は入力を消さない", () => {
+    expect(decideEditKey(input({ surface: "transcript-capture", shortcut: "breakParagraph" }))).toEqual({
+      type: "break",
+    });
+    expect(
+      decideEditKey(input({ surface: "transcript-capture", shortcut: "breakParagraph", composing: true })),
+    ).toEqual({ type: "ignore" });
     expect(decideEditKey(input({ key: "Enter", ctrlKey: true }))).toEqual({ type: "ignore" });
     expect(decideEditKey(input({ key: "Escape" }))).toEqual({ type: "ignore" });
   });

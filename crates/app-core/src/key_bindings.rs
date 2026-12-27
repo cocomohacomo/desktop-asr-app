@@ -1,7 +1,8 @@
 //! キーボードショートカットの割り当て（UX-11）。
 //!
 //! 操作の一覧と既定のキーは UI が持つ。コアは既定から変えた操作の割り当てだけを、アプリ共通の
-//! 設定としてアプリ管理 DB に保存する（空の一覧は全部既定へ戻す）。保存する前に形と競合を確かめる。
+//! 設定としてアプリ管理 DB に保存する（空の一覧は全部既定へ戻す）。保存する前に形を確かめる。
+//! 操作どうしの競合は、効く場所（本文・範囲選択・境界など）を知っている UI が確かめる。
 
 use contract::{CommandResult, CoreEvent, KeyBinding, RejectCode};
 
@@ -10,17 +11,16 @@ use crate::core::Core;
 pub(crate) const KEY_BINDINGS: &str = "ui.keyBindings";
 
 /// 変更できる割り当ての数・1 操作のキーの数・名前の長さの上限。
-const MAX_BINDINGS: usize = 64;
+const MAX_BINDINGS: usize = 256;
 const MAX_KEYS: usize = 4;
 const MAX_NAME: usize = 64;
 
-/// 割り当ての形と競合を確かめる（同じ操作が二度・同じキーを二つの操作に、は拒否）。
+/// 割り当ての形を確かめる（同じ操作が二度・一つの操作に同じキーが二度、は拒否）。
 pub(crate) fn check(bindings: &[KeyBinding]) -> Result<(), String> {
     if bindings.len() > MAX_BINDINGS {
         return Err(format!("割り当ては {MAX_BINDINGS} 個までです。"));
     }
     let mut actions = std::collections::HashSet::new();
-    let mut keys: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for binding in bindings {
         let action = binding.action.as_str();
         if action.is_empty() || action.chars().count() > MAX_NAME {
@@ -32,15 +32,14 @@ pub(crate) fn check(bindings: &[KeyBinding]) -> Result<(), String> {
         if binding.keys.len() > MAX_KEYS {
             return Err(format!("1 つの操作のキーは {MAX_KEYS} 個までです。"));
         }
+        let mut keys = std::collections::HashSet::new();
         for key in &binding.keys {
             let normalized = key.trim().to_lowercase();
             if normalized.is_empty() || key.chars().count() > MAX_NAME {
                 return Err("キーの表記が正しくありません。".into());
             }
-            if let Some(other) = keys.insert(normalized, action) {
-                return Err(format!(
-                    "「{key}」は「{other}」と「{action}」の両方に割り当てられています。"
-                ));
+            if !keys.insert(normalized) {
+                return Err(format!("「{key}」が「{action}」に二度あります。"));
             }
         }
     }
@@ -90,9 +89,17 @@ mod tests {
     }
 
     #[test]
-    fn 競合と形を確かめる() {
+    fn 形を確かめる() {
         assert!(check(&[binding("save", &["Ctrl+S"]), binding("undo", &[])]).is_ok());
-        assert!(check(&[binding("save", &["Ctrl+S"]), binding("home", &["ctrl+s"])]).is_err());
+        // 効く場所が違えば、同じキーを使える（本文の Shift+Enter は、範囲の有無で分割と結合）。
+        assert!(
+            check(&[
+                binding("splitSpeaker", &["Alt+Enter"]),
+                binding("mergeSelection", &["alt+enter"]),
+            ])
+            .is_ok()
+        );
+        assert!(check(&[binding("save", &["Ctrl+S", "ctrl+s"])]).is_err());
         assert!(check(&[binding("save", &["Ctrl+S"]), binding("save", &["Ctrl+K"])]).is_err());
         assert!(check(&[binding("", &["Ctrl+S"])]).is_err());
         assert!(check(&[binding("save", &[" "])]).is_err());
@@ -113,7 +120,7 @@ mod tests {
         );
         let (result, events) = core.set_key_bindings(vec![
             binding("save", &["Ctrl+K"]),
-            binding("home", &["Ctrl+K"]),
+            binding("save", &["Ctrl+L"]),
         ]);
         assert!(matches!(
             result,

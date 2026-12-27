@@ -8,7 +8,7 @@ import type {
 import { Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import { keysLabel, type Bindings } from "../app/keyboardShortcuts.ts";
 import { IconButton } from "./IconButton.tsx";
-import { PlaybackControls } from "./PlaybackControls.tsx";
+import { PlaybackControls, withKey } from "./PlaybackControls.tsx";
 import { RecognitionButton } from "./RecognitionButton.tsx";
 import { activeSource } from "./RecordingSourcePicker.tsx";
 
@@ -63,15 +63,16 @@ export function EditorHeaderControls({
     <>
       <IconButton
         icon={recording ? Square : Mic}
-        label={
+        label={withKey(
           recording
             ? "録音を止める（止めた後は新しい文書で録音します。続けて録るには一時停止）"
             : `${hasContent ? "新しい文書で" : ""}録音を始める（${
                 activeSource(inputDevices).kind === "loopback"
                   ? "PC の音"
                   : "マイク"
-              }）`
-        }
+              }）`,
+          bindings.toggleRecording[0],
+        )}
         outlined
         tone="recording"
         pressed={recording}
@@ -84,7 +85,7 @@ export function EditorHeaderControls({
       {recording && (
         <IconButton
           icon={paused ? Play : Pause}
-          label={paused ? "録音を再開する" : "録音を一時停止する"}
+          label={withKey(paused ? "録音を再開する" : "録音を一時停止する", bindings.pauseRecording[0])}
           outlined
           tone="recording"
           pressed={paused}
@@ -99,7 +100,7 @@ export function EditorHeaderControls({
       {onOpenMiniWindow && (
         <IconButton
           icon={PictureInPicture2}
-          label="録音のミニウィンドウを開く（常に手前に表示）"
+          label={withKey("録音のミニウィンドウを開く（常に手前に表示）", bindings.openMiniWindow[0])}
           onClick={onOpenMiniWindow}
         />
       )}
@@ -107,6 +108,7 @@ export function EditorHeaderControls({
         asr={asr}
         disabledReason={recognitionDisabledReason}
         startKeys={keysLabel(bindings, "startRecognition")}
+        stopKey={bindings.stopRecognition[0]}
         onCommand={run}
       />
       <PlaybackControls
@@ -124,6 +126,11 @@ export function EditorHeaderControls({
           forward: bindings.seekForward[0],
           a: bindings.setLoopA[0],
           b: bindings.setLoopB[0],
+          stop: bindings.stopPlayback[0],
+          clear: bindings.clearLoopPoints[0],
+          off: bindings.loopOff[0],
+          segment: bindings.loopSegment[0],
+          range: bindings.loopRange[0],
         }}
       />
     </>

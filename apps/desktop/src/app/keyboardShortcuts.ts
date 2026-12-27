@@ -3,7 +3,9 @@ import type { KeyBinding } from "@desktop-asr/contract";
 /**
  * キーボードショートカット（リリース判定 7 / 16.34.1 / UX-11）。
  *
- * - 変更できる操作（`SHORTCUT_ACTIONS`）と、文脈で決まる固定の操作（`FIXED_SHORTCUTS`）に分ける。
+ * - ボタンやメニューだけの操作も含めて、利用者の操作はすべて `SHORTCUT_ACTIONS` に置く（既定のキーが
+ *   無いものは空）。文字の入力・カーソルの移動・コピーなど OS 標準の操作だけを固定（`FIXED_SHORTCUTS`）にする。
+ * - 操作ごとに効く場所（`ShortcutWhen`）を持つ。同時に効かない場所どうしなら、同じキーを使える。
  * - 変更はコアに `SetKeyBindings` で送り、既定から変えた操作だけを保存する。
  * - OS 標準の操作（コピー・貼り付けなど）と、文字入力を妨げるキー（修飾なしの文字）は割り当てない。
  */
@@ -52,7 +54,87 @@ export type ShortcutAction =
   | "volumeUp"
   | "volumeDown"
   | "toggleTheme"
-  | "focusMode";
+  | "focusMode"
+  | "backToEditor"
+  | "saveAs"
+  | "openProject"
+  | "newProject"
+  | "importAudio"
+  | "importVideo"
+  | "importBatch"
+  | "exportText"
+  | "projectInfo"
+  | "openBatch"
+  | "openVoiceprints"
+  | "openDictionaries"
+  | "breakParagraph"
+  | "splitSpeaker"
+  | "mergeSelection"
+  | "mergeSegments"
+  | "copyWithSpeakers"
+  | "applySuggestion"
+  | "dismissSuggestion"
+  | "changeHistory"
+  | "changeHistoryAll"
+  | "manageSpeakers"
+  | "toggleSpeakerNames"
+  | "enrollVoiceprint"
+  | "unassignSpeaker"
+  | `assignSpeaker${SpeakerDigit}`
+  | "newRecording"
+  | "toggleRecording"
+  | "pauseRecording"
+  | "openMiniWindow"
+  | "stopRecognition"
+  | "reRecognizeSegments"
+  | "reRecognizeChunks"
+  | "cancelReRecognition"
+  | "stopPlayback"
+  | "loopOff"
+  | "loopSegment"
+  | "loopRange"
+  | "clearLoopPoints"
+  | "replaceOne"
+  | "replaceAll"
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
+  | "bodyLarger"
+  | "bodySmaller"
+  | BoundaryAction;
+
+/** 話者の割り当て。 */
+export type SpeakerAction = "unassignSpeaker" | `assignSpeaker${SpeakerDigit}`;
+
+/** 編集画面のほかでも効き、画面の移動や新規作成をまとめて受け持つ操作。 */
+export type AppAction =
+  | "home"
+  | "backToEditor"
+  | "openProject"
+  | "newProject"
+  | "newRecording"
+  | "importAudio"
+  | "importVideo"
+  | "importBatch"
+  | "openBatch"
+  | "openVoiceprints"
+  | "openDictionaries"
+  | "openSettings"
+  | "toggleTheme";
+
+type SpeakerDigit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+
+/** 境界を選んでいるときだけの操作。 */
+export type BoundaryAction =
+  | "boundaryEarlier"
+  | "boundaryLater"
+  | "boundaryEarlierFine"
+  | "boundaryLaterFine"
+  | "boundaryPrev"
+  | "boundaryNext"
+  | "boundaryPrevChunk"
+  | "boundaryNextChunk"
+  | "boundaryCommit";
 
 export type ShortcutCategory =
   | "ファイル"
@@ -62,12 +144,38 @@ export type ShortcutCategory =
   | "検索"
   | "表示";
 
+/**
+ * 操作が効く場所。`app` はどの画面でも、`editor` は編集画面、`text` は本文、`caret` は本文で文字を
+ * 選んでいないとき、`range` は選んでいるとき、`boundary` はタイムラインの境界を選んでいるとき。
+ */
+export type ShortcutWhen = "app" | "editor" | "text" | "caret" | "range" | "boundary";
+
+export const WHEN_LABEL: Record<ShortcutWhen, string> = {
+  app: "どの画面でも",
+  editor: "編集画面",
+  text: "本文",
+  caret: "本文・範囲なし",
+  range: "本文・範囲選択中",
+  boundary: "境界の調整中",
+};
+
+/** 2 つの場所の操作が、同時に効くことがあるか。 */
+function overlaps(a: ShortcutWhen, b: ShortcutWhen): boolean {
+  const wide = (when: ShortcutWhen) => when === "app" || when === "editor";
+  if (a === b || wide(a) || wide(b)) return true;
+  return a !== "boundary" && b !== "boundary" && (a === "text" || b === "text");
+}
+
 export interface ShortcutDefinition {
   action: ShortcutAction;
   label: string;
   category: ShortcutCategory;
   defaults: readonly string[];
+  /** 効く場所（無ければ編集画面）。 */
+  when?: ShortcutWhen;
 }
+
+const SPEAKER_DIGITS: readonly SpeakerDigit[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
   { action: "save", label: "保存", category: "ファイル", defaults: ["Ctrl+S"] },
@@ -76,7 +184,39 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "ワークスペース",
     category: "ファイル",
     defaults: ["Ctrl+O"],
+    when: "app",
   },
+  { action: "backToEditor", label: "編集画面に戻る", category: "ファイル", defaults: [], when: "app" },
+  { action: "saveAs", label: "名前を付けて保存", category: "ファイル", defaults: [] },
+  { action: "openProject", label: "プロジェクトを開く", category: "ファイル", defaults: [], when: "app" },
+  { action: "newProject", label: "空のプロジェクトを作る", category: "ファイル", defaults: [], when: "app" },
+  { action: "importAudio", label: "音声ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
+  { action: "importVideo", label: "動画ファイルから新規作成", category: "ファイル", defaults: [], when: "app" },
+  { action: "importBatch", label: "複数のファイルを一括で文字起こし", category: "ファイル", defaults: [], when: "app" },
+  { action: "exportText", label: "書き出し（テキスト・字幕・Word・CSV）", category: "ファイル", defaults: [] },
+  { action: "projectInfo", label: "プロジェクト情報（題名・作成者・タグなど）", category: "ファイル", defaults: [] },
+  {
+    action: "breakParagraph",
+    label: "改段落（話者はそのまま。入力は自動で確定）",
+    category: "編集",
+    defaults: ["Enter"],
+    when: "text",
+  },
+  {
+    action: "splitSpeaker",
+    label: "改段落して後ろを別の話者にする（名前欄で Esc なら取り消し）",
+    category: "編集",
+    defaults: ["Shift+Enter"],
+    when: "caret",
+  },
+  {
+    action: "mergeSelection",
+    label: "選択範囲のチャンクと発話を結合",
+    category: "編集",
+    defaults: ["Shift+Enter"],
+    when: "range",
+  },
+  { action: "mergeSegments", label: "選んだ発話を 1 つに結合（確認あり）", category: "編集", defaults: [] },
   { action: "undo", label: "元に戻す", category: "編集", defaults: ["Ctrl+Z"] },
   {
     action: "redo",
@@ -132,12 +272,30 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "編集",
     defaults: ["Ctrl+Shift+C"],
   },
+  { action: "copyWithSpeakers", label: "段落・選んだ発話を話者つきでコピー", category: "編集", defaults: [] },
+  { action: "applySuggestion", label: "カーソルに近い提案を適用", category: "編集", defaults: [] },
+  { action: "dismissSuggestion", label: "カーソルに近い提案を却下", category: "編集", defaults: [] },
+  { action: "changeHistory", label: "この発話の変更履歴", category: "編集", defaults: [] },
+  { action: "changeHistoryAll", label: "変更履歴（全体）", category: "編集", defaults: [] },
   {
     action: "renameSpeaker",
     label: "段落の話者名を直す（名前欄）",
     category: "話者",
     defaults: ["F2"],
   },
+  ...SPEAKER_DIGITS.map(
+    (n): ShortcutDefinition => ({
+      action: `assignSpeaker${n}`,
+      label: `${n} 番目の話者を割り当て`,
+      category: "話者",
+      defaults: [`Alt+${n}`],
+    }),
+  ),
+  { action: "unassignSpeaker", label: "話者を未割当にする", category: "話者", defaults: ["Alt+0"] },
+  { action: "manageSpeakers", label: "話者の管理（結合・改名・削除）", category: "話者", defaults: [] },
+  { action: "toggleSpeakerNames", label: "本文の話者名を出す / 隠す", category: "話者", defaults: [] },
+  { action: "enrollVoiceprint", label: "この発話で声紋を登録", category: "話者", defaults: [] },
+  { action: "openVoiceprints", label: "話者と声紋のライブラリ", category: "話者", defaults: [], when: "app" },
   {
     action: "loopFromCaret",
     label: "カーソル位置の音から発話をくり返し再生 / 停止",
@@ -270,6 +428,45 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "再生・認識",
     defaults: ["Ctrl+Shift+R"],
   },
+  { action: "stopRecognition", label: "文字起こしを停止", category: "再生・認識", defaults: [] },
+  { action: "reRecognizeSegments", label: "この発話（選んだ発話）を再認識", category: "再生・認識", defaults: [] },
+  {
+    action: "reRecognizeChunks",
+    label: "区間ごと再認識（前後の区間を文脈に）",
+    category: "再生・認識",
+    defaults: [],
+  },
+  { action: "cancelReRecognition", label: "再認識を取り消す", category: "再生・認識", defaults: [] },
+  { action: "newRecording", label: "新しい文書で録音を始める", category: "再生・認識", defaults: [], when: "app" },
+  { action: "toggleRecording", label: "録音を始める / 止める", category: "再生・認識", defaults: [] },
+  { action: "pauseRecording", label: "録音を一時停止 / 再開", category: "再生・認識", defaults: [] },
+  { action: "openMiniWindow", label: "録音のミニウィンドウを開く", category: "再生・認識", defaults: [] },
+  { action: "stopPlayback", label: "再生を停止（位置を戻す）", category: "再生・認識", defaults: [] },
+  { action: "loopOff", label: "ループなしにする", category: "再生・認識", defaults: [] },
+  { action: "loopSegment", label: "発話ループにする", category: "再生・認識", defaults: [] },
+  { action: "loopRange", label: "A-B ループにする", category: "再生・認識", defaults: [] },
+  { action: "clearLoopPoints", label: "A・B を消す", category: "再生・認識", defaults: [] },
+  ...(
+    [
+      ["boundaryEarlier", "境界を前へ動かす", ["↑"]],
+      ["boundaryLater", "境界を後ろへ動かす", ["↓"]],
+      ["boundaryEarlierFine", "境界を 10 ms 前へ動かす", ["Shift+↑"]],
+      ["boundaryLaterFine", "境界を 10 ms 後ろへ動かす", ["Shift+↓"]],
+      ["boundaryPrev", "前の境界へ", ["←", "Shift+Tab"]],
+      ["boundaryNext", "次の境界へ", ["→", "Tab"]],
+      ["boundaryPrevChunk", "前のチャンク境界へ", ["Shift+←"]],
+      ["boundaryNextChunk", "次のチャンク境界へ", ["Shift+→"]],
+      ["boundaryCommit", "境界を確定して前後を再認識", ["Enter"]],
+    ] as const
+  ).map(
+    ([action, label, defaults]): ShortcutDefinition => ({
+      action,
+      label,
+      category: "再生・認識",
+      defaults,
+      when: "boundary",
+    }),
+  ),
   {
     action: "findInText",
     label: "本文内を検索",
@@ -295,11 +492,14 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "検索",
     defaults: ["Ctrl+Shift+F"],
   },
+  { action: "replaceOne", label: "いまの一致を置換して次へ", category: "検索", defaults: [] },
+  { action: "replaceAll", label: "すべて置換", category: "検索", defaults: [] },
   {
     action: "openSettings",
     label: "設定",
     category: "表示",
     defaults: ["Ctrl+,"],
+    when: "app",
   },
   {
     action: "shortcutList",
@@ -312,6 +512,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     label: "ライト / ダークを切り替え",
     category: "表示",
     defaults: ["Ctrl+Shift+L"],
+    when: "app",
   },
   {
     action: "focusMode",
@@ -319,36 +520,38 @@ export const SHORTCUT_ACTIONS: readonly ShortcutDefinition[] = [
     category: "表示",
     defaults: ["Ctrl+Shift+M"],
   },
+  {
+    action: "zoomIn",
+    label: "タイムラインを拡大",
+    category: "表示",
+    defaults: ["Ctrl+=", "Ctrl+;", "Ctrl++", "Ctrl+Shift++"],
+  },
+  { action: "zoomOut", label: "タイムラインを縮小", category: "表示", defaults: ["Ctrl+-"] },
+  { action: "zoomReset", label: "タイムラインの拡大率を元に戻す", category: "表示", defaults: ["Ctrl+0"] },
+  { action: "bodyLarger", label: "本文の文字を大きくする", category: "表示", defaults: [] },
+  { action: "bodySmaller", label: "本文の文字を小さくする", category: "表示", defaults: [] },
+  { action: "openDictionaries", label: "辞書のライブラリ", category: "表示", defaults: [], when: "app" },
+  { action: "openBatch", label: "一括処理の画面", category: "表示", defaults: [], when: "app" },
 ];
 
-/** 文脈で決まる固定のキー（変更できない。OS 標準・編集の基本操作）。 */
+/** 変更できないキー（文字の入力・カーソルの移動・OS 標準の操作）。 */
 export const FIXED_SHORTCUTS: readonly {
   keys: string;
   label: string;
   category: ShortcutCategory;
 }[] = [
-  { keys: "クリック（本文）", label: "キャレットを置く", category: "編集" },
-  { keys: "Enter（本文）", label: "改段落（話者はそのまま。入力は自動で確定）", category: "編集" },
-  {
-    keys: "Esc",
-    label: "発話をまたぐ選択を解除 / メニュー・検索バーを閉じる（入力は消えない）",
-    category: "編集",
-  },
-  {
-    keys: "Shift+Enter（本文・範囲なし）",
-    label: "改段落して後ろを別の話者にする（名前欄で Esc なら取り消し）",
-    category: "編集",
-  },
-  {
-    keys: "Shift+Enter（範囲選択）",
-    label: "選択範囲のチャンクと発話を結合",
-    category: "編集",
-  },
-  { keys: "Shift+↑↓（本文）", label: "文字範囲選択（発話をまたいで伸ばせる）", category: "編集" },
+  { keys: "↑↓←→ / Home / End / PageUp / PageDown", label: "カーソルの移動（Ctrl で語・文書の端、Shift で選択）", category: "編集" },
+  { keys: "Ctrl+C / Ctrl+X / Ctrl+V", label: "コピー / 切り取り / 貼り付け", category: "編集" },
   { keys: "Ctrl+A（本文）", label: "本文の全文を選択", category: "編集" },
+  { keys: "Shift+Space（本文）", label: "空白を入力する", category: "編集" },
   {
     keys: "Backspace（段落の先頭）/ Delete（末尾）",
     label: "前後の段落とつなげる（話者は前側）",
+    category: "編集",
+  },
+  {
+    keys: "Esc",
+    label: "発話をまたぐ選択を解除 / 境界の調整を取消 / メニュー・検索バーを閉じる（入力は消えない）",
     category: "編集",
   },
   {
@@ -357,32 +560,12 @@ export const FIXED_SHORTCUTS: readonly {
     category: "話者",
   },
   {
-    keys: "Alt+1〜Alt+9 / Alt+0",
-    label: "話者メニュー（Alt+S）の n 番目の話者を割り当て / 未割当にする",
-    category: "話者",
+    keys: "Enter / Shift+Enter / Ctrl+Enter（検索バー）",
+    label: "次の一致（置換欄では置換）/ 前の一致 / すべて置換",
+    category: "検索",
   },
-  {
-    keys: "↑↓ / ドラッグ（境界）",
-    label: "境界を動かす（Shift+↑↓ で 10 ms ずつ）",
-    category: "再生・認識",
-  },
-  {
-    keys: "←→ / Tab（境界）",
-    label: "隣の境界へ（Shift+←→ でチャンク境界だけ）",
-    category: "再生・認識",
-  },
-  {
-    keys: "Enter / Esc（境界）",
-    label: "確定して前後を再認識 / 取消（もう一度で本文へ）",
-    category: "再生・認識",
-  },
-  { keys: "Shift+Space（本文）", label: "空白を入力する", category: "編集" },
   { keys: "Tab", label: "フォーカス移動", category: "表示" },
-  {
-    keys: "Ctrl+ホイール / Ctrl+= / Ctrl+- / Ctrl+0",
-    label: "タイムラインの拡大 / 縮小 / 元に戻す",
-    category: "表示",
-  },
+  { keys: "Ctrl+ホイール", label: "タイムラインの拡大 / 縮小", category: "表示" },
 ];
 
 /** OS・ブラウザの標準操作として残すキー。 */
@@ -400,7 +583,18 @@ const RESERVED: Record<string, string> = {
   escape: "取り消し",
   tab: "フォーカス移動",
   "shift+tab": "フォーカス移動",
+  "shift+space": "空白の入力",
+  "ctrl+insert": "コピー",
+  "shift+insert": "貼り付け",
+  "shift+delete": "切り取り",
 };
+
+/** 文字の編集とカーソルの移動に使うキー。Ctrl・Alt と組み合わせないと、操作には割り当てられない。 */
+const EDIT_KEYS = new Set([
+  "↑", "↓", "←", "→", "home", "end", "pageup", "pagedown", "backspace", "delete", "insert", "enter",
+]);
+/** Ctrl（と Shift）と組み合わせても、カーソルの移動・語の削除に使うキー。 */
+const CTRL_EDIT_KEYS = new Set(["←", "→", "home", "end", "backspace", "delete"]);
 
 export type Bindings = Record<ShortcutAction, string[]>;
 
@@ -464,6 +658,13 @@ export function comboFromEvent(event: KeyEventLike): string | null {
 
 const norm = (combo: string) => combo.trim().toLowerCase();
 
+const DEFINITIONS = new Map(SHORTCUT_ACTIONS.map((def) => [def.action, def] as const));
+
+/** 操作が効く場所。 */
+export function whenOf(action: ShortcutAction): ShortcutWhen {
+  return DEFINITIONS.get(action)?.when ?? "editor";
+}
+
 /** 既定に、保存した変更を重ねる。知らない操作の変更は無視する。 */
 export function resolveBindings(
   overrides: readonly KeyBinding[] = [],
@@ -487,6 +688,12 @@ export function overridesFrom(bindings: Bindings): KeyBinding[] {
   ).map((def) => ({ action: def.action, keys: [...bindings[def.action]] }));
 }
 
+/** キーを割り当てられない理由。`taken` は、そのキーを使っている操作（付け替えればよい）。 */
+export interface BindingProblem {
+  message: string;
+  taken?: ShortcutAction[];
+}
+
 /**
  * キーを `action` に割り当てられない理由（無ければ `null`）。OS 標準・文字入力・他の操作との競合を見る。
  */
@@ -494,25 +701,65 @@ export function bindingProblem(
   bindings: Bindings,
   action: ShortcutAction,
   combo: string,
-): string | null {
+): BindingProblem | null {
   const key = norm(combo);
+  const when = whenOf(action);
+  const inText = when === "text" || when === "caret" || when === "range";
+  const usual = DEFINITIONS.get(action)?.defaults.some((k) => norm(k) === key) ?? false;
   const reserved = RESERVED[key];
-  if (reserved)
-    return `${combo} は OS 標準の「${reserved}」に使うため割り当てられません。`;
-  const parts = key.split("+");
-  const hasMod =
-    parts.includes("ctrl") || parts.includes("alt") || /^(shift\+)?space\+/.test(key);
-  const base = parts[parts.length - 1] ?? "";
-  if (!hasMod && base.length === 1) {
-    return `${combo} は文字の入力に使うため、Ctrl・Alt・Space のどれかと組み合わせてください。`;
+  // 改段落・境界の確定は Enter を使える。既定のキーには、いつでも戻せる。
+  if (reserved && !usual && !(key === "enter" && (inText || when === "boundary"))) {
+    return { message: `${combo} は「${reserved}」に使うため割り当てられません。` };
   }
-  for (const def of SHORTCUT_ACTIONS) {
-    if (def.action === action) continue;
-    if (bindings[def.action].some((k) => norm(k) === key)) {
-      return `${combo} は「${def.label}」に割り当て済みです。`;
+  const parts = key.endsWith("++") ? [...key.slice(0, -2).split("+"), "+"] : key.split("+");
+  const space = /^(shift\+)?space(\+|$)/.test(key);
+  if (space && (inText || when === "boundary")) {
+    return { message: "この操作には Space の組み合わせを使えません（Space は再生などの操作に使います）。" };
+  }
+  const ctrl = parts.includes("ctrl");
+  const base = parts[parts.length - 1] ?? "";
+  if (!usual && when !== "boundary" && !space && !parts.includes("alt")) {
+    if (EDIT_KEYS.has(base) && !(inText && base === "enter") && (!ctrl || CTRL_EDIT_KEYS.has(base))) {
+      return { message: `${combo} は文字の編集とカーソルの移動に使うため割り当てられません。` };
+    }
+    if (!ctrl && base.length === 1) {
+      return {
+        message: `${combo} は文字の入力に使うため、Ctrl・Alt・Space のどれかと組み合わせてください。`,
+      };
     }
   }
-  return null;
+  const taken = SHORTCUT_ACTIONS.filter(
+    (def) =>
+      def.action !== action &&
+      overlaps(when, def.when ?? "editor") &&
+      bindings[def.action].some((k) => norm(k) === key),
+  );
+  if (taken.length === 0) return null;
+  return {
+    message: `${combo} は${taken.map((def) => `「${def.label}」`).join("")}に割り当て済みです。`,
+    taken: taken.map((def) => def.action),
+  };
+}
+
+/** `combo` を `action` に割り当てる。`add` なら足し、そうでなければ置き換える。`taken` からは外す。 */
+export function assignKey(
+  bindings: Bindings,
+  action: ShortcutAction,
+  combo: string,
+  add: boolean,
+  taken: readonly ShortcutAction[] = [],
+): Bindings {
+  const key = norm(combo);
+  const next = { ...bindings };
+  for (const other of taken) next[other] = next[other].filter((k) => norm(k) !== key);
+  const current = add ? bindings[action].filter((k) => norm(k) !== key) : [];
+  next[action] = [...current, combo];
+  return next;
+}
+
+/** 保存した割り当てで、同時に効く別の操作と重なっているキー。 */
+export function clashingKeys(bindings: Bindings, action: ShortcutAction): string[] {
+  return bindings[action].filter((key) => bindingProblem(bindings, action, key)?.taken);
 }
 
 /**
@@ -522,21 +769,64 @@ export function bindingProblem(
 export function shortcutActionFromEvent(
   event: KeyEventLike,
   bindings: Bindings = resolveBindings(),
+  places: readonly ShortcutWhen[] = ANYWHERE,
 ): ShortcutAction | "none" {
-  return shortcutActionOf(comboFromEvent(event), bindings);
+  return shortcutActionOf(comboFromEvent(event), bindings, places);
 }
 
-/** キーの表記（`Ctrl+S`・`Space+L` など）に割り当てた操作。 */
+/** 話者の割り当ての番号（1〜9、0 は未割当）。それ以外の操作なら null。 */
+export function speakerNumber(action: SpeakerAction): number;
+export function speakerNumber(action: ShortcutAction): number | null;
+export function speakerNumber(action: ShortcutAction): number | null {
+  if (action === "unassignSpeaker") return 0;
+  const digit = /^assignSpeaker([1-9])$/.exec(action)?.[1];
+  return digit === undefined ? null : Number(digit);
+}
+
+/** `no` 番目の話者（0 は未割当）を割り当てるキー。無ければ undefined。 */
+export function speakerKey(bindings: Bindings, no: number): string | undefined {
+  if (no === 0) return bindings.unassignSpeaker[0];
+  return SPEAKER_DIGITS.includes(no as SpeakerDigit)
+    ? bindings[`assignSpeaker${no as SpeakerDigit}`][0]
+    : undefined;
+}
+
+/** 話者の割り当てのキーをまとめた表記（既定なら `Alt+1〜9 / Alt+0`）。無ければ空。 */
+export function speakerKeysLabel(bindings: Bindings): string {
+  const usual = SPEAKER_DIGITS.every((n) => norm(speakerKey(bindings, n) ?? "") === `alt+${n}`);
+  const keys = usual ? ["Alt+1〜9"] : SPEAKER_DIGITS.map((n) => speakerKey(bindings, n));
+  return [...keys, speakerKey(bindings, 0)].filter(Boolean).join(" / ");
+}
+
+/** 編集画面のどこでも効く場所。 */
+const ANYWHERE: readonly ShortcutWhen[] = ["app", "editor"];
+/** キーから操作を引く表（割り当てが変わるまで使い回す）。 */
+const tables = new WeakMap<Bindings, Map<string, ShortcutDefinition[]>>();
+
+function tableOf(bindings: Bindings): Map<string, ShortcutDefinition[]> {
+  let table = tables.get(bindings);
+  if (!table) {
+    table = new Map();
+    for (const def of SHORTCUT_ACTIONS) {
+      for (const key of bindings[def.action]) {
+        const at = norm(key);
+        table.set(at, [...(table.get(at) ?? []), def]);
+      }
+    }
+    tables.set(bindings, table);
+  }
+  return table;
+}
+
+/** キーの表記（`Ctrl+S`・`Space+L` など）に割り当てた、その場所で効く操作。 */
 export function shortcutActionOf(
   combo: string | null,
   bindings: Bindings,
+  places: readonly ShortcutWhen[] = ANYWHERE,
 ): ShortcutAction | "none" {
   if (!combo) return "none";
-  const key = norm(combo);
-  for (const def of SHORTCUT_ACTIONS) {
-    if (bindings[def.action].some((k) => norm(k) === key)) return def.action;
-  }
-  return "none";
+  const found = tableOf(bindings).get(norm(combo));
+  return found?.find((def) => places.includes(def.when ?? "editor"))?.action ?? "none";
 }
 
 /** 操作の表示用のキー（無ければ「なし」）。 */
@@ -581,6 +871,7 @@ export function isRedoableTarget(target: EventTarget | null): boolean {
 const BROWSER_KEYS = new Set([
   "f5", "ctrl+f5", "shift+f5", "ctrl+r", "ctrl+shift+r", "ctrl+f", "f3", "shift+f3", "ctrl+g",
   "ctrl+shift+g", "ctrl+p", "ctrl+u", "ctrl+j", "f7", "alt+←", "alt+→",
+  "ctrl+=", "ctrl+;", "ctrl++", "ctrl+shift++", "ctrl+-", "ctrl+0",
 ]);
 
 /** ブラウザの部品が自分の機能に使うキー（読み込み直し・印刷・ページ内検索など）。アプリでは止める。 */
@@ -592,7 +883,8 @@ export function isBrowserKey(event: KeyEventLike): boolean {
 /** 押し続けている間、くり返してよい操作。 */
 export const REPEATABLE: ReadonlySet<ShortcutAction> = new Set([
   "chunkStartEarlier", "chunkStartLater", "chunkEndEarlier", "chunkEndLater",
-  "seekBack", "seekForward", "slower", "faster", "volumeUp", "volumeDown",
+  "seekBack", "seekForward", "slower", "faster", "volumeUp", "volumeDown", "zoomIn", "zoomOut",
+  "bodyLarger", "bodySmaller",
 ]);
 
 /** 入力中でも効かせてよい組み合わせ（Ctrl・Alt 付き、またはファンクションキー）。 */
@@ -603,14 +895,4 @@ export function isCommandCombo(event: KeyEventLike): boolean {
     event.altKey ||
     /^F([1-9]|1[0-9]|2[0-4])$/.test(event.key)
   );
-}
-
-/** Alt+0〜9（話者の割り当て）。数字（0 は未割当）か null。 */
-export function speakerDigitFromEvent(event: KeyEventLike): number | null {
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-    return null;
-  }
-  const fromCode = event.code ? /^(?:Digit|Numpad)([0-9])$/.exec(event.code)?.[1] : undefined;
-  const digit = fromCode ?? (/^[0-9]$/.test(event.key) ? event.key : undefined);
-  return digit === undefined ? null : Number(digit);
 }

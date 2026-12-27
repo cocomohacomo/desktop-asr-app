@@ -8,6 +8,7 @@ import { markedTextRuns } from "../app/suggestionMarks.ts";
 import type { speakerColorIndex } from "../app/timelineView.ts";
 import type { DraftCommits } from "../app/useDrafts.ts";
 import type { CrossSelect } from "../app/useCrossSelection.ts";
+import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import type { CaretGoal } from "../app/verticalCaret.ts";
 import type { SuggestionUi } from "./paintTextRuns.ts";
 import { SegmentText } from "./SegmentText.tsx";
@@ -21,7 +22,6 @@ export interface TranscriptActions {
     text: string,
     starts: readonly number[],
   ) => Promise<boolean>;
-  breakAtCaret: () => void;
   /** 複数行を、キャレット・選択の所へ行ごとの段落として入れる。 */
   insertLines: (text: string) => void;
   join: (host: HTMLElement, direction: -1 | 1, word: boolean) => void;
@@ -51,7 +51,6 @@ export function stableActions(
 ): TranscriptActions {
   return {
     commitText: async (...args) => (await latest.current?.commitText(...args)) ?? false,
-    breakAtCaret: () => latest.current?.breakAtCaret(),
     insertLines: (text) => latest.current?.insertLines(text),
     join: (...args) => latest.current?.join(...args),
     move: (...args) => latest.current?.move(...args),
@@ -96,6 +95,8 @@ const TranscriptSegment = memo(function TranscriptSegment({
   drafts: DraftCommits;
   actions: TranscriptActions;
 }) {
+  const proofHint = useShortcutHint("校正済み。外す・付ける", "toggleProofread");
+  const noteKey = useShortcutKeys("editNote");
   const classes = [
     styles.segment,
     spaced ? styles.spaced : "",
@@ -128,7 +129,6 @@ const TranscriptSegment = memo(function TranscriptSegment({
         drafts={drafts}
         onCommit={actions.commitText}
         onDirty={actions.noteDirty}
-        onBreak={actions.breakAtCaret}
         onPasteLines={actions.insertLines}
         onJoin={actions.join}
         onMove={actions.move}
@@ -137,7 +137,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
       {segment.reviewed && (
         <span
           className={styles.reviewedMark}
-          title="校正済み（Ctrl+Enter で外す）"
+          title={proofHint}
           aria-label="校正済み"
           {...{ [NON_TEXT_ATTR]: "" }}
         >
@@ -149,7 +149,7 @@ const TranscriptSegment = memo(function TranscriptSegment({
           type="button"
           className={styles.noteMark}
           tabIndex={-1}
-          title={`メモ: ${segment.note}（押すと直せます。Alt+N）`}
+          title={`メモ: ${segment.note}（押すと直せます）${noteKey}`}
           aria-label={`メモ: ${segment.note}`}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={() => actions.editNote(segment.id)}
@@ -259,6 +259,8 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
   drafts: DraftCommits;
   actions: TranscriptActions;
 }) {
+  const noteKey = useShortcutKeys("editNote");
+  const nameKey = useShortcutKeys("renameSpeaker");
   const ids = paragraph.segments.map((segment) => segment.id);
   const blocks = lineBlockStarts(paragraph.segments);
   const paragraphSelected = ids.every((id) => selected.has(id));
@@ -277,7 +279,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           type="button"
           className={styles.heading}
           tabIndex={-1}
-          title="見出し（押すと直せます。Alt+N）"
+          title={`見出し（押すと直せます）${noteKey}`}
           {...{ [NON_TEXT_ATTR]: "" }}
           onClick={() => actions.editNote(paragraph.segments[0]!.id)}
         >
@@ -310,7 +312,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
           title={
             readOnly
               ? undefined
-              : "押すと名前を直せます（F2）。Ctrl・Shift で発話を選ぶ"
+              : `押すと名前を直せます${nameKey}。Ctrl・Shift で発話を選ぶ`
           }
           className={styles.speakerLabel}
           tabIndex={-1}

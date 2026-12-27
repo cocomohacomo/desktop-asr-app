@@ -31,6 +31,7 @@ import {
   timelineBoundaries,
   visibleRange,
 } from "./timelineView.ts";
+import { resolveBindings } from "./keyboardShortcuts.ts";
 
 const memory = () => {
   const map = new Map<string, string>();
@@ -236,7 +237,8 @@ describe("境界のキー操作の割り当て", () => {
     seg("s4", 40, 50),
   ]);
   const k = (e: Partial<Parameters<typeof boundaryKeyAction>[0]>) =>
-    boundaryKeyAction({ key: "", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...e });
+    boundaryKeyAction({ key: "", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...e }, bindings);
+  const bindings = resolveBindings();
 
   it("↑↓ で動かし、Shift なら細かく（10 ms）", () => {
     expect(k({ key: "ArrowDown" })).toEqual({ type: "move", direction: 1, fine: false });
@@ -252,6 +254,10 @@ describe("境界のキー操作の割り当て", () => {
     expect(k({ key: "Escape" })).toEqual({ type: "cancel" });
     expect(k({ key: "ArrowDown", altKey: true })).toBeNull();
     expect(k({ key: "a" })).toBeNull();
+    const changed = resolveBindings([{ action: "boundaryEarlier", keys: ["K"] }]);
+    const press = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+    expect(boundaryKeyAction({ key: "k", ...press }, changed)).toMatchObject({ type: "move" });
+    expect(boundaryKeyAction({ key: "ArrowUp", ...press }, changed)).toBeNull();
   });
 
   it("チャンク境界だけをたどる（発話境界からでもその時刻の前後のチャンク境界へ）", () => {

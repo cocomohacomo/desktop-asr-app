@@ -462,7 +462,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label="聞き直しの速さ"
           htmlFor="assist-slow"
-          desc="「聞き直しの速さに切り替え」（Space+/）で 1.0× と行き来します。"
+          desc="「聞き直しの速さに切り替え」のキーで 1.0× と行き来します。"
           control={
             <select
               id="assist-slow"
@@ -1043,7 +1043,7 @@ export function AsrSettingsPane({
         <Row
           label="タイムラインの拡大率"
           htmlFor="timeline-zoom"
-          desc="タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。"
+          desc="タイムラインの上の Ctrl+ホイールと、拡大・縮小のキーでも変えられます。"
           control={
             <select
               id="timeline-zoom"

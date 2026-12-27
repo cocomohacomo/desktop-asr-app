@@ -555,7 +555,7 @@ pub enum Command {
         primary_language: Option<String>,
     },
     /// キーボードショートカットの割り当て（UX-11）。既定から変えた操作だけを送り、今の一覧と
-    /// 置き換える（空なら全部既定へ戻す）。同じキーを二つの操作に割り当てると `InvalidSetting`。
+    /// 置き換える（空なら全部既定へ戻す）。形が正しくなければ `InvalidSetting`。操作どうしの競合は UI が確かめる。
     /// アプリ共通の設定で、状態は `KeyBindingsChanged` で届く。
     SetKeyBindings {
         bindings: Vec<KeyBinding>,

@@ -18,7 +18,7 @@ import {
 import { resolvedScheme } from "../app/appearance.ts";
 import { getUiPrefs as getPrefs, updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
 import { IconButton } from "./IconButton.tsx";
-import { useShortcutHint } from "../app/shortcutHints.tsx";
+import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
 
 /** 縦のホイールを、横にスクロールできる欄の横スクロールに回す。 */
@@ -118,6 +118,12 @@ export function AppHeader({
     undoLabel ? `元に戻す: ${undoLabel}` : "元に戻す",
     "undo",
   );
+  const saveAsHint = useShortcutHint("名前を付けて保存", "saveAs");
+  const exportHint = useShortcutHint("書き出し（テキスト・字幕・Word・CSV）", "exportText");
+  const infoHint = useShortcutHint("プロジェクト情報（題名・作成者・タグなど）", "projectInfo");
+  const searchKeys = useShortcutKeys("findInText", "replaceInText");
+  const listHint = useShortcutHint("キーボードショートカット", "shortcutList");
+  const settingsHint = useShortcutHint("設定（認識・話者と辞書・エンジン・表示）", "openSettings");
   const redoHint = useShortcutHint(
     redoLabel ? `やり直し: ${redoLabel}` : "やり直し",
     "redo",
@@ -138,7 +144,7 @@ export function AppHeader({
           </span>
         )}
         {onShowInfo && (
-          <IconButton icon={Info} label="プロジェクト情報（題名・作成者・タグなど）" onClick={onShowInfo} />
+          <IconButton icon={Info} label={infoHint} onClick={onShowInfo} />
         )}
         <span
           className={`${styles.save} ${styles[saveState] ?? ""}`}
@@ -184,7 +190,7 @@ export function AppHeader({
         {onSaveAs && (
           <IconButton
             icon={FilePen}
-            label="名前を付けて保存"
+            label={saveAsHint}
             disabled={saving}
             onClick={onSaveAs}
           />
@@ -192,7 +198,7 @@ export function AppHeader({
         {onExport && (
           <IconButton
             icon={Download}
-            label="書き出し（テキスト・字幕・Word・CSV）"
+            label={exportHint}
             onClick={onExport}
           />
         )}
@@ -205,7 +211,7 @@ export function AppHeader({
         )}
         <IconButton
           icon={Search}
-          label="本文内を検索・置換（Ctrl+F / Ctrl+H）"
+          label={`本文内を検索・置換${searchKeys}`}
           pressed={searchOpen}
           aria-expanded={searchOpen}
           onClick={onToggleSearch}
@@ -223,12 +229,12 @@ export function AppHeader({
         />
         <IconButton
           icon={Keyboard}
-          label="キーボードショートカット"
+          label={listHint}
           onClick={onToggleShortcuts}
         />
         <IconButton
           icon={Settings}
-          label="設定（認識・話者と辞書・エンジン・表示）"
+          label={settingsHint}
           pressed={settingsOpen}
           aria-expanded={settingsOpen}
           onClick={onOpenSettings}

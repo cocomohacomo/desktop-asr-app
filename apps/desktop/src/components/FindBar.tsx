@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-rea
 import { useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
 import { matchParts, type TextMatch } from "../app/findInText.ts";
+import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
 
@@ -107,6 +108,10 @@ export function FindBar({
   onReplaceAll,
   replaceBlocked = null,
 }: FindBarProps) {
+  const prevHint = useShortcutHint("前を検索", "findPrev");
+  const nextHint = useShortcutHint("次を検索", "findNext");
+  const replaceHint = useShortcutHint("置換", "replaceInText");
+  const nextKey = useShortcutKeys("findNext");
   useEffect(() => {
     const reg = registry();
     if (!reg) return;
@@ -163,13 +168,13 @@ export function FindBar({
       </span>
       <IconButton
         icon={ChevronUp}
-        label="前を検索（Shift+F3）"
+        label={prevHint}
         disabled={matches.length === 0}
         onClick={() => onStep(-1)}
       />
       <IconButton
         icon={ChevronDown}
-        label="次を検索（F3）"
+        label={nextHint}
         disabled={matches.length === 0}
         onClick={() => onStep(1)}
       />
@@ -183,7 +188,7 @@ export function FindBar({
       {onToggleReplace && (
         <IconButton
           icon={Replace}
-          label="置換（Ctrl+H）"
+          label={replaceHint}
           pressed={replaceOpen}
           aria-expanded={replaceOpen}
           onClick={onToggleReplace}
@@ -260,7 +265,7 @@ export function FindBar({
         ))}
         {results.length === 0 && <li className={styles.empty}>一致なし</li>}
         {results.length > MAX_LIST && (
-          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（F3 で順に移れます）</li>
+          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（「次を検索」{nextKey}で順に移れます）</li>
         )}
       </ol>
     )}

@@ -3,6 +3,7 @@ import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { editorStateLabel } from "./editorState.ts";
 import { formatClock } from "./format.ts";
 import styles from "./MainEditor.module.css";
+import { useShortcutHint, useShortcutKeys } from "./shortcutHints.tsx";
 import { segmentAt } from "./playbackMode.ts";
 import { proofPercent } from "./useProofreading.ts";
 import { useStreamValue, type StreamStore } from "./useStreamVisuals.ts";
@@ -70,13 +71,16 @@ export function EditorStatusItems({
   onNextReview: () => void;
   onNextUnproofed: () => void;
 }) {
+  const nextKey = useShortcutKeys("nextUnproofed");
+  const markKey = useShortcutKeys("toggleProofread");
+  const reviewHint = useShortcutHint("次の要確認箇所へ（提案・自動置換・未割当・ロック）", "nextReview");
   return (
     <>
       <button
         type="button"
         className={styles.review}
         disabled={reviewCount === 0}
-        title="次の要確認箇所へ（提案・自動置換・未割当・ロック）"
+        title={reviewHint}
         onClick={onNextReview}
       >
         要確認 {reviewCount}
@@ -85,7 +89,7 @@ export function EditorStatusItems({
         <button
           type="button"
           className={styles.review}
-          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ（Ctrl+Enter で校正済みにする）`}
+          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ${nextKey}。校正済みにする${markKey}`}
           onClick={onNextUnproofed}
         >
           校正 {proofPercent(proofread.done, proofread.total)}%

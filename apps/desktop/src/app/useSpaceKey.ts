@@ -18,7 +18,8 @@ const BLANK = /^\s+$/;
 /** 本文の発話か、入力欄・ダイアログ・メニュー以外の所。 */
 function usableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return true;
-  if (target.closest(POPUPS)) return false;
+  // キーの割り当てを受けている所（設定）は、Space も自分で読む。
+  if (target.closest(POPUPS) || target.closest("[data-key-capture]")) return false;
   return Boolean(hostOf(target)) || !isTypingTarget(target);
 }
 

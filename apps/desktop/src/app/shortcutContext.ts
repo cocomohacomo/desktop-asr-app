@@ -1,4 +1,4 @@
-import type { Bindings, ShortcutAction } from "./keyboardShortcuts.ts";
+import { speakerKeysLabel, type Bindings, type ShortcutAction } from "./keyboardShortcuts.ts";
 
 /**
  * ショートカットの表示（画面下, v3.0）で出す、いまフォーカスのある場所でよく使うキー。
@@ -63,14 +63,23 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
   const k = (action: ShortcutAction, label: string): ShortcutHint[] =>
     bindings[action].length > 0 ? [{ keys: bindings[action].join(" / "), label }] : [];
   const fixed = (keys: string, label: string): ShortcutHint[] => [{ keys, label }];
+  /** 向きだけが違う操作をまとめて出す。 */
+  const pair = (actions: readonly ShortcutAction[], label: string): ShortcutHint[] => {
+    const keys = actions.flatMap((action) => bindings[action]);
+    return keys.length > 0 ? [{ keys: keys.join(" / "), label }] : [];
+  };
+  const speakers = (label: string): ShortcutHint[] => {
+    const keys = speakerKeysLabel(bindings);
+    return keys ? [{ keys, label }] : [];
+  };
   switch (context) {
     case "text":
       return [
-        ...fixed("Enter", "改段落（話者はそのまま）"),
-        ...fixed("Shift+Enter", "改段落して別の話者にする"),
+        ...k("breakParagraph", "改段落（話者はそのまま）"),
+        ...k("splitSpeaker", "改段落して別の話者にする"),
         ...fixed("Backspace / Delete（段落の端）", "前 / 次の段落とつなげる"),
         ...k("commandMenu", "コマンドメニュー（話者・提案・操作）"),
-        ...fixed("Alt+1〜9 / Alt+0", "話者を割り当て / 未割当"),
+        ...speakers("話者を割り当て / 未割当"),
         ...k("renameSpeaker", "段落の話者名を直す"),
         ...k("loopFromCaret", "ここから発話をくり返し再生 / 停止"),
         ...k("playFromCaret", "ここから続けて再生 / 停止"),
@@ -84,9 +93,9 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
     case "range":
       return [
         ...k("reRecognizeSelection", "選んだ文字を再認識（複数のチャンクなら1つに結合）"),
-        ...fixed("Shift+Enter", "選択範囲の発話を結合"),
+        ...k("mergeSelection", "選択範囲の発話を結合"),
         ...k("commandMenu", "コマンドメニュー（右クリックでも開く）"),
-        ...fixed("Alt+1〜9 / Alt+0", "範囲の発話に話者を割り当て / 未割当"),
+        ...speakers("範囲の発話に話者を割り当て / 未割当"),
         ...fixed("Shift+←→↑↓", "範囲を伸ばす・縮める"),
         ...fixed("Ctrl+C / Ctrl+X", "コピー / 切り取り"),
         ...fixed("Esc", "選択を解除"),
@@ -101,18 +110,21 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
       ];
     case "boundary":
       return [
-        ...fixed("↑↓ / ドラッグ", "境界を動かす（Shift で 10 ms ずつ）"),
-        ...fixed("←→ / Tab", "隣の境界へ"),
-        ...fixed("Shift+←→", "隣のチャンク境界へ"),
-        ...fixed("Enter", "確定（チャンク境界は前後を再認識）"),
+        ...pair(["boundaryEarlier", "boundaryLater"], "境界を動かす（ドラッグでも）"),
+        ...pair(["boundaryEarlierFine", "boundaryLaterFine"], "10 ms ずつ動かす"),
+        ...pair(["boundaryPrev", "boundaryNext"], "隣の境界へ"),
+        ...pair(["boundaryPrevChunk", "boundaryNextChunk"], "隣のチャンク境界へ"),
+        ...k("boundaryCommit", "確定（チャンク境界は前後を再認識）"),
         ...fixed("Esc", "取消（もう一度で本文へ）"),
-        ...fixed("Ctrl+= / Ctrl+- / Ctrl+0", "拡大 / 縮小 / 元に戻す"),
+        ...k("zoomIn", "拡大"),
+        ...k("zoomOut", "縮小"),
+        ...k("zoomReset", "拡大率を元に戻す"),
         ...k("loopFromCaret", "発話をくり返し再生 / 停止"),
       ];
     case "find":
       return [
-        ...fixed("Enter / F3", "次の一致"),
-        ...fixed("Shift+Enter / Shift+F3", "前の一致"),
+        ...fixed(["Enter", ...bindings.findNext].join(" / "), "次の一致"),
+        ...fixed(["Shift+Enter", ...bindings.findPrev].join(" / "), "前の一致"),
         ...fixed("Esc", "閉じて一致を選ぶ"),
         ...k("searchHistory", "一致の一覧"),
       ];
@@ -122,7 +134,7 @@ export function shortcutHints(context: ShortcutContext, bindings: Bindings): Sho
         ...fixed("↑↓", "選ぶ"),
         ...fixed("Enter", "実行"),
         ...fixed("Del", "提案を却下"),
-        ...fixed("Alt+1〜9 / Alt+0", "話者を割り当て"),
+        ...speakers("話者を割り当て"),
         ...fixed("Esc", "閉じて本文へ"),
       ];
     case "space":

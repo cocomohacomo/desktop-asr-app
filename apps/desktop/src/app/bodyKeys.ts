@@ -18,6 +18,7 @@ import {
   startsComposition,
 } from "./documentSelection.ts";
 import { decideEditKey, keyInput } from "./editKeyPolicy.ts";
+import { shortcutActionFromEvent, type Bindings } from "./keyboardShortcuts.ts";
 import type { StartedSpan } from "./useCaretOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 import type { CaretGoal } from "./verticalCaret.ts";
@@ -66,6 +67,7 @@ function inSegmentText(target: EventTarget | null): boolean {
 /** 本文（発話の外側）のキーとマウスの操作。描画ごとに作り直す。 */
 export function bodyKeys({
   document,
+  bindings,
   readOnly,
   bodyRef,
   crossSelection,
@@ -77,6 +79,7 @@ export function bodyKeys({
   mergeSelection,
 }: {
   document: DocumentView | null;
+  bindings: Bindings;
   readOnly: boolean;
   bodyRef: RefObject<HTMLElement | null>;
   crossSelection: CrossSelection;
@@ -114,23 +117,28 @@ export function bodyKeys({
     // 操作の結果を待つ間の隠し欄・名前欄のキーは、本文の操作にしない。
     if (isFormField(event.target)) return;
     const selection = window.getSelection();
+    const hasRange = Boolean(selection && !selection.isCollapsed);
     const action = decideEditKey({
       surface: "transcript-capture",
       ...keyInput(event, event.nativeEvent.isComposing),
-      hasRange: Boolean(selection && !selection.isCollapsed),
+      hasRange,
       inSegmentText: inSegmentText(event.target),
       inField: isFormField(event.target),
       typing: inSegmentText(event.target),
       readOnly,
-      shortcut: "none",
+      shortcut: shortcutActionFromEvent(event, bindings, ["text", hasRange ? "range" : "caret"]),
       atStart: false,
       atEnd: false,
       keyCode: event.keyCode,
     });
-    if (action.type !== "split" && action.type !== "merge") return;
+    if (action.type !== "break" && action.type !== "split" && action.type !== "merge") return;
+    // 改段落は、直せる発話の中か、発話をまたいで選んでいるときだけ。
+    const editable = event.target instanceof HTMLElement && event.target.isContentEditable;
+    if (action.type === "break" && !editable && !crossSelection.isCross()) return;
     event.preventDefault();
     event.stopPropagation();
-    if (action.type === "merge") mergeSelection();
+    if (action.type === "break") breakAtCaret();
+    else if (action.type === "merge") mergeSelection();
     else splitAtCaret();
   };
 
@@ -207,11 +215,6 @@ export function bodyKeys({
       return;
     }
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter" && !commandKey(event) && crossSelection.isCross()) {
-      event.preventDefault();
-      breakAtCaret();
-      return;
-    }
     const printable = event.key.length === 1 && !commandKey(event);
     // Shift+Delete は切り取り（ブラウザが cut を送る）。
     const erase = event.key === "Backspace" || (event.key === "Delete" && !event.shiftKey);

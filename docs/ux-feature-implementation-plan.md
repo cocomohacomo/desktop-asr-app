@@ -145,7 +145,7 @@
 ### UX-11 第1段（2026-12-11）
 
 - 契約 0.24.0: `KeyBinding { action, keys }`、`SetKeyBindings`、`KeyBindingsChanged`。操作の一覧と既定のキーは UI（`keyboardShortcuts.ts`）が持ち、コアは変更だけを保存する（`ui.keyBindings`）。
-- コア `key_bindings.rs`: 形・競合の確認（64 個まで、1 操作 4 キーまで）と保存。読み込んだ値が規則に合わなければ使わない。
+- コア `key_bindings.rs`: 形の確認（256 個まで、1 操作 4 キーまで）と保存。競合は、効く場所を知っている UI が確かめる。読み込んだ値が規則に合わなければ使わない。
 - UI: `ShortcutSettings`。`comboFromEvent`（⌘ は Ctrl 扱い）、`bindingProblem`（OS 標準・文字入力・競合）、`overridesFrom`（既定との差分）。
 - 試験: コアの単体試験、`keyboardShortcuts.test.ts`、Mock のスナップショット。
 

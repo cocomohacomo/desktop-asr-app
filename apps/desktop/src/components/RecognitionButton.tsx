@@ -9,6 +9,8 @@ export interface RecognitionButtonProps {
   disabledReason?: string;
   /** 文字起こしを始めるキーの表記。 */
   startKeys: string;
+  /** 止めるキーの表記。 */
+  stopKey?: string;
   onCommand: (command: Command) => unknown;
 }
 
@@ -20,6 +22,7 @@ export function RecognitionButton({
   asr,
   disabledReason,
   startKeys,
+  stopKey,
   onCommand,
 }: RecognitionButtonProps) {
   const jobId = asr?.jobId;
@@ -32,7 +35,7 @@ export function RecognitionButton({
         label={
           stopping
             ? "文字起こしを停止しています"
-            : "文字起こしを停止する（ここまでの文字は残り、後で続きから始められます）"
+            : `文字起こしを停止する（ここまでの文字は残り、後で続きから始められます）${stopKey ? `（${stopKey}）` : ""}`
         }
         disabled={stopping}
         onClick={() => void onCommand({ type: "CancelJob", jobId })}

@@ -1,4 +1,12 @@
-import { isBrowserKey } from "./keyboardShortcuts.ts";
+import {
+  isBrowserKey,
+  isCommandCombo,
+  isTypingTarget,
+  resolveBindings,
+  shortcutActionFromEvent,
+  type AppAction,
+} from "./keyboardShortcuts.ts";
+import { toggleThemeMode } from "../components/AppHeader.tsx";
 import {
   CONTRACT_VERSION,
   type Command,
@@ -6,7 +14,7 @@ import {
   type RejectCode,
   type StatusView,
 } from "@desktop-asr/contract";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -29,7 +37,7 @@ import { startupPhase } from "./startupPhase.ts";
 import { runSaveFlow } from "./saveFlow.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
-import { useModalFocus } from "./useModalFocus.ts";
+import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
 import { saveThenClose } from "./closeFlow.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
@@ -129,15 +137,24 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (ok) next();
     });
   };
-  // 読み込み直しや印刷など、ブラウザの部品のキーで画面を失わないようにする（編集画面は自前で止める）。
+  const bindings = useMemo(() => resolveBindings(session.keyBindings), [session.keyBindings]);
+  const appCommandRef = useRef<(action: AppAction) => void>(() => {});
+  // 編集画面のほかでも、どの画面でも効く操作のキーを受ける（編集画面は自前で受ける）。
+  // 読み込み直しや印刷など、ブラウザの部品のキーで画面を失わないようにもする。
   useEffect(() => {
     if (screen === "editor") return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isBrowserKey(event)) event.preventDefault();
+      if (event.defaultPrevented) return;
+      const action = shortcutActionFromEvent(event, bindings, ["app"]);
+      const typing = isTypingTarget(event.target) && !isCommandCombo(event);
+      if (action !== "none" && !typing && !event.isComposing && !openModal()) {
+        event.preventDefault();
+        if (!event.repeat) appCommandRef.current(action as AppAction);
+      } else if (isBrowserKey(event)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [screen]);
+  }, [screen, bindings]);
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
     return backend.onCloseRequested(async () => {
@@ -495,6 +512,50 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     editingName: session.project?.name ?? "無題",
   };
 
+  const newProject = () => {
+    void runGuarded({ type: "NewProject" }).then((result) => {
+      if (result.status === "accepted") setScreen("editor");
+    });
+  };
+  const importMedia = (kind: MediaKind) => {
+    setScreen("home");
+    chooseMedia(kind);
+  };
+  /** どの画面でも効く操作。編集画面からは、打っている途中の文字を先に文書へ入れる。 */
+  const runAppCommand = (action: AppAction) => {
+    switch (action) {
+      case "home":
+        return afterDrafts(() => setScreen("home"));
+      case "backToEditor":
+        if (editingFile) setScreen("editor");
+        return;
+      case "openProject":
+        return afterDrafts(openProject);
+      case "newProject":
+        return afterDrafts(newProject);
+      case "newRecording":
+        if (!recordingActive(recordingState)) afterDrafts(startRecording);
+        return;
+      case "importAudio":
+        return afterDrafts(() => importMedia("audio"));
+      case "importVideo":
+        return afterDrafts(() => importMedia("video"));
+      case "importBatch":
+        return afterDrafts(() => importMedia("batch"));
+      case "openBatch":
+        return afterDrafts(workspaceNav.onBatch);
+      case "openVoiceprints":
+        return afterDrafts(() => workspaceNav.onLibrary("voiceprints"));
+      case "openDictionaries":
+        return afterDrafts(() => workspaceNav.onLibrary("dictionaries"));
+      case "openSettings":
+        return workspaceNav.onLibrary("settings");
+      case "toggleTheme":
+        return toggleThemeMode();
+    }
+  };
+  appCommandRef.current = runAppCommand;
+
   const returnToEditor =
     hasProject || returnScreen === "editor"
       ? () => setScreen("editor")
@@ -556,11 +617,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                   }
                 : null,
             onStartRecording: startRecording,
-            onNewProject: () => {
-              void runGuarded({ type: "NewProject" }).then((result) => {
-                if (result.status === "accepted") setScreen("editor");
-              });
-            },
+            onNewProject: newProject,
             onChooseMedia: chooseMedia,
             onDropPaths: (paths) => {
               if (paths.length > 0) void acceptMedia(paths);
@@ -620,6 +677,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
           onStartRecording={startRecording}
+          onAppCommand={runAppCommand}
         />
       )}
 

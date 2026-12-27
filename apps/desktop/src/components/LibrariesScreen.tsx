@@ -42,6 +42,7 @@ import { loadPartialRate, savePartialRate } from "../app/typewriter.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
 import { SHOW_SPEAKERS_KEY } from "../app/displayPrefs.ts";
 import { loadTimelineZoom, saveTimelineZoom } from "../app/timelineView.ts";
+import { keysLabel, resolveBindings } from "../app/keyboardShortcuts.ts";
 import styles from "./LibrariesScreen.module.css";
 import ws from "./WorkspaceCards.module.css";
 import {
@@ -335,7 +336,7 @@ export function LibrariesScreen({
                 声紋の登録
               </h2>
               <p className={ws.cardText}>
-                編集画面で発話にキャレットを置き、Ctrl+Space のコマンドメニューの「声紋を登録」から確認して登録します。
+                編集画面で発話にキャレットを置き、コマンドメニュー（{keysLabel(resolveBindings(keyBindings), "commandMenu")}）の「声紋を登録」から確認して登録します。
               </p>
               {onReturnToEditor && (
                 <Button className={ws.cardAction} onClick={onReturnToEditor}>
