@@ -1,6 +1,6 @@
 import type { Command, CommandResult, DocumentView } from "@desktop-asr/contract";
 import { useState, type RefObject } from "react";
-import { planSpeakerRename, type SpeakerChange, type SpeakerRenamePlan } from "./speakerRename.ts";
+import { halfWidthDigits, planSpeakerRename, type SpeakerChange, type SpeakerRenamePlan } from "./speakerRename.ts";
 
 /** ほかの発話もまとめて変えるかを確かめる、話者名の変更。 */
 export interface PendingRename {
@@ -34,7 +34,9 @@ export function useSpeakerCommands({
     });
   };
 
-  const createAndAssign = async (segmentIds: string[], name: string) => {
+  const createAndAssign = async (segmentIds: string[], typed: string) => {
+    // コアが付ける名前（全角の数字は半角）で、作った話者を探す。
+    const name = halfWidthDigits(typed.trim());
     const created = await run({ type: "CreateSpeaker", name });
     if (created.status === "rejected") return;
     // 作った話者の id は文書の更新で届く。

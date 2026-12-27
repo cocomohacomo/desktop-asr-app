@@ -2,6 +2,7 @@ import type { DocumentView } from "@desktop-asr/contract";
 import { useMemo, useState, type ReactNode } from "react";
 import type { SelectionRecognition } from "../app/bodyEditing.ts";
 import { areAdjacent } from "../app/paragraphJoin.ts";
+import { halfWidthDigits } from "../app/speakerRename.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
@@ -233,8 +234,9 @@ export function CommandMenu(props: CommandMenuProps) {
     disabled: editBlock,
     run: () => props.onAssign(null),
   });
-  const typed = filter.trim();
-  if (typed !== "" && !document.speakers.some((s) => s.name.trim().toLowerCase() === query)) {
+  const typed = halfWidthDigits(filter.trim());
+  const same = (name: string) => halfWidthDigits(name.trim()).toLowerCase() === typed.toLowerCase();
+  if (typed !== "" && !document.speakers.some((s) => same(s.name))) {
     items.push({
       key: "sp-create",
       section: "話者を割り当て",
