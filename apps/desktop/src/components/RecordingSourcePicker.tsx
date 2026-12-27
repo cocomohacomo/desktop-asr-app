@@ -238,7 +238,7 @@ function SignalIndicator({ backend, kind }: { backend: Backend; kind: SourceKind
             key={i}
             className={styles.bar}
             style={{
-              height: `${state === "sound" ? Math.max(18, Math.min(100, level * 100 * weight + 12)) : 18}%`,
+              transform: `scaleY(${state === "sound" ? Math.max(0.18, Math.min(1, level * weight + 0.12)) : 0.18})`,
             }}
           />
         ))}

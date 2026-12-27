@@ -147,10 +147,11 @@
 
 .bar {
   flex: 1;
-  min-height: 3px;
+  height: 100%;
   border-radius: 2px;
   background: var(--text-muted);
-  transition: height 90ms linear;
+  /* 絶えず動くので、配置をやり直さずに済む変形で伸び縮みさせる。 */
+  transform-origin: bottom;
 }
 
 .signal-sound .bar {

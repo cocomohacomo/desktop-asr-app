@@ -169,6 +169,18 @@ fn status_where(rx: &Receiver<CoreEvent>, pred: impl Fn(&StatusView) -> bool) ->
     }
 }
 
+/// 録音の進みを待つ。進みだけの変化は状態の通知を間引くので、購読し直して今の状態を見る。
+fn progress_where(handle: &CoreHandle, pred: impl Fn(&StatusView) -> bool) -> StatusView {
+    for _ in 0..500 {
+        let status = status_where(&subscribe(handle), |_| true);
+        if pred(&status) {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("録音が進みません");
+}
+
 fn reject_code(result: &CommandResult) -> Option<RejectCode> {
     match result {
         CommandResult::Rejected { code, .. } => Some(*code),
@@ -288,7 +300,7 @@ fn records_persists_recognizes_and_stops() {
         Some(RejectCode::Locked)
     );
     // 1 秒分が永続化されるまで待つ。
-    let status = status_where(&rx, |s| {
+    let status = progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     assert!(status.recording.captured_until >= status.recording.persisted_until);
@@ -330,7 +342,7 @@ fn final_times_use_the_recording_rate() {
     let Setup { handle, rx, .. } = setup("times");
     let (tx, view_rx) = mpsc::channel();
     handle.execute(Command::StartRecording);
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
@@ -355,7 +367,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
         handle, rx, fail, ..
     } = setup("lost");
     handle.execute(Command::StartRecording);
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.captured_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     fail.store(true, Ordering::Release);
@@ -378,7 +390,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
         &rx,
         |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingAutoResumed"),
     );
-    let status = status_where(&rx, |s| {
+    let status = progress_where(&handle, |s| {
         s.recording.state == RecordingState::Recording
             && s.recording.captured_until.map(|p| p.0) > Some(u64::from(RECORDED) * 3 / 2)
     });
@@ -405,7 +417,7 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
         |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInputLost"),
     );
     // 認識に渡せなくても録音は 1 秒分すべて永続化される。
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
@@ -496,7 +508,7 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
         handle.execute(Command::StartRecording),
         CommandResult::Accepted
     );
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     assert_eq!(
