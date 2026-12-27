@@ -70,6 +70,7 @@ import { formatDateTime } from "../app/format.ts";
 import { TIMELINE_ZOOM_PX_PER_SEC } from "../app/timelineView.ts";
 import type { Backend } from "../backend/index.ts";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
+import type { SettingsPathKind } from "../app/pathKinds.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
@@ -114,7 +115,7 @@ export interface AsrSettingsPaneProps {
   /** アプリ管理 DB のバックアップ。 */
   appDbBackups?: AppDbBackupsView | null;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
-  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPath?: (kind: SettingsPathKind) => Promise<string | null>;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
   /** 画面いっぱいに置く（ワークスペースの設定）。左に分類、右に 1 列の設定。閉じるボタンを出さない。 */
@@ -701,6 +702,105 @@ function ChangeHistorySettings({
   );
 }
 
+/**
+ * ファイルへの書き出しと取り込みの行（設定・キーの割り当て）。
+ * 右下の知らせは設定のパネルに隠れるので、結果はこの行の下にも出す。
+ */
+function FileTransferRow({
+  label,
+  desc,
+  kinds,
+  commands,
+  replaces = 0,
+  askPath,
+  onCommand,
+}: {
+  label: string;
+  desc: string;
+  /** 書き出し・取り込みで選ぶファイルの種類。 */
+  kinds: [SettingsPathKind, SettingsPathKind];
+  /** 書き出し・取り込みのコマンド。 */
+  commands: ["ExportSettings", "ImportSettings"] | ["ExportKeyBindings", "ImportKeyBindings"];
+  /** 取り込むと置き換わる、今の変更の数（あれば確かめる）。 */
+  replaces?: number;
+  askPath: AsrSettingsPaneProps["askPath"];
+  onCommand: AsrSettingsPaneProps["onCommand"];
+}) {
+  /** 取り込むファイル（置き換えてよいか確かめている）。 */
+  const [pending, setPending] = useState<string | null>(null);
+  const [result, setResult] = useState<{ message: string; failed: boolean } | null>(null);
+  const run = async (type: (typeof commands)[number], path: string, done: string) => {
+    setPending(null);
+    const answer = await onCommand({ type, path });
+    setResult(
+      answer.status === "rejected"
+        ? { message: answer.message, failed: true }
+        : { message: done, failed: false },
+    );
+  };
+  const pick = async (kind: SettingsPathKind) => {
+    setPending(null);
+    setResult(null);
+    return askPath?.(kind);
+  };
+  return (
+    <Row
+      label={label}
+      desc={desc}
+      control={
+        <div className={styles.buttons}>
+          <Button
+            disabled={!askPath}
+            onClick={() =>
+              void pick(kinds[0]).then((path) => {
+                if (path) void run(commands[0], path, `書き出しました: ${path}`);
+              })
+            }
+          >
+            書き出し
+          </Button>
+          <Button
+            disabled={!askPath}
+            onClick={() =>
+              void pick(kinds[1]).then((path) => {
+                if (!path) return;
+                if (replaces > 0) setPending(path);
+                else void run(commands[1], path, "取り込みました");
+              })
+            }
+          >
+            取り込み
+          </Button>
+        </div>
+      }
+      below={
+        pending ? (
+          <div className={styles.confirm} role="alert">
+            <span>今の変更 {replaces} 個は、取り込む内容に置き換わります。</span>
+            <Button
+              variant="primary"
+              autoFocus
+              onClick={() => void run(commands[1], pending, "取り込みました")}
+            >
+              置き換える
+            </Button>
+            <Button onClick={() => setPending(null)}>やめる</Button>
+          </div>
+        ) : (
+          result && (
+            <span
+              className={[styles.desc, result.failed ? styles.failed : ""].join(" ")}
+              role={result.failed ? "alert" : "status"}
+            >
+              {result.message}
+            </span>
+          )
+        )
+      }
+    />
+  );
+}
+
 /** 設定の分類（ワークスペースの設定の左の一覧）。 */
 type Category =
   | "all"
@@ -1099,39 +1199,30 @@ export function AsrSettingsPane({
         defaultOpen={false}
         info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
-        <div className={styles.panelBody}>
-          <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
-        </div>
+        <FileTransferRow
+          label="キーの書き出し・取り込み"
+          desc="変更したキーだけをファイルに保存して、別の PC へ移せます。"
+          kinds={["exportKeyBindings", "importKeyBindings"]}
+          commands={["ExportKeyBindings", "ImportKeyBindings"]}
+          replaces={keyBindings?.length ?? 0}
+          askPath={askPath}
+          onCommand={onCommand}
+        />
+        <ShortcutSettings
+          layout={page ? "page" : "panel"}
+          overrides={keyBindings ?? []}
+          onCommand={onCommand}
+        />
       </Section>
 
       <Section category="data" defaultOpen={false}>
-        <Row
+        <FileTransferRow
           label="設定の書き出し・取り込み"
-          desc="設定をファイルに保存して、別の PC へ移せます。"
-          control={
-            <div className={styles.buttons}>
-              <Button
-                disabled={!askPath}
-                onClick={() => {
-                  void askPath?.("exportSettings").then((path) => {
-                    if (path) void onCommand({ type: "ExportSettings", path });
-                  });
-                }}
-              >
-                書き出し
-              </Button>
-              <Button
-                disabled={!askPath}
-                onClick={() => {
-                  void askPath?.("importSettings").then((path) => {
-                    if (path) void onCommand({ type: "ImportSettings", path });
-                  });
-                }}
-              >
-                取り込み
-              </Button>
-            </div>
-          }
+          desc="認識の設定・ホットワード・辞書をファイルに保存して、別の PC へ移せます。声紋は入りません。キーの割り当ては「キーボードショートカット」から別に書き出します。"
+          kinds={["exportSettings", "importSettings"]}
+          commands={["ExportSettings", "ImportSettings"]}
+          askPath={askPath}
+          onCommand={onCommand}
         />
         <Row
           label="アプリ管理 DB のバックアップ"

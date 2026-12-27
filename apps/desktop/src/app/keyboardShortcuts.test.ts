@@ -125,6 +125,15 @@ describe("keyboardShortcuts", () => {
     expect(overridesFrom(resolveBindings())).toEqual([]);
   });
 
+  it("取り込んだファイルの固定のキーと知らない操作は使わない", () => {
+    const bindings = resolveBindings([
+      { action: "save", keys: ["Ctrl+C", "Ctrl+K"] },
+      { action: "unknownAction", keys: ["Alt+Q"] },
+    ]);
+    expect(bindings.save).toEqual(["Ctrl+K"]);
+    expect(overridesFrom(bindings)).toEqual([{ action: "save", keys: ["Ctrl+K"] }]);
+  });
+
   it("既定の割り当てに、同時に効く操作どうしの重なりが無い", () => {
     const bindings = resolveBindings();
     for (const def of SHORTCUT_ACTIONS) {

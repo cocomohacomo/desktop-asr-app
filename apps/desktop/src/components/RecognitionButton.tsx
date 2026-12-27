@@ -31,7 +31,7 @@ export function RecognitionButton({
     return (
       <IconButton
         icon={CircleStop}
-        outlined
+          text="認識停止" main
         label={
           stopping
             ? "文字起こしを停止しています"
@@ -45,6 +45,7 @@ export function RecognitionButton({
   return (
     <IconButton
       icon={Captions}
+          text="文字起こし" main
       label={
         disabledReason ??
         `${asr?.resumable ? "続きから文字起こし" : "文字起こし"}（${startKeys}）`

@@ -63,6 +63,7 @@ export function EditorHeaderControls({
     <>
       <IconButton
         icon={recording ? Square : Mic}
+          text={recording ? "録音停止" : "録音"} main
         label={withKey(
           recording
             ? "録音を止める（止めた後は新しい文書で録音します。続けて録るには一時停止）"
@@ -73,7 +74,6 @@ export function EditorHeaderControls({
               }）`,
           bindings.toggleRecording[0],
         )}
-        outlined
         tone="recording"
         pressed={recording}
         disabled={readOnly || (!recording && (asrRunning || saving))}
@@ -85,8 +85,8 @@ export function EditorHeaderControls({
       {recording && (
         <IconButton
           icon={paused ? Play : Pause}
+          text={paused ? "録音再開" : "一時停止"} main
           label={withKey(paused ? "録音を再開する" : "録音を一時停止する", bindings.pauseRecording[0])}
-          outlined
           tone="recording"
           pressed={paused}
           disabled={paused && waitingDevice}
@@ -100,6 +100,7 @@ export function EditorHeaderControls({
       {onOpenMiniWindow && (
         <IconButton
           icon={PictureInPicture2}
+          text="ミニ画面"
           label={withKey("録音のミニウィンドウを開く（常に手前に表示）", bindings.openMiniWindow[0])}
           onClick={onOpenMiniWindow}
         />

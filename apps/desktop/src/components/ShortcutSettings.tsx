@@ -1,5 +1,5 @@
 import type { Command, CommandResult, KeyBinding } from "@desktop-asr/contract";
-import { Keyboard, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Keyboard, X } from "lucide-react";
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   FIXED_SHORTCUTS,
@@ -26,6 +26,8 @@ export interface ShortcutSettingsProps {
   /** 保存済みの変更（既定から変えた操作だけ）。 */
   overrides: KeyBinding[];
   onCommand: (command: Command) => Promise<CommandResult>;
+  /** 置く場所。`bar` は画面下のキー操作、`panel` は歯車のパネル、`page` はワークスペースの設定。 */
+  layout?: "bar" | "panel" | "page";
 }
 
 /** 1 つの操作に割り当てられるキーの数（コアの検査と同じ）。 */
@@ -105,6 +107,7 @@ function CaptureButton({
 export function ShortcutSettings({
   overrides,
   onCommand,
+  layout = "bar",
 }: ShortcutSettingsProps) {
   const bindings = useMemo(() => resolveBindings(overrides), [overrides]);
   const [query, setQuery] = useState("");
@@ -116,6 +119,9 @@ export function ShortcutSettings({
   const [problem, setProblem] = useState<
     (BindingProblem & { action?: ShortcutAction; combo?: string; add?: boolean }) | null
   >(null);
+
+  /** 開け閉めを変えた分類。狭いパネルでは最初は閉じておく（探すとき・絞り込むときは全部開く）。 */
+  const [toggled, setToggled] = useState<ReadonlySet<ShortcutCategory>>(new Set());
 
   const save = async (next: Bindings) => {
     const result = await onCommand({
@@ -182,8 +188,21 @@ export function ShortcutSettings({
     ),
   })).filter(({ rows, fixed }) => rows.length + fixed.length > 0);
 
+  const narrowed = show !== "all" || q !== "" || Boolean(pressed);
+  const isOpen = (category: ShortcutCategory) =>
+    layout === "bar" || narrowed || (layout === "page") !== toggled.has(category);
+  const toggle = (category: ShortcutCategory) =>
+    setToggled((current) => {
+      const next = new Set(current);
+      if (!next.delete(category)) next.add(category);
+      return next;
+    });
+
   return (
-    <section className={styles.root} aria-label="キーボードショートカット">
+    <section
+      className={[styles.root, layout === "bar" ? styles.bar : styles.settings, layout === "page" ? styles.page : ""].join(" ")}
+      aria-label="キーボードショートカット"
+    >
       <div className={styles.toolbar}>
         {pressed === "" ? (
           <CaptureButton
@@ -206,11 +225,10 @@ export function ShortcutSettings({
             onChange={(e) => setQuery(e.target.value)}
           />
         )}
-        <IconButton
-          icon={Keyboard}
-          label="キーを押して探す"
-          onClick={() => setPressed("")}
-        />
+        <Button onClick={() => setPressed("")}>
+          <Keyboard size={14} aria-hidden="true" />
+          キーを押して探す
+        </Button>
         <select
           className={styles.category}
           aria-label="表示する操作"
@@ -259,8 +277,27 @@ export function ShortcutSettings({
       {groups.length === 0 && <p className={styles.empty}>当てはまる操作がありません</p>}
       {groups.map(({ category, rows, fixed }) => (
         <div key={category} className={styles.group}>
-          <h3 className={styles.heading}>{category}</h3>
-          <ul className={styles.list}>
+          <h3 className={styles.heading}>
+            {layout === "bar" || narrowed ? (
+              category
+            ) : (
+              <button
+                type="button"
+                className={styles.toggle}
+                aria-expanded={isOpen(category)}
+                onClick={() => toggle(category)}
+              >
+                {isOpen(category) ? (
+                  <ChevronDown size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={14} aria-hidden="true" />
+                )}
+                {category}
+                <span className={styles.count}>{rows.length + fixed.length}</span>
+              </button>
+            )}
+          </h3>
+          {isOpen(category) && <ul className={styles.list}>
             {rows.map((def) => (
               <ShortcutRow
                 key={def.action}
@@ -297,12 +334,16 @@ export function ShortcutSettings({
             ))}
             {fixed.map((f) => (
               <li key={f.keys} className={styles.row}>
-                <span className={styles.label}>{f.label}</span>
-                <kbd className={styles.keys}>{f.keys}</kbd>
-                <span className={styles.fixed}>固定</span>
+                <Label text={f.label} />
+                <span className={styles.keys}>
+                  <kbd className={styles.key}>{f.keys}</kbd>
+                </span>
+                <span className={styles.actions}>
+                  <span className={styles.fixed}>固定</span>
+                </span>
               </li>
             ))}
-          </ul>
+          </ul>}
         </div>
       ))}
     </section>
@@ -333,12 +374,9 @@ function ShortcutRow({
   const full = keys.length >= MAX_KEYS;
   return (
     <li className={styles.row}>
-      <span className={styles.label}>
-        {def.label}
-        {def.when && <span className={styles.when}>{WHEN_LABEL[def.when]}</span>}
-      </span>
+      <Label text={def.label} where={def.when && WHEN_LABEL[def.when]} />
       <span className={styles.keys}>
-        {keys.length === 0 && <span className={styles.fixed}>なし</span>}
+        {keys.length === 0 && !capture && <span className={styles.fixed}>なし</span>}
         {keys.map((key) => (
           <kbd
             key={key}
@@ -358,28 +396,54 @@ function ShortcutRow({
           </kbd>
         ))}
       </span>
-      {capture || (
-        <>
-          <Button
-            disabled={full}
-            title={full ? `1 つの操作に割り当てられるキーは ${MAX_KEYS} つまでです` : undefined}
-            aria-label={`${def.label}にキーを追加`}
-            onClick={() => onCapture(true)}
+      <span className={styles.actions}>
+        {capture || (
+          <>
+            {keys.length > 0 && (
+              <button
+                type="button"
+                className={styles.action}
+                aria-label={`${def.label}のキーを変更`}
+                onClick={() => onCapture(false)}
+              >
+                変更
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.action}
+              disabled={full}
+              title={full ? `1 つの操作に割り当てられるキーは ${MAX_KEYS} つまでです` : undefined}
+              aria-label={`${def.label}にキーを${keys.length > 0 ? "追加" : "割り当て"}`}
+              onClick={() => onCapture(true)}
+            >
+              {keys.length > 0 ? "追加" : "割り当て"}
+            </button>
+          </>
+        )}
+        {changed && !capture && (
+          <button
+            type="button"
+            className={styles.action}
+            aria-label={`${def.label}を既定に戻す`}
+            onClick={onReset}
           >
-            追加
-          </Button>
-          {keys.length > 0 && (
-            <Button onClick={() => onCapture(false)} aria-label={`${def.label}のキーを変更`}>
-              変更
-            </Button>
-          )}
-        </>
-      )}
-      {changed && (
-        <Button aria-label={`${def.label}を既定に戻す`} onClick={onReset}>
-          既定
-        </Button>
-      )}
+            既定に戻す
+          </button>
+        )}
+      </span>
     </li>
+  );
+}
+
+/** 操作の名前と、その下の補足（効く場所と、名前の後ろの括弧の中）。 */
+function Label({ text, where }: { text: string; where?: string }) {
+  const [, name, note] = /^(.+?)（(.+)）$/.exec(text) ?? [null, text, ""];
+  const desc = [where && `効く場所: ${where}`, note].filter(Boolean).join("。");
+  return (
+    <span className={styles.label}>
+      <span className={styles.name}>{name}</span>
+      {desc && <span className={styles.desc}>{desc}</span>}
+    </span>
   );
 }

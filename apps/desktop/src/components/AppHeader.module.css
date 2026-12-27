@@ -67,11 +67,41 @@
   white-space: nowrap;
 }
 
+/* 操作の名前を出す幅が足りなければ、題名より名前を優先する（題名はファイル名のヒントにも出る）。 */
+.header:not([data-title="on"]) .projectTitle {
+  display: none;
+}
+
+.header[data-title="compact"] .project {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header[data-title="compact"] .controls {
+  padding-right: 4px;
+}
+
+.header[data-title="compact"] .title,
+.header[data-title="compact"] .scroller {
+  gap: 4px;
+}
+
+.header[data-title="compact"] .scroller {
+  mask-image: none;
+}
+
+.header[data-title="compact"] button[aria-label]:not(:has(> [data-command-text="main"])) {
+  width: 25px;
+}
+
 .save {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
+  /* 「保存済み」と「未保存」が入れ替わっても、隣の操作を動かさない。 */
+  min-width: 5em;
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
 }

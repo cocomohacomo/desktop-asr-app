@@ -48,6 +48,21 @@
   min-width: 0;
 }
 
+/* 「再生」と「一時停止」が入れ替わっても、隣のボタンを動かさない。 */
+:global([data-command-labels="all"]) .play,
+:global([data-command-labels="main"]) .play {
+  min-width: 50px;
+}
+
+/* 詰めて出すとき（useHeaderLabels）。文字のある選択からは絵を省く。 */
+:global([data-title="compact"]) .bar {
+  column-gap: 4px;
+}
+
+:global([data-title="compact"]) .segment svg {
+  display: none;
+}
+
 .group {
   display: inline-flex;
   align-items: center;

@@ -686,6 +686,8 @@ impl Core {
             } => self.add_dictionary_term(&dictionary_id, term, alias),
             Command::ExportSettings { path } => self.export_settings(&path),
             Command::ImportSettings { path } => self.import_settings(&path),
+            Command::ExportKeyBindings { path } => self.export_key_bindings(&path),
+            Command::ImportKeyBindings { path } => self.import_key_bindings(&path),
             Command::UpdateDictionaryTerm {
                 dictionary_id,
                 original,

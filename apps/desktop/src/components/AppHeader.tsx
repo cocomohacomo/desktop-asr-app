@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { resolvedScheme } from "../app/appearance.ts";
 import { getUiPrefs as getPrefs, updateUiPrefs, useUiPrefs } from "../app/uiPrefs.ts";
+import { useHeaderLabels } from "../app/useHeaderLabels.ts";
 import { IconButton } from "./IconButton.tsx";
 import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import styles from "./AppHeader.module.css";
@@ -104,6 +105,7 @@ export function AppHeader({
   onToggleShortcuts,
   onCopyAll,
 }: AppHeaderProps) {
+  const headerRef = useHeaderLabels();
   const prefs = useUiPrefs();
   const dark = resolvedScheme(prefs) === "dark";
   const copyHint = useShortcutHint("全文をコピー（内容は設定 › コピーと書き出し）", "copyAll");
@@ -129,11 +131,12 @@ export function AppHeader({
     "redo",
   );
   return (
-    <header className={styles.header}>
-      <IconButton icon={House} label={homeHint} onClick={onGoHome} />
+    <header ref={headerRef} className={styles.header}>
+      <IconButton icon={House}
+          text="ホーム" main label={homeHint} onClick={onGoHome} />
       <span className={styles.divider} aria-hidden="true" />
       {/* 案件名・保存状態・録音と再生の操作。入りきらないときは横にスクロールする（ホイールでも動く）。 */}
-      <div className={styles.scroller} onWheel={scrollSideways}>
+      <div className={styles.scroller} data-header-scroller="" onWheel={scrollSideways}>
       <div className={styles.title}>
         <h1 className={styles.project} title={projectTitle ? `${projectTitle}（${projectName}）` : projectName}>
           {projectName}
@@ -144,7 +147,8 @@ export function AppHeader({
           </span>
         )}
         {onShowInfo && (
-          <IconButton icon={Info} label={infoHint} onClick={onShowInfo} />
+          <IconButton icon={Info}
+          text="情報" label={infoHint} onClick={onShowInfo} />
         )}
         <span
           className={`${styles.save} ${styles[saveState] ?? ""}`}
@@ -164,12 +168,14 @@ export function AppHeader({
       <div className={styles.actions}>
         <IconButton
           icon={Undo2}
+          text="元に戻す"
           label={undoHint}
           disabled={!canUndo || saving || readOnly}
           onClick={onUndo}
         />
         <IconButton
           icon={Redo2}
+          text="やり直し"
           label={redoHint}
           disabled={!canRedo || saving || readOnly}
           onClick={onRedo}
@@ -177,6 +183,7 @@ export function AppHeader({
         <span className={styles.divider} aria-hidden="true" />
         <IconButton
           icon={Save}
+          text="保存" main
           label={
             readOnly
               ? "読み取り専用のため上書き保存できません"
@@ -190,6 +197,7 @@ export function AppHeader({
         {onSaveAs && (
           <IconButton
             icon={FilePen}
+          text="別名保存"
             label={saveAsHint}
             disabled={saving}
             onClick={onSaveAs}
@@ -198,6 +206,7 @@ export function AppHeader({
         {onExport && (
           <IconButton
             icon={Download}
+          text="書き出し" main
             label={exportHint}
             onClick={onExport}
           />
@@ -205,12 +214,14 @@ export function AppHeader({
         {onCopyAll && (
           <IconButton
             icon={ClipboardCopy}
+          text="全文コピー"
             label={copyHint}
             onClick={onCopyAll}
           />
         )}
         <IconButton
           icon={Search}
+          text="検索" main
           label={`本文内を検索・置換${searchKeys}`}
           pressed={searchOpen}
           aria-expanded={searchOpen}
@@ -218,22 +229,26 @@ export function AppHeader({
         />
         <IconButton
           icon={Focus}
+          text="集中"
           label={focusHint}
           pressed={prefs.focusMode}
           onClick={() => updateUiPrefs({ focusMode: !prefs.focusMode })}
         />
         <IconButton
           icon={dark ? Sun : Moon}
+          text={dark ? "ライト" : "ダーク"}
           label={themeHint}
           onClick={toggleThemeMode}
         />
         <IconButton
           icon={Keyboard}
+          text="キー"
           label={listHint}
           onClick={onToggleShortcuts}
         />
         <IconButton
           icon={Settings}
+          text="設定" main
           label={settingsHint}
           pressed={settingsOpen}
           aria-expanded={settingsOpen}

@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.51.0: キーの割り当てだけのファイル。`ExportKeyBindings { path }` は既定から変えた割り当てを JSON（`format = "desktop-asr-key-bindings"`, `version = 1`）へ書き、`ImportKeyBindings { path }` は今の変更と置き換える（`KeyBindingsChanged` と `Notice`: `keyBindingsExported`・`keyBindingsImported`。違う種類・新しい版・規則に合わない内容は `InvalidSetting` で何も変えない）。`ExportSettings` には入らない。
+
 契約 v0.50.0: チャンクの端の移動・結合と再認識・カーソルの時刻（ADR-0002 I-19・I-20）。`MoveChunkBoundary { baseDocRevision, chunkId, edge: start | end, to }` は端を動かし、変わった発話を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。音声認識が使えなければ境界だけを動かし `boundaryNotRecognized`）。`JoinIntoChunk { baseDocRevision, segmentIds }` は選んだ発話とチャンクを 1 つにして再認識する。どちらも結果を含めて 1 回の Undo で戻る。`LocateText { at }` には `TextLocated { at, position }` で応える（時刻の無い文字は手前の時刻のある文字、発話の末尾は次の発話の始まり）。画面は再生位置を追わない。
 
 契約 v0.49.0: 分割とチャンクの連動・選択範囲の再認識（ADR-0002 I-16〜I-18）。`SplitSegment`・`BreakParagraph` は境界に掛かるチャンクも分け、両側を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。失敗は `splitRecognitionFailed`）。時刻の無い文字では近くの時刻で分け、`SplitTimeUndetermined` は使える時刻がひとつも無いときだけ。`JoinParagraph`・`MergeSegments` は一緒に分けたチャンクも戻す（分けた発話が 1 つに戻ると ID は新しくなる）。`ReRecognizeSelection { baseDocRevision, from, to }` は選んだ文字だけを認識し直す。発話ループの対象が編集で無くなっても再生を止めず、鳴っている所の発話を続ける（`playbackTargetRemoved` は廃止）。

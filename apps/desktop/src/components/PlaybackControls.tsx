@@ -76,25 +76,30 @@ export function PlaybackControls({
       <span className={styles.group}>
         <IconButton
           icon={RotateCcw}
+          text="戻る"
           label={withKey("3 秒戻る", keys.back)}
           disabled={disabled}
           onClick={() => onSeekBy(-3)}
         />
         <IconButton
           icon={playing ? Pause : Play}
+          text={playing ? "一時停止" : "再生"} main
           pressed={playing}
           label={withKey(playing ? "一時停止" : mode === "paused" ? "再開" : "再生", keys.play)}
           disabled={disabled}
+          className={styles.play}
           onClick={onTogglePlay}
         />
         <IconButton
           icon={RotateCw}
+          text="進む"
           label={withKey("3 秒進む", keys.forward)}
           disabled={disabled}
           onClick={() => onSeekBy(3)}
         />
         <IconButton
           icon={Square}
+          text="停止"
           label={withKey("停止（位置を戻す）", keys.stop)}
           disabled={disabled || mode === "stop"}
           onClick={() => void onCommand({ type: "SetPlaybackMode", mode: "stop" })}

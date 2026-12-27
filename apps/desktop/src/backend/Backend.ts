@@ -20,6 +20,8 @@ export type PathKind =
   | "saveProject"
   | "exportSettings"
   | "importSettings"
+  | "exportKeyBindings"
+  | "importKeyBindings"
   | "exportFile";
 
 /** フォルダの中の 1 項目（アプリのファイル選択ウィンドウで並べる）。 */

@@ -3,7 +3,7 @@
 //! - 形式は JSON（`format = "desktop-asr-settings"`, `version = 1`）。ASR 設定（英語認識・正文化・
 //!   話者識別・用語の候補）、ホットワード、辞書（共通辞書と追加辞書の語）を入れる。
 //! - 声紋（ライブラリの暗号化ストア、PC・ユーザーに結び付く）、プロジェクトの設定（.vdoc の中）、
-//!   バックアップの設定は入れない。
+//!   バックアップの設定、キーの割り当て（`key_bindings` が別のファイルにする）は入れない。
 //! - 取り込みは全体を確かめてから、1 つのトランザクションで消さずに合わせる。設定の値は置き換え、
 //!   ホットワードは足し、辞書は名前で合わせて語を足す（`Store::import`）。
 //! - ファイルは小さいので、コアのスレッドで読み書きする（16 MiB まで）。
@@ -76,13 +76,16 @@ struct TermPart {
 }
 
 /// 拒否（コマンドの結果）。
-type Rejection = (CommandResult, Vec<CoreEvent>);
+pub(crate) type Rejection = (CommandResult, Vec<CoreEvent>);
 
-fn rejected(code: RejectCode, message: impl Into<String>) -> (CommandResult, Vec<CoreEvent>) {
+pub(crate) fn rejected(
+    code: RejectCode,
+    message: impl Into<String>,
+) -> (CommandResult, Vec<CoreEvent>) {
     (CommandResult::rejected(code, message), Vec::new())
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = std::path::PathBuf::from(temp);
@@ -92,7 +95,12 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn read_file(path: &Path) -> Result<SettingsFile, Rejection> {
+/// 書き出したファイルを読み、種類（`format`）と版を確かめる。
+pub(crate) fn read_versioned<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    format: &str,
+    version: u32,
+) -> Result<T, Rejection> {
     let size = std::fs::metadata(path)
         .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?
         .len();
@@ -110,15 +118,15 @@ fn read_file(path: &Path) -> Result<SettingsFile, Rejection> {
             "設定のファイルではありません（JSON として読めません）。",
         )
     })?;
-    if value.get("format").and_then(|f| f.as_str()) != Some(FORMAT) {
+    if value.get("format").and_then(|f| f.as_str()) != Some(format) {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            "このアプリの設定のファイルではありません。",
+            "この取り込みで使うファイルではありません（設定とキーの割り当ては別のファイルです）。",
         ));
     }
     match value.get("version").and_then(serde_json::Value::as_u64) {
-        Some(v) if v == u64::from(VERSION) => {}
-        Some(v) if v > u64::from(VERSION) => {
+        Some(v) if v == u64::from(version) => {}
+        Some(v) if v > u64::from(version) => {
             return Err(rejected(
                 RejectCode::InvalidSetting,
                 format!("新しい版（{v}）のアプリで書き出した設定です。アプリを更新してください。"),
@@ -246,7 +254,7 @@ impl Core {
                     level: NoticeLevel::Info,
                     code: "settingsExported".into(),
                     message: format!(
-                        "設定を書き出しました（辞書 {} 個。声紋は含みません）。",
+                        "設定を書き出しました（辞書 {} 個。声紋とキーの割り当ては含みません）。",
                         file.dictionaries.len()
                     ),
                 }],
@@ -260,7 +268,7 @@ impl Core {
 
     /// `ImportSettings`。
     pub fn import_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
-        let mut file = match read_file(Path::new(path)) {
+        let mut file = match read_versioned::<SettingsFile>(Path::new(path), FORMAT, VERSION) {
             Ok(file) => file,
             Err(rejection) => return rejection,
         };

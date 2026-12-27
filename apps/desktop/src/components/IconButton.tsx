@@ -7,6 +7,10 @@ export interface IconButtonProps
   icon: LucideIcon;
   /** 読み上げ・ツールチップの名前（必須）。 */
   label: string;
+  /** アイコンの下に出す短い名前（編集画面のヘッダーだけ。幅に応じて `useHeaderLabels` が出し分ける）。 */
+  text?: string;
+  /** 狭くなっても最後まで名前を残す主な操作。 */
+  main?: boolean;
   /** 押した状態（切り替え）。 */
   pressed?: boolean;
   /** 枠つき（録音などの主な操作）。 */
@@ -15,10 +19,12 @@ export interface IconButtonProps
   size?: number;
 }
 
-/** 28×28 のアイコンだけのボタン（ui-library.pen の Icon button）。 */
+/** 28×28 のアイコンのボタン（ui-library.pen の Icon button）。`text` があれば、その下に短い名前を出せる。 */
 export function IconButton({
   icon: Icon,
   label,
+  text,
+  main = false,
   pressed,
   outlined = false,
   tone = "default",
@@ -47,6 +53,11 @@ export function IconButton({
       {...rest}
     >
       <Icon size={size} strokeWidth={1.75} aria-hidden />
+      {text && (
+        <span className={styles.text} data-command-text={main ? "main" : "sub"} aria-hidden="true">
+          {text}
+        </span>
+      )}
     </button>
   );
 }

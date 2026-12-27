@@ -14,6 +14,7 @@ import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
 import { BODY_SIZE_MAX, BODY_SIZE_MIN, getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
+import type { SettingsPathKind } from "./pathKinds.ts";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
@@ -82,7 +83,7 @@ export interface MainEditorProps {
   noticeBadge?: ReactNode;
   backend: Backend;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
-  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPath?: (kind: SettingsPathKind) => Promise<string | null>;
   /** 書き出し先を選ぶ（書き込める Backend のとき）。 */
   askExportPath?: AskExportPath;
   session: DocumentSession;

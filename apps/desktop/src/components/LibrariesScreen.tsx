@@ -14,6 +14,7 @@ import type {
   VoiceprintBackupView,
   VoiceprintLibraryView,
 } from "@desktop-asr/contract";
+import type { SettingsPathKind } from "../app/pathKinds.ts";
 import { formatDateTime } from "../app/format.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { downloadBytes } from "../app/download.ts";
@@ -138,7 +139,7 @@ export interface LibrariesScreenProps {
   /** プロジェクトが開いているとき、編集画面へ戻る。 */
   onReturnToEditor?: () => void;
   askPath: (
-    kind: "exportSettings" | "importSettings",
+    kind: SettingsPathKind,
   ) => Promise<string | null>;
   /** 声紋のバックアップを作る・戻すときのパスフレーズ。やめたら null。 */
   askPassphrase: (purpose: "backup" | "restore") => Promise<string | null>;

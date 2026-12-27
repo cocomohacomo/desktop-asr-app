@@ -33,5 +33,31 @@
 
 .recording {
   color: var(--state-recording);
-  border-color: var(--state-recording);
+}
+
+.recording.pressed {
+  background: color-mix(in srgb, var(--state-recording) 14%, transparent);
+}
+
+/* 名前つき: アイコンと名前を 1 つの面で囲む。出すかどうかはヘッダーの幅で決まる。 */
+.text {
+  display: none;
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+:global([data-command-labels="all"]) .button:has(.text),
+:global([data-command-labels="main"]) .button:has(> [data-command-text="main"]) {
+  flex-direction: column;
+  gap: 2px;
+  width: auto;
+  min-width: 34px;
+  height: 36px;
+  padding: 0 4px;
+}
+
+:global([data-command-labels="all"]) .text,
+:global([data-command-labels="main"]) .text[data-command-text="main"] {
+  display: block;
 }

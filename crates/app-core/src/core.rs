@@ -798,6 +798,8 @@ impl Core {
             | Command::DeleteDictionaryTerm { .. }
             | Command::ExportSettings { .. }
             | Command::ImportSettings { .. }
+            | Command::ExportKeyBindings { .. }
+            | Command::ImportKeyBindings { .. }
             | Command::SetChangeHistorySettings { .. }
             | Command::SetDictionaryCategories { .. }
             | Command::TransferDictionaryTerms { .. }

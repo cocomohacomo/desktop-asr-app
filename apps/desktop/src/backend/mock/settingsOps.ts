@@ -851,6 +851,33 @@ export function handleSettingsCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "ExportKeyBindings") {
+    mutators.emitAll([
+      {
+        type: "Notice",
+        level: "info",
+        code: "keyBindingsExported",
+        message: `キーの割り当てを書き出しました: ${command.path}`,
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ImportKeyBindings") {
+    // ファイルは読めないので、決まった中身を取り込んだことにする。
+    bundle.keyBindings = [{ action: "saveAs", keys: ["Ctrl+Shift+S"] }];
+    mutators.emitAll([
+      { type: "KeyBindingsChanged", bindings: structuredClone(bundle.keyBindings) },
+      {
+        type: "Notice",
+        level: "info",
+        code: "keyBindingsImported",
+        message: `キーの割り当てを取り込みました: ${command.path}`,
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
   if (command.type === "ImportSettings") {
     mutators.emitAll([
       {

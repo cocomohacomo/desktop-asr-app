@@ -674,6 +674,15 @@ export function resolveBindings(
   for (const o of overrides) {
     if (o.action in out) out[o.action as ShortcutAction] = [...o.keys];
   }
+  // 取り込んだファイルに固定のキー（コピー・文字の入力など）があっても、割り当てない。
+  for (const o of overrides) {
+    if (!(o.action in out)) continue;
+    const action = o.action as ShortcutAction;
+    out[action] = out[action].filter((key) => {
+      const problem = bindingProblem(out, action, key);
+      return !problem || Boolean(problem.taken);
+    });
+  }
   return out;
 }
 

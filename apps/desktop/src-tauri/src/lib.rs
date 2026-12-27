@@ -561,6 +561,15 @@ async fn choose_paths(
             .set_title("設定の取り込み元")
             .add_filter("設定（.json）", &["json"])
             .blocking_pick_file()),
+        "exportKeyBindings" => one(dialog
+            .set_title("キーの割り当ての書き出し先")
+            .add_filter("キーの割り当て（.json）", &["json"])
+            .set_file_name(suggested.unwrap_or_else(|| "vdoc-keys.json".into()))
+            .blocking_save_file()),
+        "importKeyBindings" => one(dialog
+            .set_title("キーの割り当ての取り込み元")
+            .add_filter("キーの割り当て（.json）", &["json"])
+            .blocking_pick_file()),
         "exportFile" => {
             let name = suggested.unwrap_or_else(|| "書き出し.txt".into());
             let dialog = dialog.set_title("書き出し先");

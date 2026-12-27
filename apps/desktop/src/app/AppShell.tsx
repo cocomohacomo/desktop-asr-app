@@ -66,6 +66,8 @@ const PATH_KINDS = {
   saveAs: "saveProject",
   exportSettings: "exportSettings",
   importSettings: "importSettings",
+  exportKeyBindings: "exportKeyBindings",
+  importKeyBindings: "importKeyBindings",
   batchPaths: "batchAudio",
   batchOutput: "batchOutput",
   relocate: "relocateAudio",

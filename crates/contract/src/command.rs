@@ -637,8 +637,17 @@ pub enum Command {
         dictionary_id: String,
         term: String,
     },
-    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定は含めない）。
+    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定・キーの割り当ては含めない）。
     ExportSettings {
+        path: String,
+    },
+    /// キーの割り当て（既定から変えたものだけ）を JSON のファイルへ書き出す。`ExportSettings` とは別のファイル。
+    ExportKeyBindings {
+        path: String,
+    },
+    /// 書き出したファイルのキーの割り当てに置き換える。規則に合わなければ何も変えない。
+    /// 結果は `KeyBindingsChanged` と `Notice`（`keyBindingsImported`）で届く。
+    ImportKeyBindings {
         path: String,
     },
     /// 開いているプロジェクトの音声を WAV で書き出す（W1-2）。原本が WAV ならそのままの写し、
