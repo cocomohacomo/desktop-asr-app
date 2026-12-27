@@ -169,13 +169,57 @@ const TranscriptSegment = memo(function TranscriptSegment({
   );
 });
 
-/** 1 行に入る文字数の見当。まだ画面に出していない段落の高さを見積もるのに使う。 */
+/** 1 行に入る文字数の見当。まだ画面に出していないまとまりの高さを見積もるのに使う。 */
 const CHARS_PER_LINE = 45;
 
-function linesStyle(segments: readonly SegmentView[]): CSSProperties {
+function lineCount(segments: readonly SegmentView[]): number {
   const chars = segments.reduce((sum, segment) => sum + segment.text.length, 0);
-  return { "--lines": Math.max(1, Math.ceil(chars / CHARS_PER_LINE)) } as CSSProperties;
+  return Math.max(1, Math.ceil(chars / CHARS_PER_LINE));
 }
+
+const linesStyle = (lines: number, gaps = 0) =>
+  ({ "--lines": lines, "--gaps": gaps }) as CSSProperties;
+
+type ParagraphProps = Parameters<typeof TranscriptParagraph>[0];
+
+/** 段落のまとまり（表示を省く単位）。中の段落に関わる値が変わったときだけ描き直す。 */
+export const ParagraphBlock = memo(function ParagraphBlock({
+  paragraphs,
+  editingParagraph,
+  currentSegmentId,
+  ...rest
+}: Omit<ParagraphProps, "paragraph" | "editingName"> & {
+  paragraphs: readonly Paragraph[];
+  /** 名前欄を開いている段落（このまとまりに無ければ null）。 */
+  editingParagraph: string | null;
+}) {
+  const lines = paragraphs.reduce((sum, p) => sum + lineCount(p.segments), 0);
+  return (
+    <div
+      className={[
+        styles.paragraphBlock,
+        editingParagraph === null ? "" : styles.blockEditing,
+      ].join(" ")}
+      style={linesStyle(lines, paragraphs.length)}
+      {...{ [ROW_GROUP_ATTR]: "" }}
+    >
+      {paragraphs.map((paragraph) => (
+        <TranscriptParagraph
+          key={paragraph.id}
+          {...rest}
+          paragraph={paragraph}
+          editingName={editingParagraph === paragraph.id}
+          currentSegmentId={
+            currentSegmentId !== null &&
+            paragraph.segments.some((segment) => segment.id === currentSegmentId)
+              ? currentSegmentId
+              : null
+          }
+        />
+      ))}
+    </div>
+  );
+});
 
 /** 段落 1 つ（見出し・話者名・発話）。 */
 export const TranscriptParagraph = memo(function TranscriptParagraph({
@@ -223,13 +267,10 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
       className={[
         styles.paragraph,
         editingName ? styles.paragraphEditing : "",
-        blocks.length > 1 ? styles.longParagraph : "",
       ]
         .filter(Boolean)
         .join(" ")}
       data-paragraph={paragraph.id}
-      style={linesStyle(paragraph.segments)}
-      {...(blocks.length > 1 ? {} : { [ROW_GROUP_ATTR]: "" })}
     >
       {paragraph.heading && (
         <button
@@ -317,7 +358,7 @@ export const TranscriptParagraph = memo(function TranscriptParagraph({
             className={blocks.length > 1 ? styles.lineBlock : undefined}
             style={
               blocks.length > 1
-                ? linesStyle(paragraph.segments.slice(start, blocks[block + 1]))
+                ? linesStyle(lineCount(paragraph.segments.slice(start, blocks[block + 1])))
                 : undefined
             }
             {...(blocks.length > 1 ? { [ROW_GROUP_ATTR]: "" } : {})}

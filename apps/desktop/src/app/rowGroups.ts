@@ -1,5 +1,5 @@
 /**
- * 見えていない間は配置を省くまとまり（段落。長い段落では行のまとまり）の印。
+ * 見えていない間は配置を省くまとまり（段落のまとまり。長い段落では、その中の行のまとまりも）の印。
  *
  * 省かれているまとまりの中の発話の位置を読むと、その場で配置を計算させてしまう。まとまりそのものの
  * 位置は計算なしで読めるので、画面の高さから発話を探すときは、先にまとまりを探してから中を見る。
@@ -25,13 +25,22 @@ export function rowGroupAt(
   indexOf: ReadonlyMap<string, number>,
   y: number,
 ): { start: number; end: number } {
-  const groups = body.querySelectorAll<HTMLElement>(`[${ROW_GROUP_ATTR}]`);
-  const at = firstNot(0, groups.length, (i) => groups[i]!.getBoundingClientRect().bottom <= y);
-  const startOf = (i: number) => {
-    const id = groups[i]?.querySelector<HTMLElement>("[data-segment]")?.dataset.segment;
-    return (id === undefined ? undefined : indexOf.get(id)) ?? indexOf.size;
+  const all = [...body.querySelectorAll<HTMLElement>(`[${ROW_GROUP_ATTR}]`)];
+  const outer = all.filter((group) => !group.parentElement?.closest(`[${ROW_GROUP_ATTR}]`));
+  const find = (groups: readonly HTMLElement[]) =>
+    firstNot(0, groups.length, (i) => groups[i]!.getBoundingClientRect().bottom <= y);
+  const startOf = (group: HTMLElement | undefined) => {
+    const id = group?.querySelector<HTMLElement>("[data-segment]")?.dataset.segment;
+    return id === undefined ? undefined : indexOf.get(id);
   };
-  return { start: startOf(at), end: startOf(at + 1) };
+  const at = find(outer);
+  const start = startOf(outer[at]) ?? indexOf.size;
+  const end = startOf(outer[at + 1]) ?? indexOf.size;
+  const inner = [...(outer[at]?.querySelectorAll<HTMLElement>(`[${ROW_GROUP_ATTR}]`) ?? [])];
+  if (inner.length === 0) return { start, end };
+  // 長い段落の行のまとまり。あいだに短い段落が挟まることもあるので、1 つ前の始まりから見る。
+  const near = find(inner);
+  return { start: startOf(inner[near - 1]) ?? start, end: startOf(inner[near + 1]) ?? end };
 }
 
 /** まとまりの中の配置が、いま省かれているか。中の要素で確かめる（まとまり自身は省かれない）。 */

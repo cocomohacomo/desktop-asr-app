@@ -6,6 +6,7 @@ function body(groups: string[][]) {
   const elements = groups.map((ids, i) => ({
     getBoundingClientRect: () => ({ bottom: i * 25 + 20 }),
     querySelector: () => ({ dataset: { segment: ids[0] } }),
+    querySelectorAll: () => [],
   }));
   return { querySelectorAll: () => elements } as unknown as ParentNode;
 }

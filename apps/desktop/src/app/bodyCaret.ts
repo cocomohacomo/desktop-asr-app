@@ -258,10 +258,9 @@ function toWord(host: HTMLElement, selection: Selection, direction: -1 | 1): voi
   const step = wordStep(texts.join(""), breaks, from, direction);
   const next = step?.at ?? null;
   if (next === null) {
-    const sibling =
-      direction > 0 ? paragraph.nextElementSibling : paragraph.previousElementSibling;
-    const near = sibling ? segmentHosts(sibling) : [];
-    const target = direction > 0 ? near[0] : near.at(-1);
+    const root = paragraph.closest("[data-transcript-body]");
+    const all = root ? segmentHosts(root) : [];
+    const target = all[all.indexOf(direction > 0 ? hosts.at(-1)! : hosts[0]!) + direction];
     if (target?.isContentEditable) placeCaret(target, direction > 0 ? "start" : "end");
     return;
   }

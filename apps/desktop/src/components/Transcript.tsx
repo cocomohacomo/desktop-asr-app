@@ -33,7 +33,12 @@ import {
 } from "../app/documentSelection.ts";
 import { DEFAULT_LINE_HEIGHT } from "../app/lineHeight.ts";
 import { paragraphJoin } from "../app/paragraphJoin.ts";
-import { buildParagraphs, reuseParagraphs, type Paragraph } from "../app/paragraphs.ts";
+import {
+  buildParagraphs,
+  paragraphBlocks,
+  reuseParagraphs,
+  type Paragraph,
+} from "../app/paragraphs.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import { DEFAULT_PARTIAL_RATE } from "../app/typewriter.ts";
 import { rememberCaret, type UndoCaret } from "../app/undoCarets.ts";
@@ -50,7 +55,7 @@ import type { CaretGoal } from "../app/verticalCaret.ts";
 import { BREAK_SPEAKER_ATTR } from "./paintTextRuns.ts";
 import { SuggestionPopover, useSuggestionPopover } from "./SuggestionPopover.tsx";
 import {
-  TranscriptParagraph,
+  ParagraphBlock,
   stableActions,
   type TranscriptActions,
 } from "./TranscriptParagraph.tsx";
@@ -380,20 +385,28 @@ export function Transcript({
     [segments, names],
   );
   paragraphsRef.current = paragraphs;
-  const segmentList = paragraphs.map((paragraph) => (
-    <TranscriptParagraph
-      key={paragraph.id}
-      paragraph={paragraph}
+  const blocksRef = useRef<readonly (readonly Paragraph[])[]>([]);
+  const blocks = useMemo(() => paragraphBlocks(blocksRef.current, paragraphs), [paragraphs]);
+  blocksRef.current = blocks;
+  const segmentList = blocks.map((block, i) => (
+    <ParagraphBlock
+      // 最初のまとまりは、先頭の段落が入れ替わっても作り直さない。
+      key={i === 0 ? "first" : block[0]!.id}
+      paragraphs={block}
       names={names}
       speakers={speakerList}
       colors={speakerColors}
       showSpeakers={showSpeakers}
       readOnly={readOnly}
-      editingName={nameEditing.editingParagraph === paragraph.id}
+      editingParagraph={
+        block.some((paragraph) => paragraph.id === nameEditing.editingParagraph)
+          ? nameEditing.editingParagraph
+          : null
+      }
       selected={selected}
       currentSegmentId={
         currentSegmentId !== null &&
-        paragraph.segments.some((segment) => segment.id === currentSegmentId)
+        block.some((p) => p.segments.some((segment) => segment.id === currentSegmentId))
           ? currentSegmentId
           : null
       }

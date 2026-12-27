@@ -95,6 +95,32 @@ export function lineBlockStarts(segments: readonly { id: string }[]): number[] {
   return starts;
 }
 
+/** 段落のまとまり 1 つの、段落の数の目安。 */
+const PARAGRAPH_BLOCK = 16;
+
+/**
+ * 段落を十数個ずつのまとまりに分ける（見た目は変わらない）。
+ *
+ * 段落が 1 つずつ並んでいると、見えていない段落の中を省いても、並びをたどる手間が画面の描き直しの
+ * たびに段落の数だけかかる。分ける位置は、行のまとまりと同じ理由で段落の ID だけで決める。
+ * 前と中身の同じまとまりは前のものを返し、描き直さずに済ませる。
+ */
+export function paragraphBlocks(
+  previous: readonly (readonly Paragraph[])[],
+  paragraphs: readonly Paragraph[],
+): (readonly Paragraph[])[] {
+  const blocks: Paragraph[][] = [];
+  paragraphs.forEach((paragraph, i) => {
+    if (i === 0 || hashOf(paragraph.id) % PARAGRAPH_BLOCK === 0) blocks.push([]);
+    blocks.at(-1)!.push(paragraph);
+  });
+  const before = new Map(previous.map((block) => [block[0]!.id, block]));
+  return blocks.map((block) => {
+    const old = before.get(block[0]!.id);
+    return old?.length === block.length && old.every((p, i) => p === block[i]) ? old : block;
+  });
+}
+
 /**
  * 作り直した段落のうち、前と中身の同じものを前のものへ置き換える。
  * 文書が更新されても、変わっていない段落を描き直さずに済ませるため（発話の同一性は applyPatch が保つ）。

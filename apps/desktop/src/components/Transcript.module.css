@@ -33,20 +33,21 @@
   padding: 0 20px 0 0;
 }
 
-/* 見えていない段落（長い段落では行のまとまり）は、配置も描画もしない。画面の外の発話まで毎回
+/* 見えていない段落のまとまり（長い段落では行のまとまりも）は、配置も描画もしない。画面の外の発話まで毎回
    扱うと、録音中の細かな描き直しが発話の数に比例して重くなり、長い録音で画面が止まる。
    一度も出していない高さは文字数からの見当で、出した後は実際の高さを使う。 */
-.paragraph,
+.paragraphBlock,
 .lineBlock {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto calc(var(--lines, 1) * var(--line-height) * 1em);
+  contain-intrinsic-block-size: auto calc((var(--lines) * var(--line-height) + var(--gaps) * (var(--line-height) - 1)) * 1em);
   /* 外へはみ出す枠（フォーカスの輪）を切らない。 */
   overflow-clip-margin: 4px;
 }
 
-/* 中のまとまりごとに省く段落と、候補の一覧が下へはみ出す名前の編集中は、段落ごとには省かない。 */
-.longParagraph,
-.paragraphEditing {
+/* 名前欄を編集中のまとまり: 候補の一覧が下へはみ出すので、切らずに後ろのまとまりより前に出す。 */
+.blockEditing {
+  position: relative;
+  z-index: 3;
   content-visibility: visible;
 }
 

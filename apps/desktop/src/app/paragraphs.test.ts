@@ -4,6 +4,7 @@ import {
   buildParagraphs,
   lineBlockStarts,
   needsSpaceBetween,
+  paragraphBlocks,
   reuseParagraphs,
   segmentSpeakerKey,
 } from "./paragraphs.ts";
@@ -163,5 +164,29 @@ describe("lineBlockStarts", () => {
     const before = heads(list);
     const added = [...list.slice(0, 500), { id: "new" }, ...list.slice(500)];
     expect(heads(added).filter((id) => id !== "new")).toEqual(before);
+  });
+});
+
+describe("paragraphBlocks", () => {
+  const paragraph = (i: number) => ({
+    id: `p-${i}`,
+    speakerId: null,
+    label: "",
+    segments: [seg(`p-${i}`, "あ", [])],
+    spaceBefore: [false],
+  });
+  const list = Array.from({ length: 1700 }, (_, i) => paragraph(i));
+
+  it("すべての段落を、順番どおりに小さなまとまりへ分ける", () => {
+    const blocks = paragraphBlocks([], list);
+    expect(blocks.flat()).toEqual(list);
+    expect(blocks.length).toBeGreaterThan(60);
+    expect(blocks.length).toBeLessThan(180);
+  });
+
+  it("段落が増えたまとまりだけが新しくなる", () => {
+    const before = paragraphBlocks([], list);
+    const after = paragraphBlocks(before, [...list.slice(0, 800), paragraph(9999), ...list.slice(800)]);
+    expect(before.filter((block) => !after.includes(block)).length).toBe(1);
   });
 });
