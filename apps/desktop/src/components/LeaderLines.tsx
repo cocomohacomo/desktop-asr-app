@@ -14,7 +14,7 @@ import {
   speakerColorIndex,
   timelineY,
 } from "../app/timelineView.ts";
-import { firstNot, rowGroupAt } from "../app/rowGroups.ts";
+import { firstNot, isSkipped, ROW_GROUP_ATTR, rowGroupAt } from "../app/rowGroups.ts";
 import type React from "react";
 import { flushSync } from "react-dom";
 import { TIMELINE_SCROLLED_EVENT } from "./Timeline.tsx";
@@ -267,12 +267,25 @@ export function LeaderLines({
       const b = body.getBoundingClientRect();
       const t = tl.getBoundingClientRect();
       const next: Line[] = [];
+      let shown: HTMLElement | null | undefined;
       for (
         let i = firstSegmentBelow(body, segments, indexOf, b.top);
         i < segments.length && next.length < MAX_LINES;
         i += 1
       ) {
         const segment = segments[i]!;
+        const group = window.document
+          .getElementById(`segment-${segment.id}`)
+          ?.closest<HTMLElement>(`[${ROW_GROUP_ATTR}]`);
+        if (group && group !== shown && isSkipped(group)) {
+          // まだ表示されていない（離れた所へ移った直後）。中を読むと 1 つずつ配置を計算させて
+          // 移動が遅くなるので飛ばす。表示されたら知らせが来て引き直す。
+          if (group.getBoundingClientRect().top > b.bottom) break;
+          const last = [...group.querySelectorAll<HTMLElement>("[data-segment]")].at(-1);
+          i = Math.max(i, indexOf.get(last?.dataset.segment ?? "") ?? i);
+          continue;
+        }
+        shown = group;
         const box = segmentBox(segment.id);
         if (!box) continue;
         if (box.top > b.bottom) break;
@@ -358,12 +371,16 @@ export function LeaderLines({
       attributes: true,
       attributeFilter: ["style", "class"],
     });
+    // 省かれていた段落が表示された。
+    const onShown = () => api.schedule();
+    body.addEventListener("contentvisibilityautostatechange", onShown);
     const fonts = window.document.fonts;
     const onFonts = () => api.schedule();
     fonts?.addEventListener?.("loadingdone", onFonts);
     return () => {
       body.removeEventListener("scroll", onText);
       tl.removeEventListener("scroll", onLine);
+      body.removeEventListener("contentvisibilityautostatechange", onShown);
       resize.disconnect();
       reflow.disconnect();
       mutation.disconnect();

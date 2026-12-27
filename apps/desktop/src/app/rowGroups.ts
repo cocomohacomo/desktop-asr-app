@@ -33,3 +33,9 @@ export function rowGroupAt(
   };
   return { start: startOf(at), end: startOf(at + 1) };
 }
+
+/** まとまりの中の配置が、いま省かれているか。中の要素で確かめる（まとまり自身は省かれない）。 */
+export function isSkipped(group: HTMLElement): boolean {
+  const inside = group.querySelector<HTMLElement>("[data-segment]");
+  return inside?.checkVisibility?.({ contentVisibilityAuto: true }) === false;
+}
