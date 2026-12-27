@@ -2,6 +2,7 @@
 //!
 //! どの操作も、結果が不変条件を満たさない場合は失敗を返し、入力文書を変更しない（全体ロールバック）。
 
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -199,9 +200,10 @@ pub fn merge_segments(
     }));
 
     let mut doc = document.with_parts(document.chunks().to_vec(), segments, lineage)?;
+    let origins = split_origins(document);
     for at in sources
         .windows(2)
-        .filter_map(|pair| split_boundary(document, pair[0], pair[1]))
+        .filter_map(|pair| split_boundary(document, &origins, pair[0], pair[1]))
     {
         doc = merge_chunks_at(&doc, at, ids)?;
     }
@@ -260,28 +262,48 @@ fn cut_chunk(
     true
 }
 
-/// 発話の分割で作った発話・Chunkの、分ける前のID（分けたものでなければ自分）。
-fn split_origin(document: &TranscriptDocument, id: Id16) -> Id16 {
-    let mut id = id;
-    // 系譜は古い順に並ぶので、新しいほうから1回たどればよい。
-    // 結果は [発話, 発話]・[発話, 発話, Chunk, Chunk]・[Chunk, Chunk] のどれかで、元はその半分。
-    for record in document.lineage().iter().rev() {
-        if record.kind != LineageKind::SegmentSplit {
-            continue;
+/// 発話の分割で作った発話・Chunkから、分ける前のIDを引く表（分けたものでなければ載せない）。
+/// 同じ元から分けたものどうしを結合したものも、その元から分けたものとして扱う
+/// （2 か所で分けて順につなげ直しても、最初の境界まで戻せるようにする）。
+fn split_origins(document: &TranscriptDocument) -> HashMap<Id16, Id16> {
+    let mut origins: HashMap<Id16, Id16> = HashMap::new();
+    for record in document.lineage() {
+        let origin = |id: &Id16| origins.get(id).copied().unwrap_or(*id);
+        match record.kind {
+            // 結果は [発話, 発話]・[発話, 発話, Chunk, Chunk]・[Chunk, Chunk] のどれかで、元はその半分。
+            LineageKind::SegmentSplit => {
+                let from: Vec<Id16> = record.source_ids.iter().map(origin).collect();
+                for (&result, &from) in record
+                    .result_ids
+                    .iter()
+                    .zip(from.iter().flat_map(|id| [id, id]))
+                {
+                    origins.insert(result, from);
+                }
+            }
+            LineageKind::SegmentMerge | LineageKind::ChunkMerge => {
+                let mut from = record.source_ids.iter().map(origin);
+                if let (Some(first), Some(&result)) = (from.next(), record.result_ids.first())
+                    && from.all(|id| id == first)
+                {
+                    origins.insert(result, first);
+                }
+            }
+            LineageKind::ReRecognition => {}
         }
-        let source = record
-            .result_ids
-            .iter()
-            .position(|&result| result == id)
-            .and_then(|at| record.source_ids.get(at / 2));
-        id = source.copied().unwrap_or(id);
     }
-    id
+    origins
+}
+
+/// `a` と `b` が、同じものを分けてできたか。
+fn same_origin(origins: &HashMap<Id16, Id16>, a: Id16, b: Id16) -> bool {
+    origins.get(&a).unwrap_or(&a) == origins.get(&b).unwrap_or(&b)
 }
 
 /// `left` と `right` の間にある、発話の分割と一緒に作ったChunkの境界。無ければ `None`。
 fn split_boundary(
     document: &TranscriptDocument,
+    origins: &HashMap<Id16, Id16>,
     left: &Segment,
     right: &Segment,
 ) -> Option<SamplePosition> {
@@ -292,9 +314,8 @@ fn split_boundary(
             .find(|c| c.range.contains(segment.range().start()))
     };
     let (before, after) = (at(left)?, at(right)?);
-    (before.range.end() == after.range.start()
-        && split_origin(document, before.id.0) == split_origin(document, after.id.0))
-    .then_some(after.range.start())
+    (before.range.end() == after.range.start() && same_origin(origins, before.id.0, after.id.0))
+        .then_some(after.range.start())
 }
 
 /// 選択Segmentを、文書順で連続するグループに分ける（16.22 #13: 非連続の間を暗黙に結合しない）。
@@ -580,16 +601,20 @@ fn hull(segments: &[Arc<Segment>]) -> SampleRange {
 /// - 選択が複数のChunkにまたがれば、選んだ発話とChunkをそれぞれ1つに結合する（[`join_into_chunk`]）。
 /// - 端の近くに時刻のある文字が無ければ、文字の割合で見積もる（I-22）。音の長さが足りなければ何も変えない。
 /// - 選んだ発話は、中身が同じものも新しい `Arc` にする（この操作の Undo に含める）。
+/// - 位置を見積もった端があれば、最後の値を真にする。
 pub fn extract_chunk(
     document: &TranscriptDocument,
     from: TextPosition,
     to: TextPosition,
     ids: &mut dyn IdSource,
-) -> DomainResult<(TranscriptDocument, Vec<SegmentId>)> {
+) -> DomainResult<(TranscriptDocument, Vec<SegmentId>, bool)> {
     let Some((first, start, last, end)) = selected_segments(document, from, to)? else {
         return fail(ErrorKind::MergeTooFew, "切り出す文字を選んでください。");
     };
-    let split = |document: &TranscriptDocument, at: TextPosition, ids: &mut dyn IdSource| {
+    let mut estimated = false;
+    let mut split = |document: &TranscriptDocument, at: TextPosition, ids: &mut dyn IdSource| {
+        // 後ろの端を分けると、前の端の近くに時刻のある文字が無くなることもあるので、分けるたびに確かめる。
+        estimated |= needs_estimated_split(document, at);
         let (_, segment) = locate(document, at)?;
         let undetermined = || {
             fail(
@@ -632,13 +657,13 @@ pub fn extract_chunk(
     let touched = doc.chunks().iter().filter(|c| c.range.intersects(&range));
     if touched.count() > 1 {
         let (joined, id) = join_into_chunk(&doc, &chosen, ids)?;
-        return Ok((joined, vec![id]));
+        return Ok((joined, vec![id], estimated));
     }
     let mut segments = doc.segments().to_vec();
     for segment in &mut segments[first..=last] {
         *segment = Arc::new(segment.as_ref().clone());
     }
-    Ok((doc.with_segments(segments)?, chosen))
+    Ok((doc.with_segments(segments)?, chosen, estimated))
 }
 
 /// Chunkの端。
@@ -795,6 +820,8 @@ fn move_text(
             .iter()
             .position(|c| c.alignment.is_some_and(|a| a.start >= to))
     };
+    // 手で直した文字が移った先も、手で直した発話として扱う（後の自動の再認識で消さない）。
+    let mut moved = false;
     let mut head = before.map(from);
     let mut tail = after.map(from);
     if let (Some(head), Some(tail)) = (&mut head, &mut tail) {
@@ -802,6 +829,7 @@ fn move_text(
             if let Some(cut) = first_after(head) {
                 let speaker = tail[0].speaker;
                 let moving = head.split_off(cut.max(1));
+                moved = !moving.is_empty();
                 tail.splice(..0, moving.into_iter().map(|c| received(c, speaker)));
             }
         } else if tail
@@ -809,6 +837,7 @@ fn move_text(
             .any(|c| c.alignment.is_some_and(|a| a.start < to))
         {
             let cut = first_after(tail).unwrap_or(tail.len() - 1);
+            moved = cut > 0;
             let speaker = head[head.len() - 1].speaker;
             head.extend(tail.drain(..cut).map(|c| received(c, speaker)));
         }
@@ -856,7 +885,14 @@ fn move_text(
             )
         })
         .transpose()?;
-    Ok((new_before, new_after))
+    let (from_edited, to_edited) = (
+        before.is_some_and(Segment::is_edited),
+        after.is_some_and(Segment::is_edited),
+    );
+    Ok((
+        new_before.map(|s| s.mark_edited(moved && !earlier && to_edited)),
+        new_after.map(|s| s.mark_edited(moved && earlier && from_edited)),
+    ))
 }
 
 /// 隣の発話から移ってきた文字: 受け取る側の話者にし、段落の印は外す。
@@ -1215,10 +1251,11 @@ pub fn join_paragraph(
     let (Some(before), Some(after)) = (previous, joined.segment(first)) else {
         return Ok(joined);
     };
-    let Some(boundary) = split_boundary(&joined, before, after) else {
+    let origins = split_origins(&joined);
+    let Some(boundary) = split_boundary(&joined, &origins, before, after) else {
         return Ok(joined);
     };
-    if split_origin(&joined, before.id().0) == split_origin(&joined, first.0) {
+    if same_origin(&origins, before.id().0, first.0) {
         return Ok(merge_segments(&joined, &[before.id(), first], ids)?.document);
     }
     // もともと別の発話なら、改段落で分けたChunkだけを戻す。

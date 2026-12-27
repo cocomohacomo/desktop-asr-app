@@ -10,8 +10,8 @@ use domain::testing::{
     SequentialIdSource, aligned, c, chunk, doc, range, s, seg, sp, standard, texts, with_speakers,
 };
 use domain::{
-    CharAlignment, ErrorKind, LineageKind, RepresentativeSpeaker, Segment, SpeakerSpan,
-    TextPosition, TimePrecision, TranscriptChar,
+    CharAlignment, ErrorKind, LineageKind, RepresentativeSpeaker, SamplePosition, Segment,
+    SpeakerSpan, TextPosition, TimePrecision, TranscriptChar,
 };
 use std::sync::Arc;
 
@@ -701,6 +701,11 @@ fn 改段落で発話と一緒にchunkも分かれ_つなげると両方が戻�
     let once = join_paragraph(&twice, &[last.segment], None, &mut ids).unwrap();
     assert_eq!(chunk_ranges(&once), chunk_ranges(&split));
     assert_eq!(texts(&once), "あい|うえ|かきくけ");
+    // 残った最初の境目も、つなげ直した発話から戻せる。
+    let joined = once.segments()[1].id();
+    let none = join_paragraph(&once, &[joined], None, &mut ids).unwrap();
+    assert_eq!(chunk_ranges(&none), chunk_ranges(&d));
+    assert_eq!(texts(&none), texts(&d));
     let all: Vec<_> = twice.segments().iter().map(|s| s.id()).collect();
     let merged = merge_segments(&twice, &all, &mut ids).unwrap().document;
     // 認識が作った境界（4000）は残す。
@@ -819,7 +824,7 @@ fn 離れたchunkも間の無音ごと1つに結合する() {
 fn 選択を1つのchunkに切り出すと離れたchunkも結合し_選択の外は残る() {
     let d = with_gap();
     let mut ids = SequentialIdSource::default();
-    let (cut, chosen) = extract_chunk(&d, at(1, 2), at(2, 2), &mut ids).unwrap();
+    let (cut, chosen, _) = extract_chunk(&d, at(1, 2), at(2, 2), &mut ids).unwrap();
     assert_eq!(texts(&cut), "ab|cdef|gh");
     assert_eq!(cut.segments()[1].id(), chosen[0]);
     assert_eq!(cut.chunks().len(), 3);
@@ -836,7 +841,7 @@ fn 選択を1つのchunkに切り出すと離れたchunkも結合し_選択の�
         TextPosition::new(segments[2].id(), 0),
     );
     assert!(whole(before, after));
-    let (same, _) = extract_chunk(&cut, before, after, &mut ids).unwrap();
+    let (same, _, _) = extract_chunk(&cut, before, after, &mut ids).unwrap();
     assert_eq!(chunk_ranges(&same), chunk_ranges(&cut));
 }
 
@@ -853,7 +858,7 @@ fn 端の時刻が分からない選択は_文字の割合で切り出す() {
     .unwrap();
     let d = doc(vec![chunk(1, 0, 16_000)], vec![Arc::new(segment)]);
     let mut ids = SequentialIdSource::default();
-    let (cut, chosen) = extract_chunk(&d, at(1, 1), at(1, 3), &mut ids).unwrap();
+    let (cut, chosen, _) = extract_chunk(&d, at(1, 1), at(1, 3), &mut ids).unwrap();
     assert_eq!(texts(&cut), "a|bc|d");
     let middle = cut.segment(chosen[0]).unwrap().range();
     assert_eq!(middle, range(4_000, 12_000));
@@ -904,4 +909,39 @@ fn 前の発話と時間が重なっていても_発話の始まりでchunkを�
     );
     let (cut, _) = break_paragraph(&d, at(2, 0), &mut SequentialIdSource::default()).unwrap();
     assert_eq!(chunk_ranges(&cut), [(0, 4000), (4000, 8000)]);
+}
+
+#[test]
+fn 境界を越えて移った手直しの文字は_移った先でも手直しとして残る() {
+    let hand = aligned(1, 0, 8_000, "abcd", None);
+    let hand = hand.as_ref().clone().mark_edited(true);
+    let d = doc(
+        vec![chunk(1, 0, 8_000), chunk(2, 8_000, 16_000)],
+        vec![Arc::new(hand), aligned(2, 8_000, 16_000, "efgh", None)],
+    );
+    let to = SamplePosition(6_000);
+    let (moved, _) = move_chunk_edge(&d, c(1), ChunkEdge::End, to, 16_000, 1).unwrap();
+    assert_eq!(texts(&moved), "abc|defgh");
+    assert!(moved.segments()[1].is_edited());
+    // 文字が移らなければ、直していない発話のまま。
+    let to = SamplePosition(7_000);
+    let (moved, _) = move_chunk_edge(&d, c(1), ChunkEdge::End, to, 16_000, 1).unwrap();
+    assert_eq!(texts(&moved), "abcd|efgh");
+    assert!(!moved.segments()[1].is_edited());
+}
+
+#[test]
+fn 切り出しの前の端だけが見積もりになっても知らせる() {
+    // 時刻があるのは選択の後ろの1文字だけ。後ろの端を分けると、前の端には時刻のある文字が残らない。
+    let mut chars: Vec<_> = "abcdef".chars().map(TranscriptChar::new).collect();
+    chars[4] = chars[4]
+        .clone()
+        .with_alignment(Some(CharAlignment::at(8_000)));
+    let segment = Segment::new(s(1), range(0, 12_000), chars, TimePrecision::Segment, None);
+    let d = doc(vec![chunk(1, 0, 12_000)], vec![Arc::new(segment.unwrap())]);
+    assert!(!needs_estimated_split(&d, at(1, 2)) && !needs_estimated_split(&d, at(1, 4)));
+    let mut ids = SequentialIdSource::default();
+    let (cut, _, estimated) = extract_chunk(&d, at(1, 2), at(1, 4), &mut ids).unwrap();
+    assert_eq!(texts(&cut), "ab|cd|ef");
+    assert!(estimated);
 }

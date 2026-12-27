@@ -651,9 +651,10 @@ impl Core {
                 base_doc_revision,
                 at,
             } => {
-                let estimated = self.estimates_split(&[at]);
+                let mut estimated = false;
                 let outcome =
                     self.edit_splitting(*base_doc_revision, "発話分割", |doc, ids| {
+                        estimated = structure::needs_estimated_split(doc, position(at)?);
                         Ok(structure::split_segment(doc, position(at)?, ids)?.document)
                     });
                 notice_estimated(outcome, estimated)
@@ -851,9 +852,10 @@ impl Core {
     ) -> Outcome {
         let count = self.document.segments().len();
         let revision = self.revision;
-        let estimated = self.estimates_split(&[at]);
+        let mut estimated = false;
         let mut outcome = self.edit_splitting(base, "改段落", |doc, ids| {
             let at = position(at)?;
+            estimated = structure::needs_estimated_split(doc, at);
             let Some(speakers) = speakers else {
                 return Ok(structure::break_paragraph(doc, at, ids)?.0);
             };
@@ -889,13 +891,6 @@ impl Core {
             return outcome;
         }
         notice_estimated(outcome, estimated)
-    }
-
-    /// `at` のどれかで分けるとき、文字の割合で位置を見積もることになるか。
-    pub(crate) fn estimates_split(&self, at: &[&TextPos]) -> bool {
-        at.iter().any(|at| {
-            position(at).is_ok_and(|at| structure::needs_estimated_split(&self.document, at))
-        })
     }
 
     /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。

@@ -221,8 +221,9 @@ impl Actor {
         if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
             return Some((reply, rejection));
         }
-        self.open_generation += 1;
-        let generation = self.open_generation;
+        self.opening.generation += 1;
+        self.opening.running = true;
+        let generation = self.opening.generation;
         let edit_key = self.core.edit_key();
         let cache = self.maintenance.audio_cache.clone();
         let sender = self.sender.clone();
@@ -271,7 +272,7 @@ impl Actor {
         &mut self,
         done: OpenDone,
     ) -> (CommandResult, Vec<CoreEvent>) {
-        if done.generation != self.open_generation {
+        if done.generation != self.opening.generation {
             return (
                 CommandResult::rejected(
                     RejectCode::StaleRevision,

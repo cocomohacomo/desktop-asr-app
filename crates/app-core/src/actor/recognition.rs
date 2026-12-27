@@ -145,6 +145,7 @@ impl Actor {
             || self.core.recognition_busy()
             || self.pending_start.is_some()
             || self.pending_recovery.is_some()
+            || self.opening.running
         {
             return;
         }

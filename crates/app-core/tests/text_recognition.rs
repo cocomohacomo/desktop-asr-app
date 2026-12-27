@@ -624,6 +624,58 @@ fn アクターは改段落の後に自動で始め_利用者の再認識には�
     wait(|e| matches!(e, CoreEvent::FinalCommitted { segment_ids, .. } if segment_ids.len() == 1));
 }
 
+/// 改段落の直後に別の文書を開いても、読み込みの間に裏の再認識が始まって断られることはない。
+#[test]
+fn 裏の再認識が残っていても別の文書を開ける() {
+    let path = std::env::temp_dir().join(format!("open-behind-split-{}.vdoc", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let path = path.to_string_lossy().into_owned();
+    let other = CoreHandle::spawn(Core::new(
+        TranscriptDocument::empty(SampleRate::new(RATE).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    ));
+    let (tx, rx) = mpsc::channel();
+    other.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let save = Command::SaveAs { path: path.clone() };
+    assert_eq!(other.execute(save), CommandResult::Accepted);
+    let saved = |e: &CoreEvent| matches!(e, CoreEvent::ProjectChanged { project } if project.path.is_some());
+    while !saved(&rx.recv_timeout(Duration::from_secs(5)).unwrap()) {}
+    drop(other);
+
+    let core = core();
+    let (at, base) = (pos(&core, 0, 4), core.revision());
+    let handle = CoreHandle::spawn(core);
+    let recognizer = Arc::new(Gate {
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+        cancelled: Mutex::new(0),
+        sink: Mutex::new(Box::new(handle.asr_sink())),
+    });
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    let command = Command::BreakParagraph {
+        base_doc_revision: base,
+        at,
+        speakers: None,
+    };
+    assert_eq!(handle.execute(command), CommandResult::Accepted);
+    let open = Command::OpenProject {
+        path: path.clone(),
+        discard_unsaved: Some(true),
+    };
+    assert_eq!(handle.execute(open), CommandResult::Accepted);
+    *recognizer.open.lock().unwrap() = true;
+    recognizer.opened.notify_all();
+    drop(handle);
+    let _ = std::fs::remove_file(path);
+}
+
 /// Shift+Enter（後ろを別の話者にする改段落）。
 fn split_speaker(core: &mut Core, segment: usize, offset: u32) -> (CommandResult, Vec<CoreEvent>) {
     core.execute(&Command::BreakParagraph {

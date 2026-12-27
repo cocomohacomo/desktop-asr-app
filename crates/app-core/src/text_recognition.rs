@@ -433,12 +433,17 @@ impl Core {
             let message = "再認識する音声がありません。";
             return crate::core::reject(RejectCode::FeatureUnavailable, message);
         }
-        let estimated = self.estimates_split(&[from, to]);
+        let mut estimated = false;
         let outcome = self.edit_asking(
             base,
             "1つのチャンクに切り出し・再認識",
             true,
-            |doc, ids| structure::extract_chunk(doc, position(from)?, position(to)?, ids),
+            |doc, ids| {
+                let (document, chosen, guessed) =
+                    structure::extract_chunk(doc, position(from)?, position(to)?, ids)?;
+                estimated = guessed;
+                Ok((document, chosen))
+            },
         );
         crate::core::notice_estimated(outcome, estimated)
     }

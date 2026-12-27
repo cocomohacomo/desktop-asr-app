@@ -290,6 +290,15 @@ impl std::fmt::Debug for CoreHandle {
     }
 }
 
+/// 別スレッドで読み込む「開く」。
+#[derive(Default)]
+struct Opening {
+    /// 新しい「開く」で古い結果を捨てるための世代（R27-1）。
+    generation: u64,
+    /// 読み込み中（裏の再認識は、開くのを妨げないよう始めない）。
+    running: bool,
+}
+
 struct Actor {
     core: Core,
     /// 共有 .vdoc の編集ロックの所有者（この実行）と、持っているロック（.vdoc とロックファイル）。
@@ -350,8 +359,8 @@ struct Actor {
     engine: engine::EngineSlot,
     /// バッチ文字起こし。
     batch: batch::BatchRun,
-    /// 別スレッドで読み込み中の「開く」の世代（新しい「開く」で古い結果を捨てる, R27-1）。
-    open_generation: u64,
+    /// 別スレッドの「開く」。
+    opening: Opening,
     sender: Sender<Message>,
     asr_metrics: Arc<AsrMailboxMetrics>,
 }
@@ -397,7 +406,7 @@ impl Actor {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            open_generation: 0,
+            opening: Opening::default(),
             sender,
             asr_metrics,
         }
@@ -459,19 +468,24 @@ impl Actor {
             }
             Message::Opened(done) => {
                 let reply = done.reply.clone();
-                let current = done.generation() == self.open_generation;
+                let current = done.generation() == self.opening.generation;
                 let (result, mut events) = self.finish_open_project(*done);
                 if current {
+                    self.opening.running = false;
                     events.push(file_progress(FileOperation::Open, None));
                 }
                 self.complete_command(result, events, &reply);
             }
             Message::FileProgress(operation, id, progress) => {
                 let current = match operation {
-                    FileOperation::Open => id == self.open_generation,
+                    FileOperation::Open => id == self.opening.generation,
                     FileOperation::Save => self.core.is_current_save(id),
                 };
                 if current {
+                    // 読み込みのスレッドが異常終了した。
+                    if operation == FileOperation::Open && progress.is_none() {
+                        self.opening.running = false;
+                    }
                     self.broadcast(&[file_progress(operation, progress.map(|view| *view))]);
                 }
             }
@@ -1188,7 +1202,7 @@ impl CoreHandle {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            open_generation: 0,
+            opening: Opening::default(),
             sender: sender.clone(),
             asr_metrics: Arc::clone(&asr_metrics),
         };
