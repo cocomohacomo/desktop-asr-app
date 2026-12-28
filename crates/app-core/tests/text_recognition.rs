@@ -317,18 +317,28 @@ struct Gate {
     open: Mutex<bool>,
     opened: Condvar,
     cancelled: Mutex<usize>,
+    /// 今のセッションを始めたときの `cancelled`（`finish` の前に取り消されても分かるように）。
+    session: Mutex<usize>,
+    /// 今のセッションに音声を渡されたか（渡される前に止められたら、本物と同じく待たずに終わる）。
+    fed: Mutex<bool>,
     sink: Mutex<DeliverySink>,
 }
 
 impl Recognizer for Gate {
     fn new_session(&self) -> Result<(), String> {
+        *self.session.lock().unwrap() = *self.cancelled.lock().unwrap();
+        *self.fed.lock().unwrap() = false;
         Ok(())
     }
     fn feed(&self, _samples: Vec<f32>) -> Result<(), String> {
+        *self.fed.lock().unwrap() = true;
         Ok(())
     }
     fn finish(&self) -> Result<(), String> {
-        let cancelled = *self.cancelled.lock().unwrap();
+        if !*self.fed.lock().unwrap() {
+            return Ok(());
+        }
+        let cancelled = *self.session.lock().unwrap();
         let open = self.open.lock().unwrap();
         let _open = self
             .opened
@@ -342,6 +352,8 @@ impl Recognizer for Gate {
         Ok(())
     }
     fn cancel(&self) -> Result<(), String> {
+        // `finish` が条件を見てから眠るまでの間に合図が消えないよう、同じロックの中で変える。
+        let _open = self.open.lock().unwrap();
         *self.cancelled.lock().unwrap() += 1;
         self.opened.notify_all();
         Ok(())
@@ -593,6 +605,8 @@ fn アクターは改段落の後に自動で始め_利用者の再認識には�
         open: Mutex::new(false),
         opened: Condvar::new(),
         cancelled: Mutex::new(0),
+        session: Mutex::new(0),
+        fed: Mutex::new(false),
         sink: Mutex::new(Box::new(handle.asr_sink())),
     });
     handle.attach(
@@ -650,6 +664,8 @@ fn 裏の再認識が残っていても別の文書を開ける() {
         open: Mutex::new(false),
         opened: Condvar::new(),
         cancelled: Mutex::new(0),
+        session: Mutex::new(0),
+        fed: Mutex::new(false),
         sink: Mutex::new(Box::new(handle.asr_sink())),
     });
     handle.attach(
