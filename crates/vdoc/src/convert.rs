@@ -345,7 +345,6 @@ pub(crate) fn from_files(
         expected_chunk_ids.push(chunk_id);
         chunks.push(chunk);
     }
-    drop(chunks_file);
 
     let mut times: HashMap<String, Vec<CharTimeDto>> =
         HashMap::with_capacity(alignment_file.segments.len());
@@ -360,7 +359,6 @@ pub(crate) fn from_files(
             }
         }
     }
-    drop(alignment_file);
 
     let mut segments = Vec::with_capacity(transcript_file.segments.len());
     for dto in transcript_file.segments {
@@ -368,7 +366,6 @@ pub(crate) fn from_files(
         let segment = segment_of(&dto, times.remove(&dto.id).as_deref(), &speaker_ids)?;
         segments.push(Arc::new(segment));
     }
-    drop(transcript_file);
     if let Some(orphan) = times.keys().next() {
         return reference(format!("文字時刻の発話 {orphan} がありません。"));
     }
@@ -390,7 +387,6 @@ pub(crate) fn from_files(
             result_ids: ids(r.result_ids)?,
         }));
     }
-    drop(lineage_file);
 
     crate::progress::check()?;
     let document = TranscriptDocument::new(rate, chunks, segments, lineage)
