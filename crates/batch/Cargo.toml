@@ -12,6 +12,8 @@ vdoc.workspace = true
 rand.workspace = true
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 sha2 = "0.10"
+# 同じファイルか（Windows はボリュームとファイルの番号で比べる）。
+same-file = "1.0.6"
 # 既にあるファイルを上書きしない名前の変更（Linux の renameat2・Windows の MoveFileEx）。
 tempfile = "3.27"
 

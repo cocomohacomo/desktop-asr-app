@@ -869,6 +869,9 @@ pub enum BatchJobState {
     Running,
     /// 成果物の公開中（処理中として見せてよい）。
     Publishing,
+    /// 認識は終わったが、成果物を公開し終えたことを確かめられない（説明は `error`）。`RetryBatchJob` は
+    /// 認識し直さずに続きを行う。入力の再指定はできない。
+    Unconfirmed,
     Completed,
     Failed,
     /// 中断（再開時に先頭から処理する）。

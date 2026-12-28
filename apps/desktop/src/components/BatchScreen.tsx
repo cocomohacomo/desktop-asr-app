@@ -5,7 +5,9 @@ import type {
   CommandResult,
 } from "@desktop-asr/contract";
 import { ListChecks, RotateCcw, Upload } from "lucide-react";
+import { useState } from "react";
 import { Button } from "./Button.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import {
   WorkspaceShell,
   type WorkspaceNavHandlers,
@@ -29,6 +31,8 @@ function stateLabel(state: string): string {
       return "処理中";
     case "publishing":
       return "公開中";
+    case "unconfirmed":
+      return "要確認";
     case "completed":
       return "完了";
     case "failed":
@@ -96,7 +100,10 @@ export function BatchScreen({
 }: BatchScreenProps) {
   const jobs = batch?.jobs ?? [];
   const throttle = throttleLabel(batch?.throttle ?? "full");
-  const failed = jobs.filter((j) => j.state === "failed").length;
+  const [discarding, setDiscarding] = useState<BatchJobView | null>(null);
+  const failed = jobs.filter(
+    (j) => j.state === "failed" || j.state === "unconfirmed",
+  ).length;
   const needsInput = jobs.filter((j) => j.state === "needsInput").length;
   return (
     <WorkspaceShell
@@ -217,7 +224,9 @@ export function BatchScreen({
                     <span
                       className={[
                         styles.state,
-                        job.state === "failed" || job.state === "needsInput"
+                        job.state === "failed" ||
+                        job.state === "unconfirmed" ||
+                        job.state === "needsInput"
                           ? styles.stateError
                           : job.state === "completed"
                             ? styles.stateOk
@@ -234,6 +243,7 @@ export function BatchScreen({
                   <td>
                     <div className={styles.actions}>
                       {(job.state === "failed" ||
+                        job.state === "unconfirmed" ||
                         job.state === "interrupted") && (
                         <Button
                           onClick={() =>
@@ -263,7 +273,9 @@ export function BatchScreen({
                           入力を変更
                         </Button>
                       )}
-                      {(job.state === "queued" || job.state === "running") && (
+                      {(job.state === "queued" ||
+                        job.state === "interrupted" ||
+                        job.state === "running") && (
                         <Button
                           onClick={() =>
                             void onCommand({
@@ -275,15 +287,22 @@ export function BatchScreen({
                           取消
                         </Button>
                       )}
-                      {job.state !== "running" &&
+                      {/* 待機・中断は、コアが先に取り消すよう求める。 */}
+                      {job.state !== "queued" &&
+                        job.state !== "interrupted" &&
+                        job.state !== "running" &&
                         job.state !== "publishing" && (
                           <Button
-                            onClick={() =>
+                            onClick={() => {
+                              if (job.state === "unconfirmed") {
+                                setDiscarding(job);
+                                return;
+                              }
                               void onCommand({
                                 type: "RemoveBatchJob",
                                 jobId: job.id,
-                              })
-                            }
+                              });
+                            }}
                           >
                             削除
                           </Button>
@@ -298,6 +317,22 @@ export function BatchScreen({
         <p className={styles.note}>
           各行は独立して処理され、1件のエラーで他のファイルは停止しません。
         </p>
+        {discarding && (
+          <ConfirmDialog
+            title="認識の結果を捨てますか？"
+            body={`「${discarding.inputName}」の結果は、出力先に保存し終えたことを確かめられていません。一覧から外すと「再試行」で続きを行えなくなり、残してある一時ファイルも消えます。出力先に書けている成果物は消しません。`}
+            confirmLabel="捨てて一覧から外す"
+            onConfirm={() => {
+              setDiscarding(null);
+              void onCommand({
+                type: "RemoveBatchJob",
+                jobId: discarding.id,
+                discardResult: true,
+              });
+            }}
+            onCancel={() => setDiscarding(null)}
+          />
+        )}
       </section>
     </WorkspaceShell>
   );

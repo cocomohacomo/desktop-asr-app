@@ -94,7 +94,11 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         broken = true;
         0
     });
-    let state = JobState::parse(&state_text);
+    let error: Option<String> = row.get(13)?;
+    let state = JobState::parse(&state_text).map(|state| match state {
+        JobState::Publishing if error.is_some() => JobState::Unconfirmed,
+        state => state,
+    });
     let step = step_text.as_deref().map(Stage::parse);
     // 進捗が合計を超えることは誤りとしない: 合計は見積もりで、進捗は表示にしか使わない（表示側で抑える）。
     broken |= state.is_none() || step == Some(None);
@@ -118,7 +122,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         error: if broken {
             Some(BROKEN_VALUES.into())
         } else {
-            row.get(13)?
+            error
         },
         attempts,
         staging_path: row.get(15)?,
@@ -307,7 +311,8 @@ impl JobDb {
     pub fn begin_publish(&self, id: &str, target: &str, size: u64, sha: &str) -> BatchResult<()> {
         self.update(
             id,
-            "state = 'publishing', output_path = ?1, output_size = ?2, output_sha256 = ?3",
+            "state = 'publishing', error = NULL, output_path = ?1, output_size = ?2,
+             output_sha256 = ?3",
             &[&target, &to_i64(size)?, &sha],
         )
     }
@@ -330,7 +335,7 @@ impl JobDb {
     pub fn mark_unconfirmed(&self, id: &str, error: &str) -> BatchResult<()> {
         self.update(
             id,
-            "state = 'unconfirmed', error = ?1, stage = NULL",
+            "state = 'publishing', error = ?1, stage = NULL",
             &[&error],
         )
     }

@@ -162,6 +162,7 @@ export function batchFinished(
   const failed = finished.filter(
     (job) =>
       job.state === "failed" ||
+      job.state === "unconfirmed" ||
       job.state === "interrupted" ||
       job.state === "needsInput",
   ).length;

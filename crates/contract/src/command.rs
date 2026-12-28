@@ -547,9 +547,14 @@ pub enum Command {
         path: String,
     },
     /// 終わった Job を一覧から外す（成果物・入力は消さない）。
+    /// `unconfirmed` の Job は、利用者が確かめて `discard_result` を付けたときだけ外す
+    /// （公開の続きを行えなくなり、残してある一時成果物も消す）。
     #[serde(rename_all = "camelCase")]
     RemoveBatchJob {
         job_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_result: Option<bool>,
     },
 
     // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。

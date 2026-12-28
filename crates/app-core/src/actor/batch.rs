@@ -82,8 +82,8 @@ fn job_state(state: JobState) -> BatchJobState {
         JobState::Running => BatchJobState::Running,
         JobState::Publishing => BatchJobState::Publishing,
         JobState::Completed => BatchJobState::Completed,
-        // 画面では、説明と「再試行」のあるエラーとして見せる。
-        JobState::Failed | JobState::Unconfirmed => BatchJobState::Failed,
+        JobState::Unconfirmed => BatchJobState::Unconfirmed,
+        JobState::Failed => BatchJobState::Failed,
         JobState::Interrupted => BatchJobState::Interrupted,
         JobState::Cancelled => BatchJobState::Cancelled,
         JobState::NeedsInput => BatchJobState::NeedsInput,
@@ -564,7 +564,10 @@ impl Actor {
             Command::RetryBatchJob { job_id } => self.retry_batch_job(job_id),
             Command::RetryFailedBatch => self.retry_failed_batch(),
             Command::RelocateBatchInput { job_id, path } => self.relocate_batch_input(job_id, path),
-            Command::RemoveBatchJob { job_id } => self.remove_batch_job(job_id),
+            Command::RemoveBatchJob {
+                job_id,
+                discard_result,
+            } => self.remove_batch_job(job_id, discard_result.unwrap_or(false)),
             _ => return rejected(RejectCode::NotImplemented, "バッチの操作ではありません。"),
         };
         let (result, mut events) = outcome;
@@ -809,7 +812,7 @@ impl Actor {
         (CommandResult::Accepted, Vec::new())
     }
 
-    fn remove_batch_job(&mut self, id: &str) -> Outcome {
+    fn remove_batch_job(&mut self, id: &str, discard_result: bool) -> Outcome {
         let job = match self.batch_job(id) {
             Ok(job) => job,
             Err(r) => return (r, Vec::new()),
@@ -820,16 +823,15 @@ impl Actor {
                 "終わった Job だけを一覧から外せます（先に取り消してください）。",
             );
         }
+        if job.state == JobState::Unconfirmed && !discard_result {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "認識の結果を公開し終えたことを確かめられていません。「再試行」で続きを行うか、結果を捨てることを確かめてから外してください。",
+            );
+        }
         let outcome = Self::written(self.batch.db.as_ref().map(|db| db.remove(id)));
-        // 成果物が公開先に見えていれば、同じ中身の一時成果物は残さない。見えなければ、それが
-        // ただ 1 つの結果なので残す。
-        if outcome.0 == CommandResult::Accepted
-            && job.state == JobState::Unconfirmed
-            && let (Some(staging), Some(target)) = (&job.staging_path, &job.output_path)
-            && batch::file_sha256(Path::new(target))
-                .is_ok_and(|(sha, _)| Some(sha) == job.output_sha256)
-        {
-            let _ = std::fs::remove_file(staging);
+        if outcome.0 == CommandResult::Accepted && job.state == JobState::Unconfirmed {
+            batch::discard_staging(&job);
         }
         outcome
     }

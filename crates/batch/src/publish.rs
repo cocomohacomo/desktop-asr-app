@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use vdoc::SaveDurability;
 
-use crate::identity::file_id;
-use crate::{BatchError, BatchResult, JobDb, file_sha256};
+use crate::{BatchError, BatchResult, Job, JobDb, file_sha256};
 
 /// 公開先の拡張子。
 const EXTENSION: &str = "vdoc";
@@ -160,6 +159,22 @@ pub(crate) enum Settled {
     Unconfirmed(String),
 }
 
+/// 一時成果物を消す。中身が公開の記録と同じときだけ（ほかのファイルに置き換わっていれば残す）。
+pub fn discard_staging(job: &Job) {
+    if let (Some(staging), Some(sha)) = (&job.staging_path, &job.output_sha256)
+        && file_sha256(Path::new(staging)).is_ok_and(|(actual, _)| actual == *sha)
+    {
+        remove(Path::new(staging));
+    }
+}
+
+/// 一時成果物が残っても公開はできているので、消せないことは失敗にしない。
+fn remove(staging: &Path) {
+    if let Err(e) = std::fs::remove_file(staging) {
+        eprintln!("batch: 一時成果物を消せません: {e}");
+    }
+}
+
 /// 検証済みの成果物と記録を残して、公開が終わっていないと記録する。利用者への説明を返す。
 pub(crate) fn keep(db: &JobDb, job_id: &str, reason: &str) -> String {
     let message = format!(
@@ -225,12 +240,13 @@ pub(crate) fn settle(
         );
         return Ok(Settled::Unconfirmed(keep(db, job_id, &reason)));
     }
-    match staging.map_or(Ok(()), std::fs::remove_file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            // 公開はできている。一時成果物が残るだけなので完了にする。
-            eprintln!("batch: 一時成果物を消せません: {e}");
+    // 公開先と同じファイル（ハードリンク）なら、名前を 1 つ消すだけ。別のファイル（写した場合）は、
+    // 中身が記録と同じときだけ消す。どちらでもなければ、ほかのアプリが置いたものなので残す。
+    if let Some(staging) = staging {
+        if same_file::is_same_file(staging, target).unwrap_or(false) {
+            remove(staging);
+        } else if let Some(job) = db.job(job_id)? {
+            discard_staging(&job);
         }
     }
     if fault == Some(Fault::AfterUnstage) {
@@ -284,10 +300,9 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
     if copied.is_err() {
         // 写す間に、ほかのアプリが同じ名前のファイルに置き換えていれば消さない。
-        let ours = target.metadata().ok().and_then(|m| file_id(&m));
-        let there = std::fs::symlink_metadata(to).ok().and_then(|m| file_id(&m));
-        drop(target);
-        if ours.is_some() && ours == there {
+        let ours = same_file::Handle::from_file(target)
+            .and_then(|ours| Ok(ours == same_file::Handle::from_path(to)?));
+        if ours.unwrap_or(false) {
             let _ = std::fs::remove_file(to);
         }
     }

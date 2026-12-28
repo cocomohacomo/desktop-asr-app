@@ -17,7 +17,7 @@ pub mod recover;
 
 pub use db::{JobDb, NewJob};
 pub use identity::{IdentityCheck, InputIdentity};
-pub use publish::{Fault, PublishOutcome, Published, publish, stage_path};
+pub use publish::{Fault, PublishOutcome, Published, discard_staging, publish, stage_path};
 pub use recover::{RecoveryReport, Resumed, recover, resume};
 
 /// バッチの失敗（利用者に見せる文言）。
@@ -69,8 +69,9 @@ impl JobState {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
-            Self::Publishing => "publishing",
-            Self::Unconfirmed => "unconfirmed",
+            // `Unconfirmed` は、エラーの説明を付けた `publishing` として記録する。これを知らない前の版の
+            // アプリも、公開の途中として起動時に続きを行う（記録を消す「再試行」はできない）。
+            Self::Publishing | Self::Unconfirmed => "publishing",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
@@ -84,7 +85,6 @@ impl JobState {
             "queued" => Self::Queued,
             "running" => Self::Running,
             "publishing" => Self::Publishing,
-            "unconfirmed" => Self::Unconfirmed,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             "interrupted" => Self::Interrupted,

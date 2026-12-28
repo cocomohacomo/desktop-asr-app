@@ -101,13 +101,13 @@ fn modified_ms(meta: &std::fs::Metadata) -> i64 {
 
 #[cfg(unix)]
 #[allow(clippy::unnecessary_wraps)] // Windows 版と形をそろえる
-pub(crate) fn file_id(meta: &std::fs::Metadata) -> Option<String> {
+fn file_id(meta: &std::fs::Metadata) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     Some(format!("{}:{}", meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn file_id(meta: &std::fs::Metadata) -> Option<String> {
+fn file_id(meta: &std::fs::Metadata) -> Option<String> {
     // Windows の安定した API ではファイルの番号が取れないので、作成日時で代える
     // （コピー・置き換えで変わる）。取れなければ比べない。
     meta.created()

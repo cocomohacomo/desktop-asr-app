@@ -303,7 +303,10 @@ fn ファイルごとに_vdoc_を作り_既存のファイルを上書きしな�
         Some(RejectCode::InvalidSetting)
     );
     assert_eq!(
-        app.handle.execute(Command::RemoveBatchJob { job_id: id }),
+        app.handle.execute(Command::RemoveBatchJob {
+            job_id: id,
+            discard_result: None
+        }),
         CommandResult::Accepted
     );
     wait_batch(&app.events, |b| b.jobs.len() == 1);
@@ -550,7 +553,7 @@ fn 確かめられない成果物は再試行で認識し直さずに完了す�
     let away = root.join("away");
     std::fs::rename(&out, &away).unwrap();
     let app = start(&data, Arc::default());
-    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Failed]);
+    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Unconfirmed]);
     assert!(view.jobs[0].error.as_deref().unwrap().contains("再試行"));
     let retry = || {
         app.handle
@@ -567,6 +570,15 @@ fn 確かめられない成果物は再試行で認識し直さずに完了す�
         CommandResult::Accepted
     );
     std::fs::rename(&away, &out).unwrap();
+    assert!(staging.exists());
+    // 確かめずに一覧から外して、結果を失うことはできない。
+    assert_eq!(
+        reject_code(&app.handle.execute(Command::RemoveBatchJob {
+            job_id: id.clone(),
+            discard_result: None,
+        })),
+        Some(RejectCode::InvalidSetting)
+    );
     assert!(staging.exists());
     app.handle.execute(Command::ResumeBatch);
     assert_eq!(
