@@ -614,3 +614,40 @@ Git tree（recursive）で確認したファイル数は851 blob。拡張子ベ�
 
 極端な値の .vdoc は、開けたものを保存し、もう一度開いて同じ文書になるところまで試験に含めた。その後の編集は、極端な位置の操作の試験（15 章）で確かめている。
 実機でしか確かめられない項目は 15.4 のまま。
+
+
+## 17. P0〜P2 残課題の再投入（2026-12-29、GPT）
+
+基準 HEAD: `d31e1a42e13c85160fed6d0b9fcc3e5c6a39a9ad`。
+
+### 17.1 今回修正した項目
+
+| 優先度 | 項目 | 修正 | 検証 |
+|---|---|---|---|
+| P0 | Rust CI の fmt 停止 | `crates/app-core/src/replacing.rs` の `Temp::beside` の戻り値を rustfmt 形式に整形 | CI #1569 で Windows / Ubuntu の fmt を再実行中。完了結果待ち |
+| P1 | 終了処理のタイムアウトが待ち時間で減る | `closeFlow.ts` で先行する未完了 commit の完了後に新しい commit のタイムアウトを開始するよう修正 | `closeFlow.test.ts` に、先行処理の完了待ちが 4.5 秒かかっても次の処理に全 5 秒を与える回帰テストを追加。CI 結果待ち |
+
+### 17.2 CI の状態
+
+- 直前の CI #1566 は Windows / Ubuntu とも `cargo fmt --all --check` のみで失敗。Clippy と Rust workspace tests は未実行。
+- 修正後の CI #1569: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/52321194538
+- 2026-12-29 の確認時点では frontend の typecheck は成功、frontend test は実行中、Rust 両ジョブは toolchain/cache 準備中。fmt・Clippy・Rust tests の結果はまだ確定していない。
+- CI が完了するまでは P0 の完了、P1 の回帰テスト通過を宣言しない。
+
+### 17.3 P0〜P2 の未完了境界
+
+以下は実装だけで完了扱いにできない。実機・対象環境での証跡が必要であり、未実施のまま PASS にしない。
+
+- Windows WebView2 と対象 IME の composition event 順序、遅延 compositionend、blur/unmount の実機受入れ。
+- macOS/Linux の対象 WebView（WebKitGTK を含む）と日本語 IME の実機受入れ。
+- Windows Media Foundation の AAC 複数ブロック実エンコード、生成ファイルの再生、Finalize 失敗時の既存出力保持。
+- PulseAudio/PipeWire と Windows の録音デバイス切断・再接続・既定デバイス変更。
+- NTFS、外部ドライブ、SMB、アクセス権拒否、容量不足、切断時の保存・退避・回復。
+- クリーン環境での録音 → ASR → 保存 → 再起動 → Batch 回復の通し試験。
+- 対象 Windows PC での長時間録音・ASR・文書編集・一括処理の RSS、CPU、遅延測定。Linux の既存ベンチマーク値を Windows の受入れ値に読み替えない。
+
+上記の実機検証はこのリポジトリの CI ランナーだけでは代替できない。実施環境・OS/WebView/IME/デバイス・入力 fixture・ログ・結果を記録してから完了に変更する。
+
+### 17.4 マージ判定
+
+今回の変更は作業ブランチにコミット済み。マージは行っていない。CI #1569 の全ジョブが成功し、さらに 17.3 の実機項目が実施されるまでは、P0〜P2 全完了またはリリース可能とは判定しない。
