@@ -66,7 +66,14 @@ impl Temp {
                             return Err(error);
                         }
                     };
-                    return Ok((Self { path: temp, file, made }, writer));
+                    return Ok((
+                        Self {
+                            path: temp,
+                            file,
+                            made,
+                        },
+                        writer,
+                    ));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && tried < ATTEMPTS => tried += 1,
                 Err(e) => return Err(e),
