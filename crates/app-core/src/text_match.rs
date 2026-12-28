@@ -3,6 +3,13 @@
 /// 比べる表の大きさの上限（文字数の積）。超えたら前後の同じ部分だけを対応させる。
 const MAX_CELLS: usize = 4_000_000;
 
+/// DP 表の境界行・列を含む実際の確保セル数を制限する。
+fn within_cell_budget(rows: usize, columns: usize) -> bool {
+    rows.saturating_add(1)
+        .saturating_mul(columns.saturating_add(1))
+        <= MAX_CELLS
+}
+
 /// `to` の各要素に当たる `from` の位置。順序を保って最も多く一致する対応で、変わったものは `None`。
 ///
 /// 1 か所の変更として前後だけを見ると、フィラーの削除と文末の句点のように離れた 2 か所が
@@ -32,7 +39,7 @@ pub(crate) fn unchanged<A, B>(
         .collect();
     let a = &from[head..from.len() - tail];
     let b = &to[head..to.len() - tail];
-    if a.is_empty() || b.is_empty() || a.len().saturating_mul(b.len()) > MAX_CELLS {
+    if a.is_empty() || b.is_empty() || !within_cell_budget(a.len(), b.len()) {
         return found;
     }
     // longest[i][j] = a[i..] と b[j..] の最長の一致。
@@ -89,6 +96,21 @@ mod tests {
             kept("二千二十五年度の予算は三億円", "2025年度の予算は3億円"),
             "____年度の予算は_億円"
         );
+    }
+
+    #[test]
+    fn DP表は境界行と列を含めて上限を守る() {
+        assert!(within_cell_budget(1_999, 1_999));
+        assert!(!within_cell_budget(2_000, 1_999));
+        assert!(!within_cell_budget(usize::MAX, 1));
+    }
+
+    #[test]
+    fn 繰り返し文字でも順序を保って対応する() {
+        let from: Vec<char> = "あいあい".chars().collect();
+        let to: Vec<char> = "ああい".chars().collect();
+        let found = unchanged(&from, &to, |a, b| a == b);
+        assert_eq!(found, [Some(0), Some(2), Some(3)]);
     }
 
     #[test]
