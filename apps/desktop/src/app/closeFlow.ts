@@ -120,15 +120,15 @@ export function closeRequestHandler(deps: {
   let late: Promise<unknown> | null = null;
   const commit = async (): Promise<boolean> => {
     const limitMs = deps.commitLimitMs ?? COMMIT_LIMIT_MS;
-    const deadline = Date.now() + limitMs;
     if (late) {
       const settled = late.then(() => true);
       // 先の確定処理がまだ動いている間は、終了確認へ進めない。
       if (!(await within(settled, limitMs))) return false;
     }
+    // 先の処理が終わってから新しい期限を設け、待ち時間で猶予を消費しない。
     // 先の処理の後に打った文字もあるので、結果を使い回さずにもう一度入れる。
     const work = deps.commitDrafts();
-    const done = await within(work, Math.max(deadline - Date.now(), 0));
+    const done = await within(work, limitMs);
     if (done === null) {
       const waiting = work
         .catch((error: unknown) => {
