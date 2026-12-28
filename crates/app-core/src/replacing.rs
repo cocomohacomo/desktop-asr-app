@@ -22,7 +22,10 @@ struct FileIdentity {
 #[cfg(unix)]
 fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    Some(FileIdentity {\n        volume: metadata.dev(),\n        index: metadata.ino(),\n    })
+    Some(FileIdentity {
+        volume: metadata.dev(),
+        index: metadata.ino(),
+    })
 }
 
 #[cfg(windows)]
@@ -43,7 +46,9 @@ fn identity(_: &std::fs::Metadata) -> Option<FileIdentity> {
 }
 
 fn path_identity(path: &Path) -> Option<FileIdentity> {
-    std::fs::metadata(path)\n        .ok()\n        .and_then(|metadata| identity(&metadata))
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| identity(&metadata))
 }
 
 /// 名前がたまたま重なったときに試す回数。
@@ -95,7 +100,12 @@ impl Temp {
     /// `file` が、自分の作ったファイル。確かめられない保存先では None。
     fn is_mine(&self, file: &File) -> Option<bool> {
         let made = self.made?;
-        Some(\n            file.metadata()\n                .ok()\n                .and_then(|metadata| identity(&metadata))\n                == Some(made),\n        )
+        Some(
+            file.metadata()
+                .ok()
+                .and_then(|metadata| identity(&metadata))
+                == Some(made),
+        )
     }
 
     /// 書いたものをディスクに残す。ほかのファイルに置き換わっていたら断る。
