@@ -101,7 +101,7 @@ async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
 
 /**
  * 閉じる操作を受けたとき。打った文字を文書に入れられなければ、失わないよう閉じずに知らせる。
- * 続けてもう一度閉じようとしたら、失うことを示して確かめる（入れられないままでも終了はできるようにする）。
+ * 失敗した確定は二度目の要求で破棄確認へ進める。ただし確定処理そのものが未完了なら、完了するまで終了確認を出さない。
  */
 export function closeRequestHandler(deps: {
   /** 打った文字を文書に入れる。断られたら false。 */
@@ -141,7 +141,7 @@ export function closeRequestHandler(deps: {
     return done ?? false;
   };
   return async () => {
-    // 続けて届いた要求は、先のものにまとめる（上限があるので、閉じられないままにはならない）。
+    // 続けて届いた要求は、先のものにまとめる。未完了の確定が残る間は終了確認へ進まない。
     if (inFlight) return;
     inFlight = true;
     try {

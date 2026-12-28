@@ -35,7 +35,7 @@ pub fn init(data_dir: Option<&Path>) {
             *sink = Some(Sink { path, file });
         }
     }
-    let previous = std::panic::take_hook();
+    let _ = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log(&panic_line(info));
         previous(info);
