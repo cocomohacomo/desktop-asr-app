@@ -81,7 +81,11 @@ mod tests {
         let mut calls = 0;
         let result = write_blocks(blocks(&samples, 2).unwrap(), 2, |_| {
             calls += 1;
-            if calls == 2 { Err("sink failed") } else { Ok(()) }
+            if calls == 2 {
+                Err("sink failed")
+            } else {
+                Ok(())
+            }
         });
         assert_eq!(
             result,

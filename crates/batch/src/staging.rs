@@ -224,7 +224,11 @@ mod tests {
 
         let c = case("private-workspace");
         let workspace = aside_workspace(&c.staging).unwrap();
-        let mode = std::fs::metadata(workspace.path()).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(workspace.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o700);
         drop(workspace);
         std::fs::remove_dir_all(c.dir).unwrap();
