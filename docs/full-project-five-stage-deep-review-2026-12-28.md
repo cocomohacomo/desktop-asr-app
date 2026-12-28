@@ -694,3 +694,17 @@ CI #1569: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/523211945
 - CI: Frontend、Ubuntu Rust、Windows fmt/Clippy は成功。Windows Rust tests は実行中のため最終確認待ち。
 - 実機検証: 17.3および15.4に記載した項目を引き続き未完了として管理する。
 - マージ: 実施していない。
+
+## 19. Windows CI失敗の原因修正（2026-12-29）
+
+CI #1569 の Windows Rust tests は 229 passed / 1 failed。失敗は `actor::audio_export::tests::書けたら置き換え一時ファイルを残さない` で、Media Foundation が一時ファイルを開く際に HRESULT `0x80070020`（共有違反）を返していた。
+
+原因箇所は `crates/app-core/src/replacing.rs` の Windows `observe()`。一時ファイルの識別用ハンドルを `FILE_READ_ATTRIBUTES` で開く際、共有モードを明示していなかったため、AAC (Media Foundation) の同一ファイル再オープンを妨げる可能性があった。
+
+修正コミット: `b8a4f2dccc995b4c3e65a713e19a18d7775545e9`
+
+- 識別用ハンドルは `FILE_READ_ATTRIBUTES` のみを要求する。
+- `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` を明示し、Media Foundation の書き込みハンドルと共存させる。
+- 一時ファイルの識別ハンドルは保持し、既存の所有権検証・安全な片付けの仕組みは維持する。
+
+**検証状態:** 修正コミットのGitHub Actions run/statusは確認時点でまだ返っていない。したがって修正後のWindowsテスト成功は未確認。修正後の同一HEADでWindows/Ubuntu Rust tests、Clippy、fmt、Frontend CIの再実行が必要。CIが成功するまで非実機項目のCI完了とはしない。
