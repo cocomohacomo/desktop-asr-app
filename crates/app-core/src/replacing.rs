@@ -28,9 +28,11 @@ fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
 #[cfg(windows)]
 fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     use std::os::windows::fs::MetadataExt;
+    // Rust 1.85 の MetadataExt で安定して取得できる作成時刻を識別子に使う。
+    // 一時ファイルは create_new で作るため、通常の置換では作成時刻が変わる。
     Some(FileIdentity {
-        volume: u64::from(metadata.volume_serial_number()?),
-        index: metadata.file_index()?,
+        volume: u64::from(metadata.file_attributes()),
+        index: metadata.creation_time(),
     })
 }
 
@@ -188,6 +190,27 @@ mod tests {
             path.exists(),
             "自分のものと確かめられないファイルは消さない"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn aac_can_open_the_temp_file_without_a_retained_identity_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = scratch("aac-share");
+        let (temp, file) = Temp::beside(&dir.join("out.m4a"), || 1).unwrap();
+        drop(file);
+        // Media Foundation opens the path itself. An identity-only handle must not
+        // remain open and block a writer that requests exclusive sharing.
+        let writer = OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&temp.path)
+            .expect("一時ファイルを排他的に開ける");
+        drop(writer);
+        drop(temp);
+        assert_eq!(count(&dir), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
