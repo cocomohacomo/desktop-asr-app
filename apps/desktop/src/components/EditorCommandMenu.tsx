@@ -9,7 +9,7 @@ import type { DocumentSession } from "../app/useDocumentSession.ts";
 import type { usePlaybackCommands } from "../app/usePlaybackCommands.ts";
 import { voiceprintEnrollBlocker } from "../app/voiceprintEligibility.ts";
 import { CaretMenu } from "./CaretMenu.tsx";
-import { CommandMenu } from "./CommandMenu.tsx";
+import { CommandMenu, type BodyEditAction } from "./CommandMenu.tsx";
 
 /** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
 function currentSpeakerOf(segments: readonly SegmentView[]) {
@@ -31,7 +31,7 @@ export function EditorCommandMenu({
   exporting,
   onClose,
   onReRecognizeSelection,
-  onClipboard,
+  onEdit,
   onLeave,
   runOnText,
   onToggleProofread,
@@ -48,7 +48,7 @@ export function EditorCommandMenu({
 }: {
   document: DocumentView;
   /** 出す位置と、対象の発話。 */
-  at: { x: number; y: number; segmentIds: string[]; ranged: boolean };
+  at: { x: number; y: number; segmentIds: string[]; ranged: boolean; pointer: boolean };
   session: Pick<DocumentSession, "run" | "recognitionLocks">;
   bindings: Bindings;
   paragraphs: readonly Paragraph[];
@@ -62,8 +62,8 @@ export function EditorCommandMenu({
   onClose: () => void;
   /** 閉じて、選んでいた範囲を認識し直す。 */
   onReRecognizeSelection: (mode: SelectionRecognition) => void;
-  /** 閉じて、選んでいた文字をコピー・切り取る。 */
-  onClipboard: (action: "copy" | "cut") => void;
+  /** 閉じて、元の選択・キャレットで本文を編集する。 */
+  onEdit: (action: BodyEditAction) => void;
   /** 閉じて、本文に戻らずに別の画面へ進む。 */
   onLeave: () => void;
   runOnText: (command: Extract<Command, { baseDocRevision: number }>) => Promise<CommandResult>;
@@ -143,6 +143,8 @@ export function EditorCommandMenu({
           export: bindings.exportText[0],
           cancel: bindings.cancelReRecognition[0],
           merge: bindings.mergeSegments[0],
+          breakParagraph: bindings.breakParagraph[0],
+          splitSpeaker: bindings.splitSpeaker[0],
         }}
         onToggleProofread={() => {
           onClose();
@@ -197,7 +199,10 @@ export function EditorCommandMenu({
           onLeave();
           onMerge([...ids]);
         }}
-        {...(at.ranged ? { onReRecognizeSelection, onClipboard } : {})}
+        ranged={at.ranged}
+        pointer={at.pointer}
+        onEdit={onEdit}
+        {...(at.ranged ? { onReRecognizeSelection } : {})}
         onReRecognize={() => {
           onClose();
           commands.reRecognize();

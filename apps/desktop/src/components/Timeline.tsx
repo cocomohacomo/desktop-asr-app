@@ -3,7 +3,7 @@ import type {
   DocumentView,
   RecognitionLock,
 } from "@desktop-asr/contract";
-import { Minus, MoveVertical, Plus } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 import {
   useContext,
   memo,
@@ -58,7 +58,7 @@ import { type StreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./Timeline.module.css";
 
-/** タイムラインの最小の幅（px）。「境界を調整」が 1 行に収まる幅。 */
+/** タイムラインの最小の幅（px）。拡大・縮小のボタンが並ぶ幅。 */
 const TIMELINE_MIN_WIDTH = 88;
 
 export interface TimelineProps {
@@ -145,7 +145,6 @@ export function Timeline({
 }: TimelineProps) {
   const bindings = useContext(ShortcutBindingsContext);
   const boundaryKeys = [...bindings.boundaryEarlier, ...bindings.boundaryLater].join(" ");
-  const adjustHint = useShortcutHint("近くのチャンク境界を選んで、キーボードで動かす", "focusBoundary");
   const zoomInHint = useShortcutHint("拡大", "zoomIn");
   const zoomOutHint = useShortcutHint("縮小", "zoomOut");
   const ownScrollRef = useRef<HTMLDivElement>(null);
@@ -550,16 +549,6 @@ export function Timeline({
       data-focus-hide
     >
       <div className={styles.head}>
-        <button
-          type="button"
-          className={styles.adjust}
-          onClick={focusNearest}
-          disabled={boundaries.length === 0}
-          title={adjustHint}
-        >
-          <MoveVertical size={12} aria-hidden="true" />
-          境界を調整
-        </button>
         <div className={styles.zoom}>
           <IconButton
             icon={Minus}
@@ -663,7 +652,7 @@ export function Timeline({
                 tabIndex={focused === key ? 0 : -1}
                 title={
                   reason ??
-                  `${label} ${formatPrecise(at, rate)}（ドラッグ${boundaryKeys && `か ${boundaryKeys} `}で動かし、${bindings.boundaryCommit[0] ?? "境界を調整"} で確定）`
+                  `${label} ${formatPrecise(at, rate)}（ドラッグ${boundaryKeys && `か ${boundaryKeys} `}で動かし、${bindings.boundaryCommit[0] ?? "Enter"} で確定）`
                 }
                 aria-label={`${label} ${formatPrecise(at, rate)}`}
                 onFocus={() => setFocused(key)}

@@ -23,7 +23,7 @@ import type { StartedSpan } from "./useCaretOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 import type { CaretGoal } from "./verticalCaret.ts";
 
-function isFormField(target: EventTarget | null): boolean {
+export function isFormField(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLTextAreaElement ||
     target instanceof HTMLInputElement ||
@@ -142,6 +142,16 @@ export function bodyKeys({
     else splitAtCaret();
   };
 
+  /** 本文の全文を選ぶ。本文が無ければ false。 */
+  const selectAll = (): boolean => {
+    const texts = bodyRef.current ? segmentHosts(bodyRef.current).flatMap(hostTexts) : [];
+    const first = texts[0];
+    const last = texts.at(-1);
+    if (!first || !last) return false;
+    crossSelection.select({ node: first, offset: 0 }, { node: last, offset: last.length });
+    return true;
+  };
+
   /** Ctrl+A（⌘A）: ページ全体ではなく本文の全文を選ぶ（発話をまたぐ選択になる）。 */
   const selectAllOnKey = (event: KeyboardEvent<HTMLDivElement>): boolean => {
     if (
@@ -154,17 +164,9 @@ export function bodyKeys({
     ) {
       return false;
     }
-    const body = event.currentTarget;
-    const texts = segmentHosts(body).flatMap(hostTexts);
-    const first = texts[0];
-    const last = texts.at(-1);
-    if (!first || !last) return false;
+    if (!selectAll()) return false;
     event.preventDefault();
     event.stopPropagation();
-    crossSelection.select(
-      { node: first, offset: 0 },
-      { node: last, offset: last.length },
-    );
     return true;
   };
 
@@ -240,5 +242,5 @@ export function bodyKeys({
     }
   };
 
-  return { currentSelectionSpan, moveInBody, onStructureKeyDown, onBodyKeyDown, onBodyMouseUp };
+  return { currentSelectionSpan, moveInBody, selectAll, onStructureKeyDown, onBodyKeyDown, onBodyMouseUp };
 }

@@ -4,6 +4,21 @@ import { BODY_TEXT_TYPE, pastedLines, selectedText } from "./bodyText.ts";
 import { speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
+/** 最後に写した文字と、話者名の付かない本文だけの写し。 */
+let lastCopy: { shared: string; plain: string } | null = null;
+
+/** メニューの「貼り付け」: クリップボードの文字を、Ctrl+V と同じ貼り付けとして `target` へ渡す。 */
+export function pasteInto(target: HTMLElement, text: string): void {
+  const data = new DataTransfer();
+  data.setData("text/plain", text);
+  // このアプリの本文から写したものなら、話者名を本文に混ぜない。
+  const own = lastCopy && lastCopy.shared === text.replace(/\r\n/g, "\n") ? lastCopy.plain : null;
+  if (own !== null) data.setData(BODY_TEXT_TYPE, own);
+  target.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+  );
+}
+
 /** 発話をまたぐ選択への貼り付け・切り取り・コピー。描画ごとに作り直す。 */
 export function bodyClipboard({
   document,
@@ -40,10 +55,11 @@ export function bodyClipboard({
     if (same && range.start.segmentId === range.end.segmentId) return false;
     event.preventDefault();
     const rate = document.audio?.sampleRate ?? 16_000;
-    event.clipboardData.setData(
-      "text/plain",
-      same ? plain : toSpeakerText(speakerBlocks(document.segments, names, range), rate),
-    );
+    const shared = same
+      ? plain
+      : toSpeakerText(speakerBlocks(document.segments, names, range), rate);
+    event.clipboardData.setData("text/plain", shared);
+    lastCopy = { shared, plain };
     // このアプリの本文へ貼るときは、話者名を本文に混ぜない。
     event.clipboardData.setData(BODY_TEXT_TYPE, plain);
     return true;

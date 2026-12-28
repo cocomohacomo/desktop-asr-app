@@ -7,6 +7,8 @@ import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
 
+export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
+
 export interface CommandMenuProps {
   document: DocumentView;
   /** 対象の発話（キャレットの発話、範囲選択中はその範囲）。 */
@@ -40,6 +42,8 @@ export interface CommandMenuProps {
     export?: string;
     cancel?: string;
     merge?: string;
+    breakParagraph?: string;
+    splitSpeaker?: string;
   };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
@@ -51,8 +55,12 @@ export interface CommandMenuProps {
   onMerge: () => void;
   /** 選んだ文字を認識し直す（文字を選んで開いたときだけ）。 */
   onReRecognizeSelection?: (mode: SelectionRecognition) => void;
-  /** 選んだ文字のコピー・切り取り（文字を選んで開いたときだけ）。 */
-  onClipboard?: (action: "copy" | "cut") => void;
+  /** 本文の編集（切り取り・コピー・貼り付け・改段落など）。 */
+  onEdit?: (action: BodyEditAction) => void;
+  /** 文字を選んで開いた。 */
+  ranged?: boolean;
+  /** 右クリックで開いた（編集の項目を先頭に出す）。 */
+  pointer?: boolean;
   onReRecognize: () => void;
   /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
   onReRecognizeChunks: () => void;
@@ -132,7 +140,47 @@ export function CommandMenu(props: CommandMenuProps) {
 
   const items: Item[] = [];
   const noAudio = document.audio ? false : "音声がありません";
-  const { onClipboard, onReRecognizeSelection } = props;
+  const { onEdit, onReRecognizeSelection } = props;
+  const edits: Item[] = [];
+  if (onEdit) {
+    const edit = (
+      action: BodyEditAction,
+      label: string,
+      text: string,
+      hint: string | undefined,
+      disabled: string | false,
+    ) =>
+      edits.push({
+        key: `edit-${action}`,
+        section: "編集",
+        label,
+        text,
+        ...(hint ? { hint } : {}),
+        disabled,
+        run: () => onEdit(action),
+      });
+    const lockedBlock = editBlock || (locked ? "再認識中の発話が含まれています" : false);
+    const unranged = props.ranged ? false : "文字を選んでから使います";
+    edit("cut", "切り取り", "切り取り カット cut", "Ctrl+X", lockedBlock || unranged);
+    edit("copy", "コピー", "コピー copy", "Ctrl+C", unranged);
+    edit("paste", "貼り付け", "貼り付け ペースト paste", "Ctrl+V", lockedBlock);
+    edit("selectAll", "すべて選択", "すべて選択 全選択 select all", "Ctrl+A", false);
+    edit(
+      "break",
+      "ここで改段落（話者はそのまま）",
+      "改段落 分割 チャンク 区切る 段落",
+      props.keys.breakParagraph,
+      lockedBlock,
+    );
+    edit(
+      "split",
+      "ここで分けて別の話者にする",
+      "分割 改段落 チャンク 区切る 話者",
+      props.keys.splitSpeaker,
+      lockedBlock || (props.ranged ? "文字の選択を外してから使います" : false),
+    );
+  }
+  if (props.pointer) items.push(...edits);
   if (onReRecognizeSelection) {
     const blocked = editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false);
     const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
@@ -166,27 +214,6 @@ export function CommandMenu(props: CommandMenuProps) {
       disabled: blocked,
       run: () => onReRecognizeSelection("text"),
     });
-  }
-  if (onClipboard) {
-    items.push(
-      {
-        key: "copy-selection",
-        section: "選んだ文字",
-        label: "コピー",
-        text: "コピー copy",
-        hint: "Ctrl+C",
-        run: () => onClipboard("copy"),
-      },
-      {
-        key: "cut-selection",
-        section: "選んだ文字",
-        label: "切り取り",
-        text: "切り取り カット cut",
-        hint: "Ctrl+X",
-        disabled: editBlock,
-        run: () => onClipboard("cut"),
-      },
-    );
   }
   // 提案
   targets
@@ -397,6 +424,8 @@ export function CommandMenu(props: CommandMenuProps) {
       run: props.onCancelReRecognition,
     });
   }
+
+  if (!props.pointer) items.push(...edits);
 
   // 結合は範囲を選んだときだけ出す（1 件なら先頭・末尾の Backspace / Delete）。
   if (count >= 2) {

@@ -57,6 +57,8 @@ export interface AppInfo {
 export interface TaskbarStatus {
   /** 題の頭に付ける状態（例「● 録音中 01:23」）。`null` ならアプリ名だけに戻す。 */
   label: string | null;
+  /** 最小化しているときの題に出す状態（「VDoc - 録音中 01:23」の後ろ）。 */
+  minimizedLabel: string;
   progress: "none" | "normal" | "indeterminate" | "paused" | "recording";
   /** 0〜100（`normal`・`paused` のとき）。 */
   value?: number;

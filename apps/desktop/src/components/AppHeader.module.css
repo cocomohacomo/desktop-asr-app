@@ -52,10 +52,30 @@
 }
 
 .project {
+  flex: none;
   margin: 0;
   font-size: var(--type-ui-size);
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.projectButton {
+  max-width: 100%;
+  overflow: hidden;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.projectButton:hover {
+  background: var(--bg-hover);
 }
 
 .projectTitle {

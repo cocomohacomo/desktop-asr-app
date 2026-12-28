@@ -88,6 +88,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     status: session.status,
     batch: session.batch,
     sampleRate: session.document?.audio?.sampleRate ?? 16_000,
+    playing: session.playback?.mode === "playing",
     notify: session.notify,
   });
   const [screen, setScreen] = useState<Screen>(initialScreen);

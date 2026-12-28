@@ -140,6 +140,8 @@ export function useCrossSelection(bodyRef: RefObject<HTMLElement | null>) {
    */
   const onMouseDownCapture = useCallback(
     (event: MouseEvent) => {
+      // 右クリックは、選んだ範囲の上かどうかを見てから決める（本文のメニュー）。
+      if (event.button === 2) return;
       const body = bodyRef.current;
       const wasCross = cross.current;
       const selection = body?.ownerDocument.getSelection();

@@ -92,6 +92,12 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 hung_page::close_requested(app);
             }
         }
+        // 最小化・元に戻すと、大きさかフォーカスが変わる。
+        WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
+            if let Some(title) = window.state::<MainTitle>().now(window.is_minimized()) {
+                let _ = window.set_title(&title);
+            }
+        }
         WindowEvent::Destroyed => {
             app.state::<RecorderWindow>()
                 .pinned
@@ -115,6 +121,7 @@ pub fn manage(app: &impl Manager<Wry>, webview_data: Option<PathBuf>) {
     app.manage(WebviewData(webview_data));
     app.manage(CloseGuard::default());
     app.manage(RecorderWindow::default());
+    app.manage(MainTitle::default());
 }
 
 /// 録音のミニウィンドウの状態。
@@ -311,6 +318,8 @@ pub enum TaskbarProgress {
 pub struct TaskbarStatus {
     /// 題の頭に付ける状態（例「● 録音中 01:23」）。無ければアプリ名だけに戻す。
     pub label: Option<String>,
+    /// 最小化しているときに出す状態（例「録音中 01:23」）。
+    pub minimized_label: String,
     pub progress: TaskbarProgress,
     /// 0〜100（`Normal` のとき）。
     pub value: Option<u64>,
@@ -321,6 +330,27 @@ pub fn taskbar_title(label: Option<&str>) -> String {
     match label.map(str::trim).filter(|l| !l.is_empty()) {
         Some(label) => format!("{label} — {MAIN_TITLE}"),
         None => MAIN_TITLE.to_owned(),
+    }
+}
+
+/// 最小化しているときの題。タスクバーで切れても状態が読めるように、短い名前を頭に置く。
+fn minimized_title(label: &str) -> String {
+    format!("VDoc - {label}")
+}
+
+/// 主のウィンドウの題（ふだんと、最小化しているとき）。
+#[derive(Debug, Default)]
+pub struct MainTitle(Mutex<Option<(String, String)>>);
+
+impl MainTitle {
+    /// 最小化しているかに合わせた題（分からない環境では、ふだんの題）。
+    fn now(&self, minimized: tauri::Result<bool>) -> Option<String> {
+        let (shown, short) = locked(&self.0).clone()?;
+        Some(if minimized.unwrap_or(false) {
+            short
+        } else {
+            shown
+        })
     }
 }
 
@@ -352,9 +382,13 @@ pub fn set_taskbar_status(app: AppHandle, status: TaskbarStatus) -> Result<(), S
     let Some(window) = app.get_webview_window(MAIN) else {
         return Ok(());
     };
-    window
-        .set_title(&taskbar_title(status.label.as_deref()))
-        .map_err(|e| e.to_string())?;
+    *locked(&app.state::<MainTitle>().0) = Some((
+        taskbar_title(status.label.as_deref()),
+        minimized_title(&status.minimized_label),
+    ));
+    if let Some(title) = app.state::<MainTitle>().now(window.is_minimized()) {
+        window.set_title(&title).map_err(|e| e.to_string())?;
+    }
     // 進み具合を出せない OS（Linux の一部）では題だけにする。
     let _ = window.set_progress_bar(progress_state(&status));
     Ok(())
@@ -384,6 +418,7 @@ mod tests {
         );
         assert_eq!(taskbar_title(Some("  ")), "VDoc Studio");
         assert_eq!(taskbar_title(None), "VDoc Studio");
+        assert_eq!(minimized_title("録音中 00:12"), "VDoc - 録音中 00:12");
     }
 
     #[test]
@@ -406,6 +441,7 @@ mod tests {
     fn 録音中は赤の満タンで進み具合は100までに抑える() {
         let recording = progress_state(&TaskbarStatus {
             label: None,
+            minimized_label: String::new(),
             progress: TaskbarProgress::Recording,
             value: None,
         });
@@ -413,12 +449,14 @@ mod tests {
         assert_eq!(recording.progress, Some(100));
         let normal = progress_state(&TaskbarStatus {
             label: None,
+            minimized_label: String::new(),
             progress: TaskbarProgress::Normal,
             value: Some(250),
         });
         assert_eq!(normal.progress, Some(100));
         let none = progress_state(&TaskbarStatus {
             label: None,
+            minimized_label: String::new(),
             progress: TaskbarProgress::None,
             value: Some(3),
         });

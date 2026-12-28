@@ -852,7 +852,9 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
-    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
+    // 右クリックのメニューの「貼り付け」で、クリップボードを読む。
+    let mut builder =
+        tauri::WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access();
     if let Some(dir) = &app.state::<window_ui::WebviewData>().0 {
         builder = builder.data_directory(dir.clone());
     }

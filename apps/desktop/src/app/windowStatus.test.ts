@@ -78,6 +78,7 @@ describe("taskbarStatus", () => {
   it("録音中は題に時間を出し、赤の印にする", () => {
     expect(taskbarStatus(recording("recording"), 75 * RATE, RATE, null)).toEqual({
       label: "● 録音中 01:15",
+      minimizedLabel: "録音中 01:15",
       progress: "recording",
     });
     expect(taskbarStatus(recording("starting"), 0, RATE, null).progress).toBe("indeterminate");
@@ -86,6 +87,7 @@ describe("taskbarStatus", () => {
   it("一時停止中は止めた時間を出し、黄の印にする", () => {
     expect(taskbarStatus(recording("paused"), 75 * RATE, RATE, null)).toEqual({
       label: "⏸ 一時停止 01:15",
+      minimizedLabel: "一時停止 01:15",
       progress: "paused",
       value: 100,
     });
@@ -95,6 +97,7 @@ describe("taskbarStatus", () => {
     const b = batch([job("a", "completed"), job("b", "running"), job("c", "queued")], 1);
     expect(taskbarStatus(idleStatus(), 0, RATE, b)).toEqual({
       label: "バッチ処理中 1/3",
+      minimizedLabel: "バッチ処理中 1/3",
       progress: "normal",
       value: 33,
     });
@@ -104,8 +107,23 @@ describe("taskbarStatus", () => {
     expect(taskbarStatus(recording("recording"), 0, RATE, b).progress).toBe("recording");
     expect(taskbarStatus(idleStatus(), 0, RATE, batch([job("a", "completed")], 1))).toEqual({
       label: null,
+      minimizedLabel: "待機中",
       progress: "none",
     });
+  });
+
+  it("最小化した題には、文字起こし・保存・再生の状態も出す", () => {
+    const label = (change: Partial<StatusView>, playing = false) =>
+      taskbarStatus({ ...idleStatus(), ...change }, 0, RATE, null, playing).minimizedLabel;
+    const asr = {
+      state: "running",
+      progress: { kind: "determinate", done: 42, total: 100 },
+      resumable: false,
+    } as const;
+    expect(label({ asr })).toBe("文字起こし中 42%");
+    expect(label({ save: { ...idleStatus().save, state: "saving" } }, true)).toBe("保存中");
+    expect(label({}, true)).toBe("再生中");
+    expect(label({ save: { ...idleStatus().save, state: "dirty" } })).toBe("未保存");
   });
 });
 

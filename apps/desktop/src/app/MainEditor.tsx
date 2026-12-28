@@ -28,6 +28,7 @@ import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
 import { FindBar } from "../components/FindBar.tsx";
+import type { BodyEditAction } from "../components/CommandMenu.tsx";
 import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
 import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
 import { EditorHeaderControls } from "../components/EditorHeaderControls.tsx";
@@ -164,6 +165,7 @@ export function MainEditor({
     segmentIds: string[];
     /** 文字を選んで開いた。 */
     ranged: boolean;
+    pointer: boolean;
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
   const savedRange = useRef<BodySelection | null>(null);
@@ -408,11 +410,15 @@ export function MainEditor({
         : null;
       rect = host?.getBoundingClientRect() ?? new DOMRect(240, 120, 0, 0);
     }
+    const ids = targetSegmentIds();
+    // 右クリックは、押した所の発話を対象にする（話者名で選んだ発話の上なら、その選択のまま）。
+    const pressed = at && selection?.isCollapsed ? savedRange.current?.focus.segmentId : undefined;
     setCaretMenu({
       x: at?.x ?? rect.left,
       y: at?.y ?? rect.bottom,
-      segmentIds: targetSegmentIds(),
+      segmentIds: pressed && !ids.includes(pressed) ? [pressed] : ids,
       ranged: savedRange.current !== null && selection?.isCollapsed === false,
+      pointer: at !== undefined,
     });
   };
 
@@ -429,6 +435,28 @@ export function MainEditor({
   const closeCaretMenu = () => {
     setCaretMenu(null);
     resumeText();
+  };
+
+  /** コマンドメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
+  const editFromMenu = (action: BodyEditAction) => {
+    // 読むのは押した直後（利用者の操作の中）でないと断られる。
+    const text = action === "paste" ? navigator.clipboard?.readText() : undefined;
+    closeCaretMenu();
+    if (action === "paste") {
+      Promise.resolve(text).then(
+        (value) => {
+          if (value) textApi.current?.paste(value);
+        },
+        () => session.notify("クリップボードを読めません。Ctrl+V で貼り付けてください。", "warning"),
+      );
+      return;
+    }
+    queueMicrotask(() => {
+      if (action === "selectAll") textApi.current?.selectAll();
+      else if (action === "break") textApi.current?.breakParagraph();
+      else if (action === "split") textApi.current?.splitSpeaker();
+      else window.document.execCommand(action);
+    });
   };
 
   const reRecognizeSelection = (mode: SelectionRecognition) => {
@@ -999,7 +1027,7 @@ export function MainEditor({
                 />
               )
             }
-            onSelectionMenu={openCaretMenu}
+            onBodyMenu={openCaretMenu}
             banner={
               saveBanner.banner && (
                 <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
@@ -1092,10 +1120,7 @@ export function MainEditor({
               closeCaretMenu();
               queueMicrotask(() => reRecognizeSelection(mode));
             }}
-            onClipboard={(action) => {
-              closeCaretMenu();
-              queueMicrotask(() => window.document.execCommand(action));
-            }}
+            onEdit={editFromMenu}
             onLeave={() => setCaretMenu(null)}
             runOnText={runOnText}
             onToggleProofread={proofreading.toggleProofread}

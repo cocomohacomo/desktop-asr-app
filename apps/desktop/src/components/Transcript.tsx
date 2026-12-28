@@ -16,15 +16,15 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { hostOf, hostTexts, placeCaret, revealCaret } from "../app/bodyCaret.ts";
-import { bodyClipboard } from "../app/bodyClipboard.ts";
+import { hostOf, hostTexts, placeCaret, revealCaret, textPointNear } from "../app/bodyCaret.ts";
+import { bodyClipboard, pasteInto } from "../app/bodyClipboard.ts";
 import {
   bodyEditing,
   type SelectionRecognition,
   type BodyEditContext,
   type HistoryDirection,
 } from "../app/bodyEditing.ts";
-import { bodyKeys } from "../app/bodyKeys.ts";
+import { bodyKeys, isFormField } from "../app/bodyKeys.ts";
 import { ShortcutBindingsContext } from "../app/shortcutHints.tsx";
 import { singleLine } from "../app/bodyText.ts";
 import { centerSegment } from "../app/centerSegment.ts";
@@ -81,6 +81,11 @@ export interface TranscriptApi {
   rememberForUndo: () => { forget: () => void };
   /** 選んだ範囲を認識し直す。文字を選んでいなければ false。 */
   reRecognizeSelection: (mode: SelectionRecognition) => boolean;
+  /** コマンドメニューの編集（いまの選択・キャレットに対して）。 */
+  breakParagraph: () => void;
+  splitSpeaker: () => void;
+  selectAll: () => void;
+  paste: (text: string) => void;
 }
 
 export interface TranscriptProps {
@@ -95,8 +100,8 @@ export interface TranscriptProps {
   /** FinalCommitted 追従。利用者がスクロールしたら親が clear する。 */
   followSegmentId?: string | null;
   onUserScrollTranscript?: () => void;
-  /** 選んだ文字の上の右クリック。 */
-  onSelectionMenu?: (at: { x: number; y: number }) => void;
+  /** 本文の右クリック（押した所へキャレットを移した後）。 */
+  onBodyMenu?: (at: { x: number; y: number }) => void;
   onActiveSegment?: (segmentId: string | null) => void;
   /** 見出し・メモを直す（見出し・※ を押したとき）。 */
   onEditNote?: (segmentId: string) => void;
@@ -143,7 +148,7 @@ export function Transcript({
   focusSegmentId = null,
   followSegmentId = null,
   onUserScrollTranscript,
-  onSelectionMenu,
+  onBodyMenu,
   onEditNote,
   onActiveSegment,
   onCommand,
@@ -295,6 +300,15 @@ export function Transcript({
         };
       },
       reRecognizeSelection: editing.reRecognizeSelection,
+      breakParagraph: () => editing.breakAtCaret(),
+      splitSpeaker: editing.splitAtCaret,
+      selectAll: () => void keys.selectAll(),
+      paste: (text) => {
+        const target = crossSelection.isCross()
+          ? bodyRef.current
+          : hostOf(window.getSelection()?.focusNode ?? null);
+        if (target) pasteInto(target, text);
+      },
       select: (selection) => {
         crossSelection.exit();
         restorePoints(selection);
@@ -482,11 +496,23 @@ export function Transcript({
         onKeyDownCapture={keys.onStructureKeyDown}
         onMouseUp={keys.onBodyMouseUp}
         onContextMenu={(event) => {
-          // 文字を選んで右クリック: その範囲への操作を出す（選んでいなければ OS のメニュー）。
-          if (!onSelectionMenu || window.getSelection()?.isCollapsed !== false) return;
-          if (!hostOf(event.target as Node)) return;
+          // 話者名などの入力欄は OS のメニューのまま。
+          if (!onBodyMenu || isFormField(event.target)) return;
           event.preventDefault();
-          onSelectionMenu({ x: event.clientX, y: event.clientY });
+          // 選んだ文字の上なら、その範囲のまま。ほかの所なら、押した所へキャレットを移す。
+          const point = textPointNear(event.currentTarget, event.clientX, event.clientY);
+          const selection = window.getSelection();
+          const inRange =
+            point &&
+            selection?.isCollapsed === false &&
+            selection.getRangeAt(0).isPointInRange(point.node, point.offset);
+          const host = point && hostOf(point.node);
+          if (point && host && !inRange) {
+            crossSelection.exit();
+            host.focus({ preventScroll: true });
+            selection?.collapse(point.node, point.offset);
+          }
+          onBodyMenu({ x: event.clientX, y: event.clientY });
         }}
         onMouseDownCapture={(event) => {
           crossSelection.onMouseDownCapture(event);

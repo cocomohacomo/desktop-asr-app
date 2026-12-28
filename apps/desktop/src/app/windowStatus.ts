@@ -49,6 +49,33 @@ function batchActiveState(state: BatchJobState): boolean {
 }
 
 /**
+ * 最小化しているときに題へ出す状態。録音・バッチの次は、文字起こし、保存、再生の順に出す。
+ * 何もしていなければ、保存していない変更があるかを出す。
+ */
+function minimizedLabel(
+  busy: string | null,
+  status: StatusView | null,
+  playing: boolean,
+): string {
+  // 録音の印（● ⏸）は、題の頭ではないので外す。
+  if (busy) return busy.replace(/^[●⏸] /u, "");
+  const asr = status?.asr;
+  if (asr?.state === "loadingModel") return "文字起こしを準備中";
+  if (asr?.state === "running") {
+    const { progress } = asr;
+    return progress.kind === "determinate" && progress.total > 0
+      ? `文字起こし中 ${Math.min(99, Math.floor((progress.done / progress.total) * 100))}%`
+      : "文字起こし中";
+  }
+  if (asr?.state === "cancelling") return "文字起こしを停止中";
+  const save = status?.save.state;
+  if (save === "saving") return "保存中";
+  if (save === "failed") return "保存できませんでした";
+  if (playing) return "再生中";
+  return save === "dirty" ? "未保存" : "待機中";
+}
+
+/**
  * タスクバー（最小化しても見える題とボタンの進み具合）の状態。
  * 録音が最優先、次にバッチ、どちらも無ければ消す。
  */
@@ -57,7 +84,18 @@ export function taskbarStatus(
   capturedUntil: number,
   rate: number,
   batch: BatchView | null,
+  playing = false,
 ): TaskbarStatus {
+  const busy = busyStatus(status, capturedUntil, rate, batch);
+  return { ...busy, minimizedLabel: minimizedLabel(busy.label, status, playing) };
+}
+
+function busyStatus(
+  status: StatusView | null,
+  capturedUntil: number,
+  rate: number,
+  batch: BatchView | null,
+): Omit<TaskbarStatus, "minimizedLabel"> {
   const recording = status?.recording.state ?? "idle";
   if (recording === "recording") {
     return {

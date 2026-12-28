@@ -216,6 +216,7 @@ export function AppHeader({
       disabled: "disabled" in item && item.disabled === true,
       onSelect: item.onClick,
     }));
+  const fullName = projectTitle ? `${projectTitle}（${projectName}）` : projectName;
   const extraButton = ({ more: level, ...item }: (typeof extras)[number]) => (
     <IconButton key={item.label} data-more={level} {...item} />
   );
@@ -232,8 +233,19 @@ export function AppHeader({
       {/* 案件名・保存状態・録音と再生の操作。入りきらないときは横にスクロールする（ホイールでも動く）。 */}
       <div className={styles.scroller} data-header-scroller="" onWheel={scrollSideways}>
       <div className={styles.title}>
-        <h1 className={styles.project} title={projectTitle ? `${projectTitle}（${projectName}）` : projectName}>
-          {projectName}
+        <h1 className={styles.project}>
+          {onShowInfo ? (
+            <button
+              type="button"
+              className={styles.projectButton}
+              title={`${fullName}\n押すと、この文書の情報（題名・日時・場所・参加者など）を開きます。`}
+              onClick={onShowInfo}
+            >
+              {projectName}
+            </button>
+          ) : (
+            <span title={fullName}>{projectName}</span>
+          )}
         </h1>
         {projectTitle && (
           <span className={styles.projectTitle} title={projectTitle}>
