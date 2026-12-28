@@ -803,9 +803,10 @@ mod tests {
 
 #[cfg(test)]
 mod mailbox_tests {
-    use super::{Control, ControlMailbox, MAX_PENDING_CONTROLS, MailboxEvent};
+    use super::{Control, ControlMailbox, MAX_PENDING_CONTROLS, MailboxEvent, OutputSink};
     use std::time::Duration;
 
+    use crate::AudioError;
     use crate::playback::PlayRange;
 
     struct NonReopenSink;
