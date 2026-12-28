@@ -474,3 +474,77 @@ Git tree（recursive）で確認したファイル数は851 blob。拡張子ベ�
 - 問題: `discard_staging` が `Discarded::Kept`（所有権不明のため残置）を返した場合も、警告を付けたまま Job DB レコードを削除していた。ファイル自体は保護されるが、再試行・追跡に必要な Job と staging path の記録が失われる。これは第11節の「消せなければ記録を残して断る」という対応方針と不一致。
 - 修正: `Discarded::Gone` の場合だけ Job 削除へ進む。`Kept` と `Failed` はどちらも拒否結果を返し、Job レコードを保持する。所有権不明ファイルを削除したり、記録だけを先に消したりしない。
 - 検証境界: 既存の `crates/batch/src/staging.rs` に同一内容の別ファイル・異内容ファイル・symlink・所有権印欠落の残置テストがある。今回の actor 層の「Kept 時に DB レコードが残る」統合テストは未追加であり、次のテスト追加対象とする。ローカル実行は行っていない。
+
+
+## 14. 残課題台帳（2026-12-28、HEAD `864fd3fc31153b329b06f9d91269db5d498635d1`）
+
+### 14.1 状態と完了判定のルール
+
+- 監査・実装基準 HEAD: `864fd3fc31153b329b06f9d91269db5d498635d1`。
+- 直近 CI #1559: Rust Ubuntu / Rust Windows / Frontend / Docs の全 job が success。これは CI 上のビルド・テスト成功を示すが、実機受入れ・性能目標達成・未追加の回帰テスト完了を意味しない。
+- この台帳では「実装済み」「CI確認済み」「実機未確認」を分ける。古い監査記録の未解決指摘は、現 HEAD のコードを再確認するまで解消扱いにしない。
+- このコミットでは残課題の文書化のみを行う。コード変更・マージは行わない。
+
+### 14.2 P1: 次の実装で先に閉じる項目
+
+| ID | 領域 | 残課題・リスク | 必要な作業 | 完了条件 |
+|---|---|---|---|---|
+| P1-BATCH-01 | Batch / app-core | 第13節で `Discarded::Kept` 時に Job 削除を拒否する修正を入れたが、Actor 層で Job DB レコードが残ることを直接検証する回帰テストがない | `remove_batch_job` を通すテストを追加。所有権不明 staging を作り、RemoveBatchJob を実行して rejected、Job が DB に残る、staging ファイルが残ることを確認。Gone は削除成功、Failed は DB保持も確認 | 3状態（Gone / Kept / Failed）の actor 層テストが追加され、Linux/Windows CI 成功 |
+| P1-BATCH-02 | Batch / recovery | aside への移動・再照合・復元の途中でプロセスが終了した場合の回復境界が、単体テストの範囲で網羅されていない | rename 前後、aside 退避後、所有権再照合前後、復元失敗の各地点で障害注入可能な seam を検討。再起動後に Job と staging の関係を回復できるか検証 | 各クラッシュ地点でファイル消失・別ファイル削除がなく、再試行可能な状態または明示的な保護済み残置になる |
+| P1-AAC-01 | AAC / Media Foundation | Windows の複数ブロック書き込み途中失敗時に、呼び出し元の一時ファイルが最終公開されず破棄されることを実機で確認していない | Windows 実機で 65,536 フレーム境界をまたぐ入力を用意。後続ブロック失敗を注入できるテスト seam を設け、`write` failure 後に `finish` が拒否され、`write_replacing` が一時ファイルを消し既存出力を維持することを確認 | 成功済みブロック数・writer poison・一時ファイル破棄・既存出力保持が一連で検証される |
+| P1-CORE-01 | VDoc / Span | 過去監査で指摘した Span の加算・範囲計算の overflow 保護について、最新 HEAD での全呼び出し経路と境界テストを再確認する | Span offset/length/end の演算を検索し、checked arithmetic とエラー伝播を確認。最大値、加算 overflow、範囲外をテスト | unchecked overflow がなく、異常入力は panic でなく型付きエラーとして拒否 |
+| P1-CORE-02 | Project Open | 過去監査で指摘した Open worker の同時実行上限・キャンセル・完了後の状態反映を最新 HEAD で再検証する | worker spawn 箇所、キュー上限、キャンセル伝播、ウィンドウ終了時の join/detach を監査し、連続要求・キャンセル競合テストを追加 | worker 数が規定上限を超えず、キャンセル済み結果が現状態を上書きしない |
+| P1-CORE-03 | ASR Engine | Engine の最大同時保持数・解放タイミング・timeout 後の遅延応答の扱いを最新 HEAD で再検証する | EngineTurn/actor の保持数、timeout、drop、再利用経路を確認。遅延応答が新しい要求へ混入しないテストを追加 | 保持数上限と timeout 後の応答分離がコード・テストで証明される |
+
+### 14.3 P2: 堅牢性・互換性・UX
+
+| ID | 領域 | 残課題・リスク | 必要な作業 | 完了条件 |
+|---|---|---|---|---|
+| P2-BATCH-01 | Batch / DB migration | 旧版DBを新旧アプリで往復したときの downgrade/forward 互換性と、列追加後の古いバイナリの挙動が限定的 | 現行・旧版（0.2.0 を含む）のDB fixtureを用意し、旧版起動、新版起動、再度旧版起動を検証。未知列・未知状態・途中 migration も確認 | DB破損・Job消失・誤った状態遷移がなく、互換性の限界がユーザー向けに明示される |
+| P2-BATCH-02 | Batch / staging | Windows の aside TempDir は親ディレクトリ ACL を継承する。共有出力先で他ユーザーから保護されるかは ACL 設定依存 | 標準ユーザー・別ユーザー・共有フォルダ・ACL拒否の組合せで検証。必要なら Windows 固有 ACL 設定または安全な保存先制約を設計 | 想定する脅威モデルと保護境界が明記され、共有先で安全性が確認される |
+| P2-BATCH-03 | Batch / staging | 同一ユーザー権限の悪意ある別プロセスに対し、パスベース操作だけでは完全な競合耐性を主張できない | 脅威モデルを決定。必要な場合は OS 固有 handle-based rename/delete を検討し、パス差し替え競合を検証 | 対象脅威モデルに対する保証を設計文書・テストで明示。対象外なら対象外と明記 |
+| P2-UI-01 | IME / caret | compositionend 欠落・blur・unmount・5秒 timeout 後の遅延 compositionend はユニットテストだけでは実 WebView のイベント順を保証しない | Windows WebView2 と macOS/Linux 対象環境で日本語IMEを用い、変換中の構造編集、Enter、フォーカス移動、タイムアウト、遅延イベントを手動・自動 E2E で検証 | 文字欠落・二重入力・キャレット飛び・holding 固着がなく、対応WebViewと手順が記録される |
+| P2-AAC-02 | AAC / audio conversion | 16-bit PCM への変換で NaN/Infinity をどう扱うか、サンプル値のクリップ・丸めが全形式で一貫するかの境界仕様を明確にする | NaN、±Infinity、±1超、±0、最小ブロック、空入力の扱いを決め、変換ヘルパーを分離してテスト | 入力値ごとの仕様が定義され、異常値で未定義変換やpanicが起きない |
+| P2-EXPORT-01 | Audio export | 一時ファイル名がプロセスIDベースで、同一プロセス内の再入・前回異常終了後の残骸・同名ターゲット競合の扱いが限定的 | 一意な create_new 一時ファイルを使う設計へ変更。symlink/既存ファイル/同時書き出し/rename 失敗のテストを追加 | 既存ファイルを誤って開いたり上書きしたりせず、失敗時に自分が作成した一時ファイルだけを除去 |
+| P2-EDIT-01 | Document editing | `withCaret` の操作例外・composition待機失敗・アンマウント競合時に、入力・選択・キャレットが必ず復元されるかは実WebViewで未確認 | 例外発生地点を網羅したテストを追加し、復元処理を finally ベースで整理。IME timeout と遅延イベントの競合を検証 | 操作成功・拒否・例外・unmount の全経路で入力を失わず、focus を不当に奪わない |
+| P2-OBS-01 | Error handling | 失敗時の通知コード・ユーザー表示・ログの情報量が機能ごとに一貫しているかを再確認する | storage/Batch/AAC/export/IME のエラーを分類し、ユーザー向け説明と内部診断情報を分離。パス・個人情報のログ漏えいも確認 | エラーが復旧可能な操作を案内し、秘密情報を過剰に記録しない |
+
+### 14.4 P2: 性能・メモリの定量化
+
+| ID | 対象 | 測定内容 | 必要な成果物 |
+|---|---|---|---|
+| PERF-01 | 長時間音声の読み込み・VDoc | 30分/2時間/8時間相当の fixture で peak RSS、allocation、読み込み時間、検索・編集時間を測る | fixture生成手順、baseline JSON/CSV、測定環境、許容閾値 |
+| PERF-02 | Echo / Meeting | 長時間・多話者・高密度発話のCPU、peak RSS、queue滞留、キャンセル応答時間 | 代表fixtureとベンチマーク、スループット・遅延分布 |
+| PERF-03 | AAC / WAV / FLAC / MP3 export | 変換時のpeak RSS、コピー回数、スループット、長時間処理中のUI応答 | 形式・サンプルレート・チャンネル別の比較表 |
+| PERF-04 | Document editing | 大規模文書での再描画、選択範囲計算、Undo/Redo、分割・結合操作の遅延 | 操作別 p50/p95、長文fixture、回帰閾値 |
+| PERF-05 | Batch | 多数 Job 登録・並列実行・停止/再開・再起動回復時のDB負荷とメモリ | Job 数別の処理時間、DBサイズ、peak RSS、キャンセル遅延 |
+
+### 14.5 P2: テスト・CI・実機受入れ
+
+| ID | 対象 | 残課題 | 完了条件 |
+|---|---|---|---|
+| QA-01 | Actor Batch | 第13節の Kept/Failed/Gone のDB保持・削除統合テスト | Linux/Windows CI success |
+| QA-02 | Windows AAC | Media Foundation の実機エンコード、複数ブロック、Finalize失敗、既存ファイル保護 | 実機ログ・生成ファイルの再生確認 |
+| QA-03 | Audio devices | PulseAudio/PipeWire、Windows audio device、デバイス切断・再接続 | 対象OS・デバイス別の結果表 |
+| QA-04 | File system | 権限拒否、共有フォルダ、同時置換、容量不足、rename失敗 | 失敗時の既存ファイル・staging・DBの不変条件を確認 |
+| QA-05 | IME | WebViewごとの日本語IMEイベント順・フォーカス遷移 | OS/WebView/IME別の受入れ結果 |
+| QA-06 | Full regression | CI のみでは担保できない録音・文字起こし・保存・再起動・バッチ再開のE2E | クリーン環境で一連のシナリオを完走し、ログとfixtureを保存 |
+
+### 14.6 推奨実装順
+
+1. **P1-BATCH-01**: 今回のコード修正に対するActor回帰テスト。小さく、直近の変更を直接保護する。
+2. **P1-BATCH-02 / P1-AAC-01**: stagingクラッシュ回復とAAC失敗経路。データ保護に直結する。
+3. **P1-CORE-01〜03**: 旧監査で指摘されたコア上限・overflow・キャンセルを最新HEADで再監査し、実在する欠陥だけ修正する。
+4. **P2-BATCH-01〜03 / P2-EXPORT-01**: 互換性・ファイルシステム競合・出力一時ファイルの安全性。
+5. **P2-UI-01 / P2-EDIT-01 / P2-AAC-02**: IMEと変換境界を自動テスト・実機テストで閉じる。
+6. **PERF-01〜05**: fixtureとbaselineを先に作り、最適化前後の数値を比較する。
+7. **QA-02〜06**: 実機受入れと全体E2Eを完了し、リリース判定資料にまとめる。
+
+### 14.7 現時点で完了扱いにしない項目
+
+- CI成功は、Windows Media Foundation の実機エンコード成功を意味しない。
+- staging の既存単体テスト成功は、Actor 層の DB保持テストを代替しない。
+- 5秒 timeout の実装は、各 WebView の遅延 compositionend の安全性を証明しない。
+- ブロック分割は、長時間音声の peak RSS が目標内であることを証明しない。
+- 旧版DBの一部確認は、すべての downgrade/upgrade 経路の互換性を保証しない。
+- 同一ユーザー権限の競合プロセスに対する完全な耐性は保証しない。
