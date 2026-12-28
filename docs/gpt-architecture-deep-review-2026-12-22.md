@@ -528,3 +528,53 @@ The review document replacement commit `bc17b5100a194e08951af807929c82d19289629f
 - Product release readiness remains **NOT ESTABLISHED** until P0/P1 items and Windows/device acceptance have current, SHA-linked evidence.
 
 This document is the consolidated active review ledger. Historical review documents remain historical evidence; new findings and status changes should be maintained here or in a single linked acceptance ledger, not appended as independent competing status lists.
+
+
+---
+
+## 11. Follow-up review and corrective changes (2026-12-28)
+
+Reviewed the current main after PR #180, PR #181 and the v27 acceptance updates. The following two source-level issues were confirmed and corrected.
+
+### 11.1 AUD-180-02 / P2: OutputSink default reopen falsely reported success
+
+**Root cause:** `OutputSink::reopen()` returned `Ok(())` by default. A future or test sink that reports a device failure but does not implement reopening could be treated as recovered even though its output remains unavailable.
+
+**Correction:**
+- Default implementation now returns an explicit `AudioError::Device` stating that reopening is unsupported.
+- DeviceOutput continues to implement real reopening and volume preservation.
+- Added `reopen_not_supported_by_default_fails_closed` using a sink that intentionally relies on the trait default.
+
+**Status:** FIXED-UNVERIFIED pending CI. Windows device-loss/reconnect remains a separate hardware acceptance item and is not closed by this unit test.
+
+### 11.2 ASR-181-03 / P2: LCS allocation budget excluded matrix borders
+
+**Root cause:** the guard checked `a.len() * b.len()`, but the allocated DP matrix is `(a.len() + 1) * (b.len() + 1)`. The actual allocation could therefore exceed the stated 4,000,000-cell ceiling. Saturating arithmetic on the old product did not account for the extra row and column.
+
+**Correction:**
+- Added `within_cell_budget` and checked the full matrix dimensions, including the border row and column.
+- Saturating arithmetic makes overflow fail closed.
+- Added `DP表は境界行と列を含めて上限を守る` for exact-boundary, over-boundary and overflow cases.
+- Added `繰り返し文字でも順序を保って対応する` to pin down deterministic ordered matching for repeated characters.
+
+**Status:** FIXED-UNVERIFIED pending CI. Above-budget input intentionally retains only common prefix/suffix alignment; this behavior remains a documented accuracy tradeoff rather than an allocation failure.
+
+### 11.3 Remaining review actions
+
+| ID | Priority | Action | Status |
+|---|---|---|---|
+| AUD-180-01 | P1-DEVICE | Verify playback after USB/Bluetooth output removal, reconnection and default-device change on Windows | OPEN / hardware required |
+| ASR-181-01 | P2 | Add rerecognition regression cases for repeated identical utterance text and ambiguous time-order matching | OPEN |
+| ASR-181-02 | P2 | Add out-of-order Normalized/correction and duplicate correction delivery tests; establish idempotency contract | OPEN |
+| PERF-181-01 | P2 | Benchmark LCS time and peak allocation near the 4,000,000-cell limit on representative Windows hardware | OPEN / measure first |
+| UI-181-01 | P2 | Profile timeline render and retained heap at 10k/50k/100k segments | OPEN / measure first |
+| K-04 | P1-VERIFY | Windows 60-minute and multi-hour recording RSS/private-bytes/WebView2/native-ASR soak | OPEN / hardware required |
+
+Do not close the device or performance findings based solely on unit tests. Record the exact tested commit, Windows build, device, workload and artifact for any acceptance result.
+
+**Code changes in this follow-up:**
+- `137a4ef99597982ec69c0ccaa6bc4fc85a910c94`: fail-closed default for output reopening and regression test.
+- `1c783539ff92d574d618b7a9d55044ed71f6c6dc`: LCS matrix budget and matching tests.
+- `d9381d42e01e3f3bc86e5e271966bda70a6e4272` and `60595f87d3597e1b7a3b4ac4dd971baab78d450d`: test imports and formatting.
+
+CI for these commits was not yet verified when this review note was prepared.
