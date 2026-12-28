@@ -4,7 +4,7 @@ VDoc Studio が使う第三者ソフトウェアのライセンス
 VDoc Studio（開発名 desktop-asr）自体のライセンスは MIT。音声認識（ASR）一式（sherpa-embed-asr・sherpa-onnx・
 ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses にある。
 
-== 一覧（406 件）==
+== 一覧（407 件）==
 
 [Rust] adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
 [Rust] aho-corasick 1.1.5 — Unlicense OR MIT — https://github.com/BurntSushi/aho-corasick
@@ -309,6 +309,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [Rust] tauri-runtime-wry 2.13.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
 [Rust] tauri-utils 2.11.0 — Apache-2.0 OR MIT — https://github.com/tauri-apps/tauri
 [Rust] tauri-winrt-notification 0.7.3 — MIT OR Apache-2.0 — https://github.com/tauri-apps/winrt-notification
+[Rust] tempfile 3.27.0 — MIT OR Apache-2.0 — https://github.com/Stebalien/tempfile
 [Rust] tendril 0.5.1 — MIT OR Apache-2.0 — https://github.com/servo/html5ever
 [Rust] termcolor 1.4.1 — Unlicense OR MIT — https://github.com/BurntSushi/termcolor
 [Rust] thiserror 1.0.69 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
@@ -413,7 +414,7 @@ ONNX Runtime・各モデル）のライセンスは、同梱の asr/licenses に
 [npm] react-dom 19.3.1 — MIT — https://react.dev/
 [npm] scheduler 0.28.0 — MIT — https://react.dev/
 
-== ライセンス本文（重複をまとめて 229 件）==
+== ライセンス本文（重複をまとめて 230 件）==
 
 ------------------------------------------------------------------------
 適用: adler2 2.0.1
@@ -1194,7 +1195,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------
-適用: arrayvec 0.7.9, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bitstream-io 4.10.0, blocking 1.7.0, camino 1.2.6, cfg-if 1.0.5, concurrent-queue 2.5.0, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flac-codec 1.3.3, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, fs4 1.1.0, futures-lite 2.7.0, glob 0.3.4, hashbrown 0.12.3, hashbrown 0.17.2, heck 0.5.0, html5ever 0.40.1, idna 1.1.0, idna_adapter 1.2.1, indexmap 1.9.3, indexmap 2.14.2, keyboard-types 0.8.3, lazy_static 1.5.1, libappindicator 0.10.0, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, markup5ever 0.40.0, mime 0.3.18, muda 0.22.2, num-complex 0.4.6, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.18.1, polling 3.12.0, primal-check 0.3.4, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, rtrb 0.4.1, rustix 1.1.6, scopeguard 1.2.0, serde_with 3.17.0, serde_with_macros 3.17.0, servo_arc 0.5.0, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.11.0, tendril 0.5.1, tray-icon 0.27.0, unicode-segmentation 1.13.3, url 2.5.9, uuid 1.26.1, web_atoms 0.3.0, window-vibrancy 0.8.1, wry 0.58.2
+適用: arrayvec 0.7.9, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bitstream-io 4.10.0, blocking 1.7.0, camino 1.2.6, cfg-if 1.0.5, concurrent-queue 2.5.0, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flac-codec 1.3.3, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, fs4 1.1.0, futures-lite 2.7.0, glob 0.3.4, hashbrown 0.12.3, hashbrown 0.17.2, heck 0.5.0, html5ever 0.40.1, idna 1.1.0, idna_adapter 1.2.1, indexmap 1.9.3, indexmap 2.14.2, keyboard-types 0.8.3, lazy_static 1.5.1, libappindicator 0.10.0, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, markup5ever 0.40.0, mime 0.3.18, muda 0.22.2, num-complex 0.4.6, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.18.1, polling 3.12.0, primal-check 0.3.4, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, rtrb 0.4.1, rustix 1.1.6, scopeguard 1.2.0, serde_with 3.17.0, serde_with_macros 3.17.0, servo_arc 0.5.0, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.11.0, tempfile 3.27.0, tendril 0.5.1, tray-icon 0.27.0, unicode-segmentation 1.13.3, url 2.5.9, uuid 1.26.1, web_atoms 0.3.0, window-vibrancy 0.8.1, wry 0.58.2
 ------------------------------------------------------------------------
 
 Apache License
@@ -12735,6 +12736,36 @@ PackageDownloadLocation: git://github.com/tauri-apps/winrt-notification
 PackageDownloadLocation: git+https://github.com/tauri-apps/winrt-notification.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
 Creator: Person: Daniel Thompson-Yvetot
+
+------------------------------------------------------------------------
+適用: tempfile 3.27.0
+------------------------------------------------------------------------
+
+Copyright (c) 2015 Steven Allen
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 適用: tendril 0.5.1
