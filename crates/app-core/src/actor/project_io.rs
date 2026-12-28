@@ -225,13 +225,19 @@ fn write_project(
         .and_then(|()| vdoc::save(&request.target, &request.snapshot));
     #[cfg(test)]
     let result = super::save_durability_tests::inject(&request.target, result);
-    // 保存した音声の手元の写し（既にあれば中身を確かめるだけ）。
+    // 原本をそのまま写して保存したなら、その全体を読んで数えた SHA-256 が、保存した記録の値になる。
+    let read = match &request.snapshot.audio {
+        Some(vdoc::AudioPayload::Original { source, .. }) => Some(source),
+        _ => None,
+    };
+    // 保存した音声の手元の写し（既にあれば中身を確かめるだけ。いま読んだ写しなら読み直さない）。
     let cached = match (&result, cache) {
         (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
-            cache.ensure(
+            cache.ensure_after_reading(
                 &entry.source(&outcome.project.path),
                 &entry.sha256,
                 &entry.extension,
+                read,
             )
         }),
         _ => None,
