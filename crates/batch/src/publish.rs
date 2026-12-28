@@ -145,9 +145,9 @@ pub fn publish(
         .job(job_id)?
         .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
     if let Err(e) = vdoc::open(staging) {
-        discard_staging(&job);
+        let kept = discard_staging(&job).note().unwrap_or_default();
         return Err(BatchError(format!(
-            "書いた成果物を検証できません: {}",
+            "書いた成果物を検証できません: {}{kept}",
             e.message
         )));
     }

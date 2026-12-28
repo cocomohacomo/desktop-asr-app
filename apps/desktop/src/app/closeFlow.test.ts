@@ -195,4 +195,71 @@ describe("closeRequestHandler", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("上限を過ぎた処理が残っているとき", () => {
+    /** 呼ばれるたびに、手で終わらせる処理を返す。 */
+    function pending() {
+      const works: { resolve: (ok: boolean) => void; reject: (e: Error) => void }[] = [];
+      const commit = vi.fn(
+        () => new Promise<boolean>((resolve, reject) => works.push({ resolve, reject })),
+      );
+      return { works, commit };
+    }
+
+    it("終わるまで次の処理を始めず、終わったら残りを入れて閉じる", async () => {
+      vi.useFakeTimers();
+      try {
+        const { works, commit } = pending();
+        const { request, warn, confirm, close } = setup(commit);
+        const first = request();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await first;
+        expect(warn).toHaveBeenCalledOnce();
+        const second = request();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(commit).toHaveBeenCalledOnce();
+        works[0]?.resolve(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(commit).toHaveBeenCalledTimes(2);
+        expect(close).not.toHaveBeenCalled();
+        works[1]?.resolve(true);
+        await second;
+        expect(close).toHaveBeenCalledOnce();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("終わらないままなら、二つ目を始めずに確かめる。遅れて終わっても何も起きない", async () => {
+      vi.useFakeTimers();
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { works, commit } = pending();
+        const { request, warn, confirm, close } = setup(commit);
+        for (let i = 0; i < 2; i += 1) {
+          const asked = request();
+          await vi.advanceTimersByTimeAsync(5_000);
+          await asked;
+        }
+        expect(commit).toHaveBeenCalledOnce();
+        expect(confirm).toHaveBeenCalledOnce();
+        works[0]?.reject(new Error("遅れて失敗"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        // その後の要求は、新しく入れ直す。
+        const third = request();
+        works[1]?.resolve(true);
+        await third;
+        expect(commit).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledOnce();
+      } finally {
+        log.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+  });
 });

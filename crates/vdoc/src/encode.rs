@@ -33,12 +33,18 @@ const MP3_RATES: [u32; 9] = [
     8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
 ];
 
-/// 音声を `path` に書く。途中で失敗すると書きかけが残るので、呼び出し側は一時ファイルに書かせる。
-pub fn export_audio(source: &AudioSource, format: AudioFormat, path: &Path) -> VdocResult<()> {
+/// 音声を、新しく作った空の `file`（場所は `path`）に書く。途中で失敗すると書きかけが残るので、呼び出し側は一時ファイルに書かせる。
+pub fn export_audio(
+    source: &AudioSource,
+    format: AudioFormat,
+    file: File,
+    path: &Path,
+) -> VdocResult<()> {
     if format == AudioFormat::Aac && !same_format(source, format) {
+        // Windows の変換器は場所にしか書けず、書く間はほかに開かせないことがある。
+        drop(file);
         return export_aac(source, path);
     }
-    let file = File::create(path).map_err(|e| failed(&e))?;
     let mut out = BufWriter::with_capacity(1 << 20, file);
     if same_format(source, format) {
         copy_original(source, &mut out)?;
@@ -297,6 +303,10 @@ mod tests {
         (rate, channels, seconds, rms, pitch)
     }
 
+    fn export(source: &AudioSource, format: AudioFormat, out: &Path) -> VdocResult<()> {
+        export_audio(source, format, File::create(out).unwrap(), out)
+    }
+
     fn check(format: AudioFormat, extension: &str) {
         for (rate, channels, want) in [
             (48_000, 2, (48_000, 2)),
@@ -306,7 +316,7 @@ mod tests {
         ] {
             let source = tone(&format!("{extension}-{rate}-{channels}"), rate, channels, 4);
             let out = source.path.with_extension(extension);
-            export_audio(&source, format, &out).unwrap();
+            export(&source, format, &out).unwrap();
             let got = heard(&out);
             let want = match format {
                 AudioFormat::Flac => (rate, channels),
@@ -336,7 +346,7 @@ mod tests {
         } else {
             let source = tone("no-aac", 48_000, 1, 1);
             let out = source.path.with_extension("m4a");
-            assert!(export_audio(&source, AudioFormat::Aac, &out).is_err());
+            assert!(export(&source, AudioFormat::Aac, &out).is_err());
             let _ = std::fs::remove_file(&source.path);
         }
     }
@@ -345,10 +355,10 @@ mod tests {
     fn 同じ形式ならそのまま写す() {
         let source = tone("copy", 16_000, 1, 1);
         let mp3 = source.path.with_extension("mp3");
-        export_audio(&source, AudioFormat::Mp3, &mp3).unwrap();
+        export(&source, AudioFormat::Mp3, &mp3).unwrap();
         for (from, format) in [(&source.path, AudioFormat::Wav), (&mp3, AudioFormat::Mp3)] {
             let out = source.path.with_extension("copied");
-            export_audio(&AudioSource::file(from), format, &out).unwrap();
+            export(&AudioSource::file(from), format, &out).unwrap();
             assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(from).unwrap());
             let _ = std::fs::remove_file(&out);
         }

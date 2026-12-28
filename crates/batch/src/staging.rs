@@ -21,10 +21,24 @@ pub enum Discarded {
     Kept(PathBuf),
     /// 消せない（今の場所と理由）。
     Failed(PathBuf, String),
+    /// 前の片付けで移したファイルと今のファイルなど、2 つ以上が残った。
+    Several(Vec<Discarded>),
 }
 
 impl Discarded {
-    /// 利用者に知らせること（消したなら無い）。
+    /// 残ったものを合わせる。
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Gone, one) | (one, Self::Gone) => one,
+            (Self::Several(mut all), one) => {
+                all.push(one);
+                Self::Several(all)
+            }
+            (one, other) => Self::Several(vec![one, other]),
+        }
+    }
+
+    /// 利用者に知らせること（消したなら無い）。残ったものすべての場所を示す。
     pub fn note(&self) -> Option<String> {
         match self {
             Self::Gone => None,
@@ -36,6 +50,7 @@ impl Discarded {
                 "一時ファイル {} を消せません（{reason}）。要らなければ消してください。",
                 path.display()
             )),
+            Self::Several(all) => Some(all.iter().filter_map(Self::note).collect()),
         }
     }
 }
@@ -67,19 +82,16 @@ fn discard(job: &Job, stop: &mut dyn FnMut(Step) -> bool) -> Discarded {
     };
     let mut left = Discarded::Gone;
     for workspace in leftovers(job, staging) {
-        let result = clear(job, &workspace, staging, stop);
-        if result != Discarded::Gone {
-            left = result;
-        }
+        left = left.and(clear(job, &workspace, staging, stop));
     }
     let failed = |e: &std::io::Error| Discarded::Failed(staging.to_path_buf(), e.to_string());
     match std::fs::symlink_metadata(staging) {
         Err(e) if e.kind() == ErrorKind::NotFound => return left,
-        Err(e) => return failed(&e),
+        Err(e) => return left.and(failed(&e)),
         Ok(_) => {}
     }
     if !is_ours(job, staging) {
-        return Discarded::Kept(staging.to_path_buf());
+        return left.and(Discarded::Kept(staging.to_path_buf()));
     }
     if stop(Step::Checked) {
         return stopped(staging);
@@ -88,7 +100,7 @@ fn discard(job: &Job, stop: &mut dyn FnMut(Step) -> bool) -> Discarded {
     // もう一度確かめる。
     let workspace = match workspace(job, staging) {
         Ok(workspace) => workspace,
-        Err(e) => return failed(&e),
+        Err(e) => return left.and(failed(&e)),
     };
     if stop(Step::Prepared) {
         return stopped(staging);
@@ -100,16 +112,13 @@ fn discard(job: &Job, stop: &mut dyn FnMut(Step) -> bool) -> Discarded {
         return if e.kind() == ErrorKind::NotFound {
             left
         } else {
-            failed(&e)
+            left.and(failed(&e))
         };
     }
     if stop(Step::Moved) {
         return stopped(staging);
     }
-    match clear(job, &workspace, staging, stop) {
-        Discarded::Gone => left,
-        result => result,
-    }
+    left.and(clear(job, &workspace, staging, stop))
 }
 
 fn stopped(staging: &Path) -> Discarded {
@@ -339,10 +348,7 @@ mod tests {
                 if again {
                     std::fs::write(&c.staging, "さらに別").unwrap();
                 }
-                assert!(
-                    matches!(discard_staging(&c.job), Discarded::Kept(_)),
-                    "{at:?}"
-                );
+                let note = discard_staging(&c.job).note().expect("残したと知らせる");
                 let mut texts = Vec::new();
                 for entry in std::fs::read_dir(&c.dir).unwrap() {
                     let path = entry.unwrap().path();
@@ -351,6 +357,10 @@ mod tests {
                     } else {
                         path
                     };
+                    assert!(
+                        note.contains(&*file.to_string_lossy()),
+                        "残ったものの場所をすべて知らせる: {at:?} {note}"
+                    );
                     texts.push(std::fs::read_to_string(file).unwrap());
                 }
                 texts.sort();
@@ -395,6 +405,33 @@ mod tests {
         let workspace = workspace(&c.job, &c.staging).unwrap();
         let mode = std::fs::metadata(&workspace).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        std::fs::remove_dir_all(c.dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_leftover_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let c = case("unreadable");
+        let crashed = discard(&c.job, &mut |step| step == Step::Moved);
+        assert!(matches!(crashed, Discarded::Failed(..)));
+        let workspace = leftovers(&c.job, &c.staging).remove(0);
+        let allow = |mode| {
+            std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o000);
+        // 管理者には権限が効かないので、確かめられない。
+        if std::fs::read_dir(&workspace).is_err() {
+            let note = discard_staging(&c.job).note().expect("知らせる");
+            assert!(note.contains(&*workspace.to_string_lossy()), "{note}");
+        }
+        allow(0o700);
+        assert_eq!(
+            discard_staging(&c.job),
+            Discarded::Gone,
+            "読めるようになれば続ける"
+        );
         std::fs::remove_dir_all(c.dir).unwrap();
     }
 

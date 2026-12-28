@@ -120,7 +120,8 @@ fn run_once(what: &str, input: &Path, output: &Path) {
                 "aac" => AudioFormat::Aac,
                 _ => AudioFormat::Wav,
             };
-            vdoc::export_audio(&source, format, output).expect("書き出し");
+            let file = std::fs::File::create(output).expect("書き出し先");
+            vdoc::export_audio(&source, format, file, output).expect("書き出し");
         }
     }
     println!(

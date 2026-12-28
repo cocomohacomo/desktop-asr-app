@@ -86,11 +86,11 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
 /** 打った文字を文書に入れるのを待つ上限。過ぎたら、入れられなかったものとして扱う。 */
 const COMMIT_LIMIT_MS = 5_000;
 
-/** `limitMs` までに終わらなければ false。 */
-async function within(work: Promise<boolean>, limitMs: number): Promise<boolean> {
+/** `limitMs` までに終わらなければ null（`work` は動き続ける）。 */
+async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), limitMs);
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), limitMs);
   });
   try {
     return await Promise.race([work, limit]);
@@ -116,6 +116,30 @@ export function closeRequestHandler(deps: {
 }): () => Promise<void> {
   let refused = false;
   let inFlight = false;
+  /** 上限を過ぎても、まだ終わっていない処理。途中で止められないので、終わるまで次を始めない。 */
+  let late: Promise<unknown> | null = null;
+  const commit = async (): Promise<boolean> => {
+    const limitMs = deps.commitLimitMs ?? COMMIT_LIMIT_MS;
+    const deadline = Date.now() + limitMs;
+    if (late) {
+      const settled = late.then(() => true);
+      if (!(await within(settled, limitMs))) return false;
+    }
+    // 先の処理の後に打った文字もあるので、結果を使い回さずにもう一度入れる。
+    const work = deps.commitDrafts();
+    const done = await within(work, Math.max(deadline - Date.now(), 0));
+    if (done === null) {
+      const waiting = work
+        .catch((error: unknown) => {
+          console.error("閉じる前に入力を文書へ入れられません", error);
+        })
+        .finally(() => {
+          if (late === waiting) late = null;
+        });
+      late = waiting;
+    }
+    return done ?? false;
+  };
   return async () => {
     // 続けて届いた要求は、先のものにまとめる（上限があるので、閉じられないままにはならない）。
     if (inFlight) return;
@@ -123,7 +147,7 @@ export function closeRequestHandler(deps: {
     try {
       let committed = false;
       try {
-        committed = await within(deps.commitDrafts(), deps.commitLimitMs ?? COMMIT_LIMIT_MS);
+        committed = await commit();
       } catch (error) {
         console.error("閉じる前に入力を文書へ入れられません", error);
       }

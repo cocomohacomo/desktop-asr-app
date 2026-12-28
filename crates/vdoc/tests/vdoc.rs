@@ -289,7 +289,13 @@ fn 録音はflacに圧縮して入れる() {
 
     // 書き出しは 32 bit float の WAV。
     let wav = dir.join("out.wav");
-    vdoc::export_audio(&audio.source(&target), vdoc::AudioFormat::Wav, &wav).unwrap();
+    vdoc::export_audio(
+        &audio.source(&target),
+        vdoc::AudioFormat::Wav,
+        File::create(&wav).unwrap(),
+        &wav,
+    )
+    .unwrap();
     let mut reader = audio::open_audio(&wav).unwrap();
     assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
 }
@@ -1608,7 +1614,7 @@ fn 数の項目が極端でも異常終了しない() {
         serde_json::json!(u64::MAX),
         serde_json::json!(1.5e300),
     ];
-    let (mut tried, mut opened) = (0, 0);
+    let (mut tried, mut opened, mut resaved) = (0, 0, 0);
     for (name, _, _) in list
         .iter()
         .filter(|(n, _, _)| Path::new(n).extension().is_some_and(|e| e == "json"))
@@ -1651,10 +1657,22 @@ fn 数の項目が極端でも異常終了しない() {
                 again.speakers = project.speakers.clone();
                 again.revision.history = project.history.clone();
                 again.revision.new_id = revision_id(9);
-                let _ = save(&dir.join("again.vdoc"), &again);
+                // 保存できたものは、必ず同じ文書として開き直せる。
+                let copy = dir.join("again.vdoc");
+                if save(&copy, &again).is_ok() {
+                    let reopened = open(&copy).unwrap_or_else(|e| {
+                        panic!("{name}{place} = {extreme}: 開き直せない: {}", e.message)
+                    });
+                    assert_eq!(reopened.document.chunks(), doc.chunks());
+                    assert_eq!(reopened.document.segments(), doc.segments());
+                    resaved += 1;
+                }
             }
         }
     }
-    assert!(tried > 200 && opened > 0, "{tried} 件・{opened} 件");
+    assert!(
+        tried > 200 && opened > 0 && resaved > 0,
+        "{tried} 件・{opened} 件・{resaved} 件"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

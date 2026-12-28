@@ -6,6 +6,7 @@
 //! - 同じフォルダの一時ファイルへ書いて同期してから置き換える。失敗しても既存のファイルを壊さない。
 //! - 書いている間に次の書き出しは受け付けない（同じ先へ同時に書かない）。
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -30,7 +31,7 @@ pub(super) struct AudioExportDone {
 /// [`replace_with`] で書き、失敗を利用者への説明にする。書いたバイト数を返す。
 fn write_replacing(
     path: &Path,
-    write: impl FnOnce(&Path) -> Result<(), String>,
+    write: impl FnOnce(File, &Path) -> Result<(), String>,
 ) -> Result<u64, String> {
     replace_with(path, write).map_err(|error| {
         let (message, written) = match error {
@@ -93,8 +94,8 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("audio-export".into())
             .spawn(move || {
-                let result = write_replacing(&thread_target, |temp| {
-                    vdoc::export_audio(&source, format, temp).map_err(|e| e.to_string())
+                let result = write_replacing(&thread_target, |file, temp| {
+                    vdoc::export_audio(&source, format, file, temp).map_err(|e| e.to_string())
                 });
                 let _ = sender.send(Message::AudioExported(Box::new(AudioExportDone {
                     path: thread_target,
@@ -142,6 +143,8 @@ impl Actor {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use super::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -183,8 +186,8 @@ mod tests {
             }
             let path = dir.join("out.bin");
             std::fs::write(&path, b"old").unwrap();
-            let len = write_replacing(&path, |temp| {
-                vdoc::export_audio(&source, format, temp).map_err(|e| e.to_string())
+            let len = write_replacing(&path, |file, temp| {
+                vdoc::export_audio(&source, format, file, temp).map_err(|e| e.to_string())
             })
             .unwrap();
             assert!(len > 100, "{format:?}");
@@ -199,8 +202,8 @@ mod tests {
         let dir = scratch("fail");
         let path = dir.join("a.wav");
         std::fs::write(&path, b"old").unwrap();
-        let error = write_replacing(&path, |temp| {
-            std::fs::write(temp, b"partial").map_err(|e| e.to_string())?;
+        let error = write_replacing(&path, |mut file, _| {
+            file.write_all(b"partial").map_err(|e| e.to_string())?;
             Err("読めません".into())
         })
         .unwrap_err();

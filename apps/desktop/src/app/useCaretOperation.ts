@@ -6,7 +6,7 @@ import {
   type BodySpan,
   type SegmentPoint,
 } from "./documentSelection.ts";
-import { Composition, heldOperation, plainKey } from "./heldOperation.ts";
+import { Composition, heldOperation, proxyEvents } from "./heldOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
 /** 構造を変える操作の結果: キャレットを置く所。 */
@@ -130,29 +130,17 @@ export function useCaretOperation({
     proxy.focus({ preventScroll: true });
   };
 
-  /** 変換が終わった。操作を待っているのでなければ、確定した文字で選択を置き換える。 */
-  const composed = (text: string) => {
-    composition.end();
-    if (!holding.current && !nameOpening.current) finishIme(text);
-  };
-
+  const events = proxyEvents(composition, {
+    holding: () => holding.current || nameOpening.current,
+    commit: finishIme,
+  });
   const proxyProps: TextareaHTMLAttributes<HTMLTextAreaElement> = {
-    onCompositionStart: () => composition.start(),
-    onCompositionEnd: (e) => composed(e.currentTarget.value),
-    onKeyDown: (e) => {
-      if (composition.active && plainKey(e.nativeEvent)) composed(e.currentTarget.value);
-    },
-    onInput: (e) => {
-      if (
-        !holding.current &&
-        !nameOpening.current &&
-        !(e.nativeEvent as InputEvent).isComposing
-      ) {
-        finishIme(e.currentTarget.value);
-      }
-    },
-    onBlur: () => {
-      composition.end();
+    onCompositionStart: events.compositionStart,
+    onCompositionEnd: (e) => events.compositionEnd(e.currentTarget.value),
+    onKeyDown: (e) => events.keyDown(e.nativeEvent, e.currentTarget.value),
+    onInput: (e) => events.input(e.nativeEvent as InputEvent, e.currentTarget.value),
+    onBlur: (e) => {
+      events.blur(e.currentTarget.value);
       nameOpening.current = false;
       imeSpanRef.current = null;
     },
