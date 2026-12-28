@@ -272,3 +272,154 @@ CIが成功しても、電源断・物理デバイス・ネットワーク共有
 ## 8. 変更履歴
 
 - 2026-12-28: HEAD `723fc479` のバッチ公開/回復・DB・UIの最新実装を重点再レビュー。全体の5段階レビュー台帳を再構成。コード変更・マージなし。
+
+## 9. コードファイル全域の追加レビュー（監査基準HEAD: `b45357e11101c0f5ac586c3ab38ba40dbd780535`）
+
+- 追加レビュー日: 2026-12-28
+- 監査対象コードHEAD: `b45357e11101c0f5ac586c3ab38ba40dbd780535`（mainから73コミット先行）
+- 追加作業: 全リポジトリtreeの再棚卸し、領域別レビュー、重要な変更実装の再読、既存レビュー指摘との突合。
+- この節は上記HEADのコードを対象とする。後続の本ドキュメント追記コミットはドキュメントのみを変更する。
+
+### 9.1 コードファイルの棚卸しとレビュー範囲
+
+Git tree（recursive）で確認したファイル数は851 blob。拡張子ベースの棚卸しではソース系ファイル624件、設定系ファイル56件だった。624件にはテスト、生成されたTypeScript契約コード、補助スクリプト等も含むため、624件すべてが手書きの製品実装という意味ではない。残りはドキュメント、アセット、モデル・ライセンス等を含む。
+
+主な実装領域:
+- `apps/desktop`: React/TypeScript UI、編集操作、状態管理、Tauri Backend連携。
+- `apps/desktop/src-tauri`: Tauriコマンド、Windows/Linux固有処理、ウィンドウ寿命。
+- `crates/app-core`: アクター、録音/認識/保存/復旧、バッチ、音声書出し。
+- `crates/audio`: 録音・再生・デバイスワーカー・会議音声・エコー抑制。
+- `crates/aac-encoder`: Windows Media Foundation AACエンコーダー。
+- `crates/{asr-adapter,batch,contract,domain,editing,events,os-process,startup-splash,store,vdoc}`。
+- `packages/contract-ts`およびテスト・ツール群。
+
+今回の追加読解で重点を置いたファイル/機能:
+- UI終了・画面遷移: `apps/desktop/src/app/AppShell.tsx`、`MainEditor.tsx`、`closeFlow.ts`、`windowStatus.ts`。
+- 本文編集/IME/選択: `bodyEditing.ts`、`bodyCaret.ts`、`bodyKeys.ts`、`documentSelection.ts`、`useCaretOperation.ts`、`useCaretKeeper.ts`、`useCrossSelection.ts`、`useDocumentUpdates.ts`。
+- UI状態/通信: `useDocumentSession.ts`、`usePlaybackCommands.ts`、`useStreamVisuals.ts`、`tauriBackend.ts`、`channelSubscription.ts`。
+- Tauriウィンドウ障害処理: `src-tauri/src/hung_page.rs`、`window_ui.rs`、`lib.rs`、`linux_render.rs`。
+- 音声経路: `crates/audio/src/{device_worker,host,pulse,meeting,echo,capture,recorder,player}.rs`および`crates/app-core/src/actor/audio_export.rs`。
+- AAC: `crates/aac-encoder/src/{lib,media_foundation}.rs`。
+- 既存のバッチ/VDoc/ASR/Rust監査指摘は第3・4節および先行Rust監査文書と突合した。
+
+**網羅性に関する重要な制約:** 全851ファイルのtree棚卸しは完了したが、624件のソース系ファイルすべてを最新HEADで一行ずつ人手再読したとは判定しない。先行のRust全域監査は基準HEAD `2907a06` のRust 136ファイルを対象としたものだが、今回の最新HEADとの差分すべてを再読した監査ではない。今回のフロントエンド/Tauri/新規AAC/音声関連は高リスク経路を選んで詳細読解し、全ソースを対象にした同一基準の逐行レビューは引き続き残課題とする。GitHub compare APIのファイル一覧も300件上限があるため、その結果だけで差分全体を確認したとは扱わない。ローカル環境でのcheckout/build/test実行はできていない。
+
+### 9.2 Stage 1: 契約・型・不変条件
+
+確認した不変条件:
+- UIの未確定本文入力を確定できなかった場合、保存・終了・文書切替などの破壊的操作を続行しない。
+- 本文位置はDOM上のUTF-16 code unit、ドメイン編集は書記素位置という境界を維持し、変換/再描画後もselectionを正しく戻す。
+- Backendのイベント購読は再試行・世代・解除後の遅延完了を扱い、古いチャネルからイベントを受けない。
+- 録音ジャーナルへの永続化とASR供給は独立し、デバイスworkerの上限枠はタイムアウト後の孤児workerも使用中として数える。
+- 会議音声は左右2chの同一時間軸を保ち、片系統の欠落を無音で補い、録音そのものはエコー処理前の音声を保持する設計。
+- AAC writerは許可されたsample rate/channel数でMedia Foundationを初期化し、同じスレッドでCOM/MFを終了する。
+
+契約上、追加で修正が必要な点:
+- `AacWriter::write()` はinterleaved sample数がchannel数の倍数であることを検証していない。2chで3 sampleを渡すと、frame durationは1 frameとして計算する一方、PCM byte列には3 sample分が入る。呼び出し側が常に整列済みデータを渡す前提をpublic APIで保証していない。
+- `AacWriter::write()` の引数はsliceなので長さが不定。バイト長を検査する前に全sampleを`Vec<u8>`へ変換するため、巨大入力では拒否前に大きな一時割当が発生し得る。
+
+### 9.3 Stage 2: 異常系・失敗経路・データ保護
+
+#### P1-03: ウィンドウ終了処理が未確定入力の確定失敗を無視する
+
+**場所:** `apps/desktop/src/app/AppShell.tsx`、`backend.onCloseRequested`のコールバック。
+
+現状は`await commitDraftsRef.current?.()`の戻り値を破棄してから`closeBlockers()`を評価し、阻害条件が無ければ`backend.confirmClose()`を呼ぶ。`commitDraftsRef`の型は`Promise<boolean>`であり、falseは本文の未確定入力を文書へ確定できなかったことを表す。通常の画面遷移処理`afterDrafts()`や、編集操作`runOnText()`/`runAfterDrafts()`はfalseを確認して後続操作を中断する一方、ウィンドウ終了経路だけが結果を無視している。
+
+`closeBlockers()`は録音・保存状態・バッチ稼働のみを判定し、UI内の未確定入力は把握しない。そのため、未確定入力のcommitが失敗し、コア側のsave stateがまだdirtyになっていない場合、阻害条件なしと判定されて画面が破棄され、入力文字列が失われる経路がある。これはデータ損失につながるP1。
+
+**修正要件**
+1. commit結果がfalseなら終了処理を中断し、`confirmClose`および終了確認ダイアログへの遷移を行わない。
+2. commit Promiseがrejectした場合もfail-closedとし、終了せず利用者へエラーを通知する。
+3. false/reject時に隠し入力欄・IME composition・本文selectionを維持し、利用者が再試行できるようにする。
+4. 画面が完全にハングした場合の`hung_page`によるnative reload経路は別の明示的な最終手段として扱い、通常の終了成功と混同しない。
+
+**受入れテスト**
+- 未確定本文あり、commit callbackがfalseを返す場合、`backend.confirmClose`が呼ばれず、画面が維持される。
+- callbackがrejectする場合も閉じず、通知/ログを出す。
+- callbackがtrue、かつclose blockerなしの場合のみ通常終了する。
+- callbackがtrueでも録音/dirty保存/バッチがある場合は既存の確認フローへ進む。
+
+#### P2-06: 本文構造操作の例外経路でIME入力とselectionの復元が飛ぶ
+
+**場所:** `apps/desktop/src/app/useCaretOperation.ts`、`withCaret()`。
+
+`op()`およびcomposition完了待ちをtry/finallyで囲み、finallyで`holding.current`をfalseへ戻す点は適切。しかしcatchが無いため、`send()`/Backend呼び出し等が例外rejectすると、finallyの後にあるproxy.valueの退避、selection/caret復元、入力文字の挿入が実行されない。呼び出し側には`void withCaret(...)`の利用箇所があり、rejectが未処理Promiseになる可能性もある。ネットワーク/IPC断やBackend例外時に、入力中の文字がproxyに残ったまま画面の操作が中断される。
+
+**改善要件:** 例外を境界で捕捉し、エラー通知・ログを残す。元のselectionを復元し、proxy内に残った入力文字を安全に再挿入するか、消失させず再試行可能な状態に保つ。composition待ちのresolver/refも確実にsettle/resetする。エラーを握りつぶして成功扱いにしない。
+
+**受入れテスト:** `send()`がrejectする、composition中にopがrejectする、unmount/blurとrejectが競合する各ケースで、未処理Promiseなし・holding解除・入力文字維持・selectionの妥当性を確認する。
+
+### 9.4 Stage 3: 並行処理・競合・ライフサイクル
+
+確認した良い設計:
+- `channelSubscription.ts`はgenerationとclosedを使い、解除後に遅れて登録完了したsubscriptionを解除する。再試行前のchannelを世代で無効化している。
+- `device_worker.rs`はspawn前にCASでworker枠を予約し、タイムアウトしたJoinHandleもorphanとして保持する。orphanもactive枠を占有し続けるため、デバイスopen/closeが戻らない状況でもworker数が無制限に増えない設計で、予約競合・panic・タイムアウトの単体テストがある。
+- `MeetingSource`は二つの入力キューの長さを合わせ、遅延側が許容量を越えた場合は時間軸を保つために無音補完/遅延分破棄を行う。Lost/Restored/片側継続のテストがある。
+- `hung_page.rs`はclose requestのasked/answeredをatomic counterで管理し、応答待ち・native dialog・再生成の重複を抑制している。単体テストはあるがTauri window lifecycleを含む統合試験は別途必要。
+
+追加競合テスト:
+- close request受信とcommit callbackの遅延/reject、native hung-page timeoutの競合。
+- backend subscriptionのopen遅延中にunsubscribe、retry timer発火とclose、close API自身の失敗。
+- device workerがtimeout後に完了する前に別デバイスを開こうとした場合、上限超過しないこと。
+- MeetingSourceで片側の再接続とstopが同時に起きた場合、出力フレーム数・通知・スレッド終了を検証。
+
+### 9.5 Stage 4: CPU・メモリ・I/O・大規模データ
+
+#### P2-07: AAC書出しで入力整列とサイズ上限を割当より前に検証する
+
+**場所:** `crates/aac-encoder/src/media_foundation.rs`、`AacWriter::write()`。
+
+前述のchannel境界未検証に加え、全sampleを`Vec<u8>`に変換してから`u32::try_from(bytes.len())`でMedia Foundation buffer上限を確認している。サイズ超過なら変換済みVecを作った後で失敗するため、入力の2倍のPCMバイト領域を先に確保する。さらにその後Media Foundation側のbufferにもコピーするため、ピーク時には入力sliceと変換VecとMF bufferが同時生存する。
+
+**改善要件**
+- `interleaved.len() % channels == 0`を割当より前に検証する。
+- `interleaved.len().checked_mul(size_of::<i16>())`でbyte長を先に計算し、上限を超える入力を割当前に拒否する。
+- 必要なら一定フレーム以下に分割して書き、1回のwriteで巨大なVec/MF bufferを作らない。
+- `self.frames`はWriteSample成功後にのみ進め、失敗したsampleのtimestampを成功済みフレーム数へ混入させない。
+
+**受入れテスト/計測:** mono/stereoの正規長、空slice、端数frame、上限直前/超過、WriteSample失敗後の再試行を確認する。長時間音声でpeak RSSと書出し時間を測り、PCM変換用Vecの最大サイズを制限する。
+
+追加の性能計測候補:
+- `crates/audio/src/echo.rs`はFFT適応フィルターと複数の履歴/作業bufferを使う長い実装（約669行）。アルゴリズムの遅延・音質に加え、1秒当たり割当回数、CPU、peak RSSを実機で測定し、録音スレッドをブロックしないことを確認する。
+- `MeetingSource`は各入力のVecDequeを整列・drainし、遅延に応じた埋め/破棄を行う。長時間の片側欠落・復帰を含む最大queue長を測り、メモリ上限が仕様化されていることを確認する。
+- VDoc read/write、Segment編集、長時間録音の旧P2候補は引き続き計測ゲート付きで扱う。測定前に索引やキャッシュを増やさない。
+
+### 9.6 Stage 5: テスト・CI・実機受入れ
+
+今回コード上で確認できた回帰テスト:
+- `device_worker.rs`: worker枠競合、Drop/panic時の枠返却、timeout orphanの上限維持。
+- `meeting.rs`: 2ch整列、遅延補完、片側停止/復帰、loss通知、両側失敗、stop時の残りframe。
+- `hung_page.rs`: page応答、複数close requestの集約、録音状態のnative側保持。
+- `actor/audio_export.rs`: 書出し成功、途中失敗時に元ファイルを残すテスト。
+
+今回追加が必要なテスト:
+- AppShellのclose requestとpending draft commitの結合テスト（P1-03）。
+- `useCaretOperation`のBackend reject時にIME文字/selectionを保持するテスト（P2-06）。
+- AAC writerのframe alignment、事前サイズ検査、timestamp更新、Media Foundationの失敗注入テスト（P2-07）。
+- `hung_page`/`window_ui`の実ウィンドウ破棄・再生成・録音stop統合テスト。
+- 会議音声の長時間負荷・ドライバー切断/復帰・OS既定デバイス変更の実機試験。
+
+ローカルでRust/TypeScriptのtest・typecheck・buildは実行していない。ドキュメント追記コミットのCI結果もcommit SHAに紐づくWorkflow runsを確認してから記録する。静的レビューだけでCI通過・Windows Media Foundation挙動・デバイス実機品質を保証しない。
+
+### 9.7 優先順位と次のリファクタ順
+
+1. **P1-03終了時データ損失を最優先で修正:** commitDrafts false/rejectなら終了禁止、統合テスト追加。
+2. **既存P1-01/P1-02:** staging所有権の永続化・削除直前照合・不明時は削除禁止。P1-03とは別に修正し、マージ受入れ条件に残す。
+3. **先行P1再確認:** VDoc Span checked_add、Project Open worker上限/キャンセル、ASR Engineの最大同時保持数を最新HEADでコードとテストから再確認する。
+4. **P2-06本文編集例外整備:** withCaretの例外境界で入力・composition・caretを復旧。
+5. **P2-07 AAC境界とメモリ:** frame validation、サイズ事前検査、分割書込み、MF失敗テスト。
+6. **P2 batch/DB互換:** Unconfirmed staging所有権、discard二段階、旧版downgrade保護。
+7. **性能計測:** echo/meeting/VDoc/編集/長時間録音に代表fixtureを用意し、peak RSS/CPU/alloc/timeのbaselineを記録。
+8. **CI/実機:** Linux/Windows workflow全job、Windows Media Foundation、Linux PulseAudio/PipeWire、各種入力/出力デバイスで検証。
+
+### 9.8 既存指摘の扱い
+
+- 第3節P1-01/P1-02およびP2-01〜P2-05は本監査HEADでも解消証跡が無いため維持する。
+- 先行Rust監査のSpan overflow、Project Open worker上限、EngineTurn timeout、VDoc/Segment/編集/Journalの性能項目は、古い基準HEADの所見として維持し、最新HEADの再読・再試験完了とは扱わない。
+- AACは今回新規に追加されたRust crateとして実装を読んだ。Windows Media Foundationの実機実行は未実施。
+- `device_worker`/`meeting`/`hung_page`のユニットテスト実装は確認したが、今回この環境では実行していない。
+
+## 10. 追記履歴
+
+- 2026-12-28: 監査基準HEAD `b45357e` のコードtreeを851ファイル棚卸し。UI終了時の未確定入力commit失敗無視（P1-03）、本文編集の例外復旧（P2-06）、AAC入力frame/割当境界（P2-07）を追加。Tauri/音声/デバイスworker/AACの領域別レビューと受入れテストを追記。コード変更・マージなし。
