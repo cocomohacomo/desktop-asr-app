@@ -113,7 +113,7 @@ const GUIDES: Record<string, NoticeGuide> = {
   },
   recordingOverrun: {
     impact: "処理が追いつかず、録音の入力が一部欠けました。",
-    preserved: "欠けた区間は欠落区間として記録しています。",
+    preserved: "欠けた所は無音で埋め、時間がずれないようにしています。録音は続いています。",
     next: "ほかのアプリを閉じて負荷を下げてください。",
   },
   recordingGaps: {

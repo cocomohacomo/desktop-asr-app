@@ -286,10 +286,12 @@ impl Actor {
 
 /// 音源の一部（Web会議のマイク・PC の音）を使えなくなった・戻った知らせ。
 fn source_notice(notice: audio::SourceNotice) -> CoreEvent {
-    let (level, code) = if notice.restored {
-        (contract::NoticeLevel::Info, "recordingInputRestored")
-    } else {
-        (contract::NoticeLevel::Warning, "recordingInputPartial")
+    let (level, code) = match notice.kind {
+        audio::SourceNoticeKind::Restored => {
+            (contract::NoticeLevel::Info, "recordingInputRestored")
+        }
+        audio::SourceNoticeKind::Lost => (contract::NoticeLevel::Warning, "recordingInputPartial"),
+        audio::SourceNoticeKind::Dropped => (contract::NoticeLevel::Warning, "recordingOverrun"),
     };
     CoreEvent::Notice {
         level,

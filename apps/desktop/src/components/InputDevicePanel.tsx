@@ -130,7 +130,7 @@ export function InputDevicePanel({
       )}
       {meeting && (
         <p className={styles.meta}>
-          左のチャンネルに自分のマイク、右に PC の音を分けて録り、別々に文字にします。話者は声で分けます。
+          左のチャンネルに自分のマイク、右に PC の音を分けて録り、別々に文字にします。マイクの声は話者「マイク」に、PC の音は声で話者を分けます。
         </p>
       )}
       {total !== null && total > 1 && (

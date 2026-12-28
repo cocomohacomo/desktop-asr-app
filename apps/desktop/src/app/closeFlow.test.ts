@@ -53,6 +53,14 @@ describe("saveThenClose", () => {
     expect(f.sent).toEqual(["StopRecording", "Save"]);
   });
 
+  it("前回の保存の失敗が残っていても、今回の結果を待つ", async () => {
+    const f = fake(withState("idle", "failed"), { status: "accepted" }, [
+      withState("idle", "saving"),
+      withState("idle", "saved"),
+    ]);
+    await expect(saveThenClose(f.deps)).resolves.toEqual({ ok: true });
+  });
+
   it("録音の最後の文字起こしが終わってから保存する", async () => {
     const running = (save: StatusView["save"]["state"]): StatusView => ({
       ...withState("idle", save),

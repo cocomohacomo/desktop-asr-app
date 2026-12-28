@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::AudioError;
-use crate::recorder::{Source, SourceNotice, SourceRead};
+use crate::recorder::{Source, SourceNotice, SourceNoticeKind, SourceRead};
 use crate::resample::TARGET_RATE;
 use crate::source_adapters::Conform;
 
@@ -74,6 +74,8 @@ struct Lane {
     /// 録音の始まり。最初の音が届いたら、始まりからの位置に置いて外す。
     anchor: Option<Instant>,
     dropped_seen: u64,
+    /// まだ知らせていない、欠けて無音で埋めたフレーム数。
+    unreported: usize,
     raw: Vec<f32>,
 }
 
@@ -98,6 +100,7 @@ impl Lane {
             resumed: false,
             anchor: None,
             dropped_seen: 0,
+            unreported: 0,
             raw: Vec::new(),
         }
     }
@@ -139,6 +142,7 @@ impl Lane {
                 self.input.label
             );
             self.queue.extend(std::iter::repeat_n(0.0, missing));
+            self.unreported += missing;
         }
         let reason = match read {
             SourceRead::Ok => return None,
@@ -199,7 +203,7 @@ impl Lane {
             return None;
         }
         Some(SourceNotice {
-            restored: true,
+            kind: SourceNoticeKind::Restored,
             message: format!(
                 "{}をまた録音できるようになりました（{name}）。",
                 self.input.label
@@ -217,6 +221,8 @@ pub struct MeetingSource {
     /// マイク、PC の音の順。
     lanes: [Lane; 2],
     notices: VecDeque<SourceNotice>,
+    /// 入力の欠けを知らせた（録音ごとに最初の 1 回だけ）。
+    drop_reported: bool,
     stopping: bool,
     name: String,
 }
@@ -263,6 +269,7 @@ impl MeetingSource {
         let mut source = Self {
             lanes,
             notices: VecDeque::new(),
+            drop_reported: false,
             stopping: false,
             name: format!("Web会議（{}）", names.join(" ＋ ")),
         };
@@ -281,13 +288,30 @@ impl MeetingSource {
         let reason = reason.trim_end_matches('。');
         let lane = &mut self.lanes[index];
         self.notices.push_back(SourceNotice {
-            restored: false,
+            kind: SourceNoticeKind::Lost,
             message: format!(
                 "{}を録音できません（{reason}）。{other}だけで録音を続け、使えるようになったら自動で戻します。",
                 lane.input.label
             ),
         });
         lane.reopen();
+    }
+
+    /// 入力が欠けていたら、最初の 1 回だけ知らせる。
+    fn report_drops(&mut self) {
+        for lane in &mut self.lanes {
+            let missing = std::mem::take(&mut lane.unreported);
+            if missing > 0 && !std::mem::replace(&mut self.drop_reported, true) {
+                self.notices.push_back(SourceNotice {
+                    kind: SourceNoticeKind::Dropped,
+                    message: format!(
+                        "処理が追いつかず、{}の入力が {:.2} 秒分欠けました（無音で埋めて時間を保っています）。以後の欠落も同様に埋めます。",
+                        lane.input.label,
+                        seconds(missing)
+                    ),
+                });
+            }
+        }
     }
 
     /// 止まっていた側の音が、間を無音で埋めた後にまとめて届いた: 埋めた分だけ捨てて位置を戻す。
@@ -401,6 +425,7 @@ impl Source for MeetingSource {
                 wait = Duration::ZERO;
             }
         }
+        self.report_drops();
         let count = self.align();
         self.emit(count, out);
         SourceRead::Ok
@@ -542,7 +567,7 @@ mod tests {
         .unwrap();
         assert_eq!(sounding(&read(&mut source), 1), 16);
         let notice = source.take_notice().unwrap();
-        assert!(!notice.restored);
+        assert_eq!(notice.kind, SourceNoticeKind::Lost);
         assert!(
             notice.message.contains("マイクだけで録音を続け"),
             "{}",
@@ -563,14 +588,14 @@ mod tests {
                 break notice;
             }
         };
-        assert!(restored.restored);
+        assert_eq!(restored.kind, SourceNoticeKind::Restored);
     }
 
     #[test]
     fn 片方だけでも始め_両方無いか選んだデバイスが無ければ始めない() {
         let mic = || input("マイク", vec![Some(vec![ok(16, 0.5)])]);
         let mut source = MeetingSource::open(mic(), input("PC の音", vec![None])).unwrap();
-        assert!(!source.take_notice().unwrap().restored);
+        assert_eq!(source.take_notice().unwrap().kind, SourceNoticeKind::Lost);
         assert_eq!(read(&mut source), [0.5, 0.0].repeat(16));
         assert!(
             MeetingSource::open(input("マイク", vec![None]), input("PC の音", vec![None])).is_err()
@@ -580,6 +605,49 @@ mod tests {
             ..input("PC の音", vec![None])
         };
         assert!(MeetingSource::open(mic(), chosen).is_err());
+    }
+
+    /// 読むたびに 10 フレームを届け、さらに 5 フレームを捨てる音源。
+    struct Lossy(u64);
+
+    impl Source for Lossy {
+        fn sample_rate(&self) -> u32 {
+            TARGET_RATE
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn read(&mut self, out: &mut Vec<f32>, _: Duration) -> SourceRead {
+            out.extend([0.5; 10]);
+            self.0 += 5;
+            SourceRead::Ok
+        }
+        fn dropped_frames(&self) -> u64 {
+            self.0
+        }
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn 欠けた分は無音で埋め_最初の_1_回だけ知らせる() {
+        let lossy = MeetingInput {
+            label: "マイク",
+            required: false,
+            open: Arc::new(|_| Ok(Box::new(Lossy(0)) as Box<dyn Source>)),
+        };
+        let computer = input("PC の音", vec![Some(vec![ok(15, 0.25), ok(15, 0.25)])]);
+        let mut source = MeetingSource::open(lossy, computer).unwrap();
+        let out = read(&mut source);
+        assert_eq!((out.len() / 2, sounding(&out, 0)), (15, 10));
+        let notice = source.take_notice().unwrap();
+        assert_eq!(notice.kind, SourceNoticeKind::Dropped);
+        assert!(
+            notice.message.contains("マイクの入力"),
+            "{}",
+            notice.message
+        );
+        read(&mut source);
+        assert!(source.take_notice().is_none());
     }
 
     #[test]

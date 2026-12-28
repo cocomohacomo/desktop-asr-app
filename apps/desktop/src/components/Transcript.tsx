@@ -72,7 +72,7 @@ export interface TranscriptApi {
   /** いまの選択と、同じ段落の中で選んでいる文字（段落をまたぐ選択・選択なしなら空）。本文の外なら null。 */
   selection: () => (BodySelection & { text: string }) | null;
   /** 選択を置いて本文にフォーカスを移す。 */
-  select: (selection: BodySelection) => void;
+  select: (selection: BodySelection, reveal?: boolean) => void;
   /** 選択・キャレットだけを戻す（画面は動かさない）。 */
   restore: (selection: BodySelection) => void;
   /** キャレット（範囲選択ならその始まり）の文書での位置。本文に無ければ null。 */
@@ -309,10 +309,10 @@ export function Transcript({
           : hostOf(window.getSelection()?.focusNode ?? null);
         if (target) pasteInto(target, text);
       },
-      select: (selection) => {
+      select: (selection, reveal = true) => {
         crossSelection.exit();
         restorePoints(selection);
-        if (bodyRef.current) revealCaret(bodyRef.current, true);
+        if (reveal && bodyRef.current) revealCaret(bodyRef.current, true);
       },
     };
     return () => {

@@ -1,5 +1,6 @@
 // 「保存して終了」: 録音を止め、最後の文字起こしと保存が終わるのを待ってから閉じる。
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
+import { saveFailedSince } from "./trimSave.ts";
 import { recordingActive } from "./windowStatus.ts";
 
 export type SaveThenCloseResult =
@@ -56,6 +57,7 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
         deps.waitFor((s) => !finishingRecognition(s) && s.save.state !== "saving"),
         limit,
       ]);
+      const before = deps.status();
       const saved = await deps.save();
       if (saved.status === "rejected") {
         return {
@@ -64,7 +66,7 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
         };
       }
       const done = await deps.waitFor(
-        (s) => s.save.state === "saved" || s.save.state === "failed",
+        (s) => s.save.state === "saved" || saveFailedSince(s, before),
       );
       if (done.save.state === "failed") {
         return {

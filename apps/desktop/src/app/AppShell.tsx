@@ -36,6 +36,7 @@ import { MainEditor } from "./MainEditor.tsx";
 import { startupPhase } from "./startupPhase.ts";
 import { TrimSaveDialog, type TrimSavePurpose } from "../components/TrimSaveDialog.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
+import { chooseSaveAsPath, trimSaveResult } from "./trimSave.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
@@ -264,15 +265,19 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     purpose: TrimSavePurpose;
     resolve: (ok: boolean) => void;
   } | null>(null);
-  const trimWaiters = useRef<((saved: boolean) => void)[]>([]);
+  const trimWaiters = useRef<
+    { before: StatusView | null; resolve: (saved: boolean) => void }[]
+  >([]);
   const trimmed = Boolean(session.document?.trim);
-  const saveFailed = session.status?.save.state === "failed";
   const settleTrimWaiters = useRef(() => {});
   settleTrimWaiters.current = () => {
-    if (trimmed && !saveFailed) return;
-    for (const resolve of trimWaiters.current.splice(0)) resolve(!trimmed);
+    trimWaiters.current = trimWaiters.current.filter(({ before, resolve }) => {
+      const saved = trimSaveResult(trimmed, session.status, before);
+      if (saved !== null) resolve(saved);
+      return saved === null;
+    });
   };
-  useEffect(() => settleTrimWaiters.current(), [trimmed, saveFailed]);
+  useEffect(() => settleTrimWaiters.current(), [trimmed, session.status]);
   // 終了の確認で「保存して終了」を出す: 保存していない変更がある（保存中・録音中も含む）。
   const saveStateNow = session.status?.save.state;
   const canSaveBeforeClose =
@@ -290,7 +295,11 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   /** 切り取った音声があれば、保存すると戻せないことを確かめる。 */
   const confirmTrim = (purpose: TrimSavePurpose) =>
     session.document?.trim
-      ? new Promise<boolean>((resolve) => setTrimConfirm({ purpose, resolve }))
+      ? new Promise<boolean>((resolve) => {
+          // 前の確認が残っていたら、やめたものとして終わらせる。
+          trimConfirm?.resolve(false);
+          setTrimConfirm({ purpose, resolve });
+        })
       : Promise.resolve(true);
   const onSave = () =>
     void confirmTrim("save").then((ok) => {
@@ -298,18 +307,22 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     });
 
   const onSaveAs = () =>
-    void confirmTrim("saveAs").then(async (ok) => {
-      const path = ok ? await askPath("saveAs", suggestedName()) : null;
+    void chooseSaveAsPath({
+      currentPath: session.project?.path,
+      confirmTrim,
+      askPath: () => askPath("saveAs", suggestedName()),
+    }).then((path) => {
       if (path) void session.run({ type: "SaveAs", path });
     });
   const settleTrim = async () => {
     if (!session.document?.trim) return true;
     if (!(await confirmTrim("continue"))) return false;
+    const before = closeState.current.status;
     const saved = await runSave();
     if (saved.status === "rejected") return false;
     // 切り取った後の文書が届くか、保存に失敗するまで待つ。
     return new Promise<boolean>((resolve) => {
-      trimWaiters.current.push(resolve);
+      trimWaiters.current.push({ before, resolve });
       settleTrimWaiters.current();
     });
   };

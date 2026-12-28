@@ -30,11 +30,21 @@ pub enum SourceRead {
     Failed(String),
 }
 
-/// 音源からの知らせ（一部だけ使えなくなった・戻った）。録音は続いている。
+/// 音源からの知らせの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceNoticeKind {
+    /// 一部の入力を使えなくなった。
+    Lost,
+    /// 使えなくなっていた入力が戻った。
+    Restored,
+    /// 受け取りが間に合わず、一部の入力が欠けた（無音で埋めた）。
+    Dropped,
+}
+
+/// 音源からの知らせ（複数の入力の一部だけに起きたこと）。録音は続いている。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceNotice {
-    /// 使えなくなっていた入力が戻った知らせか。
-    pub restored: bool,
+    pub kind: SourceNoticeKind,
     pub message: String,
 }
 

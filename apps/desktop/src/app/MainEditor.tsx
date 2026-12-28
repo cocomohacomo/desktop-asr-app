@@ -459,12 +459,12 @@ export function MainEditor({
     });
   };
 
-  /** メニューから開いた確認を閉じたあと、本文の選択に戻す。 */
+  /** メニューから開いた確認を閉じたあと、本文の選択に戻す。表示位置は動かさない。 */
   const resumeText = () => {
     const range = savedRange.current;
     savedRange.current = null;
     queueMicrotask(() => {
-      if (range) textApi.current?.select(range);
+      if (range) textApi.current?.select(range, false);
     });
   };
 
