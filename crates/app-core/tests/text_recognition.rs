@@ -685,9 +685,16 @@ fn 裏の再認識が残っていても別の文書を開ける() {
         path: path.clone(),
         discard_unsaved: Some(true),
     };
+    // 取り消しがセッションの始まりより先に届くと、認識は最後まで進む（本物は短い範囲を認識して終わる）。
+    // 開くのはその終わりを待つので、少し後に認識を終わらせる。
+    let gate = Arc::clone(&recognizer);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        *gate.open.lock().unwrap() = true;
+        gate.opened.notify_all();
+    });
     assert_eq!(handle.execute(open), CommandResult::Accepted);
-    *recognizer.open.lock().unwrap() = true;
-    recognizer.opened.notify_all();
+    release.join().unwrap();
     drop(handle);
     let _ = std::fs::remove_file(path);
 }
