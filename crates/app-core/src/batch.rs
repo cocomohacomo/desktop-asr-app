@@ -273,7 +273,8 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
             Ok(batch::Resumed::Unconfirmed(message)) => {
                 return Ok(JobOutcome::Unconfirmed(message, Damage::default()));
             }
-            Ok(batch::Resumed::Lost) => db.start(&job.id).map_err(|e| e.0)?,
+            // 残したファイルは、次に書く一時成果物が避ける。
+            Ok(batch::Resumed::Lost { .. }) => db.start(&job.id).map_err(|e| e.0)?,
             Err(e) => return Ok(JobOutcome::Unconfirmed(e.0, Damage::default())),
         }
     }
@@ -480,7 +481,7 @@ fn save_and_publish(
             output_dir.display()
         ));
     }
-    let staging = batch::stage_path(output_dir, &job.input.path, &job.id);
+    let staging = batch::new_stage_path(output_dir, &job.input.path, &job.id);
     db.set_staging(&job.id, &staging.to_string_lossy())
         .map_err(|e| e.0)?;
     let (request, _) = core
@@ -490,7 +491,6 @@ fn save_and_publish(
             CommandResult::Accepted => "保存を始められません。".into(),
         })?;
     if let Err(e) = vdoc::save(&request.target, &request.snapshot) {
-        let _ = std::fs::remove_file(&staging);
         return Err(format!("成果物を保存できません: {}", e.message));
     }
     Ok(

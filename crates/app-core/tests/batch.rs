@@ -476,6 +476,7 @@ fn 再起動で未完了の_job_を復元して処理し直す() {
         let staging = batch::stage_path(&out, &jobs[0].input.path, &jobs[0].id);
         db.set_staging(&jobs[0].id, &path_text(&staging)).unwrap();
         std::fs::write(&staging, b"half").unwrap();
+        db.own_staging(&jobs[0].id, &staging).unwrap();
     }
     let app = start(&data, Arc::default());
     let (_, message) = notice(&app.events, "batchRestored");
@@ -545,6 +546,7 @@ fn 確かめられない成果物は再試行で認識し直さずに完了す�
         let staging = batch::stage_path(&out, &job.input.path, &job.id);
         std::fs::rename(&target, &staging).unwrap();
         db.set_staging(&job.id, &path_text(&staging)).unwrap();
+        db.own_staging(&job.id, &staging).unwrap();
         let (sha, size) = batch::file_sha256(&staging).unwrap();
         db.begin_publish(&job.id, &path_text(&target), size, &sha)
             .unwrap();

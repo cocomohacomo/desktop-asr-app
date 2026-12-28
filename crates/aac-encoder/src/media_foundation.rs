@@ -115,11 +115,15 @@ impl AacWriter {
 
     /// 続きの音（チャンネルを交互に並べたもの）を渡す。
     pub fn write(&mut self, interleaved: &[f32]) -> Result<(), String> {
-        let channels = usize::from(self.channels);
-        let frames = (interleaved.len() / channels) as u64;
-        if frames == 0 {
-            return Ok(());
+        for block in crate::blocks(interleaved, self.channels)? {
+            self.write_block(block)?;
         }
+        Ok(())
+    }
+
+    /// 空でない、チャンネルのそろったまとまりを渡す。
+    fn write_block(&mut self, interleaved: &[f32]) -> Result<(), String> {
+        let frames = (interleaved.len() / usize::from(self.channels)) as u64;
         #[allow(clippy::cast_possible_truncation)] // 16 bit に収まる値に丸めてある
         let bytes: Vec<u8> = interleaved
             .iter()
@@ -127,8 +131,8 @@ impl AacWriter {
             .collect();
         let len = u32::try_from(bytes.len()).map_err(|_| "一度に渡す音が長すぎます。")?;
         let start = self.ticks(self.frames);
-        self.frames += frames;
-        let duration = self.ticks(self.frames) - start;
+        let end = self.frames + frames;
+        let duration = self.ticks(end) - start;
         // SAFETY: `Lock` が返した領域は `len` バイト以上あり、`Unlock` までの間だけ写す。
         unsafe {
             let buffer = MFCreateMemoryBuffer(len).map_err(failed("書き込み"))?;
@@ -147,8 +151,11 @@ impl AacWriter {
                 .map_err(failed("書き込み"))?;
             self.writer
                 .WriteSample(self.stream, &sample)
-                .map_err(failed("書き込み"))
+                .map_err(failed("書き込み"))?;
         }
+        // 渡せた分だけ時刻を進める。
+        self.frames = end;
+        Ok(())
     }
 
     /// 残りを書いてファイルを閉じる。

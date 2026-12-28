@@ -1,7 +1,7 @@
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { idleStatus } from "../backend/mock/scenarios.ts";
-import { saveThenClose } from "./closeFlow.ts";
+import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
 
 /** 送ったコマンドを記録し、状態を順に進める小さな偽物。 */
 function fake(initial: StatusView, saveResult: CommandResult, after: StatusView[]) {
@@ -111,5 +111,44 @@ describe("saveThenClose", () => {
       [],
     );
     await expect(saveThenClose(f.deps)).resolves.toEqual({ ok: false, message: null });
+  });
+});
+
+describe("closeRequestHandler", () => {
+  function setup(commitDrafts: () => Promise<boolean>, blockers: string[] = []) {
+    const deps = { close: vi.fn(), confirm: vi.fn(), warn: vi.fn() };
+    const request = closeRequestHandler({ ...deps, commitDrafts, blockers: () => [...blockers] });
+    return { ...deps, request };
+  }
+
+  it("入力を入れられて、妨げが無いときだけ閉じる", async () => {
+    const free = setup(async () => true);
+    await free.request();
+    expect(free.close).toHaveBeenCalledOnce();
+    const busy = setup(async () => true, ["録音中です。"]);
+    await busy.request();
+    expect(busy.close).not.toHaveBeenCalled();
+    expect(busy.confirm).toHaveBeenCalledWith(["録音中です。"]);
+  });
+
+  it.each([
+    ["断られた", async () => false],
+    [
+      "例外",
+      async () => {
+        throw new Error("届かない");
+      },
+    ],
+  ])("入力を入れられなければ閉じずに知らせ、もう一度で確かめる: %s", async (_, commit) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { request, close, confirm, warn } = setup(commit);
+    await request();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    await request();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]?.[0][0]).toContain("失われます");
+    expect(close).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 });

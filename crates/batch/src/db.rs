@@ -36,7 +36,8 @@ CREATE TABLE jobs (
     output_size    INTEGER,
     output_sha256  TEXT,
     created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    updated_at     TEXT NOT NULL,
+    staging_id     TEXT
 );
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY NOT NULL,
@@ -46,7 +47,7 @@ CREATE TABLE meta (
 
 const COLUMNS: &str = "id, seq, input_path, input_size, input_modified, input_file_id, fingerprint, \
     content_sha256, output_dir, state, stage, done, total, error, attempts, staging_path, \
-    output_path, output_size, output_sha256, created_at, updated_at";
+    output_path, output_size, output_sha256, created_at, updated_at, staging_id";
 
 /// 登録する Job。
 #[derive(Debug, Clone)]
@@ -59,6 +60,23 @@ pub struct NewJob {
 #[derive(Debug)]
 pub struct JobDb {
     conn: Connection,
+}
+
+/// 一時成果物の印の列を足す。版は上げない: 列が増えるだけで、前の版のアプリもそのまま読み書きできる
+/// （前の版が書いた一時成果物とは印が合わないので、消さない側になる）。
+fn add_staging_id(conn: &mut Connection) -> BatchResult<()> {
+    // 書き込みの権利を先に取り、同時に開いたほかの接続と二重に足さない。
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let present: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('jobs') WHERE name = 'staging_id'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        tx.execute_batch("ALTER TABLE jobs ADD COLUMN staging_id TEXT;")?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// 大きさ・フレーム数を DB の整数にする。収まらない値は、別の値に化けさせず断る。
@@ -131,6 +149,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         output_sha256: row.get(18)?,
         created_at: row.get(19)?,
         updated_at: row.get(20)?,
+        staging_id: row.get(21)?,
     })
 }
 
@@ -178,6 +197,7 @@ impl JobDb {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
+        add_staging_id(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -304,7 +324,16 @@ impl JobDb {
 
     /// 一時成果物の場所（検証前。異常終了後に消すため先に記録する）。
     pub fn set_staging(&self, id: &str, staging: &str) -> BatchResult<()> {
-        self.update(id, "stage = 'saving', staging_path = ?1", &[&staging])
+        self.update(
+            id,
+            "stage = 'saving', staging_path = ?1, staging_id = NULL",
+            &[&staging],
+        )
+    }
+
+    /// 一時成果物を書き終えた。後で消すときに自分のものと確かめられるよう、ファイルの印を記録する。
+    pub fn own_staging(&self, id: &str, staging: &Path) -> BatchResult<()> {
+        self.update(id, "staging_id = ?1", &[&crate::identity::stamp(staging)])
     }
 
     /// 検証済みの成果物を公開する予定（公開先・大きさ・SHA-256）を記録する。
@@ -322,12 +351,12 @@ impl JobDb {
         self.update(id, "output_path = ?1", &[&target])
     }
 
-    /// 公開した（完了）。
-    pub fn complete(&self, id: &str) -> BatchResult<()> {
+    /// 公開した（完了）。`note` は利用者に知らせること（残したファイルなど）。
+    pub fn complete(&self, id: &str, note: Option<&str>) -> BatchResult<()> {
         self.update(
             id,
-            "state = 'completed', stage = NULL, staging_path = NULL, done = total, error = NULL",
-            &[],
+            "state = 'completed', stage = NULL, staging_path = NULL, done = total, error = ?1",
+            &[&note],
         )
     }
 
@@ -439,6 +468,32 @@ mod tests {
             },
             output_dir: "/out".into(),
         }
+    }
+
+    /// 前の版が作った DB には列を足すだけで、版も記録も変えない。
+    #[test]
+    fn a_database_without_the_staging_mark_is_kept_and_extended() {
+        let path = std::env::temp_dir().join(format!("batch-old-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let id = JobDb::open(&path)
+            .unwrap()
+            .enqueue(&[job("a.wav", 1)])
+            .unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch("ALTER TABLE jobs DROP COLUMN staging_id;")
+            .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let db = JobDb::open(&path).unwrap();
+            let jobs = db.jobs().unwrap();
+            assert_eq!((&jobs[0].id, &jobs[0].staging_id), (&id[0], &None));
+            let version: u32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 1);
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

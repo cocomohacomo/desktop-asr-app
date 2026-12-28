@@ -17,6 +17,10 @@ same-file = "1.0.6"
 # 既にあるファイルを上書きしない名前の変更（Linux の renameat2・Windows の MoveFileEx）。
 tempfile = "3.27"
 
+[target.'cfg(windows)'.dependencies]
+# ファイルの番号（ボリュームの通し番号とファイルの番号）。
+winapi-util = "0.1.11"
+
 [lints]
 workspace = true
 

@@ -141,6 +141,7 @@ fn 検証できない成果物は公開しない() {
     let id = s.enqueue(&mut db);
     db.start(&id).unwrap();
     let staging = stage_path(&s.out, &s.input.to_string_lossy(), &id);
+    db.set_staging(&id, &staging.to_string_lossy()).unwrap();
     std::fs::write(&staging, b"not a vdoc").unwrap();
     assert!(publish(&db, &id, &staging, None).is_err());
     assert_eq!(s.outputs(), Vec::<String>::new(), "何も公開しない");
@@ -229,39 +230,53 @@ fn 出力先の同期に失敗したら一時成果物と記録を残す() {
     }
 }
 
-/// 一時成果物の名前に別のファイルが置かれていれば、完了しても、捨てても消さない。
+/// 一時成果物の名前に別のファイル（同じ中身でも）が置かれていれば、どの段階の回復でも残して知らせ、
+/// やり直すときは別の名前に書く。
 #[test]
 fn 置き換わった一時成果物は消さない() {
     let s = setup("staging-replaced");
     let mut db = JobDb::open(&s.db_path).unwrap();
-    for linked in [true, false] {
-        let id = s.enqueue(&mut db);
-        let staging = s.stage(&db, &id, "本番");
-        let fault = Some(Fault::AfterLink);
-        assert!(publish(&db, &id, &staging, fault).is_err());
-        let target = db.job(&id).unwrap().unwrap().output_path.unwrap();
-        if !linked {
-            // 写して公開した場合: 一時成果物は同じ中身の別のファイル。
-            let whole = std::fs::read(&target).unwrap();
-            std::fs::remove_file(&target).unwrap();
-            std::fs::write(&target, whole).unwrap();
+    for same in [true, false] {
+        for (n, fault) in [None, Some(Fault::AfterRecord), Some(Fault::AfterLink)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = s.enqueue(&mut db);
+            let staging = s.stage(&db, &id, "本番");
+            db.own_staging(&id, &staging).unwrap();
+            if fault.is_some() {
+                assert!(publish(&db, &id, &staging, fault).is_err());
+            }
+            let mut theirs = std::fs::read(&staging).unwrap();
+            if !same {
+                theirs.push(0);
+            }
+            let other = s.out.join("other");
+            std::fs::write(&other, &theirs).unwrap();
+            std::fs::remove_file(&staging).unwrap();
+            std::fs::rename(&other, &staging).unwrap();
+            let report = recover(&db).unwrap();
+            // 公開の前に同じ中身のファイルへ置き換わったときは、それを公開する（名前が移る）。
+            if same && fault == Some(Fault::AfterRecord) {
+                assert_eq!(report.completed, vec![id.clone()]);
+                assert!(!staging.exists());
+                continue;
+            }
+            assert_eq!(std::fs::read(&staging).unwrap(), theirs, "{same} {n}");
+            let job = db.job(&id).unwrap().unwrap();
+            let name = staging.to_string_lossy().into_owned();
+            let told = if fault == Some(Fault::AfterLink) {
+                assert_eq!(job.state, JobState::Completed);
+                job.error.unwrap()
+            } else {
+                assert_eq!(job.state, JobState::Interrupted);
+                report.kept.concat()
+            };
+            assert!(told.contains(&name), "{told}");
+            let next = batch::new_stage_path(&s.out, &s.input.to_string_lossy(), &id);
+            assert!(next != staging && !next.exists());
         }
-        std::fs::remove_file(&staging).unwrap();
-        std::fs::write(&staging, "ほかのアプリのファイル").unwrap();
-        batch::discard_staging(&db.job(&id).unwrap().unwrap());
-        assert_eq!(recover(&db).unwrap().completed, vec![id]);
-        let left = std::fs::read_to_string(&staging).unwrap();
-        assert_eq!(left, "ほかのアプリのファイル", "{linked}");
     }
-    // 置き換わっていなければ、写して公開した場合も消す。
-    let id = s.enqueue(&mut db);
-    let staging = s.stage(&db, &id, "本番");
-    assert!(publish(&db, &id, &staging, Some(Fault::AfterLink)).is_err());
-    let whole = std::fs::read(&staging).unwrap();
-    std::fs::remove_file(&staging).unwrap();
-    std::fs::write(&staging, whole).unwrap();
-    assert_eq!(recover(&db).unwrap().completed, vec![id]);
-    assert!(!staging.exists());
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
@@ -359,6 +374,7 @@ fn 公開前に落ちた書きかけは消して先頭からやり直す() {
     let staging = stage_path(&s.out, &s.input.to_string_lossy(), &id);
     db.set_staging(&id, &staging.to_string_lossy()).unwrap();
     std::fs::write(&staging, b"half written").unwrap();
+    db.own_staging(&id, &staging).unwrap();
     drop(db);
     let db = JobDb::open(&s.db_path).unwrap();
     let report = recover(&db).unwrap();

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use vdoc::SaveDurability;
 
-use crate::{BatchError, BatchResult, Job, JobDb, file_sha256};
+use crate::{BatchError, BatchResult, JobDb, discard_staging, file_sha256};
 
 /// 公開先の拡張子。
 const EXTENSION: &str = "vdoc";
@@ -75,6 +75,15 @@ pub fn stage_path(output_dir: &Path, input: &str, job_id: &str) -> PathBuf {
     output_dir.join(format!(".{}.{job_id}.batch-tmp", stem(input)))
 }
 
+/// これから書く一時成果物の場所。前に残したファイル（自分のものと確かめられない）には重ねない。
+pub fn new_stage_path(output_dir: &Path, input: &str, job_id: &str) -> PathBuf {
+    let first = stage_path(output_dir, input, job_id);
+    std::iter::once(first.clone())
+        .chain((2..=MAX_NUMBER).map(|n| first.with_extension(format!("{n}.batch-tmp"))))
+        .find(|path| std::fs::symlink_metadata(path).is_err())
+        .unwrap_or(first)
+}
+
 /// `n` 番目の公開先の名前（1 は番号なし）。
 fn candidate(output_dir: &Path, input: &str, n: u32) -> PathBuf {
     let stem = stem(input);
@@ -107,11 +116,12 @@ pub fn publish(
     staging: &Path,
     fault: Option<Fault>,
 ) -> BatchResult<PublishOutcome> {
+    db.own_staging(job_id, staging)?;
     let job = db
         .job(job_id)?
         .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
     if let Err(e) = vdoc::open(staging) {
-        let _ = std::fs::remove_file(staging);
+        discard_staging(&job);
         return Err(BatchError(format!(
             "書いた成果物を検証できません: {}",
             e.message
@@ -159,22 +169,6 @@ pub(crate) enum Settled {
     Unconfirmed(String),
 }
 
-/// 一時成果物を消す。中身が公開の記録と同じときだけ（ほかのファイルに置き換わっていれば残す）。
-pub fn discard_staging(job: &Job) {
-    if let (Some(staging), Some(sha)) = (&job.staging_path, &job.output_sha256)
-        && file_sha256(Path::new(staging)).is_ok_and(|(actual, _)| actual == *sha)
-    {
-        remove(Path::new(staging));
-    }
-}
-
-/// 一時成果物が残っても公開はできているので、消せないことは失敗にしない。
-fn remove(staging: &Path) {
-    if let Err(e) = std::fs::remove_file(staging) {
-        eprintln!("batch: 一時成果物を消せません: {e}");
-    }
-}
-
 /// 検証済みの成果物と記録を残して、公開が終わっていないと記録する。利用者への説明を返す。
 pub(crate) fn keep(db: &JobDb, job_id: &str, reason: &str) -> String {
     let message = format!(
@@ -213,14 +207,13 @@ pub(crate) fn finish(
     if fault == Some(Fault::AfterLink) {
         return Err(BatchError("障害注入: 公開先のリンクを張った直後".into()));
     }
-    settle(db, job_id, Some(staging), &target, fault)
+    settle(db, job_id, &target, fault)
 }
 
 /// 公開先に成果物がある状態から完了まで（同期 → 一時成果物の削除 → 完了の記録）。
 pub(crate) fn settle(
     db: &JobDb,
     job_id: &str,
-    staging: Option<&Path>,
     target: &Path,
     fault: Option<Fault>,
 ) -> BatchResult<Settled> {
@@ -240,19 +233,13 @@ pub(crate) fn settle(
         );
         return Ok(Settled::Unconfirmed(keep(db, job_id, &reason)));
     }
-    // 公開先と同じファイル（ハードリンク）なら、名前を 1 つ消すだけ。別のファイル（写した場合）は、
-    // 中身が記録と同じときだけ消す。どちらでもなければ、ほかのアプリが置いたものなので残す。
-    if let Some(staging) = staging {
-        if same_file::is_same_file(staging, target).unwrap_or(false) {
-            remove(staging);
-        } else if let Some(job) = db.job(job_id)? {
-            discard_staging(&job);
-        }
-    }
+    let note = db
+        .job(job_id)?
+        .and_then(|job| discard_staging(&job).note(&job));
     if fault == Some(Fault::AfterUnstage) {
         return Err(BatchError("障害注入: 一時成果物を消した直後".into()));
     }
-    db.complete(job_id)?;
+    db.complete(job_id, note.as_deref())?;
     Ok(Settled::Completed)
 }
 

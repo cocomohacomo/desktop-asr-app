@@ -82,3 +82,39 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
     clearTimeout(timer);
   }
 }
+
+/**
+ * 閉じる操作を受けたとき。打った文字を文書に入れられなければ、失わないよう閉じずに知らせる。
+ * 続けてもう一度閉じようとしたら、失うことを示して確かめる（入れられないままでも終了はできるようにする）。
+ */
+export function closeRequestHandler(deps: {
+  /** 打った文字を文書に入れる。断られたら false。 */
+  commitDrafts: () => Promise<boolean>;
+  blockers: () => string[];
+  close: () => void;
+  confirm: (reasons: string[]) => void;
+  /** 閉じなかったことを知らせる。 */
+  warn: (message: string) => void;
+}): () => Promise<void> {
+  let refused = false;
+  return async () => {
+    let committed = false;
+    try {
+      committed = await deps.commitDrafts();
+    } catch (error) {
+      console.error("閉じる前に入力を文書へ入れられません", error);
+    }
+    if (!committed && !refused) {
+      refused = true;
+      deps.warn(
+        "入力中の文字を文書に入れられなかったため、終了をやめました。文字は画面に残っています。もう一度閉じると、入力を捨てて終了するかを確かめます。",
+      );
+      return;
+    }
+    refused = false;
+    const reasons = deps.blockers();
+    if (!committed) reasons.unshift("文書に入れられていない入力があります。終了すると失われます。");
+    if (reasons.length === 0) deps.close();
+    else deps.confirm(reasons);
+  };
+}

@@ -41,7 +41,7 @@ import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
 import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
-import { saveThenClose } from "./closeFlow.ts";
+import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
 
 export interface AppShellProps {
@@ -160,15 +160,19 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [screen, bindings]);
+  const { notify } = session;
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
-    return backend.onCloseRequested(async () => {
-      await commitDraftsRef.current?.();
-      const reasons = closeBlockers(closeState.current.status, closeState.current.batch);
-      if (reasons.length === 0) void backend.confirmClose?.();
-      else setCloseReasons(reasons);
-    });
-  }, [backend]);
+    return backend.onCloseRequested(
+      closeRequestHandler({
+        commitDrafts: async () => (await commitDraftsRef.current?.()) ?? true,
+        blockers: () => closeBlockers(closeState.current.status, closeState.current.batch),
+        close: () => void backend.confirmClose?.(),
+        confirm: setCloseReasons,
+        warn: (message) => notify(message, "warning"),
+      }),
+    );
+  }, [backend, notify]);
   /**
    * ワークスペースの画面（状態バーが無い）からの操作: 断られたら知らせに出す。
    * 画面側で扱う理由（未保存の確認・声紋の読み直し）は出さない。

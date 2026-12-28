@@ -6,6 +6,7 @@ import {
   type BodySpan,
   type SegmentPoint,
 } from "./documentSelection.ts";
+import { heldOperation } from "./heldOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
 /** 構造を変える操作の結果: キャレットを置く所。 */
@@ -74,17 +75,12 @@ export function useCaretOperation({
     crossSelection.exit();
     proxy.value = typed;
     proxy.focus({ preventScroll: true });
-    let result: OpResult | null = null;
-    try {
-      result = await op();
-      if (proxyComposing.current) {
-        await new Promise<void>((resolve) => {
-          compositionDone.current = resolve;
-        });
-      }
-    } finally {
-      holding.current = false;
-    }
+    const result = await heldOperation(holding, op, async () => {
+      if (!proxyComposing.current) return;
+      await new Promise<void>((resolve) => {
+        compositionDone.current = resolve;
+      });
+    });
     const text = proxy.value;
     // 名前欄が開くまでに打たれた文字は隠し欄に残し、名前欄が takeTyped で受け取る。
     if (result?.nameEdit && window.document.activeElement === proxy && !text.includes("\n")) {

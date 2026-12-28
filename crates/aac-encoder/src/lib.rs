@@ -12,6 +12,51 @@ pub const RATES: [u32; 2] = [44_100, 48_000];
 /// 受け付けるチャンネル数（1 か 2）。
 pub const MAX_CHANNELS: u16 = 2;
 
+/// 1 回に変換へ渡すフレーム数の上限（48 kHz で約 1.4 秒）。これより長い音は分けて渡すので、
+/// 途中の写しは音の長さによらず小さい。
+#[cfg(any(windows, test))]
+const MAX_FRAMES: usize = 65_536;
+
+/// 交互に並べた音を、[`MAX_FRAMES`] 以下のまとまりに分ける。チャンネルの組が欠けていれば断る
+/// （そのまま渡すと、左右が入れ替わる・時刻がずれる）。
+#[cfg(any(windows, test))]
+fn blocks(interleaved: &[f32], channels: u16) -> Result<std::slice::Chunks<'_, f32>, String> {
+    let channels = usize::from(channels);
+    if channels == 0 || interleaved.len() % channels != 0 {
+        return Err(format!(
+            "音の並びが途中で切れています（{} 個・{channels} チャンネル）。",
+            interleaved.len()
+        ));
+    }
+    Ok(interleaved.chunks(MAX_FRAMES * channels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_FRAMES, blocks};
+
+    #[test]
+    fn whole_frames_are_split_and_partial_ones_refused() {
+        for channels in [1u16, 2] {
+            let n = usize::from(channels);
+            for frames in [0, 1, MAX_FRAMES, MAX_FRAMES + 1, 3 * MAX_FRAMES] {
+                let sizes: Vec<_> = blocks(&vec![0.0; frames * n], channels)
+                    .unwrap()
+                    .map(<[f32]>::len)
+                    .collect();
+                assert_eq!(sizes.iter().sum::<usize>(), frames * n);
+                assert!(
+                    sizes
+                        .iter()
+                        .all(|len| len % n == 0 && *len <= MAX_FRAMES * n)
+                );
+            }
+        }
+        assert!(blocks(&[0.0; 3], 2).is_err());
+        assert!(blocks(&[], 0).is_err());
+    }
+}
+
 #[cfg(windows)]
 mod media_foundation;
 #[cfg(windows)]

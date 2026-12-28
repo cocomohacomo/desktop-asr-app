@@ -14,11 +14,13 @@ mod db;
 pub mod identity;
 pub mod publish;
 pub mod recover;
+mod staging;
 
 pub use db::{JobDb, NewJob};
 pub use identity::{IdentityCheck, InputIdentity};
-pub use publish::{Fault, PublishOutcome, Published, discard_staging, publish, stage_path};
+pub use publish::{Fault, PublishOutcome, Published, new_stage_path, publish, stage_path};
 pub use recover::{RecoveryReport, Resumed, recover, resume};
+pub use staging::{Discarded, discard_staging};
 
 /// バッチの失敗（利用者に見せる文言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +160,8 @@ pub struct Job {
     pub attempts: u32,
     /// 検証前・公開前の一時成果物。
     pub staging_path: Option<String>,
+    /// 書き終えた一時成果物の印（消す前に、自分のものと確かめる）。
+    pub staging_id: Option<String>,
     /// 公開先（公開の途中は予定、完了後は公開したファイル）。
     pub output_path: Option<String>,
     pub output_size: Option<u64>,

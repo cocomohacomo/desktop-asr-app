@@ -231,11 +231,18 @@ impl Actor {
                         if !report.partial.is_empty() {
                             parts.push(partial_copy(&report.partial.join("、")));
                         }
+                        parts.extend(
+                            report
+                                .kept
+                                .iter()
+                                .map(|note| note.trim_end_matches('。').to_owned()),
+                        );
                         if !parts.is_empty() {
                             events.push(notice(
                                 if report.lost.is_empty()
                                     && report.unconfirmed.is_empty()
                                     && report.partial.is_empty()
+                                    && report.kept.is_empty()
                                 {
                                     NoticeLevel::Info
                                 } else {
@@ -829,10 +836,19 @@ impl Actor {
                 "認識の結果を公開し終えたことを確かめられていません。「再試行」で続きを行うか、結果を捨てることを確かめてから外してください。",
             );
         }
-        let outcome = Self::written(self.batch.db.as_ref().map(|db| db.remove(id)));
-        if outcome.0 == CommandResult::Accepted && job.state == JobState::Unconfirmed {
-            batch::discard_staging(&job);
+        // 一時成果物を先に消す。消せなければ記録も残し、後でもう一度外せるようにする。
+        let mut note = None;
+        if job.state == JobState::Unconfirmed {
+            let discarded = batch::discard_staging(&job);
+            note = discarded.note(&job);
+            if let (batch::Discarded::Failed(_), Some(message)) = (&discarded, &note) {
+                return rejected(RejectCode::FileAccess, message.clone());
+            }
         }
+        let mut outcome = Self::written(self.batch.db.as_ref().map(|db| db.remove(id)));
+        outcome
+            .1
+            .extend(note.map(|message| notice(NoticeLevel::Warning, "batchRestored", message)));
         outcome
     }
 }

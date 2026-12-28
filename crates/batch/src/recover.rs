@@ -1,7 +1,7 @@
 //! 起動時の回復（16.16・16.17.5・16.34.15・16.35.6）。
 //!
 //! Job の状態と成果物を照合し、何度行っても同じ結果になるように再構成する:
-//! - `running`: 書きかけの一時成果物を消し、中断（先頭から再実行）にする。
+//! - `running`: 一時成果物を（自分のものと確かめられれば）消し、中断（先頭から再実行）にする。
 //! - `publishing`・`unconfirmed`: 公開先が記録した SHA-256 と合えば、同期してから完了。合わなくても
 //!   一時成果物が記録と合えば公開をやり直す。公開先にあるファイルは、途中まで写したものに見えても
 //!   消さず、別の番号で公開して知らせる。どちらも無いと確かめられたときだけ中断（再実行）。
@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::publish::{Settled, finish, keep, looks_like_partial_copy, settle};
-use crate::{BatchResult, Job, JobDb, JobState, file_sha256};
+use crate::{BatchResult, Job, JobDb, JobState, discard_staging, file_sha256};
 
 /// 回復の結果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct RecoveryReport {
     pub unconfirmed: Vec<String>,
     /// 途中まで写したとみられるファイル（消していない）。
     pub partial: Vec<String>,
+    /// 消さずに残した一時成果物の説明（自分のものと確かめられない・消せない）。
+    pub kept: Vec<String>,
 }
 
 /// 公開の続きの結果（記録済み）。
@@ -35,8 +37,8 @@ pub enum Resumed {
     Completed { partial: Option<String> },
     /// まだ確かめられない（説明）。
     Unconfirmed(String),
-    /// 成果物も一時成果物も無い（中断にした。先頭から処理し直す）。
-    Lost,
+    /// 続きに使える成果物も一時成果物も無い（中断にした。先頭から処理し直す）。`kept` は、残したファイルの説明。
+    Lost { kept: Option<String> },
 }
 
 /// `path` の中身が記録と合うか。読めずに分からないときはエラー（無い・フォルダなら合わない）。
@@ -54,19 +56,13 @@ fn matches(path: &Path, sha: Option<&str>) -> std::io::Result<bool> {
     }
 }
 
-fn remove_staging(job: &Job) {
-    if let Some(staging) = &job.staging_path {
-        let _ = std::fs::remove_file(staging);
-    }
-}
-
 /// 回復する。DB を読み書きできなければエラー（何も変えない Job は変えない）。
 pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
     let mut report = RecoveryReport::default();
     for job in db.jobs()? {
         match job.state {
             JobState::Running => {
-                remove_staging(&job);
+                report.kept.extend(discard_staging(&job).note(&job));
                 db.set_state(
                     &job.id,
                     JobState::Interrupted,
@@ -80,7 +76,10 @@ pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
                     report.partial.extend(partial);
                 }
                 Resumed::Unconfirmed(_) => report.unconfirmed.push(job.id),
-                Resumed::Lost => report.interrupted.push(job.id),
+                Resumed::Lost { kept } => {
+                    report.interrupted.push(job.id);
+                    report.kept.extend(kept);
+                }
             },
             JobState::Completed => {
                 let path = job.output_path.as_deref().map(PathBuf::from);
@@ -118,7 +117,7 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
     let settled = if let Some(target) = job.output_path.as_deref().map(Path::new) {
         match matches(target, sha) {
             // 公開は済んでいた。同期の前に落ちたこともあるので、同期から行う。
-            Ok(true) => Some(settle(db, &job.id, staging, target, None)?),
+            Ok(true) => Some(settle(db, &job.id, target, None)?),
             Ok(false) => match staging.map(|staging| (staging, matches(staging, sha))) {
                 Some((staging, Ok(true))) => {
                     if looks_like_partial_copy(staging, target).unwrap_or(false) {
@@ -154,13 +153,13 @@ pub fn resume(db: &JobDb, job: &Job) -> BatchResult<Resumed> {
         Some(Settled::Completed) => Ok(Resumed::Completed { partial }),
         Some(Settled::Unconfirmed(message)) => Ok(Resumed::Unconfirmed(message)),
         None => {
-            remove_staging(job);
+            let kept = discard_staging(job).note(job);
             db.set_state(
                 &job.id,
                 JobState::Interrupted,
                 Some("成果物の公開が終わっておらず、続きに使えるファイルもありません。先頭から処理し直します。"),
             )?;
-            Ok(Resumed::Lost)
+            Ok(Resumed::Lost { kept })
         }
     }
 }
