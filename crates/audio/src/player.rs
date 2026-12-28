@@ -812,12 +812,20 @@ mod mailbox_tests {
     struct NonReopenSink;
 
     impl OutputSink for NonReopenSink {
-        fn sample_rate(&self) -> u32 { 16_000 }
-        fn channels(&self) -> u16 { 1 }
-        fn free_frames(&self) -> usize { 0 }
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn free_frames(&self) -> usize {
+            0
+        }
         fn push(&mut self, _samples: &[f32]) {}
         fn flush(&mut self) {}
-        fn played_frames(&self) -> u64 { 0 }
+        fn played_frames(&self) -> u64 {
+            0
+        }
         fn set_volume(&mut self, _volume: f32) {}
     }
 
