@@ -16,6 +16,7 @@ use contract::{VoiceprintBackupKind, VoiceprintBackupView};
 use serde::{Deserialize, Serialize};
 
 use crate::db_backup::{now_ms, sha256_hex};
+use crate::replacing::write_atomically;
 
 /// 種類ごとに保つ世代の数。
 pub const VOICEPRINT_BACKUP_GENERATIONS: usize = 7;
@@ -91,17 +92,6 @@ fn extension(kind: VoiceprintBackupKind) -> &'static str {
         VoiceprintBackupKind::Device => "oed",
         VoiceprintBackupKind::Passphrase => "seaset",
     }
-}
-
-/// ファイルを一時ファイルから置き換えて書く。
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })
 }
 
 impl VoiceprintBackups {

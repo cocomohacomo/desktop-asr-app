@@ -118,3 +118,41 @@ fn plays_a_tone_on_the_default_output() {
             .any(|r| matches!(r, audio::PlayerReport::Position(_)))
     );
 }
+
+/// マイクと PC の音を同時に録る。`MEETING_SECONDS` 秒録り、左右の音（f32・16 kHz・2 ch）を `MEETING_DUMP` に書く。
+#[test]
+#[ignore = "音声デバイスが要る"]
+fn records_the_microphone_and_the_computer_sound_together() {
+    let seconds = std::env::var("MEETING_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    let id = std::env::var("MEETING_ID").unwrap_or_else(|_| audio::MEETING_DEFAULT.into());
+    let mut source = audio::open_input(Some(&id)).expect("Web会議");
+    eprintln!("{:?}", source.device_name());
+    assert_eq!((source.sample_rate(), source.channels()), (16_000, 2));
+    let started = std::time::Instant::now();
+    let mut pcm = Vec::new();
+    while started.elapsed() < Duration::from_secs(seconds) {
+        let read = source.read(&mut pcm, Duration::from_millis(20));
+        assert_eq!(read, audio::SourceRead::Ok);
+        while let Some(notice) = source.take_notice() {
+            eprintln!("{:.2}: {notice:?}", started.elapsed().as_secs_f64());
+        }
+    }
+    source.stop();
+    while source.read(&mut pcm, Duration::ZERO) == audio::SourceRead::Ok {}
+    #[allow(clippy::cast_precision_loss)]
+    let recorded = (pcm.len() / 2) as f64 / 16_000.0;
+    eprintln!(
+        "録れた長さ {recorded:.2} 秒 / 経過 {:.2} 秒",
+        started.elapsed().as_secs_f64()
+    );
+    if let Ok(path) = std::env::var("MEETING_DUMP") {
+        let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+        std::fs::write(path, bytes).expect("書き出し");
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let expected = seconds as f64;
+    assert!((recorded - expected).abs() < 1.0, "{recorded}");
+}

@@ -27,6 +27,14 @@ describe("parseUiPrefs", () => {
     expect(prefs.subtitle.maxLines).toBe(3);
   });
 
+  it("ボタンの大きさは中が既定で、倍率を画面に渡す", () => {
+    const scale = (raw: string) => appearanceAttrs(parseUiPrefs(raw)).vars["--icon-scale"];
+    expect(scale("{}")).toBe("1.5");
+    expect(scale('{"buttonSize":"small"}')).toBe("1");
+    expect(scale('{"buttonSize":"large"}')).toBe("2");
+    expect(scale('{"buttonSize":"huge","iconSize":"small"}')).toBe("1.5");
+  });
+
   it("テーマは明るさに合わせて選ぶ", () => {
     const dark = appearanceAttrs({ ...DEFAULT_UI_PREFS, themeMode: "dark", darkTheme: "midnight" }, false);
     expect(dark).toMatchObject({ theme: "dark", palette: "midnight" });

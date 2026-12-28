@@ -42,15 +42,19 @@ mod projector;
 mod recognition;
 mod recording;
 mod recovery;
+mod replacing;
 mod rerecognition;
 pub mod resources;
 mod settings;
 mod settings_file;
 mod speaker_fix;
 mod speakers;
+
 pub(crate) use vdoc::storage_error;
 mod text_match;
+mod text_recognition;
 mod text_stage;
+mod trim;
 mod voiceprint;
 mod voiceprint_backup;
 

@@ -1,117 +1,33 @@
-/* ヘッダーの再生操作: アイコンと短い値だけ（速度・音量は枠なしの小さな選択）。 */
-.field {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 2px;
-  height: 28px;
-  padding: 0 2px 0 6px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-}
-
-.field:hover {
-  background: var(--bg-hover);
-}
-
-.select {
-  height: 26px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-family: var(--type-mono);
-  font-size: var(--type-meta-size);
-  cursor: pointer;
-}
-
-.select:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.modeLabel {
-  flex: 0 0 auto;
-  margin-right: 4px;
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-/* 再生の帯: 送り | ループ | A・B | 速度・音量。狭いときは折り返す。 */
+/* ヘッダーの再生操作。くり返し・速度・音量は、押すと下に選択を開く。 */
 .bar {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  min-width: 0;
+  gap: var(--space-1);
 }
 
-.group {
-  display: inline-flex;
+:global([data-title="compact"]) .bar {
+  gap: 0;
+}
+
+/* 名前や値が変わっても、隣のボタンを動かさない。 */
+:global([data-command-labels="all"]) .bar button.play,
+:global([data-command-labels="all"]) .bar button.loop {
+  min-width: calc(49px + var(--icon-grow) / 2);
+}
+
+:global([data-command-labels="all"]) .bar button.value {
+  min-width: calc(44px + var(--icon-grow) / 2);
+}
+
+.volume {
+  display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
+  padding: 6px 8px;
 }
 
-.segmented {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-surface);
-}
-
-.segment {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--type-meta-size);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.segment:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.segmentOn {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
-.point {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  border: 1px dashed var(--border-subtle);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--type-meta-size);
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.pointSet {
-  border-style: solid;
-  border-color: var(--accent);
-  color: var(--accent-strong);
-}
-
-.pointTime {
-  font-family: var(--type-mono);
-  font-weight: 400;
+.volume output {
+  min-width: 3em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }

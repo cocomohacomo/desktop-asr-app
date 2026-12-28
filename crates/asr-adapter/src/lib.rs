@@ -22,7 +22,7 @@ mod voiceprint;
 
 pub use engine::{Engine, EngineInfo, EventSink};
 pub use error::{AsrError, Result};
-pub use event::{AsrEvent, EventKind};
+pub use event::{AsrEvent, EventKind, MICROPHONE_SPEAKER};
 pub use journal::{
     AppliedCursor, CursorError, DurableEventJournal, JournalError, JournalOwner, JournalRecord,
     JournalRecoveryInspection, OwnedJournalCandidate, OwnedJournalReader, discover_owned_journals,

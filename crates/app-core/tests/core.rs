@@ -266,28 +266,12 @@ fn ドメインの拒否理由を契約のコードで返す() {
             RejectCode::SplitAtEdge,
         ),
         (
-            Command::SplitSegment {
-                base_doc_revision: 1,
-                at: pos(1, 2),
-            },
-            RejectCode::SplitTimeUndetermined,
-        ),
-        (
             Command::MergeSegments {
                 base_doc_revision: 1,
                 segment_ids: vec![sid(1), sid(3)],
+                join_chunks: None,
             },
             RejectCode::MergeNotAdjacent,
-        ),
-        (
-            Command::CommitSegmentEdit {
-                base_doc_revision: 1,
-                ops: vec![TextOp::Replace {
-                    range: span((1, 0), (2, 3)),
-                    text: "新".into(),
-                }],
-            },
-            RejectCode::NoTargetSegment,
         ),
         (
             // 未確定編集の対象外Segmentへの編集（ADR-0002 I-8）
@@ -347,10 +331,7 @@ fn 構造編集と話者変更の差分も往復できる() {
         },
         Command::MergeChunks {
             base_doc_revision: 2,
-            chunk_ids: vec![
-                Id16(domain::testing::c(1).to_string()),
-                Id16(domain::testing::c(2).to_string()),
-            ],
+            chunk_ids: Vec::new(), // 発話と一緒に分かれるので、行う直前に入れる
         },
         Command::AssignSpeaker {
             base_doc_revision: 3,
@@ -361,8 +342,11 @@ fn 構造編集と話者変更の差分も往復できる() {
         Command::Undo,
         Command::Redo,
     ];
-    for command in &commands {
-        let (result, events) = core.execute(command);
+    for mut command in commands {
+        if let Command::MergeChunks { chunk_ids, .. } = &mut command {
+            *chunk_ids = view.chunks.iter().map(|c| c.id.clone()).collect();
+        }
+        let (result, events) = core.execute(&command);
         assert_eq!(result, CommandResult::Accepted, "{command:?}");
         view = replay(view, &events);
         assert_eq!(&view, core.view(), "{command:?}");
@@ -520,6 +504,7 @@ fn 確認済みと見出しメモはundoでき分割と結合で引き継ぐ() {
     let (result, _) = core.execute(&Command::MergeSegments {
         base_doc_revision: core.revision(),
         segment_ids: vec![sid(1), sid(2)],
+        join_chunks: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     let merged = core.view().segments[0].clone();
@@ -600,6 +585,7 @@ fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件
     let (result, _) = core.execute(&Command::MergeSegments {
         base_doc_revision: core.revision(),
         segment_ids: vec![sid(1), sid(2)],
+        join_chunks: None,
     });
     assert_eq!(result, CommandResult::Accepted);
     let (records, ..) = history(&mut core, Some(sid(2)));
@@ -626,4 +612,118 @@ fn 発話単位の変更履歴を編集者名つきで残し_元に戻すも1件
         record_changes: None,
     });
     assert_eq!(code(&result), Some(RejectCode::InvalidSetting));
+}
+
+#[test]
+fn 改段落と段落の結合は1回の元に戻すで戻る() {
+    let document = doc(
+        vec![chunk(1, 0, 48_000)],
+        vec![
+            aligned(1, 0, 16_000, "abcd", Some(sp('a'))),
+            aligned(2, 16_000, 32_000, "efgh", Some(sp('a'))),
+            aligned(3, 32_000, 48_000, "ijkl", Some(sp('b'))),
+        ],
+    );
+    let mut core = Core::new(
+        document,
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    );
+    let id = |c: char| Some(Id16(c.to_string().repeat(16)));
+    let speaker_of =
+        |core: &Core, i: usize| core.view().segments[i].speaker_spans[0].speaker_id.clone();
+    // Enter: 話者はそのまま、後ろの発話に段落の印。
+    let command = Command::BreakParagraph {
+        base_doc_revision: 1,
+        at: pos(1, 2),
+        speakers: None,
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(texts(core.view()), "ab|cd|efgh|ijkl");
+    assert!(core.view().segments[1].paragraph);
+    assert_eq!(speaker_of(&core, 1), id('a'));
+    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
+    assert_eq!(texts(core.view()), "abcd|efgh|ijkl");
+    // Shift+Enter: 分割と、後ろの発話・段落の残りの話者を 1 回で変える。
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: pos(1, 2),
+        speakers: Some(contract::BreakSpeakers {
+            before: id('a'),
+            after: id('b'),
+            following: vec![sid(2)],
+        }),
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(speaker_of(&core, 0), id('a'));
+    assert_eq!(speaker_of(&core, 1), id('b'));
+    assert_eq!(speaker_of(&core, 2), id('b'));
+    assert!(!core.view().segments[1].paragraph);
+    core.execute(&Command::Undo);
+    assert_eq!(texts(core.view()), "abcd|efgh|ijkl");
+    assert_eq!(speaker_of(&core, 1), id('a'));
+    // Backspace: 段落の話者をそろえる。
+    let command = Command::JoinParagraph {
+        base_doc_revision: core.revision(),
+        segment_ids: vec![sid(3)],
+        speaker_id: id('a'),
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(speaker_of(&core, 2), id('a'));
+    core.execute(&Command::Undo);
+    assert_eq!(speaker_of(&core, 2), id('b'));
+}
+
+#[test]
+fn 発話の途中の段落の始まりだけを差し替えられる() {
+    let starts = |core: &Core| core.view().segments[0].paragraph_starts.clone();
+    let mut core = core();
+    let original = texts(core.view());
+    let paragraphs = |starts: &[u32]| TextOp::Paragraphs {
+        segment_id: sid(1),
+        starts: starts.to_vec(),
+    };
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: 1,
+        ops: vec![paragraphs(&[2])],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(
+        (texts(core.view()), starts(&core)),
+        (original.clone(), vec![2])
+    );
+    // 本文の操作の後に、どちら側へ打ったかを伝える（前の段落の終わりに X）。
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![insert(1, 2, "X"), paragraphs(&[3])],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(starts(&core), [3]);
+    // 印だけを外す（段落をつなげる）。1 回ずつ元に戻る。
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![paragraphs(&[])],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(starts(&core), [] as [u32; 0]);
+    core.execute(&Command::Undo);
+    assert_eq!(starts(&core), [3]);
+    core.execute(&Command::Undo);
+    assert_eq!(
+        (texts(core.view()), starts(&core)),
+        (original.clone(), vec![2])
+    );
+    core.execute(&Command::Undo);
+    assert_eq!(starts(&core), [] as [u32; 0]);
+    core.execute(&Command::Redo);
+    assert_eq!(starts(&core), [2]);
+    // 複数行の貼り付けは 1 回で元に戻る。
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![insert(1, 1, "A\r\n\r\nB")],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    assert_eq!(starts(&core), [2, 4]);
+    core.execute(&Command::Undo);
+    assert_eq!((texts(core.view()), starts(&core)), (original, vec![2]));
 }

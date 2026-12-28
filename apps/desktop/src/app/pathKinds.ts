@@ -8,10 +8,18 @@ export type PickerKind =
   | "saveAs"
   | "exportSettings"
   | "importSettings"
+  | "exportKeyBindings"
+  | "importKeyBindings"
   | "batchPaths"
   | "batchOutput"
   | "relocate"
   | "exportFile";
+
+/** 設定の画面から選ぶファイル。 */
+export type SettingsPathKind = Extract<
+  PickerKind,
+  "exportSettings" | "importSettings" | "exportKeyBindings" | "importKeyBindings"
+>;
 
 export interface PickerMeta {
   title: string;
@@ -40,6 +48,8 @@ export const PICKER_META: Record<PickerKind, PickerMeta> = {
   saveAs: { title: "名前を付けて保存", confirmLabel: "保存", mode: "save", filter: VDOC, initialPath: `${HOME}/Documents/無題.vdoc` },
   exportSettings: { title: "設定の書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
   importSettings: { title: "設定ファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/asr-settings.json` },
+  exportKeyBindings: { title: "キーの割り当ての書き出し先", confirmLabel: "書き出す", mode: "save", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
+  importKeyBindings: { title: "キーの割り当てのファイルを選ぶ", confirmLabel: "取り込む", mode: "open", filter: JSON_FILE, initialPath: `${HOME}/Documents/vdoc-keys.json` },
   batchPaths: { title: "まとめて文字起こしする音声・動画", confirmLabel: "追加", mode: "openMany", filter: MEDIA, initialPath: `${HOME}/Music/a.wav, ${HOME}/Music/b.wav` },
   batchOutput: { title: "結果を保存するフォルダ", confirmLabel: "このフォルダにする", mode: "folder", filter: null, initialPath: `${HOME}/Documents/batch-out` },
   relocate: { title: "音声ファイルの場所", confirmLabel: "このファイルにする", mode: "open", filter: AUDIO, initialPath: `${HOME}/Music/meeting.wav` },

@@ -16,6 +16,7 @@ use domain::Id16;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::convert::MAX_NUMBER;
 use crate::error::{VdocErrorKind, VdocResult, fail};
 use crate::model::{ALIGNMENT, AppStamp, CHUNKS, LINEAGE, SPEAKERS, TRANSCRIPT};
 
@@ -176,7 +177,8 @@ pub(crate) fn from_file(
             id,
             parent,
             created_at: dto.created_at.clone(),
-            generation: dto.generation,
+            // 表示の順と新しい番号のためだけの値なので、大きすぎても本文は開けるようにする。
+            generation: dto.generation.min(MAX_NUMBER),
             updated_by: dto.updated_by.clone(),
             changed: dto.changed.clone(),
             note: dto.note.clone(),
@@ -237,7 +239,8 @@ pub(crate) fn next(
         .filter(|name| parent.is_none_or(|p| p.files.get(*name) != files.get(*name)))
         .map(str::to_owned)
         .collect();
-    let generation = revisions.iter().map(|r| r.generation).max().unwrap_or(0) + 1;
+    let generation = revisions.iter().map(|r| r.generation).max().unwrap_or(0);
+    let generation = generation.saturating_add(1).min(MAX_NUMBER);
     let parent = parent.map(|p| p.id);
     revisions.push(Revision {
         id: plan.new_id,

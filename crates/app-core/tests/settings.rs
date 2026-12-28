@@ -10,6 +10,8 @@ use app_core::{
     Services,
 };
 use asr_adapter::{AsrError, Delivery, EngineInfo};
+#[cfg(unix)]
+use asr_adapter::{AsrEvent, EventKind};
 use contract::{
     AsrSettingsView, Command, CommandResult, CoreEvent, CsvSource, DictionaryTerm, RecognitionMode,
     RejectCode, SettingsApply, TermTransferMode,
@@ -195,6 +197,8 @@ struct FakeFactory {
     memory: Mutex<Option<u64>>,
 }
 
+type Sink = Box<dyn FnMut(Delivery) + Send>;
+
 impl EngineFactory for FakeFactory {
     fn english_unavailable(&self) -> Option<String> {
         None
@@ -213,11 +217,7 @@ impl EngineFactory for FakeFactory {
         }]
     }
 
-    fn create(
-        &self,
-        config: &EngineConfig,
-        mut sink: Box<dyn FnMut(Delivery) + Send>,
-    ) -> Result<Arc<dyn Recognizer>, String> {
+    fn create(&self, config: &EngineConfig, mut sink: Sink) -> Result<Arc<dyn Recognizer>, String> {
         self.created.lock().unwrap().push(config.clone());
         if self.fail_english && config.english {
             sink(Delivery::Failed(AsrError::Load(
@@ -262,12 +262,19 @@ fn wait_settings(
 }
 
 fn start(factory: &Arc<FakeFactory>, data: &std::path::Path) -> (CoreHandle, Receiver<CoreEvent>) {
+    start_with(Arc::clone(factory) as Arc<dyn EngineFactory>, data)
+}
+
+fn start_with(
+    engines: Arc<dyn EngineFactory>,
+    data: &std::path::Path,
+) -> (CoreHandle, Receiver<CoreEvent>) {
     let handle = CoreHandle::spawn(empty_core());
     let (tx, rx): (Sender<CoreEvent>, _) = mpsc::channel();
     handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
     handle.attach(
         Services {
-            engines: Some(Arc::clone(factory) as Arc<dyn EngineFactory>),
+            engines: Some(engines),
             loader: Some(Arc::new(FileLoader)),
             data_dir: Some(data.to_path_buf()),
             ..Services::default()
@@ -549,6 +556,114 @@ fn 認識中の変更は終わってから反映する() {
     let configs = created(&factory);
     assert_eq!(configs.len(), 2);
     assert!(!configs[1].normalize);
+}
+
+/// 作ったエンジンの報告の送り先を、試験から使えるように残す生成。
+#[cfg(unix)]
+#[derive(Default)]
+struct TappedFactory {
+    sinks: Mutex<Vec<Sink>>,
+    hold: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+#[cfg(unix)]
+impl TappedFactory {
+    fn report(&self, engine: usize, delivery: Delivery) {
+        (self.sinks.lock().unwrap()[engine])(delivery);
+    }
+
+    fn say(&self, engine: usize, text: &str) {
+        self.report(
+            engine,
+            Delivery::Event(AsrEvent {
+                t0: 0.0,
+                t1: 0.5,
+                speech_t0: 0.0,
+                speech_t1: 0.5,
+                ..AsrEvent::new(EventKind::Final, text)
+            }),
+        );
+    }
+}
+
+#[cfg(unix)]
+impl EngineFactory for TappedFactory {
+    fn english_unavailable(&self) -> Option<String> {
+        None
+    }
+    fn create(&self, _: &EngineConfig, mut sink: Sink) -> Result<Arc<dyn Recognizer>, String> {
+        sink(Delivery::Ready(EngineInfo {
+            create_time: Duration::ZERO,
+            init_warnings: Vec::new(),
+            effective_options: serde_json::Value::Null,
+        }));
+        self.sinks.lock().unwrap().push(sink);
+        Ok(Arc::new(FakeRecognizer {
+            hotwords: Arc::default(),
+            hold: Arc::clone(&self.hold),
+        }))
+    }
+}
+
+/// 作り直す前のエンジンが遅れて出した文字・失敗は、今の認識に混ざらない。
+#[cfg(unix)]
+#[test]
+fn 前のエンジンの遅れた報告は今の認識に入らない() {
+    let dir = dir("late-engine");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, RATE);
+    let (release, hold) = mpsc::channel();
+    let factory = Arc::new(TappedFactory::default());
+    *factory.hold.lock().unwrap() = Some(hold);
+    let engines = Arc::clone(&factory) as Arc<dyn EngineFactory>;
+    let (handle, rx) = start_with(engines, &dir.join("data"));
+    wait_settings(&rx, |s| {
+        s.engine == SettingsApply::Applied && s.storage_problem.is_none()
+    });
+    let run = |command| assert_eq!(handle.execute(command), CommandResult::Accepted);
+    run(Command::SetAsrSettings {
+        english: None,
+        normalize: Some(false),
+        speakers: None,
+        suggest_terms: None,
+    });
+    wait_settings(&rx, |s| !s.normalize && s.engine == SettingsApply::Applied);
+    assert_eq!(factory.sinks.lock().unwrap().len(), 2);
+    run(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    run(Command::SaveAs {
+        path: dir.join("late.vdoc").to_str().unwrap().into(),
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.execute(Command::StartRecognition) != CommandResult::Accepted {
+        assert!(std::time::Instant::now() < deadline, "認識を開始できません");
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+    }
+    // 受け付け始める時刻は決まっていないので、今のエンジンの文字が入るまで、両方から送り続ける。
+    let texts = loop {
+        assert!(std::time::Instant::now() < deadline, "文字が入りません");
+        factory.say(0, "前のエンジン");
+        factory.report(0, Delivery::Failed(AsrError::Load("前の失敗".into())));
+        factory.say(1, "今のエンジン");
+        run(Command::GetDocumentSnapshot);
+        let snapshot = |e: &CoreEvent| matches!(e, CoreEvent::DocumentSnapshot { .. });
+        let CoreEvent::DocumentSnapshot { document } = wait_for(&rx, snapshot) else {
+            unreachable!()
+        };
+        if !document.segments.is_empty() {
+            break document
+                .segments
+                .iter()
+                .map(|s| s.text.clone())
+                .collect::<Vec<_>>();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(texts.iter().all(|t| t == "今のエンジン"), "{texts:?}");
+    release.send(()).unwrap();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -933,29 +1048,71 @@ fn 設定を書き出して別の環境へ取り込む() {
     from.execute(&Command::SetHotwords {
         terms: vec!["落石".into(), "占星学".into()],
     });
-    let mut kube = term("クバネティス");
-    kube.aliases = vec!["クーバネティス".into()];
     from.execute(&Command::SetDictionaryTerms {
         dictionary_id: "common".into(),
-        terms: vec![kube],
+        terms: vec![term("クバネティス")],
     });
-    from.execute(&Command::CreateDictionary {
-        name: "医療".into(),
+    from.execute(&Command::SetRecognitionOptions {
+        mode: Some(contract::RecognitionMode::Separate),
+        primary_language: None,
     });
-    let medical = dictionary_ids(&mut from)[1].clone();
-    from.execute(&Command::SetDictionaryTerms {
-        dictionary_id: medical,
-        terms: vec![term("血圧")],
+    from.execute(&Command::SetChangeHistorySettings {
+        editor_name: Some("編集者".into()),
+        record_changes: Some(false),
     });
-    let (result, events) = from.execute(&Command::ExportSettings { path: path.clone() });
+    from.set_autosave_interval(Some(20));
+    from.set_backup_interval(50);
+    let export = |display: &str| Command::ExportSettings {
+        path: path.clone(),
+        display: Some(display.into()),
+    };
+    let (result, _) = from.execute(&export("[]"));
+    assert_eq!(reject_code(&result), Some(RejectCode::InvalidSetting));
+    let (result, events) = from.execute(&export(r#"{"lineHeight":1.8}"#));
     assert_eq!(result, CommandResult::Accepted);
     assert!(matches!(&events[..], [CoreEvent::Notice { code, .. }] if code == "settingsExported"));
-    let written: serde_json::Value =
+    let mut written: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(written["format"], "desktop-asr-settings");
     assert_eq!(written["version"], 1);
     assert_eq!(written["asr"]["normalize"], false);
-    assert!(written.get("voiceprints").is_none(), "声紋は含めない");
+    for key in ["voiceprints", "dictionaries", "bindings"] {
+        assert!(written.get(key).is_none(), "{key} は別のファイル");
+    }
+    assert!(
+        !written.to_string().contains("編集者"),
+        "人の名前は入れない"
+    );
+
+    // 認識・保存・変更履歴・表示の設定が移る。
+    let mut other = empty_core();
+    let (result, events) = other.execute(&Command::ImportSettings { path: path.clone() });
+    assert_eq!(result, CommandResult::Accepted);
+    assert!(events.iter().any(
+        |e| matches!(e, CoreEvent::DisplaySettingsImported { display } if display == r#"{"lineHeight":1.8}"#)
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CoreEvent::BackupsChanged { backups }
+            if backups.interval_minutes == 50 && backups.autosave_minutes == Some(20)
+    )));
+    let settings = settings_in(&other.take_settings_changes()).unwrap();
+    assert_eq!(
+        settings.recognition_mode,
+        contract::RecognitionMode::Separate
+    );
+    assert!(!settings.record_changes);
+
+    // 以前の版のファイル（辞書も入っている）は、今も辞書ごと取り込める。
+    for key in ["save", "history", "display"] {
+        written.as_object_mut().unwrap().remove(key);
+    }
+    written["dictionaries"] = serde_json::json!([
+        {"name": "共通辞書", "common": true,
+         "terms": [{"term": "クバネティス", "aliases": ["クーバネティス"]}]},
+        {"name": "医療", "terms": [{"term": "血圧"}]},
+    ]);
+    std::fs::write(&file, written.to_string()).unwrap();
 
     // 取り込む側には先に別の語・ホットワードがある（消さずに合わせる）。
     let mut to = empty_core();
@@ -1027,6 +1184,10 @@ fn 設定を書き出して別の環境へ取り込む() {
             r#"{"format":"desktop-asr-settings","version":1,"hotwords":["a:b"]}"#,
             RejectCode::InvalidSetting,
         ),
+        (
+            r#"{"format":"desktop-asr-settings","version":1,"asr":{"normalize":true},"save":{"backupMinutes":5}}"#,
+            RejectCode::InvalidSetting,
+        ),
     ] {
         std::fs::write(&bad, content).unwrap();
         let (result, _) = to.execute(&Command::ImportSettings {
@@ -1045,6 +1206,7 @@ fn 設定を書き出して別の環境へ取り込む() {
             .join("x.json")
             .to_string_lossy()
             .into_owned(),
+        display: None,
     });
     assert_eq!(reject_code(&result), Some(RejectCode::FileAccess));
 }

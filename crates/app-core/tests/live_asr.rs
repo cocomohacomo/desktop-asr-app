@@ -635,3 +635,183 @@ fn batch_transcribes_with_the_real_engine() {
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 2 チャンネルの音声（左がマイク、右が PC の音）を実時間の速さで返す Web会議の入力。
+struct MeetingFile {
+    samples: Vec<f32>,
+    position: usize,
+    started: std::time::Instant,
+    stopped: bool,
+}
+
+impl audio::Source for MeetingFile {
+    fn sample_rate(&self) -> u32 {
+        16_000
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn read(&mut self, out: &mut Vec<f32>, wait: Duration) -> audio::SourceRead {
+        std::thread::sleep(wait.min(Duration::from_millis(10)));
+        let due = usize::try_from(self.started.elapsed().as_millis()).unwrap() * 16 * 2;
+        let due = due.min(self.samples.len());
+        out.extend_from_slice(&self.samples[self.position..due]);
+        self.position = due;
+        if self.stopped {
+            return audio::SourceRead::Ended;
+        }
+        audio::SourceRead::Ok
+    }
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+}
+
+struct MeetingMic(Vec<f32>);
+
+impl app_core::Microphone for MeetingMic {
+    fn open(&self) -> Result<Box<dyn audio::Source>, String> {
+        Ok(Box::new(MeetingFile {
+            samples: self.0.clone(),
+            position: 0,
+            started: std::time::Instant::now(),
+            stopped: false,
+        }))
+    }
+    fn open_device(&self, _: Option<&str>) -> Result<Box<dyn audio::Source>, String> {
+        self.open()
+    }
+    fn meeting(&self) -> bool {
+        true
+    }
+}
+
+/// Web会議の録音で、マイクに入った相手の声が二重に文字にならず、マイクの話者とそれ以外が分かれる。
+/// 録った後に範囲を認識し直しても同じ。`ASR_AUDIO_MEETING` に、相手の声がスピーカーからマイクへ
+/// 回り込んだ 2 チャンネル・16 kHz の wav を指定する。
+#[test]
+#[ignore = "ASR ライブラリとモデルが要る"]
+#[allow(clippy::too_many_lines)] // 1 本の通し試験
+fn meeting_recording_writes_each_voice_once() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} を指定する"));
+    let library = Library::load(Path::new(&env("ASR_LIB"))).expect("ライブラリ");
+    let mut reader =
+        audio::open_source(&audio::AudioSource::file(env("ASR_AUDIO_MEETING"))).expect("音声");
+    assert_eq!((reader.sample_rate(), reader.channels()), (16_000, 2));
+    let mut samples = Vec::new();
+    let frames = usize::try_from(reader.frames()).unwrap();
+    reader.read_at(0, frames, &mut samples).expect("音声");
+    let handle = CoreHandle::spawn(Core::new(
+        TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+        Vec::new(),
+        Box::new(SequentialIdSource::default()),
+    ));
+    let (tx, rx) = mpsc::channel();
+    handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+    let mut options = EngineOptions::live(PathBuf::from(env("ASR_ROOT")));
+    options.extra.push(("input_mode".into(), "auto".into()));
+    let config = LiveConfig {
+        options,
+        ..LiveConfig::default()
+    };
+    let engine =
+        LiveEngine::spawn(&library, config, handle.asr_sink()).expect("エンジンのスレッド");
+    let dir = std::env::temp_dir().join(format!("live-meeting-{}", std::process::id()));
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::new(engine)),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            microphone: Some(Arc::new(MeetingMic(samples))),
+            recording_dir: Some(dir.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Preparing,
+    );
+    let status = |done: &dyn Fn(&contract::StatusView) -> bool| loop {
+        match rx.recv_timeout(Duration::from_secs(90)).expect("知らせ") {
+            CoreEvent::StatusChanged { status } if done(&status) => break,
+            _ => {}
+        }
+    };
+    status(&|s| s.asr.state == AsrState::Idle);
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    std::thread::sleep(Duration::from_millis(frames as u64 / 16 + 500));
+    assert_eq!(
+        handle.execute(Command::StopRecording),
+        CommandResult::Accepted
+    );
+    status(&|s| {
+        s.asr.state == AsrState::Idle && s.recording.state == contract::RecordingState::Idle
+    });
+    // （話者の名前, 本文）
+    let written = || -> Vec<(String, String)> {
+        let (tx, rx) = mpsc::channel();
+        handle.subscribe(Box::new(move |e| tx.send(e.clone()).is_ok()));
+        let document = loop {
+            if let CoreEvent::DocumentSnapshot { document } =
+                rx.recv_timeout(Duration::from_secs(5)).expect("文書")
+            {
+                break document;
+            }
+        };
+        let name = |s: &contract::SegmentView| {
+            let id = s.speaker_spans.first()?.speaker_id.clone();
+            let speaker = document
+                .speakers
+                .iter()
+                .find(|v| Some(&v.id) == id.as_ref())?;
+            Some(speaker.name.clone())
+        };
+        document
+            .segments
+            .iter()
+            .map(|s| (name(s).unwrap_or_default(), s.text.clone()))
+            .collect()
+    };
+    let check = |lines: &[(String, String)]| {
+        let pairs = |text: &str| -> std::collections::HashSet<(char, char)> {
+            text.chars().zip(text.chars().skip(1)).collect()
+        };
+        let (own, others): (Vec<_>, Vec<_>) = lines.iter().partition(|(name, _)| name == "マイク");
+        assert!(!own.is_empty() && !others.is_empty(), "{lines:#?}");
+        for (_, a) in &own {
+            for (_, b) in &others {
+                let (a_pairs, b_pairs) = (pairs(a), pairs(b));
+                let shared = a_pairs.intersection(&b_pairs).count();
+                assert!(
+                    shared * 2 < a_pairs.len().min(b_pairs.len()).max(4),
+                    "二重: {a} / {b}"
+                );
+            }
+        }
+    };
+    let recorded = written();
+    eprintln!("{recorded:#?}");
+    check(&recorded);
+
+    // 録った音声の後ろ半分を認識し直す（録音の認識の後始末が終わるまでは断られる）。
+    let range = Command::ReRecognizeRange {
+        from: contract::SamplePos(frames as u64 / 2),
+        to: contract::SamplePos(frames as u64),
+    };
+    let accepted = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        handle.execute(range.clone()) == CommandResult::Accepted
+    });
+    assert!(accepted);
+    loop {
+        match rx.recv_timeout(Duration::from_secs(90)).expect("知らせ") {
+            CoreEvent::Notice { code, .. } if code == "reRecognitionDone" => break,
+            _ => {}
+        }
+    }
+    let again = written();
+    eprintln!("{again:#?}");
+    let count =
+        |lines: &[(String, String)]| lines.iter().map(|(_, t)| t.chars().count()).sum::<usize>();
+    assert!(count(&again) * 10 < count(&recorded) * 12, "二重に書かれた");
+    let _ = std::fs::remove_dir_all(dir);
+}

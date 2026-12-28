@@ -43,6 +43,8 @@
 .levelFill {
   display: block;
   height: 100%;
+  /* 録音中ずっと動くので、配置をやり直さずに済む変形で伸び縮みさせる。 */
+  transform-origin: left;
   background: var(--state-recording);
 }
 

@@ -1,0 +1,218 @@
+//! 画面（ウェブビュー）が固まったときの逃げ道。
+//!
+//! 閉じる操作は、ふだん画面が受け取って確認する（[`window_ui::CloseGuard`]）。画面が固まると
+//! その確認が出ず、録音も止められない。そこで、受け取った返事が [`ANSWER_WAIT`] 来ないときだけ、
+//! OS の確認画面を本体から出す。選べば録音を通常の道（`StopRecording`）で止め、画面だけを
+//! 作り直す。文書・認識・控えは本体にあるので、作り直した画面にそのまま出る。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use app_core::CoreHandle;
+use contract::{Command, CommandResult, CoreEvent, RecordingState};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::{CoreState, applog, window_ui};
+
+/// 閉じる操作を画面が受け取った返事を待つ時間。
+///
+/// 返事は受け取ってすぐ（確認の前に）返るので、ふだんは数ミリ秒で届く。大きな文書を開く・置き換える
+/// などで画面が一時的に忙しいだけなら数秒で返るので、それより長くする。長すぎると、× を押しても
+/// 何も起きないように見える。
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// 作り直す前に、古いウィンドウが消えるのを待つ上限。
+const DESTROY_WAIT: Duration = Duration::from_secs(5);
+
+/// 閉じる操作への返事と、画面の作り直しの状態。
+#[derive(Default)]
+pub struct HungPage {
+    /// 閉じる操作を画面へ送った回数。
+    asked: AtomicU64,
+    /// 画面が受け取ったと返事をした、最後の回。
+    answered: AtomicU64,
+    /// 返事を待っている・確認画面を出している（重ねて出さない）。
+    watching: AtomicBool,
+    /// 画面を作り直している（ウィンドウが無くなってもアプリを終わらせない）。
+    reopening: AtomicBool,
+    recording: AtomicBool,
+}
+
+impl HungPage {
+    /// 閉じる操作を画面へ送った。見張りを始めるなら true。
+    fn ask(&self) -> bool {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        !self.watching.swap(true, Ordering::AcqRel)
+    }
+
+    /// 画面が受け取った（それまでに送った分すべて）。
+    fn answer(&self) {
+        self.answered
+            .store(self.asked.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    fn unanswered(&self) -> bool {
+        self.answered.load(Ordering::Acquire) < self.asked.load(Ordering::Acquire)
+    }
+
+    pub fn reopening(&self) -> bool {
+        self.reopening.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, event: &CoreEvent) {
+        if let CoreEvent::StatusChanged { status } = event {
+            self.recording.store(
+                matches!(
+                    status.recording.state,
+                    RecordingState::Starting | RecordingState::Recording | RecordingState::Paused
+                ),
+                Ordering::Release,
+            );
+        }
+    }
+}
+
+/// 録音中かどうかを、画面に頼らずに知る。
+pub fn watch_recording(app: &AppHandle, core: &CoreHandle) {
+    let app = app.clone();
+    core.subscribe_posted(Box::new(move |event| {
+        app.state::<HungPage>().observe(event);
+        true
+    }));
+}
+
+/// 画面が閉じる操作を受け取った（確認を出すのはこの後）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn close_request_received(page: State<'_, HungPage>) {
+    page.answer();
+}
+
+/// 閉じる操作を画面へ送った: 返事が来なければ、OS の確認画面を出す。
+pub fn close_requested(app: &AppHandle) {
+    if !app.state::<HungPage>().ask() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(ANSWER_WAIT);
+        let page = app.state::<HungPage>();
+        if page.unanswered() {
+            applog::log("画面から返事がありません。確認画面を出します");
+            offer_reopen(&app, &page);
+        }
+        page.watching.store(false, Ordering::Release);
+    });
+}
+
+fn offer_reopen(app: &AppHandle, page: &HungPage) {
+    let recording = page.recording.load(Ordering::Acquire);
+    let (message, action) = if recording {
+        (
+            "画面が応答していません。録音は続いています。\n\n録音を止めて、画面を読み込み直しますか？録音した音声と文字起こしは残ります。",
+            "録音を止めて読み込み直す",
+        )
+    } else {
+        (
+            "画面が応答していません。\n\n画面を読み込み直しますか？文書はそのまま残ります。確定していない入力は失われることがあります。",
+            "画面を読み込み直す",
+        )
+    };
+    let accepted = app
+        .dialog()
+        .message(message)
+        .title("VDoc Studio")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            action.into(),
+            "待つ".into(),
+        ))
+        .blocking_show();
+    if !accepted {
+        applog::log("画面の応答を待ちます");
+        return;
+    }
+    if recording {
+        let core = app.state::<CoreState>().0.clone();
+        if let CommandResult::Rejected { message, .. } = core.execute(Command::StopRecording) {
+            applog::log(&format!("録音を止められません: {message}"));
+        }
+    }
+    // 確認画面を出している間に画面が戻っていたら、作り直さない（画面の側の確認が出ている）。
+    if !page.unanswered() {
+        return;
+    }
+    if let Err(e) = reopen(app, page) {
+        // 画面を出せないままでは使えない。通常の終了で録音の末尾と控えを書き切る。
+        applog::log(&format!("画面を作り直せません。終了します: {e}"));
+        app.exit(1);
+    }
+}
+
+fn reopen(app: &AppHandle, page: &HungPage) -> Result<(), String> {
+    applog::log("画面を作り直します");
+    page.reopening.store(true, Ordering::Release);
+    let result = replace_window(app);
+    page.answer();
+    page.reopening.store(false, Ordering::Release);
+    result
+}
+
+fn replace_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(window_ui::MAIN) {
+        #[cfg(target_os = "linux")]
+        crate::linux_render::end_page_process(&window);
+        window.destroy().map_err(|e| e.to_string())?;
+    }
+    let step = Duration::from_millis(50);
+    let mut waited = Duration::ZERO;
+    while app.get_webview_window(window_ui::MAIN).is_some() {
+        if waited >= DESTROY_WAIT {
+            return Err("古いウィンドウが閉じません".into());
+        }
+        std::thread::sleep(step);
+        waited += step;
+    }
+    app.state::<window_ui::CloseGuard>().reset();
+    crate::open_main_window(app).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_answers_is_never_treated_as_hung() {
+        let page = HungPage::default();
+        assert!(!page.unanswered());
+        assert!(page.ask());
+        assert!(page.unanswered());
+        page.answer();
+        assert!(!page.unanswered());
+    }
+
+    #[test]
+    fn repeated_close_requests_share_one_watch_and_one_answer() {
+        let page = HungPage::default();
+        assert!(page.ask());
+        assert!(!page.ask());
+        assert!(page.unanswered());
+        page.answer();
+        assert!(!page.unanswered());
+    }
+
+    #[test]
+    fn recording_is_known_without_the_page() {
+        let page = HungPage::default();
+        let mut status = contract::StatusView::idle();
+        status.recording.state = RecordingState::Paused;
+        page.observe(&CoreEvent::StatusChanged {
+            status: status.clone(),
+        });
+        assert!(page.recording.load(Ordering::Acquire));
+        status.recording.state = RecordingState::Stopping;
+        page.observe(&CoreEvent::StatusChanged { status });
+        assert!(!page.recording.load(Ordering::Acquire));
+    }
+}

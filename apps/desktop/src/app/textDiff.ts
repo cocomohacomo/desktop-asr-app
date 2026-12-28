@@ -1,4 +1,5 @@
-import type { TextOp } from "@desktop-asr/contract";
+import type { SegmentView, TextOp } from "@desktop-asr/contract";
+import { paragraphsOp } from "./documentSelection.ts";
 import { graphemes } from "./textOffsets.ts";
 
 /**
@@ -35,4 +36,18 @@ export function minimalSegmentOps(
   if (removedEnd === prefix) return [{ kind: "insert", at: start, text: added }];
   if (added === "") return [{ kind: "delete", range: { start, end } }];
   return [{ kind: "replace", range: { start, end }, text: added }];
+}
+
+/** 下書き（本文と、発話の途中の段落の始まり）を文書に入れる操作。変わっていなければ空。 */
+export function draftOps(
+  segment: Pick<SegmentView, "id" | "text" | "paragraphStarts">,
+  text: string,
+  starts: readonly number[],
+): TextOp[] {
+  const ops = minimalSegmentOps(segment.id, segment.text, text);
+  const old = segment.paragraphStarts ?? [];
+  if (text === "" || (old.length === 0 && starts.length === 0)) return ops;
+  if (ops.length === 0 && old.join() === starts.join()) return ops;
+  // 本文の差分だけでは、段落の終わりに打ったか次の段落の先頭に打ったかが決まらない。
+  return [...ops, paragraphsOp(segment.id, starts)];
 }

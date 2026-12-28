@@ -52,10 +52,30 @@
 }
 
 .project {
+  flex: none;
   margin: 0;
   font-size: var(--type-ui-size);
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.projectButton {
+  max-width: 100%;
+  overflow: hidden;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.projectButton:hover {
+  background: var(--bg-hover);
 }
 
 .projectTitle {
@@ -67,11 +87,41 @@
   white-space: nowrap;
 }
 
+/* 幅が足りなければ、題名より操作を優先する（題名はファイル名のヒントにも出る）。 */
+.header:not([data-title="on"]) .projectTitle {
+  display: none;
+}
+
+/* さらに足りなければ、あまり使わない操作を「その他」へ移す（useHeaderLabels）。 */
+.header:is([data-more-level="1"], [data-more-level="2"], [data-more-level="3"]) [data-more="1"],
+.header:is([data-more-level="2"], [data-more-level="3"]) [data-more="2"],
+.header[data-more-level="3"] [data-more="3"] {
+  display: none;
+}
+
+.header[data-title="compact"] .project {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header[data-title="compact"] .controls {
+  padding-right: 4px;
+}
+
+.header[data-title="compact"],
+.header[data-title="compact"] .title,
+.header[data-title="compact"] .scroller {
+  gap: 4px;
+}
+
 .save {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
+  /* 「保存済み」と「未保存」が入れ替わっても、隣の操作を動かさない。 */
+  min-width: 5em;
   font-size: var(--type-meta-size);
   color: var(--text-secondary);
 }
@@ -139,7 +189,7 @@
   .scroller {
     order: 3;
     flex: 1 0 100%;
-    height: 36px;
+    height: calc(36px + var(--icon-grow));
   }
 
   .title {

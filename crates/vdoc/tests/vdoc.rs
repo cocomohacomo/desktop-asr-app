@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use audio::{AudioSource, JournalFormat, JournalWriter};
 use domain::testing::{aligned, chunk, rate, sp, with_speakers};
-use domain::{Id16, LineageKind, LineageRecord, SegmentMarks, TranscriptDocument};
+use domain::{Id16, LineageKind, LineageRecord, SampleRange, SegmentMarks, TranscriptDocument};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vdoc::{
@@ -72,7 +72,9 @@ fn document() -> TranscriptDocument {
                 reviewed: true,
                 heading: Some("議題".into()),
                 note: Some("要確認\n2 行目".into()),
-            }),
+                paragraph: true,
+            })
+            .with_paragraph_starts(&[2, 4]),
     );
     TranscriptDocument::new(
         rate(),
@@ -175,7 +177,7 @@ fn 保存して開くと同じ文書と原本のバイト列が戻る() {
     assert_eq!(doc.lineage(), expected.lineage());
     assert_eq!(opened.speakers, speakers());
     assert_eq!(opened.meta.title.as_deref(), Some("会議"));
-    assert_eq!(opened.manifest.format_version, "1.7");
+    assert_eq!(opened.manifest.format_version, "1.8");
 
     // 原本は無圧縮でバイト列のまま（P0-03: コンテナ内の位置を直接読む）。
     let audio = opened.audio.as_ref().unwrap();
@@ -287,11 +289,46 @@ fn 録音はflacに圧縮して入れる() {
 
     // 書き出しは 32 bit float の WAV。
     let wav = dir.join("out.wav");
-    let mut file = std::fs::File::create(&wav).unwrap();
-    vdoc::export_wav(&audio.source(&target), &mut file).unwrap();
-    drop(file);
+    vdoc::export_audio(
+        &audio.source(&target),
+        vdoc::AudioFormat::Wav,
+        File::create(&wav).unwrap(),
+        &wav,
+    )
+    .unwrap();
     let mut reader = audio::open_audio(&wav).unwrap();
     assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
+}
+
+#[test]
+fn 前後を切り取った音声は残す範囲だけを入れる() {
+    let (dir, target) = saved("trimmed");
+    let audio = open(&target).unwrap().audio.unwrap();
+    let keep = |start, end| SampleRange::new(start, end).unwrap();
+    let trimmed = |keep| {
+        let mut snap = snapshot(Some(AudioPayload::Trimmed {
+            source: audio.source(&target),
+            keep,
+            original_name: audio.meta.original_name.clone(),
+        }));
+        snap.document = domain::trim::trimmed(&snap.document, keep).unwrap();
+        snap
+    };
+    let copy = dir.join("cut.vdoc");
+    save(&copy, &trimmed(keep(1_000, 40_000))).unwrap();
+    let cut = open(&copy).unwrap().audio.unwrap();
+    assert_eq!(cut.meta.entry, "audio/original.flac");
+    assert_eq!(cut.meta.frames, 39_000);
+    assert_eq!(cut.meta.original_name.as_deref(), Some("会議.wav"));
+    let mut reader = audio::open_source(&cut.source(&copy)).unwrap();
+    let expected: Vec<f32> = (1_000..40_000)
+        .map(|i| f32::from(sample(i)) / 32_768.0)
+        .collect();
+    assert_eq!(audio::read_all(reader.as_mut()).unwrap(), expected);
+
+    let before = std::fs::read(&copy).unwrap();
+    save(&copy, &trimmed(keep(0, 48_001))).unwrap_err();
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
 #[test]
@@ -523,7 +560,7 @@ fn 知らない項目とエントリは保存し直しても残る() {
         project["futureField"] = serde_json::json!({"a": 1});
         set_json(list, "project.json", &project);
         let mut manifest = json(list, "manifest.json");
-        manifest["formatVersion"] = "1.7".into();
+        manifest["formatVersion"] = "1.9".into();
         manifest["signedBy"] = "someone".into();
         set_json(list, "manifest.json", &manifest);
         add_entry(list, "processing/future.json", b"{\"x\":true}");
@@ -539,11 +576,47 @@ fn 知らない項目とエントリは保存し直しても残る() {
     assert_eq!(json(&list, "manifest.json")["signedBy"], "someone");
     assert_eq!(
         json(&list, "manifest.json")["formatVersion"],
-        "1.7",
+        "1.9",
         "saving a newer compatible Minor must not downgrade its format marker"
     );
     assert_eq!(json(&list, "processing/future.json")["x"], true);
     assert_eq!(reopened.preserved.unknown_entries.len(), 1);
+}
+
+/// 足すと桁あふれする範囲でも、異常終了せずに断る。
+#[test]
+fn 話者の範囲が不正なファイルは開かない() {
+    for (from, len) in [
+        (0, 0),
+        (1, 1),
+        (0, u64::MAX),
+        (1, u64::MAX),
+        (u64::MAX, 1),
+        (u64::MAX, u64::MAX),
+    ] {
+        for first in [true, false] {
+            let error = tampered(&format!("span-{from}-{len}-{first}"), |list| {
+                let mut file = json(list, "transcript/transcript.json");
+                let spans = file["segments"][0]["speakers"].as_array_mut().unwrap();
+                let span = serde_json::json!({ "from": from, "len": len });
+                if first {
+                    spans[0] = span;
+                } else {
+                    spans[0]["len"] = 1.into();
+                    spans.insert(1, span);
+                    spans.truncate(2);
+                }
+                set_json(list, "transcript/transcript.json", &file);
+                fix_manifest(list);
+            })
+            .unwrap_err();
+            // 32 bit では、数として読めない段階で断る。
+            assert!(
+                matches!(error, VdocErrorKind::Reference | VdocErrorKind::Schema),
+                "{from}+{len}: {error:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1045,6 +1118,23 @@ fn flip_middle(path: &Path) {
 }
 
 #[test]
+fn 元のファイルのバックアップだけを消せる() {
+    let (dir, target) = saved("forget");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let id = open(&target).unwrap().meta.project_id;
+    create_backup(&store, &target, id);
+    let copy = dir.join("copy.vdoc");
+    std::fs::copy(&target, &copy).unwrap();
+    let kept = create_backup(&store, &copy, id);
+    store.forget_source(id, &target);
+    assert_eq!(store.list(id), vec![kept.clone()]);
+    store.verify(&kept).unwrap();
+    store.forget_source(id, &copy);
+    let left = std::fs::read_dir(store.root().join(id.as_str())).unwrap();
+    assert_eq!(left.count(), 0, "共有していた音声も消す");
+}
+
+#[test]
 fn バックアップは検査してから復元し元のファイルを別名で残す() {
     let (dir, target) = saved("restore");
     let store = BackupStore::open(&dir.join("backups")).unwrap();
@@ -1136,6 +1226,22 @@ fn バックアップの音声は世代の間で1つだけ持ち壊れたら元�
     let count = store.list(id).len();
     assert!(store.create(&target, id).is_err());
     assert_eq!(store.list(id).len(), count);
+}
+
+#[test]
+fn 止めたバックアップは何も残さず_次は作れる() {
+    let (dir, target) = saved("backup-stopped");
+    let store = BackupStore::open(&dir.join("backups")).unwrap();
+    let id = open(&target).unwrap().meta.project_id;
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(
+        store.create_until(&target, id, &stop).unwrap_err().kind,
+        VdocErrorKind::Io
+    );
+    let folder = dir.join("backups").join(id.as_str());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    let info = create_backup(&store, &target, id);
+    store.verify(&info).unwrap();
 }
 
 #[test]
@@ -1417,4 +1523,156 @@ fn 変更履歴を保存して開き直しても残り_つながりを検証で�
     let opened = vdoc::open(&empty).unwrap();
     assert!(opened.changes.is_empty());
     assert!(opened.manifest.entry("history/changes.json").is_none());
+}
+
+#[test]
+fn 段落の始まりの無い古い文書も範囲外の印も本文はそのまま開く() {
+    let starts = |value: Option<serde_json::Value>| {
+        let opened = tampered("paragraphs", |list| {
+            let mut t = json(list, "transcript/transcript.json");
+            let segment = t["segments"][1].as_object_mut().unwrap();
+            match value {
+                Some(value) => segment.insert("paragraphStarts".into(), value),
+                None => segment.remove("paragraphStarts"),
+            };
+            set_json(list, "transcript/transcript.json", &t);
+            fix_manifest(list);
+        })
+        .unwrap();
+        let segment = &opened.document.segments()[1];
+        assert_eq!(segment.text(), "こんにちは");
+        assert!(segment.marks().paragraph);
+        segment.paragraph_starts()
+    };
+    assert_eq!(starts(None), [] as [usize; 0]);
+    assert_eq!(starts(Some(serde_json::json!([0, 3, 5, 99]))), [3]);
+}
+
+/// 読み込みのどの段階で要らなくなっても、そこでやめる（展開・JSON の解析・発話や系譜の変換）。
+#[test]
+fn 開くのをどの確認点でもやめられる() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use vdoc::progress::{ProgressStage, cancel_when, watch};
+
+    let (dir, path) = saved("cancel-open");
+    // `stop` 回目の確認からやめる。開けたかと、確認した回数を返す。
+    let open = |stop: usize| {
+        let checks = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&checks);
+        let opened = watch(
+            ProgressStage::Reading,
+            |_| {},
+            || {
+                cancel_when(move || {
+                    seen.set(seen.get() + 1);
+                    seen.get() >= stop
+                });
+                vdoc::open(&path).is_ok()
+            },
+        );
+        (opened, checks.get())
+    };
+    let (opened, checks) = open(usize::MAX);
+    assert!(opened);
+    let document = document();
+    assert!(checks > document.segments().len() + document.chunks().len());
+    for stop in 1..=checks {
+        assert!(!open(stop).0, "{stop}/{checks}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 数の項目を 1 つずつ極端な値にする。どれも異常終了せず、開くか、理由を付けて断る。
+/// 開いたものは、もう一度保存しても異常終了しない（範囲の計算があふれない）。
+#[test]
+fn 数の項目が極端でも異常終了しない() {
+    fn numbers(value: &Value, at: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Number(_) => found.push(at.to_owned()),
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    numbers(item, &format!("{at}/{i}"), found);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    numbers(item, &format!("{at}/{key}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (dir, target) = saved("extreme");
+    let list = entries(&target);
+    let extremes = [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(u32::MAX),
+        serde_json::json!(i64::MAX),
+        serde_json::json!(u64::MAX - 1),
+        serde_json::json!(u64::MAX),
+        serde_json::json!(1.5e300),
+    ];
+    let (mut tried, mut opened, mut resaved) = (0, 0, 0);
+    for (name, _, _) in list
+        .iter()
+        .filter(|(n, _, _)| Path::new(n).extension().is_some_and(|e| e == "json"))
+    {
+        let original = json(&list, name);
+        let mut places = Vec::new();
+        numbers(&original, "", &mut places);
+        for place in places {
+            for extreme in &extremes {
+                let mut changed: Entries = list.clone();
+                let mut file = original.clone();
+                *file.pointer_mut(&place).unwrap() = extreme.clone();
+                set_json(&mut changed, name, &file);
+                if name != "manifest.json" {
+                    fix_manifest(&mut changed);
+                }
+                let path = dir.join("extreme.vdoc");
+                write_entries(&path, &changed);
+                tried += 1;
+                let Ok(project) = open(&path) else { continue };
+                opened += 1;
+                // 画面へ渡せる大きさ（2^53 未満）の時刻・番号だけを受け入れる。
+                let doc = &project.document;
+                let positions = doc
+                    .chunks()
+                    .iter()
+                    .map(|c| c.range.end().0)
+                    .chain(doc.segments().iter().map(|s| s.range().end().0))
+                    .chain(doc.segments().iter().flat_map(|s| {
+                        let times = s.chars().iter().filter_map(|c| c.alignment);
+                        times.map(|t| t.end.unwrap_or(t.start).0)
+                    }))
+                    .chain(project.history.revisions.iter().map(|r| r.generation));
+                assert!(
+                    positions.max().unwrap() < 1 << 53,
+                    "{name}{place} = {extreme}"
+                );
+                let mut again = snapshot(None);
+                again.document = project.document.clone();
+                again.speakers = project.speakers.clone();
+                again.revision.history = project.history.clone();
+                again.revision.new_id = revision_id(9);
+                // 保存できたものは、必ず同じ文書として開き直せる。
+                let copy = dir.join("again.vdoc");
+                if save(&copy, &again).is_ok() {
+                    let reopened = open(&copy).unwrap_or_else(|e| {
+                        panic!("{name}{place} = {extreme}: 開き直せない: {}", e.message)
+                    });
+                    assert_eq!(reopened.document.chunks(), doc.chunks());
+                    assert_eq!(reopened.document.segments(), doc.segments());
+                    resaved += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        tried > 200 && opened > 0 && resaved > 0,
+        "{tried} 件・{opened} 件・{resaved} 件"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -5,6 +5,8 @@ export interface MarkedRun {
   text: string;
   speaker: string | null;
   suggestions: SuggestionView[];
+  /** この断片から新しい段落が始まる。 */
+  start?: boolean;
 }
 
 function clamp(value: number, length: number): number {
@@ -36,10 +38,10 @@ function speakerLabels(
 }
 
 /**
- * 本文を話者区間と候補の境界で分ける。候補のある断片だけをマーカーにする。
+ * 本文を話者区間・候補・段落の始まりの境界で分ける。候補のある断片だけをマーカーにする。
  */
 export function markedTextRuns(
-  segment: Pick<SegmentView, "text" | "speakerSpans">,
+  segment: Pick<SegmentView, "text" | "speakerSpans" | "paragraphStarts">,
   names: ReadonlyMap<string, string>,
   suggestions: readonly SuggestionView[],
 ): MarkedRun[] {
@@ -55,9 +57,11 @@ export function markedTextRuns(
         clamp(item.from, length) <= index && index < clamp(item.to, length),
     ),
   );
+  const starts = new Set(segment.paragraphStarts);
   const runs: MarkedRun[] = [];
   let start = 0;
   const same = (index: number) =>
+    !starts.has(index) &&
     labels[index] === labels[start] &&
     covering[index]!.map((item) => item.id).join("\0") ===
       covering[start]!.map((item) => item.id).join("\0");
@@ -67,6 +71,7 @@ export function markedTextRuns(
       text: units.slice(start, index).join(""),
       speaker: labels[start] ?? null,
       suggestions: covering[start] ?? [],
+      ...(start > 0 && starts.has(start) ? { start: true } : {}),
     });
     start = index;
   }

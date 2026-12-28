@@ -34,10 +34,6 @@ export function nextLoopMode(
   return current;
 }
 
-export function isPlaying(playback: PlaybackView | null | undefined): boolean {
-  return playback?.mode === "playing";
-}
-
 /** 並んだ発話から、位置を含む発話の id（二分探索）。 */
 export function segmentAt(
   segments: readonly { id: string; start: number; end: number }[],

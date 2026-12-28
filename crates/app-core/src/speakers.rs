@@ -5,7 +5,7 @@
 //! 声紋ストア（アプリ共通・他プロジェクトと共有）には触れない。
 
 use contract::{CommandResult, Id16, RejectCode};
-use domain::{SpeakerId, structure};
+use domain::{SampleRange, SpeakerId, structure};
 use editing::{DocumentChange, HeapSize};
 
 use crate::core::{Core, Outcome, SpeakerEntry, reject};
@@ -42,6 +42,11 @@ pub(crate) enum SpeakerOp {
         before: Option<String>,
         after: Option<String>,
     },
+    /// 音声の前後の切り取り（残す範囲）。話者ではないが、文書の外の変更として同じ所で戻す。
+    Trimmed {
+        before: Option<SampleRange>,
+        after: Option<SampleRange>,
+    },
 }
 
 /// Undo の予算に入れる話者操作のヒープ（GPT-MEM-003A）。
@@ -69,12 +74,37 @@ impl HeapSize for SpeakerOp {
             Self::RoleChanged { before, after, .. } => {
                 before.heap_bytes().saturating_add(after.heap_bytes())
             }
+            Self::Trimmed { .. } => 0,
         }
     }
 }
 
 fn parse(value: &Id16) -> Option<SpeakerId> {
     SpeakerId::parse(&value.0)
+}
+
+/// 話者名の全角の数字を半角にする（日本語入力のまま番号を打っても、自動の「話者1」とそろえる）。
+pub(crate) fn half_width_digits(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + u8::try_from(c as u32 - '０' as u32).unwrap_or(0)),
+            _ => c,
+        })
+        .collect()
+}
+
+/// 使われている話者名か。数字の全角・半角は区別しない。
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || half_width_digits(a) == half_width_digits(b)
+}
+
+/// 自動で付ける「話者{number}」が、すでにあるか（「話者 １」のような書き方も同じとみなす）。
+pub(crate) fn number_taken(speakers: &[SpeakerEntry], number: usize) -> bool {
+    let name = format!("話者{number}");
+    speakers.iter().any(|s| {
+        let compact: String = s.name.chars().filter(|c| !c.is_whitespace()).collect();
+        half_width_digits(&compact) == name
+    })
 }
 
 impl Core {
@@ -95,14 +125,18 @@ impl Core {
         if self
             .speakers
             .iter()
-            .any(|s| Some(s.id) != except && s.name == name)
+            .any(|s| Some(s.id) != except && same_name(&s.name, name))
         {
             return Err(CommandResult::rejected(
                 RejectCode::InvalidSetting,
                 "同じ名前の話者がいます。別の名前にしてください。",
             ));
         }
-        Ok(name.to_owned())
+        // 今の名前のままなら書き換えない。
+        if self.speakers.iter().any(|s| s.name == name) {
+            return Ok(name.to_owned());
+        }
+        Ok(half_width_digits(name))
     }
 
     pub(crate) fn create_speaker(&mut self, name: &str) -> Outcome {
@@ -232,6 +266,7 @@ impl Core {
     pub(crate) fn apply_speaker_ops(&mut self, ops: &[SpeakerOp]) {
         for op in ops {
             match op {
+                SpeakerOp::Trimmed { after, .. } => self.trim = *after,
                 SpeakerOp::Created(entry) => self.speakers.push(entry.clone()),
                 SpeakerOp::Renamed { id, after, .. } => {
                     if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
@@ -272,6 +307,7 @@ impl Core {
     pub(crate) fn revert_speaker_ops(&mut self, ops: &[SpeakerOp]) {
         for op in ops.iter().rev() {
             match op {
+                SpeakerOp::Trimmed { before, .. } => self.trim = *before,
                 SpeakerOp::Created(entry) => self.speakers.retain(|s| s.id != entry.id),
                 SpeakerOp::Renamed { id, before, .. } => {
                     if let Some(s) = self.speakers.iter_mut().find(|s| s.id == *id) {
@@ -317,7 +353,7 @@ impl Core {
     }
 
     /// 本文の変更が無い話者の操作を記録して確定する。
-    fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
+    pub(crate) fn record_speaker_ops(&mut self, label: &str, op: SpeakerOp) -> Outcome {
         self.with_history_op(|core| {
             core.advance_content_epoch();
             let ops = vec![op];

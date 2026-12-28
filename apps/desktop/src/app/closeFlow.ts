@@ -1,5 +1,6 @@
 // 「保存して終了」: 録音を止め、最後の文字起こしと保存が終わるのを待ってから閉じる。
 import type { Command, CommandResult, StatusView } from "@desktop-asr/contract";
+import { saveFailedSince } from "./trimSave.ts";
 import { recordingActive } from "./windowStatus.ts";
 
 export type SaveThenCloseResult =
@@ -56,6 +57,7 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
         deps.waitFor((s) => !finishingRecognition(s) && s.save.state !== "saving"),
         limit,
       ]);
+      const before = deps.status();
       const saved = await deps.save();
       if (saved.status === "rejected") {
         return {
@@ -64,7 +66,7 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
         };
       }
       const done = await deps.waitFor(
-        (s) => s.save.state === "saved" || s.save.state === "failed",
+        (s) => s.save.state === "saved" || saveFailedSince(s, before),
       );
       if (done.save.state === "failed") {
         return {
@@ -79,4 +81,91 @@ export async function saveThenClose(deps: SaveThenCloseDeps): Promise<SaveThenCl
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 打った文字を文書に入れるのを待つ上限。過ぎたら、入れられなかったものとして扱う。 */
+const COMMIT_LIMIT_MS = 5_000;
+
+/** `limitMs` までに終わらなければ null（`work` は動き続ける）。 */
+async function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), limitMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 閉じる操作を受けたとき。打った文字を文書に入れられなければ、失わないよう閉じずに知らせる。
+ * 続けてもう一度閉じようとしたら、失うことを示して確かめる。確定の処理が返らないままでも同じ
+ * （返るまで待つと、返らないときに終了できなくなる。遅れて入っても、失う文字は増えない）。
+ */
+export function closeRequestHandler(deps: {
+  /** 打った文字を文書に入れる。断られたら false。 */
+  commitDrafts: () => Promise<boolean>;
+  blockers: () => string[];
+  close: () => void;
+  confirm: (reasons: string[]) => void;
+  /** 閉じなかったことを知らせる。 */
+  warn: (message: string) => void;
+  /** 文書に入れるのを待つ上限（ミリ秒）。 */
+  commitLimitMs?: number;
+}): () => Promise<void> {
+  let refused = false;
+  let inFlight = false;
+  /** 上限を過ぎても、まだ終わっていない処理。途中で止められないので、終わるまで次を始めない。 */
+  let late: Promise<unknown> | null = null;
+  const commit = async (): Promise<boolean> => {
+    const limitMs = deps.commitLimitMs ?? COMMIT_LIMIT_MS;
+    if (late) {
+      const settled = late.then(() => true);
+      if (!(await within(settled, limitMs))) return false;
+    }
+    // 先の処理が終わってから新しい期限を設け、待ち時間で猶予を消費しない。
+    // 先の処理の後に打った文字もあるので、結果を使い回さずにもう一度入れる。
+    const work = deps.commitDrafts();
+    const done = await within(work, limitMs);
+    if (done === null) {
+      const waiting = work
+        .catch((error: unknown) => {
+          console.error("閉じる前に入力を文書へ入れられません", error);
+        })
+        .finally(() => {
+          if (late === waiting) late = null;
+        });
+      late = waiting;
+    }
+    return done ?? false;
+  };
+  return async () => {
+    // 続けて届いた要求は、先のものにまとめる（上限があるので、閉じられないままにはならない）。
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      let committed = false;
+      try {
+        committed = await commit();
+      } catch (error) {
+        console.error("閉じる前に入力を文書へ入れられません", error);
+      }
+      if (!committed && !refused) {
+        refused = true;
+        deps.warn(
+          "入力中の文字を文書に入れられなかったため、終了をやめました。文字は画面に残っています。もう一度閉じると、入力を捨てて終了するかを確かめます。",
+        );
+        return;
+      }
+      refused = false;
+      const reasons = deps.blockers();
+      if (!committed) reasons.unshift("文書に入れられていない入力があります。終了すると失われます。");
+      if (reasons.length === 0) deps.close();
+      else deps.confirm(reasons);
+    } finally {
+      inFlight = false;
+    }
+  };
 }

@@ -1,4 +1,4 @@
-import type { SegmentView } from "@desktop-asr/contract";
+import type { DocumentView, SegmentView } from "@desktop-asr/contract";
 import { primarySpeakerLabel } from "./speakerText.ts";
 
 /**
@@ -46,8 +46,8 @@ export function buildParagraphs(
   for (const segment of segments) {
     const key = segmentSpeakerKey(segment);
     const last = paragraphs.at(-1);
-    // 複数話者のセグメントは文中に話者名が入るので、前後とつなげない。見出しのある発話から新しい段落。
-    if (last && key !== "mixed" && last.speakerId === key && !segment.heading) {
+    // 複数話者のセグメントは文中に話者名が入るので、前後とつなげない。見出し・改段落の印のある発話から新しい段落。
+    if (last && key !== "mixed" && last.speakerId === key && !segment.heading && !segment.paragraph) {
       const previous = last.segments.at(-1)!;
       last.segments.push(segment);
       last.spaceBefore.push(needsSpaceBetween(previous.text, segment.text));
@@ -63,6 +63,62 @@ export function buildParagraphs(
     });
   }
   return paragraphs;
+}
+
+/** 長い段落を行のまとまりに分け始める発話の数。これより短い段落は 1 つのまま。 */
+const LONG_PARAGRAPH = 40;
+/** 長い段落の行のまとまり 1 つの、発話の数の目安。 */
+const LINE_BLOCK = 24;
+
+/** 文字列から決まる数（FNV-1a）。 */
+function hashOf(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * 段落の発話を行のまとまり（表示だけの改行）に分け、各まとまりの始まりの位置を返す。
+ *
+ * 話者の付いていない長い録音は全体が 1 つの段落になる。1 つの塊のままだと、発話が 1 つ増えるたびに
+ * ブラウザが段落のすべての行を組み直し、長くなるほど重くなって画面が止まる。
+ * 分ける位置は発話の ID だけで決める。前から数えて決めると、途中で発話が増減したときに後ろの
+ * まとまりがすべてずれて作り直され、キャレットのある発話からフォーカスが外れるため。
+ */
+export function lineBlockStarts(segments: readonly { id: string }[]): number[] {
+  const starts = [0];
+  for (let i = LONG_PARAGRAPH; i < segments.length; i += 1) {
+    if (hashOf(segments[i]!.id) % LINE_BLOCK === 0) starts.push(i);
+  }
+  return starts;
+}
+
+/** 段落のまとまり 1 つの、段落の数の目安。 */
+const PARAGRAPH_BLOCK = 16;
+
+/**
+ * 段落を十数個ずつのまとまりに分ける（見た目は変わらない）。
+ *
+ * 段落が 1 つずつ並んでいると、見えていない段落の中を省いても、並びをたどる手間が画面の描き直しの
+ * たびに段落の数だけかかる。分ける位置は、行のまとまりと同じ理由で段落の ID だけで決める。
+ * 前と中身の同じまとまりは前のものを返し、描き直さずに済ませる。
+ */
+export function paragraphBlocks(
+  previous: readonly (readonly Paragraph[])[],
+  paragraphs: readonly Paragraph[],
+): (readonly Paragraph[])[] {
+  const blocks: Paragraph[][] = [];
+  paragraphs.forEach((paragraph, i) => {
+    if (i === 0 || hashOf(paragraph.id) % PARAGRAPH_BLOCK === 0) blocks.push([]);
+    blocks.at(-1)!.push(paragraph);
+  });
+  const before = new Map(previous.map((block) => [block[0]!.id, block]));
+  return blocks.map((block) => {
+    const old = before.get(block[0]!.id);
+    return old?.length === block.length && old.every((p, i) => p === block[i]) ? old : block;
+  });
 }
 
 /**
@@ -85,4 +141,15 @@ export function reuseParagraphs(
       ? old
       : paragraph;
   });
+}
+
+/** 文書の段落の並びと、その発話の入っている段落。 */
+export function paragraphOf(
+  doc: DocumentView,
+  segmentId: string,
+  names: ReadonlyMap<string, string>,
+) {
+  const all = buildParagraphs(doc.segments, names);
+  const index = all.findIndex((p) => p.segments.some((s) => s.id === segmentId));
+  return { all, index, paragraph: all[index] };
 }

@@ -25,10 +25,13 @@ import {
   adjacentBoundary,
   boundaryKeyAction,
   fineBoundaryStep,
+  chunkEdgeRange,
+  chunkIndexAt,
   nudgeBoundary,
   timelineBoundaries,
   visibleRange,
 } from "./timelineView.ts";
+import { resolveBindings } from "./keyboardShortcuts.ts";
 
 const memory = () => {
   const map = new Map<string, string>();
@@ -234,7 +237,8 @@ describe("境界のキー操作の割り当て", () => {
     seg("s4", 40, 50),
   ]);
   const k = (e: Partial<Parameters<typeof boundaryKeyAction>[0]>) =>
-    boundaryKeyAction({ key: "", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...e });
+    boundaryKeyAction({ key: "", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...e }, bindings);
+  const bindings = resolveBindings();
 
   it("↑↓ で動かし、Shift なら細かく（10 ms）", () => {
     expect(k({ key: "ArrowDown" })).toEqual({ type: "move", direction: 1, fine: false });
@@ -250,6 +254,10 @@ describe("境界のキー操作の割り当て", () => {
     expect(k({ key: "Escape" })).toEqual({ type: "cancel" });
     expect(k({ key: "ArrowDown", altKey: true })).toBeNull();
     expect(k({ key: "a" })).toBeNull();
+    const changed = resolveBindings([{ action: "boundaryEarlier", keys: ["K"] }]);
+    const press = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+    expect(boundaryKeyAction({ key: "k", ...press }, changed)).toMatchObject({ type: "move" });
+    expect(boundaryKeyAction({ key: "ArrowUp", ...press }, changed)).toBeNull();
   });
 
   it("チャンク境界だけをたどる（発話境界からでもその時刻の前後のチャンク境界へ）", () => {
@@ -319,5 +327,30 @@ describe("発話境界のあるチャンク", () => {
         { id: "4", start: 330, end: 340 },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("キーで動かすチャンクの端", () => {
+  const rate = 10;
+  const span = (id: string, start: number, end: number) => ({ id, start, end });
+  // a と b は接し、c は離れている。
+  const chunks = [span("a", 0, 100), span("b", 100, 200), span("c", 250, 300)];
+  const segments = [span("s1", 10, 100), span("s2", 110, 190), span("s3", 250, 300)];
+  const limits = (index: number, edge: "start" | "end") =>
+    chunkEdgeRange(chunks, segments, index, edge, rate, 400)?.limits;
+
+  it("接していれば共通の境界、離れていれば隣か音声の端まで動かせる", () => {
+    expect(limits(0, "end")).toEqual([11, 189]);
+    expect(limits(1, "start")).toEqual(limits(0, "end"));
+    expect(limits(1, "end")).toEqual([111, 250]);
+    expect(limits(2, "start")).toEqual([200, 295]);
+    expect(limits(2, "end")).toEqual([255, 400]);
+    expect(limits(0, "start")).toEqual([0, 95]);
+  });
+
+  it("位置を含む、無ければ近いチャンクを選ぶ", () => {
+    expect(chunkIndexAt(chunks, 100)).toBe(1);
+    expect(chunkIndexAt(chunks, 240)).toBe(2);
+    expect(chunkIndexAt([], 0)).toBe(-1);
   });
 });

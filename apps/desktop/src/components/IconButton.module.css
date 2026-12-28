@@ -3,8 +3,8 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
+  width: calc(28px + var(--icon-grow));
+  height: calc(28px + var(--icon-grow));
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -33,5 +33,29 @@
 
 .recording {
   color: var(--state-recording);
-  border-color: var(--state-recording);
+}
+
+.recording.pressed {
+  background: color-mix(in srgb, var(--state-recording) 14%, transparent);
+}
+
+/* 名前つき: アイコンと名前を 1 つの正方形に近い面で囲む。アイコンが「中」以上のヘッダーで出す。 */
+.text {
+  display: none;
+  font-size: calc(10px + var(--icon-grow) / 8);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+:global([data-command-labels="all"]) .button:has(.text) {
+  flex-direction: column;
+  gap: 2px;
+  width: auto;
+  min-width: calc(36px + var(--icon-grow));
+  height: calc(36px + var(--icon-grow));
+  padding: 0 3px;
+}
+
+:global([data-command-labels="all"]) .text {
+  display: block;
 }

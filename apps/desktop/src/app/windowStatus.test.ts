@@ -5,7 +5,7 @@ import {
   batchFinishMessage,
   batchFinished,
   closeBlockers,
-  latestLine,
+  confirmedLines,
   taskbarStatus,
 } from "./windowStatus.ts";
 
@@ -59,16 +59,18 @@ const recording = (state: StatusView["recording"]["state"]): StatusView => ({
   recording: { state, persistence: "ok" },
 });
 
-describe("latestLine", () => {
-  it("Partial があればそれを確定前として出す", () => {
-    const partial = { jobId: "j", generation: 1, anchorAfterSegmentId: null, text: " 今日は ", others: [] };
-    expect(latestLine(doc([["前の文。", RATE]]), partial)).toEqual({ text: "今日は", pending: true });
+describe("confirmedLines", () => {
+  it("確定した文を時刻の順に並べ、空の発話は除く", () => {
+    const d = doc([["二番目。", RATE * 3], ["一番目。", RATE * 2], ["  ", RATE * 9]]);
+    expect(confirmedLines(d).map((l) => l.text)).toEqual(["一番目。", "二番目。"]);
+    expect(confirmedLines(null)).toEqual([]);
   });
 
-  it("無ければ最後に終わった確定の発話（空の発話は飛ばす）", () => {
-    const d = doc([["二番目。", RATE * 3], ["一番目。", RATE * 2], ["  ", RATE * 9]]);
-    expect(latestLine(d, null)).toEqual({ text: "二番目。", pending: false });
-    expect(latestLine(null, null)).toBeNull();
+  it("長い録音では新しい文だけを残す", () => {
+    const d = doc(Array.from({ length: 500 }, (_, i): [string, number] => [`${i}`, RATE * i]));
+    const lines = confirmedLines(d);
+    expect(lines).toHaveLength(200);
+    expect(lines.at(-1)?.text).toBe("499");
   });
 });
 
@@ -76,6 +78,7 @@ describe("taskbarStatus", () => {
   it("録音中は題に時間を出し、赤の印にする", () => {
     expect(taskbarStatus(recording("recording"), 75 * RATE, RATE, null)).toEqual({
       label: "● 録音中 01:15",
+      minimizedLabel: "録音中 01:15",
       progress: "recording",
     });
     expect(taskbarStatus(recording("starting"), 0, RATE, null).progress).toBe("indeterminate");
@@ -84,6 +87,7 @@ describe("taskbarStatus", () => {
   it("一時停止中は止めた時間を出し、黄の印にする", () => {
     expect(taskbarStatus(recording("paused"), 75 * RATE, RATE, null)).toEqual({
       label: "⏸ 一時停止 01:15",
+      minimizedLabel: "一時停止 01:15",
       progress: "paused",
       value: 100,
     });
@@ -93,6 +97,7 @@ describe("taskbarStatus", () => {
     const b = batch([job("a", "completed"), job("b", "running"), job("c", "queued")], 1);
     expect(taskbarStatus(idleStatus(), 0, RATE, b)).toEqual({
       label: "バッチ処理中 1/3",
+      minimizedLabel: "バッチ処理中 1/3",
       progress: "normal",
       value: 33,
     });
@@ -102,8 +107,23 @@ describe("taskbarStatus", () => {
     expect(taskbarStatus(recording("recording"), 0, RATE, b).progress).toBe("recording");
     expect(taskbarStatus(idleStatus(), 0, RATE, batch([job("a", "completed")], 1))).toEqual({
       label: null,
+      minimizedLabel: "待機中",
       progress: "none",
     });
+  });
+
+  it("最小化した題には、文字起こし・保存・再生の状態も出す", () => {
+    const label = (change: Partial<StatusView>, playing = false) =>
+      taskbarStatus({ ...idleStatus(), ...change }, 0, RATE, null, playing).minimizedLabel;
+    const asr = {
+      state: "running",
+      progress: { kind: "determinate", done: 42, total: 100 },
+      resumable: false,
+    } as const;
+    expect(label({ asr })).toBe("文字起こし中 42%");
+    expect(label({ save: { ...idleStatus().save, state: "saving" } }, true)).toBe("保存中");
+    expect(label({}, true)).toBe("再生中");
+    expect(label({ save: { ...idleStatus().save, state: "dirty" } })).toBe("未保存");
   });
 });
 

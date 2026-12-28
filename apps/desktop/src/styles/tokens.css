@@ -53,7 +53,10 @@
   --type-heading-size: 14px;
   --type-mono-size: 12px;
   --type-body-line: 1.7;
-  --layout-header-height: 44px;
+  /* アイコンの大きさの倍率（設定 › 表示）。`--icon-grow` は 16px のアイコンが大きくなる分。 */
+  --icon-scale: 1;
+  --icon-grow: calc(16px * (var(--icon-scale) - 1));
+  --layout-header-height: calc(44px + var(--icon-grow));
   /* 編集画面のヘッダー（スマホの幅では 2 段）。設定のパネルはこの下に重ねる。 */
   --layout-editor-header-height: var(--layout-header-height);
   --layout-status-height: 32px;
@@ -234,8 +237,20 @@ body {
   background: var(--bg-canvas);
 }
 
+/* 録音のミニウィンドウは窓ごと透明にし、部品が描く面だけを見せる。 */
+:root[data-window="recorder"],
+:root[data-window="recorder"] body {
+  background: transparent;
+}
+
 button {
   font: inherit;
+}
+
+/* アイコン（lucide）は、場所ごとの大きさの比を保ったまま拡大する。 */
+svg.lucide {
+  flex: none;
+  zoom: var(--icon-scale);
 }
 
 :focus-visible {
@@ -254,6 +269,6 @@ select:focus:not(:focus-visible),
 
 @media (max-width: 600px) {
   :root {
-    --layout-editor-header-height: 82px;
+    --layout-editor-header-height: calc(82px + 2 * var(--icon-grow));
   }
 }

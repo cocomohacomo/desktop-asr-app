@@ -20,6 +20,7 @@ import {
   sampleLeftovers,
 } from "./projectState.ts";
 import { type ScenarioName, id, idleStatus, loadScenario } from "./scenarios.ts";
+import { trimmedDocument } from "./trimOps.ts";
 import { mockInspectAudio } from "./importCheck.ts";
 import { metadataProblem, tidyMetadata } from "../../app/projectMetadata.ts";
 
@@ -153,6 +154,15 @@ export function rememberRecent(bundle: ProjectBundle, path: string): CoreEvent {
 
 function fileName(path: string): string {
   return path.split(/[/\\]/).at(-1) ?? path;
+}
+
+/** 保存で、切り取った前後を文書から除く。 */
+function applyTrim(mutators: ProjectMutators) {
+  const document = trimmedDocument(mutators.getDocument());
+  if (!document) return;
+  mutators.setDocument(document);
+  mutators.clearHistory();
+  mutators.emitAll(mutators.fullSnapshot());
 }
 
 function rejectUnsaved(): CommandResult {
@@ -305,6 +315,7 @@ export function handleProjectCommand(
         message: "保存しました。",
       },
     ]);
+    applyTrim(mutators);
     return { status: "accepted" };
   }
 
@@ -348,6 +359,7 @@ export function handleProjectCommand(
         message: "名前を付けて保存しました。",
       },
     ]);
+    applyTrim(mutators);
     return { status: "accepted" };
   }
 

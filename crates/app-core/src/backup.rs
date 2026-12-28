@@ -35,7 +35,7 @@ fn rejected(code: RejectCode, message: impl Into<String>) -> CommandResult {
 pub struct BackupState {
     /// 置き場を使えない理由（`None` なら使える）。用意する前は「未設定」。
     unavailable: Option<String>,
-    interval_minutes: u32,
+    pub(crate) interval_minutes: u32,
     /// 作成中（利用者の指示なら `true`）。
     running: Option<bool>,
     /// 開いているプロジェクトの世代。
@@ -43,7 +43,7 @@ pub struct BackupState {
     /// 前回の自動バックアップの判断の時刻（周期の起点）。
     last_attempt: Instant,
     /// 自動保存の間隔（分）。無ければしない（10.2）。
-    autosave_minutes: Option<u32>,
+    pub(crate) autosave_minutes: Option<u32>,
     /// 前回の保存（自動・手動）の時刻（自動保存の起点）。
     pub(crate) last_save: Instant,
 }
@@ -69,6 +69,11 @@ impl BackupState {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// 自動のバックアップを作っている（利用者の指示ではない）。
+    pub fn is_automatic(&self) -> bool {
+        self.running == Some(false)
     }
 
     pub fn interval(&self) -> Duration {
@@ -194,6 +199,8 @@ impl Core {
         self.project.path().is_some()
             && self.project.is_dirty()
             && !self.project.is_saving()
+            // 切り取った音声は戻せないので、利用者が保存するまで待つ（編集は記録に残る）。
+            && self.trim.is_none()
             && now.saturating_duration_since(self.backups.last_save)
                 >= Duration::from_secs(u64::from(minutes) * 60)
     }
@@ -225,6 +232,13 @@ impl Core {
             && b.running.is_none()
             && self.project.path().is_some()
             && now.saturating_duration_since(b.last_attempt) >= b.interval()
+    }
+
+    /// 保存のために自動バックアップを止めた（後で作り直すので知らせない）。
+    pub fn backup_stopped(&mut self, items: Vec<BackupInfo>) -> Vec<CoreEvent> {
+        self.backups.running = None;
+        self.backups.items = items;
+        vec![self.backups_event()]
     }
 
     /// バックアップが終わった。`items` は終わった後の世代。

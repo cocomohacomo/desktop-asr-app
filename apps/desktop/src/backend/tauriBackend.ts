@@ -17,6 +17,7 @@ import type {
   Unsubscribe,
 } from "./Backend.ts";
 import { channelSubscription } from "./channelSubscription.ts";
+import { sharedSubscription } from "./sharedSubscription.ts";
 
 /** コアの知らせを受け取れなくなったときに画面へ出す知らせ。 */
 export const SUBSCRIPTION_FAILED: CoreEvent = {
@@ -28,6 +29,35 @@ export const SUBSCRIPTION_FAILED: CoreEvent = {
 };
 
 export function createTauriBackend(): Backend {
+  // 通知は 1 件ごとに WebView でスクリプトを実行して届く。購読する部品の数だけ
+  // 同じ通知を送らせないよう、チャンネルは画面ごとに 1 本にまとめる。
+  const coreEvents = sharedSubscription<CoreEvent>(
+    (handler) =>
+      channelSubscription<CoreEvent, Channel<CoreEvent>>({
+        channel: () => new Channel<CoreEvent>(),
+        open: (onEvent) => invoke<number>("subscribe_events", { onEvent }),
+        close: (subscriptionId) =>
+          invoke("unsubscribe_events", { subscriptionId }),
+        handler,
+        // 作り直しても受け取れないときは、古い表示のまま黙らずに知らせる（S3-002）。
+        onState: (state) => {
+          if (state === "failed") handler(SUBSCRIPTION_FAILED);
+        },
+      }),
+    // 最初に届く文書全体と状態を、後から購読した部品が取りこぼさないようにする。
+    { joinAfterFirst: false },
+  );
+  const streamEvents = sharedSubscription<StreamEvent>(
+    (handler) =>
+      channelSubscription<StreamEvent, Channel<StreamEvent>>({
+        channel: () => new Channel<StreamEvent>(),
+        open: (onEvent) => invoke<number>("subscribe_stream", { onEvent }),
+        close: (subscriptionId) =>
+          invoke("unsubscribe_stream", { subscriptionId }),
+        handler,
+      }),
+    { joinAfterFirst: true },
+  );
   return {
     kind: "tauri",
     contractVersion: () => invoke<string>("contract_version"),
@@ -57,9 +87,12 @@ export function createTauriBackend(): Backend {
         headers: { path: encodeURIComponent(path) },
       });
     },
+    aacExport: navigator.userAgent.includes("Windows"),
     openRecorderWindow: () => invoke("open_recorder_window"),
     showMainWindow: () => invoke("show_main_window"),
     closeRecorderWindow: () => invoke("close_recorder_window"),
+    keepRecorderWindow: (recording) => invoke("keep_recorder_window", { recording }),
+    dragRecorderWindow: () => invoke("drag_recorder_window"),
     setTaskbarStatus: (status: TaskbarStatus) =>
       invoke("set_taskbar_status", { status }),
     notify: (title: string, body: string) => invoke("notify", { title, body }),
@@ -67,6 +100,8 @@ export function createTauriBackend(): Backend {
       let active = true;
       let unlisten: (() => void) | undefined;
       void listen("app-close-requested", () => {
+        // 受け取ったことを先に返す（返事が無いと、本体が「画面が応答していません」を出す）。
+        void Promise.resolve(invoke("close_request_received")).catch(() => {});
         if (active) handler();
       })
         .then(async (fn) => {
@@ -135,28 +170,8 @@ export function createTauriBackend(): Backend {
         unlisten?.();
       };
     },
-    subscribe(handler: (event: CoreEvent) => void): Unsubscribe {
-      return channelSubscription<CoreEvent, Channel<CoreEvent>>({
-        channel: () => new Channel<CoreEvent>(),
-        open: (onEvent) => invoke<number>("subscribe_events", { onEvent }),
-        close: (subscriptionId) =>
-          invoke("unsubscribe_events", { subscriptionId }),
-        handler,
-        // 作り直しても受け取れないときは、古い表示のまま黙らずに知らせる（S3-002）。
-        onState: (state) => {
-          if (state === "failed") handler(SUBSCRIPTION_FAILED);
-        },
-      });
-    },
-    subscribeStream(handler: (event: StreamEvent) => void): Unsubscribe {
-      return channelSubscription<StreamEvent, Channel<StreamEvent>>({
-        channel: () => new Channel<StreamEvent>(),
-        open: (onEvent) => invoke<number>("subscribe_stream", { onEvent }),
-        close: (subscriptionId) =>
-          invoke("unsubscribe_stream", { subscriptionId }),
-        handler,
-      });
-    },
+    subscribe: coreEvents,
+    subscribeStream: streamEvents,
   };
 }
 

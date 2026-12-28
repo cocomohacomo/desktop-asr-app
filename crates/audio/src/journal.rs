@@ -434,7 +434,10 @@ impl<S: Storage> JournalWriter<S> {
             self.persisted_frames += (take / channels) as u64;
             consumed = end;
         }
-        self.pending.drain(..consumed);
+        self.pending.clear();
+        // 書けない間に溜めた分の領域を、録音の終わりまで持ち続けない。普段の大きさまでは残し、
+        // 毎回の確保し直しは避ける。
+        self.pending.shrink_to(max);
         self.failure = None;
         Ok(self.persisted_frames)
     }
@@ -848,6 +851,21 @@ mod tests {
         assert_eq!(read_all(&path), ramp(150, 2, 0));
         // 既存のファイルは上書きしない。
         assert!(JournalWriter::create(&path, STEREO_48K, 1).is_err());
+    }
+
+    /// 書けない間に溜めた音声の領域は、書けた後に手放す。
+    #[test]
+    fn memory_kept_for_unsaved_audio_is_released_once_it_is_written() {
+        let path = temp("release.jrn");
+        let mut w = JournalWriter::create(&path, STEREO_48K, 1).unwrap();
+        let normal = WRITE_BLOCK_FRAMES * 2 * size_of::<f32>();
+        w.append(&ramp(WRITE_BLOCK_FRAMES * 5, 2, 0));
+        assert!(w.pending_bytes() >= normal * 5);
+        w.persist().unwrap();
+        assert!(w.pending_bytes() <= normal, "{}", w.pending_bytes());
+        w.append(&ramp(10, 2, WRITE_BLOCK_FRAMES * 5));
+        w.finish().unwrap();
+        assert_eq!(read_all(&path), ramp(WRITE_BLOCK_FRAMES * 5 + 10, 2, 0));
     }
 
     #[test]

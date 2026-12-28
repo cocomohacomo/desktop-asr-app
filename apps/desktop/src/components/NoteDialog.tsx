@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useShortcutKeys } from "../app/shortcutHints.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import styles from "./NoteDialog.module.css";
 
@@ -16,6 +17,7 @@ const NOTE_MAX = 2000;
 
 /** 発話の見出し（議題の区切り）とメモ（要調査など）を直す。空にすると外す。 */
 export function NoteDialog({ excerpt, heading, note, onSave, onCancel }: NoteDialogProps) {
+  const undoKey = useShortcutKeys("undo");
   const [h, setH] = useState(heading);
   const [n, setN] = useState(note);
   const headingTooLong = [...h].length > HEADING_MAX;
@@ -58,7 +60,7 @@ export function NoteDialog({ excerpt, heading, note, onSave, onCancel }: NoteDia
         />
         {noteTooLong && <span className={styles.error}>{NOTE_MAX} 文字までです。</span>}
       </label>
-      <p className={styles.hint}>空にすると外します。元に戻す（Ctrl+Z）で戻せます。</p>
+      <p className={styles.hint}>空にすると外します。「元に戻す」{undoKey}で戻せます。</p>
     </ConfirmDialog>
   );
 }

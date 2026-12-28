@@ -102,6 +102,10 @@ pub(crate) struct BatchProgress {
 pub(crate) enum JobOutcome {
     /// 公開して完了を記録した（公開先と、入力の壊れて読めなかった所）。
     Completed(String, Damage),
+    /// 前に確かめられなかった公開の続きを終えた（途中まで写したとみられるファイルが残っていれば、その場所）。
+    Resumed(Option<String>),
+    /// 認識は終わったが、成果物を公開し終えたことを確かめられない（記録済み。成果物の記録は消さない）。
+    Unconfirmed(String, Damage),
     Failed(String),
     NeedsInput(String),
     /// 止める合図で止めた（状態はアクターが理由に応じて書く）。
@@ -261,6 +265,19 @@ fn run(ctx: &JobContext) -> Result<JobOutcome, String> {
             total,
         });
     };
+    if job.state == batch::JobState::Publishing {
+        // 前に確かめられなかった公開の続き。成果物が残っていれば、認識し直さない。
+        report(Stage::Saving, 0, 0);
+        match batch::resume(&db, job) {
+            Ok(batch::Resumed::Completed { partial }) => return Ok(JobOutcome::Resumed(partial)),
+            Ok(batch::Resumed::Unconfirmed(message)) => {
+                return Ok(JobOutcome::Unconfirmed(message, Damage::default()));
+            }
+            // 残したファイルは、次に書く一時成果物が避ける。
+            Ok(batch::Resumed::Lost { .. }) => db.start(&job.id).map_err(|e| e.0)?,
+            Err(e) => return Ok(JobOutcome::Unconfirmed(e.0, Damage::default())),
+        }
+    }
     report(Stage::Checking, 0, 0);
 
     // 入力の確認（16.33）。
@@ -464,7 +481,7 @@ fn save_and_publish(
             output_dir.display()
         ));
     }
-    let staging = batch::stage_path(output_dir, &job.input.path, &job.id);
+    let staging = batch::new_stage_path(output_dir, &job.input.path, &job.id).map_err(|e| e.0)?;
     db.set_staging(&job.id, &staging.to_string_lossy())
         .map_err(|e| e.0)?;
     let (request, _) = core
@@ -474,14 +491,16 @@ fn save_and_publish(
             CommandResult::Accepted => "保存を始められません。".into(),
         })?;
     if let Err(e) = vdoc::save(&request.target, &request.snapshot) {
-        let _ = std::fs::remove_file(&staging);
         return Err(format!("成果物を保存できません: {}", e.message));
     }
-    let published = batch::publish(db, &job.id, &staging, None).map_err(|e| e.0)?;
-    Ok(JobOutcome::Completed(
-        published.path.to_string_lossy().into_owned(),
-        damage,
-    ))
+    Ok(
+        match batch::publish(db, &job.id, &staging, None).map_err(|e| e.0)? {
+            batch::PublishOutcome::Completed(published) => {
+                JobOutcome::Completed(published.path.to_string_lossy().into_owned(), damage)
+            }
+            batch::PublishOutcome::Unconfirmed(message) => JobOutcome::Unconfirmed(message, damage),
+        },
+    )
 }
 
 /// 1 秒ずつ供給する。制限に従って速さを抑え・待つ。供給したフレーム（元の音声）を知らせる。
@@ -520,7 +539,7 @@ fn feed_governed(
             std::thread::sleep(POLL.min(Duration::from_millis(50)));
         }
     };
-    crate::feeding::supply(recognizer, input, &mut gate, progress)
+    crate::feeding::supply(recognizer, input, false, &mut gate, progress)
 }
 
 impl Core {

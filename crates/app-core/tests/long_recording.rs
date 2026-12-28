@@ -261,6 +261,7 @@ fn recording_over_4gb_survives_recovery_save_reopen_and_export() {
     let wav = dir.join("書き出し.wav");
     app.run(Command::ExportAudio {
         path: wav.to_str().unwrap().into(),
+        format: contract::AudioExportFormat::Wav,
     });
     app.wait_notice("audioExported");
     drop(app);

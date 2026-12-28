@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use contract::{
-    AssignSpeakerTarget, Command, CommandResult, CoreEvent, DocumentView, Id16, RejectCode,
-    SpeakerView, StatusView, TextOp, TextPos, TextSpan,
+    AssignSpeakerTarget, BreakSpeakers, Command, CommandResult, CoreEvent, DocumentView, Id16,
+    NoticeLevel, RejectCode, SpeakerView, StatusView, TextOp, TextPos, TextSpan,
 };
 use domain::structure;
 use domain::{
@@ -46,6 +46,8 @@ pub struct Core {
     pub(crate) recording: Option<crate::recording::RecordingSession>,
     /// 録音の末尾でまだジャーナルへ書けていないフレーム数（書けるまで保存しない）。
     pub(crate) audio_tail: Option<u64>,
+    /// 保存すると切り取る、音声の残す範囲（`trim.rs`）。
+    pub(crate) trim: Option<domain::SampleRange>,
     pub(crate) playback: crate::playback::PlaybackState,
     pub(crate) voiceprints: crate::voiceprint::VoiceprintState,
     pub(crate) project: crate::project::ProjectState,
@@ -75,6 +77,18 @@ pub(crate) type Outcome = (CommandResult, Vec<CoreEvent>);
 
 pub(crate) fn reject(code: RejectCode, message: impl Into<String>) -> Outcome {
     (CommandResult::rejected(code, message), Vec::new())
+}
+
+/// 分けられたとき、位置が見積もりなら知らせる（ADR-0002 I-22）。
+pub(crate) fn notice_estimated(mut outcome: Outcome, estimated: bool) -> Outcome {
+    if estimated && outcome.0 == CommandResult::Accepted {
+        outcome.1.push(CoreEvent::Notice {
+            level: NoticeLevel::Info,
+            code: "splitTimeEstimated".into(),
+            message: "音声時刻のある文字が無いので、文字の割合で位置を決めて分けました。音とずれているときは、チャンクの境界を動かして直せます。".into(),
+        });
+    }
+    outcome
 }
 
 fn reject_error(error: &DomainError) -> Outcome {
@@ -125,15 +139,16 @@ fn edited_segments(ops: &[TextOp]) -> Vec<Id16> {
             TextOp::Delete { range } | TextOp::Replace { range, .. } => {
                 vec![range.start.segment_id.clone(), range.end.segment_id.clone()]
             }
+            TextOp::Paragraphs { .. } => Vec::new(),
         })
         .collect()
 }
 
-fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
+pub(crate) fn segment_id(value: &Id16) -> DomainResult<SegmentId> {
     SegmentId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
-fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
+pub(crate) fn chunk_id(value: &Id16) -> DomainResult<ChunkId> {
     ChunkId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
@@ -141,7 +156,7 @@ fn speaker_id(value: &Id16) -> DomainResult<SpeakerId> {
     SpeakerId::parse(&value.0).ok_or_else(|| invalid_id(value))
 }
 
-fn position(value: &TextPos) -> DomainResult<TextPosition> {
+pub(crate) fn position(value: &TextPos) -> DomainResult<TextPosition> {
     Ok(TextPosition::new(
         segment_id(&value.segment_id)?,
         value.offset as usize,
@@ -165,7 +180,7 @@ fn apply_replace_ops(
         let (r, text) = match op {
             TextOp::Replace { range, text } => (range, Some(text.as_str())),
             TextOp::Delete { range } => (range, None),
-            TextOp::Insert { .. } => {
+            TextOp::Insert { .. } | TextOp::Paragraphs { .. } => {
                 return Err(DomainError::new(
                     ErrorKind::InvalidRange,
                     "置換は発話の中の範囲で指定してください",
@@ -183,10 +198,11 @@ fn apply_text_ops(
     ops: &[TextOp],
 ) -> DomainResult<TranscriptDocument> {
     let first = match &ops[0] {
-        TextOp::Insert { at, .. } => at,
-        TextOp::Delete { range } | TextOp::Replace { range, .. } => &range.start,
+        TextOp::Insert { at, .. } => position(at)?,
+        TextOp::Delete { range } | TextOp::Replace { range, .. } => position(&range.start)?,
+        TextOp::Paragraphs { segment_id: id, .. } => TextPosition::new(segment_id(id)?, 0),
     };
-    let mut session = EditSession::begin(document, position(first)?);
+    let mut session = EditSession::begin(document, first);
     for op in ops {
         match op {
             TextOp::Insert { at, text } => {
@@ -199,6 +215,13 @@ fn apply_text_ops(
             TextOp::Replace { range: r, text } => {
                 session.replace(range(r)?, text)?;
             }
+            TextOp::Paragraphs {
+                segment_id: id,
+                starts,
+            } => {
+                let starts: Vec<usize> = starts.iter().map(|&at| at as usize).collect();
+                session.set_paragraph_starts(segment_id(id)?, &starts)?;
+            }
         }
     }
     Ok(session.working().clone())
@@ -209,8 +232,10 @@ impl Core {
     pub(crate) fn set_audio(&mut self, track: Option<crate::recognition::AudioTrack>) {
         // 音声が替わったら、前の録音の書けていない末尾は今の文書のものではない。
         self.audio_tail = None;
+        self.trim = None;
         self.recognition.audio = track;
         self.recognition.audio_input_mode = None;
+        self.recognition.audio_meeting = false;
     }
 
     pub fn new(
@@ -234,11 +259,13 @@ impl Core {
                 segments: Vec::new(),
                 speakers: Vec::new(),
                 locks: Vec::new(),
+                trim: None,
             },
             ids,
             recognition: RecognitionState::default(),
             recording: None,
             audio_tail: None,
+            trim: None,
             playback: crate::playback::PlaybackState::default(),
             voiceprints: crate::voiceprint::VoiceprintState::default(),
             project,
@@ -288,6 +315,7 @@ impl Core {
         self.speakers = speakers;
         // 位置を進めて、前の文書で覚えた保存の位置に一致しないようにする。
         self.history.clear();
+        self.trim = None;
         self.text_stage.clear();
         self.recent = VecDeque::from([(self.revision, self.document.clone())]);
         self.view = self.project();
@@ -318,6 +346,7 @@ impl Core {
             segments,
             speakers: speaker_views(&self.speakers),
             locks: Vec::new(),
+            trim: self.trim_view(),
         };
         // 使い回した射影が、全体を作り直したものと違わないこと（試験でいつも確かめる）。
         #[cfg(debug_assertions)]
@@ -334,6 +363,7 @@ impl Core {
             &speaker_views(&self.speakers),
         );
         full.audio = self.audio_info();
+        full.trim = self.trim_view();
         for (shown, segment) in full.segments.iter_mut().zip(self.document.segments()) {
             let shown = std::sync::Arc::make_mut(shown);
             let overlay = self.text_stage.overlay(segment);
@@ -398,7 +428,7 @@ impl Core {
     }
 
     /// 本文だけの操作を Undo 単位として記録する（空の変更は記録しない）。
-    fn record(&mut self, label: &str, change: DocumentChange) {
+    pub(crate) fn record(&mut self, label: &str, change: DocumentChange) {
         if !change.is_empty() {
             self.history.record_with(label, change, Vec::new());
         }
@@ -482,7 +512,12 @@ impl Core {
                 LiveEngineState::Error
             }
         };
-        if let Some(job) = self.recognition.job {
+        // 分けた発話の再認識は、操作を妨げないので状態には出さない（Chunk の表示だけで知らせる）。
+        if let Some(job) = self
+            .recognition
+            .job
+            .filter(|_| !self.recognition.text.is_background())
+        {
             status.asr.state = if job.cancelling {
                 AsrState::Cancelling
             } else {
@@ -491,7 +526,9 @@ impl Core {
             status.asr.stage = Some(
                 if job.cancelling {
                     "中止しています"
-                } else if self.recognition.rerecognition.is_some() {
+                } else if self.recognition.rerecognition.is_some()
+                    || self.recognition.text.is_running()
+                {
                     "再認識中"
                 } else {
                     "認識中"
@@ -554,10 +591,14 @@ impl Core {
                     return (CommandResult::Accepted, Vec::new());
                 }
                 let before = self.document.clone();
+                let only_paragraphs = ops.iter().all(|op| matches!(op, TextOp::Paragraphs { .. }));
+                let label = if only_paragraphs {
+                    "段落をつなげる"
+                } else {
+                    "本文編集"
+                };
                 let (result, mut events) =
-                    self.edit(*base_doc_revision, "本文編集", |doc, _| {
-                        apply_text_ops(doc, ops)
-                    });
+                    self.edit(*base_doc_revision, label, |doc, _| apply_text_ops(doc, ops));
                 if result == CommandResult::Accepted {
                     events.extend(self.term_suggestions(&before, &edited_segments(ops)));
                 }
@@ -618,12 +659,41 @@ impl Core {
             Command::SplitSegment {
                 base_doc_revision,
                 at,
-            } => self.edit(*base_doc_revision, "発話分割", |doc, ids| {
-                Ok(structure::split_segment(doc, position(at)?, ids)?.document)
+            } => {
+                let mut estimated = false;
+                let outcome =
+                    self.edit_splitting(*base_doc_revision, "発話分割", |doc, ids| {
+                        estimated = structure::needs_estimated_split(doc, position(at)?);
+                        Ok(structure::split_segment(doc, position(at)?, ids)?.document)
+                    });
+                notice_estimated(outcome, estimated)
+            }
+            Command::BreakParagraph {
+                base_doc_revision,
+                at,
+                speakers,
+            } => self.break_paragraph(*base_doc_revision, at, speakers.as_ref()),
+            Command::JoinParagraph {
+                base_doc_revision,
+                segment_ids,
+                speaker_id: speaker,
+            } => self.edit(*base_doc_revision, "段落をつなげる", |doc, ids| {
+                let targets = segment_ids
+                    .iter()
+                    .map(segment_id)
+                    .collect::<DomainResult<Vec<_>>>()?;
+                let speaker = speaker.as_ref().map(speaker_id).transpose()?;
+                structure::join_paragraph(doc, &targets, speaker, ids)
             }),
             Command::MergeSegments {
                 base_doc_revision,
                 segment_ids,
+                join_chunks: Some(true),
+            } => self.merge_with_chunks(*base_doc_revision, segment_ids),
+            Command::MergeSegments {
+                base_doc_revision,
+                segment_ids,
+                ..
             } => self.edit(*base_doc_revision, "発話結合", |doc, ids| {
                 let targets = segment_ids
                     .iter()
@@ -705,6 +775,7 @@ impl Core {
                 }
                 Err(e) => reject_error(&e),
             }),
+            Command::TrimAudio { keep } => self.trim_audio(*keep),
             Command::CreateSpeaker { name } => self.create_speaker(name),
             Command::RenameSpeaker { speaker_id, name } => self.rename_speaker(speaker_id, name),
             Command::MergeSpeakers {
@@ -738,11 +809,29 @@ impl Core {
             | Command::DeleteDictionaryTerm { .. }
             | Command::ExportSettings { .. }
             | Command::ImportSettings { .. }
+            | Command::ExportKeyBindings { .. }
+            | Command::ImportKeyBindings { .. }
             | Command::SetChangeHistorySettings { .. }
             | Command::SetDictionaryCategories { .. }
             | Command::TransferDictionaryTerms { .. }
             | Command::ImportDictionaryCsv { .. }
             | Command::RequestDictionaryTerms { .. } => self.execute_settings(command.clone()),
+            Command::MoveChunkBoundary {
+                base_doc_revision,
+                chunk_id: target,
+                edge,
+                to,
+            } => self.move_chunk_boundary(*base_doc_revision, target, *edge, *to),
+            Command::JoinIntoChunk {
+                base_doc_revision,
+                segment_ids,
+            } => self.join_into_chunk(*base_doc_revision, segment_ids),
+            Command::ExtractChunk {
+                base_doc_revision,
+                from,
+                to,
+            } => self.extract_chunk(*base_doc_revision, from, to),
+            Command::LocateText { at } => self.locate_text(at),
             Command::GetChangeHistory { segment_id } => (
                 CommandResult::Accepted,
                 vec![self.change_history_event(segment_id.as_ref())],
@@ -758,7 +847,7 @@ impl Core {
     ///
     /// 基準の版より後に届いた変更（ASRのFinal等）は、操作の対象と重ならなければ保持される。
     /// 重なる場合は `StaleRevision` で拒否する（16.29.4）。
-    fn edit(
+    pub(crate) fn edit(
         &mut self,
         base: u64,
         label: &str,
@@ -768,6 +857,74 @@ impl Core {
         ) -> DomainResult<TranscriptDocument>,
     ) -> Outcome {
         self.edit_inner(base, label, Vec::new(), operation)
+    }
+
+    /// 改段落（`speakers` があれば前後の話者も変える）。
+    fn break_paragraph(
+        &mut self,
+        base: u64,
+        at: &TextPos,
+        speakers: Option<&BreakSpeakers>,
+    ) -> Outcome {
+        let count = self.document.segments().len();
+        let revision = self.revision;
+        let mut estimated = false;
+        let mut outcome = self.edit_splitting(base, "改段落", |doc, ids| {
+            let at = position(at)?;
+            estimated = structure::needs_estimated_split(doc, at);
+            let Some(speakers) = speakers else {
+                return Ok(structure::break_paragraph(doc, at, ids)?.0);
+            };
+            let (doc, after) = if at.offset == 0 {
+                // 前の発話と同じ Chunk なら、話者を変えるときも分ける。
+                (
+                    structure::cut_chunk_before(doc, at.segment, ids)?,
+                    at.segment,
+                )
+            } else {
+                let before = speakers.before.as_ref().map(speaker_id).transpose()?;
+                let split = structure::split_segment(doc, at, ids)?;
+                let right = split.caret.map_or(at.segment, |c| c.segment);
+                let index = split.document.index_of(right).unwrap_or_default();
+                let left = split.document.segments()[index.saturating_sub(1)].id();
+                let doc = structure::assign_speaker(&split.document, &[left], before)?;
+                (doc.document, right)
+            };
+            let mut targets = vec![after];
+            for id in &speakers.following {
+                targets.push(segment_id(id)?);
+            }
+            let speaker = speakers.after.as_ref().map(speaker_id).transpose()?;
+            Ok(structure::assign_speaker(&doc, &targets, speaker)?.document)
+        });
+        // 音の長さが足りず、段落の印だけを付けた。
+        if at.offset > 0 && revision != self.revision && count == self.document.segments().len() {
+            outcome.1.push(CoreEvent::Notice {
+                level: NoticeLevel::Info,
+                code: "paragraphOnly".into(),
+                message: "音の長さが足りない発話なので、段落だけを分けました（チャンクは分かれていません）。".into(),
+            });
+            return outcome;
+        }
+        notice_estimated(outcome, estimated)
+    }
+
+    /// [`Self::edit`] で発話を分け、Chunk も分かれたら両側を再認識の順番に並べる。
+    fn edit_splitting(
+        &mut self,
+        base: u64,
+        label: &str,
+        operation: impl FnOnce(
+            &TranscriptDocument,
+            &mut dyn IdSource,
+        ) -> DomainResult<TranscriptDocument>,
+    ) -> Outcome {
+        let before = self.document.clone();
+        let outcome = self.edit(base, label, operation);
+        if outcome.0 == CommandResult::Accepted {
+            self.queue_split_recognition(&before);
+        }
+        outcome
     }
 
     /// 本文の操作と話者一覧の変更を 1 つの Undo 単位として確定する（話者の統合）。
@@ -819,7 +976,13 @@ impl Core {
                 "再認識中の範囲は編集できません。再認識が終わってから行ってください。",
             );
         }
-        match change.apply_to(&self.document) {
+        let applied = change.apply_to(&self.document).or_else(|e| {
+            if self.restore_replaced_text(&change) {
+                return change.apply_to(&self.document);
+            }
+            Err(e)
+        });
+        match applied {
             Ok(document) => self.with_history_op(|core| {
                 core.log_change(label, &change, false);
                 if ops.is_empty() {
@@ -933,7 +1096,11 @@ impl Core {
             self.recent.pop_front();
         }
         let view = self.project();
-        let event = match crate::projection::diff(&self.view, &view) {
+        // 差分は切り取りを運ばない。
+        let patch = (self.view.trim == view.trim)
+            .then(|| crate::projection::diff(&self.view, &view))
+            .flatten();
+        let event = match patch {
             Some(patch) => CoreEvent::DocumentPatch { patch },
             None => CoreEvent::DocumentSnapshot {
                 document: view.clone(),
@@ -949,7 +1116,7 @@ impl Core {
         } else {
             self.history.peek_redo()
         };
-        entry.is_some_and(|e| self.touches_lock(&e.change))
+        entry.is_some_and(|e| self.touches_lock(&e.change) || self.trim_blocked(&e.extra))
     }
 
     fn undo_state(&self) -> CoreEvent {

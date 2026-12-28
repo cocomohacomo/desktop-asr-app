@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::common::{Id16, SamplePos};
+use crate::document::SampleSpan;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
@@ -64,12 +65,43 @@ pub enum Command {
         base_doc_revision: u64,
         at: TextPos,
     },
+    /// キャレット位置で段落を区切る（Enter）。発話の途中なら分割し、後ろの発話から新しい段落にする。
+    /// 発話の先頭（offset 0）なら分割せず、その発話から新しい段落にする。1 つの Undo 単位。
+    /// 時刻が無く分割できない位置では、発話を分けずに `SegmentView.paragraphStarts` へ加える。
+    /// `speakers` があれば、段落の印の代わりに前後の話者を変えて段落を分ける（Shift+Enter）。
+    /// このときの分割できない位置の扱いは `SplitSegment` と同じ。
+    #[serde(rename_all = "camelCase")]
+    BreakParagraph {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        at: TextPos,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speakers: Option<BreakSpeakers>,
+    },
+    /// 段落（`segmentIds`、文書順）を前の段落へつなげる（段落の先頭の Backspace・末尾の Delete）。
+    /// 先頭の発話の段落の印を外し、全体の話者を `speakerId` にする。発話は結合しない。1 つの Undo 単位。
+    #[serde(rename_all = "camelCase")]
+    JoinParagraph {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+        speaker_id: Option<Id16>,
+    },
+    /// 続く発話を 1 つに結合する。`joinChunks` なら、Chunk の境目が残るときは Chunk も間の無音ごと
+    /// 1 つにし、裏で再認識する（分割で作った境目は、発話の結合だけで元に戻るので再認識しない）。
+    /// 結果も含めて 1 つの Undo 単位。
     #[serde(rename_all = "camelCase")]
     MergeSegments {
         #[ts(type = "number")]
         #[serde(with = "crate::wire::js_safe")]
         base_doc_revision: u64,
         segment_ids: Vec<Id16>,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_chunks: Option<bool>,
     },
     /// 発話 `segmentId` と文書順で次の発話との境界（前の終わり・後の始まり）を `to` へ動かす
     /// （W1-3）。本文・文字時刻・話者・ID は変えない。Undo の対象。
@@ -99,12 +131,12 @@ pub enum Command {
         target: AssignSpeakerTarget,
         speaker_id: Option<Id16>,
     },
-    /// 話者を作る（UX-05）。名前は前後の空白を除き、空・重複は拒否する。Undo の対象。
+    /// 話者を作る（UX-05）。名前は前後の空白を除いて全角の数字を半角にし、空・重複は拒否する。Undo の対象。
     #[serde(rename_all = "camelCase")]
     CreateSpeaker {
         name: String,
     },
-    /// 話者の表示名を変える（UX-05）。参照（本文の話者 span）は変わらない。Undo の対象。
+    /// 話者の表示名を変える（UX-05）。名前の扱いは `CreateSpeaker` と同じ。参照（本文の話者 span）は変わらない。Undo の対象。
     #[serde(rename_all = "camelCase")]
     RenameSpeaker {
         speaker_id: Id16,
@@ -215,7 +247,10 @@ pub enum Command {
     },
     /// 入力デバイスの一覧を取り直す（UX-06）。結果は `InputDevicesChanged`。
     RequestInputDevices,
-    /// 録音に使う入力デバイス（`null` は OS の既定）。アプリ共通の設定として保存し、次の録音から使う。
+    /// 録音に使う入力（`null` は標準。PC の音を取れる環境では Web会議、取れなければ OS の既定のマイク）。
+    /// 一覧の ID のほか、`mic:default`（既定のマイク）、`meeting:default`（Web会議。既定のマイクと既定の出力の
+    /// 音の両方）、`meeting:<マイクの ID>|<出力の ID>`（空なら既定。出力の ID は `loopback:` を除いたもの）を
+    /// 受け付ける。アプリ共通の設定として保存し、次の録音から使う。
     #[serde(rename_all = "camelCase")]
     SetInputDevice {
         device_id: Option<String>,
@@ -338,20 +373,66 @@ pub enum Command {
     RequestReRecognition {
         chunk_ids: Vec<Id16>,
     },
-    /// 既存の Chunk 境界（`chunkId` の終わりと、隣の Chunk の始まり）を `to` へ動かして、
-    /// 前・2 つの Chunk を再認識する（6.5, 16.23.6。仮境界の確定）。境界の仮の位置は UI が持つ。
-    /// 隣に接した Chunk が無ければ `ChunksNotAdjacent`、動かした後の Chunk が 1 秒より短ければ
-    /// `NoValidTime`、ロック中は `Locked`。
+    /// Chunk `chunkId` の始まりか終わりを `to` へ動かし、変わった発話を裏で再認識する
+    /// （6.5, 16.23.6, ADR-0002 I-19）。隣の Chunk と接していれば共通の境界を動かす。
+    /// 発話 ID は変わらず、境界を越えた文字は隣の発話へ移る。境界の仮の位置は UI が持つ。
+    /// 隣の Chunk・音声の範囲の外、縮んだ Chunk が 0.5 秒より短くなる位置、発話の時間が無くなる
+    /// 位置なら `NoValidTime`、再認識中の範囲なら `Locked`。
     #[serde(rename_all = "camelCase")]
     MoveChunkBoundary {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
         chunk_id: Id16,
+        edge: ChunkEdge,
         to: SamplePos,
+    },
+    /// 文書順で続く発話と、それらに掛かる Chunk をそれぞれ 1 つに結合し、裏で再認識する
+    /// （ADR-0002 I-20）。Chunk が 2 つ以上でなければ拒否する。
+    #[serde(rename_all = "camelCase")]
+    JoinIntoChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        segment_ids: Vec<Id16>,
+    },
+    /// 本文で選んだ `[from, to)` を 1 つの Chunk に切り出し、その範囲だけを裏で再認識する
+    /// （ADR-0002 I-21）。端が発話の途中なら発話もそこで分け、段落・話者は変えない。複数の Chunk に
+    /// またがれば、選んだ発話と Chunk をそれぞれ 1 つに結合する。すでに 1 つの Chunk なら
+    /// `ReRecognizeSelection` と同じ。端の時刻を決められなければ拒否する。
+    #[serde(rename_all = "camelCase")]
+    ExtractChunk {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: TextPos,
+        to: TextPos,
+    },
+    /// 音声の前後を切り取り、`keep` だけを残す（`None` なら切り取りをやめる）。元に戻せる。
+    /// 次の保存で、範囲の外の音声と本文を廃棄し、時刻を数え直す（保存履歴は新しく始める）。
+    /// 録音中・認識中は拒否する。
+    TrimAudio {
+        keep: Option<SampleSpan>,
+    },
+    /// 本文の文字 `at` が鳴り始める位置を問い合わせる。答えは `TextLocated`。
+    LocateText {
+        at: TextPos,
     },
     /// 波形で指定した `[from, to)` を対象にした Chunk 分割（仮境界の確定）と再認識（6.5, 16.2）。
     /// 前・対象・後の 3 つの Chunk に作り直す。短い区間は隣へ広げる。
     ReRecognizeRange {
         from: SamplePos,
         to: SamplePos,
+    },
+    /// 本文で選んだ `[from, to)` の文字に当たる音を認識し直し、その文字だけを差し替える
+    /// （ADR-0002 I-18）。発話 ID・時間・話者・Chunk と、選んでいない文字は変えない。
+    #[serde(rename_all = "camelCase")]
+    ReRecognizeSelection {
+        #[ts(type = "number")]
+        #[serde(with = "crate::wire::js_safe")]
+        base_doc_revision: u64,
+        from: TextPos,
+        to: TextPos,
     },
 
     // ---- 再生（再生・一時停止・停止と、ループ「なし・発話・A-B」は別の軸）
@@ -372,6 +453,14 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     SetLoopSegment {
         segment_id: Id16,
+    },
+    /// 本文の文字の位置の音から鳴らす（Space）。ループは `loopMode` にし、`Segment` なら終わりまで
+    /// 鳴らした後は発話の先頭からくり返す。その文字に時刻が無ければ、同じ発話の手前で時刻のある
+    /// 文字から、発話の末尾なら発話の先頭から鳴らす。
+    #[serde(rename_all = "camelCase")]
+    PlayFromText {
+        at: TextPos,
+        loop_mode: LoopMode,
     },
     /// 再生中は位置を移し、止まっている・一時停止中は次に鳴らす位置にする（ループの中に収める）。
     Seek {
@@ -464,9 +553,14 @@ pub enum Command {
         path: String,
     },
     /// 終わった Job を一覧から外す（成果物・入力は消さない）。
+    /// `unconfirmed` の Job は、利用者が確かめて `discard_result` を付けたときだけ外す
+    /// （公開の続きを行えなくなり、残してある一時成果物も消す）。
     #[serde(rename_all = "camelCase")]
     RemoveBatchJob {
         job_id: String,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discard_result: Option<bool>,
     },
 
     // ---- ASR 設定・辞書（APP-13〜15, 16.20.3・16.20.4・16.37）。アプリ共通の設定で、自動で保存する。
@@ -494,7 +588,7 @@ pub enum Command {
         primary_language: Option<String>,
     },
     /// キーボードショートカットの割り当て（UX-11）。既定から変えた操作だけを送り、今の一覧と
-    /// 置き換える（空なら全部既定へ戻す）。同じキーを二つの操作に割り当てると `InvalidSetting`。
+    /// 置き換える（空なら全部既定へ戻す）。形が正しくなければ `InvalidSetting`。操作どうしの競合は UI が確かめる。
     /// アプリ共通の設定で、状態は `KeyBindingsChanged` で届く。
     SetKeyBindings {
         bindings: Vec<KeyBinding>,
@@ -576,18 +670,36 @@ pub enum Command {
         dictionary_id: String,
         term: String,
     },
-    /// ASR 設定・ホットワード・辞書を JSON のファイルへ書き出す（声紋・プロジェクトの設定は含めない）。
+    /// アプリ共通の設定（認識・ホットワード・保存・変更履歴の記録）を JSON のファイルへ書き出す。
+    /// 辞書（CSV）とキーの割り当て（`ExportKeyBindings`）は別のファイルで、声紋・プロジェクトの設定・
+    /// 録音の入力機器・編集者名は入れない。`display` は UI が持つ表示の好みで、そのまま入れる。
     ExportSettings {
         path: String,
+        /// 表示の好み（JSON のオブジェクトの文字列）。
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
     },
-    /// 開いているプロジェクトの音声を WAV で書き出す（W1-2）。原本が WAV ならそのままの写し、
-    /// それ以外（圧縮音声・録音）は 32 bit float の WAV に直す。別スレッドで書き、終わったら `Notice`
-    /// （`audioExported` / `audioExportFailed`）で知らせる。録音中・音声が無いときは拒否する。
-    ExportAudio {
+    /// キーの割り当て（既定から変えたものだけ）を JSON のファイルへ書き出す。`ExportSettings` とは別のファイル。
+    ExportKeyBindings {
         path: String,
     },
+    /// 書き出したファイルのキーの割り当てに置き換える。規則に合わなければ何も変えない。
+    /// 結果は `KeyBindingsChanged` と `Notice`（`keyBindingsImported`）で届く。
+    ImportKeyBindings {
+        path: String,
+    },
+    /// 開いているプロジェクトの音声を書き出す（W1-2）。原本が選んだ形式ならそのままの写し、それ以外は
+    /// 変換する（WAV は 32 bit float、FLAC は 16 bit、MP3・AAC は圧縮）。別スレッドで書き、終わったら
+    /// `Notice`（`audioExported` / `audioExportFailed`）で知らせる。録音中・音声が無いとき・この OS で
+    /// 書けない形式は拒否する。
+    ExportAudio {
+        path: String,
+        format: AudioExportFormat,
+    },
     /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
-    /// ホットワード・辞書の語は足す）。1 つでも規則に合わなければ何も変えない。
+    /// ホットワードと、以前の版で書き出したファイルにある辞書の語は足す）。1 つでも規則に合わなければ
+    /// 何も変えない。表示の好みがあれば `DisplaySettingsImported` で UI に渡す。
     ImportSettings {
         path: String,
     },
@@ -632,6 +744,17 @@ pub enum Command {
         source: CsvSource,
         replace: bool,
     },
+}
+
+/// 音声の書き出しの形式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioExportFormat {
+    Wav,
+    Flac,
+    Mp3,
+    /// AAC（.m4a）。OS のエンコーダーを使うので Windows だけ。
+    Aac,
 }
 
 /// 語の転記のしかた。
@@ -717,7 +840,8 @@ pub struct TextSpan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TextOp {
-    /// 改行は除去される。話者は直前文字（先頭なら直後文字）から継承する。
+    /// 話者は直前文字（先頭なら直後文字）から継承する。
+    /// 改行は本文に残さず、2 行目からの各行を新しい段落にする（空の行は除く）。
     Insert {
         at: TextPos,
         text: String,
@@ -730,6 +854,26 @@ pub enum TextOp {
         range: TextSpan,
         text: String,
     },
+    /// 発話の途中の段落の始まり（書記素、0 と末尾は不可）を `starts` に差し替える。本文は変えない。
+    /// 段落の境目では前の段落の終わりと次の段落の先頭が同じ位置になるため、本文の操作の後に
+    /// どちら側を変えたかを伝えるのに使う。1 つ減らせば段落がつながる。
+    #[serde(rename_all = "camelCase")]
+    Paragraphs {
+        segment_id: Id16,
+        starts: Vec<u32>,
+    },
+}
+
+/// 段落を区切るときに変える話者（`BreakParagraph`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakSpeakers {
+    /// 区切りの前に残る部分の話者（発話を分割したときだけ使う）。
+    pub before: Option<Id16>,
+    /// 区切りの後ろの発話の話者。
+    pub after: Option<Id16>,
+    /// `after` にそろえる、続きの発話（段落の残り）。
+    pub following: Vec<Id16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -748,6 +892,14 @@ pub enum PlaybackMode {
     Stop,
     Playing,
     Paused,
+}
+
+/// Chunk の端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChunkEdge {
+    Start,
+    End,
 }
 
 /// ループのしかた（再生・一時停止とは別）。

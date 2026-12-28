@@ -2,6 +2,8 @@
 //!
 //! 配布ビルドの Windows には標準エラーが無いので、ASR を使えない理由・エラーの通知・断られた操作を
 //! ファイルに残す。PC の外へは送らない。本文・音声・辞書の中身は書かない（通知の文面とコードだけ）。
+//! 文面の「」の中には、利用者の用語・話者名・文書の名前が入りうるので伏せる。
+//! 保存や読み込みの失敗を調べるのに要るので、ファイルの場所は書く。
 //! 1 MB を超えたら `desktop-asr.log.1` へ回す（1 世代だけ残す）。
 
 use std::fs::{File, OpenOptions};
@@ -33,15 +35,34 @@ pub fn init(data_dir: Option<&Path>) {
             *sink = Some(Sink { path, file });
         }
     }
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        log(&format!("panic: {info}"));
-        previous(info);
+    let _ = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|info| {
+        // 標準 hook は未加工の panic payload を stderr に出すため呼ばない。
+        log(&panic_line(info));
     }));
 }
 
-/// 1 行書く（標準エラーにも出す）。
+/// 異常終了の場所と、コードに書かれた文面。組み立てた文面には、文字列の区切りの誤りのように本文が
+/// そのまま入ることがあるので書かない。
+fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let place = info
+        .location()
+        .map_or_else(|| "場所は不明".to_owned(), ToString::to_string);
+    let text = info
+        .payload()
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("文面は省略");
+    let thread = std::thread::current();
+    format!(
+        "panic: {place}（{}）: {text}",
+        thread.name().unwrap_or("名前の無いスレッド")
+    )
+}
+
+/// 1 行書く（標準エラーにも出す）。利用者の言葉は、どこから来た文面でも伏せる。
 pub fn log(message: &str) {
+    let message = without_names(message);
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -70,7 +91,10 @@ pub fn event(event: &CoreEvent, seen: &mut Vec<String>) {
             level: level @ (NoticeLevel::Warning | NoticeLevel::Error),
             code,
             message,
-        } => log(&format!("notice {level:?} {code}: {message}")),
+        } => log(&format!(
+            "notice {level:?} {code}: {}",
+            without_names(message)
+        )),
         CoreEvent::StatusChanged { status } => {
             // 状態の問題は変わったときだけ書く。
             let now: Vec<String> = status
@@ -92,6 +116,39 @@ pub fn rejected(command: &str, result: &CommandResult) {
     if let CommandResult::Rejected { code, message } = result {
         log(&format!("rejected {command}: {code:?} {message}"));
     }
+}
+
+/// 「」と、部品のエラーが値を示すときの `"`・`` ` `` の中を伏せる。閉じていなければ、そこから先を
+/// すべて伏せる。
+fn without_names(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    // 開いた記号と、「」の重なり。
+    let mut open: Option<(char, usize)> = None;
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        open = match (open, c) {
+            (None, '「' | '"' | '`') => {
+                out.push(c);
+                out.push('…');
+                Some((c, 1))
+            }
+            (Some(('「', depth)), '「') => Some(('「', depth + 1)),
+            (Some(('「', depth)), '」') if depth > 1 => Some(('「', depth - 1)),
+            (Some(('"', _)), '\\') => {
+                // 値の中の `\"` は閉じる記号ではない。
+                chars.next();
+                open
+            }
+            // 外の文字と、閉じる記号。
+            (None, _) | (Some(('「', _)), '」') | (Some(('"', _)), '"') | (Some(('`', _)), '`') =>
+            {
+                out.push(c);
+                None
+            }
+            (Some(_), _) => open,
+        };
+    }
+    out
 }
 
 /// UNIX 時刻（秒）を `YYYY-MM-DDTHH:MM:SSZ` にする。
@@ -118,7 +175,59 @@ fn utc(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::utc;
+    use super::{panic_line, utc, without_names};
+
+    #[test]
+    fn 利用者の言葉はログに書かない() {
+        assert_eq!(
+            without_names("同じ用語が 2 回あります: 「山田「仮」太郎」（読み「やまだ」）"),
+            "同じ用語が 2 回あります: 「…」（読み「…」）"
+        );
+        assert_eq!(
+            without_names("用語「閉じない 山田"),
+            "用語「…",
+            "閉じていなければ残りも伏せる"
+        );
+        assert_eq!(
+            without_names(r#"invalid type: string "山\"田", expected u64; `本文` の途中"#),
+            r#"invalid type: string "…", expected u64; `…` の途中"#
+        );
+        let plain = "開けません: C:\\文書\\a.vdoc（os error 5）";
+        assert_eq!(without_names(plain), plain, "場所と理由は残す");
+    }
+
+    #[test]
+    fn 異常終了の記録に本文を書かない() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let previous = std::panic::take_hook();
+        let lines = std::sync::Arc::clone(&seen);
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("ログの試験") {
+                lines.lock().unwrap().push(panic_line(info));
+            }
+        }));
+        let run = |work: fn()| {
+            let thread = std::thread::Builder::new().name("ログの試験".into());
+            assert!(thread.spawn(work).unwrap().join().is_err());
+        };
+        run(|| {
+            // 文字の途中で切ると、標準ライブラリの文面に元の文字列が入る。
+            let body = String::from("山田さんの本文");
+            let _ = std::hint::black_box(&body[..std::hint::black_box(1)]);
+        });
+        run(|| panic!("{}", String::from("本文 山田")));
+        run(|| panic!("コードの文面"));
+        std::panic::set_hook(previous);
+        let lines = seen.lock().unwrap();
+        assert_eq!(lines.len(), 3);
+        for line in lines.iter() {
+            assert!(
+                line.contains("applog.rs:") && !line.contains("山田"),
+                "{line}"
+            );
+        }
+        assert!(lines[2].ends_with("コードの文面"), "{}", lines[2]);
+    }
 
     #[test]
     fn 日時の書式() {

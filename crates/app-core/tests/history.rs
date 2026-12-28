@@ -281,17 +281,13 @@ fn アクターでバックアップを作り_変わらなければ作らず_検
         .collect();
     assert!(pending.is_empty());
 
-    assert_eq!(
-        handle.execute(Command::BackupProject),
-        CommandResult::Accepted
-    );
+    // 最初の世代は、指示も周期も待たずに作る。
     let CoreEvent::BackupsChanged { backups } = wait_for(
         &rx,
         |e| matches!(e, CoreEvent::BackupsChanged { backups } if !backups.items.is_empty()),
     ) else {
         unreachable!()
     };
-    wait_notice(&rx, "backupCreated");
     assert_eq!(backups.items.len(), 1);
     assert_eq!(backups.items[0].generation, 1);
     assert_eq!(backups.items[0].source, target.display().to_string());
@@ -326,6 +322,64 @@ fn アクターでバックアップを作り_変わらなければ作らず_検
     assert!(target.exists());
     // 同じプロジェクトなので一覧は同じ。
     vdoc::open(&restored).unwrap();
+}
+
+#[test]
+fn 保存してすぐ閉じても最初のバックアップを作り終える() {
+    let dir = dir("backup-exit");
+    let wav = dir.join("a.wav");
+    write_wav(&wav, 16_000);
+    let data = dir.join("data");
+    let (handle, rx) = actor(&data);
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::BackupsChanged { backups } if backups.available),
+    );
+    handle.execute(Command::ImportAudio {
+        path: wav.to_str().unwrap().into(),
+    });
+    let save_as = |name: &str| {
+        let path = dir.join(name).to_str().unwrap().to_owned();
+        assert_eq!(
+            handle.execute(Command::SaveAs { path }),
+            CommandResult::Accepted
+        );
+    };
+    let records = || {
+        let mut found = Vec::new();
+        for project in std::fs::read_dir(data.join("backups")).unwrap() {
+            let Ok(files) = std::fs::read_dir(project.unwrap().path()) else {
+                continue;
+            };
+            found.extend(files.map(|f| f.unwrap().file_name().into_string().unwrap()));
+        }
+        assert!(
+            !found.iter().any(|f| f.starts_with(".backup-")),
+            "{found:?}"
+        );
+        found
+            .iter()
+            .filter(|f| Path::new(f).extension().is_some_and(|e| e == "json"))
+            .count()
+    };
+    save_as("p.vdoc");
+    wait_for(
+        &rx,
+        |e| matches!(e, CoreEvent::BackupsChanged { backups } if !backups.items.is_empty()),
+    );
+    // 世代があれば、保存しただけでは作らない。指示か周期か終了のときに作る。
+    save_as("q.vdoc");
+    wait_notice(&rx, "saved");
+    assert_eq!(records(), 1);
+    assert_eq!(
+        handle.execute(Command::BackupProject),
+        CommandResult::Accepted
+    );
+    wait_notice(&rx, "backupCreated");
+    // 保存の知らせを待たずに閉じる。
+    save_as("r.vdoc");
+    handle.shutdown();
+    assert_eq!(records(), 3);
 }
 
 #[test]

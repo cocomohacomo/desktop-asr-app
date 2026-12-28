@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::TextPos;
 use crate::command::{LoopMode, PlaybackMode};
 use crate::common::{Id16, SamplePos};
 use crate::document::{DocumentPatch, DocumentView, PartialView, RecognitionLock};
@@ -117,6 +118,12 @@ pub enum CoreEvent {
         query: String,
         results: Vec<ProjectSearchResult>,
     },
+    /// 本文の文字が鳴り始める位置（`LocateText` への答え）。文字に時刻が無ければ、手前で時刻のある
+    /// 文字の位置（無ければ発話の始まり）。発話の末尾なら次の発話の始まり、最後の発話なら終わり。
+    TextLocated {
+        at: TextPos,
+        position: SamplePos,
+    },
     /// 発話単位の変更履歴（`GetChangeHistory` への答え。新しい順）。
     #[serde(rename_all = "camelCase")]
     ChangeHistory {
@@ -148,6 +155,10 @@ pub enum CoreEvent {
     KeyBindingsChanged {
         bindings: Vec<crate::KeyBinding>,
     },
+    /// 取り込んだ設定のファイルにあった表示の好み（`ExportSettings` の `display`。UI が確かめて使う）。
+    DisplaySettingsImported {
+        display: String,
+    },
     /// 辞書の一覧（共通辞書が先）。
     DictionariesChanged {
         dictionaries: Vec<DictionaryView>,
@@ -164,6 +175,12 @@ pub enum CoreEvent {
     /// バッチ文字起こしの Job 一覧と状態（購読開始時にも届く）。
     BatchChanged {
         batch: BatchView,
+    },
+    /// 利用者の「開く」「保存」の進み具合。終わったら（失敗・中止も）`progress` は `null`。
+    /// 結果は `CommandResult`・`StatusView.save`・`Notice` で届く。
+    FileProgressChanged {
+        operation: FileOperation,
+        progress: Option<FileProgressView>,
     },
     /// アプリ管理 DB のバックアップ（置き場の状態・作成中・世代）。
     AppDbBackupsChanged {
@@ -277,7 +294,8 @@ pub struct InputDeviceView {
 #[serde(rename_all = "camelCase")]
 pub struct InputDevicesView {
     pub devices: Vec<InputDeviceView>,
-    /// 選んだデバイスの ID。無しなら OS の既定を使う。
+    /// 選んだ入力（`SetInputDevice` の ID）。無しなら標準（`loopback_supported` なら Web会議、
+    /// そうでなければ OS の既定のマイク）。
     pub selected: Option<String>,
     /// 選んだデバイスが今の一覧に無い（外れた・名前が変わった）。録音の開始は失敗する。
     pub selected_missing: bool,
@@ -287,7 +305,7 @@ pub struct InputDevicesView {
     pub selected_channels: Option<Vec<u16>>,
     /// 入力レベルの確認中（録音はしていない）。
     pub level_test: bool,
-    /// この OS で PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無い。
+    /// PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無く、Web会議も選べない。
     #[serde(default)]
     pub loopback_supported: bool,
 }
@@ -518,6 +536,8 @@ pub enum RecoveryKind {
     Recording,
     /// 未保存の編集（本文・話者・構造, 16.26.3）。
     Edits,
+    /// 同じ録音から来た音声と未保存の編集。1 つの文書として戻す（v0.47.0）。
+    RecordingWithEdits,
 }
 
 /// 異常終了で残った録音・未保存の編集。
@@ -849,6 +869,9 @@ pub enum BatchJobState {
     Running,
     /// 成果物の公開中（処理中として見せてよい）。
     Publishing,
+    /// 認識は終わったが、成果物を公開し終えたことを確かめられない（説明は `error`）。`RetryBatchJob` は
+    /// 認識し直さずに続きを行う。入力の再指定はできない。
+    Unconfirmed,
     Completed,
     Failed,
     /// 中断（再開時に先頭から処理する）。
@@ -867,6 +890,41 @@ pub enum BatchStage {
     Recognizing,
     /// 保存・検証・公開。
     Saving,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileOperation {
+    Open,
+    Save,
+}
+
+/// .vdoc の読み書きの進み具合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressView {
+    /// ファイル名（フォルダーは含まない）。
+    pub name: String,
+    pub stage: FileStage,
+    /// 実測した分だけ（測れない段階は不定）。
+    pub progress: crate::common::Progress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileStage {
+    /// 先に動いている処理（自動バックアップ）が終わるのを待っている。
+    Waiting,
+    Reading,
+    Writing,
+    /// ディスクへの書き出しを待っている。
+    Syncing,
+    /// 書いた内容を読み直して確かめている。
+    Verifying,
+    /// 音声の手元の写しを用意している。
+    Caching,
+    /// 読み終えた内容を画面に出す準備をしている。
+    Preparing,
 }
 
 /// アプリ管理 DB のバックアップの 1 世代。

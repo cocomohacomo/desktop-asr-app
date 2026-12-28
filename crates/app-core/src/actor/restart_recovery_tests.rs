@@ -930,7 +930,12 @@ fn two_processes_racing_for_the_same_lock_get_exactly_one_writer() {
                 .all(|name| work.join(format!("{name}.ready")).exists())
         });
         std::fs::write(work.join("go"), b"").unwrap();
-        let read = |name: &str| std::fs::read_to_string(work.join(format!("{name}.result"))).ok();
+        // 作られた直後のまだ空のファイルは、結果が無いものとして待つ。
+        let read = |name: &str| {
+            std::fs::read_to_string(work.join(format!("{name}.result")))
+                .ok()
+                .filter(|result| !result.is_empty())
+        };
         wait_until("両方の結果", || {
             read("a").is_some() && read("b").is_some()
         });

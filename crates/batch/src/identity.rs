@@ -108,12 +108,47 @@ fn file_id(meta: &std::fs::Metadata) -> Option<String> {
 
 #[cfg(not(unix))]
 fn file_id(meta: &std::fs::Metadata) -> Option<String> {
-    // Windows の安定した API ではファイルの番号が取れないので、作成日時で代える
+    // 「変わった」と断る理由を増やすためだけの値で、これが同じでも、大きさ・日時・内容を必ず比べる。
+    // ファイルの番号は共有フォルダーで変わることがあり、断りすぎるので、作成日時で代える
     // （コピー・置き換えで変わる）。取れなければ比べない。
     meta.created()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| format!("created:{}", d.as_nanos()))
+}
+
+/// 自分が書いたファイルの印: OS のファイルの番号・大きさ・更新日時。名前の変更とハードリンクでは変わらず、
+/// ほかのファイルに置き換わると変わる（番号は消した後に使い回されるので、大きさ・日時も合わせる）。
+/// ふつうのファイルでない（リンクなど）・番号が取れないときは `None`（自分のものと確かめられない）。
+pub(crate) fn stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let (number, modified) = file_number(path, &meta)?;
+    Some(format!("{number}:{}:{modified}", meta.len()))
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)] // Windows 版と形をそろえる
+fn file_number(_: &Path, meta: &std::fs::Metadata) -> Option<(String, String)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((
+        format!("{}:{}", meta.dev(), meta.ino()),
+        format!("{}.{}", meta.mtime(), meta.mtime_nsec()),
+    ))
+}
+
+#[cfg(windows)]
+fn file_number(path: &Path, meta: &std::fs::Metadata) -> Option<(String, String)> {
+    use std::os::windows::fs::MetadataExt;
+    let info = File::open(path)
+        .and_then(|file| winapi_util::file::information(&file))
+        .ok()?;
+    Some((
+        format!("{}:{}", info.volume_serial_number(), info.file_index()),
+        meta.last_write_time().to_string(),
+    ))
 }
 
 /// 大きさと、先頭・中央・末尾の 1 MiB の SHA-256（大きなファイルでもすぐ終わる）。

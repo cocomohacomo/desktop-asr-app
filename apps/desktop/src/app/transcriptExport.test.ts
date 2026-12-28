@@ -194,3 +194,27 @@ describe("Markdown の書き出し", () => {
     expect(md).toContain("> ※ メモ\n\\- 続き");
   });
 });
+
+describe("発話の途中から始まる段落", () => {
+  const marked = [
+    { ...segments[0]!, paragraphStarts: [2, 4], note: "メモ" },
+    segments[1]!,
+    { ...segments[2]!, paragraphStarts: [3, 5] },
+  ];
+  const texts = (span?: Parameters<typeof speakerBlocks>[2]) =>
+    speakerBlocks(marked, names, span).map((b) => b.text);
+  it("段落ごとに分け、続く発話は最後の段落につなぐ", () => {
+    expect(texts()).toEqual(["こん", "にち", "は。よろしく。", "はい、", "お願", "いします。"]);
+    expect(speakerBlocks(marked, names)[2]!.notes).toEqual(["メモ"]);
+  });
+  it("範囲選択の中だけを分ける", () => {
+    const at = (offset: number) => ({ segmentId: "1", offset });
+    expect(texts({ start: at(1), end: at(3) })).toEqual(["ん", "に"]);
+    expect(texts({ start: at(2), end: at(4) })).toEqual(["にち"]);
+  });
+  it("字幕と CSV は変わらない", () => {
+    expect(toSrt(marked, names, R)).toBe(toSrt(segments, names, R));
+    expect(toVtt(marked, names, R)).toBe(toVtt(segments, names, R));
+    expect(toCsv(marked, names, R)).toBe(toCsv(segments, names, R));
+  });
+});

@@ -303,7 +303,10 @@ fn ファイルごとに_vdoc_を作り_既存のファイルを上書きしな�
         Some(RejectCode::InvalidSetting)
     );
     assert_eq!(
-        app.handle.execute(Command::RemoveBatchJob { job_id: id }),
+        app.handle.execute(Command::RemoveBatchJob {
+            job_id: id,
+            discard_result: None
+        }),
         CommandResult::Accepted
     );
     wait_batch(&app.events, |b| b.jobs.len() == 1);
@@ -473,6 +476,7 @@ fn 再起動で未完了の_job_を復元して処理し直す() {
         let staging = batch::stage_path(&out, &jobs[0].input.path, &jobs[0].id);
         db.set_staging(&jobs[0].id, &path_text(&staging)).unwrap();
         std::fs::write(&staging, b"half").unwrap();
+        db.own_staging(&jobs[0].id, &staging).unwrap();
     }
     let app = start(&data, Arc::default());
     let (_, message) = notice(&app.events, "batchRestored");
@@ -516,6 +520,183 @@ fn 再起動で未完了の_job_を復元して処理し直す() {
         1,
         "画面のエンジンだけ"
     );
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 公開し終えたことを確かめられなかった Job は、エラーとして見せ、「再試行」で認識し直さずに続ける。
+/// 公開の途中で落ちた Job。
+struct Stranded {
+    data: PathBuf,
+    out: PathBuf,
+    /// 次の起動のとき、出力先（`out`）の中身がある所。
+    away: PathBuf,
+    id: String,
+    target: PathBuf,
+    staging: PathBuf,
+}
+
+/// 1 件を終わらせてから、公開の途中で落ち、出力先にもつながっていない状態にする。
+fn strand(root: &Path) -> Stranded {
+    let (data, out) = (root.join("data"), root.join("out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let input = root.join("a.wav");
+    write_wav(&input, 3, 0);
+    let app = start(&data, Arc::default());
+    wait_batch(&app.events, |v| v.unavailable.is_none());
+    assert_eq!(enqueue(&app, &[&input], &out), CommandResult::Accepted);
+    wait_batch(&app.events, |v| states(v) == [BatchJobState::Completed]);
+    drop(app);
+
+    let db = JobDb::open(&data.join("batch.db")).unwrap();
+    let job = db.jobs().unwrap().remove(0);
+    let target = PathBuf::from(job.output_path.clone().unwrap());
+    let staging = batch::stage_path(&out, &job.input.path, &job.id);
+    std::fs::rename(&target, &staging).unwrap();
+    db.set_staging(&job.id, &path_text(&staging)).unwrap();
+    db.own_staging(&job.id, &staging).unwrap();
+    let (sha, size) = batch::file_sha256(&staging).unwrap();
+    db.begin_publish(&job.id, &path_text(&target), size, &sha)
+        .unwrap();
+    let away = root.join("away");
+    std::fs::rename(&out, &away).unwrap();
+    Stranded {
+        data,
+        out,
+        away,
+        id: job.id,
+        target,
+        staging,
+    }
+}
+
+/// 一時成果物を消せたときだけ記録も消す。残ったら断って両方を残し、ファイルが片付けば外せる。
+#[test]
+fn 一時成果物が残る間は確かめられない_job_を一覧から外さない() {
+    for case in ["gone", "kept", "failed"] {
+        let root = dir(&format!("discard-{case}"));
+        let Stranded {
+            data,
+            out,
+            away,
+            id,
+            staging,
+            ..
+        } = strand(&root);
+        let app = start(&data, Arc::default());
+        wait_batch(&app.events, |v| states(v) == [BatchJobState::Unconfirmed]);
+        std::fs::rename(&away, &out).unwrap();
+        let remove = || {
+            app.handle.execute(Command::RemoveBatchJob {
+                job_id: id.clone(),
+                discard_result: Some(true),
+            })
+        };
+        let refused = || {
+            let result = remove();
+            assert_eq!(reject_code(&result), Some(RejectCode::FileAccess), "{case}");
+            assert!(format!("{result:?}").contains("一覧から外せます"));
+            let jobs = JobDb::open(&data.join("batch.db")).unwrap().jobs().unwrap();
+            assert_eq!(
+                (jobs.len(), jobs[0].state, jobs[0].staging_path.as_deref()),
+                (1, JobState::Unconfirmed, staging.to_str()),
+                "{case}"
+            );
+        };
+        match case {
+            "kept" => {
+                // 中身が同じでも、ほかから置き換わったファイルは消さない。
+                let copy = out.join("copy");
+                std::fs::copy(&staging, &copy).unwrap();
+                std::fs::remove_file(&staging).unwrap();
+                std::fs::rename(&copy, &staging).unwrap();
+                refused();
+                assert!(staging.exists());
+                std::fs::remove_file(&staging).unwrap();
+            }
+            #[cfg(unix)]
+            "failed" => {
+                // 調べられない（フォルダだった所がファイルになった）。
+                std::fs::rename(&out, &away).unwrap();
+                std::fs::write(&out, "").unwrap();
+                refused();
+                std::fs::remove_file(&out).unwrap();
+                std::fs::rename(&away, &out).unwrap();
+                assert!(staging.exists());
+            }
+            #[cfg(windows)]
+            "failed" => {
+                use std::os::windows::fs::OpenOptionsExt;
+                // ほかのアプリが、名前の変更と削除を許さずに開いている（読むことだけ許す）。
+                let held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(&staging)
+                    .unwrap();
+                refused();
+                assert!(staging.exists());
+                drop(held);
+            }
+            _ => {}
+        }
+        assert_eq!(remove(), CommandResult::Accepted, "{case}");
+        wait_batch(&app.events, |v| v.jobs.is_empty());
+        drop(app);
+        let jobs = JobDb::open(&data.join("batch.db")).unwrap().jobs().unwrap();
+        assert!(jobs.is_empty(), "{case}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{case}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn 確かめられない成果物は再試行で認識し直さずに完了する() {
+    let root = dir("unconfirmed");
+    let Stranded {
+        data,
+        out,
+        away,
+        id,
+        target,
+        staging,
+    } = strand(&root);
+    let app = start(&data, Arc::default());
+    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Unconfirmed]);
+    assert!(view.jobs[0].error.as_deref().unwrap().contains("再試行"));
+    let retry = || {
+        app.handle
+            .execute(Command::RetryBatchJob { job_id: id.clone() })
+    };
+    // まだつながっていない: 記録を残したまま、もう一度エラーになる。
+    assert_eq!(retry(), CommandResult::Accepted);
+    notice(&app.events, "batchJobFailed");
+    // 待っている間に取り消しても、成果物の記録は失わない。
+    app.handle.execute(Command::PauseBatch);
+    assert_eq!(retry(), CommandResult::Accepted);
+    assert_eq!(
+        app.handle.execute(Command::CancelBatch),
+        CommandResult::Accepted
+    );
+    std::fs::rename(&away, &out).unwrap();
+    assert!(staging.exists());
+    // 確かめずに一覧から外して、結果を失うことはできない。
+    assert_eq!(
+        reject_code(&app.handle.execute(Command::RemoveBatchJob {
+            job_id: id.clone(),
+            discard_result: None,
+        })),
+        Some(RejectCode::InvalidSetting)
+    );
+    assert!(staging.exists());
+    app.handle.execute(Command::ResumeBatch);
+    assert_eq!(
+        app.handle.execute(Command::RetryFailedBatch),
+        CommandResult::Accepted
+    );
+    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Completed]);
+    assert_eq!(view.jobs[0].attempts, 1, "認識し直していない");
+    assert_eq!(view.jobs[0].output_path.as_deref(), target.to_str());
+    assert!(target.exists() && !staging.exists());
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }

@@ -1,18 +1,19 @@
 //! 音声の書き出し（W1-2, `ExportAudio`）。
 //!
-//! - 開いているプロジェクトの音声（再生と同じ読み出し元）を WAV で書く。原本が WAV ならそのまま写す
-//!   （`vdoc::export_wav`）。
+//! - 開いているプロジェクトの音声（再生と同じ読み出し元）を選んだ形式で書く
+//!   （`vdoc::export_audio`）。
 //! - 長い音声でもアクターを止めないよう別スレッドで書き、終わったら `Notice` で知らせる。
 //! - 同じフォルダの一時ファイルへ書いて同期してから置き換える。失敗しても既存のファイルを壊さない。
 //! - 書いている間に次の書き出しは受け付けない（同じ先へ同時に書かない）。
 
-use std::io::Write;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use contract::{AudioExportFormat, CommandResult, CoreEvent, NoticeLevel, RejectCode};
 
 use super::{Actor, Message};
+use crate::replacing::{ReplaceError, replace_with};
 
 type Outcome = (CommandResult, Vec<CoreEvent>);
 
@@ -27,46 +28,24 @@ pub(super) struct AudioExportDone {
     pub result: Result<u64, String>,
 }
 
-/// 一時ファイルに書いて同期してから置き換える。書いたバイト数を返す。
-pub(super) fn write_replacing(
+/// [`replace_with`] で書き、失敗を利用者への説明にする。書いたバイト数を返す。
+fn write_replacing(
     path: &Path,
-    write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
+    write: impl FnOnce(File, &Path) -> Result<(), String>,
 ) -> Result<u64, String> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| "書き出し先のファイル名がありません。".to_string())?;
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = dir.join(temp_name);
-    let result = (|| {
-        let file =
-            std::fs::File::create(&temp).map_err(|e| format!("書き出し先に書けません: {e}"))?;
-        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
-        write(&mut out)?;
-        let file = out
-            .into_inner()
-            .map_err(|e| format!("書き出せませんでした: {}", e.error()))?;
-        file.sync_all()
-            .map_err(|e| format!("書き出せませんでした: {e}"))?;
-        let len = file.metadata().map_or(0, |m| m.len());
-        drop(file);
-        std::fs::rename(&temp, path).map_err(|e| format!("書き出し先に置けません: {e}"))?;
-        Ok(len)
-    })();
-    result.map_err(|error| {
-        let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
-        let _ = std::fs::remove_file(&temp);
-        crate::storage_error::single_file_limit(written).map_or(error, Into::into)
+    replace_with(path, write).map_err(|error| {
+        let (message, written) = match error {
+            ReplaceError::Create(e) => (format!("書き出し先に書けません: {e}"), 0),
+            ReplaceError::Write(message, written) => (message, written),
+            ReplaceError::Sync(e, written) => (format!("書き出せませんでした: {e}"), written),
+            ReplaceError::Replace(e) => (format!("書き出し先に置けません: {e}"), 0),
+        };
+        crate::storage_error::single_file_limit(written).map_or(message, Into::into)
     })
 }
 
 impl Actor {
-    pub(super) fn export_audio(&mut self, path: &str) -> Outcome {
+    pub(super) fn export_audio(&mut self, path: &str, format: AudioExportFormat) -> Outcome {
         if self.audio_exporting {
             return rejected(
                 RejectCode::Locked,
@@ -78,6 +57,9 @@ impl Actor {
                 RejectCode::Locked,
                 "録音中は音声を書き出せません。録音を止めてから書き出してください。",
             );
+        }
+        if let Some(rejection) = self.core.trim_rejection() {
+            return (rejection, Vec::new());
         }
         let Some(source) = self
             .core
@@ -95,13 +77,25 @@ impl Actor {
                 "書き出し先のファイル名がありません。",
             );
         }
+        let format = match format {
+            AudioExportFormat::Wav => vdoc::AudioFormat::Wav,
+            AudioExportFormat::Flac => vdoc::AudioFormat::Flac,
+            AudioExportFormat::Mp3 => vdoc::AudioFormat::Mp3,
+            AudioExportFormat::Aac if cfg!(windows) => vdoc::AudioFormat::Aac,
+            AudioExportFormat::Aac => {
+                return rejected(
+                    RejectCode::FeatureUnavailable,
+                    "AAC で書き出せるのは Windows だけです。MP3 か FLAC を選んでください。",
+                );
+            }
+        };
         let sender = self.sender.clone();
         let thread_target = target.clone();
         let spawned = thread::Builder::new()
             .name("audio-export".into())
             .spawn(move || {
-                let result = write_replacing(&thread_target, |out| {
-                    vdoc::export_wav(&source, out).map_err(|e| e.to_string())
+                let result = write_replacing(&thread_target, |file, temp| {
+                    vdoc::export_audio(&source, format, file, temp).map_err(|e| e.to_string())
                 });
                 let _ = sender.send(Message::AudioExported(Box::new(AudioExportDone {
                     path: thread_target,
@@ -149,7 +143,9 @@ impl Actor {
 
 #[cfg(test)]
 mod tests {
-    use super::write_replacing;
+    use std::io::Write as _;
+
+    use super::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("audio-export-{}-{name}", std::process::id()));
@@ -158,28 +154,56 @@ mod tests {
         dir
     }
 
+    /// 16 kHz モノラル 16 bit の WAV。
+    fn wav(path: &Path, seconds: u32) {
+        let len = 16_000 * 2 * seconds;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + len).to_le_bytes());
+        bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        bytes.extend(16_000_u32.to_le_bytes());
+        bytes.extend(32_000_u32.to_le_bytes());
+        bytes.extend(b"\x02\0\x10\0data");
+        bytes.extend(len.to_le_bytes());
+        bytes.resize(44 + len as usize, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// どの形式でも、既にあるファイルを置き換え、一時ファイルを残さない（AAC は OS の書き手が開き直す）。
     #[test]
     fn 書けたら置き換え一時ファイルを残さない() {
         let dir = scratch("ok");
-        let path = dir.join("a.wav");
-        std::fs::write(&path, b"old").unwrap();
-        let len = write_replacing(&path, |out| {
-            out.write_all(b"new-content").map_err(|e| e.to_string())
-        })
-        .unwrap();
-        assert_eq!(len, 11);
-        assert_eq!(std::fs::read(&path).unwrap(), b"new-content");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let input = dir.join("in.wav");
+        wav(&input, 3);
+        let source = audio::AudioSource::file(&input);
+        for format in [
+            vdoc::AudioFormat::Wav,
+            vdoc::AudioFormat::Flac,
+            vdoc::AudioFormat::Mp3,
+            vdoc::AudioFormat::Aac,
+        ] {
+            if format == vdoc::AudioFormat::Aac && !cfg!(windows) {
+                continue;
+            }
+            let path = dir.join("out.bin");
+            std::fs::write(&path, b"old").unwrap();
+            let len = write_replacing(&path, |file, temp| {
+                vdoc::export_audio(&source, format, file, temp).map_err(|e| e.to_string())
+            })
+            .unwrap();
+            assert!(len > 100, "{format:?}");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), len, "{format:?}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{format:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn 途中で失敗したら元のファイルを残し一時ファイルを消す() {
+    fn 途中で失敗したら元のファイルを残し理由を伝える() {
         let dir = scratch("fail");
         let path = dir.join("a.wav");
         std::fs::write(&path, b"old").unwrap();
-        let error = write_replacing(&path, |out| {
-            out.write_all(b"partial").map_err(|e| e.to_string())?;
+        let error = write_replacing(&path, |mut file, _| {
+            file.write_all(b"partial").map_err(|e| e.to_string())?;
             Err("読めません".into())
         })
         .unwrap_err();

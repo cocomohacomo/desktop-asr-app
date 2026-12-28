@@ -1,0 +1,135 @@
+import type { ChangeRecordView, DocumentView } from "@desktop-asr/contract";
+import type { RefObject } from "react";
+import type { Backend } from "../backend/index.ts";
+import type { ExportChoice } from "../components/ExportDialog.tsx";
+import { toChangeCsv } from "./changeHistory.ts";
+import { downloadBytes } from "./download.ts";
+import {
+  EXPORT_FORMATS,
+  buildExport,
+  clipboardText,
+  speakerBlocks,
+  toSpeakerText,
+  isAudioFormat,
+} from "./transcriptExport.ts";
+import { getUiPrefs } from "./uiPrefs.ts";
+import type { DocumentSession } from "./useDocumentSession.ts";
+
+/** 書き出し先を選ぶ（書き込める Backend のとき）。 */
+export type AskExportPath = (
+  suggested: string,
+  filter: { label: string; extensions: readonly string[] },
+) => Promise<string | null>;
+
+const speakerNames = (doc: DocumentView) =>
+  new Map(doc.speakers.map((s) => [s.id, s.name] as const));
+
+/** 書き出しとコピー。描画ごとに作り直す。 */
+export function exportCommands({
+  backend,
+  session,
+  askExportPath,
+  latestDocument,
+  commitDrafts,
+}: {
+  backend: Pick<Backend, "writeFile">;
+  session: Pick<DocumentSession, "project" | "run" | "notify">;
+  askExportPath: AskExportPath | undefined;
+  latestDocument: RefObject<DocumentView | null>;
+  /** 打っている途中の文字を文書へ入れる。 */
+  commitDrafts: () => Promise<unknown>;
+}) {
+  /** 保存先を選んで書く（書けない Backend はブラウザのダウンロード）。 */
+  const writeOut = async (
+    what: string,
+    fileName: string,
+    data: Uint8Array,
+    file: { label: string; ext: string; mime: string },
+  ) => {
+    if (backend.writeFile && askExportPath) {
+      const path = await askExportPath(fileName, { label: file.label, extensions: [file.ext] });
+      if (!path) return;
+      try {
+        await backend.writeFile(path, data);
+        session.notify(`${what}を書き出しました: ${path}`);
+      } catch {
+        session.notify("書き出せませんでした", "error");
+      }
+      return;
+    }
+    downloadBytes(fileName, data, file.mime);
+    session.notify(`${what}をダウンロードしました: ${fileName}`);
+  };
+
+  const exportHistoryCsv = (records: ChangeRecordView[]) => {
+    const title = (session.project?.name ?? "無題").replace(/\.vdoc$/i, "");
+    const data = new TextEncoder().encode(toChangeCsv(records));
+    return writeOut("変更履歴", `${title}_変更履歴.csv`, data, {
+      label: "CSV",
+      ext: "csv",
+      mime: "text/csv",
+    });
+  };
+
+  /** 文字起こしを形式に直して書き出す。 */
+  const exportTranscript = async ({ format, options }: ExportChoice) => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
+    const title = session.project?.name ?? "無題";
+    const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
+    if (isAudioFormat(format)) {
+      // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
+      const path = await askExportPath?.(fileName, { label: meta.label, extensions: [meta.ext] });
+      if (path) void session.run({ type: "ExportAudio", path, format });
+      return;
+    }
+    const data = buildExport(format, {
+      title,
+      segments: doc.segments,
+      names: speakerNames(doc),
+      rate: doc.audio?.sampleRate ?? 16_000,
+      options,
+      subtitle: getUiPrefs().subtitle,
+    });
+    await writeOut(meta.label, fileName, data, meta);
+  };
+
+  const copyText = (text: string, copied: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => session.notify(copied),
+      () => session.notify("クリップボードに書けませんでした", "error"),
+    );
+  };
+
+  /** 打っている途中の文字も含めた、いまの文書。 */
+  const currentDocument = async () => {
+    await commitDrafts();
+    return latestDocument.current;
+  };
+
+  const copyAll = async () => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const rate = doc.audio?.sampleRate ?? 16_000;
+    copyText(
+      clipboardText(doc.segments, speakerNames(doc), rate, getUiPrefs().copy),
+      `全文をコピーしました（${doc.segments.length} 発話）`,
+    );
+  };
+
+  /** 発話を「話者: 本文」でコピーする。 */
+  const copyWithSpeakers = async (segmentIds: readonly string[]) => {
+    const doc = await currentDocument();
+    if (!doc) return;
+    const wanted = new Set(segmentIds);
+    const segments = doc.segments.filter((s) => wanted.has(s.id));
+    const rate = doc.audio?.sampleRate ?? 16_000;
+    copyText(
+      toSpeakerText(speakerBlocks(segments, speakerNames(doc)), rate),
+      "話者つきでコピーしました",
+    );
+  };
+
+  return { exportHistoryCsv, exportTranscript, copyAll, copyWithSpeakers };
+}

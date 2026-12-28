@@ -128,7 +128,7 @@ UIは時刻なし（null）の文字に前後から補間した時刻を使わ�
 
 | 状態 | 値 | 備考 |
 |---|---|---|
-| 未確定編集バッファ | 対象Segment集合、編集中テキスト、キャレット | Enter で `CommitSegmentEdit`、Esc で破棄。対象外Segmentへのキャレット移動を抑止（16.22.1） |
+| 打っている途中の文字 | 対象Segment、編集中テキスト、キャレット | 発話を離れたとき・保存や構造の操作の前に自動で `CommitSegmentEdit`。Enter は `BreakParagraph`、Esc では消さない（16.22.1） |
 | 本文選択 | キャレット / 文字範囲 / Segment選択（単数・複数） | 3種類は別状態。Segment選択中に本文クリックで解除（16.21.5） |
 | 波形同期 | `synced` / `independent` | 波形の直接操作で independent。明示操作でのみ synced に戻す（16.23.3, 16.28） |
 | 波形表示 | ズーム、表示時間範囲、`merged` / `perChannel` | モノラルでは perChannel を出さない（16.23.2） |
@@ -173,9 +173,11 @@ Mock: `recording`, `partialStorm`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Header / Playback` | 3 秒戻る・再生/一時停止・3 秒進む・停止、ループ（なし / 発話 / A-B）と A・B の点、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート）。再生中の発話は本文で印を付けて見える所へ寄せるが、キャレットは動かさない | `SetPlaybackMode`（`stop` / `playing` / `paused`）, `SetLoop`, `SetLoopPoints`, `Seek`, `SetRate`, `SetVolume` |
+| `Header / Playback` | 3 秒戻る・再生/一時停止・3 秒進む・停止、ループ（なし / 発話 / A-B）と A・B の点、速度 0.5〜5.0（0.1刻み）、音量 0〜100%（5%刻み、0=ミュート）。再生中の発話は本文で印を付けて見える所へ寄せるが、キャレットは動かさない | `SetPlaybackMode`（`stop` / `playing` / `paused`）, `SetLoop`, `SetLoopPoints`, `PlayFromText`, `Seek`, `SetRate`, `SetVolume` |
 | `Editor / Transcript` | 再生中Segmentの識別表示 | キャレットが別Segmentへ移動 → `SetLoopSegment`（同一Segment内では送らない） |
 | `Editor / Waveform` | 再生ヘッド（Stream `PlaybackPosition`）。独立状態では範囲外を示す控えめな表示 | `Seek` |
+
+契約 v0.48.0: `PlayFromText { at, loopMode }` は、本文の文字の位置の音から鳴らす（Space・Space+Enter）。`loopMode` が `segment` なら終わりまで鳴らした後は発話の先頭からくり返す。文字に時刻が無ければ、同じ発話の手前で時刻のある文字から（無ければ発話の先頭から）、発話の末尾なら発話の先頭から鳴らす。UI は打った文字を文書に入れてから送る。
 
 拒否: `NoValidTime`（時間範囲が無効なSegment。隣のSegmentへ自動で移らない）、`Locked`（再認識対象）。
 
@@ -205,7 +207,7 @@ Mock: `editing`。
 
 | レイヤー | 表示する状態 | 操作 |
 |---|---|---|
-| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。キー操作: 波形で Shift+←→ で前後のチャンク境界にフォーカス、境界で Shift+↑↓ で仮境界を動かす（表示倍率の粒度、押し続けで段階的に加速、隣のチャンクの中に収める）。再認識でロック中の区間に接する境界は動かせない。確定（Shift+Enter、Enter も可）: 既存の境界を動かす `MoveChunkBoundary { chunkId, to }`（v0.18.0）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
+| `Editor / Waveform` | `RecognitionLock.window` の前・対象・後（Null側は「音声なし」）、仮境界 | 仮境界は UI だけが持つ（Esc で元へ）。キー操作: 波形で Shift+←→ で前後のチャンク境界にフォーカス、境界で Shift+↑↓ で仮境界を動かす（表示倍率の粒度、押し続けで段階的に加速、隣のチャンクの中に収める）。再認識でロック中の区間に接する境界は動かせない。確定（Shift+Enter、Enter も可）: 既存の境界を動かす `MoveChunkBoundary { chunkId, edge, to }`（v0.50.0。通常の編集で、ロックしない）、範囲で分ける `ReRecognizeRange { from, to }`。`RequestReRecognition` |
 | `Editor / Transcript` | `lockedSegmentIds` にロック表示。対象外は通常どおり編集・再生可 | — |
 | `Header / StatusBar` | `progress`（R1）、`cancelling` は「処理を中止しています」 | `CancelJob` |
 | 完了・失敗・取り消し | 失敗・取り消し時は「元の本文・話者・時刻を保持しています」と明示 | — |
@@ -263,6 +265,34 @@ Mock: `saving`。
 ### APP-13 Dictionary Library（P1）
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
+
+契約 v0.59.0: `MergeSegments` に `joinChunks?` を追加。真なら、発話を結合してもチャンクの境目が残るときは、チャンクも間の無音ごと 1 つにして裏で再認識する（ADR-0002 I-20）。分割で作った境目は発話の結合だけで元に戻るので、再認識しない。結果も含めて 1 回の Undo で戻る。裏の再認識の結果は、届いてもやり直しを消さない。
+
+契約 v0.58.0: 一括処理の `state` に `unconfirmed` を追加。認識は終わったが、成果物を公開し終えたことを確かめられない（理由は `error`）。`RetryBatchJob`・`RetryFailedBatch` は認識し直さずに公開の続きを行う。`RelocateBatchInput` は受け付けない。`RemoveBatchJob { jobId, discardResult? }` は、`unconfirmed` のときは利用者が確かめて `discardResult: true` を付けたときだけ受け付ける。
+
+契約 v0.57.0: Web会議の録音（マイクと PC の音の両方、ADR-0011）。`SetInputDevice` は一覧の ID のほか、`meeting:default`（既定のマイクと既定の出力の音）、`meeting:<マイクの ID>|<出力の ID>`（空なら既定。出力の ID は `loopback:` を除いたもの）、`mic:default`（既定のマイクだけ）を受け付ける。`null` の意味が「OS の既定のマイク」から「標準」に変わり、PC の音を取れる環境（`loopbackSupported`）では Web会議、取れなければ既定のマイクになる。Web会議では `SetInputChannels` を拒否し、`InputLevel.channels` は [マイク, PC の音]。片方を録れない・戻ったときは `Notice` `recordingInputPartial`（warning）・`recordingInputRestored`（info）を出し、録音は止めない。`loopbackSupported` は Linux でも PulseAudio（PipeWire の互換を含む）が動いていれば true。
+
+契約 v0.56.0: 音声の前後の切り取り（ADR-0003 §7.3）。`TrimAudio { keep }` は残す範囲を決める（`null` か全体なら切り取りをやめる。残す音声は 0.5 秒以上）。録音中・利用者が始めた認識の間は `Locked` で拒否する。保存までは音声・本文・時刻を変えず、`DocumentView.trim`（`TrimView { keep, discarded }`、`discarded` は保存すると消える文字）で示し、Undo / Redo で戻せる。変わったときは `DocumentSnapshot` を送る。再生は残す範囲だけ。`Save`・`SaveAs` で切り取り、短くなった文書を `DocumentSnapshot` で送って Undo 履歴を消す。戻せないので、UI は保存の前に確かめる。`trim` がある間は自動保存せず、`StartRecognition` と `ExportAudio` は `UnsavedChanges` で拒否する（UI は確かめて保存してから続ける）。
+
+契約 v0.55.0: 音声の書き出しの形式。`ExportAudio` に `format`（`wav` / `flac` / `mp3` / `aac`）を足した。原本が同じ形式ならそのまま写す。`aac` は Windows の変換を使うため、ほかの OS では `FeatureUnavailable` で拒否する。
+
+契約 v0.54.0: 時刻のある文字が無い発話の分割（ADR-0002 I-22）。`SplitSegment`・`BreakParagraph`（`speakers` 付きも）・`ExtractChunk` は、使える文字時刻がひとつも無いとき、前後の文字の長さの割合で境界を見積もって発話と Chunk を分け、`Notice` `splitTimeEstimated`（info）を出す。文字の時刻は作らない。`SplitTimeUndetermined` と `paragraphOnly` は、音の長さが足りず見積もれないときだけになる。
+
+契約 v0.53.0: 開く・保存の進み具合。`FileProgressChanged { operation: 'open' | 'save', progress }` を、利用者の `OpenProject`・`Save`・`SaveAs` の間に送る。`progress` は `FileProgressView { name, stage, progress }` で、割合は読み書き・検査したバイト数から数え、戻らず 100 にならない。バックアップの完了待ち・ディスクへの書き出し・画面へ出す準備は測れないので `indeterminate`。終わったら（失敗・拒否も）`null`。割合が変わったときだけ、100 ms 以上の間隔で送る。結果はこれまでどおり `CommandResult`・`StatusView.save`・`Notice` で届く。
+
+契約 v0.52.0: 選択範囲の切り出しと再認識（ADR-0002 I-21）。`ExtractChunk { baseDocRevision, from, to }` は選択を 1 つのチャンクに切り出し、その範囲だけを裏で再認識する（結果は `DocumentPatch` で届き、区切りと合わせて 1 回の Undo で戻る。音声認識が使えなければ区切りだけを変えて `boundaryNotRecognized`）。端の時刻を決められなければ `SplitTimeUndetermined` で何も変えない。選択がすでに 1 つのチャンクなら `ReRecognizeSelection` と同じ。`BreakParagraph` は、発話に時刻のある文字が無く段落の印だけを付けたとき `Notice` `paragraphOnly` を出す。
+
+契約 v0.51.0: キーの割り当てだけのファイル。`ExportKeyBindings { path }` は既定から変えた割り当てを JSON（`format = "desktop-asr-key-bindings"`, `version = 1`）へ書き、`ImportKeyBindings { path }` は今の変更と置き換える（`KeyBindingsChanged` と `Notice`: `keyBindingsExported`・`keyBindingsImported`。違う種類・新しい版・規則に合わない内容は `InvalidSetting` で何も変えない）。`ExportSettings` には入らない。設定のファイルは認識・ホットワード・保存とバックアップの間隔・変更履歴を記録するか・UI の表示の好み（`ExportSettings { path, display? }`、取り込むと `DisplaySettingsImported { display }`）だけにし、辞書は辞書ごとの CSV で出し入れする（以前の版のファイルの辞書は今も取り込む）。録音の入力機器・編集者名・声紋は入れない。
+
+契約 v0.50.0: チャンクの端の移動・結合と再認識・カーソルの時刻（ADR-0002 I-19・I-20）。`MoveChunkBoundary { baseDocRevision, chunkId, edge: start | end, to }` は端を動かし、変わった発話を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。音声認識が使えなければ境界だけを動かし `boundaryNotRecognized`）。`JoinIntoChunk { baseDocRevision, segmentIds }` は選んだ発話とチャンクを 1 つにして再認識する。どちらも結果を含めて 1 回の Undo で戻る。`LocateText { at }` には `TextLocated { at, position }` で応える（時刻の無い文字は手前の時刻のある文字、発話の末尾は次の発話の始まり）。画面は再生位置を追わない。
+
+契約 v0.49.0: 分割とチャンクの連動・選択範囲の再認識（ADR-0002 I-16〜I-18）。`SplitSegment`・`BreakParagraph` は境界に掛かるチャンクも分け、両側を裏で再認識する（ロックは出さず、結果は `DocumentPatch` で届く。失敗は `splitRecognitionFailed`）。時刻の無い文字では近くの時刻で分け、`SplitTimeUndetermined` は使える時刻がひとつも無いときだけ。`JoinParagraph`・`MergeSegments` は一緒に分けたチャンクも戻す（分けた発話が 1 つに戻ると ID は新しくなる）。`ReRecognizeSelection { baseDocRevision, from, to }` は選んだ文字だけを認識し直す。発話ループの対象が編集で無くなっても再生を止めず、鳴っている所の発話を続ける（`playbackTargetRemoved` は廃止）。
+
+知らせの表示: 右下に浮かべ、知らせるだけのものは 5 秒、確認が必要なものは 12 秒で消える（ポインターを置いている間は消えない）。確認が必要なもの（エラー・警告、影響と次の操作の説明があるもの、辞書の追加候補など判断の要るもの）はステータスバーの件数に残り、押すと内容と次の操作を開ける。閉じるか、直ったと届くまで残る。
+
+契約 v0.46.0: 発話の途中から始まる段落（ADR-0002 I-15）。`SegmentView.paragraphStarts` は発話の途中で新しい段落が始まる文字の位置（書記素、1 以上で昇順。無ければ省く）。`BreakParagraph` は、時刻が無く発話を分けられない位置では発話を分けずにこの印を付ける（`speakers` を付けたときは今までどおり `SplitTimeUndetermined` で拒否）。`CommitSegmentEdit` の `ops` に `{ kind: "paragraphs", segmentId, starts }` を足した。発話の途中の段落の始まりを `starts` に差し替える（前の段落の終わりと次の段落の先頭は文字の位置が同じなので、どちらに打ったかを伝えるのにも使う）。この操作だけなら「段落をつなげる」として履歴に残る。`insert`・`replace` の文字に改行があれば行ごとの段落にする（空の行は除く）。`ReplaceInSegments` では `paragraphs` を受け付けない。字幕と CSV の書き出しは段落の印を見ない。
+
+契約 v0.45.0: 改段落。`BreakParagraph { baseDocRevision, at, speakers? }` は `at` で段落を区切る（発話の途中なら分割し、offset 0 なら分割せずにその発話から新しい段落にする）。`speakers { before, after, following }` を付けると、印の代わりに前後の話者を変えて区切る（Shift+Enter）。`JoinParagraph { baseDocRevision, segmentIds, speakerId }` は段落を前の段落へつなげる（印を外し、話者をそろえる。発話は結合しない）。どちらも 1 回の Undo で戻る。`SegmentView.paragraph` は、話者が同じでもその発話から新しい段落にする印で、.vdoc に保存する（無ければ省く）。段落の境目を含む削除では印を外し、段落の先頭の発話が消えたときは次の発話へ移す。
 
 契約 v0.44.0: 差分の軽量化。`DocumentPatch` の `chunks`（変更後の Chunk 全体）を `chunkBlock { at, remove, insert }`（時間順の `at` 番目から `remove` 件を `insert` で置き換える）に替えた。文字起こし中は確定のたびに Chunk が 1 つ増えるため、全体を送ると長い音声で 1 回に数百 KB になっていた。認識の記録のうち画面に見えるものが変わらないもの（話者・計測・本文と同じ正文）では、`DocumentPatch`・`StatusChanged`・`ProjectChanged` を送らない（版も進めない）。
 
@@ -340,6 +370,8 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 
 契約 v0.20.0（ADR-0009）: `RecoveriesChanged` に未保存の編集も入る。`RecoveryView.kind`（`recording`・`edits`。無ければ録音）、編集のときは `projectPath`（元の .vdoc）・`title`・`createdAt`（最後に記録した日時）・`frames`（音声の長さ）。操作は録音と同じ `ApplyRecovery`・`DiscardRecoveryLater`・`DeleteRecovery`。戻すと Notice `editsRecovered`（元の .vdoc に重ねたか、新しいプロジェクトにしたかを文で示す）。
 
+契約 v0.47.0: 同じ録音から来た音声と未保存の編集は 1 件にまとめる（`RecoveryView.kind` = `recordingWithEdits`。`frames`・`sampleRate`・`channels`・`createdAt`・`path` は録音のもの）。`ApplyRecovery` で音声と文字がそろった 1 つの未保存の文書として開き、保存が終わるまで両方のファイルを残す。`DiscardRecoveryLater`・`DeleteRecovery` は両方に効く（消すのは利用者が選んだときだけ）。片方しか無い・対応を決められない・時間軸が合わないときは、今までどおり別々に出す。音声を開けなければ `FileAccess` で断り、別々の項目に戻す。
+
 契約 v0.21.0: `RevisionView.note`（復旧したものを保存した版の注記。保存履歴の一覧に出す）。
 
 契約 v0.22.0（APP-08）: `RecentProjectsChanged { projects }`（最近開いたプロジェクト。新しい順・最大 20 件。購読開始時・開く・保存・外す・調べ直しで届く）。
@@ -362,11 +394,11 @@ v2.9（2026-12-16）: 右ペインから、右上の歯車で開く設定パネ�
 | `NoValidTime` | ループ再生 | このSegmentは有効な音声時間がないため再生できない | 16.22 #18 |
 | `NoTargetSegment` | 全Segmentを選択して入力 | 入力先のSegmentがない（ADR-0002 I-1） | 16.21.2 |
 | `SplitAtEdge` | 先頭・末尾での分割 | 先頭・末尾では分割できない | 16.22 #14 |
-| `SplitTimeUndetermined` | 文字時刻のない位置での分割 | 分割位置の音声時刻が分からないため分割できない。再認識を案内 | 16.21.7, ADR-0002 I-2 |
+| `SplitTimeUndetermined` | 音の長さが足りない発話の分割 | 前後に音を残せないため分割できない | 16.21.7, ADR-0002 I-22 |
 | `MergeNotAdjacent` | 離れたSegmentの結合 | 隣接していないSegmentは結合できない | 16.22 #13 |
 | `ChunksNotAdjacent` | 離れたChunkの結合 | 隣接していないChunkは結合できない | 6.5 |
 | `GraphemeBoundary` | 結合文字だけの挿入等 | 前後の文字と結合してしまうため挿入できない | 16.25, ADR-0002 I-10 |
-| `PendingEdit` | 未確定編集中の別Segment移動・編集 | Enterで確定かEscで取り消し | 16.22.1 |
+| `PendingEdit` | 未確定編集中の別Segment移動・編集 | 1 つの範囲の操作に分けて送り直す | 16.22.1 |
 | `InvariantViolation` | 上記以外の整合性違反 | 操作は適用されず元の状態のまま | 16.35.3 |
 | `MemoryLimited` | メモリ不足で制限中の機能 | この環境では録音停止中のみ利用可能、等 | 16.37.4 |
 | `FeatureUnavailable` | 利用不可の機能（例: 封印不可の声紋） | 理由を表示（`FeatureState.unavailable.reason`） | 16.37.3 |

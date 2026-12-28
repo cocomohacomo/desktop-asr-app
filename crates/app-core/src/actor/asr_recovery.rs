@@ -186,7 +186,11 @@ impl Actor {
             );
         }
         // Invalidate any project-open worker that started before this transaction.
-        self.open_generation = self.open_generation.wrapping_add(1);
+        self.opening.supersede();
+        if std::mem::take(&mut self.opening.running) {
+            // 読み終えても結果は捨てるので、進み具合もここで消す。
+            self.broadcast(&[super::file_progress(contract::FileOperation::Open, None)]);
+        }
         let plan = if binding.lifecycle == vdoc::RecoveryLifecycle::Active {
             match self.core.stage_interrupted_journal_plan(&binding, reader) {
                 Ok(plan) => plan,

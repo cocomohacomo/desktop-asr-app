@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronUp, List, Replace, ReplaceAll, X } from "lucide-react";
 import { useEffect, type RefObject } from "react";
 import { domPointIn, SEGMENT_TEXT_ATTR } from "../app/documentSelection.ts";
-import type { TextMatch } from "../app/findInText.ts";
+import { matchParts, type TextMatch } from "../app/findInText.ts";
+import { useShortcutHint, useShortcutKeys } from "../app/shortcutHints.tsx";
 import { IconButton } from "./IconButton.tsx";
 import styles from "./FindBar.module.css";
 
@@ -49,12 +50,15 @@ const MAX_LIST = 200;
 
 /** 本文要素の中の一致の Range。 */
 export function matchRange(match: TextMatch): Range | null {
-  const host = window.document.querySelector(
-    `[${SEGMENT_TEXT_ATTR}="${CSS.escape(match.segmentId)}"]`,
-  );
-  if (!host) return null;
-  const start = domPointIn(host, match.from);
-  const end = domPointIn(host, match.to);
+  const parts = matchParts(match);
+  const last = parts.at(-1)!;
+  const hostOf = (segmentId: string) =>
+    window.document.querySelector(`[${SEGMENT_TEXT_ATTR}="${CSS.escape(segmentId)}"]`);
+  const from = hostOf(match.segmentId);
+  const to = hostOf(last.segmentId);
+  if (!from || !to) return null;
+  const start = domPointIn(from, match.from, true);
+  const end = domPointIn(to, last.to);
   const range = window.document.createRange();
   range.setStart(start.node, start.offset);
   range.setEnd(end.node, end.offset);
@@ -67,7 +71,7 @@ type HighlightRegistry = Map<string, unknown> & {
 };
 type HighlightCtor = new (...ranges: Range[]) => unknown;
 
-function registry(): { highlights: HighlightRegistry; Highlight: HighlightCtor } | null {
+export function highlightRegistry(): { highlights: HighlightRegistry; Highlight: HighlightCtor } | null {
   const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS;
   const Highlight = (globalThis as { Highlight?: HighlightCtor }).Highlight;
   if (!css?.highlights || !Highlight) return null;
@@ -104,8 +108,12 @@ export function FindBar({
   onReplaceAll,
   replaceBlocked = null,
 }: FindBarProps) {
+  const prevHint = useShortcutHint("前を検索", "findPrev");
+  const nextHint = useShortcutHint("次を検索", "findNext");
+  const replaceHint = useShortcutHint("置換", "replaceInText");
+  const nextKey = useShortcutKeys("findNext");
   useEffect(() => {
-    const reg = registry();
+    const reg = highlightRegistry();
     if (!reg) return;
     const all: Range[] = [];
     for (const match of matches.slice(0, MAX_HIGHLIGHTS)) {
@@ -134,6 +142,7 @@ export function FindBar({
       <input
         ref={inputRef}
         className={styles.input}
+        data-find-input
         value={query}
         placeholder="本文内を検索"
         aria-label="検索する文字"
@@ -159,13 +168,13 @@ export function FindBar({
       </span>
       <IconButton
         icon={ChevronUp}
-        label="前を検索（Shift+F3）"
+        label={prevHint}
         disabled={matches.length === 0}
         onClick={() => onStep(-1)}
       />
       <IconButton
         icon={ChevronDown}
-        label="次を検索（F3）"
+        label={nextHint}
         disabled={matches.length === 0}
         onClick={() => onStep(1)}
       />
@@ -179,7 +188,7 @@ export function FindBar({
       {onToggleReplace && (
         <IconButton
           icon={Replace}
-          label="置換（Ctrl+H）"
+          label={replaceHint}
           pressed={replaceOpen}
           aria-expanded={replaceOpen}
           onClick={onToggleReplace}
@@ -206,7 +215,7 @@ export function FindBar({
             } else if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
-              onClose(false);
+              onClose(true);
             }
           }}
         />
@@ -256,7 +265,7 @@ export function FindBar({
         ))}
         {results.length === 0 && <li className={styles.empty}>一致なし</li>}
         {results.length > MAX_LIST && (
-          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（F3 で順に移れます）</li>
+          <li className={styles.empty}>ほか {results.length - MAX_LIST} 件（「次を検索」{nextKey}で順に移れます）</li>
         )}
       </ol>
     )}

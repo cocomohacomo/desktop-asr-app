@@ -82,6 +82,7 @@ fn job_state(state: JobState) -> BatchJobState {
         JobState::Running => BatchJobState::Running,
         JobState::Publishing => BatchJobState::Publishing,
         JobState::Completed => BatchJobState::Completed,
+        JobState::Unconfirmed => BatchJobState::Unconfirmed,
         JobState::Failed => BatchJobState::Failed,
         JobState::Interrupted => BatchJobState::Interrupted,
         JobState::Cancelled => BatchJobState::Cancelled,
@@ -94,6 +95,24 @@ fn stage_view(stage: Stage) -> BatchStage {
         Stage::Checking => BatchStage::Checking,
         Stage::Recognizing => BatchStage::Recognizing,
         Stage::Saving => BatchStage::Saving,
+    }
+}
+
+fn partial_copy(paths: &str) -> String {
+    format!(
+        "途中まで写したとみられるファイルが残っています。中身を確かめ、要らなければ消してください（{paths}）"
+    )
+}
+
+/// 待機中の Job を取り消す。公開の続きを待つものは、できている成果物の記録を失わないよう元へ戻す。
+fn cancel(db: &JobDb, job: &Job) -> batch::BatchResult<()> {
+    if job.resumes_publish() {
+        db.mark_unconfirmed(
+            &job.id,
+            "成果物の公開の続きを取り消しました。認識の結果は残してあり、「再試行」で続きを行えます。",
+        )
+    } else {
+        db.set_state(&job.id, JobState::Cancelled, None)
     }
 }
 
@@ -203,9 +222,28 @@ impl Actor {
                                 report.lost.len()
                             ));
                         }
+                        if !report.unconfirmed.is_empty() {
+                            parts.push(format!(
+                                "{} 件は成果物を公開し終えたことを確かめられません（一覧のエラーを確かめてください）",
+                                report.unconfirmed.len()
+                            ));
+                        }
+                        if !report.partial.is_empty() {
+                            parts.push(partial_copy(&report.partial.join("、")));
+                        }
+                        parts.extend(
+                            report
+                                .kept
+                                .iter()
+                                .map(|note| note.trim_end_matches('。').to_owned()),
+                        );
                         if !parts.is_empty() {
                             events.push(notice(
-                                if report.lost.is_empty() {
+                                if report.lost.is_empty()
+                                    && report.unconfirmed.is_empty()
+                                    && report.partial.is_empty()
+                                    && report.kept.is_empty()
+                                {
                                     NoticeLevel::Info
                                 } else {
                                     NoticeLevel::Warning
@@ -265,7 +303,12 @@ impl Actor {
             self.batch.engines.clear_in_background();
             return Vec::new();
         };
-        if let Err(e) = db.start(&job.id) {
+        let started = if job.resumes_publish() {
+            db.resume_publish(&job.id)
+        } else {
+            db.start(&job.id)
+        };
+        if let Err(e) = started {
             return vec![notice(NoticeLevel::Error, "batchJobFailed", e.0)];
         }
         let Ok(Some(job)) = db.job(&job.id) else {
@@ -278,6 +321,7 @@ impl Actor {
         let sender = self.sender.clone();
         let done_sender = self.sender.clone();
         let id = job.id.clone();
+        let resuming = job.state == JobState::Publishing;
         let ctx = JobContext {
             job,
             db_path,
@@ -314,11 +358,12 @@ impl Actor {
                 let Some(db) = self.batch.db.as_ref() else {
                     return events;
                 };
-                let _ = db.set_state(
-                    &id,
-                    JobState::Failed,
-                    Some(&format!("処理を始められません: {e}")),
-                );
+                let message = format!("処理を始められません: {e}");
+                let _ = if resuming {
+                    db.mark_unconfirmed(&id, &message)
+                } else {
+                    db.set_state(&id, JobState::Failed, Some(&message))
+                };
             }
         }
         events.extend(self.batch_changed());
@@ -366,7 +411,12 @@ impl Actor {
                     .count();
                 let failed = jobs
                     .iter()
-                    .filter(|j| matches!(j.state, JobState::Failed | JobState::NeedsInput))
+                    .filter(|j| {
+                        matches!(
+                            j.state,
+                            JobState::Failed | JobState::Unconfirmed | JobState::NeedsInput
+                        )
+                    })
                     .count();
                 events.push(notice(
                     if failed == 0 {
@@ -402,6 +452,19 @@ impl Actor {
         let written = match outcome {
             JobOutcome::Completed(_, damage) => {
                 Ok(damage.notice(Some(&name)).into_iter().collect())
+            }
+            JobOutcome::Resumed(partial) => Ok(partial
+                .iter()
+                .map(|path| notice(NoticeLevel::Warning, "batchRestored", partial_copy(path)))
+                .collect()),
+            JobOutcome::Unconfirmed(message, damage) => {
+                let mut events: Vec<_> = damage.notice(Some(&name)).into_iter().collect();
+                events.push(notice(
+                    NoticeLevel::Warning,
+                    "batchJobFailed",
+                    format!("「{name}」の成果物を確かめられません: {message}"),
+                ));
+                Ok(events)
             }
             JobOutcome::Failed(message) => db
                 .set_state(id, JobState::Failed, Some(message))
@@ -508,7 +571,10 @@ impl Actor {
             Command::RetryBatchJob { job_id } => self.retry_batch_job(job_id),
             Command::RetryFailedBatch => self.retry_failed_batch(),
             Command::RelocateBatchInput { job_id, path } => self.relocate_batch_input(job_id, path),
-            Command::RemoveBatchJob { job_id } => self.remove_batch_job(job_id),
+            Command::RemoveBatchJob {
+                job_id,
+                discard_result,
+            } => self.remove_batch_job(job_id, discard_result.unwrap_or(false)),
             _ => return rejected(RejectCode::NotImplemented, "バッチの操作ではありません。"),
         };
         let (result, mut events) = outcome;
@@ -621,7 +687,7 @@ impl Actor {
                 "待機・中断・処理中の Job だけを取り消せます。",
             );
         }
-        self.write_state(id, JobState::Cancelled, None)
+        Self::written(self.batch.db.as_ref().map(|db| cancel(db, &job)))
     }
 
     fn cancel_batch(&mut self) -> Outcome {
@@ -631,7 +697,7 @@ impl Actor {
         };
         let jobs = db.jobs().unwrap_or_default();
         for job in jobs.iter().filter(|j| j.state.runnable()) {
-            if let Err(e) = db.set_state(&job.id, JobState::Cancelled, None) {
+            if let Err(e) = cancel(db, job) {
                 return rejected(RejectCode::FileAccess, e.0);
             }
         }
@@ -640,12 +706,16 @@ impl Actor {
     }
 
     fn write_state(&self, id: &str, state: JobState, error: Option<&str>) -> Outcome {
-        match self
-            .batch
-            .db
-            .as_ref()
-            .map(|db| db.set_state(id, state, error))
-        {
+        Self::written(
+            self.batch
+                .db
+                .as_ref()
+                .map(|db| db.set_state(id, state, error)),
+        )
+    }
+
+    fn written(result: Option<batch::BatchResult<()>>) -> Outcome {
+        match result {
             Some(Ok(())) => (CommandResult::Accepted, Vec::new()),
             Some(Err(e)) => rejected(RejectCode::FileAccess, e.0),
             None => rejected(
@@ -668,6 +738,9 @@ impl Actor {
             JobState::Queued | JobState::Running | JobState::Publishing => {
                 rejected(RejectCode::InvalidSetting, "待機中・処理中の Job です。")
             }
+            JobState::Unconfirmed => {
+                Self::written(self.batch.db.as_ref().map(|db| db.queue_publish(id)))
+            }
             JobState::Failed
             | JobState::Cancelled
             | JobState::Interrupted
@@ -681,9 +754,12 @@ impl Actor {
             Err(r) => return (r, Vec::new()),
         };
         for job in db.jobs().unwrap_or_default() {
-            if job.state == JobState::Failed
-                && let Err(e) = db.set_state(&job.id, JobState::Queued, None)
-            {
+            let queued = match job.state {
+                JobState::Failed => db.set_state(&job.id, JobState::Queued, None),
+                JobState::Unconfirmed => db.queue_publish(&job.id),
+                _ => Ok(()),
+            };
+            if let Err(e) = queued {
                 return rejected(RejectCode::FileAccess, e.0);
             }
         }
@@ -743,7 +819,7 @@ impl Actor {
         (CommandResult::Accepted, Vec::new())
     }
 
-    fn remove_batch_job(&mut self, id: &str) -> Outcome {
+    fn remove_batch_job(&mut self, id: &str, discard_result: bool) -> Outcome {
         let job = match self.batch_job(id) {
             Ok(job) => job,
             Err(r) => return (r, Vec::new()),
@@ -754,13 +830,25 @@ impl Actor {
                 "終わった Job だけを一覧から外せます（先に取り消してください）。",
             );
         }
-        match self.batch.db.as_ref().map(|db| db.remove(id)) {
-            Some(Ok(())) => (CommandResult::Accepted, Vec::new()),
-            Some(Err(e)) => rejected(RejectCode::FileAccess, e.0),
-            None => rejected(
-                RejectCode::FeatureUnavailable,
-                "バッチの記録を開けていません。",
-            ),
+        if job.state == JobState::Unconfirmed && !discard_result {
+            return rejected(
+                RejectCode::InvalidSetting,
+                "認識の結果を公開し終えたことを確かめられていません。「再試行」で続きを行うか、結果を捨てることを確かめてから外してください。",
+            );
         }
+        // 一時成果物を先に消す。残ったなら記録も残し（再試行と片付けの手掛かり）、そのファイルが無くなれば
+        // 外せることを知らせる。
+        let left = if job.state == JobState::Unconfirmed {
+            batch::discard_staging(&job).note()
+        } else {
+            None
+        };
+        if let Some(message) = left {
+            return rejected(
+                RejectCode::FileAccess,
+                format!("{message}そのファイルを消すか移すと、この処理を一覧から外せます。"),
+            );
+        }
+        Self::written(self.batch.db.as_ref().map(|db| db.remove(id)))
     }
 }

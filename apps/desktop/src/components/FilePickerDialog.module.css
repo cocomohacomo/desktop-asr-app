@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 60; /* 設定のパネルより手前 */
   display: grid;
   place-items: center;
   background: color-mix(in srgb, #1c1f24 35%, transparent);

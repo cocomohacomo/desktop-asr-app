@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
 use crate::AudioError;
-use crate::recorder::{Source, SourceRead};
+use crate::recorder::{Source, SourceNotice, SourceRead};
 use crate::resample::ChannelResampler;
 
 /// 使うチャンネルだけを取り出す音源。録音ファイルにも選んだチャンネルだけが残る。
@@ -78,6 +78,10 @@ impl Source for PickChannels {
 
     fn dropped_frames(&self) -> u64 {
         self.inner.dropped_frames()
+    }
+
+    fn take_notice(&mut self) -> Option<SourceNotice> {
+        self.inner.take_notice()
     }
 }
 
@@ -169,6 +173,10 @@ impl Source for Metered {
 
     fn dropped_frames(&self) -> u64 {
         self.inner.dropped_frames()
+    }
+
+    fn take_notice(&mut self) -> Option<SourceNotice> {
+        self.inner.take_notice()
     }
 }
 
@@ -314,6 +322,10 @@ impl Source for Conform {
     fn dropped_frames(&self) -> u64 {
         let rate = u64::from(self.inner.sample_rate().max(1));
         self.inner.dropped_frames() * u64::from(self.rate) / rate
+    }
+
+    fn take_notice(&mut self) -> Option<SourceNotice> {
+        self.inner.take_notice()
     }
 }
 

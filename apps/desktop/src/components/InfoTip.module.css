@@ -2,8 +2,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: calc(20px + var(--icon-grow));
+  height: calc(20px + var(--icon-grow));
   padding: 0;
   border: 0;
   border-radius: 50%;

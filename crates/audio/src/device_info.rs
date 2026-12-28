@@ -14,13 +14,30 @@ pub struct InputDevice {
     pub loopback: bool,
 }
 
-/// PC の出力音（ループバック）を取れる OS か。Windows（WASAPI）と macOS 14.6 以降（CoreAudio）。
-pub const LOOPBACK_SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "macos"));
-
 /// PC の出力音（ループバック）を表す入力の ID の頭。続きは出力デバイスの ID か `default`。
 pub const LOOPBACK_PREFIX: &str = "loopback:";
 /// 既定の出力デバイスの音を取る ID。
 pub const LOOPBACK_DEFAULT: &str = "loopback:default";
+
+/// OS の既定のマイクを表す ID。
+pub const MIC_DEFAULT: &str = "mic:default";
+
+/// Web会議（マイクと PC の音の両方）を表す ID の頭。続きは `マイクの ID|出力デバイスの ID`
+/// （どちらも空なら既定）か `default`（両方とも既定）。
+pub const MEETING_PREFIX: &str = "meeting:";
+/// 既定のマイクと既定の出力の音を取る ID。
+pub const MEETING_DEFAULT: &str = "meeting:default";
+
+/// ID が Web会議なら、マイクと出力デバイスの ID（既定なら `None`）。
+pub fn meeting_targets(id: &str) -> Option<(Option<&str>, Option<&str>)> {
+    let rest = id.strip_prefix(MEETING_PREFIX)?;
+    if rest == "default" {
+        return Some((None, None));
+    }
+    let (mic, output) = rest.split_once('|').unwrap_or((rest, ""));
+    let chosen = |id: &&str| !id.is_empty();
+    Some((Some(mic).filter(chosen), Some(output).filter(chosen)))
+}
 
 /// ID がループバックなら、出力デバイスの ID（既定の出力なら `None`）。
 pub fn loopback_target(id: &str) -> Option<Option<&str>> {
@@ -65,6 +82,15 @@ mod tests {
             Some(Some("{0.0.0.1}"))
         );
         assert_eq!(loopback_target("{0.0.1.1}"), None);
+    }
+
+    #[test]
+    fn meeting_ids_name_the_microphone_and_the_output() {
+        assert_eq!(meeting_targets(MEETING_DEFAULT), Some((None, None)));
+        assert_eq!(meeting_targets("meeting:a|b"), Some((Some("a"), Some("b"))));
+        assert_eq!(meeting_targets("meeting:|b"), Some((None, Some("b"))));
+        assert_eq!(meeting_targets("meeting:a|"), Some((Some("a"), None)));
+        assert_eq!(meeting_targets("loopback:default"), None);
     }
 
     #[test]

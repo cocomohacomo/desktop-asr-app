@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, PoisonError};
 use std::thread;
 
-use contract::{CommandResult, CoreEvent, RejectCode};
+use contract::{Command, CommandResult, CoreEvent, RejectCode};
 use domain::JobId;
 
 use super::{Actor, Message, SavePurpose, engine, unavailable};
@@ -92,6 +92,82 @@ impl Actor {
             );
         }
         self.spawn_recognition_feeder(job, input, recognizer, &journal_signal, events)
+    }
+
+    /// 裏の再認識（分けた発話）が動いていて、`command` に認識器か別の文書が要るか。
+    pub(super) fn yields_to(&self, command: &Command) -> bool {
+        if !self.core.recognition.text.is_background() {
+            return false;
+        }
+        if let Command::ExtractChunk {
+            base_doc_revision,
+            from,
+            to,
+        } = command
+        {
+            return self.core.is_one_chunk(*base_doc_revision, from, to);
+        }
+        // 切り取る保存は時刻を数え直すので、裏の再認識と並べない。
+        if matches!(command, Command::Save | Command::SaveAs { .. }) {
+            return self.core.trim().is_some();
+        }
+        matches!(
+            command,
+            Command::StartRecognition
+                | Command::RequestReRecognition { .. }
+                | Command::MergeChunks { .. }
+                | Command::ReRecognizeRange { .. }
+                | Command::ReRecognizeSelection { .. }
+                | Command::StartRecording
+                | Command::NewProject { .. }
+                | Command::CloseProject { .. }
+                | Command::OpenProject { .. }
+                | Command::ApplyRecovery { .. }
+                | Command::RecoverAsrJournal { .. }
+                | Command::RecoverLeftover { .. }
+                | Command::RestoreRevision { .. }
+                | Command::RestoreBackup { .. }
+                | Command::RestoreVoiceprints { .. }
+        )
+    }
+
+    /// 裏の再認識を止める。操作は、供給が終わってから（`Message::JobFinished`）行う。
+    pub(super) fn yield_text_recognition(&mut self) {
+        if let Err(error) = cancel_recognizer_and_stop_feeder(
+            self.services.recognizer.as_deref(),
+            self.feeding.as_ref(),
+        ) {
+            eprintln!("app-core: 再認識を止められません: {error}");
+        }
+        self.core.yield_text_recognition();
+    }
+
+    /// 認識器が空いていて、文字を差し替える再認識が残っていれば、次を始める。
+    pub(super) fn continue_text_recognition(&mut self) {
+        if !self.core.recognition.text.has_next()
+            || !self.yielded.is_empty()
+            || self.core.recognition_busy()
+            || self.pending_start.is_some()
+            || self.pending_recovery.is_some()
+            || self.opening.running
+        {
+            return;
+        }
+        let (result, mut events) = self.start_recognition(
+            |core| {
+                core.start_text_recognition().ok_or_else(|| {
+                    CommandResult::rejected(
+                        RejectCode::NoTargetSegment,
+                        "再認識する発話がありません。",
+                    )
+                })
+            },
+            false,
+        );
+        if result != CommandResult::Accepted {
+            events.extend(self.core.abandon_selection());
+        }
+        self.broadcast(&events);
     }
 
     fn recognition_start_target(
@@ -389,6 +465,7 @@ impl Actor {
         let recognizer_on_spawn_failure = Arc::clone(&recognizer);
         let signal_for_worker = (*journal_signal).clone();
         let input_mode = self.core.rerecognition_input_mode();
+        let meeting = self.core.recognizes_audio_as_meeting();
         let spawned = thread::Builder::new()
             .name("asr-feed".into())
             .spawn(move || {
@@ -399,12 +476,15 @@ impl Actor {
                     let damaged = |damage| {
                         let _ = sender.send(Message::AudioDamaged(damage));
                     };
-                    if let Some(mode) = &input_mode {
+                    if meeting {
+                        recognizer.set_next_meeting();
+                    } else if let Some(mode) = &input_mode {
                         recognizer.set_next_input_mode(mode);
                     }
                     let result = feed(
                         recognizer.as_ref(),
                         &input,
+                        meeting,
                         &stop,
                         &finalize_on_stop,
                         &damaged,
@@ -872,16 +952,18 @@ impl Actor {
 pub(super) fn feed(
     recognizer: &dyn Recognizer,
     input: &RecognitionInput,
+    meeting: bool,
     stop: &AtomicBool,
     finalize_on_stop: &AtomicBool,
     damaged: &dyn Fn(crate::feeding::Damage),
 ) -> Result<(), String> {
     let mut proceed = |_| !stop.load(Ordering::Acquire);
-    let fed = crate::feeding::supply(recognizer, input, &mut proceed, &|_| {}).map(|damage| {
-        if damage.message().is_some() {
-            damaged(damage);
-        }
-    });
+    let fed =
+        crate::feeding::supply(recognizer, input, meeting, &mut proceed, &|_| {}).map(|damage| {
+            if damage.message().is_some() {
+                damaged(damage);
+            }
+        });
     if stop.load(Ordering::Acquire) {
         if finalize_on_stop.load(Ordering::Acquire) {
             // Shutdown is not an explicit cancellation. Flush samples already accepted
@@ -988,7 +1070,7 @@ mod feeder_stop_tests {
         let input = RecognitionInput::Samples(vec![0.0; asr_adapter::SAMPLE_RATE * 2].into());
         let finalize = AtomicBool::new(finalize_on_stop);
 
-        feed(&recognizer, &input, &stop, &finalize, &|_| {}).unwrap();
+        feed(&recognizer, &input, false, &stop, &finalize, &|_| {}).unwrap();
         (
             recognizer.feeds.load(Ordering::Relaxed),
             recognizer.finishes.load(Ordering::Relaxed),

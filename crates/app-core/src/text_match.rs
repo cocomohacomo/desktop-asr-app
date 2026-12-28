@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn DP表は境界行と列を含めて上限を守る() {
+    fn 表は境界行と列を含めて上限を守る() {
         assert!(within_cell_budget(1_999, 1_999));
         assert!(!within_cell_budget(2_000, 1_999));
         assert!(!within_cell_budget(usize::MAX, 1));

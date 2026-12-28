@@ -69,13 +69,6 @@ export function speakerGroups(
 
 export type ReviewKind = "suggestion" | "autoReplaced" | "unassigned" | "locked";
 
-export const REVIEW_LABEL: Record<ReviewKind, string> = {
-  suggestion: "修正の候補",
-  autoReplaced: "自動で置き換えた語",
-  unassigned: "話者が未割当",
-  locked: "再認識でロック中",
-};
-
 /** 確認が要る発話（ライブラリの提案・自動置換・話者識別・再認識の結果から）。 */
 export function reviewQueues(
   segments: readonly SegmentView[],

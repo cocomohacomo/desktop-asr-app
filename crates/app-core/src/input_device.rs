@@ -16,14 +16,38 @@ pub(crate) const INPUT_CHANNELS: &str = "audio.inputChannels";
 pub(crate) type DeviceList = Result<Vec<InputDevice>, String>;
 
 impl Core {
-    /// 録音に使う入力デバイス（無しは OS の既定）。
+    /// 録音に使う入力デバイス（無しは OS の既定のマイク）。選んでいなければ、録れる環境では Web会議。
     pub fn input_device(&self) -> Option<&str> {
-        self.settings.input_device.as_deref()
+        self.settings.input_device.as_deref().or(self
+            .settings
+            .meeting_supported
+            .then_some(audio::MEETING_DEFAULT))
     }
 
-    /// 録音に使う入力チャンネル（無しはすべて）。
+    /// 録音に使うのが Web会議（マイクと PC の音の両方）か。
+    pub(crate) fn input_is_meeting(&self) -> bool {
+        self.input_device()
+            .is_some_and(|id| audio::meeting_targets(id).is_some())
+    }
+
+    /// 選んだ ID のデバイスが一覧にあるか（Web会議は、選んだマイクと出力の両方）。
+    fn input_exists(id: &str, devices: &[InputDevice]) -> bool {
+        let listed = |id: &str| devices.iter().any(|d| d.id == id);
+        match audio::meeting_targets(id) {
+            Some((mic, output)) => {
+                mic.is_none_or(listed)
+                    && output.is_none_or(|id| listed(&format!("{}{id}", audio::LOOPBACK_PREFIX)))
+            }
+            None => id == audio::MIC_DEFAULT || listed(id),
+        }
+    }
+
+    /// 録音に使う入力チャンネル（無しはすべて）。Web会議は常に両方。
     pub fn input_channels(&self) -> Option<&[u16]> {
-        self.settings.input_channels.as_deref()
+        self.settings
+            .input_channels
+            .as_deref()
+            .filter(|_| !self.input_is_meeting())
     }
 
     /// 入力レベルの確認中かを覚える（一覧の表示に出す）。
@@ -52,12 +76,18 @@ impl Core {
                     "使う入力チャンネルを 1 つ以上選んでください。",
                 );
             }
+            if self.input_is_meeting() {
+                return reject(
+                    RejectCode::InvalidSetting,
+                    "Web会議の録音では、マイクと PC の音の両方を使います。",
+                );
+            }
             let available = list.as_ref().ok().and_then(|devices| {
                 devices
                     .iter()
-                    .find(|d| match &self.settings.input_device {
-                        Some(id) => &d.id == id,
-                        None => d.is_default,
+                    .find(|d| match self.input_device() {
+                        Some(id) if id != audio::MIC_DEFAULT => d.id == id,
+                        _ => d.is_default,
                     })
                     .and_then(|d| d.channels)
             });
@@ -85,6 +115,10 @@ impl Core {
 
     pub(crate) fn input_devices_event(&self, list: &DeviceList) -> CoreEvent {
         let selected = self.settings.input_device.clone();
+        let selected_missing = match (&selected, list) {
+            (Some(id), Ok(devices)) => !Self::input_exists(id, devices),
+            _ => false,
+        };
         let (devices, error) = match list {
             Ok(devices) => (
                 devices
@@ -102,29 +136,33 @@ impl Core {
             ),
             Err(message) => (Vec::new(), Some(message.clone())),
         };
-        let selected_missing = error.is_none()
-            && selected
-                .as_ref()
-                .is_some_and(|id| !devices.iter().any(|d| &d.id == id));
         CoreEvent::InputDevicesChanged {
             devices: InputDevicesView {
                 devices,
                 selected,
                 selected_missing,
                 error,
-                selected_channels: self.settings.input_channels.clone(),
+                selected_channels: self.input_channels().map(<[u16]>::to_vec),
                 level_test: self.settings.input_level_test,
-                loopback_supported: audio::LOOPBACK_SUPPORTED,
+                loopback_supported: self.settings.meeting_supported,
             },
         }
     }
 
-    /// 入力デバイスを選ぶ。今の一覧に無い ID は拒否する（既定に戻すのはいつでもできる）。
+    /// 入力デバイスを選ぶ。今の一覧に無い ID は拒否する（標準に戻すのはいつでもできる）。
     pub(crate) fn set_input_device(&mut self, id: Option<&str>, list: &DeviceList) -> Outcome {
         let id = id.map(str::trim).filter(|id| !id.is_empty());
         if let Some(id) = id {
             match list {
-                Ok(devices) if devices.iter().any(|d| d.id == id) => {}
+                Ok(_)
+                    if audio::meeting_targets(id).is_some() && !self.settings.meeting_supported =>
+                {
+                    return reject(
+                        RejectCode::FeatureUnavailable,
+                        "この PC では PC の音を取れないため、Web会議の録音は使えません。",
+                    );
+                }
+                Ok(devices) if Self::input_exists(id, devices) => {}
                 Ok(_) => {
                     return reject(
                         RejectCode::UnknownItem,
@@ -216,6 +254,54 @@ mod tests {
         let (result, _) = core.set_input_device(None, &unplugged);
         assert_eq!(result, CommandResult::Accepted);
         assert_eq!(core.input_device(), None);
+    }
+
+    /// 選んでいなければ、録れる環境では Web会議。マイクへは `mic:default` で切り替えられる。
+    #[test]
+    fn meeting_is_the_default_where_it_can_be_recorded() {
+        let mut core = core();
+        let mut output = device("loopback:out", false);
+        output.loopback = true;
+        let list: DeviceList = Ok(vec![device("a", true), output]);
+        assert_eq!(core.input_device(), None);
+        assert!(!core.input_is_meeting());
+        assert!(matches!(
+            core.set_input_device(Some("meeting:a|out"), &list).0,
+            CommandResult::Rejected {
+                code: RejectCode::FeatureUnavailable,
+                ..
+            }
+        ));
+
+        core.settings.meeting_supported = true;
+        assert_eq!(core.input_device(), Some(audio::MEETING_DEFAULT));
+        assert!(core.recognizes_recording_as_meeting());
+        assert!(matches!(
+            core.set_input_channels(Some(&[0]), &list).0,
+            CommandResult::Rejected { .. }
+        ));
+
+        for id in [audio::MIC_DEFAULT, "a", "loopback:out"] {
+            let (result, events) = core.set_input_device(Some(id), &list);
+            assert_eq!(result, CommandResult::Accepted);
+            assert!(!view(&events).selected_missing);
+            assert!(!core.input_is_meeting());
+            assert!(!core.recognizes_recording_as_meeting());
+        }
+        let (result, _) = core.set_input_device(Some("meeting:a|out"), &list);
+        assert_eq!(result, CommandResult::Accepted);
+        assert!(core.input_is_meeting());
+        let (result, _) = core.set_input_device(Some("meeting:a|gone"), &list);
+        assert!(matches!(result, CommandResult::Rejected { .. }));
+        // 選んだ片方が外れたら、無いと示す。
+        let CoreEvent::InputDevicesChanged { devices } =
+            core.input_devices_event(&Ok(vec![device("a", true)]))
+        else {
+            panic!("一覧")
+        };
+        assert!(devices.selected_missing);
+        core.set_input_device(None, &list);
+        assert_eq!(core.input_device(), Some(audio::MEETING_DEFAULT));
     }
 
     #[test]

@@ -1,0 +1,146 @@
+import type { DocumentView, SampleSpan } from "@desktop-asr/contract";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { fineBoundaryStep, formatPrecise, timelineBoundaryStep } from "../app/timelineView.ts";
+import { keptSpan, movedSpan, trimTarget, type TrimEdge } from "../app/trim.ts";
+import styles from "./TimelineTrim.module.css";
+
+export interface TimelineTrimProps {
+  document: DocumentView;
+  pps: number;
+  toY: (samples: number) => number;
+  /** 画面の y（px）の時刻（サンプル）。 */
+  sampleAt: (clientY: number) => number;
+  /** 切り取れない理由（録音中・読み取り専用など）。 */
+  blocked: string | null;
+  /** 残す範囲を決める（null は切り取りをやめる）。 */
+  onTrim: (keep: SampleSpan | null) => void;
+  /** つまみから本文へ戻る（Esc）。 */
+  onExit: () => void;
+}
+
+const EDGES: readonly TrimEdge[] = ["start", "end"];
+
+/**
+ * タイムラインの先頭と末尾のつまみ。ドラッグか ↑↓ で内側へ動かすと、その外側を切り取る。
+ * 動かしている間は表示だけで、離すか Enter で決める。切り取る所は斜線で覆う。
+ */
+export function TimelineTrim({
+  document,
+  pps,
+  toY,
+  sampleAt,
+  blocked,
+  onTrim,
+  onExit,
+}: TimelineTrimProps) {
+  const [draft, setDraft] = useState<{ edge: TrimEdge; span: SampleSpan } | null>(null);
+  const draftRef = useRef(draft);
+  const show = (next: typeof draft) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  const repeats = useRef(0);
+  // 動かしている間に録音・保存が始まったら、やめる。
+  useEffect(() => {
+    if (blocked) show(null);
+  }, [blocked]);
+
+  const kept = keptSpan(document);
+  const { audio } = document;
+  if (!audio || !kept) return null;
+  const rate = audio.sampleRate;
+  const span = draft?.span ?? kept;
+
+  const move = (edge: TrimEdge, at: number) => {
+    const next = movedSpan(document, edge, at);
+    if (next) show({ edge, span: next });
+  };
+  const commit = () => {
+    const moved = draftRef.current;
+    show(null);
+    if (!moved || moved.span[moved.edge] === kept[moved.edge]) return;
+    onTrim(trimTarget(document, moved.span));
+  };
+  const onKeyDown = (event: KeyboardEvent, edge: TrimEdge) => {
+    const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (direction !== 0) {
+      if (blocked) return;
+      repeats.current = event.repeat ? repeats.current + 1 : 0;
+      const step = event.shiftKey
+        ? fineBoundaryStep(rate)
+        : timelineBoundaryStep(rate, pps, repeats.current);
+      move(edge, span[edge] + direction * step);
+    } else if (event.key === "Enter") commit();
+    else if (event.key === "Escape") {
+      if (draftRef.current) show(null);
+      else onExit();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    event.stopPropagation();
+    if (event.button !== 0 || blocked) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  return (
+    <>
+      {span.start > 0 && (
+        <div
+          className={styles.cut}
+          style={{ top: 0, height: toY(span.start) }}
+          aria-hidden="true"
+        />
+      )}
+      {span.end < audio.totalSamples && (
+        <div className={styles.cut} style={{ top: toY(span.end), bottom: 0 }} aria-hidden="true" />
+      )}
+      {EDGES.map((edge) => {
+        const name = edge === "start" ? "残す範囲の先頭" : "残す範囲の末尾";
+        const outside = edge === "start" ? "前" : "後ろ";
+        const time = formatPrecise(span[edge], rate);
+        return (
+          <div
+            key={edge}
+            role="slider"
+            tabIndex={blocked ? -1 : 0}
+            data-trim-edge={edge}
+            aria-label={name}
+            aria-orientation="vertical"
+            aria-valuemin={0}
+            aria-valuemax={audio.totalSamples}
+            aria-valuenow={span[edge]}
+            aria-valuetext={time}
+            aria-disabled={blocked !== null}
+            title={
+              blocked ??
+              `${name} ${time}。ドラッグか ↑↓ で動かすと、ここより${outside}の音声を切り取ります（保存するまで元に戻せます）`
+            }
+            className={[styles.handle, styles[edge], draft?.edge === edge ? styles.moving : ""]
+              .filter(Boolean)
+              .join(" ")}
+            style={{ top: toY(span[edge]) }}
+            onPointerDown={onPointerDown}
+            onPointerMove={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                move(edge, sampleAt(event.clientY));
+              }
+            }}
+            onPointerUp={commit}
+            onPointerCancel={() => show(null)}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => onKeyDown(event, edge)}
+            onBlur={commit}
+          />
+        );
+      })}
+      {draft && (
+        <span className={styles.time} style={{ top: toY(draft.span[draft.edge]) }} role="status">
+          {formatPrecise(draft.span[draft.edge], rate)}
+        </span>
+      )}
+    </>
+  );
+}

@@ -2,7 +2,9 @@ import type { SegmentView } from "@desktop-asr/contract";
 import { describe, expect, it } from "vitest";
 import {
   buildParagraphs,
+  lineBlockStarts,
   needsSpaceBetween,
+  paragraphBlocks,
   reuseParagraphs,
   segmentSpeakerKey,
 } from "./paragraphs.ts";
@@ -72,6 +74,18 @@ describe("paragraphs", () => {
     ]);
   });
 
+  it("改段落の印のある発話から、同じ話者でも新しい段落にする", () => {
+    const list = buildParagraphs(
+      [
+        seg("1", "あ", [[0, 1, "a"]]),
+        { ...seg("2", "い", [[0, 1, "a"]]), paragraph: true },
+        seg("3", "う", [[0, 1, "a"]]),
+      ],
+      names,
+    );
+    expect(list.map((p) => p.segments.map((s) => s.id))).toEqual([["1"], ["2", "3"]]);
+  });
+
   it("未割当どうしはつなげ、複数話者のセグメントは単独の段落にする", () => {
     const list = buildParagraphs(
       [
@@ -126,5 +140,53 @@ describe("reuseParagraphs（変わらない段落は同じものを使い続け�
     );
     expect(renamed[0]).toBe(before[0]);
     expect(renamed[1]!.label).toBe("鈴木");
+  });
+});
+
+describe("lineBlockStarts", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `seg-${i}` }));
+  const heads = (list: { id: string }[]) => lineBlockStarts(list).map((at) => list[at]!.id);
+
+  it("ふつうの長さの段落は分けない", () => {
+    expect(lineBlockStarts(ids(40))).toEqual([0]);
+  });
+
+  it("長い段落は、発話が後ろに増えても前のまとまりを変えない", () => {
+    const long = heads(ids(3000));
+    expect(long.length).toBeGreaterThan(80);
+    expect(long.length).toBeLessThan(180);
+    const longer = heads(ids(3100));
+    expect(longer.slice(0, long.length)).toEqual(long);
+  });
+
+  it("途中で発話が増減しても、ほかのまとまりはそのまま", () => {
+    const list = ids(1000);
+    const before = heads(list);
+    const added = [...list.slice(0, 500), { id: "new" }, ...list.slice(500)];
+    expect(heads(added).filter((id) => id !== "new")).toEqual(before);
+  });
+});
+
+describe("paragraphBlocks", () => {
+  const paragraph = (i: number) => ({
+    id: `p-${i}`,
+    speakerId: null,
+    label: "",
+    segments: [seg(`p-${i}`, "あ", [])],
+    spaceBefore: [false],
+  });
+  const list = Array.from({ length: 1700 }, (_, i) => paragraph(i));
+
+  it("すべての段落を、順番どおりに小さなまとまりへ分ける", () => {
+    const blocks = paragraphBlocks([], list);
+    expect(blocks.flat()).toEqual(list);
+    expect(blocks.length).toBeGreaterThan(60);
+    expect(blocks.length).toBeLessThan(180);
+  });
+
+  it("段落が増えたまとまりだけが新しくなる", () => {
+    const before = paragraphBlocks([], list);
+    const after = paragraphBlocks(before, [...list.slice(0, 800), paragraph(9999), ...list.slice(800)]);
+    expect(before.filter((block) => !after.includes(block)).length).toBe(1);
   });
 });

@@ -169,6 +169,18 @@ fn status_where(rx: &Receiver<CoreEvent>, pred: impl Fn(&StatusView) -> bool) ->
     }
 }
 
+/// 録音の進みを待つ。進みだけの変化は状態の通知を間引くので、購読し直して今の状態を見る。
+fn progress_where(handle: &CoreHandle, pred: impl Fn(&StatusView) -> bool) -> StatusView {
+    for _ in 0..500 {
+        let status = status_where(&subscribe(handle), |_| true);
+        if pred(&status) {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("録音が進みません");
+}
+
 fn reject_code(result: &CommandResult) -> Option<RejectCode> {
     match result {
         CommandResult::Rejected { code, .. } => Some(*code),
@@ -288,7 +300,7 @@ fn records_persists_recognizes_and_stops() {
         Some(RejectCode::Locked)
     );
     // 1 秒分が永続化されるまで待つ。
-    let status = status_where(&rx, |s| {
+    let status = progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     assert!(status.recording.captured_until >= status.recording.persisted_until);
@@ -330,7 +342,7 @@ fn final_times_use_the_recording_rate() {
     let Setup { handle, rx, .. } = setup("times");
     let (tx, view_rx) = mpsc::channel();
     handle.execute(Command::StartRecording);
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
@@ -355,7 +367,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
         handle, rx, fail, ..
     } = setup("lost");
     handle.execute(Command::StartRecording);
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.captured_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     fail.store(true, Ordering::Release);
@@ -378,7 +390,7 @@ fn device_loss_pauses_and_resumes_on_sound_from_the_reopened_device() {
         &rx,
         |e| matches!(e, CoreEvent::Notice { code, .. } if code == "recordingAutoResumed"),
     );
-    let status = status_where(&rx, |s| {
+    let status = progress_where(&handle, |s| {
         s.recording.state == RecordingState::Recording
             && s.recording.captured_until.map(|p| p.0) > Some(u64::from(RECORDED) * 3 / 2)
     });
@@ -405,7 +417,7 @@ fn recognizer_backlog_is_reported_once_and_recording_continues() {
         |e| matches!(e, CoreEvent::Notice { code, .. } if code == "asrInputLost"),
     );
     // 認識に渡せなくても録音は 1 秒分すべて永続化される。
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     handle.execute(Command::StopRecording);
@@ -496,7 +508,7 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
         handle.execute(Command::StartRecording),
         CommandResult::Accepted
     );
-    status_where(&rx, |s| {
+    progress_where(&handle, |s| {
         s.recording.persisted_until.map(|p| p.0) >= Some(ALMOST_ALL)
     });
     assert_eq!(
@@ -528,4 +540,124 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
         reject_code(&handle.execute(Command::ResumeRecording)),
         Some(RejectCode::NoTargetSegment)
     );
+}
+
+/// Web会議を録れる環境のマイク（左右に別の大きさの音を出す）。開いた ID を覚える。
+struct MeetingMic(Mutex<Vec<Option<String>>>);
+
+impl Microphone for MeetingMic {
+    fn open(&self) -> Result<Box<dyn Source>, String> {
+        self.open_device(None)
+    }
+    fn open_device(&self, id: Option<&str>) -> Result<Box<dyn Source>, String> {
+        self.0.lock().unwrap().push(id.map(str::to_owned));
+        Ok(Box::new(Scripted {
+            remaining: RATE as usize,
+            stopped: false,
+            fail: Arc::default(),
+        }))
+    }
+    fn meeting(&self) -> bool {
+        true
+    }
+}
+
+/// 分けて受け取る認識器。セッションごとに、Web会議の音声として始めたかと、渡された長さを覚える。
+#[derive(Default)]
+struct SplitRecognizer {
+    next: AtomicBool,
+    sessions: Mutex<Vec<(bool, usize)>>,
+    channels: AtomicUsize,
+}
+
+impl Recognizer for SplitRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        let meeting = self.next.swap(false, Ordering::AcqRel);
+        self.sessions.lock().unwrap().push((meeting, 0));
+        Ok(())
+    }
+    fn set_next_meeting(&self) {
+        self.next.store(true, Ordering::Release);
+    }
+    fn keeps_channels(&self) -> bool {
+        true
+    }
+    fn feed(&self, _: Vec<f32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn feed_channels(&self, pcm: Vec<f32>, channels: u16) -> Result<(), String> {
+        let frames = pcm.len() / usize::from(channels);
+        self.sessions.lock().unwrap().last_mut().unwrap().1 += frames;
+        self.channels.store(channels.into(), Ordering::Release);
+        Ok(())
+    }
+    fn feed_live_channels(&self, pcm: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.feed_channels(pcm, channels)
+    }
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 選んでいなければ Web会議を録り、左右を分けて認識する。録った後の認識し直しでも分ける。
+#[test]
+fn meeting_is_recorded_by_default_and_recognized_per_channel() {
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let recognizer = Arc::new(SplitRecognizer::default());
+    let microphone = Arc::new(MeetingMic(Mutex::default()));
+    let dir = temp_dir("meeting");
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            microphone: Some(Arc::clone(&microphone) as Arc<dyn Microphone>),
+            recording_dir: Some(dir.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    progress_where(&handle, |s| {
+        s.recording.captured_until.is_some_and(|p| p.0 >= 15_000)
+    });
+    assert_eq!(
+        handle.execute(Command::StopRecording),
+        CommandResult::Accepted
+    );
+    status_where(&rx, |s| s.recording.state == RecordingState::Idle);
+    assert_eq!(
+        *microphone.0.lock().unwrap(),
+        [Some("meeting:default".to_owned())]
+    );
+
+    // 録音の認識が終わってから、全体を認識し直す。
+    let started = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        handle.execute(Command::StartRecognition) == CommandResult::Accepted
+    });
+    assert!(started);
+    for _ in 0..200 {
+        let fed = |s: &(bool, usize)| s.1 >= 16_000;
+        if recognizer.sessions.lock().unwrap().get(1).is_some_and(fed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(recognizer.channels.load(Ordering::Acquire), 2);
+    let sessions = recognizer.sessions.lock().unwrap();
+    // 回り込みを除いても長さは変わらない（末尾まで渡し、時刻もずれない）。
+    assert!(sessions.len() >= 2);
+    assert!(
+        sessions.iter().all(|&s| s == (true, 16_000)),
+        "{sessions:?}"
+    );
+    drop(sessions);
+    let _ = std::fs::remove_dir_all(dir);
 }

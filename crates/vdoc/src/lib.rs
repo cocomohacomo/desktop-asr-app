@@ -20,12 +20,14 @@ mod backup;
 mod changes;
 mod content_epoch;
 mod convert;
+mod encode;
 mod error;
 mod flac;
 mod history;
 mod limits;
 mod metadata;
 mod model;
+pub mod progress;
 mod read;
 mod recovery;
 mod recovery_binding;
@@ -40,6 +42,7 @@ pub use backup::{
 pub use changes::{
     ChangeLog, ChangeRecord, MAX_CHANGE_RECORDS, MAX_SEGMENTS_PER_RECORD, SegmentChangeRecord,
 };
+pub use encode::{AudioFormat, export_audio};
 pub use error::{VdocError, VdocErrorKind, VdocResult};
 pub use history::{History, MAX_REVISIONS, Revision, RevisionPlan};
 pub use limits::Limits;
@@ -60,7 +63,9 @@ pub use recovery_binding::{
     JournalRecoveryBinding, JournalRecoveryBindingInput, RecoveryLifecycle, RecoveryReplayPolicy,
 };
 pub use time::{format_utc, now_iso8601};
-pub use write::{AudioPayload, ProjectSnapshot, SaveDurability, SaveOutcome, export_wav, save};
+pub use write::{
+    AudioPayload, ProjectSnapshot, SaveDurability, SaveOutcome, save, sync_parent_dir,
+};
 
 /// 原本音声のエントリ名（`audio/original.<ext>`）。
 pub fn audio_entry_name(extension: &str) -> String {

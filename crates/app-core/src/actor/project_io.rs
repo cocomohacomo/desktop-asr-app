@@ -1,15 +1,92 @@
 //! アクターのファイル操作のうち、プロジェクトを開く・保存する・音声を取り込む・ロック・復旧。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::{self};
 
 use asr_adapter::{discover_owned_journals_for_project, inspect_owned_journal};
-use contract::{Command, CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use contract::{
+    Command, CommandResult, CoreEvent, FileOperation, FileProgressView, FileStage, NoticeLevel,
+    Progress, RejectCode,
+};
+use vdoc::progress::{self, ProgressStage, ProgressStep};
 
 use super::{Actor, Message, SaveDone, SavePurpose, audio_cache_failed, unavailable};
 use crate::playback::PlaybackAction;
+use crate::project::SaveRequest;
 use crate::recognition::AudioTrack;
+
+/// 読み書きするスレッドから、進み具合をアクターへ送る。
+#[derive(Clone)]
+struct ProgressSender {
+    sender: Sender<Message>,
+    operation: FileOperation,
+    /// 開く世代・保存の番号。
+    id: u64,
+    name: String,
+}
+
+impl ProgressSender {
+    /// 測れない段階（割合なし）。
+    fn stage(&self, stage: FileStage) {
+        self.send(stage, Progress::Indeterminate);
+    }
+
+    fn send(&self, stage: FileStage, progress: Progress) {
+        let view = FileProgressView {
+            name: self.name.clone(),
+            stage,
+            progress,
+        };
+        self.tell(Some(Box::new(view)));
+    }
+
+    fn tell(&self, view: Option<Box<FileProgressView>>) {
+        let message = Message::FileProgress(self.operation, self.id, view);
+        let _ = self.sender.send(message);
+    }
+
+    /// `body` の読み書きを数えて知らせる。
+    fn watch<T>(self, body: impl FnOnce() -> T) -> T {
+        let stage = match self.operation {
+            FileOperation::Open => ProgressStage::Reading,
+            FileOperation::Save => ProgressStage::Writing,
+        };
+        let report = move |step: ProgressStep| {
+            let stage = match step.stage {
+                ProgressStage::Reading => FileStage::Reading,
+                ProgressStage::Writing => FileStage::Writing,
+                ProgressStage::Syncing => FileStage::Syncing,
+                ProgressStage::Verifying => FileStage::Verifying,
+                ProgressStage::Caching => FileStage::Caching,
+            };
+            let (done, total) = (step.done, step.total);
+            // ディスクへの書き出しの待ち時間は測れない。
+            let progress = match stage {
+                FileStage::Syncing => Progress::Indeterminate,
+                _ => Progress::Determinate { done, total },
+            };
+            self.send(stage, progress);
+        };
+        progress::watch(stage, report, body)
+    }
+}
+
+impl Drop for ProgressSender {
+    /// 読み書きのスレッドが異常終了したら、結果は届かないので表示だけ消す。
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.tell(None);
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
 
 /// 読み込んだ .vdoc・音声・知らせ。
 type Prepared = (vdoc::OpenedProject, Option<AudioTrack>, Vec<CoreEvent>);
@@ -22,6 +99,68 @@ pub(super) struct OpenDone {
     discard_unsaved: bool,
     prepared: Result<Prepared, CommandResult>,
     pub(super) reply: Sender<CommandResult>,
+}
+
+impl OpenDone {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// 同時に読み込むスレッドの上限。古い読み込みは途中でやめるので、普段は 1 本だけが働く。余りは、
+/// 応答しない共有フォルダーなどで止まった読み込みがあっても、ほかのファイルを開けるようにするため。
+const MAX_OPEN_WORKERS: usize = 4;
+
+/// 「開く」の要求。
+struct OpenRequest {
+    generation: u64,
+    edit_key: (domain::Id16, u64),
+    path: String,
+    discard_unsaved: bool,
+    reply: Sender<CommandResult>,
+}
+
+/// 「開く」の読み込みの状態。
+#[derive(Default)]
+pub(super) struct Opening {
+    /// 新しい「開く」で古い結果を捨てるための世代（R27-1）。
+    pub(super) generation: u64,
+    /// 読み込み中（裏の再認識は、開くのを妨げないよう始めない）。
+    pub(super) running: bool,
+    /// `generation` の写し。読み込みスレッドが、自分が古くなったら途中でやめる。
+    latest: Arc<AtomicU64>,
+    /// 働いているスレッドの数（やめる途中のもの・止まっているものを含む）。
+    workers: usize,
+    /// スレッドが上限のとき、空きを待つ最後の要求。
+    waiting: Option<OpenRequest>,
+}
+
+impl Opening {
+    /// 今までの「開く」をすべて古いものにする。待っていた要求には、その場で断る。
+    pub(super) fn supersede(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.latest.store(self.generation, Ordering::Release);
+        if let Some(request) = self.waiting.take() {
+            let _ = request.reply.send(superseded());
+        }
+        self.generation
+    }
+}
+
+fn superseded() -> CommandResult {
+    CommandResult::rejected(
+        RejectCode::StaleRevision,
+        "後から別のファイルを開いたため、このファイルは開きませんでした。",
+    )
+}
+
+/// 読み込みスレッドの終わりを、異常終了でも必ず知らせる。
+struct OpenWorker(Sender<Message>);
+
+impl Drop for OpenWorker {
+    fn drop(&mut self) {
+        let _ = self.0.send(Message::OpenWorkerEnded);
+    }
 }
 
 /// .vdoc を読み、音声を開いて記録と照らす（ファイルは変えない。どのスレッドでもよい）。
@@ -37,13 +176,23 @@ fn prepare_open(
             format!("{message}。ファイルは変更していません。"),
         )
     };
+    if cache.is_some() {
+        // 音声の写しを確かめる分（ファイルの大きさは、ほぼ音声の大きさ）。
+        progress::reserve(std::fs::metadata(path).map_or(0, |m| m.len()));
+    }
     let opened = vdoc::open(Path::new(path))
         .map_err(|e| unreadable(format!("開けません: {}", e.message)))?;
+    if progress::cancelled() {
+        return Err(superseded());
+    }
     let mut notices = Vec::new();
     let track = match &opened.audio {
         None => None,
         Some(entry) => {
             let source = local_audio(cache, entry, &opened.path, &mut notices);
+            if progress::cancelled() {
+                return Err(superseded());
+            }
             match AudioTrack::open_recorded(source, entry.meta.frames) {
                 Ok(Some(track))
                     if track.sample_rate == entry.meta.sample_rate
@@ -57,6 +206,37 @@ fn prepare_open(
         }
     };
     Ok((opened, track, notices))
+}
+
+/// 保存先へ書き、保存した音声の手元の写しを用意する。
+fn write_project(
+    request: &SaveRequest,
+    cache: Option<&crate::audio_cache::AudioCache>,
+) -> (
+    vdoc::VdocResult<vdoc::SaveOutcome>,
+    Option<Result<audio::AudioSource, String>>,
+) {
+    if let (Some(_), Some(audio)) = (cache, &request.snapshot.audio) {
+        progress::reserve(audio.work());
+    }
+    // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
+    let result = crate::fault::point("project.save_write")
+        .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
+        .and_then(|()| vdoc::save(&request.target, &request.snapshot));
+    #[cfg(test)]
+    let result = super::save_durability_tests::inject(&request.target, result);
+    // 保存した音声の手元の写し（既にあれば中身を確かめるだけ）。
+    let cached = match (&result, cache) {
+        (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
+            cache.ensure(
+                &entry.source(&outcome.project.path),
+                &entry.sha256,
+                &entry.extension,
+            )
+        }),
+        _ => None,
+    };
+    (result, cached)
 }
 
 /// 開いた .vdoc の音声の読み出し元: 手元の写し（作れなければ .vdoc の中を直接読み、知らせる）。
@@ -105,14 +285,66 @@ impl Actor {
         if let Err(rejection) = self.core.check_project_switch(discard_unsaved) {
             return Some((reply, rejection));
         }
-        self.open_generation += 1;
-        let generation = self.open_generation;
-        let edit_key = self.core.edit_key();
+        let request = OpenRequest {
+            generation: self.opening.supersede(),
+            edit_key: self.core.edit_key(),
+            path: path.to_owned(),
+            discard_unsaved,
+            reply,
+        };
+        self.opening.running = true;
+        if self.opening.workers < MAX_OPEN_WORKERS {
+            self.start_open(request);
+        } else {
+            self.opening.waiting = Some(request);
+        }
+        None
+    }
+
+    /// 読み込みスレッドが 1 本終わった: 待っている要求があれば始める。
+    pub(super) fn open_worker_ended(&mut self) {
+        self.opening.workers = self.opening.workers.saturating_sub(1);
+        if let Some(request) = self.opening.waiting.take() {
+            self.start_open(request);
+        }
+    }
+
+    fn start_open(&mut self, request: OpenRequest) {
+        let OpenRequest {
+            generation,
+            edit_key,
+            path,
+            discard_unsaved,
+            reply,
+        } = request;
+        self.opening.workers += 1;
+        let worker = OpenWorker(self.sender.clone());
+        let latest = Arc::clone(&self.opening.latest);
+        let cancelled = move || latest.load(Ordering::Acquire) != generation;
         let cache = self.maintenance.audio_cache.clone();
         let sender = self.sender.clone();
-        let path = path.to_owned();
+        let progress = ProgressSender {
+            sender: sender.clone(),
+            operation: FileOperation::Open,
+            id: generation,
+            name: file_name(Path::new(&path)),
+        };
+        // スレッドを作れなかったときの応答の分。
+        let (failed_path, failed_reply) = (path.clone(), reply.clone());
         let task = move || {
-            let prepared = prepare_open(&path, cache.as_ref());
+            // 結果を送ってから終わりを知らせる（後に作ったものから破棄される）。
+            let _worker = worker;
+            progress.stage(FileStage::Reading);
+            let watched = progress.clone();
+            let mut prepared = watched.watch(|| {
+                progress::cancel_when(cancelled.clone());
+                prepare_open(&path, cache.as_ref())
+            });
+            if cancelled() {
+                // 使わない文書を、アクターが受け取るまで持ち続けない。
+                prepared = Err(superseded());
+            }
+            progress.stage(FileStage::Preparing);
             let _ = sender.send(Message::Opened(Box::new(OpenDone {
                 generation,
                 edit_key,
@@ -122,22 +354,32 @@ impl Actor {
                 reply,
             })));
         };
-        // スレッドを作れなければ、このスレッドで読む（応答は同じ経路で届く）。
-        let task = std::sync::Arc::new(std::sync::Mutex::new(Some(task)));
-        let worker = std::sync::Arc::clone(&task);
-        let spawned = thread::Builder::new()
-            .name("project-open".into())
-            .spawn(move || {
-                if let Some(task) = worker.lock().ok().and_then(|mut slot| slot.take()) {
-                    task();
-                }
-            });
-        if spawned.is_err()
-            && let Some(task) = task.lock().ok().and_then(|mut slot| slot.take())
-        {
-            task();
+        #[cfg(test)]
+        let refused = open_tests::refuse_thread(&failed_path);
+        #[cfg(not(test))]
+        let refused = Ok(());
+        let spawned = refused.and_then(|()| {
+            thread::Builder::new()
+                .name("project-open".into())
+                .spawn(task)
+        });
+        // スレッドを作れなければ、開かずに断る。ここ（アクター）で読むと、読み終えるまで
+        // 編集も録音の操作も止まる。応答と後片付けは、読めなかったときと同じ経路で行う。
+        if let Err(error) = spawned {
+            let _ = self.sender.send(Message::Opened(Box::new(OpenDone {
+                generation,
+                edit_key,
+                path: failed_path,
+                discard_unsaved,
+                prepared: Err(CommandResult::rejected(
+                    RejectCode::ProjectUnreadable,
+                    format!(
+                        "メモリなどが足りず、読み込みを始められません: {error}。ファイルは変更していません。ほかのアプリを閉じてから、もう一度開いてください。"
+                    ),
+                )),
+                reply: failed_reply,
+            })));
         }
-        None
     }
 
     /// 別スレッドで読み込んだ結果を反映する。新しい「開く」が来ていれば捨て、読み込み中に
@@ -146,14 +388,8 @@ impl Actor {
         &mut self,
         done: OpenDone,
     ) -> (CommandResult, Vec<CoreEvent>) {
-        if done.generation != self.open_generation {
-            return (
-                CommandResult::rejected(
-                    RejectCode::StaleRevision,
-                    "後から別のファイルを開いたため、このファイルは開きませんでした。",
-                ),
-                Vec::new(),
-            );
+        if done.generation != self.opening.generation {
+            return (superseded(), Vec::new());
         }
         if self.core.edit_key() != done.edit_key {
             return (
@@ -206,6 +442,7 @@ impl Actor {
                 );
             }
             outcome.1.extend(self.remember_recent(Path::new(path)));
+            outcome.1.extend(self.start_first_backup());
         } else if let crate::lock::Acquired::Owned(lock) = acquired
             && self.held_lock.as_ref().map(|(_, l)| l) != Some(&lock)
         {
@@ -411,6 +648,29 @@ impl Actor {
         }
     }
 
+    /// 残っていた録音ファイルを消す（利用者が確かめてから）。
+    pub(super) fn delete_recording_recovery(
+        &mut self,
+        id: &str,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let path = match self.core.deletable_recovery(id) {
+            Ok(path) => path,
+            Err(rejected) => return (rejected, Vec::new()),
+        };
+        match std::fs::remove_file(&path)
+            .and_then(|()| super::remove_if_exists(&audio::gaps_path(&path)))
+        {
+            Ok(()) => (CommandResult::Accepted, self.core.recovery_deleted(id)),
+            Err(e) => (
+                CommandResult::rejected(
+                    RejectCode::FileAccess,
+                    format!("録音ファイルを消せません: {e}"),
+                ),
+                Vec::new(),
+            ),
+        }
+    }
+
     /// 残っていた録音を新しいプロジェクトとして開く。
     pub(super) fn apply_recovery(
         &mut self,
@@ -510,6 +770,12 @@ impl Actor {
         {
             return (rejected, Vec::new());
         }
+        // 切り取った音声は戻せない。利用者が指示した保存でだけ廃棄する。
+        if purpose != SavePurpose::Ordinary
+            && let Some(rejected) = self.core.trim_rejection()
+        {
+            return (rejected, Vec::new());
+        }
         // 録音の末尾が書けていなければ保存しない。書き足しを試し、書けたら知らせる。
         if let Some(rejected) = self.core.audio_tail_rejection() {
             self.retry_recording_tail();
@@ -529,6 +795,13 @@ impl Actor {
         let sender = self.sender.clone();
         let cache = self.maintenance.audio_cache.clone();
         let save_id = request.save_id;
+        let progress = ProgressSender {
+            sender: sender.clone(),
+            operation: FileOperation::Save,
+            id: save_id,
+            name: file_name(&request.target),
+        };
+        let backup = self.yield_backup_to_save();
         #[cfg(test)]
         if self.queue_recovery_save_fault(save_id, purpose) {
             return (CommandResult::Accepted, events);
@@ -536,23 +809,12 @@ impl Actor {
         let spawned = thread::Builder::new()
             .name("vdoc-save".into())
             .spawn(move || {
-                // 故障注入点: 保存の書き込みが終わらない・失敗する（終了の期限との競合の試験）。
-                let result = crate::fault::point("project.save_write")
-                    .map_err(|e| vdoc::VdocError::new(vdoc::VdocErrorKind::Io, e))
-                    .and_then(|()| vdoc::save(&request.target, &request.snapshot));
-                #[cfg(test)]
-                let result = super::save_durability_tests::inject(&request.target, result);
-                // 保存した音声の手元の写し（既にあれば大きさを見るだけ）。
-                let cached = match (&result, &cache) {
-                    (Ok(outcome), Some(cache)) => outcome.project.audio.as_ref().map(|entry| {
-                        cache.ensure(
-                            &entry.source(&outcome.project.path),
-                            &entry.sha256,
-                            &entry.extension,
-                        )
-                    }),
-                    _ => None,
-                };
+                if let Some(backup) = backup {
+                    progress.stage(FileStage::Waiting);
+                    let _ = backup.join();
+                }
+                progress.stage(FileStage::Writing);
+                let (result, cached) = progress.watch(|| write_project(&request, cache.as_ref()));
                 let _ = sender.send(Message::Saved(Box::new(SaveDone {
                     save_id,
                     result,
@@ -884,7 +1146,9 @@ mod open_tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
-    use contract::{Command, CommandResult, CoreEvent, RejectCode};
+    use contract::{
+        Command, CommandResult, CoreEvent, FileOperation, FileProgressView, Progress, RejectCode,
+    };
     use domain::testing::SequentialIdSource;
     use domain::{SampleRate, TranscriptDocument};
 
@@ -913,6 +1177,14 @@ mod open_tests {
             let _ = reached.send(());
             let _ = release.recv_timeout(Duration::from_secs(10));
         }
+    }
+
+    /// 名前に `open-no-thread` を含むファイルでは、読み込みスレッドを作れなかったことにする。
+    pub(super) fn refuse_thread(path: &str) -> std::io::Result<()> {
+        if path.contains("open-no-thread") {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
     }
 
     /// `path` の読み込みを、返す合図を送るまで止める。
@@ -1004,6 +1276,150 @@ mod open_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 続けて開いても読み込みスレッドは上限までで、待つのは最後の要求だけ。古い要求はすぐ断る。
+    #[test]
+    fn repeated_opens_are_bounded_and_only_the_last_one_is_applied() {
+        let (dir, handle, rx) = setup("flood");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let stale = |result: &CommandResult| {
+            matches!(
+                result,
+                CommandResult::Rejected {
+                    code: RejectCode::StaleRevision,
+                    ..
+                }
+            )
+        };
+        std::thread::scope(|scope| {
+            // 上限の数だけ、読み込みの途中で止める。
+            let held: Vec<_> = (0..super::MAX_OPEN_WORKERS)
+                .map(|n| {
+                    let path = project(&dir, &format!("held-{n}.vdoc"), "止まる");
+                    let (release, at_gate) = hold(&path);
+                    let result = scope.spawn(move || open(&path));
+                    at_gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                    (release, result)
+                })
+                .collect();
+            let open = &open;
+            let path = project(&dir, "last.vdoc", "最後");
+            // 空きを待つ要求は、次の要求が来るとその場で断られる（止まったものを待たない）。
+            let mut waiting = Vec::new();
+            for _ in 0..100 {
+                let path = path.clone();
+                waiting.push(scope.spawn(move || open(&path)));
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while waiting.iter().filter(|w| !w.is_finished()).count() > 1 {
+                assert!(std::time::Instant::now() < deadline, "古い要求が残っている");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                waiting.iter().filter(|w| !w.is_finished()).count(),
+                1,
+                "最後の要求は、スレッドが空くまで始めない"
+            );
+            for (release, _) in &held {
+                release.send(()).unwrap();
+            }
+            for (_, result) in held {
+                assert!(stale(&result.join().unwrap()));
+            }
+            let results: Vec<_> = waiting.into_iter().map(|w| w.join().unwrap()).collect();
+            let accepted = results
+                .iter()
+                .filter(|r| **r == CommandResult::Accepted)
+                .count();
+            assert_eq!(accepted, 1);
+            assert_eq!(results.iter().filter(|r| stale(r)).count(), 99);
+            assert_eq!(title_of(&rx), Some(path));
+        });
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 応答しない保存先から開いている途中でも、終了は待たされず、結果も反映しない。
+    #[test]
+    fn shutdown_does_not_wait_for_a_stuck_open() {
+        let (dir, handle, rx) = setup("shutdown");
+        let slow = project(&dir, "slow.vdoc", "遅い");
+        let (release, at_gate) = hold(&slow);
+        std::thread::scope(|scope| {
+            let opening = scope.spawn(|| {
+                handle.execute(Command::OpenProject {
+                    path: slow.clone(),
+                    discard_unsaved: Some(true),
+                })
+            });
+            at_gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            let started = std::time::Instant::now();
+            handle.shutdown();
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "{:?}",
+                started.elapsed()
+            );
+            release.send(()).unwrap();
+            assert_ne!(opening.join().unwrap(), CommandResult::Accepted);
+        });
+        assert_eq!(title_of(&rx), None);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込みスレッドが異常終了しても枠は返り、何度でも開ける。
+    #[test]
+    fn panicking_loaders_do_not_use_up_the_workers() {
+        let (dir, handle, _rx) = setup("panic-slots");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let broken = project(&dir, "y-open-panic.vdoc", "壊れ");
+        for _ in 0..=super::MAX_OPEN_WORKERS {
+            assert!(!matches!(open(&broken), CommandResult::Accepted));
+        }
+        let good = project(&dir, "good.vdoc", "正常");
+        assert_eq!(open(&good), CommandResult::Accepted);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込みスレッドを作れなければ、アクターで読まずに断る。枠は返り、次は開ける。
+    #[test]
+    fn a_thread_that_cannot_start_is_reported_instead_of_reading_on_the_actor() {
+        let (dir, handle, rx) = setup("no-thread");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let refused = project(&dir, "open-no-thread.vdoc", "作れない");
+        for _ in 0..=super::MAX_OPEN_WORKERS {
+            assert!(matches!(
+                open(&refused),
+                CommandResult::Rejected {
+                    code: RejectCode::ProjectUnreadable,
+                    ..
+                }
+            ));
+        }
+        let good = project(&dir, "good.vdoc", "正常");
+        assert_eq!(open(&good), CommandResult::Accepted);
+        assert_eq!(title_of(&rx), Some(good));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 読み込み中に今のプロジェクトが変わったら（ここでは新規作成）、開かない。
     #[test]
     fn project_changed_while_loading_is_not_overwritten() {
@@ -1024,6 +1440,79 @@ mod open_tests {
             "{result:?}"
         );
         assert_ne!(title_of(&rx), Some(slow));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 進み具合の知らせを順に集める。書き込みが遅い機械では間が空くので、消す知らせが届くまでは長く待つ。
+    fn progress_of(rx: &Receiver<CoreEvent>) -> Vec<(FileOperation, Option<FileProgressView>)> {
+        let mut steps: Vec<(FileOperation, Option<FileProgressView>)> = Vec::new();
+        loop {
+            let cleared = matches!(steps.last(), Some((_, None)));
+            let wait = Duration::from_millis(if cleared { 200 } else { 10_000 });
+            let Ok(event) = rx.recv_timeout(wait) else {
+                break;
+            };
+            if let CoreEvent::FileProgressChanged {
+                operation,
+                progress,
+            } = event
+            {
+                steps.push((operation, progress));
+            }
+        }
+        steps
+    }
+
+    fn assert_steps(
+        steps: &[(FileOperation, Option<FileProgressView>)],
+        operation: FileOperation,
+        name: &str,
+    ) {
+        assert!(steps.iter().all(|(op, _)| *op == operation), "{steps:?}");
+        let (last, going) = steps.split_last().expect("進み具合が届く");
+        assert_eq!(last.1, None, "終わったら消す");
+        assert_ne!(going, []);
+        let mut before = 0;
+        for (_, view) in going {
+            let view = view.as_ref().expect("途中では消さない");
+            assert_eq!(view.name, name);
+            if let Progress::Determinate { done, total } = view.progress {
+                assert!(before <= done && done < total, "{steps:?}");
+                before = done;
+            }
+        }
+    }
+
+    /// 開く・保存の間は進み具合を知らせ、成功しても失敗しても最後に消す。
+    #[test]
+    fn open_and_save_report_progress_and_clear_it() {
+        let (dir, handle, rx) = setup("progress");
+        let path = project(&dir, "会議.vdoc", "会議");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        assert_eq!(open(&path), CommandResult::Accepted);
+        assert_steps(&progress_of(&rx), FileOperation::Open, "会議.vdoc");
+
+        assert_eq!(handle.execute(Command::Save), CommandResult::Accepted);
+        assert_steps(&progress_of(&rx), FileOperation::Save, "会議.vdoc");
+
+        let broken = dir.join("壊れた.vdoc");
+        std::fs::write(&broken, b"not a project").unwrap();
+        assert!(matches!(
+            open(&broken.to_string_lossy()),
+            CommandResult::Rejected { .. }
+        ));
+        assert_steps(&progress_of(&rx), FileOperation::Open, "壊れた.vdoc");
+
+        let panics = project(&dir, "open-panic.vdoc", "異常");
+        let _ = open(&panics);
+        let steps = progress_of(&rx);
+        assert_eq!(steps.last(), Some(&(FileOperation::Open, None)));
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -49,11 +49,21 @@ pub(super) fn prepare_source(
 }
 
 impl Actor {
+    /// Web会議を録れる環境かを確かめ直す（Linux では音声の仕組みが後から動くことがある）。
+    pub(super) fn refresh_meeting(&mut self) {
+        self.core.settings.meeting_supported = self
+            .services
+            .microphone
+            .as_ref()
+            .is_some_and(|microphone| microphone.meeting());
+    }
+
     /// 選んだデバイス・チャンネルで音源を開く（録音・レベルの確認で共通）。
-    pub(super) fn open_input(&self) -> Result<Box<dyn Source>, String> {
+    pub(super) fn open_input(&mut self) -> Result<Box<dyn Source>, String> {
         let Some(microphone) = self.services.microphone.clone() else {
             return Err("録音機能がありません。".into());
         };
+        self.refresh_meeting();
         let source = microphone.open_device(self.core.input_device())?;
         prepare_source(source, self.core.input_channels(), self.sender.clone())
     }

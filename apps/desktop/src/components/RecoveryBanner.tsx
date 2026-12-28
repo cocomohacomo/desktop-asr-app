@@ -17,6 +17,37 @@ function isEdits(recovery: RecoveryView): boolean {
   return recovery.kind === "edits";
 }
 
+/** 同じ録音から来た音声と文字（1 つの文書として戻す）。 */
+function isLinked(recovery: RecoveryView): boolean {
+  return recovery.kind === "recordingWithEdits";
+}
+
+/** 削除の確認。何が消えるかを種類ごとに示す。 */
+function deleteText(recovery: RecoveryView): { title: string; body: string } {
+  if (isLinked(recovery)) {
+    return {
+      title: "残った録音と文字を削除します",
+      body:
+        "録音した音声と文字起こしの両方を消します。元に戻せません。\n" +
+        "必要な場合は先に「復旧して開く」を選んでください。",
+    };
+  }
+  if (isEdits(recovery)) {
+    return {
+      title: "未保存の編集を削除します",
+      body:
+        "この編集の記録は元に戻せません。\n" +
+        "必要な場合は先に「編集を戻す」を選んでください。",
+    };
+  }
+  return {
+    title: "残った録音を削除します",
+    body:
+      "この録音ファイルは元に戻せません。\n" +
+      "必要な場合は先に「復旧して開く」を選んでください。",
+  };
+}
+
 function durationLabel(recovery: RecoveryView): string {
   const seconds = Math.floor(recovery.frames / Math.max(1, recovery.sampleRate));
   const m = Math.floor(seconds / 60);
@@ -36,7 +67,7 @@ function metaLine(item: RecoveryView): string {
     return parts.filter(Boolean).join(" · ");
   }
   const parts = [
-    `録音 · 有効長 ${durationLabel(item)}`,
+    `${isLinked(item) ? "録音と文字" : "録音"} · 有効長 ${durationLabel(item)}`,
     `${item.sampleRate} Hz / ch${item.channels}`,
     item.discardedBytes > 0
       ? "最後の数秒が失われた可能性があります"
@@ -57,13 +88,12 @@ export function RecoveryBanner({
   if (recoveries.length === 0) return null;
 
   const pending = recoveries.find((r) => r.id === pendingDelete) ?? null;
-  const deleteIsEdits = pending ? isEdits(pending) : false;
 
   return (
     <section className={styles.banner} aria-label="残った録音と編集">
       <h2 className={styles.title}>残った録音・未保存の編集があります</h2>
       <p className={styles.summary}>
-        前回の異常終了で残ったデータを確認できます。録音と編集を分けて表示します。問題があるものは削除だけできます。
+        前回の異常終了で残ったデータを確認できます。同じ録音の音声と文字は、1 つの文書として開きます。問題があるものは削除だけできます。
       </p>
       <ul className={styles.list}>
         {recoveries.map((item) => (
@@ -72,7 +102,9 @@ export function RecoveryBanner({
               <div className={styles.target}>
                 {isEdits(item)
                   ? item.title ?? item.projectPath ?? item.path
-                  : item.path}
+                  : isLinked(item)
+                    ? (item.title ?? item.path)
+                    : item.path}
               </div>
               <div className={styles.meta}>{metaLine(item)}</div>
             </div>
@@ -93,24 +125,13 @@ export function RecoveryBanner({
           </li>
         ))}
       </ul>
-      {pendingDelete && (
+      {pending && (
         <ConfirmDialog
-          title={
-            deleteIsEdits
-              ? "未保存の編集を削除します"
-              : "残った録音を削除します"
-          }
-          body={
-            deleteIsEdits
-              ? "この編集の記録は元に戻せません。\n" +
-                "必要な場合は先に「編集を戻す」を選んでください。"
-              : "この録音ファイルは元に戻せません。\n" +
-                "必要な場合は先に「復旧して開く」を選んでください。"
-          }
+          {...deleteText(pending)}
           confirmLabel="削除する"
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => {
-            onDelete(pendingDelete);
+            onDelete(pending.id);
             setPendingDelete(null);
           }}
         />

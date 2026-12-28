@@ -1,0 +1,54 @@
+name: Trial
+
+# 試用版（作業ブランチの最新）の本体だけを作る。利用者の Windows では tools/trial/vdoc.ps1 が取り込んで起動する。
+# 音声認識の一式は入れない（置いてあるものを使う）。配布物ではないので、照合と署名は Release が行う。
+on:
+  push:
+    branches: ["claude/project-thread-iq3zdq"]
+    paths-ignore: ["design/**", "docs/**", "**/*.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (2026-12-10)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: cargo build --release -p desktop-asr --features tauri/custom-protocol --locked
+      - name: Collect
+        shell: pwsh
+        run: |
+          $out = 'target\trial'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\desktop-asr.exe, tools\trial\vdoc.ps1 $out
+          $asr = (Select-String -Path tools\package\asr-source.env -Pattern '^ASR_TRIAL_COMMIT=(\w+)').Matches[0].Groups[1].Value
+          [ordered]@{
+            commit = $env:GITHUB_SHA
+            asr = $asr
+            sha256 = (Get-FileHash -Algorithm SHA256 "$out\desktop-asr.exe").Hash
+          } | ConvertTo-Json | Set-Content -Encoding utf8 "$out\trial.json"
+          Get-Content "$out\trial.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vdoc-trial-windows-x64
+          path: target/trial
+          if-no-files-found: error
+          retention-days: 30

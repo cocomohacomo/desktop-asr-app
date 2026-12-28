@@ -1,60 +1,139 @@
+/*
+ * キーの一覧と変更。設定の画面では、ほかの設定と同じ行（左に名前と補足、右に操作）で並べる。
+ * 色と余白は設定（AsrSettingsPane）の変数を使い、画面下のキー操作（.bar）では共通の色に合わせる。
+ */
 .root {
+  --key-pad-x: var(--row-pad-x, 0px);
+  --key-border: var(--set-border, var(--border-subtle));
+  --key-title: var(--set-title, var(--text-primary));
+  --key-desc: var(--set-desc, var(--text-secondary));
+
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  font-size: var(--type-meta-size);
-  color: var(--text-secondary);
-  max-height: 50vh;
-  overflow: auto;
+  color: var(--key-title);
 }
 
 .toolbar {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
+  padding: 14px var(--key-pad-x);
 }
 
 .search,
 .category {
-  height: 28px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--text-primary);
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--set-control-border, var(--border-strong));
+  border-radius: 8px;
+  background: var(--set-panel, var(--bg-panel));
+  color: var(--key-title);
   font: inherit;
+  font-size: 13px;
 }
 
-.search {
-  flex: 1;
+.search:focus-visible,
+.category:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.toolbar > * {
+  min-height: 34px;
+}
+
+.search,
+.pressed,
+.toolbar > .capture {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.pressed {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+
+/* 狭いパネルでは、検索を 1 行目いっぱいに置く。 */
+.settings .search,
+.settings .pressed,
+.settings .toolbar > .capture {
+  flex-basis: 100%;
+}
+
+.settings .category {
+  flex: 1 1 100px;
   min-width: 0;
 }
 
 .problem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
   margin: 0;
+  padding: 0 var(--key-pad-x) 12px;
+  font-size: 12px;
   color: var(--state-error);
 }
 
 .group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+  border-top: 1px solid var(--key-border);
 }
 
 .heading {
   margin: 0;
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--key-title);
+}
+
+.settings .heading {
+  padding: 10px var(--key-pad-x);
+}
+
+.toggle {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings .heading:has(.toggle) {
+  padding: 0;
+}
+
+.settings .toggle {
+  height: 40px;
+  padding: 0 var(--key-pad-x);
+}
+
+.toggle:hover {
+  background: var(--set-hover, var(--bg-hover));
+}
+
+.toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--key-desc);
 }
 
 .list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr));
-  gap: var(--space-1) var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -63,35 +142,50 @@
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
+  gap: 6px 16px;
   align-items: center;
-  min-height: 30px;
-  padding: 2px 0;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px var(--key-pad-x);
+  border-top: 1px solid var(--key-border);
 }
 
-/* 文言は折り返しても縦に潰れない幅を確保する。 */
 .label {
-  flex: 1 1 12em;
-  min-width: 10em;
+  display: flex;
+  flex: 1 1 100px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--key-title);
+}
+
+.desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--key-desc);
 }
 
 .keys {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 4px;
+  justify-content: flex-end;
 }
 
 .key {
   display: inline-flex;
   gap: 2px;
   align-items: center;
+  padding: 2px 6px;
+  border: 1px solid var(--key-border);
+  border-radius: 6px;
+  background: var(--set-bg, var(--bg-panel));
   font-family: var(--type-mono);
-  font-size: var(--type-mono-size);
-  padding: 1px 4px 1px 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--key-title);
   white-space: nowrap;
 }
 
@@ -99,21 +193,98 @@
   padding: 0 2px;
   border: 0;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--key-desc);
   font: inherit;
   cursor: pointer;
 }
 
+.removeKey:hover {
+  color: var(--state-error);
+}
+
+/* 操作の列は幅をそろえ、行が変わってもキーと操作の位置が動かないようにする。 */
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  justify-content: flex-end;
+  min-width: 84px;
+  margin-left: auto;
+}
+
+.page .actions {
+  min-width: 170px;
+}
+
+.action {
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.action:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.action:disabled {
+  color: var(--state-disabled);
+  cursor: not-allowed;
+}
+
 .capture {
   height: 28px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--state-selected);
-  border-radius: var(--radius-sm);
-  background: var(--bg-selected);
-  color: var(--state-selected);
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
   font: inherit;
+  font-size: 12px;
 }
 
 .fixed {
-  color: var(--text-tertiary, var(--text-secondary));
+  font-size: 12px;
+  color: var(--key-desc);
+}
+
+.clash {
+  border-color: var(--state-error);
+  color: var(--state-error);
+}
+
+.empty {
+  margin: 0;
+  padding: 12px var(--key-pad-x);
+  font-size: 12px;
+  color: var(--key-desc);
+}
+
+/* 画面下のキー操作: 幅が広いので 2 列に詰める。 */
+.bar .toolbar {
+  padding: 2px 0 8px;
+}
+
+.bar .heading {
+  padding: 8px 0 2px;
+}
+
+.bar .list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr));
+  gap: 0 24px;
+}
+
+.bar .row {
+  padding: 5px 0;
+}
+
+.bar .name {
+  font-weight: 400;
 }

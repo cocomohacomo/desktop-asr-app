@@ -9,6 +9,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -17,6 +19,7 @@ use vdoc::BackupStore;
 
 use super::{Actor, Message};
 use crate::backup::Leftover;
+use crate::playback::PlaybackAction;
 
 type Outcome = (CommandResult, Vec<CoreEvent>);
 
@@ -39,10 +42,22 @@ fn unreadable(message: String) -> Outcome {
     )
 }
 
+/// 切り取る前の音声（[`Actor::trimmed_original`]）。
+pub(super) struct TrimmedOriginal {
+    source: audio::AudioSource,
+    vdoc: Option<PathBuf>,
+}
+
 /// アプリ管理領域のファイル操作の状態。
 #[derive(Debug, Default)]
 pub(super) struct Maintenance {
     pub store: Option<BackupStore>,
+    /// バックアップを作っているスレッド（終了時に待つ）。
+    backup_worker: Option<thread::JoinHandle<()>>,
+    /// 作っている自動バックアップを止める合図。
+    backup_stop: Arc<AtomicBool>,
+    /// 保存のために自動バックアップを止めた（保存が終わったら作り直す）。
+    backup_interrupted: bool,
     pending_dir: Option<PathBuf>,
     /// エンジンへ渡すファイルの置き場。
     asr_dir: Option<PathBuf>,
@@ -255,27 +270,33 @@ impl Actor {
             return (CommandResult::Accepted, events);
         };
         let sender = self.sender.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.maintenance.backup_stop = Arc::clone(&stop);
         let spawned = thread::Builder::new()
             .name("vdoc-backup".into())
             .spawn(move || {
-                let result = store.create(&path, project);
+                let result = store.create_until(&path, project, &stop);
                 // 前の版の完全な複製は、自動のときに 1 つずつまとめる（利用者の指示は待たせない）。
                 if !manual
                     && result.is_ok()
-                    && let Err(e) = store.compact(project)
+                    && let Err(e) = store.compact_until(project, &stop)
+                    && !stop.load(Ordering::Relaxed)
                 {
                     eprintln!("desktop-asr: 前のバックアップをまとめられません: {e}");
                 }
                 let _ = sender.send(Message::BackedUp(Box::new(result)));
             });
         let mut events = vec![self.core.backups_event()];
-        if let Err(e) = spawned {
-            let error = vdoc::VdocError::new(
-                vdoc::VdocErrorKind::Io,
-                format!("バックアップを始められません: {e}"),
-            );
-            let items = self.core.backup_state().items().to_vec();
-            events = self.core.backup_finished(&Err(error), items);
+        match spawned {
+            Ok(worker) => self.maintenance.backup_worker = Some(worker),
+            Err(e) => {
+                let error = vdoc::VdocError::new(
+                    vdoc::VdocErrorKind::Io,
+                    format!("バックアップを始められません: {e}"),
+                );
+                let items = self.core.backup_state().items().to_vec();
+                events = self.core.backup_finished(&Err(error), items);
+            }
         }
         (CommandResult::Accepted, events)
     }
@@ -289,7 +310,51 @@ impl Actor {
             .store
             .as_ref()
             .map_or_else(Vec::new, |s| s.list(self.core.project_state().project_id()));
+        if self.maintenance.backup_interrupted && result.is_err() {
+            return self.core.backup_stopped(items);
+        }
         self.core.backup_finished(result, items)
+    }
+
+    /// 保存を始める前に、作っているバックアップが .vdoc を手放すのを待てるようにする。
+    /// Windows の共有フォルダーでは、読んでいる間は置き換えられない。自動のものは止め（保存で
+    /// 古くなる）、利用者が指示したものは終わるまで待つ。
+    pub(super) fn yield_backup_to_save(&mut self) -> Option<thread::JoinHandle<()>> {
+        if self.core.backup_state().is_automatic() {
+            self.maintenance.backup_stop.store(true, Ordering::Relaxed);
+            self.maintenance.backup_interrupted = true;
+        }
+        self.maintenance.backup_worker.take()
+    }
+
+    /// 音声の前後を切り取って保存できたら、切り取る前の音声の読み出し元と、上書きした .vdoc の場所。
+    pub(super) fn trimmed_original(&self, saved: bool) -> Option<TrimmedOriginal> {
+        self.core.trim().filter(|_| saved)?;
+        Some(TrimmedOriginal {
+            source: self.core.audio_source()?.clone(),
+            vdoc: self.core.project_state().path().map(Path::to_path_buf),
+        })
+    }
+
+    /// 切り取る前の音声を、アプリが持つ写しからも消す。別名で保存したときは、元の .vdoc が
+    /// そのまま残るので、その写しとバックアップも残す。
+    pub(super) fn discard_trimmed(&mut self, original: &TrimmedOriginal) {
+        self.perform(vec![PlaybackAction::Stop]);
+        let project = self.core.project_state();
+        let (Some(vdoc), Some(path)) = (&original.vdoc, project.path()) else {
+            return;
+        };
+        if vdoc != path {
+            return;
+        }
+        if let Some(cache) = &self.maintenance.audio_cache
+            && self.core.audio_source() != Some(&original.source)
+        {
+            cache.forget(&original.source);
+        }
+        if let Some(store) = &self.maintenance.store {
+            store.forget_source(project.project_id(), path);
+        }
     }
 
     /// 周期の合図: 時期なら自動バックアップを始める。
@@ -301,20 +366,44 @@ impl Actor {
         if self.core.autosave_due(now) {
             events.extend(self.save(None).1);
         }
-        if self.core.backup_due(now) {
+        if self.core.backup_due(now) && !self.core.project_state().is_saving() {
             events.extend(self.start_backup(false).1);
         }
         events
     }
 
-    /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら作らない）。
-    pub(super) fn backup_on_exit(&mut self) {
-        if self.maintenance.store.is_none() {
-            return;
+    /// 開いた・保存したプロジェクトに世代がまだ無ければ、周期を待たずに作る。保存のために止めた
+    /// ものも作り直す。
+    /// 長い録音の最初の世代は音声の複製と検査に時間がかかり、終了時に作り始めると間に合わない。
+    pub(super) fn start_first_backup(&mut self) -> Vec<CoreEvent> {
+        let project = self.core.project_state();
+        if project.is_saving() || self.core.backup_state().is_running() {
+            return Vec::new();
         }
-        let Ok((path, project)) = self.core.begin_backup(false) else {
+        let missing = project.path().is_some()
+            && self
+                .maintenance
+                .store
+                .as_ref()
+                .is_some_and(|store| store.list(project.project_id()).is_empty());
+        if std::mem::take(&mut self.maintenance.backup_interrupted) || missing {
+            self.start_backup(false).1
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 終了時のバックアップ（前回から変わっていれば作る。作成中なら終わるのを待ってから確かめる）。
+    /// 呼び出し側の待つ上限を超えると途中で終わるので、ほかの片付けを済ませてから呼ぶ。
+    pub(super) fn backup_on_exit(&mut self) {
+        if let Some(worker) = self.maintenance.backup_worker.take() {
+            let _ = worker.join();
+        }
+        let project = self.core.project_state();
+        let Some(path) = project.path().map(Path::to_path_buf) else {
             return;
         };
+        let project = project.project_id();
         if let Some(store) = &self.maintenance.store
             && let Err(e) = store.create(&path, project)
         {

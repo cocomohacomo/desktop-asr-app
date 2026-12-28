@@ -30,6 +30,24 @@ pub enum SourceRead {
     Failed(String),
 }
 
+/// 音源からの知らせの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceNoticeKind {
+    /// 一部の入力を使えなくなった。
+    Lost,
+    /// 使えなくなっていた入力が戻った。
+    Restored,
+    /// 受け取りが間に合わず、一部の入力が欠けた（無音で埋めた）。
+    Dropped,
+}
+
+/// 音源からの知らせ（複数の入力の一部だけに起きたこと）。録音は続いている。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceNotice {
+    pub kind: SourceNoticeKind,
+    pub message: String,
+}
+
 /// 録音の音源（マイク・テスト用の音声など）。
 pub trait Source: Send {
     fn sample_rate(&self) -> u32;
@@ -44,6 +62,10 @@ pub trait Source: Send {
     /// 受け取りが間に合わず捨てられたフレーム数（累計）。録音はその分を無音で埋めて時間軸を保つ。
     fn dropped_frames(&self) -> u64 {
         0
+    }
+    /// まだ渡していない知らせ（古い順に 1 つずつ）。
+    fn take_notice(&mut self) -> Option<SourceNotice> {
+        None
     }
 }
 
@@ -111,6 +133,8 @@ pub enum RecorderEvent {
     SourceLost(String),
     /// 渡された新しい音源で入力を受け始めた（まだ一時停止中。音を検出したら `AutoResumed`）。
     SourceRestored { device: Option<String> },
+    /// 音源の一部を使えなくなった・戻った（録音は続いている）。
+    SourceNotice(SourceNotice),
     /// 一時停止中に音を検出し、自動で再開した（直前の短い音も含めて書いた）。
     AutoResumed,
     /// 録音が終わった。
@@ -204,46 +228,59 @@ pub fn gaps_path(journal: &Path) -> PathBuf {
     journal.with_extension("gaps")
 }
 
-/// 記録された欠落（サイドカーが無ければ空）。
+/// 欠落の記録の行数の上限。毎秒欠けても 12 日分で、これを超えるのは壊れたファイル。
+const MAX_GAP_LINES: usize = 1 << 20;
+/// 1 行の長さの上限（`u64` 2 つと空白・改行で 42 文字）。
+const MAX_GAP_LINE_BYTES: u64 = 64;
+
+/// 記録された欠落（サイドカーが無ければ空）。続いている欠落は 1 つにまとめる。
 ///
-/// 破損した行・重複・逆順・範囲オーバーフローは欠落情報の喪失につながるため、
-/// 黙って読み飛ばさず `InvalidData` として呼び出し元へ返す。
+/// 破損した行・重複・逆順・範囲オーバーフロー・多すぎる行は欠落情報の喪失につながるため、
+/// 黙って読み飛ばさず `InvalidData` として呼び出し元へ返す。1 行ずつ読み、壊れた大きなファイルを
+/// 丸ごとメモリへ載せない。
 pub fn read_gaps(journal: &Path) -> std::io::Result<Vec<(u64, u64)>> {
+    use std::io::{BufRead, Read};
+
     let path = gaps_path(journal);
-    let contents = match std::fs::read_to_string(&path) {
-        Ok(contents) => contents,
+    let mut reader = match std::fs::File::open(&path) {
+        Ok(file) => std::io::BufReader::new(file),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut gaps = Vec::new();
+    let mut gaps: Vec<(u64, u64)> = Vec::new();
     let mut previous_end = 0_u64;
-    for (index, line) in contents.lines().enumerate() {
+    let mut line = String::new();
+    for number in 1.. {
         let invalid = || {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!(
-                    "{}:{}: invalid recording gap entry",
-                    path.display(),
-                    index + 1
-                ),
+                format!("{}:{number}: invalid recording gap entry", path.display()),
             )
         };
+        line.clear();
+        let read = (&mut reader)
+            .take(MAX_GAP_LINE_BYTES)
+            .read_line(&mut line)?;
+        if read == 0 {
+            break;
+        }
+        if number > MAX_GAP_LINES || (read as u64 == MAX_GAP_LINE_BYTES && !line.ends_with('\n')) {
+            return Err(invalid());
+        }
         let mut fields = line.split_whitespace();
-        let at = fields
-            .next()
-            .ok_or_else(invalid)?
-            .parse::<u64>()
-            .map_err(|_| invalid())?;
-        let frames = fields
-            .next()
-            .ok_or_else(invalid)?
-            .parse::<u64>()
-            .map_err(|_| invalid())?;
+        let mut field = || fields.next().and_then(|v| v.parse::<u64>().ok());
+        let (Some(at), Some(frames)) = (field(), field()) else {
+            return Err(invalid());
+        };
         if fields.next().is_some() || frames == 0 || at < previous_end {
             return Err(invalid());
         }
-        previous_end = at.checked_add(frames).ok_or_else(invalid)?;
-        gaps.push((at, frames));
+        let end = at.checked_add(frames).ok_or_else(invalid)?;
+        match gaps.last_mut() {
+            Some(last) if at == previous_end => last.1 += frames,
+            _ => gaps.push((at, frames)),
+        }
+        previous_end = end;
     }
     Ok(gaps)
 }
@@ -812,6 +849,9 @@ impl Worker {
             } else {
                 self.take(&buffer);
                 self.fill_dropped();
+            }
+            while let Some(notice) = self.source.take_notice() {
+                self.emit_event(RecorderEvent::SourceNotice(notice));
             }
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}
@@ -1890,7 +1930,7 @@ mod gaps_integrity_tests {
     #[test]
     fn parses_valid_ordered_gap_ranges() {
         let (root, journal) = fixture("valid", Some(b"0 12\n12 3\n40 2\n"));
-        assert_eq!(read_gaps(&journal).unwrap(), [(0, 12), (12, 3), (40, 2)]);
+        assert_eq!(read_gaps(&journal).unwrap(), [(0, 15), (40, 2)]);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1902,6 +1942,8 @@ mod gaps_integrity_tests {
             ("zero", &b"10 0\n"[..]),
             ("overlap", &b"10 5\n14 2\n"[..]),
             ("overflow", &b"18446744073709551615 1\n"[..]),
+            ("long", &[b'1'; 1_000][..]),
+            ("blank", &b"\n10 2\n"[..]),
         ] {
             let (root, journal) = fixture(name, Some(contents));
             assert_eq!(

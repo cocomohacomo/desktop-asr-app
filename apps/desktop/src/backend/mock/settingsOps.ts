@@ -851,6 +851,33 @@ export function handleSettingsCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "ExportKeyBindings") {
+    mutators.emitAll([
+      {
+        type: "Notice",
+        level: "info",
+        code: "keyBindingsExported",
+        message: `キーの割り当てを書き出しました: ${command.path}`,
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
+  if (command.type === "ImportKeyBindings") {
+    // ファイルは読めないので、決まった中身を取り込んだことにする。
+    bundle.keyBindings = [{ action: "saveAs", keys: ["Ctrl+Shift+S"] }];
+    mutators.emitAll([
+      { type: "KeyBindingsChanged", bindings: structuredClone(bundle.keyBindings) },
+      {
+        type: "Notice",
+        level: "info",
+        code: "keyBindingsImported",
+        message: `キーの割り当てを取り込みました: ${command.path}`,
+      },
+    ]);
+    return { status: "accepted" };
+  }
+
   if (command.type === "ImportSettings") {
     mutators.emitAll([
       {
@@ -859,6 +886,7 @@ export function handleSettingsCommand(
         code: "settingsImported",
         message: `設定を取り込みました: ${command.path}`,
       },
+      { type: "DisplaySettingsImported", display: '{"lineHeight":2,"ui":{"bodySize":20}}' },
       { type: "AsrSettingsChanged", settings: structuredClone(bundle.asr) },
       { type: "FeatureStates", features: structuredClone(bundle.features) },
     ]);
@@ -870,10 +898,10 @@ export function handleSettingsCommand(
 
 /** コアの `key_bindings::check` と同じ規則（操作の重複・キーの競合）。 */
 function keyBindingsProblem(bindings: KeyBinding[]): string | null {
-  if (bindings.length > 64) return "割り当ては 64 個までです。";
+  if (bindings.length > 256) return "割り当ては 256 個までです。";
   const actions = new Set<string>();
-  const keys = new Map<string, string>();
   for (const b of bindings) {
+    const keys = new Set<string>();
     if (!b.action || [...b.action].length > 64)
       return "操作の名前が正しくありません。";
     if (actions.has(b.action)) return `操作「${b.action}」が二度あります。`;
@@ -883,11 +911,8 @@ function keyBindingsProblem(bindings: KeyBinding[]): string | null {
       const normalized = key.trim().toLowerCase();
       if (!normalized || [...key].length > 64)
         return "キーの表記が正しくありません。";
-      const other = keys.get(normalized);
-      if (other) {
-        return `「${key}」は「${other}」と「${b.action}」の両方に割り当てられています。`;
-      }
-      keys.set(normalized, b.action);
+      if (keys.has(normalized)) return `「${key}」が「${b.action}」に二度あります。`;
+      keys.add(normalized);
     }
   }
   return null;

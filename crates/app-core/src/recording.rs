@@ -34,6 +34,8 @@ pub struct RecordingSession {
     pub device: Option<String>,
     pub captured: u64,
     pub persisted: u64,
+    /// 最後に状態として知らせた取得済みの位置（まだなら `None`）。
+    pub reported: Option<u64>,
     pub persistence_failed: bool,
     pub phase: RecordingPhase,
     /// デバイスが使えなくなって一時停止し、自動の再開を待っている。
@@ -42,6 +44,8 @@ pub struct RecordingSession {
     pub overrun_reported: bool,
     /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
     pub job: Option<JobId>,
+    /// Web会議（マイクと PC の音を左右に分けて録る）。
+    pub meeting: bool,
 }
 
 impl RecordingSession {
@@ -61,6 +65,8 @@ pub struct RecordingStart {
     pub sample_rate: u32,
     pub channels: u16,
     pub device: Option<String>,
+    /// Web会議（マイクと PC の音を左右に分けて録る）。
+    pub meeting: bool,
 }
 
 impl Core {
@@ -116,8 +122,10 @@ impl Core {
             sample_rate: start.sample_rate,
             channels: start.channels,
             device: start.device,
+            meeting: start.meeting,
             captured: 0,
             persisted: 0,
+            reported: None,
             persistence_failed: false,
             overrun_reported: false,
             phase: RecordingPhase::Recording,
@@ -255,6 +263,9 @@ impl Core {
     }
 
     /// 取得済み・永続化済みの境界が進んだ。
+    ///
+    /// 細かい進みは `StreamEvent::RecordingHead` で届く。状態の全体は最初と、音声
+    /// 1 秒ごとに 1 回だけ知らせ、長い録音のあいだ画面へ送り続ける通知を抑える。
     pub fn recording_progress(&mut self, captured: u64, persisted: u64) -> Vec<CoreEvent> {
         let Some(session) = &mut self.recording else {
             return Vec::new();
@@ -264,6 +275,14 @@ impl Core {
         }
         session.captured = captured;
         session.persisted = persisted;
+        let interval = u64::from(session.sample_rate);
+        if session
+            .reported
+            .is_some_and(|at| captured.saturating_sub(at) < interval)
+        {
+            return Vec::new();
+        }
+        session.reported = Some(captured);
         vec![self.status_event()]
     }
 
@@ -388,6 +407,7 @@ impl Core {
         let Some(session) = self.recording.take() else {
             return Vec::new();
         };
+        let meeting = session.meeting;
         let track = AudioTrack {
             source: audio::AudioSource::file(session.path),
             sample_rate: audio.format.sample_rate,
@@ -396,6 +416,7 @@ impl Core {
             asr_samples: None,
         };
         self.set_audio(Some(track));
+        self.recognition.audio_meeting = meeting;
         // 書けなかった末尾は捨てない: アクターがジャーナルごと持ち、書けるまで書き足しを試す。
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
@@ -536,6 +557,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 2,
             device: None,
+            meeting: false,
         };
         let (_, events) = core.begin_recording(start, false).unwrap();
         let audio = snapshot_audio(&events).expect("録音の音声");
@@ -594,5 +616,33 @@ mod tests {
         core.audio_tail = Some(1);
         core.set_audio(None);
         assert!(core.audio_tail.is_none());
+    }
+
+    /// 録音の進みで状態の全体を送り続けない（長い録音で画面側の通知が積み重なる）。
+    #[test]
+    fn recording_progress_reports_the_status_once_per_second() {
+        let mut core = Core::new(
+            TranscriptDocument::empty(SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(SequentialIdSource::default()),
+        );
+        let start = super::RecordingStart {
+            path: "rec.journal".into(),
+            sample_rate: 16_000,
+            channels: 2,
+            device: None,
+            meeting: false,
+        };
+        core.begin_recording(start, false).unwrap();
+        // 100 ミリ秒ごとに 10 秒分。
+        let sent: usize = (1..=100)
+            .map(|i| core.recording_progress(i * 1_600, i * 1_600).len())
+            .sum();
+        assert_eq!(sent, 10);
+        // 送らなかった分も、次に送る状態には入る。
+        assert_eq!(
+            core.status().recording.captured_until,
+            Some(contract::SamplePos(160_000))
+        );
     }
 }

@@ -1,0 +1,110 @@
+//! 音声の前後の切り取り（`TrimAudio`, ADR-0003 §7.3）。
+//!
+//! 切り取りは「残す範囲」として持ち、保存するまで音声・本文・時刻は変えない（元に戻せる）。保存では、
+//! 残す範囲だけの音声と文書を書き、書けたら開いている文書も書いたものに替える。切り取る前には戻せない
+//! ので、利用者が指示した保存でだけ行う（自動保存・認識の前の保存では行わない）。
+
+use contract::{CommandResult, RejectCode, SamplePos, SampleSpan, TrimView, TrimmedText};
+use domain::{SampleRange, trim};
+
+use crate::core::{Core, Outcome, reject};
+use crate::speakers::SpeakerOp;
+
+const TRIM_PENDING: &str = "音声の前後の切り取りがまだ保存されていません。先に保存してください（保存すると、切り取った音声は戻せません）。";
+
+impl Core {
+    /// 保存すると切り取る、残す範囲。
+    pub fn trim(&self) -> Option<SampleRange> {
+        self.trim
+    }
+
+    /// 切り取りを保存していないので、今の音声の全体を使う操作は断る。
+    pub(crate) fn trim_rejection(&self) -> Option<CommandResult> {
+        let pending = self.trim.is_some();
+        pending.then(|| CommandResult::rejected(RejectCode::UnsavedChanges, TRIM_PENDING))
+    }
+
+    /// 切り取った音声を保存している（時刻が変わるので、認識を始めない）。
+    pub(crate) fn saving_trim(&self) -> bool {
+        self.trim.is_some() && self.project.is_saving()
+    }
+
+    /// 利用者が始めた認識・録音の最中か（裏の再認識は含めない）。
+    fn listening(&self) -> bool {
+        self.recording.is_some()
+            || (self.recognition.job.is_some() && !self.recognition.text.is_background())
+    }
+
+    /// `ops` に、今は変えられない切り取りが含まれる（元に戻す・やり直し）。
+    pub(crate) fn trim_blocked(&self, ops: &[SpeakerOp]) -> bool {
+        let trims = ops.iter().any(|op| matches!(op, SpeakerOp::Trimmed { .. }));
+        trims && self.listening()
+    }
+
+    pub(crate) fn trim_audio(&mut self, keep: Option<SampleSpan>) -> Outcome {
+        if let Some(rejection) = self.saving_rejection() {
+            return (rejection, Vec::new());
+        }
+        if self.listening() {
+            return reject(
+                RejectCode::Locked,
+                "録音中・認識中は音声を切り取れません。終わってからやり直してください。",
+            );
+        }
+        let Some(audio) = &self.recognition.audio else {
+            return reject(RejectCode::FeatureUnavailable, "切り取る音声がありません。");
+        };
+        let after = match keep {
+            None => None,
+            Some(SampleSpan { start, end }) => {
+                let shortest = u64::from(audio.sample_rate / 2).max(1);
+                let range = SampleRange::new(start.0, end.0.min(audio.frames));
+                let Some(range) = range.filter(|r| r.len() >= shortest) else {
+                    return reject(
+                        RejectCode::NoValidTime,
+                        "残す音声が短すぎます。0.5 秒以上残してください。",
+                    );
+                };
+                (range.len() < audio.frames).then_some(range)
+            }
+        };
+        let before = self.trim;
+        if after == before {
+            return (CommandResult::Accepted, Vec::new());
+        }
+        let label = if after.is_some() {
+            "前後の切り取り"
+        } else {
+            "切り取りをやめる"
+        };
+        self.record_speaker_ops(label, SpeakerOp::Trimmed { before, after })
+    }
+
+    /// 画面に見せる切り取り: 残す範囲と、保存すると消える本文。
+    pub(crate) fn trim_view(&self) -> Option<TrimView> {
+        let keep = self.trim?;
+        let text = |segment_id, start: usize, end: usize| TrimmedText {
+            segment_id,
+            start: u32::try_from(start).unwrap_or(u32::MAX),
+            end: u32::try_from(end).unwrap_or(u32::MAX),
+        };
+        let mut discarded = Vec::new();
+        for segment in self.document().segments() {
+            let len = segment.len();
+            let kept = trim::kept_text(segment, keep).unwrap_or(len..len);
+            for part in [0..kept.start, kept.end..len] {
+                if !part.is_empty() {
+                    let id = contract::Id16(segment.id().to_string());
+                    discarded.push(text(id, part.start, part.end));
+                }
+            }
+        }
+        Some(TrimView {
+            keep: SampleSpan {
+                start: SamplePos(keep.start().0),
+                end: SamplePos(keep.end().0),
+            },
+            discarded,
+        })
+    }
+}

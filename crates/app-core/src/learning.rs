@@ -66,6 +66,8 @@ pub(crate) fn suggest(before: &str, after: &str) -> Option<(String, String)> {
     let length = term.chars().count();
     if !(2..=MAX_TEXT_CHARS).contains(&length)
         || term == wrong
+        // 文字を足しただけでは、直した語が分からない。
+        || wrong.trim().is_empty()
         || wrong.chars().count() > MAX_TEXT_CHARS
         || wrong.chars().any(char::is_control)
     {
@@ -178,6 +180,7 @@ mod tests {
     fn ignores_kana_punctuation_and_deletions() {
         assert_eq!(s("行きました", "行った"), None);
         assert_eq!(s("はい、そう", "はい。そう"), None);
+        assert_eq!(s("今日はの話", "今日は数学の話"), None, "書き足し");
         assert_eq!(s("えー会議", "会議"), None, "言いよどみの削除");
         assert_eq!(s("同じ", "同じ"), None);
         assert_eq!(s("ア", "イ"), None, "1 文字");

@@ -5,6 +5,7 @@ import {
   graphemeOffsetFromCodeUnit,
   graphemeSlice,
   graphemes,
+  textLines,
 } from "./textOffsets.ts";
 
 describe("grapheme-safe text offsets", () => {
@@ -37,5 +38,13 @@ describe("grapheme-safe text offsets", () => {
 
   it("clamps invalid negative offsets safely", () => {
     expect(graphemeOffsetFromCodeUnit("abc", -1)).toBe(0);
+  });
+});
+
+describe("textLines（複数行の貼り付け）", () => {
+  it("CRLF・空の行・空白だけの行を除いて行に分ける", () => {
+    expect(textLines("一\r\n\r\n　\n二\n")).toEqual(["一", "二"]);
+    expect(textLines(" ")).toEqual([" "]);
+    expect(textLines("\r\n")).toEqual([]);
   });
 });

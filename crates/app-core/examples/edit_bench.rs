@@ -135,6 +135,7 @@ fn bench(segment_count: u32) {
             &Command::MergeSegments {
                 base_doc_revision: rev,
                 segment_ids: ids,
+                join_chunks: None,
             },
         ));
     }

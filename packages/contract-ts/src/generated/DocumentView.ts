@@ -4,6 +4,7 @@ import type { ChunkView } from "./ChunkView";
 import type { RecognitionLock } from "./RecognitionLock";
 import type { SegmentView } from "./SegmentView";
 import type { SpeakerView } from "./SpeakerView";
+import type { TrimView } from "./TrimView";
 
 /**
  * 文書全体。オープン時・再同期時に `DocumentSnapshot` で送る。
@@ -24,4 +25,8 @@ segments: Array<SegmentView>, speakers: Array<SpeakerView>,
 /**
  * 再認識中の対象（編集・再生禁止）。
  */
-locks: Array<RecognitionLock>, };
+locks: Array<RecognitionLock>, 
+/**
+ * 保存すると廃棄する、音声の前後の切り取り。
+ */
+trim?: TrimView, };

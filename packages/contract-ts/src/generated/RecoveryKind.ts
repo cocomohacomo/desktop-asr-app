@@ -3,4 +3,4 @@
 /**
  * 復旧できるものの種類。
  */
-export type RecoveryKind = "recording" | "edits";
+export type RecoveryKind = "recording" | "edits" | "recordingWithEdits";

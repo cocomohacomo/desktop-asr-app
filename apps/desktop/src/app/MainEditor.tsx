@@ -1,107 +1,94 @@
-import { ExportDialog, type ExportChoice } from "../components/ExportDialog.tsx";
-import { downloadBytes } from "./download.ts";
+import { ExportDialog } from "../components/ExportDialog.tsx";
 import type {
-  ChangeRecordView,
+  Command,
+  CommandResult,
   LeftoverView,
   RecordingState,
   RecoveryView,
 } from "@desktop-asr/contract";
-import { Mic, Pause, PictureInPicture2, Play, Square } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Backend } from "../backend/index.ts";
 import { AppHeader, toggleThemeMode, type HeaderSaveState } from "../components/AppHeader.tsx";
 import { NoteDialog } from "../components/NoteDialog.tsx";
 import { ChangeHistoryDialog } from "../components/ChangeHistoryDialog.tsx";
-import { toChangeCsv } from "./changeHistory.ts";
-import { getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
-import { emptiedSegments, replaceOps } from "./replaceText.ts";
+import { BODY_SIZE_MAX, BODY_SIZE_MIN, getUiPrefs, updateUiPrefs, useUiPrefs } from "./uiPrefs.ts";
 import { AsrSettingsPane } from "../components/AsrSettingsPane.tsx";
-import { activeSource } from "../components/RecordingSourcePicker.tsx";
 import { ShortcutBar } from "../components/ShortcutBar.tsx";
+import type { SettingsPathKind } from "./pathKinds.ts";
 import { nextRecordingNote } from "./recordingStatus.ts";
 import { loadLineHeight, saveLineHeight } from "./lineHeight.ts";
 import { loadPartialRate, savePartialRate } from "./typewriter.ts";
 import { loadPref, savePref } from "./localPref.ts";
 import { saveTimelineZoom } from "./timelineView.ts";
-import { nextInOrder, reviewQueues } from "./editAssist.ts";
-
-import { SHOW_SPEAKERS_KEY } from "./displayPrefs.ts";
+import { SHOW_SPEAKERS_KEY, useDisplayImported } from "./displayPrefs.ts";
 import { SettingsPanel } from "../components/SettingsPanel.tsx";
-import { Button } from "../components/Button.tsx";
-import { IconButton } from "../components/IconButton.tsx";
-import { PlaybackControls } from "../components/PlaybackControls.tsx";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner.tsx";
 import { RecoverySummary } from "../components/RecoverySummary.tsx";
-import { EXPORT_FORMATS, buildExport, clipboardText, speakerBlocks, toSpeakerText } from "./transcriptExport.ts";
 import { AsrJobsBar } from "../components/AsrJobsBar.tsx";
-import { RecognitionButton } from "../components/RecognitionButton.tsx";
-import { StatusBar, type StatusBarProps } from "../components/StatusBar.tsx";
 import { LeaderLines } from "../components/LeaderLines.tsx";
 import { Timeline, type TimelineApi } from "../components/Timeline.tsx";
-import { CaretMenu } from "../components/CaretMenu.tsx";
-import { FindBar, matchRange } from "../components/FindBar.tsx";
-import { CommandMenu } from "../components/CommandMenu.tsx";
+import { TrimBar } from "../components/TrimBar.tsx";
+import { FindBar } from "../components/FindBar.tsx";
+import type { BodyEditAction } from "../components/CommandMenu.tsx";
+import { EditorCommandMenu } from "../components/EditorCommandMenu.tsx";
+import { EmptyTranscript } from "../components/EmptyTranscript.tsx";
+import { EditorHeaderControls } from "../components/EditorHeaderControls.tsx";
 import { SpeakerManager } from "../components/SpeakerManager.tsx";
 import { VoiceprintDialog } from "../components/VoiceprintDialog.tsx";
-import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
-import { primarySpeakerLabel } from "./speakerText.ts";
-import { findMatches, stepMatch } from "./findInText.ts";
-import { segmentSpeakerKey } from "./paragraphs.ts";
-import {
-  planSpeakerRename,
-  type SpeakerChange,
-  type SpeakerRenamePlan,
-} from "./speakerRename.ts";
+import { buildParagraphs } from "./paragraphs.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { ProjectInfoDialog } from "../components/ProjectInfoDialog.tsx";
 import { emptyMetadata, projectFacts } from "./projectMetadata.ts";
-import {
-  hasLoopPoints,
-  nextLoopMode,
-  segmentAt,
-} from "./playbackMode.ts";
-import { Transcript } from "../components/Transcript.tsx";
+import { Transcript, type TranscriptApi } from "../components/Transcript.tsx";
+import type { HistoryDirection, SelectionRecognition } from "./bodyEditing.ts";
 import { loadTimelineZoom } from "./timelineView.ts";
-import {
-  editorStateLabel,
-  nextSaveBanner,
-  SAVE_BANNER_TEXT,
-  type SaveBanner,
-  type SaveSnapshot,
-} from "./editorState.ts";
-import { formatClock, formatShort } from "./format.ts";
+import type { BodySelection } from "./documentSelection.ts";
 import { graphemeSlice } from "./textOffsets.ts";
 import type { NoticeAction } from "./noticeGuide.ts";
 import { ShortcutBindingsContext } from "./shortcutHints.tsx";
-import transcriptStyles from "../components/Transcript.module.css";
 import styles from "./MainEditor.module.css";
-import { decideEditKey } from "./editKeyPolicy.ts";
+import { decideEditKey, keyInput } from "./editKeyPolicy.ts";
 import {
-  keysLabel,
   resolveBindings,
+  isBrowserKey,
   isCleanSegmentTarget,
+  isRedoableTarget,
   isCommandCombo,
   isTypingTarget,
+  REPEATABLE,
+  comboFromEvent,
   shortcutActionFromEvent,
-  speakerDigitFromEvent,
+  speakerNumber,
+  shortcutActionOf,
+  type AppAction,
   type ShortcutAction,
 } from "./keyboardShortcuts.ts";
+import { hasLoopPoints } from "./playbackMode.ts";
+import { nearestSuggestion, segmentCommands } from "./segmentCommands.ts";
+import { primarySpeakerLabel } from "./speakerText.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
-import {
-  type StreamStore,
-  useStreamStore,
-  useStreamValue,
-} from "./useStreamVisuals.ts";
+import { voiceprintEnrollBlocker } from "./voiceprintEligibility.ts";
+import { exportCommands, type AskExportPath } from "./exportCommands.ts";
+import { EditorStatusItems, PlayingHighlight, StreamStatusBar } from "./EditorStatus.tsx";
+import { SaveBannerView, useSaveBanner } from "./SaveBanner.tsx";
+import { useFindReplace } from "./useFindReplace.ts";
+import { openModal } from "./useModalFocus.ts";
+import { useSpaceKey } from "./useSpaceKey.ts";
+import { usePlaybackCommands } from "./usePlaybackCommands.ts";
+import { useProofreading } from "./useProofreading.ts";
+import { useSpeakerCommands } from "./useSpeakerCommands.ts";
+import { trimCommands } from "./trimCommands.ts";
+import { useCaretTime } from "./caretTime.ts";
+import { useStreamStore } from "./useStreamVisuals.ts";
 
 export interface MainEditorProps {
+  /** 確認が必要な知らせの件数（ステータスバーに出す）。 */
+  noticeBadge?: ReactNode;
   backend: Backend;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
-  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPath?: (kind: SettingsPathKind) => Promise<string | null>;
   /** 書き出し先を選ぶ（書き込める Backend のとき）。 */
-  askExportPath?: (
-    suggested: string,
-    filter: { label: string; extensions: readonly string[] },
-  ) => Promise<string | null>;
+  askExportPath?: AskExportPath;
   session: DocumentSession;
   versionNote?: string;
   onSave: () => void;
@@ -116,7 +103,24 @@ export interface MainEditorProps {
   onStartRecording?: () => void;
   /** 本文の未確定の入力をすべて確定する関数の置き場（保存・終了・画面の移動の前に使う）。 */
   commitDraftsRef: RefObject<(() => Promise<boolean>) | null>;
+  /** どの画面でも効く操作（開く・新規作成・ほかの画面への移動など）。 */
+  onAppCommand?: (action: AppAction) => void;
+  /** 切り取った音声があれば、確認して保存する（音声の全体を使う操作の前）。やめたら false。 */
+  settleTrim?: () => Promise<boolean>;
 }
+
+/** 段落の分かれ目だけが要る所で使う（話者名は見ない）。 */
+const PENDING_EDIT: CommandResult = {
+  status: "rejected",
+  code: "PendingEdit",
+  message: "入力を文書に入れられませんでした",
+};
+const TRIM_KEPT: CommandResult = {
+  status: "rejected",
+  code: "UnsavedChanges",
+  message: "切り取った音声を保存していません",
+};
+const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
  * APP-01〜07 Main Editor（v3.0: ヘッダー・縦タイムライン・引出線・段落の本文・ステータスバー）。
@@ -136,9 +140,13 @@ export function MainEditor({
   asrSettingsRequest = 0,
   onStartRecording,
   commitDraftsRef,
+  noticeBadge,
+  onAppCommand,
+  settleTrim = () => Promise.resolve(true),
 }: MainEditorProps) {
   // 再生位置・入力レベルは使う部品だけが購読する（毎フレームの全体再描画を避ける）。
   const stream = useStreamStore(backend);
+  const caretTime = useCaretTime(backend, session.document);
   // 認識設定と情報は右上の歯車のメニュー（設定のパネル）にまとめる。
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 知らせの「認識設定を開く」（C1）: 設定のパネルを開く。
@@ -165,9 +173,12 @@ export function MainEditor({
     x: number;
     y: number;
     segmentIds: string[];
+    /** 文字を選んで開いた。 */
+    ranged: boolean;
+    pointer: boolean;
   } | null>(null);
   /** メニューを開く前の本文の選択（閉じたら戻す）。 */
-  const savedRange = useRef<Range | null>(null);
+  const savedRange = useRef<BodySelection | null>(null);
   const [speakerManagerOpen, setSpeakerManagerOpen] = useState(false);
   /** メニューから開く確認（結合・声紋登録）。メニューを閉じても残す。 */
   const [confirmMerge, setConfirmMerge] = useState<string[] | null>(null);
@@ -175,24 +186,11 @@ export function MainEditor({
     segmentId: string;
     displayName: string;
   } | null>(null);
-  /** 名前欄を開く依頼（F2）と、一括で変えるかの確認。 */
+  /** 名前欄を開く依頼（F2）。 */
   const [nameEditRequest, setNameEditRequest] = useState<{
     segmentId: string;
     nonce: number;
   } | null>(null);
-  const [pendingRename, setPendingRename] = useState<{
-    plan: Extract<SpeakerRenamePlan, { kind: "ask" }>;
-    segmentIds: string[];
-  } | null>(null);
-  /** 本文内の検索（Ctrl+F）。 */
-  const [find, setFind] = useState<{ open: boolean; query: string; index: number }>(
-    { open: false, query: "", index: -1 },
-  );
-  /** 検索の一致の一覧を開いているか（ヘッダーの検索ボタン・Ctrl+Shift+F で開く）。 */
-  const [findList, setFindList] = useState(false);
-  const findInputRef = useRef<HTMLInputElement>(null);
-  /** 置換（Ctrl+H）。 */
-  const [replace, setReplace] = useState({ open: false, text: "", register: false });
   /** 見出し・メモを編集している発話。 */
   const [noteFor, setNoteFor] = useState<string | null>(null);
   /** 変更履歴のダイアログ（segmentId が null なら全体）。 */
@@ -200,24 +198,6 @@ export function MainEditor({
   const openHistory = (segmentId: string | null) => {
     setHistoryFor({ segmentId });
     void session.run({ type: "GetChangeHistory", segmentId });
-  };
-  const exportHistoryCsv = async (records: ChangeRecordView[]) => {
-    const title = (session.project?.name ?? "無題").replace(/\.vdoc$/i, "");
-    const fileName = `${title}_変更履歴.csv`;
-    const data = new TextEncoder().encode(toChangeCsv(records));
-    if (backend.writeFile && askExportPath) {
-      const path = await askExportPath(fileName, { label: "CSV", extensions: ["csv"] });
-      if (!path) return;
-      try {
-        await backend.writeFile(path, data);
-        session.notify(`変更履歴を書き出しました: ${path}`);
-      } catch {
-        session.notify("書き出せませんでした", "error");
-      }
-      return;
-    }
-    downloadBytes(fileName, data, "text/csv");
-    session.notify(`変更履歴をダウンロードしました: ${fileName}`);
   };
   const uiPrefs = useUiPrefs();
   // 開いたプロジェクトに中断された認識が残っていないか、コアに確かめる（復旧候補の一覧が届く）。
@@ -233,49 +213,24 @@ export function MainEditor({
     setFocusSegmentId(null);
     queueMicrotask(() => setFocusSegmentId(segmentId));
   };
+  /** 本文のその発話へ移り、操作の対象にする。 */
+  const goTo = (segmentId: string) => {
+    jumpToSegment(segmentId);
+    setActiveSegmentId(segmentId);
+  };
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  /** 書き出し: 文字起こしを形式に直し、保存先へ書く（書けない Backend はブラウザのダウンロード）。 */
-  const runExport = async ({ format, options }: ExportChoice) => {
-    setExportOpen(false);
-    const doc = session.document;
-    if (!doc) return;
-    const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
-    const title = session.project?.name ?? "無題";
-    const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
-    if (format === "wav") {
-      // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
-      const path = await askExportPath?.(fileName, { label: meta.label, extensions: [meta.ext] });
-      if (path) void session.run({ type: "ExportAudio", path });
-      return;
-    }
-    const data = buildExport(format, {
-      title,
-      segments: doc.segments,
-      names: new Map(doc.speakers.map((s) => [s.id, s.name] as const)),
-      rate: doc.audio?.sampleRate ?? 16_000,
-      options,
-      subtitle: getUiPrefs().subtitle,
-    });
-    if (backend.writeFile && askExportPath) {
-      const path = await askExportPath(fileName, { label: meta.label, extensions: [meta.ext] });
-      if (!path) return;
-      try {
-        await backend.writeFile(path, data);
-        session.notify(`${meta.label}を書き出しました: ${path}`);
-      } catch {
-        session.notify("書き出せませんでした", "error");
-      }
-      return;
-    }
-    downloadBytes(fileName, data, meta.mime);
-    session.notify(`${meta.label}をダウンロードしました: ${fileName}`);
-  };
   const [partialRate, setPartialRate] = useState(loadPartialRate);
   const [lineHeight, setLineHeight] = useState(loadLineHeight);
+  useDisplayImported(() => {
+    setShowSpeakers(loadPref(SHOW_SPEAKERS_KEY) !== "0");
+    setTimelineZoom(loadTimelineZoom());
+    setPartialRate(loadPartialRate());
+    setLineHeight(loadLineHeight());
+  });
   const [recordingNote, setRecordingNote] = useState<string | null>(null);
   const recordingState = session.status?.recording.state ?? null;
   const previousRecording = useRef<RecordingState | null>(null);
@@ -290,30 +245,36 @@ export function MainEditor({
     [session.keyBindings],
   );
   const [editingDraft, setEditingDraft] = useState(false);
-  /** 元に戻す。未確定の入力があれば先に確定し、その入力から戻す（やり直しで復元できる）。 */
-  const undo = async () => {
-    if (commitDraftsRef.current && !(await commitDraftsRef.current())) return;
-    await session.run({ type: "Undo" });
+  /** 本文の選択・履歴の操作（Transcript が渡す）。 */
+  const textApi = useRef<TranscriptApi | null>(null);
+  const runHistory = (direction: HistoryDirection) => textApi.current?.history(direction);
+  /** 打っている途中の文字を文書へ入れる。断られたら false。 */
+  const commitDrafts = async () => (await commitDraftsRef.current?.()) ?? true;
+  /** 発話を対象にする操作。打っている途中の文字を先に文書へ入れ、最新の版に対して送る。 */
+  const runOnText = async (
+    command: Extract<Command, { baseDocRevision: number }>,
+    /** 入力を文書に入れ終え、送る直前。 */
+    onSend?: () => void,
+  ): Promise<CommandResult> => {
+    if (!(await commitDrafts())) return PENDING_EDIT;
+    const baseDocRevision = latestDocument.current?.docRevision ?? command.baseDocRevision;
+    onSend?.();
+    return session.run({ ...command, baseDocRevision });
   };
-  const [saveBanner, setSaveBanner] = useState<SaveBanner | null>(null);
-  const previousSave = useRef<SaveSnapshot | undefined>(undefined);
-  const saveState = session.status?.save.state;
-  const lastSavedAt = session.status?.save.lastSavedAt;
-  useEffect(() => {
-    if (saveState === undefined) return;
-    // 失敗の理由は保存状態と同じ更新で届く（前回の失敗の通知と取り違えない, R-14）。
-    const failureReason = session.status?.save.failure?.message ?? null;
-    const next = { state: saveState, lastSavedAt };
-    setSaveBanner((current) =>
-      nextSaveBanner(
-        current,
-        previousSave.current,
-        next,
-        failureReason,
-      ),
-    );
-    previousSave.current = next;
-  }, [saveState, lastSavedAt, session.status?.save.failure?.message]);
+  /**
+   * 発話を編集できなくする・差し替える操作（認識・再認識・復旧）。打っている途中の文字を先に文書へ入れる
+   * （始まった後では入れられず、結果で発話が替わると失われる）。
+   */
+  const runAfterDrafts = async (command: Command): Promise<CommandResult> => {
+    const replaces =
+      command.type === "StartRecognition" ||
+      command.type === "ReRecognizeRange" ||
+      command.type === "RequestReRecognition" ||
+      command.type === "RecoverAsrJournal";
+    if (replaces && !(await commitDrafts())) return PENDING_EDIT;
+    if (command.type === "StartRecognition" && !(await settleTrim())) return TRIM_KEPT;
+    return session.run(command);
+  };
   // 一時停止中も録音の扱い（取り込み・認識はできない）。
   const paused = recordingState === "paused";
   // マイクを失って開き直している間は再開できない（開けたら音で自動再開）。
@@ -342,8 +303,6 @@ export function MainEditor({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-
-  const playing = session.playback?.mode === "playing";
   const recognitionDisabledReason = readOnly
     ? (session.project?.readOnly ?? "読み取り専用です")
     : engineUnavailable
@@ -358,112 +317,15 @@ export function MainEditor({
               ? "音声がありません（先に取り込むか録音してください）"
               : undefined;
 
-  const headerActions = (
-    <>
-      <IconButton
-        icon={recording ? Square : Mic}
-        label={
-          recording
-            ? "録音を止める（止めた後は新しい文書で録音します。続けて録るには一時停止）"
-            : `${hasContent ? "新しい文書で" : ""}録音を始める（${
-                activeSource(session.inputDevices).kind === "loopback"
-                  ? "PC の音"
-                  : "マイク"
-              }）`
-        }
-        outlined
-        tone="recording"
-        pressed={recording}
-        disabled={readOnly || (!recording && (asrRunning || saving))}
-        onClick={() => {
-          if (recording) void session.run({ type: "StopRecording" });
-          else if (onStartRecording) onStartRecording();
-          else void session.run({ type: "StartRecording" });
-        }}
-      />
-      {recording && (
-        <IconButton
-          icon={paused ? Play : Pause}
-          label={paused ? "録音を再開する" : "録音を一時停止する"}
-          outlined
-          tone="recording"
-          pressed={paused}
-          disabled={paused && waitingDevice}
-          onClick={() =>
-            void session.run({
-              type: paused ? "ResumeRecording" : "PauseRecording",
-            })
-          }
-        />
-      )}
-      {backend.openRecorderWindow && (
-        <IconButton
-          icon={PictureInPicture2}
-          label="録音のミニウィンドウを開く（常に手前に表示）"
-          onClick={() => void backend.openRecorderWindow?.()}
-        />
-      )}
-      <RecognitionButton
-        asr={session.status?.asr}
-        disabledReason={recognitionDisabledReason}
-        startKeys={keysLabel(bindings, "startRecognition")}
-        onCommand={session.run}
-      />
-      <PlaybackControls
-        playback={session.playback}
-        onCommand={session.run}
-        onTogglePlay={() => togglePlay()}
-        onSeekBy={(seconds) => seekBy(seconds)}
-        onSetPoint={(point) => void setLoopPoint(point)}
-        sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-        disabled={!hasAudio}
-        keys={{
-          play: bindings.togglePlayback[0],
-          loop: bindings.cyclePlaybackMode[0],
-          back: bindings.seekBack[0],
-          forward: bindings.seekForward[0],
-          a: bindings.setLoopA[0],
-          b: bindings.setLoopB[0],
-        }}
-      />
-    </>
-  );
-
   const saveStateView: HeaderSaveState =
     session.status?.save.state === "saving"
       ? "saving"
       : session.status?.save.state === "failed"
         ? "failed"
-        : session.status?.save.state === "dirty"
+        : session.status?.save.state === "dirty" || editingDraft
           ? "dirty"
           : "saved";
   const segments = session.document?.segments ?? [];
-  const reviewIds = useMemo(() => {
-    const queues = reviewQueues(segments);
-    const ids = new Set(Object.values(queues).flat());
-    return segments.filter((s) => ids.has(s.id)).map((s) => s.id);
-  }, [segments]);
-  const goNextReview = () => {
-    const next = nextInOrder(
-      segments.map((s) => s.id),
-      reviewIds,
-      activeSegmentId,
-    );
-    if (next) {
-      jumpToSegment(next);
-      setActiveSegmentId(next);
-    }
-  };
-
-  const goPrevReview = () => {
-    const order = segments.map((s) => s.id).reverse();
-    const prev = nextInOrder(order, [...reviewIds].reverse(), activeSegmentId);
-    if (prev) {
-      jumpToSegment(prev);
-      setActiveSegmentId(prev);
-    }
-  };
-
   // ---- ショートカットの対象と操作（段階 7）----
   /** 対象の発話: 本文の範囲選択 → 段落名で選んだ発話 → キャレットの発話。 */
   const targetSegmentIds = (): string[] => {
@@ -486,91 +348,98 @@ export function MainEditor({
 
   const latestDocument = useRef(session.document);
   latestDocument.current = session.document;
-  const assignSpeaker = (segmentIds: string[], speakerId: string | null) => {
-    const doc = latestDocument.current;
-    if (!doc || readOnly || saving || segmentIds.length === 0) return;
-    void session.run({
-      type: "AssignSpeaker",
-      baseDocRevision: doc.docRevision,
-      target: { kind: "segments", segmentIds },
-      speakerId,
+  const locked = readOnly || saving;
+  const {
+    assignSpeaker,
+    createAndAssign,
+    applySpeakerChange,
+    renameParagraph,
+    pendingRename,
+    closeRename,
+  } = useSpeakerCommands({ latestDocument, locked, run: session.run, runOnText });
+  const spaceHeld = useRef(false);
+  const playback = usePlaybackCommands({
+    session,
+    stream,
+    segments,
+    activeSegmentId,
+    caretPosition: () => textApi.current?.caretPosition() ?? Promise.resolve(null),
+    spaceHeld,
+  });
+  const { playing } = playback;
+  const proofreading = useProofreading({
+    segments,
+    activeSegmentId,
+    latestDocument,
+    locked,
+    goTo,
+    runOnText,
+    notify: session.notify,
+  });
+  const paragraphs = useMemo(() => buildParagraphs(segments, NO_NAMES), [segments]);
+  const find = useFindReplace({
+    session,
+    segments,
+    paragraphs,
+    latestDocument,
+    activeSegmentId,
+    textApi,
+    replaceBlocked: readOnly ? "読み取り専用です" : saving ? "保存中です" : null,
+  });
+  const exporting = exportCommands({
+    backend,
+    session,
+    askExportPath,
+    latestDocument,
+    commitDrafts,
+  });
+  const trimBlocked = readOnly
+    ? "読み取り専用です"
+    : recording
+      ? "録音中は切り取れません"
+      : asrRunning
+        ? "認識中は切り取れません"
+        : saving
+          ? "保存中です"
+          : hasAudio
+            ? null
+            : "音声がありません";
+  const { trimTo, runTrim } = trimCommands({
+    backend,
+    session,
+    blocked: trimBlocked,
+    latestDocument,
+    textApi,
+    commitDrafts,
+  });
+  /** 書き出しの画面を開く。切り取った音声があれば、先に保存する。 */
+  const openExport = () => {
+    void commitDrafts().then(async (ok) => {
+      if (ok && (await settleTrim())) setExportOpen(true);
     });
   };
-
-  const createAndAssign = async (segmentIds: string[], name: string) => {
-    const created = await session.run({ type: "CreateSpeaker", name });
-    if (created.status === "rejected") return;
-    // 作った話者の id は文書の更新で届く。
-    for (let i = 0; i < 20; i += 1) {
-      const found = latestDocument.current?.speakers.findLast(
-        (s) => s.name === name,
-      );
-      if (found) {
-        assignSpeaker(segmentIds, found.id);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+  const saveBanner = useSaveBanner(session.status);
+  /** 本文を離れて開く操作（見出し・メモ、境界の調整）の前の選択。閉じたら戻す。 */
+  const leftAt = useRef<BodySelection | null>(null);
+  const leaveText = () => {
+    leftAt.current = textApi.current?.selection() ?? null;
   };
-
-  /** 名前欄での話者変更を送る（v3.0 §3.2）。 */
-  const applySpeakerChange = (segmentIds: string[], change: SpeakerChange) => {
-    const doc = latestDocument.current;
-    if (!doc || readOnly || saving) return;
-    if (change.type === "assign") assignSpeaker(segmentIds, change.speakerId);
-    else if (change.type === "createAssign") void createAndAssign(segmentIds, change.name);
-    else if (change.type === "rename") {
-      void session.run({ type: "RenameSpeaker", speakerId: change.speakerId, name: change.name });
-    } else {
-      void session.run({
-        type: "MergeSpeakers",
-        baseDocRevision: doc.docRevision,
-        sourceId: change.sourceId,
-        targetId: change.targetId,
-      });
-    }
+  const returnToText = (segmentId: string | null) => {
+    const selection = leftAt.current;
+    leftAt.current = null;
+    if (selection && (!segmentId || selection.focus.segmentId === segmentId)) {
+      queueMicrotask(() => textApi.current?.select(selection));
+    } else if (segmentId) queueMicrotask(() => jumpToSegment(segmentId));
   };
   /** 確認のあと本文へ戻る（段落の先頭の発話へキャレット）。 */
   const backToText = (segmentId: string | undefined) => {
-    if (!segmentId) return;
-    jumpToSegment(segmentId);
-    setActiveSegmentId(segmentId);
+    if (segmentId) goTo(segmentId);
   };
-  const renameParagraph = (
-    segmentIds: string[],
-    original: string | null | "mixed",
-    name: string,
-  ) => {
-    const doc = latestDocument.current;
-    if (!doc) return;
-    const plan = planSpeakerRename({
-      speakers: doc.speakers,
-      segments: doc.segments,
-      paragraphIds: segmentIds,
-      original,
-      name,
-    });
-    if (plan.kind === "apply") applySpeakerChange(segmentIds, plan.change);
-    else if (plan.kind === "ask") setPendingRename({ plan, segmentIds });
-  };
-
-  /** その発話の先頭から再生する（ループのしかたはそのまま）。 */
-  const playFromSegment = async (segmentId: string | null) => {
-    const segment = segments.find((s) => s.id === segmentId) ?? segments[0];
-    if (!segment || !hasAudio) return;
-    const loop = await session.run({ type: "SetLoopSegment", segmentId: segment.id });
-    if (loop.status === "rejected") return;
-    await session.run({ type: "Seek", position: segment.start });
-    if (session.playback?.mode !== "playing") {
-      await session.run({ type: "SetPlaybackMode", mode: "playing" });
-    }
-  };
-
-  const openCaretMenu = () => {
+  const openCaretMenu = (at?: { x: number; y: number }) => {
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-    savedRange.current = range?.cloneRange() ?? null;
+    savedRange.current = textApi.current?.selection() ?? null;
     let rect = range?.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
       const host = activeSegmentId
@@ -578,385 +447,323 @@ export function MainEditor({
         : null;
       rect = host?.getBoundingClientRect() ?? new DOMRect(240, 120, 0, 0);
     }
+    const ids = targetSegmentIds();
+    // 右クリックは、押した所の発話を対象にする（話者名で選んだ発話の上なら、その選択のまま）。
+    const pressed = at && selection?.isCollapsed ? savedRange.current?.focus.segmentId : undefined;
     setCaretMenu({
-      x: rect.left,
-      y: rect.bottom,
-      segmentIds: targetSegmentIds(),
+      x: at?.x ?? rect.left,
+      y: at?.y ?? rect.bottom,
+      segmentIds: pressed && !ids.includes(pressed) ? [pressed] : ids,
+      ranged: savedRange.current !== null && selection?.isCollapsed === false,
+      pointer: at !== undefined,
     });
   };
 
-  /** メニューから開いた確認を閉じたあと、本文の選択に戻す。 */
+  /** メニューから開いた確認を閉じたあと、本文の選択に戻す。表示位置は動かさない。 */
   const resumeText = () => {
     const range = savedRange.current;
     savedRange.current = null;
-    queueMicrotask(() => restoreRange(range));
+    queueMicrotask(() => {
+      if (range) textApi.current?.select(range, false);
+    });
   };
 
   /** メニューを閉じて本文の選択に戻す。 */
   const closeCaretMenu = () => {
     setCaretMenu(null);
-    const range = savedRange.current;
-    savedRange.current = null;
-    queueMicrotask(() => restoreRange(range));
+    resumeText();
   };
 
-  const findMatchesList = useMemo(
-    () => findMatches(segments, find.query),
-    [find.query, segments],
-  );
-  const findResults = useMemo(() => {
-    if (!findList) return [];
-    const byId = new Map(segments.map((seg) => [seg.id, seg]));
-    const rate = session.document?.audio?.sampleRate ?? 16_000;
-    return findMatchesList.map((m) => {
-      const seg = byId.get(m.segmentId);
-      const text = seg?.text ?? "";
-      return {
-        time: seg ? formatShort(seg.start, rate) : "",
-        before: graphemeSlice(text, Math.max(0, m.from - 12), m.from),
-        hit: graphemeSlice(text, m.from, m.to),
-        after: graphemeSlice(text, m.to, m.to + 24),
-      };
-    });
-  }, [findList, findMatchesList, segments, session.document?.audio?.sampleRate]);
-  /** 検索バーを開く前の本文の選択（一致を選ばずに閉じたら戻す）。 */
-  const findSavedRange = useRef<Range | null>(null);
-  const restoreRange = (range: Range | null) => {
-    if (!range) return;
-    const host = (
-      range.startContainer instanceof Element
-        ? range.startContainer
-        : range.startContainer.parentElement
-    )?.closest<HTMLElement>("[data-segment-text]");
-    if (!host?.isConnected) return;
-    host.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  };
-  const showMatch = (index: number) => {
-    const match = findMatchesList[index];
-    setFind((f) => ({ ...f, index }));
-    if (!match) return;
-    window.document
-      .getElementById(`segment-${match.segmentId}`)
-      ?.scrollIntoView({ block: "center" });
-  };
-  const stepFind = (direction: 1 | -1) => {
-    if (find.query === "") {
-      openFind();
+  /** コマンドメニューの編集: メニューを閉じ、元の選択・キャレットに戻してから行う。 */
+  const editFromMenu = (action: BodyEditAction) => {
+    // 読むのは押した直後（利用者の操作の中）でないと断られる。
+    const text = action === "paste" ? navigator.clipboard?.readText() : undefined;
+    closeCaretMenu();
+    if (action === "paste") {
+      Promise.resolve(text).then(
+        (value) => {
+          if (value) textApi.current?.paste(value);
+        },
+        () => session.notify("クリップボードを読めません。Ctrl+V で貼り付けてください。", "warning"),
+      );
       return;
     }
-    if (!find.open) setFind((f) => ({ ...f, open: true }));
-    const next = stepMatch(
-      findMatchesList,
-      find.index,
-      direction,
-      segments.map((s) => s.id),
-      activeSegmentId,
-    );
-    if (next >= 0) showMatch(next);
-  };
-  const openFind = () => {
-    const current = window.getSelection();
-    if (current && current.rangeCount > 0 && !find.open) {
-      findSavedRange.current = current.getRangeAt(0).cloneRange();
-    }
-    const selected = current?.toString() ?? "";
-    const query =
-      selected && !selected.includes("\n") && selected.length <= 100
-        ? selected
-        : find.query;
-    setFind({ open: true, query, index: -1 });
     queueMicrotask(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
+      if (action === "selectAll") textApi.current?.selectAll();
+      else if (action === "break") textApi.current?.breakParagraph();
+      else if (action === "split") textApi.current?.splitSpeaker();
+      else window.document.execCommand(action);
     });
   };
-  const closeFind = (select: boolean) => {
-    const match = findMatchesList[find.index];
-    const saved = findSavedRange.current;
-    findSavedRange.current = null;
-    setFind((f) => ({ ...f, open: false }));
-    if (!select || !match) {
-      restoreRange(saved);
-      return;
-    }
-    const range = matchRange(match);
-    const host = window.document.querySelector<HTMLElement>(
-      `[data-segment-text="${CSS.escape(match.segmentId)}"]`,
-    );
-    if (!range || !host) return;
-    host.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    setActiveSegmentId(match.segmentId);
-  };
 
-  /** 発話たちの話者（そろっていれば その id、未割当は null、ばらばらなら "mixed"）。 */
-  const currentSpeakerOf = (segmentIds: readonly string[]) => {
-    const keys = new Set(
-      segments
-        .filter((s) => segmentIds.includes(s.id))
-        .map((s) => segmentSpeakerKey(s)),
-    );
-    return keys.size === 1 ? [...keys][0]! : "mixed";
-  };
-
-  // ---- 校正済み・見出しメモ・全文コピー・置換・聞き直し（C12）----
-  const proofread = useMemo(() => {
-    const done = segments.filter((s) => s.reviewed).length;
-    return { done, total: segments.length };
-  }, [segments]);
-  const unproofedIds = useMemo(
-    () => segments.filter((s) => !s.reviewed).map((s) => s.id),
-    [segments],
-  );
-  const goUnproofed = (direction: 1 | -1, from: string | null = activeSegmentId) => {
-    const order = segments.map((s) => s.id);
-    const next =
-      direction === 1
-        ? nextInOrder(order, unproofedIds, from)
-        : nextInOrder([...order].reverse(), [...unproofedIds].reverse(), from);
-    if (next) {
-      jumpToSegment(next);
-      setActiveSegmentId(next);
-    } else if (unproofedIds.length === 0 && segments.length > 0) {
-      session.notify("すべての発話が校正済みです");
+  const reRecognizeSelection = (mode: SelectionRecognition) => {
+    if (!textApi.current?.reRecognizeSelection(mode)) {
+      session.notify("再認識したい文字を本文で選んでください");
     }
   };
-  const toggleProofread = (ids: string[] = targetSegmentIds()) => {
-    const doc = latestDocument.current;
-    if (!doc || readOnly || saving || ids.length === 0) return;
-    const targets = doc.segments.filter((s) => ids.includes(s.id));
-    const reviewed = !targets.every((s) => s.reviewed);
-    void session
-      .run({ type: "SetSegmentsReviewed", baseDocRevision: doc.docRevision, segmentIds: ids, reviewed })
-      .then((result) => {
-        // 印をつけたら次の未校正へ進む（範囲選択のときは最後の発話の次）。
-        if (result.status !== "rejected" && reviewed && ids.length === 1) {
-          goUnproofed(1, ids.at(-1) ?? null);
-        }
-      });
-  };
+
   const saveNote = (segmentId: string, heading: string, note: string) => {
     const doc = latestDocument.current;
     setNoteFor(null);
     if (!doc) return;
-    void session.run({
+    void runOnText({
       type: "SetSegmentNote",
       baseDocRevision: doc.docRevision,
       segmentId,
       heading: heading.trim() || null,
       note: note.trim() || null,
     });
-    queueMicrotask(() => jumpToSegment(segmentId));
+    returnToText(segmentId);
   };
-  const copyAll = () => {
-    const doc = latestDocument.current;
+  /** 対象の発話。メニューを開いていれば、そのメニューの対象。 */
+  const shortcutTargets = () => caretMenu?.segmentIds ?? targetSegmentIds();
+  /** 発話への操作。できない理由があれば知らせる。 */
+  const onSegments = (
+    run: (commands: ReturnType<typeof segmentCommands>) => string | null | undefined | void,
+  ) => {
+    const doc = session.document;
     if (!doc) return;
-    const names = new Map(doc.speakers.map((s) => [s.id, s.name] as const));
-    const text = clipboardText(doc.segments, names, doc.audio?.sampleRate ?? 16_000, getUiPrefs().copy);
-    void navigator.clipboard?.writeText(text).then(
-      () => session.notify(`全文をコピーしました（${doc.segments.length} 発話）`),
-      () => session.notify("クリップボードに書けませんでした", "error"),
+    // 確認を閉じたら、いまの選択に戻す。
+    if (!caretMenu) savedRange.current = textApi.current?.selection() ?? null;
+    const segmentIds = shortcutTargets();
+    if (caretMenu) setCaretMenu(null);
+    const reason = run(
+      segmentCommands({
+        document: doc,
+        segmentIds,
+        readOnly: locked,
+        session: { run: runAfterDrafts, recognitionLocks: session.recognitionLocks },
+        paragraphs,
+        exporting,
+      }),
     );
+    if (reason) session.notify(reason);
   };
-  const replaceBlocked = readOnly ? "読み取り専用です" : saving ? "保存中です" : null;
-  const openReplace = () => {
-    setReplace((r) => ({ ...r, open: true }));
-    if (!find.open) openFind();
-    // 検索語があれば置換の欄へ、無ければ検索の欄へ（描き終わってから）。
-    window.setTimeout(() => {
-      if (findInputRef.current?.value) {
-        window.document.querySelector<HTMLInputElement>("[data-replace-input]")?.focus();
-      } else findInputRef.current?.focus();
-    }, 0);
+  /** カーソルに近い提案を適用・却下する。 */
+  const resolveSuggestion = (apply: boolean) => {
+    const at = textApi.current?.selection()?.focus;
+    const segment = session.document?.segments.find((s) => s.id === (at?.segmentId ?? activeSegmentId));
+    const suggestion = segment && nearestSuggestion(segment, at?.codeUnit ?? 0);
+    if (!segment || !suggestion) return session.notify("この発話に提案はありません");
+    if (locked || segment.locked) return session.notify("いまは編集できません");
+    const target = { segmentId: segment.id, suggestionId: suggestion.id };
+    if (apply) void runOnText({ type: "ApplySuggestion", baseDocRevision: 0, ...target });
+    else void session.run({ type: "DismissSuggestion", ...target });
   };
-  /** 置き換える前に、置換後の語を辞書へ（誤記を別名に）足す。 */
-  const registerReplacement = async () => {
-    if (!replace.register || replace.text.trim() === "" || find.query.trim() === "") return;
-    const dictionaryId =
-      session.dictionaries.find((d) => !d.common)?.id ?? session.dictionaries[0]?.id;
-    if (!dictionaryId) return;
-    await session.run({
-      type: "AddDictionaryTerm",
-      dictionaryId,
-      term: replace.text.trim(),
-      alias: find.query.trim(),
-    });
+  const toggleSpeakerNames = () => {
+    setShowSpeakers(!showSpeakers);
+    savePref(SHOW_SPEAKERS_KEY, showSpeakers ? "0" : "1");
   };
-  const commitReplace = async (matches: typeof findMatchesList) => {
-    const doc = latestDocument.current;
-    if (!doc || replaceBlocked) return false;
-    const locked = new Set(doc.segments.filter((s) => s.locked).map((s) => s.id));
-    let usable = matches.filter((m) => !locked.has(m.segmentId));
-    const emptied = new Set(emptiedSegments(doc.segments, usable, replace.text));
-    usable = usable.filter((m) => !emptied.has(m.segmentId));
-    const skipped = matches.length - usable.length;
-    const ops = replaceOps(doc.segments, usable, replace.text);
-    if (ops.length === 0) {
-      if (skipped > 0) session.notify("再認識中か、本文が空になる発話は置換できません", "warning");
-      return false;
-    }
-    await registerReplacement();
-    const base = latestDocument.current?.docRevision ?? doc.docRevision;
-    const result = await session.run({ type: "ReplaceInSegments", baseDocRevision: base, ops });
-    if (result.status === "rejected") return false;
-    if (skipped > 0) session.notify(`${skipped} 件は置換できませんでした（再認識中か、本文が空になります）`, "warning");
-    return true;
-  };
-  const replaceOne = async () => {
-    const match = findMatchesList[find.index];
-    if (!match) {
-      stepFind(1);
-      return;
-    }
-    const at = find.index;
-    if (!(await commitReplace([match]))) return;
-    // 置換後の語に検索語が含まれるときは、同じ所に留まらないよう次へ。
-    const stay = !replace.text.includes(find.query);
-    setFind((f) => ({ ...f, index: stay ? at : at + 1 }));
-  };
-  const replaceAll = async () => {
-    const count = findMatchesList.length;
-    if (count === 0) return;
-    if (await commitReplace(findMatchesList)) {
-      session.notify(`${count} 件を置換しました（元に戻す 1 回で戻せます）`);
-      setFind((f) => ({ ...f, index: -1 }));
-    }
-  };
-  /** 一時停止（位置はコアが保つ。再開は少し戻して続ける）。 */
-  const stopPlayback = () => {
-    void session.run({ type: "SetPlaybackMode", mode: "paused" });
-  };
-  /** 再生・再開: 一時停止の位置（少し戻す）、無ければキャレットの発話の先頭から。 */
-  const resumePlayback = async (segmentId: string | null) => {
-    if (!hasAudio) return;
-    const id = segmentId ?? segments[0]?.id ?? null;
-    const before = session.playback;
-    if (id && before?.segmentId !== id) {
-      const moved = await session.run({ type: "SetLoopSegment", segmentId: id });
-      if (moved.status === "rejected") return;
-    }
-    const cue = before?.mode === "paused" && before.segmentId === id ? before.cue : null;
-    const back = getUiPrefs().assist.rewindSec * (session.document?.audio?.sampleRate ?? 16_000);
-    if (cue !== null && back > 0) {
-      await session.run({ type: "Seek", position: Math.max(0, Math.round(cue - back)) });
-    }
-    const result = await session.run({ type: "SetPlaybackMode", mode: "playing" });
-    if (result.status === "rejected") session.notify(result.message);
-  };
-  const togglePlay = () => {
-    if (session.playback?.mode === "playing") stopPlayback();
-    else void resumePlayback(activeSegmentId);
-  };
-  /** 今の位置: 再生中はストリーム、止まっていれば頭出しの位置かキャレットの発話。 */
-  const currentPosition = (edge: "start" | "end" = "start") => {
-    const p = session.playback;
-    if (p?.mode === "playing") return stream.get().playbackPosition;
-    if (p?.cue !== null && p?.cue !== undefined) return p.cue;
-    const segment = segments.find((s) => s.id === activeSegmentId);
-    return segment ? segment[edge] : stream.get().playbackPosition;
-  };
-  const seekBy = (seconds: number) => {
-    const total = session.document?.audio?.totalSamples ?? 0;
-    const rate = session.document?.audio?.sampleRate ?? 16_000;
-    const position = Math.max(0, Math.min(total, Math.round(currentPosition() + seconds * rate)));
-    void session.run({ type: "Seek", position });
-  };
-  /** A・B を置く。もう一方と前後が逆になるなら、もう一方を消す。両方そろったら A-B ループにする。 */
-  const setLoopPoint = async (point: "a" | "b") => {
-    if (!hasAudio) return;
-    const p = session.playback;
-    const at = Math.round(currentPosition(point === "a" ? "start" : "end"));
-    let a = p?.loopA ?? null;
-    let b = p?.loopB ?? null;
-    if (point === "a") {
-      a = at;
-      if (b !== null && b <= a) b = null;
-    } else {
-      b = at;
-      if (a !== null && a >= b) a = null;
-    }
-    const result = await session.run({ type: "SetLoopPoints", a, b });
-    if (result.status === "rejected") return session.notify(result.message);
-    if (a !== null && b !== null) {
-      await session.run({ type: "SetLoop", mode: "range" });
-      session.notify("A-B ループにしました");
-    }
-  };
-  const toggleSlowPlayback = () => {
-    const slow = getUiPrefs().assist.slowRate;
-    const current = session.playback?.rate ?? 1;
-    const next = Math.abs(current - slow) < 0.01 ? 1 : slow;
-    void session.run({ type: "SetRate", rate: next });
-    session.notify(next === 1 ? "等速で再生します" : `${next} 倍速で再生します`);
-  };
-  // 打ち込むあいだは再生を止める（設定「編集と再生」）。
-  const playingRef = useRef(playing);
-  playingRef.current = playing;
-  const stopPlaybackRef = useRef(stopPlayback);
-  stopPlaybackRef.current = stopPlayback;
-  useEffect(() => {
-    const onBeforeInput = (event: Event) => {
-      if (!playingRef.current || !getUiPrefs().assist.pauseWhileTyping) return;
-      const target = event.target as Element | null;
-      if (!target?.closest?.("[data-segment-text]")) return;
-      stopPlaybackRef.current();
-    };
-    window.addEventListener("beforeinput", onBeforeInput, true);
-    window.addEventListener("compositionstart", onBeforeInput, true);
-    return () => {
-      window.removeEventListener("beforeinput", onBeforeInput, true);
-      window.removeEventListener("compositionstart", onBeforeInput, true);
-    };
-  }, []);
-
-  const runShortcut = (action: ShortcutAction) => {
+  const startRecording =
+    onStartRecording ?? (() => void session.run({ type: "StartRecording" }));
+  const runShortcut = (action: ShortcutAction, repeat = false) => {
     switch (action) {
+      case "unassignSpeaker":
+      case "assignSpeaker1":
+      case "assignSpeaker2":
+      case "assignSpeaker3":
+      case "assignSpeaker4":
+      case "assignSpeaker5":
+      case "assignSpeaker6":
+      case "assignSpeaker7":
+      case "assignSpeaker8":
+      case "assignSpeaker9": {
+        const no = speakerNumber(action);
+        const speaker = no === 0 ? null : session.document?.speakers[no - 1];
+        if (speaker === undefined) return;
+        assignSpeaker(shortcutTargets(), speaker?.id ?? null);
+        if (caretMenu) closeCaretMenu();
+        return;
+      }
+      // 本文と、タイムラインの境界がそれぞれ受ける。
+      case "breakParagraph":
+      case "splitSpeaker":
+      case "mergeSelection":
+      case "boundaryEarlier":
+      case "boundaryLater":
+      case "boundaryEarlierFine":
+      case "boundaryLaterFine":
+      case "boundaryPrev":
+      case "boundaryNext":
+      case "boundaryPrevChunk":
+      case "boundaryNextChunk":
+      case "boundaryCommit":
+        return;
+      case "saveAs":
+        if (!saving) onSaveAs();
+        return;
+      case "exportText":
+        if (session.document) openExport();
+        return;
+      case "trimBefore":
+      case "trimAfter":
+      case "cancelTrim":
+        void runTrim(action);
+        return;
+      case "projectInfo":
+        if (session.project) setInfoOpen(true);
+        return;
+      case "mergeSegments":
+        return onSegments((c) => c.mergeBlock ?? setConfirmMerge(c.targets.map((s) => s.id)));
+      case "copyWithSpeakers":
+        return onSegments((c) => c.noTarget ?? c.copyWithSpeakers());
+      case "reRecognizeSegments":
+        return onSegments((c) => c.recognizeBlock ?? c.reRecognize());
+      case "reRecognizeChunks":
+        return onSegments((c) => c.recognizeBlock ?? c.reRecognizeChunks());
+      case "cancelReRecognition":
+        return onSegments((c) =>
+          c.cancelReRecognition ? c.cancelReRecognition() : "この発話は再認識中ではありません",
+        );
+      case "enrollVoiceprint":
+        return onSegments(({ targets: [segment, ...rest] }) => {
+          if (!segment || rest.length > 0) return "発話を 1 件だけ選んでください";
+          const rate = session.document?.audio?.sampleRate ?? 16_000;
+          const reason = voiceprintEnrollBlocker(segment, rate, hasAudio, locked);
+          if (reason) return reason;
+          const names = new Map(session.document?.speakers.map((s) => [s.id, s.name] as const));
+          const name = primarySpeakerLabel(segment, names);
+          setPendingVoiceprint({
+            segmentId: segment.id,
+            displayName: name === "未割当" ? "新規話者" : name,
+          });
+        });
+      case "applySuggestion":
+      case "dismissSuggestion":
+        resolveSuggestion(action === "applySuggestion");
+        return;
+      case "changeHistory": {
+        const id = targetSegmentIds()[0];
+        if (id) openHistory(id);
+        return;
+      }
+      case "changeHistoryAll":
+        openHistory(null);
+        return;
+      case "manageSpeakers":
+        setSpeakerManagerOpen((v) => !v);
+        return;
+      case "toggleSpeakerNames":
+        toggleSpeakerNames();
+        return;
+      case "toggleRecording":
+        if (recording) void session.run({ type: "StopRecording" });
+        else if (!readOnly && !asrRunning && !saving) startRecording();
+        return;
+      case "pauseRecording":
+        if (!recording || (paused && waitingDevice)) return;
+        void session.run({ type: paused ? "ResumeRecording" : "PauseRecording" });
+        return;
+      case "openMiniWindow":
+        void backend.openRecorderWindow?.();
+        return;
+      case "stopRecognition": {
+        const asr = session.status?.asr;
+        if (asr?.jobId && asr.state !== "cancelling") {
+          void session.run({ type: "CancelJob", jobId: asr.jobId });
+        }
+        return;
+      }
+      case "stopPlayback":
+        if ((session.playback?.mode ?? "stop") !== "stop") {
+          void session.run({ type: "SetPlaybackMode", mode: "stop" });
+        }
+        return;
+      case "loopOff":
+      case "loopSegment":
+      case "loopRange":
+        if (!hasAudio) return;
+        if (action === "loopRange" && !hasLoopPoints(session.playback)) {
+          session.notify("A と B を置くと選べます");
+          return;
+        }
+        void session.run({
+          type: "SetLoop",
+          mode: action === "loopOff" ? "off" : action === "loopSegment" ? "segment" : "range",
+        });
+        return;
+      case "clearLoopPoints":
+        if (hasAudio) void session.run({ type: "SetLoopPoints", a: null, b: null });
+        return;
+      case "replaceOne":
+        if (find.open && find.barProps.replaceOpen) find.barProps.onReplaceOne?.();
+        else find.openFind(true);
+        return;
+      case "replaceAll":
+        if (find.open && find.barProps.replaceOpen) find.barProps.onReplaceAll?.();
+        else find.openFind(true);
+        return;
+      case "zoomIn":
+      case "zoomOut":
+        timelineApi.current?.zoomBy(action === "zoomIn" ? 1 : -1);
+        return;
+      case "zoomReset":
+        timelineApi.current?.zoomBy(0);
+        return;
+      case "bodyLarger":
+      case "bodySmaller": {
+        const size = getUiPrefs().bodySize + (action === "bodyLarger" ? 1 : -1);
+        updateUiPrefs({ bodySize: Math.min(BODY_SIZE_MAX, Math.max(BODY_SIZE_MIN, size)) });
+        return;
+      }
       case "save":
         onSave();
         return;
       case "undo":
-        void undo();
+        runHistory("undo");
         return;
       case "redo":
-        void session.run({ type: "Redo" });
+        runHistory("redo");
         return;
       case "home":
         onGoHome();
         return;
+      case "loopFromCaret":
+        playback.toggleLoopFromCaret();
+        return;
+      case "playFromCaret":
+        playback.togglePlayFromCaret();
+        return;
+      case "slower":
+      case "faster":
+        playback.stepRate(action === "slower" ? -1 : 1);
+        return;
+      case "volumeUp":
+      case "volumeDown":
+        playback.stepVolume(action === "volumeDown" ? -1 : 1);
+        return;
       case "togglePlayback":
-        togglePlay();
+        playback.togglePlay();
         return;
       case "setLoopA":
       case "setLoopB":
-        void setLoopPoint(action === "setLoopA" ? "a" : "b");
+        void playback.setLoopPoint(action === "setLoopA" ? "a" : "b");
         return;
       case "slowPlayback":
-        toggleSlowPlayback();
+        playback.toggleSlowPlayback();
         return;
       case "toggleProofread":
-        toggleProofread();
+        proofreading.toggleProofread(targetSegmentIds());
         return;
       case "nextUnproofed":
-        goUnproofed(1);
+        proofreading.goUnproofed(1);
         return;
       case "prevUnproofed":
-        goUnproofed(-1);
+        proofreading.goUnproofed(-1);
         return;
       case "editNote": {
         const id = targetSegmentIds()[0] ?? activeSegmentId;
-        if (id && !readOnly) setNoteFor(id);
+        if (id && !readOnly) {
+          leaveText();
+          setNoteFor(id);
+        }
         return;
       }
       case "copyAll":
-        copyAll();
+        void exporting.copyAll();
         return;
       case "replaceInText":
-        openReplace();
+        find.openFind(true);
         return;
       case "toggleTheme":
         toggleThemeMode();
@@ -964,16 +771,12 @@ export function MainEditor({
       case "focusMode":
         updateUiPrefs({ focusMode: !getUiPrefs().focusMode });
         return;
-      case "cyclePlaybackMode": {
-        const next = nextLoopMode(session.playback?.loopMode ?? "off", hasLoopPoints(session.playback));
-        void session.run({ type: "SetLoop", mode: next }).then((result) => {
-          if (result.status === "rejected") session.notify(result.message);
-        });
+      case "cyclePlaybackMode":
+        playback.cycleLoopMode();
         return;
-      }
       case "seekBack":
       case "seekForward":
-        seekBy(action === "seekBack" ? -3 : 3);
+        playback.seekBy(action === "seekBack" ? -3 : 3);
         return;
       case "prevSegmentPlay":
       case "nextSegmentPlay": {
@@ -982,18 +785,31 @@ export function MainEditor({
         const next =
           at < 0 ? segments[0] : segments[Math.max(0, Math.min(segments.length - 1, at + step))];
         if (!next) return;
-        jumpToSegment(next.id);
-        setActiveSegmentId(next.id);
-        void playFromSegment(next.id);
+        goTo(next.id);
+        void playback.playFromSegment(next.id);
         return;
       }
+      case "chunkStartEarlier":
+      case "chunkStartLater":
+        timelineApi.current?.nudgeChunkEdge("start", action === "chunkStartEarlier" ? -1 : 1, repeat);
+        return;
+      case "chunkEndEarlier":
+      case "chunkEndLater":
+        timelineApi.current?.nudgeChunkEdge("end", action === "chunkEndEarlier" ? -1 : 1, repeat);
+        return;
+      case "recognizeAsChunk":
+        reRecognizeSelection("chunk");
+        return;
+      case "reRecognizeSelection":
+        reRecognizeSelection("join");
+        return;
       case "startRecognition":
         if (!hasAudio || asrRunning || saving || recording) return;
         if (engineUnavailable) {
           session.notify(engineUnavailableReason);
           return;
         }
-        void session.run({ type: "StartRecognition" });
+        void runAfterDrafts({ type: "StartRecognition" });
         return;
       case "renameSpeaker": {
         const id = targetSegmentIds()[0] ?? activeSegmentId;
@@ -1005,26 +821,25 @@ export function MainEditor({
         else openCaretMenu();
         return;
       case "nextReview":
-        goNextReview();
+        proofreading.goNextReview();
         return;
       case "prevReview":
-        goPrevReview();
+        proofreading.goPrevReview();
         return;
       case "focusBoundary":
         timelineApi.current?.focusNearestBoundary();
         return;
       case "findInText":
-        openFind();
+        find.openFind();
         return;
       case "findNext":
-        stepFind(1);
+        find.stepFind(1);
         return;
       case "findPrev":
-        stepFind(-1);
+        find.stepFind(-1);
         return;
       case "searchHistory":
-        setFindList(true);
-        openFind();
+        find.openFindList();
         return;
       case "openSettings":
         setSettingsOpen((v) => !v);
@@ -1032,88 +847,63 @@ export function MainEditor({
       case "shortcutList":
         setShowShortcuts((v) => !v);
         return;
+      default:
+        // どの画面でも効く操作（開く・新規作成・ほかの画面への移動など）。
+        onAppCommand?.(action);
     }
   };
 
+  useSpaceKey({
+    bindings,
+    heldRef: spaceHeld,
+    restore: (selection) => textApi.current?.restore(selection),
+    onCombo: (combo, repeat) => {
+      if (combo === "Space+Escape") return timelineApi.current?.cancelChunkEdge();
+      const action = shortcutActionOf(combo, bindings);
+      if (action !== "none" && (!repeat || REPEATABLE.has(action))) runShortcut(action, repeat);
+    },
+    onRelease: () => timelineApi.current?.commitChunkEdge(),
+  });
+
   commandsRef.current = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
-    const typing = isTypingTarget(event.target);
-    // Alt+0〜9: 話者の割り当て（話者メニューに出る番号）。
-    const digit = speakerDigitFromEvent(event);
-    if (digit !== null && !event.isComposing) {
-      event.preventDefault();
-      const speaker =
-        digit === 0 ? null : (session.document?.speakers[digit - 1] ?? undefined);
-      if (speaker === undefined) return;
-      assignSpeaker(
-        caretMenu?.segmentIds ?? targetSegmentIds(),
-        speaker?.id ?? null,
-      );
-      if (caretMenu) closeCaretMenu();
+    // Space は useSpaceKey が扱う。ここへ届くのは、ダイアログのボタンや入力欄の Space。
+    if (comboFromEvent(event) === "Space") return;
+    // ダイアログが開いている間は、後ろの文書を操作しない。
+    if (openModal()) {
+      if (isBrowserKey(event)) event.preventDefault();
       return;
     }
+    const typing = isTypingTarget(event.target);
     const decision = decideEditKey({
       surface: "window",
-      key: event.key,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      composing: event.isComposing,
+      ...keyInput(event, event.isComposing),
       hasRange: false,
       inSegmentText: false,
       inField: false,
       typing,
       cleanSegment: isCleanSegmentTarget(event.target),
+      redoable: isRedoableTarget(event.target),
       commandCombo: isCommandCombo(event),
       readOnly: false,
       shortcut: shortcutActionFromEvent(event, bindings),
       atStart: false,
       atEnd: false,
     });
-    if (decision.type !== "shortcut") return;
+    if (decision.type !== "shortcut") {
+      if (isBrowserKey(event)) event.preventDefault();
+      // 本文にいるときの Esc でも検索バーを閉じる（キャレットはそのまま）。
+      else if (event.key === "Escape" && !event.isComposing && find.open && !caretMenu) {
+        find.dismissFind();
+      }
+      return;
+    }
     event.preventDefault();
     runShortcut(decision.action);
   };
 
-  const statusTrailing = (
-    <>
-      <button
-        type="button"
-        className={styles.review}
-        disabled={reviewIds.length === 0}
-        title="次の要確認箇所へ（提案・自動置換・未割当・ロック）"
-        onClick={goNextReview}
-      >
-        要確認 {reviewIds.length}
-      </button>
-      {proofread.total > 0 && (
-        <button
-          type="button"
-          className={styles.review}
-          title={`校正済み ${proofread.done} / ${proofread.total}。押すと次の未校正の発話へ（Ctrl+Enter で校正済みにする）`}
-          onClick={() => goUnproofed(1)}
-        >
-          校正 {proofPercent(proofread.done, proofread.total)}%
-        </button>
-      )}
-      <span className={styles.position}>
-        <PlaybackClock
-          store={stream}
-          sampleRate={session.document?.audio?.sampleRate ?? 16_000}
-        />
-      </span>
-      <span>
-        {editorStateLabel({
-          saving,
-          recording,
-          locked: session.recognitionLocks.length > 0,
-          editing: editingDraft,
-          playing,
-        })}
-      </span>
-    </>
-  );
+  const openMiniWindow =
+    backend.openRecorderWindow && (() => void backend.openRecorderWindow?.());
 
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
@@ -1123,6 +913,7 @@ export function MainEditor({
           projectTitle={session.project?.metadata?.title ?? null}
           onShowInfo={session.project ? () => setInfoOpen(true) : undefined}
           saveState={saveStateView}
+          fileProgress={session.fileProgress}
           canUndo={session.canUndo || editingDraft}
           canRedo={session.canRedo}
           undoLabel={session.undoLabel}
@@ -1130,15 +921,39 @@ export function MainEditor({
           saving={saving}
           readOnly={readOnly}
           searchOpen={find.open}
-          controls={headerActions}
+          onOpenMiniWindow={openMiniWindow}
+          controls={
+            <EditorHeaderControls
+              recording={recording}
+              paused={paused}
+              waitingDevice={waitingDevice}
+              hasContent={hasContent}
+              hasAudio={hasAudio}
+              readOnly={readOnly}
+              saving={saving}
+              asrRunning={asrRunning}
+              recognitionDisabledReason={recognitionDisabledReason}
+              inputDevices={session.inputDevices}
+              asr={session.status?.asr}
+              playback={session.playback}
+              sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+              bindings={bindings}
+              run={runAfterDrafts}
+              onStartRecording={startRecording}
+              onOpenMiniWindow={openMiniWindow}
+              onTogglePlay={() => playback.togglePlay()}
+              onSeekBy={playback.seekBy}
+              onSetPoint={(point) => void playback.setLoopPoint(point)}
+            />
+          }
           onSave={onSave}
           onSaveAs={onSaveAs}
-          onExport={session.document ? () => setExportOpen(true) : undefined}
-          onUndo={() => void undo()}
-          onRedo={() => void session.run({ type: "Redo" })}
+          onExport={session.document ? openExport : undefined}
+          onUndo={() => runHistory("undo")}
+          onRedo={() => runHistory("redo")}
           onGoHome={onGoHome}
-          onToggleSearch={() => (find.open ? closeFind(false) : openFind())}
-          onCopyAll={session.document ? copyAll : undefined}
+          onToggleSearch={() => (find.open ? find.closeFind(false) : find.openFind())}
+          onCopyAll={session.document ? () => void exporting.copyAll() : undefined}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen((v) => !v)}
           onToggleShortcuts={() => setShowShortcuts((v) => !v)}
@@ -1159,38 +974,22 @@ export function MainEditor({
           candidates={session.asrRecoveryCandidates}
           rate={session.document?.audio?.sampleRate ?? 16_000}
           readOnly={readOnly}
-          onCommand={session.run}
+          onCommand={runAfterDrafts}
         />
+        {session.document?.trim && (
+          <TrimBar
+            document={session.document}
+            disabled={trimBlocked !== null}
+            onCancel={() => void trimTo(null)}
+          />
+        )}
         <div className={`${styles.editor} ${uiPrefs.focusMode ? styles.focus : ""}`}>
-          {find.open && (
-            <FindBar
-              query={find.query}
-              matches={findMatchesList}
-              index={find.index}
-              inputRef={findInputRef}
-              onQuery={(query) => setFind({ open: true, query, index: -1 })}
-              onStep={stepFind}
-              onClose={closeFind}
-              listOpen={findList}
-              onToggleList={() => setFindList((v) => !v)}
-              results={findResults}
-              onPick={showMatch}
-              replaceOpen={replace.open}
-              onToggleReplace={() => setReplace((r) => ({ ...r, open: !r.open }))}
-              replacement={replace.text}
-              onReplacement={(text) => setReplace((r) => ({ ...r, text }))}
-              registerTerm={replace.register}
-              onRegisterTerm={(register) => setReplace((r) => ({ ...r, register }))}
-              onReplaceOne={() => void replaceOne()}
-              onReplaceAll={() => void replaceAll()}
-              replaceBlocked={replaceBlocked}
-            />
-          )}
+          {find.open && <FindBar {...find.barProps} />}
           <PlayingHighlight store={stream} segments={segments} active={playing} />
           <Timeline
             document={session.document}
-            playback={session.playback}
             store={stream}
+            caretTime={caretTime}
             zoom={timelineZoom}
             onZoomChange={setTimelineZoom}
             activeSegmentId={activeSegmentId}
@@ -1203,12 +1002,21 @@ export function MainEditor({
             apiRef={timelineApi}
             readOnly={saving || readOnly}
             recognitionLocks={session.recognitionLocks}
-            onMoveBoundary={async (chunkId, to) => {
-              const result = await session.run({
-                type: "MoveChunkBoundary",
-                chunkId,
-                to: Math.round(to),
-              });
+            onMoveBoundary={async (chunkId, edge, to) => {
+              let caret: { forget: () => void } | undefined;
+              const result = await runOnText(
+                {
+                  type: "MoveChunkBoundary",
+                  baseDocRevision: latestDocument.current?.docRevision ?? 0,
+                  chunkId,
+                  edge,
+                  to: Math.round(to),
+                },
+                () => {
+                  caret = textApi.current?.rememberForUndo();
+                },
+              );
+              if (result.status === "rejected") caret?.forget();
               return result.status === "rejected"
                 ? result.message || "境界を動かせません"
                 : null;
@@ -1216,7 +1024,7 @@ export function MainEditor({
             onMoveSegmentBoundary={async (segmentId, to) => {
               const doc = latestDocument.current ?? session.document;
               if (!doc) return "文書がありません";
-              const result = await session.run({
+              const result = await runOnText({
                 type: "MoveSegmentBoundary",
                 baseDocRevision: doc.docRevision,
                 segmentId,
@@ -1226,8 +1034,11 @@ export function MainEditor({
                 ? result.message || "境界を動かせません"
                 : null;
             }}
+            trimBlocked={trimBlocked}
+            onTrim={(keep) => void trimTo(keep)}
+            onEnterBoundary={leaveText}
             onExitBoundary={() => {
-              if (activeSegmentId) jumpToSegment(activeSegmentId);
+              returnToText(activeSegmentId);
             }}
           />
           <LeaderLines
@@ -1237,43 +1048,53 @@ export function MainEditor({
             activeSegmentId={activeSegmentId}
             selectedSegments={selectedSegments}
           />
-            <Transcript
-              document={session.document}
-              partial={session.partial}
-              partialRate={partialRate}
-              lineHeight={lineHeight}
-              onCommand={session.run}
-              readOnly={saving || readOnly}
-              focusSegmentId={focusSegmentId}
-              followSegmentId={session.followSegmentId}
-              onUserScrollTranscript={session.clearFollowSegment}
-              onEditingChange={setEditingDraft}
-              commitDraftsRef={commitDraftsRef}
-              selectedSegments={selectedSegments}
-              onSelectedSegmentsChange={setSelectedSegments}
-              onRenameParagraph={renameParagraph}
-              nameEditRequest={nameEditRequest}
-              showSpeakers={showSpeakers}
-              onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
-              banner={
-                saveBanner && (
-                  <SaveBannerView
-                    banner={saveBanner}
-                    onClose={() => setSaveBanner(null)}
-                  />
-                )
+          <Transcript
+            document={session.document}
+            partial={session.partial}
+            partialRate={partialRate}
+            lineHeight={lineHeight}
+            onCommand={session.run}
+            readOnly={saving || readOnly}
+            focusSegmentId={focusSegmentId}
+            followSegmentId={asrRunning || recording ? session.followSegmentId : null}
+            onUserScrollTranscript={session.clearFollowSegment}
+            onEditingChange={setEditingDraft}
+            commitDraftsRef={commitDraftsRef}
+            apiRef={textApi}
+            selectedSegments={selectedSegments}
+            onSelectedSegmentsChange={setSelectedSegments}
+            onRenameParagraph={renameParagraph}
+            nameEditRequest={nameEditRequest}
+            showSpeakers={showSpeakers}
+            onEditNote={readOnly ? undefined : (segmentId) => setNoteFor(segmentId)}
+            empty={
+              !recording && (
+                <EmptyTranscript
+                  hasAudio={hasAudio}
+                  recordDisabled={readOnly || asrRunning || saving}
+                  recognitionDisabledReason={recognitionDisabledReason}
+                  onRecord={startRecording}
+                  onRecognize={() => void runAfterDrafts({ type: "StartRecognition" })}
+                />
+              )
+            }
+            onBodyMenu={openCaretMenu}
+            banner={
+              saveBanner.banner && (
+                <SaveBannerView banner={saveBanner.banner} onClose={saveBanner.close} />
+              )
+            }
+            onActiveSegment={(segmentId) => {
+              setActiveSegmentId(segmentId);
+              // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
+              if (segmentId && session.playback?.segmentId !== segmentId) {
+                void session.run({
+                  type: "SetLoopSegment",
+                  segmentId,
+                });
               }
-              onActiveSegment={(segmentId) => {
-                setActiveSegmentId(segmentId);
-                // キャレットの発話はいつも知らせる（再生の始まり・発話ループの対象）。
-                if (segmentId && session.playback?.segmentId !== segmentId) {
-                  void session.run({
-                    type: "SetLoopSegment",
-                    segmentId,
-                  });
-                }
-              }}
-            />
+            }}
+          />
         </div>
         {infoOpen && session.project && (
           <ProjectInfoDialog
@@ -1293,8 +1114,12 @@ export function MainEditor({
             segmentCount={session.document?.segments.length ?? 0}
             asksPath={Boolean(backend.writeFile && askExportPath)}
             audioAvailable={Boolean(session.document?.audio) && !recording}
+            aacAvailable={Boolean(backend.aacExport)}
             onCancel={() => setExportOpen(false)}
-            onConfirm={(choice) => void runExport(choice)}
+            onConfirm={(choice) => {
+              setExportOpen(false);
+              void exporting.exportTranscript(choice);
+            }}
           />
         )}
         {showShortcuts && (
@@ -1312,179 +1137,64 @@ export function MainEditor({
           recordingNote={recordingNote}
           onAction={runNoticeAction}
         >
-          {statusTrailing}
+          {noticeBadge}
+          <EditorStatusItems
+            store={stream}
+            sampleRate={session.document?.audio?.sampleRate ?? 16_000}
+            reviewCount={proofreading.reviewCount}
+            proofread={proofreading.proofread}
+            state={{
+              saving,
+              recording,
+              locked: session.recognitionLocks.length > 0,
+              editing: editingDraft,
+              playing,
+            }}
+            onNextReview={proofreading.goNextReview}
+            onNextUnproofed={() => proofreading.goUnproofed(1)}
+          />
         </StreamStatusBar>
-        {caretMenu && session.document && (() => {
-          const document = session.document;
-          const ids = caretMenu.segmentIds;
-          const targets = document.segments.filter((s) => ids.includes(s.id));
-          const single = targets.length === 1 ? targets[0]! : null;
-          const rate = document.audio?.sampleRate ?? 16_000;
-          const names = new Map(document.speakers.map((s) => [s.id, s.name] as const));
-          const current = currentSpeakerOf(ids);
-          const currentName =
-            current === "mixed"
-              ? "複数の話者"
-              : current === null
-                ? "未割当"
-                : (names.get(current) ?? "未割当");
-          /** メニューを閉じて、本文に戻らずに別の画面へ進む。 */
-          const leave = () => setCaretMenu(null);
-          return (
-            <CaretMenu
-              x={caretMenu.x}
-              y={caretMenu.y}
-              label={
-                targets.length === 0
-                  ? "コマンド"
-                  : `${targets.length > 1 ? `発話 ${targets.length} 件` : "この発話"} · ${currentName}`
-              }
-              onClose={closeCaretMenu}
-            >
-              <CommandMenu
-                document={document}
-                segmentIds={ids}
-                currentSpeaker={current}
-                readOnly={readOnly || saving}
-                playing={session.playback?.mode === "playing"}
-                showSpeakers={showSpeakers}
-                voiceprintBlocker={
-                  single
-                    ? voiceprintEnrollBlocker(single, rate, hasAudio, readOnly || saving)
-                    : "発話を 1 件だけ選んでください"
-                }
-                keys={{
-                  playback: bindings.togglePlayback[0] ?? "",
-                  rename: bindings.renameSpeaker[0] ?? "",
-                  proofread: bindings.toggleProofread[0] ?? "",
-                  note: bindings.editNote[0] ?? "",
-                  copyAll: bindings.copyAll[0] ?? "",
-                }}
-                onToggleProofread={() => {
-                  closeCaretMenu();
-                  toggleProofread([...ids]);
-                }}
-                onEditNote={() => {
-                  leave();
-                  const id = ids[0] ?? activeSegmentId;
-                  if (id) setNoteFor(id);
-                }}
-                onShowHistory={() => {
-                  leave();
-                  const id = ids[0] ?? activeSegmentId;
-                  if (id) openHistory(id);
-                }}
-                onShowAllHistory={() => {
-                  leave();
-                  openHistory(null);
-                }}
-                onAssign={(speakerId) => {
-                  assignSpeaker(ids, speakerId);
-                  closeCaretMenu();
-                }}
-                onCreate={(name) => {
-                  void createAndAssign(ids, name);
-                  closeCaretMenu();
-                }}
-                onRename={() => {
-                  leave();
-                  const id = ids[0] ?? activeSegmentId;
-                  if (id) setNameEditRequest({ segmentId: id, nonce: Date.now() });
-                }}
-                onManageSpeakers={() => {
-                  leave();
-                  setSpeakerManagerOpen(true);
-                }}
-                onToggleShowSpeakers={() => {
-                  setShowSpeakers(!showSpeakers);
-                  savePref(SHOW_SPEAKERS_KEY, showSpeakers ? "0" : "1");
-                  closeCaretMenu();
-                }}
-                onTogglePlayback={() => {
-                  closeCaretMenu();
-                  if (session.playback?.mode === "playing") stopPlayback();
-                  else void resumePlayback(ids[0] ?? activeSegmentId);
-                }}
-                onVoiceprint={() => {
-                  if (!single) return;
-                  const name = primarySpeakerLabel(single, names);
-                  leave();
-                  setPendingVoiceprint({
-                    segmentId: single.id,
-                    displayName: name === "未割当" ? "新規話者" : name,
-                  });
-                }}
-                onMerge={() => {
-                  leave();
-                  setConfirmMerge([...ids]);
-                }}
-                onReRecognize={() => {
-                  const first = targets[0];
-                  const last = targets.at(-1);
-                  closeCaretMenu();
-                  if (!first || !last) return;
-                  void session.run({ type: "ReRecognizeRange", from: first.start, to: last.end });
-                }}
-                onCopyWithSpeakers={(scope) => {
-                  closeCaretMenu();
-                  if (scope === "all") {
-                    copyAll();
-                    return;
-                  }
-                  const all = document.segments;
-                  let list = targets;
-                  if (targets.length === 1) {
-                    // キャレットだけなら、その段落（同じ話者が続くところ）。
-                    const label = (s: (typeof all)[number]) => primarySpeakerLabel(s, names);
-                    const at = all.findIndex((s) => s.id === targets[0]!.id);
-                    let lo = at;
-                    let hi = at;
-                    while (lo > 0 && label(all[lo - 1]!) === label(all[at]!)) lo -= 1;
-                    while (hi < all.length - 1 && label(all[hi + 1]!) === label(all[at]!)) hi += 1;
-                    list = all.slice(lo, hi + 1);
-                  }
-                  const text = toSpeakerText(speakerBlocks(list, names), rate);
-                  void navigator.clipboard?.writeText(text).then(
-                    () => session.notify("話者つきでコピーしました"),
-                    () => session.notify("クリップボードに書けませんでした", "error"),
-                  );
-                }}
-                onExport={() => {
-                  closeCaretMenu();
-                  setExportOpen(true);
-                }}
-                onReRecognizeChunks={() => {
-                  closeCaretMenu();
-                  const chunkIds = [...new Set(targets.flatMap((t) => t.chunkIds))];
-                  if (chunkIds.length === 0) return;
-                  void session.run({ type: "RequestReRecognition", chunkIds });
-                }}
-                onCancelReRecognition={(() => {
-                  const lock = session.recognitionLocks.find((l) =>
-                    targets.some((t) => l.lockedSegmentIds.includes(t.id)),
-                  );
-                  if (!lock || lock.state === "cancelling") return undefined;
-                  return () => {
-                    closeCaretMenu();
-                    void session.run({ type: "CancelJob", jobId: lock.jobId });
-                  };
-                })()}
-                onApplySuggestion={(segmentId, suggestionId) => {
-                  closeCaretMenu();
-                  void session.run({
-                    type: "ApplySuggestion",
-                    baseDocRevision: latestDocument.current?.docRevision ?? document.docRevision,
-                    segmentId,
-                    suggestionId,
-                  });
-                }}
-                onDismissSuggestion={(segmentId, suggestionId) => {
-                  void session.run({ type: "DismissSuggestion", segmentId, suggestionId });
-                }}
-              />
-            </CaretMenu>
-          );
-        })()}
+        {caretMenu && session.document && (
+          <EditorCommandMenu
+            document={session.document}
+            at={caretMenu}
+            session={session}
+            bindings={bindings}
+            paragraphs={paragraphs}
+            activeSegmentId={activeSegmentId}
+            locked={locked}
+            showSpeakers={showSpeakers}
+            playback={playback}
+            exporting={exporting}
+            onClose={closeCaretMenu}
+            onReRecognizeSelection={(mode) => {
+              closeCaretMenu();
+              queueMicrotask(() => reRecognizeSelection(mode));
+            }}
+            onEdit={editFromMenu}
+            onLeave={() => setCaretMenu(null)}
+            runOnText={runOnText}
+            onToggleProofread={proofreading.toggleProofread}
+            onEditNote={setNoteFor}
+            onShowHistory={openHistory}
+            onAssign={assignSpeaker}
+            onCreate={(ids, name) => void createAndAssign(ids, name)}
+            onRename={(segmentId) => setNameEditRequest({ segmentId, nonce: Date.now() })}
+            onManageSpeakers={() => setSpeakerManagerOpen(true)}
+            onToggleShowSpeakers={toggleSpeakerNames}
+            onVoiceprint={(segmentId, displayName) =>
+              setPendingVoiceprint({ segmentId, displayName })
+            }
+            onMerge={setConfirmMerge}
+            onExport={openExport}
+            trimBlocked={trimBlocked}
+            onTrim={(action) => {
+              closeCaretMenu();
+              // 本文の選択が戻ってから、その位置で切り取る。
+              queueMicrotask(() => void runTrim(action));
+            }}
+          />
+        )}
         {historyFor && (
           <ChangeHistoryDialog
             segmentId={historyFor.segmentId}
@@ -1493,7 +1203,7 @@ export function MainEditor({
               const seg = session.document?.segments.find((s) => s.id === historyFor.segmentId);
               return seg ? graphemeSlice(seg.text, 0, 40) : undefined;
             })()}
-            onExportCsv={(records) => void exportHistoryCsv(records)}
+            onExportCsv={(records) => void exporting.exportHistoryCsv(records)}
             onJump={(segmentId) => {
               setHistoryFor(null);
               queueMicrotask(() => jumpToSegment(segmentId));
@@ -1516,7 +1226,7 @@ export function MainEditor({
               onSave={(heading, note) => saveNote(segment.id, heading, note)}
               onCancel={() => {
                 setNoteFor(null);
-                queueMicrotask(() => jumpToSegment(segment.id));
+                returnToText(segment.id);
               }}
             />
           );
@@ -1537,7 +1247,7 @@ export function MainEditor({
               const ids = confirmMerge;
               setConfirmMerge(null);
               resumeText();
-              void session.run({
+              void runOnText({
                 type: "MergeSegments",
                 baseDocRevision: latestDocument.current?.docRevision ?? 0,
                 segmentIds: ids,
@@ -1592,17 +1302,17 @@ export function MainEditor({
             secondaryLabel={`すべて（ほか ${pendingRename.plan.others} 件も）`}
             confirmLabel="この段落だけ"
             onCancel={() => {
-              setPendingRename(null);
+              closeRename();
               backToText(pendingRename.segmentIds[0]);
             }}
             onSecondary={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.all);
-              setPendingRename(null);
+              closeRename();
               backToText(pendingRename.segmentIds[0]);
             }}
             onConfirm={() => {
               applySpeakerChange(pendingRename.segmentIds, pendingRename.plan.paragraph);
-              setPendingRename(null);
+              closeRename();
               backToText(pendingRename.segmentIds[0]);
             }}
           />
@@ -1667,104 +1377,4 @@ export function MainEditor({
       </div>
     </ShortcutBindingsContext.Provider>
   );
-}
-
-/**
- * 再生中の発話を本文で示す（`data-playing`）。キャレットは動かさず、発話が画面の外へ出たら
- * 見える所まで寄せる（打ち込みの邪魔をしない）。描き直しを避けて DOM の印だけを付け替える。
- */
-function PlayingHighlight({
-  store,
-  segments,
-  active,
-}: {
-  store: StreamStore;
-  segments: readonly { id: string; start: number; end: number }[];
-  active: boolean;
-}) {
-  const position = useStreamValue(store, (v) => v.playbackPosition);
-  const id = active ? segmentAt(segments, position) : null;
-  useEffect(() => {
-    if (!id) return;
-    const els = window.document.querySelectorAll<HTMLElement>(
-      `[data-segment="${CSS.escape(id)}"]`,
-    );
-    els.forEach((el) => el.setAttribute("data-playing", ""));
-    // 本文を打ち込んでいるあいだは画面を動かさない（キャレットの所に留まる）。
-    const typing = Boolean(
-      (window.document.activeElement as HTMLElement | null)?.closest?.("[contenteditable='true']"),
-    );
-    els[0]?.scrollIntoView?.({ block: typing ? "nearest" : "center", behavior: "smooth" });
-    return () => els.forEach((el) => el.removeAttribute("data-playing"));
-  }, [id]);
-  return null;
-}
-
-function PlaybackClock({
-  store,
-  sampleRate,
-}: {
-  store: StreamStore;
-  sampleRate: number;
-}) {
-  const position = useStreamValue(store, (v) => v.playbackPosition);
-  return <>{formatClock(position, sampleRate)}</>;
-}
-
-function StreamStatusBar({
-  store,
-  ...props
-}: Omit<StatusBarProps, "inputLevel"> & { store: StreamStore }) {
-  const inputLevel = useStreamValue(store, (v) => v.inputLevel);
-  return <StatusBar {...props} inputLevel={inputLevel} />;
-}
-
-
-/** 保存中の編集の一時停止と保存範囲・保存の結果（pen.dev APP-06）。 */
-function SaveBannerView({
-  banner,
-  onClose,
-}: {
-  banner: SaveBanner;
-  onClose: () => void;
-}) {
-  if (banner.kind === "saving") {
-    return (
-      <div className={transcriptStyles.banner} role="status">
-        <span className={transcriptStyles.bannerTitle}>
-          {SAVE_BANNER_TEXT.savingLock}
-        </span>
-        <span>{SAVE_BANNER_TEXT.savingSnapshot}</span>
-      </div>
-    );
-  }
-  const failed = banner.kind === "failed";
-  return (
-    <div
-      className={`${transcriptStyles.banner} ${
-        failed ? transcriptStyles.bannerFailed : transcriptStyles.bannerSaved
-      }`}
-      role={failed ? "alert" : "status"}
-    >
-      <span className={transcriptStyles.bannerRow}>
-        <span className={transcriptStyles.bannerTitle}>
-          {failed
-            ? `${SAVE_BANNER_TEXT.failedTitle}${banner.reason ? ` · ${banner.reason}` : ""}`
-            : SAVE_BANNER_TEXT.savedTitle}
-        </span>
-        <span className={styles.bannerSpacer} />
-        <Button onClick={onClose}>閉じる</Button>
-      </span>
-      <span>
-        {failed ? SAVE_BANNER_TEXT.failedBody : SAVE_BANNER_TEXT.savedBody}
-      </span>
-    </div>
-  );
-}
-
-/** 校正の進み具合（1 件でも済めば 1% 以上、全部済むまで 100% にしない）。 */
-export function proofPercent(done: number, total: number): number {
-  if (total <= 0 || done <= 0) return 0;
-  if (done >= total) return 100;
-  return Math.min(99, Math.max(1, Math.floor((done / total) * 100)));
 }

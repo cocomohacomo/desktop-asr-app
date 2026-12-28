@@ -13,6 +13,7 @@ import {
   type StreamEvent,
 } from "@desktop-asr/contract";
 import type { Backend, Unsubscribe } from "../Backend.ts";
+import { extractedSegments } from "../../app/bodyEditing.ts";
 import { MOCK_FILE_ROOTS, mockListDirectory, mockWriteFile } from "./mockFs.ts";
 import {
   advanceRunningBatch,
@@ -20,13 +21,14 @@ import {
   handleBatchCommand,
   initialBatchBundle,
 } from "./batchOps.ts";
-import { handleEditCommand } from "./editOps.ts";
+import { handleEditCommand, opSegmentIds } from "./editOps.ts";
 import {
   handleProjectCommand,
   initialProjectBundle,
   markProjectDirty,
   projectSnapshotEvents,
 } from "./projectOps.ts";
+import { trimDocument } from "./trimOps.ts";
 import {
   handleRecognitionCommand,
   initialRecognitionBundle,
@@ -49,7 +51,8 @@ import {
   initialSettingsBundle,
   settingsSnapshotEvents,
 } from "./settingsOps.ts";
-import { applyTextOps, graphemes, joinGraphemes } from "./textOps.ts";
+import { applyMarkedOps, graphemes, startsField } from "./textOps.ts";
+import { chunkEdgeRange } from "../../app/timelineView.ts";
 import { amplitudeDbfs } from "../../app/inputLevel.ts";
 import {
   handleInputDeviceCommand,
@@ -400,7 +403,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
     contractVersion: async () => CONTRACT_VERSION,
     // 「このアプリについて」の見本（プレビュー用）。
     appInfo: async () => ({
-      version: "0.1.0",
+      version: "0.2.0",
       asrVersion: "0.20.0",
       asrProblem: null,
       notices: [
@@ -428,6 +431,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         "popup,width=380,height=170",
       );
     },
+    aacExport: true,
     showMainWindow: async () => {
       window.opener?.focus();
     },
@@ -648,6 +652,27 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
+      if (command.type === "PlayFromText") {
+        const segment = document.segments.find((s) => s.id === command.at.segmentId);
+        const before = playback;
+        playback = { ...playback, segmentId: command.at.segmentId };
+        const span = segment && loopSpan(command.loopMode);
+        if (!segment || !span) {
+          playback = before;
+          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
+        }
+        // 文字ごとの時刻は持たないので、文字の位置で割り振る。
+        const { length } = graphemes(segment.text);
+        const offset = command.at.offset < length ? command.at.offset : 0;
+        const at = segment.start + ((segment.end - segment.start) * offset) / length;
+        playbackPosition = Math.min(Math.max(Math.round(at), span.start), span.end - 1);
+        const was = playback.mode;
+        playback = { ...playback, mode: "playing", cue: null, loopMode: command.loopMode };
+        if (was !== "playing") startPlaybackStreams();
+        emitPlayback();
+        return { status: "accepted" };
+      }
+
       if (command.type === "Seek") {
         const span =
           playback.mode === "playing"
@@ -748,10 +773,15 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       if (
         command.type === "RequestReRecognition" ||
         command.type === "ReRecognizeRange" ||
+        command.type === "ReRecognizeSelection" ||
         command.type === "MoveChunkBoundary" ||
+        command.type === "JoinIntoChunk" ||
+        command.type === "ExtractChunk" ||
         command.type === "StartRecognition" ||
         command.type === "CommitSegmentEdit" ||
         command.type === "SplitSegment" ||
+        command.type === "BreakParagraph" ||
+        command.type === "JoinParagraph" ||
         command.type === "MergeSegments" ||
         command.type === "MoveSegmentBoundary" ||
         command.type === "SetSegmentsReviewed" ||
@@ -766,6 +796,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         command.type === "SetSpeakerRole" ||
         command.type === "ApplySuggestion" ||
         command.type === "DismissSuggestion" ||
+        command.type === "TrimAudio" ||
         command.type === "Undo" ||
         command.type === "Redo"
       ) {
@@ -823,6 +854,45 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
       );
       if (deviceResult) return deviceResult;
 
+      if (
+        command.type === "JoinIntoChunk" ||
+        (command.type === "MergeSegments" && command.joinChunks)
+      ) {
+        const chosen = document.segments.filter((s) => command.segmentIds.includes(s.id));
+        const chunkIds = new Set(chosen.flatMap((s) => s.chunkIds));
+        if (chunkIds.size < 2) {
+          if (command.type === "MergeSegments") return this.invoke({ ...command, joinChunks: false });
+          return {
+            status: "rejected",
+            code: "InvariantViolation",
+            message: "結合には2つ以上のチャンクが必要です。",
+          };
+        }
+        const merged = await this.invoke({
+          type: "MergeSegments",
+          baseDocRevision: command.baseDocRevision,
+          segmentIds: command.segmentIds,
+        });
+        if (merged.status === "rejected") return merged;
+        const [first, ...rest] = document.chunks.filter((c) => chunkIds.has(c.id));
+        const joined = { ...first!, end: rest.at(-1)!.end };
+        const gone = new Set(rest.map((c) => c.id));
+        document = {
+          ...document,
+          chunks: document.chunks.flatMap((c) =>
+            c.id === joined.id ? [joined] : gone.has(c.id) ? [] : [c],
+          ),
+          segments: document.segments.map((s) =>
+            s.chunkIds.some((id) => gone.has(id))
+              ? { ...s, chunkIds: [...new Set(s.chunkIds.map((id) => (gone.has(id) ? joined.id : id)))] }
+              : s,
+          ),
+          docRevision: document.docRevision + 1,
+        };
+        emitAll([{ type: "DocumentSnapshot", document: cloneDocument(document) }]);
+        return { status: "accepted" };
+      }
+
       const editResult = handleEditCommand(command, {
         getDocument: () => document,
         setDocument: (next) => {
@@ -842,6 +912,17 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         markDirty,
       });
       if (editResult) return editResult;
+
+      if (command.type === "TrimAudio") {
+        const next = trimDocument(document, command);
+        if ("status" in next) return next;
+        if (!next.trim && !document.trim) return { status: "accepted" };
+        pushHistory(next.trim ? "前後の切り取り" : "切り取りをやめる");
+        document = { ...next, docRevision: document.docRevision + 1 };
+        markDirty();
+        emitAll(snapshot());
+        return { status: "accepted" };
+      }
 
       if (command.type === "StartRecognition") {
         if (status.engines.live === "error") {
@@ -874,29 +955,57 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return { status: "accepted" };
       }
 
-      if (command.type === "MoveChunkBoundary") {
-        const index = document.chunks.findIndex(
-          (c) => c.id === command.chunkId,
-        );
-        const chunk = index >= 0 ? document.chunks[index] : undefined;
-        const next = index >= 0 ? document.chunks[index + 1] : undefined;
-        if (!chunk || !next) {
-          return {
-            status: "rejected",
-            code: "ChunksNotAdjacent",
-            message: "動かせる境界がありません。",
-          };
+      if (command.type === "LocateText") {
+        const { at } = command;
+        const index = document.segments.findIndex((s) => s.id === at.segmentId);
+        const segment = document.segments[index];
+        if (!segment) {
+          return { status: "rejected", code: "NoTargetSegment", message: "発話が見つかりません。" };
         }
-        if (command.to <= chunk.start + RATE || command.to >= next.end - RATE) {
+        // Mock は文字の時刻を持たないので、等間隔とみなす。
+        const length = graphemes(segment.text).length;
+        const position =
+          at.offset < length
+            ? segment.start + Math.round(((segment.end - segment.start) * at.offset) / length)
+            : (document.segments[index + 1]?.start ?? segment.end);
+        emitAll([{ type: "TextLocated", at, position }]);
+        return { status: "accepted" };
+      }
+
+      if (command.type === "ExtractChunk") {
+        const extracted = extractedSegments(document, { start: command.from, end: command.to });
+        if (!extracted) return this.invoke({ ...command, type: "ReRecognizeSelection" });
+      }
+
+      if (command.type === "MoveChunkBoundary") {
+        // コアと同じ範囲で動かす。文字は移さない。
+        const index = document.chunks.findIndex((c) => c.id === command.chunkId);
+        const total = document.audio?.totalSamples ?? 0;
+        const range = chunkEdgeRange(
+          document.chunks,
+          document.segments,
+          index,
+          command.edge,
+          RATE,
+          total,
+        );
+        if (!range || command.to < range.limits[0] || command.to > range.limits[1]) {
           return {
             status: "rejected",
             code: "NoValidTime",
-            message: "境界は 1 秒以上の余裕が必要です。",
+            message: "境界は隣のチャンクと音声の範囲の中に置いてください。",
           };
         }
-        const chunks = [...document.chunks];
-        chunks[index] = { ...chunk, end: command.to };
-        chunks[index + 1] = { ...next, start: command.to };
+        const chunks = document.chunks.map((c, i) => {
+          if (i === index) return { ...c, [command.edge]: command.to };
+          if (command.edge === "end" && i === index + 1 && c.start === range.at) {
+            return { ...c, start: command.to };
+          }
+          if (command.edge === "start" && i === index - 1 && c.end === range.at) {
+            return { ...c, end: command.to };
+          }
+          return c;
+        });
         document = {
           ...document,
           chunks,
@@ -1008,12 +1117,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             message: "保存が終わるまで編集できません。",
           };
         }
-        const segmentIds = new Set(
-          command.ops.flatMap((op) => {
-            if (op.kind === "insert") return [op.at.segmentId];
-            return [op.range.start.segmentId, op.range.end.segmentId];
-          }),
-        );
+        const segmentIds = opSegmentIds(command.ops);
         if (segmentIds.size !== 1) {
           return {
             status: "rejected",
@@ -1025,19 +1129,30 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         return patchSegment(
           segmentId,
           (segment) => {
-            const text = applyTextOps(segment.text, segmentId, command.ops);
-            if (text === null) return null;
+            const next = applyMarkedOps(
+              segment.text,
+              segment.paragraphStarts,
+              segmentId,
+              command.ops,
+            );
+            if (next === null) return null;
+            const { text } = next;
+            const starts = { paragraphStarts: startsField(next.starts) };
+            // 印だけの変更は、本文を直したことにしない。
+            if (text === segment.text) return { ...segment, ...starts };
             const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
             return {
               ...segment,
               text,
+              ...starts,
+              paragraph: segment.paragraph || next.head ? true : undefined,
               editProtected: true,
               autoReplaced: undefined,
               suggestions: [],
               speakerSpans: speakerSpansForText(text, speakerId),
             };
           },
-          "本文編集",
+          command.ops.every((op) => op.kind === "paragraphs") ? "段落をつなげる" : "本文編集",
         );
       }
 
@@ -1064,15 +1179,21 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
             ) {
               return null;
             }
-            const text = joinGraphemes([
-              ...parts.slice(0, suggestion.from),
-              ...graphemes(suggestion.replacement),
-              ...parts.slice(suggestion.to),
+            const at = (offset: number) => ({ segmentId: segment.id, offset });
+            const next = applyMarkedOps(segment.text, segment.paragraphStarts, segment.id, [
+              {
+                kind: "replace",
+                range: { start: at(suggestion.from), end: at(suggestion.to) },
+                text: suggestion.replacement,
+              },
             ]);
+            if (next === null) return null;
+            const { text } = next;
             const speakerId = segment.speakerSpans[0]?.speakerId ?? null;
             return {
               ...segment,
               text,
+              paragraphStarts: startsField(next.starts),
               editProtected: true,
               autoReplaced: undefined,
               suggestions: [],

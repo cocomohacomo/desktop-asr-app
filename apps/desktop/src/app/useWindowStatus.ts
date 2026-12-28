@@ -2,54 +2,59 @@
 import type { BatchView, StatusView } from "@desktop-asr/contract";
 import { useEffect, useRef } from "react";
 import type { Backend } from "../backend/index.ts";
-import { batchFinishMessage, batchFinished, taskbarStatus } from "./windowStatus.ts";
+import { batchFinishMessage, batchFinished, recordingActive, taskbarStatus } from "./windowStatus.ts";
 
 export interface WindowStatusInput {
   status: StatusView | null;
   batch: BatchView | null;
   sampleRate: number;
+  playing: boolean;
   /** 画面の中の知らせ（OS の通知と一緒に出す）。 */
   notify: (message: string, level?: "info" | "warning" | "error") => void;
 }
 
 export function useWindowStatus(
   backend: Backend,
-  { status, batch, sampleRate, notify }: WindowStatusInput,
+  { status, batch, sampleRate, playing, notify }: WindowStatusInput,
 ): void {
-  // 録音時間は高頻度ストリームから取り、題は 1 秒ごとにだけ変える。
   const captured = useRef(0);
+  const lastSent = useRef<string | null>(null);
+  const push = useRef(() => {});
+  push.current = () => {
+    const next = taskbarStatus(status, captured.current, sampleRate, batch, playing);
+    const key = JSON.stringify(next);
+    if (key === lastSent.current) return;
+    lastSent.current = key;
+    void backend.setTaskbarStatus?.(next).catch(() => {});
+  };
+  // 録音時間は高頻度ストリームから取る。題は表示（秒）が変わったときだけ送る。
+  // タイマーは、最小化したまま長くたつと間引かれるので使わない。
   useEffect(() => {
     if (!backend.setTaskbarStatus) return undefined;
     return backend.subscribeStream((event) => {
-      if (event.type === "RecordingHead") captured.current = event.capturedUntil;
+      if (event.type !== "RecordingHead") return;
+      captured.current = event.capturedUntil;
+      push.current();
     });
   }, [backend]);
-
-  const lastSent = useRef<string | null>(null);
-  const recording = status?.recording.state === "recording";
-  useEffect(() => {
-    const set = backend.setTaskbarStatus;
-    if (!set) return undefined;
-    const push = () => {
-      const next = taskbarStatus(status, captured.current, sampleRate, batch);
-      const key = JSON.stringify(next);
-      if (key === lastSent.current) return;
-      lastSent.current = key;
-      void set(next).catch(() => {});
-    };
-    push();
-    if (!recording) return undefined;
-    const timer = window.setInterval(push, 1000);
-    return () => window.clearInterval(timer);
-  }, [backend, status, batch, sampleRate, recording]);
+  useEffect(() => push.current(), [backend, status, batch, sampleRate, playing]);
 
   // 閉じるときは題と進み具合を戻す。
   useEffect(
     () => () => {
-      void backend.setTaskbarStatus?.({ label: null, progress: "none" }).catch(() => {});
+      void backend.setTaskbarStatus?.({ label: null, minimizedLabel: "待機中", progress: "none" }).catch(() => {});
     },
     [backend],
   );
+
+  // 録音中（一時停止を含む）はミニウィンドウを出したままにする。始められずに終わる録音では出さない。
+  const state = status?.recording.state ?? "idle";
+  const showRecorder =
+    state === "starting" ? null : recordingActive(state);
+  useEffect(() => {
+    if (showRecorder === null) return;
+    void backend.keepRecorderWindow?.(showRecorder).catch(() => {});
+  }, [backend, showRecorder]);
 
   const previousBatch = useRef<BatchView | null>(null);
   useEffect(() => {

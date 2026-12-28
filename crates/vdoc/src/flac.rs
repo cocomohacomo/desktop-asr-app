@@ -105,6 +105,8 @@ fn write_with(
             };
             out.write_all(&part).map_err(failed)?;
         }
+        let written = (pcm.len() / usize::from(channels)) as u64;
+        crate::progress::advance(crate::write::pcm16_bytes(written, channels.into()));
         number += u32::try_from(BLOCKS_PER_TASK * threads).unwrap_or(u32::MAX);
     }
     Ok(Encoded::Done)

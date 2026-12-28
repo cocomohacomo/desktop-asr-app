@@ -249,3 +249,29 @@ fn 役割を付け外しでき_undo_の対象になる() {
     let view = run(&mut core, view, &Command::Undo);
     assert_eq!(view.speakers[0].role.as_deref(), Some("司会"));
 }
+
+#[test]
+fn 話者名の全角の数字は半角にし_同じ番号の話者を重ねない() {
+    let mut core = core();
+    let create = |core: &mut Core, name: &str| {
+        core.execute(&Command::CreateSpeaker { name: name.into() })
+            .0
+    };
+    assert_eq!(create(&mut core, "話者１２"), CommandResult::Accepted);
+    assert_eq!(names(core.view()), ["A", "B", "話者12"]);
+    for name in ["話者１２", "話者12"] {
+        assert!(matches!(
+            create(&mut core, name),
+            CommandResult::Rejected {
+                code: RejectCode::InvalidSetting,
+                ..
+            }
+        ));
+    }
+    let rename = Command::RenameSpeaker {
+        speaker_id: id('a'),
+        name: "話者３".into(),
+    };
+    assert_eq!(core.execute(&rename).0, CommandResult::Accepted);
+    assert_eq!(names(core.view()), ["話者3", "B", "話者12"]);
+}

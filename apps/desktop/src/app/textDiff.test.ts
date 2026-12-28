@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { minimalSegmentOps } from "./textDiff.ts";
+import { draftOps, minimalSegmentOps } from "./textDiff.ts";
 
 const at = (offset: number) => ({ segmentId: "s", offset });
 
@@ -48,5 +48,21 @@ describe("minimalSegmentOps", () => {
 
   it("改行は入れない", () => {
     expect(minimalSegmentOps("s", "あい", "あ\nい")).toEqual([]);
+  });
+});
+
+describe("draftOps（発話の途中の段落の始まりを含む下書き）", () => {
+  const segment = { id: "s", text: "abcd", paragraphStarts: [2] };
+  const paragraphs = (...starts: number[]) => ({ kind: "paragraphs", segmentId: "s", starts });
+  it("段落の終わりと次の段落の先頭に打った文字を区別する", () => {
+    const insert = { kind: "insert", at: { segmentId: "s", offset: 2 }, text: "X" };
+    expect(draftOps(segment, "abXcd", [3])).toEqual([insert, paragraphs(3)]);
+    expect(draftOps(segment, "abXcd", [2])).toEqual([insert, paragraphs(2)]);
+  });
+  it("印だけの変更も送り、変わっていなければ送らない", () => {
+    expect(draftOps(segment, "abcd", [])).toEqual([paragraphs()]);
+    expect(draftOps(segment, "abcd", [2])).toEqual([]);
+    expect(draftOps({ id: "s", text: "ab" }, "abc", [])).toHaveLength(1);
+    expect(draftOps(segment, "", [])).toHaveLength(1);
   });
 });

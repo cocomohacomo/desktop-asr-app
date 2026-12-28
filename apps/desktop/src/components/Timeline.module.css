@@ -28,8 +28,8 @@
 }
 
 .zoomButton {
-  width: 26px;
-  height: 24px;
+  width: calc(26px + var(--icon-grow) / 2);
+  height: calc(24px + var(--icon-grow) / 2);
   border-color: var(--border-subtle);
   background: var(--bg-panel);
 }
@@ -125,6 +125,37 @@
   height: 0;
   border-top: 2px solid var(--state-playing);
   pointer-events: none;
+}
+
+/* カーソル直後の文字の開始位置。再生位置（青）と見分けられる細い線と、左端の印。 */
+.caretLine {
+  position: absolute;
+  right: 0;
+  left: var(--tl-label, 40px);
+  height: 0;
+  border-top: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.caretLine::before {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  border: 4px solid transparent;
+  border-left: 6px solid var(--accent);
+  content: "";
+}
+
+/* キーで仮に動かしているチャンクの端。 */
+.edgeLine {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  border-top: 2px solid var(--state-warning);
+  pointer-events: none;
+  z-index: 3;
 }
 
 /* チャンク境界のつまみ（段階 6）。フォーカスして ↑↓ / ドラッグで動かし、Enter で確定。 */
@@ -239,14 +270,15 @@
 }
 
 .compact .zoomButton {
-  width: 20px;
-  height: 20px;
+  width: calc(20px + var(--icon-grow) / 2);
+  height: calc(20px + var(--icon-grow) / 2);
 }
 
 .compact .active {
   left: 3px;
 }
 
+.compact .caretLine,
 .compact .playhead {
   left: 0;
 }
@@ -268,39 +300,6 @@
   height: 3px;
   border-top: none;
   background: var(--state-warning);
-}
-
-/* 「境界を調整」: 近くのチャンク境界を選んでキーボードで動かす入口（Alt+B と同じ）。 */
-.adjust {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  width: 100%;
-  margin-bottom: 6px;
-  padding: 3px 2px;
-  font-size: 11px;
-  white-space: nowrap;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  font: inherit;
-  cursor: pointer;
-}
-
-.adjust:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.adjust:disabled {
-  color: var(--state-disabled);
-  cursor: default;
-}
-
-.compact .adjust {
-  display: none;
 }
 
 /* 境界を選んでいるあいだの案内: タイムラインの右（本文の上）に重ねる。 */

@@ -12,6 +12,7 @@ pub mod structure;
 pub mod text;
 pub mod timeline;
 pub mod transcript;
+pub mod trim;
 
 #[cfg(feature = "test-support")]
 pub mod testing;

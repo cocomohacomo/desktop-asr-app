@@ -72,11 +72,16 @@ impl AudioCache {
         sha256: &str,
         extension: &str,
     ) -> Result<AudioSource, String> {
+        vdoc::progress::stage(vdoc::progress::ProgressStage::Caching);
         let _process_guard = self
             .gate
             .lock()
             .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
         let _file_guard = self.lock_across_processes()?;
+        // 順番を待つ間に要らなくなっていれば、調べ始めない。
+        if vdoc::progress::cancelled() {
+            return Err("読み込みを取りやめました".to_owned());
+        }
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),
@@ -119,6 +124,20 @@ impl AudioCache {
             slice: None,
             extension: Some(extension.to_owned()),
         })
+    }
+
+    /// この置き場の写しなら消す（音声の前後を切り取って保存した後の、切り取る前の音声）。
+    pub fn forget(&self, source: &AudioSource) {
+        if source.slice.is_some() || source.path.parent() != Some(&self.dir) {
+            return;
+        }
+        let Ok(_process_guard) = self.gate.lock() else {
+            return;
+        };
+        if let Ok(_file_guard) = self.lock_across_processes() {
+            // 消せなければ、使わなくなった写しとして後で片付く。
+            let _ = std::fs::remove_file(&source.path);
+        }
     }
 
     /// Hold a stable lock-file inode while checking quota, pruning, and copying.
@@ -176,6 +195,10 @@ impl AudioCache {
                     return Err("音声を手元へ写せません: ファイルが途中で終わっています".to_owned());
                 }
                 hasher.update(&buffer[..n]);
+                vdoc::progress::advance(n as u64);
+                if vdoc::progress::cancelled() {
+                    return Err("読み込みを取りやめました".to_owned());
+                }
                 output.write_all(&buffer[..n]).map_err(fail)?;
                 remaining -= n as u64;
             }
@@ -253,6 +276,10 @@ fn hash_matches(path: &Path, expected: &str) -> Result<bool, String> {
             break;
         }
         hasher.update(&buffer[..n]);
+        vdoc::progress::advance(n as u64);
+        if vdoc::progress::cancelled() {
+            return Err("読み込みを取りやめました".to_owned());
+        }
     }
     Ok(hex(&hasher.finalize()).eq_ignore_ascii_case(expected))
 }

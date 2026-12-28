@@ -1,26 +1,46 @@
 //! キーボードショートカットの割り当て（UX-11）。
 //!
 //! 操作の一覧と既定のキーは UI が持つ。コアは既定から変えた操作の割り当てだけを、アプリ共通の
-//! 設定としてアプリ管理 DB に保存する（空の一覧は全部既定へ戻す）。保存する前に形と競合を確かめる。
+//! 設定としてアプリ管理 DB に保存する（空の一覧は全部既定へ戻す）。保存する前に形を確かめる。
+//! 操作どうしの競合は、効く場所（本文・範囲選択・境界など）を知っている UI が確かめる。
 
-use contract::{CommandResult, CoreEvent, KeyBinding, RejectCode};
+use std::path::Path;
+
+use contract::{CommandResult, CoreEvent, KeyBinding, NoticeLevel, RejectCode};
+use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
+use crate::replacing::write_atomically;
+use crate::settings_file::{read_versioned, rejected};
 
 pub(crate) const KEY_BINDINGS: &str = "ui.keyBindings";
 
 /// 変更できる割り当ての数・1 操作のキーの数・名前の長さの上限。
-const MAX_BINDINGS: usize = 64;
+const MAX_BINDINGS: usize = 256;
 const MAX_KEYS: usize = 4;
 const MAX_NAME: usize = 64;
 
-/// 割り当ての形と競合を確かめる（同じ操作が二度・同じキーを二つの操作に、は拒否）。
+/// 書き出すファイルの種類と版（`settings_file` の設定とは別のファイル）。
+const FILE_FORMAT: &str = "desktop-asr-key-bindings";
+const FILE_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyBindingsFile {
+    format: String,
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exported_by: Option<String>,
+    /// 既定から変えた操作だけ（空なら全部既定）。
+    bindings: Vec<KeyBinding>,
+}
+
+/// 割り当ての形を確かめる（同じ操作が二度・一つの操作に同じキーが二度、は拒否）。
 pub(crate) fn check(bindings: &[KeyBinding]) -> Result<(), String> {
     if bindings.len() > MAX_BINDINGS {
         return Err(format!("割り当ては {MAX_BINDINGS} 個までです。"));
     }
     let mut actions = std::collections::HashSet::new();
-    let mut keys: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for binding in bindings {
         let action = binding.action.as_str();
         if action.is_empty() || action.chars().count() > MAX_NAME {
@@ -32,15 +52,14 @@ pub(crate) fn check(bindings: &[KeyBinding]) -> Result<(), String> {
         if binding.keys.len() > MAX_KEYS {
             return Err(format!("1 つの操作のキーは {MAX_KEYS} 個までです。"));
         }
+        let mut keys = std::collections::HashSet::new();
         for key in &binding.keys {
             let normalized = key.trim().to_lowercase();
             if normalized.is_empty() || key.chars().count() > MAX_NAME {
                 return Err("キーの表記が正しくありません。".into());
             }
-            if let Some(other) = keys.insert(normalized, action) {
-                return Err(format!(
-                    "「{key}」は「{other}」と「{action}」の両方に割り当てられています。"
-                ));
+            if !keys.insert(normalized) {
+                return Err(format!("「{key}」が「{action}」に二度あります。"));
             }
         }
     }
@@ -76,6 +95,61 @@ impl Core {
         events.push(self.key_bindings_event());
         (CommandResult::Accepted, events)
     }
+
+    /// `ExportKeyBindings`。
+    pub fn export_key_bindings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let stamp = crate::project::app_stamp();
+        let file = KeyBindingsFile {
+            format: FILE_FORMAT.into(),
+            version: FILE_VERSION,
+            exported_by: Some(format!("{} {}", stamp.app, stamp.version)),
+            bindings: self.settings.key_bindings.clone(),
+        };
+        let json = match serde_json::to_vec_pretty(&file) {
+            Ok(json) => json,
+            Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+        };
+        if let Err(e) = write_atomically(Path::new(path), &json) {
+            return rejected(
+                RejectCode::FileAccess,
+                format!("ファイルに書き込めません: {e}"),
+            );
+        }
+        let message = format!(
+            "キーの割り当てを書き出しました（変更した操作 {} 個）。",
+            file.bindings.len()
+        );
+        (
+            CommandResult::Accepted,
+            vec![notice("keyBindingsExported", message)],
+        )
+    }
+
+    /// `ImportKeyBindings`。今の変更の一覧と置き換える。
+    pub fn import_key_bindings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
+        let file: KeyBindingsFile = match read_versioned(Path::new(path), FILE_FORMAT, FILE_VERSION)
+        {
+            Ok(file) => file,
+            Err(rejection) => return rejection,
+        };
+        let count = file.bindings.len();
+        let (result, mut events) = self.set_key_bindings(file.bindings);
+        if result == CommandResult::Accepted {
+            events.push(notice(
+                "keyBindingsImported",
+                format!("キーの割り当てを取り込みました（変更した操作 {count} 個）。"),
+            ));
+        }
+        (result, events)
+    }
+}
+
+fn notice(code: &str, message: String) -> CoreEvent {
+    CoreEvent::Notice {
+        level: NoticeLevel::Info,
+        code: code.into(),
+        message,
+    }
 }
 
 #[cfg(test)]
@@ -89,10 +163,77 @@ mod tests {
         }
     }
 
+    fn core() -> Core {
+        Core::new(
+            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
+            Vec::new(),
+            Box::new(domain::testing::SequentialIdSource::default()),
+        )
+    }
+
     #[test]
-    fn 競合と形を確かめる() {
+    fn 書き出して取り込むと同じ割り当てになり_違うファイルでは変えない() {
+        let dir = std::env::temp_dir().join(format!("vdoc-key-bindings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let mine = vec![binding("save", &["Ctrl+K"]), binding("undo", &[])];
+        let mut from = core();
+        from.set_key_bindings(mine.clone());
+        let (result, events) = from.export_key_bindings(&path("keys.json"));
+        assert_eq!(result, CommandResult::Accepted);
+        assert!(
+            matches!(&events[..], [CoreEvent::Notice { code, .. }] if code == "keyBindingsExported")
+        );
+
+        // 今の変更は、取り込んだ内容に置き換わる。
+        let mut to = core();
+        to.set_key_bindings(vec![binding("redo", &["Ctrl+J"])]);
+        let (result, events) = to.import_key_bindings(&path("keys.json"));
+        assert_eq!(result, CommandResult::Accepted);
+        assert_eq!(to.settings.key_bindings, mine);
+        assert!(
+            events.iter().any(
+                |e| matches!(e, CoreEvent::KeyBindingsChanged { bindings } if *bindings == mine)
+            )
+        );
+
+        for content in [
+            "not json",
+            r#"{"format":"desktop-asr-settings","version":1,"bindings":[]}"#,
+            r#"{"format":"desktop-asr-key-bindings","version":2,"bindings":[]}"#,
+            r#"{"format":"desktop-asr-key-bindings","version":1}"#,
+            r#"{"format":"desktop-asr-key-bindings","version":1,"bindings":[{"action":"save","keys":[" "]}]}"#,
+        ] {
+            std::fs::write(path("bad.json"), content).unwrap();
+            let (result, events) = to.import_key_bindings(&path("bad.json"));
+            assert!(
+                matches!(
+                    result,
+                    CommandResult::Rejected {
+                        code: RejectCode::InvalidSetting,
+                        ..
+                    }
+                ),
+                "{content}"
+            );
+            assert_eq!(events.len(), 0);
+            assert_eq!(to.settings.key_bindings, mine);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 形を確かめる() {
         assert!(check(&[binding("save", &["Ctrl+S"]), binding("undo", &[])]).is_ok());
-        assert!(check(&[binding("save", &["Ctrl+S"]), binding("home", &["ctrl+s"])]).is_err());
+        // 効く場所が違えば、同じキーを使える（本文の Shift+Enter は、範囲の有無で分割と結合）。
+        assert!(
+            check(&[
+                binding("splitSpeaker", &["Alt+Enter"]),
+                binding("mergeSelection", &["alt+enter"]),
+            ])
+            .is_ok()
+        );
+        assert!(check(&[binding("save", &["Ctrl+S", "ctrl+s"])]).is_err());
         assert!(check(&[binding("save", &["Ctrl+S"]), binding("save", &["Ctrl+K"])]).is_err());
         assert!(check(&[binding("", &["Ctrl+S"])]).is_err());
         assert!(check(&[binding("save", &[" "])]).is_err());
@@ -101,11 +242,7 @@ mod tests {
 
     #[test]
     fn 置き換えて知らせ_不正なら変えない() {
-        let mut core = Core::new(
-            domain::TranscriptDocument::empty(domain::SampleRate::new(16_000).unwrap()),
-            Vec::new(),
-            Box::new(domain::testing::SequentialIdSource::default()),
-        );
+        let mut core = core();
         let (result, events) = core.set_key_bindings(vec![binding("save", &["Ctrl+K"])]);
         assert_eq!(result, CommandResult::Accepted);
         assert!(
@@ -113,7 +250,7 @@ mod tests {
         );
         let (result, events) = core.set_key_bindings(vec![
             binding("save", &["Ctrl+K"]),
-            binding("home", &["Ctrl+K"]),
+            binding("save", &["Ctrl+L"]),
         ]);
         assert!(matches!(
             result,

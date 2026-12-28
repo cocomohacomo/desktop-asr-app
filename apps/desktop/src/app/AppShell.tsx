@@ -1,11 +1,20 @@
 import {
+  isBrowserKey,
+  isCommandCombo,
+  isTypingTarget,
+  resolveBindings,
+  shortcutActionFromEvent,
+  type AppAction,
+} from "./keyboardShortcuts.ts";
+import { toggleThemeMode } from "../components/AppHeader.tsx";
+import {
   CONTRACT_VERSION,
   type Command,
   type CommandResult,
   type RejectCode,
   type StatusView,
 } from "@desktop-asr/contract";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Backend, PathKind } from "../backend/index.ts";
 import { BatchScreen } from "../components/BatchScreen.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -16,7 +25,7 @@ import {
   LibrariesScreen,
   type LibraryTab,
 } from "../components/LibrariesScreen.tsx";
-import { NoticeStack } from "../components/NoticeStack.tsx";
+import { NoticeBadge, NoticeStack, type NoticeHandlers } from "../components/NoticeStack.tsx";
 import { acceptTermSuggestion } from "./termSuggestion.ts";
 import { FilePickerDialog } from "../components/FilePickerDialog.tsx";
 import { PromptDialog } from "../components/PromptDialog.tsx";
@@ -25,11 +34,14 @@ import type { WorkspaceNavHandlers } from "../components/WorkspaceShell.tsx";
 import { joinPath, resolveImportFolder, suggestedProjectName } from "./importFlow.ts";
 import { MainEditor } from "./MainEditor.tsx";
 import { startupPhase } from "./startupPhase.ts";
+import { TrimSaveDialog, type TrimSavePurpose } from "../components/TrimSaveDialog.tsx";
 import { runSaveFlow } from "./saveFlow.ts";
+import { chooseSaveAsPath, trimSaveResult } from "./trimSave.ts";
 import { runWithUnsavedConfirm, type UnsavedDecision } from "./unsavedFlow.ts";
 import { useDocumentSession } from "./useDocumentSession.ts";
+import { openModal, useModalFocus } from "./useModalFocus.ts";
 import { useWindowStatus } from "./useWindowStatus.ts";
-import { saveThenClose } from "./closeFlow.ts";
+import { closeRequestHandler, saveThenClose } from "./closeFlow.ts";
 import { closeBlockers, recordingActive } from "./windowStatus.ts";
 
 export interface AppShellProps {
@@ -56,6 +68,8 @@ const PATH_KINDS = {
   saveAs: "saveProject",
   exportSettings: "exportSettings",
   importSettings: "importSettings",
+  exportKeyBindings: "exportKeyBindings",
+  importKeyBindings: "importKeyBindings",
   batchPaths: "batchAudio",
   batchOutput: "batchOutput",
   relocate: "relocateAudio",
@@ -76,12 +90,14 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     status: session.status,
     batch: session.batch,
     sampleRate: session.document?.audio?.sampleRate ?? 16_000,
+    playing: session.playback?.mode === "playing",
     notify: session.notify,
   });
   const [screen, setScreen] = useState<Screen>(initialScreen);
   // ミニウィンドウなど編集画面の外から録音が始まったら、本文が見える編集画面へ移る。
   const recordingState = session.status?.recording.state ?? "idle";
   const previousRecording = useRef(recordingState);
+  useModalFocus();
   useEffect(() => {
     const was = previousRecording.current;
     previousRecording.current = recordingState;
@@ -126,15 +142,37 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       if (ok) next();
     });
   };
+  const bindings = useMemo(() => resolveBindings(session.keyBindings), [session.keyBindings]);
+  const appCommandRef = useRef<(action: AppAction) => void>(() => {});
+  // 編集画面のほかでも、どの画面でも効く操作のキーを受ける（編集画面は自前で受ける）。
+  // 読み込み直しや印刷など、ブラウザの部品のキーで画面を失わないようにもする。
+  useEffect(() => {
+    if (screen === "editor") return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const action = shortcutActionFromEvent(event, bindings, ["app"]);
+      const typing = isTypingTarget(event.target) && !isCommandCombo(event);
+      if (action !== "none" && !typing && !event.isComposing && !openModal()) {
+        event.preventDefault();
+        if (!event.repeat) appCommandRef.current(action as AppAction);
+      } else if (isBrowserKey(event)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [screen, bindings]);
+  const { notify } = session;
   useEffect(() => {
     if (!backend.onCloseRequested) return undefined;
-    return backend.onCloseRequested(async () => {
-      await commitDraftsRef.current?.();
-      const reasons = closeBlockers(closeState.current.status, closeState.current.batch);
-      if (reasons.length === 0) void backend.confirmClose?.();
-      else setCloseReasons(reasons);
-    });
-  }, [backend]);
+    return backend.onCloseRequested(
+      closeRequestHandler({
+        commitDrafts: async () => (await commitDraftsRef.current?.()) ?? true,
+        blockers: () => closeBlockers(closeState.current.status, closeState.current.batch),
+        close: () => void backend.confirmClose?.(),
+        confirm: setCloseReasons,
+        warn: (message) => notify(message, "warning"),
+      }),
+    );
+  }, [backend, notify]);
   /**
    * ワークスペースの画面（状態バーが無い）からの操作: 断られたら知らせに出す。
    * 画面側で扱う理由（未保存の確認・声紋の読み直し）は出さない。
@@ -227,6 +265,23 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       : `${name.replace(/\.[^.]+$/, "")}.vdoc`;
   };
 
+  const [trimConfirm, setTrimConfirm] = useState<{
+    purpose: TrimSavePurpose;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+  const trimWaiters = useRef<
+    { before: StatusView | null; resolve: (saved: boolean) => void }[]
+  >([]);
+  const trimmed = Boolean(session.document?.trim);
+  const settleTrimWaiters = useRef(() => {});
+  settleTrimWaiters.current = () => {
+    trimWaiters.current = trimWaiters.current.filter(({ before, resolve }) => {
+      const saved = trimSaveResult(trimmed, session.status, before);
+      if (saved !== null) resolve(saved);
+      return saved === null;
+    });
+  };
+  useEffect(() => settleTrimWaiters.current(), [trimmed, session.status]);
   // 終了の確認で「保存して終了」を出す: 保存していない変更がある（保存中・録音中も含む）。
   const saveStateNow = session.status?.save.state;
   const canSaveBeforeClose =
@@ -235,17 +290,44 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
       saveStateNow === "failed" ||
       saveStateNow === "saving" ||
       recordingActive(session.status?.recording.state ?? "idle"));
-  const onSave = () =>
-    void runSaveFlow({
+  const runSave = () =>
+    runSaveFlow({
       runSave: () => session.run({ type: "Save" }),
       askPath: () => askPath("saveAs", suggestedName()),
       runSaveAs: (path) => session.run({ type: "SaveAs", path }),
     });
+  /** 切り取った音声があれば、保存すると戻せないことを確かめる。 */
+  const confirmTrim = (purpose: TrimSavePurpose) =>
+    session.document?.trim
+      ? new Promise<boolean>((resolve) => {
+          // 前の確認が残っていたら、やめたものとして終わらせる。
+          trimConfirm?.resolve(false);
+          setTrimConfirm({ purpose, resolve });
+        })
+      : Promise.resolve(true);
+  const onSave = () =>
+    void confirmTrim("save").then((ok) => {
+      if (ok) void runSave();
+    });
 
-  const onSaveAs = () => {
-    void askPath("saveAs", suggestedName()).then((path) => {
-      if (!path) return;
-      void session.run({ type: "SaveAs", path });
+  const onSaveAs = () =>
+    void chooseSaveAsPath({
+      currentPath: session.project?.path,
+      confirmTrim,
+      askPath: () => askPath("saveAs", suggestedName()),
+    }).then((path) => {
+      if (path) void session.run({ type: "SaveAs", path });
+    });
+  const settleTrim = async () => {
+    if (!session.document?.trim) return true;
+    if (!(await confirmTrim("continue"))) return false;
+    const before = closeState.current.status;
+    const saved = await runSave();
+    if (saved.status === "rejected") return false;
+    // 切り取った後の文書が届くか、保存に失敗するまで待つ。
+    return new Promise<boolean>((resolve) => {
+      trimWaiters.current.push({ before, resolve });
+      settleTrimWaiters.current();
     });
   };
 
@@ -262,8 +344,10 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
   // 一度に開けるのは 1 件なので、複数なら最後のもの。
   const openPathRef = useRef<(path: string) => void>(() => {});
   openPathRef.current = (path: string) => {
-    void runGuarded({ type: "OpenProject", path }).then((result) => {
-      if (result.status === "accepted") setScreen("editor");
+    afterDrafts(() => {
+      void runGuarded({ type: "OpenProject", path }).then((result) => {
+        if (result.status === "accepted") setScreen("editor");
+      });
     });
   };
   useEffect(() => {
@@ -481,7 +565,52 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     },
     onBack: editingFile ? () => setScreen("editor") : undefined,
     editingName: session.project?.name ?? "無題",
+    fileProgress: session.fileProgress,
   };
+
+  const newProject = () => {
+    void runGuarded({ type: "NewProject" }).then((result) => {
+      if (result.status === "accepted") setScreen("editor");
+    });
+  };
+  const importMedia = (kind: MediaKind) => {
+    setScreen("home");
+    chooseMedia(kind);
+  };
+  /** どの画面でも効く操作。編集画面からは、打っている途中の文字を先に文書へ入れる。 */
+  const runAppCommand = (action: AppAction) => {
+    switch (action) {
+      case "home":
+        return afterDrafts(() => setScreen("home"));
+      case "backToEditor":
+        if (editingFile) setScreen("editor");
+        return;
+      case "openProject":
+        return afterDrafts(openProject);
+      case "newProject":
+        return afterDrafts(newProject);
+      case "newRecording":
+        if (!recordingActive(recordingState)) afterDrafts(startRecording);
+        return;
+      case "importAudio":
+        return afterDrafts(() => importMedia("audio"));
+      case "importVideo":
+        return afterDrafts(() => importMedia("video"));
+      case "importBatch":
+        return afterDrafts(() => importMedia("batch"));
+      case "openBatch":
+        return afterDrafts(workspaceNav.onBatch);
+      case "openVoiceprints":
+        return afterDrafts(() => workspaceNav.onLibrary("voiceprints"));
+      case "openDictionaries":
+        return afterDrafts(() => workspaceNav.onLibrary("dictionaries"));
+      case "openSettings":
+        return workspaceNav.onLibrary("settings");
+      case "toggleTheme":
+        return toggleThemeMode();
+    }
+  };
+  appCommandRef.current = runAppCommand;
 
   const returnToEditor =
     hasProject || returnScreen === "editor"
@@ -492,6 +621,21 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
     session.coreVersion && session.coreVersion !== CONTRACT_VERSION
       ? `（契約不一致 UI ${CONTRACT_VERSION} / コア ${session.coreVersion}）`
       : "";
+
+  const noticeHandlers: NoticeHandlers = {
+    onDismiss: session.dismissNotice,
+    onAction: (action, notice) => {
+      session.dismissNotice(notice.id);
+      if (action === "saveAs") afterDrafts(onSaveAs);
+      else if (action === "openSettings") afterDrafts(() => openLibraries("settings", screen));
+      else {
+        if (session.document) setScreen("editor");
+        setAsrSettingsRequest((n) => n + 1);
+      }
+    },
+    onAcceptTerm: (notice) =>
+      acceptTermSuggestion(notice, session.dictionaries, session.run, session.dismissNotice),
+  };
 
   return (
     <>
@@ -529,11 +673,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                   }
                 : null,
             onStartRecording: startRecording,
-            onNewProject: () => {
-              void runGuarded({ type: "NewProject" }).then((result) => {
-                if (result.status === "accepted") setScreen("editor");
-              });
-            },
+            onNewProject: newProject,
             onChooseMedia: chooseMedia,
             onDropPaths: (paths) => {
               if (paths.length > 0) void acceptMedia(paths);
@@ -583,6 +723,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           versionNote={versionNote}
           onSave={() => afterDrafts(onSave)}
           commitDraftsRef={commitDraftsRef}
+          noticeBadge={<NoticeBadge notices={session.notices} {...noticeHandlers} />}
           onSaveAs={() => afterDrafts(onSaveAs)}
           onGoHome={() => afterDrafts(() => setScreen("home"))}
           onOpenLibraries={(tab) => afterDrafts(() => openLibraries(tab, "editor"))}
@@ -591,7 +732,9 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           leftovers={session.leftovers}
           recoveries={session.recoveries}
           asrSettingsRequest={asrSettingsRequest}
-          onStartRecording={startRecording}
+          onStartRecording={() => afterDrafts(startRecording)}
+          onAppCommand={runAppCommand}
+          settleTrim={settleTrim}
         />
       )}
 
@@ -648,25 +791,12 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
 
       <NoticeStack
         notices={session.notices}
-        onDismiss={session.dismissNotice}
-        onAction={(action, notice) => {
-          session.dismissNotice(notice.id);
-          if (action === "saveAs") onSaveAs();
-          else if (action === "openSettings") openLibraries("settings", screen);
-          else {
-            if (session.document) setScreen("editor");
-            setAsrSettingsRequest((n) => n + 1);
-          }
-        }}
-        onAcceptTerm={(notice) =>
-          acceptTermSuggestion(
-            notice,
-            session.dictionaries,
-            session.run,
-            session.dismissNotice,
-          )
-        }
+        onFade={session.fadeNotice}
+        {...noticeHandlers}
       />
+      {screen !== "editor" && (
+        <NoticeBadge notices={session.notices} standalone {...noticeHandlers} />
+      )}
 
       {overwritePath && (
         <ConfirmDialog
@@ -687,7 +817,13 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
           body={
             closeBusy
               ? "文字起こしの残りと保存を済ませています。終わったら閉じます…"
-              : [...closeReasons, ...(closeError ? [closeError] : [])].join("\n")
+              : [
+                  ...closeReasons,
+                  ...(trimmed && canSaveBeforeClose
+                    ? ["保存すると、切り取った前後の音声と本文は廃棄され、元に戻せません。"]
+                    : []),
+                  ...(closeError ? [closeError] : []),
+                ].join("\n")
           }
           confirmLabel={canSaveBeforeClose ? "保存して終了" : "終了する"}
           confirmDisabled={closeBusy}
@@ -713,12 +849,7 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
               status: () => closeState.current.status,
               waitFor: waitForStatus,
               run: session.run,
-              save: () =>
-                runSaveFlow({
-                  runSave: () => session.run({ type: "Save" }),
-                  askPath: () => askPath("saveAs", suggestedName()),
-                  runSaveAs: (path) => session.run({ type: "SaveAs", path }),
-                }),
+              save: runSave,
             }).then((result) => {
               setCloseBusy(false);
               if (result.ok) {
@@ -728,6 +859,17 @@ export function AppShell({ backend, initialScreen = "home" }: AppShellProps) {
                 setCloseError(result.message);
               }
             });
+          }}
+        />
+      )}
+
+      {trimConfirm && session.document && (
+        <TrimSaveDialog
+          document={session.document}
+          purpose={trimConfirm.purpose}
+          onClose={(ok) => {
+            setTrimConfirm(null);
+            trimConfirm.resolve(ok);
           }}
         />
       )}

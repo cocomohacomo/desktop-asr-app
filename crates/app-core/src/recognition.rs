@@ -14,7 +14,7 @@ use audio::AudioSource;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats};
+use asr_adapter::{AsrEvent, Delivery, EventKind, FeedStats, MICROPHONE_SPEAKER};
 use contract::{
     AudioInfo, CommandResult, CoreEvent, Id16, NoticeLevel, PartialView, RejectCode, SamplePos,
 };
@@ -29,6 +29,8 @@ use crate::text_match::unchanged;
 
 /// これ以上欠けたら知らせる（秒）。
 const LOST_HEAD_NOTICE_SEC: f64 = 0.05;
+/// 本文で選んだ範囲の前後に足して聞かせる音（ミリ秒）。結果のうち足した分の文字は使わない。
+const CONTEXT_MILLISECONDS: u64 = 1500;
 
 /// 認識器（ライブエンジン）。操作はすべて待たずに戻るか、短時間で戻ること。
 pub trait Recognizer: Send + Sync {
@@ -61,6 +63,9 @@ pub trait Recognizer: Send + Sync {
     fn set_next_input_mode(&self, mode: &str) {
         let _ = mode;
     }
+    /// 次の `new_session` だけ、Web会議の音声（チャンネル 0 がマイク、1 が PC の音）として認識する。
+    /// マイクの発話の話者 ID は [`asr_adapter::MICROPHONE_SPEAKER`] になる。
+    fn set_next_meeting(&self) {}
     /// 録音から多チャンネル（インターリーブ）を渡す。待ち方は [`Self::feed_live`] と同じ。
     fn feed_live_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
         self.feed_live(mix_down(&interleaved, channels))
@@ -149,6 +154,10 @@ impl Recognizer for asr_adapter::LiveEngine {
 
     fn set_next_input_mode(&self, mode: &str) {
         asr_adapter::LiveEngine::set_next_input_mode(self, mode);
+    }
+
+    fn set_next_meeting(&self) {
+        asr_adapter::LiveEngine::set_next_meeting(self);
     }
 
     fn feed_channels(&self, interleaved: Vec<f32>, channels: u16) -> Result<(), String> {
@@ -275,6 +284,15 @@ impl AudioTrack {
         })
     }
 
+    /// `range` の前後に、聞かせるための音を足した範囲（音声の端まで）。
+    pub(crate) fn with_context(&self, range: SampleRange) -> Option<SampleRange> {
+        let context = u64::from(self.sample_rate) * CONTEXT_MILLISECONDS / 1000;
+        SampleRange::new(
+            range.start().0.saturating_sub(context),
+            (range.end().0 + context).min(self.frames),
+        )
+    }
+
     pub fn info(&self) -> AudioInfo {
         AudioInfo {
             sample_rate: self.sample_rate,
@@ -309,6 +327,8 @@ pub struct RecognitionState {
     pub audio: Option<AudioTrack>,
     /// `audio` の認識でライブラリが選んだ入力の扱い（この音声をまだ認識していなければ無い）。
     pub(crate) audio_input_mode: Option<String>,
+    /// `audio` は今回録った Web会議の音声（左がマイク、右が PC の音）。
+    pub(crate) audio_meeting: bool,
     pub job: Option<ActiveJob>,
     generation: Generation,
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
@@ -327,7 +347,12 @@ pub struct RecognitionState {
     lane_floor: u64,
     /// 実行中の Job が再認識なら、その計画と届いた Final（完了まで文書へ反映しない）。
     pub(crate) rerecognition: Option<crate::rerecognition::ReRecognition>,
+    /// 発話の文字だけを差し替える再認識（分けた発話・選んだ範囲）。
+    pub(crate) text: crate::text_recognition::TextRecognitions,
 }
+
+/// Web会議のマイクの話者に付ける名前。
+const MICROPHONE_NAME: &str = "マイク";
 
 impl RecognitionState {
     pub(crate) fn speaker_of(&self, label: &str) -> Option<SpeakerId> {
@@ -352,6 +377,7 @@ impl RecognitionState {
     pub(crate) fn clear_speaker_map(&mut self) {
         self.speakers.clear();
         self.session_labels.clear();
+        self.text.clear();
     }
 
     /// 新しいセッションでは意味が変わる話者ID との対応だけを忘れる（同じ文書の続き）。
@@ -368,6 +394,7 @@ impl Default for RecognitionState {
             engine: EngineAvailability::Unavailable("ASRライブラリが設定されていません。".into()),
             audio: None,
             audio_input_mode: None,
+            audio_meeting: false,
             job: None,
             generation: Generation::INITIAL,
             speakers: Vec::new(),
@@ -378,6 +405,7 @@ impl Default for RecognitionState {
             lanes: BTreeMap::new(),
             lane_floor: 0,
             rerecognition: None,
+            text: crate::text_recognition::TextRecognitions::default(),
         }
     }
 }
@@ -578,7 +606,7 @@ impl Core {
                 unplaced.push(label);
                 continue;
             };
-            if !spoken.named {
+            if !spoken.named && label != MICROPHONE_SPEAKER {
                 self.recognition.session_labels.push(label.clone());
             }
             self.recognition.speakers.push((label, speaker));
@@ -655,6 +683,9 @@ impl Core {
                 RejectCode::Locked,
                 "録音中・認識中です。",
             ));
+        }
+        if let Some(rejection) = self.trim_rejection() {
+            return Err(rejection);
         }
         let Some(audio) = &self.recognition.audio else {
             return Err(CommandResult::rejected(
@@ -800,6 +831,9 @@ impl Core {
         if self.recognition.rerecognition.is_some() {
             return self.with_save_state_events(|core| core.finish_rerecognition(error));
         }
+        if self.recognition.text.is_running() {
+            return self.with_save_state_events(|core| core.finish_text_recognition(error));
+        }
         let mut events = self.clear_partial();
         let stopped =
             self.recognition.whole_file && self.recognition.job.is_some_and(|j| j.cancelling);
@@ -903,7 +937,7 @@ impl Core {
             return Vec::new();
         };
         // 再認識の途中結果は見せない（正常完了まで確定データにも表示にも出さない, 7章）。
-        if self.recognition.rerecognition.is_some() {
+        if self.recognition.rerecognition.is_some() || self.recognition.text.is_running() {
             return Vec::new();
         }
         // 空の Partial は「途中結果なし」（発話の確定直後など）。
@@ -962,6 +996,14 @@ impl Core {
         }
     }
 
+    /// 文書にいる、Web会議のマイクの話者（名前を変えていなければ見つかる）。
+    pub(crate) fn microphone_speaker(&self) -> Option<SpeakerId> {
+        self.recognition.speaker_of(MICROPHONE_SPEAKER).or_else(|| {
+            let mut speakers = self.speakers().iter();
+            speakers.find(|s| s.name == MICROPHONE_NAME).map(|s| s.id)
+        })
+    }
+
     pub(crate) fn speaker_for(
         &mut self,
         label: Option<&str>,
@@ -971,24 +1013,36 @@ impl Core {
         if let Some(id) = self.recognition.speaker_of(label) {
             return Some(id);
         }
+        let microphone = label == MICROPHONE_SPEAKER;
+        if microphone && let Some(id) = self.microphone_speaker() {
+            // 続きの認識・開き直した文書でも同じ人。
+            self.recognition.speakers.push((label.to_owned(), id));
+            return Some(id);
+        }
         let taken: Vec<SpeakerId> = self.speakers().iter().map(|s| s.id).collect();
         let id = SpeakerId(self.ids.new_id(&|id| taken.iter().any(|t| t.0 == id)));
         // 続きから始めたときは、止める前の話者と同じ名前にしない。
-        let mut number = self.recognition.speakers.len() + 1;
-        while self
-            .speakers()
+        let known = &self.recognition.speakers;
+        let mut number = known
             .iter()
-            .any(|s| s.name == format!("話者{number}"))
-        {
+            .filter(|(label, _)| label != MICROPHONE_SPEAKER)
+            .count()
+            + 1;
+        while crate::speakers::number_taken(self.speakers(), number) {
             number += 1;
         }
         self.recognition.speakers.push((label.to_owned(), id));
-        if name.is_none() {
+        if name.is_none() && !microphone {
             self.recognition.session_labels.push(label.to_owned());
         }
+        let name = match name {
+            _ if microphone => MICROPHONE_NAME.to_owned(),
+            Some(name) => name.to_owned(),
+            None => format!("話者{number}"),
+        };
         self.add_speaker(SpeakerEntry {
             id,
-            name: name.map_or_else(|| format!("話者{number}"), str::to_owned),
+            name,
             role: None,
         });
         Some(id)
@@ -1029,6 +1083,9 @@ impl Core {
         }
         if let Some(rerecognition) = &mut self.recognition.rerecognition {
             rerecognition.finals.push(event.clone());
+            return Vec::new();
+        }
+        if self.recognition.text.keep_final(event) {
             return Vec::new();
         }
         let Some((rate, total)) = self.timeline() else {

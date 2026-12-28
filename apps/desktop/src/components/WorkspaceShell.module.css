@@ -28,6 +28,17 @@
   color: var(--text-secondary);
 }
 
+/* 開いている・保存しているファイル。 */
+.fileName {
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .body {
   display: grid;
   grid-template-columns: 211px minmax(0, 1fr);
@@ -74,8 +85,7 @@
   height: 38px;
   padding: 0 10px;
   border: 0;
-  border-left: 3px solid transparent;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-primary);
   font: inherit;
@@ -99,9 +109,8 @@
 }
 
 .navActive {
-  border-left-color: var(--state-selected);
-  background: var(--bg-selected);
-  color: var(--state-selected);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -198,12 +207,6 @@
     flex: none;
     width: 44px;
     height: 40px;
-    border-left: 0;
-    border-bottom: 3px solid transparent;
-  }
-
-  .navActive {
-    border-bottom-color: var(--state-selected);
   }
 
   .page {

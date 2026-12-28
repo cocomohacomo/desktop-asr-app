@@ -54,6 +54,7 @@ pub fn document_view(
             .collect(),
         speakers: speakers.to_vec(),
         locks: Vec::new(),
+        trim: None,
     }
 }
 
@@ -130,6 +131,8 @@ pub fn segment_view(document: &TranscriptDocument, segment: &Segment) -> Segment
         reviewed: segment.marks().reviewed,
         heading: segment.marks().heading.clone(),
         note: segment.marks().note.clone(),
+        paragraph: segment.marks().paragraph,
+        paragraph_starts: segment.paragraph_starts().into_iter().map(offset).collect(),
     }
 }
 
@@ -336,6 +339,8 @@ mod diff_tests {
             reviewed: false,
             heading: None,
             note: None,
+            paragraph: false,
+            paragraph_starts: Vec::new(),
         })
     }
 
@@ -347,6 +352,7 @@ mod diff_tests {
             segments,
             speakers: Vec::new(),
             locks: Vec::new(),
+            trim: None,
         }
     }
 

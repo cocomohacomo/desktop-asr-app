@@ -7,7 +7,7 @@ export interface EditorStateInput {
   recording: boolean;
   /** 再認識のロックが 1 つ以上ある。 */
   locked: boolean;
-  /** 確定していない下書きがある。 */
+  /** まだ文書に入れていない入力がある。 */
   editing: boolean;
   playing: boolean;
 }
@@ -18,7 +18,7 @@ export function editorStateLabel(state: EditorStateInput): string {
   if (state.recording) return "録音中 · 確定済みの本文は編集できます";
   if (state.locked) return "対象区間をロック中 · 対象外は編集・再生できます";
   if (state.editing) {
-    return `${state.playing ? "再生中" : "再生停止中"} · 編集内容は未確定`;
+    return `${state.playing ? "再生中" : "再生停止中"} · 編集中`;
   }
   return state.playing ? "再生中 · 本文は編集できます" : "再生停止中";
 }
@@ -40,7 +40,7 @@ export interface SaveSnapshot {
 
 /**
  * 保存の案内。保存中は編集の一時停止と保存範囲を、保存が終わったら結果を出す
- * （結果は閉じるか次の保存まで残す）。保存中の状態は同じ描画の間に結果へ変わることが
+ * （保存できた知らせは時間が過ぎたら消し、失敗は閉じるか次の保存まで残す）。保存中の状態は同じ描画の間に結果へ変わることが
  * あるので、結果は「失敗に変わった」「保存日時が進んだ」で判定する。
  */
 export function nextSaveBanner(

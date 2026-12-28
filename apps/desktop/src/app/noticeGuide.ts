@@ -82,8 +82,13 @@ const GUIDES: Record<string, NoticeGuide> = {
   recordingDeviceLost: {
     impact: "録音デバイスが外れたため、録音を止めました。",
     preserved: "それまでに取得した音声は保持しています。",
-    next: "デバイスをつなぎ直すか、設定の「音声入力デバイス」で選び直してから録音を再開してください。",
+    next: "デバイスをつなぎ直すか、設定の「録音の入力」で選び直してから録音を再開してください。",
     action: "openSettings",
+  },
+  recordingInputPartial: {
+    impact: "Web会議の録音で、マイクか PC の音のどちらかを録れていません。",
+    preserved: "もう片方の録音は続いています。録れていない間は無音になります。",
+    next: "デバイスの接続と、OS の既定の入力・出力を確かめてください。使えるようになると自動で録音に戻します。",
   },
   recordingDeviceChanged: {
     impact: "録音デバイスを使えなくなったため、録音を一時停止しました。",
@@ -108,7 +113,7 @@ const GUIDES: Record<string, NoticeGuide> = {
   },
   recordingOverrun: {
     impact: "処理が追いつかず、録音の入力が一部欠けました。",
-    preserved: "欠けた区間は欠落区間として記録しています。",
+    preserved: "欠けた所は無音で埋め、時間がずれないようにしています。録音は続いています。",
     next: "ほかのアプリを閉じて負荷を下げてください。",
   },
   recordingGaps: {
@@ -236,9 +241,9 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     next: "文の途中で分割してください。",
   },
   SplitTimeUndetermined: {
-    impact: "分割位置の時刻が決まりません。",
+    impact: "音の長さが足りないため、チャンクを分けられません。",
     preserved: NOTHING_CHANGED,
-    next: "時刻のある文字の位置で分割してください。",
+    next: "前後の発話と結合してから分けてください。",
   },
   MergeNotAdjacent: {
     impact: "隣り合っていないため結合できません。",
@@ -329,6 +334,11 @@ const REJECT_GUIDES: Record<RejectCode, NoticeGuide> = {
     next: "ほかの方法で操作してください。",
   },
 };
+
+/** 影響と次の操作を持つ知らせか。 */
+export function hasNoticeGuide(code: string): boolean {
+  return Object.hasOwn(GUIDES, code);
+}
 
 /** 知らせの説明。情報（info）や対応表に無い警告は `null`、無いエラーは汎用の説明。 */
 export function noticeGuide(

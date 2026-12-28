@@ -3,7 +3,10 @@
 mod about;
 mod applog;
 mod export_file;
+mod hung_page;
 mod launch_files;
+#[cfg(target_os = "linux")]
+mod linux_render;
 mod startup;
 mod window_ui;
 
@@ -327,6 +330,13 @@ impl LiveEngines {
         options
             .extra
             .push(("input_mode".into(), input_mode(config.mode).into()));
+        // 自動で左右を分けて認識するとき、話者は声で決める。Web会議の PC の音には何人もの声が入り、
+        // 「チャンネル = 話者」では 1 人にまとまるため。「1 人 1 マイク」を選んだときはチャンネルで決める。
+        if options.diarization && config.mode == contract::RecognitionMode::Auto {
+            options
+                .extra
+                .push(("channel_diarization".into(), "1".into()));
+        }
         options
             .extra
             .push(("language".into(), config.language.clone()));
@@ -357,9 +367,11 @@ impl Microphone for DefaultMicrophone {
     }
 
     fn open_device(&self, device_id: Option<&str>) -> Result<Box<dyn audio::Source>, String> {
-        audio::MicSource::open(device_id)
-            .map(|mic| Box::new(mic) as Box<dyn audio::Source>)
-            .map_err(|e| e.to_string())
+        audio::open_input(device_id).map_err(|e| e.to_string())
+    }
+
+    fn meeting(&self) -> bool {
+        audio::loopback_supported()
     }
 
     fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {
@@ -557,6 +569,15 @@ async fn choose_paths(
         "importSettings" => one(dialog
             .set_title("設定の取り込み元")
             .add_filter("設定（.json）", &["json"])
+            .blocking_pick_file()),
+        "exportKeyBindings" => one(dialog
+            .set_title("キーの割り当ての書き出し先")
+            .add_filter("キーの割り当て（.json）", &["json"])
+            .set_file_name(suggested.unwrap_or_else(|| "vdoc-keys.json".into()))
+            .blocking_save_file()),
+        "importKeyBindings" => one(dialog
+            .set_title("キーの割り当ての取り込み元")
+            .add_filter("キーの割り当て（.json）", &["json"])
             .blocking_pick_file()),
         "exportFile" => {
             let name = suggested.unwrap_or_else(|| "書き出し.txt".into());
@@ -835,16 +856,19 @@ fn unsubscribe_stream(state: State<'_, CoreState>, subscription_id: u64) {
 
 /// 主のウィンドウを開く（設定は tauri.conf.json、`create: false` にしてここで作る）。
 /// 持ち運び版では 画面（`WebView2`）の利用者データも `data/webview` に置き、PC に残さない。
-fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<()> {
+/// 画面が固まって作り直すときも、同じ作り方をする（`hung_page`）。
+fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
-    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-    if let Some(dir) = portable {
-        builder = builder.data_directory(dir.join("webview"));
+    // 右クリックのメニューの「貼り付け」で、クリップボードを読む。
+    let mut builder =
+        tauri::WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access();
+    if let Some(dir) = &app.state::<window_ui::WebviewData>().0 {
+        builder = builder.data_directory(dir.clone());
     }
     // 起動中の窓を出せる OS では、中身を読み終えるまで主の画面を隠しておく（白い画面を見せない）。
-    if startup::HIDE_UNTIL_LOADED {
+    if startup::hide_until_loaded() {
         builder = builder.visible(false);
     }
     builder
@@ -862,6 +886,8 @@ fn open_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<
 /// # Panics
 /// Tauri の起動に失敗した場合。
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    linux_render::prepare();
     startup::begin();
     tauri::Builder::default()
         // 単一起動: 2 つ目の起動は今のウィンドウを前へ出して終わる
@@ -909,14 +935,13 @@ pub fn run() {
             app.manage(about.clone());
             // コアの準備は裏で進め、主のスレッドはすぐに画面を作り始める。
             let core = start_core(data_dir, bundled, move |asr| about.set_asr(asr));
+            app.manage(hung_page::HungPage::default());
+            hung_page::watch_recording(app.handle(), &core);
             app.manage(CoreState(Arc::new(core)));
-            app.manage(window_ui::WebviewData(
-                portable.as_ref().map(|dir| dir.join("webview")),
-            ));
+            window_ui::manage(app, portable.as_ref().map(|dir| dir.join("webview")));
             app.manage(export_file::ExportGrants::default());
-            app.manage(window_ui::CloseGuard::default());
             // 画面はコアの状態を使うので、すべて用意してから作る。
-            open_main_window(app, portable.as_deref())?;
+            open_main_window(app.handle())?;
             startup::mark("画面の枠");
             Ok(())
         })
@@ -937,16 +962,29 @@ pub fn run() {
             window_ui::open_recorder_window,
             window_ui::show_main_window,
             window_ui::close_recorder_window,
+            window_ui::keep_recorder_window,
+            window_ui::drag_recorder_window,
             window_ui::set_taskbar_status,
             window_ui::notify,
             window_ui::set_close_guard,
             window_ui::confirm_close,
+            hung_page::close_request_received,
             launch_files::take_launch_files
         ])
         .on_window_event(window_ui::on_window_event)
         .build(tauri::generate_context!())
         .expect("アプリを起動できません")
         .run(|app, event| {
+            // 固まった画面を作り直す間は、ウィンドウが無くなっても終わらせない。
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = &event
+                && app
+                    .try_state::<hung_page::HungPage>()
+                    .is_some_and(|page| page.reopening())
+            {
+                api.prevent_exit();
+            }
             // 終了時にコアを明示的に止める（録音の末尾・未保存の編集の記録・バックアップ・ロックの解放）。
             // Tauri は終了時に管理中の状態を破棄しないので、CoreHandle の Drop は呼ばれない。
             if let tauri::RunEvent::Exit = event

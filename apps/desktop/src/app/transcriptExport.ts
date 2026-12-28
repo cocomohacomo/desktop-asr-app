@@ -17,6 +17,8 @@ export interface SpeakerBlock {
   end: number;
   /** この段落の前に置く見出し。 */
   heading?: string;
+  /** 話者が同じでも、ここから新しい段落。 */
+  paragraph?: boolean;
   /** 段落の中の発話のメモ。 */
   notes?: string[];
 }
@@ -28,7 +30,7 @@ export interface PartialSpan {
 }
 
 type Seg = Pick<SegmentView, "id" | "text" | "start" | "end" | "speakerSpans"> &
-  Partial<Pick<SegmentView, "heading" | "note">>;
+  Partial<Pick<SegmentView, "heading" | "note" | "paragraph" | "paragraphStarts">>;
 
 /** 発話ごとの話者の断片（範囲があれば、その中だけ）。 */
 function pieces(
@@ -53,18 +55,24 @@ function pieces(
       const length = graphemes(part.text).length;
       const a = Math.max(lo, cursor);
       const b = Math.min(hi, cursor + length);
-      if (b > a) {
+      // 発話の途中から始まる段落でも分ける（時刻は発話のもの）。
+      const starts = (segment.paragraphStarts ?? []).filter((at) => at >= a && at < b);
+      for (const [i, from] of [...new Set([a, ...starts])].entries()) {
+        const to = Math.min(b, starts.find((at) => at > from) ?? b);
+        if (to <= from) continue;
         out.push({
           speaker: part.speaker ?? "未割当",
-          text: graphemeSlice(part.text, a - cursor, b - cursor),
+          text: graphemeSlice(part.text, from - cursor, to - cursor),
           start: segment.start,
           end: segment.end,
+          ...(i > 0 || (from > lo && starts.includes(from)) ? { paragraph: true } : {}),
         });
       }
       cursor += length;
     }
     // 見出しは発話の最初の断片に、メモは最後の断片に付ける（部分の範囲の中だけ）。
     if (out.length > first) {
+      if (segment.paragraph && lo === 0) out[first]!.paragraph = true;
       if (segment.heading && lo === 0) out[first]!.heading = segment.heading;
       if (segment.note && hi === Infinity) out[out.length - 1]!.notes = [segment.note];
     }
@@ -73,7 +81,7 @@ function pieces(
 }
 
 /**
- * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出しのある発話からは新しい段落。
+ * 同じ話者が続く断片をまとめる（発話の区切りは空白なしでつなぐ）。見出し・改段落の印のある所からは新しい段落。
  * `join` が false なら発話（話者の断片）ごとに段落にする。
  */
 export function speakerBlocks(
@@ -85,7 +93,7 @@ export function speakerBlocks(
   const blocks: SpeakerBlock[] = [];
   for (const piece of pieces(segments, names, span)) {
     const last = blocks.at(-1);
-    if (join && last && last.speaker === piece.speaker && !piece.heading) {
+    if (join && last && last.speaker === piece.speaker && !piece.heading && !piece.paragraph) {
       last.text += piece.text;
       last.end = Math.max(last.end, piece.end);
       if (piece.notes) last.notes = [...(last.notes ?? []), ...piece.notes];
@@ -478,7 +486,12 @@ export function toDocx(
 }
 
 /** 書き出しの形式。 */
-export type ExportFormat = "txt" | "md" | "srt" | "vtt" | "csv" | "docx" | "wav";
+export type AudioFormat = "wav" | "flac" | "mp3" | "aac";
+export type ExportFormat = "txt" | "md" | "srt" | "vtt" | "csv" | "docx" | AudioFormat;
+
+export function isAudioFormat(format: ExportFormat): format is AudioFormat {
+  return format === "wav" || format === "flac" || format === "mp3" || format === "aac";
+}
 
 export const EXPORT_FORMATS: readonly {
   format: ExportFormat;
@@ -493,12 +506,15 @@ export const EXPORT_FORMATS: readonly {
   { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
   { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
   { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
-  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "録音・取り込んだ音声。WAV の原本はそのまま" },
+  { format: "mp3", label: "音声（MP3）", ext: "mp3", mime: "audio/mpeg", description: "小さなファイル。どの機器でも聞けるので、人に送るのに向きます" },
+  { format: "aac", label: "音声（AAC）", ext: "m4a", mime: "audio/mp4", description: "小さなファイル。iPhone・Mac やスマホ向け" },
+  { format: "flac", label: "音声（FLAC）", ext: "flac", mime: "audio/flac", description: "音質を保ったまま WAV の半分ほどの大きさに。保管に向きます" },
+  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "圧縮しない音声。大きいですが、音声編集ソフトで確実に開けます" },
 ];
 
 /** 書き出す中身（音声は除く。音声はコアが書く）。 */
 export function buildExport(
-  format: Exclude<ExportFormat, "wav">,
+  format: Exclude<ExportFormat, AudioFormat>,
   input: {
     title: string;
     segments: readonly Seg[];

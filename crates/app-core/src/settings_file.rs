@@ -1,22 +1,29 @@
 //! 設定のインポート／エクスポート（P7, 基本仕様 16.19.8）。
 //!
-//! - 形式は JSON（`format = "desktop-asr-settings"`, `version = 1`）。ASR 設定（英語認識・正文化・
-//!   話者識別・用語の候補）、ホットワード、辞書（共通辞書と追加辞書の語）を入れる。
+//! - 形式は JSON（`format = "desktop-asr-settings"`, `version = 1`）。ASR 設定、ホットワード、保存と
+//!   バックアップの間隔、変更履歴を記録するか、UI の表示の好み（`display`、中身は UI が確かめる）を入れる。
+//! - 辞書は CSV、キーの割り当ては `key_bindings` が別のファイルにする。以前の版のファイルには辞書も
+//!   入っているので、取り込みでは今も読む。
 //! - 声紋（ライブラリの暗号化ストア、PC・ユーザーに結び付く）、プロジェクトの設定（.vdoc の中）、
-//!   バックアップの設定は入れない。
+//!   録音の入力機器（PC ごとに違う）、編集者名（人ごとに違う）は入れない。
 //! - 取り込みは全体を確かめてから、1 つのトランザクションで消さずに合わせる。設定の値は置き換え、
 //!   ホットワードは足し、辞書は名前で合わせて語を足す（`Store::import`）。
 //! - ファイルは小さいので、コアのスレッドで読み書きする（16 MiB まで）。
 
+use std::fmt::Write as _;
 use std::path::Path;
 
-use contract::{CommandResult, CoreEvent, NoticeLevel, RejectCode};
+use contract::{CommandResult, CoreEvent, NoticeLevel, RecognitionMode, RejectCode};
 use serde::{Deserialize, Serialize};
 use store::{ImportedDictionary, Term};
 
+use crate::backup::{valid_autosave_minutes, valid_backup_minutes};
 use crate::core::Core;
+use crate::replacing::write_atomically;
 use crate::settings::{
-    ENGLISH, HOTWORDS, MAX_HOTWORDS, NORMALIZE, SPEAKERS, SUGGEST_TERMS, check_hotwords,
+    AUTOSAVE_MINUTES, BACKUP_MINUTES, ENGLISH, HOTWORDS, MAX_HOTWORDS, NORMALIZE, PRIMARY_LANGUAGE,
+    RECOGNITION_MODE, RECORD_CHANGES, SPEAKERS, SUGGEST_TERMS, check_hotwords,
+    language_unavailable,
 };
 
 pub(crate) const FORMAT: &str = "desktop-asr-settings";
@@ -35,7 +42,32 @@ struct SettingsFile {
     #[serde(default)]
     hotwords: Vec<String>,
     #[serde(default)]
+    save: SavePart,
+    #[serde(default)]
+    history: HistoryPart,
+    /// UI の表示の好み（JSON のオブジェクト）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<serde_json::Map<String, serde_json::Value>>,
+    /// 以前の版のファイルにだけある。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dictionaries: Vec<DictionaryPart>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavePart {
+    /// 自動保存の間隔（分）。0 はしない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    autosave_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_minutes: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_changes: Option<bool>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -49,6 +81,10 @@ struct AsrPart {
     speakers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suggest_terms: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recognition_mode: Option<RecognitionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary_language: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -76,23 +112,21 @@ struct TermPart {
 }
 
 /// 拒否（コマンドの結果）。
-type Rejection = (CommandResult, Vec<CoreEvent>);
+pub(crate) type Rejection = (CommandResult, Vec<CoreEvent>);
 
-fn rejected(code: RejectCode, message: impl Into<String>) -> (CommandResult, Vec<CoreEvent>) {
+pub(crate) fn rejected(
+    code: RejectCode,
+    message: impl Into<String>,
+) -> (CommandResult, Vec<CoreEvent>) {
     (CommandResult::rejected(code, message), Vec::new())
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })
-}
-
-fn read_file(path: &Path) -> Result<SettingsFile, Rejection> {
+/// 書き出したファイルを読み、種類（`format`）と版を確かめる。
+pub(crate) fn read_versioned<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    format: &str,
+    version: u32,
+) -> Result<T, Rejection> {
     let size = std::fs::metadata(path)
         .map_err(|e| rejected(RejectCode::FileAccess, format!("ファイルを読めません: {e}")))?
         .len();
@@ -110,15 +144,15 @@ fn read_file(path: &Path) -> Result<SettingsFile, Rejection> {
             "設定のファイルではありません（JSON として読めません）。",
         )
     })?;
-    if value.get("format").and_then(|f| f.as_str()) != Some(FORMAT) {
+    if value.get("format").and_then(|f| f.as_str()) != Some(format) {
         return Err(rejected(
             RejectCode::InvalidSetting,
-            "このアプリの設定のファイルではありません。",
+            "この取り込みで使うファイルではありません（設定とキーの割り当ては別のファイルです）。",
         ));
     }
     match value.get("version").and_then(serde_json::Value::as_u64) {
-        Some(v) if v == u64::from(VERSION) => {}
-        Some(v) if v > u64::from(VERSION) => {
+        Some(v) if v == u64::from(version) => {}
+        Some(v) if v > u64::from(version) => {
             return Err(rejected(
                 RejectCode::InvalidSetting,
                 format!("新しい版（{v}）のアプリで書き出した設定です。アプリを更新してください。"),
@@ -155,6 +189,20 @@ fn prepare(
         return Err(rejected(
             RejectCode::InvalidSetting,
             format!("ホットワード（合わせて {MAX_HOTWORDS} 語まで）: {message}"),
+        ));
+    }
+    if file
+        .save
+        .backup_minutes
+        .is_some_and(|m| !valid_backup_minutes(m))
+        || file
+            .save
+            .autosave_minutes
+            .is_some_and(|m| m != 0 && !valid_autosave_minutes(m))
+    {
+        return Err(rejected(
+            RejectCode::InvalidSetting,
+            "自動保存・バックアップの間隔が正しくありません。",
         ));
     }
     let mut common_seen = false;
@@ -195,45 +243,83 @@ fn prepare(
     Ok((hotwords, dictionaries))
 }
 
+/// 取り込んだ結果の知らせ。`summary` は、ファイルに辞書があったときだけ。
+fn imported_message(summary: Option<&store::ImportSummary>, skipped: &[&str]) -> String {
+    let mut message = String::from("設定を取り込みました");
+    if let Some(summary) = summary {
+        let _ = write!(
+            message,
+            "（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）",
+            summary.created_dictionaries, summary.added_terms, summary.merged_terms
+        );
+    }
+    message.push('。');
+    if !skipped.is_empty() {
+        message.push_str("取り込まなかった項目: ");
+        message.push_str(&skipped.join("、"));
+        message.push('。');
+    }
+    message
+}
+
 impl Core {
+    /// 取り込んだ保存とバックアップの間隔を使う（保存は済んでいる）。
+    fn apply_save_part(&mut self, save: &SavePart) -> Option<CoreEvent> {
+        if save.autosave_minutes.is_none() && save.backup_minutes.is_none() {
+            return None;
+        }
+        if let Some(minutes) = save.autosave_minutes {
+            if self.backups.autosave_minutes.is_none() {
+                // 有効にしたときから数える。
+                self.backups.last_save = std::time::Instant::now();
+            }
+            self.backups.autosave_minutes = (minutes != 0).then_some(minutes);
+        }
+        if let Some(minutes) = save.backup_minutes {
+            self.backups.interval_minutes = minutes;
+        }
+        Some(self.backups_event())
+    }
+
     /// `ExportSettings`。
-    pub fn export_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
-        let Some(store) = self.settings.store.as_ref() else {
-            return rejected(RejectCode::FeatureUnavailable, "設定がありません。");
-        };
-        let dictionaries = match store.all_dictionaries() {
-            Ok(d) => d,
-            Err(e) => return rejected(RejectCode::FileAccess, e.to_string()),
+    pub fn export_settings(
+        &mut self,
+        path: &str,
+        display: Option<&str>,
+    ) -> (CommandResult, Vec<CoreEvent>) {
+        let display = match display.map(serde_json::from_str).transpose() {
+            Ok(display) => display,
+            Err(e) => {
+                return rejected(
+                    RejectCode::InvalidSetting,
+                    format!("表示の設定を読めません: {e}"),
+                );
+            }
         };
         let stamp = crate::project::app_stamp();
+        let s = &self.settings;
         let file = SettingsFile {
             format: FORMAT.into(),
             version: VERSION,
             exported_by: Some(format!("{} {}", stamp.app, stamp.version)),
             asr: AsrPart {
-                english: Some(self.settings.english),
-                normalize: Some(self.settings.normalize),
-                speakers: Some(self.settings.speakers),
-                suggest_terms: Some(self.settings.suggest_terms),
+                english: Some(s.english),
+                normalize: Some(s.normalize),
+                speakers: Some(s.speakers),
+                suggest_terms: Some(s.suggest_terms),
+                recognition_mode: Some(s.recognition_mode),
+                primary_language: Some(s.primary_language.clone()),
             },
-            hotwords: self.settings.hotwords.clone(),
-            dictionaries: dictionaries
-                .into_iter()
-                .map(|(info, terms)| DictionaryPart {
-                    name: info.name,
-                    common: info.common,
-                    terms: terms
-                        .into_iter()
-                        .map(|t| TermPart {
-                            term: t.term,
-                            reading: t.reading,
-                            aliases: t.aliases,
-                            boost: t.boost,
-                            category: t.category,
-                        })
-                        .collect(),
-                })
-                .collect(),
+            hotwords: s.hotwords.clone(),
+            save: SavePart {
+                autosave_minutes: Some(self.backups.autosave_minutes.unwrap_or(0)),
+                backup_minutes: Some(self.backups.interval_minutes),
+            },
+            history: HistoryPart {
+                record_changes: Some(s.record_changes),
+            },
+            display,
+            dictionaries: Vec::new(),
         };
         let json = match serde_json::to_vec_pretty(&file) {
             Ok(json) => json,
@@ -245,10 +331,8 @@ impl Core {
                 vec![CoreEvent::Notice {
                     level: NoticeLevel::Info,
                     code: "settingsExported".into(),
-                    message: format!(
-                        "設定を書き出しました（辞書 {} 個。声紋は含みません）。",
-                        file.dictionaries.len()
-                    ),
+                    message: "設定を書き出しました（辞書・キーの割り当て・声紋は含みません）。"
+                        .into(),
                 }],
             ),
             Err(e) => rejected(
@@ -260,10 +344,11 @@ impl Core {
 
     /// `ImportSettings`。
     pub fn import_settings(&mut self, path: &str) -> (CommandResult, Vec<CoreEvent>) {
-        let mut file = match read_file(Path::new(path)) {
+        let mut file = match read_versioned::<SettingsFile>(Path::new(path), FORMAT, VERSION) {
             Ok(file) => file,
             Err(rejection) => return rejection,
         };
+        let had_dictionaries = !file.dictionaries.is_empty();
         let (hotwords, dictionaries) = match prepare(&mut file, &self.settings.hotwords) {
             Ok(prepared) => prepared,
             Err(rejection) => return rejection,
@@ -277,16 +362,38 @@ impl Core {
             }
             english => english,
         };
+        let primary_language = file.asr.primary_language.take().filter(|code| {
+            let usable = language_unavailable(code).is_none();
+            if !usable {
+                skipped.push("主言語（この版では使えません）");
+            }
+            usable
+        });
         let mut values: Vec<(&str, serde_json::Value)> = Vec::new();
         for (key, value) in [
             (ENGLISH, english),
             (NORMALIZE, file.asr.normalize),
             (SPEAKERS, file.asr.speakers),
             (SUGGEST_TERMS, file.asr.suggest_terms),
+            (RECORD_CHANGES, file.history.record_changes),
         ] {
             if let Some(value) = value {
                 values.push((key, serde_json::Value::Bool(value)));
             }
+        }
+        for (key, minutes) in [
+            (AUTOSAVE_MINUTES, file.save.autosave_minutes),
+            (BACKUP_MINUTES, file.save.backup_minutes),
+        ] {
+            if let Some(minutes) = minutes {
+                values.push((key, serde_json::json!(minutes)));
+            }
+        }
+        if let Some(mode) = file.asr.recognition_mode {
+            values.push((RECOGNITION_MODE, serde_json::json!(mode)));
+        }
+        if let Some(code) = &primary_language {
+            values.push((PRIMARY_LANGUAGE, serde_json::json!(code)));
         }
         let hotwords_changed = hotwords != self.settings.hotwords;
         if hotwords_changed {
@@ -308,6 +415,9 @@ impl Core {
         s.normalize = file.asr.normalize.unwrap_or(s.normalize);
         s.speakers = file.asr.speakers.unwrap_or(s.speakers);
         s.suggest_terms = file.asr.suggest_terms.unwrap_or(s.suggest_terms);
+        s.recognition_mode = file.asr.recognition_mode.unwrap_or(s.recognition_mode);
+        s.primary_language = primary_language.unwrap_or_else(|| s.primary_language.clone());
+        s.record_changes = file.history.record_changes.unwrap_or(s.record_changes);
         if hotwords_changed {
             s.hotwords = hotwords;
             s.hotwords_version += 1;
@@ -315,26 +425,23 @@ impl Core {
         s.changed = true;
         s.db_written = true;
         self.refresh_dictionaries(summary.added_terms + summary.merged_terms > 0);
-        let mut message = format!(
-            "設定を取り込みました（辞書を {} 個作成、語を {} 個追加・{} 個に別名などを追加）。",
-            summary.created_dictionaries, summary.added_terms, summary.merged_terms
-        );
-        if !skipped.is_empty() {
-            message.push_str("取り込まなかった項目: ");
-            message.push_str(&skipped.join("、"));
-            message.push('。');
+        let mut events = Vec::new();
+        events.extend(self.apply_save_part(&file.save));
+        if let Some(display) = file.display.take() {
+            events.push(CoreEvent::DisplaySettingsImported {
+                display: serde_json::Value::Object(display).to_string(),
+            });
         }
-        (
-            CommandResult::Accepted,
-            vec![CoreEvent::Notice {
-                level: if skipped.is_empty() {
-                    NoticeLevel::Info
-                } else {
-                    NoticeLevel::Warning
-                },
-                code: "settingsImported".into(),
-                message,
-            }],
-        )
+        let message = imported_message(had_dictionaries.then_some(&summary), &skipped);
+        events.push(CoreEvent::Notice {
+            level: if skipped.is_empty() {
+                NoticeLevel::Info
+            } else {
+                NoticeLevel::Warning
+            },
+            code: "settingsImported".into(),
+            message,
+        });
+        (CommandResult::Accepted, events)
     }
 }

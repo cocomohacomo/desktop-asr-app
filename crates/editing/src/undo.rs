@@ -1,6 +1,8 @@
 //! アプリセッション内のUndo/Redo履歴（9.1, 16.29）。
 
-use domain::{DomainError, DomainResult, ErrorKind, TranscriptDocument};
+use std::sync::Arc;
+
+use domain::{DomainError, DomainResult, ErrorKind, Segment, TranscriptDocument};
 
 use crate::change::DocumentChange;
 
@@ -46,7 +48,7 @@ impl<T: HeapSize> HeapSize for Vec<T> {
 /// Undo/Redoの1単位。extra は文書の外で同じ操作に含まれる変更（話者一覧など）。
 #[derive(Debug, Clone)]
 pub struct UndoEntry<X = ()> {
-    /// 履歴の中で一意な番号（[`UndoHistory::position`] に使う）。
+    /// 履歴の中で一意な番号（[`UndoHistory::position`] に使う）。中身を差し替えたら振り直す。
     id: u64,
     pub label: String,
     pub change: DocumentChange,
@@ -124,6 +126,78 @@ impl<X: HeapSize> UndoHistory<X> {
         self.redo.last()
     }
 
+    /// 発話 `old` を作った単位の中で、`old` を `new`（同じID）に差し替える。改段落の後に届く再認識の
+    /// 結果のように、後から決まる中身を元の操作と1回で戻せるようにする。
+    ///
+    /// やり直しの単位は残す。その発話を変える単位は、差し替えた後の発話から始まるようにする（やり直した
+    /// 後の姿は変わらない）。`old` を作った単位が残っていなければ何もせず `false`（呼び出し側は
+    /// [`Self::record_result`] で別の単位として記録する）。
+    pub fn amend_segment(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) -> bool {
+        debug_assert_eq!(old.id(), new.id());
+        let id = old.id();
+        let Some(index) = self
+            .undo
+            .iter()
+            .rposition(|e| e.change.segments_after().any(|s| s == id))
+        else {
+            return false;
+        };
+        let later = |e: &UndoEntry<X>| e.change.segments_before().any(|s| s == id);
+        if self.undo[index + 1..].iter().any(later)
+            || !self.undo[index].change.replace_after(old, new)
+        {
+            return false;
+        }
+        self.rebase_redo(old, new);
+        // 文書が変わったので、この単位から後の位置はどれも前と違う位置になる。
+        self.renumber(index);
+        true
+    }
+
+    /// 利用者の操作でない変更（裏の再認識の結果など）を1単位で記録する。`replaced` は差し替えた発話
+    /// （前、後）。[`Self::record_with`] と違い、やり直しを残す。
+    pub fn record_result(
+        &mut self,
+        label: impl Into<String>,
+        change: DocumentChange,
+        extra: X,
+        replaced: &[(Arc<Segment>, Arc<Segment>)],
+    ) {
+        for (old, new) in replaced {
+            self.rebase_redo(old, new);
+        }
+        let index = self.undo.len();
+        self.undo.push(UndoEntry {
+            id: self.next_id,
+            label: label.into(),
+            change,
+            extra,
+        });
+        self.renumber(index);
+        self.enforce_budget();
+    }
+
+    /// 次にやり直す単位のうち、最初に `old` を変えるものを、`new` から始まるようにする。
+    fn rebase_redo(&mut self, old: &Arc<Segment>, new: &Arc<Segment>) {
+        let id = old.id();
+        let touching = |e: &UndoEntry<X>| e.change.segments_before().any(|s| s == id);
+        if let Some(index) = self.redo.iter().rposition(touching)
+            && !self.redo[index].change.replace_before(old, new)
+        {
+            debug_assert!(false, "やり直しの単位が今の発話から始まっていない");
+            // やり直せない単位と、その後の単位を残さない。
+            self.redo.drain(..=index);
+        }
+    }
+
+    /// `index` 番目の Undo から後（やり直しを含む）の番号を振り直す。
+    fn renumber(&mut self, index: usize) {
+        for entry in self.undo[index..].iter_mut().chain(&mut self.redo) {
+            entry.id = self.next_id;
+            self.next_id += 1;
+        }
+    }
+
     /// 文書の変更と文書外の変更を1単位で記録する。新しい操作はRedoスタックを破棄する。
     /// 上限超過時は古い履歴から決定的に破棄する。記録した直後の操作は、それ1つで
     /// [`MAX_HISTORY_BYTES`] を超えても残す（直前の操作は取り消せる。予算を超えるのはその1件分だけ）。
@@ -164,14 +238,18 @@ impl<X: HeapSize> UndoHistory<X> {
         self.undo.is_empty() && self.redo.is_empty()
     }
 
-    /// 記録の直後だけ呼ぶ（Redo は空）。最も古い Undo から捨て、最新の1件は残す。
+    /// 記録の直後だけ呼ぶ。最も古い Undo から捨て、最新の1件は残す。まだ超えていれば、いちばん後で
+    /// やり直す単位から捨てる。
     /// Undo・Redo の移動は合計を変えないので、そこでは呼ばない。
     fn enforce_budget(&mut self) {
-        debug_assert!(self.redo.is_empty());
-        while self.undo.len() > 1
-            && (self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES)
-        {
-            self.floor = self.undo.remove(0).id;
+        while self.len() > MAX_HISTORY_ENTRIES || self.estimated_bytes() > MAX_HISTORY_BYTES {
+            if self.undo.len() > 1 {
+                self.floor = self.undo.remove(0).id;
+            } else if !self.redo.is_empty() {
+                self.redo.remove(0);
+            } else {
+                break;
+            }
         }
     }
 
@@ -283,6 +361,25 @@ mod tests {
         history.clear();
         assert_ne!(history.position(), before_clear);
         assert_ne!(history.position(), start);
+    }
+
+    #[test]
+    fn a_result_keeps_the_redo_stack_within_the_limit() {
+        let mut history = UndoHistory::new();
+        for index in 0..MAX_HISTORY_ENTRIES {
+            history.record_with(index.to_string(), DocumentChange::default(), ());
+        }
+        while let Some(entry) = history.undo.pop() {
+            history.redo.push(entry);
+        }
+        let before = history.position();
+        history.record_result("結果", DocumentChange::default(), (), &[]);
+        assert_ne!(history.position(), before);
+        assert_eq!(history.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(history.peek_undo().map(|e| e.label.as_str()), Some("結果"));
+        // 次にやり直す単位は残り、いちばん後のものが無くなる。
+        assert_eq!(history.peek_redo().map(|e| e.label.as_str()), Some("0"));
+        assert_eq!(history.redo[0].label, "254");
     }
 
     /// GPT-MEM-003A: extra のヒープ（入れ子の Vec・String）も予算に入る。

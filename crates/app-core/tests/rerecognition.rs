@@ -314,60 +314,6 @@ fn 範囲指定の再認識は境界でchunkを分ける() {
     );
 }
 
-#[test]
-fn 既存のchunk境界を動かすと前と2つのchunkを作り直す() {
-    let mut core = recognized_core();
-    // Chunk 1（2〜4 秒）と 2（4〜6 秒）の境界を 3.5 秒へ。前は Chunk 0、入力は 0〜6 秒。
-    let (job, input, _) = core
-        .move_chunk_boundary(&chunk_id(&core, 1), SamplePos(7 * SEC / 2))
-        .unwrap();
-    assert!(matches!(&input, RecognitionInput::Samples(s) if s.len() == 6 * RATE as usize));
-    core.apply_delivery(Delivery::Event(final_event("前", (0.2, 1.8))));
-    core.apply_delivery(Delivery::Event(final_event("左", (2.2, 3.3))));
-    core.apply_delivery(Delivery::Event(final_event("右", (3.7, 5.8))));
-    core.finish_job(job.id, None);
-    let chunks: Vec<(u64, u64)> = core
-        .document()
-        .chunks()
-        .iter()
-        .map(|c| (c.range.start().0, c.range.end().0))
-        .collect();
-    assert_eq!(
-        chunks,
-        [
-            (0, 2 * SEC),
-            (2 * SEC, 7 * SEC / 2),
-            (7 * SEC / 2, 6 * SEC),
-            (6 * SEC, 8 * SEC)
-        ]
-    );
-    assert_eq!(texts(&core), ["前", "左", "右", "元3"]);
-    // 1 つの Undo で元へ。
-    assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
-    assert_eq!(core.document().chunks().len(), 4);
-    assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
-}
-
-#[test]
-fn chunk境界の移動は短すぎる_隣が無い_動いていないものを拒否する() {
-    let mut core = recognized_core();
-    let short = core.move_chunk_boundary(&chunk_id(&core, 1), SamplePos(5 * SEC / 2));
-    assert_eq!(
-        reject_code(&short.unwrap_err()),
-        Some(RejectCode::NoValidTime)
-    );
-    let last = core.move_chunk_boundary(&chunk_id(&core, 3), SamplePos(7 * SEC));
-    assert_eq!(
-        reject_code(&last.unwrap_err()),
-        Some(RejectCode::ChunksNotAdjacent)
-    );
-    let same = core.move_chunk_boundary(&chunk_id(&core, 1), SamplePos(4 * SEC));
-    assert_eq!(
-        reject_code(&same.unwrap_err()),
-        Some(RejectCode::NoValidTime)
-    );
-}
-
 // ---- アクター経由 ----
 
 type DeliverySink = Box<dyn FnMut(Delivery) + Send>;
@@ -640,4 +586,67 @@ fn 再認識の本文にも正文化と同音語の候補が入る() {
     // 正文化も含めて 1 回の Undo で戻る。
     assert_eq!(core.execute(&Command::Undo).0, CommandResult::Accepted);
     assert_eq!(texts(&core), ["元0", "元1", "元2", "元3"]);
+}
+
+#[test]
+fn 再認識しても段落の始まりは同じ文字に残る() {
+    let mut core = recognized_core();
+    let ids: Vec<Id16> = core.view().segments.iter().map(|s| s.id.clone()).collect();
+    // 元0 | ¶元1 | 元¶2 | 元3
+    let command = Command::BreakParagraph {
+        base_doc_revision: core.revision(),
+        at: TextPos {
+            segment_id: ids[1].clone(),
+            offset: 0,
+        },
+        speakers: None,
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    let command = Command::CommitSegmentEdit {
+        base_doc_revision: core.revision(),
+        ops: vec![contract::TextOp::Paragraphs {
+            segment_id: ids[2].clone(),
+            starts: vec![1],
+        }],
+    };
+    assert_eq!(core.execute(&command).0, CommandResult::Accepted);
+    let (job, _, _) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    core.apply_delivery(Delivery::Event(final_event("元0、元1", (0.0, 4.0))));
+    core.apply_delivery(Delivery::Event(final_event("元2。", (4.0, 6.0))));
+    core.finish_job(job.id, None);
+    assert_eq!(texts(&core), ["元0、元1", "元2。", "元3"]);
+    let segments = core.document().segments();
+    assert_eq!(segments[0].paragraph_starts(), [3]);
+    assert_eq!(segments[1].paragraph_starts(), [1]);
+    assert!(segments.iter().all(|s| !s.marks().paragraph));
+}
+
+/// マイクの話者はセッションが替わっても同じ人。声で決めた話者の番号は対応づけない（ADR-0002 I-13・I-23）。
+#[test]
+fn 再認識してもweb_会議のマイクの話者は残る() {
+    let mut core = recognized_core();
+    let (job, ..) = core.request_rerecognition(&[chunk_id(&core, 1)]).unwrap();
+    for (speaker, event) in [
+        ("microphone", final_event("自分", (0.0, 3.0))),
+        ("spk_0", final_event("相手", (3.0, 6.0))),
+    ] {
+        core.apply_delivery(Delivery::Event(AsrEvent {
+            speaker: Some(speaker.into()),
+            ..event
+        }));
+    }
+    core.finish_job(job.id, None);
+    let speakers: Vec<_> = core.document().segments()[..2]
+        .iter()
+        .map(|s| s.chars()[0].speaker)
+        .collect();
+    assert_eq!(texts(&core)[..2], ["自分", "相手"]);
+    let microphone = speakers[0].map(|id| id.to_string());
+    let named = &core.view().speakers;
+    assert!(
+        named
+            .iter()
+            .any(|s| s.name == "マイク" && Some(&s.id.0) == microphone.as_ref())
+    );
+    assert_eq!(speakers[1], None);
 }

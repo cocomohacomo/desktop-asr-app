@@ -22,6 +22,13 @@ export function withShortcut(
   return keys.length === 0 ? text : `${text}（${keys.join(" / ")}）`;
 }
 
+/** 今の割り当てで、いくつかの操作のキーを「（キー / キー）」にする。どれにも無ければ空。 */
+export function useShortcutKeys(...actions: ShortcutAction[]): string {
+  const bindings = useContext(ShortcutBindingsContext);
+  const keys = actions.flatMap((action) => bindings[action][0] ?? []);
+  return keys.length === 0 ? "" : `（${keys.join(" / ")}）`;
+}
+
 /** 今の割り当てで「文言（キー）」を作る。 */
 export function useShortcutHint(text: string, action: ShortcutAction): string {
   return withShortcut(text, useContext(ShortcutBindingsContext), action);

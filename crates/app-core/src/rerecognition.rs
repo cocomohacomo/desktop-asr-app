@@ -15,16 +15,19 @@ use contract::{
     RecognitionLockState, RecognitionWindowView, RejectCode, SamplePos, SampleSpan,
 };
 use domain::recognition::{
-    ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition_moving,
+    ContextSlot, RecognitionPlan, RecognizedSegment, apply_recognition, plan_recognition,
 };
-use domain::{ChunkId, ErrorKind, SampleRange, SegmentId, TimePrecision, text};
+use domain::{
+    ChunkId, ErrorKind, SampleRange, SegmentId, SpeakerId, TimePrecision, TranscriptDocument, text,
+};
 use editing::DocumentChange;
 
-use asr_adapter::{AsrEvent, EventKind};
+use asr_adapter::{AsrEvent, EventKind, MICROPHONE_SPEAKER};
 
 use crate::core::{Core, reject_code};
 use crate::recognition::{EngineAvailability, StartedJob, final_chars, to_sample};
-use crate::text_stage::{clean, key, rewritten};
+use crate::text_match::unchanged;
+use crate::text_stage::{clean, key, moved_starts, rewritten};
 
 /// 前・対象・後の各区間の最短の長さ（秒）。短ければ隣の音声区間へ広げる（16.2, ADR-0002 I-11）。
 pub const MIN_CONTEXT_SECONDS: u32 = 1;
@@ -162,65 +165,10 @@ impl Core {
         self.start_rerecognition(target, "チャンク分割・再認識")
     }
 
-    /// 既存の Chunk 境界（`chunk_id` の終わり＝隣の Chunk の始まり）を `to` へ動かして再認識する。
-    pub fn move_chunk_boundary(
-        &mut self,
-        chunk_id: &Id16,
-        to: SamplePos,
-    ) -> Result<StartedJob, CommandResult> {
-        let document = self.document();
-        let Some(chunk) = ChunkId::parse(&chunk_id.0).and_then(|id| document.chunk(id).copied())
-        else {
-            return Err(rejected(
-                RejectCode::InvariantViolation,
-                format!("チャンクがありません: {}", chunk_id.0),
-            ));
-        };
-        let boundary = chunk.range.end();
-        let Some(next) = document
-            .chunks()
-            .iter()
-            .find(|c| c.range.start() == boundary)
-            .copied()
-        else {
-            return Err(rejected(
-                RejectCode::ChunksNotAdjacent,
-                "隣に接したチャンクが無いため、境界を動かせません。",
-            ));
-        };
-        let rate = self.recognition.audio.as_ref().map_or(0, |a| a.sample_rate);
-        let min_len = u64::from(rate) * u64::from(MIN_CONTEXT_SECONDS);
-        let (start, end) = (chunk.range.start().0, next.range.end().0);
-        if to.0 == boundary.0 {
-            return Err(rejected(RejectCode::NoValidTime, "境界が動いていません。"));
-        }
-        if to.0 < start + min_len || to.0 + min_len > end {
-            return Err(rejected(
-                RejectCode::NoValidTime,
-                format!(
-                    "動かした後のチャンクが短すぎます（{MIN_CONTEXT_SECONDS} 秒以上にしてください）。"
-                ),
-            ));
-        }
-        let Some(target) = SampleRange::new(start, to.0) else {
-            return Err(rejected(RejectCode::NoValidTime, "境界の位置が不正です。"));
-        };
-        self.start_rerecognition_moving(target, "チャンク境界の変更・再認識", Some(boundary.0))
-    }
-
     fn start_rerecognition(
         &mut self,
         target: SampleRange,
         label: &'static str,
-    ) -> Result<StartedJob, CommandResult> {
-        self.start_rerecognition_moving(target, label, None)
-    }
-
-    fn start_rerecognition_moving(
-        &mut self,
-        target: SampleRange,
-        label: &'static str,
-        moved: Option<u64>,
     ) -> Result<StartedJob, CommandResult> {
         match &self.recognition.engine {
             EngineAvailability::Unavailable(reason) | EngineAvailability::Failed(reason) => {
@@ -231,7 +179,7 @@ impl Core {
             }
             EngineAvailability::Preparing | EngineAvailability::Ready => {}
         }
-        if self.recognition.job.is_some() || self.recording.is_some() {
+        if self.recognition.job.is_some() || self.recording.is_some() || self.saving_trim() {
             return Err(rejected(
                 RejectCode::Locked,
                 "録音中・認識中は再認識できません。終わってからやり直してください。",
@@ -244,15 +192,15 @@ impl Core {
             ));
         };
         let min_len = u64::from(audio.sample_rate) * u64::from(MIN_CONTEXT_SECONDS);
-        let plan = plan_recognition_moving(self.document(), audio.frames, target, min_len, moved)
-            .map_err(|e| {
-            let code = if e.kind == ErrorKind::InvalidRange {
-                RejectCode::NoValidTime
-            } else {
-                reject_code(e.kind)
-            };
-            rejected(code, e.message)
-        })?;
+        let plan =
+            plan_recognition(self.document(), audio.frames, target, min_len).map_err(|e| {
+                let code = if e.kind == ErrorKind::InvalidRange {
+                    RejectCode::NoValidTime
+                } else {
+                    reject_code(e.kind)
+                };
+                rejected(code, e.message)
+            })?;
         let range = plan.window.input_range();
         let input = audio.input_range(range.start().0, range.end().0);
         let job = self.new_job();
@@ -311,6 +259,13 @@ impl Core {
     /// ロック中の Chunk を射影へ反映する（発話は [`Self::is_locked_segment`]）。
     pub(crate) fn project_locks(&self, view: &mut contract::DocumentView) {
         view.locks = self.recognition_lock().into_iter().collect();
+        if let Some(range) = self.text_recognition_range() {
+            for chunk in &mut view.chunks {
+                if chunk.start.0 < range.end().0 && range.start().0 < chunk.end.0 {
+                    Arc::make_mut(chunk).state = contract::ChunkState::Recognizing;
+                }
+            }
+        }
         let Some(rerecognition) = &self.recognition.rerecognition else {
             return;
         };
@@ -395,8 +350,13 @@ impl Core {
             texts,
         } = rerecognition;
         let rate = self.document().sample_rate().hertz();
-        let results = recognized(&finals, &texts, rate, plan.window.input_range());
+        let speakers: Vec<Option<SpeakerId>> = finals
+            .iter()
+            .map(|event| self.channel_speaker(event))
+            .collect();
+        let mut results = recognized(&finals, &speakers, &texts, rate, plan.window.input_range());
         let current = self.document().clone();
+        carry_paragraphs(&current, &plan, &mut results);
         let next = match apply_recognition(&current, &plan, results, self.ids.as_mut()) {
             Ok(next) => next,
             Err(e) => {
@@ -438,10 +398,20 @@ impl Core {
 }
 
 impl Core {
+    /// チャンネルで決まった話者（Web会議のマイク、1 人 1 マイク）。声で決めた話者の番号は、別の
+    /// セッションでは別の人かもしれないので使わない（ADR-0002 I-13・I-23）。
+    fn channel_speaker(&mut self, event: &AsrEvent) -> Option<SpeakerId> {
+        match event.speaker.as_deref()? {
+            MICROPHONE_SPEAKER => self.speaker_for(Some(MICROPHONE_SPEAKER), None),
+            label if label.starts_with("ch_") => self.recognition.speaker_of(label),
+            _ => None,
+        }
+    }
+
     /// 再認識でできた発話（`ids`）に、同音語・補正の提案を付ける。
     ///
     /// 提案は本文の上の位置で届くので、本文がその文のままの発話にだけ付ける。
-    fn suggest_for_rerecognized(
+    pub(crate) fn suggest_for_rerecognized(
         &mut self,
         finals: &[AsrEvent],
         texts: &[AsrEvent],
@@ -480,10 +450,55 @@ impl Core {
     }
 }
 
+/// 置き換える発話の段落の始まりを、再認識の結果の同じ文字へ移す（時刻は使わない）。
+/// 先頭の段落の始まりは、結果の先頭に残す。
+fn carry_paragraphs(
+    document: &TranscriptDocument,
+    plan: &RecognitionPlan,
+    results: &mut [RecognizedSegment],
+) {
+    let mut before: Vec<&str> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    for segment in document
+        .segments()
+        .iter()
+        .filter(|s| plan.segments.contains(&s.id()))
+    {
+        let from = before.len();
+        if segment.marks().paragraph {
+            starts.push(from);
+        }
+        starts.extend(segment.paragraph_starts().iter().map(|at| from + at));
+        before.extend(segment.chars().iter().map(|c| c.text.as_str()));
+    }
+    if starts.is_empty() {
+        return;
+    }
+    results.sort_by_key(|r| (r.range.start(), r.range.end()));
+    let after: Vec<&str> = results
+        .iter()
+        .flat_map(|r| r.chars.iter().map(|c| c.text.as_str()))
+        .collect();
+    let kept = unchanged(&before, &after, |a, b| a == b);
+    let head = starts.first() == Some(&0);
+    let mut moved = moved_starts(starts.into_iter().filter(|&at| at > 0), &kept);
+    if head {
+        moved.push(0);
+    }
+    let mut chars: Vec<_> = results.iter_mut().flat_map(|r| &mut r.chars).collect();
+    for at in moved {
+        if let Some(c) = chars.get_mut(at) {
+            c.paragraph = true;
+        }
+    }
+}
+
 /// Final を原本音声の時間軸の Segment にする（セッションの 0 秒 = 入力範囲の先頭）。
-/// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。
-fn recognized(
+/// 本文は、届いた正文化・採用された補正（`texts`）の後の文にする。話者は `speakers`（Final ごと。
+/// 無ければ未割り当て）。
+pub(crate) fn recognized(
     finals: &[AsrEvent],
+    speakers: &[Option<SpeakerId>],
     texts: &[AsrEvent],
     rate: u32,
     input: SampleRange,
@@ -492,7 +507,8 @@ fn recognized(
     let at = |seconds: f64| offset + to_sample(seconds, rate, length);
     finals
         .iter()
-        .filter_map(|event| {
+        .enumerate()
+        .filter_map(|(index, event)| {
             let body: String = event
                 .text
                 .chars()
@@ -502,7 +518,12 @@ fn recognized(
             if body.is_empty() {
                 return None;
             }
-            let mut chars = final_chars(event, body, (rate, offset, length), None);
+            let mut chars = final_chars(
+                event,
+                body,
+                (rate, offset, length),
+                speakers.get(index).copied().flatten(),
+            );
             for text in texts.iter().filter(|t| key(t) == key(event)) {
                 if let Some(text) = settled_text(text) {
                     chars = rewritten(&chars, &text);

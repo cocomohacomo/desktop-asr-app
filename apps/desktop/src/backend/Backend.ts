@@ -20,6 +20,8 @@ export type PathKind =
   | "saveProject"
   | "exportSettings"
   | "importSettings"
+  | "exportKeyBindings"
+  | "importKeyBindings"
   | "exportFile";
 
 /** フォルダの中の 1 項目（アプリのファイル選択ウィンドウで並べる）。 */
@@ -55,6 +57,8 @@ export interface AppInfo {
 export interface TaskbarStatus {
   /** 題の頭に付ける状態（例「● 録音中 01:23」）。`null` ならアプリ名だけに戻す。 */
   label: string | null;
+  /** 最小化しているときの題に出す状態（「VDoc - 録音中 01:23」の後ろ）。 */
+  minimizedLabel: string;
   progress: "none" | "normal" | "indeterminate" | "paused" | "recording";
   /** 0〜100（`normal`・`paused` のとき）。 */
   value?: number;
@@ -111,12 +115,18 @@ export interface Backend {
    * 書き出したファイルを保存する（文字起こしの書き出し）。無ければ UI がブラウザの保存（ダウンロード）にする。
    */
   writeFile?(path: string, data: Uint8Array): Promise<void>;
+  /** 音声を AAC で書き出せるか（OS の変換を使うので Windows だけ）。 */
+  aacExport?: boolean;
   /** 録音のミニウィンドウを開く（開いていれば前へ出す）。無ければボタンを出さない。 */
   openRecorderWindow?(): Promise<void>;
   /** 主のウィンドウを前へ出す（ミニウィンドウから）。 */
   showMainWindow?(): Promise<void>;
   /** ミニウィンドウを閉じる（ミニウィンドウから）。 */
   closeRecorderWindow?(): Promise<void>;
+  /** 録音中はミニウィンドウを必ず出す。終わったら（`false`）、自動で出した窓だけを閉じる。 */
+  keepRecorderWindow?(recording: boolean): Promise<void>;
+  /** ミニウィンドウを動かし始める（ミニウィンドウから、押している間）。 */
+  dragRecorderWindow?(): Promise<void>;
   /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
   setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
   /**

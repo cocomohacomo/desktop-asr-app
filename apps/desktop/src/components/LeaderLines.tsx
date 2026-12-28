@@ -14,6 +14,7 @@ import {
   speakerColorIndex,
   timelineY,
 } from "../app/timelineView.ts";
+import { firstNot, isSkipped, ROW_GROUP_ATTR, rowGroupAt } from "../app/rowGroups.ts";
 import type React from "react";
 import { flushSync } from "react-dom";
 import { TIMELINE_SCROLLED_EVENT } from "./Timeline.tsx";
@@ -72,18 +73,16 @@ function segmentBox(id: string): Box | null {
 
 /** 画面上の y より下に掛かる最初の発話（下端が y より下）。 */
 function firstSegmentBelow(
+  body: HTMLElement,
   segments: readonly SegmentView[],
+  indexOf: ReadonlyMap<string, number>,
   y: number,
 ): number {
-  let lo = 0;
-  let hi = segments.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    const box = segmentBox(segments[mid]!.id);
-    if (box && box.bottom <= y) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
+  const group = rowGroupAt(body, indexOf, y);
+  return firstNot(group.start, group.end, (i) => {
+    const box = segmentBox(segments[i]!.id);
+    return box !== null && box.bottom <= y;
+  });
 }
 
 function transcriptBody(gutter: HTMLElement | null): HTMLElement | null {
@@ -110,6 +109,7 @@ export function LeaderLines({
   const [lines, setLines] = useState<Line[]>([]);
   const [size, setSize] = useState(0);
   const segments = useMemo(() => document?.segments ?? [], [document]);
+  const indexOf = useMemo(() => new Map(segments.map((s, i) => [s.id, i] as const)), [segments]);
   const rate = document?.audio?.sampleRate ?? 16_000;
   const pps = pxPerSecond(zoom);
   const colors = useMemo(
@@ -119,13 +119,14 @@ export function LeaderLines({
 
   const state = useRef({
     segments,
+    indexOf,
     rate,
     pps,
     colors,
     activeSegmentId,
     selectedSegments,
   });
-  state.current = { segments, rate, pps, colors, activeSegmentId, selectedSegments };
+  state.current = { segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments };
   /** こちらで動かしたスクロール位置（その scroll イベントは連動させない）。 */
   const expected = useRef(new Map<HTMLElement, number>());
   const frame = useRef(0);
@@ -192,20 +193,17 @@ export function LeaderLines({
      * 行と次の行のあいだは、行の先頭の発話どうしの帯の位置を割合で補って滑らかにつなぐ。
      */
     const syncFromText = () => {
-      const { segments, rate, pps } = state.current;
+      const { segments, indexOf, rate, pps } = state.current;
       const tl = timelineRef.current;
       const body = transcriptBody(gutterRef.current);
       if (!tl || !body || segments.length === 0) return;
       const ratio = anchorRatio(body);
       const anchor = anchorY(body, ratio);
-      let lo = 0;
-      let hi = segments.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        const box = segmentBox(segments[mid]!.id);
-        if (box && box.firstLine <= anchor) lo = mid + 1;
-        else hi = mid;
-      }
+      const place = rowGroupAt(body, indexOf, anchor);
+      const lo = firstNot(place.start, place.end, (i) => {
+        const box = segmentBox(segments[i]!.id);
+        return box !== null && box.firstLine <= anchor;
+      });
       const group = lineGroup(segments, Math.max(0, lo - 1));
       if (!group) return;
       const ya = bandY(segments[group.start]!, rate, pps);
@@ -259,7 +257,7 @@ export function LeaderLines({
 
     const draw = () => {
       frame.current = 0;
-      const { segments, rate, pps, colors, activeSegmentId, selectedSegments } =
+      const { segments, indexOf, rate, pps, colors, activeSegmentId, selectedSegments } =
         state.current;
       const gutter = gutterRef.current;
       const tl = timelineRef.current;
@@ -269,12 +267,25 @@ export function LeaderLines({
       const b = body.getBoundingClientRect();
       const t = tl.getBoundingClientRect();
       const next: Line[] = [];
+      let shown: HTMLElement | null | undefined;
       for (
-        let i = firstSegmentBelow(segments, b.top);
+        let i = firstSegmentBelow(body, segments, indexOf, b.top);
         i < segments.length && next.length < MAX_LINES;
         i += 1
       ) {
         const segment = segments[i]!;
+        const group = window.document
+          .getElementById(`segment-${segment.id}`)
+          ?.closest<HTMLElement>(`[${ROW_GROUP_ATTR}]`);
+        if (group && group !== shown && isSkipped(group)) {
+          // まだ表示されていない（離れた所へ移った直後）。中を読むと 1 つずつ配置を計算させて
+          // 移動が遅くなるので飛ばす。表示されたら知らせが来て引き直す。
+          if (group.getBoundingClientRect().top > b.bottom) break;
+          const last = [...group.querySelectorAll<HTMLElement>("[data-segment]")].at(-1);
+          i = Math.max(i, indexOf.get(last?.dataset.segment ?? "") ?? i);
+          continue;
+        }
+        shown = group;
         const box = segmentBox(segment.id);
         if (!box) continue;
         if (box.top > b.bottom) break;
@@ -360,12 +371,16 @@ export function LeaderLines({
       attributes: true,
       attributeFilter: ["style", "class"],
     });
+    // 省かれていた段落が表示された。
+    const onShown = () => api.schedule();
+    body.addEventListener("contentvisibilityautostatechange", onShown);
     const fonts = window.document.fonts;
     const onFonts = () => api.schedule();
     fonts?.addEventListener?.("loadingdone", onFonts);
     return () => {
       body.removeEventListener("scroll", onText);
       tl.removeEventListener("scroll", onLine);
+      body.removeEventListener("contentvisibilityautostatechange", onShown);
       resize.disconnect();
       reflow.disconnect();
       mutation.disconnect();

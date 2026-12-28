@@ -10,6 +10,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export type LightThemeId = "standard" | "sepia" | "contrast";
 export type DarkThemeId = "standard" | "midnight" | "contrast";
 export type FontId = "noto" | "yugothic" | "meiryo" | "bizud" | "mincho" | "bizudMincho";
+export type IconSize = "small" | "medium" | "large";
 export type CopyTime = "none" | "start" | "range";
 
 export interface CopyPrefs {
@@ -27,7 +28,7 @@ export interface CopyPrefs {
 
 export interface AssistPrefs {
   /** 本文に打ち込みはじめたら再生を止める。 */
-  pauseWhileTyping: boolean;
+  pauseOnTyping: boolean;
   /** 再生を再開するときに戻す秒数（0 で戻さない）。 */
   rewindSec: number;
   /** 聞き直しの速さ（速さの切り替えキーで 1.0× と行き来する）。 */
@@ -51,6 +52,8 @@ export interface UiPrefs {
   bodyFont: FontId;
   /** 本文の文字の大きさ（px）。 */
   bodySize: number;
+  /** 画面のボタンのアイコンの大きさ（録音の小窓は変えない）。「中」から操作の名前も出す。 */
+  buttonSize: IconSize;
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
@@ -65,14 +68,21 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   uiFont: "noto",
   bodyFont: "noto",
   bodySize: 17,
+  buttonSize: "medium",
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
-  assist: { pauseWhileTyping: true, rewindSec: 2, slowRate: 0.75 },
+  assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
   focusMode: false,
 };
 
 export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
+/** アイコンの大きさ。`scale` は「小」に対する倍率。 */
+export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
+  { id: "small", label: "小（アイコンだけ）", scale: 1 },
+  { id: "medium", label: "中（標準）", scale: 1.5 },
+  { id: "large", label: "大", scale: 2 },
+];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
 
@@ -133,6 +143,8 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
     uiFont: oneOf(v.uiFont, fonts, d.uiFont),
     bodyFont: oneOf(v.bodyFont, fonts, d.bodyFont),
     bodySize: Math.round(num(v.bodySize, BODY_SIZE_MIN, BODY_SIZE_MAX, d.bodySize)),
+    // 以前の `iconSize`（中が 1.25 倍、既定が小）は、大きさの意味が違うので引き継がない。
+    buttonSize: oneOf(v.buttonSize, ICON_SIZES.map((s) => s.id), d.buttonSize),
     copy: {
       speaker: bool(c.speaker, d.copy.speaker),
       time: oneOf(c.time, ["none", "start", "range"], d.copy.time),
@@ -141,7 +153,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
       notes: bool(c.notes, d.copy.notes),
     },
     assist: {
-      pauseWhileTyping: bool(a.pauseWhileTyping, d.assist.pauseWhileTyping),
+      pauseOnTyping: bool(a.pauseOnTyping, d.assist.pauseOnTyping),
       rewindSec: num(a.rewindSec, 0, 10, d.assist.rewindSec),
       slowRate: num(a.slowRate, 0.25, 1, d.assist.slowRate),
     },

@@ -36,7 +36,8 @@ CREATE TABLE jobs (
     output_size    INTEGER,
     output_sha256  TEXT,
     created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    updated_at     TEXT NOT NULL,
+    staging_id     TEXT
 );
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY NOT NULL,
@@ -46,7 +47,7 @@ CREATE TABLE meta (
 
 const COLUMNS: &str = "id, seq, input_path, input_size, input_modified, input_file_id, fingerprint, \
     content_sha256, output_dir, state, stage, done, total, error, attempts, staging_path, \
-    output_path, output_size, output_sha256, created_at, updated_at";
+    output_path, output_size, output_sha256, created_at, updated_at, staging_id";
 
 /// 登録する Job。
 #[derive(Debug, Clone)]
@@ -61,29 +62,70 @@ pub struct JobDb {
     conn: Connection,
 }
 
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // 大きさ・フレーム数は i64 に収まる
-fn to_i64(v: u64) -> i64 {
-    v as i64
+/// 一時成果物の印の列を足す。版は上げない: 列が増えるだけで、前の版のアプリもそのまま読み書きできる
+/// （前の版が書いた一時成果物とは印が合わないので、消さない側になる）。
+fn add_staging_id(conn: &mut Connection) -> BatchResult<()> {
+    // 書き込みの権利を先に取り、同時に開いたほかの接続と二重に足さない。
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let present: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('jobs') WHERE name = 'staging_id'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        tx.execute_batch("ALTER TABLE jobs ADD COLUMN staging_id TEXT;")?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
-#[allow(clippy::cast_sign_loss)]
-fn to_u64(v: i64) -> u64 {
-    v.max(0) as u64
+/// 大きさ・フレーム数を DB の整数にする。収まらない値は、別の値に化けさせず断る。
+fn to_i64(v: u64) -> BatchResult<i64> {
+    i64::try_from(v).map_err(|_| BatchError(format!("バッチの記録に書けない大きな値です: {v}")))
 }
+
+/// 負の数・知らない状態など、書いたはずのない値。
+const BROKEN_VALUES: &str = "バッチの記録の値が壊れています。もう一度ファイルを追加してください。";
 
 fn now() -> String {
     vdoc::now_iso8601()
 }
 
 fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
-    let job_state: String = row.get(9)?;
-    let stage_name: Option<String> = row.get(10)?;
+    let state_text: String = row.get(9)?;
+    let step_text: Option<String> = row.get(10)?;
+    // 1 件の壊れた記録で一覧全体を失わないよう、その Job だけを再処理しない側（エラー）に倒す。
+    let mut broken = false;
+    let mut to_u64 = |v: i64| {
+        u64::try_from(v).unwrap_or_else(|_| {
+            broken = true;
+            0
+        })
+    };
+    let (size, done, total) = (
+        to_u64(row.get(3)?),
+        to_u64(row.get(11)?),
+        to_u64(row.get(12)?),
+    );
+    let output_size = row.get::<_, Option<i64>>(17)?.map(&mut to_u64);
+    let attempts = u32::try_from(row.get::<_, i64>(14)?).unwrap_or_else(|_| {
+        broken = true;
+        0
+    });
+    let error: Option<String> = row.get(13)?;
+    let state = JobState::parse(&state_text).map(|state| match state {
+        JobState::Publishing if error.is_some() => JobState::Unconfirmed,
+        state => state,
+    });
+    let step = step_text.as_deref().map(Stage::parse);
+    // 進捗が合計を超えることは誤りとしない: 合計は見積もりで、進捗は表示にしか使わない（表示側で抑える）。
+    broken |= state.is_none() || step == Some(None);
     Ok(Job {
         id: row.get(0)?,
         seq: row.get(1)?,
         input: InputIdentity {
             path: row.get(2)?,
-            size: to_u64(row.get(3)?),
+            size,
             modified_ms: row.get(4)?,
             file_id: row.get(5)?,
             fingerprint: row.get(6)?,
@@ -91,18 +133,23 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         content_sha256: row.get(7)?,
         output_dir: row.get(8)?,
         // 読めない状態は再処理しない側（エラー）に倒す。
-        state: JobState::parse(&job_state).unwrap_or(JobState::Failed),
-        stage: stage_name.as_deref().and_then(Stage::parse),
-        done: to_u64(row.get(11)?),
-        total: to_u64(row.get(12)?),
-        error: row.get(13)?,
-        attempts: u32::try_from(row.get::<_, i64>(14)?).unwrap_or(u32::MAX),
+        state: state.filter(|_| !broken).unwrap_or(JobState::Failed),
+        stage: step.flatten(),
+        done,
+        total,
+        error: if broken {
+            Some(BROKEN_VALUES.into())
+        } else {
+            error
+        },
+        attempts,
         staging_path: row.get(15)?,
         output_path: row.get(16)?,
-        output_size: row.get::<_, Option<i64>>(17)?.map(to_u64),
+        output_size,
         output_sha256: row.get(18)?,
         created_at: row.get(19)?,
         updated_at: row.get(20)?,
+        staging_id: row.get(21)?,
     })
 }
 
@@ -150,6 +197,7 @@ impl JobDb {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
+        add_staging_id(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -166,15 +214,24 @@ impl JobDb {
     ///
     /// アクターは手が空くたびに確かめるので、終わった Job まで読まない。
     pub fn next_runnable(&self) -> BatchResult<Option<Job>> {
-        Ok(self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM jobs WHERE state IN ('{}', '{}') ORDER BY seq LIMIT 1",
-                JobState::Queued.as_str(),
-                JobState::Interrupted.as_str()
-            ))?
-            .query_row([], read_job)
-            .optional()?)
+        loop {
+            let job = self
+                .conn
+                .prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM jobs WHERE state IN ('{}', '{}') ORDER BY seq LIMIT 1",
+                    JobState::Queued.as_str(),
+                    JobState::Interrupted.as_str()
+                ))?
+                .query_row([], read_job)
+                .optional()?;
+            match job {
+                // 記録の数値が壊れた Job で止まらないよう、エラーと記録して次へ進む。
+                Some(job) if !job.state.runnable() => {
+                    self.set_state(&job.id, JobState::Failed, job.error.as_deref())?;
+                }
+                job => return Ok(job),
+            }
+        }
     }
 
     pub fn job(&self, id: &str) -> BatchResult<Option<Job>> {
@@ -206,7 +263,7 @@ impl JobDb {
                     id,
                     seq,
                     job.input.path,
-                    to_i64(job.input.size),
+                    to_i64(job.input.size)?,
                     job.input.modified_ms,
                     job.input.file_id,
                     job.input.fingerprint,
@@ -261,21 +318,31 @@ impl JobDb {
         self.update(
             id,
             "stage = ?1, done = ?2, total = ?3",
-            &[&stage.as_str(), &to_i64(done), &to_i64(total)],
+            &[&stage.as_str(), &to_i64(done)?, &to_i64(total)?],
         )
     }
 
     /// 一時成果物の場所（検証前。異常終了後に消すため先に記録する）。
     pub fn set_staging(&self, id: &str, staging: &str) -> BatchResult<()> {
-        self.update(id, "stage = 'saving', staging_path = ?1", &[&staging])
+        self.update(
+            id,
+            "stage = 'saving', staging_path = ?1, staging_id = NULL",
+            &[&staging],
+        )
+    }
+
+    /// 一時成果物を書き終えた。後で消すときに自分のものと確かめられるよう、ファイルの印を記録する。
+    pub fn own_staging(&self, id: &str, staging: &Path) -> BatchResult<()> {
+        self.update(id, "staging_id = ?1", &[&crate::identity::stamp(staging)])
     }
 
     /// 検証済みの成果物を公開する予定（公開先・大きさ・SHA-256）を記録する。
     pub fn begin_publish(&self, id: &str, target: &str, size: u64, sha: &str) -> BatchResult<()> {
         self.update(
             id,
-            "state = 'publishing', output_path = ?1, output_size = ?2, output_sha256 = ?3",
-            &[&target, &to_i64(size), &sha],
+            "state = 'publishing', error = NULL, output_path = ?1, output_size = ?2,
+             output_sha256 = ?3",
+            &[&target, &to_i64(size)?, &sha],
         )
     }
 
@@ -284,11 +351,34 @@ impl JobDb {
         self.update(id, "output_path = ?1", &[&target])
     }
 
-    /// 公開した（完了）。
-    pub fn complete(&self, id: &str) -> BatchResult<()> {
+    /// 公開した（完了）。`note` は利用者に知らせること（残したファイルなど）。
+    pub fn complete(&self, id: &str, note: Option<&str>) -> BatchResult<()> {
         self.update(
             id,
-            "state = 'completed', stage = NULL, staging_path = NULL, done = total, error = NULL",
+            "state = 'completed', stage = NULL, staging_path = NULL, done = total, error = ?1",
+            &[&note],
+        )
+    }
+
+    /// 公開し終えたことを確かめられない。成果物・一時成果物の記録は、続きを行えるよう残す。
+    pub fn mark_unconfirmed(&self, id: &str, error: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'publishing', error = ?1, stage = NULL",
+            &[&error],
+        )
+    }
+
+    /// 公開の続きを待つ列に入れる（成果物の記録は残す。[`Job::resumes_publish`]）。
+    pub fn queue_publish(&self, id: &str) -> BatchResult<()> {
+        self.update(id, "state = 'queued', error = NULL, stage = NULL", &[])
+    }
+
+    /// 公開の続きを始める。
+    pub fn resume_publish(&self, id: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'publishing', error = NULL, stage = 'saving'",
             &[],
         )
     }
@@ -297,7 +387,7 @@ impl JobDb {
     pub fn set_state(&self, id: &str, state: JobState, error: Option<&str>) -> BatchResult<()> {
         debug_assert!(!matches!(
             state,
-            JobState::Completed | JobState::Publishing | JobState::Running
+            JobState::Completed | JobState::Publishing | JobState::Unconfirmed | JobState::Running
         ));
         self.update(
             id,
@@ -320,7 +410,7 @@ impl JobDb {
              fingerprint = ?5",
             &[
                 &input.path,
-                &to_i64(input.size),
+                &to_i64(input.size)?,
                 &input.modified_ms,
                 &input.file_id,
                 &input.fingerprint,
@@ -361,4 +451,105 @@ fn new_id() -> String {
         .map(|_| char::from(CHARS[rng.random_range(0..CHARS.len())]))
         .collect();
     format!("job-{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(path: &str, size: u64) -> NewJob {
+        NewJob {
+            input: InputIdentity {
+                path: path.into(),
+                size,
+                modified_ms: 0,
+                file_id: None,
+                fingerprint: "f".into(),
+            },
+            output_dir: "/out".into(),
+        }
+    }
+
+    /// 前の版が作った DB には列を足すだけで、版も記録も変えない。
+    #[test]
+    fn a_database_without_the_staging_mark_is_kept_and_extended() {
+        let path = std::env::temp_dir().join(format!("batch-old-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let id = JobDb::open(&path)
+            .unwrap()
+            .enqueue(&[job("a.wav", 1)])
+            .unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch("ALTER TABLE jobs DROP COLUMN staging_id;")
+            .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let db = JobDb::open(&path).unwrap();
+            let jobs = db.jobs().unwrap();
+            assert_eq!((&jobs[0].id, &jobs[0].staging_id), (&id[0], &None));
+            let version: u32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 1);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn sizes_that_do_not_fit_the_database_are_refused() {
+        let mut db = JobDb::open_in_memory().unwrap();
+        db.enqueue(&[job("a.wav", i64::MAX as u64)]).unwrap();
+        assert_eq!(db.jobs().unwrap()[0].input.size, i64::MAX as u64);
+        assert!(db.enqueue(&[job("b.wav", i64::MAX as u64 + 1)]).is_err());
+        assert_eq!(db.jobs().unwrap().len(), 1, "一部だけ入れない");
+    }
+
+    #[test]
+    fn a_broken_value_fails_only_its_own_job() {
+        for broken in [
+            "input_size = -1",
+            "done = -1",
+            "total = -1",
+            "output_size = -1",
+            "attempts = -1",
+            "attempts = 4294967296",
+            "stage = 'unknown'",
+        ] {
+            let mut db = JobDb::open_in_memory().unwrap();
+            db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
+            db.conn
+                .execute(
+                    &format!("UPDATE jobs SET {broken} WHERE input_path = 'a.wav'"),
+                    [],
+                )
+                .unwrap();
+            let jobs = db.jobs().unwrap();
+            assert_eq!(jobs[0].state, JobState::Failed, "{broken}");
+            assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+            assert_eq!(jobs[1].state, JobState::Queued);
+            assert_eq!(jobs[1].input.size, 2);
+            // 壊れた Job に止められず、次の Job へ進む。
+            assert_eq!(db.next_runnable().unwrap().unwrap().id, jobs[1].id);
+        }
+    }
+
+    #[test]
+    fn an_unknown_state_is_explained_and_an_overshot_estimate_is_not_an_error() {
+        let mut db = JobDb::open_in_memory().unwrap();
+        let ids = db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
+        db.conn
+            .execute(
+                "UPDATE jobs SET state = 'unknown' WHERE input_path = 'a.wav'",
+                [],
+            )
+            .unwrap();
+        db.start(&ids[1]).unwrap();
+        db.progress(&ids[1], Stage::Recognizing, 11, 10).unwrap();
+        let jobs = db.jobs().unwrap();
+        assert_eq!(jobs[0].state, JobState::Failed);
+        assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+        assert_eq!(jobs[1].state, JobState::Running);
+        assert_eq!(jobs[1].error, None);
+    }
 }

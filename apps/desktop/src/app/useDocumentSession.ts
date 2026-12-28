@@ -27,11 +27,14 @@ import {
   type VoiceprintLibraryView,
   type ProjectSearchResult,
 } from "@desktop-asr/contract";
+import { importDisplaySettings } from "./displayPrefs.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { FileProgress } from "./fileProgress.ts";
 import type { Backend } from "../backend/index.ts";
 import {
   appendNotice,
   noticeFromPayload,
+  fadeNotice,
   removeNotice,
 } from "./noticeQueue.ts";
 import { PartialDisplayBuffer } from "./partialDisplay.ts";
@@ -45,6 +48,8 @@ export interface NoticeItem {
   /** TermSuggested 用。承諾で AddDictionaryTerm。 */
   term?: string;
   wrong?: string;
+  /** 浮かべる時間が過ぎ、件数にだけ残っている。 */
+  faded?: boolean;
 }
 
 export interface ChangeHistoryState {
@@ -83,6 +88,8 @@ export interface DocumentSession {
   inputDevices: InputDevicesView | null;
   /** キー割り当ての変更（既定から変えた操作だけ, UX-11）。 */
   keyBindings: KeyBinding[];
+  /** 開く・保存の途中だけ。 */
+  fileProgress: FileProgress | null;
   features: FeatureEntry[];
   batch: BatchView | null;
   recognitionLocks: RecognitionLock[];
@@ -98,6 +105,8 @@ export interface DocumentSession {
   coreVersion: string | null;
   lastResult: CommandResult | null;
   dismissNotice: (id: number) => void;
+  /** 浮かべる時間が過ぎた。 */
+  fadeNotice: (id: number) => void;
   /** UI だけの短い知らせ（コピーした・書き出した など）。 */
   notify: (message: string, level?: "info" | "warning" | "error") => void;
   clearFollowSegment: () => void;
@@ -133,6 +142,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
   const [inputDevices, setInputDevices] = useState<InputDevicesView | null>(
     null,
   );
+  const [fileProgress, setFileProgress] = useState<FileProgress | null>(null);
   const [keyBindings, setKeyBindings] = useState<KeyBinding[]>([]);
   const [batch, setBatch] = useState<BatchView | null>(null);
   const [asrRecoveryCandidates, setAsrRecoveryCandidates] = useState<
@@ -260,27 +270,36 @@ export function useDocumentSession(backend: Backend): DocumentSession {
         case "InputDevicesChanged":
           setInputDevices(event.devices);
           break;
+        case "DisplaySettingsImported":
+          importDisplaySettings(event.display);
+          break;
         case "KeyBindingsChanged":
           setKeyBindings(event.bindings);
           break;
+        case "FileProgressChanged": {
+          const { operation, progress } = event;
+          setFileProgress((current) =>
+            progress
+              ? { operation, ...progress }
+              : current?.operation === operation ? null : current,
+          );
+          break;
+        }
         case "TermSuggested": {
           const id = noticeSerial.current;
           noticeSerial.current += 1;
-          setNotices((current) => [
-            // 同じ候補（置換で何か所も直したときなど）は 1 つにまとめる。
-            ...current
-              .filter((n) => !(n.code === "termSuggested" && n.term === event.term && n.wrong === event.wrong))
-              .slice(-4),
-            {
+          // 同じ候補（置換で何か所も直したときなど）は本文も同じなので、1 つにまとまる。
+          const { term, wrong } = event;
+          setNotices((current) =>
+            appendNotice(current, {
               id,
               level: "info",
               code: "termSuggested",
-              message:
-                `「${event.wrong}」→「${event.term}」を辞書に追加しますか？`,
-              term: event.term,
-              wrong: event.wrong,
-            },
-          ]);
+              message: `「${wrong}」→「${term}」を辞書に追加しますか？`,
+              term,
+              wrong,
+            }),
+          );
           break;
         }
         case "FinalCommitted": {
@@ -327,7 +346,16 @@ export function useDocumentSession(backend: Backend): DocumentSession {
 
   const run = useCallback(
     async (command: Command) => {
-      const result = await backend.invoke(command);
+      // コアへ届かなかった（通信の失敗など）ときも、断られたのと同じに扱う。呼び出し側は例外を
+      // 受けないので、入力の復元や後片付けが飛ばない。
+      const result = await backend.invoke(command).catch((error: unknown): CommandResult => {
+        console.error(`${command.type} を送れません`, error);
+        return {
+          status: "rejected",
+          code: "FeatureUnavailable",
+          message: "操作をアプリの本体へ伝えられませんでした。もう一度試してください。",
+        };
+      });
       setLastResult(result);
       return result;
     },
@@ -344,6 +372,9 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     },
     [],
   );
+  const onNoticeFaded = useCallback((id: number) => {
+    setNotices((current) => fadeNotice(current, id));
+  }, []);
   const dismissNotice = useCallback((id: number) => {
     setNotices((current) => removeNotice(current, id));
   }, []);
@@ -372,6 +403,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     audioInspection,
     inputDevices,
     keyBindings,
+    fileProgress,
     features,
     batch,
     recognitionLocks,
@@ -385,6 +417,7 @@ export function useDocumentSession(backend: Backend): DocumentSession {
     coreVersion,
     lastResult,
     dismissNotice,
+    fadeNotice: onNoticeFaded,
     asrRecoveryCandidates,
     clearFollowSegment,
     run,

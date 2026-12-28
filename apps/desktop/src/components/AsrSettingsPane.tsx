@@ -30,13 +30,13 @@ import {
   Users,
   X,
   type LucideIcon,
-  History,
   FolderOpen,
 } from "lucide-react";
 import { createContext, Fragment, useContext, useState, type ReactNode } from "react";
 import {
   BODY_SIZE_MAX,
   BODY_SIZE_MIN,
+  ICON_SIZES,
   DARK_THEMES,
   FONTS,
   LIGHT_THEMES,
@@ -46,6 +46,7 @@ import {
   useUiPrefs,
   type CopyTime,
   type FontId,
+  type IconSize,
   type ThemeMode,
 } from "../app/uiPrefs.ts";
 import { loadPref, savePref } from "../app/localPref.ts";
@@ -70,6 +71,8 @@ import { formatDateTime } from "../app/format.ts";
 import { TIMELINE_ZOOM_PX_PER_SEC } from "../app/timelineView.ts";
 import type { Backend } from "../backend/index.ts";
 import { InputDevicePanel } from "./InputDevicePanel.tsx";
+import type { SettingsPathKind } from "../app/pathKinds.ts";
+import { exportDisplaySettings } from "../app/displayPrefs.ts";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import styles from "./AsrSettingsPane.module.css";
 
@@ -114,7 +117,7 @@ export interface AsrSettingsPaneProps {
   /** アプリ管理 DB のバックアップ。 */
   appDbBackups?: AppDbBackupsView | null;
   /** 設定の書き出し・取り込みの保存先を選ぶ。 */
-  askPath?: (kind: "exportSettings" | "importSettings") => Promise<string | null>;
+  askPath?: (kind: SettingsPathKind) => Promise<string | null>;
   onCommand: (command: Command) => Promise<CommandResult>;
   onCollapse?: () => void;
   /** 画面いっぱいに置く（ワークスペースの設定）。左に分類、右に 1 列の設定。閉じるボタンを出さない。 */
@@ -419,6 +422,25 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
+          label="ボタンの大きさ"
+          htmlFor="button-size"
+          desc="「中」と「大」では、編集画面の上部のボタンに名前も出ます。録音のミニウィンドウは変わりません。"
+          control={
+            <select
+              id="button-size"
+              className={styles.select}
+              value={prefs.buttonSize}
+              onChange={(e) => updateUiPrefs({ buttonSize: e.target.value as IconSize })}
+            >
+              {ICON_SIZES.map((size) => (
+                <option key={size.id} value={size.id}>
+                  {size.label}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <Row
           label="画面のフォント"
           htmlFor="ui-font"
           desc="ボタン・メニュー・設定の文字。"
@@ -434,9 +456,9 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           desc="本文に文字を打ちはじめたら一時停止します。"
           control={
             <Toggle
-              checked={prefs.assist.pauseWhileTyping}
+              checked={prefs.assist.pauseOnTyping}
               label="打ち込むあいだは再生を止める"
-              onChange={(pauseWhileTyping) => updateUiPrefs({ assist: { pauseWhileTyping } })}
+              onChange={(pauseOnTyping) => updateUiPrefs({ assist: { pauseOnTyping } })}
             />
           }
         />
@@ -462,7 +484,7 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
         <Row
           label="聞き直しの速さ"
           htmlFor="assist-slow"
-          desc="「聞き直しの速さに切り替え」（Ctrl+Shift+Space）で 1.0× と行き来します。"
+          desc="「聞き直しの速さに切り替え」のキーで 1.0× と行き来します。"
           control={
             <select
               id="assist-slow"
@@ -655,11 +677,7 @@ function ChangeHistorySettings({
     onCommand({ type: "SetChangeHistorySettings", editorName: next, recordChanges: null });
   };
   return (
-    <Section
-      category="history"
-      defaultOpen={false}
-      info={<span>発話ごとの変更と編集者名をプロジェクトのファイルに残します。</span>}
-    >
+    <Group title="変更履歴">
       <Row
         label="編集者名"
         htmlFor="history-editor-name"
@@ -697,7 +715,108 @@ function ChangeHistorySettings({
           />
         }
       />
-    </Section>
+    </Group>
+  );
+}
+
+/**
+ * ファイルへの書き出しと取り込みの行（設定・キーの割り当て）。
+ * 右下の知らせは設定のパネルに隠れるので、結果はこの行の下にも出す。
+ */
+function FileTransferRow({
+  label,
+  desc,
+  kinds,
+  commands,
+  replaces = 0,
+  askPath,
+  onCommand,
+}: {
+  label: string;
+  desc: string;
+  /** 書き出し・取り込みで選ぶファイルの種類。 */
+  kinds: [SettingsPathKind, SettingsPathKind];
+  /** 書き出し・取り込みのコマンド。 */
+  commands: ["ExportSettings", "ImportSettings"] | ["ExportKeyBindings", "ImportKeyBindings"];
+  /** 取り込むと置き換わる、今の変更の数（あれば確かめる）。 */
+  replaces?: number;
+  askPath: AsrSettingsPaneProps["askPath"];
+  onCommand: AsrSettingsPaneProps["onCommand"];
+}) {
+  /** 取り込むファイル（置き換えてよいか確かめている）。 */
+  const [pending, setPending] = useState<string | null>(null);
+  const [result, setResult] = useState<{ message: string; failed: boolean } | null>(null);
+  const run = async (type: (typeof commands)[number], path: string, done: string) => {
+    setPending(null);
+    const answer = await onCommand(
+      type === "ExportSettings" ? { type, path, display: exportDisplaySettings() } : { type, path },
+    );
+    setResult(
+      answer.status === "rejected"
+        ? { message: answer.message, failed: true }
+        : { message: done, failed: false },
+    );
+  };
+  const pick = async (kind: SettingsPathKind) => {
+    setPending(null);
+    setResult(null);
+    return askPath?.(kind);
+  };
+  return (
+    <Row
+      label={label}
+      desc={desc}
+      control={
+        <div className={styles.buttons}>
+          <Button
+            disabled={!askPath}
+            onClick={() =>
+              void pick(kinds[0]).then((path) => {
+                if (path) void run(commands[0], path, `書き出しました: ${path}`);
+              })
+            }
+          >
+            書き出し
+          </Button>
+          <Button
+            disabled={!askPath}
+            onClick={() =>
+              void pick(kinds[1]).then((path) => {
+                if (!path) return;
+                if (replaces > 0) setPending(path);
+                else void run(commands[1], path, "取り込みました");
+              })
+            }
+          >
+            取り込み
+          </Button>
+        </div>
+      }
+      below={
+        pending ? (
+          <div className={styles.confirm} role="alert">
+            <span>今の変更 {replaces} 個は、取り込む内容に置き換わります。</span>
+            <Button
+              variant="primary"
+              autoFocus
+              onClick={() => void run(commands[1], pending, "取り込みました")}
+            >
+              置き換える
+            </Button>
+            <Button onClick={() => setPending(null)}>やめる</Button>
+          </div>
+        ) : (
+          result && (
+            <span
+              className={[styles.desc, result.failed ? styles.failed : ""].join(" ")}
+              role={result.failed ? "alert" : "status"}
+            >
+              {result.message}
+            </span>
+          )
+        )
+      }
+    />
   );
 }
 
@@ -712,7 +831,6 @@ type Category =
   | "engine"
   | "input"
   | "save"
-  | "history"
   | "keys"
   | "data"
   | "help"
@@ -727,19 +845,18 @@ const CATEGORIES: {
   scope?: SettingScope;
 }[] = [
   { key: "all", title: "すべて表示", icon: LayoutList },
-  { key: "project", title: "認識と話者", icon: FolderOpen, scope: "project" },
+  { key: "project", title: "この文書の認識と話者", icon: FolderOpen, scope: "project" },
   { key: "display", title: "表示", icon: Monitor, scope: "all" },
   { key: "editing", title: "編集と再生", icon: Headphones, scope: "all" },
   { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "all" },
+  { key: "input", title: "録音の入力", icon: Mic, scope: "all" },
   { key: "recognition", title: "認識", icon: AudioLines, scope: "all" },
   { key: "speakers", title: "話者・辞書", icon: Users, scope: "all" },
-  { key: "engine", title: "エンジン", icon: Cpu, scope: "all" },
-  { key: "input", title: "音声入力", icon: Mic, scope: "all" },
   { key: "save", title: "保存とバックアップ", icon: Save, scope: "all" },
-  { key: "history", title: "変更履歴", icon: History, scope: "all" },
   { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "all" },
   { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "all" },
   { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
+  { key: "engine", title: "認識エンジンの状態", icon: Cpu },
   { key: "about", title: "このアプリについて", icon: Info },
 ];
 
@@ -747,6 +864,7 @@ const CATEGORY_KEY = "desktop-asr.settingsCategory";
 function loadCategory(): Category {
   const raw = loadPref(CATEGORY_KEY);
   if (raw === "appearance") return "display";
+  if (raw === "history") return "save";
   return CATEGORIES.some((c) => c.key === raw) ? (raw as Category) : "all";
 }
 
@@ -894,7 +1012,8 @@ function CategoryNav({
 
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
- * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
+ * 節は「表示・編集・書き出し・録音の入力・認識・話者と辞書・保存・キー・データ」（よく触る表示を先頭に、
+ * 見るだけのエンジンの状態は終わりに）。
  * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「〈プロジェクト名〉のみ」「全プロジェクト共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
@@ -1043,7 +1162,7 @@ export function AsrSettingsPane({
         <Row
           label="タイムラインの拡大率"
           htmlFor="timeline-zoom"
-          desc="タイムラインの上で Ctrl+ホイール、Ctrl+= / Ctrl+- でも変えられます。"
+          desc="タイムラインの上の Ctrl+ホイールと、拡大・縮小のキーでも変えられます。"
           control={
             <select
               id="timeline-zoom"
@@ -1071,71 +1190,74 @@ export function AsrSettingsPane({
     </>
   );
 
-  // 認識以外のアプリ共通の設定（入力・保存・履歴・キー・データ）。読み込み中でも出す。
-  const extras = (
-    <>
-      <Section category="input" defaultOpen={false}>
-        <div className={styles.panelBody}>
-          <InputDevicePanel
-            inputDevices={inputDevices ?? null}
-            onCommand={onCommand}
-            backend={backend}
-          />
-        </div>
-      </Section>
+  const inputSection = (
+    <Section category="input" defaultOpen={false}>
+      <div className={styles.panelBody}>
+        <InputDevicePanel
+          inputDevices={inputDevices ?? null}
+          onCommand={onCommand}
+          backend={backend}
+        />
+      </div>
+    </Section>
+  );
 
+  // 認識以外のアプリ共通の設定（保存・履歴・キー・データ）。読み込み中でも出す。
+  const extras = (engine: ReactNode) => (
+    <>
       <Section
         category="save"
         defaultOpen={false}
         info={<span>保存履歴とバックアップの一覧はホームにあります。</span>}
       >
-        <SaveSettings backups={backups ?? null} onCommand={onCommand} />
+        <Group title="自動保存とバックアップ">
+          <SaveSettings backups={backups ?? null} onCommand={onCommand} />
+        </Group>
+        {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
       </Section>
-
-      {settings && <ChangeHistorySettings settings={settings} onCommand={onCommand} />}
 
       <Section
         category="keys"
         defaultOpen={false}
         info={<span>編集画面の下部の「すべてのキー・変更…」からも開けます。</span>}
       >
-        <div className={styles.panelBody}>
-          <ShortcutSettings overrides={keyBindings ?? []} onCommand={onCommand} />
-        </div>
+        <FileTransferRow
+          label="キーの書き出し・取り込み"
+          desc="変更したキーだけをファイルに保存して、別の PC へ移せます。"
+          kinds={["exportKeyBindings", "importKeyBindings"]}
+          commands={["ExportKeyBindings", "ImportKeyBindings"]}
+          replaces={keyBindings?.length ?? 0}
+          askPath={askPath}
+          onCommand={onCommand}
+        />
+        <ShortcutSettings
+          layout={page ? "page" : "panel"}
+          overrides={keyBindings ?? []}
+          onCommand={onCommand}
+        />
       </Section>
 
       <Section category="data" defaultOpen={false}>
-        <Row
+        <FileTransferRow
           label="設定の書き出し・取り込み"
-          desc="設定をファイルに保存して、別の PC へ移せます。"
+          desc="認識・表示・編集・保存などの設定とホットワードをファイルに保存して、別の PC へ移せます。"
+          kinds={["exportSettings", "importSettings"]}
+          commands={["ExportSettings", "ImportSettings"]}
+          askPath={askPath}
+          onCommand={onCommand}
+        />
+        <Row
+          label="別に書き出すもの"
+          desc="キーの割り当ては「キーボードショートカット」、辞書は辞書ライブラリの一覧から 1 つずつ書き出します。録音の入力機器、編集者名、声紋はファイルに入りません。"
           control={
-            <div className={styles.buttons}>
-              <Button
-                disabled={!askPath}
-                onClick={() => {
-                  void askPath?.("exportSettings").then((path) => {
-                    if (path) void onCommand({ type: "ExportSettings", path });
-                  });
-                }}
-              >
-                書き出し
-              </Button>
-              <Button
-                disabled={!askPath}
-                onClick={() => {
-                  void askPath?.("importSettings").then((path) => {
-                    if (path) void onCommand({ type: "ImportSettings", path });
-                  });
-                }}
-              >
-                取り込み
-              </Button>
-            </div>
+            onOpenLibrary && (
+              <Button onClick={() => onOpenLibrary("dictionaries")}>辞書ライブラリを開く</Button>
+            )
           }
         />
         <Row
-          label="アプリ管理 DB のバックアップ"
-          desc="辞書と話者の一覧を保存します。"
+          label="辞書と話者のバックアップ"
+          desc="全部の文書で使う辞書と話者の一覧を、この PC の中に控えます。復元すると、その時の内容に戻ります。"
           control={
             <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
               今すぐ作成
@@ -1172,6 +1294,8 @@ export function AsrSettingsPane({
         </div>
       </Section>
 
+      {engine}
+
       {backend?.appInfo && (
         <Section category="about" defaultOpen={false}>
           <div className={styles.panelBody}>
@@ -1187,7 +1311,8 @@ export function AsrSettingsPane({
       <>
         {pcSections}
         <p className={styles.loading}>認識の設定を読み込み中…</p>
-        {extras}
+        {inputSection}
+        {extras(null)}
       </>,
     );
   }
@@ -1484,6 +1609,7 @@ export function AsrSettingsPane({
 
       {pcSections}
 
+      {inputSection}
 
       <Section category="recognition" defaultOpen>
         
@@ -1645,37 +1771,37 @@ export function AsrSettingsPane({
         </Group>
       </Section>
 
-      <Section
-        category="engine"
-        defaultOpen={engineRows.some((r) => r.tone === "limited")}
-        info={
-          <span>
-            英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
-          </span>
-        }
-      >
-        <EngineDetails rows={engineRows} />
-        <Row
-          label="設定の反映"
-          desc="設定を変えたあと、認識エンジンに反映した状態です。"
-          control={
-            <span
-              className={[
-                styles.status,
-                settings.engine.kind === "applied"
-                  ? styles.statusOk
-                  : settings.engine.kind === "failed"
-                    ? styles.statusLimited
-                    : styles.statusBusy,
-              ].join(" ")}
-            >
-              {applyLabel(settings.engine)}
+      {extras(
+        <Section
+          category="engine"
+          defaultOpen={engineRows.some((r) => r.tone === "limited")}
+          info={
+            <span>
+              英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
             </span>
           }
-        />
-      </Section>
-
-      {extras}
+        >
+          <EngineDetails rows={engineRows} />
+          <Row
+            label="設定の反映"
+            desc="設定を変えたあと、認識エンジンに反映した状態です。"
+            control={
+              <span
+                className={[
+                  styles.status,
+                  settings.engine.kind === "applied"
+                    ? styles.statusOk
+                    : settings.engine.kind === "failed"
+                      ? styles.statusLimited
+                      : styles.statusBusy,
+                ].join(" ")}
+              >
+                {applyLabel(settings.engine)}
+              </span>
+            }
+          />
+        </Section>,
+      )}
     </>,
   );
 }

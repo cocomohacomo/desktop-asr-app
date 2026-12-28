@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use asr_adapter::Delivery;
 use audio::{PlayRange, Player, PlayerReport, Recorder, RecorderEvent, Source};
-use contract::{Command, CommandResult, CoreEvent, PlaybackMode, RejectCode, StreamEvent};
+use contract::{
+    Command, CommandResult, CoreEvent, FileOperation, FileProgressView, PlaybackMode, RejectCode,
+    StreamEvent,
+};
 use domain::JobId;
 
 use crate::core::Core;
@@ -34,6 +37,8 @@ mod engine;
 #[cfg(test)]
 mod hung_shutdown_tests;
 mod level_test;
+#[cfg(test)]
+mod linked_recovery_tests;
 mod maintenance;
 mod project_io;
 mod recent;
@@ -85,6 +90,11 @@ pub trait Microphone: Send + Sync {
             None => self.open(),
             Some(_) => Err("この環境では入力デバイスを選べません。".into()),
         }
+    }
+
+    /// Web会議（マイクと PC の音の両方）を録れるか。録れるなら、選択が無いときの既定にする。
+    fn meeting(&self) -> bool {
+        false
     }
 
     /// 使える入力デバイスの一覧（UX-06）。
@@ -216,8 +226,12 @@ enum Message {
     ProjectSearch(Box<(String, Vec<contract::ProjectSearchResult>)>),
     /// 保存スレッドの結果。保存の結果と、音声の手元の写し（作れなければその理由）。
     Saved(Box<SaveDone>),
+    /// 開く・保存の進み具合（開く世代か保存の番号。古いものは捨てる）。
+    FileProgress(FileOperation, u64, Option<Box<FileProgressView>>),
     /// 別スレッドで読み込んだ .vdoc（応答はここで返す）。
     Opened(Box<project_io::OpenDone>),
+    /// 「開く」の読み込みスレッドが終わった（異常終了も含む）。
+    OpenWorkerEnded,
     /// Read-only startup inspection of project-owned ASR journals.
     AsrRecoveryInspection(String, u64, Vec<CoreEvent>),
     /// Continue a bounded restart-recovery replay batch on the actor thread.
@@ -294,8 +308,12 @@ struct Actor {
     tail_retrying: bool,
     /// 録音中に認識へ渡せなかった区間（録音スレッドが書く）。
     lost_input: Option<LostRanges>,
+    /// 録音中の認識へ渡す音から、Web会議の回り込みを除く（録音スレッドが使い、終わりに残りを出す）。
+    echo: Option<Arc<Mutex<Option<audio::EchoRemover>>>>,
     /// このプロセスが使っている録音ファイルの占有印。
     active_markers: Vec<PathBuf>,
+    /// 裏の再認識が終わるのを待っている操作（[`Self::yields_to`]）。
+    yielded: Vec<(Command, Sender<CommandResult>)>,
     /// 録音の後で再認識する区間。
     catchup: std::collections::VecDeque<(u64, u64)>,
     /// 別名で保存する先のロック（保存が成功したら持ち替える）。
@@ -341,8 +359,8 @@ struct Actor {
     engine: engine::EngineSlot,
     /// バッチ文字起こし。
     batch: batch::BatchRun,
-    /// 別スレッドで読み込み中の「開く」の世代（新しい「開く」で古い結果を捨てる, R27-1）。
-    open_generation: u64,
+    /// 別スレッドの「開く」。
+    opening: project_io::Opening,
     sender: Sender<Message>,
     asr_metrics: Arc<AsrMailboxMetrics>,
 }
@@ -358,7 +376,9 @@ impl Actor {
             recording_tail: None,
             tail_retrying: false,
             lost_input: None,
+            echo: None,
             active_markers: Vec::new(),
+            yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
@@ -387,7 +407,7 @@ impl Actor {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            open_generation: 0,
+            opening: project_io::Opening::default(),
             sender,
             asr_metrics,
         }
@@ -407,6 +427,10 @@ impl Actor {
             Message::TestArmFault(point, nth, reply) => {
                 crate::fault::arm(point, nth);
                 let _ = reply.send(());
+            }
+            Message::Execute(command, reply) if self.yields_to(&command) => {
+                self.yield_text_recognition();
+                self.yielded.push((command, reply));
             }
             Message::Execute(command, reply) => {
                 if self.pending_recovery.is_some()
@@ -445,8 +469,27 @@ impl Actor {
             }
             Message::Opened(done) => {
                 let reply = done.reply.clone();
-                let (result, events) = self.finish_open_project(*done);
+                let current = done.generation() == self.opening.generation;
+                let (result, mut events) = self.finish_open_project(*done);
+                if current {
+                    self.opening.running = false;
+                    events.push(file_progress(FileOperation::Open, None));
+                }
                 self.complete_command(result, events, &reply);
+            }
+            Message::OpenWorkerEnded => self.open_worker_ended(),
+            Message::FileProgress(operation, id, progress) => {
+                let current = match operation {
+                    FileOperation::Open => id == self.opening.generation,
+                    FileOperation::Save => self.core.is_current_save(id),
+                };
+                if current {
+                    // 読み込みのスレッドが異常終了した。
+                    if operation == FileOperation::Open && progress.is_none() {
+                        self.opening.running = false;
+                    }
+                    self.broadcast(&[file_progress(operation, progress.map(|view| *view))]);
+                }
             }
             Message::AsrRecoveryInspection(project_id, revision, events) => {
                 if self.core.project_state().project_id().to_string() == project_id
@@ -465,7 +508,8 @@ impl Actor {
                 events.push(self.recent_event());
                 // 画面は購読の登録が済む前に一覧を求めることがある。その結果は届いていないので、ここで渡す。
                 if self.input_devices_requested {
-                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                    let list = self.input_device_list();
+                    events.push(self.core.input_devices_event(&list));
                 }
                 let subscribed = deliver(&mut sink, &events);
                 if subscribed {
@@ -543,7 +587,8 @@ impl Actor {
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
                 // 取り付けの前に求められた一覧は「録音機能がありません」になっているので、取り直す。
                 if self.input_devices_requested {
-                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                    let list = self.input_device_list();
+                    events.push(self.core.input_devices_event(&list));
                 }
                 self.broadcast(&events);
             }
@@ -558,6 +603,8 @@ impl Actor {
                     cached,
                     purpose,
                 } = *done;
+                // 別のプロジェクトへ切り替えた後でも消す（新しい保存の分は、次の進み具合でまた出る）。
+                self.broadcast(&[file_progress(FileOperation::Save, None)]);
                 if !self.core.is_current_save(save_id) {
                     // Reject stale/duplicate completions before they can mutate the recovery plan.
                     return true;
@@ -593,6 +640,7 @@ impl Actor {
                     }
                     None => None,
                 };
+                let trimmed = self.trimmed_original(saved_ok);
                 let Some(save_events) = self.core.save_finished_with_id(save_id, result, cached)
                 else {
                     // A delayed or duplicate completion must not consume a newer save,
@@ -601,6 +649,9 @@ impl Actor {
                 };
                 self.maintenance.save_ended();
                 events.extend(save_events);
+                if let Some(original) = trimmed {
+                    self.discard_trimmed(&original);
+                }
                 if saved_ok {
                     if let Some((vdoc, lock)) = self.pending_lock.take() {
                         self.release_lock();
@@ -643,6 +694,7 @@ impl Actor {
                     events.extend(self.start_pending_recognition_terminal_save(token));
                 }
                 events.extend(self.refresh_backups());
+                events.extend(self.start_first_backup());
                 self.broadcast(&events);
             }
             Message::BackedUp(result) => {
@@ -698,7 +750,12 @@ impl Actor {
                 let events = self.recording_event(*event);
                 self.broadcast(&events);
             }
-            Message::JobFinished(job, error) => self.job_finished(job, error, true),
+            Message::JobFinished(job, error) => {
+                self.job_finished(job, error, true);
+                for (command, reply) in std::mem::take(&mut self.yielded) {
+                    self.handle(Message::Execute(command, reply));
+                }
+            }
             Message::InputLevel(channels) => {
                 self.stream(&StreamEvent::InputLevel { channels });
             }
@@ -755,6 +812,7 @@ impl Actor {
                 return false;
             }
         }
+        self.continue_text_recognition();
         true
     }
 
@@ -807,7 +865,8 @@ impl Actor {
         outcome
     }
 
-    fn input_device_list(&self) -> Result<Vec<audio::InputDevice>, String> {
+    fn input_device_list(&mut self) -> Result<Vec<audio::InputDevice>, String> {
+        self.refresh_meeting();
         match &self.services.microphone {
             Some(microphone) => microphone.devices(),
             None => Err("録音機能がありません。".into()),
@@ -818,7 +877,7 @@ impl Actor {
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
-            Command::ExportAudio { path } => self.export_audio(path),
+            Command::ExportAudio { path, format } => self.export_audio(path, *format),
             Command::RequestInputDevices => {
                 self.input_devices_requested = true;
                 let list = self.input_device_list();
@@ -886,6 +945,23 @@ impl Actor {
             Command::ReRecognizeRange { from, to } => {
                 self.start_recognition(|core| core.rerecognize_range(*from, *to), false)
             }
+            Command::ReRecognizeSelection {
+                base_doc_revision,
+                from,
+                to,
+            } => self.start_recognition(
+                |core| core.rerecognize_selection(*base_doc_revision, from, to),
+                false,
+            ),
+            // 区切りが変わらないので、選んだ範囲の再認識と同じ。
+            Command::ExtractChunk {
+                base_doc_revision,
+                from,
+                to,
+            } if self.core.is_one_chunk(*base_doc_revision, from, to) => self.start_recognition(
+                |core| core.rerecognize_selection(*base_doc_revision, from, to),
+                false,
+            ),
             Command::ApplyRecovery {
                 recovery_id,
                 discard_unsaved,
@@ -900,30 +976,7 @@ impl Actor {
             Command::DeleteRecovery { recovery_id } if self.core.is_edit_recovery(recovery_id) => {
                 self.delete_edit_recovery(recovery_id)
             }
-            Command::DeleteRecovery { recovery_id } => {
-                let path = match self.core.deletable_recovery(recovery_id) {
-                    Ok(path) => path,
-                    Err(rejected) => return (rejected, Vec::new()),
-                };
-                match std::fs::remove_file(&path)
-                    .and_then(|()| remove_if_exists(&audio::gaps_path(&path)))
-                {
-                    Ok(()) => (
-                        CommandResult::Accepted,
-                        self.core.recovery_deleted(recovery_id),
-                    ),
-                    Err(e) => (
-                        CommandResult::rejected(
-                            RejectCode::FileAccess,
-                            format!("録音ファイルを消せません: {e}"),
-                        ),
-                        Vec::new(),
-                    ),
-                }
-            }
-            Command::MoveChunkBoundary { chunk_id, to } => {
-                self.start_recognition(|core| core.move_chunk_boundary(chunk_id, *to), false)
-            }
+            Command::DeleteRecovery { recovery_id } => self.delete_recording_recovery(recovery_id),
             Command::StartRecording => {
                 let outcome = self.start_recording();
                 self.stop_after(outcome)
@@ -946,6 +999,13 @@ impl Actor {
             }
             Command::SetLoopSegment { segment_id } => {
                 let outcome = self.core.set_loop_segment(segment_id);
+                self.finish_playback(outcome)
+            }
+            Command::PlayFromText { at, loop_mode } => {
+                if self.services.player.is_none() {
+                    return unavailable("再生機能がありません（再生デバイスがありません）。");
+                }
+                let outcome = self.core.play_from_text(at, *loop_mode);
                 self.finish_playback(outcome)
             }
             Command::Seek { position } => {
@@ -1085,6 +1145,13 @@ impl Actor {
     }
 }
 
+fn file_progress(operation: FileOperation, progress: Option<FileProgressView>) -> CoreEvent {
+    CoreEvent::FileProgressChanged {
+        operation,
+        progress,
+    }
+}
+
 /// 音声の手元の写しを作れなかった（共有先が切れると音声を読めなくなる）。
 fn audio_cache_failed(reason: &str) -> CoreEvent {
     CoreEvent::Notice {
@@ -1133,7 +1200,9 @@ impl CoreHandle {
             recording_tail: None,
             tail_retrying: false,
             lost_input: None,
+            echo: None,
             active_markers: Vec::new(),
+            yielded: Vec::new(),
             catchup: std::collections::VecDeque::new(),
             pending_lock: None,
             journal: edit_journal::JournalState::default(),
@@ -1143,7 +1212,7 @@ impl CoreHandle {
             audio_exporting: false,
             engine: engine::EngineSlot::default(),
             batch: batch::BatchRun::default(),
-            open_generation: 0,
+            opening: project_io::Opening::default(),
             sender: sender.clone(),
             asr_metrics: Arc::clone(&asr_metrics),
         };
@@ -1174,7 +1243,6 @@ impl CoreHandle {
                 // Final ASR events and the last audio tail are now reflected in Core/on-disk
                 // journals. Persist only after both have been reconciled.
                 actor.journal_on_exit();
-                actor.backup_on_exit();
                 actor.app_db_backup_on_exit();
                 // Remove recorder markers before releasing the project lock. Otherwise a
                 // new process could open the project and temporarily skip recovery because
@@ -1199,6 +1267,9 @@ impl CoreHandle {
                 };
                 release_shutdown_project_lock(&mut actor.held_lock, &actor.lock_owner, hold);
                 actor.timers.stop();
+                // 長い録音では時間がかかり、待つ上限を超えることがあるので、片付けの最後に作る
+                // （.vdoc は読むだけで、作っている間の置き換えにも耐えるので、ロックは要らない）。
+                actor.backup_on_exit();
                 // ここで認識器などの部品を破棄する（キュー済み Final を待つ）。
                 drop(actor);
             })

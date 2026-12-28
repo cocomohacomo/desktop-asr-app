@@ -8,6 +8,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { useShownProgress, type FileProgress } from "../app/fileProgress.ts";
+import { FileProgressLabel } from "./FileProgressLabel.tsx";
 import styles from "./WorkspaceShell.module.css";
 
 export type WorkspacePage =
@@ -26,6 +28,8 @@ export interface WorkspaceNavHandlers {
   onBack?: () => void;
   /** 編集中のファイル名（「編集中」の欄に出す）。 */
   editingName?: string;
+  /** 開く・保存の進み具合（長くかかるときだけ上の帯に出す）。 */
+  fileProgress?: FileProgress | null;
 }
 
 function NavItem({
@@ -76,11 +80,20 @@ export function WorkspaceShell({
   actions,
   children,
 }: WorkspaceShellProps) {
+  const progress = useShownProgress(nav.fileProgress ?? null);
   return (
     <div className={styles.shell}>
       <header className={styles.topbar}>
         <span className={styles.app}>VDoc Studio</span>
         <span className={styles.crumb}>ワークスペース</span>
+        {progress && (
+          <>
+            <span className={styles.fileName} title={progress.name}>
+              {progress.name}
+            </span>
+            <FileProgressLabel progress={progress} />
+          </>
+        )}
       </header>
       <div className={styles.body}>
         <nav className={styles.nav} aria-label="ワークスペース">

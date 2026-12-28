@@ -1,8 +1,16 @@
 import type { DocumentView } from "@desktop-asr/contract";
 import { useMemo, useState, type ReactNode } from "react";
+import type { SelectionRecognition } from "../app/bodyEditing.ts";
+import { areAdjacent } from "../app/paragraphJoin.ts";
+import { halfWidthDigits } from "../app/speakerRename.ts";
 import { graphemeSlice } from "../app/textOffsets.ts";
 import { speakerColorIndex } from "../app/timelineView.ts";
 import styles from "./CaretMenu.module.css";
+
+export type BodyEditAction = "cut" | "copy" | "paste" | "selectAll" | "break" | "split";
+
+/** 音声の前後の切り取り（操作の名前と同じ）。 */
+export type TrimAction = "trimBefore" | "trimAfter" | "cancelTrim";
 
 export interface CommandMenuProps {
   document: DocumentView;
@@ -22,7 +30,24 @@ export interface CommandMenuProps {
     proofread?: string;
     note?: string;
     copyAll?: string;
-  };
+    recognizeAsChunk?: string;
+    reRecognize?: string;
+    /** `no` 番目の話者（0 は未割当）を割り当てるキー。 */
+    speaker: (no: number) => string | undefined;
+    manage?: string;
+    showSpeakers?: string;
+    voiceprint?: string;
+    reRecognizeSegments?: string;
+    reRecognizeChunks?: string;
+    history?: string;
+    historyAll?: string;
+    copySpeakers?: string;
+    export?: string;
+    cancel?: string;
+    merge?: string;
+    breakParagraph?: string;
+    splitSpeaker?: string;
+  } & { [K in TrimAction]?: string };
   onAssign: (speakerId: string | null) => void;
   onCreate: (name: string) => void;
   onRename: () => void;
@@ -31,6 +56,14 @@ export interface CommandMenuProps {
   onTogglePlayback: () => void;
   onVoiceprint: () => void;
   onMerge: () => void;
+  /** 選んだ文字を認識し直す（文字を選んで開いたときだけ）。 */
+  onReRecognizeSelection?: (mode: SelectionRecognition) => void;
+  /** 本文の編集（切り取り・コピー・貼り付け・改段落など）。 */
+  onEdit?: (action: BodyEditAction) => void;
+  /** 文字を選んで開いた。 */
+  ranged?: boolean;
+  /** 右クリックで開いた（編集の項目を先頭に出す）。 */
+  pointer?: boolean;
   onReRecognize: () => void;
   /** 発話の属する区間（チャンク）を、前後の区間を文脈にして再認識する。 */
   onReRecognizeChunks: () => void;
@@ -48,6 +81,14 @@ export interface CommandMenuProps {
   onShowHistory?: () => void;
   /** プロジェクト全体の変更履歴を開く。 */
   onShowAllHistory?: () => void;
+  /** 音声の前後の切り取り（音声のある文書だけ）。 */
+  trim?: {
+    /** 切り取れない理由。 */
+    blocked: string | null;
+    /** 保存していない切り取りがある。 */
+    active: boolean;
+    run: (action: TrimAction) => void;
+  };
   onApplySuggestion: (segmentId: string, suggestionId: string) => void;
   onDismissSuggestion: (segmentId: string, suggestionId: string) => void;
 }
@@ -109,6 +150,82 @@ export function CommandMenu(props: CommandMenuProps) {
   const editBlock = readOnly ? "読み取り専用です" : noTarget;
 
   const items: Item[] = [];
+  const noAudio = document.audio ? false : "音声がありません";
+  const { onEdit, onReRecognizeSelection } = props;
+  const edits: Item[] = [];
+  if (onEdit) {
+    const edit = (
+      action: BodyEditAction,
+      label: string,
+      text: string,
+      hint: string | undefined,
+      disabled: string | false,
+    ) =>
+      edits.push({
+        key: `edit-${action}`,
+        section: "編集",
+        label,
+        text,
+        ...(hint ? { hint } : {}),
+        disabled,
+        run: () => onEdit(action),
+      });
+    const lockedBlock = editBlock || (locked ? "再認識中の発話が含まれています" : false);
+    const unranged = props.ranged ? false : "文字を選んでから使います";
+    edit("cut", "切り取り", "切り取り カット cut", "Ctrl+X", lockedBlock || unranged);
+    edit("copy", "コピー", "コピー copy", "Ctrl+C", unranged);
+    edit("paste", "貼り付け", "貼り付け ペースト paste", "Ctrl+V", lockedBlock);
+    edit("selectAll", "すべて選択", "すべて選択 全選択 select all", "Ctrl+A", false);
+    edit(
+      "break",
+      "ここで改段落（話者はそのまま）",
+      "改段落 分割 チャンク 区切る 段落",
+      props.keys.breakParagraph,
+      lockedBlock,
+    );
+    edit(
+      "split",
+      "ここで分けて別の話者にする",
+      "分割 改段落 チャンク 区切る 話者",
+      props.keys.splitSpeaker,
+      lockedBlock || (props.ranged ? "文字の選択を外してから使います" : false),
+    );
+  }
+  if (props.pointer) items.push(...edits);
+  if (onReRecognizeSelection) {
+    const blocked = editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false);
+    const chunks = new Set(targets.flatMap((s) => s.chunkIds)).size;
+    const joins = count > 1 && chunks > 1;
+    items.push({
+      key: "recognize-as-chunk",
+      section: "選んだ文字",
+      label: "1 つのチャンクに切り出して再認識",
+      text: "再認識 切り出し チャンク 分割 選択 範囲",
+      hint: props.keys.recognizeAsChunk,
+      disabled: blocked,
+      run: () => onReRecognizeSelection("chunk"),
+    });
+    if (joins) {
+      items.push({
+        key: "join-chunks",
+        section: "選んだ文字",
+        label: `${chunks} つのチャンクを丸ごと 1 つに結合して再認識`,
+        text: "再認識 結合 チャンク 選択 範囲",
+        hint: props.keys.reRecognize,
+        disabled: blocked,
+        run: () => onReRecognizeSelection("join"),
+      });
+    }
+    items.push({
+      key: "rerecognize-selection",
+      section: "選んだ文字",
+      label: "選んだ文字だけを再認識",
+      text: "再認識 選択 範囲",
+      ...(joins ? {} : { hint: props.keys.reRecognize }),
+      disabled: blocked,
+      run: () => onReRecognizeSelection("text"),
+    });
+  }
   // 提案
   targets
     .flatMap((segment) => segment.suggestions.map((suggestion) => ({ segment, suggestion })))
@@ -131,14 +248,14 @@ export function CommandMenu(props: CommandMenuProps) {
       });
     });
   // 話者
-  for (const speaker of document.speakers) {
+  for (const [index, speaker] of document.speakers.entries()) {
     const no = colors.get(speaker.id) ?? 0;
     items.push({
       key: `sp-${speaker.id}`,
       section: "話者を割り当て",
       label: speaker.name,
       text: `${speaker.name} 話者`,
-      hint: no >= 1 && no <= 9 ? `Alt+${no}` : undefined,
+      hint: props.keys.speaker(index + 1),
       swatch: no,
       current: props.currentSpeaker === speaker.id,
       disabled: editBlock,
@@ -150,13 +267,14 @@ export function CommandMenu(props: CommandMenuProps) {
     section: "話者を割り当て",
     label: "未割当",
     text: "未割当 話者",
-    hint: "Alt+0",
+    hint: props.keys.speaker(0),
     current: props.currentSpeaker === null,
     disabled: editBlock,
     run: () => props.onAssign(null),
   });
-  const typed = filter.trim();
-  if (typed !== "" && !document.speakers.some((s) => s.name.trim().toLowerCase() === query)) {
+  const typed = halfWidthDigits(filter.trim());
+  const same = (name: string) => halfWidthDigits(name.trim()).toLowerCase() === typed.toLowerCase();
+  if (typed !== "" && !document.speakers.some((s) => same(s.name))) {
     items.push({
       key: "sp-create",
       section: "話者を割り当て",
@@ -181,6 +299,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "話者",
       label: "話者の管理（結合・改名・削除）…",
       text: "話者の管理 結合 改名 削除",
+      hint: props.keys.manage,
       run: props.onManageSpeakers,
     },
     {
@@ -188,11 +307,11 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "話者",
       label: props.showSpeakers ? "本文の話者名を隠す" : "本文に話者名を出す",
       text: "本文に話者を表示 隠す 出す",
+      hint: props.keys.showSpeakers,
       run: props.onToggleShowSpeakers,
     },
   );
   // 発話
-  const noAudio = document.audio ? false : "音声がありません";
   items.push(
     {
       key: "play",
@@ -208,6 +327,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "この発話で声紋を登録…",
       text: "声紋登録",
+      hint: props.keys.voiceprint,
       disabled: props.voiceprintBlocker ?? false,
       run: props.onVoiceprint,
     },
@@ -216,6 +336,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: count > 1 ? `選んだ ${count} 件を再認識` : "この発話を再認識",
       text: "再認識",
+      hint: props.keys.reRecognizeSegments,
       disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
       run: props.onReRecognize,
     },
@@ -224,6 +345,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "区間ごと再認識（前後の区間を文脈に）",
       text: "再認識 区間 文脈",
+      hint: props.keys.reRecognizeChunks,
       disabled: editBlock || noAudio || (locked ? "再認識中の発話が含まれています" : false),
       run: props.onReRecognizeChunks,
     },
@@ -259,6 +381,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "この発話の変更履歴…",
       text: "変更履歴 履歴 編集者 差分 誰が",
+      hint: props.keys.history,
       disabled: count === 0 ? noTarget : false,
       run: props.onShowHistory,
     });
@@ -269,8 +392,25 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "変更履歴（全体）…",
       text: "変更履歴 履歴 全体 編集者 CSV",
+      hint: props.keys.historyAll,
       run: props.onShowAllHistory,
     });
+  }
+  if (props.trim) {
+    const { blocked, active, run } = props.trim;
+    const trim = (action: TrimAction, label: string, disabled: string | false) =>
+      items.push({
+        key: action,
+        section: "音声の前後",
+        label,
+        text: "切り取り トリミング カット 音声 前後 先頭 末尾 trim",
+        ...(props.keys[action] ? { hint: props.keys[action] } : {}),
+        disabled,
+        run: () => run(action),
+      });
+    trim("trimBefore", "ここより前の音声を切り取る", blocked ?? noTarget);
+    trim("trimAfter", "ここより後ろの音声を切り取る", blocked ?? noTarget);
+    if (active) trim("cancelTrim", "音声の切り取りをやめる", blocked ?? false);
   }
   items.push(
     {
@@ -278,6 +418,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: count > 1 ? `選んだ ${count} 件を話者つきでコピー` : "この段落を話者つきでコピー",
       text: "コピー 話者",
+      hint: props.keys.copySpeakers,
       disabled: noTarget,
       run: () => props.onCopyWithSpeakers("selection"),
     },
@@ -296,6 +437,7 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "書き出し…",
       text: "書き出し エクスポート 保存 字幕 Word CSV テキスト",
+      hint: props.keys.export,
       run: props.onExport,
     });
   }
@@ -305,9 +447,12 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: "再認識を取り消す",
       text: "取消 再認識 キャンセル",
+      hint: props.keys.cancel,
       run: props.onCancelReRecognition,
     });
   }
+
+  if (!props.pointer) items.push(...edits);
 
   // 結合は範囲を選んだときだけ出す（1 件なら先頭・末尾の Backspace / Delete）。
   if (count >= 2) {
@@ -316,7 +461,10 @@ export function CommandMenu(props: CommandMenuProps) {
       section: "発話",
       label: `選んだ ${count} 件を 1 つの発話に結合…`,
       text: "結合",
-      disabled: editBlock,
+      hint: props.keys.merge,
+      disabled:
+        editBlock ||
+        (areAdjacent(document.segments, ids) ? false : "続いている発話だけ結合できます"),
       run: props.onMerge,
     });
   }

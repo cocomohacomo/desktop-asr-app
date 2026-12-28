@@ -3,12 +3,12 @@
  * まとめて置換は 1 回の `CommitSegmentEdit`（1 回の元に戻す）。
  */
 import type { TextOp } from "@desktop-asr/contract";
-import type { TextMatch } from "./findInText.ts";
+import { matchParts, type TextMatch, type TextPart } from "./findInText.ts";
 import { graphemeOffsetFromCodeUnit } from "./textOffsets.ts";
 
 /**
  * 一致を置き換える操作。発話の中では後ろの一致から並べる（前の位置がずれない）。
- * 書記素の途中にかかる一致は飛ばす。
+ * 書記素の途中にかかる一致は飛ばす。発話をまたぐ一致は、最初の部分を置き換えて残りを消す。
  */
 export function replaceOps(
   segments: readonly { id: string; text: string }[],
@@ -16,11 +16,23 @@ export function replaceOps(
   replacement: string,
 ): TextOp[] {
   const texts = new Map(segments.map((s) => [s.id, s.text] as const));
-  const bySegment = new Map<string, TextMatch[]>();
+  const bySegment = new Map<string, (TextPart & { text: string })[]>();
+  const whole = (part: TextPart) => {
+    const text = texts.get(part.segmentId);
+    return (
+      text !== undefined &&
+      graphemeOffsetFromCodeUnit(text, part.from) !== null &&
+      graphemeOffsetFromCodeUnit(text, part.to) !== null
+    );
+  };
   for (const match of matches) {
-    const list = bySegment.get(match.segmentId) ?? [];
-    list.push(match);
-    bySegment.set(match.segmentId, list);
+    const parts = matchParts(match);
+    if (!parts.every(whole)) continue;
+    parts.forEach((part, i) => {
+      const list = bySegment.get(part.segmentId) ?? [];
+      list.push({ ...part, text: i === 0 ? replacement : "" });
+      bySegment.set(part.segmentId, list);
+    });
   }
   const ops: TextOp[] = [];
   for (const segment of segments) {
@@ -36,9 +48,9 @@ export function replaceOps(
         end: { segmentId: segment.id, offset: to },
       };
       ops.push(
-        replacement === ""
+        match.text === ""
           ? { kind: "delete", range }
-          : { kind: "replace", range, text: replacement },
+          : { kind: "replace", range, text: match.text },
       );
     }
   }
@@ -51,10 +63,16 @@ export function emptiedSegments(
   matches: readonly TextMatch[],
   replacement: string,
 ): string[] {
-  if (replacement.trim() !== "") return [];
+  const blank = replacement.trim() === "";
   const removed = new Map<string, number>();
-  for (const m of matches) removed.set(m.segmentId, (removed.get(m.segmentId) ?? 0) + (m.to - m.from));
+  const kept = new Set<string>();
+  for (const m of matches) {
+    matchParts(m).forEach((part, i) => {
+      removed.set(part.segmentId, (removed.get(part.segmentId) ?? 0) + (part.to - part.from));
+      if (i === 0 && !blank) kept.add(part.segmentId);
+    });
+  }
   return segments
-    .filter((s) => removed.has(s.id) && s.text.length - removed.get(s.id)! <= 0)
+    .filter((s) => removed.has(s.id) && !kept.has(s.id) && s.text.length - removed.get(s.id)! <= 0)
     .map((s) => s.id);
 }

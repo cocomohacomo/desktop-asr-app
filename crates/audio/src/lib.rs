@@ -13,7 +13,9 @@
 //! 録音の永続化は ASR の待ちに依存しない（ASR への供給は詰まらない `feed` で行う）。
 
 mod device_info;
+mod echo;
 mod journal;
+mod meeting;
 mod playback;
 mod player;
 mod reader;
@@ -25,18 +27,26 @@ mod source_adapters;
 #[cfg(feature = "device")]
 mod capture;
 #[cfg(feature = "device")]
+mod device_worker;
+#[cfg(feature = "device")]
+mod host;
+#[cfg(feature = "device")]
 mod output;
+#[cfg(all(feature = "device", target_os = "linux"))]
+mod pulse;
 
 #[cfg(feature = "device")]
-pub use capture::{MicSource, input_devices};
+pub use capture::{MicSource, input_devices, loopback_supported, open_input};
 pub use device_info::{
-    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, LOOPBACK_SUPPORTED, loopback_silence_deficit,
-    loopback_target,
+    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, MEETING_DEFAULT, MEETING_PREFIX, MIC_DEFAULT,
+    loopback_silence_deficit, loopback_target, meeting_targets,
 };
+pub use echo::EchoRemover;
 pub use journal::{
     JournalFormat, JournalReader, JournalSummary, JournalWriter, Recovered, Storage, merge_part,
     part_is_merged, recover,
 };
+pub use meeting::{MeetingInput, MeetingSource};
 #[cfg(feature = "device")]
 pub use output::DeviceOutput;
 pub use playback::{PlayRange, Rendered, Renderer};
@@ -46,9 +56,9 @@ pub use reader::{
     open_audio, open_source, probe_file, read_all,
 };
 pub use recorder::{
-    RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceRead,
-    SourceSlot, UnsavedTail, emergency_part_path, emergency_parts, gaps_path, read_gaps,
-    read_gaps_within_frames,
+    RecordedAudio, Recorder, RecorderConfig, RecorderEvent, RecorderHandlers, Source, SourceNotice,
+    SourceNoticeKind, SourceRead, SourceSlot, UnsavedTail, emergency_part_path, emergency_parts,
+    gaps_path, read_gaps, read_gaps_within_frames,
 };
 pub use resample::{ChannelResampler, Converter, StreamResampler, TARGET_RATE, to_target_rate};
 pub use source_adapters::{Conform, Metered, PickChannels, SILENCE_DBFS, peak_dbfs};

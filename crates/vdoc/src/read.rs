@@ -335,7 +335,9 @@ pub(crate) fn check_json_shape(bytes: &[u8], limits: &Limits, name: &str) -> Vdo
 }
 
 fn parse_json<T: DeserializeOwned>(bytes: &[u8], limits: &Limits, name: &str) -> VdocResult<T> {
+    crate::progress::check()?;
     check_json_shape(bytes, limits, name)?;
+    crate::progress::check()?;
     serde_json::from_slice(bytes)
         .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name} の形が不正です: {e}")))
 }
@@ -449,6 +451,8 @@ impl Container {
                 return corrupt(format!("{name} の大きさが宣言と違います。"));
             }
             hasher.update(&buffer[..n]);
+            crate::progress::advance(n as u64);
+            crate::progress::check()?;
             if let Some(kept) = &mut kept {
                 kept.extend_from_slice(&buffer[..n]);
             }
@@ -595,6 +599,7 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     let bytes = container.digest(MANIFEST, Some(MAX_MANIFEST_BYTES))?.bytes;
     let manifest: Manifest = parse_json(&bytes.unwrap_or_default(), limits, MANIFEST)?;
     check_manifest(&manifest, &container)?;
+    crate::progress::reserve(manifest.entries.iter().map(|e| e.size).sum());
 
     let project_bytes = verified(&mut container, &manifest, PROJECT, limits, &mut 0)?;
     let project: ProjectFile = parse_json(&project_bytes, limits, PROJECT)?;
@@ -627,31 +632,31 @@ pub fn open_with_limits(path: &Path, limits: &Limits) -> VdocResult<OpenedProjec
     };
 
     let mut total = project_bytes.len() as u64;
-    let files = read_document_files(&mut container, &manifest, limits, &mut total)?;
+    let mut files = read_document_files(&mut container, &manifest, limits, &mut total)?;
     let (history, revisions_extra) = read_history(&mut container, &manifest, limits, &mut total)?;
     let changes = read_changes(&mut container, &manifest, limits, &mut total);
     let known = known_entries(&manifest, audio.as_ref().map(|a| a.meta.entry.as_str()));
     let unknown_entries = unknown_entries(&mut container, &manifest, &known, limits)?;
 
-    let (document, speakers) = from_files(
-        &files,
-        project.sample_rate,
-        audio.as_ref().map(|a| a.meta.frames),
-        limits,
-    )?;
-
     let file_extra = [
-        (CHUNKS, files.chunks.extra),
-        (TRANSCRIPT, files.transcript.extra),
-        (ALIGNMENT, files.alignment.extra),
-        (SPEAKERS, files.speakers.extra),
-        (LINEAGE, files.lineage.extra),
+        (CHUNKS, std::mem::take(&mut files.chunks.extra)),
+        (TRANSCRIPT, std::mem::take(&mut files.transcript.extra)),
+        (ALIGNMENT, std::mem::take(&mut files.alignment.extra)),
+        (SPEAKERS, std::mem::take(&mut files.speakers.extra)),
+        (LINEAGE, std::mem::take(&mut files.lineage.extra)),
         (REVISIONS, revisions_extra),
     ]
     .into_iter()
     .filter(|(_, extra)| !extra.is_empty())
     .map(|(name, extra)| (name.to_owned(), extra))
     .collect();
+    let (document, speakers) = from_files(
+        files,
+        project.sample_rate,
+        audio.as_ref().map(|a| a.meta.frames),
+        limits,
+    )?;
+
     Ok(OpenedProject {
         path: path.to_path_buf(),
         meta: ProjectMeta {
@@ -863,7 +868,7 @@ pub fn load_revision_with_limits(
         lineage: parse_json(&read(LINEAGE)?, limits, LINEAGE)?,
     };
     let (document, speakers) = from_files(
-        &files,
+        files,
         project.sample_rate,
         project.audio.as_ref().map(|a| a.frames),
         limits,

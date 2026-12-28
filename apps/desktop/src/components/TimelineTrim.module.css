@@ -1,0 +1,92 @@
+/* 切り取る所（保存すると消える）。 */
+.cut {
+  position: absolute;
+  right: 0;
+  left: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--state-error) 22%, transparent) 0 2px,
+    color-mix(in srgb, var(--bg-surface) 72%, transparent) 2px 7px
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 残す範囲の先頭・末尾のつまみ。残す側に重ならないよう、外側に置く。 */
+.handle {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 11px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 4;
+}
+
+.start {
+  margin-top: -11px;
+  border-bottom: 2px solid var(--text-muted);
+}
+
+.end {
+  border-top: 2px solid var(--text-muted);
+}
+
+/* 中央の持ち手。 */
+.handle::after {
+  position: absolute;
+  left: 50%;
+  width: 22px;
+  height: 5px;
+  margin-left: -11px;
+  background: var(--text-muted);
+  content: "";
+}
+
+.start::after {
+  bottom: 0;
+  border-radius: 3px 3px 0 0;
+}
+
+.end::after {
+  top: 0;
+  border-radius: 0 0 3px 3px;
+}
+
+.handle:hover,
+.handle:focus-visible,
+.moving {
+  border-color: var(--accent);
+}
+
+.handle:hover::after,
+.handle:focus-visible::after,
+.moving::after {
+  background: var(--accent);
+}
+
+.handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.handle[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.time {
+  position: absolute;
+  left: 2px;
+  margin-top: 14px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--accent);
+  font-family: var(--type-mono);
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-primary);
+  pointer-events: none;
+  z-index: 5;
+}

@@ -12,7 +12,7 @@
 //! - 録音中は再生しない（録音中の音声範囲は確定していないため, 16.22.4 #22 の簡略化）。
 use contract::{
     CommandResult, CoreEvent, Id16, LoopMode, NoticeLevel, PlaybackMode, PlaybackView, RejectCode,
-    SamplePos, StreamEvent,
+    SamplePos, StreamEvent, TextPos,
 };
 use domain::{SampleRange, SegmentId};
 
@@ -188,8 +188,12 @@ impl Core {
                         "再生する音声がありません。",
                     ));
                 }
+                // 切り取る前後は、保存する前から鳴らさない。
+                let (start, end) = self
+                    .trim
+                    .map_or((0, end), |keep| (keep.start().0, keep.end().0));
                 Ok(Span {
-                    start: 0,
+                    start,
                     end,
                     looping: false,
                 })
@@ -298,6 +302,90 @@ impl Core {
                 }])
             }
         }
+    }
+
+    /// 本文の文字の位置の音から鳴らす。再生中でも、その位置から鳴らし直す。
+    pub fn play_from_text(&mut self, at: &TextPos, mode: LoopMode) -> Outcome {
+        let Some(segment) =
+            SegmentId::parse(&at.segment_id.0).filter(|s| self.document().segment(*s).is_some())
+        else {
+            return rejected(RejectCode::NoTargetSegment, "発話が見つかりません。");
+        };
+        let source = match self.playable_source() {
+            Ok(source) => source,
+            Err(outcome) => return outcome,
+        };
+        if let Err(outcome) = self.segment_range(segment) {
+            return outcome;
+        }
+        let before = self.playback.segment.replace(segment);
+        let span = match self.loop_span(mode) {
+            Ok(span) => span,
+            Err(outcome) => {
+                self.playback.segment = before;
+                return outcome;
+            }
+        };
+        let position = span.clamp(self.text_position(segment, at.offset as usize));
+        self.playback.loop_mode = mode;
+        self.playback.mode = PlaybackMode::Playing;
+        self.playback.span = Some(span);
+        self.playback.position = Some(position);
+        self.playback.cue = None;
+        self.accepted(vec![PlaybackAction::Play {
+            source,
+            range: span,
+            at: position,
+        }])
+    }
+
+    /// `LocateText` に答える。
+    pub(crate) fn locate_text(&self, at: &TextPos) -> crate::core::Outcome {
+        let document = self.document();
+        let Some(index) = SegmentId::parse(&at.segment_id.0).and_then(|id| document.index_of(id))
+        else {
+            return (
+                CommandResult::rejected(RejectCode::NoTargetSegment, "発話が見つかりません。"),
+                Vec::new(),
+            );
+        };
+        let segment = &document.segments()[index];
+        let offset = at.offset as usize;
+        let position = if offset < segment.len() {
+            self.text_position(segment.id(), offset)
+        } else {
+            document
+                .segments()
+                .get(index + 1)
+                .map_or(segment.range().end().0, |next| {
+                    self.text_position(next.id(), 0)
+                })
+        };
+        (
+            CommandResult::Accepted,
+            vec![CoreEvent::TextLocated {
+                at: at.clone(),
+                position: SamplePos(position),
+            }],
+        )
+    }
+
+    /// 発話の `offset` 文字目の音の位置。時刻の無い文字は、手前で時刻のある文字の位置
+    /// （無ければ発話の先頭。推測しない）。末尾の後ろには文字が無いので発話の先頭。
+    fn text_position(&self, segment: SegmentId, offset: usize) -> u64 {
+        let Some(segment) = self.document().segment(segment) else {
+            return 0;
+        };
+        let range = segment.range();
+        segment
+            .chars()
+            .get(..=offset)
+            .and_then(|chars| chars.iter().rev().find_map(|c| c.alignment))
+            .map_or(range.start().0, |a| {
+                a.start
+                    .0
+                    .clamp(range.start().0, range.end().0.saturating_sub(1))
+            })
     }
 
     /// 再生中なら、鳴らす範囲を `span` に差し替える（今の位置が外れるなら範囲の先頭から）。
@@ -472,36 +560,42 @@ impl Core {
         self.accepted(vec![PlaybackAction::Volume(volume)])
     }
 
-    /// 文書が変わった後: 発話ループの対象が消えたら止め、範囲が変わったら差し替える。
+    /// 文書が変わった後: 発話ループの対象が替わったら鳴っている所の発話へ移し、範囲が変わったら差し替える。
     pub fn playback_after_change(&mut self) -> (Vec<CoreEvent>, Vec<PlaybackAction>) {
+        if self.playback.loop_mode == LoopMode::Off
+            && self.playback.mode == PlaybackMode::Playing
+            && let Ok(span) = self.loop_span(LoopMode::Off)
+        {
+            let actions = self.retarget(span);
+            if !actions.is_empty() {
+                return (Vec::new(), actions);
+            }
+        }
         let Some(segment) = self.playback.segment else {
             return (Vec::new(), Vec::new());
         };
         let looping_segment = self.playback.mode == PlaybackMode::Playing
             && self.playback.loop_mode == LoopMode::Segment;
+        let mut events = Vec::new();
         if self.document().segment(segment).is_none() {
-            self.playback.segment = None;
-            if !looping_segment {
-                return (vec![self.playback_event()], Vec::new());
-            }
-            self.stop_playback_state();
-            return (
-                vec![
-                    self.playback_event(),
-                    CoreEvent::Notice {
-                        level: NoticeLevel::Info,
-                        code: "playbackTargetRemoved".into(),
-                        message: "再生中の発話がなくなったため、再生を止めました。".into(),
-                    },
-                ],
-                vec![PlaybackAction::Stop],
-            );
+            // 改段落・結合で発話が替わったら、鳴っている所の発話を続けてくり返す。
+            // 発話の文字がすべて消えていても、編集では再生を止めない（鳴らす範囲はそのまま）。
+            let at = self.playback.position.or(self.playback.cue);
+            let at = at.or(self.playback.span.map(|span| span.start));
+            self.playback.segment = at.and_then(|at| {
+                let at = domain::SamplePosition(at);
+                let segments = self.document().segments();
+                Some(segments.iter().find(|s| s.range().contains(at))?.id())
+            });
+            events.push(self.playback_event());
         }
         if !looping_segment {
-            return (Vec::new(), Vec::new());
+            return (events, Vec::new());
         }
-        let Some(range) = self.document().segment(segment).map(|s| s.range()) else {
-            return (Vec::new(), Vec::new());
+        let target = self.playback.segment;
+        let target = target.and_then(|id| self.document().segment(id));
+        let Some(range) = target.map(|s| s.range()) else {
+            return (events, Vec::new());
         };
         let span = Span {
             start: range.start().0,
@@ -509,11 +603,11 @@ impl Core {
             looping: true,
         };
         if self.playback.span == Some(span) {
-            return (Vec::new(), Vec::new());
+            return (events, Vec::new());
         }
         self.playback.span = Some(span);
         (
-            Vec::new(),
+            events,
             vec![PlaybackAction::SetRange {
                 range: span,
                 restart: false,

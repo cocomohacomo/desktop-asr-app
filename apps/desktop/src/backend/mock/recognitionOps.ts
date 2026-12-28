@@ -176,6 +176,21 @@ export function handleRecognitionCommand(
     return { status: "accepted" };
   }
 
+  if (command.type === "ReRecognizeSelection") {
+    const timer = setTimeout(() => {
+      mutators.emitAll([
+        {
+          type: "Notice",
+          level: "info",
+          code: "reRecognitionDone",
+          message: "選んだ文字の再認識が終わりました（Mock）。",
+        },
+      ]);
+    }, 1500);
+    bundle.timers.push(timer);
+    return { status: "accepted" };
+  }
+
   if (command.type === "ReRecognizeRange") {
     if (command.to <= command.from) {
       return {

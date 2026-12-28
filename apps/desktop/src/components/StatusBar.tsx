@@ -171,7 +171,7 @@ export function StatusBar({
         <span className={styles.level} aria-label={`入力レベル ${levelPct}%`}>
           <span
             className={styles.levelFill}
-            style={{ width: `${levelPct}%` }}
+            style={{ transform: `scaleX(${levelPct / 100})` }}
           />
         </span>
       )}

@@ -23,6 +23,29 @@ pub struct DocumentView {
     pub speakers: Vec<SpeakerView>,
     /// 再認識中の対象（編集・再生禁止）。
     pub locks: Vec<RecognitionLock>,
+    /// 保存すると廃棄する、音声の前後の切り取り。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trim: Option<TrimView>,
+}
+
+/// 音声の前後の切り取り（`TrimAudio`）。保存するまで音声と本文は変わらず、元に戻せる。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimView {
+    /// 残す範囲。
+    pub keep: SampleSpan,
+    /// 保存すると消える本文（本文順）。
+    pub discarded: Vec<TrimmedText>,
+}
+
+/// 発話の `[start, end)`（書記素）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimmedText {
+    pub segment_id: Id16,
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -35,6 +58,7 @@ pub struct AudioInfo {
 
 /// Segment（本文の発話単位）。確定Segmentは必ず有効な時間範囲と1件以上のChunkを持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[allow(clippy::struct_excessive_bools)] // 発話の印をそのまま UI へ渡す
 #[serde(rename_all = "camelCase")]
 pub struct SegmentView {
     pub id: Id16,
@@ -71,6 +95,14 @@ pub struct SegmentView {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 前の発話と話者が同じでも、この発話から新しい段落（`BreakParagraph`）。偽なら送らない。
+    #[ts(as = "Option<bool>", optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paragraph: bool,
+    /// 発話の途中で新しい段落が始まる位置（書記素、昇順。0 は含まない）。空なら送らない。
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paragraph_starts: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

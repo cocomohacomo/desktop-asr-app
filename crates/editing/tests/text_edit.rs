@@ -91,14 +91,15 @@ fn 挿入によってspeaker_spanの境界を移動しない() {
 }
 
 #[test]
-fn 貼り付けの改行は除去し書記素単位で挿入する() {
+fn 貼り付けの各行は段落になり書記素単位で挿入する() {
     let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
     let d = doc(vec![chunk(1, 0, 100)], vec![seg(1, 0, 100, "ab", None)]);
-    let result = insert(&d, at(1, 1), &format!("1\r\n2\n{family}")).unwrap();
+    let result = insert(&d, at(1, 1), &format!("1\r\n2\n\n{family}\n")).unwrap();
     assert_eq!(
         result.document.segments()[0].text(),
         format!("a12{family}b")
     );
+    assert_eq!(result.document.segments()[0].paragraph_starts(), [2, 3]);
     assert_eq!(result.caret, Some(at(1, 4))); // 1, 2, 家族絵文字 = 3書記素
 }
 
@@ -204,16 +205,41 @@ fn 異なる話者のspanは削除後も統合せず同じ話者のspanは統合
 }
 
 #[test]
-fn 置換で挿入先segmentがなくなる場合は操作全体を確定しない() {
+fn 発話を丸ごと含む置換は先頭のsegmentに残す() {
     let d = standard();
     // 1 つのSegmentの全文の置換は、そのSegmentに残す（時間範囲はそのSegmentのもの）。
     let whole = replace(&d, span((1, 0), (1, 5)), "新しい文").unwrap();
     assert_eq!(texts(&whole.document), "新しい文|今日は|晴れです");
     assert_eq!(whole.document.segments()[0].id(), d.segments()[0].id());
-    // 複数のSegmentがすべて空になる置換は確定しない。
-    let error = replace(&d, span((1, 0), (2, 3)), "新しい文").unwrap_err();
-    assert_eq!(error.kind, ErrorKind::NoTargetSegment);
-    assert_eq!(texts(&d), "こんにちは|今日は|晴れです");
+    // 複数のSegmentを丸ごと選んで打ったときも、先頭のSegmentに残す。
+    let both = replace(&d, span((1, 0), (2, 3)), "新しい文").unwrap();
+    assert_eq!(texts(&both.document), "新しい文|晴れです");
+    assert_eq!(both.document.segments()[0].id(), d.segments()[0].id());
+    assert_eq!(both.document.segments()[0].range(), d.segments()[0].range());
+    assert_eq!(both.caret, Some(at(1, 4)));
+}
+
+#[test]
+fn 段落の境目を含む削除は段落をつなげ段落の頭が消えたら次へ移す() {
+    let flags = |d: &domain::TranscriptDocument| {
+        d.segments()
+            .iter()
+            .map(|s| s.marks().paragraph)
+            .collect::<Vec<_>>()
+    };
+    let d = domain::structure::set_paragraph(&standard(), s(2), true).unwrap();
+    // 境目をまたいで消す: 1 つの段落になる。
+    let joined = delete(&d, span((1, 2), (2, 1))).unwrap().document;
+    assert_eq!(texts(&joined), "こん|日は|晴れです");
+    assert_eq!(flags(&joined), [false, false, false]);
+    // 段落の先頭の発話だけを消す: 次の発話が段落の先頭になる。
+    let head = delete(&d, span((2, 0), (2, 3))).unwrap().document;
+    assert_eq!(flags(&head), [false, true]);
+    // 段落の終わりを消す: 次の段落はそのまま。
+    let tail = delete(&d, span((1, 2), (1, 5))).unwrap().document;
+    assert_eq!(flags(&tail), [false, true, false]);
+    let whole = delete(&d, span((1, 0), (1, 5))).unwrap().document;
+    assert_eq!(flags(&whole), [true, false]);
 }
 
 #[test]
@@ -305,4 +331,79 @@ fn まとめた置換は1つずつ適用したときと同じ文書になる() {
         }
     }
     assert!(accepted > 50 && rejected > 50, "{accepted} / {rejected}");
+}
+
+/// 「|」で発話を、「¶」で段落の始まりを表す。
+fn layout(d: &domain::TranscriptDocument) -> String {
+    d.segments()
+        .iter()
+        .map(|s| {
+            let head = if s.marks().paragraph { "¶" } else { "" };
+            let body = s.chars().iter().map(|c| {
+                let mark = if c.paragraph { "¶" } else { "" };
+                format!("{mark}{}", c.text)
+            });
+            format!("{head}{}", body.collect::<String>())
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// ab¶cd|ef
+fn inner_break() -> domain::TranscriptDocument {
+    let d = doc(
+        vec![chunk(1, 0, 300)],
+        vec![
+            seg(1, 0, 100, "abcd", Some(sp('a'))),
+            seg(2, 100, 200, "ef", Some(sp('a'))),
+        ],
+    );
+    domain::structure::set_paragraph_starts(&d, s(1), &[2]).unwrap()
+}
+
+#[test]
+fn 発話の途中の段落の印は文字の挿入と削除に付いて動く() {
+    let d = inner_break();
+    let edit = |r: domain::DomainResult<domain::EditResult>| layout(&r.unwrap().document);
+    assert_eq!(edit(insert(&d, at(1, 1), "X")), "aXb¶cd|ef");
+    assert_eq!(edit(insert(&d, at(1, 3), "X")), "ab¶cXd|ef");
+    // 段落の頭への挿入は、その段落の頭になる。
+    assert_eq!(edit(insert(&d, at(1, 2), "XY")), "ab¶XYcd|ef");
+    assert_eq!(edit(insert(&d, at(1, 1), "X\nY")), "aX¶Yb¶cd|ef");
+    for (from, to, expected) in [
+        ((1, 0), (1, 1), "b¶cd|ef"),
+        // 前の段落の終わりを消しても、次の段落はそのまま。
+        ((1, 1), (1, 2), "a¶cd|ef"),
+        ((1, 0), (1, 2), "¶cd|ef"),
+        // 段落の頭が消えたら次の文字が頭になる。
+        ((1, 2), (1, 3), "ab¶d|ef"),
+        ((1, 2), (1, 4), "ab|¶ef"),
+        ((1, 2), (2, 1), "ab|¶f"),
+        // 境目を含めて消すとつながる。
+        ((1, 1), (1, 3), "ad|ef"),
+        ((1, 1), (2, 1), "a|f"),
+        ((1, 0), (1, 4), "ef"),
+    ] {
+        assert_eq!(
+            edit(delete(&d, span(from, to))),
+            expected,
+            "{from:?} {to:?}"
+        );
+    }
+}
+
+#[test]
+fn 発話の途中の段落の印は置換でも正しい所に残る() {
+    let d = inner_break();
+    for (from, to, input, expected) in [
+        ((1, 2), (1, 3), "X", "ab¶Xd|ef"),
+        ((1, 1), (1, 3), "X", "aXd|ef"),
+        ((1, 1), (1, 2), "X", "aX¶cd|ef"),
+        ((1, 0), (1, 4), "X\r\nY\r\n", "X¶Y|ef"),
+        ((1, 2), (2, 1), "X", "ab¶X|f"),
+        ((1, 1), (2, 1), "X\nY", "aX¶Y|f"),
+    ] {
+        let next = replace(&d, span(from, to), input).unwrap().document;
+        assert_eq!(layout(&next), expected, "{from:?} {to:?} {input:?}");
+    }
 }

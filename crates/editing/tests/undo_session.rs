@@ -246,3 +246,38 @@ fn perf003_segmentをまたぐ置換ではscopeが結合後のsegmentになる()
     assert!(session.scope().contains(&id));
     assert!(session.can_move_caret_to(TextPosition::new(id, 0)));
 }
+
+#[test]
+fn 後から届いた中身は_作った操作と1回で戻せる() {
+    let d = doc(
+        vec![chunk(1, 0, 8000)],
+        vec![
+            aligned(1, 0, 4000, "あいうえ", None),
+            aligned(2, 4000, 8000, "かきくけ", None),
+        ],
+    );
+    let mut ids = SequentialIdSource::default();
+    let mut history = UndoHistory::new();
+    let split = split_segment(&d, at(1, 2), &mut ids).unwrap().document;
+    history.record("改段落", DocumentChange::compute(&d, &split));
+    // 別の発話を編集した後に、左側の結果が届く。
+    let edited = domain::structure::set_reviewed(&split, &[s(2)], true).unwrap();
+    history.record("確認", DocumentChange::compute(&split, &edited));
+    let position = history.position();
+    let old = Arc::clone(&edited.segments()[0]);
+    let new = Arc::new(old.with_chars(old.chars()[..1].to_vec()).unwrap());
+    let mut segments = edited.segments().to_vec();
+    segments[0] = Arc::clone(&new);
+    let refined = edited.with_segments(segments).unwrap();
+    assert!(history.amend_segment(&old, &new));
+    assert_ne!(history.position(), position);
+
+    let once = history.undo(&refined).unwrap();
+    let back = history.undo(&once).unwrap();
+    assert_eq!(back.segments(), d.segments());
+    let again = history.redo(&back).unwrap();
+    assert!(Arc::ptr_eq(&again.segments()[0], &new));
+    // 戻した単位が、その発話に触れていれば差し替えない。
+    history.undo(&again).unwrap();
+    assert!(!history.amend_segment(&new, &old));
+}
