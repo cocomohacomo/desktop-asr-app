@@ -841,8 +841,15 @@ impl Actor {
         if job.state == JobState::Unconfirmed {
             let discarded = batch::discard_staging(&job);
             note = discarded.note(&job);
-            if let (batch::Discarded::Failed(_), Some(message)) = (&discarded, &note) {
-                return rejected(RejectCode::FileAccess, message.clone());
+            // 所有権不明 (Kept) も削除失敗 (Failed) も、記録を消す前に停止する。
+            // 通知だけ出して Job を消すと、再試行・追跡の手掛かりを失う。
+            if !matches!(discarded, batch::Discarded::Gone) {
+                return rejected(
+                    RejectCode::FileAccess,
+                    note.clone().unwrap_or_else(|| {
+                        "一時成果物を安全に片付けられないため、Job の記録を残しました。".into()
+                    }),
+                );
             }
         }
         let mut outcome = Self::written(self.batch.db.as_ref().map(|db| db.remove(id)));

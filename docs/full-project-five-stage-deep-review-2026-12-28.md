@@ -467,3 +467,10 @@ Git tree（recursive）で確認したファイル数は851 blob。拡張子ベ�
 2. Windows 上で複数ブロックの途中失敗時に出力が正常完了扱いにならず、呼び出し側が部分ファイルを破棄すること。
 3. Linux/Windows の共有出力先・権限拒否・同時置換を実機で検証すること。
 4. compositionend 欠落、blur、unmount、タイムアウト後の遅延 compositionend を実 WebView で検証し、本文・選択・IME の入力が失われないこと。
+
+## 13. P2-01 破棄時の所有権不明ファイルで Job 記録を保持する
+
+- 対象: `crates/app-core/src/actor/batch.rs` の `remove_batch_job`。
+- 問題: `discard_staging` が `Discarded::Kept`（所有権不明のため残置）を返した場合も、警告を付けたまま Job DB レコードを削除していた。ファイル自体は保護されるが、再試行・追跡に必要な Job と staging path の記録が失われる。これは第11節の「消せなければ記録を残して断る」という対応方針と不一致。
+- 修正: `Discarded::Gone` の場合だけ Job 削除へ進む。`Kept` と `Failed` はどちらも拒否結果を返し、Job レコードを保持する。所有権不明ファイルを削除したり、記録だけを先に消したりしない。
+- 検証境界: 既存の `crates/batch/src/staging.rs` に同一内容の別ファイル・異内容ファイル・symlink・所有権印欠落の残置テストがある。今回の actor 層の「Kept 時に DB レコードが残る」統合テストは未追加であり、次のテスト追加対象とする。ローカル実行は行っていない。
