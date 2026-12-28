@@ -36,9 +36,9 @@ pub fn init(data_dir: Option<&Path>) {
         }
     }
     let _ = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
+    std::panic::set_hook(Box::new(|info| {
+        // 標準 hook は未加工の panic payload を stderr に出すため呼ばない。
         log(&panic_line(info));
-        previous(info);
     }));
 }
 
