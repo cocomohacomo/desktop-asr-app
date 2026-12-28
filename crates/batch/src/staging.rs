@@ -111,9 +111,18 @@ fn aside_workspace(staging: &Path) -> io::Result<tempfile::TempDir> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    tempfile::Builder::new()
-        .prefix(".batch-discard-")
-        .tempdir_in(parent)
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".batch-discard-");
+
+    // TempDir の既定値は umask に左右されるため、作成時点で 0700 を指定する。
+    // 作成後 chmod では、その間に他ユーザーから閲覧できる窓が生じる。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+
+    builder.tempdir_in(parent)
 }
 
 /// 元の名前へ戻す。その間に同じ名前のファイルができていれば上書きせず、移した先に残す。今の場所を返す。
