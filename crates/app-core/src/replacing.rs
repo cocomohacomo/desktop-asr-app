@@ -30,9 +30,10 @@ fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     use std::os::windows::fs::MetadataExt;
     // Rust 1.85 の MetadataExt で安定して取得できる作成時刻を識別子に使う。
     // 一時ファイルは create_new で作るため、通常の置換では作成時刻が変わる。
-    Some(FileIdentity {
-        volume: u64::from(metadata.file_attributes()),
-        index: metadata.creation_time(),
+    let created = metadata.creation_time();
+    (created != 0).then_some(FileIdentity {
+        volume: 0,
+        index: created,
     })
 }
 
