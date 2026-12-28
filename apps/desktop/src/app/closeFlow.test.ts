@@ -176,7 +176,7 @@ describe("closeRequestHandler", () => {
     expect(confirm).toHaveBeenCalledOnce();
   });
 
-  it("文書に入れる処理が終わらなくても、もう一度閉じれば確かめて終了できる", async () => {
+  it("文書に入れる処理が終わらない間は終了確認へ進まない", async () => {
     vi.useFakeTimers();
     try {
       const { request, warn, confirm } = setup(vi.fn(() => new Promise<boolean>(() => {})));
@@ -189,7 +189,8 @@ describe("closeRequestHandler", () => {
       const second = request();
       await vi.advanceTimersByTimeAsync(5_000);
       await second;
-      expect(confirm).toHaveBeenCalledOnce();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -244,14 +245,16 @@ describe("closeRequestHandler", () => {
           await asked;
         }
         expect(commit).toHaveBeenCalledOnce();
-        expect(confirm).toHaveBeenCalledOnce();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(2);
         works[0]?.reject(new Error("遅れて失敗"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(warn).toHaveBeenCalledOnce();
-        expect(confirm).toHaveBeenCalledOnce();
+        expect(confirm).not.toHaveBeenCalled();
         expect(close).not.toHaveBeenCalled();
-        // その後の要求は、新しく入れ直す。
+        // Only a request after the previous commit settles may start a new commit.
         const third = request();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(commit).toHaveBeenCalledTimes(2);
         works[1]?.resolve(true);
         await third;
         expect(commit).toHaveBeenCalledTimes(2);

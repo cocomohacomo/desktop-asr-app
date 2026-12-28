@@ -123,6 +123,7 @@ export function closeRequestHandler(deps: {
     const deadline = Date.now() + limitMs;
     if (late) {
       const settled = late.then(() => true);
+      // A still-running commit may mutate the document later. Never confirm close while it is live.
       if (!(await within(settled, limitMs))) return false;
     }
     // 先の処理の後に打った文字もあるので、結果を使い回さずにもう一度入れる。
@@ -150,6 +151,11 @@ export function closeRequestHandler(deps: {
         committed = await commit();
       } catch (error) {
         console.error("閉じる前に入力を文書へ入れられません", error);
+      }
+      if (!committed && late) {
+        refused = false;
+        deps.warn("入力の確定処理がまだ終わっていません。処理が終わってから、もう一度閉じてください。");
+        return;
       }
       if (!committed && !refused) {
         refused = true;
