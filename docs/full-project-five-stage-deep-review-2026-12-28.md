@@ -651,3 +651,46 @@ Git tree（recursive）で確認したファイル数は851 blob。拡張子ベ�
 ### 17.4 マージ判定
 
 今回の変更は作業ブランチにコミット済み。マージは行っていない。CI #1569 の全ジョブが成功し、さらに 17.3 の実機項目が実施されるまでは、P0〜P2 全完了またはリリース可能とは判定しない。
+
+## 18. 実機検証以外の P0〜P2 残課題の再監査（2026-12-29）
+
+対象ブランチ: `claude/project-thread-939xlg`  
+監査基準: 前回記録の `9846c2294aeffdf3233921a8414fb562e5c80374` と現行ブランチの実装ファイル。  
+この節は旧節の未更新な記述より新しい。旧節は監査履歴として残し、現状判定は本節を正とする。
+
+### 18.1 非実機項目の再判定
+
+| 項目 | 現行コードでの確認 | 判定 |
+|---|---|---|
+| P0 Rust fmt / Frontend typecheck・test・build | CI #1569 で Ubuntu/Windows fmt、Ubuntu Clippy/Rust tests、Frontend 全工程成功 | 完了 |
+| P0 Windows Clippy | CI #1569 Windows Clippy 成功 | 完了 |
+| P0 Windows Rust workspace tests | CI #1569 で実行中。終了結果未取得 | CI待ち |
+| P1 staging の所有権不明ファイル保護 | `crates/batch/src/staging.rs` は `staging_id` と現在のファイル印を照合し、不一致・不明なら保持。専用workspaceへ退避し、再照合してから削除。Actor の Unconfirmed 破棄も削除結果を確認してからDBレコードを削除 | コード・自動テスト完了 |
+| P1/P2 staging 同名差替え・同一内容・symlink・中断回復 | `crates/batch/src/staging.rs` の差替え・回復テスト群でカバー | 自動テスト完了 |
+| P1 VDoc Span の整数境界 | `crates/vdoc/src/convert.rs` の `checked_add` と範囲検査でオーバーフローを拒否 | コード・自動テスト完了 |
+| P1 Project Open worker 上限・古い結果 | `project_io.rs` の `MAX_OPEN_WORKERS = 4`、世代番号、キャンセル、待機要求の管理を確認 | コード・自動テスト完了 |
+| P1 ASR Engine 同時保持上限 | `asr-adapter/src/live.rs` の前エンジン待機期限と上限超過時の新規生成拒否を確認 | コード・自動テスト完了 |
+| P1 close commit timeout | 先行commit完了後に新しい期限を開始する実装と、4.5秒先行待ち後も5秒を与える回帰テストを確認 | コード・Frontend CI完了 |
+| P1 IMEイベント順序の自動検証 | `heldOperation.ts` の Composition/proxyEvents とイベント順序回帰テストを確認 | 自動テスト完了。WebView実機のみ別管理 |
+| P1 AAC分割・PCM境界 | `aac-encoder/src/lib.rs` のフレーム分割・端数拒否・NaN/無限値/整数全域テストを確認 | 共通ロジック自動テスト完了。Media Foundation実機は別管理 |
+| P2 DB旧版互換 | `batch/db.rs` は新しいDB版を拒否し、旧DBへの nullable staging_id 追加をトランザクションで実施。旧DB列欠落テストあり。旧版との往復試験は15.2に記録 | 自動検証済み |
+| P2 Unconfirmed破棄の順序 | Actor は staging を先に安全に片付け、残存・失敗時はJob記録を保持。削除成功後のみDBから削除 | コード・自動テスト完了 |
+| P2 Windows入力ファイルID | 入力同一性はサイズ・更新日時・内容指紋を照合。Windowsの入力file_idは作成日時で補助的に扱い、単独の所有権証明には使わない。staging所有権stampはWindowsのVolume Serial/File Indexを使用 | 設計上の判断を維持。旧15.4の説明を参照 |
+| P2 Export atomic replacement | `app-core/src/replacing.rs` で開いた一時ファイルの識別を保持し、置換差替え時は既存ファイルを保護 | コード・自動テスト完了 |
+| P2 ログ機微情報 | panic hookを含むログ経路で生のpanic payloadを出さず、サニタイズ済みの固定情報を記録する変更を確認 | コード対応済み。実運用ログの実機監査は別管理 |
+| P2 性能・メモリ | Linuxベンチマークと測定条件・未測定条件を `docs/performance.md` に記録。対象Windows端末の性能値を推定で補わない | 文書・測定可能なCI側は完了。対象端末測定は実機ゲート |
+
+### 18.2 実機以外の残作業
+
+コード・単体/統合テスト・設計判断・既知の非実機ドキュメント項目について、現行HEADで確認できる未着手P0/P1/P2項目は見つからなかった。旧節のP1/P2候補のうち、現行コードで既に解消された項目、またはテストと根拠を伴って採用しない判断をした項目を上表に反映した。
+
+唯一の未確定項目は **CI #1569 Windows Rust workspace tests の終了結果** であり、コード残課題ではなくCI完了待ちである。Windows job全体が成功するまで「非実機項目すべてのCI検証完了」とは宣言しない。
+
+CI #1569: https://github.com/cocomohacomo/desktop-asr-app/actions/runs/52321194538
+
+### 18.3 完了境界
+
+- 非実機のコード修正・自動テスト・設計判断・レビュー台帳更新: 現行コードで完了を確認。
+- CI: Frontend、Ubuntu Rust、Windows fmt/Clippy は成功。Windows Rust tests は実行中のため最終確認待ち。
+- 実機検証: 17.3および15.4に記載した項目を引き続き未完了として管理する。
+- マージ: 実施していない。
