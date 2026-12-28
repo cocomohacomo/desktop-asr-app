@@ -430,6 +430,7 @@ export function createMockBackend(name: ScenarioName = "idle"): Backend {
         "popup,width=380,height=170",
       );
     },
+    aacExport: true,
     showMainWindow: async () => {
       window.opener?.focus();
     },

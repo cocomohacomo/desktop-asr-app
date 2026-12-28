@@ -1035,6 +1035,7 @@ export function MainEditor({
             segmentCount={session.document?.segments.length ?? 0}
             asksPath={Boolean(backend.writeFile && askExportPath)}
             audioAvailable={Boolean(session.document?.audio) && !recording}
+            aacAvailable={Boolean(backend.aacExport)}
             onCancel={() => setExportOpen(false)}
             onConfirm={(choice) => {
               setExportOpen(false);

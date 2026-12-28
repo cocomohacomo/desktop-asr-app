@@ -486,7 +486,12 @@ export function toDocx(
 }
 
 /** 書き出しの形式。 */
-export type ExportFormat = "txt" | "md" | "srt" | "vtt" | "csv" | "docx" | "wav";
+export type AudioFormat = "wav" | "flac" | "mp3" | "aac";
+export type ExportFormat = "txt" | "md" | "srt" | "vtt" | "csv" | "docx" | AudioFormat;
+
+export function isAudioFormat(format: ExportFormat): format is AudioFormat {
+  return format === "wav" || format === "flac" || format === "mp3" || format === "aac";
+}
 
 export const EXPORT_FORMATS: readonly {
   format: ExportFormat;
@@ -501,12 +506,15 @@ export const EXPORT_FORMATS: readonly {
   { format: "srt", label: "字幕（SRT）", ext: "srt", mime: "application/x-subrip;charset=utf-8", description: "動画編集ソフト向け。長い発話は設定「コピーと書き出し」の文字数・行数・秒数で分けます" },
   { format: "vtt", label: "字幕（WebVTT）", ext: "vtt", mime: "text/vtt;charset=utf-8", description: "Web の動画プレーヤー向け（分け方は SRT と同じ）" },
   { format: "csv", label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8", description: "開始・終了・話者・本文の表。Excel で開けます" },
-  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "録音・取り込んだ音声。WAV の原本はそのまま" },
+  { format: "mp3", label: "音声（MP3）", ext: "mp3", mime: "audio/mpeg", description: "小さなファイル。どの機器でも聞けるので、人に送るのに向きます" },
+  { format: "aac", label: "音声（AAC）", ext: "m4a", mime: "audio/mp4", description: "小さなファイル。iPhone・Mac やスマホ向け" },
+  { format: "flac", label: "音声（FLAC）", ext: "flac", mime: "audio/flac", description: "音質を保ったまま WAV の半分ほどの大きさに。保管に向きます" },
+  { format: "wav", label: "音声（WAV）", ext: "wav", mime: "audio/wav", description: "圧縮しない音声。大きいですが、音声編集ソフトで確実に開けます" },
 ];
 
 /** 書き出す中身（音声は除く。音声はコアが書く）。 */
 export function buildExport(
-  format: Exclude<ExportFormat, "wav">,
+  format: Exclude<ExportFormat, AudioFormat>,
   input: {
     title: string;
     segments: readonly Seg[];

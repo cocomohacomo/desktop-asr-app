@@ -250,7 +250,7 @@ impl<R: Read> Read for Counted<R> {
 }
 
 /// 読み出し元のバイト列をそのまま写す。
-fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
+pub(crate) fn copy_original(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
     let mut file = File::open(&source.path).map_err(io_error("音声を開けません"))?;
     let mut reader: Box<dyn Read> = match source.slice {
         None => Box::new(file),
@@ -359,7 +359,7 @@ impl AudioPayload {
 }
 
 /// 録音を 32 bit float の WAV（4 GB を超えるなら RF64）で書く。書いたフレーム数を返す。
-fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
+pub(crate) fn write_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<(u32, u16, u64)> {
     write_wav_within(source, out, u32::MAX)
 }
 
@@ -392,19 +392,6 @@ fn write_wav_within(
         progress::advance(pcm16_bytes(n as u64, channels));
     }
     Ok((rate, channels, frames))
-}
-
-/// 音声を WAV として書き出す（W1-2, `ExportAudio`）。原本が WAV ならバイト単位でそのまま写し、
-/// それ以外（圧縮音声・録音ジャーナル）は 32 bit float の WAV（4 GB を超えるなら RF64）に直す。
-pub fn export_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
-    if source
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-    {
-        copy_original(source, out)
-    } else {
-        write_wav(source, out).map(|_| ())
-    }
 }
 
 /// 原本音声を無圧縮で書く。
@@ -1118,6 +1105,15 @@ mod crash_boundary_tests {
 mod export_wav_tests {
     use super::*;
     use audio::ByteSlice;
+
+    /// 原本が WAV ならそのまま、ほかは WAV に直す（`export_audio` と同じ分け方）。
+    fn export_wav(source: &AudioSource, out: &mut dyn Write) -> VdocResult<()> {
+        if source.extension().is_some_and(|e| e == "wav") {
+            copy_original(source, out)
+        } else {
+            write_wav(source, out).map(drop)
+        }
+    }
 
     fn pcm16_wav(rate: u32, samples: &[i16]) -> Vec<u8> {
         let data = u32::try_from(samples.len() * 2).unwrap();

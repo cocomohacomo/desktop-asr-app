@@ -668,11 +668,13 @@ pub enum Command {
     ImportKeyBindings {
         path: String,
     },
-    /// 開いているプロジェクトの音声を WAV で書き出す（W1-2）。原本が WAV ならそのままの写し、
-    /// それ以外（圧縮音声・録音）は 32 bit float の WAV に直す。別スレッドで書き、終わったら `Notice`
-    /// （`audioExported` / `audioExportFailed`）で知らせる。録音中・音声が無いときは拒否する。
+    /// 開いているプロジェクトの音声を書き出す（W1-2）。原本が選んだ形式ならそのままの写し、それ以外は
+    /// 変換する（WAV は 32 bit float、FLAC は 16 bit、MP3・AAC は圧縮）。別スレッドで書き、終わったら
+    /// `Notice`（`audioExported` / `audioExportFailed`）で知らせる。録音中・音声が無いとき・この OS で
+    /// 書けない形式は拒否する。
     ExportAudio {
         path: String,
+        format: AudioExportFormat,
     },
     /// 書き出したファイルから取り込む。全体を確かめてから、消さずに合わせる（設定の値は置き換え、
     /// ホットワードと、以前の版で書き出したファイルにある辞書の語は足す）。1 つでも規則に合わなければ
@@ -721,6 +723,17 @@ pub enum Command {
         source: CsvSource,
         replace: bool,
     },
+}
+
+/// 音声の書き出しの形式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioExportFormat {
+    Wav,
+    Flac,
+    Mp3,
+    /// AAC（.m4a）。OS のエンコーダーを使うので Windows だけ。
+    Aac,
 }
 
 /// 語の転記のしかた。

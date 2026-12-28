@@ -87,6 +87,7 @@ export function createTauriBackend(): Backend {
         headers: { path: encodeURIComponent(path) },
       });
     },
+    aacExport: navigator.userAgent.includes("Windows"),
     openRecorderWindow: () => invoke("open_recorder_window"),
     showMainWindow: () => invoke("show_main_window"),
     closeRecorderWindow: () => invoke("close_recorder_window"),

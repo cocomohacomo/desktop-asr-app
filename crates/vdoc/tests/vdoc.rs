@@ -289,9 +289,7 @@ fn 録音はflacに圧縮して入れる() {
 
     // 書き出しは 32 bit float の WAV。
     let wav = dir.join("out.wav");
-    let mut file = std::fs::File::create(&wav).unwrap();
-    vdoc::export_wav(&audio.source(&target), &mut file).unwrap();
-    drop(file);
+    vdoc::export_audio(&audio.source(&target), vdoc::AudioFormat::Wav, &wav).unwrap();
     let mut reader = audio::open_audio(&wav).unwrap();
     assert_eq!(audio::read_all(reader.as_mut()).unwrap(), pcm);
 }

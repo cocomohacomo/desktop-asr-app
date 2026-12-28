@@ -868,7 +868,7 @@ impl Actor {
     fn execute(&mut self, command: &Command) -> (CommandResult, Vec<CoreEvent>) {
         match command {
             Command::ImportAudio { path } => self.import_audio(path),
-            Command::ExportAudio { path } => self.export_audio(path),
+            Command::ExportAudio { path, format } => self.export_audio(path, *format),
             Command::RequestInputDevices => {
                 self.input_devices_requested = true;
                 let list = self.input_device_list();

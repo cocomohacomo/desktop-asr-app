@@ -113,6 +113,8 @@ export interface Backend {
    * 書き出したファイルを保存する（文字起こしの書き出し）。無ければ UI がブラウザの保存（ダウンロード）にする。
    */
   writeFile?(path: string, data: Uint8Array): Promise<void>;
+  /** 音声を AAC で書き出せるか（OS の変換を使うので Windows だけ）。 */
+  aacExport?: boolean;
   /** 録音のミニウィンドウを開く（開いていれば前へ出す）。無ければボタンを出さない。 */
   openRecorderWindow?(): Promise<void>;
   /** 主のウィンドウを前へ出す（ミニウィンドウから）。 */

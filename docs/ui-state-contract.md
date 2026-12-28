@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.55.0: 音声の書き出しの形式。`ExportAudio` に `format`（`wav` / `flac` / `mp3` / `aac`）を足した。原本が同じ形式ならそのまま写す。`aac` は Windows の変換を使うため、ほかの OS では `FeatureUnavailable` で拒否する。
+
 契約 v0.54.0: 時刻のある文字が無い発話の分割（ADR-0002 I-22）。`SplitSegment`・`BreakParagraph`（`speakers` 付きも）・`ExtractChunk` は、使える文字時刻がひとつも無いとき、前後の文字の長さの割合で境界を見積もって発話と Chunk を分け、`Notice` `splitTimeEstimated`（info）を出す。文字の時刻は作らない。`SplitTimeUndetermined` と `paragraphOnly` は、音の長さが足りず見積もれないときだけになる。
 
 契約 v0.53.0: 開く・保存の進み具合。`FileProgressChanged { operation: 'open' | 'save', progress }` を、利用者の `OpenProject`・`Save`・`SaveAs` の間に送る。`progress` は `FileProgressView { name, stage, progress }` で、割合は読み書き・検査したバイト数から数え、戻らず 100 にならない。バックアップの完了待ち・ディスクへの書き出し・画面へ出す準備は測れないので `indeterminate`。終わったら（失敗・拒否も）`null`。割合が変わったときだけ、100 ms 以上の間隔で送る。結果はこれまでどおり `CommandResult`・`StatusView.save`・`Notice` で届く。

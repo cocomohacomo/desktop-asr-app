@@ -1343,7 +1343,8 @@ fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ
     let out = dir.join("書き出し.wav");
     assert_eq!(
         reject_code(&handle.execute(Command::ExportAudio {
-            path: out.to_str().unwrap().into()
+            path: out.to_str().unwrap().into(),
+            format: contract::AudioExportFormat::Wav,
         })),
         Some(RejectCode::FeatureUnavailable),
         "音声が無ければ拒否"
@@ -1356,7 +1357,8 @@ fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ
     );
     assert_eq!(
         handle.execute(Command::ExportAudio {
-            path: out.to_str().unwrap().into()
+            path: out.to_str().unwrap().into(),
+            format: contract::AudioExportFormat::Wav,
         }),
         CommandResult::Accepted
     );
@@ -1392,7 +1394,8 @@ fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ
     let again = dir.join("again.wav");
     assert_eq!(
         handle.execute(Command::ExportAudio {
-            path: again.to_str().unwrap().into()
+            path: again.to_str().unwrap().into(),
+            format: contract::AudioExportFormat::Wav,
         }),
         CommandResult::Accepted
     );
@@ -1406,7 +1409,8 @@ fn 音声を書き出すと原本のwavと同じで_vdocから開いても同じ
     let missing = dir.join("無いフォルダ").join("x.wav");
     assert_eq!(
         handle.execute(Command::ExportAudio {
-            path: missing.to_str().unwrap().into()
+            path: missing.to_str().unwrap().into(),
+            format: contract::AudioExportFormat::Wav,
         }),
         CommandResult::Accepted
     );

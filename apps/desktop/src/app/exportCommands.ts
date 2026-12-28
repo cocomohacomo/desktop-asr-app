@@ -10,6 +10,7 @@ import {
   clipboardText,
   speakerBlocks,
   toSpeakerText,
+  isAudioFormat,
 } from "./transcriptExport.ts";
 import { getUiPrefs } from "./uiPrefs.ts";
 import type { DocumentSession } from "./useDocumentSession.ts";
@@ -77,10 +78,10 @@ export function exportCommands({
     const meta = EXPORT_FORMATS.find((f) => f.format === format)!;
     const title = session.project?.name ?? "無題";
     const fileName = `${title.replace(/\.vdoc$/i, "")}.${meta.ext}`;
-    if (format === "wav") {
+    if (isAudioFormat(format)) {
       // 音声はコアが原本から書く（別スレッド。終わると知らせが届く）。
       const path = await askExportPath?.(fileName, { label: meta.label, extensions: [meta.ext] });
-      if (path) void session.run({ type: "ExportAudio", path });
+      if (path) void session.run({ type: "ExportAudio", path, format });
       return;
     }
     const data = buildExport(format, {

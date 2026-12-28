@@ -16,6 +16,9 @@ zip = { version = "7", default-features = false, features = ["deflate-flate2-zli
 sha2 = "0.10"
 # 録音の圧縮（純 Rust）。
 flac-codec = "1.3"
+# MP3 での書き出し（純 Rust、Apache-2.0）。
+rusty_mp3 = "1.8"
+aac-encoder.workspace = true
 rand.workspace = true
 
 [dev-dependencies]

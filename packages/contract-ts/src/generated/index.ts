@@ -6,6 +6,7 @@ export type { AsrSettingsView } from "./AsrSettingsView";
 export type { AsrState } from "./AsrState";
 export type { AsrStatus } from "./AsrStatus";
 export type { AssignSpeakerTarget } from "./AssignSpeakerTarget";
+export type { AudioExportFormat } from "./AudioExportFormat";
 export type { AudioInfo } from "./AudioInfo";
 export type { AudioInspectionView } from "./AudioInspectionView";
 export type { AudioVerdict } from "./AudioVerdict";
@@ -110,4 +111,4 @@ export type { VoiceprintProfileView } from "./VoiceprintProfileView";
 export type { VoiceprintStoreState } from "./VoiceprintStoreState";
 
 /** 契約のバージョン。コアの `contract::CONTRACT_VERSION` と一致する。 */
-export const CONTRACT_VERSION = "0.54.0";
+export const CONTRACT_VERSION = "0.55.0";
