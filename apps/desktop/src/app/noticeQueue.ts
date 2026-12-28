@@ -33,6 +33,7 @@ const RESOLVES: Record<string, readonly string[]> = {
   ],
   editJournalRecovered: ["editJournalFailed"],
   recordingPersistRecovered: ["recordingPersistFailed", "recordingUnsaved"],
+  recordingInputRestored: ["recordingInputPartial"],
   recordingAutoResumed: ["recordingDeviceChanged"],
 };
 

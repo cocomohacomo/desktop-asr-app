@@ -320,6 +320,8 @@ pub struct RecognitionState {
     pub audio: Option<AudioTrack>,
     /// `audio` の認識でライブラリが選んだ入力の扱い（この音声をまだ認識していなければ無い）。
     pub(crate) audio_input_mode: Option<String>,
+    /// `audio` は今回録った Web会議の音声（左がマイク、右が PC の音）。
+    pub(crate) audio_meeting: bool,
     pub job: Option<ActiveJob>,
     generation: Generation,
     /// ライブラリの話者ID（`spk_0` 等）→ 文書の話者。
@@ -382,6 +384,7 @@ impl Default for RecognitionState {
             engine: EngineAvailability::Unavailable("ASRライブラリが設定されていません。".into()),
             audio: None,
             audio_input_mode: None,
+            audio_meeting: false,
             job: None,
             generation: Generation::INITIAL,
             speakers: Vec::new(),

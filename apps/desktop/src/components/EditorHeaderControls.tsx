@@ -69,7 +69,11 @@ export function EditorHeaderControls({
           recording
             ? "録音を終えます。次の録音は新しい文書になるので、続けて録るときは「一時停止」を使います。"
             : `${
-                activeSource(inputDevices).kind === "loopback" ? "PC で鳴っている音" : "マイクの音"
+                {
+                  meeting: "マイクと PC の音（Web会議の相手の声）の両方",
+                  mic: "マイクの音",
+                  loopback: "PC で鳴っている音",
+                }[activeSource(inputDevices).kind]
               }を録りながら、話した内容を文字にします。${
                 hasContent ? "今の文書とは別の、新しい文書に録ります。" : ""
               }`

@@ -44,6 +44,8 @@ pub struct RecordingSession {
     pub overrun_reported: bool,
     /// 録音と同時に動く認識 Job（ASR を使えないときは無い）。
     pub job: Option<JobId>,
+    /// Web会議（マイクと PC の音を左右に分けて録る）。
+    pub meeting: bool,
 }
 
 impl RecordingSession {
@@ -63,6 +65,8 @@ pub struct RecordingStart {
     pub sample_rate: u32,
     pub channels: u16,
     pub device: Option<String>,
+    /// Web会議（マイクと PC の音を左右に分けて録る）。
+    pub meeting: bool,
 }
 
 impl Core {
@@ -118,6 +122,7 @@ impl Core {
             sample_rate: start.sample_rate,
             channels: start.channels,
             device: start.device,
+            meeting: start.meeting,
             captured: 0,
             persisted: 0,
             reported: None,
@@ -402,6 +407,7 @@ impl Core {
         let Some(session) = self.recording.take() else {
             return Vec::new();
         };
+        let meeting = session.meeting;
         let track = AudioTrack {
             source: audio::AudioSource::file(session.path),
             sample_rate: audio.format.sample_rate,
@@ -410,6 +416,7 @@ impl Core {
             asr_samples: None,
         };
         self.set_audio(Some(track));
+        self.recognition.audio_meeting = meeting;
         // 書けなかった末尾は捨てない: アクターがジャーナルごと持ち、書けるまで書き足しを試す。
         // 音声の長さは取得したフレーム数（末尾を含む）。書き終えるまで保存しない。
         self.audio_tail = audio.unsaved.as_ref().map(audio::UnsavedTail::frames);
@@ -550,6 +557,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 2,
             device: None,
+            meeting: false,
         };
         let (_, events) = core.begin_recording(start, false).unwrap();
         let audio = snapshot_audio(&events).expect("録音の音声");
@@ -623,6 +631,7 @@ mod tests {
             sample_rate: 16_000,
             channels: 2,
             device: None,
+            meeting: false,
         };
         core.begin_recording(start, false).unwrap();
         // 100 ミリ秒ごとに 10 秒分。

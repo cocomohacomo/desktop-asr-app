@@ -151,7 +151,7 @@ impl OutputSink for DeviceOutput {
 type Opened = (cpal::Stream, rtrb::Producer<f32>, u32, u16);
 
 fn open_stream(shared: &Arc<Shared>) -> Result<Opened, AudioError> {
-    let host = cpal::default_host();
+    let host = crate::host::default_host();
     let device = host
         .default_output_device()
         .ok_or_else(|| AudioError::Device("再生デバイスが見つかりません。".into()))?;

@@ -294,7 +294,8 @@ pub struct InputDeviceView {
 #[serde(rename_all = "camelCase")]
 pub struct InputDevicesView {
     pub devices: Vec<InputDeviceView>,
-    /// 選んだデバイスの ID。無しなら OS の既定を使う。
+    /// 選んだ入力（`SetInputDevice` の ID）。無しなら標準（`loopback_supported` なら Web会議、
+    /// そうでなければ OS の既定のマイク）。
     pub selected: Option<String>,
     /// 選んだデバイスが今の一覧に無い（外れた・名前が変わった）。録音の開始は失敗する。
     pub selected_missing: bool,
@@ -304,7 +305,7 @@ pub struct InputDevicesView {
     pub selected_channels: Option<Vec<u16>>,
     /// 入力レベルの確認中（録音はしていない）。
     pub level_test: bool,
-    /// この OS で PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無い。
+    /// PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無く、Web会議も選べない。
     #[serde(default)]
     pub loopback_supported: bool,
 }

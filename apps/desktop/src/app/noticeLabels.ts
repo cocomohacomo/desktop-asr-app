@@ -68,6 +68,8 @@ const NOTICE_TITLES: Record<string, string> = {
   recordingDeviceLost: "録音デバイスが外れました",
   dictionaryCsvImported: "CSV から辞書に取り込みました",
   dictionaryTermsTransferred: "辞書の語を移動・コピーしました",
+  recordingInputPartial: "マイクか PC の音の片方を録音できません",
+  recordingInputRestored: "録音できなかった音が戻りました",
   recordingDeviceChanged: "マイクが変わったため一時停止しました",
   recordingDeviceRestored: "入力デバイスを開き直しました",
   recordingAutoResumed: "録音を自動で再開しました",

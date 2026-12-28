@@ -235,6 +235,7 @@ impl Core {
         self.trim = None;
         self.recognition.audio = track;
         self.recognition.audio_input_mode = None;
+        self.recognition.audio_meeting = false;
     }
 
     pub fn new(

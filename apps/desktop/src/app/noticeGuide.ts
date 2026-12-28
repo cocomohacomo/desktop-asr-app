@@ -85,6 +85,11 @@ const GUIDES: Record<string, NoticeGuide> = {
     next: "デバイスをつなぎ直すか、設定の「録音の入力」で選び直してから録音を再開してください。",
     action: "openSettings",
   },
+  recordingInputPartial: {
+    impact: "Web会議の録音で、マイクか PC の音のどちらかを録れていません。",
+    preserved: "もう片方の録音は続いています。録れていない間は無音になります。",
+    next: "デバイスの接続と、OS の既定の入力・出力を確かめてください。使えるようになると自動で録音に戻します。",
+  },
   recordingDeviceChanged: {
     impact: "録音デバイスを使えなくなったため、録音を一時停止しました。",
     preserved: "それまでに取得した音声は保持しています。",

@@ -96,7 +96,9 @@ pub(crate) struct Settings {
     pub(crate) limited_by_memory: Vec<contract::FeatureKey>,
     /// 直近の認識でライブラリが選んだ入力の扱い（A3）。
     pub(crate) input_mode_used: Option<String>,
-    /// 録音に使う入力デバイスの ID（無しは OS の既定, UX-06）。
+    /// Web会議（マイクと PC の音の両方）を録れる環境か（保存しない）。
+    pub(crate) meeting_supported: bool,
+    /// 録音に使う入力デバイスの ID（無しは標準の音源, UX-06）。
     pub(crate) input_device: Option<String>,
     /// 録音に使う入力チャンネル（無しはすべて, UX-06）。
     pub(crate) input_channels: Option<Vec<u16>>,
@@ -136,6 +138,7 @@ impl Default for Settings {
             features: Vec::new(),
             limited_by_memory: Vec::new(),
             input_mode_used: None,
+            meeting_supported: false,
             input_device: None,
             input_channels: None,
             input_level_test: false,

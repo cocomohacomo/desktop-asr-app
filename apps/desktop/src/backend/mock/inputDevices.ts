@@ -51,8 +51,21 @@ export interface InputDeviceState {
   levelTest: ReturnType<typeof setInterval> | null;
 }
 
+/** 選択が無ければ Web会議（コアと同じ）。 */
+function isMeeting(state: InputDeviceState): boolean {
+  return state.selected === null || state.selected.startsWith("meeting:");
+}
+
+function exists(id: string): boolean {
+  const listed = (x: string) => DEVICES.some((d) => d.id === x);
+  if (!id.startsWith("meeting:")) return id === "mic:default" || listed(id);
+  if (id === "meeting:default") return true;
+  const [mic = "", output = ""] = id.slice("meeting:".length).split("|");
+  return (mic === "" || listed(mic)) && (output === "" || listed(`loopback:${output}`));
+}
+
 function activeDevice(state: InputDeviceState): InputDeviceView | undefined {
-  return state.selected
+  return state.selected && state.selected !== "mic:default"
     ? DEVICES.find((d) => d.id === state.selected)
     : DEVICES.find((d) => d.isDefault);
 }
@@ -67,7 +80,7 @@ function view(state: InputDeviceState): InputDevicesView {
     devices: DEVICES,
     selected: state.selected,
     selectedMissing:
-      state.selected !== null && !DEVICES.some((d) => d.id === state.selected),
+      state.selected !== null && !exists(state.selected),
     error: null,
     selectedChannels: state.channels,
     levelTest: state.levelTest !== null,
@@ -90,6 +103,13 @@ export function handleInputDeviceCommand(
         message: "使う入力チャンネルを 1 つ以上選んでください。",
       };
     }
+    if (isMeeting(state)) {
+      return {
+        status: "rejected",
+        code: "InvalidSetting",
+        message: "Web会議の録音では、マイクと PC の音の両方を使います。",
+      };
+    }
     const total = activeDevice(state)?.channels ?? null;
     const over = picked?.find((c) => total !== null && c >= total);
     if (over !== undefined) {
@@ -108,16 +128,16 @@ export function handleInputDeviceCommand(
     stopTest(state);
     if (command.active) {
       const device = activeDevice(state);
-      const count = state.channels?.length ?? device?.channels ?? 1;
+      const meeting = isMeeting(state);
+      const count = meeting ? 2 : state.channels?.length ?? device?.channels ?? 1;
       const started = Date.now();
       state.levelTest = setInterval(() => {
         // PC の音は「4 秒鳴って 3 秒止まる」を繰り返す（無音の表示も確かめられるように）。
-        const silent =
-          device?.loopback === true && (Date.now() - started) % 7000 >= 4000;
+        const quiet = (Date.now() - started) % 7000 >= 4000;
         emitStream({
           type: "InputLevel",
           channels: Array.from({ length: count }, (_, i) =>
-            silent ? -120 : amplitudeDbfs((0.1 + Math.random() * 0.5) / (i + 1)),
+            quiet && (device?.loopback === true || (meeting && i === 1)) ? -120 : amplitudeDbfs((0.1 + Math.random() * 0.5) / (i + 1)),
           ),
         });
       }, 50);
@@ -131,7 +151,7 @@ export function handleInputDeviceCommand(
   }
   if (command.type === "SetInputDevice") {
     const id = command.deviceId?.trim() || null;
-    if (id && !DEVICES.some((d) => d.id === id)) {
+    if (id && !exists(id)) {
       return {
         status: "rejected",
         code: "UnknownItem",

@@ -266,6 +266,8 @@ Mock: `saving`。
 
 共通辞書・追加辞書、プロジェクトでの追加辞書の選択。ライブ更新か次回認識から適用かを `FeatureStates.dictionaryLive` で示す。未定義の優先順位を表示しない。学習した用語の通知（「用語に追加しました（取り消す）」）は辞書への自動登録ではない。
 
+契約 v0.57.0: Web会議の録音（マイクと PC の音の両方、ADR-0011）。`SetInputDevice` は一覧の ID のほか、`meeting:default`（既定のマイクと既定の出力の音）、`meeting:<マイクの ID>|<出力の ID>`（空なら既定。出力の ID は `loopback:` を除いたもの）、`mic:default`（既定のマイクだけ）を受け付ける。`null` の意味が「OS の既定のマイク」から「標準」に変わり、PC の音を取れる環境（`loopbackSupported`）では Web会議、取れなければ既定のマイクになる。Web会議では `SetInputChannels` を拒否し、`InputLevel.channels` は [マイク, PC の音]。片方を録れない・戻ったときは `Notice` `recordingInputPartial`（warning）・`recordingInputRestored`（info）を出し、録音は止めない。`loopbackSupported` は Linux でも PulseAudio（PipeWire の互換を含む）が動いていれば true。
+
 契約 v0.56.0: 音声の前後の切り取り（ADR-0003 §7.3）。`TrimAudio { keep }` は残す範囲を決める（`null` か全体なら切り取りをやめる。残す音声は 0.5 秒以上）。録音中・利用者が始めた認識の間は `Locked` で拒否する。保存までは音声・本文・時刻を変えず、`DocumentView.trim`（`TrimView { keep, discarded }`、`discarded` は保存すると消える文字）で示し、Undo / Redo で戻せる。変わったときは `DocumentSnapshot` を送る。再生は残す範囲だけ。`Save`・`SaveAs` で切り取り、短くなった文書を `DocumentSnapshot` で送って Undo 履歴を消す。戻せないので、UI は保存の前に確かめる。`trim` がある間は自動保存せず、`StartRecognition` と `ExportAudio` は `UnsavedChanges` で拒否する（UI は確かめて保存してから続ける）。
 
 契約 v0.55.0: 音声の書き出しの形式。`ExportAudio` に `format`（`wav` / `flac` / `mp3` / `aac`）を足した。原本が同じ形式ならそのまま写す。`aac` は Windows の変換を使うため、ほかの OS では `FeatureUnavailable` で拒否する。

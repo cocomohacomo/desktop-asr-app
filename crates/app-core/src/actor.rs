@@ -92,6 +92,11 @@ pub trait Microphone: Send + Sync {
         }
     }
 
+    /// Web会議（マイクと PC の音の両方）を録れるか。録れるなら、選択が無いときの既定にする。
+    fn meeting(&self) -> bool {
+        false
+    }
+
     /// 使える入力デバイスの一覧（UX-06）。
     fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {
         Ok(Vec::new())
@@ -506,7 +511,8 @@ impl Actor {
                 events.push(self.recent_event());
                 // 画面は購読の登録が済む前に一覧を求めることがある。その結果は届いていないので、ここで渡す。
                 if self.input_devices_requested {
-                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                    let list = self.input_device_list();
+                    events.push(self.core.input_devices_event(&list));
                 }
                 let subscribed = deliver(&mut sink, &events);
                 if subscribed {
@@ -584,7 +590,8 @@ impl Actor {
                 self.attach_edit_journal(data_dir.as_deref(), journal_tick);
                 // 取り付けの前に求められた一覧は「録音機能がありません」になっているので、取り直す。
                 if self.input_devices_requested {
-                    events.push(self.core.input_devices_event(&self.input_device_list()));
+                    let list = self.input_device_list();
+                    events.push(self.core.input_devices_event(&list));
                 }
                 self.broadcast(&events);
             }
@@ -861,7 +868,8 @@ impl Actor {
         outcome
     }
 
-    fn input_device_list(&self) -> Result<Vec<audio::InputDevice>, String> {
+    fn input_device_list(&mut self) -> Result<Vec<audio::InputDevice>, String> {
+        self.refresh_meeting();
         match &self.services.microphone {
             Some(microphone) => microphone.devices(),
             None => Err("録音機能がありません。".into()),

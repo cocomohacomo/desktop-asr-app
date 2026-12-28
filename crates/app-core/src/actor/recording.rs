@@ -39,11 +39,16 @@ impl Actor {
             .recognizer
             .clone()
             .filter(|_| self.core.engine_usable())
-            .filter(|r| match r.new_session() {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("app-core: 録音中の認識を始められません: {e}");
-                    false
+            .filter(|r| {
+                if let Some(mode) = self.core.recording_input_mode() {
+                    r.set_next_input_mode(mode);
+                }
+                match r.new_session() {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("app-core: 録音中の認識を始められません: {e}");
+                        false
+                    }
                 }
             })
     }
@@ -91,6 +96,7 @@ impl Actor {
             sample_rate: source.sample_rate(),
             channels: source.channels(),
             device: source.device_name(),
+            meeting: self.core.input_is_meeting(),
         };
         let sender = self.sender.clone();
         let feed = recognizer.clone();
@@ -256,6 +262,7 @@ impl Actor {
                 self.cancel_reopen();
                 self.core.recording_source_restored(device)
             }
+            RecorderEvent::SourceNotice(notice) => vec![source_notice(notice)],
             RecorderEvent::AutoResumed => self.core.recording_auto_resumed(),
             RecorderEvent::Spilled { path, at } => self.core.recording_spilled(&path, at),
             RecorderEvent::InputOverrun { at, frames } => self.core.recording_overrun(at, frames),
@@ -277,6 +284,20 @@ impl Actor {
     }
 }
 
+/// 音源の一部（Web会議のマイク・PC の音）を使えなくなった・戻った知らせ。
+fn source_notice(notice: audio::SourceNotice) -> CoreEvent {
+    let (level, code) = if notice.restored {
+        (contract::NoticeLevel::Info, "recordingInputRestored")
+    } else {
+        (contract::NoticeLevel::Warning, "recordingInputPartial")
+    };
+    CoreEvent::Notice {
+        level,
+        code: code.into(),
+        message: notice.message,
+    }
+}
+
 /// 入力デバイスを開き直す間隔。
 const REOPEN_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -289,6 +310,7 @@ impl Actor {
 
     /// 失った入力デバイスを別スレッドで開き直し、録音器へ渡す。
     /// 設定のデバイスを開けなければ OS の既定の入力を開く（USB ヘッドセットの抜き差しなど）。
+    /// Web会議は、選んだデバイスが無ければ既定のマイクと出力で開く。
     fn spawn_reopen(&mut self) {
         self.cancel_reopen();
         let (Some(recorder), Some(microphone)) = (&self.recorder, self.services.microphone.clone())
@@ -299,6 +321,10 @@ impl Actor {
         let cancel = Arc::new(AtomicBool::new(false));
         self.reopen = Some(Arc::clone(&cancel));
         let device = self.core.input_device().map(str::to_owned);
+        let fallback = self
+            .core
+            .input_is_meeting()
+            .then_some(audio::MEETING_DEFAULT);
         let channels = self.core.input_channels().map(<[u16]>::to_vec);
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
@@ -313,7 +339,7 @@ impl Actor {
                     let opened = match microphone.open_device(device.as_deref()) {
                         Ok(source) => prepare_source(source, channels.as_deref(), sender.clone()),
                         Err(e) if device.is_some() => microphone
-                            .open_device(None)
+                            .open_device(fallback)
                             .map_err(|fallback| format!("{e} / {fallback}"))
                             .and_then(|source| prepare_source(source, None, sender.clone())),
                         Err(e) => Err(e),

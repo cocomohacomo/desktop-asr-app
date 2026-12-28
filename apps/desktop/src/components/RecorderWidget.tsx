@@ -1,4 +1,4 @@
-import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square, X } from "lucide-react";
+import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square, X, Users } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { formatShort } from "../app/format.ts";
@@ -11,6 +11,12 @@ import styles from "./RecorderWidget.module.css";
 export interface RecorderWidgetProps {
   backend: Backend;
 }
+
+const SOURCES = {
+  meeting: [Users, "Web会議"],
+  mic: [Mic, "マイク"],
+  loopback: [MonitorSpeaker, "PC の音"],
+} as const;
 
 /**
  * 録音のミニウィンドウ（常に手前の、枠の無い小窓）。録音・停止、録音時間、確定した文を 3 行見せ、
@@ -27,7 +33,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const atEnd = useRef(true);
 
   useEffect(() => {
-    // 音源（マイク / PC の音）の表示に使う。
+    // 音源（Web会議 / マイク / PC の音）の表示に使う。
     void backend.invoke({ type: "RequestInputDevices" });
   }, [backend]);
 
@@ -42,7 +48,7 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const active = recordingActive(state);
   const rate = session.document?.audio?.sampleRate ?? 16_000;
   const source = activeSource(session.inputDevices);
-  const loopback = source.kind === "loopback";
+  const [SourceIcon, sourceName] = SOURCES[source.kind];
   const lines = useMemo(() => confirmedLines(session.document), [session.document]);
   const readOnly = Boolean(session.project?.readOnly);
 
@@ -125,12 +131,8 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             {state === "recording" && <span className={styles.dot} aria-hidden="true" />}
             {recordingWord(state)}
             <span className={styles.source}>
-              {loopback ? (
-                <MonitorSpeaker size={12} aria-hidden="true" />
-              ) : (
-                <Mic size={12} aria-hidden="true" />
-              )}
-              {loopback ? "PC の音" : "マイク"}
+              <SourceIcon size={12} aria-hidden="true" />
+              {sourceName}
             </span>
           </span>
         </div>

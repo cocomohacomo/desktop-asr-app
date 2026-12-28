@@ -30,6 +30,14 @@ pub enum SourceRead {
     Failed(String),
 }
 
+/// 音源からの知らせ（一部だけ使えなくなった・戻った）。録音は続いている。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceNotice {
+    /// 使えなくなっていた入力が戻った知らせか。
+    pub restored: bool,
+    pub message: String,
+}
+
 /// 録音の音源（マイク・テスト用の音声など）。
 pub trait Source: Send {
     fn sample_rate(&self) -> u32;
@@ -44,6 +52,10 @@ pub trait Source: Send {
     /// 受け取りが間に合わず捨てられたフレーム数（累計）。録音はその分を無音で埋めて時間軸を保つ。
     fn dropped_frames(&self) -> u64 {
         0
+    }
+    /// まだ渡していない知らせ（古い順に 1 つずつ）。
+    fn take_notice(&mut self) -> Option<SourceNotice> {
+        None
     }
 }
 
@@ -111,6 +123,8 @@ pub enum RecorderEvent {
     SourceLost(String),
     /// 渡された新しい音源で入力を受け始めた（まだ一時停止中。音を検出したら `AutoResumed`）。
     SourceRestored { device: Option<String> },
+    /// 音源の一部を使えなくなった・戻った（録音は続いている）。
+    SourceNotice(SourceNotice),
     /// 一時停止中に音を検出し、自動で再開した（直前の短い音も含めて書いた）。
     AutoResumed,
     /// 録音が終わった。
@@ -812,6 +826,9 @@ impl Worker {
             } else {
                 self.take(&buffer);
                 self.fill_dropped();
+            }
+            while let Some(notice) = self.source.take_notice() {
+                self.emit_event(RecorderEvent::SourceNotice(notice));
             }
             match read {
                 SourceRead::Ok if !(stopping && buffer.is_empty()) => {}

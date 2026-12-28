@@ -330,6 +330,13 @@ impl LiveEngines {
         options
             .extra
             .push(("input_mode".into(), input_mode(config.mode).into()));
+        // 自動で左右を分けて認識するとき、話者は声で決める。Web会議の PC の音には何人もの声が入り、
+        // 「チャンネル = 話者」では 1 人にまとまるため。「1 人 1 マイク」を選んだときはチャンネルで決める。
+        if options.diarization && config.mode == contract::RecognitionMode::Auto {
+            options
+                .extra
+                .push(("channel_diarization".into(), "1".into()));
+        }
         options
             .extra
             .push(("language".into(), config.language.clone()));
@@ -360,9 +367,11 @@ impl Microphone for DefaultMicrophone {
     }
 
     fn open_device(&self, device_id: Option<&str>) -> Result<Box<dyn audio::Source>, String> {
-        audio::MicSource::open(device_id)
-            .map(|mic| Box::new(mic) as Box<dyn audio::Source>)
-            .map_err(|e| e.to_string())
+        audio::open_input(device_id).map_err(|e| e.to_string())
+    }
+
+    fn meeting(&self) -> bool {
+        audio::loopback_supported()
     }
 
     fn devices(&self) -> Result<Vec<audio::InputDevice>, String> {

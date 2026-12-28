@@ -541,3 +541,119 @@ fn recording_can_be_paused_and_resumed_until_stopped() {
         Some(RejectCode::NoTargetSegment)
     );
 }
+
+/// Web会議を録れる環境のマイク（左右に別の大きさの音を出す）。開いた ID を覚える。
+struct MeetingMic(Mutex<Vec<Option<String>>>);
+
+impl Microphone for MeetingMic {
+    fn open(&self) -> Result<Box<dyn Source>, String> {
+        self.open_device(None)
+    }
+    fn open_device(&self, id: Option<&str>) -> Result<Box<dyn Source>, String> {
+        self.0.lock().unwrap().push(id.map(str::to_owned));
+        Ok(Box::new(Scripted {
+            remaining: RATE as usize,
+            stopped: false,
+            fail: Arc::default(),
+        }))
+    }
+    fn meeting(&self) -> bool {
+        true
+    }
+}
+
+/// 分けて受け取る認識器。セッションごとの入力の扱いと、チャンネル数を覚える。
+#[derive(Default)]
+struct SplitRecognizer {
+    next: Mutex<Option<String>>,
+    sessions: Mutex<Vec<Option<String>>>,
+    channels: AtomicUsize,
+}
+
+impl Recognizer for SplitRecognizer {
+    fn new_session(&self) -> Result<(), String> {
+        let next = self.next.lock().unwrap().take();
+        self.sessions.lock().unwrap().push(next);
+        Ok(())
+    }
+    fn set_next_input_mode(&self, mode: &str) {
+        *self.next.lock().unwrap() = Some(mode.to_owned());
+    }
+    fn keeps_channels(&self) -> bool {
+        true
+    }
+    fn feed(&self, _: Vec<f32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn feed_channels(&self, _: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.channels.store(channels.into(), Ordering::Release);
+        Ok(())
+    }
+    fn feed_live_channels(&self, pcm: Vec<f32>, channels: u16) -> Result<(), String> {
+        self.feed_channels(pcm, channels)
+    }
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 選んでいなければ Web会議を録り、左右を分けて認識する。録った後の認識し直しでも分ける。
+#[test]
+fn meeting_is_recorded_by_default_and_recognized_per_channel() {
+    let handle = CoreHandle::spawn(empty_core());
+    let rx = subscribe(&handle);
+    let recognizer = Arc::new(SplitRecognizer::default());
+    let microphone = Arc::new(MeetingMic(Mutex::default()));
+    let dir = temp_dir("meeting");
+    handle.attach(
+        Services {
+            recognizer: Some(Arc::clone(&recognizer) as Arc<dyn Recognizer>),
+            loader: Some(Arc::new(app_core::FileLoader)),
+            microphone: Some(Arc::clone(&microphone) as Arc<dyn Microphone>),
+            recording_dir: Some(dir.clone()),
+            ..Services::default()
+        },
+        EngineAvailability::Ready,
+    );
+    assert_eq!(
+        handle.execute(Command::StartRecording),
+        CommandResult::Accepted
+    );
+    progress_where(&handle, |s| {
+        s.recording.captured_until.is_some_and(|p| p.0 >= 15_000)
+    });
+    assert_eq!(
+        handle.execute(Command::StopRecording),
+        CommandResult::Accepted
+    );
+    status_where(&rx, |s| s.recording.state == RecordingState::Idle);
+    assert_eq!(
+        *microphone.0.lock().unwrap(),
+        [Some("meeting:default".to_owned())]
+    );
+    assert_eq!(recognizer.channels.load(Ordering::Acquire), 2);
+
+    // 録音の認識が終わってから、全体を認識し直す。
+    let started = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        handle.execute(Command::StartRecognition) == CommandResult::Accepted
+    });
+    assert!(started);
+    for _ in 0..200 {
+        if recognizer.sessions.lock().unwrap().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sessions = recognizer.sessions.lock().unwrap();
+    assert!(sessions.len() >= 2);
+    assert!(
+        sessions.iter().all(|m| m.as_deref() == Some("separate")),
+        "{sessions:?}"
+    );
+    drop(sessions);
+    let _ = std::fs::remove_dir_all(dir);
+}

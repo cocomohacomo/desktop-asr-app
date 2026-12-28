@@ -4,9 +4,10 @@
 //! 録音スレッドが [`Source::read`] で取り出す。ストリームは専用スレッドが持つ
 //! （ストリームが `Send` でない環境があるため）。
 
+use crate::host::{self, default_host};
 use crate::{
-    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, LOOPBACK_SUPPORTED, loopback_silence_deficit,
-    loopback_target,
+    InputDevice, LOOPBACK_DEFAULT, LOOPBACK_PREFIX, MIC_DEFAULT, MeetingInput, MeetingSource,
+    loopback_silence_deficit, loopback_target, meeting_targets,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -32,18 +33,66 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// ループバックで音が来ないとき、どれだけ遅れたら無音で埋めるか（届く間隔の揺らぎより長く）。
 const LOOPBACK_SLACK: Duration = Duration::from_millis(250);
 
+/// ループバックの音がこれだけ途切れたら、次に届いた音の前を無音で埋めて位置を合わせる。
+const LOOPBACK_IDLE: Duration = Duration::from_millis(100);
+
 /// 使える入力デバイスの一覧。ループバックを取れる OS では、PC の出力音（既定の出力と各出力デバイス）も並べる。
 pub fn input_devices() -> Result<Vec<InputDevice>, AudioError> {
     let mut devices = microphones()?;
-    if LOOPBACK_SUPPORTED {
-        devices.extend(loopback_devices());
+    if let Some(host) = host::loopback_host() {
+        devices.extend(loopback_devices(&host));
     }
     Ok(devices)
 }
 
+/// PC の出力音（ループバック）を取れるか。Windows（WASAPI）、macOS 14.6 以降（CoreAudio）、
+/// Linux は PulseAudio（PipeWire の互換を含む）が動いているとき。
+pub fn loopback_supported() -> bool {
+    host::loopback_available()
+}
+
+/// 入力を ID で開く。無し・[`MIC_DEFAULT`] は既定のマイク、`meeting:` は Web会議（マイクと PC の音）、
+/// それ以外は [`MicSource::open`] と同じ。
+pub fn open_input(id: Option<&str>) -> Result<Box<dyn Source>, AudioError> {
+    let id = id.filter(|id| *id != MIC_DEFAULT);
+    let Some((mic, output)) = id.and_then(meeting_targets) else {
+        return MicSource::open(id).map(|source| Box::new(source) as Box<dyn Source>);
+    };
+    let mic = meeting_input("マイク", mic.map(str::to_owned), None);
+    let output = meeting_input(
+        "PC の音",
+        output.map(|id| format!("{LOOPBACK_PREFIX}{id}")),
+        Some(LOOPBACK_DEFAULT),
+    );
+    MeetingSource::open(mic, output).map(|source| Box::new(source) as Box<dyn Source>)
+}
+
+/// Web会議の片側。選んだデバイス（無ければ `fallback`）を開き、途中で失ったら `fallback` でもよい。
+fn meeting_input(
+    label: &'static str,
+    chosen: Option<String>,
+    fallback: Option<&'static str>,
+) -> MeetingInput {
+    MeetingInput {
+        label,
+        required: chosen.is_some(),
+        open: Arc::new(move |again| {
+            let id = chosen.as_deref().or(fallback);
+            MicSource::open(id)
+                .or_else(|e| {
+                    if again && chosen.is_some() {
+                        MicSource::open(fallback)
+                    } else {
+                        Err(e)
+                    }
+                })
+                .map(|source| Box::new(source) as Box<dyn Source>)
+        }),
+    }
+}
+
 /// 出力デバイスを、その音を取る入力として並べる（先頭は既定の出力）。列挙に失敗しても空で返す（マイクは使える）。
-fn loopback_devices() -> Vec<InputDevice> {
-    let host = cpal::default_host();
+fn loopback_devices(host: &cpal::Host) -> Vec<InputDevice> {
     let default = host.default_output_device();
     let default_id = default.as_ref().and_then(|d| d.id().ok());
     let describe = |device: &cpal::Device| {
@@ -94,7 +143,7 @@ fn loopback_devices() -> Vec<InputDevice> {
 
 /// マイク（入力デバイス）の一覧。
 fn microphones() -> Result<Vec<InputDevice>, AudioError> {
-    let host = cpal::default_host();
+    let host = default_host();
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let devices = host
         .input_devices()
@@ -139,6 +188,8 @@ pub struct MicSource {
 struct LoopbackClock {
     started: Instant,
     emitted_frames: u64,
+    /// 最後に音が届いた時刻。
+    last_data: Instant,
     /// うち、デバイスから届いたフレーム数と、無音で埋めたフレーム数（診断用, S1-003）。
     device_frames: u64,
     synthetic_frames: u64,
@@ -196,7 +247,7 @@ impl MicSource {
                     Ok((stream, consumer, rate, channels, name)) => {
                         let _ = ready_tx.send(Ok((consumer, rate, channels, name)));
                         // 止める合図（または MicSource の破棄）まで、ストリームを生かしておく。
-                        let _ = stop_rx.recv();
+                        hold_stream(&stop_rx, device_id.as_deref(), &thread_shared);
                         drop(stream);
                     }
                     Err(e) => {
@@ -235,6 +286,7 @@ impl MicSource {
         let loopback = device_id_is_loopback.then(|| LoopbackClock {
             started: Instant::now(),
             emitted_frames: 0,
+            last_data: Instant::now(),
             device_frames: 0,
             synthetic_frames: 0,
         });
@@ -308,6 +360,25 @@ impl Source for MicSource {
                 + (self.reported_dropped_frames - dropped_before);
             clock.emitted_frames += got;
             clock.device_frames += got;
+            if got > 0 {
+                // 途切れた後の最初の音は、届いた時刻の位置に置く（無音で埋めるのを待っていた分だけ
+                // 早い位置に入り、同時に録るマイクとずれるのを防ぐ）。
+                if clock.last_data.elapsed() > LOOPBACK_IDLE {
+                    let late = loopback_silence_deficit(
+                        clock.started.elapsed(),
+                        self.rate,
+                        clock.emitted_frames,
+                        Duration::ZERO,
+                    )
+                    .min(u64::from(self.rate) * 2);
+                    if let Ok(samples) = usize::try_from(late * channels) {
+                        out.splice(before..before, std::iter::repeat_n(0.0, samples));
+                        clock.emitted_frames += late;
+                        clock.synthetic_frames += late;
+                    }
+                }
+                clock.last_data = Instant::now();
+            }
             // 止める合図の後は埋めない（停止の待ちのあいだに時間軸が伸びないよう、終端を固定する）。
             if got == 0 && !self.shared.stopped.load(Ordering::Acquire) {
                 // 何も再生していないあいだは届かないので、経過時間ぶんを無音で埋める（一度に最大 2 秒）。
@@ -379,7 +450,8 @@ impl MicSource {
 /// 同時に存在できる取得ワーカーの総数（起動中・稼働中・片付け中・orphanを含む）。
 /// orphanだけでなく通常稼働中のworkerも予約枠を占めるため、この名前で上限の意味を明確にする。
 /// 上限に達したら新しいデバイスを開かず、OS音声層の停滞でスレッド/streamが増え続けるのを防ぐ。
-const MAX_ACTIVE_CAPTURE_WORKERS: usize = 2;
+/// Web会議はマイクと PC の音で 2 つ使うので、前の録音の片付けと重なる分を合わせて 4 つまで。
+const MAX_ACTIVE_CAPTURE_WORKERS: usize = 4;
 
 /// 起動中・稼働中・片付け中の取得ワーカー数。起動枠の予約と解放は原子的に行う。
 static ACTIVE_CAPTURE_WORKERS: AtomicUsize = AtomicUsize::new(0);
@@ -458,13 +530,38 @@ fn join_within(worker: JoinHandle<()>, limit: Duration) {
     let _ = worker.join();
 }
 
+/// 止める合図までストリームを生かしておく。既定の出力の音を取っているとき、既定が替わったことを
+/// OS が知らせない環境（Linux）では見張り、替わったら失敗にして開き直させる。
+fn hold_stream(stop: &mpsc::Receiver<()>, device_id: Option<&str>, shared: &Shared) {
+    const WATCH: Duration = Duration::from_secs(1);
+    if !cfg!(target_os = "linux") || device_id != Some(LOOPBACK_DEFAULT) {
+        let _ = stop.recv();
+        return;
+    }
+    let host = host::loopback_host();
+    let current = || {
+        let device = host.as_ref()?.default_output_device()?;
+        device.id().ok()
+    };
+    let opened = current();
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(WATCH) {
+        if current() != opened {
+            if let Ok(mut failure) = shared.failure.lock() {
+                failure.get_or_insert_with(|| "音の出力先が替わりました".into());
+            }
+            let _ = stop.recv();
+            return;
+        }
+    }
+}
+
 type Opened = (cpal::Stream, rtrb::Consumer<f32>, u32, u16, String);
 
 fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, AudioError> {
-    let host = cpal::default_host();
     if let Some(target) = device_id.and_then(loopback_target) {
-        return open_loopback(&host, target, shared);
+        return open_loopback(target, shared);
     }
+    let host = default_host();
     let device = match device_id {
         Some(id) => {
             let id = id
@@ -485,16 +582,12 @@ fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, 
 }
 
 /// 出力デバイスの音を入力として開く（WASAPI は出力デバイスに入力ストリームを作るとループバックになる）。
-fn open_loopback(
-    host: &cpal::Host,
-    target: Option<&str>,
-    shared: &Arc<Shared>,
-) -> Result<Opened, AudioError> {
-    if !LOOPBACK_SUPPORTED {
+fn open_loopback(target: Option<&str>, shared: &Arc<Shared>) -> Result<Opened, AudioError> {
+    let Some(host) = host::loopback_host() else {
         return Err(AudioError::Device(
-            "この OS では PC の音を直接取れません。".into(),
+            "この PC では PC の音を直接取れません。".into(),
         ));
-    }
+    };
     let device = match target {
         Some(id) => {
             let id = id
@@ -512,6 +605,8 @@ fn open_loopback(
     let supported = device
         .default_output_config()
         .map_err(|e| AudioError::Device(format!("出力の形式を取得できません: {e}")))?;
+    let device = host::loopback_input(&host, &device)
+        .ok_or_else(|| AudioError::Device("出力の音を取る入力が見つかりません。".into()))?;
     start_stream(&device, supported, name, shared)
 }
 
@@ -522,7 +617,10 @@ fn start_stream(
     shared: &Arc<Shared>,
 ) -> Result<Opened, AudioError> {
     let format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
+    let mut config: cpal::StreamConfig = supported.into();
+    if let Some(frames) = host::buffer_frames(device, config.sample_rate) {
+        config.buffer_size = cpal::BufferSize::Fixed(frames);
+    }
     let rate = config.sample_rate;
     let channels = config.channels;
     if rate == 0 || channels == 0 || channels > 32 {
@@ -702,6 +800,7 @@ mod tests {
             loopback: Some(LoopbackClock {
                 started: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
                 emitted_frames: 0,
+                last_data: Instant::now(),
                 device_frames: 0,
                 synthetic_frames: 0,
             }),

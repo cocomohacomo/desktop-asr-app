@@ -20,6 +20,10 @@ rubato = "5.1"
 cpal = { version = "0.18", optional = true }
 rtrb = { version = "0.4", optional = true }
 
+# Linux の「PC の音」（出力のモニター）は ALSA では取れないので PulseAudio（PipeWire の互換を含む）で取る。
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
+
 [dev-dependencies]
 flac-codec = "1.3"
 

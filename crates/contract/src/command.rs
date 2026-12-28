@@ -241,7 +241,10 @@ pub enum Command {
     },
     /// 入力デバイスの一覧を取り直す（UX-06）。結果は `InputDevicesChanged`。
     RequestInputDevices,
-    /// 録音に使う入力デバイス（`null` は OS の既定）。アプリ共通の設定として保存し、次の録音から使う。
+    /// 録音に使う入力（`null` は標準。PC の音を取れる環境では Web会議、取れなければ OS の既定のマイク）。
+    /// 一覧の ID のほか、`mic:default`（既定のマイク）、`meeting:default`（Web会議。既定のマイクと既定の出力の
+    /// 音の両方）、`meeting:<マイクの ID>|<出力の ID>`（空なら既定。出力の ID は `loopback:` を除いたもの）を
+    /// 受け付ける。アプリ共通の設定として保存し、次の録音から使う。
     #[serde(rename_all = "camelCase")]
     SetInputDevice {
         device_id: Option<String>,

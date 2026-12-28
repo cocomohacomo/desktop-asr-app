@@ -6,7 +6,8 @@ import type { InputDeviceView } from "./InputDeviceView";
  */
 export type InputDevicesView = { devices: Array<InputDeviceView>, 
 /**
- * 選んだデバイスの ID。無しなら OS の既定を使う。
+ * 選んだ入力（`SetInputDevice` の ID）。無しなら標準（`loopback_supported` なら Web会議、
+ * そうでなければ OS の既定のマイク）。
  */
 selected: string | null, 
 /**
@@ -26,6 +27,6 @@ selectedChannels: Array<number> | null,
  */
 levelTest: boolean, 
 /**
- * この OS で PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無い。
+ * PC の出力音（ループバック）を取れるか。取れなければ一覧にループバックは無く、Web会議も選べない。
  */
 loopbackSupported: boolean, };

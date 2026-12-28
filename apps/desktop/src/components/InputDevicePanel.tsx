@@ -22,9 +22,12 @@ export interface InputDevicePanelProps {
 function LevelMeters({
   backend,
   channels,
+  names,
 }: {
   backend: Backend;
   channels: number[];
+  /** チャンネルの名前（無ければ番号）。 */
+  names?: string[];
 }) {
   const store = useStreamStore(backend);
   const levels = useStreamValue(store, (v) => v.inputLevels);
@@ -32,13 +35,14 @@ function LevelMeters({
     <ul className={styles.meters} aria-label="入力レベル">
       {channels.map((channel, i) => {
         const pct = Math.round((levels[i] ?? 0) * 100);
+        const name = names?.[i] ?? `ch ${channel + 1}`;
         return (
           <li key={channel} className={styles.meterRow}>
-            <span className={styles.meterLabel}>ch {channel + 1}</span>
+            <span className={styles.meterLabel}>{name}</span>
             <span
               className={styles.meter}
               role="meter"
-              aria-label={`ch ${channel + 1} の入力レベル`}
+              aria-label={`${name}の入力レベル`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={pct}
@@ -88,10 +92,12 @@ export function InputDevicePanel({
 
   const report = (result: CommandResult) =>
     setError(result.status === "rejected" ? result.message : null);
+  const meeting = kind === "meeting";
   const total = active?.channels ?? null;
   const selectedChannels = inputDevices?.selectedChannels ?? null;
-  const used =
-    selectedChannels ??
+  const used = meeting
+    ? [0, 1]
+    : selectedChannels ??
     (total !== null ? Array.from({ length: total }, (_, i) => i) : [0]);
 
   return (
@@ -122,6 +128,11 @@ export function InputDevicePanel({
           {active.name}: {shape(active.channels, active.sampleRate)}（認識は 16 kHz に変換）
         </p>
       )}
+      {meeting && (
+        <p className={styles.meta}>
+          左のチャンネルに自分のマイク、右に PC の音を分けて録り、別々に文字にします。話者は声で分けます。
+        </p>
+      )}
       {total !== null && total > 1 && (
         <fieldset className={styles.channels}>
           <legend className={styles.legend}>使うチャンネル</legend>
@@ -142,7 +153,7 @@ export function InputDevicePanel({
           ))}
         </fieldset>
       )}
-      {backend && kind === "mic" && (
+      {backend && kind !== "loopback" && (
         <div className={styles.row}>
           <Button
             aria-pressed={testing}
@@ -159,7 +170,13 @@ export function InputDevicePanel({
           </Button>
         </div>
       )}
-      {backend && testing && <LevelMeters backend={backend} channels={used} />}
+      {backend && testing && (
+        <LevelMeters
+          backend={backend}
+          channels={used}
+          names={meeting ? ["マイク", "PC の音"] : undefined}
+        />
+      )}
       <p className={styles.meta}>次の録音から使います。</p>
     </section>
   );
