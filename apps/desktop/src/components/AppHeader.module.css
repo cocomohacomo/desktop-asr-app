@@ -67,8 +67,15 @@
   white-space: nowrap;
 }
 
-/* 操作の名前を出す幅が足りなければ、題名より名前を優先する（題名はファイル名のヒントにも出る）。 */
+/* 幅が足りなければ、題名より操作を優先する（題名はファイル名のヒントにも出る）。 */
 .header:not([data-title="on"]) .projectTitle {
+  display: none;
+}
+
+/* さらに足りなければ、あまり使わない操作を「その他」へ移す（useHeaderLabels）。 */
+.header:is([data-more-level="1"], [data-more-level="2"], [data-more-level="3"]) [data-more="1"],
+.header:is([data-more-level="2"], [data-more-level="3"]) [data-more="2"],
+.header[data-more-level="3"] [data-more="3"] {
   display: none;
 }
 
@@ -82,17 +89,10 @@
   padding-right: 4px;
 }
 
+.header[data-title="compact"],
 .header[data-title="compact"] .title,
 .header[data-title="compact"] .scroller {
   gap: 4px;
-}
-
-.header[data-title="compact"]:not([data-command-labels="none"]) .scroller {
-  mask-image: none;
-}
-
-.header[data-title="compact"] button[aria-label]:not(:has(> [data-command-text="main"])) {
-  width: calc(25px + var(--icon-grow));
 }
 
 .save {

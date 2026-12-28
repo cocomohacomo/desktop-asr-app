@@ -39,25 +39,23 @@
   background: color-mix(in srgb, var(--state-recording) 14%, transparent);
 }
 
-/* 名前つき: アイコンと名前を 1 つの面で囲む。出すかどうかはヘッダーの幅で決まる。 */
+/* 名前つき: アイコンと名前を 1 つの正方形に近い面で囲む。アイコンが「中」以上のヘッダーで出す。 */
 .text {
   display: none;
-  font-size: 10px;
-  line-height: 12px;
+  font-size: calc(10px + var(--icon-grow) / 8);
+  line-height: 1.2;
   white-space: nowrap;
 }
 
-:global([data-command-labels="all"]) .button:has(.text),
-:global([data-command-labels="main"]) .button:has(> [data-command-text="main"]) {
+:global([data-command-labels="all"]) .button:has(.text) {
   flex-direction: column;
   gap: 2px;
   width: auto;
-  min-width: calc(34px + var(--icon-grow));
+  min-width: calc(36px + var(--icon-grow));
   height: calc(36px + var(--icon-grow));
-  padding: 0 4px;
+  padding: 0 3px;
 }
 
-:global([data-command-labels="all"]) .text,
-:global([data-command-labels="main"]) .text[data-command-text="main"] {
+:global([data-command-labels="all"]) .text {
   display: block;
 }

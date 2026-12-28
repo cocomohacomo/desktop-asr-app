@@ -7,10 +7,12 @@ export interface IconButtonProps
   icon: LucideIcon;
   /** 読み上げ・ツールチップの名前（必須）。 */
   label: string;
-  /** アイコンの下に出す短い名前（編集画面のヘッダーだけ。幅に応じて `useHeaderLabels` が出し分ける）。 */
+  /** ツールチップの 2 行目。初めての人に、押すと何が起きるかを伝える。 */
+  tip?: string;
+  /** アイコンの下に出す短い名前（編集画面のヘッダーだけ。アイコンの大きさに応じて `useHeaderLabels` が出し分ける）。 */
   text?: string;
-  /** 狭くなっても最後まで名前を残す主な操作。 */
-  main?: boolean;
+  /** ヘッダーの幅が足りないとき「その他」へ移す順（1 が最初）。 */
+  "data-more"?: number;
   /** 押した状態（切り替え）。 */
   pressed?: boolean;
   /** 枠つき（録音などの主な操作）。 */
@@ -23,8 +25,8 @@ export interface IconButtonProps
 export function IconButton({
   icon: Icon,
   label,
+  tip,
   text,
-  main = false,
   pressed,
   outlined = false,
   tone = "default",
@@ -49,12 +51,12 @@ export function IconButton({
       className={classes}
       aria-label={label}
       aria-pressed={pressed}
-      title={title ?? label}
+      title={title ?? (tip ? `${label}\n${tip}` : label)}
       {...rest}
     >
       <Icon size={size} strokeWidth={1.75} aria-hidden />
       {text && (
-        <span className={styles.text} data-command-text={main ? "main" : "sub"} aria-hidden="true">
+        <span className={styles.text} data-command-text="" aria-hidden="true">
           {text}
         </span>
       )}

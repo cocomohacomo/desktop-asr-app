@@ -29,7 +29,7 @@ export function appearanceAttrs(prefs: UiPrefs, dark = systemDark()) {
       "--type-heading": font(prefs.uiFont),
       "--type-body": font(prefs.bodyFont),
       "--type-body-size": `${prefs.bodySize}px`,
-      "--icon-scale": `${ICON_SIZES.find((s) => s.id === prefs.iconSize)?.scale ?? 1}`,
+      "--icon-scale": `${ICON_SIZES.find((s) => s.id === prefs.buttonSize)?.scale ?? 1}`,
     } as Record<string, string>,
   };
 }

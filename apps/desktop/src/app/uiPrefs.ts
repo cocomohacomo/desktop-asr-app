@@ -52,8 +52,8 @@ export interface UiPrefs {
   bodyFont: FontId;
   /** 本文の文字の大きさ（px）。 */
   bodySize: number;
-  /** 画面のアイコンの大きさ（録音の小窓は変えない）。 */
-  iconSize: IconSize;
+  /** 画面のボタンのアイコンの大きさ（録音の小窓は変えない）。「中」から操作の名前も出す。 */
+  buttonSize: IconSize;
   copy: CopyPrefs;
   assist: AssistPrefs;
   subtitle: SubtitlePrefs;
@@ -68,7 +68,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   uiFont: "noto",
   bodyFont: "noto",
   bodySize: 17,
-  iconSize: "small",
+  buttonSize: "medium",
   copy: { speaker: true, time: "none", joinSpeaker: true, blankLine: true, notes: true },
   assist: { pauseOnTyping: false, rewindSec: 2, slowRate: 0.75 },
   subtitle: { maxChars: 20, maxLines: 2, maxSeconds: 6 },
@@ -79,9 +79,9 @@ export const BODY_SIZE_MIN = 13;
 export const BODY_SIZE_MAX = 28;
 /** アイコンの大きさ。`scale` は「小」に対する倍率。 */
 export const ICON_SIZES: { id: IconSize; label: string; scale: number }[] = [
-  { id: "small", label: "小（標準）", scale: 1 },
-  { id: "medium", label: "中", scale: 1.25 },
-  { id: "large", label: "大", scale: 1.5 },
+  { id: "small", label: "小（アイコンだけ）", scale: 1 },
+  { id: "medium", label: "中（標準）", scale: 1.5 },
+  { id: "large", label: "大", scale: 2 },
 ];
 export const REWIND_CHOICES = [0, 1, 2, 3, 5] as const;
 export const SLOW_RATE_CHOICES = [0.5, 0.6, 0.75, 0.85] as const;
@@ -143,7 +143,8 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
     uiFont: oneOf(v.uiFont, fonts, d.uiFont),
     bodyFont: oneOf(v.bodyFont, fonts, d.bodyFont),
     bodySize: Math.round(num(v.bodySize, BODY_SIZE_MIN, BODY_SIZE_MAX, d.bodySize)),
-    iconSize: oneOf(v.iconSize, ICON_SIZES.map((s) => s.id), d.iconSize),
+    // 以前の `iconSize`（中が 1.25 倍、既定が小）は、大きさの意味が違うので引き継がない。
+    buttonSize: oneOf(v.buttonSize, ICON_SIZES.map((s) => s.id), d.buttonSize),
     copy: {
       speaker: bool(c.speaker, d.copy.speaker),
       time: oneOf(c.time, ["none", "start", "range"], d.copy.time),

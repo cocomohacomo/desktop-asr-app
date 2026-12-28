@@ -423,15 +423,15 @@ function PrefSections({ displayRows }: { displayRows: ReactNode }) {
           }
         />
         <Row
-          label="アイコンの大きさ"
-          htmlFor="icon-size"
-          desc="編集画面の上部のボタンなど、画面のアイコン全体。録音のミニウィンドウは変わりません。"
+          label="ボタンの大きさ"
+          htmlFor="button-size"
+          desc="「中」と「大」では、編集画面の上部のボタンに名前も出ます。録音のミニウィンドウは変わりません。"
           control={
             <select
-              id="icon-size"
+              id="button-size"
               className={styles.select}
-              value={prefs.iconSize}
-              onChange={(e) => updateUiPrefs({ iconSize: e.target.value as IconSize })}
+              value={prefs.buttonSize}
+              onChange={(e) => updateUiPrefs({ buttonSize: e.target.value as IconSize })}
             >
               {ICON_SIZES.map((size) => (
                 <option key={size.id} value={size.id}>

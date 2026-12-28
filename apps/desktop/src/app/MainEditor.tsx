@@ -832,6 +832,9 @@ export function MainEditor({
     runShortcut(decision.action);
   };
 
+  const openMiniWindow =
+    backend.openRecorderWindow && (() => void backend.openRecorderWindow?.());
+
   return (
     <ShortcutBindingsContext.Provider value={bindings}>
       <div className={styles.shell}>
@@ -848,6 +851,7 @@ export function MainEditor({
           saving={saving}
           readOnly={readOnly}
           searchOpen={find.open}
+          onOpenMiniWindow={openMiniWindow}
           controls={
             <EditorHeaderControls
               recording={recording}
@@ -866,9 +870,7 @@ export function MainEditor({
               bindings={bindings}
               run={runAfterDrafts}
               onStartRecording={startRecording}
-              onOpenMiniWindow={
-                backend.openRecorderWindow && (() => void backend.openRecorderWindow?.())
-              }
+              onOpenMiniWindow={openMiniWindow}
               onTogglePlay={() => playback.togglePlay()}
               onSeekBy={playback.seekBy}
               onSetPoint={(point) => void playback.setLoopPoint(point)}

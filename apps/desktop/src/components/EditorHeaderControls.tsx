@@ -63,17 +63,17 @@ export function EditorHeaderControls({
     <>
       <IconButton
         icon={recording ? Square : Mic}
-          text={recording ? "録音停止" : "録音"} main
-        label={withKey(
+        text={recording ? "録音停止" : "録音"}
+        label={withKey(recording ? "録音を止める" : "録音を始める", bindings.toggleRecording[0])}
+        tip={
           recording
-            ? "録音を止める（止めた後は新しい文書で録音します。続けて録るには一時停止）"
-            : `${hasContent ? "新しい文書で" : ""}録音を始める（${
-                activeSource(inputDevices).kind === "loopback"
-                  ? "PC の音"
-                  : "マイク"
-              }）`,
-          bindings.toggleRecording[0],
-        )}
+            ? "録音を終えます。次の録音は新しい文書になるので、続けて録るときは「一時停止」を使います。"
+            : `${
+                activeSource(inputDevices).kind === "loopback" ? "PC で鳴っている音" : "マイクの音"
+              }を録りながら、話した内容を文字にします。${
+                hasContent ? "今の文書とは別の、新しい文書に録ります。" : ""
+              }`
+        }
         tone="recording"
         pressed={recording}
         disabled={readOnly || (!recording && (asrRunning || saving))}
@@ -85,8 +85,13 @@ export function EditorHeaderControls({
       {recording && (
         <IconButton
           icon={paused ? Play : Pause}
-          text={paused ? "録音再開" : "一時停止"} main
+          text={paused ? "録音再開" : "録音休止"}
           label={withKey(paused ? "録音を再開する" : "録音を一時停止する", bindings.pauseRecording[0])}
+          tip={
+            paused
+              ? "同じ文書に、続きから録音します。"
+              : "録音を休みます。再開すると、同じ文書に続けて録れます。"
+          }
           tone="recording"
           pressed={paused}
           disabled={paused && waitingDevice}
@@ -101,7 +106,9 @@ export function EditorHeaderControls({
         <IconButton
           icon={PictureInPicture2}
           text="ミニ画面"
-          label={withKey("録音のミニウィンドウを開く（常に手前に表示）", bindings.openMiniWindow[0])}
+          data-more={3}
+          label={withKey("録音のミニウィンドウを開く", bindings.openMiniWindow[0])}
+          tip="ほかのアプリの手前に、録音時間と文字を見せる小さな窓を出します。録音中は自動で出ます。"
           onClick={onOpenMiniWindow}
         />
       )}
