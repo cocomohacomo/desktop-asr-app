@@ -202,7 +202,6 @@ impl TranscriptDocument {
         struct Acc {
             has_segments: bool,
             speakers: Vec<SpeakerId>,
-            speaker_set: HashSet<SpeakerId>,
             has_unassigned: bool,
         }
         let mut acc: Vec<Acc> = std::iter::repeat_with(Acc::default)
@@ -233,7 +232,7 @@ impl TranscriptDocument {
                 a.has_segments = true;
                 a.has_unassigned |= has_unassigned;
                 for speaker in &speakers {
-                    if a.speaker_set.insert(*speaker) {
+                    if !a.speakers.contains(speaker) {
                         a.speakers.push(*speaker);
                     }
                 }
@@ -290,12 +289,11 @@ pub struct ChunkSummary {
 fn add_speakers(segment: &Segment, speakers: &mut Vec<SpeakerId>) -> bool {
     let mut has_unassigned = false;
     let mut previous = None;
-    let mut seen = HashSet::new();
     for c in segment.chars() {
         match c.speaker {
             // ほとんどの文字は前の文字と同じ話者。
             Some(speaker) if previous != Some(speaker) => {
-                if seen.insert(speaker) {
+                if !speakers.contains(&speaker) {
                     speakers.push(speaker);
                 }
                 previous = Some(speaker);

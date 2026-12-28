@@ -311,8 +311,7 @@ pub(crate) fn from_files(
         return reference("サンプルレートが 0 です。");
     };
 
-    // Consume each DTO collection as soon as its domain representation is built.
-    // This shortens the overlap between large serialized data and the final document.
+    // 変換し終えたものから手放す。
     let DocumentFiles {
         chunks: chunks_file,
         transcript: transcript_file,

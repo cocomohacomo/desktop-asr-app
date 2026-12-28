@@ -11,45 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-/// Stable file identity captured without retaining an OS handle.
-/// A retained handle can prevent Media Foundation from opening the same temp file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    volume: u64,
-    index: u64,
-}
-
-#[cfg(unix)]
-fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
-    Some(FileIdentity {
-        volume: metadata.dev(),
-        index: metadata.ino(),
-    })
-}
-
-#[cfg(windows)]
-fn identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
-    use std::os::windows::fs::MetadataExt;
-    // Rust 1.85 の MetadataExt で安定して取得できる作成時刻を識別子に使う。
-    // 一時ファイルは create_new で作るため、通常の置換では作成時刻が変わる。
-    let created = metadata.creation_time();
-    (created != 0).then_some(FileIdentity {
-        volume: 0,
-        index: created,
-    })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn identity(_: &std::fs::Metadata) -> Option<FileIdentity> {
-    None
-}
-
-fn path_identity(path: &Path) -> Option<FileIdentity> {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|metadata| identity(&metadata))
-}
+use same_file::Handle;
 
 /// 名前がたまたま重なったときに試す回数。
 const ATTEMPTS: u32 = 16;
@@ -57,9 +19,28 @@ const ATTEMPTS: u32 = 16;
 /// 自分で作った一時ファイル。落とすと消える。
 struct Temp {
     path: PathBuf,
-    /// 作成時に記録した識別情報。OSハンドルは保持しない（Media Foundationと競合させない）。
+    /// 作ったファイル。開いたままなので、番号がほかのファイルに使い回されない。作成日時では見分けられない
+    /// （Windows は、消してすぐ同じ名前で作ったファイルに、前の作成日時を引き継ぐ）。
     /// ファイルの番号が当てにならない保存先では None（確かめない）。
-    made: Option<FileIdentity>,
+    made: Option<Handle>,
+}
+
+/// 書き込みの妨げにならない、見分けるためだけの 2 つ目の口。
+#[cfg(windows)]
+fn observe(_: &File, path: &Path) -> io::Result<Handle> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // AAC の変換器（Media Foundation）は、書き込みで開いている相手がいると開けない。属性を読むだけの
+    // 口なら妨げないので、残すのはこれだけにし、書くための口は `write` に渡して閉じさせる。
+    let file = OpenOptions::new()
+        .access_mode(0x80)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .open(path)?;
+    Handle::from_file(file)
+}
+
+#[cfg(not(windows))]
+fn observe(file: &File, _: &Path) -> io::Result<Handle> {
+    Handle::from_file(file.try_clone()?)
 }
 
 impl Temp {
@@ -73,13 +54,10 @@ impl Temp {
             let temp = dir.join(format!(".vdoc-write-{:016x}.tmp", tag()));
             match OpenOptions::new().write(true).create_new(true).open(&temp) {
                 Ok(file) => {
-                    // ファイルの番号を記録するが、識別用ハンドルは残さない。
-                    // Media Foundation は同じ一時ファイルを自分で開くため、ハンドル保持は共有違反になる。
-                    let made = file
-                        .metadata()
+                    // 同じファイルの番号が 2 度とも同じに読めるときだけ、番号を当てにする。
+                    let made = observe(&file, &temp)
                         .ok()
-                        .and_then(|metadata| identity(&metadata))
-                        .filter(|made| path_identity(&temp) == Some(*made));
+                        .filter(|made| Handle::from_path(&temp).is_ok_and(|now| now == *made));
                     return Ok((Self { path: temp, made }, file));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && tried < ATTEMPTS => tried += 1,
@@ -90,30 +68,26 @@ impl Temp {
 
     /// 書いた大きさ（調べられなければ 0）。
     fn written(&self) -> u64 {
-        match (self.made, std::fs::metadata(&self.path)) {
-            (Some(made), Ok(metadata)) if identity(&metadata) == Some(made) => metadata.len(),
-            (None, Ok(metadata)) => metadata.len(),
-            _ => 0,
-        }
+        let size = match &self.made {
+            Some(made) => made.as_file().metadata(),
+            None => std::fs::metadata(&self.path),
+        };
+        size.map_or(0, |m| m.len())
     }
 
     /// `file` が、自分の作ったファイル。確かめられない保存先では None。
-    fn is_mine(&self, file: &File) -> Option<bool> {
-        let made = self.made?;
-        Some(
-            file.metadata()
-                .ok()
-                .and_then(|metadata| identity(&metadata))
-                == Some(made),
-        )
+    fn is_mine(&self, file: io::Result<Handle>) -> Option<bool> {
+        let made = self.made.as_ref()?;
+        Some(file.is_ok_and(|now| now == *made))
     }
 
     /// 書いたものをディスクに残す。ほかのファイルに置き換わっていたら断る。
     fn sync(&self) -> io::Result<()> {
         let file = OpenOptions::new().write(true).open(&self.path)?;
-        // 開いたファイル自身の識別を確認してから同期する。パスの再解決による取り違えを避ける。
-        if self.is_mine(&file).unwrap_or(true) {
-            file.sync_all()
+        file.sync_all()?;
+        // 番号の当てにならない保存先でも、保存はできるようにする。
+        if self.is_mine(Handle::from_file(file)).unwrap_or(true) {
+            Ok(())
         } else {
             Err(io::Error::other(
                 "書いている間に、一時ファイルがほかのファイルに置き換えられました",
@@ -125,7 +99,7 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         // 置き換えた後は、もう無い。ほかのファイルに置き換わっていたら、また確かめられなければ残す。
-        if self.made.is_some() && path_identity(&self.path) == self.made {
+        if self.is_mine(Handle::from_path(&self.path)) == Some(true) {
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -204,24 +178,22 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 見分けるための口を残したままでも、ほかを締め出して開く相手（Media Foundation）を妨げない。
     #[cfg(windows)]
     #[test]
-    fn aac_can_open_the_temp_file_without_a_retained_identity_handle() {
+    fn a_writer_that_shares_nothing_can_open_the_temporary_file() {
         use std::os::windows::fs::OpenOptionsExt;
 
-        let dir = scratch("aac-share");
-        let (temp, file) = Temp::beside(&dir.join("out.m4a"), || 1).unwrap();
-        drop(file);
-        // Media Foundation opens the path itself. An identity-only handle must not
-        // remain open and block a writer that requests exclusive sharing.
-        let writer = OpenOptions::new()
-            .write(true)
-            .share_mode(0)
-            .open(&temp.path)
-            .expect("一時ファイルを排他的に開ける");
-        drop(writer);
-        drop(temp);
-        assert_eq!(count(&dir), 0);
+        let dir = scratch("exclusive");
+        let path = dir.join("out.m4a");
+        replace_with(&path, |file, temp| {
+            drop(file);
+            let mut writer = OpenOptions::new().write(true).share_mode(0).open(temp)?;
+            writer.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(count(&dir), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
