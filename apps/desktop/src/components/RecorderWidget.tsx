@@ -1,10 +1,10 @@
-import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AppWindow, Mic, MonitorSpeaker, Pause, Play, Square, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Backend } from "../backend/index.ts";
 import { formatShort } from "../app/format.ts";
 import { useDocumentSession } from "../app/useDocumentSession.ts";
 import { useStreamStore, useStreamValue } from "../app/useStreamVisuals.ts";
-import { latestLine, recordingActive, recordingWord } from "../app/windowStatus.ts";
+import { confirmedLines, recordingActive, recordingWord } from "../app/windowStatus.ts";
 import { activeSource } from "./RecordingSourcePicker.tsx";
 import styles from "./RecorderWidget.module.css";
 
@@ -13,7 +13,8 @@ export interface RecorderWidgetProps {
 }
 
 /**
- * 録音のミニウィンドウ（常に手前の小窓）。録音・停止、録音時間、最新の 1 行を見せる。
+ * 録音のミニウィンドウ（常に手前の、枠の無い小窓）。録音・停止、録音時間、確定した文を 3 行見せ、
+ * 前の文はスクロールで読める。録音中は閉じられない。
  * 主のウィンドウとは別に購読する（同じコアの状態が届く）。
  */
 export function RecorderWidget({ backend }: RecorderWidgetProps) {
@@ -21,6 +22,9 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const stream = useStreamStore(backend);
   const capturedUntil = useStreamValue(stream, (v) => v.capturedUntil);
   const [error, setError] = useState<string | null>(null);
+  const linesRef = useRef<HTMLDivElement>(null);
+  // 末尾を見ている間だけ、新しい文へ送る（前の文を読み返しているときは動かさない）。
+  const atEnd = useRef(true);
 
   useEffect(() => {
     // 音源（マイク / PC の音）の表示に使う。
@@ -39,8 +43,13 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
   const rate = session.document?.audio?.sampleRate ?? 16_000;
   const source = activeSource(session.inputDevices);
   const loopback = source.kind === "loopback";
-  const line = latestLine(session.document, session.partial);
+  const lines = useMemo(() => confirmedLines(session.document), [session.document]);
   const readOnly = Boolean(session.project?.readOnly);
+
+  useLayoutEffect(() => {
+    const el = linesRef.current;
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [lines, error]);
 
   const report = (result: Awaited<ReturnType<typeof session.run>>) => {
     if (result.status !== "rejected") return false;
@@ -77,7 +86,14 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
       className={[styles.widget, active ? styles.active : ""].join(" ")}
       data-state={state}
     >
-      <div className={styles.row}>
+      <div
+        className={styles.row}
+        // 枠と題名が無いので、この段をつかんで窓を動かす。
+        onPointerDown={(e) => {
+          if (e.button !== 0 || (e.target as Element).closest("button")) return;
+          void backend.dragRecorderWindow?.();
+        }}
+      >
         <button
           type="button"
           className={[styles.record, recording ? styles.stop : ""].join(" ")}
@@ -129,21 +145,43 @@ export function RecorderWidget({ backend }: RecorderWidgetProps) {
             <AppWindow size={16} />
           </button>
         )}
+        {!active && backend.closeRecorderWindow && (
+          <button
+            type="button"
+            className={styles.icon}
+            onClick={() => void backend.closeRecorderWindow?.()}
+            aria-label="ミニウィンドウを閉じる"
+            title="ミニウィンドウを閉じる"
+          >
+            <X size={16} />
+          </button>
+        )}
       </div>
-      <p
-        className={[styles.line, line?.pending ? styles.pending : ""].join(" ")}
-        // 確定前の文は細かく変わるので読み上げない（確定した 1 行だけ読む）。
-        aria-live={line?.pending ? "off" : "polite"}
-        title={line?.text}
+      <div
+        ref={linesRef}
+        className={styles.lines}
+        role="log"
+        aria-label="確定した文字"
+        tabIndex={0}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+        }}
       >
-        <span className={styles.lineText} dir="ltr">
-          {error ??
-            line?.text ??
-            (active
-              ? "話し始めると、ここに文字が出ます。"
-              : "録音を始めると、ここに最新の 1 行が出ます。")}
-        </span>
-      </p>
+        {error ? (
+          <p className={styles.error} role="alert">
+            {error}
+          </p>
+        ) : lines.length > 0 ? (
+          lines.map((line) => <p key={line.id}>{line.text}</p>)
+        ) : (
+          <p className={styles.empty}>
+            {active
+              ? "話した内容が決まると、ここに文字が出ます。"
+              : "録音を始めると、ここに文字が出ます。"}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

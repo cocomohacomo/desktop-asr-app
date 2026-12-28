@@ -5,7 +5,7 @@ import {
   batchFinishMessage,
   batchFinished,
   closeBlockers,
-  latestLine,
+  confirmedLines,
   taskbarStatus,
 } from "./windowStatus.ts";
 
@@ -59,16 +59,18 @@ const recording = (state: StatusView["recording"]["state"]): StatusView => ({
   recording: { state, persistence: "ok" },
 });
 
-describe("latestLine", () => {
-  it("Partial があればそれを確定前として出す", () => {
-    const partial = { jobId: "j", generation: 1, anchorAfterSegmentId: null, text: " 今日は ", others: [] };
-    expect(latestLine(doc([["前の文。", RATE]]), partial)).toEqual({ text: "今日は", pending: true });
+describe("confirmedLines", () => {
+  it("確定した文を時刻の順に並べ、空の発話は除く", () => {
+    const d = doc([["二番目。", RATE * 3], ["一番目。", RATE * 2], ["  ", RATE * 9]]);
+    expect(confirmedLines(d).map((l) => l.text)).toEqual(["一番目。", "二番目。"]);
+    expect(confirmedLines(null)).toEqual([]);
   });
 
-  it("無ければ最後に終わった確定の発話（空の発話は飛ばす）", () => {
-    const d = doc([["二番目。", RATE * 3], ["一番目。", RATE * 2], ["  ", RATE * 9]]);
-    expect(latestLine(d, null)).toEqual({ text: "二番目。", pending: false });
-    expect(latestLine(null, null)).toBeNull();
+  it("長い録音では新しい文だけを残す", () => {
+    const d = doc(Array.from({ length: 500 }, (_, i): [string, number] => [`${i}`, RATE * i]));
+    const lines = confirmedLines(d);
+    expect(lines).toHaveLength(200);
+    expect(lines.at(-1)?.text).toBe("499");
   });
 });
 

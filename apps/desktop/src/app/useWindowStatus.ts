@@ -2,7 +2,7 @@
 import type { BatchView, StatusView } from "@desktop-asr/contract";
 import { useEffect, useRef } from "react";
 import type { Backend } from "../backend/index.ts";
-import { batchFinishMessage, batchFinished, taskbarStatus } from "./windowStatus.ts";
+import { batchFinishMessage, batchFinished, recordingActive, taskbarStatus } from "./windowStatus.ts";
 
 export interface WindowStatusInput {
   status: StatusView | null;
@@ -50,6 +50,15 @@ export function useWindowStatus(
     },
     [backend],
   );
+
+  // 録音中（一時停止を含む）はミニウィンドウを出したままにする。始められずに終わる録音では出さない。
+  const state = status?.recording.state ?? "idle";
+  const showRecorder =
+    state === "starting" ? null : recordingActive(state);
+  useEffect(() => {
+    if (showRecorder === null) return;
+    void backend.keepRecorderWindow?.(showRecorder).catch(() => {});
+  }, [backend, showRecorder]);
 
   const previousBatch = useRef<BatchView | null>(null);
   useEffect(() => {

@@ -3,33 +3,22 @@ import type {
   BatchJobState,
   BatchView,
   DocumentView,
-  PartialView,
   RecordingState,
   StatusView,
 } from "@desktop-asr/contract";
 import type { TaskbarStatus } from "../backend/Backend.ts";
 import { formatShort } from "./format.ts";
 
-/** 最新の 1 行（認識中の Partial があればそれ、無ければ最後に確定した発話）。 */
-export interface LatestLine {
-  text: string;
-  /** 確定前（Partial）。 */
-  pending: boolean;
-}
+/** ミニウィンドウに残す確定文の数（長い録音で画面を重くしない）。 */
+const RECENT_LINES = 200;
 
-export function latestLine(
-  document: DocumentView | null,
-  partial: PartialView | null,
-): LatestLine | null {
-  const draft = partial?.text.trim();
-  if (draft) return { text: draft, pending: true };
-  const segments = document?.segments ?? [];
-  let last: (typeof segments)[number] | null = null;
-  for (const segment of segments) {
-    if (!segment.text.trim()) continue;
-    if (!last || segment.end >= last.end) last = segment;
-  }
-  return last ? { text: last.text.trim(), pending: false } : null;
+/** 確定した文を古い順に（空の発話は除き、新しいものから `RECENT_LINES` 件まで）。 */
+export function confirmedLines(document: DocumentView | null): { id: string; text: string }[] {
+  return (document?.segments ?? [])
+    .filter((segment) => segment.text.trim())
+    .sort((a, b) => a.end - b.end)
+    .slice(-RECENT_LINES)
+    .map(({ id, text }) => ({ id, text: text.trim() }));
 }
 
 /** 録音が動いている（始めている・止めている途中を含む）。 */

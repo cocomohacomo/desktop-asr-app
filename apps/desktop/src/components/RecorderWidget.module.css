@@ -5,15 +5,18 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  box-sizing: border-box;
   height: 100%;
   padding: var(--space-3);
-  background: var(--bg-panel);
-  border-top: 3px solid var(--border-subtle);
+  /* 窓そのものは透明。角の丸い、少し透ける面だけを見せる。 */
+  background: color-mix(in srgb, var(--bg-panel) 90%, transparent);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
   overflow: hidden;
 }
 
 .active {
-  border-top-color: var(--state-recording);
+  border-color: var(--state-recording);
 }
 
 .row {
@@ -21,6 +24,8 @@
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
+  cursor: move;
+  user-select: none;
 }
 
 .record {
@@ -125,28 +130,27 @@
   background: var(--bg-hover);
 }
 
-.line {
-  margin: 0;
-  padding: 6px var(--space-2);
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+/* 確定した文を 3 行ぶんの高さで見せ、はみ出した分はスクロールする。 */
+.lines {
+  flex: 1 1 auto;
+  min-height: calc(3 * 1.5 * 14px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--text-primary);
   font-size: 14px;
   line-height: 1.5;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  direction: rtl;
-  text-align: left;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
 }
 
-/* 長い行は末尾（最新の語）を見せる: 枠を rtl にして省略を左へ寄せ、中身は ltr に隔離して並びを保つ。 */
-.lineText {
-  unicode-bidi: isolate;
-  direction: ltr;
+.lines p {
+  margin: 0;
 }
 
-.pending {
-  color: var(--state-partial);
-  font-style: italic;
+.lines .empty {
+  color: var(--text-secondary);
+}
+
+.lines .error {
+  color: var(--state-error);
 }

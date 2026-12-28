@@ -237,6 +237,12 @@ body {
   background: var(--bg-canvas);
 }
 
+/* 録音のミニウィンドウは窓ごと透明にし、部品が描く面だけを見せる。 */
+:root[data-window="recorder"],
+:root[data-window="recorder"] body {
+  background: transparent;
+}
+
 button {
   font: inherit;
 }

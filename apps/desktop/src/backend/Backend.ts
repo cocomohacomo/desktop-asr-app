@@ -119,6 +119,10 @@ export interface Backend {
   showMainWindow?(): Promise<void>;
   /** ミニウィンドウを閉じる（ミニウィンドウから）。 */
   closeRecorderWindow?(): Promise<void>;
+  /** 録音中はミニウィンドウを必ず出す。終わったら（`false`）、自動で出した窓だけを閉じる。 */
+  keepRecorderWindow?(recording: boolean): Promise<void>;
+  /** ミニウィンドウを動かし始める（ミニウィンドウから、押している間）。 */
+  dragRecorderWindow?(): Promise<void>;
   /** 主のウィンドウの題とタスクバーの進み具合を変える。 */
   setTaskbarStatus?(status: TaskbarStatus): Promise<void>;
   /**

@@ -927,11 +927,8 @@ pub fn run() {
             app.manage(hung_page::HungPage::default());
             hung_page::watch_recording(app.handle(), &core);
             app.manage(CoreState(Arc::new(core)));
-            app.manage(window_ui::WebviewData(
-                portable.as_ref().map(|dir| dir.join("webview")),
-            ));
+            window_ui::manage(app, portable.as_ref().map(|dir| dir.join("webview")));
             app.manage(export_file::ExportGrants::default());
-            app.manage(window_ui::CloseGuard::default());
             // 画面はコアの状態を使うので、すべて用意してから作る。
             open_main_window(app.handle())?;
             startup::mark("画面の枠");
@@ -954,6 +951,8 @@ pub fn run() {
             window_ui::open_recorder_window,
             window_ui::show_main_window,
             window_ui::close_recorder_window,
+            window_ui::keep_recorder_window,
+            window_ui::drag_recorder_window,
             window_ui::set_taskbar_status,
             window_ui::notify,
             window_ui::set_close_guard,

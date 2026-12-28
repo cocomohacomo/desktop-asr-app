@@ -5,11 +5,13 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 use tauri_plugin_notification::NotificationExt;
 
@@ -64,10 +66,22 @@ pub fn confirm_close(app: AppHandle, guard: State<'_, CloseGuard>) -> Result<(),
 /// ウィンドウのイベント: 主のウィンドウを閉じる前に画面へ確認を頼み、閉じたらミニウィンドウも閉じる
 /// （ミニウィンドウだけが残って録音が続くことがないように）。
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    if window.label() == RECORDER {
+        let recorder = app.state::<RecorderWindow>();
+        match event {
+            // 録音中であることが見えなくならないように、録音が終わるまで閉じない。
+            WindowEvent::CloseRequested { api, .. } if recorder.pinned.load(Ordering::Acquire) => {
+                api.prevent_close();
+            }
+            WindowEvent::Moved(at) => *locked(&recorder.position) = Some(*at),
+            _ => {}
+        }
+        return;
+    }
     if window.label() != MAIN {
         return;
     }
-    let app = window.app_handle();
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             let guard = app.state::<CloseGuard>();
@@ -79,6 +93,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             }
         }
         WindowEvent::Destroyed => {
+            app.state::<RecorderWindow>()
+                .pinned
+                .store(false, Ordering::Release);
             if let Some(recorder) = app.get_webview_window(RECORDER) {
                 let _ = recorder.destroy();
             }
@@ -90,30 +107,164 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 /// 持ち運び版のウェブビューのデータの置き場（主のウィンドウと同じにする）。
 pub struct WebviewData(pub Option<PathBuf>);
 
-/// 録音のミニウィンドウを開く（開いていれば前へ出す）。常に手前に表示する小さな窓。
+/// ミニウィンドウを画面の端から離す幅（論理ピクセル）。
+const RECORDER_MARGIN: f64 = 16.0;
+
+/// ウィンドウまわりの状態を用意する。
+pub fn manage(app: &impl Manager<Wry>, webview_data: Option<PathBuf>) {
+    app.manage(WebviewData(webview_data));
+    app.manage(CloseGuard::default());
+    app.manage(RecorderWindow::default());
+}
+
+/// 録音のミニウィンドウの状態。
+#[derive(Default)]
+pub struct RecorderWindow {
+    /// 録音中: 閉じさせない。
+    pinned: AtomicBool,
+    /// 録音が始まって自動で出した（録音が終わったら閉じる）。
+    opened_by_recording: AtomicBool,
+    /// 利用者が最後に置いた位置。次に出すときも同じ所に出す。
+    position: Mutex<Option<PhysicalPosition<i32>>>,
+    /// 開く・閉じるを順に行う（ウィンドウのイベントを受ける主のスレッドでは取らない）。
+    turn: Mutex<()>,
+}
+
+/// 録音のミニウィンドウを開く（開いていれば見えるようにする）。常に手前に表示する小さな窓。
 ///
 /// `async` にするのは必須。同期のコマンドでウィンドウを作ると Windows では主のスレッドと
 /// 取り合いになり、ミニウィンドウが白いまま（`about:blank`）止まる（Tauri の既知の制約）。
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
 pub async fn open_recorder_window(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<RecorderWindow>();
+    let _turn = locked(&state.turn);
+    // 利用者が自分で開いた窓は、録音が終わっても閉じない。
+    state.opened_by_recording.store(false, Ordering::Release);
+    show_recorder(&app, &state).map(|_| ())
+}
+
+/// 録音中はミニウィンドウを必ず出しておく。終わったら、自動で出した窓だけを閉じる。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub async fn keep_recorder_window(app: AppHandle, recording: bool) -> Result<(), String> {
+    let state = app.state::<RecorderWindow>();
+    let _turn = locked(&state.turn);
+    state.pinned.store(recording, Ordering::Release);
+    if recording {
+        if show_recorder(&app, &state)? {
+            state.opened_by_recording.store(true, Ordering::Release);
+        }
+        return Ok(());
+    }
+    if !state.opened_by_recording.swap(false, Ordering::AcqRel) {
+        return Ok(());
+    }
+    match app.get_webview_window(RECORDER) {
+        Some(window) => window.close().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// ミニウィンドウを見えるようにする。新しく作ったら `true`。
+fn show_recorder(app: &AppHandle, state: &RecorderWindow) -> Result<bool, String> {
     // キーボードのフォーカスは主のウィンドウに残す（常に手前の小窓が入力を奪うと、本文に打てない）。
     if let Some(window) = app.get_webview_window(RECORDER) {
         let _ = window.unminimize();
-        return window.show().map_err(|e| e.to_string());
+        return window.show().map(|()| false).map_err(|e| e.to_string());
     }
+    let last = *locked(&state.position);
+    // 枠・題名・影の無い透明な窓に、画面側が角の丸い面だけを描く。
     let mut builder =
-        WebviewWindowBuilder::new(&app, RECORDER, WebviewUrl::App("index.html".into()))
+        WebviewWindowBuilder::new(app, RECORDER, WebviewUrl::App("index.html".into()))
             .title("録音 — VDoc Studio")
-            .inner_size(380.0, 128.0)
-            .min_inner_size(300.0, 120.0)
+            .inner_size(380.0, 142.0)
+            .min_inner_size(300.0, 142.0)
             .always_on_top(true)
+            .decorations(false)
+            .shadow(false)
             .maximizable(false)
+            .minimizable(false)
+            .skip_taskbar(true)
             .focused(false);
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(true);
+    }
     if let Some(dir) = app.state::<WebviewData>().0.as_ref() {
         builder = builder.data_directory(dir.clone());
     }
-    builder.build().map(|_| ()).map_err(|e| e.to_string())
+    let window = builder.build().map_err(|e| e.to_string())?;
+    // 中身を描く前（透明なうち）に置き場所を決める。決められない環境では OS に任せる。
+    if let Some(at) = recorder_position(app, &window, last) {
+        let _ = window.set_position(at);
+    }
+    Ok(true)
+}
+
+/// 前に置いた位置（今の画面に収まるとき）、無ければ主のウィンドウがある画面の右下。
+fn recorder_position(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    last: Option<PhysicalPosition<i32>>,
+) -> Option<PhysicalPosition<i32>> {
+    let size = window.outer_size().ok()?;
+    if let Some(at) = last
+        && window
+            .available_monitors()
+            .ok()?
+            .iter()
+            .any(|m| fits(m.work_area(), at, size))
+    {
+        return Some(at);
+    }
+    let monitor = app.get_webview_window(MAIN)?.current_monitor().ok()??;
+    Some(bottom_right(
+        monitor.work_area(),
+        size,
+        monitor.scale_factor(),
+    ))
+}
+
+/// 窓の全体が作業領域に入る。
+fn fits(area: &PhysicalRect<i32, u32>, at: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> bool {
+    let inside = |at: i32, len: u32, start: i32, span: u32| {
+        at >= start && i64::from(at) + i64::from(len) <= i64::from(start) + i64::from(span)
+    };
+    inside(at.x, size.width, area.position.x, area.size.width)
+        && inside(at.y, size.height, area.position.y, area.size.height)
+}
+
+/// 作業領域の右下（端から少し離す）。
+fn bottom_right(
+    area: &PhysicalRect<i32, u32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+) -> PhysicalPosition<i32> {
+    #[allow(clippy::cast_possible_truncation)] // 端から離す幅は小さい
+    let margin = (RECORDER_MARGIN * scale).round() as i64;
+    let place = |start: i32, span: u32, len: u32| {
+        let at = i64::from(start) + i64::from(span) - i64::from(len) - margin;
+        i32::try_from(at.max(i64::from(start))).unwrap_or(start)
+    };
+    PhysicalPosition::new(
+        place(area.position.x, area.size.width, size.width),
+        place(area.position.y, area.size.height, size.height),
+    )
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 押している間、ミニウィンドウを動かす（題名の帯が無いので、画面側の上の段をつかむ）。
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri のコマンド引数は値で受け取る決まり
+pub fn drag_recorder_window(app: AppHandle) -> Result<(), String> {
+    match app.get_webview_window(RECORDER) {
+        Some(window) => window.start_dragging().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 /// 主のウィンドウを前へ出す（ミニウィンドウの「本体を開く」、録音を始められなかったとき）。
@@ -233,6 +384,22 @@ mod tests {
         );
         assert_eq!(taskbar_title(Some("  ")), "VDoc Studio");
         assert_eq!(taskbar_title(None), "VDoc Studio");
+    }
+
+    #[test]
+    fn ミニウィンドウは右下に出し画面の外の位置は使わない() {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(1920, 0),
+            size: PhysicalSize::new(1920, 1040),
+        };
+        let size = PhysicalSize::new(380, 160);
+        let at = bottom_right(&area, size, 1.0);
+        assert_eq!(at, PhysicalPosition::new(3444, 864));
+        assert!(fits(&area, at, size));
+        // 画面を外した後・最小化の位置。
+        assert!(!fits(&area, PhysicalPosition::new(100, 100), size));
+        assert!(!fits(&area, PhysicalPosition::new(-32000, -32000), size));
+        assert!(!fits(&area, PhysicalPosition::new(3600, 864), size));
     }
 
     #[test]

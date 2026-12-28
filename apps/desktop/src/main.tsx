@@ -16,6 +16,7 @@ removeRetiredPrefs();
 startAppearance();
 
 const role = currentWindowRole();
+document.documentElement.dataset.window = role;
 
 createRoot(root).render(
   <StrictMode>

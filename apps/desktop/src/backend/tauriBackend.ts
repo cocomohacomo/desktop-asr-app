@@ -90,6 +90,8 @@ export function createTauriBackend(): Backend {
     openRecorderWindow: () => invoke("open_recorder_window"),
     showMainWindow: () => invoke("show_main_window"),
     closeRecorderWindow: () => invoke("close_recorder_window"),
+    keepRecorderWindow: (recording) => invoke("keep_recorder_window", { recording }),
+    dragRecorderWindow: () => invoke("drag_recorder_window"),
     setTaskbarStatus: (status: TaskbarStatus) =>
       invoke("set_taskbar_status", { status }),
     notify: (title: string, body: string) => invoke("notify", { title, body }),
