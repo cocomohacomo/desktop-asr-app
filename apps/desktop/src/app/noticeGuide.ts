@@ -82,7 +82,7 @@ const GUIDES: Record<string, NoticeGuide> = {
   recordingDeviceLost: {
     impact: "録音デバイスが外れたため、録音を止めました。",
     preserved: "それまでに取得した音声は保持しています。",
-    next: "デバイスをつなぎ直すか、設定の「音声入力デバイス」で選び直してから録音を再開してください。",
+    next: "デバイスをつなぎ直すか、設定の「録音の入力」で選び直してから録音を再開してください。",
     action: "openSettings",
   },
   recordingDeviceChanged: {

@@ -146,7 +146,7 @@ export interface LibrariesScreenProps {
   /** 声紋のバックアップを作る・戻すときのパスフレーズ。やめたら null。 */
   askPassphrase: (purpose: "backup" | "restore") => Promise<string | null>;
   /** 設定の置き場所の一覧から、変える画面へ移る（C2）。 */
-  /** エンジンの状態（設定の「エンジン」に出す）。 */
+  /** エンジンの状態（設定の「認識エンジンの状態」に出す）。 */
   status?: StatusView | null;
   /** 編集中のプロジェクトの名前（設定の「〇〇のみ」の見出し）。 */
   projectName?: string | null;

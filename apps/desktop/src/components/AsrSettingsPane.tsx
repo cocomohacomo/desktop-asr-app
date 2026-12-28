@@ -851,19 +851,19 @@ const CATEGORIES: {
   scope?: SettingScope;
 }[] = [
   { key: "all", title: "すべて表示", icon: LayoutList },
-  { key: "project", title: "認識と話者", icon: FolderOpen, scope: "project" },
+  { key: "project", title: "この文書の認識と話者", icon: FolderOpen, scope: "project" },
   { key: "display", title: "表示", icon: Monitor, scope: "all" },
   { key: "editing", title: "編集と再生", icon: Headphones, scope: "all" },
   { key: "output", title: "コピーと書き出し", icon: ClipboardCopy, scope: "all" },
+  { key: "input", title: "録音の入力", icon: Mic, scope: "all" },
   { key: "recognition", title: "認識", icon: AudioLines, scope: "all" },
   { key: "speakers", title: "話者・辞書", icon: Users, scope: "all" },
-  { key: "engine", title: "エンジン", icon: Cpu, scope: "all" },
-  { key: "input", title: "音声入力", icon: Mic, scope: "all" },
   { key: "save", title: "保存とバックアップ", icon: Save, scope: "all" },
   { key: "history", title: "変更履歴", icon: History, scope: "all" },
   { key: "keys", title: "キーボードショートカット", icon: Keyboard, scope: "all" },
   { key: "data", title: "設定とデータの管理", icon: DatabaseBackup, scope: "all" },
   { key: "help", title: "使い方と困ったとき", icon: CircleHelp },
+  { key: "engine", title: "認識エンジンの状態", icon: Cpu },
   { key: "about", title: "このアプリについて", icon: Info },
 ];
 
@@ -1018,7 +1018,8 @@ function CategoryNav({
 
 /**
  * 設定のパネル（歯車, APP-15・§16.20.3）とワークスペースの設定（APP-14）。
- * 節は「表示・認識・話者と辞書・エンジン・音声入力・保存・キー・データ」（よく触る表示を先頭に）。
+ * 節は「表示・編集・書き出し・録音の入力・認識・話者と辞書・保存・キー・データ」（よく触る表示を先頭に、
+ * 見るだけのエンジンの状態は終わりに）。
  * 各項目は 1 行（左にラベルと補足、右に操作）。分類は効く範囲で「〈プロジェクト名〉のみ」「全プロジェクト共通」の大分類にまとめる。
  * プロジェクトで上書きできる項目は、節の中で「このプロジェクト」と「すべてのプロジェクトの既定」に分けて並べる。
  */
@@ -1195,19 +1196,21 @@ export function AsrSettingsPane({
     </>
   );
 
-  // 認識以外のアプリ共通の設定（入力・保存・履歴・キー・データ）。読み込み中でも出す。
-  const extras = (
-    <>
-      <Section category="input" defaultOpen={false}>
-        <div className={styles.panelBody}>
-          <InputDevicePanel
-            inputDevices={inputDevices ?? null}
-            onCommand={onCommand}
-            backend={backend}
-          />
-        </div>
-      </Section>
+  const inputSection = (
+    <Section category="input" defaultOpen={false}>
+      <div className={styles.panelBody}>
+        <InputDevicePanel
+          inputDevices={inputDevices ?? null}
+          onCommand={onCommand}
+          backend={backend}
+        />
+      </div>
+    </Section>
+  );
 
+  // 認識以外のアプリ共通の設定（保存・履歴・キー・データ）。読み込み中でも出す。
+  const extras = (engine: ReactNode) => (
+    <>
       <Section
         category="save"
         defaultOpen={false}
@@ -1258,8 +1261,8 @@ export function AsrSettingsPane({
           }
         />
         <Row
-          label="アプリ管理 DB のバックアップ"
-          desc="辞書と話者の一覧を保存します。"
+          label="辞書と話者のバックアップ"
+          desc="全部の文書で使う辞書と話者の一覧を、この PC の中に控えます。復元すると、その時の内容に戻ります。"
           control={
             <Button onClick={() => void onCommand({ type: "BackupAppDb" })}>
               今すぐ作成
@@ -1296,6 +1299,8 @@ export function AsrSettingsPane({
         </div>
       </Section>
 
+      {engine}
+
       {backend?.appInfo && (
         <Section category="about" defaultOpen={false}>
           <div className={styles.panelBody}>
@@ -1311,7 +1316,8 @@ export function AsrSettingsPane({
       <>
         {pcSections}
         <p className={styles.loading}>認識の設定を読み込み中…</p>
-        {extras}
+        {inputSection}
+        {extras(null)}
       </>,
     );
   }
@@ -1608,6 +1614,7 @@ export function AsrSettingsPane({
 
       {pcSections}
 
+      {inputSection}
 
       <Section category="recognition" defaultOpen>
         
@@ -1769,37 +1776,37 @@ export function AsrSettingsPane({
         </Group>
       </Section>
 
-      <Section
-        category="engine"
-        defaultOpen={engineRows.some((r) => r.tone === "limited")}
-        info={
-          <span>
-            英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
-          </span>
-        }
-      >
-        <EngineDetails rows={engineRows} />
-        <Row
-          label="設定の反映"
-          desc="設定を変えたあと、認識エンジンに反映した状態です。"
-          control={
-            <span
-              className={[
-                styles.status,
-                settings.engine.kind === "applied"
-                  ? styles.statusOk
-                  : settings.engine.kind === "failed"
-                    ? styles.statusLimited
-                    : styles.statusBusy,
-              ].join(" ")}
-            >
-              {applyLabel(settings.engine)}
+      {extras(
+        <Section
+          category="engine"
+          defaultOpen={engineRows.some((r) => r.tone === "limited")}
+          info={
+            <span>
+              英語モデル・話者識別・正文化のオン・オフは「認識」「話者・辞書」で変えます。ここでは使えるかどうかを示します。
             </span>
           }
-        />
-      </Section>
-
-      {extras}
+        >
+          <EngineDetails rows={engineRows} />
+          <Row
+            label="設定の反映"
+            desc="設定を変えたあと、認識エンジンに反映した状態です。"
+            control={
+              <span
+                className={[
+                  styles.status,
+                  settings.engine.kind === "applied"
+                    ? styles.statusOk
+                    : settings.engine.kind === "failed"
+                      ? styles.statusLimited
+                      : styles.statusBusy,
+                ].join(" ")}
+              >
+                {applyLabel(settings.engine)}
+              </span>
+            }
+          />
+        </Section>,
+      )}
     </>,
   );
 }

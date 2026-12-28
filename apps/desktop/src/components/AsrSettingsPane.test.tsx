@@ -25,9 +25,9 @@ const render = (page = false) =>
   );
 
 describe("AsrSettingsPane", () => {
-  it("節は表示・認識・話者と辞書・エンジンの順", () => {
+  it("節は表示・認識・話者と辞書・エンジンの状態の順", () => {
     const html = render();
-    const at = ["表示", "認識", "話者・辞書", "エンジン"].map((title) =>
+    const at = ["表示", "認識", "話者・辞書", "認識エンジンの状態"].map((title) =>
       html.indexOf(`</svg>${title}</button>`),
     );
     expect(at.every((i) => i >= 0)).toBe(true);
@@ -45,7 +45,7 @@ describe("AsrSettingsPane", () => {
     expect(html).toContain("既定の認識モード");
     expect(html).toContain("話者ライブラリ");
     expect(html).not.toMatch(/sectionHeader/);
-    for (const title of ["音声入力", "保存とバックアップ", "キーボードショートカット", "設定とデータの管理"]) {
+    for (const title of ["録音の入力", "保存とバックアップ", "キーボードショートカット", "設定とデータの管理"]) {
       expect(html).toContain(`aria-label="${title}"`);
     }
   });
