@@ -273,7 +273,7 @@ fn 置き換わった一時成果物は消さない() {
                 report.kept.concat()
             };
             assert!(told.contains(&name), "{told}");
-            let next = batch::new_stage_path(&s.out, &s.input.to_string_lossy(), &id);
+            let next = batch::new_stage_path(&s.out, &s.input.to_string_lossy(), &id).unwrap();
             assert!(next != staging && !next.exists());
         }
     }
