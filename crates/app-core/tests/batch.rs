@@ -520,6 +520,67 @@ fn 再起動で未完了の_job_を復元して処理し直す() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 公開し終えたことを確かめられなかった Job は、エラーとして見せ、「再試行」で認識し直さずに続ける。
+#[test]
+fn 確かめられない成果物は再試行で認識し直さずに完了する() {
+    let root = dir("unconfirmed");
+    let (data, out) = (root.join("data"), root.join("out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let input = root.join("a.wav");
+    write_wav(&input, 3, 0);
+    let app = start(&data, Arc::default());
+    wait_batch(&app.events, |v| v.unavailable.is_none());
+    assert_eq!(enqueue(&app, &[&input], &out), CommandResult::Accepted);
+    wait_batch(&app.events, |v| states(v) == [BatchJobState::Completed]);
+    drop(app);
+
+    // 公開の途中で落ち、次の起動では出力先につながっていない。
+    let (id, target, staging) = {
+        let db = JobDb::open(&data.join("batch.db")).unwrap();
+        let job = db.jobs().unwrap().remove(0);
+        let target = std::path::PathBuf::from(job.output_path.clone().unwrap());
+        let staging = batch::stage_path(&out, &job.input.path, &job.id);
+        std::fs::rename(&target, &staging).unwrap();
+        db.set_staging(&job.id, &path_text(&staging)).unwrap();
+        let (sha, size) = batch::file_sha256(&staging).unwrap();
+        db.begin_publish(&job.id, &path_text(&target), size, &sha)
+            .unwrap();
+        (job.id, target, staging)
+    };
+    let away = root.join("away");
+    std::fs::rename(&out, &away).unwrap();
+    let app = start(&data, Arc::default());
+    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Failed]);
+    assert!(view.jobs[0].error.as_deref().unwrap().contains("再試行"));
+    let retry = || {
+        app.handle
+            .execute(Command::RetryBatchJob { job_id: id.clone() })
+    };
+    // まだつながっていない: 記録を残したまま、もう一度エラーになる。
+    assert_eq!(retry(), CommandResult::Accepted);
+    notice(&app.events, "batchJobFailed");
+    // 待っている間に取り消しても、成果物の記録は失わない。
+    app.handle.execute(Command::PauseBatch);
+    assert_eq!(retry(), CommandResult::Accepted);
+    assert_eq!(
+        app.handle.execute(Command::CancelBatch),
+        CommandResult::Accepted
+    );
+    std::fs::rename(&away, &out).unwrap();
+    assert!(staging.exists());
+    app.handle.execute(Command::ResumeBatch);
+    assert_eq!(
+        app.handle.execute(Command::RetryFailedBatch),
+        CommandResult::Accepted
+    );
+    let view = wait_batch(&app.events, |v| states(v) == [BatchJobState::Completed]);
+    assert_eq!(view.jobs[0].attempts, 1, "認識し直していない");
+    assert_eq!(view.jobs[0].output_path.as_deref(), target.to_str());
+    assert!(target.exists() && !staging.exists());
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn 取り消しと一時停止() {
     let root = dir("cancel");

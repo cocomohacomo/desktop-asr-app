@@ -17,8 +17,8 @@ pub mod recover;
 
 pub use db::{JobDb, NewJob};
 pub use identity::{IdentityCheck, InputIdentity};
-pub use publish::{Fault, Published, publish, stage_path};
-pub use recover::{RecoveryReport, recover};
+pub use publish::{Fault, PublishOutcome, Published, publish, stage_path};
+pub use recover::{RecoveryReport, Resumed, recover, resume};
 
 /// バッチの失敗（利用者に見せる文言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,9 @@ pub enum JobState {
     Running,
     /// 成果物を検証済みで、公開の途中（公開先の名前と SHA-256 を記録済み）。
     Publishing,
+    /// 検証済みの成果物はあるが、公開し終えたことを確かめられない（出力先の入出力の失敗など）。
+    /// 成果物・一時成果物と、その場所・SHA-256 の記録を残す。次の起動と「再試行」で公開の続きを行う。
+    Unconfirmed,
     /// 成果物を公開して完了（再処理・上書きしない）。
     Completed,
     /// エラー（利用者が再試行できる）。
@@ -67,6 +70,7 @@ impl JobState {
             Self::Queued => "queued",
             Self::Running => "running",
             Self::Publishing => "publishing",
+            Self::Unconfirmed => "unconfirmed",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
@@ -80,6 +84,7 @@ impl JobState {
             "queued" => Self::Queued,
             "running" => Self::Running,
             "publishing" => Self::Publishing,
+            "unconfirmed" => Self::Unconfirmed,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             "interrupted" => Self::Interrupted,
@@ -98,7 +103,7 @@ impl JobState {
     pub fn finished(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Failed | Self::Cancelled | Self::NeedsInput
+            Self::Completed | Self::Unconfirmed | Self::Failed | Self::Cancelled | Self::NeedsInput
         )
     }
 }
@@ -162,6 +167,12 @@ pub struct Job {
 }
 
 impl Job {
+    /// 認識からではなく、検証済みの成果物の公開の続きから始める待機中の Job か。
+    /// （ふつうに待機へ戻すときは、成果物の記録を消す。）
+    pub fn resumes_publish(&self) -> bool {
+        self.state == JobState::Queued && self.output_sha256.is_some()
+    }
+
     /// 表示名（入力ファイルの名前）。
     pub fn input_name(&self) -> String {
         std::path::Path::new(&self.input.path)

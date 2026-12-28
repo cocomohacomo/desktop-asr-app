@@ -326,11 +326,34 @@ impl JobDb {
         )
     }
 
+    /// 公開し終えたことを確かめられない。成果物・一時成果物の記録は、続きを行えるよう残す。
+    pub fn mark_unconfirmed(&self, id: &str, error: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'unconfirmed', error = ?1, stage = NULL",
+            &[&error],
+        )
+    }
+
+    /// 公開の続きを待つ列に入れる（成果物の記録は残す。[`Job::resumes_publish`]）。
+    pub fn queue_publish(&self, id: &str) -> BatchResult<()> {
+        self.update(id, "state = 'queued', error = NULL, stage = NULL", &[])
+    }
+
+    /// 公開の続きを始める。
+    pub fn resume_publish(&self, id: &str) -> BatchResult<()> {
+        self.update(
+            id,
+            "state = 'publishing', error = NULL, stage = 'saving'",
+            &[],
+        )
+    }
+
     /// 状態を変える（エラー・中断・取り消し・再指定待ち・待機）。成果物の記録は消す。
     pub fn set_state(&self, id: &str, state: JobState, error: Option<&str>) -> BatchResult<()> {
         debug_assert!(!matches!(
             state,
-            JobState::Completed | JobState::Publishing | JobState::Running
+            JobState::Completed | JobState::Publishing | JobState::Unconfirmed | JobState::Running
         ));
         self.update(
             id,

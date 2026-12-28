@@ -7,7 +7,8 @@
 //! 4. 公開先へハードリンクを張る（既にあれば張れない = 上書きしない。重なったら連番を進める）。
 //!    ハードリンクを張れないファイルシステム（FAT・exFAT など）では、既にあれば失敗する名前の変更を使う。
 //! 5. 出力先のフォルダを同期する（公開した名前を電源断で失わない）。同期の要求そのものを受け付けない
-//!    保存先（共有フォルダーなど）では、できないものとして続ける。入出力の失敗なら完了にしない。
+//!    保存先（共有フォルダーなど）では、できないものとして続ける。入出力の失敗なら完了にせず、一時成果物も
+//!    記録も残す（[`crate::JobState::Unconfirmed`]。次の起動と「再試行」で続きを行う）。
 //! 6. 一時成果物の名前を消す。
 //! 7. 完了を記録する。
 //!
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use vdoc::SaveDurability;
 
+use crate::identity::file_id;
 use crate::{BatchError, BatchResult, JobDb, file_sha256};
 
 /// 公開先の拡張子。
@@ -46,6 +48,14 @@ pub struct Published {
     pub path: PathBuf,
     pub size: u64,
     pub sha256: String,
+}
+
+/// [`publish`] の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishOutcome {
+    Completed(Published),
+    /// 検証済みの成果物はあるが、公開し終えたことを確かめられない（記録済み。説明）。
+    Unconfirmed(String),
 }
 
 /// 入力ファイルの名前から成果物の名前の元（拡張子なし）。
@@ -91,13 +101,13 @@ fn path_text(path: &Path) -> String {
 /// 検証して公開し、完了を記録する。
 ///
 /// 一時成果物は呼び出し側が `vdoc::save` で書き終えたもの。検証に失敗したら一時成果物を消して
-/// エラーを返す（Job の状態は呼び出し側が変える）。
+/// エラーを返す（Job の状態は呼び出し側が変える）。公開の予定を記録した後の失敗では、成果物と記録を残す。
 pub fn publish(
     db: &JobDb,
     job_id: &str,
     staging: &Path,
     fault: Option<Fault>,
-) -> BatchResult<Published> {
+) -> BatchResult<PublishOutcome> {
     let job = db
         .job(job_id)?
         .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
@@ -116,7 +126,7 @@ pub fn publish(
     if fault == Some(Fault::AfterRecord) {
         return Err(BatchError("障害注入: 公開の予定を記録した直後".into()));
     }
-    if let Settled::Unconfirmed(message) = finish(
+    let settled = finish(
         db,
         job_id,
         &job.input.path,
@@ -124,25 +134,42 @@ pub fn publish(
         staging,
         (target, number),
         fault,
-    )? {
-        return Err(BatchError(message));
+    );
+    match settled {
+        Ok(Settled::Completed) => {}
+        Ok(Settled::Unconfirmed(message)) => return Ok(PublishOutcome::Unconfirmed(message)),
+        // 障害注入は強制終了の代わりなので、何も片付けない。
+        Err(e) if fault.is_some() => return Err(e),
+        Err(e) => return Ok(PublishOutcome::Unconfirmed(keep(db, job_id, &e.0))),
     }
     let job = db
         .job(job_id)?
         .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
-    Ok(Published {
+    Ok(PublishOutcome::Completed(Published {
         path: PathBuf::from(job.output_path.unwrap_or_default()),
         size,
         sha256,
-    })
+    }))
 }
 
 /// 公開した後の結果。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Settled {
     Completed,
-    /// 成果物は公開先にあるが、電源断で失われないことを確かめられない（完了と記録していない。説明）。
+    /// 公開し終えたことを確かめられない（記録済み。説明）。
     Unconfirmed(String),
+}
+
+/// 検証済みの成果物と記録を残して、公開が終わっていないと記録する。利用者への説明を返す。
+pub(crate) fn keep(db: &JobDb, job_id: &str, reason: &str) -> String {
+    let message = format!(
+        "{reason} 認識の結果は残してあります。出力先を確かめてから「再試行」を押すと、認識し直さずに続きを行います。"
+    );
+    if let Err(e) = db.mark_unconfirmed(job_id, &message) {
+        // 記録は公開の途中のまま残るので、次の起動で続きを行う。
+        eprintln!("batch: 公開の状態を記録できません: {e}");
+    }
+    message
 }
 
 /// 公開の残り（リンク → 同期 → 一時成果物の削除 → 完了の記録）。回復でも使う。
@@ -164,7 +191,7 @@ pub(crate) fn finish(
                 db.retarget(job_id, &path_text(&target))?;
             }
             Err(e) => {
-                return Err(BatchError(format!("成果物を公開できません: {e}")));
+                return Err(BatchError(format!("成果物を公開できません: {e}。")));
             }
         }
     }
@@ -190,6 +217,14 @@ pub(crate) fn settle(
     if fault == Some(Fault::AfterSync) {
         return Err(BatchError("障害注入: 出力先を同期した直後".into()));
     }
+    if let SaveDurability::Unconfirmed(reason) = durability {
+        // 公開先の名前は電源断で失われることがある。一時成果物は、続きに使えるので消さない。
+        let reason = format!(
+            "成果物は {} に書きましたが、ディスクに残ったことを確かめられません（{reason}）。",
+            target.display()
+        );
+        return Ok(Settled::Unconfirmed(keep(db, job_id, &reason)));
+    }
     match staging.map_or(Ok(()), std::fs::remove_file) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -197,12 +232,6 @@ pub(crate) fn settle(
             // 公開はできている。一時成果物が残るだけなので完了にする。
             eprintln!("batch: 一時成果物を消せません: {e}");
         }
-    }
-    if let SaveDurability::Unconfirmed(reason) = durability {
-        return Ok(Settled::Unconfirmed(format!(
-            "成果物は {} に書きましたが、ディスクに残ったことを確かめられません（{reason}）。保存先を確かめてください。",
-            target.display()
-        )));
     }
     if fault == Some(Fault::AfterUnstage) {
         return Err(BatchError("障害注入: 一時成果物を消した直後".into()));
@@ -254,23 +283,20 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
         .open(to)?;
     let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
     if copied.is_err() {
+        // 写す間に、ほかのアプリが同じ名前のファイルに置き換えていれば消さない。
+        let ours = target.metadata().ok().and_then(|m| file_id(&m));
+        let there = std::fs::symlink_metadata(to).ok().and_then(|m| file_id(&m));
         drop(target);
-        // 自分が作った書きかけだけを消す。
-        let _ = std::fs::remove_file(to);
+        if ours.is_some() && ours == there {
+            let _ = std::fs::remove_file(to);
+        }
     }
     copied
 }
 
-/// [`copy_new`] の途中で強制終了した写しを消す。消すのは、中身が一時成果物の先頭部分と 1 バイトも
-/// 違わないファイルだけなので、別のファイルや利用者のデータが失われることはない（同じ中身の全体が
-/// 一時成果物にある）。空のファイルと、違うところのあるファイルは、見分けられないので残す。
-pub(crate) fn remove_partial_copy(staging: &Path, target: &Path) {
-    if is_partial_copy(staging, target).unwrap_or(false) {
-        let _ = std::fs::remove_file(target);
-    }
-}
-
-fn is_partial_copy(whole: &Path, part: &Path) -> std::io::Result<bool> {
+/// `part` は、[`copy_new`] の途中で強制終了した写しとみられるか（中身が一時成果物の先頭部分と同じ）。
+/// 中身が同じでも、このアプリが作ったとは言い切れない。利用者に知らせるためだけに使い、消さない。
+pub(crate) fn looks_like_partial_copy(whole: &Path, part: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let info = std::fs::symlink_metadata(part)?;
     let length = info.len();

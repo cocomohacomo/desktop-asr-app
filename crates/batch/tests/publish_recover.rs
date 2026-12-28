@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use batch::{
-    Fault, IdentityCheck, InputIdentity, JobDb, JobState, NewJob, publish, recover, stage_path,
+    Fault, IdentityCheck, InputIdentity, JobDb, JobState, NewJob, PublishOutcome, Published,
+    publish, recover, stage_path,
 };
 use domain::{Id16, SampleRate, TranscriptDocument};
 use vdoc::{AppStamp, History, ProjectMeta, ProjectSnapshot, RevisionPlan};
@@ -48,6 +49,13 @@ fn write_vdoc(path: &Path, title: &str) {
         changes: vdoc::ChangeLog::default(),
     };
     vdoc::save(path, &snapshot).unwrap();
+}
+
+fn published(outcome: PublishOutcome) -> Published {
+    match outcome {
+        PublishOutcome::Completed(published) => published,
+        PublishOutcome::Unconfirmed(message) => panic!("{message}"),
+    }
 }
 
 struct Setup {
@@ -109,7 +117,7 @@ fn 公開は既存のファイルを上書きせず連番にする() {
     std::fs::write(s.out.join("会議.vdoc"), b"user file").unwrap();
     let id = s.enqueue(&mut db);
     let staging = s.stage(&db, &id, "一回目");
-    let published = publish(&db, &id, &staging, None).unwrap();
+    let published = published(publish(&db, &id, &staging, None).unwrap());
     assert_eq!(published.path, s.out.join("会議 (2).vdoc"));
     assert_eq!(
         std::fs::read(s.out.join("会議.vdoc")).unwrap(),
@@ -182,77 +190,126 @@ fn 公開の途中で落ちても照合して回復する() {
     }
 }
 
-/// 出力先の同期が入出力の失敗なら、完了にしない。成果物は残し、場所を知らせる。
+/// 出力先の同期が入出力の失敗なら、完了にせず、一時成果物と記録を残す。
 #[test]
-fn 出力先の同期に失敗したら完了にしない() {
-    let s = setup("sync-fails");
+fn 出力先の同期に失敗したら一時成果物と記録を残す() {
+    // 続きを行う前に、公開先の名前が電源断で失われた場合と、残った場合。
+    for lost in [false, true] {
+        let s = setup(&format!("sync-fails-{lost}"));
+        let mut db = JobDb::open(&s.db_path).unwrap();
+        let id = s.enqueue(&mut db);
+        let staging = s.stage(&db, &id, "本番");
+        let PublishOutcome::Unconfirmed(message) =
+            publish(&db, &id, &staging, Some(Fault::SyncFails)).unwrap()
+        else {
+            panic!("完了にしない");
+        };
+        assert!(message.contains("会議.vdoc"), "{message}");
+        assert!(staging.exists(), "続きに使う一時成果物を消さない");
+        let job = db.job(&id).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Unconfirmed);
+        assert_eq!(job.error.as_deref(), Some(&*message));
+        let (sha, size) = batch::file_sha256(&staging).unwrap();
+        assert_eq!(job.output_sha256.as_deref(), Some(&*sha));
+        assert_eq!(job.output_size, Some(size));
+        assert_eq!(job.staging_path.as_deref(), staging.to_str());
+        let target = s.out.join("会議.vdoc");
+        assert_eq!(job.output_path.as_deref(), target.to_str());
+        assert_eq!(db.next_runnable().unwrap(), None, "勝手に認識し直さない");
+        drop(db);
+
+        if lost {
+            std::fs::remove_file(&target).unwrap();
+        }
+        let db = JobDb::open(&s.db_path).unwrap();
+        assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
+        assert_eq!(s.outputs(), vec!["会議.vdoc"], "1 つだけ");
+        assert_eq!(batch::file_sha256(&target).unwrap().0, sha);
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// 出力先につながっていない間は、成果物が無いとはみなさない。つながれば完了にする。
+#[test]
+fn 出力先が見えない間は記録を残して待つ() {
+    let s = setup("unplugged");
     let mut db = JobDb::open(&s.db_path).unwrap();
     let id = s.enqueue(&mut db);
     let staging = s.stage(&db, &id, "本番");
-    let error = publish(&db, &id, &staging, Some(Fault::SyncFails)).unwrap_err();
-    assert!(error.0.contains("会議.vdoc"), "{}", error.0);
-    assert_eq!(db.job(&id).unwrap().unwrap().state, JobState::Publishing);
-    assert_eq!(s.outputs(), vec!["会議.vdoc"], "一時成果物は残さない");
-    // 次の起動で同期できれば完了にする。
+    assert!(publish(&db, &id, &staging, Some(Fault::AfterRecord)).is_err());
+    let away = s.root.join("away");
+    std::fs::rename(&s.out, &away).unwrap();
+    for _ in 0..2 {
+        let report = recover(&db).unwrap();
+        assert_eq!(report.unconfirmed, vec![id.clone()]);
+        assert_eq!(report.interrupted, Vec::<String>::new());
+    }
+    std::fs::rename(&away, &s.out).unwrap();
     assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
     assert_eq!(s.outputs(), vec!["会議.vdoc"]);
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// 写して公開する保存先で、写す途中に落ちた: 書きかけだけを消し、同じ名前で公開し直す。
+/// 公開を記録した後に出力先へ書けなくなっても、検証済みの一時成果物を捨てない。
 #[test]
-fn 途中まで写した公開先は消して公開し直す() {
-    for cut in [1, 100, 70_000] {
-        let s = setup(&format!("partial-{cut}"));
-        let mut db = JobDb::open(&s.db_path).unwrap();
-        let id = s.enqueue(&mut db);
-        // 1 回の読み込みより大きい成果物で確かめる。
-        let staging = s.stage(&db, &id, "本番");
-        let mut whole = std::fs::read(&staging).unwrap();
-        whole.extend((0..200_000u32).map(|n| n.to_le_bytes()[0]));
-        std::fs::write(&staging, &whole).unwrap();
-        let (sha, size) = batch::file_sha256(&staging).unwrap();
-        let target = s.out.join("会議.vdoc");
-        db.begin_publish(&id, &target.to_string_lossy(), size, &sha)
-            .unwrap();
-        std::fs::write(&target, &whole[..cut]).unwrap();
-        assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
-        assert_eq!(s.outputs(), vec!["会議.vdoc"], "{cut}");
-        assert_eq!(std::fs::read(&target).unwrap(), whole);
-        let _ = std::fs::remove_dir_all(&s.root);
-    }
-}
-
-/// 書きかけと見分けられないファイル・書きかけではないファイルは消さない。
-#[test]
-fn 書きかけと言い切れない公開先は消さない() {
-    let s = setup("not-partial");
+fn 公開できなければ一時成果物を残し_続きは認識からにしない() {
+    let s = setup("cannot-place");
     let mut db = JobDb::open(&s.db_path).unwrap();
     let id = s.enqueue(&mut db);
     let staging = s.stage(&db, &id, "本番");
-    let whole = std::fs::read(&staging).unwrap();
-    let mut differs = whole[..100].to_vec();
-    differs[99] ^= 1;
-    let mut longer = whole.clone();
-    longer.push(0);
-    for (n, theirs) in [Vec::new(), differs, longer].into_iter().enumerate() {
-        let id = if n == 0 {
-            id.clone()
-        } else {
-            s.enqueue(&mut db)
+    assert!(publish(&db, &id, &staging, Some(Fault::AfterRecord)).is_err());
+    // 作れない場所を公開先として記録する。
+    db.retarget(&id, &s.out.join("無い/会議.vdoc").to_string_lossy())
+        .unwrap();
+    assert_eq!(recover(&db).unwrap().unconfirmed, vec![id.clone()]);
+    assert!(staging.exists());
+    // 「再試行」: 公開の続きとして待つ。
+    db.queue_publish(&id).unwrap();
+    let job = db.next_runnable().unwrap().unwrap();
+    assert!(job.resumes_publish());
+    db.retarget(&id, &s.out.join("会議.vdoc").to_string_lossy())
+        .unwrap();
+    db.resume_publish(&id).unwrap();
+    let job = db.job(&id).unwrap().unwrap();
+    assert_eq!(
+        batch::resume(&db, &job).unwrap(),
+        batch::Resumed::Completed { partial: None }
+    );
+    assert_eq!(s.outputs(), vec!["会議.vdoc"]);
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// 公開先にあるファイルは、中身が一時成果物の先頭部分と同じでも消さない（ほかのアプリが作ったかも
+/// しれない）。別の番号で公開し、書きかけとみられるときだけ知らせる。
+#[test]
+fn 回復は公開先にあるファイルを決して消さない() {
+    let s = setup("never-delete");
+    let mut db = JobDb::open(&s.db_path).unwrap();
+    for case in 0..5 {
+        let id = s.enqueue(&mut db);
+        let staging = s.stage(&db, &id, "本番");
+        let whole = std::fs::read(&staging).unwrap();
+        let mut differs = whole[..100].to_vec();
+        differs[99] ^= 1;
+        let (theirs, partial) = match case {
+            0 => (Vec::new(), false),
+            1 => (whole[..1].to_vec(), true),
+            2 => (whole[..whole.len() - 1].to_vec(), true),
+            3 => (differs, false),
+            _ => ([&whole[..], &[0]].concat(), false),
         };
-        let staging = if n == 0 {
-            staging.clone()
-        } else {
-            s.stage(&db, &id, "本番")
-        };
-        let target = s.out.join(format!("別 {n}.vdoc"));
+        let target = s.out.join(format!("別 {case}.vdoc"));
         std::fs::write(&target, &theirs).unwrap();
         let (sha, size) = batch::file_sha256(&staging).unwrap();
         db.begin_publish(&id, &target.to_string_lossy(), size, &sha)
             .unwrap();
-        assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
-        assert_eq!(std::fs::read(&target).unwrap(), theirs, "{n}");
+        let report = recover(&db).unwrap();
+        assert_eq!(report.completed, vec![id.clone()], "{case}");
+        assert_eq!(std::fs::read(&target).unwrap(), theirs, "{case}");
+        let expected = Vec::from_iter(partial.then(|| target.to_string_lossy().into_owned()));
+        assert_eq!(report.partial, expected, "{case}");
+        let output = db.job(&id).unwrap().unwrap().output_path.unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), whole, "{case}");
     }
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -307,7 +364,7 @@ fn 完了した_job_は再起動後も完了のまま_成果物が無ければ�
     let mut db = JobDb::open(&s.db_path).unwrap();
     let id = s.enqueue(&mut db);
     let staging = s.stage(&db, &id, "本番");
-    let published = publish(&db, &id, &staging, None).unwrap();
+    let published = published(publish(&db, &id, &staging, None).unwrap());
     let before = std::fs::read(&published.path).unwrap();
     drop(db);
     let db = JobDb::open(&s.db_path).unwrap();
