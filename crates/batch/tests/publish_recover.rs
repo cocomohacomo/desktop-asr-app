@@ -143,13 +143,20 @@ fn 検証できない成果物は公開しない() {
 /// AT-019: 公開の各地点で強制終了しても、起動時の照合で Job と成果物が合う（重複・上書きなし）。
 #[test]
 fn 公開の途中で落ちても照合して回復する() {
-    for fault in [Fault::AfterRecord, Fault::AfterLink, Fault::AfterUnstage] {
+    for fault in [
+        Fault::AfterRecord,
+        Fault::AfterLink,
+        Fault::AfterSync,
+        Fault::AfterUnstage,
+    ] {
         let s = setup(&format!("crash-{fault:?}"));
         let mut db = JobDb::open(&s.db_path).unwrap();
         let id = s.enqueue(&mut db);
         let staging = s.stage(&db, &id, "本番");
         assert!(publish(&db, &id, &staging, Some(fault)).is_err());
         assert_eq!(db.job(&id).unwrap().unwrap().state, JobState::Publishing);
+        // 同期が終わるまで、一時成果物の名前を消さない。
+        assert_eq!(staging.exists(), fault != Fault::AfterUnstage, "{fault:?}");
         drop(db);
 
         // 再起動。
@@ -173,6 +180,81 @@ fn 公開の途中で落ちても照合して回復する() {
         drop(db);
         let _ = std::fs::remove_dir_all(&s.root);
     }
+}
+
+/// 出力先の同期が入出力の失敗なら、完了にしない。成果物は残し、場所を知らせる。
+#[test]
+fn 出力先の同期に失敗したら完了にしない() {
+    let s = setup("sync-fails");
+    let mut db = JobDb::open(&s.db_path).unwrap();
+    let id = s.enqueue(&mut db);
+    let staging = s.stage(&db, &id, "本番");
+    let error = publish(&db, &id, &staging, Some(Fault::SyncFails)).unwrap_err();
+    assert!(error.0.contains("会議.vdoc"), "{}", error.0);
+    assert_eq!(db.job(&id).unwrap().unwrap().state, JobState::Publishing);
+    assert_eq!(s.outputs(), vec!["会議.vdoc"], "一時成果物は残さない");
+    // 次の起動で同期できれば完了にする。
+    assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
+    assert_eq!(s.outputs(), vec!["会議.vdoc"]);
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// 写して公開する保存先で、写す途中に落ちた: 書きかけだけを消し、同じ名前で公開し直す。
+#[test]
+fn 途中まで写した公開先は消して公開し直す() {
+    for cut in [1, 100, 70_000] {
+        let s = setup(&format!("partial-{cut}"));
+        let mut db = JobDb::open(&s.db_path).unwrap();
+        let id = s.enqueue(&mut db);
+        // 1 回の読み込みより大きい成果物で確かめる。
+        let staging = s.stage(&db, &id, "本番");
+        let mut whole = std::fs::read(&staging).unwrap();
+        whole.extend((0..200_000u32).map(|n| n.to_le_bytes()[0]));
+        std::fs::write(&staging, &whole).unwrap();
+        let (sha, size) = batch::file_sha256(&staging).unwrap();
+        let target = s.out.join("会議.vdoc");
+        db.begin_publish(&id, &target.to_string_lossy(), size, &sha)
+            .unwrap();
+        std::fs::write(&target, &whole[..cut]).unwrap();
+        assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
+        assert_eq!(s.outputs(), vec!["会議.vdoc"], "{cut}");
+        assert_eq!(std::fs::read(&target).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// 書きかけと見分けられないファイル・書きかけではないファイルは消さない。
+#[test]
+fn 書きかけと言い切れない公開先は消さない() {
+    let s = setup("not-partial");
+    let mut db = JobDb::open(&s.db_path).unwrap();
+    let id = s.enqueue(&mut db);
+    let staging = s.stage(&db, &id, "本番");
+    let whole = std::fs::read(&staging).unwrap();
+    let mut differs = whole[..100].to_vec();
+    differs[99] ^= 1;
+    let mut longer = whole.clone();
+    longer.push(0);
+    for (n, theirs) in [Vec::new(), differs, longer].into_iter().enumerate() {
+        let id = if n == 0 {
+            id.clone()
+        } else {
+            s.enqueue(&mut db)
+        };
+        let staging = if n == 0 {
+            staging.clone()
+        } else {
+            s.stage(&db, &id, "本番")
+        };
+        let target = s.out.join(format!("別 {n}.vdoc"));
+        std::fs::write(&target, &theirs).unwrap();
+        let (sha, size) = batch::file_sha256(&staging).unwrap();
+        db.begin_publish(&id, &target.to_string_lossy(), size, &sha)
+            .unwrap();
+        assert_eq!(recover(&db).unwrap().completed, vec![id.clone()]);
+        assert_eq!(std::fs::read(&target).unwrap(), theirs, "{n}");
+    }
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[test]

@@ -3,12 +3,12 @@
 //! Job の状態と成果物を照合し、何度行っても同じ結果になるように再構成する:
 //! - `running`: 書きかけの一時成果物を消し、中断（先頭から再実行）にする。
 //! - `publishing`: 公開先が記録した SHA-256 と合えば完了。合わなくても一時成果物が記録と
-//!   合えば公開をやり直す。どちらも無ければ中断（再実行）。
+//!   合えば公開をやり直す（途中まで写した公開先は、先に消す）。どちらも無ければ中断（再実行）。
 //! - `completed`: 公開先が無い・大きさが違えば完了扱いにしない（エラー。再処理はしない）。
 
 use std::path::{Path, PathBuf};
 
-use crate::publish::finish;
+use crate::publish::{Settled, finish, remove_partial_copy, settle};
 use crate::{BatchResult, Job, JobDb, JobState, file_sha256};
 
 /// 回復の結果。
@@ -20,6 +20,8 @@ pub struct RecoveryReport {
     pub completed: Vec<String>,
     /// 完了の記録はあるが成果物が見つからない Job。
     pub lost: Vec<String>,
+    /// 成果物はあるが、ディスクに残ったことを確かめられない Job（完了にしない）。
+    pub unconfirmed: Vec<String>,
 }
 
 fn matches(path: &Path, sha: Option<&str>) -> bool {
@@ -69,21 +71,20 @@ pub fn recover(db: &JobDb) -> BatchResult<RecoveryReport> {
 fn recover_publishing(db: &JobDb, job: &Job, report: &mut RecoveryReport) -> BatchResult<()> {
     let sha = job.output_sha256.as_deref();
     let target = job.output_path.as_deref().map(PathBuf::from);
+    let staging = job.staging_path.as_deref().map(PathBuf::from);
     if let Some(target) = &target
         && matches(target, sha)
     {
-        // 公開は済んでいた（完了の記録の前に落ちた）。
-        remove_staging(job);
-        db.complete(&job.id)?;
-        report.completed.push(job.id.clone());
-        return Ok(());
+        // 公開は済んでいた（完了の記録の前に落ちた）。同期の前に落ちたこともあるので、同期から行う。
+        let settled = settle(db, &job.id, staging.as_deref(), target, None)?;
+        return record(db, job, settled, report);
     }
-    let staging = job.staging_path.as_deref().map(PathBuf::from);
     if let (Some(staging), Some(target)) = (&staging, target)
         && matches(staging, sha)
     {
+        remove_partial_copy(staging, &target);
         let output_dir = Path::new(&job.output_dir);
-        if finish(
+        if let Ok(settled) = finish(
             db,
             &job.id,
             &job.input.path,
@@ -91,11 +92,8 @@ fn recover_publishing(db: &JobDb, job: &Job, report: &mut RecoveryReport) -> Bat
             staging,
             (target, 1),
             None,
-        )
-        .is_ok()
-        {
-            report.completed.push(job.id.clone());
-            return Ok(());
+        ) {
+            return record(db, job, settled, report);
         }
     }
     remove_staging(job);
@@ -105,5 +103,17 @@ fn recover_publishing(db: &JobDb, job: &Job, report: &mut RecoveryReport) -> Bat
         Some("前回の終了時に成果物の公開が終わっていませんでした。先頭から処理し直します。"),
     )?;
     report.interrupted.push(job.id.clone());
+    Ok(())
+}
+
+/// 公開した後の結果を記録と報告に反映する。
+fn record(db: &JobDb, job: &Job, settled: Settled, report: &mut RecoveryReport) -> BatchResult<()> {
+    match settled {
+        Settled::Completed => report.completed.push(job.id.clone()),
+        Settled::Unconfirmed(message) => {
+            db.set_state(&job.id, JobState::Failed, Some(&message))?;
+            report.unconfirmed.push(job.id.clone());
+        }
+    }
     Ok(())
 }

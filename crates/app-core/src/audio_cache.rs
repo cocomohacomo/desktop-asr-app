@@ -78,6 +78,10 @@ impl AudioCache {
             .lock()
             .map_err(|_| "音声キャッシュの状態を取得できません。".to_owned())?;
         let _file_guard = self.lock_across_processes()?;
+        // 順番を待つ間に要らなくなっていれば、調べ始めない。
+        if vdoc::progress::cancelled() {
+            return Err("読み込みを取りやめました".to_owned());
+        }
         let name = format!(
             "{}.{}",
             sha256.to_ascii_lowercase(),

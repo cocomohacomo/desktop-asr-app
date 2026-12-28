@@ -114,6 +114,14 @@ pub fn cancelled() -> bool {
     })
 }
 
+/// やめてよければ、そこで読み込みを終える。
+pub(crate) fn check() -> crate::VdocResult<()> {
+    if cancelled() {
+        return crate::error::fail(crate::VdocErrorKind::Io, "読み込みを取りやめました。");
+    }
+    Ok(())
+}
+
 /// これから行う仕事の大きさを足す。
 pub fn reserve(units: u64) {
     with(|m| m.total = m.total.saturating_add(units));

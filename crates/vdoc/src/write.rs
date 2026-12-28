@@ -767,7 +767,24 @@ fn sync_dir(_target: &Path) -> std::io::Result<()> {
     ))
 }
 
+/// `target` を置いたフォルダを同期する（置いた名前が電源断で失われないように）。
+pub fn sync_parent_dir(target: &Path) -> SaveDurability {
+    durability(sync_dir(target))
+}
+
+fn durability(synced: io::Result<()>) -> SaveDurability {
+    match synced {
+        Ok(()) => SaveDurability::Confirmed,
+        Err(error) if directory_sync_unavailable(&error) => {
+            SaveDurability::DirectorySyncUnavailable(error.to_string())
+        }
+        Err(error) => SaveDurability::Unconfirmed(error.to_string()),
+    }
+}
+
 /// フォルダの同期を OS か保存先が受け付けない、という拒否か。ファイル本体の失敗とは分ける。
+/// Unix では、フォルダの同期に対応しないファイルシステム（一部のネットワーク・FUSE）の EINVAL などと、
+/// 書けるが一覧は読めないフォルダ。Windows では
 /// 1 = 機能が無い、5 = 拒否、50 = 要求に対応していない、87 = 引数が正しくない
 /// （ファイルサーバーが、フォルダへの同期の要求そのものを断ったとき）。
 fn directory_sync_unavailable(error: &io::Error) -> bool {
@@ -780,8 +797,12 @@ fn directory_sync_unavailable(error: &io::Error) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = error;
-        false
+        matches!(
+            error.kind(),
+            io::ErrorKind::Unsupported
+                | io::ErrorKind::InvalidInput
+                | io::ErrorKind::PermissionDenied
+        )
     }
 }
 
@@ -913,13 +934,8 @@ fn save_with_stage_hook(
     project.preserved.source = Some(target.to_path_buf());
     // rename 後は新しい保存先が既に見えている。ここで失敗しても Err に戻さず、
     // 新しい stamp と Unconfirmed を返して呼び出し側の状態を一致させる。
-    let durability = match stage_hook(SaveStage::AfterReplace).and_then(|()| sync_dir(target)) {
-        Ok(()) => SaveDurability::Confirmed,
-        Err(error) if directory_sync_unavailable(&error) => {
-            SaveDurability::DirectorySyncUnavailable(error.to_string())
-        }
-        Err(error) => SaveDurability::Unconfirmed(error.to_string()),
-    };
+    let durability =
+        durability(stage_hook(SaveStage::AfterReplace).and_then(|()| sync_dir(target)));
     Ok(SaveOutcome {
         project,
         durability,

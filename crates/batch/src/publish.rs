@@ -6,11 +6,17 @@
 //! 3. 公開先の名前（既存のファイルと重ならない名前）と大きさ・SHA-256 を記録する（`publishing`）。
 //! 4. 公開先へハードリンクを張る（既にあれば張れない = 上書きしない。重なったら連番を進める）。
 //!    ハードリンクを張れないファイルシステム（FAT・exFAT など）では、既にあれば失敗する名前の変更を使う。
-//! 5. 一時成果物の名前を消す。
-//! 6. 完了を記録する。
+//! 5. 出力先のフォルダを同期する（公開した名前を電源断で失わない）。同期の要求そのものを受け付けない
+//!    保存先（共有フォルダーなど）では、できないものとして続ける。入出力の失敗なら完了にしない。
+//! 6. 一時成果物の名前を消す。
+//! 7. 完了を記録する。
+//!
+//! 5 より前に 6・7 を行うと、電源断の後に「完了の記録はあるが成果物も一時成果物も無い」ことがある。
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+use vdoc::SaveDurability;
 
 use crate::{BatchError, BatchResult, JobDb, file_sha256};
 
@@ -26,6 +32,10 @@ pub enum Fault {
     AfterRecord,
     /// 公開先のリンクを張った直後（一時成果物が残り、DB は `publishing`）。
     AfterLink,
+    /// 出力先のフォルダの同期が入出力の失敗になった。
+    SyncFails,
+    /// 出力先のフォルダを同期した直後（一時成果物が残り、DB は `publishing`）。
+    AfterSync,
     /// 一時成果物を消した直後（DB は `publishing`）。
     AfterUnstage,
 }
@@ -106,7 +116,7 @@ pub fn publish(
     if fault == Some(Fault::AfterRecord) {
         return Err(BatchError("障害注入: 公開の予定を記録した直後".into()));
     }
-    finish(
+    if let Settled::Unconfirmed(message) = finish(
         db,
         job_id,
         &job.input.path,
@@ -114,7 +124,9 @@ pub fn publish(
         staging,
         (target, number),
         fault,
-    )?;
+    )? {
+        return Err(BatchError(message));
+    }
     let job = db
         .job(job_id)?
         .ok_or_else(|| BatchError("そのバッチの Job はありません。".into()))?;
@@ -125,7 +137,15 @@ pub fn publish(
     })
 }
 
-/// 公開の残り（リンク → 一時成果物の削除 → 完了の記録）。回復でも使う。
+/// 公開した後の結果。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    Completed,
+    /// 成果物は公開先にあるが、電源断で失われないことを確かめられない（完了と記録していない。説明）。
+    Unconfirmed(String),
+}
+
+/// 公開の残り（リンク → 同期 → 一時成果物の削除 → 完了の記録）。回復でも使う。
 pub(crate) fn finish(
     db: &JobDb,
     job_id: &str,
@@ -134,7 +154,7 @@ pub(crate) fn finish(
     staging: &Path,
     (mut target, mut number): (PathBuf, u32),
     fault: Option<Fault>,
-) -> BatchResult<()> {
+) -> BatchResult<Settled> {
     loop {
         match link_new(staging, &target) {
             Ok(()) => break,
@@ -151,7 +171,26 @@ pub(crate) fn finish(
     if fault == Some(Fault::AfterLink) {
         return Err(BatchError("障害注入: 公開先のリンクを張った直後".into()));
     }
-    match std::fs::remove_file(staging) {
+    settle(db, job_id, Some(staging), &target, fault)
+}
+
+/// 公開先に成果物がある状態から完了まで（同期 → 一時成果物の削除 → 完了の記録）。
+pub(crate) fn settle(
+    db: &JobDb,
+    job_id: &str,
+    staging: Option<&Path>,
+    target: &Path,
+    fault: Option<Fault>,
+) -> BatchResult<Settled> {
+    let durability = if fault == Some(Fault::SyncFails) {
+        SaveDurability::Unconfirmed("障害注入".into())
+    } else {
+        vdoc::sync_parent_dir(target)
+    };
+    if fault == Some(Fault::AfterSync) {
+        return Err(BatchError("障害注入: 出力先を同期した直後".into()));
+    }
+    match staging.map_or(Ok(()), std::fs::remove_file) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => {
@@ -159,10 +198,17 @@ pub(crate) fn finish(
             eprintln!("batch: 一時成果物を消せません: {e}");
         }
     }
+    if let SaveDurability::Unconfirmed(reason) = durability {
+        return Ok(Settled::Unconfirmed(format!(
+            "成果物は {} に書きましたが、ディスクに残ったことを確かめられません（{reason}）。保存先を確かめてください。",
+            target.display()
+        )));
+    }
     if fault == Some(Fault::AfterUnstage) {
         return Err(BatchError("障害注入: 一時成果物を消した直後".into()));
     }
-    db.complete(job_id)
+    db.complete(job_id)?;
+    Ok(Settled::Completed)
 }
 
 /// `from` を `to` として公開する。`to` が既にあれば `AlreadyExists`（上書きしない）。
@@ -213,6 +259,38 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(to);
     }
     copied
+}
+
+/// [`copy_new`] の途中で強制終了した写しを消す。消すのは、中身が一時成果物の先頭部分と 1 バイトも
+/// 違わないファイルだけなので、別のファイルや利用者のデータが失われることはない（同じ中身の全体が
+/// 一時成果物にある）。空のファイルと、違うところのあるファイルは、見分けられないので残す。
+pub(crate) fn remove_partial_copy(staging: &Path, target: &Path) {
+    if is_partial_copy(staging, target).unwrap_or(false) {
+        let _ = std::fs::remove_file(target);
+    }
+}
+
+fn is_partial_copy(whole: &Path, part: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let info = std::fs::symlink_metadata(part)?;
+    let length = info.len();
+    if !info.is_file() || length == 0 || length >= std::fs::metadata(whole)?.len() {
+        return Ok(false);
+    }
+    let mut whole = std::fs::File::open(whole)?.take(length);
+    let mut part = std::fs::File::open(part)?.take(length);
+    let (mut a, mut b) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    let mut left = length;
+    while left > 0 {
+        let n = usize::try_from(left).unwrap_or(usize::MAX).min(a.len());
+        whole.read_exact(&mut a[..n])?;
+        part.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

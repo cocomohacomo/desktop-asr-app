@@ -315,6 +315,7 @@ pub(crate) fn from_files(
 
     let mut chunks = Vec::with_capacity(files.chunks.chunks.len());
     for c in &files.chunks.chunks {
+        crate::progress::check()?;
         let chunk = Chunk {
             id: ChunkId(id(&c.id, "Chunk")?),
             range: range(c.start, c.end, "Chunk", &c.id)?,
@@ -328,6 +329,7 @@ pub(crate) fn from_files(
     let mut times: HashMap<String, Vec<CharTimeDto>> =
         HashMap::with_capacity(files.alignment.segments.len());
     for t in files.alignment.segments {
+        crate::progress::check()?;
         match times.entry(t.segment_id) {
             Entry::Vacant(slot) => {
                 slot.insert(t.chars);
@@ -339,6 +341,7 @@ pub(crate) fn from_files(
     }
     let mut segments = Vec::with_capacity(files.transcript.segments.len());
     for dto in files.transcript.segments {
+        crate::progress::check()?;
         let segment = segment_of(&dto, times.remove(&dto.id).as_deref(), &speaker_ids)?;
         segments.push(Arc::new(segment));
     }
@@ -348,6 +351,7 @@ pub(crate) fn from_files(
 
     let mut lineage = Vec::with_capacity(files.lineage.records.len());
     for r in &files.lineage.records {
+        crate::progress::check()?;
         let ids = |values: &[String]| -> VdocResult<Vec<Id16>> {
             values.iter().map(|v| id(v, "系譜")).collect()
         };
@@ -363,6 +367,7 @@ pub(crate) fn from_files(
         }));
     }
 
+    crate::progress::check()?;
     let document = TranscriptDocument::new(rate, chunks, segments, lineage)
         .or_else(|e| reference(e.message))?;
     // 保存した順のまま（Chunk は開始順で保存している）。

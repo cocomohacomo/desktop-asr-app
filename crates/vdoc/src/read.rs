@@ -335,7 +335,9 @@ pub(crate) fn check_json_shape(bytes: &[u8], limits: &Limits, name: &str) -> Vdo
 }
 
 fn parse_json<T: DeserializeOwned>(bytes: &[u8], limits: &Limits, name: &str) -> VdocResult<T> {
+    crate::progress::check()?;
     check_json_shape(bytes, limits, name)?;
+    crate::progress::check()?;
     serde_json::from_slice(bytes)
         .map_err(|e| VdocError::new(VdocErrorKind::Schema, format!("{name} の形が不正です: {e}")))
 }
@@ -450,9 +452,7 @@ impl Container {
             }
             hasher.update(&buffer[..n]);
             crate::progress::advance(n as u64);
-            if crate::progress::cancelled() {
-                return fail(VdocErrorKind::Io, "読み込みを取りやめました。");
-            }
+            crate::progress::check()?;
             if let Some(kept) = &mut kept {
                 kept.extend_from_slice(&buffer[..n]);
             }

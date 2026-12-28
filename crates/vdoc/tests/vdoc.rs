@@ -1541,3 +1541,38 @@ fn 段落の始まりの無い古い文書も範囲外の印も本文はその�
     assert_eq!(starts(None), [] as [usize; 0]);
     assert_eq!(starts(Some(serde_json::json!([0, 3, 5, 99]))), [3]);
 }
+
+/// 読み込みのどの段階で要らなくなっても、そこでやめる（展開・JSON の解析・発話や系譜の変換）。
+#[test]
+fn 開くのをどの確認点でもやめられる() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use vdoc::progress::{ProgressStage, cancel_when, watch};
+
+    let (dir, path) = saved("cancel-open");
+    // `stop` 回目の確認からやめる。開けたかと、確認した回数を返す。
+    let open = |stop: usize| {
+        let checks = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&checks);
+        let opened = watch(
+            ProgressStage::Reading,
+            |_| {},
+            || {
+                cancel_when(move || {
+                    seen.set(seen.get() + 1);
+                    seen.get() >= stop
+                });
+                vdoc::open(&path).is_ok()
+            },
+        );
+        (opened, checks.get())
+    };
+    let (opened, checks) = open(usize::MAX);
+    assert!(opened);
+    let document = document();
+    assert!(checks > document.segments().len() + document.chunks().len());
+    for stop in 1..=checks {
+        assert!(!open(stop).0, "{stop}/{checks}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

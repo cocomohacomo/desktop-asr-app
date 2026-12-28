@@ -66,17 +66,16 @@ fn to_i64(v: u64) -> BatchResult<i64> {
     i64::try_from(v).map_err(|_| BatchError(format!("バッチの記録に書けない大きな値です: {v}")))
 }
 
-/// 負の値など、書いたはずのない数。
-const BROKEN_NUMBERS: &str =
-    "バッチの記録の数値が壊れています。もう一度ファイルを追加してください。";
+/// 負の数・知らない状態など、書いたはずのない値。
+const BROKEN_VALUES: &str = "バッチの記録の値が壊れています。もう一度ファイルを追加してください。";
 
 fn now() -> String {
     vdoc::now_iso8601()
 }
 
 fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
-    let job_state: String = row.get(9)?;
-    let stage_name: Option<String> = row.get(10)?;
+    let state_text: String = row.get(9)?;
+    let step_text: Option<String> = row.get(10)?;
     // 1 件の壊れた記録で一覧全体を失わないよう、その Job だけを再処理しない側（エラー）に倒す。
     let mut broken = false;
     let mut to_u64 = |v: i64| {
@@ -91,6 +90,14 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         to_u64(row.get(12)?),
     );
     let output_size = row.get::<_, Option<i64>>(17)?.map(&mut to_u64);
+    let attempts = u32::try_from(row.get::<_, i64>(14)?).unwrap_or_else(|_| {
+        broken = true;
+        0
+    });
+    let state = JobState::parse(&state_text);
+    let step = step_text.as_deref().map(Stage::parse);
+    // 進捗が合計を超えることは誤りとしない: 合計は見積もりで、進捗は表示にしか使わない（表示側で抑える）。
+    broken |= state.is_none() || step == Some(None);
     Ok(Job {
         id: row.get(0)?,
         seq: row.get(1)?,
@@ -104,18 +111,16 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         content_sha256: row.get(7)?,
         output_dir: row.get(8)?,
         // 読めない状態は再処理しない側（エラー）に倒す。
-        state: JobState::parse(&job_state)
-            .filter(|_| !broken)
-            .unwrap_or(JobState::Failed),
-        stage: stage_name.as_deref().and_then(Stage::parse),
+        state: state.filter(|_| !broken).unwrap_or(JobState::Failed),
+        stage: step.flatten(),
         done,
         total,
         error: if broken {
-            Some(BROKEN_NUMBERS.into())
+            Some(BROKEN_VALUES.into())
         } else {
             row.get(13)?
         },
-        attempts: u32::try_from(row.get::<_, i64>(14)?).unwrap_or(u32::MAX),
+        attempts,
         staging_path: row.get(15)?,
         output_path: row.get(16)?,
         output_size,
@@ -418,21 +423,50 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_number_fails_only_its_own_job() {
+    fn a_broken_value_fails_only_its_own_job() {
+        for broken in [
+            "input_size = -1",
+            "done = -1",
+            "total = -1",
+            "output_size = -1",
+            "attempts = -1",
+            "attempts = 4294967296",
+            "stage = 'unknown'",
+        ] {
+            let mut db = JobDb::open_in_memory().unwrap();
+            db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
+            db.conn
+                .execute(
+                    &format!("UPDATE jobs SET {broken} WHERE input_path = 'a.wav'"),
+                    [],
+                )
+                .unwrap();
+            let jobs = db.jobs().unwrap();
+            assert_eq!(jobs[0].state, JobState::Failed, "{broken}");
+            assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+            assert_eq!(jobs[1].state, JobState::Queued);
+            assert_eq!(jobs[1].input.size, 2);
+            // 壊れた Job に止められず、次の Job へ進む。
+            assert_eq!(db.next_runnable().unwrap().unwrap().id, jobs[1].id);
+        }
+    }
+
+    #[test]
+    fn an_unknown_state_is_explained_and_an_overshot_estimate_is_not_an_error() {
         let mut db = JobDb::open_in_memory().unwrap();
-        db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
+        let ids = db.enqueue(&[job("a.wav", 1), job("b.wav", 2)]).unwrap();
         db.conn
             .execute(
-                "UPDATE jobs SET input_size = -1 WHERE input_path = 'a.wav'",
+                "UPDATE jobs SET state = 'unknown' WHERE input_path = 'a.wav'",
                 [],
             )
             .unwrap();
+        db.start(&ids[1]).unwrap();
+        db.progress(&ids[1], Stage::Recognizing, 11, 10).unwrap();
         let jobs = db.jobs().unwrap();
         assert_eq!(jobs[0].state, JobState::Failed);
-        assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_NUMBERS));
-        assert_eq!(jobs[1].state, JobState::Queued);
-        assert_eq!(jobs[1].input.size, 2);
-        // 壊れた Job に止められず、次の Job へ進む。
-        assert_eq!(db.next_runnable().unwrap().unwrap().id, jobs[1].id);
+        assert_eq!(jobs[0].error.as_deref(), Some(BROKEN_VALUES));
+        assert_eq!(jobs[1].state, JobState::Running);
+        assert_eq!(jobs[1].error, None);
     }
 }

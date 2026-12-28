@@ -203,9 +203,15 @@ impl Actor {
                                 report.lost.len()
                             ));
                         }
+                        if !report.unconfirmed.is_empty() {
+                            parts.push(format!(
+                                "{} 件の成果物がディスクに残ったことを確かめられません（一覧のエラーを確かめてください）",
+                                report.unconfirmed.len()
+                            ));
+                        }
                         if !parts.is_empty() {
                             events.push(notice(
-                                if report.lost.is_empty() {
+                                if report.lost.is_empty() && report.unconfirmed.is_empty() {
                                     NoticeLevel::Info
                                 } else {
                                     NoticeLevel::Warning

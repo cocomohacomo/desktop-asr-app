@@ -190,6 +190,9 @@ fn prepare_open(
         None => None,
         Some(entry) => {
             let source = local_audio(cache, entry, &opened.path, &mut notices);
+            if progress::cancelled() {
+                return Err(superseded());
+            }
             match AudioTrack::open_recorded(source, entry.meta.frames) {
                 Ok(Some(track))
                     if track.sample_rate == entry.meta.sample_rate
@@ -326,6 +329,8 @@ impl Actor {
             id: generation,
             name: file_name(Path::new(&path)),
         };
+        // スレッドを作れなかったときの応答の分。
+        let (failed_path, failed_reply) = (path.clone(), reply.clone());
         let task = move || {
             // 結果を送ってから終わりを知らせる（後に作ったものから破棄される）。
             let _worker = worker;
@@ -349,20 +354,31 @@ impl Actor {
                 reply,
             })));
         };
-        // スレッドを作れなければ、このスレッドで読む（応答は同じ経路で届く）。
-        let task = std::sync::Arc::new(std::sync::Mutex::new(Some(task)));
-        let worker = std::sync::Arc::clone(&task);
-        let spawned = thread::Builder::new()
-            .name("project-open".into())
-            .spawn(move || {
-                if let Some(task) = worker.lock().ok().and_then(|mut slot| slot.take()) {
-                    task();
-                }
-            });
-        if spawned.is_err()
-            && let Some(task) = task.lock().ok().and_then(|mut slot| slot.take())
-        {
-            task();
+        #[cfg(test)]
+        let refused = open_tests::refuse_thread(&failed_path);
+        #[cfg(not(test))]
+        let refused = Ok(());
+        let spawned = refused.and_then(|()| {
+            thread::Builder::new()
+                .name("project-open".into())
+                .spawn(task)
+        });
+        // スレッドを作れなければ、開かずに断る。ここ（アクター）で読むと、読み終えるまで
+        // 編集も録音の操作も止まる。応答と後片付けは、読めなかったときと同じ経路で行う。
+        if let Err(error) = spawned {
+            let _ = self.sender.send(Message::Opened(Box::new(OpenDone {
+                generation,
+                edit_key,
+                path: failed_path,
+                discard_unsaved,
+                prepared: Err(CommandResult::rejected(
+                    RejectCode::ProjectUnreadable,
+                    format!(
+                        "メモリなどが足りず、読み込みを始められません: {error}。ファイルは変更していません。ほかのアプリを閉じてから、もう一度開いてください。"
+                    ),
+                )),
+                reply: failed_reply,
+            })));
         }
     }
 
@@ -1163,6 +1179,14 @@ mod open_tests {
         }
     }
 
+    /// 名前に `open-no-thread` を含むファイルでは、読み込みスレッドを作れなかったことにする。
+    pub(super) fn refuse_thread(path: &str) -> std::io::Result<()> {
+        if path.contains("open-no-thread") {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
     /// `path` の読み込みを、返す合図を送るまで止める。
     pub(super) fn hold(path: &str) -> (Sender<()>, Receiver<()>) {
         let (release, wait) = mpsc::channel();
@@ -1336,6 +1360,33 @@ mod open_tests {
         }
         let good = project(&dir, "good.vdoc", "正常");
         assert_eq!(open(&good), CommandResult::Accepted);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 読み込みスレッドを作れなければ、アクターで読まずに断る。枠は返り、次は開ける。
+    #[test]
+    fn a_thread_that_cannot_start_is_reported_instead_of_reading_on_the_actor() {
+        let (dir, handle, rx) = setup("no-thread");
+        let open = |path: &str| {
+            handle.execute(Command::OpenProject {
+                path: path.to_owned(),
+                discard_unsaved: Some(true),
+            })
+        };
+        let refused = project(&dir, "open-no-thread.vdoc", "作れない");
+        for _ in 0..=super::MAX_OPEN_WORKERS {
+            assert!(matches!(
+                open(&refused),
+                CommandResult::Rejected {
+                    code: RejectCode::ProjectUnreadable,
+                    ..
+                }
+            ));
+        }
+        let good = project(&dir, "good.vdoc", "正常");
+        assert_eq!(open(&good), CommandResult::Accepted);
+        assert_eq!(title_of(&rx), Some(good));
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
     }
