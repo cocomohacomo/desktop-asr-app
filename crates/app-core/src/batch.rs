@@ -481,7 +481,7 @@ fn save_and_publish(
             output_dir.display()
         ));
     }
-    let staging = batch::new_stage_path(output_dir, &job.input.path, &job.id);
+    let staging = batch::new_stage_path(output_dir, &job.input.path, &job.id).map_err(|e| e.0)?;
     db.set_staging(&job.id, &staging.to_string_lossy())
         .map_err(|e| e.0)?;
     let (request, _) = core

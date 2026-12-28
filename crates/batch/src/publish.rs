@@ -75,13 +75,37 @@ pub fn stage_path(output_dir: &Path, input: &str, job_id: &str) -> PathBuf {
     output_dir.join(format!(".{}.{job_id}.batch-tmp", stem(input)))
 }
 
-/// これから書く一時成果物の場所。前に残したファイル（自分のものと確かめられない）には重ねない。
-pub fn new_stage_path(output_dir: &Path, input: &str, job_id: &str) -> PathBuf {
+/// 空き名を探す。NotFound だけを未使用とみなし、その他の検査失敗では安全側に倒す。
+fn find_stage_path(
+    first: &Path,
+    mut inspect: impl FnMut(&Path) -> std::io::Result<()>,
+) -> BatchResult<PathBuf> {
+    for number in 1..=MAX_NUMBER {
+        let path = if number == 1 {
+            first.to_path_buf()
+        } else {
+            first.with_extension(format!("{number}.batch-tmp"))
+        };
+        match inspect(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(path),
+            Err(error) => {
+                return Err(BatchError(format!(
+                    "一時成果物の置き場所を確認できません: {} ({error})",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Err(BatchError(
+        "一時成果物の空きファイル名がありません。出力先を整理してください。".into(),
+    ))
+}
+
+/// これから書く一時成果物の場所。既存ファイルには重ねず、検査不能・全候補使用済みなら失敗する。
+pub fn new_stage_path(output_dir: &Path, input: &str, job_id: &str) -> BatchResult<PathBuf> {
     let first = stage_path(output_dir, input, job_id);
-    std::iter::once(first.clone())
-        .chain((2..=MAX_NUMBER).map(|n| first.with_extension(format!("{n}.batch-tmp"))))
-        .find(|path| std::fs::symlink_metadata(path).is_err())
-        .unwrap_or(first)
+    find_stage_path(&first, |path| std::fs::symlink_metadata(path).map(|_| ()))
 }
 
 /// `n` 番目の公開先の名前（1 は番号なし）。
@@ -338,6 +362,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn stage_path_uses_only_not_found_as_an_available_name() {
+        let first = PathBuf::from("meeting.job.batch-tmp");
+        let mut checks = 0;
+        let selected = find_stage_path(&first, |_| {
+            checks += 1;
+            if checks == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from(ErrorKind::NotFound))
+            }
+        })
+        .unwrap();
+        assert_eq!(selected, PathBuf::from("meeting.job.2.batch-tmp"));
+    }
+
+    #[test]
+    fn stage_path_propagates_metadata_errors() {
+        let first = PathBuf::from("meeting.job.batch-tmp");
+        let result = find_stage_path(&first, |_| {
+            Err(std::io::Error::from(ErrorKind::PermissionDenied))
+        });
+        assert!(result.unwrap_err().0.contains("置き場所を確認できません"));
+    }
+
+    #[test]
+    fn stage_path_fails_closed_when_every_candidate_is_occupied() {
+        let first = PathBuf::from("meeting.job.batch-tmp");
+        let result = find_stage_path(&first, |_| Ok(()));
+        assert!(result.unwrap_err().0.contains("空きファイル名がありません"));
     }
 
     #[test]

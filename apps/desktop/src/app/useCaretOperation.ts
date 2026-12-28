@@ -1,4 +1,4 @@
-import { useRef, type RefObject, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, type RefObject, type TextareaHTMLAttributes } from "react";
 import { placeCaretAt, revealCaret } from "./bodyCaret.ts";
 import {
   selectionPoints,
@@ -6,7 +6,7 @@ import {
   type BodySpan,
   type SegmentPoint,
 } from "./documentSelection.ts";
-import { heldOperation } from "./heldOperation.ts";
+import { heldOperation, waitForCompositionEnd } from "./heldOperation.ts";
 import type { CrossSelection } from "./useCrossSelection.ts";
 
 /** 構造を変える操作の結果: キャレットを置く所。 */
@@ -26,6 +26,8 @@ export interface StartedSpan {
 }
 
 export type WithCaret = (op: () => Promise<OpResult | null>, typed?: string) => Promise<void>;
+
+const COMPOSITION_WAIT_LIMIT_MS = 5_000;
 
 /**
  * 文書の構造を変える操作の間のキャレットと入力。
@@ -58,8 +60,25 @@ export function useCaretOperation({
   /** 隠し欄で変換している間は true。終わったら compositionDone を呼ぶ。 */
   const proxyComposing = useRef(false);
   const compositionDone = useRef<(() => void) | null>(null);
+  const ignoreLateCompositionEnd = useRef(false);
   /** 名前欄が開くのを待っている（その間の入力も隠し欄に溜める）。 */
   const nameOpening = useRef(false);
+  const imeSpanRef = useRef<StartedSpan | null>(null);
+
+  const settleCompositionWait = () => {
+    proxyComposing.current = false;
+    const done = compositionDone.current;
+    compositionDone.current = null;
+    done?.();
+  };
+
+  // 画面が外れたときも待ち Promise を解き、holding が残らないようにする。
+  useEffect(() => () => {
+    proxyComposing.current = false;
+    const done = compositionDone.current;
+    compositionDone.current = null;
+    done?.();
+  }, []);
 
   /**
    * 文書の構造を変える操作を行い、終わったらキャレットを置く。
@@ -75,12 +94,22 @@ export function useCaretOperation({
     crossSelection.exit();
     proxy.value = typed;
     proxy.focus({ preventScroll: true });
-    const result = await heldOperation(holding, op, async () => {
-      if (!proxyComposing.current) return;
-      await new Promise<void>((resolve) => {
-        compositionDone.current = resolve;
-      });
-    });
+    const result = await heldOperation(holding, op, () =>
+      waitForCompositionEnd(
+        () => proxyComposing.current,
+        () =>
+          new Promise<void>((resolve) => {
+            compositionDone.current = resolve;
+          }),
+        () => {
+          proxyComposing.current = false;
+          compositionDone.current = null;
+          imeSpanRef.current = null;
+          ignoreLateCompositionEnd.current = true;
+        },
+        COMPOSITION_WAIT_LIMIT_MS,
+      ),
+    );
     const text = proxy.value;
     // 名前欄が開くまでに打たれた文字は隠し欄に残し、名前欄が takeTyped で受け取る。
     if (result?.nameEdit && window.document.activeElement === proxy && !text.includes("\n")) {
@@ -111,8 +140,6 @@ export function useCaretOperation({
     return text;
   };
 
-  /** 変換を始めたときの選択範囲と、そのときの文書の版。 */
-  const imeSpanRef = useRef<StartedSpan | null>(null);
   const finishIme = (text: string) => {
     const started = imeSpanRef.current;
     imeSpanRef.current = null;
@@ -133,9 +160,14 @@ export function useCaretOperation({
 
   const proxyProps: TextareaHTMLAttributes<HTMLTextAreaElement> = {
     onCompositionStart: () => {
+      ignoreLateCompositionEnd.current = false;
       proxyComposing.current = true;
     },
     onCompositionEnd: (e) => {
+      if (ignoreLateCompositionEnd.current) {
+        ignoreLateCompositionEnd.current = false;
+        return;
+      }
       proxyComposing.current = false;
       compositionDone.current?.();
       compositionDone.current = null;
@@ -151,6 +183,8 @@ export function useCaretOperation({
       }
     },
     onBlur: () => {
+      // blur では compositionend が省かれる WebView もあるため、保留中の操作を解く。
+      settleCompositionWait();
       nameOpening.current = false;
       imeSpanRef.current = null;
     },

@@ -97,24 +97,32 @@ export function closeRequestHandler(deps: {
   warn: (message: string) => void;
 }): () => Promise<void> {
   let refused = false;
+  let inFlight = false;
   return async () => {
-    let committed = false;
+    // close event は同じ操作中に複数回届くことがある。commit を重ねず、先行要求にまとめる。
+    if (inFlight) return;
+    inFlight = true;
     try {
-      committed = await deps.commitDrafts();
-    } catch (error) {
-      console.error("閉じる前に入力を文書へ入れられません", error);
+      let committed = false;
+      try {
+        committed = await deps.commitDrafts();
+      } catch (error) {
+        console.error("閉じる前に入力を文書へ入れられません", error);
+      }
+      if (!committed && !refused) {
+        refused = true;
+        deps.warn(
+          "入力中の文字を文書に入れられなかったため、終了をやめました。文字は画面に残っています。もう一度閉じると、入力を捨てて終了するかを確かめます。",
+        );
+        return;
+      }
+      refused = false;
+      const reasons = deps.blockers();
+      if (!committed) reasons.unshift("文書に入れられていない入力があります。終了すると失われます。");
+      if (reasons.length === 0) deps.close();
+      else deps.confirm(reasons);
+    } finally {
+      inFlight = false;
     }
-    if (!committed && !refused) {
-      refused = true;
-      deps.warn(
-        "入力中の文字を文書に入れられなかったため、終了をやめました。文字は画面に残っています。もう一度閉じると、入力を捨てて終了するかを確かめます。",
-      );
-      return;
-    }
-    refused = false;
-    const reasons = deps.blockers();
-    if (!committed) reasons.unshift("文書に入れられていない入力があります。終了すると失われます。");
-    if (reasons.length === 0) deps.close();
-    else deps.confirm(reasons);
   };
 }

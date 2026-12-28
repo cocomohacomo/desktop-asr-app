@@ -440,3 +440,30 @@ Git tree（recursive）で確認したファイル数は851 blob。拡張子ベ�
 | 4 章の先行 P1 | 対応済み | 桁あふれ・「開く」の上限・エンジンの上限・上書きしない公開は、先行文書の 12・13 章のとおり、コードと試験がこのブランチにある。4 章の P2 も同じ（見送った編集の再計算を除く） |
 
 行っていないこと: 追加の性能計測（echo・meeting）と実機の試験。Media Foundation の失敗の注入は、差し替えの仕組みが無いので行っていない。
+
+
+## 12. 追加リファクタ（2026-12-28、レビュー P1/P2）
+
+監査基準: `79fd7d7ba63b2532a6711947a7535c4d54a68401`。以下は本追記と同じコミットに含めた実装・回帰テスト。
+
+| 指摘 | 対応 | 回帰確認 |
+|---|---|---|
+| P1-04 終了要求の再入・競合 | `closeRequestHandler` に in-flight guard を追加。同じ処理中の close event は無視し、commit を重複実行しない。終了失敗後の次の独立した要求は従来どおり再試行・破棄確認へ進む | commit Promise を遅延させた同時要求テスト |
+| P1-01/P1-02 staging 削除の aside 競合 | aside を出力先と同じボリューム上の専用 TempDir に隔離し、Unix は 0700 で作成。既存 staging の移動は `persist_noclobber` を使い、aside の名前を上書きしない。所有権を再確認できない場合は元へ戻し、戻せなければ隔離場所を保持して通知 | Unix の作業ディレクトリ権限、置換・symlink・所有権不一致テスト |
+| P2-08 staging path 探索 | `new_stage_path` を `Result` に変更。空きと扱うのは `NotFound` のみ。権限等の検査エラーは伝播し、10,000 候補が埋まっていれば失敗する。app-core 呼び出し元も失敗を伝播 | NotFound・PermissionDenied・全候補使用済みの注入テスト |
+| P2-09 IME wait lifecycle | compositionend 待機に 5 秒の上限を設定。blur/unmount でも待機を settle し、timeout 時は未完了 composition ref を解放。完了待ち Promise の reject も holding を解除し入力復元処理へ戻す | 通知欠落・正常通知・完了待ち reject のテスト |
+| P2-10 AAC 部分書込み | ブロック書込みの成功済みフレーム数を追跡。いずれかのブロックで失敗した writer は poisoned 状態になり、後続 write と finish を拒否。部分出力を全量再送して二重化する経路を防止し、破棄・先頭からの再作成を API 契約に明記 | 2 ブロック目失敗時に成功済みフレーム数を返す共通ロジックのテスト |
+
+### 12.1 残る検証境界
+
+- この環境では GitHub への直接接続を通じたローカル checkout ができず、Rust/TypeScript のローカル test・fmt・clippy・build は実行していない。コミット後の GitHub Actions の結果を別途確認する。
+- Unix の aside 専用ディレクトリは 0700 で保護する。Windows は出力先フォルダの ACL を継承するため、共有フォルダに対する別ユーザーからの保護はその ACL に依存する。
+- 同一ユーザー権限で実行される悪意ある別プロセスまで、通常のパスベース削除で完全に排除できるとは主張しない。そうした脅威モデルには OS 固有の handle-based delete が別途必要。
+- Media Foundation の失敗注入・実機エンコード、長時間音声の peak RSS/CPU、IME の各 WebView/OS 実機試験は未実施。Windows CI と実機受入れを完了条件として残す。
+
+### 12.2 次の検証項目
+
+1. GitHub Actions の Linux/Windows 全 job が成功すること（特に Windows Media Foundation のコンパイル）。
+2. Windows 上で複数ブロックの途中失敗時に出力が正常完了扱いにならず、呼び出し側が部分ファイルを破棄すること。
+3. Linux/Windows の共有出力先・権限拒否・同時置換を実機で検証すること。
+4. compositionend 欠落、blur、unmount、タイムアウト後の遅延 compositionend を実 WebView で検証し、本文・選択・IME の入力が失われないこと。

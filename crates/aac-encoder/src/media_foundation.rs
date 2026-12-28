@@ -71,6 +71,8 @@ pub struct AacWriter {
     rate: u32,
     channels: u16,
     frames: u64,
+    /// 一度でも失敗した writer は途中まで書けた可能性があるため、再利用・Finalize を禁止する。
+    failed: bool,
     _session: Session,
 }
 
@@ -109,16 +111,30 @@ impl AacWriter {
             rate,
             channels,
             frames: 0,
+            failed: false,
             _session: session,
         })
     }
 
     /// 続きの音（チャンネルを交互に並べたもの）を渡す。
+    ///
+    /// 複数ブロックの途中で失敗すると、先行ブロックは既に出力へ渡っている。
+    /// その場合 writer は失敗状態になり、再試行・finish はできない。出力ファイルを破棄し、
+    /// 新しいファイルへ最初から書き直すこと。
     pub fn write(&mut self, interleaved: &[f32]) -> Result<(), String> {
-        for block in crate::blocks(interleaved, self.channels)? {
-            self.write_block(block)?;
+        if self.failed {
+            return Err("前の書き込みが途中で失敗したため、この AAC writer は使えません。".into());
         }
-        Ok(())
+        let blocks = crate::blocks(interleaved, self.channels)?;
+        match crate::write_blocks(blocks, self.channels, |block| self.write_block(block)) {
+            Ok(()) => Ok(()),
+            Err((committed_frames, error)) => {
+                self.failed = true;
+                Err(format!(
+                    "{error}（既に {committed_frames} フレームを書き込みました。出力を破棄して最初からやり直してください。）"
+                ))
+            }
+        }
     }
 
     /// 空でない、チャンネルのそろったまとまりを渡す。
@@ -160,6 +176,12 @@ impl AacWriter {
 
     /// 残りを書いてファイルを閉じる。
     pub fn finish(self) -> Result<(), String> {
+        if self.failed {
+            return Err(
+                "途中で失敗した AAC ファイルは確定できません。出力を破棄して最初からやり直してください。"
+                    .into(),
+            );
+        }
         // SAFETY: 書き始めた書き手を 1 回だけ終える。
         unsafe { self.writer.Finalize() }.map_err(failed("仕上げ"))
     }

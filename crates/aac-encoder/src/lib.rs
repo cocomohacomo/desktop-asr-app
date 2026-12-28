@@ -31,9 +31,28 @@ fn blocks(interleaved: &[f32], channels: u16) -> Result<std::slice::Chunks<'_, f
     Ok(interleaved.chunks(MAX_FRAMES * channels))
 }
 
+#[cfg(any(windows, test))]
+fn write_blocks<'a, E>(
+    blocks: impl Iterator<Item = &'a [f32]>,
+    channels: u16,
+    mut write: impl FnMut(&[f32]) -> Result<(), E>,
+) -> Result<(), (u64, E)> {
+    let mut committed_frames = 0u64;
+    for block in blocks {
+        if let Err(error) = write(block) {
+            return Err((committed_frames, error));
+        }
+        #[allow(clippy::cast_possible_truncation)] // 各まとまりは MAX_FRAMES 以下
+        {
+            committed_frames += (block.len() / usize::from(channels)) as u64;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FRAMES, blocks};
+    use super::{MAX_FRAMES, blocks, write_blocks};
 
     #[test]
     fn whole_frames_are_split_and_partial_ones_refused() {
@@ -54,6 +73,21 @@ mod tests {
         }
         assert!(blocks(&[0.0; 3], 2).is_err());
         assert!(blocks(&[], 0).is_err());
+    }
+
+    #[test]
+    fn a_later_block_failure_reports_previously_committed_frames() {
+        let samples = vec![0.0; (MAX_FRAMES + 1) * 2];
+        let mut calls = 0;
+        let result = write_blocks(blocks(&samples, 2).unwrap(), 2, |_| {
+            calls += 1;
+            if calls == 2 { Err("sink failed") } else { Ok(()) }
+        });
+        assert_eq!(
+            result,
+            Err((u64::try_from(MAX_FRAMES).unwrap(), "sink failed"))
+        );
+        assert_eq!(calls, 2);
     }
 }
 

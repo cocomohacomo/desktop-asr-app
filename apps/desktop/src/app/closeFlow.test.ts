@@ -151,4 +151,28 @@ describe("closeRequestHandler", () => {
     expect(close).not.toHaveBeenCalled();
     log.mockRestore();
   });
+
+  it("同時に届いた終了要求は先行要求へまとめ、commit を重ねない", async () => {
+    let release!: (value: boolean) => void;
+    const commit = vi
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+      )
+      .mockResolvedValue(false);
+    const { request, warn, confirm } = setup(commit);
+    const first = request();
+    const concurrent = request();
+    await Promise.resolve();
+    expect(commit).toHaveBeenCalledOnce();
+    release(false);
+    await Promise.all([first, concurrent]);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    await request();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledOnce();
+  });
 });
